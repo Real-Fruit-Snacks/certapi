@@ -24,7 +24,8 @@ curl.exe -LO https://github.com/Real-Fruit-Snacks/certapi/releases/latest/downlo
 - [Quick Reference, Config, Known Issues & Build](docs/USAGE.md)
 - [Complete Handbook (`wiki/`)](wiki/README.md) · [CLI Reference](wiki/21-CLI-Reference.md)
 - [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+- [Issues](https://github.com/Real-Fruit-Snacks/certapi/issues): questions and bug reports
 
 ## License
 
-MIT
+Free to use, modify, and share under the [MIT License](LICENSE).
