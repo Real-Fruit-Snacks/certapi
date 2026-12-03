@@ -78,7 +78,7 @@ code, kbd, pre { font-family: var(--rfs-font-mono); }
   padding: .08em .35em; overflow-wrap: break-word;
 }
 @media (min-width: 30rem) {
-  p > code, dd > code { white-space: nowrap; }
+  p > code, dd > code, li > code { white-space: nowrap; }
 }
 pre { margin: 0; }
 h1, h2, h3 { margin: 0; text-wrap: balance; }
