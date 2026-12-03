@@ -75,7 +75,7 @@ code, kbd, pre { font-family: var(--rfs-font-mono); }
 :not(pre) > code {
   font-size: .86em; background: var(--rfs-code-bg);
   border: 1px solid var(--rfs-line); border-radius: 4px;
-  padding: .08em .35em; overflow-wrap: anywhere;
+  padding: .08em .35em; overflow-wrap: break-word;
 }
 pre { margin: 0; }
 h1, h2, h3 { margin: 0; text-wrap: balance; }
@@ -130,8 +130,9 @@ p { margin: 0 0 1rem; text-wrap: pretty; }
 :root[data-theme="light"] .theme-btn .t-light { display: inline; }
 @media (max-width: 920px) { .top-nav a:not(:last-child):not(.keep) { display: none; } }
 @media (max-width: 560px) {
-  .top-nav { display: none; }
-  .theme-btn { margin-left: auto; padding: .42rem .58rem; font-size: .7rem; gap: .38rem; }
+  .top-nav { gap: .65rem; }
+  .top-nav a:not(:last-child) { display: none; }
+  .theme-btn { padding: .42rem .58rem; font-size: .7rem; gap: .38rem; }
   .brand-text { font-size: 1.25rem; }
 }
 
@@ -155,7 +156,7 @@ h1 {
 .seal .cap { display: block; }
 
 .runs {
-  display: inline-flex; gap: 4px;
+  display: inline-flex; flex-wrap: wrap; gap: 4px;
   background: var(--rfs-surface); border: 1px solid var(--rfs-line);
   border-radius: 4px; padding: 3px; margin-bottom: .7rem;
 }
@@ -287,12 +288,15 @@ kbd {
 }
 
 .rfs-code-card > pre { padding: 0.9rem 1.05rem; white-space: var(--rfs-code-wrap); overflow-wrap: var(--rfs-code-overflow-wrap); }
+.rfs-code-card > pre.out { white-space: pre; overflow-x: auto; overflow-wrap: normal; }
 .rfs-btn, .rfs-btn-sm { min-height: 44px; }
 
 footer { border-top: 1px solid var(--rfs-line); padding: 1.25rem 0; color: var(--rfs-mute); font-size: .84rem; }
-.footer-inner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem 2rem; }
-footer p { margin: 0; }
-footer a { display: inline-flex; align-items: center; min-height: 44px; color: var(--rfs-text); text-decoration-color: var(--rfs-line-strong); }
+.footer-inner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .65rem 2rem; }
+footer p { margin: 0; line-height: 1.65; }
+.foot-links { display: flex; flex-wrap: wrap; align-items: center; gap: .15rem .95rem; }
+.foot-links a { display: inline-flex; align-items: center; min-height: 40px; color: var(--rfs-text); text-decoration-color: var(--rfs-line-strong); }
+footer p a { color: var(--rfs-text); text-decoration-color: var(--rfs-line-strong); }
 
 ::view-transition-old(root),
 ::view-transition-new(root) { animation: none; mix-blend-mode: normal; }
