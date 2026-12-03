@@ -77,6 +77,9 @@ code, kbd, pre { font-family: var(--rfs-font-mono); }
   border: 1px solid var(--rfs-line); border-radius: 4px;
   padding: .08em .35em; overflow-wrap: break-word;
 }
+@media (min-width: 30rem) {
+  p > code, dd > code { white-space: nowrap; }
+}
 pre { margin: 0; }
 h1, h2, h3 { margin: 0; text-wrap: balance; }
 p { margin: 0 0 1rem; text-wrap: pretty; }
@@ -289,6 +292,7 @@ kbd {
 
 .rfs-code-card > pre { padding: 0.9rem 1.05rem; white-space: var(--rfs-code-wrap); overflow-wrap: var(--rfs-code-overflow-wrap); }
 .rfs-code-card > pre.out { white-space: pre; overflow-x: auto; overflow-wrap: normal; }
+.rfs-code-card > pre.out code { white-space: pre; overflow-wrap: normal; }
 .rfs-btn, .rfs-btn-sm { min-height: 44px; }
 
 footer { border-top: 1px solid var(--rfs-line); padding: 1.25rem 0; color: var(--rfs-mute); font-size: .84rem; }
