@@ -985,19 +985,25 @@ public class MoonshotPhaseOneTwoTests
                     tcp.Close();
                 }
 
-                // Sockets 3 & 4: 101 Switching Protocols must close connection so second request opens a new socket
-                for (int k = 0; k < 2; k++)
+                // Sockets 3 & 4: 101 Switching Protocols must close connection on the client side even
+                // while the server keeps socket 3 open, so the second request dials a fresh socket.
+                using (var tcp101 = await l5.AcceptTcpClientAsync(l5Cts.Token))
                 {
-                    using var tcp = await l5.AcceptTcpClientAsync(l5Cts.Token);
                     Interlocked.Increment(ref l5Sockets);
-                    using var s = tcp.GetStream();
+                    var s101 = tcp101.GetStream();
                     byte[] buf = new byte[4096];
-                    _ = await s.ReadAsync(buf, l5Cts.Token);
-                    string payload = k == 0
-                        ? "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n"
-                        : "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
-                    await s.WriteAsync(Encoding.ASCII.GetBytes(payload), l5Cts.Token);
-                    await s.FlushAsync(l5Cts.Token);
+                    _ = await s101.ReadAsync(buf, l5Cts.Token);
+                    await s101.WriteAsync(Encoding.ASCII.GetBytes(
+                        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n"), l5Cts.Token);
+                    await s101.FlushAsync(l5Cts.Token);
+
+                    using var tcp200 = await l5.AcceptTcpClientAsync(l5Cts.Token);
+                    Interlocked.Increment(ref l5Sockets);
+                    using var s200 = tcp200.GetStream();
+                    _ = await s200.ReadAsync(buf, l5Cts.Token);
+                    await s200.WriteAsync(Encoding.ASCII.GetBytes(
+                        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"), l5Cts.Token);
+                    await s200.FlushAsync(l5Cts.Token);
                 }
             }
             catch (OperationCanceledException) { }
@@ -1019,6 +1025,7 @@ public class MoonshotPhaseOneTwoTests
             var upgrade = await Bench.RunAsync(req, null, tr, new BenchOptions(Count: 2, Concurrency: 1, UseRawEngine: true), null, CancellationToken.None);
             Assert.Equal(1, upgrade.StatusCounts[101]);
             Assert.Equal(1, upgrade.StatusCounts[200]);
+            Assert.Equal(2, upgrade.ClosedByServer);
             Assert.Equal(2, l5Sockets);
         }
         finally
@@ -1032,13 +1039,31 @@ public class MoonshotPhaseOneTwoTests
     [Fact]
     public async Task RawHttpBenchWorker_supports_ca_issuer_pin_and_bench_pool_fallback()
     {
-        using var ca = SelfSignedCertificateFactory.CreateCertificateAuthority("RawIssuerCA");
+        using var rootKey = RSA.Create(2048);
+        var rootReq = new CertificateRequest("CN=RawBenchRoot-" + Guid.NewGuid().ToString("N")[..8], rootKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        rootReq.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+        rootReq.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign, true));
+        rootReq.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(rootReq.PublicKey, false));
+        using var rootCert = rootReq.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-2), DateTimeOffset.UtcNow.AddYears(2));
+
+        using var caKey = RSA.Create(2048);
+        var caReq = new CertificateRequest("CN=RawIssuerCA-" + Guid.NewGuid().ToString("N")[..8], caKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        caReq.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+        caReq.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign, true));
+        caReq.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(caReq.PublicKey, false));
+        caReq.CertificateExtensions.Add(X509AuthorityKeyIdentifierExtension.CreateFromCertificate(rootCert, true, false));
+        using var caRaw = caReq.Create(rootCert, DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(1), new byte[] { 7, 7 });
+        using var caWithKey = caRaw.CopyWithPrivateKey(caKey);
+        using var ca = X509CertificateLoader.LoadPkcs12(caWithKey.Export(X509ContentType.Pfx), null, X509KeyStorageFlags.Exportable);
+
         using var serverCert = SelfSignedCertificateFactory.CreateSignedCertificate("localhost", ca, true, false, new[] { "localhost" });
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         int port = ((IPEndPoint)listener.LocalEndpoint).Port;
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        var ctx = System.Net.Security.SslStreamCertificateContext.Create(serverCert, new X509Certificate2Collection { ca });
+        using var caPublic = X509CertificateLoader.LoadCertificate(ca.RawData);
+        using var srvLoaded = X509CertificateLoader.LoadPkcs12(serverCert.Export(X509ContentType.Pfx), null, X509KeyStorageFlags.Exportable);
+        var ctx = System.Net.Security.SslStreamCertificateContext.Create(srvLoaded, new X509Certificate2Collection { caPublic }, offline: true);
         var serverTask = Task.Run(async () =>
         {
             try
@@ -1324,7 +1349,8 @@ public class MoonshotPhaseOneTwoTests
             var afterHostile = wal.ReadIndex();
             Assert.Equal(3, afterHostile.Count);
 
-            // 1b. Signed long overflow (offset = long.MaxValue - 5, len = 20) in .idx must also rebuild.
+            // 1b. Signed long overflow (offset = long.MaxValue - 5, len = 20) in .idx with valid
+            //     Int32 length-prefixed strings must hit the overflow guard and rebuild.
             using (var ovIdx = File.Create(wal.IndexPath))
             using (var bw = new BinaryWriter(ovIdx))
             {
@@ -1334,8 +1360,12 @@ public class MoonshotPhaseOneTwoTests
                 bw.Write(DateTime.UtcNow.Ticks);
                 bw.Write(200);
                 bw.Write(1L);
-                bw.Write("GET");
-                bw.Write("https://poison.example/");
+                byte[] mBytes = Encoding.UTF8.GetBytes("GET");
+                bw.Write(mBytes.Length);
+                bw.Write(mBytes);
+                byte[] uBytes = Encoding.UTF8.GetBytes("https://poison.example/");
+                bw.Write(uBytes.Length);
+                bw.Write(uBytes);
             }
             var afterOverflow = wal.ReadIndex();
             Assert.Equal(3, afterOverflow.Count);
