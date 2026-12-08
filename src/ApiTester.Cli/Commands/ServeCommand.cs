@@ -137,6 +137,9 @@ public static class ServeCommand
           --tls-trust             Also install that certificate into CurrentUser\Root so the browser
                                   accepts it silently (explicit, logged, and reversible)
           --tls-untrust           Remove a previously trusted gateway certificate and exit
+          --h2-listener           Use the native HTTP/2 + HTTP/1.1 + gRPC trailer-preserving
+                                  listener (ALPN h2 with --tls, or prior-knowledge h2c without
+                                  --tls) instead of HttpListener — no netsh reservation needed
 
         Record / replay (two ends of one HAR format — capture a session live, replay it offline):
           --record <file.har>     Record every forwarded exchange to a HAR file, written on Ctrl+C
@@ -455,6 +458,7 @@ public static class ServeCommand
         bool tls = args.Switch("--tls", sp?.Tls);
         bool tlsTrust = args.Flag("--tls-trust");
         bool tlsUntrust = args.Flag("--tls-untrust");
+        bool h2Listener = args.Flag("--h2-listener");
         string? recordPath = args.Value("--record");
         string? replayPath = args.Value("--replay");
         bool recordIncludeSecrets = args.Flag("--record-include-secrets");
@@ -794,6 +798,26 @@ public static class ServeCommand
             foreach (var line in summary) stdout.WriteLine(line);
             if (tls) stdout.WriteLine("  --tls: the certificate binding for the port is checked when the gateway starts.");
             stdout.WriteLine("Nothing was bound or contacted. Run the same command without --check to start it.");
+            return ExitCodes.Ok;
+        }
+
+        if (h2Listener)
+        {
+            X509Certificate2? h2Cert = tls ? GatewayCertificate.LoadOrCreate(null, null, out _) : null;
+            var h2Server = new Http2GatewayServer(gateway, port, serverCertificate: h2Cert, requiredToken: token);
+            try
+            {
+                h2Server.Start();
+                Log($"HTTP/2 + gRPC gateway listening on {h2Server.BaseUrl}/ (ALPN {(tls ? "h2, http/1.1" : "h2c, http/1.1")}, trailers preserved)");
+                foreach (var line in summary) Log(line);
+                try { Task.Delay(Timeout.Infinite, services.Cancel).GetAwaiter().GetResult(); }
+                catch (OperationCanceledException) { }
+            }
+            finally
+            {
+                h2Server.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                h2Cert?.Dispose();
+            }
             return ExitCodes.Ok;
         }
 

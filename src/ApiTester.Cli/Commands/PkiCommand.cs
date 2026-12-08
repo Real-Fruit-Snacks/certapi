@@ -1,0 +1,177 @@
+using System.Net;
+using System.Text.Json;
+using ApiTester.Core;
+
+namespace ApiTester.Cli.Commands;
+
+/// <summary><c>certapi pki</c>: one-command local enterprise PKI lab (Root CA → Intermediate CA →
+/// Leaf issuance, instant RFC 5280 CRL revocation, live RFC 6960 OCSP responder, ACME &amp; EST).</summary>
+public static class PkiCommand
+{
+    public const string Help = """
+        Usage: certapi pki init   [--dir <path>] [--root-cn <cn>] [--ca-cn <cn>] [--url <base>] [--json]
+               certapi pki issue  --cn <name> [--dir <path>] [--san <dns>] [--ip <addr>]
+                                  [--server-auth] [--client-auth] [--days <n>] [--password <pw>] [--json]
+               certapi pki revoke <serial> [--dir <path>] [--reason <name>] [--json]
+               certapi pki list   [--dir <path>] [--json]
+               certapi pki serve  [--dir <path>] [--port <n>]
+
+        Runs a self-contained local enterprise PKI lab with Root CA, Intermediate CA, leaf issuance,
+        signed RFC 5280 CRL, live signed RFC 6960 OCSP responder, minimal ACME directory, and EST
+        cacerts endpoint — zero external dependencies.
+
+          --dir <path>         PKI directory (default: ./pki)
+          --root-cn <cn>       Root CA Common Name (init)
+          --ca-cn <cn>         Intermediate Issuing CA Common Name (init)
+          --url <base-url>     Base URL embedded in AIA (OCSP) and CDP (CRL) extensions (default: http://127.0.0.1:8890)
+          --cn <name>          Leaf certificate Common Name (issue)
+          --san <dns>          DNS Subject Alternative Name, comma-separated or repeatable (issue)
+          --ip <addr>          IP Subject Alternative Name, comma-separated or repeatable (issue)
+          --server-auth        Include Server Authentication EKU (default true unless only --client-auth is given)
+          --client-auth        Include Client Authentication EKU (for mTLS client certificates)
+          --days <n>           Validity period in days (default: 365)
+          --password <pw>      Optional password protecting the exported .pfx file
+          --reason <name>      CRL revocation reason (unspecified, key-compromise, superseded, ...)
+          --port <n>           Port for 'pki serve' (default: 8890; 0 picks a free port)
+          --json               Machine-readable JSON output
+
+        Global: --debug (verbose diagnostics) and --log-file <path> work here too.
+
+        Examples:
+          certapi pki init --dir ./pki --url http://127.0.0.1:8890
+          certapi pki issue --dir ./pki --cn api.local --san localhost,api.local --ip 127.0.0.1 --client-auth
+          certapi pki revoke <serial-hex> --dir ./pki --reason key-compromise
+          certapi pki serve --dir ./pki --port 8890
+        """;
+
+    public static int Run(Args args, TextWriter stdout, TextWriter stderr, CliServices services)
+    {
+        string dir = args.Value("--dir") ?? Path.Combine(services.WorkingDirectory, "pki");
+        string? rootCn = args.Value("--root-cn");
+        string? caCn = args.Value("--ca-cn");
+        string? baseUrl = args.Value("--url");
+        string? cn = args.Value("--cn");
+        var sanValues = args.Values("--san");
+        var ipValues = args.Values("--ip");
+        bool serverAuthFlag = args.Flag("--server-auth");
+        bool clientAuthFlag = args.Flag("--client-auth");
+        string? daysRaw = args.Value("--days");
+        string? password = args.Value("--password");
+        string reason = args.Value("--reason") ?? "unspecified";
+        string? portRaw = args.Value("--port");
+        bool json = args.Flag("--json");
+
+        var positionals = args.Positionals();
+        if (positionals.Count == 0)
+            throw new CliUsageException("pki needs a subcommand: init, issue, revoke, list, or serve.\n" + Help);
+
+        string sub = positionals[0].ToLowerInvariant();
+        switch (sub)
+        {
+            case "init":
+            {
+                var ledger = LocalPki.Init(
+                    dir,
+                    rootCn ?? "certapi Local Root CA",
+                    caCn ?? "certapi Local Issuing CA",
+                    baseUrl ?? "http://127.0.0.1:8890");
+                if (json)
+                {
+                    stdout.WriteLine(LocalPki.SerializeJson(ledger));
+                }
+                else
+                {
+                    stdout.WriteLine($"PKI initialized in {dir}");
+                    stdout.WriteLine($"  Root CA:         {ledger.RootCn} ({ledger.RootThumbprint})");
+                    stdout.WriteLine($"  Intermediate CA: {ledger.IntermediateCn} ({ledger.IntermediateThumbprint})");
+                    stdout.WriteLine($"  CRL / OCSP URL:  {ledger.BaseUrl}/crl.pem  |  {ledger.BaseUrl}/ocsp");
+                }
+                return ExitCodes.Ok;
+            }
+
+            case "issue":
+            {
+                if (string.IsNullOrWhiteSpace(cn))
+                    throw new CliUsageException("pki issue requires --cn <common-name>.");
+                int days = 365;
+                if (daysRaw is not null && (!int.TryParse(daysRaw, out days) || days <= 0))
+                    throw new CliUsageException($"--days expects a positive integer, got '{daysRaw}'.");
+
+                var dnsSans = sanValues.SelectMany(s => s.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)).ToList();
+                var ipSans = new List<IPAddress>();
+                foreach (var raw in ipValues.SelectMany(s => s.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)))
+                {
+                    if (!IPAddress.TryParse(raw, out var ip))
+                        throw new CliUsageException($"--ip expects a valid IP address, got '{raw}'.");
+                    ipSans.Add(ip);
+                }
+                bool srvAuth = serverAuthFlag || !clientAuthFlag;
+                var rec = LocalPki.Issue(dir, cn, dnsSans, ipSans, srvAuth, clientAuthFlag, days, password);
+                if (json)
+                {
+                    stdout.WriteLine(LocalPki.SerializeJson(rec));
+                }
+                else
+                {
+                    stdout.WriteLine($"Issued certificate for CN={rec.CommonName}");
+                    stdout.WriteLine($"  Serial:     {rec.SerialHex}");
+                    stdout.WriteLine($"  Thumbprint: {rec.Thumbprint}");
+                    stdout.WriteLine($"  PEM / PFX:  {rec.PemPath}  |  {rec.PfxPath}");
+                }
+                return ExitCodes.Ok;
+            }
+
+            case "revoke":
+            {
+                if (positionals.Count < 2)
+                    throw new CliUsageException("pki revoke requires <serial>.");
+                var rec = LocalPki.Revoke(dir, positionals[1], reason);
+                if (json)
+                    stdout.WriteLine(LocalPki.SerializeJson(rec));
+                else
+                    stdout.WriteLine($"Revoked serial {rec.SerialHex} (CN={rec.CommonName}, reason={rec.RevocationReason}); CRL updated.");
+                return ExitCodes.Ok;
+            }
+
+            case "list":
+            {
+                var ledger = LocalPki.LoadLedger(dir);
+                if (json)
+                {
+                    stdout.WriteLine(LocalPki.SerializeJson(ledger.Issued));
+                }
+                else if (ledger.Issued.Count == 0)
+                {
+                    stdout.WriteLine("No certificates issued yet.");
+                }
+                else
+                {
+                    foreach (var c in ledger.Issued)
+                        stdout.WriteLine($"{c.SerialHex}  {(c.Revoked ? "REVOKED" : "ACTIVE "),-7}  CN={c.CommonName}  expires {c.NotAfterUtc:yyyy-MM-dd}");
+                }
+                return ExitCodes.Ok;
+            }
+
+            case "serve":
+            {
+                int port = 8890;
+                if (portRaw is not null && (!int.TryParse(portRaw, out port) || port < 0 || port > 65535))
+                    throw new CliUsageException($"--port expects 0–65535, got '{portRaw}'.");
+                var server = new LocalPkiServer(dir, port);
+                try
+                {
+                    server.Start();
+                    stdout.WriteLine($"PKI lab listening on {server.BaseUrl} (CRL: /crl.pem, OCSP: /ocsp, ACME: /directory, EST: /.well-known/est/cacerts)");
+                    stdout.Flush();
+                    try { Task.Delay(Timeout.Infinite, services.Cancel).GetAwaiter().GetResult(); }
+                    catch (OperationCanceledException) { }
+                }
+                finally { server.DisposeAsync().AsTask().GetAwaiter().GetResult(); }
+                return ExitCodes.Ok;
+            }
+
+            default:
+                throw new CliUsageException($"Unknown pki subcommand '{sub}'. Use init, issue, revoke, list, or serve.");
+        }
+    }
+}

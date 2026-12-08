@@ -49,6 +49,11 @@ other.
 | [`trust`](#trust) | Pin server-certificate thumbprints per host |
 | [`serve <upstream>`](#serve) | Run a local mutual-TLS gateway that forwards to an upstream |
 | [`daemon`](#daemon) | Manage the background warm mTLS connection and certificate daemon |
+| [`pki`](#pki) | Run a local enterprise PKI lab (Root/Intermediate CA, CRL, OCSP, ACME/EST) |
+| [`audit <url>`](#audit) | Audit an API for TLS/mTLS, headers, CORS, JWT, and BOLA/IDOR (SARIF 2.1.0) |
+| [`tui [<url>]`](#tui) | Full-screen interactive terminal workbench (Cyclorama Dawn ANSI) |
+| [`guard <url>`](#guard) | Continuously monitor mTLS/API health, latency SLOs, and cert expiry (Prometheus `/metrics`) |
+| [`twin`](#twin) | Run a stateful offline digital twin from OpenAPI and/or HAR recordings |
 | [`grpc`](#grpc) | Discover and call a gRPC service |
 | [`mcp`](#mcp) | Run a Model Context Protocol server for AI agents |
 | [`doctor <url>`](#doctor) | Diagnose a connection stage by stage |
@@ -1239,6 +1244,7 @@ profile's as a pair, and sites typed on the command line replace the profile's l
 | `--tls` | off | Serve HTTPS on 127.0.0.1 with a generated gateway certificate. Needed when the page calling it is itself HTTPS, since a secure page cannot call a plain-HTTP origin |
 | `--tls-trust` | off | Also install that certificate into `CurrentUser\Root`, so the browser accepts it without a warning. Only with `--tls` |
 | `--tls-untrust` | — | Remove the current gateway certificate and every earlier one this tool generated from `CurrentUser\Root`, and exit. The HTTP.sys port binding is left in place |
+| `--h2-listener` | off | Serve via the native HTTP/2 + HTTP/1.1 + gRPC trailer-preserving listener (ALPN `h2` with `--tls`, or prior-knowledge `h2c` without `--tls`) instead of `HttpListener`, with no `netsh` URL reservation required |
 
 ### Record and replay
 
@@ -1975,3 +1981,130 @@ becomes `certapi.exe.old` and the new file takes its place; the next run deletes
 Close the desktop app before updating it, or pass `--no-app`. A copy installed with Scoop says so
 and points at `scoop update certapi`; a copy not running as `certapi.exe` (`dotnet certapi.dll`) is
 refused.
+
+---
+
+## pki
+
+```
+certapi pki init   [--dir <path>] [--root-cn <cn>] [--ca-cn <cn>] [--url <base>] [--json]
+certapi pki issue  --cn <name> [--dir <path>] [--san <dns>] [--ip <addr>] [--server-auth] [--client-auth] [--days <n>] [--password <pw>] [--json]
+certapi pki revoke <serial> [--dir <path>] [--reason <name>] [--json]
+certapi pki list   [--dir <path>] [--json]
+certapi pki serve  [--dir <path>] [--port <n>]
+```
+
+Self-contained local enterprise PKI lab with Root CA → Intermediate CA → Leaf issuance, signed RFC 5280 CRL generation, live signed RFC 6960 OCSP responder, minimal ACME directory, and EST `cacerts` endpoint.
+
+| Option | Default | What it does |
+|---|---|---|
+| `--dir <path>` | `./pki` | PKI storage directory |
+| `--root-cn <cn>` | `certapi Local Root CA` | Root CA Common Name (`init`) |
+| `--ca-cn <cn>` | `certapi Local Issuing CA` | Intermediate Issuing CA Common Name (`init`) |
+| `--url <base-url>` | `http://127.0.0.1:8890` | Base URL embedded in AIA (`OCSP`) and CDP (`CRL`) extensions |
+| `--cn <name>` | — | Leaf certificate Common Name (`issue`) |
+| `--san <dns>` | — | DNS Subject Alternative Name, comma-separated or repeatable |
+| `--ip <addr>` | — | IP Subject Alternative Name, comma-separated or repeatable |
+| `--server-auth` | on (unless only `--client-auth`) | Include Server Authentication EKU |
+| `--client-auth` | off | Include Client Authentication EKU for mTLS |
+| `--days <n>` | `365` | Leaf certificate validity period in days |
+| `--password <pw>` | none | Optional password protecting exported `.pfx` |
+| `--reason <name>` | `unspecified` | CRL revocation reason (`revoke`) |
+| `--port <n>` | `8890` | Port for `pki serve` (`0` picks a free port) |
+| `--json` | off | Machine-readable JSON output |
+
+---
+
+## audit
+
+```
+certapi audit <url> [options]
+```
+
+Audits an API endpoint for TLS/mTLS enforcement, legacy TLS 1.0/1.1 acceptance, certificate expiry, security headers, TRACE, CORS reflection/wildcard-with-credentials, JWT integrity (`alg=none` / stripped signature), and BOLA/IDOR identity-swap diffs.
+
+| Option | Default | What it does |
+|---|---|---|
+| `-X, --method <METHOD>` | `GET` | HTTP method |
+| `-H, --header <K: V>` | none | Extra request header (repeatable) |
+| `--cert <thumb\|subject>` | none | Client certificate from the Windows store |
+| `--store <location>` | `CurrentUser` | Certificate store (`CurrentUser` or `LocalMachine`) |
+| `--cert-file <path>` | none | Client certificate from a file |
+| `--cert-password <pw>` | none | Password for `--cert-file` |
+| `--insecure` | off | Ignore upstream server certificate errors |
+| `--origin <origin>` | none | Test CORS posture for this Origin |
+| `--token <jwt>` | none | Bearer JWT to inspect |
+| `--probe-jwt` | off | Actively probe `alg=none` and stripped-signature JWT acceptance |
+| `--swap-token <jwt>` | none | Replay with a second bearer token to detect BOLA/IDOR |
+| `--swap-cert <sel>` | none | Replay with a second client certificate to detect BOLA/IDOR |
+| `--cert-warn-days <n>` | `30` | Flag server certificates expiring within N days |
+| `--no-legacy-tls-probe` | off | Skip active TLS 1.0/1.1 downgrade probe |
+| `--sarif <file>` | none | Write SARIF 2.1.0 report for GitHub Code Scanning / Azure DevOps |
+| `--fail-on <severity>` | none | Exit non-zero if any finding is at or above `info`, `low`, `medium`, `high`, or `critical` |
+| `--json` | off | Print machine-readable JSON report |
+
+---
+
+## tui
+
+```
+certapi tui [<url>] [options]
+```
+
+Full-screen zero-dependency VT100/ANSI terminal workbench styled in Cyclorama Dawn with a split request composer, Pretty/Raw/Headers/Diagnostics response tabs, and a `Ctrl+K` fuzzy certificate and collection picker.
+
+| Option | Default | What it does |
+|---|---|---|
+| `-X, --method <METHOD>` | `GET` | Initial HTTP method |
+| `--cert <thumb\|subject>` | none | Initial client certificate from the Windows store |
+| `--store <location>` | `CurrentUser` | Certificate store (`CurrentUser` or `LocalMachine`) |
+| `--insecure` | off | Ignore server certificate errors |
+| `--workspace <file>` | live state | Workspace JSON file to load collections and defaults from |
+| `--once` | off | Render one plain snapshot frame and exit |
+
+---
+
+## guard
+
+```
+certapi guard [<url>...] [options]
+```
+
+Continuously monitors one or more mTLS/API endpoints for HTTP status availability, HDR-histogram latency SLOs, and TLS certificate expiry countdowns, optionally serving Prometheus `/metrics` and JSON `/health` plus posting webhook alerts on state transitions.
+
+| Option | Default | What it does |
+|---|---|---|
+| `--targets <file>` | none | JSON file containing an array of target configurations |
+| `--interval <seconds>` | `30` | Seconds between probe cycles |
+| `--expected-status <code>` | `200` | Expected HTTP status code for positional URLs |
+| `--slo-ms <ms>` | `2000` | Maximum allowed latency in milliseconds before SLO breach |
+| `--cert-warn-days <n>` | `30` | Warn when server TLS cert expires within N days |
+| `--cert <thumb\|subject>` | none | Client certificate from the Windows store |
+| `--store <location>` | `CurrentUser` | Certificate store (`CurrentUser` or `LocalMachine`) |
+| `--insecure` | off | Ignore upstream server certificate errors |
+| `--listen-port <n>` | none | Serve Prometheus `/metrics` and JSON `/health` on local port N |
+| `--webhook <url>` | none | POST JSON alert payload on target health transitions |
+| `--once` | off | Run one probe cycle and exit (`0` if all healthy, `1` otherwise) |
+| `--prometheus` | off | Print Prometheus text exposition metrics to stdout (with `--once`) |
+| `--json` | off | Print JSON summary to stdout (with `--once`) |
+
+---
+
+## twin
+
+```
+certapi twin [--openapi <file>] [--har <file>] [options]
+```
+
+Synthesizes a stateful offline digital twin from an OpenAPI 3.x / Swagger 2.0 JSON specification and/or a HAR 1.2 recording, supporting inferred CRUD collections, schema-aware response generation, HAR latency replay, and deterministic chaos faults.
+
+| Option | Default | What it does |
+|---|---|---|
+| `--openapi <file>` | none | OpenAPI 3.x / Swagger 2.0 JSON specification file |
+| `--har <file>` | none | HAR 1.2 recording file for response and latency replay |
+| `--port <n>` | `8899` | Local port to listen on (`0` picks a free port) |
+| `--replay-latency` | off | Replay recorded HAR response latency timings |
+| `--chaos-rate <0..1>` | `0.0` | Probability (`0.0`–`1.0`) of injecting a synthetic fault |
+| `--chaos-status <code>` | `503` | HTTP status code for injected chaos faults |
+| `--seed <n>` | random | Deterministic PRNG seed for reproducible chaos injection |
+| `--check` | off | Load specs/HAR, print inferred summary, and exit |
