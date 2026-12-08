@@ -108,7 +108,7 @@ public static partial class PortalMapper
             string pageKey = current.GetLeftPart(UriPartial.Path);
             if (!visitedPages.Add(pageKey)) continue;
             if (!IsSameOrigin(startUri, current)) continue;
-            if (depth > 0 && IsExcludedPath(current.AbsolutePath, options.ExcludePatterns)) continue;
+            if (depth > 0 && IsExcludedPath(current.PathAndQuery, options.ExcludePatterns)) continue;
 
             var resp = await client.SendAsync(
                 new ApiRequest { Method = HttpMethod.Get, Url = current.AbsoluteUri, Headers = baseHeaders },
@@ -122,7 +122,7 @@ public static partial class PortalMapper
                 string? loc = resp.Headers.FirstOrDefault(h => h.Key.Equals("Location", StringComparison.OrdinalIgnoreCase)).Value;
                 if (!string.IsNullOrWhiteSpace(loc) && depth < maxDepth &&
                     TryResolveSameOrigin(startUri, current, loc, out var redirectUri) &&
-                    !IsExcludedPath(redirectUri.AbsolutePath, options.ExcludePatterns))
+                    !IsExcludedPath(redirectUri.PathAndQuery, options.ExcludePatterns))
                 {
                     queue.Enqueue((StripFragment(redirectUri), depth + 1));
                 }
@@ -144,12 +144,18 @@ public static partial class PortalMapper
                 text.Contains("<html", StringComparison.OrdinalIgnoreCase) ||
                 text.Contains("<script", StringComparison.OrdinalIgnoreCase))
             {
-                ExtractFromHtml(startUri, current, text, depth, maxDepth, options.ExcludePatterns, queue, endpoints);
+                try
+                {
+                    ExtractFromHtml(startUri, current, text, depth, maxDepth, options.ExcludePatterns, queue, endpoints);
+                    foreach (Match m in InlineScriptRegex().Matches(text))
+                        ExtractFromScript(startUri, m.Groups[1].Value, endpoints);
+                }
+                catch (RegexMatchTimeoutException) { /* skip pathological HTML/script without aborting crawl */ }
 
-                foreach (Match m in InlineScriptRegex().Matches(text))
-                    ExtractFromScript(startUri, m.Groups[1].Value, endpoints);
-
-                foreach (Match m in ScriptSrcRegex().Matches(text))
+                MatchCollection scriptMatches;
+                try { scriptMatches = ScriptSrcRegex().Matches(text); }
+                catch (RegexMatchTimeoutException) { continue; }
+                foreach (Match m in scriptMatches)
                 {
                     string src = m.Groups[1].Value.Trim();
                     if (!TryResolveSameOrigin(startUri, current, src, out var scriptUri)) continue;
@@ -165,14 +171,16 @@ public static partial class PortalMapper
                         scriptsScanned++;
                         int jsLen = Math.Min(jsResp.Body.Length, maxBodyBytes);
                         string jsText = Encoding.UTF8.GetString(jsResp.Body, 0, jsLen);
-                        ExtractFromScript(startUri, jsText, endpoints);
+                        try { ExtractFromScript(startUri, jsText, endpoints); }
+                        catch (RegexMatchTimeoutException) { }
                     }
                 }
             }
             else if (contentType.Contains("javascript", StringComparison.OrdinalIgnoreCase))
             {
                 scriptsScanned++;
-                ExtractFromScript(startUri, text, endpoints);
+                try { ExtractFromScript(startUri, text, endpoints); }
+                catch (RegexMatchTimeoutException) { }
             }
         }
 
@@ -561,7 +569,7 @@ public static partial class PortalMapper
                 if (href.StartsWith('#') || href.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase) ||
                     href.StartsWith("javascript:", StringComparison.OrdinalIgnoreCase)) continue;
                 if (!TryResolveSameOrigin(startUri, current, href, out var next)) continue;
-                if (IsStaticAsset(next.AbsolutePath) || IsExcludedPath(next.AbsolutePath, excludePatterns)) continue;
+                if (IsStaticAsset(next.AbsolutePath) || IsExcludedPath(next.PathAndQuery, excludePatterns)) continue;
                 queue.Enqueue((StripFragment(next), depth + 1));
             }
         }
@@ -745,19 +753,44 @@ public static partial class PortalMapper
         a.Host.Equals(b.Host, StringComparison.OrdinalIgnoreCase) &&
         a.Port == b.Port;
 
-    private static bool IsExcludedPath(string path, IReadOnlyList<string>? userExcludes)
+    internal static bool IsExcludedPath(string pathAndQuery, IReadOnlyList<string>? userExcludes)
     {
+        string decoded;
+        try { decoded = Uri.UnescapeDataString(pathAndQuery); }
+        catch { decoded = pathAndQuery; }
+
+        int qIdx = decoded.IndexOf('?');
+        string path = qIdx >= 0 ? decoded[..qIdx] : decoded;
+        string query = qIdx >= 0 ? decoded[(qIdx + 1)..] : "";
+
         foreach (string token in DefaultUnsafeGetTokens)
         {
-            if (path.Contains("/" + token, StringComparison.OrdinalIgnoreCase) ||
-                path.EndsWith("/" + token, StringComparison.OrdinalIgnoreCase))
+            if (path.Contains("/" + token, StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (query.Length > 0 && QueryContainsToken(query, token))
                 return true;
         }
         if (userExcludes is not null)
         {
             foreach (string ex in userExcludes)
-                if (!string.IsNullOrWhiteSpace(ex) && path.Contains(ex, StringComparison.OrdinalIgnoreCase))
+                if (!string.IsNullOrWhiteSpace(ex) &&
+                    (pathAndQuery.Contains(ex, StringComparison.OrdinalIgnoreCase) ||
+                     decoded.Contains(ex, StringComparison.OrdinalIgnoreCase)))
                     return true;
+        }
+        return false;
+    }
+
+    private static bool QueryContainsToken(string query, string token)
+    {
+        foreach (string pair in query.Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            int eq = pair.IndexOf('=');
+            string k = (eq >= 0 ? pair[..eq] : pair).Trim();
+            string v = (eq >= 0 ? pair[(eq + 1)..] : "").Trim();
+            if (k.Equals(token, StringComparison.OrdinalIgnoreCase) ||
+                v.Equals(token, StringComparison.OrdinalIgnoreCase))
+                return true;
         }
         return false;
     }

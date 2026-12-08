@@ -298,6 +298,7 @@ public class MoonshotPhaseFourTests
         listener.Prefixes.Add($"http://127.0.0.1:{port}/");
         listener.Start();
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        int unsafeQueryHits = 0;
         var serveTask = Task.Run(async () =>
         {
             try
@@ -306,6 +307,10 @@ public class MoonshotPhaseFourTests
                 {
                     var ctx = await listener.GetContextAsync().WaitAsync(cts.Token);
                     string path = ctx.Request.Url?.AbsolutePath ?? "/";
+                    string pq = ctx.Request.Url?.PathAndQuery ?? path;
+                    if (pq.Contains("action=logout", StringComparison.OrdinalIgnoreCase) ||
+                        pq.Contains("cmd=delete", StringComparison.OrdinalIgnoreCase))
+                        Interlocked.Increment(ref unsafeQueryHits);
                     string ct = "text/html";
                     string body;
                     if (path == "/")
@@ -313,6 +318,8 @@ public class MoonshotPhaseFourTests
                         body = """
                         <html><body>
                           <a href="/dashboard">Dash</a>
+                          <a href="/index.php?action=logout">Logout</a>
+                          <a href="/admin.aspx?cmd=delete&id=5">Delete</a>
                           <a href="https://thirdparty.invalid/secret">External</a>
                           <form action="/api/submit" method="POST"></form>
                           <script src="/app.js"></script>
@@ -405,6 +412,10 @@ public class MoonshotPhaseFourTests
             Assert.False(PortalMapper.TryExtractPath(baseUri, "/\\evil.example/steal", false, out _));
             Assert.False(PortalMapper.TryExtractPath(baseUri, $"http://127.0.0.1:{port + 1}/other-port", false, out _));
             Assert.False(PortalMapper.TryResolveSameOrigin(baseUri, baseUri, "//evil.example/steal", out _));
+            Assert.Equal(0, unsafeQueryHits);
+            Assert.True(PortalMapper.IsExcludedPath("/index.php?action=logout", null));
+            Assert.True(PortalMapper.IsExcludedPath("/admin.aspx?cmd=delete&id=5", null));
+            Assert.True(PortalMapper.IsExcludedPath("/page?mode=danger", new[] { "mode=danger" }));
 
             // Nullable OpenAPI 3.1 schema merge check directly.
             var mergedSchema = PortalMapper.InferSchemaFromSamples(new[]
