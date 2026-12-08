@@ -751,12 +751,13 @@ public sealed class MitmProxy : IAsyncDisposable
             await upstreamStream.WriteAsync(reqBodyMs.GetBuffer().AsMemory(0, (int)reqBodyMs.Length), ct).ConfigureAwait(false);
         await upstreamStream.FlushAsync(ct).ConfigureAwait(false);
 
-        // Read upstream HTTP/1.1 response, skipping any 1xx interim responses (except 101).
+        // Read upstream HTTP/1.1 response, skipping up to 5 interim 1xx responses (except 101).
         string statusLine;
         List<KeyValuePair<string, string>> respHeaders;
         byte[] extraRespBytes;
         int statusCode;
         byte[]? carry = null;
+        int interimCount = 0;
         while (true)
         {
             var respHead = await ReadHttpHeaderBlockAsync(upstreamStream, ct, carry).ConfigureAwait(false);
@@ -771,6 +772,11 @@ public sealed class MitmProxy : IAsyncDisposable
             if (sParts.Length >= 2) int.TryParse(sParts[1], out statusCode);
             if (statusCode is >= 100 and < 200 and not 101)
             {
+                if (++interimCount > 5)
+                {
+                    await WriteSimpleAsync(clientStream, 502, "Bad Gateway", "Too many 1xx interim responses.", ct).ConfigureAwait(false);
+                    return false;
+                }
                 carry = extraRespBytes;
                 continue;
             }
@@ -1076,11 +1082,14 @@ public sealed class MitmProxy : IAsyncDisposable
         await s.FlushAsync(ct).ConfigureAwait(false);
     }
 
-    private bool IsSelfProxyTarget(string host, int port) =>
-        port == Port &&
-        (host.Equals("127.0.0.1", StringComparison.Ordinal) ||
-         host.Equals("localhost", StringComparison.OrdinalIgnoreCase) ||
-         host.Equals("::1", StringComparison.Ordinal));
+    private bool IsSelfProxyTarget(string host, int port)
+    {
+        if (port != Port) return false;
+        if (host.Equals("localhost", StringComparison.OrdinalIgnoreCase)) return true;
+        if (IPAddress.TryParse(host, out var ip))
+            return IPAddress.IsLoopback(ip) || ip.Equals(IPAddress.Any) || ip.Equals(IPAddress.IPv6Any);
+        return false;
+    }
 
     private static string FormatAuthority(string host, int port, int defaultPort)
     {
@@ -1119,7 +1128,15 @@ public sealed class MitmProxy : IAsyncDisposable
         if (includeSecrets) return headers;
         var list = new List<KeyValuePair<string, string>>(headers.Count);
         foreach (var h in headers)
-            list.Add(SecretHeaders.IsSecret(h.Key) ? new(h.Key, "[REDACTED]") : h);
+        {
+            if (SecretHeaders.IsSecret(h.Key))
+                list.Add(new(h.Key, "[REDACTED]"));
+            else if (h.Key.Equals("Location", StringComparison.OrdinalIgnoreCase) ||
+                     h.Key.Equals("Referer", StringComparison.OrdinalIgnoreCase))
+                list.Add(new(h.Key, MarkdownSecrets.RedactUrl(h.Value, includeSecrets: false)));
+            else
+                list.Add(h);
+        }
         return list;
     }
 
