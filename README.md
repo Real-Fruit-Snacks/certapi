@@ -23,7 +23,7 @@ Offline, copy the two exes (and `msquic.dll`, for `--http3`) across: they need n
 
 Some internal endpoints don't take a password. They ask the browser to choose a certificate and complete a mutual-TLS handshake, and most API clients want that certificate and its private key as files on disk, which enterprise and smart-card certificates deliberately don't allow. certapi picks the certificate from your Windows certificate store — the Personal store, `CurrentUser\My`, or the machine's `LocalMachine\My` — and lets Windows sign the handshake, so the key never leaves the store and never has to be exportable. A `.pfx` or `.pem` file works too. With no certificate selected it is an ordinary HTTP client. I wrote it for my own internal APIs; it assumes Windows 10/11 and nothing else.
 
-Site: [real-fruit-snacks.github.io/certapi](https://real-fruit-snacks.github.io/certapi/) · Handbook: [`wiki/`](wiki/README.md) · [Changelog](CHANGELOG.md)
+Site: [real-fruit-snacks.github.io/certapi](https://real-fruit-snacks.github.io/certapi/) · Handbook: [`wiki/`](wiki/README.md) · [Changelog](CHANGELOG.md) · [Issues](https://github.com/Real-Fruit-Snacks/certapi/issues)
 
 ## What it prints
 
@@ -62,7 +62,15 @@ Two front ends over one engine (`ApiTester.Core`). The desktop app covers everyt
 | `certapi doctor <url>` | Connects stage by stage and names the stage that broke, with the CAs the server accepts |
 | `certapi cors <url> --origin <o>` | Would a browser on that origin allow this request? Preflight, redirects, cookies, CORP/Timing-Allow-Origin, rules and verdict; `--audit` grades a loose policy (WebSockets too), `--diff` compares two endpoints, `--from-har` / `--from-openapi` check a whole page or spec, `--suggest` prints the server fix |
 | `certapi tls <host[:port]>` | Handshakes with any TLS service (STARTTLS too) and shows the chain and which CAs it asks a client certificate from |
-| `certapi serve` | Local mTLS gateway for apps that can't do client certificates, in front of one site or many: named sites, a certificate and settings per site, one origin each with `--vhost`, `--browser` for SSO flows, a whole gateway in a profile |
+| `certapi serve` | Local mTLS gateway for apps that can't do client certificates, in front of one site or many: named sites, a certificate and settings per site, one origin each with `--vhost`, `--browser` for SSO flows, and native HTTP/2 + gRPC trailer preservation via `--h2-listener` |
+| `certapi daemon` | Background warm mTLS connection & certificate daemon over Windows named pipes for fast repeated CLI invocations |
+| `certapi pki` | Zero-dependency local enterprise PKI lab: Root CA → Intermediate CA → Leaf issuance, instant RFC 5280 CRL revocation, live signed RFC 6960 OCSP responder, RFC 7030 PKCS#7 EST `cacerts`, and ACME endpoints |
+| `certapi audit <url>` | Active & passive API/mTLS security scanner (TLS downgrade, expiry, HSTS, TRACE, CORS reflection, JWT forgery, BOLA/IDOR identity swap) outputting human reports, JSON, and GitHub **SARIF 2.1.0** |
+| `certapi tui [<url>]` | Full-screen interactive VT100 terminal workbench (Cyclorama Dawn ANSI) with split composer, Pretty/Raw/Headers/Diagnostics tabs, and `Ctrl+K` fuzzy cert/collection picker |
+| `certapi guard <url>` | Continuous mTLS & API posture monitor exposing Prometheus 0.0.4 `/metrics`, `/health`, and webhook alerts on availability, HDR latency SLO, or certificate expiry breaches |
+| `certapi twin` | Stateful offline digital twin synthesized from OpenAPI 3.x and/or HAR 1.2 recordings with inferred CRUD stores, schema synthesis, latency replay, and deterministic chaos faults |
+| `certapi mitm` | Transparent explicit HTTP/HTTPS `CONNECT` mTLS interceptor with dynamic per-host leaf certs, live TLS CA-hint client-cert matching, optional reversible WinINET system proxy toggle, and HAR/OpenAPI/collection export |
+| `certapi map <url>` | Autonomous legacy-portal reverse engineer crawling same-origin HTML/JS (`fetch`, `axios`, XHR, GraphQL, WebSocket, SignalR) into OpenAPI 3.1 specs, runnable `certapi` collections, and Obsidian Markdown docs |
 | `certapi mock` | Standing test server over HTTP, HTTPS or mTLS, or a replay of a captured HAR; `--cors` gives it a real CORS policy, per route if you like, or a deliberately broken one |
 | `certapi grpc list\|call` | gRPC behind mutual TLS, via server reflection or `--protoset`; gRPC-Web with `--grpc-web` |
 | `certapi token` | OAuth 2.0 client-credentials, password, refresh, device code, auth-code + PKCE; the certificate as the client credential (`private_key_jwt`, `tls_client_auth`) |
@@ -71,11 +79,11 @@ Two front ends over one engine (`ApiTester.Core`). The desktop app covers everyt
 | `certapi browse <url>` | Renders a certificate-protected page in WebView2: screenshot, PDF, DOM, a script's result |
 | `certapi crawl <url>` | Walks a site's links with the certificate: broken links, or an offline mirror |
 | `certapi fuzz <url>` | Probes a wordlist to map an undocumented API |
-| `certapi bench <url>` | p50/p90/p99 latency over a pooled connection; retries forced off |
+| `certapi bench <url>` | Fixed-memory `HdrHistogram` p50/p90/p99 latency over pooled connections, plus a zero-allocation `--raw-engine` HTTP/1.1 mode |
 | `certapi import` / `certapi export` | cURL, Postman, Insomnia, Bruno, OpenAPI, WSDL, `.http`, HAR, workspaces, code snippets (`export code`), markdown notes |
 | `certapi mcp` | Model Context Protocol server for an AI agent, behind a host allowlist |
 
-Also: `certs`, `trust`, `proxy`, `connections`, `config`, `selftest`, and `completion` for PowerShell, Bash and Zsh tab completion. `certapi <command> --help` lists every flag, curl habits (`-k`, `-i`, `-u`, `send -d @file`, …) work, and a mistyped flag names the one you meant; the [CLI reference](wiki/21-CLI-Reference.md) has them on one page.
+Also: `certs` (including `--providers` for Windows Store CNG/CAPI, PKCS#11 / YubiKey / OpenSC / SoftHSM2, macOS Keychain, and TPM 2.0 probing), `trust`, `proxy`, `connections`, `config`, `selftest`, and `completion` for PowerShell, Bash and Zsh tab completion. Multi-call aliases (`certapi-mitm`, `certapi-daemon`, `certapi-serve`, `certapi-pki`, `certapi-tui`, …) dispatch directly through one 18 MB Native AOT binary with zero duplicate runtime footprint. `certapi <command> --help` lists every flag, curl habits (`-k`, `-i`, `-u`, `send -d @file`, …) work, and a mistyped flag names the one you meant; the [CLI reference](wiki/21-CLI-Reference.md) has them on one page.
 
 ```powershell
 certapi send https://internal.corp/api/orders --cert "CN=matt"
@@ -83,9 +91,16 @@ certapi send https://internal.corp/auth --capture token=access_token --workspace
 certapi run "internal api" --env Prod --json
 certapi doctor https://internal.corp/api/orders --cert "CN=matt"
 certapi serve https://internal.corp --port 8819 --cert "CN=matt" --browser
-certapi serve --port 8819 --cert "CN=matt" --upstream api=https://api.corp --upstream hr=https://hr.corp --check
-certapi serve --port 8819 --cert "CN=matt" --allow "*.corp" --proxy http://proxy.corp:8080 --ca-file corp-root.pem
-certapi serve --profile corp
+certapi serve https://grpc.internal.corp --port 8820 --cert "CN=matt" --tls --h2-listener
+certapi pki init --dir ./pki; certapi pki issue --dir ./pki --cn api.local --client-auth
+certapi audit https://api.internal.corp/me --cert "CN=matt" --probe-jwt --sarif report.sarif --fail-on high
+certapi mitm --port 8888 --export-ca mitm-ca.pem --host "*.corp.local" --export-har session.har
+certapi map https://portal.internal.corp/ --cert "CN=matt" --openapi api.json --collection suite.json --docs map.md
+certapi guard https://api.internal.corp/health --listen-port 9108 --slo-ms 250
+certapi twin --openapi api.json --har session.har --port 8899 --chaos-rate 0.05
+certapi tui https://api.internal.corp/health --cert "CN=matt"
+certapi bench https://api.internal.corp/health -n 5000 -c 32 --raw-engine --histogram
+certapi certs --providers
 certapi --version
 ```
 
@@ -103,7 +118,7 @@ Body goes to stdout, diagnostics to stderr. Exit codes: 0 success · 1 failure �
 - The Rendered view and `certapi browse` need the Edge WebView2 runtime. Windows 10 and 11 ship it; without it that one tab (or command) says so and everything else works.
 - `grpc --grpc-web` carries unary and server-streaming calls only (gRPC-Web cannot stream requests) and needs `--protoset`.
 - `certapi mqtt` does QoS 0 and 1, not 2; `certapi signalr` speaks the JSON hub protocol over WebSockets only.
-- `certapi serve` does not proxy gRPC.
+- `serve --h2-listener` proxies HTTP/2 and gRPC (with trailer preservation) directly on loopback without HTTP.sys; browser/CORS/vhost/record rewriting applies to the HTTP/1.1 listener.
 - `--protoset` needs a descriptor set you already have. certapi does not compile `.proto` files.
 - `--http3` is Windows 11 / Server 2022 and direct connections only, and needs the release's `msquic.dll` beside the exe (`certapi update` and Scoop install it).
 - Through a proxy, the TLS version, cipher and certificate-presented details are not visible. `--no-proxy` brings them back.
@@ -124,9 +139,9 @@ Nothing is required. Optional:
 - Certificates: `--cert` by subject or thumbprint, narrowed by `--cert-issuer`/`--cert-serial`; `--cert-file` for PEM/PFX (it says which intermediates the store lacks); `--cert-pin` or `CERTAPI_CERT_PIN` for a smart card or HSM in a headless job.
 - Gateway: `serve` fronts named sites (`--upstream api=https://api.corp` is at `/api/`), sites with their own certificate, trust, Windows auth and headers (`--routes <file>` or a profile's `serve.sites`), one origin per site (`--vhost`: `api.gw.localhost`), and any allowed host (`--allow`). It prints a table of what it built at start, and `--check` prints it without starting. It completes multi-step logins (`--browser`, `--cookie-jar [<file>]`, `--auto-token`, `--windows-auth`) and can be shared on a LAN (`--listen` + `--token`). List-valued flags (`--upstream`, `--allow`, `--routes`, `--noproxy`, `-H`, …) repeat and add up.
 - `{{env:NAME}}` in a request reads the process environment, so a CI credential is never stored.
-- State lives in `%APPDATA%\CertApiTester\state.json`. Secrets in it (tokens, cookies, passwords, secret variables, stored bodies) are DPAPI-encrypted for the Windows user. `certapi export workspace` strips them by default.
+- State lives in `%APPDATA%\CertApiTester\state.json` with crash-safe WAL/NDJSON history journaling. Secrets in it (tokens, cookies, passwords, secret variables, stored bodies) are DPAPI-encrypted for the Windows user. `certapi export workspace` strips them by default.
 
-Build from source: `dotnet build` · `dotnet test --filter "Category!=StoreRoundTrip"` · `dotnet publish src/ApiTester.Cli -c Release -r win-x64 --self-contained -o publish`. Windows only; the app is WPF.
+Build from source: `dotnet build -c Release -warnaserror` · `dotnet test -c Release --filter "Category!=StoreRoundTrip"` · `dotnet publish src/ApiTester.Cli -c Release -r win-x64 -p:CertapiAot=true -o publish` (Native AOT, ~18 MB) or `.\scripts\package-release.ps1` (AOT + R2R + Desktop + `.cmd` multi-call shims + `SHA256SUMS.txt` + Scoop manifest). Windows only; the desktop app is WPF (see `certapi tui` for a zero-WPF terminal workbench).
 
 ## License
 

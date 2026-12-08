@@ -6,6 +6,38 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **Native AOT CLI & Multi-Call Packaging**:
+  - `ApiTester.Cli` compiles cleanly to a single ~18 MB Native AOT `certapi.exe` (`-p:CertapiAot=true`) with zero trim/AOT warnings, alongside trimmed ReadyToRun publishing (`~46 MB`).
+  - Multi-call binary dispatch (`certapi-mitm`, `certapi-daemon`, `certapi-serve`, `certapi-pki`, `certapi-tui`, `certapi-guard`, `certapi-twin`, `certapi-audit`, `certapi-map`, `certapi-bench`, `certapi-mock`, `certapi-grpc`) and unified release packager (`scripts/package-release.ps1`) emitting ZIP-safe `.cmd` shims, `SHA256SUMS.txt`, and `certapi.scoop.json`.
+- **High-Throughput Benchmarking & Warm Background Daemon**:
+  - Fixed-memory `HdrHistogram` (~32 KB regardless of sample count) replacing unbounded latency lists in `certapi bench`, plus a zero-allocation pooled raw HTTP/1.1 socket engine (`bench --raw-engine`).
+  - `certapi daemon` (`start | status | stop | ping | send`) keeping warm mTLS connections and Windows certificate lookups hot across invocations over user-scoped ACL'd named pipes.
+  - Crash-safe WAL/NDJSON history journal (`StateJournal`) and streaming `Utf8JsonReader` / zero-copy `IBufferWriter<byte>` pipelines across JSON, SSE, WebSocket, and gRPC framing.
+- **HTTP/2 + gRPC Gateway (`serve --h2-listener`)**:
+  - Native ALPN `h2`/`http/1.1` and `h2c` loopback gateway listener with RFC 9113 connection & stream flow control, `HEADERS`/`CONTINUATION` splitting, HPACK encoding/decoding, DNS-rebinding `Host`/`:authority` enforcement, idle connection reaping, and end-to-end `grpc-status`/`grpc-message` trailer preservation.
+- **Local Enterprise PKI Lab (`certapi pki`)**:
+  - One-command `pki init | issue | revoke | list | serve` lab generating Root CA → Intermediate CA → Leaf chains with escaped X.500 DNs, encrypted PKCS#8 keys (`--password`), Root + Issuing CRLs (`/root-crl.der`, `/crl.der`, `/crl.pem`), live signed RFC 6960 OCSP responder (`/ocsp`) compatible with Windows `X509Chain` online revocation, RFC 7030 PKCS#7 EST `/.well-known/est/cacerts`, and minimal RFC 8555 ACME endpoints.
+- **API & mTLS Security Auditor (`certapi audit`)**:
+  - Active and passive checks for plaintext HTTP, TLS 1.0/1.1 downgrade, certificate expiry, missing HSTS / `X-Content-Type-Options`, unauthenticated mTLS bypass, HTTP `TRACE`, CORS reflection (canary-verified), JWT `alg=none`/signature stripping/expiry, and BOLA/IDOR identity-swap diffs (`--swap-token`, `--swap-cert`), exporting GitHub Code Scanning **SARIF 2.1.0** (`--sarif`) with credential redaction.
+- **Terminal Workbench (`certapi tui`)**:
+  - Zero-dependency VT100/ANSI full-screen workbench styled in Cyclorama Dawn with double-buffered cell-diff rendering, split request composer, Pretty/Raw/Headers/Diagnostics response tabs, scrollable `Ctrl+K` fuzzy certificate and collection picker, and `--once` non-TTY snapshots.
+- **Continuous Posture Guard (`certapi guard`)**:
+  - Continuous endpoint health, HDR latency SLO, and TLS certificate expiry monitor exposing strict Prometheus 0.0.4 `/metrics`, JSON `/health`, and state-transition webhook alerts (`--webhook`).
+- **Stateful Offline Digital Twin (`certapi twin`)**:
+  - Synthesizes an in-memory stateful CRUD mock server from OpenAPI 3.0/3.1 / Swagger 2.0 JSON and/or HAR 1.2 recordings with `$ref` and OpenAPI 3.1 nullable schema synthesis, static/HAR precedence, HAR latency replay (`--replay-latency`), and deterministic chaos faults (`--chaos-rate`, `--chaos-status`, `--seed`).
+- **Transparent mTLS Interceptor (`certapi mitm`)**:
+  - Explicit loopback HTTP/HTTPS `CONNECT` proxy with dynamic per-host leaf certificate minting (sending full Root → Intermediate → Leaf chains in `--ca-dir` mode + `--export-ca`), live TLS `CertificateRequest` CA-hint client-certificate auto-matching, wildcard `--host` passthrough tunneling, strict HTTP/1.1 framing, secret-redacted capture, reversible per-user WinINET system proxy toggle (`--system-proxy`), and HAR 1.2 / OpenAPI 3.1 / `AppState` collection export.
+- **Autonomous Legacy-Portal Reverse Engineer (`certapi map`)**:
+  - Crawls authenticated portals strictly within their same-origin boundary (blocking off-origin redirects, protocol-relative URLs, and unsafe GET/logout/delete links + `--exclude`), extracts REST/GraphQL/WebSocket/SignalR endpoints from HTML and JS bundles, infers OpenAPI 3.1 JSON Schemas via read-only GET probing, and writes OpenAPI 3.1 specs, runnable `AppState` collections, and Obsidian/Markdown docs with Mermaid diagrams.
+- **Cross-Platform Hardware PKI Registry (`certs --providers`)**:
+  - `ICertificateProvider` abstraction and `CertificateProviderRegistry` probing Windows Certificate Store (CNG/CAPI/smart cards), PKCS#11 modules (YubiKey PIV, OpenSC, SoftHSM2), macOS Keychain, and hardware TPM 2.0 readiness.
+
+### Changed
+- Optimized WPF desktop cold startup with skeleton-first window rendering, deferred non-critical initialization, virtualized response viewing, and `UseNls` globalization trimming.
+- Updated `CompletionCommand.TakesValue` so command-local boolean flags (such as `pki issue --client-auth`) take precedence over cross-command choice tables.
+- Updated `README.md`, `wiki/21-CLI-Reference.md`, and the GitHub Pages site (`docs/`) to cover all new commands, flags, and Cyclorama Dawn dark-default / light-opt-in theming.
+
 ## [1.103.1] - 2026-11-22
 
 ### Changed
