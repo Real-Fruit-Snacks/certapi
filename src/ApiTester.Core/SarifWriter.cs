@@ -7,8 +7,9 @@ namespace ApiTester.Core;
 /// <see cref="SecurityAuditReport"/> results, compatible with GitHub Code Scanning and Azure DevOps.</summary>
 public static class SarifWriter
 {
-    public static string Write(SecurityAuditReport report, string toolVersion = "1.104.0")
+    public static string Write(SecurityAuditReport report, string? toolVersion = null)
     {
+        toolVersion ??= typeof(SarifWriter).Assembly.GetName().Version?.ToString(3) ?? "1.0.0";
         using var ms = new MemoryStream();
         using (var w = new Utf8JsonWriter(ms, new JsonWriterOptions { Indented = true }))
         {
@@ -60,7 +61,7 @@ public static class SarifWriter
                 w.WriteStartObject();
                 w.WriteStartObject("physicalLocation");
                 w.WriteStartObject("artifactLocation");
-                w.WriteString("uri", f.TargetUrl);
+                w.WriteString("uri", RedactTargetUri(f.TargetUrl));
                 w.WriteEndObject();
                 w.WriteEndObject();
                 w.WriteEndObject();
@@ -74,6 +75,13 @@ public static class SarifWriter
             w.WriteEndObject();
         }
         return Encoding.UTF8.GetString(ms.ToArray());
+    }
+
+    private static string RedactTargetUri(string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var u)) return url;
+        var b = new UriBuilder(u) { UserName = "", Password = "", Query = "", Fragment = "" };
+        return b.Uri.AbsoluteUri;
     }
 
     private static string SarifLevel(AuditSeverity s) => s switch

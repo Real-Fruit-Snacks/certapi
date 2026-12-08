@@ -218,7 +218,13 @@ public class MoonshotPhaseThreeTests
             Assert.Contains("newNonce", await http.GetStringAsync($"{pkiServer.BaseUrl}/directory"));
             using var nonceResp = await http.SendAsync(new HttpRequestMessage(HttpMethod.Head, $"{pkiServer.BaseUrl}/acme/new-nonce"));
             Assert.True(nonceResp.Headers.Contains("Replay-Nonce"));
-            Assert.Contains("BEGIN CERTIFICATE", await http.GetStringAsync($"{pkiServer.BaseUrl}/.well-known/est/cacerts"));
+            Assert.Contains("no-store", nonceResp.Headers.CacheControl?.ToString() ?? "", StringComparison.OrdinalIgnoreCase);
+            using var estResp = await http.GetAsync($"{pkiServer.BaseUrl}/.well-known/est/cacerts");
+            Assert.Equal(HttpStatusCode.OK, estResp.StatusCode);
+            Assert.Contains("pkcs7-mime", estResp.Content.Headers.ContentType?.MediaType ?? "", StringComparison.OrdinalIgnoreCase);
+            string estB64 = (await estResp.Content.ReadAsStringAsync()).Trim();
+            Assert.DoesNotContain("BEGIN CERTIFICATE", estB64);
+            Assert.True(Convert.FromBase64String(estB64).Length > 64);
 
             // OCSP check before revocation -> good ([0] tag in SingleResponse)
             using var leafCert = X509CertificateLoader.LoadCertificateFromFile(pemPath);
@@ -524,7 +530,457 @@ public class MoonshotPhaseThreeTests
         finally { File.Delete(specFile); }
     }
 
+    // ---- Phase 3 Hardening & Adversarial Regression Tests ----
+
+    [Fact]
+    public async Task Http2GatewayServer_handles_large_body_flow_control_large_headers_and_rejects_rebinding_and_bad_h11()
+    {
+        // Upstream HTTP/1.1 server returning a 200 KiB body (exceeds default 65535 H2 flow window)
+        // and >18 KiB of response headers (exceeds 16384 MAX_FRAME_SIZE -> triggers CONTINUATION).
+        using var upListener = new HttpListener();
+        int upPort = FreePort();
+        upListener.Prefixes.Add($"http://127.0.0.1:{upPort}/");
+        upListener.Start();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        byte[] bigBody = new byte[200 * 1024];
+        for (int i = 0; i < bigBody.Length; i++) bigBody[i] = (byte)('A' + (i % 26));
+
+        var upTask = Task.Run(async () =>
+        {
+            try
+            {
+                while (!cts.IsCancellationRequested)
+                {
+                    var ctx = await upListener.GetContextAsync().WaitAsync(cts.Token);
+                    if (ctx.Request.RawUrl == "/big-headers")
+                    {
+                        for (int h = 0; h < 20; h++)
+                            ctx.Response.Headers.Add($"X-Pad-{h:D2}", new string('z', 1024));
+                        byte[] small = "hdrs-ok"u8.ToArray();
+                        ctx.Response.ContentLength64 = small.Length;
+                        await ctx.Response.OutputStream.WriteAsync(small, cts.Token);
+                    }
+                    else
+                    {
+                        ctx.Response.ContentLength64 = bigBody.Length;
+                        await ctx.Response.OutputStream.WriteAsync(bigBody, cts.Token);
+                    }
+                    ctx.Response.Close();
+                }
+            }
+            catch { }
+        });
+
+        try
+        {
+            var routes = new GatewayRoutes(new[] { new GatewayRoute("/", new Uri($"http://127.0.0.1:{upPort}")) });
+            using var gateway = new MtlsGateway(routes, null, ignoreServerCertificateErrors: false, timeout: TimeSpan.FromSeconds(15));
+            await using var h2Server = new Http2GatewayServer(gateway, port: 0, serverCertificate: null);
+            h2Server.Start();
+
+            using var http = new HttpClient();
+
+            // 1. 200 KiB body over h2c exercises RFC 9113 outbound flow control + WINDOW_UPDATE.
+            using var bigReq = new HttpRequestMessage(HttpMethod.Get, $"{h2Server.BaseUrl}/big-body")
+            {
+                Version = HttpVersion.Version20,
+                VersionPolicy = HttpVersionPolicy.RequestVersionExact
+            };
+            using var bigResp = await http.SendAsync(bigReq);
+            Assert.Equal(HttpStatusCode.OK, bigResp.StatusCode);
+            byte[] got = await bigResp.Content.ReadAsByteArrayAsync();
+            Assert.Equal(bigBody, got);
+
+            // 2. >18 KiB response headers exercises HEADERS + CONTINUATION framing.
+            using var hdrReq = new HttpRequestMessage(HttpMethod.Get, $"{h2Server.BaseUrl}/big-headers")
+            {
+                Version = HttpVersion.Version20,
+                VersionPolicy = HttpVersionPolicy.RequestVersionExact
+            };
+            using var hdrResp = await http.SendAsync(hdrReq);
+            Assert.Equal(HttpStatusCode.OK, hdrResp.StatusCode);
+            Assert.Equal("hdrs-ok", await hdrResp.Content.ReadAsStringAsync());
+            Assert.Equal(1024, hdrResp.Headers.GetValues("X-Pad-19").Single().Length);
+
+            // 3. DNS rebinding Host header over HTTP/1.1 -> 421 Misdirected Request.
+            string rebindResp = await SendRawHttp11Async(h2Server.Port, "GET /big-headers HTTP/1.1\r\nHost: attacker.example\r\nConnection: close\r\n\r\n");
+            Assert.StartsWith("HTTP/1.1 421", rebindResp, StringComparison.Ordinal);
+
+            // 4. Negative Content-Length -> 400; chunked request body -> 501.
+            string negLenResp = await SendRawHttp11Async(h2Server.Port, $"POST /big-headers HTTP/1.1\r\nHost: 127.0.0.1:{h2Server.Port}\r\nContent-Length: -5\r\nConnection: close\r\n\r\n");
+            Assert.StartsWith("HTTP/1.1 400", negLenResp, StringComparison.Ordinal);
+
+            string chunkedResp = await SendRawHttp11Async(h2Server.Port, $"POST /big-headers HTTP/1.1\r\nHost: 127.0.0.1:{h2Server.Port}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n0\r\n\r\n");
+            Assert.StartsWith("HTTP/1.1 501", chunkedResp, StringComparison.Ordinal);
+
+            // 5. Raw H2 adversarial frames: HPACK table size update > 4096 -> GOAWAY COMPRESSION_ERROR (9).
+            uint goawayErr = await SendH2AndReadGoAwayErrorAsync(h2Server.Port, async (s, token) =>
+            {
+                // Dynamic table size update to 4097 (prefix 001 + 31, followed by 4097 - 31 = 4066 -> 0xE2 0x1F)
+                byte[] badHpack = new byte[] { 0x3F, 0xE2, 0x1F };
+                await WriteH2FrameAsync(s, 0x01, 0x05, 1, badHpack, token);
+            });
+            Assert.Equal(9u, goawayErr);
+
+            // 6. ServeCommand rejects incompatible flags with --h2-listener.
+            var badServe = RunCli(null, "serve", "https://example.com", "--h2-listener", "--replay", "fake.json");
+            Assert.Equal(ExitCodes.Usage, badServe.Code);
+        }
+        finally
+        {
+            cts.Cancel();
+            upListener.Stop();
+            await upTask;
+        }
+    }
+
+    [Fact]
+    public async Task LocalPki_enforces_force_escaped_dn_encrypted_key_online_chain_revocation_and_acme_validation()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "certapi-pki2-" + Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            // --client-auth is boolean on pki issue, so --help after it must show help (exit 0).
+            var helpRes = RunCli(null, "pki", "issue", "--client-auth", "--help");
+            Assert.Equal(ExitCodes.Ok, helpRes.Code);
+            Assert.Contains("certapi pki", helpRes.Out);
+
+            // Bind LocalPkiServer to a free port after init so CDP/AIA URLs match the live listener.
+            int pkiPort = FreePort();
+            string baseUrl = $"http://127.0.0.1:{pkiPort}";
+            var init1 = RunCli(null, "pki", "init", "--dir", dir, "--url", baseUrl);
+            Assert.Equal(ExitCodes.Ok, init1.Code);
+
+            // Second init without --force refuses to overwrite.
+            var initNoForce = RunCli(null, "pki", "init", "--dir", dir, "--url", baseUrl);
+            Assert.Equal(ExitCodes.Data, initNoForce.Code);
+
+            // Second init with --force succeeds.
+            var initForce = RunCli(null, "pki", "init", "--dir", dir, "--url", baseUrl, "--force");
+            Assert.Equal(ExitCodes.Ok, initForce.Code);
+
+            // CN with comma must be escaped by X500DistinguishedNameBuilder (no separate O= RDN injection),
+            // and --password must emit PKCS#8 encrypted private key PEM.
+            var issueRes = RunCli(null, "pki", "issue", "--dir", dir,
+                "--cn", "api.local, O=InjectedOrg",
+                "--san", "localhost",
+                "--password", "test-pass-123",
+                "--json");
+            Assert.Equal(ExitCodes.Ok, issueRes.Code);
+            using var issued = JsonDocument.Parse(issueRes.Out);
+            string pemPath = issued.RootElement.GetProperty("pemPath").GetString()!;
+            string keyPath = issued.RootElement.GetProperty("keyPath").GetString()!;
+
+            string keyText = await File.ReadAllTextAsync(keyPath);
+            Assert.Contains("BEGIN ENCRYPTED PRIVATE KEY", keyText);
+
+            using var rootCert = X509CertificateLoader.LoadCertificateFromFile(Path.Combine(dir, "root.pem"));
+            using var intCert = X509CertificateLoader.LoadCertificateFromFile(Path.Combine(dir, "intermediate.pem"));
+            using var leafCert = X509CertificateLoader.LoadCertificateFromFile(pemPath);
+            Assert.DoesNotContain("O=InjectedOrg", leafCert.Subject.Replace("api.local, O=InjectedOrg", "", StringComparison.Ordinal));
+            Assert.Equal("api.local, O=InjectedOrg", leafCert.GetNameInfo(X509NameType.SimpleName, false));
+
+            // Issue a second leaf and revoke it before Windows Cryptnet caches /crl.der, then verify
+            // real Windows X509Chain online revocation (Root CRL + Intermediate CRL + OCSP) accepts
+            // the active leaf and rejects the revoked leaf with X509ChainStatusFlags.Revoked.
+            var revIssueRes = RunCli(null, "pki", "issue", "--dir", dir, "--cn", "revoked.local", "--san", "localhost", "--json");
+            Assert.Equal(ExitCodes.Ok, revIssueRes.Code);
+            using var revIssuedDoc = JsonDocument.Parse(revIssueRes.Out);
+            string revSerial = revIssuedDoc.RootElement.GetProperty("serialHex").GetString()!;
+            string revPemPath = revIssuedDoc.RootElement.GetProperty("pemPath").GetString()!;
+            Assert.Equal(ExitCodes.Ok, RunCli(null, "pki", "revoke", revSerial, "--dir", dir, "--reason", "key-compromise").Code);
+            using var revokedLeafCert = X509CertificateLoader.LoadCertificateFromFile(revPemPath);
+
+            // Start LocalPkiServer and verify real X509Chain online revocation (both root-crl.der & crl.der / OCSP).
+            await using var pkiServer = new LocalPkiServer(dir, port: pkiPort);
+            pkiServer.Start();
+            using var http = new HttpClient();
+
+            // ACME new-account/new-order return 201 and malformed GET /ocsp returns 400.
+            using var accResp = await http.PostAsync($"{pkiServer.BaseUrl}/acme/new-account", new StringContent("{}", Encoding.UTF8, "application/jose+json"));
+            Assert.Equal(HttpStatusCode.Created, accResp.StatusCode);
+            using var ordResp = await http.PostAsync($"{pkiServer.BaseUrl}/acme/new-order", new StringContent("{}", Encoding.UTF8, "application/jose+json"));
+            Assert.Equal(HttpStatusCode.Created, ordResp.StatusCode);
+            using var badOcsp = await http.GetAsync($"{pkiServer.BaseUrl}/ocsp/!!!invalid!!!");
+            Assert.Equal(HttpStatusCode.BadRequest, badOcsp.StatusCode);
+
+            using (var chain = new X509Chain())
+            {
+                chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
+                chain.ChainPolicy.CustomTrustStore.Add(rootCert);
+                chain.ChainPolicy.ExtraStore.Add(intCert);
+                chain.ChainPolicy.RevocationMode = X509RevocationMode.Online;
+                chain.ChainPolicy.RevocationFlag = X509RevocationFlag.EntireChain;
+                chain.ChainPolicy.UrlRetrievalTimeout = TimeSpan.FromSeconds(5);
+                Assert.True(chain.Build(leafCert), string.Join("; ", chain.ChainStatus.Select(s => $"{s.Status}:{s.StatusInformation}")));
+            }
+
+            using (var revChain = new X509Chain())
+            {
+                revChain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
+                revChain.ChainPolicy.CustomTrustStore.Add(rootCert);
+                revChain.ChainPolicy.ExtraStore.Add(intCert);
+                revChain.ChainPolicy.RevocationMode = X509RevocationMode.Online;
+                revChain.ChainPolicy.RevocationFlag = X509RevocationFlag.EntireChain;
+                revChain.ChainPolicy.UrlRetrievalTimeout = TimeSpan.FromSeconds(5);
+                Assert.False(revChain.Build(revokedLeafCert));
+                Assert.Contains(revChain.ChainStatus, s => s.Status == X509ChainStatusFlags.Revoked);
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task SecurityAudit_validates_flags_redacts_sarif_handles_float_exp_and_static_cors_allowlist()
+    {
+        // CLI validation checks: invalid --fail-on numeric string and unmatched --cert must return ExitCodes.Usage.
+        Assert.Equal(ExitCodes.Usage, RunCli(null, "audit", "http://127.0.0.1:1/x", "--fail-on", "9").Code);
+        Assert.Equal(ExitCodes.Usage, RunCli(null, "audit", "http://127.0.0.1:1/x", "--cert", "0000000000000000000000000000000000000000").Code);
+
+        // Server that allowlists ONLY https://trusted.example (must NOT trigger CERTAPI-CORS-002 reflection false positive).
+        using var listener = new HttpListener();
+        int port = FreePort();
+        listener.Prefixes.Add($"http://127.0.0.1:{port}/");
+        listener.Start();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var serveTask = Task.Run(async () =>
+        {
+            try
+            {
+                while (!cts.IsCancellationRequested)
+                {
+                    var ctx = await listener.GetContextAsync().WaitAsync(cts.Token);
+                    if (string.Equals(ctx.Request.Headers["Origin"], "https://trusted.example", StringComparison.OrdinalIgnoreCase))
+                    {
+                        ctx.Response.Headers["Access-Control-Allow-Origin"] = "https://trusted.example";
+                        ctx.Response.Headers["Access-Control-Allow-Credentials"] = "true";
+                    }
+                    byte[] body = "{\"ok\":true}"u8.ToArray();
+                    ctx.Response.ContentType = "application/json";
+                    ctx.Response.ContentLength64 = body.Length;
+                    await ctx.Response.OutputStream.WriteAsync(body, cts.Token);
+                    ctx.Response.Close();
+                }
+            }
+            catch { }
+        });
+
+        try
+        {
+            // Expired float exp (1700000000.25) must still trigger CERTAPI-JWT-003.
+            string floatExpJwt = Convert.ToBase64String("{\"alg\":\"HS256\",\"typ\":\"JWT\"}"u8).TrimEnd('=') + "." +
+                                 Convert.ToBase64String("{\"sub\":\"alice\",\"exp\":1700000000.25}"u8).TrimEnd('=') + ".sig";
+
+            using var client = new ApiClient();
+            var report = await SecurityAudit.RunAsync(
+                client,
+                new ApiRequest { Method = HttpMethod.Get, Url = $"http://127.0.0.1:{port}/me?api_key=SUPERSECRET" },
+                null,
+                new TransportOptions(),
+                new SecurityAuditOptions(Origin: "https://trusted.example", BearerToken: floatExpJwt, ProbeLegacyTls: false));
+
+            Assert.DoesNotContain(report.Findings, f => f.RuleId == "CERTAPI-CORS-002");
+            Assert.Contains(report.Findings, f => f.RuleId == "CERTAPI-JWT-003");
+
+            string sarif = SarifWriter.Write(report);
+            Assert.DoesNotContain("SUPERSECRET", sarif);
+            Assert.DoesNotContain("api_key", sarif);
+        }
+        finally
+        {
+            cts.Cancel();
+            listener.Stop();
+            await serveTask;
+        }
+    }
+
+    [Fact]
+    public void TuiWorkbench_scrolls_long_picker_and_restores_full_saved_request_metadata()
+    {
+        var buf = new TuiBuffer(90, 24);
+        var wb = new TuiWorkbench();
+        for (int i = 0; i < 15; i++)
+        {
+            string label = $"Item-{i:D2}";
+            wb.PickerItems.Add(("req", label, $"https://api.example.com/v1/item/{i}"));
+            wb.SavedRequests[label] = new RequestModel
+            {
+                Method = "POST",
+                BaseUrl = "https://api.example.com",
+                Path = $"/v1/item/{i}",
+                Body = $"{{\"n\":{i}}}",
+                ContentType = "application/json",
+                Headers = { new HeaderRow { Name = "X-Api-Key", Value = "v1", Enabled = true } }
+            };
+        }
+
+        // Open picker and move down to Item-14 (beyond the visible 10-row window).
+        wb.HandleKey(new ConsoleKeyInfo('\0', ConsoleKey.K, false, false, true), out _);
+        for (int i = 0; i < 14; i++)
+            wb.HandleKey(new ConsoleKeyInfo('\0', ConsoleKey.DownArrow, false, false, false), out _);
+        wb.Render(buf);
+        string plain = buf.RenderPlainText();
+        Assert.True(wb.PickerScrollOffset > 0);
+        Assert.Contains("Item-14", plain);
+
+        // Selecting Item-14 restores POST method, headers, body, and content-type.
+        wb.HandleKey(new ConsoleKeyInfo('\r', ConsoleKey.Enter, false, false, false), out _);
+        Assert.Equal("POST", wb.Method);
+        Assert.Equal("https://api.example.com/v1/item/14", wb.Url);
+        Assert.Equal("{\"n\":14}", wb.RequestBody);
+        Assert.Equal("application/json", wb.RequestContentType);
+        Assert.Single(wb.RequestHeaders);
+        Assert.Equal("X-Api-Key", wb.RequestHeaders[0].Key);
+
+        // Surrogate pair write must not split surrogates or corrupt cells.
+        buf.Write(0, 0, "Hi \U0001F680 ok", TuiBuffer.FgText);
+        Assert.Contains("Hi", buf.RenderPlainText());
+    }
+
+    [Fact]
+    public async Task PostureGuard_emits_valid_prometheus_004_grouping_lf_only_redacts_query_and_rejects_nan()
+    {
+        Assert.Equal(ExitCodes.Usage, RunCli(null, "guard", "http://127.0.0.1:1/x", "--slo-ms", "NaN").Code);
+
+        await using var mock = MockServer.Start(port: 0, tls: MockTlsMode.Http);
+        var targets = new List<GuardTargetConfig>
+        {
+            new() { Name = "svc-a", Url = mock.BaseUrl + "/a?token=SECRET1", ExpectedStatus = 200, MaxLatencyMs = 5000 },
+            new() { Name = "svc-b", Url = mock.BaseUrl + "/b?token=SECRET2", ExpectedStatus = 200, MaxLatencyMs = 5000 }
+        };
+        using var client = new ApiClient();
+        await using var guard = new PostureGuard(client, targets);
+        await guard.ProbeOnceAsync();
+
+        string prom = guard.FormatPrometheusMetrics();
+        Assert.DoesNotContain("\r", prom);
+        Assert.DoesNotContain("SECRET1", prom);
+        Assert.DoesNotContain("SECRET2", prom);
+
+        int upA = prom.IndexOf("certapi_guard_up{target=\"svc-a\"", StringComparison.Ordinal);
+        int upB = prom.IndexOf("certapi_guard_up{target=\"svc-b\"", StringComparison.Ordinal);
+        int latHelp = prom.IndexOf("# HELP certapi_guard_latency_ms", StringComparison.Ordinal);
+        Assert.True(upA >= 0 && upB > upA && latHelp > upB, "Prometheus families must be grouped contiguously.");
+        Assert.Contains("certapi_guard_latency_ms_sum{", prom);
+        Assert.Contains("certapi_guard_latency_ms_count{", prom);
+    }
+
+    [Fact]
+    public void DigitalTwin_handles_openapi31_nullable_static_precedence_non_crud_post_har_priority_and_nan()
+    {
+        Assert.Equal(ExitCodes.Usage, RunCli(null, "twin", "--chaos-rate", "NaN").Code);
+
+        const string spec = """
+        {
+          "openapi": "3.1.0",
+          "paths": {
+            "/orders": {
+              "get": { "responses": { "200": { "description": "list" } } },
+              "post": { "responses": { "201": { "description": "create" } } }
+            },
+            "/orders/{id}": {
+              "get": { "responses": { "200": { "description": "get" } } }
+            },
+            "/orders/summary": {
+              "get": {
+                "responses": {
+                  "200": {
+                    "description": "summary",
+                    "content": { "application/json": { "schema": { "type": "object", "properties": { "note": { "type": ["string", "null"] } } } } }
+                  }
+                }
+              }
+            },
+            "/auth/login": {
+              "post": {
+                "responses": {
+                  "200": {
+                    "description": "ok",
+                    "content": { "application/json": { "schema": { "type": "object", "properties": { "token": { "type": "string" } } } } }
+                  }
+                }
+              }
+            }
+          }
+        }
+        """;
+
+        const string har = """
+        {
+          "log": {
+            "entries": [
+              {
+                "request": { "method": "GET", "url": "https://prod.corp/orders/999" },
+                "response": { "status": 200, "content": { "mimeType": "application/json", "text": "{\"id\":\"999\",\"from\":\"har\"}" } }
+              }
+            ]
+          }
+        }
+        """;
+
+        using var engine = new DigitalTwinEngine();
+        engine.LoadOpenApiJson(spec);
+        engine.LoadHarJson(har);
+
+        // Static /orders/summary beats /orders/{id} and OpenAPI 3.1 ["string", "null"] synthesizes a string.
+        var summary = engine.Handle("GET", "/orders/summary", ReadOnlySpan<byte>.Empty);
+        Assert.Equal(200, summary.StatusCode);
+        Assert.Contains("\"note\":\"sample\"", Encoding.UTF8.GetString(summary.Body));
+
+        // Standalone POST /auth/login (no /auth/login/{id}) is NOT hijacked as a CRUD collection.
+        var login = engine.Handle("POST", "/auth/login", "{\"u\":\"a\"}"u8);
+        Assert.Equal(200, login.StatusCode);
+        Assert.Contains("\"token\"", Encoding.UTF8.GetString(login.Body));
+
+        // Exact HAR match /orders/999 beats empty /orders CRUD collection 404.
+        var harOrder = engine.Handle("GET", "/orders/999", ReadOnlySpan<byte>.Empty);
+        Assert.Equal(200, harOrder.StatusCode);
+        Assert.Contains("\"from\":\"har\"", Encoding.UTF8.GetString(harOrder.Body));
+    }
+
     // ---- Helpers ----
+
+    private static async Task<string> SendRawHttp11Async(int port, string rawRequest)
+    {
+        using var tcp = new TcpClient();
+        await tcp.ConnectAsync(IPAddress.Loopback, port);
+        using var s = tcp.GetStream();
+        byte[] bytes = Encoding.ASCII.GetBytes(rawRequest);
+        await s.WriteAsync(bytes);
+        await s.FlushAsync();
+        using var ms = new MemoryStream();
+        byte[] buf = new byte[4096];
+        int n;
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while ((n = await s.ReadAsync(buf, cts.Token)) > 0) ms.Write(buf, 0, n);
+        return Encoding.ASCII.GetString(ms.ToArray());
+    }
+
+    private static async Task<uint> SendH2AndReadGoAwayErrorAsync(int port, Func<Stream, CancellationToken, Task> sendFrames)
+    {
+        using var tcp = new TcpClient();
+        await tcp.ConnectAsync(IPAddress.Loopback, port);
+        using var s = tcp.GetStream();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await s.WriteAsync("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"u8.ToArray(), cts.Token);
+        await WriteH2FrameAsync(s, 0x04, 0x00, 0, Array.Empty<byte>(), cts.Token);
+        await sendFrames(s, cts.Token);
+
+        byte[] hdr = new byte[9];
+        while (await ReadFullAsync(s, hdr, cts.Token))
+        {
+            int len = (hdr[0] << 16) | (hdr[1] << 8) | hdr[2];
+            byte type = hdr[3];
+            byte[] payload = len == 0 ? Array.Empty<byte>() : new byte[len];
+            if (len > 0 && !await ReadFullAsync(s, payload, cts.Token)) break;
+            if (type == 0x07 && payload.Length >= 8) // GOAWAY
+                return (uint)((payload[4] << 24) | (payload[5] << 16) | (payload[6] << 8) | payload[7]);
+        }
+        return uint.MaxValue;
+    }
 
     private static int ReadOcspCertStatusTag(byte[] der)
     {

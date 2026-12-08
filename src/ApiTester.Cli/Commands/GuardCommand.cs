@@ -63,8 +63,11 @@ public static class GuardCommand
         if (expectedRaw is not null && (!int.TryParse(expectedRaw, out expectedStatus) || expectedStatus < 100 || expectedStatus > 599))
             throw new CliUsageException($"--expected-status expects 100–599, got '{expectedRaw}'.");
         double sloMs = 2000;
-        if (sloRaw is not null && (!double.TryParse(sloRaw, NumberStyles.Float, CultureInfo.InvariantCulture, out sloMs) || sloMs < 0))
-            throw new CliUsageException($"--slo-ms expects a non-negative number, got '{sloRaw}'.");
+        if (sloRaw is not null && (!double.TryParse(sloRaw, NumberStyles.Float, CultureInfo.InvariantCulture, out sloMs) || !double.IsFinite(sloMs) || sloMs < 0))
+            throw new CliUsageException($"--slo-ms expects a finite non-negative number, got '{sloRaw}'.");
+        if (!store.Equals("CurrentUser", StringComparison.OrdinalIgnoreCase) &&
+            !store.Equals("LocalMachine", StringComparison.OrdinalIgnoreCase))
+            throw new CliUsageException($"--store expects CurrentUser or LocalMachine, got '{store}'.");
         int warnDays = 30;
         if (warnDaysRaw is not null && (!int.TryParse(warnDaysRaw, out warnDays) || warnDays < 0))
             throw new CliUsageException($"--cert-warn-days expects a non-negative integer, got '{warnDaysRaw}'.");
@@ -78,7 +81,10 @@ public static class GuardCommand
 
         var targets = new List<GuardTargetConfig>();
         if (!string.IsNullOrWhiteSpace(targetsFile))
-            targets.AddRange(PostureGuard.LoadTargetsFromFile(targetsFile));
+        {
+            try { targets.AddRange(PostureGuard.LoadTargetsFromFile(targetsFile)); }
+            catch (Exception ex) { throw new CliDataException($"Could not read --targets '{targetsFile}': {ex.Message}"); }
+        }
         foreach (var url in positionals)
         {
             targets.Add(new GuardTargetConfig
@@ -97,10 +103,17 @@ public static class GuardCommand
         if (!string.IsNullOrWhiteSpace(certSelector))
         {
             bool machine = store.Equals("LocalMachine", StringComparison.OrdinalIgnoreCase);
-            var hit = services.ListCertificates(machine).FirstOrDefault(c =>
-                c.Thumbprint.Equals(certSelector, StringComparison.OrdinalIgnoreCase) ||
-                c.Subject.Contains(certSelector, StringComparison.OrdinalIgnoreCase));
-            if (hit is not null) cert = services.FindCertificate(hit.Thumbprint);
+            var certs = services.ListCertificates(machine);
+            try
+            {
+                var hit = certs.FirstOrDefault(c =>
+                    c.Thumbprint.Equals(certSelector, StringComparison.OrdinalIgnoreCase) ||
+                    c.Subject.Contains(certSelector, StringComparison.OrdinalIgnoreCase))
+                    ?? throw new CliUsageException($"--cert '{certSelector}' matched no client certificate in {store}.");
+                cert = services.Own(services.FindCertificate(hit.Thumbprint)
+                    ?? throw new CliUsageException($"--cert '{certSelector}' could not be opened from {store}."));
+            }
+            finally { foreach (var c in certs) c.Certificate?.Dispose(); }
         }
 
         var state = CliWorkspace.Load(null, services.LiveStatePath);
@@ -108,14 +121,14 @@ public static class GuardCommand
         var transport = new TransportOptions { IgnoreServerCertificateErrors = insecure, Retries = 0 };
 
         var guard = new PostureGuard(services.Client, targets, cert, transport, host => trust.For(host), webhook);
-        if (listenPort is { } port)
-        {
-            guard.StartMetricsServer(port);
-            stderr.WriteLine($"guard metrics listening on http://127.0.0.1:{guard.MetricsPort}/metrics (/health)");
-        }
-
         try
         {
+            if (listenPort is { } port)
+            {
+                guard.StartMetricsServer(port);
+                stderr.WriteLine($"guard metrics listening on http://127.0.0.1:{guard.MetricsPort}/metrics (/health)");
+            }
+
             if (once)
             {
                 var summary = guard.ProbeOnceAsync(services.Cancel).GetAwaiter().GetResult();
@@ -127,10 +140,13 @@ public static class GuardCommand
 
             while (!services.Cancel.IsCancellationRequested)
             {
-                var summary = guard.ProbeOnceAsync(services.Cancel).GetAwaiter().GetResult();
-                PrintHuman(summary, stdout);
-                stdout.Flush();
-                try { Task.Delay(TimeSpan.FromSeconds(intervalSec), services.Cancel).GetAwaiter().GetResult(); }
+                try
+                {
+                    var summary = guard.ProbeOnceAsync(services.Cancel).GetAwaiter().GetResult();
+                    PrintHuman(summary, stdout);
+                    stdout.Flush();
+                    Task.Delay(TimeSpan.FromSeconds(intervalSec), services.Cancel).GetAwaiter().GetResult();
+                }
                 catch (OperationCanceledException) { break; }
             }
             return ExitCodes.Ok;

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Formats.Asn1;
 using System.Globalization;
 using System.Net;
@@ -25,6 +26,8 @@ public sealed class PkiCertRecord
     public string? RevocationReason { get; set; }
     public string PemPath { get; set; } = "";
     public string PfxPath { get; set; } = "";
+    public string KeyPath { get; set; } = "";
+    public bool KeyEncrypted { get; set; }
 }
 
 public sealed class PkiLedger
@@ -36,6 +39,7 @@ public sealed class PkiLedger
     public string RootThumbprint { get; set; } = "";
     public string IntermediateThumbprint { get; set; } = "";
     public long CrlNumber { get; set; } = 1;
+    public DateTime CrlNextUpdateUtc { get; set; }
     public List<PkiCertRecord> Issued { get; set; } = new();
 }
 
@@ -45,9 +49,9 @@ public sealed class PkiLedger
 [JsonSourceGenerationOptions(WriteIndented = true, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 internal sealed partial class LocalPkiJsonContext : JsonSerializerContext { }
 
-/// <summary>Zero-dependency local enterprise PKI lab: Root CA → Intermediate CA → Leaf issuance,
-/// DER/PEM RFC 5280 CRL generation, RFC 6960 signed OCSP responder, and minimal ACME/EST
-/// endpoints so revocation and mTLS workflows can be tested end-to-end offline.</summary>
+/// <summary>Zero-dependency local enterprise PKI lab: Root CA → Intermediate CA → Leaf issuance
+/// with safe <see cref="X500DistinguishedNameBuilder"/> subjects, DER/PEM RFC 5280 CRLs, RFC 6960
+/// signed OCSP responder, RFC 7030 PKCS#7 EST <c>cacerts</c>, and minimal RFC 8555 ACME.</summary>
 public static class LocalPki
 {
     private enum OcspResponseStatus { Successful = 0, MalformedRequest = 1, InternalError = 2 }
@@ -58,54 +62,78 @@ public static class LocalPki
     private const string OidSha256 = "2.16.840.1.101.3.4.2.1";
     private const string OidAia = "1.3.6.1.5.5.7.1.1";
     private const string OidAccessOcsp = "1.3.6.1.5.5.7.48.1";
+    private const string OidPkcs7SignedData = "1.2.840.113549.1.7.2";
+    private const string OidPkcs7Data = "1.2.840.113549.1.7.1";
+
+    private static readonly ConcurrentDictionary<string, object> DirLocks = new(StringComparer.OrdinalIgnoreCase);
+
+    private static object LockFor(string directory) =>
+        DirLocks.GetOrAdd(Path.GetFullPath(directory), _ => new object());
+
+    private static X500DistinguishedName BuildCn(string commonName)
+    {
+        var b = new X500DistinguishedNameBuilder();
+        b.AddCommonName(commonName);
+        return b.Build();
+    }
 
     public static PkiLedger Init(
         string directory,
         string rootCn = "certapi Local Root CA",
         string intermediateCn = "certapi Local Issuing CA",
-        string baseUrl = "http://127.0.0.1:8890")
+        string baseUrl = "http://127.0.0.1:8890",
+        bool force = false)
     {
-        Directory.CreateDirectory(directory);
-        string cleanBase = baseUrl.TrimEnd('/');
-
-        using var rootKey = RSA.Create(2048);
-        var rootReq = new CertificateRequest($"CN={rootCn}", rootKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-        rootReq.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, true, 1, true));
-        rootReq.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign, true));
-        rootReq.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(rootReq.PublicKey, false));
-        using var rootRaw = rootReq.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(10));
-        using var rootCert = X509CertificateLoader.LoadPkcs12(rootRaw.Export(X509ContentType.Pfx), null, X509KeyStorageFlags.Exportable);
-
-        using var intKey = RSA.Create(2048);
-        var intReq = new CertificateRequest($"CN={intermediateCn}", intKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-        intReq.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, true, 0, true));
-        intReq.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign | X509KeyUsageFlags.DigitalSignature, true));
-        intReq.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(intReq.PublicKey, false));
-        intReq.CertificateExtensions.Add(X509AuthorityKeyIdentifierExtension.CreateFromCertificate(rootCert, true, false));
-        var intSerial = NewPositiveSerial();
-        using var intSigned = intReq.Create(rootCert, DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(5), intSerial);
-        using var intWithKey = intSigned.CopyWithPrivateKey(intKey);
-        using var intCert = X509CertificateLoader.LoadPkcs12(intWithKey.Export(X509ContentType.Pfx), null, X509KeyStorageFlags.Exportable);
-
-        File.WriteAllText(Path.Combine(directory, "root.pem"), rootCert.ExportCertificatePem(), Encoding.ASCII);
-        File.WriteAllBytes(Path.Combine(directory, "root.pfx"), rootCert.Export(X509ContentType.Pfx));
-        File.WriteAllText(Path.Combine(directory, "intermediate.pem"), intCert.ExportCertificatePem(), Encoding.ASCII);
-        File.WriteAllBytes(Path.Combine(directory, "intermediate.pfx"), intCert.Export(X509ContentType.Pfx));
-        File.WriteAllText(Path.Combine(directory, "chain.pem"),
-            intCert.ExportCertificatePem() + "\n" + rootCert.ExportCertificatePem(), Encoding.ASCII);
-
-        var ledger = new PkiLedger
+        lock (LockFor(directory))
         {
-            RootCn = rootCn,
-            IntermediateCn = intermediateCn,
-            BaseUrl = cleanBase,
-            RootThumbprint = rootCert.Thumbprint,
-            IntermediateThumbprint = intCert.Thumbprint,
-            CrlNumber = 1
-        };
-        SaveLedger(directory, ledger);
-        RebuildCrl(directory, ledger, intCert);
-        return ledger;
+            Directory.CreateDirectory(directory);
+            string ledgerPath = Path.Combine(directory, "pki.json");
+            if (File.Exists(ledgerPath) && !force)
+                throw new InvalidOperationException($"PKI already initialized in '{directory}'. Pass --force to overwrite.");
+
+            string cleanBase = baseUrl.TrimEnd('/');
+
+            using var rootKey = RSA.Create(2048);
+            var rootReq = new CertificateRequest(BuildCn(rootCn), rootKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+            rootReq.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, true, 1, true));
+            rootReq.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign, true));
+            rootReq.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(rootReq.PublicKey, false));
+            using var rootRaw = rootReq.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(10));
+            using var rootCert = X509CertificateLoader.LoadPkcs12(rootRaw.Export(X509ContentType.Pfx), null, X509KeyStorageFlags.Exportable);
+
+            using var intKey = RSA.Create(2048);
+            var intReq = new CertificateRequest(BuildCn(intermediateCn), intKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+            intReq.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, true, 0, true));
+            intReq.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign | X509KeyUsageFlags.DigitalSignature, true));
+            intReq.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(intReq.PublicKey, false));
+            intReq.CertificateExtensions.Add(X509AuthorityKeyIdentifierExtension.CreateFromCertificate(rootCert, true, false));
+            // Give Intermediate CA its own Root-signed DER CRL DP so online chain verification (ExcludeRoot) passes cleanly.
+            intReq.CertificateExtensions.Add(CertificateRevocationListBuilder.BuildCrlDistributionPointExtension(new[] { cleanBase + "/root-crl.der" }));
+            var intSerial = NewPositiveSerial();
+            using var intSigned = intReq.Create(rootCert, DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(5), intSerial);
+            using var intWithKey = intSigned.CopyWithPrivateKey(intKey);
+            using var intCert = X509CertificateLoader.LoadPkcs12(intWithKey.Export(X509ContentType.Pfx), null, X509KeyStorageFlags.Exportable);
+
+            WriteAtomicText(Path.Combine(directory, "root.pem"), rootCert.ExportCertificatePem(), Encoding.ASCII);
+            WriteAtomicBytes(Path.Combine(directory, "root.pfx"), rootCert.Export(X509ContentType.Pfx));
+            WriteAtomicText(Path.Combine(directory, "intermediate.pem"), intCert.ExportCertificatePem(), Encoding.ASCII);
+            WriteAtomicBytes(Path.Combine(directory, "intermediate.pfx"), intCert.Export(X509ContentType.Pfx));
+            WriteAtomicText(Path.Combine(directory, "chain.pem"),
+                intCert.ExportCertificatePem() + "\n" + rootCert.ExportCertificatePem(), Encoding.ASCII);
+
+            var ledger = new PkiLedger
+            {
+                RootCn = rootCn,
+                IntermediateCn = intermediateCn,
+                BaseUrl = cleanBase,
+                RootThumbprint = rootCert.Thumbprint,
+                IntermediateThumbprint = intCert.Thumbprint,
+                CrlNumber = 1
+            };
+            RebuildCrlLocked(directory, ledger, intCert, rootCert);
+            SaveLedgerLocked(directory, ledger);
+            return ledger;
+        }
     }
 
     public static PkiCertRecord Issue(
@@ -118,101 +146,130 @@ public static class LocalPki
         int validDays = 365,
         string? pfxPassword = null)
     {
-        var ledger = LoadLedger(directory);
-        using var intCert = LoadIntermediateCert(directory);
-
-        using var leafKey = RSA.Create(2048);
-        var req = new CertificateRequest($"CN={commonName}", leafKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-        req.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
-        req.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature | X509KeyUsageFlags.KeyEncipherment, true));
-        var ekus = new OidCollection();
-        if (serverAuth) ekus.Add(new Oid("1.3.6.1.5.5.7.3.1"));
-        if (clientAuth) ekus.Add(new Oid("1.3.6.1.5.5.7.3.2"));
-        if (ekus.Count > 0) req.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(ekus, false));
-        req.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(req.PublicKey, false));
-        req.CertificateExtensions.Add(X509AuthorityKeyIdentifierExtension.CreateFromCertificate(intCert, true, false));
-
-        var allSans = new List<string>();
-        var sanBuilder = new SubjectAlternativeNameBuilder();
-        bool addedAnySan = false;
-        if (dnsSans is not null)
+        lock (LockFor(directory))
         {
-            foreach (var d in dnsSans.Where(s => !string.IsNullOrWhiteSpace(s)))
+            var ledger = LoadLedgerLocked(directory);
+            using var intCert = LoadIntermediateCert(directory);
+
+            using var leafKey = RSA.Create(2048);
+            var req = new CertificateRequest(BuildCn(commonName), leafKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+            req.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
+            req.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature | X509KeyUsageFlags.KeyEncipherment, true));
+            var ekus = new OidCollection();
+            if (serverAuth) ekus.Add(new Oid("1.3.6.1.5.5.7.3.1"));
+            if (clientAuth) ekus.Add(new Oid("1.3.6.1.5.5.7.3.2"));
+            if (ekus.Count > 0) req.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(ekus, false));
+            req.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(req.PublicKey, false));
+            req.CertificateExtensions.Add(X509AuthorityKeyIdentifierExtension.CreateFromCertificate(intCert, true, false));
+
+            var allSans = new List<string>();
+            var sanBuilder = new SubjectAlternativeNameBuilder();
+            bool addedAnySan = false;
+            if (dnsSans is not null)
             {
-                sanBuilder.AddDnsName(d.Trim());
-                allSans.Add(d.Trim());
-                addedAnySan = true;
+                foreach (var d in dnsSans.Where(s => !string.IsNullOrWhiteSpace(s)))
+                {
+                    sanBuilder.AddDnsName(d.Trim());
+                    allSans.Add(d.Trim());
+                    addedAnySan = true;
+                }
             }
-        }
-        if (ipSans is not null)
-        {
-            foreach (var ip in ipSans)
+            if (ipSans is not null)
             {
-                sanBuilder.AddIpAddress(ip);
-                allSans.Add(ip.ToString());
-                addedAnySan = true;
+                foreach (var ip in ipSans)
+                {
+                    sanBuilder.AddIpAddress(ip);
+                    allSans.Add(ip.ToString());
+                    addedAnySan = true;
+                }
             }
+            if (addedAnySan) req.CertificateExtensions.Add(sanBuilder.Build());
+
+            // RFC 5280 §4.2.1.13 & RFC 2585 §3: HTTP CRL Distribution Point MUST point to DER CRL.
+            string crlUrl = ledger.BaseUrl.TrimEnd('/') + "/crl.der";
+            string ocspUrl = ledger.BaseUrl.TrimEnd('/') + "/ocsp";
+            req.CertificateExtensions.Add(CertificateRevocationListBuilder.BuildCrlDistributionPointExtension(new[] { crlUrl }));
+            req.CertificateExtensions.Add(BuildAuthorityInfoAccessExtension(ocspUrl));
+
+            byte[] serial = NewPositiveSerial();
+            var notBefore = DateTimeOffset.UtcNow.AddMinutes(-5);
+            var notAfter = DateTimeOffset.UtcNow.AddDays(Math.Max(1, validDays));
+            using var signed = req.Create(intCert, notBefore, notAfter, serial);
+            using var withKey = signed.CopyWithPrivateKey(leafKey);
+
+            string issuedDir = Path.Combine(directory, "issued");
+            Directory.CreateDirectory(issuedDir);
+            string serialHex = Convert.ToHexString(serial);
+            string slug = SanitizeFileName(commonName) + "-" + serialHex[..Math.Min(8, serialHex.Length)].ToLowerInvariant();
+            string pemPath = Path.Combine(issuedDir, slug + ".pem");
+            string keyPath = Path.Combine(issuedDir, slug + ".key");
+            string pfxPath = Path.Combine(issuedDir, slug + ".pfx");
+
+            WriteAtomicText(pemPath, signed.ExportCertificatePem(), Encoding.ASCII);
+            bool encryptedKey = !string.IsNullOrEmpty(pfxPassword);
+            string keyPem = encryptedKey
+                ? leafKey.ExportEncryptedPkcs8PrivateKeyPem(pfxPassword!,
+                    new PbeParameters(PbeEncryptionAlgorithm.Aes256Cbc, HashAlgorithmName.SHA256, 100_000))
+                : leafKey.ExportPkcs8PrivateKeyPem();
+            WriteAtomicText(keyPath, keyPem, Encoding.ASCII);
+            WriteAtomicBytes(pfxPath, withKey.Export(X509ContentType.Pfx, pfxPassword));
+
+            var record = new PkiCertRecord
+            {
+                SerialHex = serialHex,
+                CommonName = commonName,
+                Thumbprint = signed.Thumbprint,
+                Sans = allSans,
+                ServerAuth = serverAuth,
+                ClientAuth = clientAuth,
+                NotBeforeUtc = notBefore.UtcDateTime,
+                NotAfterUtc = notAfter.UtcDateTime,
+                PemPath = pemPath,
+                PfxPath = pfxPath,
+                KeyPath = keyPath,
+                KeyEncrypted = encryptedKey
+            };
+            ledger.Issued.Add(record);
+            SaveLedgerLocked(directory, ledger);
+            return record;
         }
-        if (addedAnySan) req.CertificateExtensions.Add(sanBuilder.Build());
-
-        // CDP (CRL Distribution Point) and AIA (OCSP responder URL) pointing at local PKI lab.
-        string crlUrl = ledger.BaseUrl.TrimEnd('/') + "/crl.pem";
-        string ocspUrl = ledger.BaseUrl.TrimEnd('/') + "/ocsp";
-        req.CertificateExtensions.Add(CertificateRevocationListBuilder.BuildCrlDistributionPointExtension(new[] { crlUrl }));
-        req.CertificateExtensions.Add(BuildAuthorityInfoAccessExtension(ocspUrl));
-
-        byte[] serial = NewPositiveSerial();
-        var notBefore = DateTimeOffset.UtcNow.AddMinutes(-5);
-        var notAfter = DateTimeOffset.UtcNow.AddDays(Math.Max(1, validDays));
-        using var signed = req.Create(intCert, notBefore, notAfter, serial);
-        using var withKey = signed.CopyWithPrivateKey(leafKey);
-
-        string issuedDir = Path.Combine(directory, "issued");
-        Directory.CreateDirectory(issuedDir);
-        string serialHex = Convert.ToHexString(serial);
-        string slug = SanitizeFileName(commonName) + "-" + serialHex[..Math.Min(8, serialHex.Length)].ToLowerInvariant();
-        string pemPath = Path.Combine(issuedDir, slug + ".pem");
-        string keyPath = Path.Combine(issuedDir, slug + ".key");
-        string pfxPath = Path.Combine(issuedDir, slug + ".pfx");
-
-        File.WriteAllText(pemPath, signed.ExportCertificatePem(), Encoding.ASCII);
-        File.WriteAllText(keyPath, leafKey.ExportPkcs8PrivateKeyPem(), Encoding.ASCII);
-        File.WriteAllBytes(pfxPath, withKey.Export(X509ContentType.Pfx, pfxPassword));
-
-        var record = new PkiCertRecord
-        {
-            SerialHex = serialHex,
-            CommonName = commonName,
-            Thumbprint = signed.Thumbprint,
-            Sans = allSans,
-            ServerAuth = serverAuth,
-            ClientAuth = clientAuth,
-            NotBeforeUtc = notBefore.UtcDateTime,
-            NotAfterUtc = notAfter.UtcDateTime,
-            PemPath = pemPath,
-            PfxPath = pfxPath
-        };
-        ledger.Issued.Add(record);
-        SaveLedger(directory, ledger);
-        return record;
     }
 
     public static PkiCertRecord Revoke(string directory, string serialHex, string reason = "unspecified")
     {
-        var ledger = LoadLedger(directory);
-        string target = NormalizeHex(serialHex);
-        var match = ledger.Issued.FirstOrDefault(c => NormalizeHex(c.SerialHex) == target)
-            ?? throw new KeyNotFoundException($"Certificate with serial '{serialHex}' not found in PKI ledger.");
+        lock (LockFor(directory))
+        {
+            var ledger = LoadLedgerLocked(directory);
+            string target = NormalizeHex(serialHex);
+            var match = ledger.Issued.FirstOrDefault(c => NormalizeHex(c.SerialHex) == target)
+                ?? throw new KeyNotFoundException($"Certificate with serial '{serialHex}' not found in PKI ledger.");
 
-        match.Revoked = true;
-        match.RevokedUtc ??= DateTime.UtcNow;
-        match.RevocationReason = reason;
-        ledger.CrlNumber++;
-        SaveLedger(directory, ledger);
+            match.Revoked = true;
+            match.RevokedUtc ??= DateTime.UtcNow;
+            match.RevocationReason = reason;
+            ledger.CrlNumber++;
 
-        using var intCert = LoadIntermediateCert(directory);
-        RebuildCrl(directory, ledger, intCert);
-        return match;
+            using var intCert = LoadIntermediateCert(directory);
+            using var rootCert = LoadRootCertIfPresent(directory);
+            RebuildCrlLocked(directory, ledger, intCert, rootCert);
+            SaveLedgerLocked(directory, ledger);
+            return match;
+        }
+    }
+
+    public static void RefreshCrlIfNeeded(string directory)
+    {
+        lock (LockFor(directory))
+        {
+            var ledger = LoadLedgerLocked(directory);
+            if (ledger.CrlNextUpdateUtc > DateTime.UtcNow.AddHours(1) && File.Exists(Path.Combine(directory, "crl.der")))
+                return;
+            ledger.CrlNumber++;
+            using var intCert = LoadIntermediateCert(directory);
+            using var rootCert = LoadRootCertIfPresent(directory);
+            RebuildCrlLocked(directory, ledger, intCert, rootCert);
+            SaveLedgerLocked(directory, ledger);
+        }
     }
 
     public static string SerializeJson(PkiLedger ledger) =>
@@ -226,6 +283,11 @@ public static class LocalPki
 
     public static PkiLedger LoadLedger(string directory)
     {
+        lock (LockFor(directory)) return LoadLedgerLocked(directory);
+    }
+
+    private static PkiLedger LoadLedgerLocked(string directory)
+    {
         string path = Path.Combine(directory, "pki.json");
         if (!File.Exists(path))
             throw new FileNotFoundException($"PKI ledger not found at '{path}'. Run 'certapi pki init' first.", path);
@@ -233,117 +295,142 @@ public static class LocalPki
             ?? throw new InvalidDataException("Invalid pki.json ledger.");
     }
 
-    public static void SaveLedger(string directory, PkiLedger ledger)
+    private static void SaveLedgerLocked(string directory, PkiLedger ledger)
     {
         string path = Path.Combine(directory, "pki.json");
-        string tmp = path + ".tmp";
-        File.WriteAllText(tmp, JsonSerializer.Serialize(ledger, LocalPkiJsonContext.Default.PkiLedger), Encoding.UTF8);
-        File.Move(tmp, path, overwrite: true);
+        WriteAtomicText(path, JsonSerializer.Serialize(ledger, LocalPkiJsonContext.Default.PkiLedger), Encoding.UTF8);
     }
 
-    /// <summary>Builds a signed RFC 6960 DER <c>OCSPResponse</c> answering <paramref name="ocspRequestDer"/>
-    /// from the PKI ledger in <paramref name="directory"/>.</summary>
-    public static byte[] BuildOcspResponse(string directory, ReadOnlySpan<byte> ocspRequestDer)
+    /// <summary>Builds an RFC 7030 §4.1.3 certs-only PKCS#7 (<c>SignedData</c>) DER bundle containing
+    /// the Intermediate CA and Root CA certificates.</summary>
+    public static byte[] BuildPkcs7CertsOnly(string directory)
+    {
+        lock (LockFor(directory))
+        {
+            using var intCert = X509CertificateLoader.LoadCertificateFromFile(Path.Combine(directory, "intermediate.pem"));
+            using var rootCert = X509CertificateLoader.LoadCertificateFromFile(Path.Combine(directory, "root.pem"));
+
+            var w = new AsnWriter(AsnEncodingRules.DER);
+            using (w.PushSequence()) // ContentInfo
+            {
+                w.WriteObjectIdentifier(OidPkcs7SignedData);
+                using (w.PushSequence(new Asn1Tag(TagClass.ContextSpecific, 0, isConstructed: true)))
+                using (w.PushSequence()) // SignedData
+                {
+                    w.WriteInteger(1); // version 1
+                    using (w.PushSetOf()) { } // digestAlgorithms (empty for certs-only)
+                    using (w.PushSequence()) // encapContentInfo
+                        w.WriteObjectIdentifier(OidPkcs7Data);
+                    // certificates [0] IMPLICIT SET OF Certificate
+                    using (w.PushSequence(new Asn1Tag(TagClass.ContextSpecific, 0, isConstructed: true)))
+                    {
+                        w.WriteEncodedValue(intCert.RawData);
+                        w.WriteEncodedValue(rootCert.RawData);
+                    }
+                    using (w.PushSetOf()) { } // signerInfos (empty for certs-only)
+                }
+            }
+            return w.Encode();
+        }
+    }
+
+    /// <summary>Builds a signed RFC 6960 DER <c>OCSPResponse</c> answering <paramref name="ocspRequestDer"/>.</summary>
+    public static byte[] BuildOcspResponse(string directory, ReadOnlySpan<byte> ocspRequestDer, X509Certificate2? cachedIssuer = null)
     {
         try
         {
-            var ledger = LoadLedger(directory);
-            using var intCert = LoadIntermediateCert(directory);
-            using var rsa = intCert.GetRSAPrivateKey()
-                ?? throw new InvalidOperationException("Intermediate CA has no RSA private key.");
+            PkiLedger ledger;
+            lock (LockFor(directory)) ledger = LoadLedgerLocked(directory);
 
-            var parsed = ParseOcspRequestCertId(ocspRequestDer);
-            if (parsed is null)
-                return BuildOcspErrorResponse(OcspResponseStatus.MalformedRequest);
-
-            var (hashOid, issuerNameHash, issuerKeyHash, serialBytes, rawCertId) = parsed.Value;
-            bool issuerMatches = VerifyIssuerHashes(intCert, hashOid, issuerNameHash, issuerKeyHash);
-
-            string serialHex = NormalizeHex(Convert.ToHexString(serialBytes));
-            PkiCertRecord? record = issuerMatches
-                ? ledger.Issued.FirstOrDefault(c => NormalizeHex(c.SerialHex) == serialHex)
-                : null;
-
-            DateTimeOffset now = DateTimeOffset.UtcNow;
-            DateTimeOffset nextUpdate = now.AddHours(24);
-
-            // Build RFC 6960 ResponseData (TBS).
-            var tbs = new AsnWriter(AsnEncodingRules.DER);
-            using (tbs.PushSequence())
+            X509Certificate2? ownedIssuer = null;
+            var intCert = cachedIssuer ?? (ownedIssuer = LoadIntermediateCert(directory));
+            try
             {
-                // responderID [2] EXPLICIT KeyHash (SHA-1 of SubjectPublicKey)
-                byte[] keyHash = SHA1.HashData(intCert.PublicKey.EncodedKeyValue.RawData);
-                using (tbs.PushSequence(new Asn1Tag(TagClass.ContextSpecific, 2, isConstructed: true)))
-                    tbs.WriteOctetString(keyHash);
+                using var rsa = intCert.GetRSAPrivateKey()
+                    ?? throw new InvalidOperationException("Intermediate CA has no RSA private key.");
 
-                // producedAt GeneralizedTime
-                tbs.WriteGeneralizedTime(now, omitFractionalSeconds: true);
+                var parsed = ParseOcspRequestCertId(ocspRequestDer);
+                if (parsed is null)
+                    return BuildOcspErrorResponse(OcspResponseStatus.MalformedRequest);
 
-                // responses SEQUENCE OF SingleResponse
-                using (tbs.PushSequence())
+                var (hashOid, issuerNameHash, issuerKeyHash, serialBytes, rawCertId) = parsed.Value;
+                bool issuerMatches = VerifyIssuerHashes(intCert, hashOid, issuerNameHash, issuerKeyHash);
+
+                string serialHex = NormalizeHex(Convert.ToHexString(serialBytes));
+                PkiCertRecord? record = issuerMatches
+                    ? ledger.Issued.FirstOrDefault(c => NormalizeHex(c.SerialHex) == serialHex)
+                    : null;
+
+                DateTimeOffset now = DateTimeOffset.UtcNow;
+
+                var tbs = new AsnWriter(AsnEncodingRules.DER);
                 using (tbs.PushSequence())
                 {
-                    tbs.WriteEncodedValue(rawCertId);
+                    byte[] keyHash = SHA1.HashData(intCert.PublicKey.EncodedKeyValue.RawData);
+                    using (tbs.PushSequence(new Asn1Tag(TagClass.ContextSpecific, 2, isConstructed: true)))
+                        tbs.WriteOctetString(keyHash);
+                    tbs.WriteGeneralizedTime(now, omitFractionalSeconds: true);
 
-                    // certStatus: [0] IMPLICIT NULL (good), [1] IMPLICIT RevokedInfo, [2] IMPLICIT NULL (unknown)
-                    if (record is null)
+                    using (tbs.PushSequence())
+                    using (tbs.PushSequence())
                     {
-                        tbs.WriteNull(new Asn1Tag(TagClass.ContextSpecific, 2));
-                    }
-                    else if (record.Revoked)
-                    {
-                        using (tbs.PushSequence(new Asn1Tag(TagClass.ContextSpecific, 1, isConstructed: true)))
+                        tbs.WriteEncodedValue(rawCertId);
+                        if (record is null)
                         {
-                            tbs.WriteGeneralizedTime(new DateTimeOffset(record.RevokedUtc ?? now.UtcDateTime, TimeSpan.Zero), omitFractionalSeconds: true);
+                            tbs.WriteNull(new Asn1Tag(TagClass.ContextSpecific, 2));
                         }
+                        else if (record.Revoked)
+                        {
+                            using (tbs.PushSequence(new Asn1Tag(TagClass.ContextSpecific, 1, isConstructed: true)))
+                            {
+                                tbs.WriteGeneralizedTime(new DateTimeOffset(record.RevokedUtc ?? now.UtcDateTime, TimeSpan.Zero), omitFractionalSeconds: true);
+                                using (tbs.PushSequence(new Asn1Tag(TagClass.ContextSpecific, 0, isConstructed: true)))
+                                    tbs.WriteEnumeratedValue(ParseReason(record.RevocationReason));
+                            }
+                        }
+                        else
+                        {
+                            tbs.WriteNull(new Asn1Tag(TagClass.ContextSpecific, 0));
+                        }
+                        tbs.WriteGeneralizedTime(now.AddMinutes(-1), omitFractionalSeconds: true);
+                        // Omit nextUpdate (RFC 6960 §4.2.2.1): signals newer revocation data is
+                        // always available so Windows cryptnet does not stale-cache local lab revocations.
                     }
-                    else
-                    {
-                        tbs.WriteNull(new Asn1Tag(TagClass.ContextSpecific, 0));
-                    }
-
-                    // thisUpdate
-                    tbs.WriteGeneralizedTime(now.AddMinutes(-1), omitFractionalSeconds: true);
-                    // nextUpdate [0] EXPLICIT GeneralizedTime
-                    using (tbs.PushSequence(new Asn1Tag(TagClass.ContextSpecific, 0, isConstructed: true)))
-                        tbs.WriteGeneralizedTime(nextUpdate, omitFractionalSeconds: true);
                 }
-            }
 
-            byte[] tbsBytes = tbs.Encode();
-            byte[] signature = rsa.SignData(tbsBytes, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+                byte[] tbsBytes = tbs.Encode();
+                byte[] signature = rsa.SignData(tbsBytes, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
 
-            // BasicOCSPResponse
-            var basic = new AsnWriter(AsnEncodingRules.DER);
-            using (basic.PushSequence())
-            {
-                basic.WriteEncodedValue(tbsBytes);
+                var basic = new AsnWriter(AsnEncodingRules.DER);
                 using (basic.PushSequence())
                 {
-                    basic.WriteObjectIdentifier(OidSha256WithRsa);
-                    basic.WriteNull();
+                    basic.WriteEncodedValue(tbsBytes);
+                    using (basic.PushSequence())
+                    {
+                        basic.WriteObjectIdentifier(OidSha256WithRsa);
+                        basic.WriteNull();
+                    }
+                    basic.WriteBitString(signature);
+                    using (basic.PushSequence(new Asn1Tag(TagClass.ContextSpecific, 0, isConstructed: true)))
+                    using (basic.PushSequence())
+                        basic.WriteEncodedValue(intCert.RawData);
                 }
-                basic.WriteBitString(signature);
-                // certs [0] EXPLICIT SEQUENCE OF Certificate
-                using (basic.PushSequence(new Asn1Tag(TagClass.ContextSpecific, 0, isConstructed: true)))
-                using (basic.PushSequence())
-                    basic.WriteEncodedValue(intCert.RawData);
-            }
-            byte[] basicBytes = basic.Encode();
+                byte[] basicBytes = basic.Encode();
 
-            // Outer OCSPResponse
-            var outer = new AsnWriter(AsnEncodingRules.DER);
-            using (outer.PushSequence())
-            {
-                outer.WriteEnumeratedValue(OcspResponseStatus.Successful);
-                using (outer.PushSequence(new Asn1Tag(TagClass.ContextSpecific, 0, isConstructed: true)))
+                var outer = new AsnWriter(AsnEncodingRules.DER);
                 using (outer.PushSequence())
                 {
-                    outer.WriteObjectIdentifier(OidOcspBasic);
-                    outer.WriteOctetString(basicBytes);
+                    outer.WriteEnumeratedValue(OcspResponseStatus.Successful);
+                    using (outer.PushSequence(new Asn1Tag(TagClass.ContextSpecific, 0, isConstructed: true)))
+                    using (outer.PushSequence())
+                    {
+                        outer.WriteObjectIdentifier(OidOcspBasic);
+                        outer.WriteOctetString(basicBytes);
+                    }
                 }
+                return outer.Encode();
             }
-            return outer.Encode();
+            finally { ownedIssuer?.Dispose(); }
         }
         catch
         {
@@ -351,8 +438,6 @@ public static class LocalPki
         }
     }
 
-    /// <summary>Builds a valid DER-encoded RFC 6960 <c>OCSPRequest</c> for <paramref name="leaf"/>
-    /// issued by <paramref name="issuer"/> (useful for testing OCSP responders).</summary>
     public static byte[] BuildOcspRequest(X509Certificate2 leaf, X509Certificate2 issuer)
     {
         byte[] issuerNameHash = SHA1.HashData(issuer.SubjectName.RawData);
@@ -361,13 +446,13 @@ public static class LocalPki
         Array.Reverse(serialBigEndian);
 
         var w = new AsnWriter(AsnEncodingRules.DER);
-        using (w.PushSequence()) // OCSPRequest
-        using (w.PushSequence()) // TBSRequest
-        using (w.PushSequence()) // requestList
-        using (w.PushSequence()) // Request
-        using (w.PushSequence()) // CertID
+        using (w.PushSequence())
+        using (w.PushSequence())
+        using (w.PushSequence())
+        using (w.PushSequence())
+        using (w.PushSequence())
         {
-            using (w.PushSequence()) // hashAlgorithm (SHA-1)
+            using (w.PushSequence())
             {
                 w.WriteObjectIdentifier(OidSha1);
                 w.WriteNull();
@@ -387,10 +472,8 @@ public static class LocalPki
             var reader = new AsnReader(der.ToArray(), AsnEncodingRules.DER);
             var ocspReq = reader.ReadSequence();
             var tbs = ocspReq.ReadSequence();
-            // Optional [0] EXPLICIT version
             if (tbs.HasData && tbs.PeekTag().TagClass == TagClass.ContextSpecific && tbs.PeekTag().TagValue == 0)
                 tbs.ReadEncodedValue();
-            // Optional [1] EXPLICIT requestorName
             if (tbs.HasData && tbs.PeekTag().TagClass == TagClass.ContextSpecific && tbs.PeekTag().TagValue == 1)
                 tbs.ReadEncodedValue();
             var reqList = tbs.ReadSequence();
@@ -435,8 +518,9 @@ public static class LocalPki
         return w.Encode();
     }
 
-    private static void RebuildCrl(string directory, PkiLedger ledger, X509Certificate2 intCert)
+    private static void RebuildCrlLocked(string directory, PkiLedger ledger, X509Certificate2 intCert, X509Certificate2? rootCert)
     {
+        var nextUpdate = DateTimeOffset.UtcNow.AddDays(7);
         var builder = new CertificateRevocationListBuilder();
         foreach (var item in ledger.Issued.Where(c => c.Revoked))
         {
@@ -447,13 +531,27 @@ public static class LocalPki
         byte[] crlDer = builder.Build(
             intCert,
             crlNumber: new BigInteger(ledger.CrlNumber),
-            nextUpdate: DateTimeOffset.UtcNow.AddDays(7),
+            nextUpdate: nextUpdate,
             hashAlgorithm: HashAlgorithmName.SHA256,
             rsaSignaturePadding: RSASignaturePadding.Pkcs1,
             thisUpdate: DateTimeOffset.UtcNow.AddMinutes(-1));
-        File.WriteAllBytes(Path.Combine(directory, "crl.der"), crlDer);
+        WriteAtomicBytes(Path.Combine(directory, "crl.der"), crlDer);
         string pem = PemEncoding.WriteString("X509 CRL", crlDer);
-        File.WriteAllText(Path.Combine(directory, "crl.pem"), pem + "\n", Encoding.ASCII);
+        WriteAtomicText(Path.Combine(directory, "crl.pem"), pem + "\n", Encoding.ASCII);
+
+        if (rootCert is not null)
+        {
+            var rootBuilder = new CertificateRevocationListBuilder();
+            byte[] rootCrlDer = rootBuilder.Build(
+                rootCert,
+                crlNumber: new BigInteger(ledger.CrlNumber),
+                nextUpdate: nextUpdate,
+                hashAlgorithm: HashAlgorithmName.SHA256,
+                rsaSignaturePadding: RSASignaturePadding.Pkcs1,
+                thisUpdate: DateTimeOffset.UtcNow.AddMinutes(-1));
+            WriteAtomicBytes(Path.Combine(directory, "root-crl.der"), rootCrlDer);
+        }
+        ledger.CrlNextUpdateUtc = nextUpdate.UtcDateTime;
     }
 
     private static X509RevocationReason ParseReason(string? reason) => (reason ?? "").ToLowerInvariant() switch
@@ -475,12 +573,12 @@ public static class LocalPki
         {
             w.WriteObjectIdentifier(OidAccessOcsp);
             w.WriteCharacterString(UniversalTagNumber.IA5String, ocspUrl,
-                new Asn1Tag(TagClass.ContextSpecific, 6)); // uniformResourceIdentifier
+                new Asn1Tag(TagClass.ContextSpecific, 6));
         }
         return new X509Extension(OidAia, w.Encode(), critical: false);
     }
 
-    private static X509Certificate2 LoadIntermediateCert(string directory)
+    internal static X509Certificate2 LoadIntermediateCert(string directory)
     {
         string pfx = Path.Combine(directory, "intermediate.pfx");
         if (!File.Exists(pfx))
@@ -488,11 +586,29 @@ public static class LocalPki
         return X509CertificateLoader.LoadPkcs12FromFile(pfx, null, X509KeyStorageFlags.Exportable);
     }
 
+    private static X509Certificate2? LoadRootCertIfPresent(string directory)
+    {
+        string pfx = Path.Combine(directory, "root.pfx");
+        return File.Exists(pfx)
+            ? X509CertificateLoader.LoadPkcs12FromFile(pfx, null, X509KeyStorageFlags.Exportable)
+            : null;
+    }
+
+    private static void WriteAtomicBytes(string path, byte[] bytes)
+    {
+        string tmp = path + "." + Guid.NewGuid().ToString("N")[..8] + ".tmp";
+        File.WriteAllBytes(tmp, bytes);
+        File.Move(tmp, path, overwrite: true);
+    }
+
+    private static void WriteAtomicText(string path, string text, Encoding encoding) =>
+        WriteAtomicBytes(path, encoding.GetBytes(text));
+
     private static byte[] NewPositiveSerial()
     {
         byte[] s = new byte[16];
         RandomNumberGenerator.Fill(s);
-        s[0] &= 0x7F; // RFC 5280 requires positive ASN.1 INTEGER
+        s[0] &= 0x7F;
         if (s[0] == 0) s[0] = 0x01;
         return s;
     }
@@ -515,14 +631,15 @@ public static class LocalPki
     }
 }
 
-/// <summary>Lightweight local HTTP responder serving the PKI lab's CA bundle, live CRL, RFC 6960
-/// OCSP endpoint, minimal ACME directory/nonce/order endpoints, and EST <c>cacerts</c>.</summary>
+/// <summary>Lightweight local HTTP responder serving the PKI lab's CA bundle, live DER/PEM CRLs,
+/// signed RFC 6960 OCSP responder, RFC 7030 PKCS#7 EST <c>cacerts</c>, and minimal RFC 8555 ACME.</summary>
 public sealed class LocalPkiServer : IAsyncDisposable
 {
     private const int MaxRequestBytes = 64 * 1024;
     private readonly string _directory;
     private readonly HttpListener _listener = new();
     private readonly CancellationTokenSource _cts = new();
+    private X509Certificate2? _cachedIssuer;
     private Task? _loop;
 
     public int Port { get; private set; }
@@ -536,14 +653,31 @@ public sealed class LocalPkiServer : IAsyncDisposable
 
     public void Start()
     {
+        _cachedIssuer = LocalPki.LoadIntermediateCert(_directory);
         if (Port == 0)
         {
-            using var probe = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
-            probe.Start();
-            Port = ((IPEndPoint)probe.LocalEndpoint).Port;
+            for (int attempt = 0; attempt < 8; attempt++)
+            {
+                using var probe = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+                probe.Start();
+                int candidate = ((IPEndPoint)probe.LocalEndpoint).Port;
+                probe.Stop();
+                try
+                {
+                    _listener.Prefixes.Clear();
+                    _listener.Prefixes.Add($"http://127.0.0.1:{candidate}/");
+                    _listener.Start();
+                    Port = candidate;
+                    break;
+                }
+                catch (HttpListenerException) when (attempt < 7) { }
+            }
         }
-        _listener.Prefixes.Add($"http://127.0.0.1:{Port}/");
-        _listener.Start();
+        else
+        {
+            _listener.Prefixes.Add($"http://127.0.0.1:{Port}/");
+            _listener.Start();
+        }
         _loop = Task.Run(() => ServeLoopAsync(_cts.Token));
     }
 
@@ -575,28 +709,38 @@ public sealed class LocalPkiServer : IAsyncDisposable
                 await WriteFileAsync(ctx, Path.Combine(_directory, "chain.pem"), "application/x-pem-file").ConfigureAwait(false);
                 return;
             }
-            if (path == "/crl.pem")
+            if (path is "/crl.pem" or "/crl.der" or "/root-crl.der")
             {
-                await WriteFileAsync(ctx, Path.Combine(_directory, "crl.pem"), "application/pkix-crl").ConfigureAwait(false);
-                return;
-            }
-            if (path == "/crl.der")
-            {
-                await WriteFileAsync(ctx, Path.Combine(_directory, "crl.der"), "application/pkix-crl").ConfigureAwait(false);
+                LocalPki.RefreshCrlIfNeeded(_directory);
+                string file = path.TrimStart('/');
+                string ctHeader = path.EndsWith(".der", StringComparison.Ordinal) ? "application/pkix-crl" : "application/x-pem-file";
+                ctx.Response.Headers["Cache-Control"] = "no-store, no-cache, max-age=0";
+                await WriteFileAsync(ctx, Path.Combine(_directory, file), ctHeader).ConfigureAwait(false);
                 return;
             }
             if (path == "/ocsp" && method == "POST")
             {
                 byte[] reqBytes = await ReadBoundedAsync(ctx.Request.InputStream, MaxRequestBytes).ConfigureAwait(false);
-                byte[] resp = LocalPki.BuildOcspResponse(_directory, reqBytes);
+                byte[] resp = LocalPki.BuildOcspResponse(_directory, reqBytes, _cachedIssuer);
+                ctx.Response.Headers["Cache-Control"] = "no-store, no-cache, max-age=0";
                 await WriteBytesAsync(ctx, 200, "application/ocsp-response", resp).ConfigureAwait(false);
                 return;
             }
             if (path.StartsWith("/ocsp/", StringComparison.Ordinal) && method == "GET")
             {
-                string encoded = Uri.UnescapeDataString(path["/ocsp/".Length..]);
-                byte[] reqBytes = Convert.FromBase64String(encoded);
-                byte[] resp = LocalPki.BuildOcspResponse(_directory, reqBytes);
+                byte[] reqBytes;
+                try
+                {
+                    string encoded = Uri.UnescapeDataString(path["/ocsp/".Length..]);
+                    reqBytes = Convert.FromBase64String(encoded);
+                }
+                catch (FormatException)
+                {
+                    await WriteBytesAsync(ctx, 400, "text/plain", Encoding.UTF8.GetBytes("Invalid base64 OCSP request.")).ConfigureAwait(false);
+                    return;
+                }
+                byte[] resp = LocalPki.BuildOcspResponse(_directory, reqBytes, _cachedIssuer);
+                ctx.Response.Headers["Cache-Control"] = "no-store, no-cache, max-age=0";
                 await WriteBytesAsync(ctx, 200, "application/ocsp-response", resp).ConfigureAwait(false);
                 return;
             }
@@ -608,15 +752,36 @@ public sealed class LocalPkiServer : IAsyncDisposable
             }
             if (path == "/acme/new-nonce")
             {
-                ctx.Response.Headers["Replay-Nonce"] = Convert.ToBase64String(RandomNumberGenerator.GetBytes(16));
+                ctx.Response.Headers["Replay-Nonce"] = NewBase64UrlNonce();
+                ctx.Response.Headers["Cache-Control"] = "no-store";
                 ctx.Response.StatusCode = method == "HEAD" ? 200 : 204;
                 ctx.Response.Close();
                 return;
             }
+            if (path == "/acme/new-account" && method == "POST")
+            {
+                _ = await ReadBoundedAsync(ctx.Request.InputStream, MaxRequestBytes).ConfigureAwait(false);
+                ctx.Response.Headers["Replay-Nonce"] = NewBase64UrlNonce();
+                ctx.Response.Headers["Location"] = $"{BaseUrl}/acme/acct/1";
+                await WriteBytesAsync(ctx, 201, "application/json", Encoding.UTF8.GetBytes("{\"status\":\"valid\"}")).ConfigureAwait(false);
+                return;
+            }
+            if (path == "/acme/new-order" && method == "POST")
+            {
+                _ = await ReadBoundedAsync(ctx.Request.InputStream, MaxRequestBytes).ConfigureAwait(false);
+                ctx.Response.Headers["Replay-Nonce"] = NewBase64UrlNonce();
+                string orderId = Guid.NewGuid().ToString("N")[..12];
+                ctx.Response.Headers["Location"] = $"{BaseUrl}/acme/order/{orderId}";
+                string json = $"{{\"status\":\"ready\",\"finalize\":\"{BaseUrl}/acme/finalize/{orderId}\"}}";
+                await WriteBytesAsync(ctx, 201, "application/json", Encoding.UTF8.GetBytes(json)).ConfigureAwait(false);
+                return;
+            }
             if (path == "/.well-known/est/cacerts")
             {
-                byte[] pem = Encoding.ASCII.GetBytes(File.ReadAllText(Path.Combine(_directory, "chain.pem")));
-                await WriteBytesAsync(ctx, 200, "application/x-pem-file", pem).ConfigureAwait(false);
+                byte[] pkcs7 = LocalPki.BuildPkcs7CertsOnly(_directory);
+                string b64 = Convert.ToBase64String(pkcs7, Base64FormattingOptions.InsertLineBreaks) + "\r\n";
+                ctx.Response.Headers["Content-Transfer-Encoding"] = "base64";
+                await WriteBytesAsync(ctx, 200, "application/pkcs7-mime; smime-type=certs-only", Encoding.ASCII.GetBytes(b64)).ConfigureAwait(false);
                 return;
             }
             if (path == "/health")
@@ -635,6 +800,9 @@ public sealed class LocalPkiServer : IAsyncDisposable
             try { ctx.Response.StatusCode = 500; ctx.Response.Close(); } catch { }
         }
     }
+
+    private static string NewBase64UrlNonce() =>
+        Convert.ToBase64String(RandomNumberGenerator.GetBytes(16)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 
     private static async Task WriteFileAsync(HttpListenerContext ctx, string filePath, string contentType)
     {
@@ -675,6 +843,8 @@ public sealed class LocalPkiServer : IAsyncDisposable
         try { _listener.Stop(); _listener.Close(); } catch { }
         if (_loop is not null)
             try { await _loop.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); } catch { }
+        _cachedIssuer?.Dispose();
+        _cachedIssuer = null;
         _cts.Dispose();
     }
 }

@@ -46,6 +46,11 @@ public static class TuiCommand
         string? workspace = args.Value("--workspace");
         bool once = args.Flag("--once");
         var positionals = args.Positionals();
+        if (positionals.Count > 1)
+            throw new CliUsageException($"Unexpected argument '{positionals[1]}'.\n" + Help);
+        if (!store.Equals("CurrentUser", StringComparison.OrdinalIgnoreCase) &&
+            !store.Equals("LocalMachine", StringComparison.OrdinalIgnoreCase))
+            throw new CliUsageException($"--store expects CurrentUser or LocalMachine, got '{store}'.");
 
         var state = CliWorkspace.Load(workspace, services.LiveStatePath);
         var wb = new TuiWorkbench { Method = method };
@@ -56,34 +61,41 @@ public static class TuiCommand
 
         // Populate fuzzy picker with saved collections + client certificates.
         foreach (var node in FlattenCollectionRequests(state.Collections))
+        {
             wb.PickerItems.Add(("req", node.Name, node.Request!.EffectiveUrl()));
+            wb.SavedRequests[node.Name] = node.Request!;
+        }
 
         bool includeMachine = store.Equals("LocalMachine", StringComparison.OrdinalIgnoreCase);
         X509Certificate2? selectedCert = null;
+        string? loadedCertThumb = null;
+        var certs = services.ListCertificates(includeMachine);
         try
         {
-            var certs = services.ListCertificates(includeMachine);
             foreach (var c in certs)
                 wb.PickerItems.Add(("cert", $"{c.Subject} ({c.Thumbprint[..Math.Min(8, c.Thumbprint.Length)]})", c.Thumbprint));
             if (!string.IsNullOrWhiteSpace(certSelector))
             {
                 var match = certs.FirstOrDefault(c =>
                     c.Thumbprint.Equals(certSelector, StringComparison.OrdinalIgnoreCase) ||
-                    c.Subject.Contains(certSelector, StringComparison.OrdinalIgnoreCase));
-                if (match is not null)
-                {
-                    selectedCert = services.FindCertificate(match.Thumbprint);
-                    wb.SelectedCertLabel = match.Subject;
-                    wb.SelectedCertThumbprint = match.Thumbprint;
-                }
+                    c.Subject.Contains(certSelector, StringComparison.OrdinalIgnoreCase))
+                    ?? throw new CliUsageException($"--cert '{certSelector}' matched no client certificate in {store}.");
+                selectedCert = services.Own(services.FindCertificate(match.Thumbprint)
+                    ?? throw new CliUsageException($"--cert '{certSelector}' could not be opened from {store}."));
+                loadedCertThumb = match.Thumbprint;
+                wb.SelectedCertLabel = match.Subject;
+                wb.SelectedCertThumbprint = match.Thumbprint;
             }
         }
-        catch { /* certificate store optional when browsing */ }
+        finally
+        {
+            foreach (var c in certs) c.Certificate?.Dispose();
+        }
 
         var transport = new TransportOptions { IgnoreServerCertificateErrors = insecure };
         var trustPreds = new TrustPredicates(state);
 
-        if (once || !services.StdoutIsTerminal)
+        if (once || !services.StdoutIsTerminal || Console.IsInputRedirected)
         {
             var buf = new TuiBuffer(100, 28);
             wb.Render(buf);
@@ -94,7 +106,7 @@ public static class TuiCommand
         int w = SafeConsoleWidth();
         int h = SafeConsoleHeight();
         var screen = new TuiBuffer(w, h);
-        stdout.Write("\x1b[?1049h\x1b[?25l"); // enter alternate screen, hide cursor
+        stdout.Write("\x1b[?1049h\x1b[?25l");
         try
         {
             wb.Render(screen);
@@ -116,12 +128,22 @@ public static class TuiCommand
                         stdout.Write(screen.FlushDiff());
                         stdout.Flush();
 
-                        var cert = !string.IsNullOrEmpty(wb.SelectedCertThumbprint)
-                            ? services.FindCertificate(wb.SelectedCertThumbprint)
-                            : selectedCert;
-                        var req = new ApiRequest { Method = new HttpMethod(wb.Method), Url = wb.Url };
+                        if (!string.IsNullOrEmpty(wb.SelectedCertThumbprint) &&
+                            !string.Equals(wb.SelectedCertThumbprint, loadedCertThumb, StringComparison.OrdinalIgnoreCase))
+                        {
+                            selectedCert = services.Own(services.FindCertificate(wb.SelectedCertThumbprint));
+                            loadedCertThumb = wb.SelectedCertThumbprint;
+                        }
+                        var req = new ApiRequest
+                        {
+                            Method = new HttpMethod(wb.Method),
+                            Url = wb.Url,
+                            Headers = wb.RequestHeaders,
+                            Body = wb.RequestBody,
+                            ContentType = wb.RequestContentType
+                        };
                         string host = TokenService.HostOf(wb.Url);
-                        var resp = services.Client.SendAsync(req, cert, transport, trustPreds.For(host), cancellationToken: services.Cancel)
+                        var resp = services.Client.SendAsync(req, selectedCert, transport, trustPreds.For(host), cancellationToken: services.Cancel)
                             .GetAwaiter().GetResult();
                         wb.SetResponse(resp);
                     }

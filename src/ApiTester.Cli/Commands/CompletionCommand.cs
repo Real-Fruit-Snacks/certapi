@@ -243,13 +243,21 @@ public static class CompletionCommand
     internal static bool TakesValue(string help, string option)
     {
         if (GlobalValueOptions.Contains(option, StringComparer.OrdinalIgnoreCase)) return true;
-        if (KnownChoices.Contains(option, StringComparer.OrdinalIgnoreCase)) return true;
+        string o = Regex.Escape(option);
+        // Check the command's own help first: e.g. `pki issue --client-auth` is documented as a
+        // boolean switch (followed by 2+ spaces of description), while `token --client-auth <how>`
+        // and `token --grant client_credentials` take values.
+        if (Regex.IsMatch(help, $@"(?<![\w-]){o}(?:,\s*--?[\w.\-]+)*(?: |=)(?:<|\[<|[a-z]+=|""[a-z])",
+            RegexOptions.IgnoreCase))
+            return true;
         // The shared transport options take a value everywhere, including in the helps (mcp,
         // update) that list them by name only, with no <placeholder> to recognise.
         if (TransportValueOptions.Contains(option, StringComparer.OrdinalIgnoreCase)) return true;
-        string o = Regex.Escape(option);
-        return Regex.IsMatch(help, $@"(?<![\w-]){o}(?:,\s*--?[\w.\-]+)*(?: |=)(?:<|\[<|[a-z]+=|""[a-z])",
-            RegexOptions.IgnoreCase);
+        if (Regex.IsMatch(help, $@"^\s*(?:-[A-Za-z0-9],\s*)?{o}(?:\s{{2,}}|\r?$)",
+            RegexOptions.IgnoreCase | RegexOptions.Multiline))
+            return false;
+        if (KnownChoices.Contains(option, StringComparer.OrdinalIgnoreCase)) return true;
+        return false;
     }
 
     /// <summary>Subcommands from a help's usage lines: <c>certapi trust add …</c> → add.</summary>
