@@ -160,10 +160,19 @@ public static class SelfSignedCertificateFactory
         var serial = new byte[16];
         RandomNumberGenerator.Fill(serial);
 
+        var issuerNotBefore = new DateTimeOffset(issuer.NotBefore.ToUniversalTime(), TimeSpan.Zero);
+        var issuerNotAfter = new DateTimeOffset(issuer.NotAfter.ToUniversalTime(), TimeSpan.Zero);
+        var effectiveNotBefore = notBefore ?? DateTimeOffset.UtcNow.AddDays(-1);
+        var effectiveNotAfter = notAfter ?? DateTimeOffset.UtcNow.AddYears(1);
+        if (notBefore is null && effectiveNotBefore < issuerNotBefore)
+            effectiveNotBefore = issuerNotBefore;
+        if (notAfter is null && effectiveNotAfter > issuerNotAfter)
+            effectiveNotAfter = issuerNotAfter;
+
         using var signed = req.Create(
             issuer,
-            notBefore ?? DateTimeOffset.UtcNow.AddDays(-1),
-            notAfter ?? DateTimeOffset.UtcNow.AddYears(1),
+            effectiveNotBefore,
+            effectiveNotAfter,
             serial);
         using var withKey = signed.CopyWithPrivateKey(rsa);
         // SChannel/SslStream cannot access ephemeral keys; use Exportable-only to create a temporary
