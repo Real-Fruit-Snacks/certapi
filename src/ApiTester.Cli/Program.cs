@@ -51,7 +51,8 @@ if (Console.IsErrorRedirected)
     });
 try
 {
-    return CliApp.Run(args, Console.In, stdout, stderr, Console.OpenStandardOutput(),
+    var effectiveArgs = CliApp.ResolveMultiCallArgs(Environment.ProcessPath, args);
+    return CliApp.Run(effectiveArgs, Console.In, stdout, stderr, Console.OpenStandardOutput(),
                       new CliServices
                       {
                           Cancel = cts.Token,

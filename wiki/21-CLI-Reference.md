@@ -54,6 +54,8 @@ other.
 | [`tui [<url>]`](#tui) | Full-screen interactive terminal workbench (Cyclorama Dawn ANSI) |
 | [`guard <url>`](#guard) | Continuously monitor mTLS/API health, latency SLOs, and cert expiry (Prometheus `/metrics`) |
 | [`twin`](#twin) | Run a stateful offline digital twin from OpenAPI and/or HAR recordings |
+| [`mitm`](#mitm) | Run a transparent HTTP/HTTPS CONNECT mTLS interceptor with dynamic leaf certs and HAR/OpenAPI export |
+| [`map <url>`](#map) | Crawl and reverse-engineer an authenticated portal into OpenAPI 3.1, collections, and Markdown docs |
 | [`grpc`](#grpc) | Discover and call a gRPC service |
 | [`mcp`](#mcp) | Run a Model Context Protocol server for AI agents |
 | [`doctor <url>`](#doctor) | Diagnose a connection stage by stage |
@@ -945,6 +947,7 @@ List the client certificates available to you — the same list the app's picker
 | `--cert-password <pw>` | none | Password for an encrypted `.pfx`/`.p12` file with `--inspect-file` |
 | `--key-file <path>` | none | Separate private key file for a PEM file with `--inspect-file` |
 | `--check-revocation` | off | With `--inspect` or `--inspect-file`, perform online OCSP/CRL revocation checking |
+| `--providers` | off | Probe and list available OS and hardware PKI providers (Windows Store, PKCS#11, macOS Keychain, TPM 2.0) |
 | `--json` | off | Machine-readable output instead of the table |
 
 Each row gives the subject, issuer, thumbprint and expiry, and flags whether the certificate is
@@ -2109,3 +2112,59 @@ Synthesizes a stateful offline digital twin from an OpenAPI 3.x / Swagger 2.0 JS
 | `--chaos-status <code>` | `503` | HTTP status code for injected chaos faults |
 | `--seed <n>` | random | Deterministic PRNG seed for reproducible chaos injection |
 | `--check` | off | Load specs/HAR, print inferred summary, and exit |
+
+---
+
+## mitm
+
+```
+certapi mitm [options]
+```
+
+Runs a loopback explicit HTTP/HTTPS `CONNECT` intercepting proxy with dynamic per-host leaf certificate minting, automatic TLS `CertificateRequest` CA-hint client-certificate selection from the Windows store, wildcard host passthrough tunneling, optional reversible WinINET system proxy toggle, and direct HAR 1.2 / OpenAPI 3.1 / collection export.
+
+| Option | Default | What it does |
+|---|---|---|
+| `--port <n>` | `8888` | Loopback listen port (`0` picks a free port) |
+| `--ca-dir <path>` | ephemeral | PKI CA directory (auto-initialized if absent) |
+| `--host <pattern>` | `*` | Wildcard host pattern(s) to MITM-intercept; non-matching hosts tunnel transparently (repeatable) |
+| `--cert <thumb\|subject>` | none | Pin a specific Windows store client certificate for upstream mTLS |
+| `--cert-file <path>` | none | Pin a client certificate from a `.pfx`/`.p12`/`.pem` file |
+| `--cert-password <pw>` | none | Password for `--cert-file` |
+| `--store <location>` | `CurrentUser` | Certificate store (`CurrentUser` or `LocalMachine`) |
+| `--no-auto-cert` | off | Disable automatic CA-hint client certificate matching |
+| `--system-proxy` | off | Temporarily set Windows per-user WinINET proxy (restored on exit) |
+| `--insecure` | off | Accept untrusted upstream server certificates |
+| `--include-secrets` | off | Retain Authorization, Cookie, and query secrets in exported files |
+| `--max-body <bytes>` | `1048576` | Maximum response body bytes captured per exchange |
+| `--export-har <file>` | none | Export captured exchanges as HAR 1.2 JSON on shutdown |
+| `--export-openapi <file>` | none | Export inferred OpenAPI 3.1.0 JSON on shutdown |
+| `--export-collection <file>` | none | Export captured endpoints as a `certapi` collection JSON on shutdown |
+| `--check` | off | Validate configuration and certificate resolution without binding a port |
+
+---
+
+## map
+
+```
+certapi map <url> [options]
+```
+
+Crawls an authenticated portal within its same-origin boundary, extracts REST, GraphQL, WebSocket, and SignalR endpoints from HTML forms/links and JavaScript bundles, probes read-only `GET` endpoints to infer OpenAPI 3.1 JSON Schemas and CORS posture, and outputs OpenAPI 3.1, runnable `certapi` collections, and Markdown/Obsidian docs.
+
+| Option | Default | What it does |
+|---|---|---|
+| `--cert <thumb\|subject>` | none | Client certificate from the Windows store |
+| `--cert-file <path>` | none | Client certificate from a `.pfx`/`.p12`/`.pem` file |
+| `--cert-password <pw>` | none | Password for `--cert-file` |
+| `--store <location>` | `CurrentUser` | Certificate store (`CurrentUser` or `LocalMachine`) |
+| `--token <bearer>` | none | Bearer token attached to crawl and probe requests |
+| `-H, --header <k: v>` | none | Extra HTTP header (repeatable) |
+| `--depth <n>` | `2` | Maximum same-origin crawl depth (`0`–`5`) |
+| `--max-pages <n>` | `25` | Maximum pages to visit (`1`–`200`) |
+| `--no-probe` | off | Static HTML/JS extraction only; skip live GET probing |
+| `--insecure` | off | Accept untrusted server certificates |
+| `--openapi <file>` | none | Write inferred OpenAPI 3.1.0 JSON specification |
+| `--collection <file>` | none | Write runnable `certapi` collection JSON with baseline assertions |
+| `--docs <file>` | none | Write Obsidian/Markdown API inventory and Mermaid diagram |
+| `--json` | off | Print machine-readable `PortalMapResult` JSON |

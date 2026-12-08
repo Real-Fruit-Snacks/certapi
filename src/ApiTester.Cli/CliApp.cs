@@ -177,6 +177,8 @@ public static class CliApp
           tui [<url>]       Full-screen interactive terminal workbench (Cyclorama Dawn ANSI)
           guard <url>       Continuous mTLS/API posture monitor (Prometheus /metrics + webhooks)
           twin              Stateful offline digital twin from OpenAPI and/or HAR recordings
+          mitm              Transparent HTTP/HTTPS CONNECT mTLS interceptor (HAR/OpenAPI export)
+          map <url>         Crawl & reverse-engineer an mTLS portal into OpenAPI 3.1 + test suite
           grpc              Discover and call a gRPC service (all four method kinds)
           mcp               Run an MCP server so AI agents can make mTLS calls
           completion        Tab completion for PowerShell (certapi completion powershell)
@@ -303,6 +305,29 @@ public static class CliApp
                   $"{System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier}");
     }
 
+    private static readonly HashSet<string> MultiCallSubcommands = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "daemon", "serve", "mitm", "pki", "tui", "guard", "twin", "audit", "map", "bench", "mock", "grpc",
+    };
+
+    /// <summary>Multi-call binary dispatch: when <c>certapi.exe</c> is invoked through a hardlink or
+    /// alias named <c>certapi-&lt;cmd&gt;</c> (e.g. <c>certapi-mitm.exe</c>, <c>certapi-daemon.exe</c>),
+    /// prepends <c>&lt;cmd&gt;</c> automatically so one binary serves every role with zero duplicate
+    /// runtime footprint.</summary>
+    public static string[] ResolveMultiCallArgs(string? executablePath, string[] args)
+    {
+        if (string.IsNullOrWhiteSpace(executablePath)) return args;
+        string name = Path.GetFileNameWithoutExtension(executablePath);
+        if (!name.StartsWith("certapi-", StringComparison.OrdinalIgnoreCase)) return args;
+        string sub = name["certapi-".Length..];
+        if (!MultiCallSubcommands.Contains(sub)) return args;
+        if (args.Length > 0 && args[0].Equals(sub, StringComparison.OrdinalIgnoreCase)) return args;
+        string[] combined = new string[args.Length + 1];
+        combined[0] = sub.ToLowerInvariant();
+        Array.Copy(args, 0, combined, 1, args.Length);
+        return combined;
+    }
+
     private static bool IsStreamingCommand(string arg) =>
         arg.Equals("mcp", StringComparison.OrdinalIgnoreCase) ||
         arg.Equals("fuzz", StringComparison.OrdinalIgnoreCase) ||
@@ -388,6 +413,8 @@ public static class CliApp
                 "tui" => Commands.TuiCommand.Run(new Args(rest, command), stdout, err, services),
                 "guard" => Commands.GuardCommand.Run(new Args(rest, command), stdout, err, services),
                 "twin" => Commands.TwinCommand.Run(new Args(rest, command), stdout, err, services),
+                "mitm" => Commands.MitmCommand.Run(new Args(rest, command), stdout, err, services),
+                "map" => Commands.MapCommand.Run(new Args(rest, command), stdout, err, services),
                 "grpc" => Commands.GrpcCommand.Run(new Args(rest, command), TextReader.Null, stdout, err, services),
                 "doctor" => Commands.DoctorCommand.Run(new Args(rest, command), stdout, err, services),
                 "proxy" => Commands.ProxyCommand.Run(new Args(rest, command), stdout, err, services),
@@ -543,6 +570,8 @@ public static class CliApp
         "tui" => Commands.TuiCommand.Help,
         "guard" => Commands.GuardCommand.Help,
         "twin" => Commands.TwinCommand.Help,
+        "mitm" => Commands.MitmCommand.Help,
+        "map" => Commands.MapCommand.Help,
         "mcp" => Commands.McpCommand.Help,
         "grpc" => Commands.GrpcCommand.Help,
         "doctor" => Commands.DoctorCommand.Help,
