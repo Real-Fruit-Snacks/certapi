@@ -344,7 +344,30 @@ public static class BenchCommand
         // bypass — the same courtesy `certapi send` extends.
         string host = TokenService.HostOf(request.Url);
         bool collectSamples = csvFile is not null;
-        var options = new BenchOptions(count, concurrency, duration, warmUp, targetRps, collectSamples, rawEngine);
+        bool effectiveRaw = rawEngine;
+        if (effectiveRaw)
+        {
+            if (pool)
+            {
+                effectiveRaw = false;
+                if (!json) stderr.WriteLine("note: --raw-engine is incompatible with --pool (which inspects SocketsHttpHandler); using the standard HTTP client.");
+            }
+            else
+            {
+                // Raw HTTP/1.1 benchmarking measures single-hop endpoint latency without redirect chasing.
+                var rawTransport = transport with { FollowRedirects = false };
+                if (Bench.CanUseRawEngine(request, rawTransport))
+                {
+                    transport = rawTransport;
+                }
+                else
+                {
+                    effectiveRaw = false;
+                    if (!json) stderr.WriteLine("note: --raw-engine does not support the active transport/auth options; falling back to the standard HTTP client.");
+                }
+            }
+        }
+        var options = new BenchOptions(count, concurrency, duration, warmUp, targetRps, collectSamples, effectiveRaw);
 
         // The note this command has always printed — "connections are pooled and reused" — is a
         // claim about what happened. --pool measures it rather than asserting it, which matters

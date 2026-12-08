@@ -30,13 +30,19 @@
     <Copyright>MIT</Copyright>
     <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
     <EnableAotAnalyzer>true</EnableAotAnalyzer>
-    <DebuggerSupport>false</DebuggerSupport>
-    <MetadataUpdaterSupport>false</MetadataUpdaterSupport>
     <HttpActivityPropagationSupport>false</HttpActivityPropagationSupport>
   </PropertyGroup>
 
-  <!-- Standard self-contained single-file ReadyToRun build with ILLink trimming (~44 MB vs 96 MB
-       untrimmed). BuiltInComInteropSupport keeps WebView2 working for `certapi browse`. -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <DebuggerSupport>false</DebuggerSupport>
+    <MetadataUpdaterSupport>false</MetadataUpdaterSupport>
+  </PropertyGroup>
+
+  <!-- Standard self-contained single-file ReadyToRun build with ILLink trimming (~46 MB vs 96 MB
+       untrimmed). BuiltInComInteropSupport keeps WebView2 working for `certapi browse`. Roslyn
+       trim/AOT analyzers remain strictly enforced on our own code via EnableTrimAnalyzer/EnableAotAnalyzer;
+       only ILLink's external warnings on Microsoft.Web.WebView2.Core / built-in COM are quieted
+       during publish so -warnaserror publishes cleanly. -->
   <PropertyGroup Condition="'$(CertapiAot)' != 'true'">
     <PublishSingleFile>true</PublishSingleFile>
     <EnableCompressionInSingleFile>false</EnableCompressionInSingleFile>
@@ -45,6 +51,7 @@
     <TrimMode>partial</TrimMode>
     <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <_ExtraTrimmerArgs>$(_ExtraTrimmerArgs) --nowarn IL2026 --nowarn IL2104</_ExtraTrimmerArgs>
   </PropertyGroup>
 
   <!-- Native AOT build (`dotnet publish -c Release -r win-x64 -p:CertapiAot=true`): ~15 MB native

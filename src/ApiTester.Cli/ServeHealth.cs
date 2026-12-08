@@ -193,17 +193,4 @@ internal sealed class ServeHealth
         w.WriteEndObject();
         w.WriteEndObject();
     }
-
-    /// <summary>The figures as the /_certapi/health JSON carries them.</summary>
-    public object Describe()
-    {
-        var s = Sample();
-        return new
-        {
-            requests = s.Requests, inFlight = s.InFlight, turnedAway = s.Busy,
-            connections = new { open = s.ConnectionsOpen, opened = s.ConnectionsOpened, connecting = s.ConnectAttempting, failed = s.ConnectsFailed, refusedWhilePaused = s.Refused, paused = s.PausedEndpoints },
-            process = new { threads = s.Threads, handles = s.Handles, privateMegabytes = s.PrivateBytes / (1024 * 1024), threadPoolThreads = s.ThreadPoolThreads, threadPoolQueued = s.ThreadPoolQueued },
-            machine = new { tcpConnections = s.MachineTcp, tcpClosing = s.MachineTcpClosing },
-        };
-    }
 }

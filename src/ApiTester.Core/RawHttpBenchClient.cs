@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Diagnostics;
+using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
@@ -14,18 +15,23 @@ namespace ApiTester.Core;
 /// allocating <see cref="System.Net.Http.HttpRequestMessage"/> or header dictionaries per hit.</summary>
 internal sealed class RawHttpBenchWorker : IDisposable
 {
+    private const int MaxChunkLineBytes = 1024;
+    private const int MaxInterimResponses = 16;
+
     private readonly Uri _uri;
     private readonly byte[] _wireRequest;
     private readonly X509Certificate2? _cert;
     private readonly TransportOptions _transport;
     private readonly Func<X509Certificate2?, bool>? _trust;
     private readonly bool _isHead;
+    private readonly TimeSpan _requestTimeout;
     private readonly byte[] _buf = ArrayPool<byte>.Shared.Rent(65_536);
 
-    private TcpClient? _tcp;
+    private Socket? _socket;
     private Stream? _stream;
     private int _bufPos;
     private int _bufLen;
+    private bool _disposed;
 
     public static bool CanHandle(ApiRequest request, TransportOptions transport)
     {
@@ -34,6 +40,7 @@ internal sealed class RawHttpBenchWorker : IDisposable
         if (request.Parts is { Count: > 0 } || request.RequestBodyFilePath is not null) return false;
         if (request.WindowsAuth is not null || request.AwsSigV4 is not null || request.Hmac is not null) return false;
         if (transport.FollowRedirects) return false;
+        if (transport.Offline) return false;
         if (ApiClient.ProxyWillBeUsed(request.Url, transport)) return false;
         if (transport.Version is HttpVersionMode.Http2 or HttpVersionMode.Http3) return false;
         if (transport.UnixSocket is not null || transport.NamedPipe is not null) return false;
@@ -41,6 +48,7 @@ internal sealed class RawHttpBenchWorker : IDisposable
         if (transport.LocalAddress is not null || transport.PinnedPublicKeys is { Count: > 0 }) return false;
         if (transport.ExtraRoots is { Count: > 0 } || transport.Revocation != RevocationMode.None) return false;
         if (transport.Retries > 0) return false;
+        if (!ValidateWireInputs(uri, request)) return false;
         return true;
     }
 
@@ -51,28 +59,77 @@ internal sealed class RawHttpBenchWorker : IDisposable
         _transport = transport;
         _trust = trust;
         _isHead = request.Method == System.Net.Http.HttpMethod.Head;
+        _requestTimeout = request.Timeout;
         _wireRequest = BuildWireRequest(_uri, request);
+    }
+
+    private static bool IsTokenChar(char c) =>
+        c is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' ||
+        "!#$%&'*+-.^_`|~".IndexOf(c) >= 0;
+
+    private static bool IsSafeHeaderValue(string value)
+    {
+        foreach (char c in value)
+        {
+            if (c == '\t') continue;
+            if (c < 0x20 || c > 0x7E) return false;
+        }
+        return true;
+    }
+
+    private static bool IsSafeToken(string token)
+    {
+        if (string.IsNullOrEmpty(token)) return false;
+        foreach (char c in token)
+            if (!IsTokenChar(c)) return false;
+        return true;
+    }
+
+    private static bool IsSafeTarget(string target)
+    {
+        if (string.IsNullOrEmpty(target)) return false;
+        foreach (char c in target)
+            if (c <= 0x20 || c > 0x7E) return false;
+        return true;
+    }
+
+    private static bool ValidateWireInputs(Uri uri, ApiRequest request)
+    {
+        if (!IsSafeToken(request.Method.Method)) return false;
+        if (!IsSafeTarget(uri.PathAndQuery)) return false;
+        foreach (var h in request.Headers)
+        {
+            if (!IsSafeToken(h.Key) || !IsSafeHeaderValue(h.Value)) return false;
+        }
+        if (request.ContentType is { Length: > 0 } ct && !IsSafeHeaderValue(ct)) return false;
+        return true;
     }
 
     private static byte[] BuildWireRequest(Uri uri, ApiRequest request)
     {
+        if (!ValidateWireInputs(uri, request))
+            throw new ArgumentException("Request contains invalid HTTP/1.1 header, method, or target characters.");
+
         byte[] bodyBytes = request.BodyBytes
             ?? (request.Body is not null ? Encoding.UTF8.GetBytes(request.Body) : Array.Empty<byte>());
         var sb = new StringBuilder(512);
         sb.Append(request.Method.Method).Append(' ').Append(uri.PathAndQuery).Append(" HTTP/1.1\r\n");
-        bool hasHost = false, hasConn = false, hasContentType = false, hasContentLength = false;
+        bool hasHost = false, hasConn = false, hasContentType = false, hasContentLength = false, hasUserAgent = false;
         foreach (var h in request.Headers)
         {
             if (h.Key.Equals("Host", StringComparison.OrdinalIgnoreCase)) hasHost = true;
             else if (h.Key.Equals("Connection", StringComparison.OrdinalIgnoreCase)) hasConn = true;
             else if (h.Key.Equals("Content-Type", StringComparison.OrdinalIgnoreCase)) hasContentType = true;
             else if (h.Key.Equals("Content-Length", StringComparison.OrdinalIgnoreCase)) hasContentLength = true;
+            else if (h.Key.Equals("User-Agent", StringComparison.OrdinalIgnoreCase)) hasUserAgent = true;
             sb.Append(h.Key).Append(": ").Append(h.Value).Append("\r\n");
         }
         if (!hasHost)
         {
-            sb.Append("Host: ").Append(uri.IsDefaultPort ? uri.Host : $"{uri.Host}:{uri.Port}").Append("\r\n");
+            string host = uri.IdnHost.Contains(':') && !uri.IdnHost.StartsWith('[') ? $"[{uri.IdnHost}]" : uri.IdnHost;
+            sb.Append("Host: ").Append(uri.IsDefaultPort ? host : $"{host}:{uri.Port}").Append("\r\n");
         }
+        if (!hasUserAgent) sb.Append("User-Agent: certapi\r\n");
         if (!hasConn) sb.Append("Connection: keep-alive\r\n");
         if (bodyBytes.Length > 0)
         {
@@ -97,14 +154,21 @@ internal sealed class RawHttpBenchWorker : IDisposable
     public async ValueTask<(double Ms, int? Status, string? ErrorKind, bool Ok, bool Closed)?> SendOnceAsync(CancellationToken ct)
     {
         long started = Stopwatch.GetTimestamp();
+        using var reqCts = _requestTimeout > TimeSpan.Zero && _requestTimeout != Timeout.InfiniteTimeSpan
+            ? CancellationTokenSource.CreateLinkedTokenSource(ct)
+            : null;
+        if (reqCts is not null) reqCts.CancelAfter(_requestTimeout);
+        CancellationToken opCt = reqCts?.Token ?? ct;
+
         for (int attempt = 0; attempt < 2; attempt++)
         {
             bool reused = _stream is not null;
+            bool sawResponseBytes = false;
             try
             {
-                if (_stream is null) await ConnectAsync(ct).ConfigureAwait(false);
-                await _stream!.WriteAsync(_wireRequest, ct).ConfigureAwait(false);
-                var (status, closed) = await ReadResponseAsync(ct).ConfigureAwait(false);
+                if (_stream is null) await ConnectAsync(opCt).ConfigureAwait(false);
+                await _stream!.WriteAsync(_wireRequest, opCt).ConfigureAwait(false);
+                var (status, closed) = await ReadResponseAsync(opCt, () => sawResponseBytes = true).ConfigureAwait(false);
                 if (closed) CloseConnection();
                 double ms = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
                 return (ms, status, null, status is >= 200 and < 400, closed);
@@ -114,41 +178,95 @@ internal sealed class RawHttpBenchWorker : IDisposable
                 CloseConnection();
                 return null;
             }
+            catch (OperationCanceledException)
+            {
+                CloseConnection();
+                double ms = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                return (ms, null, nameof(ApiErrorKind.Timeout), false, false);
+            }
             catch (Exception ex)
             {
                 CloseConnection();
-                if (reused && attempt == 0 && ex is IOException or SocketException)
-                    continue; // stale keep-alive socket closed by server; reconnect once
+                // Only reconnect once if a stale keep-alive socket broke BEFORE sending back any
+                // response bytes (never replay a request after a partial response was observed).
+                if (reused && attempt == 0 && !sawResponseBytes && ex is IOException or SocketException)
+                    continue;
                 double ms = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-                return (ms, null, ex.GetType().Name, false, false);
+                return (ms, null, ClassifyError(ex), false, false);
             }
         }
-        return (Stopwatch.GetElapsedTime(started).TotalMilliseconds, null, "IOException", false, false);
+        return (Stopwatch.GetElapsedTime(started).TotalMilliseconds, null, nameof(ApiErrorKind.Network), false, false);
+    }
+
+    private static string ClassifyError(Exception ex)
+    {
+        if (ex is AuthenticationException) return nameof(ApiErrorKind.ServerCertificateUntrusted);
+        var sock = ex as SocketException ?? ex.InnerException as SocketException;
+        if (sock is not null)
+        {
+            return sock.SocketErrorCode switch
+            {
+                SocketError.ConnectionRefused => nameof(ApiErrorKind.ConnectionRefused),
+                SocketError.ConnectionReset => nameof(ApiErrorKind.ConnectionReset),
+                SocketError.HostNotFound or SocketError.TryAgain or SocketError.NoData => nameof(ApiErrorKind.NameResolution),
+                _ => nameof(ApiErrorKind.Network)
+            };
+        }
+        return nameof(ApiErrorKind.Network);
     }
 
     private async Task ConnectAsync(CancellationToken ct)
     {
-        var tcp = new TcpClient { NoDelay = true };
+        using var connectCts = _transport.ConnectTimeout is { } cto && cto > TimeSpan.Zero
+            ? CancellationTokenSource.CreateLinkedTokenSource(ct)
+            : null;
+        if (connectCts is not null) connectCts.CancelAfter(_transport.ConnectTimeout!.Value);
+        CancellationToken dialCt = connectCts?.Token ?? ct;
+
+        IPAddress[] addresses = await ResolveAddressesAsync(dialCt).ConfigureAwait(false);
+        Socket? socket = null;
+        Exception? lastErr = null;
+        foreach (var addr in addresses)
+        {
+            var candidate = new Socket(addr.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+            try
+            {
+                await candidate.ConnectAsync(new IPEndPoint(addr, _uri.Port), dialCt).ConfigureAwait(false);
+                socket = candidate;
+                break;
+            }
+            catch (Exception ex)
+            {
+                candidate.Dispose();
+                lastErr = ex;
+                if (dialCt.IsCancellationRequested) throw;
+            }
+        }
+        if (socket is null)
+            throw lastErr ?? new SocketException((int)SocketError.HostNotFound);
+
         try
         {
-            await tcp.ConnectAsync(_uri.Host, _uri.Port, ct).ConfigureAwait(false);
-            Stream stream = tcp.GetStream();
+            Stream stream = new NetworkStream(socket, ownsSocket: false);
             if (_uri.Scheme == "https")
             {
                 var ssl = new SslStream(stream, leaveInnerStreamOpen: false,
-                    userCertificateValidationCallback: (_, cert, _, errors) =>
+                    userCertificateValidationCallback: (_, cert, chain, errors) =>
                     {
                         if (_transport.IgnoreServerCertificateErrors || errors == SslPolicyErrors.None) return true;
                         if (_trust is not null && cert is not null)
                         {
-                            using var x2 = new X509Certificate2(cert);
-                            return _trust(x2);
+                            return TrustContext.Run(chain, errors, () =>
+                            {
+                                using var x2 = new X509Certificate2(cert);
+                                return _trust(x2);
+                            });
                         }
                         return false;
                     });
                 var authOpts = new SslClientAuthenticationOptions
                 {
-                    TargetHost = string.IsNullOrWhiteSpace(_transport.Sni) ? _uri.Host : _transport.Sni,
+                    TargetHost = string.IsNullOrWhiteSpace(_transport.Sni) ? _uri.IdnHost : _transport.Sni,
                     EnabledSslProtocols = _transport.MinTls == TlsFloor.Tls13
                         ? SslProtocols.Tls13
                         : SslProtocols.Tls12 | SslProtocols.Tls13,
@@ -156,62 +274,101 @@ internal sealed class RawHttpBenchWorker : IDisposable
                 };
                 if (_cert is not null)
                     authOpts.ClientCertificates = new X509CertificateCollection { _cert };
-                await ssl.AuthenticateAsClientAsync(authOpts, ct).ConfigureAwait(false);
+                await ssl.AuthenticateAsClientAsync(authOpts, dialCt).ConfigureAwait(false);
                 stream = ssl;
             }
-            _tcp = tcp;
+            _socket = socket;
             _stream = stream;
             _bufPos = 0;
             _bufLen = 0;
         }
         catch
         {
-            tcp.Dispose();
+            socket.Dispose();
             throw;
         }
     }
 
-    private async ValueTask<(int Status, bool Closed)> ReadResponseAsync(CancellationToken ct)
+    private async Task<IPAddress[]> ResolveAddressesAsync(CancellationToken ct)
     {
-        // Locate end of HTTP response headers (\r\n\r\n).
-        int headerEnd = -1;
-        while (true)
+        string host = _uri.IdnHost.Trim('[', ']');
+        if (IPAddress.TryParse(host, out var ip))
         {
-            headerEnd = IndexOfHeaderEnd(_buf.AsSpan(_bufPos, _bufLen - _bufPos));
-            if (headerEnd >= 0) break;
-            if (_bufPos > 0)
-            {
-                int rem = _bufLen - _bufPos;
-                if (rem > 0) Buffer.BlockCopy(_buf, _bufPos, _buf, 0, rem);
-                _bufPos = 0;
-                _bufLen = rem;
-            }
-            if (_bufLen == _buf.Length) throw new IOException("Response header exceeded 64 KB buffer");
-            int n = await _stream!.ReadAsync(_buf.AsMemory(_bufLen), ct).ConfigureAwait(false);
-            if (n == 0) throw new IOException("Connection closed before response headers");
-            _bufLen += n;
+            if (_transport.AddressFamily == AddressFamilyPreference.IPv4 && ip.AddressFamily != AddressFamily.InterNetwork)
+                throw new SocketException((int)SocketError.AddressFamilyNotSupported);
+            if (_transport.AddressFamily == AddressFamilyPreference.IPv6 && ip.AddressFamily != AddressFamily.InterNetworkV6)
+                throw new SocketException((int)SocketError.AddressFamilyNotSupported);
+            return new[] { ip };
         }
-
-        var headSpan = _buf.AsSpan(_bufPos, headerEnd);
-        int status = ParseStatusCode(headSpan);
-        ParseFraming(headSpan, out long contentLength, out bool chunked, out bool closed);
-        _bufPos += headerEnd + 4;
-
-        bool noBody = _isHead || status is (>= 100 and < 200) or 204 or 304;
-        if (!noBody)
+        if (host.Equals("localhost", StringComparison.OrdinalIgnoreCase))
         {
-            if (chunked)
-                await DrainChunkedAsync(ct).ConfigureAwait(false);
-            else if (contentLength >= 0)
-                await DrainFixedAsync(contentLength, ct).ConfigureAwait(false);
-            else
+            return _transport.AddressFamily switch
             {
-                // No Content-Length and not chunked: drain until EOF.
-                while (await FillAsync(ct).ConfigureAwait(false) > 0) _bufPos = _bufLen;
-                closed = true;
-            }
+                AddressFamilyPreference.IPv4 => new[] { IPAddress.Loopback },
+                AddressFamilyPreference.IPv6 => new[] { IPAddress.IPv6Loopback },
+                _ => new[] { IPAddress.Loopback, IPAddress.IPv6Loopback }
+            };
         }
-        return (status, closed);
+        IPAddress[] all = _transport.AddressFamily switch
+        {
+            AddressFamilyPreference.IPv4 => await Dns.GetHostAddressesAsync(host, AddressFamily.InterNetwork, ct).ConfigureAwait(false),
+            AddressFamilyPreference.IPv6 => await Dns.GetHostAddressesAsync(host, AddressFamily.InterNetworkV6, ct).ConfigureAwait(false),
+            _ => await Dns.GetHostAddressesAsync(host, ct).ConfigureAwait(false)
+        };
+        if (all.Length == 0) throw new SocketException((int)SocketError.HostNotFound);
+        return all;
+    }
+
+    private async ValueTask<(int Status, bool Closed)> ReadResponseAsync(CancellationToken ct, Action markBytesReceived)
+    {
+        for (int interim = 0; interim < MaxInterimResponses; interim++)
+        {
+            int headerEnd;
+            while (true)
+            {
+                headerEnd = IndexOfHeaderEnd(_buf.AsSpan(_bufPos, _bufLen - _bufPos));
+                if (headerEnd >= 0) break;
+                if (_bufPos > 0)
+                {
+                    int rem = _bufLen - _bufPos;
+                    if (rem > 0) Buffer.BlockCopy(_buf, _bufPos, _buf, 0, rem);
+                    _bufPos = 0;
+                    _bufLen = rem;
+                }
+                if (_bufLen == _buf.Length) throw new IOException("Response header exceeded 64 KB buffer");
+                int n = await _stream!.ReadAsync(_buf.AsMemory(_bufLen), ct).ConfigureAwait(false);
+                if (n == 0) throw new IOException("Connection closed before response headers");
+                markBytesReceived();
+                _bufLen += n;
+            }
+
+            var headSpan = _buf.AsSpan(_bufPos, headerEnd);
+            int status = ParseStatusLine(headSpan, out bool isHttp10);
+            ParseFraming(headSpan, isHttp10, out long contentLength, out bool chunked, out bool closed);
+            _bufPos += headerEnd + 4;
+
+            // Skip interim 1xx informational responses (100 Continue, 102, 103 Early Hints) and
+            // continue reading the final response on the same stream.
+            if (status is >= 100 and < 200 and not 101)
+                continue;
+
+            bool noBody = _isHead || status is 101 or 204 or 304;
+            if (!noBody)
+            {
+                if (chunked)
+                    await DrainChunkedAsync(ct).ConfigureAwait(false);
+                else if (contentLength >= 0)
+                    await DrainFixedAsync(contentLength, ct).ConfigureAwait(false);
+                else
+                {
+                    // No Content-Length and not chunked: drain until EOF.
+                    while (await FillAsync(ct).ConfigureAwait(false) > 0) _bufPos = _bufLen;
+                    closed = true;
+                }
+            }
+            return (status, closed);
+        }
+        throw new IOException("Too many interim 1xx responses.");
     }
 
     private async ValueTask DrainFixedAsync(long remaining, CancellationToken ct)
@@ -245,23 +402,46 @@ internal sealed class RawHttpBenchWorker : IDisposable
                     if (lineLen == 0) return;
                 }
             }
-            await DrainFixedAsync(size + 2, ct).ConfigureAwait(false); // payload + trailing \r\n
+            await DrainFixedAsync(size, ct).ConfigureAwait(false);
+            // Every chunk payload must be terminated by CRLF.
+            byte cr = await ReadByteAsync(ct).ConfigureAwait(false);
+            byte lf = await ReadByteAsync(ct).ConfigureAwait(false);
+            if (cr != '\r' || lf != '\n')
+                throw new IOException("Malformed chunk terminator (expected CRLF).");
         }
+    }
+
+    private async ValueTask<byte> ReadByteAsync(CancellationToken ct)
+    {
+        if (_bufPos >= _bufLen && await FillAsync(ct).ConfigureAwait(false) == 0)
+            throw new IOException("Unexpected EOF in chunked body.");
+        return _buf[_bufPos++];
     }
 
     private async ValueTask<long> ReadChunkSizeAsync(CancellationToken ct)
     {
         long size = 0;
         bool inExt = false;
+        bool sawDigit = false;
+        bool sawTrailingWs = false;
+        int lineBytes = 0;
         while (true)
         {
             if (_bufPos >= _bufLen && await FillAsync(ct).ConfigureAwait(false) == 0)
                 throw new IOException("Unexpected EOF in chunk size");
             byte b = _buf[_bufPos++];
-            if (b == '\n') return size;
+            if (++lineBytes > MaxChunkLineBytes)
+                throw new IOException("Chunk size line exceeded maximum length.");
+            if (b == '\n')
+            {
+                if (!sawDigit) throw new IOException("Invalid chunk size (no hex digits).");
+                return size;
+            }
             if (b == '\r') continue;
             if (b == ';') { inExt = true; continue; }
             if (inExt) continue;
+            if (b is (byte)' ' or (byte)'\t') { if (sawDigit) sawTrailingWs = true; continue; }
+            if (sawTrailingWs) throw new IOException("Invalid whitespace in chunk size.");
             int hex = b switch
             {
                 >= (byte)'0' and <= (byte)'9' => b - '0',
@@ -269,7 +449,10 @@ internal sealed class RawHttpBenchWorker : IDisposable
                 >= (byte)'A' and <= (byte)'F' => b - 'A' + 10,
                 _ => -1
             };
-            if (hex >= 0) size = (size << 4) | (uint)hex;
+            if (hex < 0) throw new IOException("Invalid character in chunk size.");
+            if (size > (long.MaxValue - hex) >> 4) throw new IOException("Chunk size overflow.");
+            size = (size << 4) | (uint)hex;
+            sawDigit = true;
         }
     }
 
@@ -282,7 +465,11 @@ internal sealed class RawHttpBenchWorker : IDisposable
                 throw new IOException("Unexpected EOF in chunk trailer");
             byte b = _buf[_bufPos++];
             if (b == '\n') return count;
-            if (b != '\r') count++;
+            if (b != '\r')
+            {
+                count++;
+                if (count > 16_384) throw new IOException("Chunk trailer line exceeded limit.");
+            }
         }
     }
 
@@ -301,20 +488,30 @@ internal sealed class RawHttpBenchWorker : IDisposable
         return -1;
     }
 
-    private static int ParseStatusCode(ReadOnlySpan<byte> head)
+    private static int ParseStatusLine(ReadOnlySpan<byte> head, out bool isHttp10)
     {
-        int sp = head.IndexOf((byte)' ');
-        if (sp < 0 || sp + 4 > head.Length) return 0;
-        return (head[sp + 1] - '0') * 100 + (head[sp + 2] - '0') * 10 + (head[sp + 3] - '0');
+        int lineEnd = head.IndexOf((byte)'\n');
+        var line = lineEnd < 0 ? head : head[..lineEnd];
+        if (line.Length > 0 && line[^1] == '\r') line = line[..^1];
+        if (line.Length < 12 || !line.StartsWith("HTTP/1."u8) || line[8] != (byte)' ')
+            throw new IOException("Malformed HTTP/1.x status line.");
+        isHttp10 = line[7] == (byte)'0';
+        if (line[7] is not ((byte)'0' or (byte)'1'))
+            throw new IOException("Unsupported HTTP version in status line.");
+        byte d1 = line[9], d2 = line[10], d3 = line[11];
+        if (d1 is < (byte)'0' or > (byte)'9' || d2 is < (byte)'0' or > (byte)'9' || d3 is < (byte)'0' or > (byte)'9')
+            throw new IOException("Malformed HTTP status code.");
+        return (d1 - '0') * 100 + (d2 - '0') * 10 + (d3 - '0');
     }
 
-    private static void ParseFraming(ReadOnlySpan<byte> head, out long contentLength, out bool chunked, out bool closed)
+    private static void ParseFraming(ReadOnlySpan<byte> head, bool isHttp10, out long contentLength, out bool chunked, out bool closed)
     {
         contentLength = -1;
         chunked = false;
-        closed = false;
+        bool sawKeepAlive = false;
+        bool sawClose = false;
         int pos = head.IndexOf((byte)'\n');
-        if (pos < 0) return;
+        if (pos < 0) { closed = isHttp10; return; }
         pos++;
         while (pos < head.Length)
         {
@@ -325,52 +522,91 @@ internal sealed class RawHttpBenchWorker : IDisposable
             int colon = line.IndexOf((byte)':');
             if (colon <= 0) continue;
             var name = line[..colon];
-            var val = line[(colon + 1)..];
-            while (val.Length > 0 && (val[0] == ' ' || val[0] == '\t')) val = val[1..];
+            var val = TrimOws(line[(colon + 1)..]);
             if (AsciiEquals(name, "Content-Length"u8))
             {
-                long cl = 0;
-                foreach (byte c in val) if (c is >= (byte)'0' and <= (byte)'9') cl = cl * 10 + (c - '0');
+                long cl = ParseStrictContentLength(val);
+                if (contentLength >= 0 && contentLength != cl)
+                    throw new IOException("Conflicting Content-Length headers.");
                 contentLength = cl;
             }
-            else if (AsciiEquals(name, "Transfer-Encoding"u8) && AsciiContains(val, "chunked"u8))
+            else if (AsciiEquals(name, "Transfer-Encoding"u8) && AsciiContainsToken(val, "chunked"u8))
             {
                 chunked = true;
             }
-            else if (AsciiEquals(name, "Connection"u8) && AsciiContains(val, "close"u8))
+            else if (AsciiEquals(name, "Connection"u8))
             {
-                closed = true;
+                if (AsciiContainsToken(val, "close"u8)) sawClose = true;
+                if (AsciiContainsToken(val, "keep-alive"u8)) sawKeepAlive = true;
             }
         }
+        // RFC 9112: Transfer-Encoding takes precedence over Content-Length.
+        if (chunked) contentLength = -1;
+        closed = sawClose || (isHttp10 && !sawKeepAlive);
     }
+
+    private static ReadOnlySpan<byte> TrimOws(ReadOnlySpan<byte> s)
+    {
+        int start = 0, end = s.Length;
+        while (start < end && (s[start] == ' ' || s[start] == '\t')) start++;
+        while (end > start && (s[end - 1] == ' ' || s[end - 1] == '\t')) end--;
+        return s.Slice(start, end - start);
+    }
+
+    private static long ParseStrictContentLength(ReadOnlySpan<byte> val)
+    {
+        if (val.Length == 0) throw new IOException("Empty Content-Length header.");
+        long cl = 0;
+        foreach (byte c in val)
+        {
+            if (c is < (byte)'0' or > (byte)'9')
+                throw new IOException("Invalid character in Content-Length header.");
+            int d = c - '0';
+            if (cl > (long.MaxValue - d) / 10)
+                throw new IOException("Content-Length overflow.");
+            cl = cl * 10 + d;
+        }
+        return cl;
+    }
+
+    private static byte AsciiLower(byte b) => b is >= (byte)'A' and <= (byte)'Z' ? (byte)(b | 0x20) : b;
 
     private static bool AsciiEquals(ReadOnlySpan<byte> a, ReadOnlySpan<byte> b)
     {
         if (a.Length != b.Length) return false;
         for (int i = 0; i < a.Length; i++)
-            if ((a[i] | 0x20) != (b[i] | 0x20)) return false;
+            if (AsciiLower(a[i]) != AsciiLower(b[i])) return false;
         return true;
     }
 
-    private static bool AsciiContains(ReadOnlySpan<byte> haystack, ReadOnlySpan<byte> needle)
+    private static bool AsciiContainsToken(ReadOnlySpan<byte> list, ReadOnlySpan<byte> token)
     {
-        for (int i = 0; i <= haystack.Length - needle.Length; i++)
-            if (AsciiEquals(haystack.Slice(i, needle.Length), needle)) return true;
+        int i = 0;
+        while (i < list.Length)
+        {
+            int comma = list.Slice(i).IndexOf((byte)',');
+            var part = TrimOws(comma < 0 ? list.Slice(i) : list.Slice(i, comma));
+            if (AsciiEquals(part, token)) return true;
+            if (comma < 0) break;
+            i += comma + 1;
+        }
         return false;
     }
 
     private void CloseConnection()
     {
         try { _stream?.Dispose(); } catch { }
-        try { _tcp?.Dispose(); } catch { }
+        try { _socket?.Dispose(); } catch { }
         _stream = null;
-        _tcp = null;
+        _socket = null;
         _bufPos = 0;
         _bufLen = 0;
     }
 
     public void Dispose()
     {
+        if (_disposed) return;
+        _disposed = true;
         CloseConnection();
         ArrayPool<byte>.Shared.Return(_buf);
     }

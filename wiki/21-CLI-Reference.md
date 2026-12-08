@@ -48,6 +48,7 @@ other.
 | [`export`](#export) | Export as OpenAPI, a workspace, or markdown notes |
 | [`trust`](#trust) | Pin server-certificate thumbprints per host |
 | [`serve <upstream>`](#serve) | Run a local mutual-TLS gateway that forwards to an upstream |
+| [`daemon`](#daemon) | Manage the background warm mTLS connection and certificate daemon |
 | [`grpc`](#grpc) | Discover and call a gRPC service |
 | [`mcp`](#mcp) | Run a Model Context Protocol server for AI agents |
 | [`doctor <url>`](#doctor) | Diagnose a connection stage by stage |

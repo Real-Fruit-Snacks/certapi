@@ -8,17 +8,20 @@
   -->
   <Target Name="KeepMsQuicBesideSingleFileExe"
           AfterTargets="ComputeResolvedFilesToPublishList"
-          Condition="'$(PublishSingleFile)' == 'true' and $(RuntimeIdentifier.StartsWith('win'))">
+          Condition="('$(PublishSingleFile)' == 'true' or '$(PublishAot)' == 'true') and $(RuntimeIdentifier.StartsWith('win'))">
     <ItemGroup>
       <_MsQuicDroppedFromSingleFile Include="@(_FilesToDrop)" Condition="'%(Filename)%(Extension)' == 'msquic.dll'" />
-      <ResolvedFileToPublish Include="@(_MsQuicDroppedFromSingleFile)">
+      <_MsQuicInPublish Include="@(ResolvedFileToPublish)" Condition="'%(Filename)%(Extension)' == 'msquic.dll'" />
+      <_MsQuicFromAotPack Include="$(IlcFrameworkNativePath)msquic.dll" Condition="'$(PublishAot)' == 'true' and '@(_MsQuicDroppedFromSingleFile)' == '' and '@(_MsQuicInPublish)' == '' and Exists('$(IlcFrameworkNativePath)msquic.dll')" />
+      <_MsQuicFromRuntimePack Include="@(NativeFileReference)" Condition="'%(Filename)%(Extension)' == 'msquic.dll'" />
+      <ResolvedFileToPublish Include="@(_MsQuicDroppedFromSingleFile);@(_MsQuicFromAotPack)" Condition="'@(_MsQuicInPublish)' == ''">
         <DropFromSingleFile>false</DropFromSingleFile>
         <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
         <RelativePath>msquic.dll</RelativePath>
         <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
       </ResolvedFileToPublish>
     </ItemGroup>
-    <Error Condition="'@(_MsQuicDroppedFromSingleFile)' == ''"
+    <Error Condition="'$(PublishSingleFile)' == 'true' and '@(_MsQuicDroppedFromSingleFile)' == '' and '@(_MsQuicInPublish)' == ''"
            Text="msquic.dll is not among the files a single-file publish drops, so it cannot be kept beside the exe and HTTP/3 may not work. The .NET runtime pack has changed: check how this .NET version ships msquic.dll before releasing." />
   </Target>
 </Project>

@@ -66,8 +66,10 @@ public sealed class ApiClient : IDisposable
         while (true)
         {
             attempt++;
+            bool canRetryMore = transport.Retries > 0 && attempt <= transport.Retries &&
+                (IsIdempotentMethod(request.Method) || transport.RetryUnsafeMethods);
             var response = await SendOnceAsync(request, clientCertificate, transport,
-                                               trustServerCertificate, cookies, wireLog, cancellationToken);
+                                               trustServerCertificate, cookies, wireLog, canRetryMore, cancellationToken);
             if (!ShouldRetry(response, transport, request.Method, attempt, cancellationToken))
                 return response with { Attempts = attempt };
 
@@ -98,6 +100,13 @@ public sealed class ApiClient : IDisposable
     /// <summary>How many handlers the client keeps for reuse (for tests).</summary>
     internal int CachedHandlers => _handlerCache.Count;
 
+    private static bool IsIdempotentMethod(HttpMethod method) =>
+        method.Method.Equals("GET", StringComparison.OrdinalIgnoreCase) ||
+        method.Method.Equals("HEAD", StringComparison.OrdinalIgnoreCase) ||
+        method.Method.Equals("OPTIONS", StringComparison.OrdinalIgnoreCase) ||
+        method.Method.Equals("PUT", StringComparison.OrdinalIgnoreCase) ||
+        method.Method.Equals("DELETE", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>Whether the result of one attempt earns another. Kept deterministic and free of the
     /// backoff's randomness so the decision itself is exactly what the observable behavior shows.</summary>
     private static bool ShouldRetry(
@@ -110,12 +119,7 @@ public sealed class ApiClient : IDisposable
 
         // The method the user asked for, not whatever a redirect rewrote it to along the way: their
         // intent is what decides whether sending it a second time is safe.
-        bool idempotent = method.Method.Equals("GET", StringComparison.OrdinalIgnoreCase) ||
-                          method.Method.Equals("HEAD", StringComparison.OrdinalIgnoreCase) ||
-                          method.Method.Equals("OPTIONS", StringComparison.OrdinalIgnoreCase) ||
-                          method.Method.Equals("PUT", StringComparison.OrdinalIgnoreCase) ||
-                          method.Method.Equals("DELETE", StringComparison.OrdinalIgnoreCase);
-        if (!idempotent && !transport.RetryUnsafeMethods) return false;
+        if (!IsIdempotentMethod(method) && !transport.RetryUnsafeMethods) return false;
 
         if (response.Error is not null)
         {
@@ -208,6 +212,7 @@ public sealed class ApiClient : IDisposable
         Func<X509Certificate2?, bool>? trustServerCertificate,
         System.Net.CookieContainer? cookies,
         WireLog? wireLog,
+        bool canRetryMore,
         CancellationToken cancellationToken)
     {
         // Set only by the proxied path's own Validate callback below. The shared direct-connection
@@ -439,15 +444,15 @@ public sealed class ApiClient : IDisposable
                 // Read before anything else looks at the response, as HttpClient did: a redirect's
                 // body too, so its connection goes back to the pool and its hop time includes it.
                 bool willRedirect = transport.FollowRedirects && RedirectTarget(response, currentUrl) is not null;
-                bool streamToSink = request.ResponseStreamSink is not null && !willRedirect;
-                byte[]? body = request.DiscardBody || (request.ResponseStreamSink is not null && willRedirect)
-                    ? await DrainBodyAsync(response.Content,
-                        request.Timeout == Timeout.InfiniteTimeSpan ? Timeout.InfiniteTimeSpan : request.Timeout - Stopwatch.GetElapsedTime(hopSent),
-                        cancellationToken)
+                bool willRetryStatus = canRetryMore && !willRedirect && transport.RetryOn.Contains((int)response.StatusCode);
+                bool streamToSink = request.ResponseStreamSink is not null && !willRedirect && !willRetryStatus;
+                TimeSpan remainingBudget = request.Timeout == Timeout.InfiniteTimeSpan
+                    ? Timeout.InfiniteTimeSpan
+                    : request.Timeout - Stopwatch.GetElapsedTime(hopSent);
+                byte[]? body = request.DiscardBody || (request.ResponseStreamSink is not null && (willRedirect || willRetryStatus))
+                    ? await DrainBodyAsync(response.Content, remainingBudget, cancellationToken)
                     : !streamToSink && transport.MaxResponseBytes is null
-                        ? await ReadBodyAsync(response.Content,
-                            request.Timeout == Timeout.InfiniteTimeSpan ? Timeout.InfiniteTimeSpan : request.Timeout - Stopwatch.GetElapsedTime(hopSent),
-                            cancellationToken)
+                        ? await ReadBodyAsync(response.Content, remainingBudget, cancellationToken)
                         : null;
 
                 // Applied before the redirect decision below, so the next hop carries what this one
@@ -537,10 +542,52 @@ public sealed class ApiClient : IDisposable
                     bytes = Array.Empty<byte>();
                     stopwatch.Stop();
                 }
-                else if (request.ResponseStreamSink is { } sink)
+                else if (streamToSink && request.ResponseStreamSink is { } sink)
                 {
-                    await using var src = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-                    streamedBytes = await PooledPipeRelay.CopyAsync(src, sink, cancellationToken).ConfigureAwait(false);
+                    CancellationTokenSource? timeoutCts = null;
+                    CancellationToken bodyCt = cancellationToken;
+                    if (remainingBudget != Timeout.InfiniteTimeSpan)
+                    {
+                        if (remainingBudget <= TimeSpan.Zero)
+                            throw new TaskCanceledException("The request timed out while reading the response body.");
+                        timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                        timeoutCts.CancelAfter(remainingBudget);
+                        bodyCt = timeoutCts.Token;
+                    }
+                    try
+                    {
+                        await using var src = await response.Content.ReadAsStreamAsync(bodyCt).ConfigureAwait(false);
+                        if (transport.MaxResponseBytes is long streamCap)
+                            (streamedBytes, truncated) = await PooledPipeRelay.CopyCappedAsync(src, sink, streamCap, bodyCt).ConfigureAwait(false);
+                        else
+                            streamedBytes = await PooledPipeRelay.CopyAsync(src, sink, bodyCt).ConfigureAwait(false);
+                        bytes = Array.Empty<byte>();
+                        stopwatch.Stop();
+                    }
+                    catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+                    {
+                        throw new TaskCanceledException("The request timed out while streaming the response body.", ex);
+                    }
+                    catch (IOException ex)
+                    {
+                        stopwatch.Stop();
+                        var socketError = FirstInner<SocketException>(ex)?.SocketErrorCode;
+                        var errKind = socketError == SocketError.ConnectionReset ? ApiErrorKind.ConnectionReset : ApiErrorKind.Network;
+                        return new ApiResponse
+                        {
+                            Elapsed = stopwatch.Elapsed,
+                            Error = new ApiError(errKind, ex.Message, Flatten(ex), socketError),
+                            Redirects = hops,
+                            Connection = BuildConnection()
+                        };
+                    }
+                    finally
+                    {
+                        timeoutCts?.Dispose();
+                    }
+                }
+                else if (request.ResponseStreamSink is not null && willRetryStatus)
+                {
                     bytes = Array.Empty<byte>();
                     stopwatch.Stop();
                 }
@@ -1243,31 +1290,62 @@ public sealed class ApiClient : IDisposable
         if (request.Parts is { Count: > 0 } parts)
         {
             var form = new MultipartFormDataContent();
-            foreach (var part in parts)
+            try
             {
-                if (part.FilePath is { Length: > 0 })
+                foreach (var part in parts)
                 {
-                    var fileStream = new FileStream(part.FilePath, FileMode.Open, FileAccess.Read, FileShare.Read,
-                        PooledPipeRelay.DefaultBufferSize, FileOptions.Asynchronous | FileOptions.SequentialScan);
-                    var fileContent = new StreamContent(fileStream, PooledPipeRelay.DefaultBufferSize);
-                    if (part.ContentType is { Length: > 0 })
-                        fileContent.Headers.ContentType = MediaTypeHeaderValue.Parse(part.ContentType);
-                    form.Add(fileContent, part.Name, Path.GetFileName(part.FilePath));
+                    if (part.FilePath is { Length: > 0 })
+                    {
+                        var fileStream = new FileStream(part.FilePath, FileMode.Open, FileAccess.Read, FileShare.Read,
+                            PooledPipeRelay.DefaultBufferSize, FileOptions.Asynchronous | FileOptions.SequentialScan);
+                        StreamContent? fileContent = null;
+                        bool ownedByForm = false;
+                        try
+                        {
+                            fileContent = new StreamContent(fileStream, PooledPipeRelay.DefaultBufferSize);
+                            if (part.ContentType is { Length: > 0 })
+                                fileContent.Headers.ContentType = MediaTypeHeaderValue.Parse(part.ContentType);
+                            form.Add(fileContent, part.Name, Path.GetFileName(part.FilePath));
+                            ownedByForm = true;
+                        }
+                        finally
+                        {
+                            if (!ownedByForm)
+                            {
+                                fileContent?.Dispose();
+                                fileStream.Dispose();
+                            }
+                        }
+                    }
+                    else
+                    {
+                        form.Add(new StringContent(part.Value ?? "", Encoding.UTF8), part.Name);
+                    }
                 }
-                else
-                {
-                    form.Add(new StringContent(part.Value ?? "", Encoding.UTF8), part.Name);
-                }
+                message.Content = form;   // boundary + Content-Type are set by MultipartFormDataContent
             }
-            message.Content = form;   // boundary + Content-Type are set by MultipartFormDataContent
+            catch
+            {
+                form.Dispose();
+                throw;
+            }
         }
         else if (request.RequestBodyFilePath is { Length: > 0 } bodyFile)
         {
             var fileStream = new FileStream(bodyFile, FileMode.Open, FileAccess.Read, FileShare.Read,
                 PooledPipeRelay.DefaultBufferSize, FileOptions.Asynchronous | FileOptions.SequentialScan);
-            message.Content = new StreamContent(fileStream, PooledPipeRelay.DefaultBufferSize);
-            message.Content.Headers.ContentType =
-                MediaTypeHeaderValue.Parse(request.ContentType ?? "application/octet-stream");
+            var streamContent = new StreamContent(fileStream, PooledPipeRelay.DefaultBufferSize);
+            try
+            {
+                streamContent.Headers.ContentType =
+                    MediaTypeHeaderValue.Parse(request.ContentType ?? "application/octet-stream");
+                message.Content = streamContent;
+            }
+            catch
+            {
+                streamContent.Dispose();
+                throw;
+            }
         }
         else if (request.BodyBytes is not null)
         {

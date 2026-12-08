@@ -36,8 +36,6 @@ public sealed record JwtInfo(
 /// <summary>Offline JWT (JWS) decoder and human-readable formatter.</summary>
 public static class JwtInspector
 {
-    private static readonly JsonSerializerOptions IndentedJson = new() { WriteIndented = true };
-
     /// <summary>True when <paramref name="value"/> has the three-segment Base64Url shape of a JWT.</summary>
     public static bool LooksLikeJwt(string? value)
     {
