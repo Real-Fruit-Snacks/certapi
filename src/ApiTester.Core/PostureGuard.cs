@@ -264,7 +264,6 @@ public sealed class PostureGuard : IAsyncDisposable
 
     public void StartMetricsServer(int port = 0)
     {
-        _metricsListener = new HttpListener();
         if (port == 0)
         {
             for (int attempt = 0; attempt < 8; attempt++)
@@ -273,19 +272,24 @@ public sealed class PostureGuard : IAsyncDisposable
                 probe.Start();
                 int candidate = ((IPEndPoint)probe.LocalEndpoint).Port;
                 probe.Stop();
+                var listener = new HttpListener();
                 try
                 {
-                    _metricsListener.Prefixes.Clear();
-                    _metricsListener.Prefixes.Add($"http://127.0.0.1:{candidate}/");
-                    _metricsListener.Start();
+                    listener.Prefixes.Add($"http://127.0.0.1:{candidate}/");
+                    listener.Start();
+                    _metricsListener = listener;
                     MetricsPort = candidate;
                     break;
                 }
-                catch (HttpListenerException) when (attempt < 7) { }
+                catch (HttpListenerException) when (attempt < 7)
+                {
+                    try { listener.Close(); } catch { }
+                }
             }
         }
         else
         {
+            _metricsListener = new HttpListener();
             MetricsPort = port;
             _metricsListener.Prefixes.Add($"http://127.0.0.1:{port}/");
             _metricsListener.Start();
@@ -355,7 +359,7 @@ public sealed class PostureGuard : IAsyncDisposable
     }
 
     private static string EscapeLabel(string s) =>
-        s.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", "\\r").Replace("\n", "\\n");
+        s.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", "").Replace("\n", "\\n");
 
     private static GuardTargetSnapshot CloneSnapshot(GuardTargetSnapshot s) => new()
     {

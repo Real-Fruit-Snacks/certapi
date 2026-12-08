@@ -467,6 +467,8 @@ public static class ServeCommand
         // both at once has no meaning — you cannot record a session you are inventing.
         if (recordPath is not null && replayPath is not null)
             throw new CliUsageException("--record and --replay are mutually exclusive: one captures the upstream, the other answers without it.");
+        if (recordIncludeSecrets && recordPath is null)
+            throw new CliUsageException("--record-include-secrets only applies with --record.");
         if (h2Listener)
         {
             if (replayPath is not null || recordPath is not null)

@@ -328,7 +328,25 @@ public sealed class Http2GatewayServer : IAsyncDisposable
         {
             while (!connCt.IsCancellationRequested)
             {
-                if (await ReadExactWithTimeoutAsync(stream, frameHdr, connCt).ConfigureAwait(false) != 9) break;
+                // Apply IdleReadTimeout when waiting on client input (idle connection, open
+                // CONTINUATION, or any stream still sending request body). When all open streams
+                // have already finished sending (EndStreamReceived) and are legitimately waiting on
+                // upstream/server-streaming responses, wait indefinitely on the first byte of the
+                // next frame header (while still timing out mid-frame/payload reads).
+                bool waitingOnClient = streams.IsEmpty || continuationStreamId != 0 ||
+                    streams.Values.Any(s => !s.EndStreamReceived);
+                int firstRead;
+                if (waitingOnClient)
+                {
+                    firstRead = await ReadExactWithTimeoutAsync(stream, frameHdr, connCt).ConfigureAwait(false);
+                }
+                else
+                {
+                    int b0 = await stream.ReadAsync(frameHdr.AsMemory(0, 1), connCt).ConfigureAwait(false);
+                    if (b0 == 0) break;
+                    firstRead = 1 + await ReadExactWithTimeoutAsync(stream, frameHdr.AsMemory(1, 8), connCt).ConfigureAwait(false);
+                }
+                if (firstRead != 9) break;
                 int len = (frameHdr[0] << 16) | (frameHdr[1] << 8) | frameHdr[2];
                 byte type = frameHdr[3];
                 byte flags = frameHdr[4];
@@ -401,6 +419,22 @@ public sealed class Http2GatewayServer : IAsyncDisposable
                             return;
                         }
                         uint inc = BinaryPrimitives.ReadUInt32BigEndian(payload) & 0x7FFF_FFFF;
+                        if (inc == 0)
+                        {
+                            if (streamId == 0)
+                            {
+                                await SendGoAwayAsync(stream, writeLock, lastClientStreamId, 0x01, connCt).ConfigureAwait(false); // PROTOCOL_ERROR
+                                return;
+                            }
+                            if (streams.TryRemove(streamId, out var zst))
+                            {
+                                try { zst.StreamCts.Cancel(); } catch { }
+                                if (!zst.EndStreamReceived) zst.Dispose();
+                                flow.ReleaseWaiters();
+                            }
+                            await SendRstStreamAsync(stream, writeLock, streamId, 0x01, connCt).ConfigureAwait(false);
+                            break;
+                        }
                         if (streamId == 0)
                         {
                             if (!flow.AddConnectionWindow(inc))
@@ -412,7 +446,13 @@ public sealed class Http2GatewayServer : IAsyncDisposable
                         else if (streams.TryGetValue(streamId, out var wst))
                         {
                             if (!flow.AddStreamWindow(wst, inc))
+                            {
+                                streams.TryRemove(streamId, out _);
+                                try { wst.StreamCts.Cancel(); } catch { }
+                                if (!wst.EndStreamReceived) wst.Dispose();
+                                flow.ReleaseWaiters();
                                 await SendRstStreamAsync(stream, writeLock, streamId, 0x03, connCt).ConfigureAwait(false);
+                            }
                         }
                         break;
 
@@ -423,6 +463,7 @@ public sealed class Http2GatewayServer : IAsyncDisposable
                         if (streams.TryRemove(streamId, out var reset))
                         {
                             try { reset.StreamCts.Cancel(); } catch { }
+                            if (!reset.EndStreamReceived) reset.Dispose();
                             flow.ReleaseWaiters();
                         }
                         break;
@@ -494,7 +535,7 @@ public sealed class Http2GatewayServer : IAsyncDisposable
 
                     case 0x09: // CONTINUATION
                     {
-                        if (!streams.TryGetValue(streamId, out var st))
+                        if (continuationStreamId == 0 || streamId != continuationStreamId || !streams.TryGetValue(streamId, out var st))
                         {
                             await SendGoAwayAsync(stream, writeLock, lastClientStreamId, 0x01, connCt).ConfigureAwait(false);
                             return;
@@ -551,8 +592,18 @@ public sealed class Http2GatewayServer : IAsyncDisposable
                         if (st.Body.Length + dataLen > _maxRequestBodyBytes)
                         {
                             streams.TryRemove(streamId, out _);
-                            await SendH2SimpleStatusAsync(stream, writeLock, flow, st, streamId, 413, "Request body too large.", connCt).ConfigureAwait(false);
                             st.Dispose();
+                            // Send a headers-only 413 with END_STREAM so the frame-reader loop
+                            // never blocks on outbound flow control, then RST_STREAM(NO_ERROR)
+                            // if the client has not finished sending (RFC 9113 §8.1).
+                            byte[] hdr413 = HpackEncoder.Encode(new KeyValuePair<string, string>[]
+                            {
+                                new(":status", "413"),
+                                new("content-length", "0")
+                            });
+                            await WriteHeaderBlockFramesAsync(stream, writeLock, flow.PeerMaxFrameSize, streamId, hdr413, endStream: true, connCt).ConfigureAwait(false);
+                            if (!endStream)
+                                await SendRstStreamAsync(stream, writeLock, streamId, 0x00, connCt).ConfigureAwait(false);
                             break;
                         }
                         if (dataLen > 0) st.Body.Write(payload, offset, dataLen);
@@ -619,35 +670,52 @@ public sealed class Http2GatewayServer : IAsyncDisposable
 
             if (isTrailer)
             {
-                // RFC 9113 §8.1: trailers MUST NOT contain pseudo-headers.
-                foreach (var (name, _) in decoded)
-                    if (name.StartsWith(':')) return false;
+                // RFC 9113 §8.1 & §8.2.1: trailers MUST NOT contain pseudo-headers or invalid header chars.
+                foreach (var (name, value) in decoded)
+                    if (name.StartsWith(':') || !IsValidH2HeaderField(name, value)) return false;
                 return true;
             }
 
             bool seenRegular = false;
+            bool seenMethod = false, seenPath = false, seenAuthority = false, seenScheme = false;
             foreach (var (name, value) in decoded)
             {
                 if (name.StartsWith(':'))
                 {
-                    if (seenRegular) return false;
+                    if (seenRegular || !IsValidH2HeaderValue(value)) return false;
                     switch (name)
                     {
-                        case ":method": st.Method = value; break;
-                        case ":path": st.Path = value; break;
-                        case ":authority": st.Authority = value; break;
-                        case ":scheme": break;
+                        case ":method":
+                            if (seenMethod) return false;
+                            seenMethod = true;
+                            st.Method = value;
+                            break;
+                        case ":path":
+                            if (seenPath) return false;
+                            seenPath = true;
+                            st.Path = value;
+                            break;
+                        case ":authority":
+                            if (seenAuthority) return false;
+                            seenAuthority = true;
+                            st.Authority = value;
+                            break;
+                        case ":scheme":
+                            if (seenScheme) return false;
+                            seenScheme = true;
+                            break;
                         default: return false;
                     }
                 }
                 else
                 {
+                    if (!IsValidH2HeaderField(name, value)) return false;
                     seenRegular = true;
-                    if (name.Equals("cookie", StringComparison.OrdinalIgnoreCase))
+                    if (name.Equals("cookie", StringComparison.Ordinal))
                         st.Cookies.Add(value);
                     else
                     {
-                        if (name.Equals("content-type", StringComparison.OrdinalIgnoreCase))
+                        if (name.Equals("content-type", StringComparison.Ordinal))
                             st.ContentType = value;
                         st.Headers.Add(new(name, value));
                     }
@@ -661,6 +729,26 @@ public sealed class Http2GatewayServer : IAsyncDisposable
         catch { return false; }
     }
 
+    private static bool IsValidH2HeaderField(string name, string value)
+    {
+        if (string.IsNullOrEmpty(name)) return false;
+        foreach (char c in name)
+        {
+            if (c is >= 'A' and <= 'Z' or '\r' or '\n' or '\0' or ' ' or '\t')
+                return false;
+        }
+        return IsValidH2HeaderValue(value);
+    }
+
+    private static bool IsValidH2HeaderValue(string value)
+    {
+        foreach (char c in value)
+        {
+            if (c is '\r' or '\n' or '\0') return false;
+        }
+        return true;
+    }
+
     private async Task DispatchH2StreamAsync(
         Stream stream, SemaphoreSlim writeLock, H2FlowControl flow,
         ConcurrentDictionary<int, H2StreamState> streams, int streamId, H2StreamState st)
@@ -668,7 +756,14 @@ public sealed class Http2GatewayServer : IAsyncDisposable
         var ct = st.StreamCts.Token;
         try
         {
-            string? hostHeader = st.Authority ?? st.Headers.FirstOrDefault(h => h.Key.Equals("host", StringComparison.OrdinalIgnoreCase)).Value;
+            var hostHeaders = st.Headers.Where(h => h.Key.Equals("host", StringComparison.Ordinal)).Select(h => h.Value).ToList();
+            if (hostHeaders.Count > 1 ||
+                (st.Authority is not null && hostHeaders.Count == 1 && !st.Authority.Equals(hostHeaders[0], StringComparison.OrdinalIgnoreCase)))
+            {
+                await SendH2SimpleStatusAsync(stream, writeLock, flow, st, streamId, 400, "Bad Request: conflicting :authority and host headers.", ct).ConfigureAwait(false);
+                return;
+            }
+            string? hostHeader = st.Authority ?? (hostHeaders.Count == 1 ? hostHeaders[0] : null);
             if (!IsAllowedHostHeader(hostHeader))
             {
                 await SendH2SimpleStatusAsync(stream, writeLock, flow, st, streamId, 421, "Misdirected Request: loopback Host required.", ct).ConfigureAwait(false);
@@ -923,7 +1018,15 @@ public sealed class Http2GatewayServer : IAsyncDisposable
             if (colon <= 0) continue;
             string k = lines[i][..colon].Trim();
             string v = lines[i][(colon + 1)..].Trim();
-            if (k.Equals("Host", StringComparison.OrdinalIgnoreCase)) hostHeader = v;
+            if (k.Equals("Host", StringComparison.OrdinalIgnoreCase))
+            {
+                if (hostHeader is not null)
+                {
+                    await WriteHttp11SimpleAsync(stream, 400, "Bad Request", "Duplicate Host header.", ct).ConfigureAwait(false);
+                    return;
+                }
+                hostHeader = v;
+            }
             else if (k.Equals("Content-Type", StringComparison.OrdinalIgnoreCase)) contentType = v;
             else if (k.Equals("Transfer-Encoding", StringComparison.OrdinalIgnoreCase) &&
                      v.Contains("chunked", StringComparison.OrdinalIgnoreCase))
@@ -977,7 +1080,7 @@ public sealed class Http2GatewayServer : IAsyncDisposable
         {
             int toRead = (int)Math.Min(tmp.Length, expectedLen - bodyMs.Length);
             int n = await ReadChunkWithTimeoutAsync(stream, tmp.AsMemory(0, toRead), ct).ConfigureAwait(false);
-            if (n == 0) break;
+            if (n == 0) return; // Client disconnected mid-body; do not forward truncated payload.
             bodyMs.Write(tmp, 0, n);
         }
         bodyMs.Position = 0;
@@ -1067,18 +1170,30 @@ public sealed class Http2GatewayServer : IAsyncDisposable
         if (h.StartsWith('['))
         {
             int close = h.IndexOf(']');
-            if (close < 0) return false;
+            if (close <= 1) return false;
+            if (close < h.Length - 1)
+            {
+                if (h[close + 1] != ':' || !IsValidPort(h[(close + 2)..])) return false;
+            }
             h = h[1..close];
         }
         else
         {
-            int colon = h.LastIndexOf(':');
-            if (colon > 0) h = h[..colon];
+            int firstColon = h.IndexOf(':');
+            if (firstColon >= 0)
+            {
+                if (firstColon == 0 || h.IndexOf(':', firstColon + 1) >= 0 || !IsValidPort(h[(firstColon + 1)..]))
+                    return false;
+                h = h[..firstColon];
+            }
         }
         return h.Equals("localhost", StringComparison.OrdinalIgnoreCase) ||
                h.Equals("127.0.0.1", StringComparison.Ordinal) ||
                h.Equals("::1", StringComparison.Ordinal);
     }
+
+    private static bool IsValidPort(string s) =>
+        int.TryParse(s, NumberStyles.None, CultureInfo.InvariantCulture, out int port) && port is >= 1 and <= 65535;
 
     private bool AuthorizeToken(IReadOnlyList<KeyValuePair<string, string>> headers)
     {
