@@ -178,12 +178,12 @@ public static class HarWriter
 
     /// <summary>Serialize entries into a pretty-printed HAR document.</summary>
     public static string Write(IEnumerable<HarEntry> entries, string creatorVersion) =>
-        JsonSerializer.Serialize(Wrap(entries, creatorVersion), Options);
+        JsonSerializer.Serialize(Wrap(entries, creatorVersion), HarJson.Default.Har);
 
     /// <summary>The same document written straight to a stream: a long recording is never held a
     /// second time as one string.</summary>
     public static void WriteTo(Stream destination, IEnumerable<HarEntry> entries, string creatorVersion) =>
-        JsonSerializer.Serialize(destination, Wrap(entries, creatorVersion), Options);
+        JsonSerializer.Serialize(destination, Wrap(entries, creatorVersion), HarJson.Default.Har);
 
     private static Har Wrap(IEnumerable<HarEntry> entries, string creatorVersion) => new()
     {

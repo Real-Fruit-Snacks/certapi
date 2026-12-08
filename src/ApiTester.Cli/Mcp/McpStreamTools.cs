@@ -91,7 +91,7 @@ internal static class McpStreamTools
                         if (msg.IsText) entry["text"] = budget.Take(msg.Text);
                         else entry["binary"] = budget.Take(Convert.ToBase64String(msg.Bytes));
                         if (budget.Cut) entry["truncated"] = true;
-                        received.Add(entry);
+                        received.Add((JsonNode)entry);
                         if (budget.Spent || received.Count >= maxMessages) { ended = budget.Spent ? "max-body" : "count"; break; }
                     }
                     if (ended == "count" && received.Count < maxMessages) ended = "closed";
@@ -160,7 +160,7 @@ internal static class McpStreamTools
                     if (ev.Id is not null) entry["id"] = ev.Id;
                     entry["data"] = budget.Take(ev.Data);
                     if (budget.Cut) entry["truncated"] = true;
-                    events.Add(entry);
+                    events.Add((JsonNode)entry);
                     if (budget.Spent) { ended = "max-body"; break; }
                     if (events.Count >= maxEvents) { ended = "count"; break; }
                 }
@@ -264,7 +264,7 @@ internal static class McpStreamTools
         }
     }
 
-    private static ToolResult Err(string message) => new(JsonSerializer.Serialize(new { error = message }), true);
+    private static ToolResult Err(string message) => new(CliJson.Error(message), true);
 
     private static string? Str(JsonElement a, string name) =>
         a.ValueKind == JsonValueKind.Object && a.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String

@@ -44,7 +44,7 @@ public static class OpenApiExporter
         if (tags.Count > 0)
         {
             var arr = new JsonArray();
-            foreach (var t in tags) arr.Add(new JsonObject { ["name"] = t });
+            foreach (var t in tags) arr.Add((JsonNode)new JsonObject { ["name"] = t });
             root["tags"] = arr;
         }
         root["paths"] = paths;
@@ -82,7 +82,7 @@ public static class OpenApiExporter
 
         var parameters = new JsonArray();
         foreach (var q in query)
-            parameters.Add(new JsonObject
+            parameters.Add((JsonNode)new JsonObject
             {
                 ["name"] = q.Key,
                 ["in"] = "query",
@@ -96,7 +96,7 @@ public static class OpenApiExporter
             // Content-Type belongs to the request body; Authorization is a security scheme.
             if (h.Key.Equals("Content-Type", StringComparison.OrdinalIgnoreCase) ||
                 h.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase)) continue;
-            parameters.Add(new JsonObject
+            parameters.Add((JsonNode)new JsonObject
             {
                 ["name"] = h.Key,
                 ["in"] = "header",

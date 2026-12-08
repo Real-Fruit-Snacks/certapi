@@ -27,6 +27,9 @@ public static class BenchCommand
                                   figures describe a warmed-up endpoint. Warm-up requests are
                                   extra — they do not come out of --count.
           --rate <rps>            Pace requests to a constant arrival rate (requests/second)
+          --raw-engine            Use the zero-allocation pooled raw Socket/SslStream HTTP/1.1
+                                  engine (highest throughput; falls back automatically when HTTP/2,
+                                  HTTP/3, proxy, redirects, or dynamic per-request auth are used)
           --bench-retries         Let the retry flags below apply during the bench (off by default)
           --pool                  Also report the connections this run actually used: how many
                                   were opened and how many requests each served. Turns the note
@@ -145,6 +148,7 @@ public static class BenchCommand
         string? maxErrorRateRaw = args.Value("--max-error-rate");
         bool histogram = args.Flag("--histogram");
         string? csvFile = args.Value("--csv");
+        bool rawEngine = args.Flag("--raw-engine");
         bool json = args.Flag("--json");
         bool benchRetries = args.Flag("--bench-retries");
         string store = args.Value("--store") ?? services.Profile?.Store ?? "CurrentUser";
@@ -339,8 +343,8 @@ public static class BenchCommand
         // A thumbprint pinned for this host lets the bench through without the blanket --insecure
         // bypass — the same courtesy `certapi send` extends.
         string host = TokenService.HostOf(request.Url);
-        bool collectSamples = histogram || csvFile is not null;
-        var options = new BenchOptions(count, concurrency, duration, warmUp, targetRps, collectSamples);
+        bool collectSamples = csvFile is not null;
+        var options = new BenchOptions(count, concurrency, duration, warmUp, targetRps, collectSamples, rawEngine);
 
         // The note this command has always printed — "connections are pooled and reused" — is a
         // claim about what happened. --pool measures it rather than asserting it, which matters
@@ -376,11 +380,17 @@ public static class BenchCommand
         if (json) stdout.WriteLine(BuildEnvelope(result, inspector is null ? null : pooled));
         else WriteReport(result, request, savedPath, options, stdout);
 
-        if (histogram && !json && result.Samples is { Count: > 0 } hSamples)
+        if (histogram && !json && result.Sent > 0)
         {
-            stdout.WriteLine();
-            stdout.WriteLine("  histogram:");
-            stdout.WriteLine(BenchHistogram.Format(hSamples));
+            string histText = result.Histogram is { TotalCount: > 0 } h
+                ? h.FormatAscii()
+                : result.Samples is { Count: > 0 } hSamples ? BenchHistogram.Format(hSamples) : "";
+            if (histText.Length > 0)
+            {
+                stdout.WriteLine();
+                stdout.WriteLine("  histogram:");
+                stdout.WriteLine(histText);
+            }
         }
 
         if (inspector is not null && !json)
@@ -487,53 +497,53 @@ public static class BenchCommand
     /// <param name="connections">The connections this run used, or null when --pool was not asked
     /// for. An empty array is meaningfully different from null: it means the flag was given and
     /// nothing new was opened, which is itself the answer.</param>
-    private static string BuildEnvelope(BenchResult result, IReadOnlyList<ConnectionRecord>? connections)
-    {
-        var obj = new Dictionary<string, object?>
+    private static string BuildEnvelope(BenchResult result, IReadOnlyList<ConnectionRecord>? connections) =>
+        CliJson.WriteIndented(w =>
         {
-            ["sent"] = result.Sent,
-            ["succeeded"] = result.Succeeded,
-            ["failed"] = result.Failed,
-            ["elapsedMs"] = Math.Round(result.Elapsed.TotalMilliseconds),
-            ["requestsPerSecond"] = Math.Round(result.RequestsPerSecond, 2),
-            ["latencyMs"] = new Dictionary<string, double>
+            w.WriteStartObject();
+            w.WriteNumber("sent", result.Sent);
+            w.WriteNumber("succeeded", result.Succeeded);
+            w.WriteNumber("failed", result.Failed);
+            w.WriteNumber("elapsedMs", Math.Round(result.Elapsed.TotalMilliseconds));
+            w.WriteNumber("requestsPerSecond", Math.Round(result.RequestsPerSecond, 2));
+            w.WriteStartObject("latencyMs");
+            w.WriteNumber("min", Math.Round(result.MinMs, 2));
+            w.WriteNumber("p50", Math.Round(result.P50Ms, 2));
+            w.WriteNumber("p90", Math.Round(result.P90Ms, 2));
+            w.WriteNumber("p99", Math.Round(result.P99Ms, 2));
+            w.WriteNumber("max", Math.Round(result.MaxMs, 2));
+            w.WriteEndObject();
+            w.WriteStartObject("statusCounts");
+            foreach (var k in result.StatusCounts.OrderBy(k => k.Key))
+                w.WriteNumber(k.Key.ToString(CultureInfo.InvariantCulture), k.Value);
+            w.WriteEndObject();
+            w.WriteStartObject("errorCounts");
+            foreach (var k in result.ErrorCounts.OrderByDescending(k => k.Value).ThenBy(k => k.Key, StringComparer.Ordinal))
+                w.WriteNumber(k.Key, k.Value);
+            w.WriteEndObject();
+            w.WriteNumber("closedByServer", result.ClosedByServer);
+            w.WriteStartArray("notes");
+            w.WriteStringValue(ConnectionNote(result));
+            w.WriteEndArray();
+            if (connections is not null)
             {
-                ["min"] = Math.Round(result.MinMs, 2),
-                ["p50"] = Math.Round(result.P50Ms, 2),
-                ["p90"] = Math.Round(result.P90Ms, 2),
-                ["p99"] = Math.Round(result.P99Ms, 2),
-                ["max"] = Math.Round(result.MaxMs, 2)
-            },
-            ["statusCounts"] = result.StatusCounts
-                .OrderBy(k => k.Key)
-                .ToDictionary(k => k.Key.ToString(CultureInfo.InvariantCulture), k => k.Value),
-            ["errorCounts"] = result.ErrorCounts
-                .OrderByDescending(k => k.Value).ThenBy(k => k.Key, StringComparer.Ordinal)
-                .ToDictionary(k => k.Key, k => k.Value),
-            // Carried in the machine-readable form too: a dashboard that plots these numbers has to be
-            // able to label what they include.
-            ["closedByServer"] = result.ClosedByServer,
-            ["notes"] = new[] { ConnectionNote(result) }
-        };
-
-        if (connections is not null)
-        {
-            obj["connections"] = connections.Select(c => new Dictionary<string, object?>
-            {
-                ["id"] = c.Id,
-                ["origin"] = c.Origin,
-                ["version"] = c.Version,
-                ["peer"] = c.RemoteAddress,
-                ["openedAtMs"] = Math.Round(c.EstablishedAt.TotalMilliseconds, 1),
-                ["requests"] = c.Requests,
-            }).ToList();
-            obj["reusing"] = connections.Count > 0 && connections.Sum(c => c.Requests) > connections.Count;
-        }
-
-        return JsonSerializer.Serialize(obj, IndentedJson);
-    }
-
-    private static readonly JsonSerializerOptions IndentedJson = new() { WriteIndented = true };
+                w.WriteStartArray("connections");
+                foreach (var c in connections)
+                {
+                    w.WriteStartObject();
+                    w.WriteNumber("id", c.Id);
+                    w.WriteString("origin", c.Origin);
+                    CliJson.WriteNullableString(w, "version", c.Version);
+                    CliJson.WriteNullableString(w, "peer", c.RemoteAddress);
+                    w.WriteNumber("openedAtMs", Math.Round(c.EstablishedAt.TotalMilliseconds, 1));
+                    w.WriteNumber("requests", c.Requests);
+                    w.WriteEndObject();
+                }
+                w.WriteEndArray();
+                w.WriteBoolean("reusing", connections.Count > 0 && connections.Sum(c => c.Requests) > connections.Count);
+            }
+            w.WriteEndObject();
+        });
 
     private static int ParsePositive(string? raw, int fallback, string flag, string unit)
     {

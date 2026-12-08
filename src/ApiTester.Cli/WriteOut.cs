@@ -64,7 +64,7 @@ public sealed partial class WriteOut
         string filled = Variable.Replace(_template, m => m.Groups[1].Value switch
         {
             "header" => Header(facts.Response, m.Groups[2].Value),
-            "json" => JsonSerializer.Serialize(values),
+            "json" => SerializeValues(values),
             // Times print the way curl prints them: seconds with six decimals.
             var name => values.TryGetValue(name, out var v)
                 ? v is double d ? d.ToString("F6", CultureInfo.InvariantCulture) : Convert.ToString(v, CultureInfo.InvariantCulture) ?? ""
@@ -120,6 +120,26 @@ public sealed partial class WriteOut
             ["exitcode"] = f.ExitCode
         };
     }
+
+    private static string SerializeValues(Dictionary<string, object?> values) =>
+        CliJson.WriteCompact(w =>
+        {
+            w.WriteStartObject();
+            foreach (var kv in values)
+            {
+                switch (kv.Value)
+                {
+                    case null: w.WriteNull(kv.Key); break;
+                    case string s: w.WriteString(kv.Key, s); break;
+                    case int i: w.WriteNumber(kv.Key, i); break;
+                    case long l: w.WriteNumber(kv.Key, l); break;
+                    case double d: w.WriteNumber(kv.Key, d); break;
+                    case bool b: w.WriteBoolean(kv.Key, b); break;
+                    default: w.WriteString(kv.Key, Convert.ToString(kv.Value, CultureInfo.InvariantCulture)); break;
+                }
+            }
+            w.WriteEndObject();
+        });
 
     /// <summary>\n, \r and \t, as curl reads them in a write-out template.</summary>
     private static string Unescape(string s) =>

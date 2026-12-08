@@ -1965,76 +1965,100 @@ public static class ServeCommand
         MtlsGateway gateway, GatewayRoutes routes, ServePolicy policy, CancellationToken ct)
     {
         string path = pathAndQuery.Split('?')[0].TrimEnd('/').ToLowerInvariant();
-        object body;
+        byte[] bytes;
         switch (path)
         {
             case "/_certapi/health":
             case "/_certapi":
-                body = new
+                bytes = CliJson.WriteIndentedUtf8(w =>
                 {
-                    status = "ok", version = CliApp.ProductVersion, routes = routes.All.Count, dynamic = gateway.DynamicAllowlist is not null,
-                    maxConnectionsPerSite = gateway.MaxConnectionsPerSite,
-                    load = policy.Health?.Describe(),
-                    // What a monitor needs to raise a renewal ticket before the outage, not after it.
-                    certificates = gateway.PresentedCertificates().Select(c => new
+                    w.WriteStartObject();
+                    w.WriteString("status", "ok");
+                    w.WriteString("version", CliApp.ProductVersion);
+                    w.WriteNumber("routes", routes.All.Count);
+                    w.WriteBoolean("dynamic", gateway.DynamicAllowlist is not null);
+                    CliJson.WriteNullableInt(w, "maxConnectionsPerSite", gateway.MaxConnectionsPerSite);
+                    if (policy.Health is null) w.WriteNull("load");
+                    else { w.WritePropertyName("load"); policy.Health.WriteJson(w); }
+                    w.WriteStartArray("certificates");
+                    foreach (var c in gateway.PresentedCertificates())
                     {
-                        subject = c.Subject, thumbprint = c.Thumbprint,
-                        notAfter = c.NotAfter.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture),
-                        daysLeft = (int)Math.Floor((c.NotAfter - DateTime.Now).TotalDays),
-                    }).ToArray(),
-                };
+                        w.WriteStartObject();
+                        w.WriteString("subject", c.Subject);
+                        w.WriteString("thumbprint", c.Thumbprint);
+                        w.WriteString("notAfter", c.NotAfter.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture));
+                        w.WriteNumber("daysLeft", (int)Math.Floor((c.NotAfter - DateTime.Now).TotalDays));
+                        w.WriteEndObject();
+                    }
+                    w.WriteEndArray();
+                    w.WriteEndObject();
+                });
                 break;
             case "/_certapi/routes":
-                body = new
+                bytes = CliJson.WriteIndentedUtf8(w =>
                 {
-                    routes = routes.All.Select(r => new
+                    w.WriteStartObject();
+                    w.WriteStartArray("routes");
+                    foreach (var r in routes.All)
                     {
-                        name = r.DisplayName, prefix = r.PathPrefix, upstream = r.Upstream.ToString(),
-                        cert = (gateway.Current(r.Certificate) ?? gateway.CertificateFor(r.Upstream))?.Subject,
-                        settings = r.Settings?.Describe().ToArray() ?? Array.Empty<string>()
-                    }),
-                    allow = gateway.DynamicAllowlist?.Entries,
-                    dynamicPrefix = gateway.DynamicAllowlist is null ? null : MtlsGateway.DynamicPrefix + "<scheme>://<host>/",
-                    forwarded = policy.Forwarded,
-                    maxBody = policy.MaxBody,
-                    cookieJar = policy.CookieJar is null ? null : (int?)policy.CookieJar.Count,
-                    autoToken = policy.TokenState is not null
-                };
+                        w.WriteStartObject();
+                        w.WriteString("name", r.DisplayName);
+                        w.WriteString("prefix", r.PathPrefix);
+                        w.WriteString("upstream", r.Upstream.ToString());
+                        CliJson.WriteNullableString(w, "cert", (gateway.Current(r.Certificate) ?? gateway.CertificateFor(r.Upstream))?.Subject);
+                        CliJson.WriteStringArray(w, "settings", r.Settings?.Describe() ?? Array.Empty<string>());
+                        w.WriteEndObject();
+                    }
+                    w.WriteEndArray();
+                    CliJson.WriteStringArray(w, "allow", gateway.DynamicAllowlist?.Entries);
+                    CliJson.WriteNullableString(w, "dynamicPrefix", gateway.DynamicAllowlist is null ? null : MtlsGateway.DynamicPrefix + "<scheme>://<host>/");
+                    w.WriteBoolean("forwarded", policy.Forwarded);
+                    CliJson.WriteNullableLong(w, "maxBody", policy.MaxBody);
+                    CliJson.WriteNullableInt(w, "cookieJar", policy.CookieJar is null ? null : policy.CookieJar.Count);
+                    w.WriteBoolean("autoToken", policy.TokenState is not null);
+                    w.WriteEndObject();
+                });
                 break;
             case "/_certapi/status":
                 var now = DateTime.UtcNow;
-                body = new
+                bytes = CliJson.WriteIndentedUtf8(w =>
                 {
-                    status = "ok",
-                    version = CliApp.ProductVersion,
-                    load = policy.Health?.Describe(),
-                    sites = routes.All.Select(r =>
+                    w.WriteStartObject();
+                    w.WriteString("status", "ok");
+                    w.WriteString("version", CliApp.ProductVersion);
+                    if (policy.Health is null) w.WriteNull("load");
+                    else { w.WritePropertyName("load"); policy.Health.WriteJson(w); }
+                    w.WriteStartArray("sites");
+                    foreach (var r in routes.All)
                     {
                         var c = gateway.Current(r.Certificate) ?? gateway.CertificateFor(r.Upstream);
-                        return new
+                        w.WriteStartObject();
+                        w.WriteString("name", r.DisplayName);
+                        w.WriteString("prefix", r.PathPrefix);
+                        w.WriteString("upstream", r.Upstream.ToString());
+                        if (c is null) w.WriteNull("certificate");
+                        else
                         {
-                            name = r.DisplayName,
-                            prefix = r.PathPrefix,
-                            upstream = r.Upstream.ToString(),
-                            certificate = c is null ? null : new
-                            {
-                                subject = c.Subject,
-                                thumbprint = c.Thumbprint,
-                                expiresUtc = c.NotAfter.ToUniversalTime(),
-                                daysRemaining = (int)Math.Floor((c.NotAfter.ToUniversalTime() - now).TotalDays),
-                                expired = c.NotAfter.ToUniversalTime() <= now
-                            }
-                        };
-                    }),
-                    allow = gateway.DynamicAllowlist?.Entries
-                };
+                            w.WriteStartObject("certificate");
+                            w.WriteString("subject", c.Subject);
+                            w.WriteString("thumbprint", c.Thumbprint);
+                            w.WriteString("expiresUtc", c.NotAfter.ToUniversalTime());
+                            w.WriteNumber("daysRemaining", (int)Math.Floor((c.NotAfter.ToUniversalTime() - now).TotalDays));
+                            w.WriteBoolean("expired", c.NotAfter.ToUniversalTime() <= now);
+                            w.WriteEndObject();
+                        }
+                        w.WriteEndObject();
+                    }
+                    w.WriteEndArray();
+                    CliJson.WriteStringArray(w, "allow", gateway.DynamicAllowlist?.Entries);
+                    w.WriteEndObject();
+                });
                 break;
             default:
                 res.StatusCode = 404;
                 res.Close();
                 return;
         }
-        var bytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(body, IndentedJson);
         res.StatusCode = 200;
         res.ContentType = "application/json";
         res.ContentLength64 = bytes.Length;

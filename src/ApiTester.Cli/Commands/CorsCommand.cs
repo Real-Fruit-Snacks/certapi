@@ -291,11 +291,7 @@ public static class CorsCommand
         if (json)
         {
             if (suggestText is not null)
-                stdout.WriteLine(JsonSerializer.Serialize(new
-                {
-                    results = results.Select(r => JsonSerializer.Deserialize<JsonElement>(Json(r.Result, r.Request, url))),
-                    suggestion = suggestText
-                }, new JsonSerializerOptions { WriteIndented = true }));
+                stdout.WriteLine(MatrixJson(results, url, suggestText));
             else
                 stdout.WriteLine("[" + string.Join(",\n", results.Select(r => Json(r.Result, r.Request, url))) + "]");
         }
@@ -347,13 +343,7 @@ public static class CorsCommand
         var probes = WebSocketOrigins.ProbeAsync(list, Connect).GetAwaiter().GetResult();
         var findings = audit ? WebSocketOrigins.Grade(probes) : null;
         if (json)
-            stdout.WriteLine(JsonSerializer.Serialize(new
-            {
-                url,
-                worst = findings is null || findings.Count == 0 ? null : findings.Max(f => f.Severity).ToString().ToLowerInvariant(),
-                findings = findings?.Select(f => new { severity = f.Severity.ToString().ToLowerInvariant(), title = f.Title, detail = f.Detail }),
-                probes = probes.Select(p => new { kind = p.Kind, origin = p.Origin, accepted = p.Accepted, status = p.Status, error = p.Error })
-            }, new JsonSerializerOptions { WriteIndented = true }));
+            stdout.WriteLine(WebSocketJson(url, probes, findings));
         else if (quiet)
             stdout.WriteLine(findings is not null
                 ? findings.Count == 0 ? "no findings" : $"{findings[0].Severity.ToString().ToUpperInvariant()}: {findings[0].Title}"
@@ -397,17 +387,46 @@ public static class CorsCommand
 
         if (json)
         {
-            stdout.WriteLine(JsonSerializer.Serialize(new
+            stdout.WriteLine(CliJson.WriteIndented(w =>
             {
-                file,
-                recorded = rows.Select(r => new
+                w.WriteStartObject();
+                w.WriteString("file", file);
+                w.WriteStartArray("recorded");
+                foreach (var r in rows)
                 {
-                    method = r.Method, url = MarkdownSecrets.RedactUrl(r.Url), origin = r.Origin, credentials = r.Credentials, status = r.Status,
-                    preflightReason = r.PreflightReason, preflightRecorded = r.PreflightRecorded, allowed = r.Allowed, problems = r.Problems, notes = r.Notes
-                }),
-                live = live ? liveResults.Select(l => new { method = l.Request.Method, url = MarkdownSecrets.RedactUrl(l.Url), origin = l.Request.Origin, allowed = l.Result.Verdict.Allowed, problems = l.Result.Verdict.Problems }) : null,
-                suggestion
-            }, new JsonSerializerOptions { WriteIndented = true }));
+                    w.WriteStartObject();
+                    w.WriteString("method", r.Method);
+                    w.WriteString("url", MarkdownSecrets.RedactUrl(r.Url));
+                    w.WriteString("origin", r.Origin);
+                    w.WriteBoolean("credentials", r.Credentials);
+                    w.WriteNumber("status", r.Status);
+                    CliJson.WriteNullableString(w, "preflightReason", r.PreflightReason);
+                    w.WriteBoolean("preflightRecorded", r.PreflightRecorded);
+                    w.WriteBoolean("allowed", r.Allowed);
+                    CliJson.WriteStringArray(w, "problems", r.Problems);
+                    CliJson.WriteStringArray(w, "notes", r.Notes);
+                    w.WriteEndObject();
+                }
+                w.WriteEndArray();
+                if (!live) w.WriteNull("live");
+                else
+                {
+                    w.WriteStartArray("live");
+                    foreach (var l in liveResults)
+                    {
+                        w.WriteStartObject();
+                        w.WriteString("method", l.Request.Method);
+                        w.WriteString("url", MarkdownSecrets.RedactUrl(l.Url));
+                        w.WriteString("origin", l.Request.Origin);
+                        w.WriteBoolean("allowed", l.Result.Verdict.Allowed);
+                        CliJson.WriteStringArray(w, "problems", l.Result.Verdict.Problems);
+                        w.WriteEndObject();
+                    }
+                    w.WriteEndArray();
+                }
+                CliJson.WriteNullableString(w, "suggestion", suggestion);
+                w.WriteEndObject();
+            }));
         }
         else
         {
@@ -487,24 +506,30 @@ public static class CorsCommand
 
         if (json)
         {
-            stdout.WriteLine(JsonSerializer.Serialize(new
+            stdout.WriteLine(CliJson.WriteIndented(w =>
             {
-                file,
-                baseUrl = root,
-                checks = checks.Select(c => new
+                w.WriteStartObject();
+                w.WriteString("file", file);
+                w.WriteString("baseUrl", root);
+                w.WriteStartArray("checks");
+                foreach (var c in checks)
                 {
-                    url = MarkdownSecrets.RedactUrl(c.Url),
-                    origin = c.Request.Origin,
-                    method = c.Request.Method,
-                    allowed = c.Result.Verdict.Allowed,
-                    preflightNeeded = c.Result.Verdict.PreflightNeeded,
-                    preflightStatus = c.Result.Preflight?.StatusCode,
-                    status = c.Result.Response?.StatusCode,
-                    notSent = c.Result.NotSent,
-                    problems = c.Result.Verdict.Problems
-                }),
-                suggestion
-            }, new JsonSerializerOptions { WriteIndented = true }));
+                    w.WriteStartObject();
+                    w.WriteString("url", MarkdownSecrets.RedactUrl(c.Url));
+                    w.WriteString("origin", c.Request.Origin);
+                    w.WriteString("method", c.Request.Method);
+                    w.WriteBoolean("allowed", c.Result.Verdict.Allowed);
+                    w.WriteBoolean("preflightNeeded", c.Result.Verdict.PreflightNeeded);
+                    CliJson.WriteNullableInt(w, "preflightStatus", c.Result.Preflight?.StatusCode);
+                    CliJson.WriteNullableInt(w, "status", c.Result.Response?.StatusCode);
+                    CliJson.WriteNullableString(w, "notSent", c.Result.NotSent);
+                    CliJson.WriteStringArray(w, "problems", c.Result.Verdict.Problems);
+                    w.WriteEndObject();
+                }
+                w.WriteEndArray();
+                CliJson.WriteNullableString(w, "suggestion", suggestion);
+                w.WriteEndObject();
+            }));
         }
         else
         {
@@ -543,13 +568,7 @@ public static class CorsCommand
 
         if (json)
         {
-            stdout.WriteLine(JsonSerializer.Serialize(new
-            {
-                leftUrl = MarkdownSecrets.RedactUrl(leftUrl),
-                rightUrl = MarkdownSecrets.RedactUrl(rightUrl),
-                identical = allDiffs.Count == 0,
-                differences = allDiffs.Select(d => new { origin = d.Origin, method = d.Method, field = d.Field, left = d.Left, right = d.Right })
-            }, new JsonSerializerOptions { WriteIndented = true }));
+            stdout.WriteLine(DiffJson(MarkdownSecrets.RedactUrl(leftUrl), MarkdownSecrets.RedactUrl(rightUrl), allDiffs));
         }
         else if (quiet)
         {
@@ -575,20 +594,109 @@ public static class CorsCommand
         catch (System.Net.Sockets.SocketException) { return false; }
     }
 
-    internal static string AuditJson(CorsAuditResult result, string url, string? suggestion = null) =>
-        JsonSerializer.Serialize(new
+    internal static string MatrixJson(IEnumerable<(CorsRequest Request, CorsProbeResult Result)> results, string url, string? suggestion) =>
+        CliJson.WriteIndented(w =>
         {
-            url,
-            trustedOrigin = result.BaseOrigin,
-            worst = result.Worst?.ToString().ToLowerInvariant(),
-            findings = result.Findings.Select(f => new { severity = f.Severity.ToString().ToLowerInvariant(), title = f.Title, detail = f.Detail }),
-            probes = result.Probes.Select(p => new
+            w.WriteStartObject();
+            w.WriteStartArray("results");
+            foreach (var r in results)
+                CliJson.WriteRawJson(w, Json(r.Result, r.Request, url));
+            w.WriteEndArray();
+            CliJson.WriteNullableString(w, "suggestion", suggestion);
+            w.WriteEndObject();
+        });
+
+    internal static string WebSocketJson(string url, IReadOnlyList<WebSocketOriginProbe> probes, IReadOnlyList<CorsFinding>? findings) =>
+        CliJson.WriteIndented(w =>
+        {
+            w.WriteStartObject();
+            w.WriteString("url", url);
+            CliJson.WriteNullableString(w, "worst", findings is null || findings.Count == 0 ? null : findings.Max(f => f.Severity).ToString().ToLowerInvariant());
+            if (findings is null) w.WriteNull("findings");
+            else
             {
-                kind = p.Kind, origin = p.Origin, status = p.Status, allowOrigin = p.AllowOrigin,
-                allowCredentials = p.AllowCredentials, allowed = p.Reflected, error = p.Error
-            }),
-            suggestion
-        }, new JsonSerializerOptions { WriteIndented = true });
+                w.WriteStartArray("findings");
+                foreach (var f in findings)
+                {
+                    w.WriteStartObject();
+                    w.WriteString("severity", f.Severity.ToString().ToLowerInvariant());
+                    w.WriteString("title", f.Title);
+                    w.WriteString("detail", f.Detail);
+                    w.WriteEndObject();
+                }
+                w.WriteEndArray();
+            }
+            w.WriteStartArray("probes");
+            foreach (var p in probes)
+            {
+                w.WriteStartObject();
+                w.WriteString("kind", p.Kind);
+                w.WriteString("origin", p.Origin);
+                w.WriteBoolean("accepted", p.Accepted);
+                CliJson.WriteNullableInt(w, "status", p.Status);
+                CliJson.WriteNullableString(w, "error", p.Error);
+                w.WriteEndObject();
+            }
+            w.WriteEndArray();
+            w.WriteEndObject();
+        });
+
+    internal static string DiffJson(string leftUrl, string rightUrl, IReadOnlyList<CorsDiffEntry> diffs) =>
+        CliJson.WriteIndented(w =>
+        {
+            w.WriteStartObject();
+            w.WriteString("leftUrl", leftUrl);
+            w.WriteString("rightUrl", rightUrl);
+            w.WriteBoolean("identical", diffs.Count == 0);
+            w.WriteStartArray("differences");
+            foreach (var d in diffs)
+            {
+                w.WriteStartObject();
+                w.WriteString("origin", d.Origin);
+                w.WriteString("method", d.Method);
+                w.WriteString("field", d.Field);
+                CliJson.WriteNullableString(w, "left", d.Left);
+                CliJson.WriteNullableString(w, "right", d.Right);
+                w.WriteEndObject();
+            }
+            w.WriteEndArray();
+            w.WriteEndObject();
+        });
+
+    internal static string AuditJson(CorsAuditResult result, string url, string? suggestion = null) =>
+        CliJson.WriteIndented(w =>
+        {
+            w.WriteStartObject();
+            w.WriteString("url", url);
+            w.WriteString("trustedOrigin", result.BaseOrigin);
+            CliJson.WriteNullableString(w, "worst", result.Worst?.ToString().ToLowerInvariant());
+            w.WriteStartArray("findings");
+            foreach (var f in result.Findings)
+            {
+                w.WriteStartObject();
+                w.WriteString("severity", f.Severity.ToString().ToLowerInvariant());
+                w.WriteString("title", f.Title);
+                w.WriteString("detail", f.Detail);
+                w.WriteEndObject();
+            }
+            w.WriteEndArray();
+            w.WriteStartArray("probes");
+            foreach (var p in result.Probes)
+            {
+                w.WriteStartObject();
+                w.WriteString("kind", p.Kind);
+                w.WriteString("origin", p.Origin);
+                CliJson.WriteNullableInt(w, "status", p.Status);
+                CliJson.WriteNullableString(w, "allowOrigin", p.AllowOrigin);
+                w.WriteBoolean("allowCredentials", p.AllowCredentials);
+                w.WriteBoolean("allowed", p.Reflected);
+                CliJson.WriteNullableString(w, "error", p.Error);
+                w.WriteEndObject();
+            }
+            w.WriteEndArray();
+            CliJson.WriteNullableString(w, "suggestion", suggestion);
+            w.WriteEndObject();
+        });
 
     /// <summary>An origin is scheme://host[:port] with nothing after it; a trailing slash or a path
     /// typed by habit is dropped, because a browser never sends one.</summary>
@@ -603,33 +711,56 @@ public static class CorsCommand
     internal static string Json(CorsProbeResult result, CorsRequest request, string url, string? suggestion = null)
     {
         var v = result.Verdict;
-        static object? Exchange(ApiResponse? r) => r is null ? null : new
+        static void WriteExchange(Utf8JsonWriter w, string name, ApiResponse? r)
         {
-            status = r.Error is null ? r.StatusCode : (int?)null,
-            error = r.Error?.Message,
-            headers = r.Headers.Where(h => h.Key.StartsWith("Access-Control-", StringComparison.OrdinalIgnoreCase) || h.Key.Equals("Vary", StringComparison.OrdinalIgnoreCase))
-                .Select(h => new { name = h.Key, value = h.Value })
-        };
-        return JsonSerializer.Serialize(new
+            if (r is null) { w.WriteNull(name); return; }
+            w.WriteStartObject(name);
+            CliJson.WriteNullableInt(w, "status", r.Error is null ? r.StatusCode : null);
+            CliJson.WriteNullableString(w, "error", r.Error?.Message);
+            w.WriteStartArray("headers");
+            foreach (var h in r.Headers.Where(h => h.Key.StartsWith("Access-Control-", StringComparison.OrdinalIgnoreCase) || h.Key.Equals("Vary", StringComparison.OrdinalIgnoreCase)))
+            {
+                w.WriteStartObject();
+                w.WriteString("name", h.Key);
+                w.WriteString("value", h.Value);
+                w.WriteEndObject();
+            }
+            w.WriteEndArray();
+            w.WriteEndObject();
+        }
+        return CliJson.WriteIndented(w =>
         {
-            url,
-            origin = request.Origin,
-            method = request.Method,
-            credentials = request.Credentials,
-            allowed = v.Allowed,
-            preflightNeeded = v.PreflightNeeded,
-            preflightReason = v.PreflightReason,
-            preflight = Exchange(result.Preflight),
-            response = Exchange(result.Response),
-            notSent = result.NotSent,
-            hops = result.Hops.Select(h => new { url = h.Url, origin = h.Origin, method = h.Method,
-                preflightStatus = h.Preflight?.StatusCode, status = h.Response?.StatusCode, redirectTo = h.RedirectTo }),
-            passed = v.Passed,
-            problems = v.Problems,
-            notes = v.Notes,
-            readableHeaders = v.Readable,
-            hiddenHeaders = v.Hidden,
-            suggestion
-        }, new JsonSerializerOptions { WriteIndented = true });
+            w.WriteStartObject();
+            w.WriteString("url", url);
+            w.WriteString("origin", request.Origin);
+            w.WriteString("method", request.Method);
+            w.WriteBoolean("credentials", request.Credentials);
+            w.WriteBoolean("allowed", v.Allowed);
+            w.WriteBoolean("preflightNeeded", v.PreflightNeeded);
+            CliJson.WriteNullableString(w, "preflightReason", v.PreflightReason);
+            WriteExchange(w, "preflight", result.Preflight);
+            WriteExchange(w, "response", result.Response);
+            CliJson.WriteNullableString(w, "notSent", result.NotSent);
+            w.WriteStartArray("hops");
+            foreach (var h in result.Hops)
+            {
+                w.WriteStartObject();
+                w.WriteString("url", h.Url);
+                w.WriteString("origin", h.Origin);
+                w.WriteString("method", h.Method);
+                CliJson.WriteNullableInt(w, "preflightStatus", h.Preflight?.StatusCode);
+                CliJson.WriteNullableInt(w, "status", h.Response?.StatusCode);
+                CliJson.WriteNullableString(w, "redirectTo", h.RedirectTo);
+                w.WriteEndObject();
+            }
+            w.WriteEndArray();
+            CliJson.WriteStringArray(w, "passed", v.Passed);
+            CliJson.WriteStringArray(w, "problems", v.Problems);
+            CliJson.WriteStringArray(w, "notes", v.Notes);
+            CliJson.WriteStringArray(w, "readableHeaders", v.Readable);
+            CliJson.WriteStringArray(w, "hiddenHeaders", v.Hidden);
+            CliJson.WriteNullableString(w, "suggestion", suggestion);
+            w.WriteEndObject();
+        });
     }
 }

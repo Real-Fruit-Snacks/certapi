@@ -238,20 +238,26 @@ public static class DoctorCommand
         }
     }
 
-    private static string ToJson(DoctorReport report) =>
-        JsonSerializer.Serialize(new
+    internal static string ToJson(DoctorReport report) =>
+        CliJson.WriteCompact(w =>
         {
-            url = MarkdownSecrets.RedactUrl(report.Url),
-            ok = report.Ok,
-            failedStage = report.FirstFailure?.Name,
-            stages = report.Stages.Select(s => new
+            w.WriteStartObject();
+            w.WriteString("url", MarkdownSecrets.RedactUrl(report.Url));
+            w.WriteBoolean("ok", report.Ok);
+            CliJson.WriteNullableString(w, "failedStage", report.FirstFailure?.Name);
+            w.WriteStartArray("stages");
+            foreach (var s in report.Stages)
             {
-                name = s.Name,
-                ok = s.Ok,
-                summary = s.Summary,
-                detail = s.Detail,
-                advice = s.Advice,
-                elapsedMs = (int)s.Elapsed.TotalMilliseconds
-            })
+                w.WriteStartObject();
+                w.WriteString("name", s.Name);
+                w.WriteBoolean("ok", s.Ok);
+                w.WriteString("summary", s.Summary);
+                CliJson.WriteStringArray(w, "detail", s.Detail);
+                CliJson.WriteNullableString(w, "advice", s.Advice);
+                w.WriteNumber("elapsedMs", (int)s.Elapsed.TotalMilliseconds);
+                w.WriteEndObject();
+            }
+            w.WriteEndArray();
+            w.WriteEndObject();
         });
 }

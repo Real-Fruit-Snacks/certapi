@@ -334,24 +334,36 @@ public static class FuzzCommand
         csv.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
            .Select(x => int.TryParse(x, out var n) ? n : -1).Where(n => n > 0).ToHashSet();
 
-    private static string BuildJson(FuzzReport report, IReadOnlyList<FuzzResult> shown)
-    {
-        var obj = new
+    private static string BuildJson(FuzzReport report, IReadOnlyList<FuzzResult> shown) =>
+        CliJson.WriteIndented(w =>
         {
-            results = shown.Select(r => new
+            w.WriteStartObject();
+            w.WriteStartArray("results");
+            foreach (var r in shown)
             {
-                method = r.Method, path = r.Path, url = r.Url, status = r.StatusCode,
-                outcome = r.Outcome.ToString(), discovered = FuzzClassifier.IsDiscovery(r.Outcome),
-                sizeBytes = r.SizeBytes, elapsedMs = Math.Round(r.Elapsed.TotalMilliseconds), error = r.Error
-            }),
-            summary = new
-            {
-                total = report.Total, discovered = report.Discovered,
-                byOutcome = report.CountsByOutcome.ToDictionary(k => k.Key.ToString(), v => v.Value)
+                w.WriteStartObject();
+                w.WriteString("method", r.Method);
+                w.WriteString("path", r.Path);
+                w.WriteString("url", r.Url);
+                CliJson.WriteNullableInt(w, "status", r.StatusCode);
+                w.WriteString("outcome", r.Outcome.ToString());
+                w.WriteBoolean("discovered", FuzzClassifier.IsDiscovery(r.Outcome));
+                w.WriteNumber("sizeBytes", r.SizeBytes);
+                w.WriteNumber("elapsedMs", Math.Round(r.Elapsed.TotalMilliseconds));
+                CliJson.WriteNullableString(w, "error", r.Error);
+                w.WriteEndObject();
             }
-        };
-        return JsonSerializer.Serialize(obj, new JsonSerializerOptions { WriteIndented = true });
-    }
+            w.WriteEndArray();
+            w.WriteStartObject("summary");
+            w.WriteNumber("total", report.Total);
+            w.WriteNumber("discovered", report.Discovered);
+            w.WriteStartObject("byOutcome");
+            foreach (var kv in report.CountsByOutcome)
+                w.WriteNumber(kv.Key.ToString(), kv.Value);
+            w.WriteEndObject();
+            w.WriteEndObject();
+            w.WriteEndObject();
+        });
 
     private static string Label(FuzzOutcome o) => o switch
     {

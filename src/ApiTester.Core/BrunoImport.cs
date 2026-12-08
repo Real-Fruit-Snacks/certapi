@@ -291,13 +291,28 @@ public static class BrunoImport
             {
                 string queryText = block("graphql")?.Text ?? "";
                 string? vars = block("graphql:vars")?.Text;
-                var payload = new Dictionary<string, object?> { ["query"] = queryText };
+                JsonDocument? varsDoc = null;
                 if (!string.IsNullOrWhiteSpace(vars))
                 {
-                    try { payload["variables"] = JsonDocument.Parse(vars).RootElement.Clone(); }
+                    try { varsDoc = JsonDocument.Parse(vars); }
                     catch (JsonException) { warnings.Add($"'{name}': GraphQL variables are not valid JSON and were left out."); }
                 }
-                SetText(JsonSerializer.Serialize(payload), "application/json");
+                using (varsDoc)
+                {
+                    using var ms = new MemoryStream();
+                    using (var w = new Utf8JsonWriter(ms))
+                    {
+                        w.WriteStartObject();
+                        w.WriteString("query", queryText);
+                        if (varsDoc is not null)
+                        {
+                            w.WritePropertyName("variables");
+                            varsDoc.RootElement.WriteTo(w);
+                        }
+                        w.WriteEndObject();
+                    }
+                    SetText(Encoding.UTF8.GetString(ms.ToArray()), "application/json");
+                }
                 return;
             }
             case "formUrlEncoded" or "form-urlencoded":

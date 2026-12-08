@@ -488,6 +488,8 @@ size and equality only.
 | `--interval <seconds>` | `2` | Delay in seconds between `--until` or `--watch` attempts |
 | `--max-wait <seconds>` | `60` | Maximum total wait time for `--until` before failing with exit 1 |
 | `--watch <seconds>` | none | Repeat the request every `<seconds>` seconds until Ctrl+C |
+| `--warm` | off | Route the request through a running `certapi daemon` over a user-scoped Windows named pipe to reuse warm HTTP/2+3 connections and unlocked certificates (also enabled by `CERTAPI_WARM=1`) |
+| `--warm-pipe <name>` | per-user default | Override the named pipe name used with `--warm` |
 | `-q, -s, --quiet` | off | No metadata line on stderr |
 | `-S, --show-error`, `-#, --progress-bar` | — | Accepted for curl habits and change nothing: errors are always shown, and no progress meter is drawn |
 | `--timing` | off | Where the time went, on stderr: `timing: dns 2.1 ms · connect 1.4 ms · tls 14 ms · wait 31 ms · first byte 52 ms · download 1.0 ms · total 54 ms`. A phase that did not happen is left out (`tls` on plain HTTP, `dns` for an IP address, all three on a reused connection, which says `connection reused`). Through a proxy, `connect` is to the proxy and `tls` is the handshake with the site inside the tunnel. After redirects or retries the phases describe the last request. With `--json` the same numbers are a `timing` object in the envelope (`dnsMs`, `connectMs`, `tlsMs`, `waitMs`, `firstByteMs`, `downloadMs`, `totalMs`, `reused`, `requests`). Printed even with `--quiet`. Not with `--all-ips` |
@@ -818,6 +820,7 @@ Accepts the [certificate](#certificate-options), [transport](#transport-options)
 | `--bench-retries` | off | Let the [retry options](#retries) apply during the bench. They are forced off by default, because a retry hides the very failure rate a bench exists to measure |
 | `--pool` | off | Also report the connections the run actually used: how many were opened and how many requests each served. Turns the pooling note below into a measurement — a server answering `Connection: close` makes every request pay a fresh handshake, and that dominates the latency being reported |
 | `--rate <rps>` | unlimited | Pace requests to a constant arrival rate (requests per second) across workers |
+| `--raw-engine` | off | Use the zero-allocation pooled raw `Socket`/`SslStream` HTTP/1.1 bench engine for maximum RPS (falls back automatically when HTTP/2, HTTP/3, proxy, redirects, or dynamic auth are used) |
 | `--threshold <expr>` | none | Fail (exit 1) when an SLO regresses (repeatable), e.g. `p99 < 250ms`, `p50 <= 50ms`, `error-rate <= 1%`, `rps >= 50` |
 | `--max-error-rate <value>` | none | Shorthand for `--threshold "error-rate <= <value>"` (accepts `0.01` or `1%`) |
 
@@ -1883,6 +1886,25 @@ command behaves in a way you did not expect, `certapi config path` and then `--n
 two steps that separate "my configuration did this" from "the tool did this".
 
 Exit 0 when the configuration could be read, 3 when a named file does not exist, 2 for usage.
+
+## daemon
+
+```powershell
+certapi daemon start [--idle-timeout <seconds>] [--pipe <name>] [--foreground]
+certapi daemon status [--pipe <name>] [--json]
+certapi daemon stop [--pipe <name>]
+```
+
+Manages a lightweight, user-scoped background daemon over a Windows named pipe (`PipeSecurity`
+restricted to the current user SID) that keeps pooled HTTP/2 + HTTP/3 connections and unlocked
+Windows-store client certificates warm across CLI invocations.
+
+| Option | Default | What it does |
+|---|---|---|
+| `--idle-timeout <seconds>` | `600` | Automatically stop the daemon after this many idle seconds |
+| `--pipe <name>` | per-user default | Override the named pipe name |
+| `--foreground` | off | Run in the current console instead of detaching |
+| `--json` | off | Print `daemon status` as JSON |
 
 ## completion
 

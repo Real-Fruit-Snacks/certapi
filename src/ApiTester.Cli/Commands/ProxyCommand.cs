@@ -51,24 +51,31 @@ public static class ProxyCommand
 
         if (json)
         {
-            stdout.WriteLine(JsonSerializer.Serialize(new
+            stdout.WriteLine(CliJson.WriteCompact(w =>
             {
-                settings = new
+                w.WriteStartObject();
+                w.WriteStartObject("settings");
+                w.WriteBoolean("autoDetect", settings.AutoDetect);
+                CliJson.WriteNullableString(w, "autoConfigUrl", settings.AutoConfigUrl);
+                w.WriteBoolean("proxyEnabled", settings.ProxyEnabled);
+                CliJson.WriteNullableString(w, "proxyServer", settings.ProxyServer);
+                CliJson.WriteNullableString(w, "proxyOverride", settings.ProxyOverride);
+                w.WriteEndObject();
+                if (decision is null)
                 {
-                    autoDetect = settings.AutoDetect,
-                    autoConfigUrl = settings.AutoConfigUrl,
-                    proxyEnabled = settings.ProxyEnabled,
-                    proxyServer = settings.ProxyServer,
-                    proxyOverride = settings.ProxyOverride
-                },
-                decision = decision is null ? null : new
-                {
-                    url = decision.Url,
-                    winHttp = decision.WinHttpProxy ?? "DIRECT",
-                    winHttpError = decision.WinHttpError,
-                    dotNet = decision.DotNetProxy ?? "DIRECT",
-                    disagrees = decision.Disagrees
+                    w.WriteNull("decision");
                 }
+                else
+                {
+                    w.WriteStartObject("decision");
+                    w.WriteString("url", decision.Url);
+                    w.WriteString("winHttp", decision.WinHttpProxy ?? "DIRECT");
+                    CliJson.WriteNullableString(w, "winHttpError", decision.WinHttpError);
+                    w.WriteString("dotNet", decision.DotNetProxy ?? "DIRECT");
+                    w.WriteBoolean("disagrees", decision.Disagrees);
+                    w.WriteEndObject();
+                }
+                w.WriteEndObject();
             }));
             return ExitCodes.Ok;
         }

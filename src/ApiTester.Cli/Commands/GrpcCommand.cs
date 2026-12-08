@@ -409,19 +409,29 @@ public static class GrpcCommand
     {
         if (json)
         {
-            var payload = discovered.Select(s => new
+            stdout.WriteLine(CliJson.WriteIndented(w =>
             {
-                service = s.Name,
-                methods = s.Methods.Select(m => new
+                w.WriteStartArray();
+                foreach (var s in discovered)
                 {
-                    name = m.Name,
-                    clientStreaming = m.ClientStreaming,
-                    serverStreaming = m.ServerStreaming,
-                    inputType = m.InputType,
-                    outputType = m.OutputType
-                }).ToList()
-            }).ToList();
-            stdout.WriteLine(JsonSerializer.Serialize(payload, Indented));
+                    w.WriteStartObject();
+                    w.WriteString("service", s.Name);
+                    w.WriteStartArray("methods");
+                    foreach (var m in s.Methods)
+                    {
+                        w.WriteStartObject();
+                        w.WriteString("name", m.Name);
+                        w.WriteBoolean("clientStreaming", m.ClientStreaming);
+                        w.WriteBoolean("serverStreaming", m.ServerStreaming);
+                        w.WriteString("inputType", m.InputType);
+                        w.WriteString("outputType", m.OutputType);
+                        w.WriteEndObject();
+                    }
+                    w.WriteEndArray();
+                    w.WriteEndObject();
+                }
+                w.WriteEndArray();
+            }));
         }
         else
         {
@@ -740,20 +750,35 @@ public static class GrpcCommand
     /// nested object) or "messages" (an array) only when there is one to show.</summary>
     private static string BuildCallEnvelope(
         int status, string statusName, string detail, double elapsedMs,
-        IReadOnlyList<KeyValuePair<string, string>> trailers, JsonNode? message, List<JsonNode?>? messages)
-    {
-        var obj = new Dictionary<string, object?>
+        IReadOnlyList<KeyValuePair<string, string>> trailers, JsonNode? message, List<JsonNode?>? messages) =>
+        CliJson.WriteIndented(w =>
         {
-            ["status"] = status,
-            ["statusName"] = statusName,
-            ["detail"] = detail,
-            ["elapsedMs"] = Math.Round(elapsedMs),
-            ["trailers"] = TrailersToObject(trailers)
-        };
-        if (message is not null) obj["message"] = message;
-        if (messages is not null) obj["messages"] = messages;
-        return JsonSerializer.Serialize(obj, Indented);
-    }
+            w.WriteStartObject();
+            w.WriteNumber("status", status);
+            w.WriteString("statusName", statusName);
+            w.WriteString("detail", detail);
+            w.WriteNumber("elapsedMs", Math.Round(elapsedMs));
+            w.WriteStartObject("trailers");
+            foreach (var t in TrailersToObject(trailers))
+                w.WriteString(t.Key, t.Value);
+            w.WriteEndObject();
+            if (message is not null)
+            {
+                w.WritePropertyName("message");
+                message.WriteTo(w);
+            }
+            if (messages is not null)
+            {
+                w.WriteStartArray("messages");
+                foreach (var m in messages)
+                {
+                    if (m is null) w.WriteNullValue();
+                    else m.WriteTo(w);
+                }
+                w.WriteEndArray();
+            }
+            w.WriteEndObject();
+        });
 
     private static Dictionary<string, string> TrailersToObject(IReadOnlyList<KeyValuePair<string, string>> trailers)
     {

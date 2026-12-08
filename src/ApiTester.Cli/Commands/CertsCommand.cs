@@ -84,7 +84,7 @@ public static class CertsCommand
                 }
 
                 var details = CertificateInspector.Inspect(target, checkRevocation);
-                if (json) stdout.WriteLine(JsonSerializer.Serialize(details, IndentedJson));
+                if (json) stdout.WriteLine(JsonSerializer.Serialize(details, CliIndentedJsonContext.Default.CertificateDetails));
                 else stdout.WriteLine(CertificateInspector.FormatText(details));
                 return ExitCodes.Ok;
             }

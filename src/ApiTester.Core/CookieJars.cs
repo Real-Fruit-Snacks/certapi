@@ -109,7 +109,7 @@ public static class CookieJarFile
     /// file was cut down to 20 on its next save.</summary>
     public static CookieContainer NewContainer() => new(capacity: 3000, perDomainCapacity: 180, maxCookieSize: CookieContainer.DefaultCookieLengthLimit);
 
-    private sealed record StoredCookie(
+    internal sealed record StoredCookie(
         string Name, string Value, string Domain, string Path,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTime? Expires,
         bool Secure, bool HttpOnly,
@@ -127,8 +127,6 @@ public static class CookieJarFile
         catch { return true; }
     }
 
-    private static readonly JsonSerializerOptions Options = new() { WriteIndented = true };
-
     /// <summary>Read a jar into <paramref name="container"/>. A missing file is an empty jar (the
     /// first run creates it); a malformed one is an error naming the file.</summary>
     public static int Load(string path, CookieContainer container)
@@ -144,7 +142,7 @@ public static class CookieJarFile
 
     internal static int Deserialize(string json, CookieContainer container)
     {
-        var cookies = JsonSerializer.Deserialize<List<StoredCookie>>(json, Options);
+        var cookies = JsonSerializer.Deserialize(json, CoreIndentedJsonContext.Default.ListStoredCookie);
         int loaded = 0;
         foreach (var c in cookies ?? new())
         {
@@ -214,6 +212,6 @@ public static class CookieJarFile
                 c.Expires == DateTime.MinValue ? null : c.Expires.ToUniversalTime(), c.Secure, c.HttpOnly, IsHostOnly(c)));
         }
         count = all.Count;
-        return JsonSerializer.Serialize(all, Options);
+        return JsonSerializer.Serialize(all, CoreIndentedJsonContext.Default.ListStoredCookie);
     }
 }

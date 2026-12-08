@@ -74,7 +74,7 @@ public static class TlsCommand
         var result = TlsProbe.ProbeAsync(host, port, startTls, sni, cert, alpn, transport, TimeSpan.FromSeconds(timeout), services.Cancel)
             .GetAwaiter().GetResult();
 
-        if (json) stdout.WriteLine(JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true }));
+        if (json) stdout.WriteLine(JsonSerializer.Serialize(result, CliIndentedJsonContext.Default.TlsProbeResult));
         else Print(result, cert is not null, stdout);
         if (result.Error is not null && !json) stderr.WriteLine("error: " + result.Error);
         // A certificate offered and refused is the failure an mTLS check is run to catch; a server

@@ -57,6 +57,11 @@ public sealed record ApiResponse
     public IReadOnlyList<KeyValuePair<string, string>> Headers { get; init; }
         = Array.Empty<KeyValuePair<string, string>>();
     public byte[] Body { get; init; } = Array.Empty<byte>();
+    /// <summary>Total bytes streamed directly to <see cref="ApiRequest.ResponseStreamSink"/> when
+    /// zero-copy response streaming was used (in which case <see cref="Body"/> stays empty).</summary>
+    public long StreamedBytes { get; init; }
+    /// <summary>Effective byte length of the response body whether buffered or streamed.</summary>
+    public long BodyLength => StreamedBytes > 0 ? StreamedBytes : Body.LongLength;
     /// <summary>True when the body was cut at <see cref="TransportOptions.MaxResponseBytes"/>; the
     /// server sent more than <see cref="Body"/> holds.</summary>
     public bool BodyTruncated { get; init; }

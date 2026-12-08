@@ -53,6 +53,8 @@ public partial class MainWindow : Window
     private IReadOnlyList<CertificateInfo> _certs = new List<CertificateInfo>();
     private List<CertOption> _allOptions = new();
     private List<CertOption> _visibleOptions = new();
+    private readonly Task<IReadOnlyList<CertificateInfo>> _initialCertLoad;
+    private bool _initialCertsApplied;
 
     private ApiResponse? _lastResponse;
     // Whatever the Pretty view currently shows (response, error, or self-test detail), so a theme
@@ -76,6 +78,9 @@ public partial class MainWindow : Window
 
     public MainWindow()
     {
+        // Start enumerating the Windows certificate store in parallel with XAML tree construction
+        // so the window paints its first frame without blocking on CAPI/CNG/smart-card I/O.
+        _initialCertLoad = Task.Run(() => _certService.ListClientCertificates());
         InitializeComponent();
         _trustPredicates = new TrustPredicates(_state);
 
@@ -88,8 +93,8 @@ public partial class MainWindow : Window
             WindowStartupLocation = WindowStartupLocation.Manual;
         }
 
-        LoadCertificates();
-        SelectCertByThumbprint(_state.LastCertThumbprint);
+        _allOptions = new List<CertOption> { new("— no certificate —", null, null) };
+        ApplyCertFilter();
         RefreshSavedBases();
         RefreshHistoryList();
         InitializeTabs();
@@ -131,7 +136,8 @@ public partial class MainWindow : Window
         // Re-highlight whatever the Pretty view is showing — a response, an error, or the
         // self-test detail — so it swaps to the new theme's colours (the highlighter builds a
         // static document, so it doesn't repaint on its own).
-        if (_lastPretty is { } p) SetPretty(p.Text, p.Kind);
+        if (PrettyVirtualScroll.Visibility == Visibility.Visible) PrettyVirtual.RefreshTheme();
+        else if (_lastPretty is { } p) SetPretty(p.Text, p.Kind);
 
         StatusText.Text = $"{next} theme applied.";
         SaveState();
@@ -309,6 +315,22 @@ public partial class MainWindow : Window
     protected override async void OnContentRendered(EventArgs e)
     {
         base.OnContentRendered(e);
+        if (!_initialCertsApplied)
+        {
+            _initialCertsApplied = true;
+            try
+            {
+                var certs = await _initialCertLoad;
+                string? desiredThumb = ActiveRequest?.CertThumbprint ?? _state.LastCertThumbprint;
+                bool preserveStatus = _state.SecretWarnings.Count > 0 ||
+                    (_state.LoadedSchemaVersion < AppState.CurrentSchemaVersion && File.Exists(AppState.DefaultPath));
+                ApplyLoadedCertificates(certs, desiredThumb, updateStatus: !preserveStatus);
+            }
+            catch (Exception ex)
+            {
+                StatusText.Text = $"Could not read certificate store: {ex.Message}";
+            }
+        }
         if (!AppUpdate.StartupCheckDue(_state, DateTime.UtcNow)) return;
         try
         {
@@ -2120,7 +2142,12 @@ public partial class MainWindow : Window
         // A refresh keeps the certificate the tab names (a smart card just inserted, a file loaded
         // earlier): rebuilding the list must not fall back to "no certificate" under it.
         string? keep = _allOptions.Count > 0 ? SelectedThumbprint() : null;
-        _certs = _certService.ListClientCertificates();
+        ApplyLoadedCertificates(_certService.ListClientCertificates(), keep, updateStatus: true);
+    }
+
+    private void ApplyLoadedCertificates(IReadOnlyList<CertificateInfo> certs, string? selectThumbprint, bool updateStatus)
+    {
+        _certs = certs;
         _allOptions = new List<CertOption> { new("— no certificate —", null, null) };
         foreach (var c in _certs)
         {
@@ -2133,10 +2160,13 @@ public partial class MainWindow : Window
             _allOptions.Add(new CertOption($"{c.Subject}  —  {c.Thumbprint}{eku}{expiry}", c.Certificate, c.Thumbprint));
         }
         ApplyCertFilter();
-        if (keep is not null) SelectCertByThumbprint(keep);
-        StatusText.Text = _certs.Count == 0
-            ? "No client certificates found — you can still test APIs that don't require one."
-            : $"{_certs.Count} certificate(s) available — pick one for mutual-TLS, or keep “no certificate”.";
+        if (selectThumbprint is not null) SelectCertByThumbprint(selectThumbprint);
+        if (updateStatus)
+        {
+            StatusText.Text = _certs.Count == 0
+                ? "No client certificates found — you can still test APIs that don't require one."
+                : $"{_certs.Count} certificate(s) available — pick one for mutual-TLS, or keep “no certificate”.";
+        }
     }
 
     private void ApplyCertFilter()
@@ -2843,7 +2873,21 @@ public partial class MainWindow : Window
     private void SetPretty(string text, BodyKind kind)
     {
         _lastPretty = (text, kind);
-        PrettyRich.Document = SyntaxHighlighter.Build(text, kind);
+        if (text.Length > SyntaxHighlighter.MaxHighlightedChars)
+        {
+            _virtualFindLine = 0;
+            _virtualFindCol = 0;
+            PrettyRich.Visibility = Visibility.Collapsed;
+            PrettyVirtualScroll.Visibility = Visibility.Visible;
+            PrettyVirtual.SetContent(Utf8LineIndex.FromString(text), kind);
+        }
+        else
+        {
+            PrettyVirtualScroll.Visibility = Visibility.Collapsed;
+            PrettyVirtual.Clear();
+            PrettyRich.Visibility = Visibility.Visible;
+            PrettyRich.Document = SyntaxHighlighter.Build(text, kind);
+        }
     }
 
     // ---------- copy / save ----------
@@ -2899,12 +2943,28 @@ public partial class MainWindow : Window
 
     private void FindNext_Click(object sender, RoutedEventArgs e) => FindInResponse();
 
-    /// <summary>Find the next occurrence of the search term in the Raw view (the first megabyte of the
-    /// body), select it, and scroll it into view — wrapping around at the end.</summary>
+    private int _virtualFindLine;
+    private int _virtualFindCol;
+
+    /// <summary>Find the next occurrence of the search term — using the full-buffer virtualized
+    /// index when active, otherwise the Raw view — and scroll it into view, wrapping around.</summary>
     private void FindInResponse()
     {
         var term = ResponseFindBox.Text;
         if (string.IsNullOrEmpty(term)) return;
+
+        if (PrettyVirtualScroll.Visibility == Visibility.Visible && PrettyVirtual.LineIndex is { } vIndex)
+        {
+            var hit = vIndex.FindNext(term, _virtualFindLine, _virtualFindCol);
+            if (hit is null) { StatusText.Text = $"“{term}” not found in the response."; return; }
+            _virtualFindLine = hit.Value.Line;
+            _virtualFindCol = hit.Value.Column + term.Length;
+            ResponseTabs.SelectedIndex = 0;
+            PrettyVirtual.HighlightMatch(hit.Value.Line, hit.Value.Column, term.Length);
+            StatusText.Text = $"Found “{term}” at line {hit.Value.Line + 1}.";
+            return;
+        }
+
         var text = RawBox.Text;
         if (string.IsNullOrEmpty(text)) { StatusText.Text = "No response to search yet."; return; }
 
@@ -3127,6 +3187,9 @@ public partial class MainWindow : Window
         var run = new System.Windows.Documents.Run("The formatted response appears here after you send a request.");
         run.SetResourceReference(System.Windows.Documents.TextElement.ForegroundProperty, "Text.Faint");
         _lastPretty = null;   // nothing for a theme change to repaint
+        PrettyVirtualScroll.Visibility = Visibility.Collapsed;
+        PrettyVirtual.Clear();
+        PrettyRich.Visibility = Visibility.Visible;
         PrettyRich.Document = new System.Windows.Documents.FlowDocument(new System.Windows.Documents.Paragraph(run))
         {
             FontFamily = new System.Windows.Media.FontFamily("Consolas"),

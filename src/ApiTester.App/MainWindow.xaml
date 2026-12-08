@@ -881,8 +881,14 @@
                 </Grid>
                 <TabControl x:Name="ResponseTabs" SelectionChanged="ResponseTabs_SelectionChanged">
                     <TabItem Header="Pretty">
-                        <RichTextBox x:Name="PrettyRich" IsReadOnly="True" VerticalScrollBarVisibility="Auto"
-                                     HorizontalScrollBarVisibility="Auto"/>
+                        <Grid>
+                            <RichTextBox x:Name="PrettyRich" IsReadOnly="True" VerticalScrollBarVisibility="Auto"
+                                         HorizontalScrollBarVisibility="Auto"/>
+                            <ScrollViewer x:Name="PrettyVirtualScroll" Visibility="Collapsed" CanContentScroll="True"
+                                          VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto">
+                                <local:VirtualizedCodeView x:Name="PrettyVirtual"/>
+                            </ScrollViewer>
+                        </Grid>
                     </TabItem>
                     <TabItem Header="Raw">
                         <TextBox x:Name="RawBox" IsReadOnly="True" AcceptsReturn="True" BorderThickness="0" IsUndoEnabled="False"

@@ -116,23 +116,29 @@ public static class ConnectionsCommand
 
         if (json)
         {
-            stdout.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+            stdout.WriteLine(CliJson.WriteIndented(w =>
             {
-                url,
-                requested = count,
-                sent,
-                failed,
-                connections = connections.Select(c => new
+                w.WriteStartObject();
+                w.WriteString("url", url);
+                w.WriteNumber("requested", count);
+                w.WriteNumber("sent", sent);
+                w.WriteNumber("failed", failed);
+                w.WriteStartArray("connections");
+                foreach (var c in connections)
                 {
-                    id = c.Id,
-                    origin = c.Origin,
-                    version = c.Version,
-                    peer = c.RemoteAddress,
-                    openedAtMs = Math.Round(c.EstablishedAt.TotalMilliseconds, 1),
-                    requests = c.Requests,
-                }),
-                reusing = connections.Length > 0 && connections.Sum(c => c.Requests) > connections.Length,
-            }, IndentedJson));
+                    w.WriteStartObject();
+                    w.WriteNumber("id", c.Id);
+                    w.WriteString("origin", c.Origin);
+                    CliJson.WriteNullableString(w, "version", c.Version);
+                    CliJson.WriteNullableString(w, "peer", c.RemoteAddress);
+                    w.WriteNumber("openedAtMs", Math.Round(c.EstablishedAt.TotalMilliseconds, 1));
+                    w.WriteNumber("requests", c.Requests);
+                    w.WriteEndObject();
+                }
+                w.WriteEndArray();
+                w.WriteBoolean("reusing", connections.Length > 0 && connections.Sum(c => c.Requests) > connections.Length);
+                w.WriteEndObject();
+            }));
             return 0;
         }
 

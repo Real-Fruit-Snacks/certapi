@@ -438,11 +438,13 @@ public sealed class ApiClient : IDisposable
                 using var response = await http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
                 // Read before anything else looks at the response, as HttpClient did: a redirect's
                 // body too, so its connection goes back to the pool and its hop time includes it.
-                byte[]? body = request.DiscardBody
+                bool willRedirect = transport.FollowRedirects && RedirectTarget(response, currentUrl) is not null;
+                bool streamToSink = request.ResponseStreamSink is not null && !willRedirect;
+                byte[]? body = request.DiscardBody || (request.ResponseStreamSink is not null && willRedirect)
                     ? await DrainBodyAsync(response.Content,
                         request.Timeout == Timeout.InfiniteTimeSpan ? Timeout.InfiniteTimeSpan : request.Timeout - Stopwatch.GetElapsedTime(hopSent),
                         cancellationToken)
-                    : transport.MaxResponseBytes is null
+                    : !streamToSink && transport.MaxResponseBytes is null
                         ? await ReadBodyAsync(response.Content,
                             request.Timeout == Timeout.InfiniteTimeSpan ? Timeout.InfiniteTimeSpan : request.Timeout - Stopwatch.GetElapsedTime(hopSent),
                             cancellationToken)
@@ -528,9 +530,17 @@ public sealed class ApiClient : IDisposable
                 }
 
                 bool truncated = false;
+                long streamedBytes = 0;
                 byte[] bytes;
                 if (request.DiscardBody)
                 {
+                    bytes = Array.Empty<byte>();
+                    stopwatch.Stop();
+                }
+                else if (request.ResponseStreamSink is { } sink)
+                {
+                    await using var src = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+                    streamedBytes = await PooledPipeRelay.CopyAsync(src, sink, cancellationToken).ConfigureAwait(false);
                     bytes = Array.Empty<byte>();
                     stopwatch.Stop();
                 }
@@ -558,6 +568,7 @@ public sealed class ApiClient : IDisposable
                     ReasonPhrase = response.ReasonPhrase,
                     Headers = headers,
                     Body = bytes,
+                    StreamedBytes = streamedBytes,
                     BodyTruncated = truncated,
                     ContentType = response.Content.Headers.ContentType?.ToString(),
                     Elapsed = stopwatch.Elapsed,
@@ -1236,7 +1247,9 @@ public sealed class ApiClient : IDisposable
             {
                 if (part.FilePath is { Length: > 0 })
                 {
-                    var fileContent = new ByteArrayContent(File.ReadAllBytes(part.FilePath));
+                    var fileStream = new FileStream(part.FilePath, FileMode.Open, FileAccess.Read, FileShare.Read,
+                        PooledPipeRelay.DefaultBufferSize, FileOptions.Asynchronous | FileOptions.SequentialScan);
+                    var fileContent = new StreamContent(fileStream, PooledPipeRelay.DefaultBufferSize);
                     if (part.ContentType is { Length: > 0 })
                         fileContent.Headers.ContentType = MediaTypeHeaderValue.Parse(part.ContentType);
                     form.Add(fileContent, part.Name, Path.GetFileName(part.FilePath));
@@ -1247,6 +1260,14 @@ public sealed class ApiClient : IDisposable
                 }
             }
             message.Content = form;   // boundary + Content-Type are set by MultipartFormDataContent
+        }
+        else if (request.RequestBodyFilePath is { Length: > 0 } bodyFile)
+        {
+            var fileStream = new FileStream(bodyFile, FileMode.Open, FileAccess.Read, FileShare.Read,
+                PooledPipeRelay.DefaultBufferSize, FileOptions.Asynchronous | FileOptions.SequentialScan);
+            message.Content = new StreamContent(fileStream, PooledPipeRelay.DefaultBufferSize);
+            message.Content.Headers.ContentType =
+                MediaTypeHeaderValue.Parse(request.ContentType ?? "application/octet-stream");
         }
         else if (request.BodyBytes is not null)
         {
@@ -1341,7 +1362,7 @@ public sealed class ApiClient : IDisposable
 
         if (transport.Version is HttpVersionMode.Http3 &&
             Http3Unavailable(QuicAvailable(), OperatingSystem.IsWindows(),
-                             singleFile: string.IsNullOrEmpty(typeof(ApiClient).Assembly.Location),
+                             singleFile: !File.Exists(Path.Combine(AppContext.BaseDirectory, "ApiTester.Core.dll")),
                              AppContext.BaseDirectory, File.Exists) is { } noQuic)
             return noQuic;
 

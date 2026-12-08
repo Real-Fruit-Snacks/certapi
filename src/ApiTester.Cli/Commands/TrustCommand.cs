@@ -100,14 +100,21 @@ public static class TrustCommand
 
         if (json)
         {
-            stdout.WriteLine(JsonSerializer.Serialize(state.TrustedServerCerts.Select(t => new
+            stdout.WriteLine(CliJson.WriteIndented(w =>
             {
-                host = t.Host,
-                thumbprint = t.Thumbprint,
-                kind = t.EffectiveKind.ToString().ToLowerInvariant(),
-                subject = t.Subject,
-                addedUtc = t.AddedUtc
-            }), IndentedJson));
+                w.WriteStartArray();
+                foreach (var t in state.TrustedServerCerts)
+                {
+                    w.WriteStartObject();
+                    w.WriteString("host", t.Host);
+                    w.WriteString("thumbprint", t.Thumbprint);
+                    w.WriteString("kind", t.EffectiveKind.ToString().ToLowerInvariant());
+                    CliJson.WriteNullableString(w, "subject", t.Subject);
+                    w.WriteString("addedUtc", t.AddedUtc);
+                    w.WriteEndObject();
+                }
+                w.WriteEndArray();
+            }));
             return ExitCodes.Ok;
         }
 
@@ -115,8 +122,6 @@ public static class TrustCommand
             stdout.WriteLine($"{t.Host}\n  {t.Thumbprint}  ·  {Describe(t.EffectiveKind)}  ·  {t.Subject ?? "—"}  ·  added {t.AddedUtc:yyyy-MM-dd}");
         return ExitCodes.Ok;
     }
-
-    private static readonly JsonSerializerOptions IndentedJson = new() { WriteIndented = true };
 
     private static int Add(
         AppState state, string host, string? thumbprint, string? fromUrl, X509Certificate2? cert,

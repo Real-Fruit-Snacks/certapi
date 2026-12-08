@@ -806,7 +806,7 @@ internal static class ProtoJsonWriter
     private static JsonElement ParseMapKey(FieldDescriptor keyField, string propertyName, string path)
     {
         string literal = keyField.FieldType == FieldType.String
-            ? JsonSerializer.Serialize(propertyName)
+            ? QuoteJsonString(propertyName)
             : propertyName;
         try
         {
@@ -818,6 +818,14 @@ internal static class ProtoJsonWriter
             throw new GrpcJsonException(
                 $"'{path}': map key '{propertyName}' is not valid for key type {keyField.FieldType}.");
         }
+    }
+
+    private static string QuoteJsonString(string value)
+    {
+        using var ms = new MemoryStream();
+        using (var w = new Utf8JsonWriter(ms))
+            w.WriteStringValue(value);
+        return System.Text.Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
     }
 
     private static double ParseDouble(JsonElement value, FieldDescriptor field, string path)

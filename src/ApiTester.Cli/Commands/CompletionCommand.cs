@@ -157,7 +157,7 @@ public static class CompletionCommand
     internal static readonly string[] CommandNames =
     [
         "send", "curl", "run", "token", "fuzz", "bench", "sse", "ws", "doctor", "proxy", "connections", "config",
-        "certs", "selftest", "mock", "import", "export", "trust", "serve", "grpc", "mcp", "completion",
+        "certs", "selftest", "mock", "import", "export", "trust", "serve", "daemon", "grpc", "mcp", "completion",
         "update", "call", "tls", "crawl", "browse", "signalr", "mqtt", "cors", "help",
     ];
 
