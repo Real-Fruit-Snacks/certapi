@@ -310,22 +310,66 @@ public static class CliApp
         "daemon", "serve", "mitm", "pki", "tui", "guard", "twin", "audit", "map", "bench", "mock", "grpc",
     };
 
-    /// <summary>Multi-call binary dispatch: when <c>certapi.exe</c> is invoked through a hardlink or
-    /// alias named <c>certapi-&lt;cmd&gt;</c> (e.g. <c>certapi-mitm.exe</c>, <c>certapi-daemon.exe</c>),
-    /// prepends <c>&lt;cmd&gt;</c> automatically so one binary serves every role with zero duplicate
-    /// runtime footprint.</summary>
-    public static string[] ResolveMultiCallArgs(string? executablePath, string[] args)
+    private static readonly HashSet<string> GlobalLeadingFlagsWithValue = new(StringComparer.OrdinalIgnoreCase)
     {
-        if (string.IsNullOrWhiteSpace(executablePath)) return args;
-        string name = Path.GetFileNameWithoutExtension(executablePath);
-        if (!name.StartsWith("certapi-", StringComparison.OrdinalIgnoreCase)) return args;
-        string sub = name["certapi-".Length..];
-        if (!MultiCallSubcommands.Contains(sub)) return args;
-        if (args.Length > 0 && args[0].Equals(sub, StringComparison.OrdinalIgnoreCase)) return args;
+        "--log-file", "--profile", "--config", "--trace-file", "--trace-filter"
+    };
+
+    private static readonly HashSet<string> GlobalLeadingSwitchFlags = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "--debug", "--no-config", "--trace", "--trace-verbose", "--trace-include-secrets"
+    };
+
+    /// <summary>Multi-call binary dispatch: when <c>certapi.exe</c> is invoked through a symlink,
+    /// shim, or alias named <c>certapi-&lt;cmd&gt;</c> (e.g. <c>certapi-mitm.exe</c>), inserts
+    /// <c>&lt;cmd&gt;</c> after any leading global flags unless the invocation is a meta-command
+    /// (<c>--version</c>, <c>-v</c>, <c>help</c>, <c>__complete</c>) or already names the subcommand.</summary>
+    public static string[] ResolveMultiCallArgs(string? executablePath, string[] args, string? argv0Fallback = null)
+    {
+        string? sub = ExtractMultiCallSubcommand(executablePath) ?? ExtractMultiCallSubcommand(argv0Fallback);
+        if (sub is null) return args;
+
+        // Skip leading global flags so `certapi-mitm --debug --check` inserts `mitm` cleanly
+        // after `--debug`, and `certapi-mitm --version` / `__complete` / `help` pass through untouched.
+        int insertAt = 0;
+        while (insertAt < args.Length)
+        {
+            string tok = args[insertAt];
+            if (GlobalLeadingSwitchFlags.Contains(tok)) { insertAt++; continue; }
+            if (GlobalLeadingFlagsWithValue.Contains(tok)) { insertAt += Math.Min(2, args.Length - insertAt); continue; }
+            if (tok.StartsWith("--", StringComparison.Ordinal) && tok.Contains('='))
+            {
+                string optName = tok[..tok.IndexOf('=')];
+                if (GlobalLeadingFlagsWithValue.Contains(optName)) { insertAt++; continue; }
+            }
+            break;
+        }
+
+        if (insertAt < args.Length)
+        {
+            string first = args[insertAt];
+            if (first.Equals(sub, StringComparison.OrdinalIgnoreCase) ||
+                first.Equals("--version", StringComparison.OrdinalIgnoreCase) ||
+                first.Equals("-v", StringComparison.Ordinal) ||
+                first.Equals("help", StringComparison.OrdinalIgnoreCase) ||
+                first.Equals("__complete", StringComparison.OrdinalIgnoreCase))
+                return args;
+        }
+
         string[] combined = new string[args.Length + 1];
-        combined[0] = sub.ToLowerInvariant();
-        Array.Copy(args, 0, combined, 1, args.Length);
+        Array.Copy(args, 0, combined, 0, insertAt);
+        combined[insertAt] = sub.ToLowerInvariant();
+        Array.Copy(args, insertAt, combined, insertAt + 1, args.Length - insertAt);
         return combined;
+    }
+
+    private static string? ExtractMultiCallSubcommand(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return null;
+        string name = Path.GetFileNameWithoutExtension(path);
+        if (!name.StartsWith("certapi-", StringComparison.OrdinalIgnoreCase)) return null;
+        string sub = name["certapi-".Length..];
+        return MultiCallSubcommands.Contains(sub) ? sub : null;
     }
 
     private static bool IsStreamingCommand(string arg) =>
