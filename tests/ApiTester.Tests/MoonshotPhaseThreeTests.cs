@@ -701,6 +701,88 @@ public class MoonshotPhaseThreeTests
     }
 
     [Fact]
+    public async Task Http2GatewayServer_survives_slow_upstream_beyond_idle_timeout_then_reaps_silent_connection()
+    {
+        using var upListener = new HttpListener();
+        int upPort = FreePort();
+        upListener.Prefixes.Add($"http://127.0.0.1:{upPort}/");
+        upListener.Start();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var upTask = Task.Run(async () =>
+        {
+            try
+            {
+                while (!cts.IsCancellationRequested)
+                {
+                    var ctx = await upListener.GetContextAsync().WaitAsync(cts.Token);
+                    await Task.Delay(500, cts.Token); // exceeds server's 200ms idleReadTimeout
+                    byte[] body = "slow-ok"u8.ToArray();
+                    ctx.Response.ContentLength64 = body.Length;
+                    await ctx.Response.OutputStream.WriteAsync(body, cts.Token);
+                    ctx.Response.Close();
+                }
+            }
+            catch { }
+        });
+
+        try
+        {
+            var routes = new GatewayRoutes(new[] { new GatewayRoute("/", new Uri($"http://127.0.0.1:{upPort}")) });
+            using var gateway = new MtlsGateway(routes, null, ignoreServerCertificateErrors: false, timeout: TimeSpan.FromSeconds(10));
+            await using var h2Server = new Http2GatewayServer(gateway, port: 0, serverCertificate: null,
+                idleReadTimeout: TimeSpan.FromMilliseconds(200));
+            h2Server.Start();
+
+            // Send one H2 GET over a raw socket, wait for the 500ms upstream response (must NOT
+            // time out at 200ms!), then stay silent and verify the server closes the idle socket.
+            using var tcp = new TcpClient();
+            await tcp.ConnectAsync(IPAddress.Loopback, h2Server.Port);
+            using var s = tcp.GetStream();
+            await s.WriteAsync("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"u8.ToArray(), cts.Token);
+            await WriteH2FrameAsync(s, 0x04, 0x00, 0, Array.Empty<byte>(), cts.Token);
+            byte[] reqHdrs = Http2GatewayServer.HpackEncoder.Encode(new KeyValuePair<string, string>[]
+            {
+                new(":method", "GET"),
+                new(":path", "/slow"),
+                new(":scheme", "http"),
+                new(":authority", $"127.0.0.1:{h2Server.Port}")
+            });
+            await WriteH2FrameAsync(s, 0x01, 0x05, 1, reqHdrs, cts.Token); // END_HEADERS | END_STREAM
+
+            bool sawData = false;
+            bool sawEofAfterIdle = false;
+            byte[] fhdr = new byte[9];
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            while (sw.Elapsed < TimeSpan.FromSeconds(5))
+            {
+                if (!await ReadFullAsync(s, fhdr, cts.Token))
+                {
+                    sawEofAfterIdle = true;
+                    break;
+                }
+                int flen = (fhdr[0] << 16) | (fhdr[1] << 8) | fhdr[2];
+                byte ftype = fhdr[3];
+                byte[] fpay = flen == 0 ? Array.Empty<byte>() : new byte[flen];
+                if (flen > 0 && !await ReadFullAsync(s, fpay, cts.Token))
+                {
+                    sawEofAfterIdle = true;
+                    break;
+                }
+                if (ftype == 0x00 && Encoding.ASCII.GetString(fpay).Contains("slow-ok"))
+                    sawData = true;
+            }
+            Assert.True(sawData, "In-flight stream must survive upstream latency beyond idleReadTimeout.");
+            Assert.True(sawEofAfterIdle, "Silent post-request connection must be reaped after idleReadTimeout.");
+        }
+        finally
+        {
+            cts.Cancel();
+            upListener.Stop();
+            await upTask;
+        }
+    }
+
+    [Fact]
     public async Task LocalPki_enforces_force_escaped_dn_encrypted_key_online_chain_revocation_and_acme_validation()
     {
         string dir = Path.Combine(Path.GetTempPath(), "certapi-pki2-" + Guid.NewGuid().ToString("N")[..8]);

@@ -25,13 +25,14 @@ public sealed class Http2GatewayServer : IAsyncDisposable
     private const int DefaultMaxRequestBodyBytes = 64 * 1024 * 1024;
     private const int DefaultMaxConcurrentConnections = 256;
     private const int MaxConcurrentStreamsPerConn = 128;
-    private static readonly TimeSpan IdleReadTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan DefaultIdleReadTimeout = TimeSpan.FromSeconds(30);
 
     private readonly MtlsGateway _gateway;
     private readonly X509Certificate2? _serverCert;
     private readonly string? _requiredToken;
     private readonly bool _enforceLoopbackHost;
     private readonly long _maxRequestBodyBytes;
+    private readonly TimeSpan _idleReadTimeout;
     private readonly TcpListener _listener;
     private readonly SemaphoreSlim _connSlots;
     private readonly ConcurrentDictionary<long, Task> _inFlightConns = new();
@@ -57,13 +58,15 @@ public sealed class Http2GatewayServer : IAsyncDisposable
         IPAddress? bindAddress = null,
         bool enforceLoopbackHost = true,
         long? maxRequestBodyBytes = null,
-        int maxConcurrentConnections = DefaultMaxConcurrentConnections)
+        int maxConcurrentConnections = DefaultMaxConcurrentConnections,
+        TimeSpan? idleReadTimeout = null)
     {
         _gateway = gateway ?? throw new ArgumentNullException(nameof(gateway));
         _serverCert = serverCertificate;
         _requiredToken = requiredToken;
         _enforceLoopbackHost = enforceLoopbackHost;
         _maxRequestBodyBytes = maxRequestBodyBytes is > 0 ? maxRequestBodyBytes.Value : DefaultMaxRequestBodyBytes;
+        _idleReadTimeout = idleReadTimeout is { Ticks: > 0 } ? idleReadTimeout.Value : DefaultIdleReadTimeout;
         int connCap = Math.Max(1, maxConcurrentConnections);
         _connSlots = new SemaphoreSlim(connCap, connCap);
         _listener = new TcpListener(bindAddress ?? IPAddress.Loopback, port);
@@ -328,25 +331,35 @@ public sealed class Http2GatewayServer : IAsyncDisposable
         {
             while (!connCt.IsCancellationRequested)
             {
-                // Apply IdleReadTimeout when waiting on client input (idle connection, open
-                // CONTINUATION, or any stream still sending request body). When all open streams
-                // have already finished sending (EndStreamReceived) and are legitimately waiting on
-                // upstream/server-streaming responses, wait indefinitely on the first byte of the
-                // next frame header (while still timing out mid-frame/payload reads).
-                bool waitingOnClient = streams.IsEmpty || continuationStreamId != 0 ||
-                    streams.Values.Any(s => !s.EndStreamReceived);
-                int firstRead;
-                if (waitingOnClient)
+                // Keep a single pending 1-byte read across idle ticks so we never cancel an
+                // in-flight SslStream read, while still reaping idle connections (including after
+                // an async upstream request finishes and empties `streams`). Active streams that
+                // already sent END_STREAM are allowed to wait beyond _idleReadTimeout.
+                Task<int> firstByteTask = stream.ReadAsync(frameHdr, 0, 1, connCt);
+                int b0;
+                while (true)
                 {
-                    firstRead = await ReadExactWithTimeoutAsync(stream, frameHdr, connCt).ConfigureAwait(false);
+                    using var tickCts = CancellationTokenSource.CreateLinkedTokenSource(connCt);
+                    Task delayTask = Task.Delay(_idleReadTimeout, tickCts.Token);
+                    Task winner = await Task.WhenAny(firstByteTask, delayTask).ConfigureAwait(false);
+                    if (winner == firstByteTask)
+                    {
+                        tickCts.Cancel();
+                        b0 = await firstByteTask.ConfigureAwait(false);
+                        break;
+                    }
+                    bool waitingOnClient = streams.IsEmpty || continuationStreamId != 0 ||
+                        streams.Values.Any(s => !s.EndStreamReceived);
+                    if (waitingOnClient)
+                    {
+                        _ = firstByteTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                        b0 = 0;
+                        break;
+                    }
                 }
-                else
-                {
-                    int b0 = await stream.ReadAsync(frameHdr.AsMemory(0, 1), connCt).ConfigureAwait(false);
-                    if (b0 == 0) break;
-                    firstRead = 1 + await ReadExactWithTimeoutAsync(stream, frameHdr.AsMemory(1, 8), connCt).ConfigureAwait(false);
-                }
-                if (firstRead != 9) break;
+                if (b0 == 0) break;
+                int rest = await ReadExactWithTimeoutAsync(stream, frameHdr.AsMemory(1, 8), connCt).ConfigureAwait(false);
+                if (rest != 8) break;
                 int len = (frameHdr[0] << 16) | (frameHdr[1] << 8) | frameHdr[2];
                 byte type = frameHdr[3];
                 byte flags = frameHdr[4];
@@ -1235,14 +1248,14 @@ public sealed class Http2GatewayServer : IAsyncDisposable
         return -1;
     }
 
-    private static async Task<int> ReadChunkWithTimeoutAsync(Stream s, Memory<byte> dst, CancellationToken ct)
+    private async Task<int> ReadChunkWithTimeoutAsync(Stream s, Memory<byte> dst, CancellationToken ct)
     {
         using var rCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        rCts.CancelAfter(IdleReadTimeout);
+        rCts.CancelAfter(_idleReadTimeout);
         return await s.ReadAsync(dst, rCts.Token).ConfigureAwait(false);
     }
 
-    private static async Task<int> ReadExactWithTimeoutAsync(Stream s, Memory<byte> dst, CancellationToken ct)
+    private async Task<int> ReadExactWithTimeoutAsync(Stream s, Memory<byte> dst, CancellationToken ct)
     {
         int total = 0;
         while (total < dst.Length)
@@ -1254,7 +1267,7 @@ public sealed class Http2GatewayServer : IAsyncDisposable
         return total;
     }
 
-    private static async Task<int> ReadAtLeastWithTimeoutAsync(Stream s, Memory<byte> dst, int minBytes, CancellationToken ct)
+    private async Task<int> ReadAtLeastWithTimeoutAsync(Stream s, Memory<byte> dst, int minBytes, CancellationToken ct)
     {
         int total = 0;
         while (total < minBytes)
