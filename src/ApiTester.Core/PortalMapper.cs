@@ -1,0 +1,747 @@
+using System.Net.Http;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
+
+namespace ApiTester.Core;
+
+public sealed record PortalMapOptions(
+    int MaxDepth = 2,
+    int MaxPages = 25,
+    int MaxBodyBytes = 2 * 1024 * 1024,
+    bool ProbeGetEndpoints = true,
+    string? BearerToken = null,
+    IReadOnlyList<KeyValuePair<string, string>>? Headers = null);
+
+public sealed class DiscoveredEndpoint
+{
+    public string Method { get; set; } = "GET";
+    public string PathTemplate { get; set; } = "/";
+    public string SamplePath { get; set; } = "/";
+    public string Protocol { get; set; } = "http"; // http | graphql | websocket | signalr
+    public string Source { get; set; } = "html"; // html | form | js | probe | mitm
+    public int? ObservedStatus { get; set; }
+    public string? ObservedContentType { get; set; }
+    public string? CorsAllowOrigin { get; set; }
+    public bool CorsAllowCredentials { get; set; }
+    public List<string> SampleResponseBodies { get; } = new();
+}
+
+public sealed record PortalMapResult(
+    string BaseOrigin,
+    DateTime MappedUtc,
+    int PagesVisited,
+    int ScriptsScanned,
+    List<DiscoveredEndpoint> Endpoints);
+
+[JsonSerializable(typeof(PortalMapResult))]
+[JsonSerializable(typeof(DiscoveredEndpoint))]
+[JsonSourceGenerationOptions(WriteIndented = true, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+internal sealed partial class PortalMapJsonContext : JsonSerializerContext { }
+
+/// <summary>Autonomous legacy-portal reverse engineer: crawls an authenticated (mTLS/bearer) portal
+/// within its same-origin boundary, extracts REST/GraphQL/WebSocket/SignalR endpoints from HTML
+/// forms, links, and JS bundles, optionally probes read-only GET endpoints to infer OpenAPI 3.1
+/// JSON Schemas &amp; CORS posture, and exports OpenAPI 3.1, certapi collections, and Markdown docs.</summary>
+public static partial class PortalMapper
+{
+    public static string SerializeJson(PortalMapResult result) =>
+        JsonSerializer.Serialize(result, PortalMapJsonContext.Default.PortalMapResult);
+
+    public static async Task<PortalMapResult> MapAsync(
+        ApiClient client,
+        string startUrl,
+        X509Certificate2? clientCert,
+        TransportOptions transport,
+        PortalMapOptions? options = null,
+        Func<X509Certificate2?, bool>? trustServerCertificate = null,
+        CancellationToken ct = default)
+    {
+        if (!Uri.TryCreate(startUrl, UriKind.Absolute, out var startUri) ||
+            (startUri.Scheme != "http" && startUri.Scheme != "https"))
+            throw new ArgumentException($"Portal start URL must be an absolute http(s) URL, got '{startUrl}'.", nameof(startUrl));
+
+        options ??= new PortalMapOptions();
+        int maxDepth = Math.Clamp(options.MaxDepth, 0, 5);
+        int maxPages = Math.Clamp(options.MaxPages, 1, 200);
+        int maxBodyBytes = Math.Clamp(options.MaxBodyBytes, 16 * 1024, 16 * 1024 * 1024);
+
+        string origin = startUri.GetLeftPart(UriPartial.Authority);
+        var baseHeaders = new List<KeyValuePair<string, string>>();
+        if (options.Headers is not null) baseHeaders.AddRange(options.Headers);
+        if (!string.IsNullOrWhiteSpace(options.BearerToken) &&
+            !baseHeaders.Any(h => h.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase)))
+            baseHeaders.Add(new("Authorization", "Bearer " + options.BearerToken.Trim()));
+
+        var visitedPages = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var visitedScripts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var queue = new Queue<(Uri Uri, int Depth)>();
+        queue.Enqueue((StripFragment(startUri), 0));
+
+        var endpoints = new Dictionary<string, DiscoveredEndpoint>(StringComparer.OrdinalIgnoreCase);
+        int pagesVisited = 0;
+        int scriptsScanned = 0;
+
+        while (queue.Count > 0 && pagesVisited < maxPages && !ct.IsCancellationRequested)
+        {
+            var (current, depth) = queue.Dequeue();
+            string pageKey = current.GetLeftPart(UriPartial.Path);
+            if (!visitedPages.Add(pageKey)) continue;
+            if (!IsSameOrigin(startUri, current)) continue;
+
+            var resp = await client.SendAsync(
+                new ApiRequest { Method = HttpMethod.Get, Url = current.AbsoluteUri, Headers = baseHeaders },
+                clientCert, transport with { Retries = 0 }, trustServerCertificate, cancellationToken: ct).ConfigureAwait(false);
+            if (resp.Error is not null) continue;
+            pagesVisited++;
+
+            string contentType = resp.ContentType ?? "";
+            int len = Math.Min(resp.Body.Length, maxBodyBytes);
+            string text = Encoding.UTF8.GetString(resp.Body, 0, len);
+
+            if (contentType.Contains("json", StringComparison.OrdinalIgnoreCase))
+            {
+                RecordEndpoint(endpoints, "GET", current.AbsolutePath, "http", "probe",
+                    resp.StatusCode, contentType, text, resp.Headers);
+                continue;
+            }
+
+            if (contentType.Contains("html", StringComparison.OrdinalIgnoreCase) || text.Contains("<html", StringComparison.OrdinalIgnoreCase) || text.Contains("<script", StringComparison.OrdinalIgnoreCase))
+            {
+                ExtractFromHtml(startUri, current, text, depth, maxDepth, queue, visitedScripts, endpoints);
+
+                // Scan inline scripts immediately.
+                foreach (Match m in InlineScriptRegex().Matches(text))
+                {
+                    ExtractFromScript(startUri, m.Groups[1].Value, endpoints);
+                }
+
+                // Fetch same-origin external JS bundles discovered on this page.
+                foreach (Match m in ScriptSrcRegex().Matches(text))
+                {
+                    string src = m.Groups[1].Value.Trim();
+                    if (!TryResolveSameOrigin(startUri, current, src, out var scriptUri)) continue;
+                    string sKey = scriptUri.GetLeftPart(UriPartial.Path);
+                    if (!visitedScripts.Add(sKey)) continue;
+                    if (scriptsScanned >= maxPages * 2) break;
+
+                    var jsResp = await client.SendAsync(
+                        new ApiRequest { Method = HttpMethod.Get, Url = scriptUri.AbsoluteUri, Headers = baseHeaders },
+                        clientCert, transport with { Retries = 0 }, trustServerCertificate, cancellationToken: ct).ConfigureAwait(false);
+                    if (jsResp.Error is null && jsResp.IsSuccess)
+                    {
+                        scriptsScanned++;
+                        int jsLen = Math.Min(jsResp.Body.Length, maxBodyBytes);
+                        string jsText = Encoding.UTF8.GetString(jsResp.Body, 0, jsLen);
+                        ExtractFromScript(startUri, jsText, endpoints);
+                    }
+                }
+            }
+            else if (contentType.Contains("javascript", StringComparison.OrdinalIgnoreCase))
+            {
+                scriptsScanned++;
+                ExtractFromScript(startUri, text, endpoints);
+            }
+        }
+
+        // Optional safe read-only GET probe of discovered HTTP endpoints to capture live status,
+        // CORS headers, and JSON payloads for OpenAPI 3.1 schema inference.
+        if (options.ProbeGetEndpoints)
+        {
+            var probeTargets = endpoints.Values
+                .Where(e => e.Protocol == "http" && e.Method == "GET" && e.ObservedStatus is null && !e.SamplePath.Contains('{'))
+                .Take(maxPages)
+                .ToList();
+            foreach (var ep in probeTargets)
+            {
+                if (ct.IsCancellationRequested) break;
+                var probeUrl = new Uri(startUri, ep.SamplePath).AbsoluteUri;
+                var probeHeaders = new List<KeyValuePair<string, string>>(baseHeaders)
+                {
+                    new("Origin", origin)
+                };
+                var resp = await client.SendAsync(
+                    new ApiRequest { Method = HttpMethod.Get, Url = probeUrl, Headers = probeHeaders },
+                    clientCert, transport with { Retries = 0 }, trustServerCertificate, cancellationToken: ct).ConfigureAwait(false);
+                if (resp.Error is not null) continue;
+                ep.ObservedStatus = resp.StatusCode;
+                ep.ObservedContentType = resp.ContentType;
+                ApplyCorsHeaders(ep, resp.Headers);
+                if (resp.Body.Length > 0 && resp.Body.Length <= maxBodyBytes &&
+                    (resp.ContentType ?? "").Contains("json", StringComparison.OrdinalIgnoreCase))
+                {
+                    ep.SampleResponseBodies.Add(Encoding.UTF8.GetString(resp.Body));
+                }
+            }
+        }
+
+        var ordered = endpoints.Values
+            .OrderBy(e => e.PathTemplate, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(e => e.Method, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        return new PortalMapResult(origin, DateTime.UtcNow, pagesVisited, scriptsScanned, ordered);
+    }
+
+    /// <summary>Builds a valid OpenAPI 3.1.0 JSON specification from discovered endpoints and their
+    /// observed JSON response bodies (100% Native AOT safe via <see cref="Utf8JsonWriter"/>).</summary>
+    public static string BuildOpenApi31Json(string title, string serverOrigin, IReadOnlyList<DiscoveredEndpoint> endpoints)
+    {
+        using var ms = new MemoryStream();
+        using (var w = new Utf8JsonWriter(ms, new JsonWriterOptions { Indented = true }))
+        {
+            w.WriteStartObject();
+            w.WriteString("openapi", "3.1.0");
+            w.WriteStartObject("info");
+            w.WriteString("title", title);
+            w.WriteString("version", "1.0.0");
+            w.WriteEndObject();
+
+            w.WriteStartArray("servers");
+            w.WriteStartObject();
+            w.WriteString("url", RedactOrigin(serverOrigin));
+            w.WriteEndObject();
+            w.WriteEndArray();
+
+            w.WriteStartObject("paths");
+            foreach (var group in endpoints.GroupBy(e => e.PathTemplate, StringComparer.OrdinalIgnoreCase))
+            {
+                w.WritePropertyName(group.Key);
+                w.WriteStartObject();
+                foreach (var ep in group)
+                {
+                    string method = ep.Method.ToLowerInvariant();
+                    if (method is not ("get" or "post" or "put" or "patch" or "delete" or "head" or "options"))
+                        method = "get";
+                    w.WritePropertyName(method);
+                    w.WriteStartObject();
+                    w.WriteString("summary", $"{ep.Method} {ep.PathTemplate} ({ep.Protocol})");
+                    if (ep.Protocol != "http")
+                        w.WriteString("x-certapi-protocol", ep.Protocol);
+
+                    var paramNames = ExtractTemplateParams(ep.PathTemplate);
+                    if (paramNames.Count > 0)
+                    {
+                        w.WriteStartArray("parameters");
+                        foreach (string p in paramNames)
+                        {
+                            w.WriteStartObject();
+                            w.WriteString("name", p);
+                            w.WriteString("in", "path");
+                            w.WriteBoolean("required", true);
+                            w.WriteStartObject("schema");
+                            w.WriteString("type", "string");
+                            w.WriteEndObject();
+                            w.WriteEndObject();
+                        }
+                        w.WriteEndArray();
+                    }
+
+                    string statusKey = (ep.ObservedStatus ?? 200).ToString();
+                    w.WriteStartObject("responses");
+                    w.WritePropertyName(statusKey);
+                    w.WriteStartObject();
+                    w.WriteString("description", $"Observed via {ep.Source}");
+                    if (ep.SampleResponseBodies.Count > 0)
+                    {
+                        var schema = InferSchemaFromSamples(ep.SampleResponseBodies);
+                        if (schema is not null)
+                        {
+                            w.WriteStartObject("content");
+                            w.WritePropertyName("application/json");
+                            w.WriteStartObject();
+                            w.WritePropertyName("schema");
+                            schema.WriteTo(w);
+                            w.WriteEndObject();
+                            w.WriteEndObject();
+                        }
+                    }
+                    w.WriteEndObject();
+                    w.WriteEndObject();
+
+                    w.WriteEndObject();
+                }
+                w.WriteEndObject();
+            }
+            w.WriteEndObject();
+            w.WriteEndObject();
+        }
+        return Encoding.UTF8.GetString(ms.ToArray());
+    }
+
+    /// <summary>Builds a ready-to-run <c>certapi</c> workspace collection JSON with baseline status
+    /// assertions for every discovered HTTP endpoint.</summary>
+    public static string BuildCollectionJson(string collectionName, string serverOrigin, IReadOnlyList<DiscoveredEndpoint> endpoints)
+    {
+        string cleanOrigin = RedactOrigin(serverOrigin).TrimEnd('/');
+        using var ms = new MemoryStream();
+        using (var w = new Utf8JsonWriter(ms, new JsonWriterOptions { Indented = true }))
+        {
+            w.WriteStartObject();
+            w.WriteNumber("version", 1);
+            w.WriteStartArray("collections");
+            w.WriteStartObject();
+            w.WriteString("id", Guid.NewGuid().ToString("N")[..12]);
+            w.WriteString("name", collectionName);
+            w.WriteBoolean("isFolder", true);
+            w.WriteStartArray("children");
+            foreach (var ep in endpoints.Where(e => e.Protocol is "http" or "graphql"))
+            {
+                w.WriteStartObject();
+                w.WriteString("id", Guid.NewGuid().ToString("N")[..12]);
+                w.WriteString("name", $"{ep.Method} {ep.PathTemplate}");
+                w.WriteBoolean("isFolder", false);
+                w.WriteStartObject("request");
+                w.WriteString("method", ep.Method);
+                w.WriteString("baseUrl", cleanOrigin);
+                w.WriteString("path", ep.SamplePath);
+                w.WriteStartArray("assertions");
+                if (ep.ObservedStatus is { } sc)
+                {
+                    w.WriteStartObject();
+                    w.WriteBoolean("enabled", true);
+                    w.WriteString("target", "status");
+                    w.WriteString("op", "equals");
+                    w.WriteString("value", sc.ToString());
+                    w.WriteEndObject();
+                }
+                w.WriteEndArray();
+                w.WriteEndObject();
+                w.WriteEndObject();
+            }
+            w.WriteEndArray();
+            w.WriteEndObject();
+            w.WriteEndArray();
+            w.WriteEndObject();
+        }
+        return Encoding.UTF8.GetString(ms.ToArray());
+    }
+
+    /// <summary>Builds an Obsidian/Markdown API inventory report with frontmatter, endpoint matrix,
+    /// CORS summary, and a Mermaid architecture flowchart.</summary>
+    public static string BuildMarkdownDocs(PortalMapResult result)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("---");
+        sb.AppendLine($"title: \"API Map — {RedactOrigin(result.BaseOrigin)}\"");
+        sb.AppendLine($"mapped_utc: \"{result.MappedUtc:O}\"");
+        sb.AppendLine($"endpoints: {result.Endpoints.Count}");
+        sb.AppendLine("---");
+        sb.AppendLine();
+        sb.AppendLine($"# Portal API Inventory: `{RedactOrigin(result.BaseOrigin)}`");
+        sb.AppendLine();
+        sb.AppendLine($"- **Pages crawled:** {result.PagesVisited}");
+        sb.AppendLine($"- **Scripts scanned:** {result.ScriptsScanned}");
+        sb.AppendLine($"- **Endpoints discovered:** {result.Endpoints.Count}");
+        sb.AppendLine();
+        sb.AppendLine("## Discovered Endpoints");
+        sb.AppendLine();
+        sb.AppendLine("| Method | Path Template | Protocol | Source | Status | CORS Origin |");
+        sb.AppendLine("|---|---|---|---|---|---|");
+        foreach (var ep in result.Endpoints)
+        {
+            string status = ep.ObservedStatus?.ToString() ?? "—";
+            string cors = string.IsNullOrEmpty(ep.CorsAllowOrigin)
+                ? "—"
+                : ep.CorsAllowCredentials ? $"{ep.CorsAllowOrigin} (cred)" : ep.CorsAllowOrigin;
+            sb.AppendLine($"| `{ep.Method}` | `{ep.PathTemplate}` | {ep.Protocol} | {ep.Source} | {status} | {cors} |");
+        }
+        sb.AppendLine();
+        sb.AppendLine("## Surface Map");
+        sb.AppendLine();
+        sb.AppendLine("```mermaid");
+        sb.AppendLine("flowchart LR");
+        sb.AppendLine($"  portal[\"{RedactOrigin(result.BaseOrigin)}\"]");
+        int idx = 0;
+        foreach (var ep in result.Endpoints.Take(25))
+        {
+            idx++;
+            string label = $"{ep.Method} {ep.PathTemplate}".Replace("\"", "'");
+            sb.AppendLine($"  portal --> ep{idx}[\"{label}\"]");
+        }
+        sb.AppendLine("```");
+        return sb.ToString();
+    }
+
+    /// <summary>Normalizes dynamic path segments (integers, UUIDs, 24-hex ObjectIds) into
+    /// parameterized OpenAPI path templates (e.g. <c>/orders/123</c> → <c>/orders/{id}</c>).</summary>
+    public static string NormalizePathTemplate(string rawPath)
+    {
+        if (string.IsNullOrWhiteSpace(rawPath)) return "/";
+        string path = rawPath.Split('?', '#')[0].Trim();
+        if (!path.StartsWith('/')) path = "/" + path;
+        string[] segs = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (segs.Length == 0) return "/";
+
+        int paramCount = 0;
+        for (int i = 0; i < segs.Length; i++)
+        {
+            string s = segs[i];
+            if (s.StartsWith('{') && s.EndsWith('}')) continue;
+            if (IsDynamicSegment(s))
+            {
+                paramCount++;
+                segs[i] = paramCount == 1 ? "{id}" : $"{{id{paramCount}}}";
+            }
+        }
+        return "/" + string.Join('/', segs);
+    }
+
+    /// <summary>Infers an OpenAPI 3.1 JSON Schema from one or more JSON response bodies, including
+    /// nullable <c>["type", "null"]</c> unions and string format detection.</summary>
+    public static JsonObject? InferSchemaFromSamples(IEnumerable<string> jsonSamples)
+    {
+        JsonObject? merged = null;
+        foreach (string sample in jsonSamples)
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(sample);
+                var current = InferElement(doc.RootElement, 0);
+                merged = merged is null ? current : MergeSchemas(merged, current);
+            }
+            catch { /* skip malformed JSON samples */ }
+        }
+        return merged;
+    }
+
+    private static JsonObject InferElement(JsonElement el, int depth)
+    {
+        if (depth > 8) return new JsonObject { ["type"] = "object" };
+        switch (el.ValueKind)
+        {
+            case JsonValueKind.Null:
+                return new JsonObject { ["type"] = "null" };
+            case JsonValueKind.True:
+            case JsonValueKind.False:
+                return new JsonObject { ["type"] = "boolean" };
+            case JsonValueKind.Number:
+                return new JsonObject { ["type"] = el.TryGetInt64(out _) ? "integer" : "number" };
+            case JsonValueKind.String:
+            {
+                var obj = new JsonObject { ["type"] = "string" };
+                string s = el.GetString() ?? "";
+                if (Guid.TryParse(s, out _)) obj["format"] = "uuid";
+                else if (DateTimeOffset.TryParse(s, out _) && s.Contains('T') && s.Length >= 19) obj["format"] = "date-time";
+                else if (s.Contains('@') && s.Contains('.') && !s.Contains(' ')) obj["format"] = "email";
+                else if (Uri.TryCreate(s, UriKind.Absolute, out var u) && u.Scheme is "http" or "https") obj["format"] = "uri";
+                return obj;
+            }
+            case JsonValueKind.Array:
+            {
+                var obj = new JsonObject { ["type"] = "array" };
+                JsonObject? itemSchema = null;
+                int count = 0;
+                foreach (var item in el.EnumerateArray())
+                {
+                    var cur = InferElement(item, depth + 1);
+                    itemSchema = itemSchema is null ? cur : MergeSchemas(itemSchema, cur);
+                    if (++count >= 25) break;
+                }
+                obj["items"] = itemSchema ?? new JsonObject { ["type"] = "object" };
+                return obj;
+            }
+            case JsonValueKind.Object:
+            {
+                var obj = new JsonObject { ["type"] = "object" };
+                var props = new JsonObject();
+                foreach (var p in el.EnumerateObject())
+                    props[p.Name] = InferElement(p.Value, depth + 1);
+                obj["properties"] = props;
+                return obj;
+            }
+            default:
+                return new JsonObject { ["type"] = "string" };
+        }
+    }
+
+    private static JsonObject MergeSchemas(JsonObject a, JsonObject b)
+    {
+        var types = new HashSet<string>(StringComparer.Ordinal);
+        CollectTypes(a["type"], types);
+        CollectTypes(b["type"], types);
+        if (types.Contains("integer") && types.Contains("number")) types.Remove("integer");
+
+        var merged = new JsonObject();
+        if (types.Count == 1) merged["type"] = types.First();
+        else
+        {
+            var arr = new JsonArray();
+            foreach (string t in types.OrderBy(t => t == "null" ? 1 : 0).ThenBy(t => t, StringComparer.Ordinal))
+                arr.Add((JsonNode?)JsonValue.Create(t));
+            merged["type"] = arr;
+        }
+
+        if (a["format"]?.GetValue<string>() is { } fmtA && fmtA == b["format"]?.GetValue<string>())
+            merged["format"] = fmtA;
+
+        if (a["properties"] is JsonObject propsA || b["properties"] is JsonObject propsB)
+        {
+            var mProps = new JsonObject();
+            if (a["properties"] is JsonObject pa)
+                foreach (var kv in pa) mProps[kv.Key] = kv.Value?.DeepClone();
+            if (b["properties"] is JsonObject pb)
+            {
+                foreach (var kv in pb)
+                {
+                    if (mProps[kv.Key] is JsonObject existing && kv.Value is JsonObject incoming)
+                        mProps[kv.Key] = MergeSchemas(existing, incoming);
+                    else if (mProps[kv.Key] is null)
+                        mProps[kv.Key] = kv.Value?.DeepClone();
+                }
+            }
+            merged["properties"] = mProps;
+        }
+
+        if (a["items"] is JsonObject ia && b["items"] is JsonObject ib)
+            merged["items"] = MergeSchemas(ia, ib);
+        else if (a["items"] is JsonObject onlyA)
+            merged["items"] = onlyA.DeepClone();
+        else if (b["items"] is JsonObject onlyB)
+            merged["items"] = onlyB.DeepClone();
+
+        return merged;
+    }
+
+    private static void CollectTypes(JsonNode? node, HashSet<string> types)
+    {
+        if (node is JsonValue v && v.TryGetValue<string>(out var s)) types.Add(s);
+        else if (node is JsonArray arr)
+        {
+            foreach (var item in arr)
+                if (item is JsonValue iv && iv.TryGetValue<string>(out var s2)) types.Add(s2);
+        }
+    }
+
+    private static void ExtractFromHtml(
+        Uri startUri, Uri current, string html, int depth, int maxDepth,
+        Queue<(Uri, int)> queue, HashSet<string> visitedScripts,
+        Dictionary<string, DiscoveredEndpoint> endpoints)
+    {
+        if (depth < maxDepth)
+        {
+            foreach (Match m in HrefRegex().Matches(html))
+            {
+                string href = m.Groups[1].Value.Trim();
+                if (href.StartsWith('#') || href.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase) ||
+                    href.StartsWith("javascript:", StringComparison.OrdinalIgnoreCase)) continue;
+                if (!TryResolveSameOrigin(startUri, current, href, out var next)) continue;
+                if (IsStaticAsset(next.AbsolutePath)) continue;
+                queue.Enqueue((StripFragment(next), depth + 1));
+            }
+        }
+
+        foreach (Match m in FormRegex().Matches(html))
+        {
+            string tag = m.Value;
+            string action = AttrValue(tag, "action") ?? current.AbsolutePath;
+            string method = (AttrValue(tag, "method") ?? "POST").ToUpperInvariant();
+            if (TryResolveSameOrigin(startUri, current, action, out var formUri))
+                RecordEndpoint(endpoints, method, formUri.AbsolutePath, "http", "form");
+        }
+    }
+
+    private static void ExtractFromScript(Uri startUri, string js, Dictionary<string, DiscoveredEndpoint> endpoints)
+    {
+        foreach (Match m in FetchRegex().Matches(js))
+        {
+            string rawUrl = m.Groups[1].Value;
+            string opts = m.Groups[2].Value;
+            string method = "GET";
+            var mm = MethodPropRegex().Match(opts);
+            if (mm.Success) method = mm.Groups[1].Value.ToUpperInvariant();
+            AddExtractedUrl(startUri, method, rawUrl, "js", endpoints);
+        }
+
+        foreach (Match m in AxiosRegex().Matches(js))
+        {
+            string method = m.Groups[1].Value.ToUpperInvariant();
+            string rawUrl = m.Groups[2].Value;
+            AddExtractedUrl(startUri, method, rawUrl, "js", endpoints);
+        }
+
+        foreach (Match m in XhrOpenRegex().Matches(js))
+        {
+            string method = m.Groups[1].Value.ToUpperInvariant();
+            string rawUrl = m.Groups[2].Value;
+            AddExtractedUrl(startUri, method, rawUrl, "js", endpoints);
+        }
+
+        foreach (Match m in WebSocketRegex().Matches(js))
+        {
+            string rawUrl = m.Groups[1].Value;
+            if (TryExtractPath(startUri, rawUrl, allowWs: true, out string path))
+                RecordEndpoint(endpoints, "GET", path, "websocket", "js");
+        }
+
+        foreach (Match m in SignalRRegex().Matches(js))
+        {
+            string rawUrl = m.Groups[1].Value;
+            if (TryExtractPath(startUri, rawUrl, allowWs: true, out string path))
+                RecordEndpoint(endpoints, "POST", path, "signalr", "js");
+        }
+    }
+
+    private static void AddExtractedUrl(Uri startUri, string method, string rawUrl, string source,
+        Dictionary<string, DiscoveredEndpoint> endpoints)
+    {
+        if (!TryExtractPath(startUri, rawUrl, allowWs: false, out string path)) return;
+        string proto = path.Contains("/graphql", StringComparison.OrdinalIgnoreCase) ? "graphql" : "http";
+        RecordEndpoint(endpoints, method, path, proto, source);
+    }
+
+    public static void RecordEndpoint(
+        Dictionary<string, DiscoveredEndpoint> endpoints,
+        string method, string samplePath, string protocol, string source,
+        int? status = null, string? contentType = null, string? body = null,
+        IReadOnlyList<KeyValuePair<string, string>>? headers = null)
+    {
+        string normMethod = string.IsNullOrWhiteSpace(method) ? "GET" : method.Trim().ToUpperInvariant();
+        string cleanSample = samplePath.Split('?', '#')[0].Trim();
+        if (!cleanSample.StartsWith('/')) cleanSample = "/" + cleanSample;
+        string template = NormalizePathTemplate(cleanSample);
+        string key = $"{normMethod} {template}";
+        if (!endpoints.TryGetValue(key, out var ep))
+        {
+            ep = new DiscoveredEndpoint
+            {
+                Method = normMethod,
+                PathTemplate = template,
+                SamplePath = cleanSample,
+                Protocol = protocol,
+                Source = source
+            };
+            endpoints[key] = ep;
+        }
+        if (status is not null) ep.ObservedStatus ??= status;
+        if (!string.IsNullOrEmpty(contentType)) ep.ObservedContentType ??= contentType;
+        if (headers is not null) ApplyCorsHeaders(ep, headers);
+        if (!string.IsNullOrWhiteSpace(body) && ep.SampleResponseBodies.Count < 8)
+            ep.SampleResponseBodies.Add(body);
+    }
+
+    private static void ApplyCorsHeaders(DiscoveredEndpoint ep, IReadOnlyList<KeyValuePair<string, string>> headers)
+    {
+        foreach (var h in headers)
+        {
+            if (h.Key.Equals("Access-Control-Allow-Origin", StringComparison.OrdinalIgnoreCase))
+                ep.CorsAllowOrigin = h.Value;
+            else if (h.Key.Equals("Access-Control-Allow-Credentials", StringComparison.OrdinalIgnoreCase) &&
+                     h.Value.Equals("true", StringComparison.OrdinalIgnoreCase))
+                ep.CorsAllowCredentials = true;
+        }
+    }
+
+    private static bool TryExtractPath(Uri startUri, string raw, bool allowWs, out string path)
+    {
+        path = "/";
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        string trimmed = raw.Trim();
+        if (trimmed.StartsWith('/'))
+        {
+            path = trimmed.Split('?', '#')[0];
+            return path.Length > 1 || path == "/";
+        }
+        if (Uri.TryCreate(trimmed, UriKind.Absolute, out var u))
+        {
+            bool schemeOk = u.Scheme is "http" or "https" || (allowWs && u.Scheme is "ws" or "wss");
+            if (!schemeOk) return false;
+            if (!u.Host.Equals(startUri.Host, StringComparison.OrdinalIgnoreCase)) return false;
+            path = u.AbsolutePath;
+            return true;
+        }
+        return false;
+    }
+
+    private static bool TryResolveSameOrigin(Uri startUri, Uri current, string href, out Uri resolved)
+    {
+        resolved = startUri;
+        if (string.IsNullOrWhiteSpace(href)) return false;
+        if (!Uri.TryCreate(current, href, out var u)) return false;
+        if (!IsSameOrigin(startUri, u)) return false;
+        resolved = u;
+        return true;
+    }
+
+    private static bool IsSameOrigin(Uri a, Uri b) =>
+        a.Scheme.Equals(b.Scheme, StringComparison.OrdinalIgnoreCase) &&
+        a.Host.Equals(b.Host, StringComparison.OrdinalIgnoreCase) &&
+        a.Port == b.Port;
+
+    private static Uri StripFragment(Uri u)
+    {
+        var b = new UriBuilder(u) { Fragment = "" };
+        return b.Uri;
+    }
+
+    private static string RedactOrigin(string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var u)) return url;
+        var b = new UriBuilder(u) { UserName = "", Password = "", Query = "", Fragment = "" };
+        return b.Uri.AbsoluteUri.TrimEnd('/');
+    }
+
+    private static bool IsStaticAsset(string path)
+    {
+        string ext = Path.GetExtension(path).ToLowerInvariant();
+        return ext is ".css" or ".png" or ".jpg" or ".jpeg" or ".gif" or ".svg" or ".ico" or ".woff" or ".woff2" or ".ttf" or ".map";
+    }
+
+    private static bool IsDynamicSegment(string seg)
+    {
+        if (seg.Length == 0) return false;
+        if (seg.All(char.IsDigit)) return true;
+        if (Guid.TryParse(seg, out _)) return true;
+        if (seg.Length == 24 && seg.All(Uri.IsHexDigit)) return true;
+        return false;
+    }
+
+    private static List<string> ExtractTemplateParams(string template)
+    {
+        var list = new List<string>();
+        foreach (string seg in template.Split('/', StringSplitOptions.RemoveEmptyEntries))
+            if (seg.Length > 2 && seg[0] == '{' && seg[^1] == '}')
+                list.Add(seg[1..^1]);
+        return list;
+    }
+
+    private static string? AttrValue(string tag, string attr)
+    {
+        var m = Regex.Match(tag, $@"\b{attr}\s*=\s*(?:""([^""]*)""|'([^']*)'|([^\s>]+))", RegexOptions.IgnoreCase);
+        if (!m.Success) return null;
+        return m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Success ? m.Groups[2].Value : m.Groups[3].Value;
+    }
+
+    [GeneratedRegex(@"<a\b[^>]*\bhref\s*=\s*[""']([^""']+)[""']", RegexOptions.IgnoreCase)]
+    private static partial Regex HrefRegex();
+
+    [GeneratedRegex(@"<form\b[^>]*>", RegexOptions.IgnoreCase)]
+    private static partial Regex FormRegex();
+
+    [GeneratedRegex(@"<script\b[^>]*\bsrc\s*=\s*[""']([^""']+)[""']", RegexOptions.IgnoreCase)]
+    private static partial Regex ScriptSrcRegex();
+
+    [GeneratedRegex(@"<script\b(?![^>]*\bsrc\s*=)[^>]*>([\s\S]*?)</script>", RegexOptions.IgnoreCase)]
+    private static partial Regex InlineScriptRegex();
+
+    [GeneratedRegex(@"\bfetch\s*\(\s*[""'`]([^""'`]+)[""'`]\s*(?:,\s*(\{[^}]{0,300}\}))?", RegexOptions.IgnoreCase)]
+    private static partial Regex FetchRegex();
+
+    [GeneratedRegex(@"\bmethod\s*:\s*[""'](GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)[""']", RegexOptions.IgnoreCase)]
+    private static partial Regex MethodPropRegex();
+
+    [GeneratedRegex(@"\baxios\.(get|post|put|patch|delete|head|options)\s*\(\s*[""'`]([^""'`]+)[""'`]", RegexOptions.IgnoreCase)]
+    private static partial Regex AxiosRegex();
+
+    [GeneratedRegex(@"\.open\s*\(\s*[""'](GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)[""']\s*,\s*[""'`]([^""'`]+)[""'`]", RegexOptions.IgnoreCase)]
+    private static partial Regex XhrOpenRegex();
+
+    [GeneratedRegex(@"new\s+WebSocket\s*\(\s*[""'`]([^""'`]+)[""'`]", RegexOptions.IgnoreCase)]
+    private static partial Regex WebSocketRegex();
+
+    [GeneratedRegex(@"\.withUrl\s*\(\s*[""'`]([^""'`]+)[""'`]", RegexOptions.IgnoreCase)]
+    private static partial Regex SignalRRegex();
+}

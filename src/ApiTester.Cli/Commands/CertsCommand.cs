@@ -14,6 +14,7 @@ public static class CertsCommand
                              [--check-revocation] [--json]
                certapi certs --inspect-file <path> [--cert-password <pw>] [--key-file <path>]
                              [--check-revocation] [--json]
+               certapi certs --providers [--json]
 
         Lists client certificates from the Windows store (subject, thumbprint, expiry,
         client-auth EKU), or inspects one certificate in detail (SANs, EKUs, key algorithm/size,
@@ -30,6 +31,7 @@ public static class CertsCommand
           --cert-password <pw>       Password for an encrypted .pfx/.p12 file with --inspect-file
           --key-file <path>          Separate private key file for a PEM file with --inspect-file
           --check-revocation         Check online OCSP/CRL revocation when inspecting a certificate
+          --providers                List available OS and hardware PKI providers (Windows Store, PKCS#11, Keychain, TPM 2.0)
           --json                     Emit JSON instead of text
 
         Global: --debug (verbose diagnostics) and --log-file <path> work here too.
@@ -57,7 +59,29 @@ public static class CertsCommand
         string? certPassword = args.Value("--cert-password");
         string? keyFile = args.Value("--key-file");
         bool checkRevocation = args.Flag("--check-revocation");
+        bool showProviders = args.Flag("--providers");
         if (args.Positionals().Count > 0) throw new CliUsageException(Help);
+
+        if (showProviders)
+        {
+            var registry = new CertificateProviderRegistry();
+            var probed = registry.ProbeAll();
+            if (json)
+            {
+                stdout.WriteLine(CertificateProviderRegistry.SerializeJson(probed));
+            }
+            else
+            {
+                stdout.WriteLine("Hardware & OS Certificate Providers:");
+                foreach (var p in probed)
+                {
+                    string badge = p.Available ? "READY  " : "ABSENT ";
+                    stdout.WriteLine($"  [{badge}] {p.Id,-15} ({p.Platform,-14}) {p.DisplayName}");
+                    stdout.WriteLine($"             {p.StatusDetail}");
+                }
+            }
+            return ExitCodes.Ok;
+        }
 
         bool includeLocalMachine = store.Equals("LocalMachine", StringComparison.OrdinalIgnoreCase);
         if (!includeLocalMachine && !store.Equals("CurrentUser", StringComparison.OrdinalIgnoreCase))
