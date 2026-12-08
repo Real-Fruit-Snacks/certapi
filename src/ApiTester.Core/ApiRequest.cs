@@ -36,6 +36,14 @@ public sealed record ApiRequest
     /// <summary>When true (used by <see cref="Bench"/>), the response body is drained through a
     /// small pooled buffer instead of retained in a per-request <c>byte[]</c>.</summary>
     internal bool DiscardBody { get; init; }
+
+    /// <summary>When set, the final response body is streamed directly into this sink via
+    /// <see cref="PooledPipeRelay"/> without buffering the whole payload in memory.</summary>
+    public Stream? ResponseStreamSink { get; init; }
+
+    /// <summary>When set, streams the request body directly from disk via <see cref="System.Net.Http.StreamContent"/>
+    /// instead of holding the full file bytes in RAM.</summary>
+    public string? RequestBodyFilePath { get; init; }
 }
 
 /// <summary>One part of a multipart/form-data body: a text field (<see cref="Value"/> set) or a

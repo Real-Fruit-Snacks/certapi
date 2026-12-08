@@ -55,7 +55,7 @@ public static class CrawlCommand
 
     private sealed record Found(Uri Url, Uri? From, int Depth);
 
-    private sealed record Visit(string Url, string? From, int? Status, long Bytes, double Ms, string? ContentType, string? Location, string? Error);
+    internal sealed record Visit(string Url, string? From, int? Status, long Bytes, double Ms, string? ContentType, string? Location, string? Error);
 
     public static int Run(Args args, TextWriter stdout, TextWriter stderr, CliServices services)
     {
@@ -189,7 +189,7 @@ public static class CrawlCommand
         void Report(Visit v)
         {
             visits.Add(v);
-            if (json) output.WriteLine(JsonSerializer.Serialize(v));
+            if (json) output.WriteLine(JsonSerializer.Serialize(v, CliJsonContext.Default.Visit));
             else output.WriteLine($"{(v.Status?.ToString() ?? (v.Error?.StartsWith("skipped") == true ? "skip" : "ERR")),-4} {v.Ms,6:0} ms {OutputText.Size(v.Bytes),9}  {v.Url}" +
                                   (v.Location is not null ? $"  -> {v.Location}" : ""));
         }

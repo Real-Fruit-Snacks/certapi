@@ -263,22 +263,22 @@ public static class TokenCommand
         }
 
         if (json)
-            stdout.WriteLine(JsonSerializer.Serialize(new
+            stdout.WriteLine(CliJson.WriteIndented(w =>
             {
-                access_token = result.AccessToken,
-                token_type = result.TokenType,
-                refresh_token = result.RefreshToken,
-                scope = result.Scope,
-                expires_in = result.ExpiresInSeconds,
-                expires_utc = result.ExpiresUtc
-            }, IndentedJson));
+                w.WriteStartObject();
+                w.WriteString("access_token", result.AccessToken);
+                CliJson.WriteNullableString(w, "token_type", result.TokenType);
+                CliJson.WriteNullableString(w, "refresh_token", result.RefreshToken);
+                CliJson.WriteNullableString(w, "scope", result.Scope);
+                CliJson.WriteNullableInt(w, "expires_in", result.ExpiresInSeconds);
+                CliJson.WriteNullableDateTime(w, "expires_utc", result.ExpiresUtc);
+                w.WriteEndObject();
+            }));
         else
             stdout.WriteLine(result.AccessToken);
 
         return ExitCodes.Ok;
     }
-
-    private static readonly JsonSerializerOptions IndentedJson = new() { WriteIndented = true };
 
     private static int RunInspect(
         List<string> positionals, string? workspace, bool json,
@@ -292,7 +292,7 @@ public static class TokenCommand
         {
             if (!JwtInspector.TryParse(arg, out var jwt, out var err))
                 throw new CliDataException(err ?? "Could not parse JWT.");
-            if (json) stdout.WriteLine(JsonSerializer.Serialize(jwt, IndentedJson));
+            if (json) stdout.WriteLine(JsonSerializer.Serialize(jwt!, CliIndentedJsonContext.Default.JwtInfo));
             else stdout.WriteLine(JwtInspector.FormatText(jwt!));
             return ExitCodes.Ok;
         }
@@ -311,7 +311,15 @@ public static class TokenCommand
             if (!JwtInspector.TryParse(match.Token, out var jwt, out var err))
                 throw new CliDataException($"Stored token for {match.Origin} is opaque (not a JWT): {err}");
             if (json)
-                stdout.WriteLine(JsonSerializer.Serialize(new { origin = match.Origin, source = match.Source, jwt }, IndentedJson));
+                stdout.WriteLine(CliJson.WriteIndented(w =>
+                {
+                    w.WriteStartObject();
+                    w.WriteString("origin", match.Origin);
+                    w.WriteString("source", match.Source);
+                    w.WritePropertyName("jwt");
+                    JsonSerializer.Serialize(w, jwt!, CliIndentedJsonContext.Default.JwtInfo);
+                    w.WriteEndObject();
+                }));
             else
             {
                 stdout.WriteLine($"Origin:  {match.Origin}  (source: {match.Source})");
@@ -328,15 +336,25 @@ public static class TokenCommand
 
         if (json)
         {
-            var items = tokens.Select(t => new
+            stdout.WriteLine(CliJson.WriteIndented(w =>
             {
-                origin = t.Origin,
-                source = t.Source,
-                capturedUtc = t.CapturedUtc,
-                expiresUtc = t.ExpiresUtc,
-                jwt = JwtInspector.TryParse(t.Token, out var info, out _) ? info : null
-            });
-            stdout.WriteLine(JsonSerializer.Serialize(items, IndentedJson));
+                w.WriteStartArray();
+                foreach (var t in tokens)
+                {
+                    w.WriteStartObject();
+                    w.WriteString("origin", t.Origin);
+                    w.WriteString("source", t.Source);
+                    w.WriteString("capturedUtc", t.CapturedUtc);
+                    CliJson.WriteNullableDateTime(w, "expiresUtc", t.ExpiresUtc);
+                    w.WritePropertyName("jwt");
+                    if (JwtInspector.TryParse(t.Token, out var info, out _) && info is not null)
+                        JsonSerializer.Serialize(w, info, CliIndentedJsonContext.Default.JwtInfo);
+                    else
+                        w.WriteNullValue();
+                    w.WriteEndObject();
+                }
+                w.WriteEndArray();
+            }));
             return ExitCodes.Ok;
         }
 

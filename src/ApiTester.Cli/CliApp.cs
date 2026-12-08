@@ -171,6 +171,7 @@ public static class CliApp
           export            Export collections as OpenAPI, or the whole workspace
           trust             Manage per-site trusted (pinned) server certificates
           serve             Run a local mTLS gateway in front of one site or many
+          daemon            Manage the background warm mTLS connection/cert daemon
           grpc              Discover and call a gRPC service (all four method kinds)
           mcp               Run an MCP server so AI agents can make mTLS calls
           completion        Tab completion for PowerShell (certapi completion powershell)
@@ -376,6 +377,7 @@ public static class CliApp
                 "export" => Commands.ExportCommand.Run(new Args(rest, command), stdout, err, services),
                 "trust" => Commands.TrustCommand.Run(new Args(rest, command), stdout, err, services),
                 "serve" => Commands.ServeCommand.Run(new Args(rest, command), stdout, err, services),
+                "daemon" => Commands.DaemonCommand.Run(new Args(rest, command), stdout, err, services),
                 "grpc" => Commands.GrpcCommand.Run(new Args(rest, command), TextReader.Null, stdout, err, services),
                 "doctor" => Commands.DoctorCommand.Run(new Args(rest, command), stdout, err, services),
                 "proxy" => Commands.ProxyCommand.Run(new Args(rest, command), stdout, err, services),
@@ -525,6 +527,7 @@ public static class CliApp
         "export" => Commands.ExportCommand.Help,
         "trust" => Commands.TrustCommand.Help,
         "serve" => Commands.ServeCommand.Help,
+        "daemon" => Commands.DaemonCommand.Help,
         "mcp" => Commands.McpCommand.Help,
         "grpc" => Commands.GrpcCommand.Help,
         "doctor" => Commands.DoctorCommand.Help,

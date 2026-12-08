@@ -14,7 +14,8 @@ public sealed record BenchOptions(
     TimeSpan? Duration = null,
     TimeSpan? WarmUp = null,
     double? TargetRps = null,
-    bool CollectSamples = false);
+    bool CollectSamples = false,
+    bool UseRawEngine = false);
 
 /// <summary>One measured request exported when <see cref="BenchOptions.CollectSamples"/> is set.</summary>
 public sealed record BenchSample(double ElapsedMs, int? StatusCode, string? Error, bool Succeeded);
@@ -38,6 +39,10 @@ public sealed record BenchResult(
     /// connection, so the request after it paid a new connect (and TLS handshake) that pooling would
     /// otherwise have saved. Zero is the normal case.</summary>
     public int ClosedByServer { get; init; }
+
+    /// <summary>Fixed-memory HDR latency histogram recorded during the run (allows formatting ASCII
+    /// histograms without retaining per-request sample lists).</summary>
+    public HdrHistogram? Histogram { get; init; }
 }
 
 /// <summary>A latency/error/throughput SLO threshold checked against a <see cref="BenchResult"/>
@@ -196,8 +201,9 @@ public static class Bench
         // it here, once every send it could ever issue has finished, is safe.
         using var client = new ApiClient();
         var benchRequest = request with { DiscardBody = true };
+        bool useRaw = options.UseRawEngine && RawHttpBenchWorker.CanHandle(benchRequest, transport);
 
-        async Task<Sample?> SendOnceAsync()
+        async Task<Sample?> SendClientOnceAsync()
         {
             long started = Stopwatch.GetTimestamp();
             try
@@ -229,26 +235,31 @@ public static class Bench
             for (int w = 0; w < concurrency; w++)
                 warming[w] = Task.Run(async () =>
                 {
+                    using var rawWorker = useRaw ? new RawHttpBenchWorker(benchRequest, certificate, transport, trustServerCertificate) : null;
                     while (!ct.IsCancellationRequested && warmClock.Elapsed < warmUp)
-                        await SendOnceAsync();
+                    {
+                        if (rawWorker is not null) await rawWorker.SendOnceAsync(ct);
+                        else await SendClientOnceAsync();
+                    }
                 }, CancellationToken.None);
             await Task.WhenAll(warming);
         }
 
-        var samples = new List<Sample>[concurrency];
+        var buckets = new WorkerBucket[concurrency];
         int claimed = 0, completed = 0;
         double? targetRps = options.TargetRps is { } rps && rps > 0 ? rps : null;
         long pacedSlot = 0;
         var clock = Stopwatch.StartNew();
         var workers = new Task[concurrency];
-        int initialCap = duration is null ? Math.Max(4, (total / concurrency) + 4) : 256;
+        int initialCap = options.CollectSamples ? (duration is null ? Math.Max(4, (total / concurrency) + 4) : 256) : 0;
         for (int w = 0; w < concurrency; w++)
         {
             int index = w;
-            samples[index] = new List<Sample>(initialCap);
+            buckets[index] = new WorkerBucket(options.CollectSamples ? new List<BenchSample>(initialCap) : null);
             workers[index] = Task.Run(async () =>
             {
-                var mine = samples[index];
+                var bucket = buckets[index];
+                using var rawWorker = useRaw ? new RawHttpBenchWorker(benchRequest, certificate, transport, trustServerCertificate) : null;
                 while (!ct.IsCancellationRequested)
                 {
                     if (duration is { } deadline) { if (clock.Elapsed >= deadline) return; }
@@ -267,9 +278,18 @@ public static class Bench
                         }
                     }
 
-                    var sample = await SendOnceAsync();
+                    Sample? sample;
+                    if (rawWorker is not null)
+                    {
+                        var r = await rawWorker.SendOnceAsync(ct);
+                        sample = r is null ? null : new Sample(r.Value.Ms, r.Value.Status, r.Value.ErrorKind, r.Value.Ok, r.Value.Closed);
+                    }
+                    else
+                    {
+                        sample = await SendClientOnceAsync();
+                    }
                     if (sample is null) return;
-                    mine.Add(sample.Value);
+                    bucket.Record(sample.Value);
                     int done = Interlocked.Increment(ref completed);
                     Report(progress, done, total, clock.Elapsed);
                 }
@@ -278,38 +298,63 @@ public static class Bench
         await Task.WhenAll(workers);
         clock.Stop();
 
-        return Summarize(samples, clock.Elapsed, options.CollectSamples);
+        return Summarize(buckets, clock.Elapsed, options.CollectSamples);
     }
 
     private readonly record struct Sample(double Ms, int? Status, string? ErrorKind, bool Succeeded, bool Closed);
 
-    private static BenchResult Summarize(List<Sample>[] perWorker, TimeSpan elapsed, bool collectSamples)
+    private sealed class WorkerBucket
     {
-        int sent = 0;
-        foreach (var list in perWorker) sent += list.Count;
-        if (sent == 0) return Empty() with { Elapsed = elapsed, Samples = collectSamples ? Array.Empty<BenchSample>() : null };
+        public readonly HdrHistogram Histogram = new();
+        public readonly Dictionary<int, int> StatusCounts = new();
+        public readonly Dictionary<string, int> ErrorCounts = new(StringComparer.Ordinal);
+        public readonly List<BenchSample>? Samples;
+        public int Sent;
+        public int Succeeded;
+        public int Closed;
 
-        var sorted = new double[sent];
-        var exported = collectSamples ? new List<BenchSample>(sent) : null;
-        int pos = 0, succeeded = 0, closedCount = 0;
+        public WorkerBucket(List<BenchSample>? samples) => Samples = samples;
+
+        public void Record(Sample s)
+        {
+            Sent++;
+            if (s.Succeeded) Succeeded++;
+            if (s.Closed) Closed++;
+            Histogram.RecordMs(s.Ms);
+            if (s.Status is { } st)
+                StatusCounts[st] = StatusCounts.TryGetValue(st, out int c) ? c + 1 : 1;
+            if (s.ErrorKind is { } err)
+                ErrorCounts[err] = ErrorCounts.TryGetValue(err, out int c) ? c + 1 : 1;
+            Samples?.Add(new BenchSample(s.Ms, s.Status, s.ErrorKind, s.Succeeded));
+        }
+    }
+
+    private static BenchResult Summarize(WorkerBucket[] perWorker, TimeSpan elapsed, bool collectSamples)
+    {
+        int sent = 0, succeeded = 0, closedCount = 0;
+        var merged = new HdrHistogram();
         var statusRaw = new Dictionary<int, int>();
         var errorRaw = new Dictionary<string, int>(StringComparer.Ordinal);
-
-        foreach (var list in perWorker)
+        foreach (var b in perWorker)
         {
-            foreach (var s in list)
-            {
-                sorted[pos++] = s.Ms;
-                exported?.Add(new BenchSample(s.Ms, s.Status, s.ErrorKind, s.Succeeded));
-                if (s.Succeeded) succeeded++;
-                if (s.Closed) closedCount++;
-                if (s.Status is { } st)
-                    statusRaw[st] = statusRaw.TryGetValue(st, out int c) ? c + 1 : 1;
-                if (s.ErrorKind is { } err)
-                    errorRaw[err] = errorRaw.TryGetValue(err, out int c) ? c + 1 : 1;
-            }
+            sent += b.Sent;
+            succeeded += b.Succeeded;
+            closedCount += b.Closed;
+            merged.Merge(b.Histogram);
+            foreach (var kv in b.StatusCounts)
+                statusRaw[kv.Key] = statusRaw.TryGetValue(kv.Key, out int c) ? c + kv.Value : kv.Value;
+            foreach (var kv in b.ErrorCounts)
+                errorRaw[kv.Key] = errorRaw.TryGetValue(kv.Key, out int c) ? c + kv.Value : kv.Value;
         }
-        Array.Sort(sorted);
+        if (sent == 0) return Empty() with { Elapsed = elapsed, Samples = collectSamples ? Array.Empty<BenchSample>() : null };
+
+        List<BenchSample>? exported = null;
+        if (collectSamples)
+        {
+            exported = new List<BenchSample>(sent);
+            foreach (var b in perWorker)
+                if (b.Samples is not null) exported.AddRange(b.Samples);
+        }
 
         var statusCounts = statusRaw.Count <= 1
             ? statusRaw
@@ -325,26 +370,19 @@ public static class Bench
             Failed: sent - succeeded,
             Elapsed: elapsed,
             RequestsPerSecond: elapsed.TotalSeconds > 0 ? sent / elapsed.TotalSeconds : 0,
-            MinMs: sorted[0],
-            P50Ms: Percentile(sorted, 50),
-            P90Ms: Percentile(sorted, 90),
-            P99Ms: Percentile(sorted, 99),
-            MaxMs: sorted[^1],
+            MinMs: merged.MinMs,
+            P50Ms: merged.PercentileMs(50),
+            P90Ms: merged.PercentileMs(90),
+            P99Ms: merged.PercentileMs(99),
+            MaxMs: merged.MaxMs,
             StatusCounts: statusCounts,
             ErrorCounts: errorCounts,
             Samples: exported)
         {
-            ClosedByServer = closedCount
+            ClosedByServer = closedCount,
+            Histogram = merged
         };
     }
-
-    /// <summary>The nearest-rank percentile of the full retained array. Exact rather than estimated:
-    /// a bench counts in thousands, not millions, so there is nothing an approximate histogram would
-    /// buy except a wrong answer.</summary>
-    private static double Percentile(double[] sorted, double percentile) =>
-        sorted.Length == 0
-            ? 0
-            : sorted[Math.Clamp((int)Math.Ceiling(percentile / 100.0 * sorted.Length) - 1, 0, sorted.Length - 1)];
 
     private static BenchResult Empty() => new(
         0, 0, 0, TimeSpan.Zero, 0, 0, 0, 0, 0, 0,

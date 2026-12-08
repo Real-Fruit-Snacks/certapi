@@ -111,7 +111,7 @@ public static class DiffBaseline
             {
                 if (root.TryGetProperty("status", out _)) return FromEnvelope(root);
                 if (root.TryGetProperty("StatusCode", out _) &&
-                    JsonSerializer.Deserialize<ResponseSnapshot>(text) is { } snapshot)
+                    JsonSerializer.Deserialize(text, CliJsonContext.Default.ResponseSnapshot) is { } snapshot)
                     return snapshot;
             }
         }

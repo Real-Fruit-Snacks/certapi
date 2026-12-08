@@ -165,6 +165,36 @@ internal sealed class ServeHealth
     private static string Plural(long n) => n == 1 ? "" : "s";
 
     /// <summary>The figures as the /_certapi/health JSON carries them.</summary>
+    public void WriteJson(System.Text.Json.Utf8JsonWriter w)
+    {
+        var s = Sample();
+        w.WriteStartObject();
+        w.WriteNumber("requests", s.Requests);
+        w.WriteNumber("inFlight", s.InFlight);
+        w.WriteNumber("turnedAway", s.Busy);
+        w.WriteStartObject("connections");
+        w.WriteNumber("open", s.ConnectionsOpen);
+        w.WriteNumber("opened", s.ConnectionsOpened);
+        w.WriteNumber("connecting", s.ConnectAttempting);
+        w.WriteNumber("failed", s.ConnectsFailed);
+        w.WriteNumber("refusedWhilePaused", s.Refused);
+        CliJson.WriteStringArray(w, "paused", s.PausedEndpoints);
+        w.WriteEndObject();
+        w.WriteStartObject("process");
+        w.WriteNumber("threads", s.Threads);
+        w.WriteNumber("handles", s.Handles);
+        w.WriteNumber("privateMegabytes", s.PrivateBytes / (1024 * 1024));
+        w.WriteNumber("threadPoolThreads", s.ThreadPoolThreads);
+        w.WriteNumber("threadPoolQueued", s.ThreadPoolQueued);
+        w.WriteEndObject();
+        w.WriteStartObject("machine");
+        w.WriteNumber("tcpConnections", s.MachineTcp);
+        w.WriteNumber("tcpClosing", s.MachineTcpClosing);
+        w.WriteEndObject();
+        w.WriteEndObject();
+    }
+
+    /// <summary>The figures as the /_certapi/health JSON carries them.</summary>
     public object Describe()
     {
         var s = Sample();

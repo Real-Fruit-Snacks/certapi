@@ -26,12 +26,10 @@ public static class SelfTestCommand
         var result = new SelfTestRunner().RunAsync().GetAwaiter().GetResult();
         if (json)
             stdout.WriteLine(JsonSerializer.Serialize(
-                new { passed = result.Passed, detail = result.Detail },
-                IndentedJson));
+                new CliPassedDto(result.Passed, result.Detail),
+                CliIndentedJsonContext.Default.CliPassedDto));
         else
             stdout.WriteLine(result.Detail);
         return result.Passed ? ExitCodes.Ok : ExitCodes.Failure;
     }
-
-    private static readonly JsonSerializerOptions IndentedJson = new() { WriteIndented = true };
 }

@@ -100,9 +100,14 @@ public static class SseCommand
                                    transport, predicates.For(new Uri(url).Host), services.Cancel))
                 {
                     if (json)
-                        stdout.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+                        stdout.WriteLine(CliJson.WriteCompact(w =>
                         {
-                            @event = ev.Event, data = ev.Data, id = ev.Id, retry = ev.Retry
+                            w.WriteStartObject();
+                            CliJson.WriteNullableString(w, "event", ev.Event);
+                            w.WriteString("data", ev.Data);
+                            CliJson.WriteNullableString(w, "id", ev.Id);
+                            CliJson.WriteNullableString(w, "retry", ev.Retry);
+                            w.WriteEndObject();
                         }));
                     else
                     {

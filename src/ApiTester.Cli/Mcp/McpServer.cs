@@ -557,7 +557,7 @@ public sealed class McpServer
                 if (a.OpenWorldHint is { } ow) hints["openWorldHint"] = ow;
                 tool["annotations"] = hints;
             }
-            arr.Add(tool);
+            arr.Add((JsonNode)tool);
         }
         return new JsonObject { ["tools"] = arr };
     }
@@ -582,12 +582,12 @@ public sealed class McpServer
         ToolResult tr;
         // Wrong or unknown arguments are reported as a tool error, so the model can correct itself.
         if (ArgumentCheck.Problem(tool.InputSchema, args, "") is { } problem)
-            tr = new ToolResult(JsonSerializer.Serialize(new { error = problem }), IsError: true);
+            tr = new ToolResult(CliJson.Error(problem), IsError: true);
         else
         {
             try { tr = tool.Handler(args); }
-            catch (OperationCanceledException) { tr = new ToolResult(JsonSerializer.Serialize(new { error = "cancelled" }), IsError: true); }
-            catch (Exception ex) { tr = new ToolResult(JsonSerializer.Serialize(new { error = ex.Message }), IsError: true); }
+            catch (OperationCanceledException) { tr = new ToolResult(CliJson.Error("cancelled"), IsError: true); }
+            catch (Exception ex) { tr = new ToolResult(CliJson.Error(ex.Message), IsError: true); }
         }
 
         var result = new JsonObject
@@ -615,7 +615,7 @@ public sealed class McpServer
     {
         var arr = new JsonArray();
         foreach (var r in _resourceOrder)
-            arr.Add(new JsonObject
+            arr.Add((JsonNode)new JsonObject
             {
                 ["uri"] = r.Uri,
                 ["name"] = r.Name,

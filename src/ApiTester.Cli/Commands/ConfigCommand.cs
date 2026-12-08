@@ -158,7 +158,7 @@ public static class ConfigCommand
     /// loader accepts.</summary>
     internal static string StarterConfig(string name, string? cert, string? proxy)
     {
-        static string Json(string s) => System.Text.Json.JsonSerializer.Serialize(s);
+        static string Json(string s) => CliJson.Quote(s);
         string Line(string field, string? value, string example, string note) =>
             value is not null ? $"      \"{field}\": {Json(value)},{note}"
                               : $"      // \"{field}\": {example},{note}";

@@ -808,7 +808,7 @@ public sealed class MockServer : IAsyncDisposable
                     require.OnFail,
                     new[] { challenge, new KeyValuePair<string, string>("Content-Type", "application/json") },
                     Encoding.UTF8.GetBytes(
-                        $"{{\"server\":\"certapi mock\",\"refused\":{JsonSerializer.Serialize(reason)}}}"),
+                        $"{{\"server\":\"certapi mock\",\"refused\":{JsonSerializer.Serialize(reason, CoreJsonContext.Default.String)}}}"),
                     "application/json");
                 await WriteMockResponseAsync(stream, refusal, client, ct);
                 _onRequest?.Invoke(new MockRequestLog(method, path, require.OnFail, clientCertSubject)
@@ -948,22 +948,28 @@ public sealed class MockServer : IAsyncDisposable
     private static string BuildEcho(string method, string path, string query,
         IReadOnlyDictionary<string, string> headers, string body, string? clientCertSubject)
     {
-        var obj = new Dictionary<string, object?>
-        {
-            ["server"] = "certapi mock",
-            ["method"] = method,
-            ["path"] = path,
-            ["query"] = query.Length > 0 ? query : null,
-            ["headers"] = headers.ToDictionary(h => h.Key, h => h.Value),
-            ["body"] = body.Length > 0 ? body : null,
-            ["clientCertificate"] = clientCertSubject
-        };
         // Relaxed escaping keeps the echoed body readable (\" not ") — this is a dev tool.
-        return JsonSerializer.Serialize(obj, new JsonSerializerOptions
+        using var ms = new MemoryStream();
+        using (var w = new Utf8JsonWriter(ms, new JsonWriterOptions
         {
-            WriteIndented = true,
+            Indented = true,
             Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
-        });
+        }))
+        {
+            w.WriteStartObject();
+            w.WriteString("server", "certapi mock");
+            w.WriteString("method", method);
+            w.WriteString("path", path);
+            if (query.Length > 0) w.WriteString("query", query); else w.WriteNull("query");
+            w.WriteStartObject("headers");
+            foreach (var h in headers)
+                w.WriteString(h.Key, h.Value);
+            w.WriteEndObject();
+            if (body.Length > 0) w.WriteString("body", body); else w.WriteNull("body");
+            if (clientCertSubject is not null) w.WriteString("clientCertificate", clientCertSubject); else w.WriteNull("clientCertificate");
+            w.WriteEndObject();
+        }
+        return Encoding.UTF8.GetString(ms.ToArray());
     }
 
     /// <summary>Whether a response head can leave its connection open for the next request: it must

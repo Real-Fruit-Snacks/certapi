@@ -157,7 +157,7 @@ public class DocsTests
         ["UpdateCommand.cs"] = "update",
         ["CallCommand.cs"] = "call", ["TlsCommand.cs"] = "tls", ["CrawlCommand.cs"] = "crawl",
         ["BrowseCommand.cs"] = "browse", ["SignalRCommand.cs"] = "signalr", ["MqttCommand.cs"] = "mqtt",
-        ["CorsCommand.cs"] = "cors",
+        ["CorsCommand.cs"] = "cors", ["DaemonCommand.cs"] = "daemon",
     };
 
     /// <summary>Every option literal the argument parser is asked for, per file.</summary>

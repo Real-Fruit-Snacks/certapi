@@ -249,7 +249,7 @@ public static class McpCommand
             string? body, string? contentType)
         {
             if (Gate(url) is { } refused)
-                return new ToolResult(JsonSerializer.Serialize(new { error = refused }), true);
+                return new ToolResult(CliJson.Error(refused), true);
 
             var headerList = headers.ToList();
             if (RequestGuards.HostHeaderMismatch(url, headerList) is { } hostProblem) return Err(hostProblem);
@@ -330,13 +330,25 @@ public static class McpCommand
                     .Where(c => filter is null ||
                                 c.Subject.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
                                 c.Issuer.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
-                                c.Thumbprint.Contains(filter, StringComparison.OrdinalIgnoreCase))
-                    .Select(c => new
+                                c.Thumbprint.Contains(filter, StringComparison.OrdinalIgnoreCase));
+                return new ToolResult(CliJson.WriteCompact(w =>
+                {
+                    w.WriteStartObject();
+                    w.WriteStartArray("certificates");
+                    foreach (var c in certs)
                     {
-                        subject = c.Subject, issuer = c.Issuer, thumbprint = c.Thumbprint,
-                        notAfter = c.NotAfter, expired = c.IsExpired(), clientAuthEku = c.HasClientAuthEku
-                    });
-                return new ToolResult(JsonSerializer.Serialize(new { certificates = certs }), false);
+                        w.WriteStartObject();
+                        w.WriteString("subject", c.Subject);
+                        w.WriteString("issuer", c.Issuer);
+                        w.WriteString("thumbprint", c.Thumbprint);
+                        w.WriteString("notAfter", c.NotAfter);
+                        w.WriteBoolean("expired", c.IsExpired());
+                        w.WriteBoolean("clientAuthEku", c.HasClientAuthEku);
+                        w.WriteEndObject();
+                    }
+                    w.WriteEndArray();
+                    w.WriteEndObject();
+                }), false);
             })
         {
             Annotations = new ToolAnnotations(ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: false),
@@ -353,9 +365,21 @@ public static class McpCommand
             JsonNode.Parse("""{"type":"object","additionalProperties":false,"properties":{}}""")!,
             _ =>
             {
-                var items = SavedLeaves(state)
-                    .Select(l => new { path = l.Path, method = l.Node.Request!.Method, url = MarkdownSecrets.RedactUrl(l.Node.Request!.EffectiveUrl()) });
-                return new ToolResult(JsonSerializer.Serialize(new { items }), false);
+                return new ToolResult(CliJson.WriteCompact(w =>
+                {
+                    w.WriteStartObject();
+                    w.WriteStartArray("items");
+                    foreach (var l in SavedLeaves(state))
+                    {
+                        w.WriteStartObject();
+                        w.WriteString("path", l.Path);
+                        w.WriteString("method", l.Node.Request!.Method);
+                        w.WriteString("url", MarkdownSecrets.RedactUrl(l.Node.Request!.EffectiveUrl()));
+                        w.WriteEndObject();
+                    }
+                    w.WriteEndArray();
+                    w.WriteEndObject();
+                }), false);
             })
         {
             Annotations = new ToolAnnotations(ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: false),
@@ -371,13 +395,21 @@ public static class McpCommand
             JsonNode.Parse("""{"type":"object","additionalProperties":false,"properties":{}}""")!,
             _ =>
             {
-                var items = state.Environments.Select(e => new
+                return new ToolResult(CliJson.WriteCompact(w =>
                 {
-                    name = e.Name,
-                    active = e.Id == state.ActiveEnvironmentId,
-                    variables = e.Variables.Count
-                });
-                return new ToolResult(JsonSerializer.Serialize(new { environments = items }), false);
+                    w.WriteStartObject();
+                    w.WriteStartArray("environments");
+                    foreach (var e in state.Environments)
+                    {
+                        w.WriteStartObject();
+                        w.WriteString("name", e.Name);
+                        w.WriteBoolean("active", e.Id == state.ActiveEnvironmentId);
+                        w.WriteNumber("variables", e.Variables.Count);
+                        w.WriteEndObject();
+                    }
+                    w.WriteEndArray();
+                    w.WriteEndObject();
+                }), false);
             })
         {
             Annotations = new ToolAnnotations(ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: false),
@@ -471,7 +503,7 @@ public static class McpCommand
                         {
                             ["variable"] = c.Variable, ["ok"] = c.Ok, ["error"] = c.Error
                         }).ToArray());
-                    stepArr.Add(step);
+                    stepArr.Add((JsonNode)step);
                 }
                 var payload = new JsonObject
                 {
@@ -512,21 +544,30 @@ public static class McpCommand
                         { return Err($"the server did not answer within {timeout} s (--timeout)"); }
                         finally { caller.DisposeAsync().AsTask().GetAwaiter().GetResult(); }
                     }
-                    var payload = new
+                    return new ToolResult(CliJson.WriteCompact(w =>
                     {
-                        services = discovered.Select(s => new
+                        w.WriteStartObject();
+                        w.WriteStartArray("services");
+                        foreach (var s in discovered)
                         {
-                            name = s.Name,
-                            methods = s.Methods.Select(m => new
+                            w.WriteStartObject();
+                            w.WriteString("name", s.Name);
+                            w.WriteStartArray("methods");
+                            foreach (var m in s.Methods)
                             {
-                                name = m.Name,
-                                kind = GrpcCommand.KindName(m.ClientStreaming, m.ServerStreaming),
-                                inputType = m.InputType,
-                                outputType = m.OutputType
-                            })
-                        })
-                    };
-                    return new ToolResult(JsonSerializer.Serialize(payload), false);
+                                w.WriteStartObject();
+                                w.WriteString("name", m.Name);
+                                w.WriteString("kind", GrpcCommand.KindName(m.ClientStreaming, m.ServerStreaming));
+                                w.WriteString("inputType", m.InputType);
+                                w.WriteString("outputType", m.OutputType);
+                                w.WriteEndObject();
+                            }
+                            w.WriteEndArray();
+                            w.WriteEndObject();
+                        }
+                        w.WriteEndArray();
+                        w.WriteEndObject();
+                    }), false);
                 }
                 catch (GrpcReflectionUnavailableException ex) { return Err(ex.Message); }
                 catch (GrpcStatusException ex) { return Err(ex.Message); }
@@ -728,13 +769,7 @@ public static class McpCommand
                     var probeList = audit ? CorsAudit.ProbesFor(trustedWs) : origins.Select(o => ("origin", o)).ToList();
                     var wsProbes = WebSocketOrigins.ProbeAsync(probeList, ConnectWs).GetAwaiter().GetResult();
                     var wsFindings = audit ? WebSocketOrigins.Grade(wsProbes) : null;
-                    return new ToolResult(JsonSerializer.Serialize(new
-                    {
-                        url = MarkdownSecrets.RedactUrl(url!),
-                        worst = wsFindings is null || wsFindings.Count == 0 ? null : wsFindings.Max(f => f.Severity).ToString().ToLowerInvariant(),
-                        findings = wsFindings?.Select(f => new { severity = f.Severity.ToString().ToLowerInvariant(), title = f.Title, detail = f.Detail }),
-                        probes = wsProbes.Select(p => new { kind = p.Kind, origin = p.Origin, accepted = p.Accepted, status = p.Status, error = p.Error })
-                    }, new JsonSerializerOptions { WriteIndented = true }), false);
+                    return new ToolResult(CorsCommand.WebSocketJson(MarkdownSecrets.RedactUrl(url!), wsProbes, wsFindings), false);
                 }
 
                 if (ApiClient.ValidateTransport(transport, url!) is { } transportProblem) return Err(transportProblem);
@@ -777,13 +812,7 @@ public static class McpCommand
                             var right = CorsProbe.RunAsync(diffUrl, req, body, type, actualMode, CorsSend, TimeSpan.FromSeconds(timeout)).GetAwaiter().GetResult();
                             allDiffs.AddRange(CorsDiff.Compare(req, left, right));
                         }
-                    return new ToolResult(JsonSerializer.Serialize(new
-                    {
-                        leftUrl = MarkdownSecrets.RedactUrl(url!),
-                        rightUrl = MarkdownSecrets.RedactUrl(diffUrl),
-                        identical = allDiffs.Count == 0,
-                        differences = allDiffs.Select(d => new { origin = d.Origin, method = d.Method, field = d.Field, left = d.Left, right = d.Right })
-                    }, new JsonSerializerOptions { WriteIndented = true }), false);
+                    return new ToolResult(CorsCommand.DiffJson(MarkdownSecrets.RedactUrl(url!), MarkdownSecrets.RedactUrl(diffUrl), allDiffs), false);
                 }
 
                 var matrix = new List<(CorsRequest Req, CorsProbeResult Res)>();
@@ -800,11 +829,7 @@ public static class McpCommand
                     : null;
                 if (matrix.Count == 1)
                     return new ToolResult(CorsCommand.Json(matrix[0].Res, matrix[0].Req, MarkdownSecrets.RedactUrl(url!), suggestText), false);
-                return new ToolResult(JsonSerializer.Serialize(new
-                {
-                    results = matrix.Select(x => JsonSerializer.Deserialize<JsonElement>(CorsCommand.Json(x.Res, x.Req, MarkdownSecrets.RedactUrl(url!)))),
-                    suggestion = suggestText
-                }, new JsonSerializerOptions { WriteIndented = true }), false);
+                return new ToolResult(CorsCommand.MatrixJson(matrix.Select(x => (x.Req, x.Res)), MarkdownSecrets.RedactUrl(url!), suggestText), false);
             })
         { Annotations = new ToolAnnotations(ReadOnlyHint: false, DestructiveHint: true, IdempotentHint: false, OpenWorldHint: true) };
 
@@ -815,7 +840,7 @@ public static class McpCommand
             _ =>
             {
                 var result = new SelfTestRunner().RunAsync().GetAwaiter().GetResult();
-                return new ToolResult(JsonSerializer.Serialize(new { passed = result.Passed, detail = result.Detail }), false);
+                return new ToolResult(JsonSerializer.Serialize(new CliPassedDto(result.Passed, result.Detail), CliJsonContext.Default.CliPassedDto), false);
             })
         {
             Annotations = new ToolAnnotations(ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: false),
@@ -848,18 +873,7 @@ public static class McpCommand
                 }
                 catch { }
                 var report = ConnectionDoctor.RunAsync(url!, cert, storeCerts, opts, probe: null, CallCt()).GetAwaiter().GetResult();
-                var payload = new
-                {
-                    url = MarkdownSecrets.RedactUrl(report.Url),
-                    ok = report.Ok,
-                    failedStage = report.FirstFailure?.Name,
-                    stages = report.Stages.Select(s => new
-                    {
-                        name = s.Name, ok = s.Ok, summary = s.Summary, detail = s.Detail,
-                        advice = s.Advice, elapsedMs = (int)s.Elapsed.TotalMilliseconds
-                    })
-                };
-                return new ToolResult(JsonSerializer.Serialize(payload), !report.Ok);
+                return new ToolResult(DoctorCommand.ToJson(report), !report.Ok);
             })
         { Annotations = new ToolAnnotations(ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: true) };
 
@@ -880,7 +894,7 @@ public static class McpCommand
                     var picked = CertPicker.Resolve(services.ListCertificates(includeLocalMachine), query!, TextWriter.Null);
                     bool checkRev = a.TryGetProperty("checkRevocation", out var revEl) && revEl.ValueKind == JsonValueKind.True;
                     var details = CertificateInspector.Inspect(picked.Certificate, checkRev);
-                    return new ToolResult(JsonSerializer.Serialize(details), false);
+                    return new ToolResult(JsonSerializer.Serialize(details, CliJsonContext.Default.CertificateDetails), false);
                 }
                 catch (CliDataException ex) { return Err(ex.Message); }
             })
@@ -909,7 +923,7 @@ public static class McpCommand
                 }
                 if (!JwtInspector.TryParse(toParse, out var info, out var err))
                     return Err(err ?? "Could not parse JWT.");
-                return new ToolResult(JsonSerializer.Serialize(info), false);
+                return new ToolResult(JsonSerializer.Serialize(info!, CliJsonContext.Default.JwtInfo), false);
             })
         { Annotations = new ToolAnnotations(ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: false) };
 
@@ -950,9 +964,13 @@ public static class McpCommand
                         : new List<string>();
                     var diffOpts = new DiffOptions { IgnorePaths = ignorePaths, CompareHeaderValues = true };
                     var diff = ResponseDiff.Compare(node.KnownGood, ResponseSnapshot.From(outcome.Response), diffOpts);
-                    return new ToolResult(JsonSerializer.Serialize(new
+                    return new ToolResult(CliJson.WriteCompact(w =>
                     {
-                        path = label, identical = diff.Identical, summary = DiffText.Format(diff)
+                        w.WriteStartObject();
+                        w.WriteString("path", label);
+                        w.WriteBoolean("identical", diff.Identical);
+                        w.WriteString("summary", DiffText.Format(diff));
+                        w.WriteEndObject();
                     }), false);
                 }
                 catch (CliDataException ex) { return Err(ex.Message); }
@@ -1219,9 +1237,9 @@ public static class McpCommand
                         ["authSecret"] = string.IsNullOrEmpty(m.AuthSecret) ? null : "(redacted)",
                         ["timeoutSeconds"] = m.TimeoutSeconds,
                         ["assertions"] = new JsonArray(m.Assertions
-                            .Select(x => JsonNode.Parse(JsonSerializer.Serialize(x))!).ToArray()),
+                            .Select(x => JsonNode.Parse(JsonSerializer.Serialize(x, CliJsonContext.Default.AssertionRule))!).ToArray()),
                         ["captures"] = new JsonArray(m.Captures
-                            .Select(x => JsonNode.Parse(JsonSerializer.Serialize(x))!).ToArray())
+                            .Select(x => JsonNode.Parse(JsonSerializer.Serialize(x, CliJsonContext.Default.CaptureRule))!).ToArray())
                     };
                     return request.ToJsonString();
                 }));
@@ -1271,7 +1289,7 @@ public static class McpCommand
     }
 
     private static ToolResult Err(string message) =>
-        new(JsonSerializer.Serialize(new { error = message }), true);
+        new(CliJson.Error(message), true);
 
     private static string? Str(JsonElement a, string name) =>
         a.ValueKind == JsonValueKind.Object && a.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String

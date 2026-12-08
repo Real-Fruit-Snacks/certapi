@@ -23,41 +23,35 @@ public enum HmacScheme
 /// keeps in its encrypted secret and its user field. Stored as JSON in the request's auth scope.</summary>
 public sealed record HmacSettings
 {
-    public HmacScheme Scheme { get; init; } = HmacScheme.Template;
+    public HmacScheme Scheme { get; set; } = HmacScheme.Template;
     /// <summary>sha256 (default), sha384, sha512 or sha1. RFC 9421 defines hmac-sha256 only.</summary>
-    public string Algorithm { get; init; } = "sha256";
+    public string Algorithm { get; set; } = "sha256";
     /// <summary>How the secret is written: utf8 (default), base64 or hex.</summary>
-    public string SecretEncoding { get; init; } = "utf8";
+    public string SecretEncoding { get; set; } = "utf8";
 
     // Template scheme
     /// <summary>The string to sign, with placeholders such as {method}, {path}, {timestamp}, {bodySha256}.</summary>
-    public string? StringToSign { get; init; }
+    public string? StringToSign { get; set; }
     /// <summary>"Name: value" for the signature header; the value may use {signature}, {keyId}, {timestamp}, {nonce}.</summary>
-    public string Header { get; init; } = "X-Signature: {signature}";
+    public string Header { get; set; } = "X-Signature: {signature}";
     /// <summary>hex (default), base64 or base64url.</summary>
-    public string Encoding { get; init; } = "hex";
+    public string Encoding { get; set; } = "hex";
     /// <summary>More headers to send, "Name: value template" each, filled before the string to sign
     /// is built so it can refer to them ({header:X-Timestamp}).</summary>
-    public List<string> AlsoSend { get; init; } = new();
+    public List<string> AlsoSend { get; set; } = new();
 
     // RFC 9421 and draft-cavage
     /// <summary>What the signature covers, space-separated; empty for the default set.</summary>
-    public string? Components { get; init; }
+    public string? Components { get; set; }
     /// <summary>RFC 9421's signature label.</summary>
-    public string Label { get; init; } = "sig1";
+    public string Label { get; set; } = "sig1";
 
-    private static readonly JsonSerializerOptions Json = new()
-    {
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-        Converters = { new JsonStringEnumConverter() }
-    };
-
-    public string ToScope() => JsonSerializer.Serialize(this, Json);
+    public string ToScope() => JsonSerializer.Serialize(this, HmacSettingsJsonContext.Default.HmacSettings);
 
     public static HmacSettings FromScope(string? scope)
     {
         if (string.IsNullOrWhiteSpace(scope)) return new HmacSettings();
-        try { return JsonSerializer.Deserialize<HmacSettings>(scope, Json) ?? new HmacSettings(); }
+        try { return JsonSerializer.Deserialize(scope, HmacSettingsJsonContext.Default.HmacSettings) ?? new HmacSettings(); }
         catch (JsonException) { return new HmacSettings(); }
     }
 }

@@ -85,6 +85,9 @@ public static class SendCommand
           --windows-user <u>      Explicit Windows creds instead of SSO (DOMAIN\user); pair with
           --windows-password <p>  the password
           --timeout <seconds>     Default 100
+          --warm                  Route through the running `certapi daemon` over a user-scoped
+                                  named pipe to reuse warm HTTP/2+3 connections and unlocked certs
+          --warm-pipe <name>      Override the named pipe used with --warm
 
         TLS / certificates:
           --cert <thumb|subject>  Client certificate from the Windows store
@@ -349,6 +352,8 @@ public static class SendCommand
         var varOverrides = args.Values("--var");
         string? workspace = args.Value("--workspace") ?? services.Profile?.Workspace;
         bool strictVars = args.Flag("--strict-vars");
+        bool warm = args.Flag("--warm") || string.Equals(services.Environment("CERTAPI_WARM"), "1", StringComparison.Ordinal);
+        string? warmPipe = args.Value("--warm-pipe");
         string? outFile = args.Value("-o", "--output");
         string? dumpHeaderFile = args.Value("-D", "--dump-header");
         bool include = args.Flag("--include") || head;
@@ -897,13 +902,74 @@ public static class SendCommand
         }
         else
         {
-            using (var timer = timing || writeOutTemplate?.NeedsTimes == true ? new PhaseTimer() : null)
+            ApiResponse? warmResp = null;
+            if (warm && wireLog is null && request.Parts is null && request.WindowsAuth is null &&
+                request.AwsSigV4 is null && request.Hmac is null && cookieJarPath is null &&
+                transport.Proxy == ProxyMode.System && string.IsNullOrEmpty(transport.ProxyUrl) &&
+                transport.ExtraRoots is null && transport.PinnedPublicKeys.Count == 0 && !transport.CustomDial)
             {
-                response = services.Client.SendAsync(request, cert,
-                    transport: transport,
-                    trustServerCertificate: trustCert,
-                    cookies: cookieJar, wireLog: wireLog, cancellationToken: services.Cancel).GetAwaiter().GetResult();
-                phases = timer?.Result();
+                var warmBodyBytes = request.BodyBytes ?? (request.Body is not null ? Encoding.UTF8.GetBytes(request.Body) : null);
+                var daemonResp = WarmDaemonClient.CallAsync(new WarmDaemonRequest
+                {
+                    Op = "send",
+                    Method = request.Method.Method,
+                    Url = request.Url,
+                    Headers = request.Headers.Select(h => new WarmHeader { Key = h.Key, Value = h.Value }).ToList(),
+                    BodyBase64 = warmBodyBytes is { Length: > 0 } ? Convert.ToBase64String(warmBodyBytes) : null,
+                    ContentType = request.ContentType,
+                    CertThumbprint = cert?.Thumbprint,
+                    CertStore = store,
+                    IgnoreServerCert = transport.IgnoreServerCertificateErrors,
+                    FollowRedirects = transport.FollowRedirects,
+                    MaxRedirects = transport.MaxRedirects,
+                    TimeoutSeconds = timeout
+                }, warmPipe, connectTimeoutMs: 300, services.Cancel).GetAwaiter().GetResult();
+
+                if (daemonResp is not null)
+                {
+                    services.Log.Debug("warm daemon: served via named pipe");
+                    warmResp = daemonResp.Ok
+                        ? new ApiResponse
+                        {
+                            StatusCode = daemonResp.StatusCode,
+                            ReasonPhrase = daemonResp.ReasonPhrase,
+                            Headers = daemonResp.Headers?.Select(h => new KeyValuePair<string, string>(h.Key, h.Value)).ToList()
+                                ?? new List<KeyValuePair<string, string>>(),
+                            Body = string.IsNullOrEmpty(daemonResp.BodyBase64) ? Array.Empty<byte>() : Convert.FromBase64String(daemonResp.BodyBase64),
+                            ContentType = daemonResp.ContentType,
+                            Elapsed = TimeSpan.FromMilliseconds(daemonResp.ElapsedMs),
+                            Connection = daemonResp.TlsProtocol is not null
+                                ? new ConnectionInfo
+                                {
+                                    TlsProtocol = daemonResp.TlsProtocol,
+                                    ClientCertificateSent = cert is not null,
+                                    ServerCertificateSubject = daemonResp.ServerSubject
+                                }
+                                : null
+                        }
+                        : new ApiResponse
+                        {
+                            Elapsed = TimeSpan.FromMilliseconds(daemonResp.ElapsedMs),
+                            Error = new ApiError((ApiErrorKind)(daemonResp.ErrorKind ?? (int)ApiErrorKind.Unknown), daemonResp.Error ?? "daemon send failed")
+                        };
+                }
+            }
+
+            if (warmResp is not null)
+            {
+                response = warmResp;
+                phases = null;
+            }
+            else
+            {
+                using (var timer = timing || writeOutTemplate?.NeedsTimes == true ? new PhaseTimer() : null)
+                {
+                    response = services.Client.SendAsync(request, cert,
+                        transport: transport,
+                        trustServerCertificate: trustCert,
+                        cookies: cookieJar, wireLog: wireLog, cancellationToken: services.Cancel).GetAwaiter().GetResult();
+                    phases = timer?.Result();
+                }
             }
         }
 
@@ -1461,23 +1527,36 @@ public static class SendCommand
     {
         if (json)
         {
-            stdout.WriteLine(JsonSerializer.Serialize(new
+            stdout.WriteLine(CliJson.WriteIndented(w =>
             {
-                dryRun = true,
-                method = request.Method.Method,
-                url = request.Url,
-                headers = request.Headers.Select(h => new
+                w.WriteStartObject();
+                w.WriteBoolean("dryRun", true);
+                w.WriteString("method", request.Method.Method);
+                w.WriteString("url", request.Url);
+                w.WriteStartArray("headers");
+                foreach (var h in request.Headers)
                 {
-                    name = h.Key,
-                    value = h.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase)
-                        ? TokenService.MaskAuthorization(h.Value) : h.Value
-                }),
-                contentType = request.ContentType,
-                bodyBytes = request.BodyBytes?.Length ?? (request.Body is null ? 0 : Encoding.UTF8.GetByteCount(request.Body)),
-                certificate = cert is null ? null : new { subject = cert.Subject, thumbprint = cert.Thumbprint },
-                transport = DescribeTransport(transport),
-                proxyWillBeUsed = ApiClient.ProxyWillBeUsed(request.Url, transport)
-            }, IndentedJson));
+                    w.WriteStartObject();
+                    w.WriteString("name", h.Key);
+                    w.WriteString("value", h.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase)
+                        ? TokenService.MaskAuthorization(h.Value) : h.Value);
+                    w.WriteEndObject();
+                }
+                w.WriteEndArray();
+                CliJson.WriteNullableString(w, "contentType", request.ContentType);
+                w.WriteNumber("bodyBytes", request.BodyBytes?.Length ?? (request.Body is null ? 0 : Encoding.UTF8.GetByteCount(request.Body)));
+                if (cert is null) w.WriteNull("certificate");
+                else
+                {
+                    w.WriteStartObject("certificate");
+                    w.WriteString("subject", cert.Subject);
+                    w.WriteString("thumbprint", cert.Thumbprint);
+                    w.WriteEndObject();
+                }
+                w.WriteString("transport", DescribeTransport(transport));
+                w.WriteBoolean("proxyWillBeUsed", ApiClient.ProxyWillBeUsed(request.Url, transport));
+                w.WriteEndObject();
+            }));
             return ExitCodes.Ok;
         }
 

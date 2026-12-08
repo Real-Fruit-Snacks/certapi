@@ -3,7 +3,9 @@ using System.Net;
 using System.Net.Http;
 using System.Text.Json;
 using ApiTester.Core;
+#if !CERTAPI_AOT
 using Microsoft.Web.WebView2.Core;
+#endif
 
 namespace ApiTester.Cli.Commands;
 
@@ -100,6 +102,11 @@ public static class BrowseCommand
             stderr.WriteLine("error: certapi browse needs Windows (it renders with Microsoft Edge WebView2).");
             return ExitCodes.Failure;
         }
+#if CERTAPI_AOT
+        stderr.WriteLine("error: certapi browse requires the standard WebView2 build (omitted in the Native AOT build).");
+        return ExitCodes.Failure;
+    }
+#else
 
         var ownHeaders = new List<KeyValuePair<string, string>>();
         foreach (var raw in headers)
@@ -181,7 +188,7 @@ public static class BrowseCommand
 
                 if (waitFor is not null)
                 {
-                    string probe = $"!!document.querySelector({JsonSerializer.Serialize(waitFor)})";
+                    string probe = $"!!document.querySelector({CliJson.Quote(waitFor)})";
                     while (await core.ExecuteScriptAsync(probe) != "true")
                     {
                         if (cts.IsCancellationRequested)
@@ -217,7 +224,7 @@ public static class BrowseCommand
                 if (html is not null)
                 {
                     string encoded = await core.ExecuteScriptAsync("document.documentElement.outerHTML");
-                    string dom = "<!DOCTYPE html>\n" + (JsonSerializer.Deserialize<string>(encoded) ?? "");
+                    string dom = "<!DOCTYPE html>\n" + (CliJson.Unquote(encoded) ?? "");
                     if (html == "-") stdout.Write(dom);
                     else
                     {
@@ -325,15 +332,24 @@ public static class BrowseCommand
         using var metrics = JsonDocument.Parse(await core.CallDevToolsProtocolMethodAsync("Page.getLayoutMetrics", "{}"));
         var size = metrics.RootElement.TryGetProperty("cssContentSize", out var css) ? css : metrics.RootElement.GetProperty("contentSize");
         double w = size.GetProperty("width").GetDouble(), h = size.GetProperty("height").GetDouble();
-        string request = JsonSerializer.Serialize(new
+        string request = CliJson.WriteCompact(jw =>
         {
-            format = jpeg ? "jpeg" : "png",
-            captureBeyondViewport = true,
-            clip = new { x = 0, y = 0, width = w, height = h, scale = 1 }
+            jw.WriteStartObject();
+            jw.WriteString("format", jpeg ? "jpeg" : "png");
+            jw.WriteBoolean("captureBeyondViewport", true);
+            jw.WriteStartObject("clip");
+            jw.WriteNumber("x", 0);
+            jw.WriteNumber("y", 0);
+            jw.WriteNumber("width", w);
+            jw.WriteNumber("height", h);
+            jw.WriteNumber("scale", 1);
+            jw.WriteEndObject();
+            jw.WriteEndObject();
         });
         using var shot = JsonDocument.Parse(await core.CallDevToolsProtocolMethodAsync("Page.captureScreenshot", request));
         await File.WriteAllBytesAsync(path, Convert.FromBase64String(shot.RootElement.GetProperty("data").GetString()!));
     }
+#endif
 
     internal static bool SameOrigin(Uri a, Uri b) =>
         a.Scheme.Equals(b.Scheme, StringComparison.OrdinalIgnoreCase) &&

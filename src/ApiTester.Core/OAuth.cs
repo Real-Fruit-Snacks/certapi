@@ -519,25 +519,39 @@ public static class ClientAssertion
         }
         else throw new InvalidOperationException("The certificate has no RSA or EC private key this machine can sign with.");
 
-        var header = new Dictionary<string, object>
-        {
-            ["alg"] = alg,
-            ["typ"] = "JWT",
-            ["x5t"] = B64Url(certificate.GetCertHash(HashAlgorithmName.SHA1)),
-            ["x5t#S256"] = B64Url(certificate.GetCertHash(HashAlgorithmName.SHA256))
-        };
         long iat = now.ToUnixTimeSeconds();
-        var payload = new Dictionary<string, object>
+        byte[] headerBytes;
+        using (var ms = new MemoryStream())
         {
-            ["iss"] = clientId,
-            ["sub"] = clientId,
-            ["aud"] = audience,
-            ["jti"] = Guid.NewGuid().ToString(),
-            ["iat"] = iat,
-            ["nbf"] = iat,
-            ["exp"] = iat + 300
-        };
-        string signingInput = B64Url(JsonSerializer.SerializeToUtf8Bytes(header)) + "." + B64Url(JsonSerializer.SerializeToUtf8Bytes(payload));
+            using (var w = new Utf8JsonWriter(ms))
+            {
+                w.WriteStartObject();
+                w.WriteString("alg", alg);
+                w.WriteString("typ", "JWT");
+                w.WriteString("x5t", B64Url(certificate.GetCertHash(HashAlgorithmName.SHA1)));
+                w.WriteString("x5t#S256", B64Url(certificate.GetCertHash(HashAlgorithmName.SHA256)));
+                w.WriteEndObject();
+            }
+            headerBytes = ms.ToArray();
+        }
+        byte[] payloadBytes;
+        using (var ms = new MemoryStream())
+        {
+            using (var w = new Utf8JsonWriter(ms))
+            {
+                w.WriteStartObject();
+                w.WriteString("iss", clientId);
+                w.WriteString("sub", clientId);
+                w.WriteString("aud", audience);
+                w.WriteString("jti", Guid.NewGuid().ToString());
+                w.WriteNumber("iat", iat);
+                w.WriteNumber("nbf", iat);
+                w.WriteNumber("exp", iat + 300);
+                w.WriteEndObject();
+            }
+            payloadBytes = ms.ToArray();
+        }
+        string signingInput = B64Url(headerBytes) + "." + B64Url(payloadBytes);
         return signingInput + "." + B64Url(sign(Encoding.ASCII.GetBytes(signingInput)));
     }
 
