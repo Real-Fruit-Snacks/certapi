@@ -200,7 +200,7 @@ All stages passed in 643 ms.</code></pre>
         <p class="lede">The status line goes to stderr and the body to stdout, so a script can pipe one and read the other. Exit codes: 0 success, 1 failure, 2 usage, 3 data.</p>
         <div class="rfs-code-card">
           <div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[shell]</span> send</span></div>
-          <pre class="rfs-code-block out"><code><span class="cmdline">PS&gt; certapi send https://client.badssl.com/</span>
+          <pre class="rfs-code-block"><code><span class="cmdline">PS&gt; certapi send https://client.badssl.com/</span>
 <b class="refused">400 Bad Request</b> · 262 B · 680 ms · TLS 1.2
 &lt;title&gt;400 No required SSL certificate was sent&lt;/title&gt; …
 
@@ -231,11 +231,11 @@ All stages passed in 643 ms.</code></pre>
 <span class="rfs-tok-fn">certapi</span> cors https://api.corp/orders <span class="rfs-tok-kw">--origin</span> https://app.corp <span class="rfs-tok-kw">-X</span> PUT <span class="rfs-tok-kw">--credentials</span> <span class="rfs-tok-kw">--suggest</span> apim
 <span class="rfs-tok-com"># OAuth with the certificate as the client credential</span>
 <span class="rfs-tok-fn">certapi</span> token <span class="rfs-tok-kw">--token-url</span> https://idp.corp/token <span class="rfs-tok-kw">--client-id</span> svc <span class="rfs-tok-kw">--client-auth</span> private_key_jwt <span class="rfs-tok-kw">--cert</span> <span class="rfs-tok-str">"CN=matt"</span>
-<span class="rfs-tok-com"># MITM capture, authenticated portal mapping, shadow replay, cert guard, TUI</span>
-<span class="rfs-tok-fn">certapi</span> mitm <span class="rfs-tok-kw">--port</span> 8888 <span class="rfs-tok-kw">--ca-dir</span> ./mitm-ca <span class="rfs-tok-kw">--har</span> capture.har
+<span class="rfs-tok-com"># MITM capture, portal mapping, cert guard, offline digital twin, bench, TUI</span>
+<span class="rfs-tok-fn">certapi</span> mitm <span class="rfs-tok-kw">--port</span> 8888 <span class="rfs-tok-kw">--ca-dir</span> ./mitm-ca <span class="rfs-tok-kw">--export-har</span> capture.har
 <span class="rfs-tok-fn">certapi</span> map https://portal.corp/ <span class="rfs-tok-kw">--cert</span> <span class="rfs-tok-str">"CN=matt"</span> <span class="rfs-tok-kw">--openapi</span> portal.json
-<span class="rfs-tok-fn">certapi</span> guard <span class="rfs-tok-kw">--cert</span> <span class="rfs-tok-str">"CN=matt"</span> <span class="rfs-tok-kw">--metrics-port</span> 9095
-<span class="rfs-tok-fn">certapi</span> twin <span class="rfs-tok-kw">--port</span> 8820 <span class="rfs-tok-kw">--primary</span> https://v1.corp <span class="rfs-tok-kw">--shadow</span> https://v2.corp <span class="rfs-tok-kw">--cert</span> <span class="rfs-tok-str">"CN=matt"</span>
+<span class="rfs-tok-fn">certapi</span> guard https://api.corp/health <span class="rfs-tok-kw">--cert</span> <span class="rfs-tok-str">"CN=matt"</span> <span class="rfs-tok-kw">--listen-port</span> 9108
+<span class="rfs-tok-fn">certapi</span> twin <span class="rfs-tok-kw">--openapi</span> portal.json <span class="rfs-tok-kw">--har</span> capture.har <span class="rfs-tok-kw">--port</span> 8899 <span class="rfs-tok-kw">--chaos-rate</span> 0.05
 <span class="rfs-tok-fn">certapi</span> bench https://api.internal/health <span class="rfs-tok-kw">-n</span> 5000 <span class="rfs-tok-kw">-c</span> 50 <span class="rfs-tok-kw">--raw-engine</span>
 <span class="rfs-tok-fn">certapi</span> certs <span class="rfs-tok-kw">--providers</span>
 <span class="rfs-tok-fn">certapi</span> tui
@@ -311,7 +311,7 @@ GET    /badssl/  -&gt; <b class="ok">200</b>  4787 ms
       <article class="tool-card">
         <span class="rfs-badge b-steel"><span class="k">[map]</span> Discovery</span>
         <h3>PORTAL MAPPER</h3>
-        <p>Authenticated crawler that stays inside origin boundaries, avoids destructive GET triggers, and exports OpenAPI 3.0 specs and workspace collections.</p>
+        <p>Authenticated crawler that stays inside origin boundaries, avoids destructive GET triggers, and exports OpenAPI 3.1 specs and workspace collections.</p>
       </article>
       <article class="tool-card">
         <span class="rfs-badge b-steel"><span class="k">[tui]</span> Workbench</span>
@@ -320,8 +320,8 @@ GET    /badssl/  -&gt; <b class="ok">200</b>  4787 ms
       </article>
       <article class="tool-card">
         <span class="rfs-badge b-ok"><span class="k">[ops]</span> Guard &amp; Twin</span>
-        <h3>MONITOR &amp; SHADOW REPLAY</h3>
-        <p><code>guard</code> tracks certificate expiry and exposes Prometheus <code>/metrics</code>; <code>twin</code> shadows live mTLS traffic against a secondary upstream and diffs responses.</p>
+        <h3>MONITOR &amp; DIGITAL TWIN</h3>
+        <p><code>guard</code> tracks certificate expiry and exposes Prometheus <code>/metrics</code>; <code>twin</code> synthesizes a stateful offline backend from <code>--openapi</code>/<code>--har</code> with CRUD inference and chaos faults.</p>
       </article>
       <article class="tool-card">
         <span class="rfs-badge b-beacon"><span class="k">[perf]</span> Bench &amp; Daemon</span>
@@ -351,8 +351,8 @@ GET    /badssl/  -&gt; <b class="ok">200</b>  4787 ms
       <div><dt>Certificates and networks</dt><dd>The Windows certificate store (<code>CurrentUser\My</code> or <code>LocalMachine\My</code>), hardware providers (TPM 2.0 TBS, PKCS#11 via <code>certs --providers</code>), smart-card PINs for headless jobs, or <code>.pfx</code>/<code>.pem</code> files. Server pins by leaf, issuer or key; private roots via <code>--ca-file</code>; revocation checking; system proxy, PAC, SOCKS, <code>--offline</code>, <code>--connect-to</code>, <code>--interface</code>, Unix sockets and named pipes.</dd></div>
       <div><dt>Requests and workspace</dt><dd>Tabs, collections, environments with <code>{{variables}}</code>, response captures, request chains, assertions (JSON Schema and CORS), data-driven CSV/JSON runs, and baseline diffs. Import cURL, Postman, Insomnia, Bruno, OpenAPI, WSDL, <code>.http</code>, HAR; export OpenAPI, HAR, code snippets, markdown notes. Live <code>state.json</code> uses atomic writes + DPAPI encryption alongside the binary <code>WorkspaceWal</code> engine.</dd></div>
       <div><dt>Diagnostics, CORS &amp; Audit</dt><dd><code>doctor</code> connects stage by stage and matches accepted client CAs against your store. <code>audit</code> scans TLS, headers, and JWTs with SARIF 2.1.0 output. <code>cors</code> audits preflights, redirects, cookies, and WebSockets and prints fixes for 14 frameworks. <code>tls</code> probes any TLS or STARTTLS service; <code>--trace</code>, <code>--wire</code> and <code>--frames</code> inspect plaintext bytes.</dd></div>
-      <div><dt>Protocols &amp; Discovery</dt><dd>HTTP/1.1–3, WebSocket, Server-Sent Events, SignalR hubs, MQTT brokers (<code>mqtts://</code>, <code>wss://</code>), gRPC and gRPC-Web with client certs. <code>browse</code> renders protected pages in WebView2; <code>crawl</code> verifies links; <code>map</code> builds OpenAPI 3.0 specs; <code>fuzz</code> probes undocumented endpoints.</dd></div>
-      <div><dt>Gateways, PKI &amp; Shadowing</dt><dd><code>serve</code> adds client certificates for apps that can't, including HTTP/2 + gRPC via <code>--h2-listener</code>. <code>mitm</code> intercepts and logs TLS traffic to HAR 1.2; <code>pki</code> runs a local Root/Intermediate CA with CRL &amp; OCSP; <code>twin</code> shadows live traffic to compare upstreams; <code>mock</code> replays HARs or serves strict/faulty CORS.</dd></div>
+      <div><dt>Protocols &amp; Discovery</dt><dd>HTTP/1.1–3, WebSocket, Server-Sent Events, SignalR hubs, MQTT brokers (<code>mqtts://</code>, <code>wss://</code>), gRPC and gRPC-Web with client certs. <code>browse</code> renders protected pages in WebView2; <code>crawl</code> verifies links; <code>map</code> builds OpenAPI 3.1 specs; <code>fuzz</code> probes undocumented endpoints.</dd></div>
+      <div><dt>Gateways, PKI &amp; Digital Twins</dt><dd><code>serve</code> adds client certificates for apps that can't, including HTTP/2 + gRPC via <code>--h2-listener</code>. <code>mitm</code> intercepts and logs TLS traffic to HAR 1.2; <code>pki</code> runs a local Root/Intermediate CA with CRL &amp; OCSP; <code>twin</code> synthesizes a stateful offline backend from OpenAPI/HAR with latency replay and chaos faults; <code>mock</code> replays HARs or serves strict/faulty CORS.</dd></div>
       <div><dt>Auth, Ops &amp; Automation</dt><dd>Bearer, Basic, Digest, AWS SigV4, HMAC, HTTP Message Signatures, Windows Integrated (Kerberos/NTLM), and OAuth 2.0 including <code>private_key_jwt</code> and <code>tls_client_auth</code>. <code>run</code> for CI suites, <code>bench --raw-engine</code> with 152 KB <code>HdrHistogram</code>, <code>daemon</code> warm pools, <code>guard</code> Prometheus metrics, <code>tui</code>, and <code>mcp</code> behind a host allowlist.</dd></div>
     </dl>
   </div>
@@ -387,7 +387,7 @@ GET    /badssl/  -&gt; <b class="ok">200</b>  4787 ms
       <ul class="plain">
         <li>The Rendered view and <code>certapi browse</code> need the Edge WebView2 runtime. Windows 10 and 11 ship it; without it that tab says so and the rest works. Native AOT builds (<code>-p:CertapiAot=true</code>) omit <code>browse</code> (37 commands vs 38 in R2R).</li>
         <li><code>grpc --grpc-web</code> is unary and server-streaming only; <code>mqtt</code> does QoS 0 and 1.</li>
-        <li>gRPC proxying in <code>certapi serve</code> requires <code>--h2-listener</code> (plaintext <code>h2c</code> or TLS ALPN <code>h2</code> via Kestrel); the default HTTP/1.1 listener forwards REST, SSE, and WebSockets.</li>
+        <li>gRPC proxying in <code>certapi serve</code> requires <code>--h2-listener</code> (built-in RFC 9113 HTTP/2 listener supporting plaintext <code>h2c</code> or TLS ALPN <code>h2</code>); it cannot be combined with <code>--vhost</code>, <code>--listen</code>, <code>--tls-trust</code>, <code>--record</code>/<code>--replay</code>, or browser/header rewriting flags.</li>
         <li><code>--protoset</code> needs a descriptor set you already have; certapi does not compile <code>.proto</code> files.</li>
         <li><code>--http3</code> is Windows 11 / Server 2022 and direct connections only.</li>
         <li>Through a proxy, TLS version, cipher and certificate-presented details are not visible; <code>--no-proxy</code> brings them back.</li>

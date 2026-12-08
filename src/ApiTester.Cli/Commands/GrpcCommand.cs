@@ -34,8 +34,9 @@ public static class GrpcCommand
         Descriptors come from server reflection (grpc.reflection.v1alpha.ServerReflection) by
         default. A server that does not implement reflection — often deliberately, in production —
         can still be listed and called by supplying a compiled descriptor set with --protoset.
-        certapi serve does not proxy gRPC — HttpListener is HTTP/1.1-only — so certapi grpc reaches
-        the service directly with your certificate rather than going through the gateway.
+        The default HTTP/1.1 certapi serve listener does not proxy gRPC; pass certapi serve
+        --h2-listener for HTTP/2 and gRPC proxying, or use certapi grpc directly with your
+        certificate.
 
         Request:
           -d, --data <json>       The request message as JSON (default {}, an empty message).

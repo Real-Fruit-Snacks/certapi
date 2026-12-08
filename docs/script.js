@@ -1,4 +1,4 @@
-// certapi project page: Cyclorama Dawn v2.1.0 theme switch (Dark LX 263 default),
+// certapi project page: Cyclorama Dawn v2.3.2 theme switch (Dark LX 263 default),
 // copy buttons with semantic toasts, and the guilloche seal's two runs.
 (function () {
   var root = document.documentElement;
