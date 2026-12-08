@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO.Pipes;
 using System.Net.Http;
+using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Cryptography.X509Certificates;
 using System.Security.Principal;
@@ -11,6 +12,18 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace ApiTester.Core;
+
+public enum WarmDaemonCallStatus
+{
+    Ok,
+    NotRunning,
+    Failed
+}
+
+public sealed record WarmDaemonCallResult(
+    WarmDaemonCallStatus Status,
+    WarmDaemonResponse? Response,
+    string? Error = null);
 
 public sealed class WarmDaemonRequest
 {
@@ -26,12 +39,37 @@ public sealed class WarmDaemonRequest
     public bool FollowRedirects { get; set; } = true;
     public int MaxRedirects { get; set; } = 20;
     public int TimeoutSeconds { get; set; } = 100;
+    public int MinTls { get; set; }
+    public int HttpVersion { get; set; }
+    public bool Decompress { get; set; } = true;
+    public int AddressFamily { get; set; }
+    public bool Offline { get; set; }
+    public int? ConnectTimeoutMs { get; set; }
+    public int Revocation { get; set; }
+    public bool RevocationStrict { get; set; }
+    public string? Sni { get; set; }
+    public int Retries { get; set; }
+    public List<int>? RetryOn { get; set; }
+    public int RetryDelayMs { get; set; } = 500;
+    public bool RetryUnsafeMethods { get; set; }
+    public bool RetryOnTransportError { get; set; } = true;
+    public long? MaxResponseBytes { get; set; }
 }
 
 public sealed class WarmHeader
 {
     public string Key { get; set; } = "";
     public string Value { get; set; } = "";
+}
+
+public sealed class WarmRedirectHop
+{
+    public int StatusCode { get; set; }
+    public string From { get; set; } = "";
+    public string To { get; set; } = "";
+    public bool CrossOriginWithAuth { get; set; }
+    public bool SchemeDowngrade { get; set; }
+    public double ElapsedMs { get; set; }
 }
 
 public sealed class WarmDaemonResponse
@@ -44,9 +82,13 @@ public sealed class WarmDaemonResponse
     public List<WarmHeader>? Headers { get; set; }
     public string? BodyBase64 { get; set; }
     public string? ContentType { get; set; }
+    public bool BodyTruncated { get; set; }
+    public int Attempts { get; set; } = 1;
     public double ElapsedMs { get; set; }
     public string? TlsProtocol { get; set; }
+    public bool ClientCertificateSent { get; set; }
     public string? ServerSubject { get; set; }
+    public List<WarmRedirectHop>? Redirects { get; set; }
     public int Pid { get; set; }
     public double UptimeSeconds { get; set; }
     public long ServedRequests { get; set; }
@@ -60,19 +102,27 @@ internal sealed partial class WarmDaemonJsonContext : JsonSerializerContext { }
 
 /// <summary>User-scoped named-pipe background daemon that holds warm pooled HTTP/2 + HTTP/3
 /// connections and unlocked Windows certificate-store handles across CLI invocations, cutting
-/// repeated mTLS sends from ~200 ms to &lt; 5 ms with zero repeated smart-card PIN prompts.</summary>
+/// repeated mTLS sends to milliseconds without repeated smart-card PIN prompts.</summary>
 public sealed class WarmDaemonServer : IAsyncDisposable
 {
+    private const int MaxConcurrentClients = 64;
+    private static readonly TimeSpan RequestReadTimeout = TimeSpan.FromSeconds(10);
+
     private readonly string _pipeName;
     private readonly TimeSpan _idleTimeout;
     private readonly ApiClient _client = new();
     private readonly CertificateStoreService _certStore = new();
-    private readonly ConcurrentDictionary<string, X509Certificate2?> _certCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, X509Certificate2> _certCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<long, Task> _inFlightTasks = new();
+    private readonly SemaphoreSlim _concurrency = new(MaxConcurrentClients, MaxConcurrentClients);
     private readonly Stopwatch _uptime = Stopwatch.StartNew();
     private readonly CancellationTokenSource _cts = new();
     private long _servedRequests;
+    private long _handlerSeq;
+    private int _activeHandlers;
     private long _lastActivityTicks = Stopwatch.GetTimestamp();
     private Task? _loopTask;
+    private bool _disposed;
 
     public string PipeName => _pipeName;
     public long ServedRequests => Interlocked.Read(ref _servedRequests);
@@ -94,14 +144,17 @@ public sealed class WarmDaemonServer : IAsyncDisposable
 
     public void Start()
     {
-        _loopTask = Task.Run(() => RunLoopAsync(_cts.Token));
+        // Claim the first instance synchronously on Start() so duplicate daemons or hijacked pipe
+        // names fail immediately with IOException/UnauthorizedAccessException instead of looping.
+        NamedPipeServerStream firstPipe = CreateSecuredPipe(_pipeName, firstInstance: true);
+        _loopTask = Task.Run(() => RunLoopAsync(firstPipe, _cts.Token));
     }
 
     public Task WaitForExitAsync() => _loopTask ?? Task.CompletedTask;
 
     public void RequestStop() => _cts.Cancel();
 
-    private async Task RunLoopAsync(CancellationToken ct)
+    private async Task RunLoopAsync(NamedPipeServerStream? initialPipe, CancellationToken ct)
     {
         using var idleTimer = new PeriodicTimer(TimeSpan.FromSeconds(5));
         var idleWatcher = Task.Run(async () =>
@@ -110,7 +163,9 @@ public sealed class WarmDaemonServer : IAsyncDisposable
             {
                 while (await idleTimer.WaitForNextTickAsync(ct).ConfigureAwait(false))
                 {
-                    if (Stopwatch.GetElapsedTime(Interlocked.Read(ref _lastActivityTicks)) >= _idleTimeout)
+                    // Never cancel in-flight requests due to idle timeout.
+                    if (Volatile.Read(ref _activeHandlers) == 0 &&
+                        Stopwatch.GetElapsedTime(Interlocked.Read(ref _lastActivityTicks)) >= _idleTimeout)
                     {
                         _cts.Cancel();
                         return;
@@ -120,17 +175,31 @@ public sealed class WarmDaemonServer : IAsyncDisposable
             catch (OperationCanceledException) { }
         }, CancellationToken.None);
 
+        NamedPipeServerStream? pending = initialPipe;
         while (!ct.IsCancellationRequested)
         {
             NamedPipeServerStream? server = null;
             try
             {
-                server = CreateSecuredPipe(_pipeName);
+                if (pending is not null)
+                {
+                    server = pending;
+                    pending = null;
+                }
+                else
+                {
+                    server = CreateSecuredPipe(_pipeName, firstInstance: false);
+                }
+
                 await server.WaitForConnectionAsync(ct).ConfigureAwait(false);
                 Interlocked.Exchange(ref _lastActivityTicks, Stopwatch.GetTimestamp());
                 var accepted = server;
                 server = null;
-                _ = Task.Run(() => HandleClientAsync(accepted, ct), CancellationToken.None);
+
+                long id = Interlocked.Increment(ref _handlerSeq);
+                Interlocked.Increment(ref _activeHandlers);
+                Task t = Task.Run(() => HandleClientWrapperAsync(id, accepted, ct), CancellationToken.None);
+                _inFlightTasks[id] = t;
             }
             catch (OperationCanceledException)
             {
@@ -144,11 +213,15 @@ public sealed class WarmDaemonServer : IAsyncDisposable
                     try { await Task.Delay(50, ct).ConfigureAwait(false); } catch { break; }
             }
         }
+        pending?.Dispose();
         await idleWatcher.ConfigureAwait(false);
     }
 
-    private static NamedPipeServerStream CreateSecuredPipe(string pipeName)
+    private static NamedPipeServerStream CreateSecuredPipe(string pipeName, bool firstInstance)
     {
+        PipeOptions opts = PipeOptions.Asynchronous;
+        if (firstInstance) opts |= PipeOptions.FirstPipeInstance;
+
         if (OperatingSystem.IsWindows())
         {
             var security = new PipeSecurity();
@@ -157,29 +230,44 @@ public sealed class WarmDaemonServer : IAsyncDisposable
                 security.AddAccessRule(new PipeAccessRule(userSid, PipeAccessRights.FullControl, AccessControlType.Allow));
             return NamedPipeServerStreamAcl.Create(
                 pipeName, PipeDirection.InOut, NamedPipeServerStream.MaxAllowedServerInstances,
-                PipeTransmissionMode.Byte, PipeOptions.Asynchronous,
+                PipeTransmissionMode.Byte, opts,
                 4096, 4096, security);
         }
         return new NamedPipeServerStream(pipeName, PipeDirection.InOut,
             NamedPipeServerStream.MaxAllowedServerInstances, PipeTransmissionMode.Byte,
-            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+            opts | PipeOptions.CurrentUserOnly);
+    }
+
+    private async Task HandleClientWrapperAsync(long id, NamedPipeServerStream pipe, CancellationToken ct)
+    {
+        bool acquired = false;
+        try
+        {
+            await _concurrency.WaitAsync(ct).ConfigureAwait(false);
+            acquired = true;
+            await HandleClientAsync(pipe, ct).ConfigureAwait(false);
+        }
+        catch { /* broken client or shutdown */ }
+        finally
+        {
+            if (acquired) _concurrency.Release();
+            Interlocked.Exchange(ref _lastActivityTicks, Stopwatch.GetTimestamp());
+            Interlocked.Decrement(ref _activeHandlers);
+            _inFlightTasks.TryRemove(id, out _);
+            try { await pipe.DisposeAsync().ConfigureAwait(false); } catch { }
+        }
     }
 
     private async Task HandleClientAsync(NamedPipeServerStream pipe, CancellationToken ct)
     {
-        await using (pipe)
-        {
-            try
-            {
-                var req = await WarmDaemonClient.ReadFrameAsync(pipe, WarmDaemonJsonContext.Default.WarmDaemonRequest, ct).ConfigureAwait(false);
-                if (req is null) return;
-                Interlocked.Exchange(ref _lastActivityTicks, Stopwatch.GetTimestamp());
-                var resp = await DispatchAsync(req, ct).ConfigureAwait(false);
-                await WarmDaemonClient.WriteFrameAsync(pipe, resp, WarmDaemonJsonContext.Default.WarmDaemonResponse, ct).ConfigureAwait(false);
-                await pipe.FlushAsync(ct).ConfigureAwait(false);
-            }
-            catch { /* broken client pipe never crashes the daemon */ }
-        }
+        using var readCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        readCts.CancelAfter(RequestReadTimeout);
+        var req = await WarmDaemonClient.ReadFrameAsync(pipe, WarmDaemonJsonContext.Default.WarmDaemonRequest, readCts.Token).ConfigureAwait(false);
+        if (req is null) return;
+        Interlocked.Exchange(ref _lastActivityTicks, Stopwatch.GetTimestamp());
+        var resp = await DispatchAsync(req, ct).ConfigureAwait(false);
+        await WarmDaemonClient.WriteFrameAsync(pipe, resp, WarmDaemonJsonContext.Default.WarmDaemonResponse, ct).ConfigureAwait(false);
+        await pipe.FlushAsync(ct).ConfigureAwait(false);
     }
 
     private async Task<WarmDaemonResponse> DispatchAsync(WarmDaemonRequest req, CancellationToken ct)
@@ -218,11 +306,22 @@ public sealed class WarmDaemonServer : IAsyncDisposable
         if (!string.IsNullOrWhiteSpace(req.CertThumbprint))
         {
             string key = (req.CertStore ?? "CurrentUser") + "|" + req.CertThumbprint;
-            cert = _certCache.GetOrAdd(key, _ =>
+            if (!_certCache.TryGetValue(key, out cert))
             {
                 bool machine = string.Equals(req.CertStore, "LocalMachine", StringComparison.OrdinalIgnoreCase);
-                return _certStore.FindByThumbprint(req.CertThumbprint, includeLocalMachine: machine);
-            });
+                var lookedUp = _certStore.FindByThumbprint(req.CertThumbprint, includeLocalMachine: machine);
+                if (lookedUp is null)
+                    return new WarmDaemonResponse { Ok = false, Error = $"certificate '{req.CertThumbprint}' not found in store" };
+                if (_certCache.TryAdd(key, lookedUp))
+                {
+                    cert = lookedUp;
+                }
+                else
+                {
+                    lookedUp.Dispose();
+                    _certCache.TryGetValue(key, out cert);
+                }
+            }
             if (cert is null)
                 return new WarmDaemonResponse { Ok = false, Error = $"certificate '{req.CertThumbprint}' not found in store" };
         }
@@ -243,11 +342,38 @@ public sealed class WarmDaemonServer : IAsyncDisposable
         {
             IgnoreServerCertificateErrors = req.IgnoreServerCert,
             FollowRedirects = req.FollowRedirects,
-            MaxRedirects = req.MaxRedirects
+            MaxRedirects = req.MaxRedirects,
+            MinTls = (TlsFloor)req.MinTls,
+            Version = (HttpVersionMode)req.HttpVersion,
+            Decompress = req.Decompress,
+            AddressFamily = (AddressFamilyPreference)req.AddressFamily,
+            Offline = req.Offline,
+            ConnectTimeout = req.ConnectTimeoutMs is { } cto && cto > 0 ? TimeSpan.FromMilliseconds(cto) : null,
+            Revocation = (RevocationMode)req.Revocation,
+            RevocationStrict = req.RevocationStrict,
+            Sni = req.Sni,
+            Retries = req.Retries,
+            RetryOn = req.RetryOn is { Count: > 0 } ro ? ro : new[] { 429, 502, 503, 504 },
+            RetryDelay = TimeSpan.FromMilliseconds(Math.Max(0, req.RetryDelayMs)),
+            RetryUnsafeMethods = req.RetryUnsafeMethods,
+            RetryOnTransportError = req.RetryOnTransportError,
+            MaxResponseBytes = req.MaxResponseBytes
         };
 
         var resp = await _client.SendAsync(apiReq, cert, transport, trustServerCertificate: null, cancellationToken: ct).ConfigureAwait(false);
         Interlocked.Increment(ref _servedRequests);
+
+        var hops = resp.Redirects.Count == 0
+            ? null
+            : resp.Redirects.Select(h => new WarmRedirectHop
+            {
+                StatusCode = h.StatusCode,
+                From = h.From,
+                To = h.To,
+                CrossOriginWithAuth = h.AuthorizationDropped,
+                SchemeDowngrade = h.SchemeDowngrade,
+                ElapsedMs = h.Elapsed.TotalMilliseconds
+            }).ToList();
 
         if (resp.Error is { } err)
         {
@@ -256,7 +382,9 @@ public sealed class WarmDaemonServer : IAsyncDisposable
                 Ok = false,
                 Error = err.Message,
                 ErrorKind = (int)err.Kind,
-                ElapsedMs = resp.Elapsed.TotalMilliseconds
+                ElapsedMs = resp.Elapsed.TotalMilliseconds,
+                Attempts = resp.Attempts,
+                Redirects = hops
             };
         }
         return new WarmDaemonResponse
@@ -267,18 +395,37 @@ public sealed class WarmDaemonServer : IAsyncDisposable
             Headers = resp.Headers.Select(h => new WarmHeader { Key = h.Key, Value = h.Value }).ToList(),
             BodyBase64 = resp.Body.Length == 0 ? "" : Convert.ToBase64String(resp.Body),
             ContentType = resp.ContentType,
+            BodyTruncated = resp.BodyTruncated,
+            Attempts = resp.Attempts,
             ElapsedMs = resp.Elapsed.TotalMilliseconds,
             TlsProtocol = resp.Connection?.TlsProtocol,
-            ServerSubject = resp.Connection?.ServerCertificateSubject
+            ClientCertificateSent = resp.Connection?.ClientCertificateSent ?? false,
+            ServerSubject = resp.Connection?.ServerCertificateSubject,
+            Redirects = hops
         };
     }
 
     public async ValueTask DisposeAsync()
     {
+        if (_disposed) return;
+        _disposed = true;
         _cts.Cancel();
         if (_loopTask is not null)
             try { await _loopTask.ConfigureAwait(false); } catch { }
+        // Wait briefly for any in-flight handlers before tearing down shared ApiClient and certs.
+        var remaining = _inFlightTasks.Values.ToArray();
+        if (remaining.Length > 0)
+        {
+            try { await Task.WhenAll(remaining).WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); }
+            catch { }
+        }
         _client.Dispose();
+        foreach (var kv in _certCache)
+        {
+            try { kv.Value.Dispose(); } catch { }
+        }
+        _certCache.Clear();
+        _concurrency.Dispose();
         _cts.Dispose();
     }
 }
@@ -287,29 +434,80 @@ public sealed class WarmDaemonServer : IAsyncDisposable
 /// Windows named pipe.</summary>
 public static class WarmDaemonClient
 {
+    internal const int MaxFrameBytes = 64 * 1024 * 1024;
+    private const int ErrorFileNotFound = 2;
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool WaitNamedPipeW(string lpNamedPipeName, uint nTimeOut);
+
+    /// <summary>Fast (&lt;1 ms) check whether a named pipe exists on Windows before paying a
+    /// <see cref="NamedPipeClientStream.ConnectAsync(int, CancellationToken)"/> spin timeout.</summary>
+    public static bool PipeExists(string? pipeName = null)
+    {
+        string name = string.IsNullOrWhiteSpace(pipeName) ? WarmDaemonServer.DefaultPipeName() : pipeName;
+        if (!OperatingSystem.IsWindows()) return true;
+        if (WaitNamedPipeW(@"\\.\pipe\" + name, 1)) return true;
+        return Marshal.GetLastWin32Error() != ErrorFileNotFound;
+    }
+
+    /// <summary>Send one RPC request to the warm daemon, distinguishing "not running" (safe to fall
+    /// back to a direct send) from a post-connect transport/protocol failure (must NOT re-send
+    /// non-idempotent requests).</summary>
+    public static async Task<WarmDaemonCallResult> CallDetailedAsync(
+        WarmDaemonRequest request,
+        string? pipeName = null,
+        int connectTimeoutMs = 300,
+        CancellationToken ct = default)
+    {
+        string name = string.IsNullOrWhiteSpace(pipeName) ? WarmDaemonServer.DefaultPipeName() : pipeName;
+        if (!PipeExists(name))
+            return new WarmDaemonCallResult(WarmDaemonCallStatus.NotRunning, null);
+
+        using var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        try
+        {
+            await pipe.ConnectAsync(connectTimeoutMs, ct).ConfigureAwait(false);
+        }
+        catch (TimeoutException) { return new WarmDaemonCallResult(WarmDaemonCallStatus.NotRunning, null); }
+        catch (IOException) { return new WarmDaemonCallResult(WarmDaemonCallStatus.NotRunning, null); }
+        catch (UnauthorizedAccessException ex)
+        {
+            return new WarmDaemonCallResult(WarmDaemonCallStatus.Failed, null, $"Warm daemon pipe access denied: {ex.Message}");
+        }
+
+        try
+        {
+            await WriteFrameAsync(pipe, request, WarmDaemonJsonContext.Default.WarmDaemonRequest, ct).ConfigureAwait(false);
+            await pipe.FlushAsync(ct).ConfigureAwait(false);
+            var resp = await ReadFrameAsync(pipe, WarmDaemonJsonContext.Default.WarmDaemonResponse, ct).ConfigureAwait(false);
+            if (resp is null)
+                return new WarmDaemonCallResult(WarmDaemonCallStatus.Failed, null, "Warm daemon closed the pipe or returned an oversized/malformed response.");
+            return new WarmDaemonCallResult(WarmDaemonCallStatus.Ok, resp);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            return new WarmDaemonCallResult(WarmDaemonCallStatus.Failed, null, $"Warm daemon communication failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>Convenience wrapper returning the response when the call succeeded, or null otherwise.</summary>
     public static async Task<WarmDaemonResponse?> CallAsync(
         WarmDaemonRequest request,
         string? pipeName = null,
         int connectTimeoutMs = 500,
         CancellationToken ct = default)
     {
-        string name = string.IsNullOrWhiteSpace(pipeName) ? WarmDaemonServer.DefaultPipeName() : pipeName;
-        using var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
-        try
-        {
-            await pipe.ConnectAsync(connectTimeoutMs, ct).ConfigureAwait(false);
-        }
-        catch (TimeoutException) { return null; }
-        catch (IOException) { return null; }
-
-        await WriteFrameAsync(pipe, request, WarmDaemonJsonContext.Default.WarmDaemonRequest, ct).ConfigureAwait(false);
-        await pipe.FlushAsync(ct).ConfigureAwait(false);
-        return await ReadFrameAsync(pipe, WarmDaemonJsonContext.Default.WarmDaemonResponse, ct).ConfigureAwait(false);
+        var result = await CallDetailedAsync(request, pipeName, connectTimeoutMs, ct).ConfigureAwait(false);
+        return result.Status == WarmDaemonCallStatus.Ok ? result.Response : null;
     }
 
     internal static async Task WriteFrameAsync<T>(Stream stream, T value, System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> typeInfo, CancellationToken ct)
     {
         byte[] payload = JsonSerializer.SerializeToUtf8Bytes(value, typeInfo);
+        if (payload.Length > MaxFrameBytes)
+            throw new IOException($"Daemon frame length {payload.Length} exceeds limit of {MaxFrameBytes} bytes.");
         byte[] prefix = new byte[4];
         BinaryPrimitives.WriteInt32LittleEndian(prefix, payload.Length);
         await stream.WriteAsync(prefix, ct).ConfigureAwait(false);
@@ -321,10 +519,22 @@ public static class WarmDaemonClient
         byte[] prefix = new byte[4];
         if (!await ReadExactAsync(stream, prefix, ct).ConfigureAwait(false)) return default;
         int len = BinaryPrimitives.ReadInt32LittleEndian(prefix);
-        if (len <= 0 || len > 128 * 1024 * 1024) return default;
-        byte[] payload = new byte[len];
-        if (!await ReadExactAsync(stream, payload, ct).ConfigureAwait(false)) return default;
-        return JsonSerializer.Deserialize(payload, typeInfo);
+        if (len <= 0 || len > MaxFrameBytes) return default;
+
+        // Read incrementally in bounded chunks so a forged 4-byte length prefix cannot trigger an
+        // immediate multi-megabyte allocation before bytes actually arrive on the pipe.
+        using var ms = new MemoryStream(Math.Min(len, 65_536));
+        byte[] chunk = new byte[Math.Min(len, 65_536)];
+        int remaining = len;
+        while (remaining > 0)
+        {
+            int toRead = Math.Min(remaining, chunk.Length);
+            int n = await stream.ReadAsync(chunk.AsMemory(0, toRead), ct).ConfigureAwait(false);
+            if (n == 0) return default;
+            ms.Write(chunk, 0, n);
+            remaining -= n;
+        }
+        return JsonSerializer.Deserialize(ms.GetBuffer().AsSpan(0, (int)ms.Length), typeInfo);
     }
 
     private static async Task<bool> ReadExactAsync(Stream stream, byte[] buffer, CancellationToken ct)

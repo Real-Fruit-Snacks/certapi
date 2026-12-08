@@ -401,7 +401,7 @@ public static class SendCommand
             throw new CliUsageException("--wire-include-secrets only applies together with --wire.");
         // Resolve the certificate here (Windows store or a file) so its options are consumed
         // before Positionals() rejects anything option-shaped that's left over.
-        var cert = CliCert.Resolve(args, store, services, stderr);
+        var cert = CliCert.Resolve(args, store, services, stderr, services.Environment, out var certOrigin);
 
         var positionals = args.Positionals();
         if (urlOption is not null && positionals.Count == 0) positionals = new List<string> { urlOption };
@@ -903,13 +903,38 @@ public static class SendCommand
         else
         {
             ApiResponse? warmResp = null;
-            if (warm && wireLog is null && request.Parts is null && request.WindowsAuth is null &&
-                request.AwsSigV4 is null && request.Hmac is null && cookieJarPath is null &&
-                transport.Proxy == ProxyMode.System && string.IsNullOrEmpty(transport.ProxyUrl) &&
-                transport.ExtraRoots is null && transport.PinnedPublicKeys.Count == 0 && !transport.CustomDial)
+            bool warmEligible = warm &&
+                wireLog is null &&
+                !timing &&
+                writeOutTemplate?.NeedsTimes != true &&
+                request.Parts is null or { Count: 0 } &&
+                request.RequestBodyFilePath is null &&
+                request.WindowsAuth is null &&
+                request.AwsSigV4 is null &&
+                request.Hmac is null &&
+                cookieJarPath is null &&
+                cookieJar.Count == 0 &&
+                certOrigin?.File is null &&
+                certOrigin?.Pin is null &&
+                !state.TrustedServerCerts.Any(t => t.Host.Equals(host, StringComparison.OrdinalIgnoreCase)) &&
+                transport.Proxy == ProxyMode.System &&
+                string.IsNullOrEmpty(transport.ProxyUrl) &&
+                string.IsNullOrEmpty(transport.PacUrl) &&
+                transport.NoProxy.Count == 0 &&
+                transport.ProxyHeaders.Count == 0 &&
+                (transport.ExtraRoots is null or { Count: 0 }) &&
+                transport.PinnedPublicKeys.Count == 0 &&
+                !transport.CustomDial &&
+                transport.Resolve.Count == 0 &&
+                transport.ConnectTo.Count == 0 &&
+                transport.LocalAddress is null &&
+                transport.UnixSocket is null &&
+                transport.NamedPipe is null;
+
+            if (warmEligible)
             {
                 var warmBodyBytes = request.BodyBytes ?? (request.Body is not null ? Encoding.UTF8.GetBytes(request.Body) : null);
-                var daemonResp = WarmDaemonClient.CallAsync(new WarmDaemonRequest
+                var callResult = WarmDaemonClient.CallDetailedAsync(new WarmDaemonRequest
                 {
                     Op = "send",
                     Method = request.Method.Method,
@@ -918,16 +943,34 @@ public static class SendCommand
                     BodyBase64 = warmBodyBytes is { Length: > 0 } ? Convert.ToBase64String(warmBodyBytes) : null,
                     ContentType = request.ContentType,
                     CertThumbprint = cert?.Thumbprint,
-                    CertStore = store,
+                    CertStore = certOrigin?.LocalMachine == true ? "LocalMachine" : store,
                     IgnoreServerCert = transport.IgnoreServerCertificateErrors,
                     FollowRedirects = transport.FollowRedirects,
                     MaxRedirects = transport.MaxRedirects,
-                    TimeoutSeconds = timeout
+                    TimeoutSeconds = timeout,
+                    MinTls = (int)transport.MinTls,
+                    HttpVersion = (int)transport.Version,
+                    Decompress = transport.Decompress,
+                    AddressFamily = (int)transport.AddressFamily,
+                    Offline = transport.Offline,
+                    ConnectTimeoutMs = transport.ConnectTimeout is { } cto ? (int)cto.TotalMilliseconds : null,
+                    Revocation = (int)transport.Revocation,
+                    RevocationStrict = transport.RevocationStrict,
+                    Sni = transport.Sni,
+                    Retries = transport.Retries,
+                    RetryOn = transport.RetryOn.ToList(),
+                    RetryDelayMs = (int)transport.RetryDelay.TotalMilliseconds,
+                    RetryUnsafeMethods = transport.RetryUnsafeMethods,
+                    RetryOnTransportError = transport.RetryOnTransportError,
+                    MaxResponseBytes = transport.MaxResponseBytes
                 }, warmPipe, connectTimeoutMs: 300, services.Cancel).GetAwaiter().GetResult();
 
-                if (daemonResp is not null)
+                if (callResult.Status == WarmDaemonCallStatus.Ok && callResult.Response is { } daemonResp)
                 {
                     services.Log.Debug("warm daemon: served via named pipe");
+                    var hops = daemonResp.Redirects?.Select(h => new RedirectHop(
+                        h.StatusCode, h.From, h.To, h.CrossOriginWithAuth, h.SchemeDowngrade)
+                    { Elapsed = TimeSpan.FromMilliseconds(h.ElapsedMs) }).ToList() ?? new List<RedirectHop>();
                     warmResp = daemonResp.Ok
                         ? new ApiResponse
                         {
@@ -937,21 +980,35 @@ public static class SendCommand
                                 ?? new List<KeyValuePair<string, string>>(),
                             Body = string.IsNullOrEmpty(daemonResp.BodyBase64) ? Array.Empty<byte>() : Convert.FromBase64String(daemonResp.BodyBase64),
                             ContentType = daemonResp.ContentType,
+                            BodyTruncated = daemonResp.BodyTruncated,
+                            Attempts = Math.Max(1, daemonResp.Attempts),
                             Elapsed = TimeSpan.FromMilliseconds(daemonResp.ElapsedMs),
+                            Redirects = hops,
                             Connection = daemonResp.TlsProtocol is not null
                                 ? new ConnectionInfo
                                 {
                                     TlsProtocol = daemonResp.TlsProtocol,
-                                    ClientCertificateSent = cert is not null,
+                                    ClientCertificateSent = daemonResp.ClientCertificateSent,
                                     ServerCertificateSubject = daemonResp.ServerSubject
                                 }
                                 : null
                         }
                         : new ApiResponse
                         {
+                            Attempts = Math.Max(1, daemonResp.Attempts),
                             Elapsed = TimeSpan.FromMilliseconds(daemonResp.ElapsedMs),
+                            Redirects = hops,
                             Error = new ApiError((ApiErrorKind)(daemonResp.ErrorKind ?? (int)ApiErrorKind.Unknown), daemonResp.Error ?? "daemon send failed")
                         };
+                }
+                else if (callResult.Status == WarmDaemonCallStatus.Failed)
+                {
+                    // Never fall back to direct send after the daemon accepted the pipe connection,
+                    // because non-idempotent requests may already have been sent to the server.
+                    warmResp = new ApiResponse
+                    {
+                        Error = new ApiError(ApiErrorKind.Network, callResult.Error ?? "warm daemon failed after accepting request")
+                    };
                 }
             }
 

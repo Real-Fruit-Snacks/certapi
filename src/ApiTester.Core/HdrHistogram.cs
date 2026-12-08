@@ -3,8 +3,8 @@ using System.Numerics;
 namespace ApiTester.Core;
 
 /// <summary>Fixed-memory logarithmic latency histogram (HDR-style) storing sub-millisecond
-/// timings in microseconds from 1 µs up to ~68.7 seconds (or clamped above) with ~3 significant
-/// digits of precision in ~32 KB regardless of sample count.</summary>
+/// timings in microseconds from 1 µs up to ~268.4 seconds (or clamped above) with ~3 significant
+/// digits of precision in ~152 KB regardless of sample count.</summary>
 public sealed class HdrHistogram
 {
     private const int SubBucketHalfCountMagnitude = 10;              // 1024 half-buckets → ~0.1% relative precision
@@ -63,7 +63,9 @@ public sealed class HdrHistogram
             running += c;
             if (running >= target)
             {
-                long v = ValueFromIndex(i);
+                // Report the highest equivalent value in the bucket (standard HDR conservative
+                // bound) so threshold gates (e.g. p99 < 250ms) never pass due to downward bucketing.
+                long v = HighestEquivalentValue(i);
                 if (v < _minMicros) v = _minMicros;
                 if (v > _maxMicros) v = _maxMicros;
                 return v / 1000.0;
@@ -99,6 +101,7 @@ public sealed class HdrHistogram
         }
         long peak = 0;
         foreach (var c in binCounts) if (c > peak) peak = c;
+        barWidth = Math.Clamp(barWidth, 1, 120);
         var sb = new System.Text.StringBuilder();
         double step = span <= 0 ? 0 : span / buckets;
         for (int i = 0; i < buckets; i++)
@@ -107,8 +110,8 @@ public sealed class HdrHistogram
             double hi = i == buckets - 1 ? max : min + (i + 1) * step;
             int width = peak == 0 ? 0 : (int)Math.Round((double)binCounts[i] / peak * barWidth);
             sb.AppendFormat(System.Globalization.CultureInfo.InvariantCulture,
-                "  {0,7:F1} - {1,7:F1} ms | {2,-30} ({3})\n",
-                lo, hi, new string('#', width), binCounts[i]);
+                "  {0,7:F1} - {1,7:F1} ms | {2} ({3})\n",
+                lo, hi, new string('#', width).PadRight(barWidth), binCounts[i]);
         }
         return sb.ToString().TrimEnd();
     }
@@ -127,6 +130,15 @@ public sealed class HdrHistogram
         int pow2Ceiling = 64 - leading;
         int bucket = pow2Ceiling - (SubBucketHalfCountMagnitude + 1);
         return bucket < 0 ? 0 : bucket;
+    }
+
+    private static long HighestEquivalentValue(int index)
+    {
+        int bucketIndex = (index >> SubBucketHalfCountMagnitude) - 1;
+        if (bucketIndex <= 0) return ValueFromIndex(index);
+        long lo = ValueFromIndex(index);
+        long unit = 1L << bucketIndex;
+        return Math.Min(MaxTrackableMicros, lo + unit - 1);
     }
 
     private static long ValueFromIndex(int index)

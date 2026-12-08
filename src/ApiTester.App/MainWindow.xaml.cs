@@ -54,7 +54,7 @@ public partial class MainWindow : Window
     private List<CertOption> _allOptions = new();
     private List<CertOption> _visibleOptions = new();
     private readonly Task<IReadOnlyList<CertificateInfo>> _initialCertLoad;
-    private bool _initialCertsApplied;
+    private System.Threading.Tasks.Task? _initialCertsApplyTask;
 
     private ApiResponse? _lastResponse;
     // Whatever the Pretty view currently shows (response, error, or self-test detail), so a theme
@@ -312,25 +312,34 @@ public partial class MainWindow : Window
         set { _state.CheckForUpdatesOnStart = value; SaveState(); }
     }
 
+    private System.Threading.Tasks.Task EnsureInitialCertsAppliedAsync() =>
+        _initialCertsApplyTask ??= ApplyInitialCertsCoreAsync();
+
+    private async System.Threading.Tasks.Task ApplyInitialCertsCoreAsync()
+    {
+        try
+        {
+            var certs = await _initialCertLoad;
+            // Preserve any file-loaded certificate the user added before store enumeration finished,
+            // and keep their current selection if they already changed the dropdown.
+            var fileOptions = _allOptions.Where(o => o.Cert is not null && o.Label.EndsWith("(from file)", StringComparison.Ordinal)).ToList();
+            string? currentThumb = SelectedThumbprint();
+            string? desiredThumb = currentThumb ?? ActiveRequest?.CertThumbprint ?? _state.LastCertThumbprint;
+            bool preserveStatus = _state.SecretWarnings.Count > 0 ||
+                (_state.LoadedSchemaVersion < AppState.CurrentSchemaVersion && File.Exists(AppState.DefaultPath)) ||
+                fileOptions.Count > 0;
+            ApplyLoadedCertificates(certs, desiredThumb, updateStatus: !preserveStatus, preserveFileOptions: fileOptions);
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"Could not read certificate store: {ex.Message}";
+        }
+    }
+
     protected override async void OnContentRendered(EventArgs e)
     {
         base.OnContentRendered(e);
-        if (!_initialCertsApplied)
-        {
-            _initialCertsApplied = true;
-            try
-            {
-                var certs = await _initialCertLoad;
-                string? desiredThumb = ActiveRequest?.CertThumbprint ?? _state.LastCertThumbprint;
-                bool preserveStatus = _state.SecretWarnings.Count > 0 ||
-                    (_state.LoadedSchemaVersion < AppState.CurrentSchemaVersion && File.Exists(AppState.DefaultPath));
-                ApplyLoadedCertificates(certs, desiredThumb, updateStatus: !preserveStatus);
-            }
-            catch (Exception ex)
-            {
-                StatusText.Text = $"Could not read certificate store: {ex.Message}";
-            }
-        }
+        await EnsureInitialCertsAppliedAsync();
         if (!AppUpdate.StartupCheckDue(_state, DateTime.UtcNow)) return;
         try
         {
@@ -2141,11 +2150,13 @@ public partial class MainWindow : Window
     {
         // A refresh keeps the certificate the tab names (a smart card just inserted, a file loaded
         // earlier): rebuilding the list must not fall back to "no certificate" under it.
+        _initialCertsApplyTask = System.Threading.Tasks.Task.CompletedTask;
         string? keep = _allOptions.Count > 0 ? SelectedThumbprint() : null;
         ApplyLoadedCertificates(_certService.ListClientCertificates(), keep, updateStatus: true);
     }
 
-    private void ApplyLoadedCertificates(IReadOnlyList<CertificateInfo> certs, string? selectThumbprint, bool updateStatus)
+    private void ApplyLoadedCertificates(IReadOnlyList<CertificateInfo> certs, string? selectThumbprint, bool updateStatus,
+        IReadOnlyList<CertOption>? preserveFileOptions = null)
     {
         _certs = certs;
         _allOptions = new List<CertOption> { new("— no certificate —", null, null) };
@@ -2158,6 +2169,12 @@ public partial class MainWindow : Window
                 : "";
             var eku = c.HasClientAuthEku ? "" : " (no client-auth EKU)";
             _allOptions.Add(new CertOption($"{c.Subject}  —  {c.Thumbprint}{eku}{expiry}", c.Certificate, c.Thumbprint));
+        }
+        if (preserveFileOptions is not null)
+        {
+            foreach (var fo in preserveFileOptions)
+                if (!_allOptions.Any(o => o.Thumbprint == fo.Thumbprint))
+                    _allOptions.Add(fo);
         }
         ApplyCertFilter();
         if (selectThumbprint is not null) SelectCertByThumbprint(selectThumbprint);
@@ -2668,6 +2685,10 @@ public partial class MainWindow : Window
         if (string.IsNullOrWhiteSpace(model.EffectiveUrl())) { StatusText.Text = "Enter a URL."; return; }
         SaveBaseUrl();
 
+        // Ensure initial background certificate store enumeration has finished before sending so a
+        // fast click on Send never transmits without the tab's configured client certificate.
+        await EnsureInitialCertsAppliedAsync();
+
         var cert = SelectedCert();
         var request = BuildRequest();
         // The tab this send belongs to. The user may switch tabs (or open and close them) while it
@@ -2945,21 +2966,28 @@ public partial class MainWindow : Window
 
     private int _virtualFindLine;
     private int _virtualFindCol;
+    private string? _lastVirtualFindTerm;
 
     /// <summary>Find the next occurrence of the search term — using the full-buffer virtualized
-    /// index when active, otherwise the Raw view — and scroll it into view, wrapping around.</summary>
+    /// index when active on the Pretty tab, otherwise the Raw view — and scroll it into view,
+    /// wrapping around.</summary>
     private void FindInResponse()
     {
         var term = ResponseFindBox.Text;
         if (string.IsNullOrEmpty(term)) return;
 
-        if (PrettyVirtualScroll.Visibility == Visibility.Visible && PrettyVirtual.LineIndex is { } vIndex)
+        if (ResponseTabs.SelectedIndex == 0 && PrettyVirtualScroll.Visibility == Visibility.Visible && PrettyVirtual.LineIndex is { } vIndex)
         {
+            if (!string.Equals(term, _lastVirtualFindTerm, StringComparison.OrdinalIgnoreCase))
+            {
+                _lastVirtualFindTerm = term;
+                _virtualFindLine = 0;
+                _virtualFindCol = 0;
+            }
             var hit = vIndex.FindNext(term, _virtualFindLine, _virtualFindCol);
             if (hit is null) { StatusText.Text = $"“{term}” not found in the response."; return; }
             _virtualFindLine = hit.Value.Line;
             _virtualFindCol = hit.Value.Column + term.Length;
-            ResponseTabs.SelectedIndex = 0;
             PrettyVirtual.HighlightMatch(hit.Value.Line, hit.Value.Column, term.Length);
             StatusText.Text = $"Found “{term}” at line {hit.Value.Line + 1}.";
             return;
@@ -3204,6 +3232,9 @@ public partial class MainWindow : Window
         var run = new System.Windows.Documents.Run("Waiting for response…");
         run.SetResourceReference(System.Windows.Documents.TextElement.ForegroundProperty, "Accent");
         _lastPretty = null;
+        PrettyVirtualScroll.Visibility = Visibility.Collapsed;
+        PrettyVirtual.Clear();
+        PrettyRich.Visibility = Visibility.Visible;
         PrettyRich.Document = new System.Windows.Documents.FlowDocument(new System.Windows.Documents.Paragraph(run))
         {
             FontFamily = new System.Windows.Media.FontFamily("Consolas"),

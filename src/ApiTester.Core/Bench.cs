@@ -157,6 +157,10 @@ public static class BenchHistogram
 /// actually does rather than a second implementation of it.</summary>
 public static class Bench
 {
+    /// <summary>True when the zero-allocation raw HTTP/1.1 bench worker can handle <paramref name="request"/>
+    /// with <paramref name="transport"/> without falling back to <see cref="ApiClient"/>.</summary>
+    public static bool CanUseRawEngine(ApiRequest request, TransportOptions transport) =>
+        RawHttpBenchWorker.CanHandle(request, transport);
     /// <summary>Send <paramref name="request"/> repeatedly and report the distribution of its
     /// latency. Never writes a file, never touches saved state, and never records a known-good
     /// result: a measurement is not an observation worth keeping.
@@ -228,77 +232,98 @@ public static class Bench
             }
         }
 
-        if (options.WarmUp is { } warmUp && warmUp > TimeSpan.Zero)
+        // Create per-worker raw HTTP/1.1 sockets up front when UseRawEngine is active so --warmup
+        // warms the exact sockets that the measured phase reuses.
+        RawHttpBenchWorker[]? rawWorkers = null;
+        if (useRaw)
         {
-            var warmClock = Stopwatch.StartNew();
-            var warming = new Task[concurrency];
+            rawWorkers = new RawHttpBenchWorker[concurrency];
             for (int w = 0; w < concurrency; w++)
-                warming[w] = Task.Run(async () =>
+                rawWorkers[w] = new RawHttpBenchWorker(benchRequest, certificate, transport, trustServerCertificate);
+        }
+
+        try
+        {
+            if (options.WarmUp is { } warmUp && warmUp > TimeSpan.Zero)
+            {
+                var warmClock = Stopwatch.StartNew();
+                var warming = new Task[concurrency];
+                for (int w = 0; w < concurrency; w++)
                 {
-                    using var rawWorker = useRaw ? new RawHttpBenchWorker(benchRequest, certificate, transport, trustServerCertificate) : null;
-                    while (!ct.IsCancellationRequested && warmClock.Elapsed < warmUp)
+                    int idx = w;
+                    warming[idx] = Task.Run(async () =>
                     {
-                        if (rawWorker is not null) await rawWorker.SendOnceAsync(ct);
-                        else await SendClientOnceAsync();
+                        var rawWorker = rawWorkers?[idx];
+                        while (!ct.IsCancellationRequested && warmClock.Elapsed < warmUp)
+                        {
+                            if (rawWorker is not null) await rawWorker.SendOnceAsync(ct);
+                            else await SendClientOnceAsync();
+                        }
+                    }, CancellationToken.None);
+                }
+                await Task.WhenAll(warming);
+            }
+
+            var buckets = new WorkerBucket[concurrency];
+            int claimed = 0, completed = 0;
+            double? targetRps = options.TargetRps is { } rps && rps > 0 ? rps : null;
+            long pacedSlot = 0;
+            var clock = Stopwatch.StartNew();
+            var workers = new Task[concurrency];
+            int initialCap = options.CollectSamples ? (duration is null ? Math.Max(4, (total / concurrency) + 4) : 256) : 0;
+            for (int w = 0; w < concurrency; w++)
+            {
+                int index = w;
+                buckets[index] = new WorkerBucket(options.CollectSamples ? new List<BenchSample>(initialCap) : null);
+                workers[index] = Task.Run(async () =>
+                {
+                    var bucket = buckets[index];
+                    var rawWorker = rawWorkers?[index];
+                    while (!ct.IsCancellationRequested)
+                    {
+                        if (duration is { } deadline) { if (clock.Elapsed >= deadline) return; }
+                        else if (Interlocked.Increment(ref claimed) > total) return;
+
+                        if (targetRps is { } rate)
+                        {
+                            long slot = Interlocked.Increment(ref pacedSlot) - 1;
+                            var scheduled = TimeSpan.FromSeconds(slot / rate);
+                            var wait = scheduled - clock.Elapsed;
+                            if (wait > TimeSpan.Zero)
+                            {
+                                if (duration is { } d2 && scheduled >= d2) return;
+                                try { await Task.Delay(wait, ct); }
+                                catch (OperationCanceledException) { return; }
+                            }
+                        }
+
+                        Sample? sample;
+                        if (rawWorker is not null)
+                        {
+                            var r = await rawWorker.SendOnceAsync(ct);
+                            sample = r is null ? null : new Sample(r.Value.Ms, r.Value.Status, r.Value.ErrorKind, r.Value.Ok, r.Value.Closed);
+                        }
+                        else
+                        {
+                            sample = await SendClientOnceAsync();
+                        }
+                        if (sample is null) return;
+                        bucket.Record(sample.Value);
+                        int done = Interlocked.Increment(ref completed);
+                        Report(progress, done, total, clock.Elapsed);
                     }
                 }, CancellationToken.None);
-            await Task.WhenAll(warming);
-        }
+            }
+            await Task.WhenAll(workers);
+            clock.Stop();
 
-        var buckets = new WorkerBucket[concurrency];
-        int claimed = 0, completed = 0;
-        double? targetRps = options.TargetRps is { } rps && rps > 0 ? rps : null;
-        long pacedSlot = 0;
-        var clock = Stopwatch.StartNew();
-        var workers = new Task[concurrency];
-        int initialCap = options.CollectSamples ? (duration is null ? Math.Max(4, (total / concurrency) + 4) : 256) : 0;
-        for (int w = 0; w < concurrency; w++)
+            return Summarize(buckets, clock.Elapsed, options.CollectSamples);
+        }
+        finally
         {
-            int index = w;
-            buckets[index] = new WorkerBucket(options.CollectSamples ? new List<BenchSample>(initialCap) : null);
-            workers[index] = Task.Run(async () =>
-            {
-                var bucket = buckets[index];
-                using var rawWorker = useRaw ? new RawHttpBenchWorker(benchRequest, certificate, transport, trustServerCertificate) : null;
-                while (!ct.IsCancellationRequested)
-                {
-                    if (duration is { } deadline) { if (clock.Elapsed >= deadline) return; }
-                    else if (Interlocked.Increment(ref claimed) > total) return;
-
-                    if (targetRps is { } rate)
-                    {
-                        long slot = Interlocked.Increment(ref pacedSlot) - 1;
-                        var scheduled = TimeSpan.FromSeconds(slot / rate);
-                        var wait = scheduled - clock.Elapsed;
-                        if (wait > TimeSpan.Zero)
-                        {
-                            if (duration is { } d2 && scheduled >= d2) return;
-                            try { await Task.Delay(wait, ct); }
-                            catch (OperationCanceledException) { return; }
-                        }
-                    }
-
-                    Sample? sample;
-                    if (rawWorker is not null)
-                    {
-                        var r = await rawWorker.SendOnceAsync(ct);
-                        sample = r is null ? null : new Sample(r.Value.Ms, r.Value.Status, r.Value.ErrorKind, r.Value.Ok, r.Value.Closed);
-                    }
-                    else
-                    {
-                        sample = await SendClientOnceAsync();
-                    }
-                    if (sample is null) return;
-                    bucket.Record(sample.Value);
-                    int done = Interlocked.Increment(ref completed);
-                    Report(progress, done, total, clock.Elapsed);
-                }
-            }, CancellationToken.None);
+            if (rawWorkers is not null)
+                foreach (var rw in rawWorkers) rw?.Dispose();
         }
-        await Task.WhenAll(workers);
-        clock.Stop();
-
-        return Summarize(buckets, clock.Elapsed, options.CollectSamples);
     }
 
     private readonly record struct Sample(double Ms, int? Status, string? ErrorKind, bool Succeeded, bool Closed);

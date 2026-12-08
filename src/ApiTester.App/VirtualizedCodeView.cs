@@ -1,5 +1,6 @@
 using System;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -10,14 +11,13 @@ using ApiTester.Core;
 namespace ApiTester.App;
 
 /// <summary>Virtualized viewport renderer backed by <see cref="Utf8LineIndex"/> that draws only
-/// the visible lines via <see cref="DrawingContext"/> with per-line JSON/XML syntax highlighting,
-/// keeping multi-megabyte responses smooth at 120 FPS with minimal RAM.</summary>
+/// the visible lines via <see cref="DrawingContext"/> with per-line JSON syntax highlighting,
+/// keeping multi-megabyte responses smooth with minimal RAM.</summary>
 public sealed class VirtualizedCodeView : FrameworkElement, IScrollInfo
 {
     private static readonly Typeface Mono = new(new FontFamily("Consolas"), FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
     private const double FontSizePx = 12.5;
     private const double LineHeight = 18.0;
-    private const double CharWidth = 7.2;
     private const double GutterWidth = 54.0;
     private const double PadX = 8.0;
 
@@ -28,13 +28,14 @@ public sealed class VirtualizedCodeView : FrameworkElement, IScrollInfo
     private int _highlightLen;
     private double _verticalOffset;
     private double _horizontalOffset;
+    private double _charWidth = 6.875;
     private Size _viewport;
 
     public bool CanHorizontallyScroll { get; set; } = true;
     public bool CanVerticallyScroll { get; set; } = true;
     public ScrollViewer? ScrollOwner { get; set; }
 
-    public double ExtentWidth => (_index?.MaxLineChars ?? 0) * CharWidth + GutterWidth + PadX * 2;
+    public double ExtentWidth => (_index?.MaxLineChars ?? 0) * _charWidth + GutterWidth + PadX * 2;
     public double ExtentHeight => Math.Max(1, _index?.LineCount ?? 0) * LineHeight + 12;
     public double ViewportWidth => _viewport.Width;
     public double ViewportHeight => _viewport.Height;
@@ -66,6 +67,8 @@ public sealed class VirtualizedCodeView : FrameworkElement, IScrollInfo
     {
         _index = null;
         _highlightLine = -1;
+        _highlightCol = -1;
+        _highlightLen = 0;
         _verticalOffset = 0;
         _horizontalOffset = 0;
         ScrollOwner?.InvalidateScrollInfo();
@@ -81,6 +84,15 @@ public sealed class VirtualizedCodeView : FrameworkElement, IScrollInfo
         _highlightLen = length;
         double targetY = Math.Max(0, line * LineHeight - _viewport.Height * 0.35);
         SetVerticalOffset(targetY);
+
+        double codeViewportW = Math.Max(0, _viewport.Width - GutterWidth - PadX * 2);
+        double matchStartX = col * _charWidth;
+        double matchEndX = (col + Math.Max(1, length)) * _charWidth;
+        if (codeViewportW > 0 && (matchStartX < _horizontalOffset || matchEndX > _horizontalOffset + codeViewportW))
+        {
+            double targetX = Math.Max(0, matchStartX - codeViewportW * 0.25);
+            SetHorizontalOffset(targetX);
+        }
         InvalidateVisual();
     }
 
@@ -97,6 +109,16 @@ public sealed class VirtualizedCodeView : FrameworkElement, IScrollInfo
             ScrollOwner?.InvalidateScrollInfo();
         }
         return finalSize;
+    }
+
+    private double MeasureCharWidth(double dpi)
+    {
+        var ft = new FormattedText("MMMMMMMMMM", CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
+            Mono, FontSizePx, Brushes.Black, dpi);
+        double measured = ft.WidthIncludingTrailingWhitespace / 10.0;
+        if (measured > 1.0 && Math.Abs(measured - _charWidth) > 0.01)
+            _charWidth = measured;
+        return _charWidth;
     }
 
     protected override void OnRender(DrawingContext dc)
@@ -116,35 +138,69 @@ public sealed class VirtualizedCodeView : FrameworkElement, IScrollInfo
         if (_index is null || _index.LineCount == 0) return;
 
         double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+        double cw = MeasureCharWidth(dpi);
         int firstLine = Math.Max(0, (int)(_verticalOffset / LineHeight));
         int visibleLines = (int)Math.Ceiling(ActualHeight / LineHeight) + 2;
         int lastLine = Math.Min(_index.LineCount - 1, firstLine + visibleLines);
 
+        // First draw line numbers in the unclipped gutter.
         for (int line = firstLine; line <= lastLine; line++)
         {
             double y = line * LineHeight - _verticalOffset + 4;
             var lineNo = new FormattedText((line + 1).ToString(CultureInfo.InvariantCulture),
                 CultureInfo.InvariantCulture, FlowDirection.LeftToRight, Mono, 11.0, gutterFg, dpi);
             dc.DrawText(lineNo, new Point(Math.Max(4, GutterWidth - lineNo.Width - 8), y + 1));
+        }
 
-            string text = _index.GetLine(line, maxChars: 2048);
-            if (text.Length == 0) continue;
+        // Clip code text and match highlights strictly to the code pane so horizontal scrolling
+        // never paints over the line-number gutter.
+        double codeWidth = Math.Max(0, ActualWidth - GutterWidth);
+        if (codeWidth <= 0) return;
+        dc.PushClip(new RectangleGeometry(new Rect(GutterWidth, 0, codeWidth, ActualHeight)));
+        try
+        {
+            int visibleCols = Math.Max(64, (int)Math.Ceiling(codeWidth / cw) + 16);
+            int firstCol = Math.Max(0, (int)Math.Floor((_horizontalOffset - PadX) / cw) - 8);
 
-            if (line == _highlightLine && _highlightCol >= 0 && _highlightLen > 0)
+            for (int line = firstLine; line <= lastLine; line++)
             {
-                double hx = GutterWidth + PadX + _highlightCol * CharWidth - _horizontalOffset;
-                dc.DrawRectangle(matchBrush, null, new Rect(hx, y, Math.Max(CharWidth, _highlightLen * CharWidth), LineHeight));
-            }
+                double y = line * LineHeight - _verticalOffset + 4;
+                string fullLine = _index.GetFullLine(line);
+                if (fullLine.Length == 0) continue;
 
-            double x = GutterWidth + PadX - _horizontalOffset;
-            if (_kind == BodyKind.Json)
-                DrawJsonLine(dc, text, x, y, dpi, light);
-            else
-            {
-                var def = light ? LightDefault : DarkDefault;
-                var ft = new FormattedText(text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, Mono, FontSizePx, def, dpi);
-                dc.DrawText(ft, new Point(x, y));
+                if (line == _highlightLine && _highlightCol >= 0 && _highlightLen > 0)
+                {
+                    double hx = GutterWidth + PadX + _highlightCol * cw - _horizontalOffset;
+                    dc.DrawRectangle(matchBrush, null, new Rect(hx, y, Math.Max(cw, _highlightLen * cw), LineHeight));
+                }
+
+                // Slice to the visible horizontal window so very long single-line JSON payloads stay
+                // fast while remaining fully readable when scrolled horizontally.
+                int sliceStart = Math.Min(firstCol, fullLine.Length);
+                if (sliceStart > 0 && sliceStart < fullLine.Length && char.IsLowSurrogate(fullLine[sliceStart]))
+                    sliceStart--;
+                int sliceLen = Math.Min(visibleCols + 16, fullLine.Length - sliceStart);
+                if (sliceLen <= 0) continue;
+                if (sliceStart + sliceLen < fullLine.Length && char.IsHighSurrogate(fullLine[sliceStart + sliceLen - 1]))
+                    sliceLen++;
+                string text = sliceStart == 0 && sliceLen == fullLine.Length
+                    ? fullLine
+                    : fullLine.Substring(sliceStart, sliceLen);
+
+                double x = GutterWidth + PadX + sliceStart * cw - _horizontalOffset;
+                if (_kind == BodyKind.Json)
+                    DrawJsonLine(dc, text, x, y, dpi, light);
+                else
+                {
+                    var def = light ? LightDefault : DarkDefault;
+                    var ft = new FormattedText(text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, Mono, FontSizePx, def, dpi);
+                    dc.DrawText(ft, new Point(x, y));
+                }
             }
+        }
+        finally
+        {
+            dc.Pop();
         }
     }
 
@@ -237,7 +293,15 @@ public sealed class VirtualizedCodeView : FrameworkElement, IScrollInfo
         base.OnKeyDown(e);
         if (e.Key == Key.C && (Keyboard.Modifiers & ModifierKeys.Control) != 0 && _index is not null)
         {
-            Clipboard.SetText(_index.GetRange(0, Math.Min(_index.LineCount - 1, 50_000)));
+            try
+            {
+                // Copy the highlighted line when a search match is active, otherwise copy the buffer (up to 50k lines).
+                string payload = _highlightLine >= 0 && _highlightLine < _index.LineCount
+                    ? _index.GetFullLine(_highlightLine)
+                    : _index.GetRange(0, Math.Min(_index.LineCount - 1, 50_000));
+                Clipboard.SetText(payload);
+            }
+            catch (ExternalException) { /* clipboard temporarily locked by another process */ }
             e.Handled = true;
         }
         else if (e.Key == Key.PageDown) { PageDown(); e.Handled = true; }
@@ -254,16 +318,16 @@ public sealed class VirtualizedCodeView : FrameworkElement, IScrollInfo
 
     public void LineUp() => SetVerticalOffset(_verticalOffset - LineHeight);
     public void LineDown() => SetVerticalOffset(_verticalOffset + LineHeight);
-    public void LineLeft() => SetHorizontalOffset(_horizontalOffset - CharWidth * 4);
-    public void LineRight() => SetHorizontalOffset(_horizontalOffset + CharWidth * 4);
+    public void LineLeft() => SetHorizontalOffset(_horizontalOffset - _charWidth * 4);
+    public void LineRight() => SetHorizontalOffset(_horizontalOffset + _charWidth * 4);
     public void PageUp() => SetVerticalOffset(_verticalOffset - Math.Max(LineHeight, ViewportHeight - LineHeight));
     public void PageDown() => SetVerticalOffset(_verticalOffset + Math.Max(LineHeight, ViewportHeight - LineHeight));
-    public void PageLeft() => SetHorizontalOffset(_horizontalOffset - Math.Max(CharWidth, ViewportWidth * 0.8));
-    public void PageRight() => SetHorizontalOffset(_horizontalOffset + Math.Max(CharWidth, ViewportWidth * 0.8));
+    public void PageLeft() => SetHorizontalOffset(_horizontalOffset - Math.Max(_charWidth, ViewportWidth * 0.8));
+    public void PageRight() => SetHorizontalOffset(_horizontalOffset + Math.Max(_charWidth, ViewportWidth * 0.8));
     public void MouseWheelUp() => SetVerticalOffset(_verticalOffset - LineHeight * 3);
     public void MouseWheelDown() => SetVerticalOffset(_verticalOffset + LineHeight * 3);
-    public void MouseWheelLeft() => SetHorizontalOffset(_horizontalOffset - CharWidth * 6);
-    public void MouseWheelRight() => SetHorizontalOffset(_horizontalOffset + CharWidth * 6);
+    public void MouseWheelLeft() => SetHorizontalOffset(_horizontalOffset - _charWidth * 6);
+    public void MouseWheelRight() => SetHorizontalOffset(_horizontalOffset + _charWidth * 6);
 
     public void SetHorizontalOffset(double offset)
     {

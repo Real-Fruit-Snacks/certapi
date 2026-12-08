@@ -443,4 +443,680 @@ public class MoonshotPhaseOneTwoTests
         using var doc = JsonDocument.Parse(r.Out);
         Assert.True(doc.RootElement.GetProperty("passed").GetBoolean());
     }
+
+    // ---- Regression Tests: PooledPipeRelay & ApiClient Streaming ----
+
+    private sealed class FaultingReadStream(int bytesBeforeFail) : Stream
+    {
+        private int _sent;
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (_sent >= bytesBeforeFail) throw new IOException("simulated read drop");
+            int n = Math.Min(buffer.Length, bytesBeforeFail - _sent);
+            buffer[..n].Span.Fill((byte)'x');
+            _sent += n;
+            return ValueTask.FromResult(n);
+        }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    private sealed class BlockingReadStream : Stream
+    {
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default)
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            return 0;
+        }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    private sealed class FaultingWriteStream : Stream
+    {
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new IOException("disk full");
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken ct = default)
+            => ValueTask.FromException(new IOException("disk full"));
+    }
+
+    [Fact]
+    public async Task PooledPipeRelay_propagates_read_write_cancellation_and_caps_bytes()
+    {
+        using var dst1 = new MemoryStream();
+        await Assert.ThrowsAsync<IOException>(() =>
+            PooledPipeRelay.CopyAsync(new FaultingReadStream(8192), dst1));
+
+        using var src2 = new MemoryStream(new byte[4096]);
+        await Assert.ThrowsAsync<IOException>(() =>
+            PooledPipeRelay.CopyAsync(src2, new FaultingWriteStream()));
+
+        // A failing destination must cancel a blocked source instead of hanging.
+        using var combinedSrc = new MemoryStream(new byte[1024]);
+        using var slowTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await Assert.ThrowsAsync<IOException>(() =>
+            PooledPipeRelay.CopyAsync(combinedSrc, new FaultingWriteStream(), slowTimeout.Token));
+
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            PooledPipeRelay.CopyAsync(new BlockingReadStream(), new MemoryStream(), cancelled.Token));
+
+        byte[] payload = Encoding.UTF8.GetBytes("0123456789ABCDEF");
+        using var capDst = new MemoryStream();
+        var (copied, truncated) = await PooledPipeRelay.CopyCappedAsync(new MemoryStream(payload), capDst, maxBytes: 10);
+        Assert.Equal(10, copied);
+        Assert.True(truncated);
+        Assert.Equal("0123456789", Encoding.UTF8.GetString(capDst.ToArray()));
+    }
+
+    [Fact]
+    public async Task ApiClient_streaming_handles_tcp_reset_max_bytes_timeout_and_retries()
+    {
+        // 1. Mid-body TCP RST must report a Network/ConnectionReset error, not 200 OK.
+        using var rstListener = new TcpListener(IPAddress.Loopback, 0);
+        rstListener.Start();
+        int rstPort = ((IPEndPoint)rstListener.LocalEndpoint).Port;
+        var rstTask = Task.Run(async () =>
+        {
+            using var tcp = await rstListener.AcceptTcpClientAsync();
+            tcp.LingerState = new LingerOption(true, 0);
+            using var s = tcp.GetStream();
+            byte[] reqBuf = new byte[4096];
+            _ = await s.ReadAsync(reqBuf);
+            byte[] head = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n");
+            await s.WriteAsync(head);
+            await s.WriteAsync(new byte[4096]);
+            await s.FlushAsync();
+            tcp.Close();
+        });
+        try
+        {
+            using var client = new ApiClient();
+            using var sink = new MemoryStream();
+            var resp = await client.SendAsync(new ApiRequest
+            {
+                Method = HttpMethod.Get,
+                Url = $"http://127.0.0.1:{rstPort}/trunc",
+                ResponseStreamSink = sink
+            }, null, new TransportOptions { Retries = 0, FollowRedirects = false });
+            Assert.NotNull(resp.Error);
+            Assert.True(resp.Error!.Kind is ApiErrorKind.Network or ApiErrorKind.ConnectionReset);
+        }
+        finally
+        {
+            rstListener.Stop();
+            await rstTask;
+        }
+
+        // 2. MaxResponseBytes caps streamed output and sets BodyTruncated, and Retries do not
+        //    pollute ResponseStreamSink with attempt 1's 503 error body.
+        using var retryListener = new TcpListener(IPAddress.Loopback, 0);
+        retryListener.Start();
+        int retryPort = ((IPEndPoint)retryListener.LocalEndpoint).Port;
+        int attemptNum = 0;
+        using var retryCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var retryTask = Task.Run(async () =>
+        {
+            try
+            {
+                while (!retryCts.IsCancellationRequested)
+                {
+                    using var tcp = await retryListener.AcceptTcpClientAsync(retryCts.Token);
+                    using var s = tcp.GetStream();
+                    byte[] reqBuf = new byte[4096];
+                    if (await s.ReadAsync(reqBuf, retryCts.Token) <= 0) continue;
+                    int n = Interlocked.Increment(ref attemptNum);
+                    string body = n == 1 ? "ERR" : "GOOD_PAYLOAD_12345";
+                    string status = n == 1 ? "503 Service Unavailable" : "200 OK";
+                    byte[] bytes = Encoding.ASCII.GetBytes(
+                        $"HTTP/1.1 {status}\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n{body}");
+                    await s.WriteAsync(bytes, retryCts.Token);
+                    await s.FlushAsync(retryCts.Token);
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
+        });
+        try
+        {
+            using var client = new ApiClient();
+            using var sink = new MemoryStream();
+            var resp = await client.SendAsync(new ApiRequest
+            {
+                Method = HttpMethod.Get,
+                Url = $"http://127.0.0.1:{retryPort}/retry-stream",
+                ResponseStreamSink = sink
+            }, null, new TransportOptions { Retries = 1, RetryDelay = TimeSpan.FromMilliseconds(10), MaxResponseBytes = 4, FollowRedirects = false });
+            Assert.Null(resp.Error);
+            Assert.Equal(200, resp.StatusCode);
+            Assert.True(resp.BodyTruncated);
+            Assert.Equal(4, resp.StreamedBytes);
+            Assert.Equal("GOOD", Encoding.UTF8.GetString(sink.ToArray()));
+        }
+        finally
+        {
+            retryCts.Cancel();
+            retryListener.Stop();
+            await retryTask;
+        }
+    }
+
+    // ---- Regression Tests: RawHttpBenchWorker & HdrHistogram ----
+
+    [Fact]
+    public void RawHttpBenchWorker_rejects_crlf_header_injection_and_double_dispose()
+    {
+        var malicious = new ApiRequest
+        {
+            Method = HttpMethod.Get,
+            Url = "http://127.0.0.1:9/test",
+            Headers = new[] { new KeyValuePair<string, string>("X-A", "1\r\nX-Injected: yes") }
+        };
+        var transport = new TransportOptions { FollowRedirects = false, Retries = 0 };
+        Assert.False(RawHttpBenchWorker.CanHandle(malicious, transport));
+        Assert.Throws<ArgumentException>(() => new RawHttpBenchWorker(malicious, null, transport, null));
+
+        var valid = new ApiRequest { Method = HttpMethod.Get, Url = "http://127.0.0.1:9/ok" };
+        var worker = new RawHttpBenchWorker(valid, null, transport, null);
+        worker.Dispose();
+        worker.Dispose(); // idempotent, must not double-return rented buffer
+    }
+
+    [Fact]
+    public async Task RawHttpBenchWorker_skips_1xx_enforces_timeout_handles_http10_and_reuses_warmup_sockets()
+    {
+        // 1. 103 Early Hints followed by 200 OK, then 201 Created on the same keep-alive socket.
+        using var l1 = new TcpListener(IPAddress.Loopback, 0);
+        l1.Start();
+        int p1 = ((IPEndPoint)l1.LocalEndpoint).Port;
+        int socketsAccepted = 0;
+        var t1 = Task.Run(async () =>
+        {
+            using var tcp = await l1.AcceptTcpClientAsync();
+            Interlocked.Increment(ref socketsAccepted);
+            using var s = tcp.GetStream();
+            byte[] buf = new byte[4096];
+            _ = await s.ReadAsync(buf);
+            await s.WriteAsync(Encoding.ASCII.GetBytes(
+                "HTTP/1.1 103 Early Hints\r\nLink: </a.css>; rel=preload\r\n\r\n" +
+                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"));
+            await s.FlushAsync();
+            _ = await s.ReadAsync(buf);
+            await s.WriteAsync(Encoding.ASCII.GetBytes(
+                "HTTP/1.1 201 Created\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"));
+            await s.FlushAsync();
+        });
+        try
+        {
+            var req = new ApiRequest { Method = HttpMethod.Get, Url = $"http://127.0.0.1:{p1}/early" };
+            var res = await Bench.RunAsync(req, null, new TransportOptions { FollowRedirects = false, Retries = 0 },
+                new BenchOptions(Count: 2, Concurrency: 1, UseRawEngine: true), null, CancellationToken.None);
+            Assert.Equal(2, res.Succeeded);
+            Assert.Equal(0, res.Failed);
+            Assert.Equal(1, res.StatusCounts[200]);
+            Assert.Equal(1, res.StatusCounts[201]);
+            Assert.False(res.StatusCounts.ContainsKey(103));
+            Assert.Equal(1, socketsAccepted);
+        }
+        finally
+        {
+            l1.Stop();
+            await t1;
+        }
+
+        // 2. Per-request Timeout against a silent server returns Timeout quickly.
+        using var l2 = new TcpListener(IPAddress.Loopback, 0);
+        l2.Start();
+        int p2 = ((IPEndPoint)l2.LocalEndpoint).Port;
+        using var silentCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var t2 = Task.Run(async () =>
+        {
+            try
+            {
+                using var tcp = await l2.AcceptTcpClientAsync(silentCts.Token);
+                await Task.Delay(Timeout.InfiniteTimeSpan, silentCts.Token);
+            }
+            catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
+        });
+        try
+        {
+            var req = new ApiRequest
+            {
+                Method = HttpMethod.Get,
+                Url = $"http://127.0.0.1:{p2}/hang",
+                Timeout = TimeSpan.FromMilliseconds(250)
+            };
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var res = await Bench.RunAsync(req, null, new TransportOptions { FollowRedirects = false, Retries = 0 },
+                new BenchOptions(Count: 1, Concurrency: 1, UseRawEngine: true), null, CancellationToken.None);
+            sw.Stop();
+            Assert.True(sw.Elapsed < TimeSpan.FromSeconds(3));
+            Assert.Equal(1, res.Failed);
+            Assert.True(res.ErrorCounts.ContainsKey("Timeout"));
+        }
+        finally
+        {
+            silentCts.Cancel();
+            l2.Stop();
+            await t2;
+        }
+
+        // 3. Warm-up reuses the exact same raw socket(s) into the measured phase.
+        using var l3 = new TcpListener(IPAddress.Loopback, 0);
+        l3.Start();
+        int p3 = ((IPEndPoint)l3.LocalEndpoint).Port;
+        int warmSockets = 0;
+        using var warmCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var t3 = Task.Run(async () =>
+        {
+            try
+            {
+                while (!warmCts.IsCancellationRequested)
+                {
+                    var tcp = await l3.AcceptTcpClientAsync(warmCts.Token);
+                    Interlocked.Increment(ref warmSockets);
+                    _ = Task.Run(async () =>
+                    {
+                        using (tcp)
+                        using (var s = tcp.GetStream())
+                        {
+                            byte[] buf = new byte[4096];
+                            byte[] ok = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+                            while (!warmCts.IsCancellationRequested)
+                            {
+                                int n = await s.ReadAsync(buf, warmCts.Token);
+                                if (n <= 0) break;
+                                await s.WriteAsync(ok, warmCts.Token);
+                            }
+                        }
+                    });
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
+        });
+        try
+        {
+            var req = new ApiRequest { Method = HttpMethod.Get, Url = $"http://127.0.0.1:{p3}/warm" };
+            var res = await Bench.RunAsync(req, null, new TransportOptions { FollowRedirects = false, Retries = 0 },
+                new BenchOptions(Count: 10, Concurrency: 2, WarmUp: TimeSpan.FromMilliseconds(80), UseRawEngine: true),
+                null, CancellationToken.None);
+            Assert.Equal(10, res.Succeeded);
+            Assert.True(warmSockets <= 2, $"Expected warm-up sockets to be reused (<= 2), got {warmSockets}");
+        }
+        finally
+        {
+            warmCts.Cancel();
+            l3.Stop();
+            await t3;
+        }
+    }
+
+    [Fact]
+    public async Task RawHttpBenchWorker_supports_ca_issuer_pin_and_bench_pool_fallback()
+    {
+        using var ca = SelfSignedCertificateFactory.CreateCertificateAuthority("RawIssuerCA");
+        using var serverCert = SelfSignedCertificateFactory.CreateSignedCertificate("localhost", ca, true, false, new[] { "localhost" });
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var ctx = System.Net.Security.SslStreamCertificateContext.Create(serverCert, new X509Certificate2Collection { ca });
+        var serverTask = Task.Run(async () =>
+        {
+            try
+            {
+                while (!cts.IsCancellationRequested)
+                {
+                    using var tcp = await listener.AcceptTcpClientAsync(cts.Token);
+                    using var ssl = new System.Net.Security.SslStream(tcp.GetStream(), false);
+                    await ssl.AuthenticateAsServerAsync(new System.Net.Security.SslServerAuthenticationOptions
+                    {
+                        ServerCertificateContext = ctx
+                    }, cts.Token);
+                    byte[] buf = new byte[4096];
+                    byte[] ok = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+                    while (!cts.IsCancellationRequested)
+                    {
+                        int n = await ssl.ReadAsync(buf, cts.Token);
+                        if (n <= 0) break;
+                        await ssl.WriteAsync(ok, cts.Token);
+                    }
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
+        });
+
+        try
+        {
+            var state = new AppState();
+            TrustService.Trust(state, "localhost", ca.Thumbprint!, ca.Subject, PinKind.Issuer);
+            var req = new ApiRequest { Method = HttpMethod.Get, Url = $"https://localhost:{port}/" };
+            var res = await Bench.RunAsync(req, null,
+                new TransportOptions { IgnoreServerCertificateErrors = false, FollowRedirects = false, Retries = 0 },
+                new BenchOptions(Count: 4, Concurrency: 1, UseRawEngine: true),
+                null, CancellationToken.None,
+                trustServerCertificate: c => c is not null && TrustService.IsTrustedHere(state, "localhost", c));
+            Assert.Equal(4, res.Succeeded);
+            Assert.Equal(0, res.Failed);
+        }
+        finally
+        {
+            cts.Cancel();
+            listener.Stop();
+            await serverTask;
+        }
+
+        // --raw-engine + --pool must fall back so ConnectionInspector reports real pooled connections.
+        await using var mock = MockServer.Start(port: 0, tls: MockTlsMode.Http);
+        var services = new CliServices { LiveStatePath = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName() + ".json") };
+        var cli = RunCli(services, "bench", mock.BaseUrl + "/pool-check", "-n", "6", "-c", "1", "--raw-engine", "--pool", "--json");
+        Assert.Equal(ExitCodes.Ok, cli.Code);
+        using var doc = JsonDocument.Parse(cli.Out);
+        Assert.True(doc.RootElement.GetProperty("connections").GetArrayLength() >= 1);
+    }
+
+    [Fact]
+    public void HdrHistogram_uses_conservative_upper_bound_and_respects_bar_width()
+    {
+        var h = new HdrHistogram();
+        for (int i = 0; i < 100; i++) h.RecordMs(250.1);
+        Assert.True(h.PercentileMs(99) >= 250.1, $"Expected conservative p99 >= 250.1 ms, got {h.PercentileMs(99)}");
+
+        string ascii = h.FormatAscii(buckets: 3, barWidth: 12);
+        Assert.Contains("| ############ (100)", ascii);
+    }
+
+    // ---- Regression Tests: WarmDaemon Security, Non-Duplication & Redirects ----
+
+    [Fact]
+    public async Task WarmDaemon_preserves_tls_min_prevents_double_post_enforces_first_instance_and_fast_probe()
+    {
+        // 1. Fast non-existent pipe probe returns false in well under 50 ms (no 300ms spin).
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        bool exists = WarmDaemonClient.PipeExists("certapi-definitely-absent-" + Guid.NewGuid().ToString("N"));
+        sw.Stop();
+        Assert.False(exists);
+        Assert.True(sw.ElapsedMilliseconds < 100, $"Expected fast pipe check (<100ms), took {sw.ElapsedMilliseconds}ms");
+
+        // 2. Duplicate Start() on same pipe name throws immediately (FirstPipeInstance).
+        string pipeName = "certapi-test-sec-" + Guid.NewGuid().ToString("N")[..10];
+        await using var daemon = new WarmDaemonServer(pipeName, TimeSpan.FromMinutes(2));
+        daemon.Start();
+        await using var dup = new WarmDaemonServer(pipeName, TimeSpan.FromMinutes(2));
+        Assert.ThrowsAny<Exception>(() => dup.Start());
+
+        // 3. Negative certificate lookup must NOT be cached in CachedCertificates.
+        var miss = await WarmDaemonClient.CallDetailedAsync(new WarmDaemonRequest
+        {
+            Op = "send", Method = "GET", Url = "http://127.0.0.1:9/", CertThumbprint = "0000000000000000000000000000000000000000"
+        }, pipeName);
+        Assert.Equal(WarmDaemonCallStatus.Ok, miss.Status);
+        Assert.False(miss.Response!.Ok);
+        var ping = await WarmDaemonClient.CallAsync(new WarmDaemonRequest { Op = "ping" }, pipeName);
+        Assert.NotNull(ping);
+        Assert.Equal(0, ping!.CachedCertificates);
+
+        // 4. --tls-min 1.3 is enforced through --warm (not silently downgraded to TLS 1.2).
+        using var ca = SelfSignedCertificateFactory.CreateCertificateAuthority("WarmTls12CA");
+        using var srvCert = SelfSignedCertificateFactory.CreateSignedCertificate("localhost", ca, true, false, new[] { "localhost" });
+        using var tls12Listener = new TcpListener(IPAddress.Loopback, 0);
+        tls12Listener.Start();
+        int tls12Port = ((IPEndPoint)tls12Listener.LocalEndpoint).Port;
+        using var tlsCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var tlsTask = Task.Run(async () =>
+        {
+            try
+            {
+                while (!tlsCts.IsCancellationRequested)
+                {
+                    using var tcp = await tls12Listener.AcceptTcpClientAsync(tlsCts.Token);
+                    using var ssl = new System.Net.Security.SslStream(tcp.GetStream(), false);
+                    try
+                    {
+                        await ssl.AuthenticateAsServerAsync(new System.Net.Security.SslServerAuthenticationOptions
+                        {
+                            ServerCertificate = srvCert,
+                            EnabledSslProtocols = System.Security.Authentication.SslProtocols.Tls12
+                        }, tlsCts.Token);
+                        byte[] buf = new byte[1024];
+                        _ = await ssl.ReadAsync(buf, tlsCts.Token);
+                        await ssl.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"), tlsCts.Token);
+                    }
+                    catch { }
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
+        });
+        try
+        {
+            var services = new CliServices { LiveStatePath = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName() + ".json") };
+            var r = RunCli(services, "send", $"https://localhost:{tls12Port}/", "--insecure", "--tls-min", "1.3", "--warm", "--warm-pipe", pipeName);
+            Assert.NotEqual(ExitCodes.Ok, r.Code);
+        }
+        finally
+        {
+            tlsCts.Cancel();
+            tls12Listener.Stop();
+            await tlsTask;
+        }
+
+        // 5. Post-connect pipe drop must NEVER replay a non-idempotent POST via direct fallback.
+        int postHits = 0;
+        await using var mock = MockServer.Start(port: 0, tls: MockTlsMode.Http, onRequest: log =>
+        {
+            if (log.Method == "POST") Interlocked.Increment(ref postHits);
+        });
+        string dropPipe = "certapi-test-drop-" + Guid.NewGuid().ToString("N")[..10];
+        var dropServerTask = Task.Run(async () =>
+        {
+            using var pipe = new System.IO.Pipes.NamedPipeServerStream(dropPipe, System.IO.Pipes.PipeDirection.InOut, 1,
+                System.IO.Pipes.PipeTransmissionMode.Byte, System.IO.Pipes.PipeOptions.Asynchronous | System.IO.Pipes.PipeOptions.CurrentUserOnly);
+            await pipe.WaitForConnectionAsync();
+            var req = await WarmDaemonClient.ReadFrameAsync(pipe, WarmDaemonJsonContext.Default.WarmDaemonRequest, CancellationToken.None);
+            using var http = new HttpClient();
+            _ = await http.PostAsync(req!.Url, new StringContent("{}"));
+            // Drop the pipe WITHOUT sending a response frame.
+        });
+        await Task.Delay(50);
+        var postServices = new CliServices { LiveStatePath = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName() + ".json") };
+        var postRes = RunCli(postServices, "send", mock.BaseUrl + "/charge", "-X", "POST", "-d", "{}", "--warm", "--warm-pipe", dropPipe);
+        await dropServerTask;
+        Assert.NotEqual(ExitCodes.Ok, postRes.Code);
+        Assert.Equal(1, postHits);
+
+        // 6. Pinned server cert (`certapi trust`) and `--cert-file` still succeed with `--warm`.
+        using var pinCa = SelfSignedCertificateFactory.CreateCertificateAuthority("WarmPinCA");
+        using var pinSrv = SelfSignedCertificateFactory.CreateSignedCertificate("localhost", pinCa, true, false, new[] { "localhost" });
+        using var pinClient = SelfSignedCertificateFactory.CreateSignedCertificate("WarmPinClient", pinCa, false, true);
+        await using var pinServer = await LoopbackMtlsServer.StartAsync(pinSrv, pinClient.Thumbprint!);
+        string pfxPath = Path.Combine(Path.GetTempPath(), "certapi-warm-pfx-" + Guid.NewGuid().ToString("N")[..8] + ".pfx");
+        string pinStatePath = Path.Combine(Path.GetTempPath(), "certapi-warm-state-" + Guid.NewGuid().ToString("N")[..8] + ".json");
+        try
+        {
+            await File.WriteAllBytesAsync(pfxPath, pinClient.Export(X509ContentType.Pfx, "pw"));
+            var pinState = new AppState();
+            TrustService.Trust(pinState, "127.0.0.1", pinSrv.Thumbprint!, pinSrv.Subject);
+            pinState.SaveTo(pinStatePath);
+            var pinServices = new CliServices { LiveStatePath = pinStatePath };
+            var pinRes = RunCli(pinServices, "send", pinServer.BaseUrl, "--cert-file", pfxPath, "--cert-password", "pw", "--warm", "--warm-pipe", pipeName);
+            Assert.Equal(ExitCodes.Ok, pinRes.Code);
+        }
+        finally
+        {
+            if (File.Exists(pfxPath)) File.Delete(pfxPath);
+            if (File.Exists(pinStatePath)) File.Delete(pinStatePath);
+        }
+
+        // 7. Redirect through warm daemon preserves Redirects and scopes captured tokens to the final origin.
+        await using var originB = MockServer.Start(port: 0, tls: MockTlsMode.Http);
+        using var originAListener = new TcpListener(IPAddress.Loopback, 0);
+        originAListener.Start();
+        int portA = ((IPEndPoint)originAListener.LocalEndpoint).Port;
+        var originATask = Task.Run(async () =>
+        {
+            using var tcp = await originAListener.AcceptTcpClientAsync();
+            using var s = tcp.GetStream();
+            byte[] buf = new byte[4096];
+            _ = await s.ReadAsync(buf);
+            byte[] redir = Encoding.ASCII.GetBytes(
+                $"HTTP/1.1 302 Found\r\nLocation: {originB.BaseUrl.TrimEnd('/')}/token\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            await s.WriteAsync(redir);
+            await s.FlushAsync();
+        });
+        string redirStatePath = Path.Combine(Path.GetTempPath(), "certapi-warm-redir-" + Guid.NewGuid().ToString("N")[..8] + ".json");
+        try
+        {
+            new AppState().SaveTo(redirStatePath);
+            var redirServices = new CliServices { LiveStatePath = redirStatePath };
+            var redirRes = RunCli(redirServices, "send", $"http://127.0.0.1:{portA}/login", "--warm", "--warm-pipe", pipeName, "--json");
+            Assert.Equal(ExitCodes.Ok, redirRes.Code);
+            using var redirDoc = JsonDocument.Parse(redirRes.Out);
+            Assert.True(redirDoc.RootElement.TryGetProperty("redirects", out var hopsEl) && hopsEl.GetArrayLength() == 1);
+            var saved = AppState.LoadFrom(redirStatePath);
+            Assert.Single(saved.SessionTokens);
+            Assert.Equal(new Uri(originB.BaseUrl).GetLeftPart(UriPartial.Authority), saved.SessionTokens[0].Origin);
+        }
+        finally
+        {
+            originAListener.Stop();
+            await originATask;
+            if (File.Exists(redirStatePath)) File.Delete(redirStatePath);
+        }
+    }
+
+    // ---- Regression Tests: WorkspaceWal Crash & Hostile Index Recovery ----
+
+    [Fact]
+    public async Task WorkspaceWal_recovers_hostile_index_unindexed_tail_torn_frames_and_concurrent_appends()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "certapi-wal-reg-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(dir);
+        string statePath = Path.Combine(dir, "state.json");
+
+        try
+        {
+            var wal = WorkspaceWal.ForWorkspace(statePath);
+            for (int i = 0; i < 3; i++)
+            {
+                wal.Append(new HistoryEntry
+                {
+                    Timestamp = new DateTime(2026, 2, 1, 12, i, 0, DateTimeKind.Utc),
+                    Method = "GET",
+                    Url = $"https://api.example.com/item/{i}",
+                    StatusCode = 200
+                });
+            }
+
+            // 1. Hostile .idx with invalid ticks (-1) and huge string length prefix must rebuild, never throw.
+            using (var badIdx = File.Create(wal.IndexPath))
+            using (var bw = new BinaryWriter(badIdx))
+            {
+                bw.Write((ushort)1);
+                bw.Write(0L);
+                bw.Write(100);
+                bw.Write(-1L); // invalid ticks
+                bw.Write(200);
+                bw.Write(5L);
+                bw.Write(int.MaxValue); // hostile length
+            }
+            var afterHostile = wal.ReadIndex();
+            Assert.Equal(3, afterHostile.Count);
+
+            // 2. Simulated crash between WAL append and index append: truncate index to 2 records
+            //    while WAL has 3. ReadIndex() must catch up to 3 and Compact(1) must keep item/2.
+            var twoIdx = wal.ReadIndex();
+            File.WriteAllBytes(wal.IndexPath, File.ReadAllBytes(wal.IndexPath)[..30]); // partial/short index
+            Assert.Equal(3, wal.ReadIndex().Count);
+            Assert.Equal(1, wal.Compact(keepLatest: 1));
+            var latest = wal.ReadRecent(5);
+            Assert.Single(latest);
+            Assert.Equal("https://api.example.com/item/2", latest[0].Url);
+
+            // 3. Torn frame in the middle of WAL must NOT discard valid records appended after it.
+            using (var fs = new FileStream(wal.WalPath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite))
+                fs.Write(Encoding.ASCII.GetBytes("CWAL\xFF\xFF\x00\x00corrupt-bytes"));
+            wal.Append(new HistoryEntry
+            {
+                Timestamp = new DateTime(2026, 2, 1, 13, 0, 0, DateTimeKind.Utc),
+                Method = "POST",
+                Url = "https://api.example.com/after-tear",
+                StatusCode = 201
+            });
+            File.Delete(wal.IndexPath);
+            var recovered = wal.ReadIndex();
+            Assert.Equal(2, recovered.Count);
+            Assert.Equal("https://api.example.com/item/2", recovered[0].Url);
+            Assert.Equal("https://api.example.com/after-tear", recovered[1].Url);
+
+            // 4. Concurrent writers from multiple tasks must not throw IOException.
+            var parallelTasks = Enumerable.Range(0, 8).Select(i => Task.Run(() =>
+            {
+                var w = WorkspaceWal.ForWorkspace(statePath);
+                for (int j = 0; j < 5; j++)
+                    w.Append(new HistoryEntry { Timestamp = DateTime.UtcNow, Method = "GET", Url = $"https://api.example.com/c/{i}/{j}", StatusCode = 200 });
+            })).ToArray();
+            await Task.WhenAll(parallelTasks);
+            Assert.Equal(42, wal.ReadIndex().Count);
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    // ---- Regression Tests: Utf8LineIndex Surrogates, Long Lines & Same-Line Wrap ----
+
+    [Fact]
+    public void Utf8LineIndex_preserves_surrogates_searches_past_64k_and_wraps_same_line()
+    {
+        // 1. Surrogate pair at maxChars boundary must not leave an unpaired high surrogate.
+        var emojiIdx = Utf8LineIndex.FromString("a\U0001F600b");
+        string cut = emojiIdx.GetLine(0, maxChars: 2);
+        Assert.Equal("a …", cut);
+        Assert.DoesNotContain(cut, char.IsSurrogate);
+
+        // 2. Single-line minified JSON > 70,000 chars finds needle past 65,536.
+        string huge = new string(' ', 68_000) + "\"deep_needle\"";
+        var hugeIdx = Utf8LineIndex.FromString(huge);
+        var deepHit = hugeIdx.FindNext("deep_needle", fromLine: 0, fromColumn: 0);
+        Assert.NotNull(deepHit);
+        Assert.Equal((0, 68_001), deepHit!.Value);
+
+        // 3. Same-line wrap-around when only one match exists on a line.
+        var wrapIdx = Utf8LineIndex.FromString("line0\nline1\n0123NEEDLEend\nline3");
+        var first = wrapIdx.FindNext("NEEDLE", fromLine: 0, fromColumn: 0);
+        Assert.Equal((2, 4), first);
+        var second = wrapIdx.FindNext("NEEDLE", fromLine: 2, fromColumn: 10);
+        Assert.Equal((2, 4), second);
+    }
 }

@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 using ApiTester.Core;
 
@@ -103,7 +105,16 @@ public static class DaemonCommand
                 {
                     using var cts = CancellationTokenSource.CreateLinkedTokenSource(services.Cancel);
                     var server = new WarmDaemonServer(pipeName, TimeSpan.FromSeconds(idleSeconds));
-                    server.Start();
+                    try
+                    {
+                        server.Start();
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        stderr.WriteLine($"error: could not bind daemon pipe '{server.PipeName}': {ex.Message}");
+                        server.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                        return ExitCodes.Failure;
+                    }
                     stderr.WriteLine($"certapi daemon listening on pipe '{server.PipeName}' (idle timeout {idleSeconds}s; Ctrl+C to stop)");
                     using (cts.Token.Register(() => server.RequestStop()))
                         server.WaitForExitAsync().GetAwaiter().GetResult();
@@ -112,28 +123,29 @@ public static class DaemonCommand
                 }
 
                 string exe = Environment.ProcessPath ?? "certapi";
-                var psi = new ProcessStartInfo(exe)
+                var childArgs = new List<string>();
+                if (Path.GetFileNameWithoutExtension(exe).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
                 {
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    WindowStyle = ProcessWindowStyle.Hidden
-                };
-                psi.ArgumentList.Add("daemon");
-                psi.ArgumentList.Add("start");
-                psi.ArgumentList.Add("--foreground");
-                psi.ArgumentList.Add("--idle-timeout");
-                psi.ArgumentList.Add(idleSeconds.ToString(CultureInfo.InvariantCulture));
+                    var cmdArgs = Environment.GetCommandLineArgs();
+                    if (cmdArgs.Length > 0 && cmdArgs[0].EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+                        childArgs.Add(cmdArgs[0]);
+                }
+                childArgs.Add("daemon");
+                childArgs.Add("start");
+                childArgs.Add("--foreground");
+                childArgs.Add("--idle-timeout");
+                childArgs.Add(idleSeconds.ToString(CultureInfo.InvariantCulture));
                 if (!string.IsNullOrWhiteSpace(pipeName))
                 {
-                    psi.ArgumentList.Add("--pipe");
-                    psi.ArgumentList.Add(pipeName);
+                    childArgs.Add("--pipe");
+                    childArgs.Add(pipeName);
                 }
-                var proc = Process.Start(psi);
-                if (proc is null)
+                if (!TryStartDetached(exe, childArgs, out int childPid))
                 {
                     stderr.WriteLine("error: could not start background daemon process.");
                     return ExitCodes.Failure;
                 }
+
                 for (int i = 0; i < 20; i++)
                 {
                     var ping = WarmDaemonClient.CallAsync(new WarmDaemonRequest { Op = "ping" }, pipeName, 150, services.Cancel)
@@ -143,8 +155,10 @@ public static class DaemonCommand
                         stdout.WriteLine($"daemon: started (pid {ping.Pid}, pipe {pipeName ?? WarmDaemonServer.DefaultPipeName()})");
                         return ExitCodes.Ok;
                     }
+                    if (!IsProcessAlive(childPid)) break;
                     Thread.Sleep(50);
                 }
+                TryKillProcess(childPid);
                 stderr.WriteLine("error: background daemon did not answer in time.");
                 return ExitCodes.Failure;
             }
@@ -153,6 +167,135 @@ public static class DaemonCommand
                 throw new CliUsageException($"Unknown daemon subcommand '{positionals[0]}'. Use start, status, or stop.");
         }
     }
+
+    private static bool IsProcessAlive(int pid)
+    {
+        if (pid <= 0) return false;
+        try { using var p = Process.GetProcessById(pid); return !p.HasExited; }
+        catch { return false; }
+    }
+
+    private static void TryKillProcess(int pid)
+    {
+        if (pid <= 0) return;
+        try { using var p = Process.GetProcessById(pid); if (!p.HasExited) p.Kill(); }
+        catch { }
+    }
+
+    /// <summary>Launch a fully detached background process on Windows with <c>bInheritHandles=false</c>
+    /// so pipelines like <c>certapi daemon start 2&gt;&amp;1 | more</c> never block waiting on inherited
+    /// stdout/stderr handles.</summary>
+    private static bool TryStartDetached(string exe, IReadOnlyList<string> arguments, out int pid)
+    {
+        pid = 0;
+        if (OperatingSystem.IsWindows())
+        {
+            var sb = new StringBuilder();
+            AppendQuotedArg(sb, exe);
+            foreach (var a in arguments) { sb.Append(' '); AppendQuotedArg(sb, a); }
+            var si = new STARTUPINFO { cb = Marshal.SizeOf<STARTUPINFO>() };
+            const uint DETACHED_PROCESS = 0x00000008;
+            const uint CREATE_NEW_PROCESS_GROUP = 0x00000200;
+            const uint CREATE_NO_WINDOW = 0x08000000;
+            bool ok = CreateProcessW(
+                lpApplicationName: exe,
+                lpCommandLine: sb,
+                lpProcessAttributes: IntPtr.Zero,
+                lpThreadAttributes: IntPtr.Zero,
+                bInheritHandles: false,
+                dwCreationFlags: DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW,
+                lpEnvironment: IntPtr.Zero,
+                lpCurrentDirectory: null,
+                ref si,
+                out var pi);
+            if (!ok) return false;
+            pid = (int)pi.dwProcessId;
+            if (pi.hThread != IntPtr.Zero) CloseHandle(pi.hThread);
+            if (pi.hProcess != IntPtr.Zero) CloseHandle(pi.hProcess);
+            return true;
+        }
+
+        var psi = new ProcessStartInfo(exe)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+        foreach (var a in arguments) psi.ArgumentList.Add(a);
+        using var proc = Process.Start(psi);
+        if (proc is null) return false;
+        pid = proc.Id;
+        try { proc.StandardInput.Close(); } catch { }
+        try { proc.StandardOutput.Close(); } catch { }
+        try { proc.StandardError.Close(); } catch { }
+        return true;
+    }
+
+    private static void AppendQuotedArg(StringBuilder sb, string arg)
+    {
+        if (arg.Length > 0 && arg.IndexOfAny(new[] { ' ', '\t', '\n', '\v', '"' }) < 0)
+        {
+            sb.Append(arg);
+            return;
+        }
+        sb.Append('"');
+        int backslashes = 0;
+        foreach (char c in arg)
+        {
+            if (c == '\\') { backslashes++; continue; }
+            if (c == '"')
+            {
+                sb.Append('\\', backslashes * 2 + 1).Append('"');
+                backslashes = 0;
+                continue;
+            }
+            if (backslashes > 0) { sb.Append('\\', backslashes); backslashes = 0; }
+            sb.Append(c);
+        }
+        if (backslashes > 0) sb.Append('\\', backslashes * 2);
+        sb.Append('"');
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct STARTUPINFO
+    {
+        public int cb;
+        public string? lpReserved;
+        public string? lpDesktop;
+        public string? lpTitle;
+        public int dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars, dwFillAttribute, dwFlags;
+        public short wShowWindow, cbReserved2;
+        public IntPtr lpReserved2, hStdInput, hStdOutput, hStdError;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PROCESS_INFORMATION
+    {
+        public IntPtr hProcess;
+        public IntPtr hThread;
+        public uint dwProcessId;
+        public uint dwThreadId;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CreateProcessW(
+        string? lpApplicationName,
+        StringBuilder lpCommandLine,
+        IntPtr lpProcessAttributes,
+        IntPtr lpThreadAttributes,
+        [MarshalAs(UnmanagedType.Bool)] bool bInheritHandles,
+        uint dwCreationFlags,
+        IntPtr lpEnvironment,
+        string? lpCurrentDirectory,
+        ref STARTUPINFO lpStartupInfo,
+        out PROCESS_INFORMATION lpProcessInformation);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CloseHandle(IntPtr hObject);
 }
 
 internal sealed record DaemonStatusDto(bool Running, string Pipe, int Pid, double UptimeSeconds, long ServedRequests, int CachedCertificates);
