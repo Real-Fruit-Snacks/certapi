@@ -4,7 +4,7 @@ Builds unified release artifacts for Windows Cert API Tester:
   - Native AOT certapi CLI (win-x64, < 20 MB) + zero-bloat .cmd multi-call shims beside msquic.dll
   - Trimmed single-file ReadyToRun certapi CLI (win-x64)
   - WPF Desktop App (ApiTester.App.exe, win-x64)
-  - SHA256SUMS.txt + Scoop manifest (certapi.scoop.json)
+  - SHA256SUMS.txt + Scoop manifest (certapi.json)
 #>
 param(
     [string]$Version = "2.0.0",
@@ -63,7 +63,7 @@ try {
     }
 
     if (-not $SkipDesktop) {
-        $appZip = Join-Path $absOut "windows-cert-api-tester-$Version-win-x64-app.zip"
+        $appZip = Join-Path $absOut "certapi-$Version-win-x64-app.zip"
         if (Test-Path $appZip) { Remove-Item -Force $appZip }
         Compress-Archive -Path "$absOut\ApiTester-App-win-x64\*" -DestinationPath $appZip
         $archives += $appZip
@@ -93,9 +93,9 @@ try {
         }
         bin = $binList
     }
-    $scoopPath = Join-Path $absOut "certapi.scoop.json"
+    $scoopPath = Join-Path $absOut "certapi.json"
     ($scoopObj | ConvertTo-Json -Depth 6) | Set-Content -Path $scoopPath -Encoding UTF8
-    Write-Host "Release artifacts, SHA256SUMS.txt, and certapi.scoop.json written to $absOut" -ForegroundColor Green
+    Write-Host "Release artifacts, SHA256SUMS.txt, and certapi.json written to $absOut" -ForegroundColor Green
 }
 finally {
     Pop-Location

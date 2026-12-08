@@ -3,6 +3,8 @@
   var root = document.documentElement;
   var still = matchMedia('(prefers-reduced-motion: reduce)');
   var schemeMeta = document.querySelector('meta[name="color-scheme"]');
+  var themeColorMeta = document.querySelector('meta[name="theme-color"]');
+  var themeBtn = document.getElementById('theme-toggle');
 
   function syncTheme(mode) {
     var normalized = (mode === 'light' || mode === 'dayshift') ? 'light' : 'dark';
@@ -12,6 +14,8 @@
       delete root.dataset.theme;
     }
     if (schemeMeta) schemeMeta.content = normalized;
+    if (themeColorMeta) themeColorMeta.content = normalized === 'light' ? '#F5F7F9' : '#050507';
+    if (themeBtn) themeBtn.setAttribute('aria-pressed', String(normalized === 'light'));
     return normalized;
   }
 
@@ -22,7 +26,6 @@
     else syncTheme('dark');
   } catch (e) { syncTheme('dark'); }
 
-  var themeBtn = document.getElementById('theme-toggle');
   if (themeBtn) {
     themeBtn.addEventListener('click', function (e) {
       var isLight = root.dataset.theme === 'light' || root.dataset.theme === 'dayshift';
@@ -41,13 +44,20 @@
     });
   }
 
-  // Copy buttons
+  // Copy buttons with accessible live-region feedback and failure handling.
   document.querySelectorAll('.copy').forEach(function (b) {
     b.addEventListener('click', function () {
-      if (!navigator.clipboard) return;
+      var status = b.parentElement ? b.parentElement.querySelector('[data-copy-status]') : null;
+      if (!navigator.clipboard) {
+        if (status) status.textContent = 'Clipboard unavailable; select and copy the command manually.';
+        return;
+      }
       navigator.clipboard.writeText(b.dataset.copy).then(function () {
         b.textContent = 'Copied';
+        if (status) status.textContent = 'Install command copied to clipboard.';
         setTimeout(function () { b.textContent = 'Copy'; }, 1600);
+      }).catch(function () {
+        if (status) status.textContent = 'Could not copy automatically; copy the command manually.';
       });
     });
   });

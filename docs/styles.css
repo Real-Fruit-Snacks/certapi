@@ -1,4 +1,4 @@
-/* certapi project page. Design notes: DESIGN.md. Colours are the RFS Nightshift and Dayshift values. */
+/* certapi project page. Design notes: DESIGN.md. Cyclorama Dawn — LX 263 Dark default, LX 512 Light opt-in. */
 
 @font-face { font-family: "Source Serif 4"; src: url(fonts/source-serif-4-latin.woff2) format("woff2"); font-weight: 200 900; font-display: swap; }
 @font-face { font-family: "Source Sans 3"; src: url(fonts/source-sans-3-latin.woff2) format("woff2"); font-weight: 200 900; font-display: swap; }
@@ -89,12 +89,12 @@ pre code { font-size: inherit; }
 @media (max-width: 52rem) {
   .top .wrap { gap: 0 var(--space-s); }
   .theme { margin-left: auto; }
-  .top nav { order: 3; width: 100%; margin: 0 calc(-1 * var(--space-s-l)); padding: 0 var(--space-s-l) var(--space-2xs); width: calc(100% + 2 * var(--space-s-l)); overflow-x: auto; white-space: nowrap; scrollbar-width: none; gap: var(--space-s); }
+  .top nav { order: 3; width: 100%; margin: 0; padding: 0 0 var(--space-2xs); flex-wrap: nowrap; justify-content: space-between; gap: .35rem; }
 }
-.top nav a { color: var(--mute); text-decoration: none; padding-block: .35em; }
+.top nav a { color: var(--mute); text-decoration: none; display: inline-flex; align-items: center; min-height: 2.75rem; padding-inline: .15rem; }
 @media (hover: hover) { .top nav a:hover { color: var(--ink); } }
 .theme { font: 600 .78rem/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--mute); background: var(--code);
-  border: 1px solid var(--line-strong); border-radius: 4px; padding: .6em .95em; min-height: 2.25rem; cursor: pointer; transition: color .15s, border-color .15s; }
+  border: 1px solid var(--line-strong); border-radius: 4px; padding: .6em .95em; min-height: 2.75rem; cursor: pointer; transition: color .15s, border-color .15s; }
 @media (hover: hover) { .theme:hover { color: var(--ink); border-color: var(--ember); } }
 .theme .t-day { display: none; }
 :root[data-theme="light"] .theme .t-night,
@@ -115,7 +115,7 @@ h1 { font-size: clamp(2.3rem, 1.45rem + 3.6vw, 4.4rem); line-height: 1.04; lette
 .seal .cap { display: block; }
 .runs { display: inline-flex; border: 1px solid var(--line-strong); border-radius: 4px; padding: 3px; margin-bottom: var(--space-xs); background: var(--code); }
 .runs[hidden] { display: none; }
-.runs button { font: 600 var(--step--1)/1 var(--sans); color: var(--mute); background: none; border: 0; border-radius: 3px; padding: .58em 1em; min-height: 2.3rem; cursor: pointer; transition: color .15s, background-color .15s; }
+.runs button { font: 600 var(--step--1)/1 var(--sans); color: var(--mute); background: none; border: 0; border-radius: 3px; padding: .58em 1em; min-height: 2.75rem; cursor: pointer; transition: color .15s, background-color .15s; }
 .runs button[aria-pressed="true"] { background: var(--raised); color: var(--ink); }
 .runs button[aria-pressed="true"]::before { content: "[ok] "; font-family: var(--mono); font-size: .85em; color: var(--mint); }
 .runs button[data-run="without"][aria-pressed="true"]::before { content: "[x] "; color: var(--rasp); }
@@ -166,7 +166,7 @@ h1 { font-size: clamp(2.3rem, 1.45rem + 3.6vw, 4.4rem); line-height: 1.04; lette
 .cmd pre .ln { display: block; padding-left: 2ch; text-indent: -2ch; overflow-wrap: anywhere; white-space: pre-wrap; }
 .cmd pre .ln + .ln { margin-top: .35em; }
 .cmd-label { position: absolute; top: 1.05rem; left: var(--space-s); font: 600 .78rem/1 var(--sans); letter-spacing: .12em; text-transform: uppercase; color: var(--mute); }
-.copy { position: absolute; top: .6rem; right: .6rem; font: 600 var(--step--1)/1 var(--sans); color: var(--on-ember); background: var(--ember); border: 0; border-radius: 6px; padding: .7em 1.1em; min-height: 2.5rem; cursor: pointer; transition: background-color .15s; }
+.copy { position: absolute; top: .5rem; right: .5rem; font: 600 var(--step--1)/1 var(--sans); color: var(--on-ember); background: var(--ember); border: 0; border-radius: 4px; padding: .7em 1.1em; min-height: 2.75rem; cursor: pointer; transition: background-color .15s; }
 @media (hover: hover) { .copy:hover { background: var(--ember-hover); } }
 .copy:active { background: var(--ember-press); }
 .install-note { font-size: var(--step--1); color: var(--mute); margin: var(--space-xs) 0 0; line-height: 1.6; }

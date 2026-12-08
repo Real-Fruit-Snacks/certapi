@@ -8,12 +8,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 - **Native AOT CLI & Multi-Call Packaging**:
-  - `ApiTester.Cli` compiles cleanly to a single ~18 MB Native AOT `certapi.exe` (`-p:CertapiAot=true`) with zero trim/AOT warnings, alongside trimmed ReadyToRun publishing (`~46 MB`).
-  - Multi-call binary dispatch (`certapi-mitm`, `certapi-daemon`, `certapi-serve`, `certapi-pki`, `certapi-tui`, `certapi-guard`, `certapi-twin`, `certapi-audit`, `certapi-map`, `certapi-bench`, `certapi-mock`, `certapi-grpc`) and unified release packager (`scripts/package-release.ps1`) emitting ZIP-safe `.cmd` shims, `SHA256SUMS.txt`, and `certapi.scoop.json`.
+  - `ApiTester.Cli` compiles cleanly to a single ~18 MiB Native AOT `certapi.exe` (`-p:CertapiAot=true`, 37 commands; `certapi browse`/WebView2 stays in the standard R2R build) with zero trim/AOT warnings, alongside trimmed ReadyToRun publishing (`~46 MiB`).
+  - Multi-call binary dispatch (`certapi-mitm`, `certapi-daemon`, `certapi-serve`, `certapi-pki`, `certapi-tui`, `certapi-guard`, `certapi-twin`, `certapi-audit`, `certapi-map`, `certapi-bench`, `certapi-mock`, `certapi-grpc`) and unified release packager (`scripts/package-release.ps1`) emitting ZIP-safe `.cmd` shims, `SHA256SUMS.txt`, and Scoop manifest `certapi.json`.
 - **High-Throughput Benchmarking & Warm Background Daemon**:
-  - Fixed-memory `HdrHistogram` (~32 KB regardless of sample count) replacing unbounded latency lists in `certapi bench`, plus a zero-allocation pooled raw HTTP/1.1 socket engine (`bench --raw-engine`).
-  - `certapi daemon` (`start | status | stop | ping | send`) keeping warm mTLS connections and Windows certificate lookups hot across invocations over user-scoped ACL'd named pipes.
-  - Crash-safe WAL/NDJSON history journal (`StateJournal`) and streaming `Utf8JsonReader` / zero-copy `IBufferWriter<byte>` pipelines across JSON, SSE, WebSocket, and gRPC framing.
+  - Fixed-memory `HdrHistogram` (~152 KB per histogram regardless of sample count) replacing unbounded latency lists in `certapi bench`, plus a zero-allocation pooled raw HTTP/1.1 socket engine (`bench --raw-engine`).
+  - `certapi daemon` (`start | status | stop`, paired with `certapi send --warm`) keeping warm mTLS connections and Windows certificate lookups hot across invocations over user-scoped ACL'd named pipes.
+  - Crash-safe binary `CWAL` write-ahead log and `.history.idx` index engine (`WorkspaceWal`) in `ApiTester.Core`, plus streaming `Utf8JsonReader` / zero-copy `IBufferWriter<byte>` pipelines across JSON, SSE, WebSocket, and gRPC framing.
 - **HTTP/2 + gRPC Gateway (`serve --h2-listener`)**:
   - Native ALPN `h2`/`http/1.1` and `h2c` loopback gateway listener with RFC 9113 connection & stream flow control, `HEADERS`/`CONTINUATION` splitting, HPACK encoding/decoding, DNS-rebinding `Host`/`:authority` enforcement, idle connection reaping, and end-to-end `grpc-status`/`grpc-message` trailer preservation.
 - **Local Enterprise PKI Lab (`certapi pki`)**:
