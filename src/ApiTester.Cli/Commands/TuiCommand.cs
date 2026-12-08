@@ -60,10 +60,10 @@ public static class TuiCommand
             wb.Url = state.Tabs[0].EffectiveUrl();
 
         // Populate fuzzy picker with saved collections + client certificates.
-        foreach (var node in FlattenCollectionRequests(state.Collections))
+        foreach (var (label, reqModel) in FlattenCollectionRequests(state.Collections, ""))
         {
-            wb.PickerItems.Add(("req", node.Name, node.Request!.EffectiveUrl()));
-            wb.SavedRequests[node.Name] = node.Request!;
+            wb.PickerItems.Add(("req", label, reqModel.EffectiveUrl()));
+            wb.SavedRequests[label] = reqModel;
         }
 
         bool includeMachine = store.Equals("LocalMachine", StringComparison.OrdinalIgnoreCase);
@@ -168,12 +168,14 @@ public static class TuiCommand
         return ExitCodes.Ok;
     }
 
-    private static IEnumerable<CollectionNode> FlattenCollectionRequests(IEnumerable<CollectionNode> nodes)
+    private static IEnumerable<(string Label, RequestModel Request)> FlattenCollectionRequests(
+        IEnumerable<CollectionNode> nodes, string prefix)
     {
         foreach (var n in nodes)
         {
-            if (!n.IsFolder && n.Request is not null) yield return n;
-            foreach (var child in FlattenCollectionRequests(n.Children)) yield return child;
+            string label = string.IsNullOrEmpty(prefix) ? n.Name : $"{prefix}/{n.Name}";
+            if (!n.IsFolder && n.Request is not null) yield return (label, n.Request);
+            foreach (var child in FlattenCollectionRequests(n.Children, label)) yield return child;
         }
     }
 

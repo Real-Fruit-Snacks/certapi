@@ -95,9 +95,15 @@ public static class AuditCommand
             headers.Add(new(raw[..idx].Trim(), raw[(idx + 1)..].Trim()));
         }
 
+        if (!string.IsNullOrWhiteSpace(certFile) && !string.IsNullOrWhiteSpace(certSelector))
+            throw new CliUsageException("Pass either --cert or --cert-file, not both.");
+
         X509Certificate2? cert = null;
         if (!string.IsNullOrWhiteSpace(certFile))
-            cert = services.Own(CertificateFileLoader.Load(certFile, certPass, keyPath: null));
+        {
+            try { cert = services.Own(CertificateFileLoader.Load(certFile, certPass, keyPath: null)); }
+            catch (CertificateFileException ex) { throw new CliDataException(ex.Message); }
+        }
         else if (!string.IsNullOrWhiteSpace(certSelector))
             cert = services.Own(ResolveStoreCertRequired(certSelector, "--cert", store, services));
 

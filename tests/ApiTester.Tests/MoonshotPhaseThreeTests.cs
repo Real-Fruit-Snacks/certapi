@@ -602,9 +602,15 @@ public class MoonshotPhaseThreeTests
             Assert.Equal("hdrs-ok", await hdrResp.Content.ReadAsStringAsync());
             Assert.Equal(1024, hdrResp.Headers.GetValues("X-Pad-19").Single().Length);
 
-            // 3. DNS rebinding Host header over HTTP/1.1 -> 421 Misdirected Request.
+            // 3. DNS rebinding Host headers over HTTP/1.1 -> 421 Misdirected Request; duplicate Host -> 400.
             string rebindResp = await SendRawHttp11Async(h2Server.Port, "GET /big-headers HTTP/1.1\r\nHost: attacker.example\r\nConnection: close\r\n\r\n");
             Assert.StartsWith("HTTP/1.1 421", rebindResp, StringComparison.Ordinal);
+
+            string ipv6SpoofResp = await SendRawHttp11Async(h2Server.Port, "GET /big-headers HTTP/1.1\r\nHost: [::1].attacker.example\r\nConnection: close\r\n\r\n");
+            Assert.StartsWith("HTTP/1.1 421", ipv6SpoofResp, StringComparison.Ordinal);
+
+            string dupHostResp = await SendRawHttp11Async(h2Server.Port, $"GET /big-headers HTTP/1.1\r\nHost: 127.0.0.1:{h2Server.Port}\r\nHost: attacker.example\r\nConnection: close\r\n\r\n");
+            Assert.StartsWith("HTTP/1.1 400", dupHostResp, StringComparison.Ordinal);
 
             // 4. Negative Content-Length -> 400; chunked request body -> 501.
             string negLenResp = await SendRawHttp11Async(h2Server.Port, $"POST /big-headers HTTP/1.1\r\nHost: 127.0.0.1:{h2Server.Port}\r\nContent-Length: -5\r\nConnection: close\r\n\r\n");
@@ -613,7 +619,8 @@ public class MoonshotPhaseThreeTests
             string chunkedResp = await SendRawHttp11Async(h2Server.Port, $"POST /big-headers HTTP/1.1\r\nHost: 127.0.0.1:{h2Server.Port}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n0\r\n\r\n");
             Assert.StartsWith("HTTP/1.1 501", chunkedResp, StringComparison.Ordinal);
 
-            // 5. Raw H2 adversarial frames: HPACK table size update > 4096 -> GOAWAY COMPRESSION_ERROR (9).
+            // 5. Raw H2 adversarial frames:
+            //    (a) HPACK table size update > 4096 -> GOAWAY COMPRESSION_ERROR (9).
             uint goawayErr = await SendH2AndReadGoAwayErrorAsync(h2Server.Port, async (s, token) =>
             {
                 // Dynamic table size update to 4097 (prefix 001 + 31, followed by 4097 - 31 = 4066 -> 0xE2 0x1F)
@@ -622,9 +629,68 @@ public class MoonshotPhaseThreeTests
             });
             Assert.Equal(9u, goawayErr);
 
-            // 6. ServeCommand rejects incompatible flags with --h2-listener.
+            //    (b) Stray CONTINUATION when no header block is open -> GOAWAY PROTOCOL_ERROR (1).
+            uint strayContErr = await SendH2AndReadGoAwayErrorAsync(h2Server.Port, async (s, token) =>
+            {
+                byte[] hdrs = Http2GatewayServer.HpackEncoder.Encode(new KeyValuePair<string, string>[]
+                {
+                    new(":method", "POST"),
+                    new(":path", "/big-headers"),
+                    new(":scheme", "http"),
+                    new(":authority", $"127.0.0.1:{h2Server.Port}")
+                });
+                await WriteH2FrameAsync(s, 0x01, 0x04, 1, hdrs, token); // END_HEADERS set -> stream open for DATA
+                await WriteH2FrameAsync(s, 0x09, 0x04, 1, Array.Empty<byte>(), token); // unexpected CONTINUATION
+            });
+            Assert.Equal(1u, strayContErr);
+
+            //    (c) Oversized DATA with peer INITIAL_WINDOW_SIZE=0 must NOT deadlock the frame reader!
+            await using var tinyLimitServer = new Http2GatewayServer(gateway, port: 0, serverCertificate: null, maxRequestBodyBytes: 8);
+            tinyLimitServer.Start();
+            bool got413AndPingAck = false;
+            using (var tcp = new TcpClient())
+            {
+                await tcp.ConnectAsync(IPAddress.Loopback, tinyLimitServer.Port);
+                using var s = tcp.GetStream();
+                using var pCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                await s.WriteAsync("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"u8.ToArray(), pCts.Token);
+                // Peer SETTINGS INITIAL_WINDOW_SIZE = 0
+                byte[] zeroWin = new byte[] { 0x00, 0x04, 0x00, 0x00, 0x00, 0x00 };
+                await WriteH2FrameAsync(s, 0x04, 0x00, 0, zeroWin, pCts.Token);
+                byte[] postHdrs = Http2GatewayServer.HpackEncoder.Encode(new KeyValuePair<string, string>[]
+                {
+                    new(":method", "POST"),
+                    new(":path", "/big-headers"),
+                    new(":scheme", "http"),
+                    new(":authority", $"127.0.0.1:{tinyLimitServer.Port}")
+                });
+                await WriteH2FrameAsync(s, 0x01, 0x04, 1, postHdrs, pCts.Token);
+                await WriteH2FrameAsync(s, 0x00, 0x00, 1, new byte[16], pCts.Token); // exceeds maxRequestBodyBytes=8
+                byte[] pingData = new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 };
+                await WriteH2FrameAsync(s, 0x06, 0x00, 0, pingData, pCts.Token);
+
+                bool sawHeaders = false, sawPingAck = false;
+                byte[] fhdr = new byte[9];
+                while ((!sawHeaders || !sawPingAck) && await ReadFullAsync(s, fhdr, pCts.Token))
+                {
+                    int flen = (fhdr[0] << 16) | (fhdr[1] << 8) | fhdr[2];
+                    byte ftype = fhdr[3];
+                    byte fflags = fhdr[4];
+                    int fsid = ((fhdr[5] & 0x7F) << 24) | (fhdr[6] << 16) | (fhdr[7] << 8) | fhdr[8];
+                    byte[] fpay = flen == 0 ? Array.Empty<byte>() : new byte[flen];
+                    if (flen > 0 && !await ReadFullAsync(s, fpay, pCts.Token)) break;
+                    if (ftype == 0x01 && fsid == 1) sawHeaders = true;
+                    if (ftype == 0x06 && (fflags & 0x01) != 0) sawPingAck = true;
+                }
+                got413AndPingAck = sawHeaders && sawPingAck;
+            }
+            Assert.True(got413AndPingAck, "413 under INITIAL_WINDOW_SIZE=0 must not block the H2 reader loop.");
+
+            // 6. ServeCommand rejects incompatible flags with --h2-listener AND --record-include-secrets without --record.
             var badServe = RunCli(null, "serve", "https://example.com", "--h2-listener", "--replay", "fake.json");
             Assert.Equal(ExitCodes.Usage, badServe.Code);
+            var badRecordSecrets = RunCli(null, "serve", "https://example.com", "--record-include-secrets");
+            Assert.Equal(ExitCodes.Usage, badRecordSecrets.Code);
         }
         finally
         {

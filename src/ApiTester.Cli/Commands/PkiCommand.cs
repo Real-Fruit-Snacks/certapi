@@ -82,6 +82,14 @@ public static class PkiCommand
         {
             throw new CliDataException(ex.Message);
         }
+        catch (KeyNotFoundException ex)
+        {
+            throw new CliDataException(ex.Message);
+        }
+        catch (InvalidDataException ex)
+        {
+            throw new CliDataException(ex.Message);
+        }
     }
 
     private static int RunSubcommand(

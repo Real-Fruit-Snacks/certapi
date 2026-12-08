@@ -374,7 +374,7 @@ public sealed class DigitalTwinServer : IAsyncDisposable
 {
     private const int MaxBodyBytes = 16 * 1024 * 1024;
     private readonly DigitalTwinEngine _engine;
-    private readonly HttpListener _listener = new();
+    private HttpListener _listener = new();
     private readonly CancellationTokenSource _cts = new();
     private Task? _loop;
 
@@ -397,15 +397,20 @@ public sealed class DigitalTwinServer : IAsyncDisposable
                 probe.Start();
                 int candidate = ((IPEndPoint)probe.LocalEndpoint).Port;
                 probe.Stop();
+                var listener = new HttpListener();
                 try
                 {
-                    _listener.Prefixes.Clear();
-                    _listener.Prefixes.Add($"http://127.0.0.1:{candidate}/");
-                    _listener.Start();
+                    listener.Prefixes.Add($"http://127.0.0.1:{candidate}/");
+                    listener.Start();
+                    try { _listener.Close(); } catch { }
+                    _listener = listener;
                     Port = candidate;
                     break;
                 }
-                catch (HttpListenerException) when (attempt < 7) { }
+                catch (HttpListenerException) when (attempt < 7)
+                {
+                    try { listener.Close(); } catch { }
+                }
             }
         }
         else
