@@ -672,9 +672,10 @@ public sealed class LocalPkiServer : IAsyncDisposable
                     Port = candidate;
                     break;
                 }
-                catch (HttpListenerException) when (attempt < 7)
+                catch (HttpListenerException)
                 {
                     try { listener.Close(); } catch { }
+                    if (attempt >= 7) throw;
                 }
             }
         }

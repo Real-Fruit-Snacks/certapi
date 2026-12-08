@@ -281,9 +281,10 @@ public sealed class PostureGuard : IAsyncDisposable
                     MetricsPort = candidate;
                     break;
                 }
-                catch (HttpListenerException) when (attempt < 7)
+                catch (HttpListenerException)
                 {
                     try { listener.Close(); } catch { }
+                    if (attempt >= 7) throw;
                 }
             }
         }
