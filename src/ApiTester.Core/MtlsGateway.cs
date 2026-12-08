@@ -72,6 +72,10 @@ public sealed record GatewayRequest(
     string? ContentType)
 {
     public long? ContentLength { get; init; }
+
+    /// <summary>When true and the upstream uses <see cref="HttpVersionMode.Http2"/> over plain HTTP,
+    /// request prior-knowledge HTTP/2 (<c>h2c</c>) so gRPC and trailing headers pass through intact.</summary>
+    public bool PreferHttp2 { get; init; }
 }
 
 /// <summary>The upstream response. Copy <see cref="Body"/> to your output, then dispose
@@ -88,6 +92,10 @@ public sealed record GatewayResponse(
 
     /// <summary>The HTTP version the upstream answered with ("1.1", "2").</summary>
     public string? Version { get; init; }
+
+    /// <summary>Reads HTTP/2 trailing headers (such as <c>grpc-status</c> / <c>grpc-message</c>)
+    /// populated once <see cref="Body"/> has been read to completion.</summary>
+    public Func<IReadOnlyList<KeyValuePair<string, string>>>? ReadTrailers { get; init; }
 }
 
 /// <summary>The hosts a dynamic target may name. An entry is an exact host or a <c>*.suffix</c>
@@ -643,6 +651,8 @@ public sealed class MtlsGateway : IDisposable
         var http = ClientFor(route);
         var (_, _, siteTransport, siteWindowsAuth) = Effective(route);
         bool http2 = UsesHttp2(route.Upstream, siteTransport, siteWindowsAuth);
+        bool h2c = !http2 && request.PreferHttp2 && siteTransport?.Version == HttpVersionMode.Http2 &&
+            route.Upstream.Scheme == Uri.UriSchemeHttp && siteWindowsAuth is null;
 
         string? contentType = request.ContentType;
         var forwarded = new List<KeyValuePair<string, string>>();
@@ -663,10 +673,10 @@ public sealed class MtlsGateway : IDisposable
         HttpRequestMessage Build()
         {
             var message = new HttpRequestMessage(new HttpMethod(request.Method), uri!);
-            if (http2)
+            if (http2 || h2c)
             {
                 message.Version = HttpVersion.Version20;
-                message.VersionPolicy = HttpVersionPolicy.RequestVersionOrLower;
+                message.VersionPolicy = h2c ? HttpVersionPolicy.RequestVersionExact : HttpVersionPolicy.RequestVersionOrLower;
             }
             // Content-Encoding, Content-Language, Content-Disposition … travel with the body.
             var bodyHeaders = ContentHeaders.AddRequestHeaders(message, forwarded);
@@ -782,7 +792,15 @@ public sealed class MtlsGateway : IDisposable
                     (int)response.StatusCode, response.ReasonPhrase, headers, bodyStream, new Both(response, message))
                 {
                     Attempts = attempt,
-                    Version = response.Version.Major >= 2 ? response.Version.Major.ToString(CultureInfo.InvariantCulture) : response.Version.ToString(2)
+                    Version = response.Version.Major >= 2 ? response.Version.Major.ToString(CultureInfo.InvariantCulture) : response.Version.ToString(2),
+                    ReadTrailers = () =>
+                    {
+                        var trailers = new List<KeyValuePair<string, string>>();
+                        foreach (var h in response.TrailingHeaders)
+                            if (!HopByHop.Is(h.Key))
+                                foreach (var v in h.Value) trailers.Add(new(h.Key, v));
+                        return trailers;
+                    }
                 };
             }
             catch

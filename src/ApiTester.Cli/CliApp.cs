@@ -172,6 +172,11 @@ public static class CliApp
           trust             Manage per-site trusted (pinned) server certificates
           serve             Run a local mTLS gateway in front of one site or many
           daemon            Manage the background warm mTLS connection/cert daemon
+          pki               Local enterprise PKI lab (Root/Intermediate CA, CRL, OCSP, ACME/EST)
+          audit <url>       Security audit for TLS/mTLS, headers, CORS, JWT & BOLA (SARIF 2.1.0)
+          tui [<url>]       Full-screen interactive terminal workbench (Cyclorama Dawn ANSI)
+          guard <url>       Continuous mTLS/API posture monitor (Prometheus /metrics + webhooks)
+          twin              Stateful offline digital twin from OpenAPI and/or HAR recordings
           grpc              Discover and call a gRPC service (all four method kinds)
           mcp               Run an MCP server so AI agents can make mTLS calls
           completion        Tab completion for PowerShell (certapi completion powershell)
@@ -378,6 +383,11 @@ public static class CliApp
                 "trust" => Commands.TrustCommand.Run(new Args(rest, command), stdout, err, services),
                 "serve" => Commands.ServeCommand.Run(new Args(rest, command), stdout, err, services),
                 "daemon" => Commands.DaemonCommand.Run(new Args(rest, command), stdout, err, services),
+                "pki" => Commands.PkiCommand.Run(new Args(rest, command), stdout, err, services),
+                "audit" => Commands.AuditCommand.Run(new Args(rest, command), stdout, err, services),
+                "tui" => Commands.TuiCommand.Run(new Args(rest, command), stdout, err, services),
+                "guard" => Commands.GuardCommand.Run(new Args(rest, command), stdout, err, services),
+                "twin" => Commands.TwinCommand.Run(new Args(rest, command), stdout, err, services),
                 "grpc" => Commands.GrpcCommand.Run(new Args(rest, command), TextReader.Null, stdout, err, services),
                 "doctor" => Commands.DoctorCommand.Run(new Args(rest, command), stdout, err, services),
                 "proxy" => Commands.ProxyCommand.Run(new Args(rest, command), stdout, err, services),
@@ -528,6 +538,11 @@ public static class CliApp
         "trust" => Commands.TrustCommand.Help,
         "serve" => Commands.ServeCommand.Help,
         "daemon" => Commands.DaemonCommand.Help,
+        "pki" => Commands.PkiCommand.Help,
+        "audit" => Commands.AuditCommand.Help,
+        "tui" => Commands.TuiCommand.Help,
+        "guard" => Commands.GuardCommand.Help,
+        "twin" => Commands.TwinCommand.Help,
         "mcp" => Commands.McpCommand.Help,
         "grpc" => Commands.GrpcCommand.Help,
         "doctor" => Commands.DoctorCommand.Help,

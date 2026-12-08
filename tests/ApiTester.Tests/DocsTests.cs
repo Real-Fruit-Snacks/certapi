@@ -158,6 +158,8 @@ public class DocsTests
         ["CallCommand.cs"] = "call", ["TlsCommand.cs"] = "tls", ["CrawlCommand.cs"] = "crawl",
         ["BrowseCommand.cs"] = "browse", ["SignalRCommand.cs"] = "signalr", ["MqttCommand.cs"] = "mqtt",
         ["CorsCommand.cs"] = "cors", ["DaemonCommand.cs"] = "daemon",
+        ["PkiCommand.cs"] = "pki", ["AuditCommand.cs"] = "audit", ["TuiCommand.cs"] = "tui",
+        ["GuardCommand.cs"] = "guard", ["TwinCommand.cs"] = "twin",
     };
 
     /// <summary>Every option literal the argument parser is asked for, per file.</summary>

@@ -1,0 +1,85 @@
+using System.Text;
+using System.Text.Json;
+
+namespace ApiTester.Core;
+
+/// <summary>Zero-reflection SARIF 2.1.0 writer (<c>Utf8JsonWriter</c>, Native-AOT safe) for
+/// <see cref="SecurityAuditReport"/> results, compatible with GitHub Code Scanning and Azure DevOps.</summary>
+public static class SarifWriter
+{
+    public static string Write(SecurityAuditReport report, string toolVersion = "1.104.0")
+    {
+        using var ms = new MemoryStream();
+        using (var w = new Utf8JsonWriter(ms, new JsonWriterOptions { Indented = true }))
+        {
+            w.WriteStartObject();
+            w.WriteString("$schema", "https://json.schemastore.org/sarif-2.1.0.json");
+            w.WriteString("version", "2.1.0");
+            w.WriteStartArray("runs");
+            w.WriteStartObject();
+
+            // tool.driver
+            w.WriteStartObject("tool");
+            w.WriteStartObject("driver");
+            w.WriteString("name", "certapi");
+            w.WriteString("version", toolVersion);
+            w.WriteString("informationUri", "https://github.com/Real-Fruit-Snacks/windows-cert-api-tester");
+            w.WriteStartArray("rules");
+            var seenRules = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var f in report.Findings)
+            {
+                if (!seenRules.Add(f.RuleId)) continue;
+                w.WriteStartObject();
+                w.WriteString("id", f.RuleId);
+                w.WriteStartObject("shortDescription");
+                w.WriteString("text", f.Title);
+                w.WriteEndObject();
+                w.WriteStartObject("help");
+                w.WriteString("text", f.Recommendation);
+                w.WriteEndObject();
+                w.WriteStartObject("defaultConfiguration");
+                w.WriteString("level", SarifLevel(f.Severity));
+                w.WriteEndObject();
+                w.WriteEndObject();
+            }
+            w.WriteEndArray();
+            w.WriteEndObject();
+            w.WriteEndObject();
+
+            // results
+            w.WriteStartArray("results");
+            foreach (var f in report.Findings)
+            {
+                w.WriteStartObject();
+                w.WriteString("ruleId", f.RuleId);
+                w.WriteString("level", SarifLevel(f.Severity));
+                w.WriteStartObject("message");
+                w.WriteString("text", $"{f.Title}: {f.Detail} Recommendation: {f.Recommendation}");
+                w.WriteEndObject();
+                w.WriteStartArray("locations");
+                w.WriteStartObject();
+                w.WriteStartObject("physicalLocation");
+                w.WriteStartObject("artifactLocation");
+                w.WriteString("uri", f.TargetUrl);
+                w.WriteEndObject();
+                w.WriteEndObject();
+                w.WriteEndObject();
+                w.WriteEndArray();
+                w.WriteEndObject();
+            }
+            w.WriteEndArray();
+
+            w.WriteEndObject();
+            w.WriteEndArray();
+            w.WriteEndObject();
+        }
+        return Encoding.UTF8.GetString(ms.ToArray());
+    }
+
+    private static string SarifLevel(AuditSeverity s) => s switch
+    {
+        AuditSeverity.Critical or AuditSeverity.High => "error",
+        AuditSeverity.Medium => "warning",
+        _ => "note"
+    };
+}
