@@ -146,17 +146,25 @@ public static class DaemonCommand
                     return ExitCodes.Failure;
                 }
 
-                for (int i = 0; i < 20; i++)
+                try
                 {
-                    var ping = WarmDaemonClient.CallAsync(new WarmDaemonRequest { Op = "ping" }, pipeName, 150, services.Cancel)
-                        .GetAwaiter().GetResult();
-                    if (ping is { Ok: true })
+                    for (int i = 0; i < 20; i++)
                     {
-                        stdout.WriteLine($"daemon: started (pid {ping.Pid}, pipe {pipeName ?? WarmDaemonServer.DefaultPipeName()})");
-                        return ExitCodes.Ok;
+                        var ping = WarmDaemonClient.CallAsync(new WarmDaemonRequest { Op = "ping" }, pipeName, 150, services.Cancel)
+                            .GetAwaiter().GetResult();
+                        if (ping is { Ok: true })
+                        {
+                            stdout.WriteLine($"daemon: started (pid {ping.Pid}, pipe {pipeName ?? WarmDaemonServer.DefaultPipeName()})");
+                            return ExitCodes.Ok;
+                        }
+                        if (!IsProcessAlive(childPid)) break;
+                        Thread.Sleep(50);
                     }
-                    if (!IsProcessAlive(childPid)) break;
-                    Thread.Sleep(50);
+                }
+                catch (OperationCanceledException)
+                {
+                    TryKillProcess(childPid);
+                    throw;
                 }
                 TryKillProcess(childPid);
                 stderr.WriteLine("error: background daemon did not answer in time.");
@@ -205,7 +213,7 @@ public static class DaemonCommand
                 bInheritHandles: false,
                 dwCreationFlags: DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW,
                 lpEnvironment: IntPtr.Zero,
-                lpCurrentDirectory: null,
+                lpCurrentDirectory: Path.GetTempPath(),
                 ref si,
                 out var pi);
             if (!ok) return false;

@@ -136,6 +136,7 @@ public sealed class WorkspaceWal
             return RebuildIndexLocked();
 
         var list = new List<WalIndexEntry>();
+        bool needsRebuild = false;
         try
         {
             using var fs = new FileStream(IndexPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
@@ -144,7 +145,7 @@ public sealed class WorkspaceWal
             while (fs.Position < fs.Length)
             {
                 ushort ver = r.ReadUInt16();
-                if (ver != Version) return RebuildIndexLocked();
+                if (ver != Version) { needsRebuild = true; break; }
                 long offset = r.ReadInt64();
                 int len = r.ReadInt32();
                 long ticks = r.ReadInt64();
@@ -153,10 +154,16 @@ public sealed class WorkspaceWal
                 string method = ReadBoundedString(r, fs);
                 string url = ReadBoundedString(r, fs);
 
-                if (offset < prevEnd || len <= 8 || offset + len > walLength)
-                    return RebuildIndexLocked();
+                if (offset < prevEnd || len <= 8 || offset > walLength - len)
+                {
+                    needsRebuild = true;
+                    break;
+                }
                 if (ticks < DateTime.MinValue.Ticks || ticks > DateTime.MaxValue.Ticks)
-                    return RebuildIndexLocked();
+                {
+                    needsRebuild = true;
+                    break;
+                }
 
                 prevEnd = offset + len;
                 list.Add(new WalIndexEntry(
@@ -165,18 +172,42 @@ public sealed class WorkspaceWal
                     method, url, status < 0 ? null : status, elapsed));
             }
 
-            // Detect unindexed WAL tail (e.g. process crashed after WAL append, before index append)
-            // or a stale index after compaction, and rebuild cleanly from the WAL.
-            if (list.Count == 0 || prevEnd < walLength)
-                return RebuildIndexLocked();
-
-            return list;
+            // Detect unindexed WAL tail (e.g. crash between WAL append and index append) only if
+            // the tail actually contains a CWAL frame header (ignoring torn trailing garbage).
+            if (!needsRebuild && (list.Count == 0 || (prevEnd < walLength && HasRecoverableFrameAfter(prevEnd))))
+                needsRebuild = true;
         }
         catch (Exception ex) when (ex is EndOfStreamException or IOException or FormatException
                                        or ArgumentOutOfRangeException or InvalidDataException)
         {
-            return RebuildIndexLocked();
+            needsRebuild = true;
         }
+
+        // Rebuild strictly AFTER the FileStream on IndexPath is closed so Windows File.Move succeeds.
+        return needsRebuild ? RebuildIndexLocked() : list;
+    }
+
+    private bool HasRecoverableFrameAfter(long offset)
+    {
+        try
+        {
+            using var wal = new FileStream(WalPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            if (offset < 0 || offset > wal.Length - 8) return false;
+            wal.Seek(offset, SeekOrigin.Begin);
+            Span<byte> hdr = stackalloc byte[8];
+            while (wal.Position <= wal.Length - 8)
+            {
+                long pos = wal.Position;
+                if (!ReadExact(wal, hdr)) return false;
+                uint magic = BinaryPrimitives.ReadUInt32LittleEndian(hdr);
+                int len = BinaryPrimitives.ReadInt32LittleEndian(hdr[4..]);
+                if (magic == Magic && len > 0 && len <= MaxFramePayloadBytes && pos <= wal.Length - 8 - len)
+                    return true;
+                wal.Seek(pos + 1, SeekOrigin.Begin);
+            }
+            return false;
+        }
+        catch (IOException) { return false; }
     }
 
     /// <summary>Read one history entry directly by its WAL byte offset in O(1) disk seek. Returns
@@ -189,13 +220,13 @@ public sealed class WorkspaceWal
             try
             {
                 using var fs = new FileStream(WalPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-                if (offset + 8 > fs.Length) return null;
+                if (offset > fs.Length - 8) return null;
                 fs.Seek(offset, SeekOrigin.Begin);
                 Span<byte> header = stackalloc byte[8];
                 if (!ReadExact(fs, header)) return null;
                 if (BinaryPrimitives.ReadUInt32LittleEndian(header) != Magic) return null;
                 int payloadLen = BinaryPrimitives.ReadInt32LittleEndian(header[4..]);
-                if (payloadLen <= 0 || payloadLen > MaxFramePayloadBytes || offset + 8 + payloadLen > fs.Length) return null;
+                if (payloadLen <= 0 || payloadLen > MaxFramePayloadBytes || offset > fs.Length - 8 - payloadLen) return null;
                 byte[] payload = new byte[payloadLen];
                 if (!ReadExact(fs, payload)) return null;
                 var entry = JsonSerializer.Deserialize(payload, WalJsonContext.Default.HistoryEntry);

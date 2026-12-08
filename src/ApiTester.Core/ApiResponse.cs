@@ -82,6 +82,11 @@ public sealed record ApiResponse
     /// this client produced before retry existed.</summary>
     public int Attempts { get; init; } = 1;
 
+    /// <summary>True when partial response bytes may already have been written to a caller-supplied
+    /// non-rewindable <see cref="ApiRequest.ResponseStreamSink"/>, so retrying would concatenate
+    /// partial and retried bodies.</summary>
+    internal bool SuppressRetry { get; init; }
+
     public bool IsSuccess => Error is null && StatusCode is >= 200 and < 300;
 }
 

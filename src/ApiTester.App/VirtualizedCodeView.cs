@@ -22,6 +22,7 @@ public sealed class VirtualizedCodeView : FrameworkElement, IScrollInfo
     private const double PadX = 8.0;
 
     private Utf8LineIndex? _index;
+    private readonly System.Collections.Generic.Dictionary<int, string> _longLineCache = new();
     private BodyKind _kind = BodyKind.Text;
     private int _highlightLine = -1;
     private int _highlightCol = -1;
@@ -53,6 +54,7 @@ public sealed class VirtualizedCodeView : FrameworkElement, IScrollInfo
     public void SetContent(Utf8LineIndex index, BodyKind kind)
     {
         _index = index;
+        _longLineCache.Clear();
         _kind = kind;
         _highlightLine = -1;
         _highlightCol = -1;
@@ -66,6 +68,7 @@ public sealed class VirtualizedCodeView : FrameworkElement, IScrollInfo
     public void Clear()
     {
         _index = null;
+        _longLineCache.Clear();
         _highlightLine = -1;
         _highlightCol = -1;
         _highlightLen = 0;
@@ -121,6 +124,19 @@ public sealed class VirtualizedCodeView : FrameworkElement, IScrollInfo
         return _charWidth;
     }
 
+    private string GetFullLineCached(int line)
+    {
+        if (_longLineCache.TryGetValue(line, out var cached))
+            return cached;
+        string decoded = _index!.GetFullLine(line);
+        if (decoded.Length >= 4096)
+        {
+            if (_longLineCache.Count >= 4) _longLineCache.Clear();
+            _longLineCache[line] = decoded;
+        }
+        return decoded;
+    }
+
     protected override void OnRender(DrawingContext dc)
     {
         bool light = string.Equals((Application.Current as App)?.CurrentTheme, "Light", StringComparison.OrdinalIgnoreCase);
@@ -165,7 +181,7 @@ public sealed class VirtualizedCodeView : FrameworkElement, IScrollInfo
             for (int line = firstLine; line <= lastLine; line++)
             {
                 double y = line * LineHeight - _verticalOffset + 4;
-                string fullLine = _index.GetFullLine(line);
+                string fullLine = GetFullLineCached(line);
                 if (fullLine.Length == 0) continue;
 
                 if (line == _highlightLine && _highlightCol >= 0 && _highlightLen > 0)
@@ -188,8 +204,11 @@ public sealed class VirtualizedCodeView : FrameworkElement, IScrollInfo
                     : fullLine.Substring(sliceStart, sliceLen);
 
                 double x = GutterWidth + PadX + sliceStart * cw - _horizontalOffset;
-                if (_kind == BodyKind.Json)
-                    DrawJsonLine(dc, text, x, y, dpi, light);
+                if (_kind == BodyKind.Json && sliceStart <= 65_536)
+                {
+                    bool startInString = sliceStart > 0 && IsInsideJsonString(fullLine, sliceStart);
+                    DrawJsonLine(dc, text, x, y, dpi, light, startInString);
+                }
                 else
                 {
                     var def = light ? LightDefault : DarkDefault;
@@ -228,7 +247,26 @@ public sealed class VirtualizedCodeView : FrameworkElement, IScrollInfo
     private static readonly SolidColorBrush LightPunct = Freeze("#8E929B");
     private static readonly SolidColorBrush LightDefault = Freeze("#3A3C42");
 
-    private static void DrawJsonLine(DrawingContext dc, string s, double x, double y, double dpi, bool light)
+    private static bool IsInsideJsonString(string s, int offset)
+    {
+        bool inStr = false;
+        for (int i = 0; i < offset; i++)
+        {
+            char c = s[i];
+            if (inStr)
+            {
+                if (c == '\\') { i++; continue; }
+                if (c == '"') inStr = false;
+            }
+            else if (c == '"')
+            {
+                inStr = true;
+            }
+        }
+        return inStr;
+    }
+
+    private static void DrawJsonLine(DrawingContext dc, string s, double x, double y, double dpi, bool light, bool startInString = false)
     {
         var keyB = light ? LightKey : DarkKey;
         var strB = light ? LightStr : DarkStr;
@@ -239,6 +277,19 @@ public sealed class VirtualizedCodeView : FrameworkElement, IScrollInfo
 
         var ft = new FormattedText(s, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, Mono, FontSizePx, defB, dpi);
         int i = 0, n = s.Length;
+        if (startInString && n > 0)
+        {
+            while (i < n)
+            {
+                if (s[i] == '\\') { i = Math.Min(n, i + 2); continue; }
+                if (s[i] == '"') { i++; break; }
+                i++;
+            }
+            int j = i;
+            while (j < n && char.IsWhiteSpace(s[j])) j++;
+            bool isKey = j < n && s[j] == ':';
+            ft.SetForegroundBrush(isKey ? keyB : strB, 0, i);
+        }
         while (i < n)
         {
             char c = s[i];

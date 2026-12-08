@@ -134,7 +134,7 @@ public sealed class Utf8LineIndex
                 // Wrap around back onto the starting line before clampedCol.
                 if (clampedCol > 0)
                 {
-                    int prefixEnd = Math.Min(text.Length, clampedCol + query.Length - 1);
+                    int prefixEnd = (int)Math.Min(text.Length, (long)clampedCol + query.Length - 1);
                     int idx = text.IndexOf(query, 0, prefixEnd, StringComparison.OrdinalIgnoreCase);
                     if (idx >= 0 && idx < clampedCol) return (line, idx);
                 }

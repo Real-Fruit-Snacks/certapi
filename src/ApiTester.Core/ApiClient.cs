@@ -112,6 +112,7 @@ public sealed class ApiClient : IDisposable
     private static bool ShouldRetry(
         ApiResponse response, TransportOptions transport, HttpMethod method, int attempt, CancellationToken ct)
     {
+        if (response.SuppressRetry) return false;
         if (transport.Retries <= 0) return false;
         // Retries counts the *re*-tries, so Retries = 2 allows a third and last attempt.
         if (attempt > transport.Retries) return false;
@@ -554,23 +555,45 @@ public sealed class ApiClient : IDisposable
                         timeoutCts.CancelAfter(remainingBudget);
                         bodyCt = timeoutCts.Token;
                     }
+                    bool sinkStarted = false;
+                    var trackedSink = new SinkTrackingStream(sink);
                     try
                     {
                         await using var src = await response.Content.ReadAsStreamAsync(bodyCt).ConfigureAwait(false);
+                        sinkStarted = true;
                         if (transport.MaxResponseBytes is long streamCap)
-                            (streamedBytes, truncated) = await PooledPipeRelay.CopyCappedAsync(src, sink, streamCap, bodyCt).ConfigureAwait(false);
+                            (streamedBytes, truncated) = await PooledPipeRelay.CopyCappedAsync(src, trackedSink, streamCap, bodyCt).ConfigureAwait(false);
                         else
-                            streamedBytes = await PooledPipeRelay.CopyAsync(src, sink, bodyCt).ConfigureAwait(false);
+                            streamedBytes = await PooledPipeRelay.CopyAsync(src, trackedSink, bodyCt).ConfigureAwait(false);
                         bytes = Array.Empty<byte>();
                         stopwatch.Stop();
                     }
                     catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
                     {
-                        throw new TaskCanceledException("The request timed out while streaming the response body.", ex);
+                        stopwatch.Stop();
+                        return new ApiResponse
+                        {
+                            Elapsed = stopwatch.Elapsed,
+                            Error = new ApiError(ApiErrorKind.Timeout, "The request timed out while streaming the response body.", Flatten(ex)),
+                            Redirects = hops,
+                            Connection = BuildConnection(),
+                            SuppressRetry = sinkStarted
+                        };
                     }
                     catch (IOException ex)
                     {
                         stopwatch.Stop();
+                        if (trackedSink.WriteFailed)
+                        {
+                            return new ApiResponse
+                            {
+                                Elapsed = stopwatch.Elapsed,
+                                Error = new ApiError(ApiErrorKind.Unknown, "Could not write response stream: " + ex.Message, Flatten(ex)),
+                                Redirects = hops,
+                                Connection = BuildConnection(),
+                                SuppressRetry = true
+                            };
+                        }
                         var socketError = FirstInner<SocketException>(ex)?.SocketErrorCode;
                         var errKind = socketError == SocketError.ConnectionReset ? ApiErrorKind.ConnectionReset : ApiErrorKind.Network;
                         return new ApiResponse
@@ -578,7 +601,8 @@ public sealed class ApiClient : IDisposable
                             Elapsed = stopwatch.Elapsed,
                             Error = new ApiError(errKind, ex.Message, Flatten(ex), socketError),
                             Redirects = hops,
-                            Connection = BuildConnection()
+                            Connection = BuildConnection(),
+                            SuppressRetry = sinkStarted
                         };
                     }
                     finally
@@ -1148,16 +1172,49 @@ public sealed class ApiClient : IDisposable
     /// copy when it is already the right size. Failures read as HttpClient's own would have:
     /// running out of <paramref name="remaining"/> (infinite for no limit) is a timeout, and a
     /// connection that ends mid-body is an <see cref="HttpRequestException"/>.</summary>
+    private sealed class SinkTrackingStream(Stream inner) : Stream
+    {
+        public bool WriteFailed { get; private set; }
+        public override bool CanRead => false;
+        public override bool CanSeek => inner.CanSeek;
+        public override bool CanWrite => true;
+        public override long Length => inner.Length;
+        public override long Position { get => inner.Position; set => inner.Position = value; }
+        public override void Flush() => inner.Flush();
+        public override Task FlushAsync(CancellationToken ct) => inner.FlushAsync(ct);
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => inner.Seek(offset, origin);
+        public override void SetLength(long value) => inner.SetLength(value);
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            try { inner.Write(buffer, offset, count); }
+            catch (IOException) { WriteFailed = true; throw; }
+        }
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken ct = default)
+        {
+            try { await inner.WriteAsync(buffer, ct).ConfigureAwait(false); }
+            catch (IOException) { WriteFailed = true; throw; }
+        }
+    }
+
     private static async Task<byte[]> DrainBodyAsync(HttpContent content, TimeSpan remaining, CancellationToken ct)
     {
         using var cts = remaining == Timeout.InfiniteTimeSpan ? null : CancellationTokenSource.CreateLinkedTokenSource(ct);
-        if (cts is not null) cts.CancelAfter(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero);
+        if (cts is not null) cts.CancelAfter(remaining > TimeSpan.Zero ? remaining : TimeSpan.FromMilliseconds(1));
         var token = cts?.Token ?? ct;
-        await using var stream = await content.ReadAsStreamAsync(token);
         var buf = System.Buffers.ArrayPool<byte>.Shared.Rent(16 * 1024);
         try
         {
-            while (await stream.ReadAsync(buf.AsMemory(), token) > 0) { }
+            await using var stream = await content.ReadAsStreamAsync(token).ConfigureAwait(false);
+            while (await stream.ReadAsync(buf.AsMemory(), token).ConfigureAwait(false) > 0) { }
+        }
+        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
+        {
+            throw new TaskCanceledException("The request timed out.", ex);
+        }
+        catch (IOException ex)
+        {
+            throw new HttpRequestException(HttpRequestError.ResponseEnded, "Error while draining response body.", ex);
         }
         finally { System.Buffers.ArrayPool<byte>.Shared.Return(buf); }
         return Array.Empty<byte>();

@@ -29,6 +29,7 @@ internal sealed class RawHttpBenchWorker : IDisposable
 
     private Socket? _socket;
     private Stream? _stream;
+    private bool _lastCertRejected;
     private int _bufPos;
     private int _bufLen;
     private bool _disposed;
@@ -198,9 +199,12 @@ internal sealed class RawHttpBenchWorker : IDisposable
         return (Stopwatch.GetElapsedTime(started).TotalMilliseconds, null, nameof(ApiErrorKind.Network), false, false);
     }
 
-    private static string ClassifyError(Exception ex)
+    private string ClassifyError(Exception ex)
     {
-        if (ex is AuthenticationException) return nameof(ApiErrorKind.ServerCertificateUntrusted);
+        if (ex is AuthenticationException)
+            return _lastCertRejected
+                ? nameof(ApiErrorKind.ServerCertificateUntrusted)
+                : (_cert is not null ? nameof(ApiErrorKind.CertificateRefused) : nameof(ApiErrorKind.Network));
         var sock = ex as SocketException ?? ex.InnerException as SocketException;
         if (sock is not null)
         {
@@ -245,25 +249,30 @@ internal sealed class RawHttpBenchWorker : IDisposable
         if (socket is null)
             throw lastErr ?? new SocketException((int)SocketError.HostNotFound);
 
+        Stream? stream = null;
         try
         {
-            Stream stream = new NetworkStream(socket, ownsSocket: false);
+            _lastCertRejected = false;
+            stream = new NetworkStream(socket, ownsSocket: false);
             if (_uri.Scheme == "https")
             {
                 var ssl = new SslStream(stream, leaveInnerStreamOpen: false,
                     userCertificateValidationCallback: (_, cert, chain, errors) =>
                     {
                         if (_transport.IgnoreServerCertificateErrors || errors == SslPolicyErrors.None) return true;
+                        bool trusted = false;
                         if (_trust is not null && cert is not null)
                         {
-                            return TrustContext.Run(chain, errors, () =>
+                            trusted = TrustContext.Run(chain, errors, () =>
                             {
                                 using var x2 = new X509Certificate2(cert);
                                 return _trust(x2);
                             });
                         }
-                        return false;
+                        if (!trusted) _lastCertRejected = true;
+                        return trusted;
                     });
+                stream = ssl;
                 var authOpts = new SslClientAuthenticationOptions
                 {
                     TargetHost = string.IsNullOrWhiteSpace(_transport.Sni) ? _uri.IdnHost : _transport.Sni,
@@ -275,7 +284,6 @@ internal sealed class RawHttpBenchWorker : IDisposable
                 if (_cert is not null)
                     authOpts.ClientCertificates = new X509CertificateCollection { _cert };
                 await ssl.AuthenticateAsClientAsync(authOpts, dialCt).ConfigureAwait(false);
-                stream = ssl;
             }
             _socket = socket;
             _stream = stream;
@@ -284,6 +292,7 @@ internal sealed class RawHttpBenchWorker : IDisposable
         }
         catch
         {
+            try { stream?.Dispose(); } catch { }
             socket.Dispose();
             throw;
         }
@@ -351,6 +360,9 @@ internal sealed class RawHttpBenchWorker : IDisposable
             // continue reading the final response on the same stream.
             if (status is >= 100 and < 200 and not 101)
                 continue;
+
+            // 101 Switching Protocols upgrades the socket off HTTP/1.1, so it must never be reused.
+            if (status == 101) closed = true;
 
             bool noBody = _isHead || status is 101 or 204 or 304;
             if (!noBody)
@@ -424,6 +436,7 @@ internal sealed class RawHttpBenchWorker : IDisposable
         bool inExt = false;
         bool sawDigit = false;
         bool sawTrailingWs = false;
+        bool sawCr = false;
         int lineBytes = 0;
         while (true)
         {
@@ -437,7 +450,8 @@ internal sealed class RawHttpBenchWorker : IDisposable
                 if (!sawDigit) throw new IOException("Invalid chunk size (no hex digits).");
                 return size;
             }
-            if (b == '\r') continue;
+            if (sawCr) throw new IOException("Bare CR inside chunk size line.");
+            if (b == '\r') { sawCr = true; continue; }
             if (b == ';') { inExt = true; continue; }
             if (inExt) continue;
             if (b is (byte)' ' or (byte)'\t') { if (sawDigit) sawTrailingWs = true; continue; }
@@ -459,17 +473,17 @@ internal sealed class RawHttpBenchWorker : IDisposable
     private async ValueTask<int> SkipLineAsync(CancellationToken ct)
     {
         int count = 0;
+        bool sawCr = false;
         while (true)
         {
             if (_bufPos >= _bufLen && await FillAsync(ct).ConfigureAwait(false) == 0)
                 throw new IOException("Unexpected EOF in chunk trailer");
             byte b = _buf[_bufPos++];
             if (b == '\n') return count;
-            if (b != '\r')
-            {
-                count++;
-                if (count > 16_384) throw new IOException("Chunk trailer line exceeded limit.");
-            }
+            if (sawCr) throw new IOException("Bare CR inside chunk trailer line.");
+            if (b == '\r') { sawCr = true; continue; }
+            count++;
+            if (count > 16_384) throw new IOException("Chunk trailer line exceeded limit.");
         }
     }
 
@@ -493,7 +507,8 @@ internal sealed class RawHttpBenchWorker : IDisposable
         int lineEnd = head.IndexOf((byte)'\n');
         var line = lineEnd < 0 ? head : head[..lineEnd];
         if (line.Length > 0 && line[^1] == '\r') line = line[..^1];
-        if (line.Length < 12 || !line.StartsWith("HTTP/1."u8) || line[8] != (byte)' ')
+        if (line.Length < 12 || !line.StartsWith("HTTP/1."u8) || line[8] != (byte)' ' ||
+            (line.Length > 12 && line[12] != (byte)' '))
             throw new IOException("Malformed HTTP/1.x status line.");
         isHttp10 = line[7] == (byte)'0';
         if (line[7] is not ((byte)'0' or (byte)'1'))

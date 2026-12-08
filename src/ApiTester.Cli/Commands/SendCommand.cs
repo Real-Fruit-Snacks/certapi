@@ -916,7 +916,8 @@ public static class SendCommand
                 cookieJar.Count == 0 &&
                 certOrigin?.File is null &&
                 certOrigin?.Pin is null &&
-                !state.TrustedServerCerts.Any(t => t.Host.Equals(host, StringComparison.OrdinalIgnoreCase)) &&
+                !TrustService.HasPinsForHost(state, host) &&
+                !(transport.FollowRedirects && state.TrustedServerCerts.Count > 0) &&
                 transport.Proxy == ProxyMode.System &&
                 string.IsNullOrEmpty(transport.ProxyUrl) &&
                 string.IsNullOrEmpty(transport.PacUrl) &&
@@ -940,7 +941,7 @@ public static class SendCommand
                     Method = request.Method.Method,
                     Url = request.Url,
                     Headers = request.Headers.Select(h => new WarmHeader { Key = h.Key, Value = h.Value }).ToList(),
-                    BodyBase64 = warmBodyBytes is { Length: > 0 } ? Convert.ToBase64String(warmBodyBytes) : null,
+                    BodyBase64 = warmBodyBytes is not null ? Convert.ToBase64String(warmBodyBytes) : null,
                     ContentType = request.ContentType,
                     CertThumbprint = cert?.Thumbprint,
                     CertStore = certOrigin?.LocalMachine == true ? "LocalMachine" : store,
@@ -971,6 +972,16 @@ public static class SendCommand
                     var hops = daemonResp.Redirects?.Select(h => new RedirectHop(
                         h.StatusCode, h.From, h.To, h.CrossOriginWithAuth, h.SchemeDowngrade)
                     { Elapsed = TimeSpan.FromMilliseconds(h.ElapsedMs) }).ToList() ?? new List<RedirectHop>();
+                    var warmConn = (daemonResp.HasConnection || daemonResp.TlsProtocol is not null)
+                        ? new ConnectionInfo
+                        {
+                            TlsProtocol = daemonResp.TlsProtocol,
+                            ClientCertificateSent = daemonResp.ClientCertificateSent,
+                            ServerCertificateSubject = daemonResp.ServerSubject,
+                            RevocationMode = (RevocationMode)daemonResp.RevocationMode,
+                            RevocationStatus = (RevocationStatus)daemonResp.RevocationStatus
+                        }
+                        : null;
                     warmResp = daemonResp.Ok
                         ? new ApiResponse
                         {
@@ -984,20 +995,14 @@ public static class SendCommand
                             Attempts = Math.Max(1, daemonResp.Attempts),
                             Elapsed = TimeSpan.FromMilliseconds(daemonResp.ElapsedMs),
                             Redirects = hops,
-                            Connection = daemonResp.TlsProtocol is not null
-                                ? new ConnectionInfo
-                                {
-                                    TlsProtocol = daemonResp.TlsProtocol,
-                                    ClientCertificateSent = daemonResp.ClientCertificateSent,
-                                    ServerCertificateSubject = daemonResp.ServerSubject
-                                }
-                                : null
+                            Connection = warmConn
                         }
                         : new ApiResponse
                         {
                             Attempts = Math.Max(1, daemonResp.Attempts),
                             Elapsed = TimeSpan.FromMilliseconds(daemonResp.ElapsedMs),
                             Redirects = hops,
+                            Connection = warmConn,
                             Error = new ApiError((ApiErrorKind)(daemonResp.ErrorKind ?? (int)ApiErrorKind.Unknown), daemonResp.Error ?? "daemon send failed")
                         };
                 }

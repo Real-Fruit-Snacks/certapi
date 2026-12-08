@@ -67,6 +67,11 @@ public static class TrustService
         catch (ArgumentException) { return null; }
     }
 
+    /// <summary>True when <paramref name="host"/> has any server-certificate pin configured
+    /// (normalized for IPv6 brackets and IDN/punycode spellings).</summary>
+    public static bool HasPinsForHost(AppState state, string host) =>
+        !string.IsNullOrEmpty(host) && state.TrustedServerCerts.Any(t => SameHost(t.Host, host));
+
     /// <summary>True when <paramref name="host"/> has this exact <paramref name="thumbprint"/>
     /// pinned. Both sides are compared case-insensitively.</summary>
     public static bool IsTrusted(AppState state, string host, string thumbprint)
