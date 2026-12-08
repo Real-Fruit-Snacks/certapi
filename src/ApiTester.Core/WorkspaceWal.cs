@@ -202,7 +202,18 @@ public sealed class WorkspaceWal
                 uint magic = BinaryPrimitives.ReadUInt32LittleEndian(hdr);
                 int len = BinaryPrimitives.ReadInt32LittleEndian(hdr[4..]);
                 if (magic == Magic && len > 0 && len <= MaxFramePayloadBytes && pos <= wal.Length - 8 - len)
-                    return true;
+                {
+                    byte[] payload = new byte[len];
+                    if (ReadExact(wal, payload))
+                    {
+                        try
+                        {
+                            if (JsonSerializer.Deserialize(payload, WalJsonContext.Default.HistoryEntry) is not null)
+                                return true;
+                        }
+                        catch (JsonException) { /* header happened to match torn/zeroed payload; keep scanning */ }
+                    }
+                }
                 wal.Seek(pos + 1, SeekOrigin.Begin);
             }
             return false;

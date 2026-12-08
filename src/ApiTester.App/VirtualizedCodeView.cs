@@ -206,8 +206,10 @@ public sealed class VirtualizedCodeView : FrameworkElement, IScrollInfo
                 double x = GutterWidth + PadX + sliceStart * cw - _horizontalOffset;
                 if (_kind == BodyKind.Json && sliceStart <= 65_536)
                 {
-                    bool startInString = sliceStart > 0 && IsInsideJsonString(fullLine, sliceStart);
-                    DrawJsonLine(dc, text, x, y, dpi, light, startInString);
+                    var (startInString, firstCharEscaped) = sliceStart > 0
+                        ? GetJsonStringStateAt(fullLine, sliceStart)
+                        : (false, false);
+                    DrawJsonLine(dc, text, x, y, dpi, light, startInString, firstCharEscaped);
                 }
                 else
                 {
@@ -247,26 +249,34 @@ public sealed class VirtualizedCodeView : FrameworkElement, IScrollInfo
     private static readonly SolidColorBrush LightPunct = Freeze("#8E929B");
     private static readonly SolidColorBrush LightDefault = Freeze("#3A3C42");
 
-    private static bool IsInsideJsonString(string s, int offset)
+    private static (bool InString, bool FirstCharEscaped) GetJsonStringStateAt(string s, int offset)
     {
         bool inStr = false;
-        for (int i = 0; i < offset; i++)
+        int i = 0;
+        while (i < offset)
         {
             char c = s[i];
             if (inStr)
             {
-                if (c == '\\') { i++; continue; }
+                if (c == '\\')
+                {
+                    if (i + 1 == offset) return (true, true);
+                    i += 2;
+                    continue;
+                }
                 if (c == '"') inStr = false;
             }
             else if (c == '"')
             {
                 inStr = true;
             }
+            i++;
         }
-        return inStr;
+        return (inStr, false);
     }
 
-    private static void DrawJsonLine(DrawingContext dc, string s, double x, double y, double dpi, bool light, bool startInString = false)
+    private static void DrawJsonLine(DrawingContext dc, string s, double x, double y, double dpi, bool light,
+        bool startInString = false, bool firstCharEscaped = false)
     {
         var keyB = light ? LightKey : DarkKey;
         var strB = light ? LightStr : DarkStr;
@@ -279,6 +289,7 @@ public sealed class VirtualizedCodeView : FrameworkElement, IScrollInfo
         int i = 0, n = s.Length;
         if (startInString && n > 0)
         {
+            if (firstCharEscaped) i = 1;
             while (i < n)
             {
                 if (s[i] == '\\') { i = Math.Min(n, i + 2); continue; }

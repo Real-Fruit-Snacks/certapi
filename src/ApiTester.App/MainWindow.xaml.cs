@@ -2690,36 +2690,38 @@ public partial class MainWindow : Window
         // click cannot start two concurrent sends, and wait for the cert combo to populate BEFORE
         // CaptureControlsInto(model) so an unpopulated combo cannot clear model.CertThumbprint.
         SendButton.IsEnabled = false;
+        ApiRequest request;
+        X509Certificate2? cert;
+        RequestTab? sendingTab;
         try
         {
             await EnsureInitialCertsAppliedAsync();
+            if (ActiveRequest is not { } activeModel)
+            {
+                SendButton.IsEnabled = !_installingUpdate;
+                return;
+            }
+            model = activeModel;
+            CaptureControlsInto(model);
+            if (string.IsNullOrWhiteSpace(model.EffectiveUrl()))
+            {
+                SendButton.IsEnabled = !_installingUpdate;
+                StatusText.Text = "Enter a URL.";
+                return;
+            }
+            SaveBaseUrl();
+            cert = SelectedCert();
+            request = BuildRequest();
+            sendingTab = ActiveTab;
         }
-        catch
+        catch (Exception ex)
         {
-            SendButton.IsEnabled = true;
-            throw;
-        }
-
-        if (ActiveRequest is not { } activeModel)
-        {
-            SendButton.IsEnabled = true;
+            SendButton.IsEnabled = !_installingUpdate;
+            StatusText.Text = $"Could not prepare request: {ex.Message}";
             return;
         }
-        model = activeModel;
-        CaptureControlsInto(model);
-        if (string.IsNullOrWhiteSpace(model.EffectiveUrl()))
-        {
-            SendButton.IsEnabled = true;
-            StatusText.Text = "Enter a URL.";
-            return;
-        }
-        SaveBaseUrl();
-
-        var cert = SelectedCert();
-        var request = BuildRequest();
         // The tab this send belongs to. The user may switch tabs (or open and close them) while it
         // is in flight; the answer goes to this tab, and is drawn only if it is still the one shown.
-        var sendingTab = ActiveTab;
         _cts = new CancellationTokenSource();
         SendButton.Content = "Sending…";
         CancelButton.IsEnabled = true;
