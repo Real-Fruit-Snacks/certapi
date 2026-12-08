@@ -63,9 +63,9 @@ public static class PooledPipeRelay
             {
                 while (true)
                 {
-                    int toRequest = maxBytes is null
+                    int toRequest = maxBytes is null || remaining >= bufferSize
                         ? bufferSize
-                        : (int)Math.Min(bufferSize, remaining + 1);
+                        : (int)remaining + 1;
                     Memory<byte> memory = pipe.Writer.GetMemory(Math.Max(1, toRequest));
                     if (memory.Length > toRequest) memory = memory[..toRequest];
                     int read = await source.ReadAsync(memory, innerCt).ConfigureAwait(false);

@@ -320,6 +320,10 @@ public partial class MainWindow : Window
         try
         {
             var certs = await _initialCertLoad;
+            // If LoadCertificates() already ran explicitly (e.g. user clicked Refresh) while the
+            // initial store scan was in flight, do not overwrite the newer list.
+            if (ReferenceEquals(_initialCertsApplyTask, System.Threading.Tasks.Task.CompletedTask))
+                return;
             // Preserve any file-loaded certificate the user added before store enumeration finished,
             // and keep their current selection if they already changed the dropdown.
             var fileOptions = _allOptions.Where(o => o.Cert is not null && o.Label.EndsWith("(from file)", StringComparison.Ordinal)).ToList();
@@ -2681,13 +2685,35 @@ public partial class MainWindow : Window
     {
         if (!SendButton.IsEnabled || _installingUpdate) return;
         if (ActiveRequest is not { } model) return;
-        CaptureControlsInto(model);
-        if (string.IsNullOrWhiteSpace(model.EffectiveUrl())) { StatusText.Text = "Enter a URL."; return; }
-        SaveBaseUrl();
 
-        // Ensure initial background certificate store enumeration has finished before sending so a
-        // fast click on Send never transmits without the tab's configured client certificate.
-        await EnsureInitialCertsAppliedAsync();
+        // Lock Send before awaiting initial background certificate enumeration so a rapid double
+        // click cannot start two concurrent sends, and wait for the cert combo to populate BEFORE
+        // CaptureControlsInto(model) so an unpopulated combo cannot clear model.CertThumbprint.
+        SendButton.IsEnabled = false;
+        try
+        {
+            await EnsureInitialCertsAppliedAsync();
+        }
+        catch
+        {
+            SendButton.IsEnabled = true;
+            throw;
+        }
+
+        if (ActiveRequest is not { } activeModel)
+        {
+            SendButton.IsEnabled = true;
+            return;
+        }
+        model = activeModel;
+        CaptureControlsInto(model);
+        if (string.IsNullOrWhiteSpace(model.EffectiveUrl()))
+        {
+            SendButton.IsEnabled = true;
+            StatusText.Text = "Enter a URL.";
+            return;
+        }
+        SaveBaseUrl();
 
         var cert = SelectedCert();
         var request = BuildRequest();
@@ -2695,7 +2721,6 @@ public partial class MainWindow : Window
         // is in flight; the answer goes to this tab, and is drawn only if it is still the one shown.
         var sendingTab = ActiveTab;
         _cts = new CancellationTokenSource();
-        SendButton.IsEnabled = false;
         SendButton.Content = "Sending…";
         CancelButton.IsEnabled = true;
         StatusText.Text = "Sending…";

@@ -85,9 +85,12 @@ public sealed class WarmDaemonResponse
     public bool BodyTruncated { get; set; }
     public int Attempts { get; set; } = 1;
     public double ElapsedMs { get; set; }
+    public bool HasConnection { get; set; }
     public string? TlsProtocol { get; set; }
     public bool ClientCertificateSent { get; set; }
     public string? ServerSubject { get; set; }
+    public int RevocationMode { get; set; }
+    public int RevocationStatus { get; set; }
     public List<WarmRedirectHop>? Redirects { get; set; }
     public int Pid { get; set; }
     public double UptimeSeconds { get; set; }
@@ -113,7 +116,8 @@ public sealed class WarmDaemonServer : IAsyncDisposable
     private readonly ApiClient _client = new();
     private readonly CertificateStoreService _certStore = new();
     private readonly ConcurrentDictionary<string, X509Certificate2> _certCache = new(StringComparer.OrdinalIgnoreCase);
-    private readonly ConcurrentDictionary<long, Task> _inFlightTasks = new();
+    private readonly object _inFlightLock = new();
+    private readonly Dictionary<long, Task> _inFlightTasks = new();
     private readonly SemaphoreSlim _concurrency = new(MaxConcurrentClients, MaxConcurrentClients);
     private readonly Stopwatch _uptime = Stopwatch.StartNew();
     private readonly CancellationTokenSource _cts = new();
@@ -198,8 +202,12 @@ public sealed class WarmDaemonServer : IAsyncDisposable
 
                 long id = Interlocked.Increment(ref _handlerSeq);
                 Interlocked.Increment(ref _activeHandlers);
-                Task t = Task.Run(() => HandleClientWrapperAsync(id, accepted, ct), CancellationToken.None);
-                _inFlightTasks[id] = t;
+                // Register under _inFlightLock before allowing removal so a fast completion can never
+                // outrace insertion and leak a completed Task entry in _inFlightTasks.
+                lock (_inFlightLock)
+                {
+                    _inFlightTasks[id] = Task.Run(() => HandleClientWrapperAsync(id, accepted, ct), CancellationToken.None);
+                }
             }
             catch (OperationCanceledException)
             {
@@ -253,7 +261,7 @@ public sealed class WarmDaemonServer : IAsyncDisposable
             if (acquired) _concurrency.Release();
             Interlocked.Exchange(ref _lastActivityTicks, Stopwatch.GetTimestamp());
             Interlocked.Decrement(ref _activeHandlers);
-            _inFlightTasks.TryRemove(id, out _);
+            lock (_inFlightLock) _inFlightTasks.Remove(id);
             try { await pipe.DisposeAsync().ConfigureAwait(false); } catch { }
         }
     }
@@ -328,7 +336,11 @@ public sealed class WarmDaemonServer : IAsyncDisposable
 
         var headers = req.Headers?.Select(h => new KeyValuePair<string, string>(h.Key, h.Value)).ToList()
             ?? new List<KeyValuePair<string, string>>();
-        byte[]? bodyBytes = string.IsNullOrEmpty(req.BodyBase64) ? null : Convert.FromBase64String(req.BodyBase64);
+        byte[]? bodyBytes = req.BodyBase64 is null
+            ? null
+            : req.BodyBase64.Length == 0
+                ? Array.Empty<byte>()
+                : Convert.FromBase64String(req.BodyBase64);
         var apiReq = new ApiRequest
         {
             Method = new HttpMethod(string.IsNullOrWhiteSpace(req.Method) ? "GET" : req.Method),
@@ -384,6 +396,12 @@ public sealed class WarmDaemonServer : IAsyncDisposable
                 ErrorKind = (int)err.Kind,
                 ElapsedMs = resp.Elapsed.TotalMilliseconds,
                 Attempts = resp.Attempts,
+                HasConnection = resp.Connection is not null,
+                TlsProtocol = resp.Connection?.TlsProtocol,
+                ClientCertificateSent = resp.Connection?.ClientCertificateSent ?? false,
+                ServerSubject = resp.Connection?.ServerCertificateSubject,
+                RevocationMode = (int)(resp.Connection?.RevocationMode ?? Core.RevocationMode.None),
+                RevocationStatus = (int)(resp.Connection?.RevocationStatus ?? Core.RevocationStatus.NotChecked),
                 Redirects = hops
             };
         }
@@ -398,9 +416,12 @@ public sealed class WarmDaemonServer : IAsyncDisposable
             BodyTruncated = resp.BodyTruncated,
             Attempts = resp.Attempts,
             ElapsedMs = resp.Elapsed.TotalMilliseconds,
+            HasConnection = resp.Connection is not null,
             TlsProtocol = resp.Connection?.TlsProtocol,
             ClientCertificateSent = resp.Connection?.ClientCertificateSent ?? false,
             ServerSubject = resp.Connection?.ServerCertificateSubject,
+            RevocationMode = (int)(resp.Connection?.RevocationMode ?? Core.RevocationMode.None),
+            RevocationStatus = (int)(resp.Connection?.RevocationStatus ?? Core.RevocationStatus.NotChecked),
             Redirects = hops
         };
     }
@@ -413,7 +434,8 @@ public sealed class WarmDaemonServer : IAsyncDisposable
         if (_loopTask is not null)
             try { await _loopTask.ConfigureAwait(false); } catch { }
         // Wait briefly for any in-flight handlers before tearing down shared ApiClient and certs.
-        var remaining = _inFlightTasks.Values.ToArray();
+        Task[] remaining;
+        lock (_inFlightLock) remaining = _inFlightTasks.Values.ToArray();
         if (remaining.Length > 0)
         {
             try { await Task.WhenAll(remaining).WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); }

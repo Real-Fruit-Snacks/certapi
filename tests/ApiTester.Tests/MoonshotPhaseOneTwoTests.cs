@@ -489,6 +489,33 @@ public class MoonshotPhaseOneTwoTests
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
+    private sealed class EmitThenBlockReadStream(byte[] firstChunk) : Stream
+    {
+        private bool _emitted;
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default)
+        {
+            if (!_emitted)
+            {
+                _emitted = true;
+                int n = Math.Min(buffer.Length, firstChunk.Length);
+                firstChunk.AsMemory(0, n).CopyTo(buffer);
+                return n;
+            }
+            await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            return 0;
+        }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
     private sealed class FaultingWriteStream : Stream
     {
         public override bool CanRead => false;
@@ -517,10 +544,12 @@ public class MoonshotPhaseOneTwoTests
             PooledPipeRelay.CopyAsync(src2, new FaultingWriteStream()));
 
         // A failing destination must cancel a blocked source instead of hanging.
-        using var combinedSrc = new MemoryStream(new byte[1024]);
+        using var combinedSrc = new EmitThenBlockReadStream(new byte[1024]);
         using var slowTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var cancelSw = System.Diagnostics.Stopwatch.StartNew();
         await Assert.ThrowsAsync<IOException>(() =>
             PooledPipeRelay.CopyAsync(combinedSrc, new FaultingWriteStream(), slowTimeout.Token));
+        Assert.True(cancelSw.Elapsed < TimeSpan.FromSeconds(3), $"Expected prompt cancellation, took {cancelSw.Elapsed}");
 
         using var cancelled = new CancellationTokenSource();
         cancelled.Cancel();
@@ -533,27 +562,54 @@ public class MoonshotPhaseOneTwoTests
         Assert.Equal(10, copied);
         Assert.True(truncated);
         Assert.Equal("0123456789", Encoding.UTF8.GetString(capDst.ToArray()));
+
+        // maxBytes = long.MaxValue must not overflow remaining + 1.
+        using var maxDst = new MemoryStream();
+        var (maxCopied, maxTruncated) = await PooledPipeRelay.CopyCappedAsync(new MemoryStream(payload), maxDst, maxBytes: long.MaxValue);
+        Assert.Equal(payload.Length, maxCopied);
+        Assert.False(maxTruncated);
+        Assert.Equal(payload, maxDst.ToArray());
     }
 
     [Fact]
     public async Task ApiClient_streaming_handles_tcp_reset_max_bytes_timeout_and_retries()
     {
-        // 1. Mid-body TCP RST must report a Network/ConnectionReset error, not 200 OK.
+        // 1. Mid-body TCP RST must report a Network/ConnectionReset error, not 200 OK, and MUST NOT
+        //    retry and concatenate a second response onto ResponseStreamSink after partial bytes were written.
         using var rstListener = new TcpListener(IPAddress.Loopback, 0);
         rstListener.Start();
         int rstPort = ((IPEndPoint)rstListener.LocalEndpoint).Port;
+        int rstHits = 0;
+        using var rstCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var rstTask = Task.Run(async () =>
         {
-            using var tcp = await rstListener.AcceptTcpClientAsync();
-            tcp.LingerState = new LingerOption(true, 0);
-            using var s = tcp.GetStream();
-            byte[] reqBuf = new byte[4096];
-            _ = await s.ReadAsync(reqBuf);
-            byte[] head = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n");
-            await s.WriteAsync(head);
-            await s.WriteAsync(new byte[4096]);
-            await s.FlushAsync();
-            tcp.Close();
+            try
+            {
+                while (!rstCts.IsCancellationRequested)
+                {
+                    using var tcp = await rstListener.AcceptTcpClientAsync(rstCts.Token);
+                    int hit = Interlocked.Increment(ref rstHits);
+                    using var s = tcp.GetStream();
+                    byte[] reqBuf = new byte[4096];
+                    _ = await s.ReadAsync(reqBuf, rstCts.Token);
+                    if (hit == 1)
+                    {
+                        tcp.LingerState = new LingerOption(true, 0);
+                        byte[] head = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\nPART1_");
+                        await s.WriteAsync(head, rstCts.Token);
+                        await s.FlushAsync(rstCts.Token);
+                        tcp.Close();
+                    }
+                    else
+                    {
+                        byte[] ok = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nPART2");
+                        await s.WriteAsync(ok, rstCts.Token);
+                        await s.FlushAsync(rstCts.Token);
+                    }
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
         });
         try
         {
@@ -564,14 +620,62 @@ public class MoonshotPhaseOneTwoTests
                 Method = HttpMethod.Get,
                 Url = $"http://127.0.0.1:{rstPort}/trunc",
                 ResponseStreamSink = sink
-            }, null, new TransportOptions { Retries = 0, FollowRedirects = false });
+            }, null, new TransportOptions { Retries = 2, RetryDelay = TimeSpan.FromMilliseconds(10), RetryOnTransportError = true, FollowRedirects = false });
             Assert.NotNull(resp.Error);
             Assert.True(resp.Error!.Kind is ApiErrorKind.Network or ApiErrorKind.ConnectionReset);
+            Assert.Equal(1, resp.Attempts);
+            Assert.Equal(1, rstHits);
+            Assert.DoesNotContain("PART2", Encoding.UTF8.GetString(sink.ToArray()));
         }
         finally
         {
+            rstCts.Cancel();
             rstListener.Stop();
             await rstTask;
+        }
+
+        // 1b. Streaming response body timeout must trigger ApiErrorKind.Timeout promptly.
+        using var stallListener = new TcpListener(IPAddress.Loopback, 0);
+        stallListener.Start();
+        int stallPort = ((IPEndPoint)stallListener.LocalEndpoint).Port;
+        using var stallCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var stallTask = Task.Run(async () =>
+        {
+            try
+            {
+                using var tcp = await stallListener.AcceptTcpClientAsync(stallCts.Token);
+                using var s = tcp.GetStream();
+                byte[] reqBuf = new byte[4096];
+                _ = await s.ReadAsync(reqBuf, stallCts.Token);
+                await s.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 50000\r\n\r\nhello"), stallCts.Token);
+                await s.FlushAsync(stallCts.Token);
+                await Task.Delay(Timeout.InfiniteTimeSpan, stallCts.Token);
+            }
+            catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
+        });
+        try
+        {
+            using var client = new ApiClient();
+            using var sink = new MemoryStream();
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var resp = await client.SendAsync(new ApiRequest
+            {
+                Method = HttpMethod.Get,
+                Url = $"http://127.0.0.1:{stallPort}/stall",
+                Timeout = TimeSpan.FromMilliseconds(250),
+                ResponseStreamSink = sink
+            }, null, new TransportOptions { Retries = 0, FollowRedirects = false });
+            sw.Stop();
+            Assert.NotNull(resp.Error);
+            Assert.Equal(ApiErrorKind.Timeout, resp.Error!.Kind);
+            Assert.True(sw.Elapsed < TimeSpan.FromSeconds(3), $"Streaming timeout took too long: {sw.Elapsed}");
+        }
+        finally
+        {
+            stallCts.Cancel();
+            stallListener.Stop();
+            await stallTask;
         }
 
         // 2. MaxResponseBytes caps streamed output and sets BodyTruncated, and Retries do not
@@ -618,6 +722,20 @@ public class MoonshotPhaseOneTwoTests
             Assert.True(resp.BodyTruncated);
             Assert.Equal(4, resp.StreamedBytes);
             Assert.Equal("GOOD", Encoding.UTF8.GetString(sink.ToArray()));
+
+            // 3. Destination sink write IOException must NOT be retried as a Network error.
+            int sinkHits = 0;
+            await using var sinkMock = MockServer.Start(port: 0, tls: MockTlsMode.Http, onRequest: _ => Interlocked.Increment(ref sinkHits));
+            var sinkErr = await client.SendAsync(new ApiRequest
+            {
+                Method = HttpMethod.Get,
+                Url = sinkMock.BaseUrl + "/ok",
+                ResponseStreamSink = new FaultingWriteStream()
+            }, null, new TransportOptions { Retries = 2, RetryDelay = TimeSpan.FromMilliseconds(5), RetryOnTransportError = true, FollowRedirects = false });
+            Assert.NotNull(sinkErr.Error);
+            Assert.Equal(ApiErrorKind.Unknown, sinkErr.Error!.Kind);
+            Assert.Equal(1, sinkErr.Attempts);
+            Assert.Equal(1, sinkHits);
         }
         finally
         {
@@ -777,6 +895,138 @@ public class MoonshotPhaseOneTwoTests
             l3.Stop();
             await t3;
         }
+
+        // 4. HTTP/1.0 without Connection header defaults to closed (opens fresh socket per request).
+        using var l4 = new TcpListener(IPAddress.Loopback, 0);
+        l4.Start();
+        int p4 = ((IPEndPoint)l4.LocalEndpoint).Port;
+        int http10Sockets = 0;
+        using var h10Cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var t4 = Task.Run(async () =>
+        {
+            try
+            {
+                while (!h10Cts.IsCancellationRequested)
+                {
+                    var tcp = await l4.AcceptTcpClientAsync(h10Cts.Token);
+                    Interlocked.Increment(ref http10Sockets);
+                    _ = Task.Run(async () =>
+                    {
+                        using (tcp)
+                        using (var s = tcp.GetStream())
+                        {
+                            byte[] buf = new byte[4096];
+                            byte[] ok = Encoding.ASCII.GetBytes("HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\nok");
+                            while (!h10Cts.IsCancellationRequested)
+                            {
+                                int n = await s.ReadAsync(buf, h10Cts.Token);
+                                if (n <= 0) break;
+                                await s.WriteAsync(ok, h10Cts.Token);
+                            }
+                        }
+                    });
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
+        });
+        try
+        {
+            var req = new ApiRequest { Method = HttpMethod.Get, Url = $"http://127.0.0.1:{p4}/http10" };
+            var res = await Bench.RunAsync(req, null, new TransportOptions { FollowRedirects = false, Retries = 0 },
+                new BenchOptions(Count: 2, Concurrency: 1, UseRawEngine: true), null, CancellationToken.None);
+            Assert.Equal(2, res.Succeeded);
+            Assert.Equal(2, res.ClosedByServer);
+            Assert.Equal(2, http10Sockets);
+        }
+        finally
+        {
+            h10Cts.Cancel();
+            l4.Stop();
+            await t4;
+        }
+
+        // 5. Conflicting Content-Length headers fail strictly; partial response reset on a reused
+        //    keep-alive socket must NOT replay; 101 Switching Protocols closes the connection.
+        using var l5 = new TcpListener(IPAddress.Loopback, 0);
+        l5.Start();
+        int p5 = ((IPEndPoint)l5.LocalEndpoint).Port;
+        int l5Reqs = 0;
+        int l5Sockets = 0;
+        using var l5Cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var t5 = Task.Run(async () =>
+        {
+            try
+            {
+                // Socket 1: conflicting Content-Length
+                using (var tcp = await l5.AcceptTcpClientAsync(l5Cts.Token))
+                using (var s = tcp.GetStream())
+                {
+                    byte[] buf = new byte[4096];
+                    _ = await s.ReadAsync(buf, l5Cts.Token);
+                    await s.WriteAsync(Encoding.ASCII.GetBytes(
+                        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length: 5\r\n\r\nok"), l5Cts.Token);
+                }
+
+                // Socket 2: 200 OK then partial response + RST on reused socket (must not replay)
+                using (var tcp = await l5.AcceptTcpClientAsync(l5Cts.Token))
+                using (var s = tcp.GetStream())
+                {
+                    byte[] buf = new byte[4096];
+                    _ = await s.ReadAsync(buf, l5Cts.Token);
+                    Interlocked.Increment(ref l5Reqs);
+                    await s.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"), l5Cts.Token);
+                    await s.FlushAsync(l5Cts.Token);
+                    _ = await s.ReadAsync(buf, l5Cts.Token);
+                    Interlocked.Increment(ref l5Reqs);
+                    tcp.LingerState = new LingerOption(true, 0);
+                    await s.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nPART"), l5Cts.Token);
+                    await s.FlushAsync(l5Cts.Token);
+                    tcp.Close();
+                }
+
+                // Sockets 3 & 4: 101 Switching Protocols must close connection so second request opens a new socket
+                for (int k = 0; k < 2; k++)
+                {
+                    using var tcp = await l5.AcceptTcpClientAsync(l5Cts.Token);
+                    Interlocked.Increment(ref l5Sockets);
+                    using var s = tcp.GetStream();
+                    byte[] buf = new byte[4096];
+                    _ = await s.ReadAsync(buf, l5Cts.Token);
+                    string payload = k == 0
+                        ? "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n"
+                        : "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+                    await s.WriteAsync(Encoding.ASCII.GetBytes(payload), l5Cts.Token);
+                    await s.FlushAsync(l5Cts.Token);
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
+        });
+        try
+        {
+            var req = new ApiRequest { Method = HttpMethod.Get, Url = $"http://127.0.0.1:{p5}/strict" };
+            var tr = new TransportOptions { FollowRedirects = false, Retries = 0 };
+
+            var conflict = await Bench.RunAsync(req, null, tr, new BenchOptions(Count: 1, Concurrency: 1, UseRawEngine: true), null, CancellationToken.None);
+            Assert.Equal(1, conflict.Failed);
+
+            var noReplay = await Bench.RunAsync(req, null, tr, new BenchOptions(Count: 2, Concurrency: 1, UseRawEngine: true), null, CancellationToken.None);
+            Assert.Equal(1, noReplay.Succeeded);
+            Assert.Equal(1, noReplay.Failed);
+            Assert.Equal(2, l5Reqs);
+
+            var upgrade = await Bench.RunAsync(req, null, tr, new BenchOptions(Count: 2, Concurrency: 1, UseRawEngine: true), null, CancellationToken.None);
+            Assert.Equal(1, upgrade.StatusCounts[101]);
+            Assert.Equal(1, upgrade.StatusCounts[200]);
+            Assert.Equal(2, l5Sockets);
+        }
+        finally
+        {
+            l5Cts.Cancel();
+            l5.Stop();
+            await t5;
+        }
     }
 
     [Fact]
@@ -848,10 +1098,15 @@ public class MoonshotPhaseOneTwoTests
     public void HdrHistogram_uses_conservative_upper_bound_and_respects_bar_width()
     {
         var h = new HdrHistogram();
-        for (int i = 0; i < 100; i++) h.RecordMs(250.1);
+        // Record a low minimum (1 ms) alongside 99 samples at 250.1 ms so _minMicros clamping
+        // cannot mask bucket lower-bound vs conservative upper-bound (HighestEquivalentValue).
+        h.RecordMs(1.0);
+        for (int i = 0; i < 99; i++) h.RecordMs(250.1);
         Assert.True(h.PercentileMs(99) >= 250.1, $"Expected conservative p99 >= 250.1 ms, got {h.PercentileMs(99)}");
 
-        string ascii = h.FormatAscii(buckets: 3, barWidth: 12);
+        var uniform = new HdrHistogram();
+        for (int i = 0; i < 100; i++) uniform.RecordMs(250.1);
+        string ascii = uniform.FormatAscii(buckets: 3, barWidth: 12);
         Assert.Contains("| ############ (100)", ascii);
     }
 
@@ -966,6 +1221,8 @@ public class MoonshotPhaseOneTwoTests
             await File.WriteAllBytesAsync(pfxPath, pinClient.Export(X509ContentType.Pfx, "pw"));
             var pinState = new AppState();
             TrustService.Trust(pinState, "127.0.0.1", pinSrv.Thumbprint!, pinSrv.Subject);
+            TrustService.Trust(pinState, "::1", pinSrv.Thumbprint!, pinSrv.Subject);
+            Assert.True(TrustService.HasPinsForHost(pinState, "[::1]"));
             pinState.SaveTo(pinStatePath);
             var pinServices = new CliServices { LiveStatePath = pinStatePath };
             var pinRes = RunCli(pinServices, "send", pinServer.BaseUrl, "--cert-file", pfxPath, "--cert-password", "pw", "--warm", "--warm-pipe", pipeName);
@@ -1005,6 +1262,12 @@ public class MoonshotPhaseOneTwoTests
             var saved = AppState.LoadFrom(redirStatePath);
             Assert.Single(saved.SessionTokens);
             Assert.Equal(new Uri(originB.BaseUrl).GetLeftPart(UriPartial.Authority), saved.SessionTokens[0].Origin);
+
+            // 8. Empty POST body (`-d ""`) preserves Content-Type through --warm.
+            await using var ctMock = MockServer.Start(port: 0, tls: MockTlsMode.Http);
+            var emptyPost = RunCli(redirServices, "send", ctMock.BaseUrl + "/empty", "-X", "POST", "-d", "", "--content-type", "application/json", "--warm", "--warm-pipe", pipeName);
+            Assert.Equal(ExitCodes.Ok, emptyPost.Code);
+            Assert.Contains("application/json", emptyPost.Body, StringComparison.OrdinalIgnoreCase);
         }
         finally
         {
@@ -1026,7 +1289,7 @@ public class MoonshotPhaseOneTwoTests
         try
         {
             var wal = WorkspaceWal.ForWorkspace(statePath);
-            for (int i = 0; i < 3; i++)
+            for (int i = 0; i < 2; i++)
             {
                 wal.Append(new HistoryEntry
                 {
@@ -1036,6 +1299,15 @@ public class MoonshotPhaseOneTwoTests
                     StatusCode = 200
                 });
             }
+            // Snapshot a cleanly-formed 2-record index before appending record 3.
+            byte[] cleanTwoRecordIndex = File.ReadAllBytes(wal.IndexPath);
+            wal.Append(new HistoryEntry
+            {
+                Timestamp = new DateTime(2026, 2, 1, 12, 2, 0, DateTimeKind.Utc),
+                Method = "GET",
+                Url = "https://api.example.com/item/2",
+                StatusCode = 200
+            });
 
             // 1. Hostile .idx with invalid ticks (-1) and huge string length prefix must rebuild, never throw.
             using (var badIdx = File.Create(wal.IndexPath))
@@ -1052,11 +1324,30 @@ public class MoonshotPhaseOneTwoTests
             var afterHostile = wal.ReadIndex();
             Assert.Equal(3, afterHostile.Count);
 
-            // 2. Simulated crash between WAL append and index append: truncate index to 2 records
-            //    while WAL has 3. ReadIndex() must catch up to 3 and Compact(1) must keep item/2.
-            var twoIdx = wal.ReadIndex();
-            File.WriteAllBytes(wal.IndexPath, File.ReadAllBytes(wal.IndexPath)[..30]); // partial/short index
-            Assert.Equal(3, wal.ReadIndex().Count);
+            // 1b. Signed long overflow (offset = long.MaxValue - 5, len = 20) in .idx must also rebuild.
+            using (var ovIdx = File.Create(wal.IndexPath))
+            using (var bw = new BinaryWriter(ovIdx))
+            {
+                bw.Write((ushort)1);
+                bw.Write(long.MaxValue - 5);
+                bw.Write(20);
+                bw.Write(DateTime.UtcNow.Ticks);
+                bw.Write(200);
+                bw.Write(1L);
+                bw.Write("GET");
+                bw.Write("https://poison.example/");
+            }
+            var afterOverflow = wal.ReadIndex();
+            Assert.Equal(3, afterOverflow.Count);
+            Assert.Equal("https://api.example.com/item/0", afterOverflow[0].Url);
+
+            // 2. Simulated crash between WAL append and index append: a cleanly-formed 2-record
+            //    index while WAL has 3 records (exercises prevEnd < walLength and closing the index
+            //    handle before rebuilding on Windows). Compact(1) must keep item/2.
+            File.WriteAllBytes(wal.IndexPath, cleanTwoRecordIndex);
+            var caughtUp = wal.ReadIndex();
+            Assert.Equal(3, caughtUp.Count);
+            Assert.Equal("https://api.example.com/item/2", caughtUp[2].Url);
             Assert.Equal(1, wal.Compact(keepLatest: 1));
             var latest = wal.ReadRecent(5);
             Assert.Single(latest);
