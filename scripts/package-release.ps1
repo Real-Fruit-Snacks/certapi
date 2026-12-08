@@ -83,11 +83,11 @@ try {
     $scoopObj = [ordered]@{
         version     = $Version
         description = "Native AOT Windows mTLS API tester, gateway, local PKI lab, security auditor, MITM proxy, and portal mapper"
-        homepage    = "https://github.com/Real-Fruit-Snacks/windows-cert-api-tester"
+        homepage    = "https://github.com/Real-Fruit-Snacks/certapi"
         license     = "MIT"
         architecture = [ordered]@{
             "64bit" = [ordered]@{
-                url  = "https://github.com/Real-Fruit-Snacks/windows-cert-api-tester/releases/download/v$Version/certapi-$Version-win-x64-aot.zip"
+                url  = "https://github.com/Real-Fruit-Snacks/certapi/releases/download/v$Version/certapi-$Version-win-x64-aot.zip"
                 hash = $aotHash
             }
         }

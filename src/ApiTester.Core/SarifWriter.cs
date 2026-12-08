@@ -24,7 +24,7 @@ public static class SarifWriter
             w.WriteStartObject("driver");
             w.WriteString("name", "certapi");
             w.WriteString("version", toolVersion);
-            w.WriteString("informationUri", "https://github.com/Real-Fruit-Snacks/windows-cert-api-tester");
+            w.WriteString("informationUri", "https://github.com/Real-Fruit-Snacks/certapi");
             w.WriteStartArray("rules");
             var seenRules = new HashSet<string>(StringComparer.Ordinal);
             foreach (var f in report.Findings)

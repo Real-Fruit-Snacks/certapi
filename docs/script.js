@@ -1,23 +1,45 @@
-// certapi project page: theme switch, copy buttons, and the seal's two runs.
+// certapi project page: theme switch (LX 263 dark default / LX 512 light opt-in), copy buttons, and the seal's two runs.
 (function () {
   var root = document.documentElement;
   var still = matchMedia('(prefers-reduced-motion: reduce)');
-  var dark = matchMedia('(prefers-color-scheme: dark)');
+  var schemeMeta = document.querySelector('meta[name="color-scheme"]');
 
-  // Theme: the OS decides until the switch is used; the choice is saved as rfs-theme.
-  var themeBtn = document.getElementById('theme');
-  function current() { return root.dataset.theme || (dark.matches ? 'nightshift' : 'dayshift'); }
-  themeBtn.addEventListener('click', function (e) {
-    var next = current() === 'nightshift' ? 'dayshift' : 'nightshift';
-    var apply = function () { root.dataset.theme = next; try { localStorage.setItem('rfs-theme', next); } catch (err) {} };
-    if (!document.startViewTransition || still.matches) return apply();
-    var x = e.clientX || innerWidth - 40, y = e.clientY || 32;
-    var r = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y));
-    document.startViewTransition(apply).ready.then(function () {
-      root.animate({ clipPath: ['circle(0 at ' + x + 'px ' + y + 'px)', 'circle(' + r + 'px at ' + x + 'px ' + y + 'px)'] },
-        { duration: 520, easing: 'cubic-bezier(.2,.7,.2,1)', pseudoElement: '::view-transition-new(root)' });
+  function syncTheme(mode) {
+    var normalized = (mode === 'light' || mode === 'dayshift') ? 'light' : 'dark';
+    if (normalized === 'light') {
+      root.dataset.theme = 'light';
+    } else {
+      delete root.dataset.theme;
+    }
+    if (schemeMeta) schemeMeta.content = normalized;
+    return normalized;
+  }
+
+  // Initialize from saved preference (dark is explicit default).
+  try {
+    var saved = localStorage.getItem('rfs-theme');
+    if (saved === 'light' || saved === 'dayshift') syncTheme('light');
+    else syncTheme('dark');
+  } catch (e) { syncTheme('dark'); }
+
+  var themeBtn = document.getElementById('theme-toggle');
+  if (themeBtn) {
+    themeBtn.addEventListener('click', function (e) {
+      var isLight = root.dataset.theme === 'light' || root.dataset.theme === 'dayshift';
+      var next = isLight ? 'dark' : 'light';
+      var apply = function () {
+        syncTheme(next);
+        try { localStorage.setItem('rfs-theme', next); } catch (err) {}
+      };
+      if (!document.startViewTransition || still.matches) return apply();
+      var x = e.clientX || innerWidth - 40, y = e.clientY || 32;
+      var r = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y));
+      document.startViewTransition(apply).ready.then(function () {
+        root.animate({ clipPath: ['circle(0 at ' + x + 'px ' + y + 'px)', 'circle(' + r + 'px at ' + x + 'px ' + y + 'px)'] },
+          { duration: 180, easing: 'cubic-bezier(.2,.7,.2,1)', pseudoElement: '::view-transition-new(root)' });
+      });
     });
-  });
+  }
 
   // Copy buttons
   document.querySelectorAll('.copy').forEach(function (b) {
@@ -40,13 +62,12 @@
       seal.dataset.run = b.dataset.run;
       runs.querySelectorAll('button').forEach(function (o) { o.setAttribute('aria-pressed', String(o === b)); });
       seal.classList.remove('play');
-      void seal.offsetWidth;          // restart the CSS animation
+      void seal.offsetWidth;
       seal.classList.add('play');
     });
   });
 
-  // On a desktop pointer the rings turn a few degrees against each other, like a rose engine,
-  // and the engraving shimmers over the uncut plate beneath it.
+  // On a desktop pointer the rings turn a few degrees against each other, like a rose engine.
   var art = seal.querySelector('.seal-art');
   if (!art || still.matches || !matchMedia('(hover: hover) and (pointer: fine)').matches) return;
   var hero = document.querySelector('.hero'), raf = 0, turn = 0;
