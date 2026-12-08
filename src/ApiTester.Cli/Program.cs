@@ -51,7 +51,8 @@ if (Console.IsErrorRedirected)
     });
 try
 {
-    var effectiveArgs = CliApp.ResolveMultiCallArgs(Environment.ProcessPath, args);
+    var argv0 = Environment.GetCommandLineArgs().FirstOrDefault();
+    var effectiveArgs = CliApp.ResolveMultiCallArgs(Environment.ProcessPath, args, argv0);
     return CliApp.Run(effectiveArgs, Console.In, stdout, stderr, Console.OpenStandardOutput(),
                       new CliServices
                       {

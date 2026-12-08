@@ -4,15 +4,15 @@ using ApiTester.Core;
 namespace ApiTester.Cli.Commands;
 
 /// <summary><c>certapi map</c>: autonomous legacy-portal reverse engineer — crawls an authenticated
-/// mTLS portal, extracts REST/GraphQL/WebSocket/SignalR endpoints from HTML and JS bundles,
-/// probes read-only GET routes for schema &amp; CORS inference, and exports OpenAPI 3.1, certapi
-/// collections, and Markdown/Obsidian docs.</summary>
+/// mTLS portal strictly within its same-origin boundary, extracts REST/GraphQL/WebSocket/SignalR
+/// endpoints from HTML and JS bundles, probes safe GET routes for schema &amp; CORS inference, and
+/// exports OpenAPI 3.1, AppState-compatible certapi collections, and Markdown/Obsidian docs.</summary>
 public static class MapCommand
 {
     public const string Help = """
         Usage: certapi map <url> [--cert <thumb|subject> | --cert-file <path> [--cert-password <pw>]]
                            [--store CurrentUser|LocalMachine] [--token <jwt>] [-H "K: V"]
-                           [--depth <n>] [--max-pages <n>] [--no-probe] [--insecure]
+                           [--depth <n>] [--max-pages <n>] [--exclude <pattern>] [--no-probe] [--insecure]
                            [--openapi <file>] [--collection <file>] [--docs <file>] [--json]
 
         Crawls an authenticated portal within its same-origin boundary, discovers REST, GraphQL,
@@ -27,6 +27,7 @@ public static class MapCommand
           -H, --header <k: v>      Extra request header (repeatable)
           --depth <n>              Max same-origin crawl depth (default: 2; 0-5)
           --max-pages <n>          Max pages to visit (default: 25; 1-200)
+          --exclude <pattern>      Skip paths containing <pattern> during crawl & GET probing (repeatable)
           --no-probe               Static HTML/JS extraction only; do not probe discovered GET routes
           --insecure               Accept untrusted server certificates
           --openapi <file>         Write inferred OpenAPI 3.1.0 JSON specification
@@ -38,7 +39,7 @@ public static class MapCommand
 
         Examples:
           certapi map https://portal.corp.local --cert "CN=Corp Client" --openapi api.json --docs map.md
-          certapi map https://portal.corp.local --depth 3 --collection portal-suite.json --json
+          certapi map https://portal.corp.local --depth 3 --exclude /admin --collection portal-suite.json --json
         """;
 
     public static int Run(Args args, TextWriter stdout, TextWriter stderr, CliServices services)
@@ -51,6 +52,7 @@ public static class MapCommand
         var rawHeaders = args.Values("--header", "-H");
         string? depthRaw = args.Value("--depth");
         string? maxPagesRaw = args.Value("--max-pages");
+        var excludes = args.Values("--exclude");
         bool noProbe = args.Flag("--no-probe");
         bool insecure = args.Flag("--insecure");
         string? openApiPath = args.Value("--openapi");
@@ -89,6 +91,7 @@ public static class MapCommand
             headers.Add(new(raw[..idx].Trim(), raw[(idx + 1)..].Trim()));
         }
 
+        bool includeMachine = store.Equals("LocalMachine", StringComparison.OrdinalIgnoreCase);
         X509Certificate2? cert = null;
         if (!string.IsNullOrWhiteSpace(certFile))
         {
@@ -97,7 +100,7 @@ public static class MapCommand
         }
         else if (!string.IsNullOrWhiteSpace(certSelector))
         {
-            cert = services.Own(ResolveStoreCertRequired(certSelector, store, services));
+            cert = ResolveStoreCert(certSelector, includeMachine, stderr, services);
         }
 
         var state = CliWorkspace.Load(null, services.LiveStatePath);
@@ -108,7 +111,8 @@ public static class MapCommand
             MaxPages: maxPages,
             ProbeGetEndpoints: !noProbe,
             BearerToken: token,
-            Headers: headers);
+            Headers: headers,
+            ExcludePatterns: excludes.Count > 0 ? excludes.ToList() : null);
 
         var result = PortalMapper.MapAsync(services.Client, url, cert, transport, mapOpts, trust, services.Cancel)
             .GetAwaiter().GetResult();
@@ -145,22 +149,21 @@ public static class MapCommand
         return ExitCodes.Ok;
     }
 
-    private static X509Certificate2 ResolveStoreCertRequired(string selector, string store, CliServices services)
+    private static X509Certificate2 ResolveStoreCert(string selector, bool includeMachine, TextWriter stderr, CliServices services)
     {
-        bool includeMachine = store.Equals("LocalMachine", StringComparison.OrdinalIgnoreCase);
         var items = services.ListCertificates(includeMachine);
+        X509Certificate2? keep = null;
         try
         {
-            var match = items.FirstOrDefault(c =>
-                c.Thumbprint.Equals(selector, StringComparison.OrdinalIgnoreCase) ||
-                c.Subject.Contains(selector, StringComparison.OrdinalIgnoreCase))
-                ?? throw new CliUsageException($"--cert '{selector}' matched no client certificate in {store}.");
-            return services.FindCertificate(match.Thumbprint)
-                ?? throw new CliUsageException($"--cert '{selector}' could not be opened from {store}.");
+            var picked = CertPicker.Resolve(items, selector, stderr);
+            keep = picked.Certificate ?? throw new CliUsageException($"--cert '{selector}' could not be opened.");
+            return services.Own(keep);
         }
         finally
         {
-            foreach (var item in items) item.Certificate?.Dispose();
+            foreach (var item in items)
+                if (item.Certificate is not null && !ReferenceEquals(item.Certificate, keep))
+                    item.Certificate.Dispose();
         }
     }
 }

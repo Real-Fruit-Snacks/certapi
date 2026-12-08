@@ -5,11 +5,11 @@ namespace ApiTester.Cli.Commands;
 
 /// <summary><c>certapi mitm</c>: transparent explicit HTTP/HTTPS CONNECT mTLS interceptor with
 /// dynamic per-host leaf certificate minting, live TLS CA-hint client-cert matching, optional
-/// reversible WinINET system proxy toggle, and HAR / OpenAPI 3.1 / collection export.</summary>
+/// reversible WinINET system proxy toggle, and HAR / OpenAPI 3.1 / AppState collection export.</summary>
 public static class MitmCommand
 {
     public const string Help = """
-        Usage: certapi mitm [--port <n>] [--ca-dir <path>] [--host <pattern>]
+        Usage: certapi mitm [--port <n>] [--ca-dir <path>] [--export-ca <file>] [--host <pattern>]
                             [--cert <thumb|subject> | --cert-file <path> [--cert-password <pw>]]
                             [--store CurrentUser|LocalMachine] [--no-auto-cert]
                             [--system-proxy] [--insecure] [--include-secrets]
@@ -22,6 +22,7 @@ public static class MitmCommand
 
           --port <n>                 Loopback listen port (default: 8888; 0 picks a free port)
           --ca-dir <path>            PKI CA directory (auto-initializes if absent; ephemeral CA if omitted)
+          --export-ca <file>         Write the active Root CA certificate PEM to <file> on startup
           --host <pattern>           Only MITM-intercept matching host(s), e.g. *.corp.local (repeatable;
                                      non-matching CONNECT hosts tunnel transparently)
           --cert <thumb|subject>     Pin a specific Windows store client certificate for upstream mTLS
@@ -41,7 +42,7 @@ public static class MitmCommand
         Global: --debug (verbose diagnostics) and --log-file <path> work here too.
 
         Examples:
-          certapi mitm --port 8888 --host *.corp.local --export-har session.har
+          certapi mitm --port 8888 --export-ca mitm-ca.pem --host *.corp.local --export-har session.har
           certapi mitm --port 8888 --ca-dir ./pki --system-proxy --export-openapi api.json
         """;
 
@@ -49,6 +50,7 @@ public static class MitmCommand
     {
         string? portRaw = args.Value("--port");
         string? caDir = args.Value("--ca-dir");
+        string? exportCa = args.Value("--export-ca");
         var hostPatterns = args.Values("--host");
         string? certSelector = args.Value("--cert");
         string? certFile = args.Value("--cert-file");
@@ -94,7 +96,7 @@ public static class MitmCommand
         }
         else if (!string.IsNullOrWhiteSpace(certSelector))
         {
-            pinnedCert = services.Own(ResolveStoreCertRequired(certSelector, store, services));
+            pinnedCert = ResolveStoreCert(certSelector, includeMachine, stderr, services);
         }
 
         var candidateCerts = new List<X509Certificate2>();
@@ -139,13 +141,18 @@ public static class MitmCommand
         try
         {
             proxy.Start();
+            if (!string.IsNullOrWhiteSpace(exportCa))
+            {
+                File.WriteAllText(exportCa, proxy.RootCertificate.ExportCertificatePem() + "\n");
+                stderr.WriteLine($"Exported Root CA PEM to {exportCa}");
+            }
             if (systemProxy && OperatingSystem.IsWindows())
                 sysProxy = WinInetSystemProxy.Enable(proxy.Port);
 
             stderr.WriteLine($"MITM mTLS proxy listening on {proxy.ProxyUrl}");
-            stderr.WriteLine($"  CA thumbprint: {proxy.CaCertificate.Thumbprint}");
-            if (patterns.Count > 0) stderr.WriteLine($"  Intercepting:  {string.Join(", ", patterns)} (all other hosts tunnel transparently)");
-            if (sysProxy is not null) stderr.WriteLine("  WinINET per-user system proxy ENABLED (will restore automatically on Ctrl+C).");
+            stderr.WriteLine($"  Root CA thumbprint: {proxy.RootCertificate.Thumbprint}");
+            if (patterns.Count > 0) stderr.WriteLine($"  Intercepting:       {string.Join(", ", patterns)} (other hosts tunnel transparently)");
+            if (sysProxy is not null) stderr.WriteLine("  WinINET per-user system proxy ENABLED (will restore automatically on exit).");
             stderr.WriteLine("Press Ctrl+C to stop and write any requested exports.");
 
             try { Task.Delay(Timeout.Infinite, services.Cancel).GetAwaiter().GetResult(); }
@@ -154,42 +161,49 @@ public static class MitmCommand
         finally
         {
             sysProxy?.Dispose();
-            if (!string.IsNullOrWhiteSpace(exportHar))
+            try
             {
-                File.WriteAllText(exportHar, proxy.ExportHarJson());
-                stderr.WriteLine($"Exported HAR 1.2 ({proxy.InterceptedCount} exchange(s)) to {exportHar}");
+                WriteExportSafe(exportHar, () => proxy.ExportHarJson(), $"HAR 1.2 ({proxy.InterceptedCount} exchange(s))", stderr);
+                WriteExportSafe(exportOpenApi, () => proxy.ExportOpenApiJson(), "OpenAPI 3.1.0 spec", stderr);
+                WriteExportSafe(exportCollection, () => proxy.ExportCollectionJson(), "certapi collection", stderr);
             }
-            if (!string.IsNullOrWhiteSpace(exportOpenApi))
+            finally
             {
-                File.WriteAllText(exportOpenApi, proxy.ExportOpenApiJson());
-                stderr.WriteLine($"Exported OpenAPI 3.1.0 spec to {exportOpenApi}");
+                proxy.DisposeAsync().AsTask().GetAwaiter().GetResult();
             }
-            if (!string.IsNullOrWhiteSpace(exportCollection))
-            {
-                File.WriteAllText(exportCollection, proxy.ExportCollectionJson());
-                stderr.WriteLine($"Exported certapi collection to {exportCollection}");
-            }
-            proxy.DisposeAsync().AsTask().GetAwaiter().GetResult();
         }
         return ExitCodes.Ok;
     }
 
-    private static X509Certificate2 ResolveStoreCertRequired(string selector, string store, CliServices services)
+    private static void WriteExportSafe(string? path, Func<string> generate, string label, TextWriter stderr)
     {
-        bool includeMachine = store.Equals("LocalMachine", StringComparison.OrdinalIgnoreCase);
-        var items = services.ListCertificates(includeMachine);
+        if (string.IsNullOrWhiteSpace(path)) return;
         try
         {
-            var match = items.FirstOrDefault(c =>
-                c.Thumbprint.Equals(selector, StringComparison.OrdinalIgnoreCase) ||
-                c.Subject.Contains(selector, StringComparison.OrdinalIgnoreCase))
-                ?? throw new CliUsageException($"--cert '{selector}' matched no client certificate in {store}.");
-            return services.FindCertificate(match.Thumbprint)
-                ?? throw new CliUsageException($"--cert '{selector}' could not be opened from {store}.");
+            File.WriteAllText(path, generate());
+            stderr.WriteLine($"Exported {label} to {path}");
+        }
+        catch (Exception ex)
+        {
+            stderr.WriteLine($"warning: could not write {label} to '{path}': {ex.Message}");
+        }
+    }
+
+    private static X509Certificate2 ResolveStoreCert(string selector, bool includeMachine, TextWriter stderr, CliServices services)
+    {
+        var items = services.ListCertificates(includeMachine);
+        X509Certificate2? keep = null;
+        try
+        {
+            var picked = CertPicker.Resolve(items, selector, stderr);
+            keep = picked.Certificate ?? throw new CliUsageException($"--cert '{selector}' could not be opened.");
+            return services.Own(keep);
         }
         finally
         {
-            foreach (var item in items) item.Certificate?.Dispose();
+            foreach (var item in items)
+                if (item.Certificate is not null && !ReferenceEquals(item.Certificate, keep))
+                    item.Certificate.Dispose();
         }
     }
 }

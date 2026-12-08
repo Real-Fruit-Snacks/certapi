@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -16,6 +17,7 @@ public interface ICertificateProvider
     bool IsAvailable { get; }
     string StatusDetail { get; }
 
+    CertificateProviderInfo Probe();
     IReadOnlyList<CertificateInfo> ListCertificates(bool includeMachineStore = false);
     X509Certificate2? FindCertificate(string selector, bool includeMachineStore = false);
 }
@@ -52,6 +54,9 @@ public sealed class WindowsStoreCertificateProvider : ICertificateProvider
         ? "Ready (CurrentUser\\My and LocalMachine\\My with hardware KSP/smart-card PIN support)"
         : "Unavailable on non-Windows platforms";
 
+    public CertificateProviderInfo Probe() =>
+        new(Id, DisplayName, Platform, IsAvailable, StatusDetail);
+
     public IReadOnlyList<CertificateInfo> ListCertificates(bool includeMachineStore = false) =>
         IsAvailable ? _store.ListClientCertificates(includeMachineStore) : Array.Empty<CertificateInfo>();
 
@@ -76,9 +81,9 @@ public sealed class WindowsStoreCertificateProvider : ICertificateProvider
     }
 }
 
-/// <summary>Dynamic PKCS#11 hardware token provider (YubiKey PIV, OpenSC, p11-kit, SoftHSM2).
-/// Probes <c>CERTAPI_PKCS11_MODULE</c> or standard absolute system module paths safely without
-/// loading untrusted relative DLLs from the working directory.</summary>
+/// <summary>Dynamic PKCS#11 hardware token detector (YubiKey PIV, OpenSC, p11-kit, SoftHSM2).
+/// Validates <c>CERTAPI_PKCS11_MODULE</c> or standard local absolute module paths strictly
+/// (rejecting relative, drive-relative, and UNC network paths) and probes in a single call.</summary>
 public sealed class Pkcs11CertificateProvider : ICertificateProvider
 {
     private readonly string? _configuredModule;
@@ -94,27 +99,21 @@ public sealed class Pkcs11CertificateProvider : ICertificateProvider
 
     public string? ResolvedModulePath => ResolveModulePath(_configuredModule);
 
-    public bool IsAvailable
-    {
-        get
-        {
-            string? path = ResolvedModulePath;
-            if (string.IsNullOrWhiteSpace(path)) return false;
-            return CanLoadNativeModule(path);
-        }
-    }
+    public bool IsAvailable => Probe().Available;
+    public string StatusDetail => Probe().StatusDetail;
 
-    public string StatusDetail
+    public CertificateProviderInfo Probe()
     {
-        get
-        {
-            string? path = ResolvedModulePath;
-            if (string.IsNullOrWhiteSpace(path))
-                return "No PKCS#11 module detected (set CERTAPI_PKCS11_MODULE to an absolute path for YubiKey/OpenSC/SoftHSM2)";
-            return CanLoadNativeModule(path)
-                ? $"Module loaded: {path}"
-                : $"Module found but could not be loaded: {path}";
-        }
+        string? path = ResolvedModulePath;
+        if (string.IsNullOrWhiteSpace(path))
+            return new(Id, DisplayName, Platform, false,
+                "No PKCS#11 module detected (set CERTAPI_PKCS11_MODULE to a local absolute path for YubiKey/OpenSC/SoftHSM2)");
+
+        bool loadable = CanLoadNativeModule(path);
+        string detail = loadable
+            ? $"PKCS#11 module detected and verified (C_GetFunctionList exported): {path}; on Windows, PIV/smart-card certs are also served via windows-store KSP"
+            : $"PKCS#11 module found but could not be loaded: {path}";
+        return new(Id, DisplayName, Platform, loadable, detail, path);
     }
 
     public IReadOnlyList<CertificateInfo> ListCertificates(bool includeMachineStore = false) =>
@@ -128,16 +127,24 @@ public sealed class Pkcs11CertificateProvider : ICertificateProvider
         if (!string.IsNullOrWhiteSpace(envPath))
         {
             string trimmed = envPath.Trim();
-            if (Path.IsPathRooted(trimmed) && File.Exists(trimmed))
-                return trimmed;
-            return null;
+            return IsSafeLocalAbsolutePath(trimmed) && File.Exists(trimmed) ? trimmed : null;
         }
 
         foreach (string candidate in StandardModulePaths())
         {
-            if (File.Exists(candidate)) return candidate;
+            if (IsSafeLocalAbsolutePath(candidate) && File.Exists(candidate)) return candidate;
         }
         return null;
+    }
+
+    internal static bool IsSafeLocalAbsolutePath(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        if (!Path.IsPathFullyQualified(path)) return false;
+        if (path.StartsWith(@"\\", StringComparison.Ordinal) || path.StartsWith("//", StringComparison.Ordinal))
+            return false;
+        if (Uri.TryCreate(path, UriKind.Absolute, out var u) && u.IsUnc) return false;
+        return true;
     }
 
     private static IEnumerable<string> StandardModulePaths()
@@ -177,7 +184,7 @@ public sealed class Pkcs11CertificateProvider : ICertificateProvider
 
     private static bool CanLoadNativeModule(string absolutePath)
     {
-        if (!Path.IsPathRooted(absolutePath) || !File.Exists(absolutePath)) return false;
+        if (!IsSafeLocalAbsolutePath(absolutePath) || !File.Exists(absolutePath)) return false;
         if (!NativeLibrary.TryLoad(absolutePath, out IntPtr handle)) return false;
         try
         {
@@ -198,21 +205,34 @@ public sealed class MacOsKeychainCertificateProvider : ICertificateProvider
     public string Platform => "macos";
     public bool IsAvailable => OperatingSystem.IsMacOS();
     public string StatusDetail => IsAvailable
-        ? "Ready (Keychain Services / X509Store CurrentUser\\My)"
+        ? "Ready (Keychain Services / X509Store CurrentUser\\My and LocalMachine\\My)"
         : "Unavailable on non-macOS platforms";
+
+    public CertificateProviderInfo Probe() =>
+        new(Id, DisplayName, Platform, IsAvailable, StatusDetail);
 
     public IReadOnlyList<CertificateInfo> ListCertificates(bool includeMachineStore = false)
     {
         if (!IsAvailable) return Array.Empty<CertificateInfo>();
-        using var store = new X509Store(StoreName.My, StoreLocation.CurrentUser);
-        store.Open(OpenFlags.ReadOnly | OpenFlags.OpenExistingOnly);
         var coll = new X509Certificate2Collection();
-        foreach (var cert in store.Certificates)
-        {
-            if (cert.HasPrivateKey) coll.Add(cert);
-            else cert.Dispose();
-        }
+        ReadStoreSafe(StoreLocation.CurrentUser, coll);
+        if (includeMachineStore) ReadStoreSafe(StoreLocation.LocalMachine, coll);
         return CertificateStoreService.BuildCertificateInfos(coll);
+    }
+
+    private static void ReadStoreSafe(StoreLocation loc, X509Certificate2Collection dst)
+    {
+        try
+        {
+            using var store = new X509Store(StoreName.My, loc);
+            store.Open(OpenFlags.ReadOnly | OpenFlags.OpenExistingOnly);
+            foreach (var cert in store.Certificates)
+            {
+                if (cert.HasPrivateKey) dst.Add(cert);
+                else cert.Dispose();
+            }
+        }
+        catch (CryptographicException) { }
     }
 
     public X509Certificate2? FindCertificate(string selector, bool includeMachineStore = false)
@@ -234,7 +254,7 @@ public sealed class MacOsKeychainCertificateProvider : ICertificateProvider
 }
 
 /// <summary>Hardware TPM 2.0 platform cryptographic provider probe (Windows TPM Base Services
-/// <c>tbs.dll</c> + Microsoft Platform Crypto Provider, or Linux <c>/dev/tpmrm0</c> / <c>tpm2-tss</c>).</summary>
+/// <c>tbs.dll</c> + Microsoft Platform Crypto Provider, or Linux <c>/dev/tpmrm0</c>).</summary>
 public sealed class Tpm2CertificateProvider : ICertificateProvider
 {
     [StructLayout(LayoutKind.Sequential)]
@@ -247,21 +267,20 @@ public sealed class Tpm2CertificateProvider : ICertificateProvider
     }
 
     [DllImport("tbs.dll", EntryPoint = "Tbsi_GetDeviceInfo")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern uint TbsiGetDeviceInfo(uint size, out TpmDeviceInfo info);
 
     public string Id => "tpm2";
     public string DisplayName => "Hardware TPM 2.0 Platform Crypto Provider";
     public string Platform => "windows|linux";
 
-    public bool IsAvailable => ProbeTpm(out _);
+    public bool IsAvailable => Probe().Available;
+    public string StatusDetail => Probe().StatusDetail;
 
-    public string StatusDetail
+    public CertificateProviderInfo Probe()
     {
-        get
-        {
-            ProbeTpm(out string detail);
-            return detail;
-        }
+        bool ok = ProbeTpm(out string detail);
+        return new(Id, DisplayName, Platform, ok, detail);
     }
 
     public IReadOnlyList<CertificateInfo> ListCertificates(bool includeMachineStore = false) =>
@@ -278,7 +297,7 @@ public sealed class Tpm2CertificateProvider : ICertificateProvider
                 uint hr = TbsiGetDeviceInfo((uint)Marshal.SizeOf<TpmDeviceInfo>(), out var info);
                 if (hr == 0 && info.TpmVersion == 2)
                 {
-                    detail = $"TPM 2.0 active via Windows TBS (impl rev 0x{info.TpmImpRevision:X}); TPM-backed keys appear automatically in Windows Certificate Store";
+                    detail = $"TPM 2.0 hardware detected via Windows TBS (impl rev 0x{info.TpmImpRevision:X}); TPM-backed keys are accessed through windows-store Platform Crypto Provider";
                     return true;
                 }
                 if (hr == 0 && info.TpmVersion == 1)
@@ -328,16 +347,8 @@ public sealed class CertificateProviderRegistry
 
     public IReadOnlyList<ICertificateProvider> Providers => _providers;
 
-    public List<CertificateProviderInfo> ProbeAll()
-    {
-        var result = new List<CertificateProviderInfo>(_providers.Count);
-        foreach (var p in _providers)
-        {
-            string? modPath = p is Pkcs11CertificateProvider pk ? pk.ResolvedModulePath : null;
-            result.Add(new CertificateProviderInfo(p.Id, p.DisplayName, p.Platform, p.IsAvailable, p.StatusDetail, modPath));
-        }
-        return result;
-    }
+    public List<CertificateProviderInfo> ProbeAll() =>
+        _providers.Select(p => p.Probe()).ToList();
 
     public static string SerializeJson(List<CertificateProviderInfo> providers) =>
         JsonSerializer.Serialize(providers, CertificateProviderJsonContext.Default.ListCertificateProviderInfo);

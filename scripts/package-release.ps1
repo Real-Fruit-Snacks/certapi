@@ -1,11 +1,10 @@
 <#
 .SYNOPSIS
 Builds unified release artifacts for Windows Cert API Tester:
-  - Native AOT certapi CLI (win-x64, < 20 MB)
+  - Native AOT certapi CLI (win-x64, < 20 MB) + zero-bloat .cmd multi-call shims beside msquic.dll
   - Trimmed single-file ReadyToRun certapi CLI (win-x64)
   - WPF Desktop App (ApiTester.App.exe, win-x64)
-  - Multi-call shim layout (certapi-daemon, certapi-serve, certapi-mitm, certapi-pki, certapi-tui, etc.)
-  - SHA256SUMS.txt + Scoop manifest JSON snippet
+  - SHA256SUMS.txt + Scoop manifest (certapi.scoop.json)
 #>
 param(
     [string]$Version = "2.0.0",
@@ -22,36 +21,34 @@ try {
     $absOut = (Resolve-Path $OutputDir).Path
 
     $aotDir = Join-Path $absOut "certapi-aot-win-x64"
-    Write-Host "[1/4] Publishing Native AOT certapi CLI..." -ForegroundColor Cyan
-    dotnet publish src\ApiTester.Cli\ApiTester.Cli.csproj -c Release -r win-x64 -p:CertapiAot=true -warnaserror -o $aotDir
+    Write-Host "[1/4] Publishing Native AOT certapi CLI v$Version..." -ForegroundColor Cyan
+    dotnet publish src\ApiTester.Cli\ApiTester.Cli.csproj -c Release -r win-x64 -p:CertapiAot=true -p:Version=$Version -warnaserror -o $aotDir
     if ($LASTEXITCODE -ne 0) { throw "Native AOT publish failed." }
 
-    # Create zero-bloat multi-call hardlinks alongside the AOT binary.
-    $aotExe = Join-Path $aotDir "certapi.exe"
-    $aliases = @("certapi-daemon", "certapi-serve", "certapi-mitm", "certapi-pki", "certapi-tui", "certapi-guard", "certapi-twin", "certapi-audit", "certapi-map")
-    $linksDir = Join-Path $aotDir "bin"
-    New-Item -ItemType Directory -Force -Path $linksDir | Out-Null
-    foreach ($alias in $aliases) {
-        $linkPath = Join-Path $linksDir "$alias.exe"
-        if (Test-Path $linkPath) { Remove-Item -Force $linkPath }
-        New-Item -ItemType HardLink -Path $linkPath -Target $aotExe | Out-Null
+    # Emit tiny zero-bloat .cmd shims beside certapi.exe & msquic.dll (ZIP-safe: Compress-Archive
+    # would otherwise dereference NTFS hardlinks and duplicate the binary 12x).
+    $aliases = @("daemon", "serve", "mitm", "pki", "tui", "guard", "twin", "audit", "map", "bench", "mock", "grpc")
+    foreach ($cmd in $aliases) {
+        $shimPath = Join-Path $aotDir "certapi-$cmd.cmd"
+        $shimContent = "@echo off`r`n`"%~dp0certapi.exe`" $cmd %*`r`n"
+        [System.IO.File]::WriteAllText($shimPath, $shimContent, [System.Text.Encoding]::ASCII)
     }
 
     if (-not $SkipR2R) {
         $r2rDir = Join-Path $absOut "certapi-r2r-win-x64"
-        Write-Host "[2/4] Publishing trimmed ReadyToRun certapi CLI..." -ForegroundColor Cyan
-        dotnet publish src\ApiTester.Cli\ApiTester.Cli.csproj -c Release -r win-x64 --self-contained true -warnaserror -o $r2rDir
+        Write-Host "[2/4] Publishing trimmed ReadyToRun certapi CLI v$Version..." -ForegroundColor Cyan
+        dotnet publish src\ApiTester.Cli\ApiTester.Cli.csproj -c Release -r win-x64 --self-contained true -p:Version=$Version -warnaserror -o $r2rDir
         if ($LASTEXITCODE -ne 0) { throw "R2R publish failed." }
     }
 
     if (-not $SkipDesktop) {
         $appDir = Join-Path $absOut "ApiTester-App-win-x64"
-        Write-Host "[3/4] Publishing WPF desktop app..." -ForegroundColor Cyan
-        dotnet publish src\ApiTester.App\ApiTester.App.csproj -c Release -r win-x64 --self-contained true -warnaserror -o $appDir
+        Write-Host "[3/4] Publishing WPF desktop app v$Version..." -ForegroundColor Cyan
+        dotnet publish src\ApiTester.App\ApiTester.App.csproj -c Release -r win-x64 --self-contained true -p:Version=$Version -warnaserror -o $appDir
         if ($LASTEXITCODE -ne 0) { throw "Desktop publish failed." }
     }
 
-    Write-Host "[4/4] Generating zip archives and SHA256SUMS.txt..." -ForegroundColor Cyan
+    Write-Host "[4/4] Generating zip archives, SHA256SUMS.txt, and Scoop manifest..." -ForegroundColor Cyan
     $archives = @()
     $aotZip = Join-Path $absOut "certapi-$Version-win-x64-aot.zip"
     if (Test-Path $aotZip) { Remove-Item -Force $aotZip }
@@ -73,12 +70,32 @@ try {
     }
 
     $sumsFile = Join-Path $absOut "SHA256SUMS.txt"
+    $aotHash = ""
     $lines = foreach ($a in $archives) {
         $hash = (Get-FileHash -Algorithm SHA256 -Path $a).Hash.ToLowerInvariant()
+        if ($a -eq $aotZip) { $aotHash = $hash }
         "$hash  $(Split-Path -Leaf $a)"
     }
     Set-Content -Path $sumsFile -Value $lines -Encoding ASCII
-    Write-Host "Release artifacts written to $absOut" -ForegroundColor Green
+
+    # Generate Scoop manifest using the single AOT binary + multi-call shims.
+    $binList = @("certapi.exe") + ($aliases | ForEach-Object { "certapi-$_.cmd" })
+    $scoopObj = [ordered]@{
+        version     = $Version
+        description = "Native AOT Windows mTLS API tester, gateway, local PKI lab, security auditor, MITM proxy, and portal mapper"
+        homepage    = "https://github.com/Real-Fruit-Snacks/windows-cert-api-tester"
+        license     = "MIT"
+        architecture = [ordered]@{
+            "64bit" = [ordered]@{
+                url  = "https://github.com/Real-Fruit-Snacks/windows-cert-api-tester/releases/download/v$Version/certapi-$Version-win-x64-aot.zip"
+                hash = $aotHash
+            }
+        }
+        bin = $binList
+    }
+    $scoopPath = Join-Path $absOut "certapi.scoop.json"
+    ($scoopObj | ConvertTo-Json -Depth 6) | Set-Content -Path $scoopPath -Encoding UTF8
+    Write-Host "Release artifacts, SHA256SUMS.txt, and certapi.scoop.json written to $absOut" -ForegroundColor Green
 }
 finally {
     Pop-Location

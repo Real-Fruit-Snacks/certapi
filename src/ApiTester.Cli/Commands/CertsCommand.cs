@@ -64,6 +64,10 @@ public static class CertsCommand
 
         if (showProviders)
         {
+            if (filter is not null || validOnly || clientAuthOnly || expiringRaw is not null || fail ||
+                inspectQuery is not null || inspectFile is not null || certPassword is not null ||
+                keyFile is not null || checkRevocation)
+                throw new CliUsageException("--providers cannot be combined with certificate listing or inspection flags (only --json is accepted).");
             var registry = new CertificateProviderRegistry();
             var probed = registry.ProbeAll();
             if (json)

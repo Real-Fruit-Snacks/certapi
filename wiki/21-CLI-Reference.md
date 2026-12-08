@@ -2127,6 +2127,7 @@ Runs a loopback explicit HTTP/HTTPS `CONNECT` intercepting proxy with dynamic pe
 |---|---|---|
 | `--port <n>` | `8888` | Loopback listen port (`0` picks a free port) |
 | `--ca-dir <path>` | ephemeral | PKI CA directory (auto-initialized if absent) |
+| `--export-ca <file>` | none | Export the active Root CA certificate PEM to `<file>` on startup |
 | `--host <pattern>` | `*` | Wildcard host pattern(s) to MITM-intercept; non-matching hosts tunnel transparently (repeatable) |
 | `--cert <thumb\|subject>` | none | Pin a specific Windows store client certificate for upstream mTLS |
 | `--cert-file <path>` | none | Pin a client certificate from a `.pfx`/`.p12`/`.pem` file |
@@ -2162,6 +2163,7 @@ Crawls an authenticated portal within its same-origin boundary, extracts REST, G
 | `-H, --header <k: v>` | none | Extra HTTP header (repeatable) |
 | `--depth <n>` | `2` | Maximum same-origin crawl depth (`0`–`5`) |
 | `--max-pages <n>` | `25` | Maximum pages to visit (`1`–`200`) |
+| `--exclude <pattern>` | none | Skip paths containing `<pattern>` during crawl and GET probing (repeatable) |
 | `--no-probe` | off | Static HTML/JS extraction only; skip live GET probing |
 | `--insecure` | off | Accept untrusted server certificates |
 | `--openapi <file>` | none | Write inferred OpenAPI 3.1.0 JSON specification |
