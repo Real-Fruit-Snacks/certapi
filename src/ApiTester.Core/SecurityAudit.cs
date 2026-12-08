@@ -72,6 +72,7 @@ public static class SecurityAudit
     {
         var findings = new List<AuditFinding>();
         string url = baselineRequest.Url;
+        string safeUrl = RedactUrl(url);
         bool isHttps = Uri.TryCreate(url, UriKind.Absolute, out var uri) &&
             uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase);
 
@@ -93,8 +94,8 @@ public static class SecurityAudit
                 AuditSeverity.High,
                 $"{baseErr.Kind}: {baseErr.Message}",
                 "Verify endpoint reachability, TLS trust, and client certificate before auditing.",
-                url));
-            return new SecurityAuditReport(url, DateTime.UtcNow, null, baseline.Connection?.TlsProtocol,
+                safeUrl));
+            return new SecurityAuditReport(safeUrl, DateTime.UtcNow, null, baseline.Connection?.TlsProtocol,
                 baseline.Connection?.ServerCertificateNotAfter, findings);
         }
 
@@ -105,9 +106,9 @@ public static class SecurityAudit
                 "CERTAPI-TLS-001",
                 "Endpoint uses plaintext HTTP",
                 AuditSeverity.High,
-                $"Target '{url}' is served over unencrypted HTTP.",
+                $"Target '{safeUrl}' is served over unencrypted HTTP.",
                 "Serve APIs exclusively over HTTPS (TLS 1.2+ / TLS 1.3) and redirect HTTP to HTTPS.",
-                url));
+                safeUrl));
         }
         else
         {
@@ -122,7 +123,7 @@ public static class SecurityAudit
                         AuditSeverity.Critical,
                         $"Server certificate expired on {notAfter:yyyy-MM-dd}.",
                         "Renew and deploy a valid server certificate immediately.",
-                        url));
+                        safeUrl));
                 }
                 else if (daysLeft <= options.CertExpiryWarnDays)
                 {
@@ -132,7 +133,7 @@ public static class SecurityAudit
                         AuditSeverity.Medium,
                         $"Server certificate expires in {daysLeft:F1} day(s) ({notAfter:yyyy-MM-dd}).",
                         "Rotate the server certificate ahead of expiry.",
-                        url));
+                        safeUrl));
                 }
             }
 
@@ -144,7 +145,7 @@ public static class SecurityAudit
                     AuditSeverity.Medium,
                     "HTTPS response omits Strict-Transport-Security.",
                     "Return 'Strict-Transport-Security: max-age=31536000; includeSubDomains'.",
-                    url));
+                    safeUrl));
             }
 
             if (options.ProbeLegacyTls && uri is not null)
@@ -157,7 +158,7 @@ public static class SecurityAudit
                         AuditSeverity.High,
                         $"Server at {uri.Authority} completed a TLS 1.0 or TLS 1.1 handshake.",
                         "Disable TLS 1.0 and TLS 1.1; enforce TLS 1.2+ (prefer TLS 1.3).",
-                        url));
+                        safeUrl));
                 }
             }
         }
@@ -171,7 +172,7 @@ public static class SecurityAudit
                 AuditSeverity.Low,
                 "Response omits 'X-Content-Type-Options: nosniff'.",
                 "Add 'X-Content-Type-Options: nosniff' to prevent MIME sniffing.",
-                url));
+                safeUrl));
         }
 
         // 3. mTLS bypass probe: if caller provided a client certificate and got 2xx, test without it.
@@ -186,7 +187,7 @@ public static class SecurityAudit
                     AuditSeverity.Critical,
                     $"Request with no client certificate returned HTTP {noCertResp.StatusCode} (same 2xx tier as mTLS request).",
                     "Enforce mandatory client certificate authentication on the server/gateway TLS listener.",
-                    url));
+                    safeUrl));
             }
         }
 
@@ -202,10 +203,11 @@ public static class SecurityAudit
                 AuditSeverity.Medium,
                 "Server answered HTTP 200 to TRACE, which can echo sensitive request headers.",
                 "Disable TRACE at the web server or reverse proxy (return 405 Method Not Allowed).",
-                url));
+                safeUrl));
         }
 
-        // 5. CORS posture check when Origin is specified.
+        // 5. CORS posture check when Origin is specified: also send an untrusted probe origin so a
+        //    legitimate allowlisted --origin with credentials does not false-positive as reflection.
         if (!string.IsNullOrWhiteSpace(options.Origin))
         {
             var corsReq = req with
@@ -227,18 +229,33 @@ public static class SecurityAudit
                         AuditSeverity.High,
                         "Response sets Access-Control-Allow-Origin: * alongside Access-Control-Allow-Credentials: true.",
                         "Replace wildcard '*' with an explicit allowlisted origin.",
-                        url));
+                        safeUrl));
                 }
                 else if (acao is not null && acao.Equals(options.Origin, StringComparison.OrdinalIgnoreCase) &&
                          string.Equals(acac, "true", StringComparison.OrdinalIgnoreCase))
                 {
-                    findings.Add(new AuditFinding(
-                        "CERTAPI-CORS-002",
-                        "CORS reflects supplied origin with credentials",
-                        AuditSeverity.High,
-                        $"Response reflected '{options.Origin}' in Access-Control-Allow-Origin with credentials enabled.",
-                        "Validate Origin against a strict server-side allowlist instead of reflecting arbitrary origins.",
-                        url));
+                    // Confirm reflection by probing a distinct untrusted canary origin.
+                    const string canaryOrigin = "https://untrusted-cors-probe.invalid";
+                    var probeReq = req with
+                    {
+                        Headers = headers.Where(h => !h.Key.Equals("Origin", StringComparison.OrdinalIgnoreCase))
+                            .Append(new KeyValuePair<string, string>("Origin", canaryOrigin)).ToList()
+                    };
+                    var probeResp = await client.SendAsync(probeReq, clientCert, transport with { FollowRedirects = false, Retries = 0 },
+                        trustServerCertificate, cancellationToken: ct).ConfigureAwait(false);
+                    string? probeAcao = probeResp.Error is null ? HeaderValue(probeResp.Headers, "Access-Control-Allow-Origin") : null;
+                    string? probeAcac = probeResp.Error is null ? HeaderValue(probeResp.Headers, "Access-Control-Allow-Credentials") : null;
+                    if (string.Equals(probeAcao, canaryOrigin, StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(probeAcac, "true", StringComparison.OrdinalIgnoreCase))
+                    {
+                        findings.Add(new AuditFinding(
+                            "CERTAPI-CORS-002",
+                            "CORS reflects arbitrary origins with credentials",
+                            AuditSeverity.High,
+                            $"Response reflected both '{options.Origin}' and untrusted '{canaryOrigin}' in Access-Control-Allow-Origin with credentials enabled.",
+                            "Validate Origin against a strict server-side allowlist instead of reflecting arbitrary origins.",
+                            safeUrl));
+                    }
                 }
             }
         }
@@ -247,20 +264,25 @@ public static class SecurityAudit
         string? jwt = options.BearerToken ?? ExtractBearer(headers);
         if (!string.IsNullOrWhiteSpace(jwt) && jwt.Count(c => c == '.') == 2)
         {
-            InspectJwt(jwt, url, findings);
+            InspectJwt(jwt, safeUrl, findings);
             if (options.ProbeJwtBypass && baseline.IsSuccess)
             {
-                await ProbeJwtForgeriesAsync(client, req, jwt, clientCert, transport, trustServerCertificate, findings, ct).ConfigureAwait(false);
+                await ProbeJwtForgeriesAsync(client, req, safeUrl, jwt, clientCert, transport, trustServerCertificate, findings, ct).ConfigureAwait(false);
             }
         }
 
         // 7. BOLA / IDOR identity-swap diff.
-        if ((options.SwapBearerToken is not null || options.SwapClientCert is not null) &&
-            baseline.IsSuccess && baseline.Body.Length > 0)
+        bool hasSwapToken = !string.IsNullOrWhiteSpace(options.SwapBearerToken) &&
+            !string.Equals(options.SwapBearerToken.Trim(), jwt, StringComparison.Ordinal);
+        bool hasSwapCert = options.SwapClientCert is not null &&
+            !string.Equals(options.SwapClientCert.Thumbprint, clientCert?.Thumbprint, StringComparison.OrdinalIgnoreCase);
+        if ((hasSwapToken || hasSwapCert) && baseline.IsSuccess && baseline.Body.Length > 0)
         {
-            var swapHeaders = headers.Where(h => !h.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase)).ToList();
-            if (!string.IsNullOrWhiteSpace(options.SwapBearerToken))
-                swapHeaders.Add(new("Authorization", "Bearer " + options.SwapBearerToken.Trim()));
+            // Preserve baseline Authorization header when doing a certificate-only swap!
+            var swapHeaders = hasSwapToken
+                ? headers.Where(h => !h.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase))
+                    .Append(new KeyValuePair<string, string>("Authorization", "Bearer " + options.SwapBearerToken!.Trim())).ToList()
+                : new List<KeyValuePair<string, string>>(headers);
             var swapReq = req with { Headers = swapHeaders };
             var swapCert = options.SwapClientCert ?? clientCert;
             var swapResp = await client.SendAsync(swapReq, swapCert, transport with { Retries = 0 }, trustServerCertificate, cancellationToken: ct).ConfigureAwait(false);
@@ -275,12 +297,12 @@ public static class SecurityAudit
                     AuditSeverity.High,
                     $"Identity B received the exact same HTTP {swapResp.StatusCode} ({swapResp.Body.Length} bytes) response as identity A.",
                     "Verify object-level authorization checks enforce ownership for this resource.",
-                    url));
+                    safeUrl));
             }
         }
 
         return new SecurityAuditReport(
-            url,
+            safeUrl,
             DateTime.UtcNow,
             baseline.StatusCode,
             baseline.Connection?.TlsProtocol,
@@ -322,7 +344,9 @@ public static class SecurityAudit
                     "Issue short-lived tokens with mandatory 'exp' claims.",
                     url));
             }
-            else if (DateTimeOffset.FromUnixTimeSeconds(expEl.GetInt64()) < DateTimeOffset.UtcNow)
+            else if (expEl.TryGetDouble(out double expSeconds) && double.IsFinite(expSeconds) &&
+                     expSeconds >= -62135596800d && expSeconds <= 253402300799d &&
+                     DateTimeOffset.FromUnixTimeSeconds((long)Math.Floor(expSeconds)) < DateTimeOffset.UtcNow)
             {
                 findings.Add(new AuditFinding(
                     "CERTAPI-JWT-003",
@@ -337,7 +361,7 @@ public static class SecurityAudit
     }
 
     private static async Task ProbeJwtForgeriesAsync(
-        ApiClient client, ApiRequest req, string jwt, X509Certificate2? cert,
+        ApiClient client, ApiRequest req, string safeUrl, string jwt, X509Certificate2? cert,
         TransportOptions transport, Func<X509Certificate2?, bool>? trust,
         List<AuditFinding> findings, CancellationToken ct)
     {
@@ -362,10 +386,17 @@ public static class SecurityAudit
                     AuditSeverity.Critical,
                     $"Endpoint returned HTTP {resp.StatusCode} when presented with an unsigned JWT forgery.",
                     "Validate JWT cryptographic signatures strictly and disallow 'alg=none' and empty signatures.",
-                    req.Url));
+                    safeUrl));
                 break;
             }
         }
+    }
+
+    private static string RedactUrl(string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return url;
+        var b = new UriBuilder(uri) { UserName = "", Password = "", Query = "", Fragment = "" };
+        return b.Uri.AbsoluteUri;
     }
 
 #pragma warning disable SYSLIB0039 // Deliberate security probe for obsolete TLS 1.0/1.1 acceptance

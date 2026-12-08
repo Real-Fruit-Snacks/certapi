@@ -98,7 +98,11 @@ public sealed class DigitalTwinEngine : IDisposable
             }
         }
 
-        // Register stateful CRUD collections whenever /x and /x/{id} (or POST /x) exist.
+        // Register stateful CRUD collections ONLY when the spec defines BOTH a collection path
+        // (with POST /x) AND an item path (/x/{id}), so standalone RPC actions (POST /auth/login)
+        // and read-only parameterized routes (GET /users/{id}) are never hijacked as empty CRUD stores.
+        var postCollections = _routes.Where(r => r.Method == "POST" && !r.Segments.Any(IsParam))
+            .Select(r => r.Template).ToHashSet(StringComparer.OrdinalIgnoreCase);
         lock (_storeSync)
         {
             foreach (var tmpl in templateSet)
@@ -107,11 +111,10 @@ public sealed class DigitalTwinEngine : IDisposable
                 if (segs.Length >= 2 && IsParam(segs[^1]))
                 {
                     string parent = "/" + string.Join('/', segs[..^1]);
-                    _collections.TryAdd(parent, new Dictionary<string, JsonObject>(StringComparer.Ordinal));
+                    if (postCollections.Contains(parent))
+                        _collections.TryAdd(parent, new Dictionary<string, JsonObject>(StringComparer.Ordinal));
                 }
             }
-            foreach (var r in _routes.Where(r => r.Method == "POST" && !r.Segments.Any(IsParam)))
-                _collections.TryAdd(r.Template, new Dictionary<string, JsonObject>(StringComparer.Ordinal));
         }
     }
 
@@ -167,14 +170,22 @@ public sealed class DigitalTwinEngine : IDisposable
             }
         }
 
-        // 1. Stateful CRUD collection routes (exact /collection or /collection/{id}).
+        // 1. Exact static OpenAPI routes (non-parameterized) & exact HAR matches take precedence
+        //    over parameterized collection lookups (e.g. GET /orders/summary vs /orders/{id}).
         var segs = SplitSegments(path);
+        var exactStaticRoute = _routes.FirstOrDefault(r => r.Method == m && !r.Segments.Any(IsParam) &&
+            r.Template.Equals(path, StringComparison.OrdinalIgnoreCase));
+        var harExact = _harEntries.FirstOrDefault(h => h.Method == m && h.Path.Equals(path, StringComparison.OrdinalIgnoreCase));
+
+        // 2. Stateful CRUD collection routes (exact /collection or /collection/{id}).
         lock (_storeSync)
         {
             if (_collections.TryGetValue(path, out var items))
             {
                 if (m == "GET")
                 {
+                    if (items.Count == 0 && harExact is not null)
+                        return new TwinResponse(harExact.Status, harExact.ContentType, harExact.Body, _options.ReplayLatency ? harExact.TimeMs : 0);
                     var arr = new JsonArray();
                     foreach (var item in items.Values) arr.Add(item.DeepClone());
                     return JsonResp(200, arr.ToJsonString());
@@ -188,16 +199,20 @@ public sealed class DigitalTwinEngine : IDisposable
                     return JsonResp(201, obj.ToJsonString());
                 }
             }
-            if (segs.Length >= 2)
+            if (segs.Length >= 2 && exactStaticRoute is null)
             {
                 string parent = "/" + string.Join('/', segs[..^1]);
-                string id = Uri.UnescapeDataString(segs[^1]);
+                string id;
+                try { id = Uri.UnescapeDataString(segs[^1]); }
+                catch (UriFormatException) { id = segs[^1]; }
                 if (_collections.TryGetValue(parent, out var parentItems))
                 {
                     if (m == "GET")
                     {
                         if (parentItems.TryGetValue(id, out var found))
                             return JsonResp(200, found.ToJsonString());
+                        if (harExact is not null)
+                            return new TwinResponse(harExact.Status, harExact.ContentType, harExact.Body, _options.ReplayLatency ? harExact.TimeMs : 0);
                         return JsonResp(404, $"{{\"error\":\"not found\",\"id\":{JsonValue.Create(id)!.ToJsonString()}}}");
                     }
                     if (m is "PUT" or "PATCH")
@@ -225,13 +240,12 @@ public sealed class DigitalTwinEngine : IDisposable
             }
         }
 
-        // 2. HAR exact match (method + path).
-        var har = _harEntries.FirstOrDefault(h => h.Method == m && h.Path.Equals(path, StringComparison.OrdinalIgnoreCase));
-        if (har is not null)
-            return new TwinResponse(har.Status, har.ContentType, har.Body, _options.ReplayLatency ? har.TimeMs : 0);
+        // 3. HAR exact match (method + path).
+        if (harExact is not null)
+            return new TwinResponse(harExact.Status, harExact.ContentType, harExact.Body, _options.ReplayLatency ? harExact.TimeMs : 0);
 
-        // 3. OpenAPI schema-synthesized response.
-        var route = _routes.FirstOrDefault(r => r.Method == m && SegmentsMatch(r.Segments, segs));
+        // 4. OpenAPI schema-synthesized response (static routes preferred over parameterized).
+        var route = exactStaticRoute ?? _routes.FirstOrDefault(r => r.Method == m && SegmentsMatch(r.Segments, segs));
         if (route is not null)
         {
             if (route.SuccessStatus == 204)
@@ -260,8 +274,25 @@ public sealed class DigitalTwinEngine : IDisposable
         if (schema.TryGetProperty("enum", out var en) && en.ValueKind == JsonValueKind.Array && en.GetArrayLength() > 0)
             return JsonNode.Parse(en[0].GetRawText()) ?? JsonValue.Create("value")!;
 
-        string type = schema.TryGetProperty("type", out var tEl) ? (tEl.GetString() ?? "object") : "object";
-        string format = schema.TryGetProperty("format", out var fEl) ? (fEl.GetString() ?? "") : "";
+        // OpenAPI 3.1 supports type arrays like ["string", "null"].
+        string type = "object";
+        if (schema.TryGetProperty("type", out var tEl))
+        {
+            if (tEl.ValueKind == JsonValueKind.String)
+                type = tEl.GetString() ?? "object";
+            else if (tEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in tEl.EnumerateArray())
+                {
+                    if (item.ValueKind == JsonValueKind.String && !string.Equals(item.GetString(), "null", StringComparison.OrdinalIgnoreCase))
+                    {
+                        type = item.GetString()!;
+                        break;
+                    }
+                }
+            }
+        }
+        string format = schema.TryGetProperty("format", out var fEl) && fEl.ValueKind == JsonValueKind.String ? (fEl.GetString() ?? "") : "";
         return type switch
         {
             "string" => format switch
@@ -360,12 +391,28 @@ public sealed class DigitalTwinServer : IAsyncDisposable
     {
         if (Port == 0)
         {
-            using var probe = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
-            probe.Start();
-            Port = ((IPEndPoint)probe.LocalEndpoint).Port;
+            for (int attempt = 0; attempt < 8; attempt++)
+            {
+                using var probe = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+                probe.Start();
+                int candidate = ((IPEndPoint)probe.LocalEndpoint).Port;
+                probe.Stop();
+                try
+                {
+                    _listener.Prefixes.Clear();
+                    _listener.Prefixes.Add($"http://127.0.0.1:{candidate}/");
+                    _listener.Start();
+                    Port = candidate;
+                    break;
+                }
+                catch (HttpListenerException) when (attempt < 7) { }
+            }
         }
-        _listener.Prefixes.Add($"http://127.0.0.1:{Port}/");
-        _listener.Start();
+        else
+        {
+            _listener.Prefixes.Add($"http://127.0.0.1:{Port}/");
+            _listener.Start();
+        }
         _loop = Task.Run(() => ServeLoopAsync(_cts.Token));
     }
 
@@ -415,7 +462,7 @@ public sealed class DigitalTwinServer : IAsyncDisposable
                 await ctx.Response.OutputStream.WriteAsync(resp.Body, ct).ConfigureAwait(false);
             ctx.Response.Close();
         }
-        catch { try { ctx.Response.Close(); } catch { } }
+        catch { try { ctx.Response.StatusCode = 500; ctx.Response.Close(); } catch { } }
     }
 
     public async ValueTask DisposeAsync()

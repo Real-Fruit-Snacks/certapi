@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Globalization;
 using System.Net;
 using System.Net.Http;
@@ -49,12 +48,12 @@ public sealed class GuardSummary
 [JsonSerializable(typeof(GuardSummary))]
 [JsonSerializable(typeof(GuardTargetSnapshot))]
 [JsonSerializable(typeof(List<GuardTargetConfig>))]
-[JsonSourceGenerationOptions(WriteIndented = true, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+[JsonSourceGenerationOptions(WriteIndented = true, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, PropertyNameCaseInsensitive = true)]
 internal sealed partial class PostureGuardJsonContext : JsonSerializerContext { }
 
 /// <summary>Continuous mTLS and API posture monitor tracking endpoint reachability, status SLOs,
-/// HDR-histogram latency percentiles, server certificate expiry countdowns, Prometheus metrics
-/// exposition, and state-transition webhook alerts.</summary>
+/// HDR-histogram latency percentiles, server certificate expiry countdowns, strict Prometheus 0.0.4
+/// metrics exposition (LF-only, grouped by metric family, secret-redacted labels), and webhook alerts.</summary>
 public sealed class PostureGuard : IAsyncDisposable
 {
     private sealed class TargetState
@@ -62,6 +61,7 @@ public sealed class PostureGuard : IAsyncDisposable
         public required GuardTargetConfig Config;
         public readonly object Sync = new();
         public readonly HdrHistogram Latency = new();
+        public double LatencySumMs;
         public GuardTargetSnapshot Snapshot = new();
         public bool? LastAlertedHealthy;
     }
@@ -91,10 +91,15 @@ public sealed class PostureGuard : IAsyncDisposable
         _transport = transport ?? new TransportOptions { Retries = 0 };
         _trustForHost = trustForHost;
         _webhookUrl = webhookUrl;
-        _targets = targets.Select(t => new TargetState
+        _targets = targets.Select(t =>
         {
-            Config = t,
-            Snapshot = new GuardTargetSnapshot { Name = string.IsNullOrWhiteSpace(t.Name) ? t.Url : t.Name, Url = t.Url }
+            string safeUrl = RedactUrl(t.Url);
+            string safeName = string.IsNullOrWhiteSpace(t.Name) ? safeUrl : RedactUrl(t.Name);
+            return new TargetState
+            {
+                Config = t,
+                Snapshot = new GuardTargetSnapshot { Name = safeName, Url = safeUrl }
+            };
         }).ToList();
     }
 
@@ -109,9 +114,13 @@ public sealed class PostureGuard : IAsyncDisposable
     {
         var cfg = state.Config;
         string host = TokenService.HostOf(cfg.Url);
+        HttpMethod method;
+        try { method = new HttpMethod(string.IsNullOrWhiteSpace(cfg.Method) ? "GET" : cfg.Method.Trim()); }
+        catch { method = HttpMethod.Get; }
+
         var req = new ApiRequest
         {
-            Method = new HttpMethod(string.IsNullOrWhiteSpace(cfg.Method) ? "GET" : cfg.Method),
+            Method = method,
             Url = cfg.Url,
             DiscardBody = true
         };
@@ -129,9 +138,16 @@ public sealed class PostureGuard : IAsyncDisposable
         GuardTargetSnapshot snapCopy;
         lock (state.Sync)
         {
-            state.Latency.RecordMs(ms);
             state.Snapshot.TotalProbes++;
-            if (!statusOk) state.Snapshot.FailedProbes++;
+            if (statusOk)
+            {
+                state.Latency.RecordMs(ms);
+                state.LatencySumMs += ms;
+            }
+            else
+            {
+                state.Snapshot.FailedProbes++;
+            }
             if (sloBreach) state.Snapshot.SloBreaches++;
             state.Snapshot.Healthy = healthy;
             state.Snapshot.LastStatusCode = resp.StatusCode;
@@ -146,30 +162,34 @@ public sealed class PostureGuard : IAsyncDisposable
             state.Snapshot.LastCheckedUtc = DateTime.UtcNow;
 
             if (state.LastAlertedHealthy != healthy && (!healthy || state.LastAlertedHealthy == false))
-            {
-                state.LastAlertedHealthy = healthy;
                 transitionToAlert = true;
-            }
             snapCopy = CloneSnapshot(state.Snapshot);
         }
 
-        if (transitionToAlert && !string.IsNullOrWhiteSpace(_webhookUrl))
+        if (transitionToAlert)
         {
-            try
+            bool delivered = string.IsNullOrWhiteSpace(_webhookUrl);
+            if (!delivered)
             {
-                string body = JsonSerializer.Serialize(snapCopy, PostureGuardJsonContext.Default.GuardTargetSnapshot);
-                var alertReq = new ApiRequest
+                try
                 {
-                    Method = HttpMethod.Post,
-                    Url = _webhookUrl,
-                    Body = body,
-                    ContentType = "application/json",
-                    Timeout = TimeSpan.FromSeconds(5),
-                    DiscardBody = true
-                };
-                _ = await _client.SendAsync(alertReq, null, new TransportOptions { Retries = 0 }, cancellationToken: ct).ConfigureAwait(false);
+                    string body = JsonSerializer.Serialize(snapCopy, PostureGuardJsonContext.Default.GuardTargetSnapshot);
+                    var alertReq = new ApiRequest
+                    {
+                        Method = HttpMethod.Post,
+                        Url = _webhookUrl!,
+                        Body = body,
+                        ContentType = "application/json",
+                        Timeout = TimeSpan.FromSeconds(5),
+                        DiscardBody = true
+                    };
+                    var alertResp = await _client.SendAsync(alertReq, null, new TransportOptions { Retries = 0 }, cancellationToken: ct).ConfigureAwait(false);
+                    delivered = alertResp.IsSuccess;
+                }
+                catch { delivered = false; }
             }
-            catch { /* webhook delivery errors never crash the guard monitor */ }
+            if (delivered)
+                lock (state.Sync) state.LastAlertedHealthy = healthy;
         }
     }
 
@@ -189,53 +209,87 @@ public sealed class PostureGuard : IAsyncDisposable
     public string FormatSummaryJson() =>
         JsonSerializer.Serialize(GetSummary(), PostureGuardJsonContext.Default.GuardSummary);
 
-    /// <summary>Formats all target posture gauges and counters in Prometheus text exposition format 0.0.4.</summary>
+    /// <summary>Formats all target posture metrics in strict Prometheus text exposition format 0.0.4:
+    /// LF-only newlines, grouped strictly by metric family, with query strings redacted.</summary>
     public string FormatPrometheusMetrics()
     {
         var sb = new StringBuilder();
-        sb.AppendLine("# HELP certapi_guard_up 1 if target meets status, latency SLO, and certificate expiry checks, else 0.");
-        sb.AppendLine("# TYPE certapi_guard_up gauge");
-        sb.AppendLine("# HELP certapi_guard_latency_ms Target latency percentiles in milliseconds.");
-        sb.AppendLine("# TYPE certapi_guard_latency_ms gauge");
-        sb.AppendLine("# HELP certapi_guard_cert_expiry_days Days remaining until server TLS certificate expiry.");
-        sb.AppendLine("# TYPE certapi_guard_cert_expiry_days gauge");
-        sb.AppendLine("# HELP certapi_guard_requests_total Total probes executed per target.");
-        sb.AppendLine("# TYPE certapi_guard_requests_total counter");
-        sb.AppendLine("# HELP certapi_guard_slo_breaches_total Total latency SLO breaches per target.");
-        sb.AppendLine("# TYPE certapi_guard_slo_breaches_total counter");
+        var items = new List<(GuardTargetSnapshot Snap, double SumMs, long OkCount)>(_targets.Count);
+        foreach (var t in _targets)
+            lock (t.Sync) items.Add((CloneSnapshot(t.Snapshot), t.LatencySumMs, t.Latency.TotalCount));
 
-        var summary = GetSummary();
-        foreach (var s in summary.Targets)
+        // Family 1: certapi_guard_up
+        sb.Append("# HELP certapi_guard_up 1 if target meets status, latency SLO, and certificate expiry checks, else 0.\n");
+        sb.Append("# TYPE certapi_guard_up gauge\n");
+        foreach (var (s, _, _) in items)
+            sb.Append("certapi_guard_up{").Append(LabelsFor(s)).Append("} ").Append(s.Healthy ? "1\n" : "0\n");
+
+        // Family 2: certapi_guard_latency_ms (summary)
+        sb.Append("# HELP certapi_guard_latency_ms Target latency summary in milliseconds.\n");
+        sb.Append("# TYPE certapi_guard_latency_ms summary\n");
+        foreach (var (s, sumMs, okCount) in items)
         {
-            string lbl = $"target=\"{EscapeLabel(s.Name)}\",url=\"{EscapeLabel(s.Url)}\"";
-            sb.Append("certapi_guard_up{").Append(lbl).Append("} ").Append(s.Healthy ? "1" : "0").Append('\n');
-            sb.Append("certapi_guard_latency_ms{").Append(lbl).Append(",quantile=\"0.5\"} ")
-              .Append(s.P50Ms.ToString("F2", CultureInfo.InvariantCulture)).Append('\n');
-            sb.Append("certapi_guard_latency_ms{").Append(lbl).Append(",quantile=\"0.95\"} ")
-              .Append(s.P95Ms.ToString("F2", CultureInfo.InvariantCulture)).Append('\n');
-            sb.Append("certapi_guard_latency_ms{").Append(lbl).Append(",quantile=\"0.99\"} ")
-              .Append(s.P99Ms.ToString("F2", CultureInfo.InvariantCulture)).Append('\n');
-            if (s.CertExpiryDays is { } days)
-                sb.Append("certapi_guard_cert_expiry_days{").Append(lbl).Append("} ")
-                  .Append(days.ToString("F2", CultureInfo.InvariantCulture)).Append('\n');
-            sb.Append("certapi_guard_requests_total{").Append(lbl).Append("} ").Append(s.TotalProbes).Append('\n');
-            sb.Append("certapi_guard_slo_breaches_total{").Append(lbl).Append("} ").Append(s.SloBreaches).Append('\n');
+            string lbl = LabelsFor(s);
+            sb.Append("certapi_guard_latency_ms{").Append(lbl).Append(",quantile=\"0.5\"} ").Append(s.P50Ms.ToString("F2", CultureInfo.InvariantCulture)).Append('\n');
+            sb.Append("certapi_guard_latency_ms{").Append(lbl).Append(",quantile=\"0.95\"} ").Append(s.P95Ms.ToString("F2", CultureInfo.InvariantCulture)).Append('\n');
+            sb.Append("certapi_guard_latency_ms{").Append(lbl).Append(",quantile=\"0.99\"} ").Append(s.P99Ms.ToString("F2", CultureInfo.InvariantCulture)).Append('\n');
+            sb.Append("certapi_guard_latency_ms_sum{").Append(lbl).Append("} ").Append(sumMs.ToString("F2", CultureInfo.InvariantCulture)).Append('\n');
+            sb.Append("certapi_guard_latency_ms_count{").Append(lbl).Append("} ").Append(okCount).Append('\n');
         }
+
+        // Family 3: certapi_guard_cert_expiry_days (only emitted when any target has TLS cert data)
+        if (items.Any(i => i.Snap.CertExpiryDays is not null))
+        {
+            sb.Append("# HELP certapi_guard_cert_expiry_days Days remaining until server TLS certificate expiry.\n");
+            sb.Append("# TYPE certapi_guard_cert_expiry_days gauge\n");
+            foreach (var (s, _, _) in items)
+                if (s.CertExpiryDays is { } days)
+                    sb.Append("certapi_guard_cert_expiry_days{").Append(LabelsFor(s)).Append("} ").Append(days.ToString("F2", CultureInfo.InvariantCulture)).Append('\n');
+        }
+
+        // Family 4: certapi_guard_requests_total
+        sb.Append("# HELP certapi_guard_requests_total Total probes executed per target.\n");
+        sb.Append("# TYPE certapi_guard_requests_total counter\n");
+        foreach (var (s, _, _) in items)
+            sb.Append("certapi_guard_requests_total{").Append(LabelsFor(s)).Append("} ").Append(s.TotalProbes).Append('\n');
+
+        // Family 5: certapi_guard_slo_breaches_total
+        sb.Append("# HELP certapi_guard_slo_breaches_total Total latency SLO breaches per target.\n");
+        sb.Append("# TYPE certapi_guard_slo_breaches_total counter\n");
+        foreach (var (s, _, _) in items)
+            sb.Append("certapi_guard_slo_breaches_total{").Append(LabelsFor(s)).Append("} ").Append(s.SloBreaches).Append('\n');
+
         return sb.ToString();
     }
 
     public void StartMetricsServer(int port = 0)
     {
+        _metricsListener = new HttpListener();
         if (port == 0)
         {
-            using var probe = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
-            probe.Start();
-            port = ((IPEndPoint)probe.LocalEndpoint).Port;
+            for (int attempt = 0; attempt < 8; attempt++)
+            {
+                using var probe = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+                probe.Start();
+                int candidate = ((IPEndPoint)probe.LocalEndpoint).Port;
+                probe.Stop();
+                try
+                {
+                    _metricsListener.Prefixes.Clear();
+                    _metricsListener.Prefixes.Add($"http://127.0.0.1:{candidate}/");
+                    _metricsListener.Start();
+                    MetricsPort = candidate;
+                    break;
+                }
+                catch (HttpListenerException) when (attempt < 7) { }
+            }
         }
-        MetricsPort = port;
-        _metricsListener = new HttpListener();
-        _metricsListener.Prefixes.Add($"http://127.0.0.1:{port}/");
-        _metricsListener.Start();
+        else
+        {
+            MetricsPort = port;
+            _metricsListener.Prefixes.Add($"http://127.0.0.1:{port}/");
+            _metricsListener.Start();
+        }
         _metricsCts = new CancellationTokenSource();
         _metricsLoop = Task.Run(() => ServeMetricsAsync(_metricsCts.Token));
     }
@@ -247,46 +301,61 @@ public sealed class PostureGuard : IAsyncDisposable
             HttpListenerContext ctx;
             try { ctx = await _metricsListener.GetContextAsync().WaitAsync(ct).ConfigureAwait(false); }
             catch { break; }
-            try
-            {
-                string path = ctx.Request.Url?.AbsolutePath ?? "/";
-                byte[] body;
-                string contentType;
-                int status = 200;
-                if (path == "/metrics")
-                {
-                    body = Encoding.UTF8.GetBytes(FormatPrometheusMetrics());
-                    contentType = "text/plain; version=0.0.4; charset=utf-8";
-                }
-                else if (path is "/health" or "/")
-                {
-                    var summary = GetSummary();
-                    status = summary.AllHealthy ? 200 : 503;
-                    body = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(summary, PostureGuardJsonContext.Default.GuardSummary));
-                    contentType = "application/json";
-                }
-                else
-                {
-                    status = 404;
-                    body = Encoding.UTF8.GetBytes("Not Found");
-                    contentType = "text/plain";
-                }
-                ctx.Response.StatusCode = status;
-                ctx.Response.ContentType = contentType;
-                ctx.Response.ContentLength64 = body.Length;
-                await ctx.Response.OutputStream.WriteAsync(body, ct).ConfigureAwait(false);
-                ctx.Response.Close();
-            }
-            catch { try { ctx.Response.Close(); } catch { } }
+            _ = Task.Run(() => HandleMetricsRequestAsync(ctx, ct), CancellationToken.None);
         }
+    }
+
+    private async Task HandleMetricsRequestAsync(HttpListenerContext ctx, CancellationToken ct)
+    {
+        try
+        {
+            string path = ctx.Request.Url?.AbsolutePath ?? "/";
+            byte[] body;
+            string contentType;
+            int status = 200;
+            if (path == "/metrics")
+            {
+                body = Encoding.UTF8.GetBytes(FormatPrometheusMetrics());
+                contentType = "text/plain; version=0.0.4; charset=utf-8";
+            }
+            else if (path is "/health" or "/")
+            {
+                var summary = GetSummary();
+                status = summary.AllHealthy ? 200 : 503;
+                body = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(summary, PostureGuardJsonContext.Default.GuardSummary));
+                contentType = "application/json";
+            }
+            else
+            {
+                status = 404;
+                body = Encoding.UTF8.GetBytes("Not Found");
+                contentType = "text/plain";
+            }
+            ctx.Response.StatusCode = status;
+            ctx.Response.ContentType = contentType;
+            ctx.Response.ContentLength64 = body.Length;
+            await ctx.Response.OutputStream.WriteAsync(body, ct).ConfigureAwait(false);
+            ctx.Response.Close();
+        }
+        catch { try { ctx.Response.Close(); } catch { } }
     }
 
     public static List<GuardTargetConfig> LoadTargetsFromFile(string path) =>
         JsonSerializer.Deserialize(File.ReadAllText(path), PostureGuardJsonContext.Default.ListGuardTargetConfig)
         ?? new List<GuardTargetConfig>();
 
+    private static string LabelsFor(GuardTargetSnapshot s) =>
+        $"target=\"{EscapeLabel(s.Name)}\",url=\"{EscapeLabel(s.Url)}\"";
+
+    private static string RedactUrl(string value)
+    {
+        if (!Uri.TryCreate(value, UriKind.Absolute, out var u)) return value;
+        var b = new UriBuilder(u) { UserName = "", Password = "", Query = "", Fragment = "" };
+        return b.Uri.AbsoluteUri;
+    }
+
     private static string EscapeLabel(string s) =>
-        s.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\n", "\\n");
+        s.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", "\\r").Replace("\n", "\\n");
 
     private static GuardTargetSnapshot CloneSnapshot(GuardTargetSnapshot s) => new()
     {

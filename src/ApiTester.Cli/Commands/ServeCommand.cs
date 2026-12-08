@@ -467,8 +467,17 @@ public static class ServeCommand
         // both at once has no meaning — you cannot record a session you are inventing.
         if (recordPath is not null && replayPath is not null)
             throw new CliUsageException("--record and --replay are mutually exclusive: one captures the upstream, the other answers without it.");
-        if (recordIncludeSecrets && recordPath is null)
-            throw new CliUsageException("--record-include-secrets only applies with --record.");
+        if (h2Listener)
+        {
+            if (replayPath is not null || recordPath is not null)
+                throw new CliUsageException("--h2-listener cannot be combined with --replay or --record.");
+            if (vhost || listen is not null || tlsTrust)
+                throw new CliUsageException("--h2-listener does not support --vhost, --listen, or --tls-trust (it binds loopback directly without HTTP.sys).");
+            if (cors || browserBundle || rewriteCookies || rewriteLocation || allowUpgrade || rewriteOrigin || stripCsp || framingTyped || rewriteBody || refererFallback || cookieJar || autoToken)
+                throw new CliUsageException("--h2-listener cannot be combined with browser/CORS/cookie-jar/auto-token rewriting flags.");
+            if (requestHeaderSets.Count > 0 || requestHeaderRemovals.Count > 0 || responseHeaderSets.Count > 0 || responseHeaderRemovals.Count > 0 || forwarded)
+                throw new CliUsageException("--h2-listener does not support --request-header/--response-header/--forwarded rewriting flags.");
+        }
 
         if (tlsUntrust)
         {
@@ -626,6 +635,8 @@ public static class ServeCommand
         // per route before the listener binds, so an unusable combination is a usage error rather
         // than a setting silently dropped on the floor.
         var transport = transportOverrides.ApplyTo(new TransportOptions());
+        if (h2Listener && transportOverrides.Version is null)
+            transport = transport with { Version = HttpVersionMode.Http2 };
         // The gateway retries on its callers' behalf only when asked to for the gateway: --retry
         // typed here, or the profile's serve section. A profile's top-level retry is for send, and
         // a caller that retries itself would otherwise have each of its attempts multiplied.
@@ -804,7 +815,14 @@ public static class ServeCommand
         if (h2Listener)
         {
             X509Certificate2? h2Cert = tls ? GatewayCertificate.LoadOrCreate(null, null, out _) : null;
-            var h2Server = new Http2GatewayServer(gateway, port, serverCertificate: h2Cert, requiredToken: token);
+            var h2Server = new Http2GatewayServer(
+                gateway,
+                port,
+                serverCertificate: h2Cert,
+                requiredToken: token,
+                enforceLoopbackHost: true,
+                maxRequestBodyBytes: maxBody,
+                maxConcurrentConnections: maxRequests);
             try
             {
                 h2Server.Start();

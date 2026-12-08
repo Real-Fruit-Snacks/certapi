@@ -2002,6 +2002,7 @@ Self-contained local enterprise PKI lab with Root CA → Intermediate CA → Lea
 | `--root-cn <cn>` | `certapi Local Root CA` | Root CA Common Name (`init`) |
 | `--ca-cn <cn>` | `certapi Local Issuing CA` | Intermediate Issuing CA Common Name (`init`) |
 | `--url <base-url>` | `http://127.0.0.1:8890` | Base URL embedded in AIA (`OCSP`) and CDP (`CRL`) extensions |
+| `--force` | off | Overwrite an existing PKI directory (`init`) |
 | `--cn <name>` | — | Leaf certificate Common Name (`issue`) |
 | `--san <dns>` | — | DNS Subject Alternative Name, comma-separated or repeatable |
 | `--ip <addr>` | — | IP Subject Alternative Name, comma-separated or repeatable |

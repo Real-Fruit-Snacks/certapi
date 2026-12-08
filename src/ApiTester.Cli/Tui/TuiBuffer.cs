@@ -69,12 +69,18 @@ public sealed class TuiBuffer
     {
         if (y < 0 || y >= Height || string.IsNullOrEmpty(text)) return;
         int col = x;
-        foreach (char c in text)
+        for (int i = 0; i < text.Length; i++)
         {
             if (col >= Width) break;
+            char c = text[i];
+            if (char.IsHighSurrogate(c) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]))
+            {
+                i++; // render non-BMP surrogate pair as a single cell without splitting
+                c = '?';
+            }
             if (col >= 0)
             {
-                char safe = c is '\r' or '\n' or '\t' ? ' ' : (char.IsControl(c) ? ' ' : c);
+                char safe = c is '\r' or '\n' or '\t' ? ' ' : (char.IsControl(c) || char.IsSurrogate(c) ? ' ' : c);
                 _back[y * Width + col] = new Cell(safe, style);
             }
             col++;
@@ -171,6 +177,9 @@ public sealed class TuiWorkbench
 {
     public string Method { get; set; } = "GET";
     public string Url { get; set; } = "https://localhost:5001/health";
+    public List<KeyValuePair<string, string>> RequestHeaders { get; set; } = new();
+    public string? RequestBody { get; set; }
+    public string? RequestContentType { get; set; }
     public string? SelectedCertLabel { get; set; }
     public string? SelectedCertThumbprint { get; set; }
     public int ActiveTab { get; set; } // 0=Pretty, 1=Raw, 2=Headers, 3=Diagnostics
@@ -178,9 +187,11 @@ public sealed class TuiWorkbench
     public bool PickerOpen { get; set; }
     public string PickerQuery { get; set; } = "";
     public int PickerIndex { get; set; }
+    public int PickerScrollOffset { get; set; }
     public string StatusMessage { get; set; } = "Ready  (Enter: send · Ctrl+K: picker · 1-4: tabs · j/k: scroll · q: quit)";
     public ApiResponse? LastResponse { get; set; }
     public List<(string Kind, string Label, string Value)> PickerItems { get; } = new();
+    public Dictionary<string, RequestModel> SavedRequests { get; } = new(StringComparer.Ordinal);
 
     private string[] _cachedLines = Array.Empty<string>();
 
@@ -242,26 +253,41 @@ public sealed class TuiWorkbench
                     }
                     else if (chosen.Kind == "req")
                     {
-                        Url = chosen.Value;
+                        if (SavedRequests.TryGetValue(chosen.Label, out var saved))
+                        {
+                            Method = string.IsNullOrWhiteSpace(saved.Method) ? "GET" : saved.Method.ToUpperInvariant();
+                            Url = saved.EffectiveUrl();
+                            RequestHeaders = saved.Headers.Where(h => h.Enabled).Select(h => new KeyValuePair<string, string>(h.Name, h.Value)).ToList();
+                            RequestBody = string.IsNullOrEmpty(saved.Body) ? null : saved.Body;
+                            RequestContentType = saved.ContentType;
+                        }
+                        else
+                        {
+                            Url = chosen.Value;
+                        }
                         StatusMessage = $"Loaded request: {chosen.Label}";
                     }
                 }
                 PickerOpen = false;
                 PickerQuery = "";
+                PickerScrollOffset = 0;
                 return false;
             }
-            if (key.Key == ConsoleKey.DownArrow) { PickerIndex++; return false; }
+            var filtered = FilteredPickerItems();
+            if (key.Key == ConsoleKey.DownArrow) { PickerIndex = filtered.Count == 0 ? 0 : Math.Min(filtered.Count - 1, PickerIndex + 1); return false; }
             if (key.Key == ConsoleKey.UpArrow) { PickerIndex = Math.Max(0, PickerIndex - 1); return false; }
             if (key.Key == ConsoleKey.Backspace && PickerQuery.Length > 0)
             {
                 PickerQuery = PickerQuery[..^1];
                 PickerIndex = 0;
+                PickerScrollOffset = 0;
                 return false;
             }
             if (!char.IsControl(key.KeyChar))
             {
                 PickerQuery += key.KeyChar;
                 PickerIndex = 0;
+                PickerScrollOffset = 0;
             }
             return false;
         }
@@ -271,6 +297,7 @@ public sealed class TuiWorkbench
             PickerOpen = true;
             PickerQuery = "";
             PickerIndex = 0;
+            PickerScrollOffset = 0;
             return false;
         }
         if ((key.Modifiers & ConsoleModifiers.Control) != 0 && key.Key == ConsoleKey.C)
@@ -318,7 +345,8 @@ public sealed class TuiWorkbench
         // Request bar box (rows 1..3)
         buf.DrawBox(0, 1, w, 3, "Request");
         buf.Write(2, 2, Method.PadRight(7), TuiBuffer.BgPanel + TuiBuffer.FgAccent + TuiBuffer.Bold);
-        buf.Write(10, 2, Url, TuiBuffer.BgPanel + TuiBuffer.FgText);
+        string displayUrl = Url.Length > Math.Max(1, w - 12) ? Url[..Math.Max(1, w - 13)] + "~" : Url;
+        buf.Write(10, 2, displayUrl, TuiBuffer.BgPanel + TuiBuffer.FgText);
 
         // Response pane (rows 4..h-2)
         int respHeight = Math.Max(4, h - 5);
@@ -349,7 +377,7 @@ public sealed class TuiWorkbench
             }
         }
 
-        // Fuzzy Ctrl+K modal overlay
+        // Fuzzy Ctrl+K modal overlay with viewport scrolling
         if (PickerOpen)
         {
             int pw = Math.Min(w - 6, 72);
@@ -357,16 +385,31 @@ public sealed class TuiWorkbench
             int px = (w - pw) / 2;
             int py = (h - ph) / 2;
             buf.DrawBox(px, py, pw, ph, "Quick Picker (Ctrl+K)");
-            buf.Write(px + 2, py + 1, "> " + PickerQuery, TuiBuffer.BgPanel + TuiBuffer.FgAccent);
+            string qText = "> " + PickerQuery;
+            if (qText.Length > pw - 4) qText = qText[..(pw - 4)];
+            buf.Write(px + 2, py + 1, qText, TuiBuffer.BgPanel + TuiBuffer.FgAccent);
             var items = FilteredPickerItems();
             int maxVis = Math.Max(1, ph - 3);
-            for (int i = 0; i < Math.Min(maxVis, items.Count); i++)
+            if (items.Count > 0)
             {
-                bool sel = i == Math.Clamp(PickerIndex, 0, Math.Max(0, items.Count - 1));
+                PickerIndex = Math.Clamp(PickerIndex, 0, items.Count - 1);
+                if (PickerIndex < PickerScrollOffset) PickerScrollOffset = PickerIndex;
+                else if (PickerIndex >= PickerScrollOffset + maxVis) PickerScrollOffset = PickerIndex - maxVis + 1;
+                PickerScrollOffset = Math.Clamp(PickerScrollOffset, 0, Math.Max(0, items.Count - maxVis));
+            }
+            else
+            {
+                PickerIndex = 0;
+                PickerScrollOffset = 0;
+            }
+            for (int row = 0; row < Math.Min(maxVis, items.Count - PickerScrollOffset); row++)
+            {
+                int idx = PickerScrollOffset + row;
+                bool sel = idx == PickerIndex;
                 string rowStyle = sel ? (TuiBuffer.BgAccent + TuiBuffer.FgText + TuiBuffer.Bold) : (TuiBuffer.BgPanel + TuiBuffer.FgText);
-                string text = $"[{items[i].Kind}] {items[i].Label}";
+                string text = $"[{items[idx].Kind}] {items[idx].Label}";
                 if (text.Length > pw - 4) text = text[..(pw - 4)];
-                buf.Write(px + 2, py + 2 + i, text.PadRight(pw - 4), rowStyle);
+                buf.Write(px + 2, py + 2 + row, text.PadRight(pw - 4), rowStyle);
             }
         }
 

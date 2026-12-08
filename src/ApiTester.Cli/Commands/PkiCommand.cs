@@ -9,7 +9,7 @@ namespace ApiTester.Cli.Commands;
 public static class PkiCommand
 {
     public const string Help = """
-        Usage: certapi pki init   [--dir <path>] [--root-cn <cn>] [--ca-cn <cn>] [--url <base>] [--json]
+        Usage: certapi pki init   [--dir <path>] [--root-cn <cn>] [--ca-cn <cn>] [--url <base>] [--force] [--json]
                certapi pki issue  --cn <name> [--dir <path>] [--san <dns>] [--ip <addr>]
                                   [--server-auth] [--client-auth] [--days <n>] [--password <pw>] [--json]
                certapi pki revoke <serial> [--dir <path>] [--reason <name>] [--json]
@@ -17,20 +17,21 @@ public static class PkiCommand
                certapi pki serve  [--dir <path>] [--port <n>]
 
         Runs a self-contained local enterprise PKI lab with Root CA, Intermediate CA, leaf issuance,
-        signed RFC 5280 CRL, live signed RFC 6960 OCSP responder, minimal ACME directory, and EST
-        cacerts endpoint — zero external dependencies.
+        signed RFC 5280 DER/PEM CRL, live signed RFC 6960 OCSP responder, RFC 7030 PKCS#7 EST
+        cacerts, and minimal RFC 8555 ACME endpoints — zero external dependencies.
 
           --dir <path>         PKI directory (default: ./pki)
           --root-cn <cn>       Root CA Common Name (init)
           --ca-cn <cn>         Intermediate Issuing CA Common Name (init)
           --url <base-url>     Base URL embedded in AIA (OCSP) and CDP (CRL) extensions (default: http://127.0.0.1:8890)
+          --force              Overwrite an existing PKI directory (init)
           --cn <name>          Leaf certificate Common Name (issue)
           --san <dns>          DNS Subject Alternative Name, comma-separated or repeatable (issue)
           --ip <addr>          IP Subject Alternative Name, comma-separated or repeatable (issue)
           --server-auth        Include Server Authentication EKU (default true unless only --client-auth is given)
           --client-auth        Include Client Authentication EKU (for mTLS client certificates)
           --days <n>           Validity period in days (default: 365)
-          --password <pw>      Optional password protecting the exported .pfx file
+          --password <pw>      Encrypt exported .pfx and PKCS#8 .key with this password
           --reason <name>      CRL revocation reason (unspecified, key-compromise, superseded, ...)
           --port <n>           Port for 'pki serve' (default: 8890; 0 picks a free port)
           --json               Machine-readable JSON output
@@ -50,6 +51,7 @@ public static class PkiCommand
         string? rootCn = args.Value("--root-cn");
         string? caCn = args.Value("--ca-cn");
         string? baseUrl = args.Value("--url");
+        bool force = args.Flag("--force");
         string? cn = args.Value("--cn");
         var sanValues = args.Values("--san");
         var ipValues = args.Values("--ip");
@@ -66,15 +68,41 @@ public static class PkiCommand
             throw new CliUsageException("pki needs a subcommand: init, issue, revoke, list, or serve.\n" + Help);
 
         string sub = positionals[0].ToLowerInvariant();
+        try
+        {
+            return RunSubcommand(sub, positionals, dir, rootCn, caCn, baseUrl, force, cn,
+                sanValues, ipValues, serverAuthFlag, clientAuthFlag, daysRaw, password, reason,
+                portRaw, json, stdout, stderr, services);
+        }
+        catch (InvalidOperationException ex)
+        {
+            throw new CliDataException(ex.Message);
+        }
+        catch (FileNotFoundException ex)
+        {
+            throw new CliDataException(ex.Message);
+        }
+    }
+
+    private static int RunSubcommand(
+        string sub, IReadOnlyList<string> positionals, string dir,
+        string? rootCn, string? caCn, string? baseUrl, bool force, string? cn,
+        IReadOnlyList<string> sanValues, IReadOnlyList<string> ipValues,
+        bool serverAuthFlag, bool clientAuthFlag, string? daysRaw, string? password,
+        string reason, string? portRaw, bool json, TextWriter stdout, TextWriter stderr, CliServices services)
+    {
         switch (sub)
         {
             case "init":
             {
+                if (positionals.Count > 1)
+                    throw new CliUsageException($"Unexpected argument '{positionals[1]}' for 'pki init'.");
                 var ledger = LocalPki.Init(
                     dir,
                     rootCn ?? "certapi Local Root CA",
                     caCn ?? "certapi Local Issuing CA",
-                    baseUrl ?? "http://127.0.0.1:8890");
+                    baseUrl ?? "http://127.0.0.1:8890",
+                    force: force);
                 if (json)
                 {
                     stdout.WriteLine(LocalPki.SerializeJson(ledger));
@@ -84,7 +112,7 @@ public static class PkiCommand
                     stdout.WriteLine($"PKI initialized in {dir}");
                     stdout.WriteLine($"  Root CA:         {ledger.RootCn} ({ledger.RootThumbprint})");
                     stdout.WriteLine($"  Intermediate CA: {ledger.IntermediateCn} ({ledger.IntermediateThumbprint})");
-                    stdout.WriteLine($"  CRL / OCSP URL:  {ledger.BaseUrl}/crl.pem  |  {ledger.BaseUrl}/ocsp");
+                    stdout.WriteLine($"  CRL / OCSP URL:  {ledger.BaseUrl}/crl.der  |  {ledger.BaseUrl}/ocsp");
                 }
                 return ExitCodes.Ok;
             }

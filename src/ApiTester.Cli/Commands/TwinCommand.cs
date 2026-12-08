@@ -52,8 +52,8 @@ public static class TwinCommand
         if (portRaw is not null && (!int.TryParse(portRaw, out port) || port < 0 || port > 65535))
             throw new CliUsageException($"--port expects 0–65535, got '{portRaw}'.");
         double chaosRate = 0.0;
-        if (chaosRateRaw is not null && (!double.TryParse(chaosRateRaw, NumberStyles.Float, CultureInfo.InvariantCulture, out chaosRate) || chaosRate < 0 || chaosRate > 1))
-            throw new CliUsageException($"--chaos-rate expects 0.0–1.0, got '{chaosRateRaw}'.");
+        if (chaosRateRaw is not null && (!double.TryParse(chaosRateRaw, NumberStyles.Float, CultureInfo.InvariantCulture, out chaosRate) || !double.IsFinite(chaosRate) || chaosRate < 0 || chaosRate > 1))
+            throw new CliUsageException($"--chaos-rate expects a finite number in 0.0–1.0, got '{chaosRateRaw}'.");
         int chaosStatus = 503;
         if (chaosStatusRaw is not null && (!int.TryParse(chaosStatusRaw, out chaosStatus) || chaosStatus < 400 || chaosStatus > 599))
             throw new CliUsageException($"--chaos-status expects 400–599, got '{chaosStatusRaw}'.");
@@ -67,9 +67,15 @@ public static class TwinCommand
 
         using var engine = new DigitalTwinEngine(new TwinOptions(chaosRate, chaosStatus, replayLatency, seed));
         if (!string.IsNullOrWhiteSpace(openApiPath))
-            engine.LoadOpenApiJson(File.ReadAllText(openApiPath));
+        {
+            try { engine.LoadOpenApiJson(File.ReadAllText(openApiPath)); }
+            catch (Exception ex) { throw new CliDataException($"Could not load --openapi '{openApiPath}': {ex.Message}"); }
+        }
         if (!string.IsNullOrWhiteSpace(harPath))
-            engine.LoadHarJson(File.ReadAllText(harPath));
+        {
+            try { engine.LoadHarJson(File.ReadAllText(harPath)); }
+            catch (Exception ex) { throw new CliDataException($"Could not load --har '{harPath}': {ex.Message}"); }
+        }
 
         if (check)
         {

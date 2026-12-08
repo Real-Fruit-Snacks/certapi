@@ -72,10 +72,20 @@ public static class AuditCommand
         AuditSeverity? failOn = null;
         if (failOnRaw is not null)
         {
-            if (!Enum.TryParse<AuditSeverity>(failOnRaw, ignoreCase: true, out var parsed))
-                throw new CliUsageException($"--fail-on expects info, low, medium, high, or critical, got '{failOnRaw}'.");
-            failOn = parsed;
+            failOn = failOnRaw.Trim().ToLowerInvariant() switch
+            {
+                "info" => AuditSeverity.Info,
+                "low" => AuditSeverity.Low,
+                "medium" => AuditSeverity.Medium,
+                "high" => AuditSeverity.High,
+                "critical" => AuditSeverity.Critical,
+                _ => throw new CliUsageException($"--fail-on expects info, low, medium, high, or critical, got '{failOnRaw}'.")
+            };
         }
+
+        if (!store.Equals("CurrentUser", StringComparison.OrdinalIgnoreCase) &&
+            !store.Equals("LocalMachine", StringComparison.OrdinalIgnoreCase))
+            throw new CliUsageException($"--store expects CurrentUser or LocalMachine, got '{store}'.");
 
         var headers = new List<KeyValuePair<string, string>>();
         foreach (var raw in rawHeaders)
@@ -87,12 +97,12 @@ public static class AuditCommand
 
         X509Certificate2? cert = null;
         if (!string.IsNullOrWhiteSpace(certFile))
-            cert = services.Own(X509CertificateLoader.LoadPkcs12FromFile(certFile, certPass, X509KeyStorageFlags.Exportable));
+            cert = services.Own(CertificateFileLoader.Load(certFile, certPass, keyPath: null));
         else if (!string.IsNullOrWhiteSpace(certSelector))
-            cert = ResolveStoreCert(certSelector, store, services);
+            cert = services.Own(ResolveStoreCertRequired(certSelector, "--cert", store, services));
 
         X509Certificate2? swapCert = !string.IsNullOrWhiteSpace(swapCertSel)
-            ? ResolveStoreCert(swapCertSel, store, services)
+            ? services.Own(ResolveStoreCertRequired(swapCertSel, "--swap-cert", store, services))
             : null;
 
         var state = CliWorkspace.Load(null, services.LiveStatePath);
@@ -145,13 +155,22 @@ public static class AuditCommand
         return ExitCodes.Ok;
     }
 
-    private static X509Certificate2? ResolveStoreCert(string selector, string store, CliServices services)
+    private static X509Certificate2 ResolveStoreCertRequired(string selector, string flagName, string store, CliServices services)
     {
         bool machine = store.Equals("LocalMachine", StringComparison.OrdinalIgnoreCase);
         var certs = services.ListCertificates(machine);
-        var hit = certs.FirstOrDefault(c =>
-            c.Thumbprint.Equals(selector, StringComparison.OrdinalIgnoreCase) ||
-            c.Subject.Contains(selector, StringComparison.OrdinalIgnoreCase));
-        return hit is null ? null : services.FindCertificate(hit.Thumbprint);
+        try
+        {
+            var hit = certs.FirstOrDefault(c =>
+                c.Thumbprint.Equals(selector, StringComparison.OrdinalIgnoreCase) ||
+                c.Subject.Contains(selector, StringComparison.OrdinalIgnoreCase))
+                ?? throw new CliUsageException($"{flagName} '{selector}' matched no client certificate in {store}.");
+            return services.FindCertificate(hit.Thumbprint)
+                ?? throw new CliUsageException($"{flagName} '{selector}' could not be opened from {store}.");
+        }
+        finally
+        {
+            foreach (var c in certs) c.Certificate?.Dispose();
+        }
     }
 }
