@@ -337,6 +337,8 @@ public sealed class Http2GatewayServer : IAsyncDisposable
                 // already sent END_STREAM are allowed to wait beyond _idleReadTimeout.
                 Task<int> firstByteTask = stream.ReadAsync(frameHdr, 0, 1, connCt);
                 int b0;
+                bool wasWaitingOnClient = streams.IsEmpty || continuationStreamId != 0 ||
+                    streams.Values.Any(s => !s.EndStreamReceived);
                 while (true)
                 {
                     using var tickCts = CancellationTokenSource.CreateLinkedTokenSource(connCt);
@@ -350,12 +352,13 @@ public sealed class Http2GatewayServer : IAsyncDisposable
                     }
                     bool waitingOnClient = streams.IsEmpty || continuationStreamId != 0 ||
                         streams.Values.Any(s => !s.EndStreamReceived);
-                    if (waitingOnClient)
+                    if (connCt.IsCancellationRequested || (wasWaitingOnClient && waitingOnClient))
                     {
                         _ = firstByteTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
                         b0 = 0;
                         break;
                     }
+                    wasWaitingOnClient = waitingOnClient;
                 }
                 if (b0 == 0) break;
                 int rest = await ReadExactWithTimeoutAsync(stream, frameHdr.AsMemory(1, 8), connCt).ConfigureAwait(false);
