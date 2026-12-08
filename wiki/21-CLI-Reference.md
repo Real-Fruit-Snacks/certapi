@@ -62,7 +62,7 @@ other.
 | [`proxy [<url>]`](#proxy) | Show proxy settings, and which proxy a URL gets |
 | [`connections <url>`](#connections) | Are connections actually being reused? |
 | [`config`](#config) | Show the configuration file and profile in effect |
-| [`completion`](#completion) | Tab completion for PowerShell |
+| [`completion`](#completion) | Tab completion for PowerShell, Bash, and Zsh |
 | [`update`](#update) | Replace this certapi (and the desktop app) with the latest release |
 | `help [command]` | Show help for a command |
 
@@ -856,8 +856,9 @@ cannot be benched.
 | `--csv <file>` | none | Export every measured request sample (`index,elapsed_ms,status,error,ok`) to a CSV file |
 
 The report gives requests sent / succeeded / failed, elapsed, requests per second, the min / p50 /
-p90 / p99 / max latencies, and status and error counts. **Percentiles come from the full retained
-latency array, not an approximation**, so p99 means p99.
+p90 / p99 / max latencies, and status and error counts. **Percentiles come from a fixed-memory
+`HdrHistogram`** (152 KB regardless of sample count; per-sample latencies are retained only when
+`--csv` is requested).
 
 **Connections are pooled and reused**, so only the first request to an origin pays the TCP connect
 and the TLS handshake; `--warmup` removes that cost from the figures, and `--pool` shows whether it
@@ -1950,9 +1951,9 @@ What completes:
 | After `run` | Collection names |
 | After `--store`, `--revocation`, `--tls-min`, `--grant`, `--client-auth`, `--tls-mode` | Their fixed choices |
 
-Anything else, such as a path, falls through to PowerShell's own file completion. The script asks
-the binary for each completion, so it stays right after an update. Only PowerShell is supported;
-`certapi completion <other>` says so.
+Anything else, such as a path, falls through to the shell's own file completion. The script asks
+the binary for each completion, so it stays right after an update. PowerShell, Bash, and Zsh are
+supported (`certapi completion powershell | bash | zsh`).
 
 ## update
 
@@ -1990,7 +1991,7 @@ refused.
 ## pki
 
 ```
-certapi pki init   [--dir <path>] [--root-cn <cn>] [--ca-cn <cn>] [--url <base>] [--json]
+certapi pki init   [--dir <path>] [--root-cn <cn>] [--ca-cn <cn>] [--url <base>] [--force] [--json]
 certapi pki issue  --cn <name> [--dir <path>] [--san <dns>] [--ip <addr>] [--server-auth] [--client-auth] [--days <n>] [--password <pw>] [--json]
 certapi pki revoke <serial> [--dir <path>] [--reason <name>] [--json]
 certapi pki list   [--dir <path>] [--json]
@@ -2012,7 +2013,7 @@ Self-contained local enterprise PKI lab with Root CA → Intermediate CA → Lea
 | `--server-auth` | on (unless only `--client-auth`) | Include Server Authentication EKU |
 | `--client-auth` | off | Include Client Authentication EKU for mTLS |
 | `--days <n>` | `365` | Leaf certificate validity period in days |
-| `--password <pw>` | none | Optional password protecting exported `.pfx` |
+| `--password <pw>` | none | Optional password protecting exported `.pfx` and PKCS#8 `.key` |
 | `--reason <name>` | `unspecified` | CRL revocation reason (`revoke`) |
 | `--port <n>` | `8890` | Port for `pki serve` (`0` picks a free port) |
 | `--json` | off | Machine-readable JSON output |

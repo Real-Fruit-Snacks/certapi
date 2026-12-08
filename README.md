@@ -83,7 +83,7 @@ Two front ends over one engine (`ApiTester.Core`). The desktop app covers everyt
 | `certapi import` / `certapi export` | cURL, Postman, Insomnia, Bruno, OpenAPI, WSDL, `.http`, HAR, workspaces, code snippets (`export code`), markdown notes |
 | `certapi mcp` | Model Context Protocol server for an AI agent, behind a host allowlist |
 
-Also: `certs` (including `--providers` for Windows Store CNG/CAPI, PKCS#11 / YubiKey / OpenSC / SoftHSM2, macOS Keychain, and TPM 2.0 probing), `trust`, `proxy`, `connections`, `config`, `selftest`, and `completion` for PowerShell, Bash and Zsh tab completion. Multi-call aliases (`certapi-mitm`, `certapi-daemon`, `certapi-serve`, `certapi-pki`, `certapi-tui`, …) dispatch directly through one 18 MB Native AOT binary with zero duplicate runtime footprint. `certapi <command> --help` lists every flag, curl habits (`-k`, `-i`, `-u`, `send -d @file`, …) work, and a mistyped flag names the one you meant; the [CLI reference](wiki/21-CLI-Reference.md) has them on one page.
+Also: `curl`, `certs` (including `--providers` for Windows Store CNG/CAPI, PKCS#11 / YubiKey / OpenSC / SoftHSM2, macOS Keychain, and TPM 2.0 probing), `trust`, `proxy`, `connections`, `config`, `selftest`, `update`, and `completion` for PowerShell, Bash and Zsh tab completion. Building with `-p:CertapiAot=true` or `scripts/package-release.ps1` produces a ~18 MiB Native AOT binary (all commands except `browse`) with multi-call `certapi-*` `.cmd` shims (`certapi-mitm`, `certapi-daemon`, `certapi-serve`, `certapi-pki`, `certapi-tui`, …). `certapi <command> --help` lists every flag, curl habits (`-k`, `-i`, `-u`, `send -d @file`, …) work, and a mistyped flag names the one you meant; the [CLI reference](wiki/21-CLI-Reference.md) has them on one page.
 
 ```powershell
 certapi send https://internal.corp/api/orders --cert "CN=matt"
@@ -92,8 +92,9 @@ certapi run "internal api" --env Prod --json
 certapi doctor https://internal.corp/api/orders --cert "CN=matt"
 certapi serve https://internal.corp --port 8819 --cert "CN=matt" --browser
 certapi serve https://grpc.internal.corp --port 8820 --cert "CN=matt" --tls --h2-listener
+certapi daemon start; certapi send https://internal.corp/health --cert "CN=matt" --warm
 certapi pki init --dir ./pki; certapi pki issue --dir ./pki --cn api.local --client-auth
-certapi audit https://api.internal.corp/me --cert "CN=matt" --probe-jwt --sarif report.sarif --fail-on high
+certapi audit https://api.internal.corp/me --cert "CN=matt" --token "$env:API_JWT" --probe-jwt --sarif report.sarif --fail-on high
 certapi mitm --port 8888 --export-ca mitm-ca.pem --host "*.corp.local" --export-har session.har
 certapi map https://portal.internal.corp/ --cert "CN=matt" --openapi api.json --collection suite.json --docs map.md
 certapi guard https://api.internal.corp/health --listen-port 9108 --slo-ms 250
@@ -115,7 +116,7 @@ Body goes to stdout, diagnostics to stderr. Exit codes: 0 success · 1 failure �
 
 ## Known issues
 
-- The Rendered view and `certapi browse` need the Edge WebView2 runtime. Windows 10 and 11 ship it; without it that one tab (or command) says so and everything else works.
+- The Rendered view and `certapi browse` need the Edge WebView2 runtime (included in the standard self-contained build; omitted in the Native AOT build compiled with `-p:CertapiAot=true`). Windows 10 and 11 ship WebView2; without it that one tab (or command) says so and everything else works.
 - `grpc --grpc-web` carries unary and server-streaming calls only (gRPC-Web cannot stream requests) and needs `--protoset`.
 - `certapi mqtt` does QoS 0 and 1, not 2; `certapi signalr` speaks the JSON hub protocol over WebSockets only.
 - `serve --h2-listener` proxies HTTP/2 and gRPC (with trailer preservation) directly on loopback without HTTP.sys; browser/CORS/vhost/record rewriting applies to the HTTP/1.1 listener.
@@ -139,9 +140,9 @@ Nothing is required. Optional:
 - Certificates: `--cert` by subject or thumbprint, narrowed by `--cert-issuer`/`--cert-serial`; `--cert-file` for PEM/PFX (it says which intermediates the store lacks); `--cert-pin` or `CERTAPI_CERT_PIN` for a smart card or HSM in a headless job.
 - Gateway: `serve` fronts named sites (`--upstream api=https://api.corp` is at `/api/`), sites with their own certificate, trust, Windows auth and headers (`--routes <file>` or a profile's `serve.sites`), one origin per site (`--vhost`: `api.gw.localhost`), and any allowed host (`--allow`). It prints a table of what it built at start, and `--check` prints it without starting. It completes multi-step logins (`--browser`, `--cookie-jar [<file>]`, `--auto-token`, `--windows-auth`) and can be shared on a LAN (`--listen` + `--token`). List-valued flags (`--upstream`, `--allow`, `--routes`, `--noproxy`, `-H`, …) repeat and add up.
 - `{{env:NAME}}` in a request reads the process environment, so a CI credential is never stored.
-- State lives in `%APPDATA%\CertApiTester\state.json` with crash-safe WAL/NDJSON history journaling. Secrets in it (tokens, cookies, passwords, secret variables, stored bodies) are DPAPI-encrypted for the Windows user. `certapi export workspace` strips them by default.
+- State lives in `%APPDATA%\CertApiTester\state.json` (atomic temp-file saves; `WorkspaceWal` provides an additional binary CWAL crash-safe journaling engine in `ApiTester.Core`). Secrets in it (tokens, cookies, passwords, secret variables, stored bodies) are DPAPI-encrypted for the Windows user. `certapi export workspace` strips them by default.
 
-Build from source: `dotnet build -c Release -warnaserror` · `dotnet test -c Release --filter "Category!=StoreRoundTrip"` · `dotnet publish src/ApiTester.Cli -c Release -r win-x64 -p:CertapiAot=true -o publish` (Native AOT, ~18 MB) or `.\scripts\package-release.ps1` (AOT + R2R + Desktop + `.cmd` multi-call shims + `SHA256SUMS.txt` + Scoop manifest). Windows only; the desktop app is WPF (see `certapi tui` for a zero-WPF terminal workbench).
+Build from source: `dotnet build -c Release -warnaserror` · `dotnet test -c Release --filter "Category!=StoreRoundTrip"` · `dotnet publish src/ApiTester.Cli -c Release -r win-x64 -p:CertapiAot=true -o publish` (Native AOT, ~18 MiB, omits `browse`) or `.\scripts\package-release.ps1` (AOT + R2R + Desktop + `.cmd` multi-call shims + `SHA256SUMS.txt` + Scoop `certapi.json`). Windows only; the desktop app is WPF (see `certapi tui` for a zero-WPF terminal workbench).
 
 ## License
 

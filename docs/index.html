@@ -20,8 +20,7 @@
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="theme-color" content="#050507" media="(prefers-color-scheme: dark)">
-<meta name="theme-color" content="#F5F7F9" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#050507">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -30,9 +29,16 @@
   "applicationCategory": "DeveloperApplication",
   "operatingSystem": "Windows 10, Windows 11, Windows Server 2022",
   "url": "https://real-fruit-snacks.github.io/certapi/",
+  "sameAs": "https://github.com/Real-Fruit-Snacks/certapi",
   "downloadUrl": "https://github.com/Real-Fruit-Snacks/certapi/releases/latest",
   "license": "https://opensource.org/licenses/MIT",
-  "description": "Zero-dependency Native AOT Windows mTLS API client, HTTP/2 & gRPC gateway, local PKI lab, SARIF 2.1.0 security auditor, MITM proxy, portal mapper, and desktop app."
+  "isAccessibleForFree": true,
+  "offers": {
+    "@type": "Offer",
+    "price": "0",
+    "priceCurrency": "USD"
+  },
+  "description": "Windows mTLS API client, HTTP/2 & gRPC gateway, local PKI lab, SARIF 2.1.0 security auditor, MITM proxy, portal mapper, and desktop app."
 }
 </script>
 <script>
@@ -43,6 +49,8 @@
       document.documentElement.dataset.theme = 'light';
       var m = document.querySelector('meta[name="color-scheme"]');
       if (m) m.content = 'light';
+      var tc = document.querySelector('meta[name="theme-color"]');
+      if (tc) tc.content = '#F5F7F9';
     }
   } catch (e) {}
 </script>
@@ -59,13 +67,13 @@
     <nav aria-label="Page">
       <a href="#install">Install</a>
       <a href="#doctor">Doctor</a>
-      <a href="#tools">Power tools</a>
+      <a href="#tools">Tools</a>
       <a href="#headless">CLI</a>
-      <a href="#screens">Desktop</a>
-      <a href="https://github.com/Real-Fruit-Snacks/certapi/blob/main/wiki/README.md">Handbook</a>
+      <a href="#screens">App</a>
+      <a href="https://github.com/Real-Fruit-Snacks/certapi/blob/main/wiki/README.md">Docs</a>
       <a href="https://github.com/Real-Fruit-Snacks/certapi">GitHub</a>
     </nav>
-    <button class="theme" type="button" id="theme-toggle" data-theme-toggle><span class="sr-only">Theme: </span><span class="t-night">LX 263 Dark</span><span class="t-day">LX 512 Light</span></button>
+    <button class="theme" type="button" id="theme-toggle" data-theme-toggle aria-pressed="false" aria-label="Toggle light or dark theme"><span class="t-night">LX 263 Dark</span><span class="t-day">LX 512 Light</span></button>
   </div>
 </header>
 
@@ -97,6 +105,7 @@
         <span class="cmd-label" aria-hidden="true">PowerShell</span>
         <pre><code><span class="ln">mkdir "$env:LOCALAPPDATA\certapi" -Force; cd "$env:LOCALAPPDATA\certapi"</span><span class="ln">curl.exe -LO https://github.com/<wbr>Real-Fruit-Snacks/<wbr>certapi/<wbr>releases/<wbr>latest/<wbr>download/<wbr>certapi.exe</span><span class="ln">curl.exe -LO https://github.com/<wbr>Real-Fruit-Snacks/<wbr>certapi/<wbr>releases/<wbr>latest/<wbr>download/<wbr>ApiTester.App.exe</span></code></pre>
         <button class="copy" type="button" data-copy="mkdir &quot;$env:LOCALAPPDATA\certapi&quot; -Force; cd &quot;$env:LOCALAPPDATA\certapi&quot;&#10;curl.exe -LO https://github.com/Real-Fruit-Snacks/certapi/releases/latest/download/certapi.exe&#10;curl.exe -LO https://github.com/Real-Fruit-Snacks/certapi/releases/latest/download/ApiTester.App.exe">Copy</button>
+        <span class="sr-only" role="status" aria-live="polite" data-copy-status></span>
       </div>
       <p class="install-note"><code>certapi.exe</code> is the command line and <code>ApiTester.App.exe</code> the desktop app, both from the <a href="https://github.com/Real-Fruit-Snacks/certapi/releases/latest">latest release</a> with the .NET runtime inside. Add the folder to your <code>PATH</code>; <code>certapi update</code> later replaces both, each checked against the SHA-256 GitHub publishes. With <a href="https://scoop.sh">Scoop</a>: <code class="wrap-any">scoop install https://github.com/<wbr>Real-Fruit-Snacks/<wbr>certapi/<wbr>releases/<wbr>latest/<wbr>download/<wbr>certapi.json</code></p>
     </div>
@@ -153,14 +162,14 @@ All stages passed in 643 ms.</code></pre>
 
 <section id="tools" class="tools" aria-labelledby="tools-h">
   <div class="wrap">
-    <h2 id="tools-h">Native AOT core &amp; full mTLS power suite</h2>
-    <p class="lede">Every tool runs inside one zero-dependency Native AOT binary (with multi-call <code>certapi-*</code> shims and a matching WPF desktop app). Zero runtime installs, zero admin rights, zero external helpers.</p>
+    <h2 id="tools-h">Native AOT build &amp; full mTLS power suite</h2>
+    <p class="lede">The standard self-contained <code>certapi.exe</code> ships all 38 commands (including WebView2 <code>browse</code>) alongside <code>ApiTester.App.exe</code>. Building with <code>-p:CertapiAot=true</code> (or <code>scripts/package-release.ps1</code>) compiles a ~18 MiB Native AOT binary covering 37 commands (all except <code>browse</code>) plus multi-call <code>certapi-*</code> shims.</p>
 
-    <div class="metrics" aria-label="Engine benchmarks">
-      <div class="metric"><strong>18.0 MB</strong><span>Native AOT CLI (all 36 commands)</span></div>
-      <div class="metric"><strong>32 KB</strong><span>Fixed HdrHistogram memory at 1M+ samples</span></div>
+    <div class="metrics" aria-label="Engine highlights">
+      <div class="metric"><strong>18.0 MiB</strong><span>Native AOT CLI (37 commands; 38 in R2R)</span></div>
+      <div class="metric"><strong>152 KB</strong><span>Fixed HdrHistogram memory at 1M+ samples</span></div>
       <div class="metric"><strong>HTTP/2 + gRPC</strong><span>Trailer-preserving mTLS gateway</span></div>
-      <div class="metric"><strong>WAL + DPAPI</strong><span>Crash-safe encrypted workspace persistence</span></div>
+      <div class="metric"><strong>DPAPI + CWAL</strong><span>Encrypted secrets &amp; crash-safe WAL core</span></div>
     </div>
 
     <div class="tool-grid">
@@ -228,7 +237,7 @@ certapi run "internal api" --env Prod --json
 <span class="c"># the bytes, as framed and as received</span>
 certapi send https://internal.corp/api/orders --wire
 <span class="c"># gRPC behind mutual TLS</span>
-certapi grpc call api.internal:5001 my.pkg.Greeter/SayHello -d '{"name":"Ada"}'
+certapi grpc call https://api.internal:5001 my.pkg.Greeter/SayHello --data-file req.json
 <span class="c"># which CAs will this server take a certificate from?</span>
 certapi tls ldap.corp:636
 <span class="c"># an OpenAPI operation by name, checked against the spec</span>
@@ -242,17 +251,17 @@ certapi cors https://staging.corp/orders --diff https://api.corp/orders --origin
 <span class="c"># a mock with a strict CORS policy, or a broken one</span>
 certapi mock --cors http://localhost:3000 --cors-methods GET,POST --cors-fault preflight-401
 <span class="c"># OAuth with the certificate as the client credential</span>
-certapi token --token-url https://idp.corp/token --client-id svc --client-auth private_key_jwt
+certapi token --token-url https://idp.corp/token --client-id svc --client-auth private_key_jwt --cert "CN=matt"
 <span class="c"># stream, IoT, raw-engine bench, warm daemon, mock, MCP</span>
 certapi sse https://internal.corp/events --max-events 5
 certapi mqtt mqtts://broker.corp -t 'sensors/#' --count 5
 certapi bench https://api.internal/health -n 5000 -c 32 --raw-engine --histogram
-certapi daemon start
+certapi daemon start; certapi send https://api.internal/health --cert "CN=matt" --warm
 certapi mock --har session.har --port 8770
 certapi mcp --cert "CN=matt" --allow internal.corp
 <span class="c"># local PKI lab, SARIF security audit, TUI, posture guard, digital twin</span>
-certapi pki init --dir ./pki &amp;&amp; certapi pki issue --dir ./pki --cn api.local --client-auth
-certapi audit https://api.corp/me --cert "CN=matt" --probe-jwt --sarif report.sarif --fail-on high
+certapi pki init --dir ./pki; certapi pki issue --dir ./pki --cn api.local --client-auth
+certapi audit https://api.corp/me --cert "CN=matt" --token "$env:API_JWT" --probe-jwt --sarif report.sarif --fail-on high
 certapi tui https://api.corp/health --cert "CN=matt"
 certapi guard https://api.corp/health --listen-port 9108 --slo-ms 250 --webhook https://hooks.corp/alert
 certapi twin --openapi spec.json --har recorded.har --port 8899 --chaos-rate 0.05
@@ -290,12 +299,11 @@ GET    /badssl/  -&gt; <b class="ok">200</b>  4787 ms
     <p class="lede">The desktop app and <code>certapi</code> share one engine, one request model and one workspace on disk, so a request built in the window runs from a script.</p>
     <dl class="fields">
       <div><dt>Certificates &amp; hardware PKI</dt><dd>The Windows certificate store (your Personal store or the machine's), picked by subject, issuer or serial, or a <code>.pfx</code>/<code>.pem</code> file; smart-card PINs for headless jobs; <code>certs --providers</code> probes Windows CNG/CAPI, PKCS#11 (YubiKey/OpenSC/SoftHSM2), macOS Keychain, and TPM 2.0. Server pins by leaf, issuer or SPKI; private roots with <code>--ca-file</code>; online OCSP/CRL revocation; built-in <code>certapi pki</code> Root/Intermediate CA lab.</dd></div>
-      <div><dt>Requests &amp; reverse engineering</dt><dd>Tabs, collections, environments with <code>{{variables}}</code>, response captures, chains, JSON Schema and CORS assertions, CSV/JSON data-driven runs, and diffing. Import cURL, Postman, Insomnia, Bruno, OpenAPI, WSDL, <code>.http</code>, HAR; export OpenAPI, HAR, code snippets, markdown notes. <code>call</code> invokes OpenAPI operations; <code>map</code> crawls authenticated portals to synthesize OpenAPI 3.1 specs and runnable suites.</dd></div>
+      <div><dt>Requests, auth &amp; mapping</dt><dd>Tabs, collections, environments with <code>{{variables}}</code>, captures, chains, JSON Schema and CORS assertions, CSV/JSON runs, and diffing. Bearer, Basic, Digest, AWS SigV4, HMAC, OAuth 2.0 (including <code>private_key_jwt</code> and <code>tls_client_auth</code>), and Kerberos/NTLM; secrets DPAPI-encrypted at rest. Import cURL, Postman, Insomnia, Bruno, OpenAPI, WSDL, <code>.http</code>, HAR; <code>call</code> invokes OpenAPI ops; <code>map</code> reverse-engineers portals into OpenAPI 3.1 suites.</dd></div>
       <div><dt>Diagnostics, Security &amp; CORS</dt><dd><code>doctor</code> diagnoses every stage and matches server-accepted client CAs against your store. <code>audit</code> scans TLS downgrade, HSTS, TRACE, CORS reflection, JWT forgery, and BOLA/IDOR identity swaps into GitHub SARIF 2.1.0. <code>cors</code> audits preflights, cookies, CORP, diffs environments, and prints fixes for 14 frameworks. <code>tls</code> inspects any TLS/STARTTLS service; <code>--trace</code>, <code>--wire</code> and <code>--frames</code> expose plaintext bytes.</dd></div>
       <div><dt>Protocols &amp; terminal workbench</dt><dd>HTTP/1.1, HTTP/2, HTTP/3, WebSocket, SSE, SignalR hubs, MQTT (<code>mqtts://</code>/<code>wss://</code>), gRPC and gRPC-Web with the same certificate. <code>browse</code> renders certificate-protected pages in WebView2; <code>crawl</code> checks links or mirrors sites; <code>tui</code> runs an interactive Cyclorama Dawn terminal workbench with zero WPF dependency.</dd></div>
       <div><dt>Gateway, MITM, Twin &amp; Mock</dt><dd><code>serve</code> proxies HTTP/1.1 and HTTP/2 + gRPC (<code>--h2-listener</code>) with mTLS injection. <code>mitm</code> intercepts explicit HTTP/HTTPS <code>CONNECT</code> traffic with dynamic per-host leaf certs and live TLS CA-hint matching. <code>twin</code> builds stateful offline CRUD backends from OpenAPI + HAR with latency replay and chaos faults. <code>mock</code> runs standing HTTP/TLS/mTLS/CORS fault servers.</dd></div>
-      <div><dt>Auth &amp; secret protection</dt><dd>Bearer, Basic, Digest, AWS Signature v4, HMAC and HTTP Message Signatures, OAuth 2.0 (client credentials, password, refresh, auth-code + PKCE, device code, <code>private_key_jwt</code>, <code>tls_client_auth</code>), Windows Integrated (Kerberos/NTLM), browser session capture, and per-host token reuse. Secrets are DPAPI-encrypted at rest with crash-safe WAL/NDJSON persistence.</dd></div>
-      <div><dt>Automation, Benchmarking &amp; Ops</dt><dd><code>run</code> executes collections as CI pass/fail suites. <code>bench</code> pairs fixed-memory <code>HdrHistogram</code> percentiles with a zero-allocation <code>--raw-engine</code>. <code>daemon</code> keeps warm mTLS connections and certs hot across invocations. <code>guard</code> exposes Prometheus 0.0.4 <code>/metrics</code> and webhooks. <code>mcp</code> exposes the engine to AI agents behind a host allowlist.</dd></div>
+      <div><dt>Automation, Benchmarking &amp; Ops</dt><dd><code>run</code> executes collections as CI pass/fail suites. <code>bench</code> pairs fixed-memory <code>HdrHistogram</code> percentiles (152 KB) with a zero-allocation <code>--raw-engine</code>. <code>daemon</code> keeps warm mTLS connections and certs hot across invocations (<code>send --warm</code>). <code>guard</code> exposes Prometheus 0.0.4 <code>/metrics</code> and webhooks. <code>mcp</code> exposes the engine to AI agents behind a host allowlist.</dd></div>
     </dl>
   </div>
 </section>
@@ -324,7 +332,7 @@ GET    /badssl/  -&gt; <b class="ok">200</b>  4787 ms
     <div>
       <h2>Known issues</h2>
       <ul class="plain">
-        <li>The Rendered view and <code>certapi browse</code> need the Edge WebView2 runtime. Windows 10 and 11 ship it; without it that tab says so and the rest works.</li>
+        <li>The Rendered view and <code>certapi browse</code> need the Edge WebView2 runtime (included in the standard self-contained build; omitted in the Native AOT build compiled with <code>-p:CertapiAot=true</code>).</li>
         <li><code>grpc --grpc-web</code> is unary and server-streaming only; <code>mqtt</code> does QoS 0 and 1.</li>
         <li><code>serve --h2-listener</code> proxies HTTP/2 and gRPC (with trailer preservation) directly over loopback without HTTP.sys; browser/CORS/vhost/record rewriting stays on the HTTP/1.1 listener.</li>
         <li><code>--protoset</code> needs a descriptor set you already have; certapi does not compile <code>.proto</code> files.</li>
