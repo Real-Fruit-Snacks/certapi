@@ -47,9 +47,9 @@ Two front ends over one engine (`ApiTester.Core`). The desktop app covers the in
 | `certapi serve` | Local mTLS gateway in front of one site or many: named sites, `--vhost`, `--browser` for SSO flows, profiles, and HTTP/2 + gRPC forwarding via `--h2-listener` |
 | `certapi pki` | Local Root/Intermediate CA, leaf issuance, revocation, CRL distribution, and live RFC 6960 OCSP responder |
 | `certapi mitm` | Dynamic TLS-intercepting proxy with full Root→Intermediate→Leaf chain (`--ca-dir`, `--export-ca`), secret redaction, and HAR 1.2 export |
-| `certapi map <url>` | Authenticated portal crawler that maps endpoints and exports OpenAPI 3.0 specs and workspace collections |
+| `certapi map <url>` | Authenticated portal crawler that maps endpoints and exports OpenAPI 3.1 specs and workspace collections |
 | `certapi guard` | Continuous certificate expiry & endpoint health monitor with Prometheus `/metrics` endpoint and webhook alerts |
-| `certapi twin` | mTLS shadow-replay server that mirrors live traffic against a secondary upstream and reports response diffs |
+| `certapi twin` | Synthesizes a stateful offline digital twin from `--openapi` and/or `--har` with CRUD inference, latency replay, and `--chaos-rate` faults |
 | `certapi tui` | Interactive split-pane terminal workbench for SSH, Windows Terminal, and Server Core |
 | `certapi daemon` | Background warm connection pool (`start \| status \| stop`) used by `certapi send ... --warm` |
 | `certapi mock` | Standing test server over HTTP, HTTPS or mTLS, or HAR replay with optional `--cors` |
@@ -60,7 +60,7 @@ Two front ends over one engine (`ApiTester.Core`). The desktop app covers the in
 | `certapi browse <url>` | Renders a certificate-protected page in WebView2: screenshot, PDF, DOM, script result (standard R2R build) |
 | `certapi crawl <url>` | Walks a site's links with the certificate: broken links or offline mirror |
 | `certapi fuzz <url>` | Probes a wordlist to map an undocumented API |
-| `certapi bench <url>` | Fixed-memory `152 KB` `HdrHistogram` latency percentiles (p50/p90/p99/p99.9) over pooled connections or `--raw-engine` sockets |
+| `certapi bench <url>` | Fixed-memory `152 KB` `HdrHistogram` latency stats (`min`/`p50`/`p90`/`p99`/`max`) over pooled connections or `--raw-engine` sockets |
 | `certapi import` / `certapi export` | cURL, Postman, Insomnia, Bruno, OpenAPI, WSDL, `.http`, HAR, workspaces, code snippets, markdown notes |
 | `certapi mcp` | Model Context Protocol server for an AI agent, behind a host allowlist |
 
@@ -77,8 +77,10 @@ certapi serve https://internal.corp --port 8819 --cert "CN=matt" --h2-listener
 certapi serve --port 8819 --cert "CN=matt" --upstream api=https://api.corp --upstream hr=https://hr.corp --check
 certapi daemon start; certapi send https://internal.corp/api/orders --cert "CN=matt" --warm
 certapi bench https://api.internal/health -n 5000 -c 50 --raw-engine
-certapi mitm --port 8888 --ca-dir ./mitm-ca --har capture.har
+certapi mitm --port 8888 --ca-dir ./mitm-ca --export-har capture.har
 certapi map https://portal.corp/ --cert "CN=matt" --openapi portal.json
+certapi twin --openapi portal.json --har capture.har --port 8899 --chaos-rate 0.05
+certapi guard https://api.corp/health --cert "CN=matt" --listen-port 9108
 certapi certs --providers
 certapi --version
 ```
@@ -108,7 +110,7 @@ Nothing is required. Optional:
 - The Rendered view and `certapi browse` need the Edge WebView2 runtime. Windows 10 and 11 ship it; without it that one tab (or command) says so and everything else works. Native AOT CLI builds (`-p:CertapiAot=true`) omit `certapi browse` (37 commands vs 38 in the standard R2R build) to remain WebView2-free.
 - `grpc --grpc-web` carries unary and server-streaming calls only (gRPC-Web cannot stream requests) and needs `--protoset`.
 - `certapi mqtt` does QoS 0 and 1, not 2; `certapi signalr` speaks the JSON hub protocol over WebSockets only.
-- gRPC proxying in `certapi serve` requires `--h2-listener` (plaintext `h2c` or TLS ALPN `h2` via Kestrel); the default HTTP/1.1 listener forwards REST, SSE, and WebSockets.
+- gRPC proxying in `certapi serve` requires `--h2-listener` (built-in RFC 9113 HTTP/2 listener over `TcpListener`/`SslStream` supporting plaintext `h2c` or TLS ALPN `h2`); `--h2-listener` cannot be combined with `--vhost`, `--listen`, `--tls-trust`, `--record`/`--replay`, or browser/header rewriting flags. The default HTTP/1.1 listener forwards REST, SSE, and WebSockets.
 - `--protoset` needs a descriptor set you already have; certapi does not compile `.proto` files.
 - `--http3` is Windows 11 / Server 2022 and direct connections only, and needs the release's `msquic.dll` beside the exe (`certapi update` and Scoop install it).
 - Through a proxy, TLS version, cipher, and certificate-presented details are not visible (`--no-proxy` restores them).
@@ -133,7 +135,7 @@ dotnet publish src/ApiTester.Cli -c Release -r win-x64 --self-contained true -o 
 dotnet publish src/ApiTester.Cli -c Release -r win-x64 -p:CertapiAot=true -o publish-aot
 
 # Release bundle with multi-call .cmd shims, SHA256SUMS.txt, and Scoop certapi.json
-.\scripts\package-release.ps1 -OutDir dist
+.\scripts\package-release.ps1 -OutputDir dist
 ```
 
 Windows only; the desktop app is WPF.

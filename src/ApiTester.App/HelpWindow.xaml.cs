@@ -575,9 +575,9 @@ public partial class HelpWindow : Window
                 "definition rather than a flag. It normally learns a service's methods from server " +
                 "reflection, but a server with reflection turned off can still be reached by supplying a " +
                 "compiled descriptor set with --protoset (produced by protoc --descriptor_set_out=... " +
-                "--include_imports). And certapi serve does not proxy gRPC, because HttpListener (what " +
-                "the gateway is built on) is HTTP/1.1-only — certapi grpc reaches the service directly " +
-                "with your certificate instead of going through the gateway."));
+                "--include_imports). The default HTTP/1.1 certapi serve listener does not proxy gRPC; " +
+                "pass certapi serve --h2-listener for HTTP/2 and gRPC proxying, or use certapi grpc " +
+                "directly with your certificate."));
 
     private UIElement Rendered() => Section("Rendered website",
         P("The Rendered response tab opens the current request's URL as a web page instead of raw text — useful when the target is a site rather than an API."),
