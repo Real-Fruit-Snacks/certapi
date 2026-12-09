@@ -7,12 +7,26 @@ namespace ApiTester.Core;
 /// <summary>The HAR serializer, generated at build time: reflection spent about 60 ms building
 /// these types' metadata before the first byte of a `--har` file was written. The options are the
 /// ones the reflection serializer was given, so the document is the same.</summary>
+internal sealed class HarEnvelope
+{
+    private HarLog? _log;
+    [JsonIgnore] internal bool HasLog { get; private set; }
+
+    [JsonPropertyName("log")]
+    public HarLog? Log
+    {
+        get => _log;
+        set { _log = value; HasLog = true; }
+    }
+}
+
 [JsonSourceGenerationOptions(
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     IncludeFields = true,
     WriteIndented = true,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(Har))]
+[JsonSerializable(typeof(HarEnvelope))]
 internal sealed partial class HarJson : JsonSerializerContext { }
 
 /// <summary>Builds HAR entries from a completed request/response exchange, and serializes a HAR

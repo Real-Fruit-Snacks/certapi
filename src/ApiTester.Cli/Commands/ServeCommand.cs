@@ -789,7 +789,7 @@ public static class ServeCommand
         {
             if (!File.Exists(replayPath)) throw new CliDataException($"File not found: {replayPath}");
             Har replayHar;
-            try { replayHar = HarReader.Parse(File.ReadAllText(replayPath)); }
+            try { replayHar = HarReader.ParseFile(replayPath); }
             catch (HarFormatException ex) { throw new CliDataException(ex.Message); }
             replay = new HarReplaySource(replayHar);
         }

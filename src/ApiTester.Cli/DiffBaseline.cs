@@ -74,8 +74,10 @@ public static class DiffBaseline
         if (!File.Exists(path)) throw new CliDataException($"--diff baseline file not found: {path}");
 
         Har har;
-        try { har = HarReader.Parse(ReadText(path)); }
+        try { har = HarReader.ParseFile(path); }
         catch (HarFormatException ex) { throw new CliDataException(ex.Message); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        { throw new CliDataException($"--diff baseline '{path}' could not be read: {ex.Message}"); }
 
         var entries = har.Log.Entries;
         if (entries.Count == 0) throw new CliDataException($"--diff baseline '{path}' has no entries.");

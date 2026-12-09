@@ -40,6 +40,10 @@ public sealed class FuzzPlan
     public IReadOnlyList<KeyValuePair<string, string>> Headers { get; set; } = Array.Empty<KeyValuePair<string, string>>();
     public int Concurrency { get; set; } = 8;
     public int DelayMs { get; set; }
+    /// <summary>When true, drains response bodies with zero buffer allocation (reporting exact
+    /// byte length via <see cref="ApiResponse.BodyLength"/>). Default false so callers that
+    /// capture tokens or HAR bodies see full response payloads.</summary>
+    public bool DiscardBody { get; set; }
 }
 
 public sealed record FuzzReport(IReadOnlyList<FuzzResult> Results)
@@ -102,11 +106,12 @@ public static class EndpointFuzzer
                             Method = ParseMethod(method),
                             Url = url,
                             Headers = plan.Headers,
-                            Timeout = TimeSpan.FromSeconds(100)
+                            Timeout = TimeSpan.FromSeconds(100),
+                            DiscardBody = plan.DiscardBody
                         };
                         var response = await send(request, ct);
                         var result = new FuzzResult(method, path, url, response.StatusCode, response.ReasonPhrase,
-                            response.Body?.LongLength ?? 0, response.Elapsed, FuzzClassifier.Classify(response), response.Error?.Message);
+                            response.BodyLength, response.Elapsed, FuzzClassifier.Classify(response), response.Error?.Message);
                         results[index] = result;
                         int done = Interlocked.Increment(ref completed);
                         progress?.Report(new FuzzProgress(done, probes.Count, result));

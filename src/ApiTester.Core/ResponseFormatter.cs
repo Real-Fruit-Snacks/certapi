@@ -1,6 +1,6 @@
 using System.Text;
 using System.Text.Json;
-using System.Xml.Linq;
+using System.Xml;
 
 namespace ApiTester.Core;
 
@@ -181,15 +181,59 @@ public sealed class ResponseFormatter
         }
     }
 
+    private static readonly XmlReaderSettings StreamingXmlReaderSettings = new()
+    {
+        DtdProcessing = DtdProcessing.Prohibit,
+        XmlResolver = null,
+        MaxCharactersFromEntities = 1024,
+        IgnoreWhitespace = true,
+        ConformanceLevel = ConformanceLevel.Document
+    };
+
+    private static readonly XmlWriterSettings StreamingXmlWriterSettings = new()
+    {
+        OmitXmlDeclaration = true,
+        Indent = true,
+        IndentChars = "  ",
+        NewLineChars = Environment.NewLine,
+        ConformanceLevel = ConformanceLevel.Document
+    };
+
     private static bool TryXml(byte[] body, out string pretty)
     {
         try
         {
-            var doc = XDocument.Parse(Encoding.UTF8.GetString(body));
-            pretty = doc.ToString();
+            using var ms = new MemoryStream(body, writable: false);
+            using var reader = XmlReader.Create(ms, StreamingXmlReaderSettings);
+            var sb = new StringBuilder(Math.Max(256, body.Length + body.Length / 4));
+            using (var writer = XmlWriter.Create(sb, StreamingXmlWriterSettings))
+            {
+                bool hasElement = false;
+                if (reader.Read())
+                {
+                    while (!reader.EOF)
+                    {
+                        if (reader.NodeType == XmlNodeType.XmlDeclaration)
+                        {
+                            reader.Read();
+                            continue;
+                        }
+                        if (reader.NodeType == XmlNodeType.Element)
+                            hasElement = true;
+                        writer.WriteNode(reader, defattr: false);
+                    }
+                }
+                if (!hasElement)
+                {
+                    pretty = string.Empty;
+                    return false;
+                }
+                writer.Flush();
+            }
+            pretty = sb.ToString();
             return true;
         }
-        catch (System.Xml.XmlException)
+        catch (Exception ex) when (ex is XmlException or InvalidOperationException or ArgumentException)
         {
             pretty = string.Empty;
             return false;

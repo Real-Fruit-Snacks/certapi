@@ -107,7 +107,7 @@ public static class ImportCommand
             {
                 if (!File.Exists(positionals[1])) throw new CliDataException($"File not found: {positionals[1]}");
                 Har har;
-                try { har = HarReader.Parse(File.ReadAllText(positionals[1])); }
+                try { har = HarReader.ParseFile(positionals[1]); }
                 catch (HarFormatException ex) { throw new CliDataException(ex.Message); }
                 var pc = new ParsedCollection { Name = Path.GetFileNameWithoutExtension(positionals[1]) };
                 foreach (var entry in har.Log.Entries) pc.Requests.Add(HarReader.ToParsedRequest(entry));

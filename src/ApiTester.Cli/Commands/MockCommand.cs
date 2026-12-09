@@ -208,7 +208,7 @@ public static class MockCommand
             Har har;
             try
             {
-                har = HarReader.Parse(File.ReadAllText(harFile));
+                har = HarReader.ParseFile(harFile);
             }
             catch (HarFormatException ex)
             {
