@@ -6,9 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.104.0] - 2026-12-08
+
 ### Added
 - **Native AOT CLI & Multi-Call Packaging**:
-  - `ApiTester.Cli` compiles cleanly to a single ~18 MiB Native AOT `certapi.exe` (`-p:CertapiAot=true`, 37 commands; `certapi browse`/WebView2 stays in the standard R2R build) with zero trim/AOT warnings, alongside trimmed ReadyToRun publishing (`~46 MiB`).
+  - `ApiTester.Cli` compiles cleanly to a single ~18 MiB Native AOT `certapi.exe` (`-p:CertapiAot=true`, 37 commands; `certapi browse`/WebView2 stays in the standard R2R build) with zero trim/AOT warnings, alongside trimmed ReadyToRun publishing (`~47.5 MiB`).
   - Multi-call binary dispatch (`certapi-mitm`, `certapi-daemon`, `certapi-serve`, `certapi-pki`, `certapi-tui`, `certapi-guard`, `certapi-twin`, `certapi-audit`, `certapi-map`, `certapi-bench`, `certapi-mock`, `certapi-grpc`) and unified release packager (`scripts/package-release.ps1`) emitting ZIP-safe `.cmd` shims, `SHA256SUMS.txt`, and Scoop manifest `certapi.json`.
 - **High-Throughput Benchmarking & Warm Background Daemon**:
   - Fixed-memory `HdrHistogram` (~152 KB per histogram regardless of sample count) replacing unbounded latency lists in `certapi bench`, plus a zero-allocation pooled raw HTTP/1.1 socket engine (`bench --raw-engine`).
@@ -36,7 +38,8 @@ All notable changes to this project are documented here. The format follows
 ### Changed
 - Optimized WPF desktop cold startup with skeleton-first window rendering, deferred non-critical initialization, virtualized response viewing, and `UseNls` globalization trimming.
 - Updated `CompletionCommand.TakesValue` so command-local boolean flags (such as `pki issue --client-auth`) take precedence over cross-command choice tables.
-- Updated `README.md`, `wiki/21-CLI-Reference.md`, and the GitHub Pages site (`docs/`) to cover all new commands, flags, and Cyclorama Dawn dark-default / light-opt-in theming.
+- Updated `README.md`, `docs/USAGE.md`, `wiki/21-CLI-Reference.md`, and the GitHub Pages site (`docs/`) to cover all new commands, flags, and Cyclorama Dawn v2.3.2 dark-default / light-opt-in theming.
+- Clamped default leaf certificate validity windows in `SelfSignedCertificateFactory` to issuer bounds and routed `SendCommand` transport environment lookups through `CliServices.Environment`.
 
 ## [1.103.1] - 2026-11-22
 
@@ -3736,7 +3739,8 @@ Initial release.
 - Save any response (including binary) to a file.
 - Self-contained single-file executable — no installer, no admin rights, no runtime dependency.
 
-[Unreleased]: https://github.com/Real-Fruit-Snacks/certapi/compare/v1.103.1...HEAD
+[Unreleased]: https://github.com/Real-Fruit-Snacks/certapi/compare/v1.104.0...HEAD
+[1.104.0]: https://github.com/Real-Fruit-Snacks/certapi/compare/v1.103.1...v1.104.0
 [1.103.1]: https://github.com/Real-Fruit-Snacks/certapi/compare/v1.103.0...v1.103.1
 [1.103.0]: https://github.com/Real-Fruit-Snacks/certapi/compare/v1.102.0...v1.103.0
 [1.102.0]: https://github.com/Real-Fruit-Snacks/certapi/compare/v1.101.0...v1.102.0
