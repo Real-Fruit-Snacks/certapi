@@ -3144,6 +3144,7 @@ public partial class MainWindow : Window
     private void ClearHistoryButton_Click(object sender, RoutedEventArgs e)
     {
         _state.History.Clear();
+        try { WorkspaceWal.ForWorkspace(AppState.DefaultPath).Clear(); } catch { /* best-effort WAL clear */ }
         RefreshHistoryList();
     }
 

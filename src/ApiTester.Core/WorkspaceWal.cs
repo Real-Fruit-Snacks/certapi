@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -31,9 +32,12 @@ public sealed class WorkspaceWal
     private const ushort Version = 1;
     private const int MaxFramePayloadBytes = 64 * 1024 * 1024;
     private const int MaxIndexStringBytes = 65_536;
+    private const int MinIndexRecordBytes = 42; // 2+8+4+8+4+8+4+4 fixed header/length bytes per record
+    public const int AutoCompactThreshold = 2500;
+    public const int AutoCompactKeepLatest = 2000;
 
     // Share one lock per canonical WAL path so multiple WorkspaceWal instances in the same process
-    // serialize appends, reads, and compactions cleanly.
+    // serialize appends, reads, and compactions cleanly; paired with a cross-process named Mutex.
     private static readonly ConcurrentDictionary<string, object> PathLocks = new(StringComparer.OrdinalIgnoreCase);
 
     public string WalPath { get; }
@@ -52,46 +56,104 @@ public sealed class WorkspaceWal
 
     public static WorkspaceWal ForWorkspace(string workspacePath) => new(workspacePath);
 
-    /// <summary>Append a single history entry to the WAL and index in O(1) time without rewriting
-    /// prior entries. Protects response bodies with DPAPI when available.</summary>
-    public WalIndexEntry Append(HistoryEntry entry, ISecretProtector? protector = null)
+    /// <summary>Deterministic per-WAL cross-process named mutex identifier.</summary>
+    internal static string WalLockMutexName(string walPath)
+    {
+        string fullPath = Path.GetFullPath(walPath);
+        byte[] pathHash = SHA256.HashData(Encoding.UTF8.GetBytes(fullPath.ToLowerInvariant()));
+        return @"Local\CertApiTester.WalLock." + Convert.ToHexString(pathHash.AsSpan(0, 8));
+    }
+
+    /// <summary>Executes <paramref name="action"/> while holding both the in-process path lock
+    /// and the cross-process <c>WalLock</c> mutex. Lock hierarchy: always acquire <c>StateLock</c>
+    /// before <c>WalLock</c> when both are needed.</summary>
+    internal T RunWithWalLock<T>(Func<T> action, TimeSpan? timeout = null)
     {
         lock (_sync)
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(WalPath)) ?? ".");
-            var toStore = ProtectEntry(entry, protector ?? SecretProtection.Default);
-            byte[] payload = JsonSerializer.SerializeToUtf8Bytes(toStore, WalJsonContext.Default.HistoryEntry);
-
-            long offset;
-            using (var wal = new FileStream(WalPath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite))
+            using var mutex = new Mutex(initiallyOwned: false, name: WalLockMutexName(WalPath));
+            bool acquired = false;
+            try
             {
-                offset = wal.Position;
-                Span<byte> frame = stackalloc byte[8];
-                BinaryPrimitives.WriteUInt32LittleEndian(frame, Magic);
-                BinaryPrimitives.WriteInt32LittleEndian(frame[4..], payload.Length);
-                wal.Write(frame);
-                wal.Write(payload);
-                wal.Flush(flushToDisk: false);
+                var wait = timeout ?? TimeSpan.FromSeconds(10);
+                try { acquired = mutex.WaitOne(wait); }
+                catch (AbandonedMutexException) { acquired = true; }
+                if (!acquired)
+                    throw new TimeoutException($"Timed out waiting for WAL lock on '{Path.GetFullPath(WalPath)}'.");
+                return action();
             }
-
-            var idxEntry = new WalIndexEntry(
-                offset, payload.Length + 8,
-                NormalizeUtc(entry.Timestamp), entry.Method, EffectiveUrlOf(entry), entry.StatusCode, (long)(entry.Response?.ElapsedMs ?? 0));
-            AppendIndexRecord(idxEntry);
-            return idxEntry;
+            finally
+            {
+                if (acquired)
+                {
+                    try { mutex.ReleaseMutex(); } catch { }
+                }
+            }
         }
     }
 
-    /// <summary>Append a batch of entries (e.g. migrating legacy <c>state.json</c> history).</summary>
-    public int AppendBatch(IEnumerable<HistoryEntry> entries, ISecretProtector? protector = null)
+    /// <summary>Append a single history entry to the WAL and index in O(1) time without rewriting
+    /// prior entries. Protects response bodies with DPAPI when available.</summary>
+    public WalIndexEntry Append(HistoryEntry entry, ISecretProtector? protector = null) =>
+        RunWithWalLock(() => AppendLocked(entry, protector ?? SecretProtection.Default));
+
+    /// <summary>Append a single history entry in O(1) time and trigger atomic hysteresis compaction
+    /// only when the index exceeds <paramref name="compactThreshold"/> entries.</summary>
+    public WalIndexEntry AppendAndMaintain(
+        HistoryEntry entry,
+        ISecretProtector? protector = null,
+        int compactThreshold = AutoCompactThreshold,
+        int keepLatest = AutoCompactKeepLatest) =>
+        RunWithWalLock(() =>
+        {
+            var idxEntry = AppendLocked(entry, protector ?? SecretProtection.Default);
+            if (compactThreshold > 0 && File.Exists(IndexPath))
+            {
+                long idxBytes = new FileInfo(IndexPath).Length;
+                if (idxBytes > (long)compactThreshold * MinIndexRecordBytes)
+                {
+                    var index = ReadIndexLocked();
+                    if (index.Count > compactThreshold)
+                        CompactLocked(Math.Clamp(keepLatest, 0, compactThreshold));
+                }
+            }
+            return idxEntry;
+        });
+
+    private WalIndexEntry AppendLocked(HistoryEntry entry, ISecretProtector protector)
     {
-        lock (_sync)
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(WalPath)) ?? ".");
+        var toStore = ProtectEntry(entry, protector);
+        byte[] payload = JsonSerializer.SerializeToUtf8Bytes(toStore, WalJsonContext.Default.HistoryEntry);
+
+        long offset;
+        using (var wal = new FileStream(WalPath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+        {
+            offset = wal.Position;
+            Span<byte> frame = stackalloc byte[8];
+            BinaryPrimitives.WriteUInt32LittleEndian(frame, Magic);
+            BinaryPrimitives.WriteInt32LittleEndian(frame[4..], payload.Length);
+            wal.Write(frame);
+            wal.Write(payload);
+            wal.Flush(flushToDisk: false);
+        }
+
+        var idxEntry = new WalIndexEntry(
+            offset, payload.Length + 8,
+            NormalizeUtc(entry.Timestamp), entry.Method, RedactedUrlOf(entry), entry.StatusCode, (long)(entry.Response?.ElapsedMs ?? 0));
+        AppendIndexRecord(idxEntry);
+        return idxEntry;
+    }
+
+    /// <summary>Append a batch of entries (e.g. migrating legacy <c>state.json</c> history).</summary>
+    public int AppendBatch(IEnumerable<HistoryEntry> entries, ISecretProtector? protector = null) =>
+        RunWithWalLock(() =>
         {
             var prot = protector ?? SecretProtection.Default;
             int count = 0;
             Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(WalPath)) ?? ".");
-            using var wal = new FileStream(WalPath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
-            using var idx = new FileStream(IndexPath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
+            using var wal = new FileStream(WalPath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+            using var idx = new FileStream(IndexPath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
             using var idxWriter = new BinaryWriter(idx, Encoding.UTF8, leaveOpen: true);
 
             Span<byte> frame = stackalloc byte[8];
@@ -106,25 +168,43 @@ public sealed class WorkspaceWal
                 wal.Write(payload);
                 WriteIndexRecord(idxWriter, new WalIndexEntry(
                     offset, payload.Length + 8,
-                    NormalizeUtc(entry.Timestamp), entry.Method, EffectiveUrlOf(entry), entry.StatusCode, (long)(entry.Response?.ElapsedMs ?? 0)));
+                    NormalizeUtc(entry.Timestamp), entry.Method, RedactedUrlOf(entry), entry.StatusCode, (long)(entry.Response?.ElapsedMs ?? 0)));
                 count++;
             }
             wal.Flush(flushToDisk: false);
             idxWriter.Flush();
             return count;
-        }
-    }
+        });
 
     /// <summary>Load all compact index records in chronological order (newest last). If the index
     /// is missing, corrupt, truncated, or behind the WAL tail (e.g. crash between WAL and index
     /// writes), rebuilds or catches up automatically from the WAL.</summary>
-    public List<WalIndexEntry> ReadIndex()
-    {
-        lock (_sync)
+    public List<WalIndexEntry> ReadIndex() =>
+        RunWithWalLock(ReadIndexLocked);
+
+    /// <summary>Read only the most recent <paramref name="take"/> compact index records (newest first),
+    /// skipping <paramref name="skip"/> newest entries, without reading WAL frames or invoking LSASS DPAPI.</summary>
+    public List<WalIndexEntry> ReadRecentIndex(int take, int skip = 0) =>
+        RunWithWalLock(() =>
         {
-            return ReadIndexLocked();
-        }
-    }
+            var result = new List<WalIndexEntry>();
+            if (take <= 0) return result;
+            var index = ReadIndexLocked();
+            if (index.Count == 0) return result;
+            int start = index.Count - 1 - Math.Max(0, skip);
+            for (int i = start; i >= 0 && result.Count < take; i--)
+                result.Add(index[i]);
+            return result;
+        });
+
+    /// <summary>Atomically clear WAL history by deleting the index file first, then the WAL file.</summary>
+    public void Clear() =>
+        RunWithWalLock(() =>
+        {
+            if (File.Exists(IndexPath)) File.Delete(IndexPath);
+            if (File.Exists(WalPath)) File.Delete(WalPath);
+            return 0;
+        });
 
     private List<WalIndexEntry> ReadIndexLocked()
     {
@@ -139,7 +219,7 @@ public sealed class WorkspaceWal
         bool needsRebuild = false;
         try
         {
-            using var fs = new FileStream(IndexPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var fs = new FileStream(IndexPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             using var r = new BinaryReader(fs, Encoding.UTF8, leaveOpen: false);
             long prevEnd = 0;
             while (fs.Position < fs.Length)
@@ -152,7 +232,7 @@ public sealed class WorkspaceWal
                 int status = r.ReadInt32();
                 long elapsed = r.ReadInt64();
                 string method = ReadBoundedString(r, fs);
-                string url = ReadBoundedString(r, fs);
+                string url = MarkdownSecrets.RedactUrl(ReadBoundedString(r, fs));
 
                 if (offset < prevEnd || len <= 8 || offset > walLength - len)
                 {
@@ -191,7 +271,7 @@ public sealed class WorkspaceWal
     {
         try
         {
-            using var wal = new FileStream(WalPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var wal = new FileStream(WalPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             if (offset < 0 || offset > wal.Length - 8) return false;
             wal.Seek(offset, SeekOrigin.Begin);
             Span<byte> hdr = stackalloc byte[8];
@@ -223,38 +303,37 @@ public sealed class WorkspaceWal
 
     /// <summary>Read one history entry directly by its WAL byte offset in O(1) disk seek. Returns
     /// null cleanly if the offset or frame is missing or corrupt.</summary>
-    public HistoryEntry? ReadAt(long offset, ISecretProtector? protector = null)
+    public HistoryEntry? ReadAt(long offset, ISecretProtector? protector = null) =>
+        RunWithWalLock(() => ReadAtLocked(offset, protector ?? SecretProtection.Default));
+
+    private HistoryEntry? ReadAtLocked(long offset, ISecretProtector protector)
     {
-        lock (_sync)
+        if (!File.Exists(WalPath) || offset < 0) return null;
+        try
         {
-            if (!File.Exists(WalPath) || offset < 0) return null;
-            try
-            {
-                using var fs = new FileStream(WalPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-                if (offset > fs.Length - 8) return null;
-                fs.Seek(offset, SeekOrigin.Begin);
-                Span<byte> header = stackalloc byte[8];
-                if (!ReadExact(fs, header)) return null;
-                if (BinaryPrimitives.ReadUInt32LittleEndian(header) != Magic) return null;
-                int payloadLen = BinaryPrimitives.ReadInt32LittleEndian(header[4..]);
-                if (payloadLen <= 0 || payloadLen > MaxFramePayloadBytes || offset > fs.Length - 8 - payloadLen) return null;
-                byte[] payload = new byte[payloadLen];
-                if (!ReadExact(fs, payload)) return null;
-                var entry = JsonSerializer.Deserialize(payload, WalJsonContext.Default.HistoryEntry);
-                return entry is null ? null : UnprotectEntry(entry, protector ?? SecretProtection.Default);
-            }
-            catch (Exception ex) when (ex is JsonException or IOException)
-            {
-                return null;
-            }
+            using var fs = new FileStream(WalPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            if (offset > fs.Length - 8) return null;
+            fs.Seek(offset, SeekOrigin.Begin);
+            Span<byte> header = stackalloc byte[8];
+            if (!ReadExact(fs, header)) return null;
+            if (BinaryPrimitives.ReadUInt32LittleEndian(header) != Magic) return null;
+            int payloadLen = BinaryPrimitives.ReadInt32LittleEndian(header[4..]);
+            if (payloadLen <= 0 || payloadLen > MaxFramePayloadBytes || offset > fs.Length - 8 - payloadLen) return null;
+            byte[] payload = new byte[payloadLen];
+            if (!ReadExact(fs, payload)) return null;
+            var entry = JsonSerializer.Deserialize(payload, WalJsonContext.Default.HistoryEntry);
+            return entry is null ? null : UnprotectEntry(entry, protector);
+        }
+        catch (Exception ex) when (ex is JsonException or IOException)
+        {
+            return null;
         }
     }
 
     /// <summary>Read the most recent <paramref name="take"/> history entries (newest first),
     /// skipping <paramref name="skip"/> newest entries, in O(<paramref name="take"/>) seeks.</summary>
-    public List<HistoryEntry> ReadRecent(int take, int skip = 0, ISecretProtector? protector = null)
-    {
-        lock (_sync)
+    public List<HistoryEntry> ReadRecent(int take, int skip = 0, ISecretProtector? protector = null) =>
+        RunWithWalLock(() =>
         {
             var index = ReadIndexLocked();
             var result = new List<HistoryEntry>();
@@ -263,94 +342,94 @@ public sealed class WorkspaceWal
             var prot = protector ?? SecretProtection.Default;
             for (int i = start; i >= 0 && result.Count < take; i--)
             {
-                if (ReadAt(index[i].WalOffset, prot) is { } e)
+                if (ReadAtLocked(index[i].WalOffset, prot) is { } e)
                     result.Add(e);
             }
             return result;
-        }
-    }
+        });
 
     /// <summary>Fast metadata search across the entire index (newest first), without deserializing
     /// any WAL response bodies.</summary>
-    public List<WalIndexEntry> Search(string query, int maxResults = 100)
-    {
-        var index = ReadIndex();
-        var matches = new List<WalIndexEntry>();
-        if (index.Count == 0 || maxResults <= 0) return matches;
-        bool all = string.IsNullOrWhiteSpace(query);
-        for (int i = index.Count - 1; i >= 0 && matches.Count < maxResults; i--)
-        {
-            var e = index[i];
-            if (all ||
-                e.Url.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                e.Method.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                (e.StatusCode?.ToString().Contains(query, StringComparison.Ordinal) ?? false))
-            {
-                matches.Add(e);
-            }
-        }
-        return matches;
-    }
-
-    /// <summary>Compact the WAL atomically, keeping only the most recent <paramref name="keepLatest"/> entries.</summary>
-    public int Compact(int keepLatest, ISecretProtector? protector = null)
-    {
-        lock (_sync)
+    public List<WalIndexEntry> Search(string query, int maxResults = 100) =>
+        RunWithWalLock(() =>
         {
             var index = ReadIndexLocked();
-            if (index.Count <= keepLatest) return index.Count;
-            int drop = index.Count - Math.Max(0, keepLatest);
-            string suffix = "." + Guid.NewGuid().ToString("N")[..8] + ".tmp";
-            string tmpWal = WalPath + suffix;
-            string tmpIdx = IndexPath + suffix;
-            int kept = 0;
-
-            try
+            var matches = new List<WalIndexEntry>();
+            if (index.Count == 0 || maxResults <= 0) return matches;
+            bool all = string.IsNullOrWhiteSpace(query);
+            for (int i = index.Count - 1; i >= 0 && matches.Count < maxResults; i--)
             {
-                using (var src = new FileStream(WalPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
-                using (var dstWal = new FileStream(tmpWal, FileMode.Create, FileAccess.Write, FileShare.None))
-                using (var dstIdx = new FileStream(tmpIdx, FileMode.Create, FileAccess.Write, FileShare.None))
-                using (var w = new BinaryWriter(dstIdx, Encoding.UTF8, leaveOpen: true))
+                var e = index[i];
+                if (all ||
+                    e.Url.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                    e.Method.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                    (e.StatusCode?.ToString().Contains(query, StringComparison.Ordinal) ?? false))
                 {
-                    byte[] copyBuf = new byte[65_536];
-                    for (int i = drop; i < index.Count; i++)
-                    {
-                        var e = index[i];
-                        if (e.WalOffset < 0 || e.WalLength <= 8 || e.WalOffset + e.WalLength > src.Length) continue;
-                        src.Seek(e.WalOffset, SeekOrigin.Begin);
-                        long newOffset = dstWal.Position;
-                        int rem = e.WalLength;
-                        while (rem > 0)
-                        {
-                            int n = src.Read(copyBuf, 0, Math.Min(rem, copyBuf.Length));
-                            if (n == 0) break;
-                            dstWal.Write(copyBuf, 0, n);
-                            rem -= n;
-                        }
-                        if (rem == 0)
-                        {
-                            WriteIndexRecord(w, e with { WalOffset = newOffset });
-                            kept++;
-                        }
-                    }
-                    dstWal.Flush(flushToDisk: false);
-                    w.Flush();
+                    matches.Add(e);
                 }
+            }
+            return matches;
+        });
 
-                // Remove the old index BEFORE swapping the WAL so a crash between moves triggers an
-                // automatic RebuildIndex() instead of leaving stale byte offsets pointing into the
-                // compacted WAL.
-                if (File.Exists(IndexPath)) File.Delete(IndexPath);
-                File.Move(tmpWal, WalPath, overwrite: true);
-                File.Move(tmpIdx, IndexPath, overwrite: true);
-                return kept;
-            }
-            catch
+    /// <summary>Compact the WAL atomically, keeping only the most recent <paramref name="keepLatest"/> entries.</summary>
+    public int Compact(int keepLatest, ISecretProtector? protector = null) =>
+        RunWithWalLock(() => CompactLocked(keepLatest));
+
+    private int CompactLocked(int keepLatest)
+    {
+        var index = ReadIndexLocked();
+        if (index.Count <= keepLatest) return index.Count;
+        int drop = index.Count - Math.Max(0, keepLatest);
+        string suffix = "." + Guid.NewGuid().ToString("N")[..8] + ".tmp";
+        string tmpWal = WalPath + suffix;
+        string tmpIdx = IndexPath + suffix;
+        int kept = 0;
+
+        try
+        {
+            using (var src = new FileStream(WalPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (var dstWal = new FileStream(tmpWal, FileMode.Create, FileAccess.Write, FileShare.None))
+            using (var dstIdx = new FileStream(tmpIdx, FileMode.Create, FileAccess.Write, FileShare.None))
+            using (var w = new BinaryWriter(dstIdx, Encoding.UTF8, leaveOpen: true))
             {
-                try { if (File.Exists(tmpWal)) File.Delete(tmpWal); } catch { }
-                try { if (File.Exists(tmpIdx)) File.Delete(tmpIdx); } catch { }
-                throw;
+                byte[] copyBuf = new byte[65_536];
+                for (int i = drop; i < index.Count; i++)
+                {
+                    var e = index[i];
+                    if (e.WalOffset < 0 || e.WalLength <= 8 || e.WalOffset + e.WalLength > src.Length) continue;
+                    src.Seek(e.WalOffset, SeekOrigin.Begin);
+                    long newOffset = dstWal.Position;
+                    int rem = e.WalLength;
+                    while (rem > 0)
+                    {
+                        int n = src.Read(copyBuf, 0, Math.Min(rem, copyBuf.Length));
+                        if (n == 0) break;
+                        dstWal.Write(copyBuf, 0, n);
+                        rem -= n;
+                    }
+                    if (rem == 0)
+                    {
+                        WriteIndexRecord(w, e with { WalOffset = newOffset });
+                        kept++;
+                    }
+                }
+                dstWal.Flush(flushToDisk: false);
+                w.Flush();
             }
+
+            // Remove the old index BEFORE swapping the WAL so a crash between moves triggers an
+            // automatic RebuildIndex() instead of leaving stale byte offsets pointing into the
+            // compacted WAL.
+            if (File.Exists(IndexPath)) File.Delete(IndexPath);
+            File.Move(tmpWal, WalPath, overwrite: true);
+            File.Move(tmpIdx, IndexPath, overwrite: true);
+            return kept;
+        }
+        catch
+        {
+            try { if (File.Exists(tmpWal)) File.Delete(tmpWal); } catch { }
+            try { if (File.Exists(tmpIdx)) File.Delete(tmpIdx); } catch { }
+            throw;
         }
     }
 
@@ -361,7 +440,7 @@ public sealed class WorkspaceWal
         string tmpIdx = IndexPath + "." + Guid.NewGuid().ToString("N")[..8] + ".tmp";
         try
         {
-            using (var wal = new FileStream(WalPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            using (var wal = new FileStream(WalPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
             using (var idx = new FileStream(tmpIdx, FileMode.Create, FileAccess.Write, FileShare.None))
             using (var w = new BinaryWriter(idx, Encoding.UTF8, leaveOpen: true))
             {
@@ -392,7 +471,7 @@ public sealed class WorkspaceWal
                                 offset, len + 8,
                                 NormalizeUtc(entry.Timestamp),
                                 entry.Method,
-                                EffectiveUrlOf(entry),
+                                RedactedUrlOf(entry),
                                 entry.StatusCode,
                                 (long)(entry.Response?.ElapsedMs ?? 0));
                             list.Add(rec);
@@ -419,7 +498,7 @@ public sealed class WorkspaceWal
 
     private void AppendIndexRecord(WalIndexEntry e)
     {
-        using var fs = new FileStream(IndexPath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
+        using var fs = new FileStream(IndexPath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
         using var w = new BinaryWriter(fs, Encoding.UTF8, leaveOpen: true);
         WriteIndexRecord(w, e);
         w.Flush();
@@ -481,6 +560,9 @@ public sealed class WorkspaceWal
         DateTimeKind.Local => dt.ToUniversalTime(),
         _ => DateTime.SpecifyKind(dt, DateTimeKind.Utc)
     };
+
+    private static string RedactedUrlOf(HistoryEntry entry) =>
+        MarkdownSecrets.RedactUrl(EffectiveUrlOf(entry));
 
     private static string EffectiveUrlOf(HistoryEntry entry) =>
         string.IsNullOrEmpty(entry.BaseUrl) || entry.Url.Contains("://", StringComparison.Ordinal)
