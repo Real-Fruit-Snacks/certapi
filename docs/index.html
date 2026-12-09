@@ -228,7 +228,7 @@ All stages passed in 643 ms.</code></pre>
 <span class="rfs-tok-fn">certapi</span> audit https://api.corp/me <span class="rfs-tok-kw">--cert</span> <span class="rfs-tok-str">"CN=matt"</span> <span class="rfs-tok-kw">--probe-pq</span> <span class="rfs-tok-kw">--sarif</span> report.sarif <span class="rfs-tok-kw">--fail-on</span> high
 <span class="rfs-tok-com"># zero-proxy Windows ETW TLS tracer &amp; live canary traffic shadowing</span>
 <span class="rfs-tok-fn">certapi</span> trace <span class="rfs-tok-kw">--process</span> dotnet <span class="rfs-tok-kw">--errors-only</span> <span class="rfs-tok-kw">--out</span> tls-errors.jsonl
-<span class="rfs-tok-fn">certapi</span> serve https://api.corp <span class="rfs-tok-kw">--cert</span> <span class="rfs-tok-str">"CN=matt"</span> <span class="rfs-tok-kw">--shadow</span> https://canary.corp <span class="rfs-tok-kw">--shadow-diff</span> diffs.jsonl
+<span class="rfs-tok-fn">certapi</span> serve https://api.corp <span class="rfs-tok-kw">--port</span> 8819 <span class="rfs-tok-kw">--cert</span> <span class="rfs-tok-str">"CN=matt"</span> <span class="rfs-tok-kw">--shadow</span> https://canary.corp <span class="rfs-tok-kw">--shadow-diff</span> diffs.json
 <span class="rfs-tok-com"># multiplexed HTTP/2 raw bench, local PKI, direct PKCS#11, embedded web UI &amp; TUI</span>
 <span class="rfs-tok-fn">certapi</span> bench https://api.internal/health <span class="rfs-tok-kw">-n</span> 5000 <span class="rfs-tok-kw">-c</span> 16 <span class="rfs-tok-kw">--streams</span> 16
 <span class="rfs-tok-fn">certapi</span> pki init <span class="rfs-tok-kw">--dir</span> ./pki; <span class="rfs-tok-fn">certapi</span> pki issue <span class="rfs-tok-kw">--dir</span> ./pki <span class="rfs-tok-kw">--cn</span> api.local <span class="rfs-tok-kw">--san</span> api.local
@@ -273,7 +273,7 @@ GET    /badssl/  -&gt; <b class="ok">200</b>  4787 ms
     <div class="metrics-strip">
       <div class="metric-card">
         <span class="metric-val">19.6 MiB</span>
-        <span class="metric-lbl">Native AOT CLI (39 cmds + <code>certapi ui</code>; 40 in R2R with <code>browse</code>)</span>
+        <span class="metric-lbl">Native AOT CLI (39 cmds incl. <code>certapi ui</code>; 40 in R2R with <code>browse</code>)</span>
       </div>
       <div class="metric-card">
         <span class="metric-val">152 KB</span>
@@ -312,7 +312,7 @@ GET    /badssl/  -&gt; <b class="ok">200</b>  4787 ms
       <article class="tool-card">
         <span class="rfs-badge b-steel"><span class="k">[h2]</span> Gateway &amp; Shadow</span>
         <h3>HTTP/2 &amp; CANARY DIFF</h3>
-        <p><code>serve --h2-listener</code> forwards HTTP/2 &amp; gRPC; <code>--shadow</code> mirrors live traffic asynchronously to a canary upstream and writes secret-redacted JSONL/HAR diffs.</p>
+        <p><code>serve --h2-listener</code> forwards HTTP/2 &amp; gRPC; <code>--shadow</code> mirrors live traffic asynchronously to a canary upstream and writes secret-redacted JSON diffs and runnable test suites.</p>
       </article>
       <article class="tool-card">
         <span class="rfs-badge b-beacon"><span class="k">[perf]</span> Bench &amp; Daemon</span>

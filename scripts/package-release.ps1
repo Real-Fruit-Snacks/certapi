@@ -1,10 +1,11 @@
 <#
 .SYNOPSIS
 Builds unified release artifacts for Windows Cert API Tester:
-  - Native AOT certapi CLI (win-x64, < 20 MB) + zero-bloat .cmd multi-call shims beside msquic.dll
-  - Trimmed single-file ReadyToRun certapi CLI (win-x64)
-  - WPF Desktop App (ApiTester.App.exe, win-x64)
-  - SHA256SUMS.txt + Scoop manifest (certapi.json)
+  - Native AOT certapi CLI (win-x64, < 20 MiB) + 14 zero-bloat .cmd multi-call shims beside msquic.dll
+  - Trimmed single-file ReadyToRun certapi CLI (win-x64, standalone certapi.exe + msquic.dll)
+  - WPF Desktop App (standalone ApiTester.App.exe, win-x64)
+  - Standalone common-api-endpoints.txt wordlist
+  - SHA256SUMS.txt (Unix LF, UTF-8 no-BOM) + Scoop manifest (certapi.json with checkver/autoupdate)
 #>
 param(
     [string]$Version = "",
@@ -20,6 +21,8 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
     $verMatch = [regex]::Match($cliProj, "<Version>([^<]+)</Version>")
     $Version = if ($verMatch.Success) { $verMatch.Groups[1].Value.Trim() } else { "2.0.0" }
 }
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
 Push-Location $repoRoot
 try {
     New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
@@ -53,54 +56,117 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "Desktop publish failed." }
     }
 
-    Write-Host "[4/4] Generating zip archives, SHA256SUMS.txt, and Scoop manifest..." -ForegroundColor Cyan
-    $archives = @()
+    Write-Host "[4/4] Staging standalone binaries, zip archives, Scoop manifest, and SHA256SUMS.txt..." -ForegroundColor Cyan
+    $releaseAssets = @()
+
+    # Stage standalone release binaries for direct download & `certapi update`.
+    $cliSrc = if (-not $SkipR2R) { Join-Path $absOut "certapi-r2r-win-x64\certapi.exe" } else { Join-Path $aotDir "certapi.exe" }
+    $cliOut = Join-Path $absOut "certapi.exe"
+    Copy-Item -Force $cliSrc $cliOut
+    $releaseAssets += $cliOut
+
+    if (-not $SkipDesktop) {
+        $appOut = Join-Path $absOut "ApiTester.App.exe"
+        Copy-Item -Force (Join-Path $absOut "ApiTester-App-win-x64\ApiTester.App.exe") $appOut
+        $releaseAssets += $appOut
+    }
+
+    $quicSrc = Join-Path $aotDir "msquic.dll"
+    if (Test-Path $quicSrc) {
+        $quicOut = Join-Path $absOut "msquic.dll"
+        Copy-Item -Force $quicSrc $quicOut
+        $releaseAssets += $quicOut
+    }
+
+    $wlSrc = Join-Path $repoRoot "wordlists\common-api-endpoints.txt"
+    if (Test-Path $wlSrc) {
+        $wlOut = Join-Path $absOut "common-api-endpoints.txt"
+        Copy-Item -Force $wlSrc $wlOut
+        $releaseAssets += $wlOut
+    }
+
     $aotZip = Join-Path $absOut "certapi-$Version-win-x64-aot.zip"
     if (Test-Path $aotZip) { Remove-Item -Force $aotZip }
     Compress-Archive -Path "$aotDir\*" -DestinationPath $aotZip
-    $archives += $aotZip
+    $releaseAssets += $aotZip
 
     if (-not $SkipR2R) {
         $r2rZip = Join-Path $absOut "certapi-$Version-win-x64-r2r.zip"
         if (Test-Path $r2rZip) { Remove-Item -Force $r2rZip }
         Compress-Archive -Path "$absOut\certapi-r2r-win-x64\*" -DestinationPath $r2rZip
-        $archives += $r2rZip
+        $releaseAssets += $r2rZip
     }
 
     if (-not $SkipDesktop) {
         $appZip = Join-Path $absOut "certapi-$Version-win-x64-app.zip"
         if (Test-Path $appZip) { Remove-Item -Force $appZip }
         Compress-Archive -Path "$absOut\ApiTester-App-win-x64\*" -DestinationPath $appZip
-        $archives += $appZip
+        $releaseAssets += $appZip
     }
 
-    $sumsFile = Join-Path $absOut "SHA256SUMS.txt"
-    $aotHash = ""
-    $lines = foreach ($a in $archives) {
-        $hash = (Get-FileHash -Algorithm SHA256 -Path $a).Hash.ToLowerInvariant()
-        if ($a -eq $aotZip) { $aotHash = $hash }
-        "$hash  $(Split-Path -Leaf $a)"
-    }
-    Set-Content -Path $sumsFile -Value $lines -Encoding ASCII
+    # Build Scoop manifest (matching release.yml layout with checkver + autoupdate + shortcuts).
+    $baseUrl = "https://github.com/Real-Fruit-Snacks/certapi/releases/download/v$Version"
+    $scoopUrls = @()
+    $scoopHashes = @()
+    $autoUrls = @()
+    $cliHash = (Get-FileHash -Algorithm SHA256 -Path $cliOut).Hash.ToLowerInvariant()
+    $scoopUrls += "$baseUrl/certapi.exe"
+    $scoopHashes += $cliHash
+    $autoUrls += 'https://github.com/Real-Fruit-Snacks/certapi/releases/download/v$version/certapi.exe'
 
-    # Generate Scoop manifest using the single AOT binary + multi-call shims.
-    $binList = @("certapi.exe") + ($aliases | ForEach-Object { "certapi-$_.cmd" })
+    if (-not $SkipDesktop) {
+        $appHash = (Get-FileHash -Algorithm SHA256 -Path (Join-Path $absOut "ApiTester.App.exe")).Hash.ToLowerInvariant()
+        $scoopUrls += "$baseUrl/ApiTester.App.exe"
+        $scoopHashes += $appHash
+        $autoUrls += 'https://github.com/Real-Fruit-Snacks/certapi/releases/download/v$version/ApiTester.App.exe'
+    }
+    if (Test-Path (Join-Path $absOut "msquic.dll")) {
+        $quicHash = (Get-FileHash -Algorithm SHA256 -Path (Join-Path $absOut "msquic.dll")).Hash.ToLowerInvariant()
+        $scoopUrls += "$baseUrl/msquic.dll"
+        $scoopHashes += $quicHash
+        $autoUrls += 'https://github.com/Real-Fruit-Snacks/certapi/releases/download/v$version/msquic.dll'
+    }
+
     $scoopObj = [ordered]@{
-        version     = $Version
-        description = "Native AOT Windows mTLS API tester, embedded web UI, gateway, local PKI lab, ETW TLS tracer, security auditor, MITM proxy, and portal mapper"
-        homepage    = "https://github.com/Real-Fruit-Snacks/certapi"
-        license     = "MIT"
+        version      = $Version
+        description  = "mTLS API client for the Windows certificate store (CLI, embedded web UI, and WPF desktop)"
+        homepage     = "https://github.com/Real-Fruit-Snacks/certapi"
+        license      = "MIT"
         architecture = [ordered]@{
             "64bit" = [ordered]@{
-                url  = "https://github.com/Real-Fruit-Snacks/certapi/releases/download/v$Version/certapi-$Version-win-x64-aot.zip"
-                hash = $aotHash
+                url  = $scoopUrls
+                hash = $scoopHashes
             }
         }
-        bin = $binList
+        bin          = "certapi.exe"
+        checkver     = "github"
+        autoupdate   = [ordered]@{
+            architecture = [ordered]@{
+                "64bit" = [ordered]@{
+                    url = $autoUrls
+                }
+            }
+            hash = [ordered]@{
+                url = '$baseurl/SHA256SUMS.txt'
+            }
+        }
+    }
+    if (-not $SkipDesktop) {
+        $scoopObj["shortcuts"] = @(@("ApiTester.App.exe", "certapi"))
     }
     $scoopPath = Join-Path $absOut "certapi.json"
-    ($scoopObj | ConvertTo-Json -Depth 6) | Set-Content -Path $scoopPath -Encoding UTF8
-    Write-Host "Release artifacts, SHA256SUMS.txt, and certapi.json written to $absOut" -ForegroundColor Green
+    $scoopJson = (($scoopObj | ConvertTo-Json -Depth 8) -replace "`r`n", "`n") + "`n"
+    [System.IO.File]::WriteAllText($scoopPath, $scoopJson, $utf8NoBom)
+    $releaseAssets += $scoopPath
+
+    $sumsFile = Join-Path $absOut "SHA256SUMS.txt"
+    $lines = foreach ($a in $releaseAssets) {
+        $hash = (Get-FileHash -Algorithm SHA256 -Path $a).Hash.ToLowerInvariant()
+        "$hash  $(Split-Path -Leaf $a)"
+    }
+    [System.IO.File]::WriteAllText($sumsFile, (($lines -join "`n") + "`n"), $utf8NoBom)
+
+    Write-Host "Release artifacts, certapi.json, and SHA256SUMS.txt written to $absOut" -ForegroundColor Green
 }
 finally {
     Pop-Location

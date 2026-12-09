@@ -54,7 +54,7 @@
     <_ExtraTrimmerArgs>$(_ExtraTrimmerArgs) --nowarn IL2026 --nowarn IL2104</_ExtraTrimmerArgs>
   </PropertyGroup>
 
-  <!-- Native AOT build (`dotnet publish -c Release -r win-x64 -p:CertapiAot=true`): ~18 MiB native
+  <!-- Native AOT build (`dotnet publish -c Release -r win-x64 -p:CertapiAot=true`): ~19.6 MiB native
        binary with sub-20 ms cold start and zero external runtime or WebView2 DLLs. -->
   <PropertyGroup Condition="'$(CertapiAot)' == 'true'">
     <PublishAot>true</PublishAot>
