@@ -378,7 +378,7 @@ public partial class CorsWindow : Window
 
         await RunAsync(ct => Task.Run<(string, string?, string?)>(() =>
         {
-            var har = HarReader.Parse(File.ReadAllText(file));
+            var har = HarReader.ParseFile(file);
             var rows = CorsHar.Check(har, origins.Count == 1 ? origins[0] : null, credentials);
             var sb = new StringBuilder();
             if (rows.Count == 0)

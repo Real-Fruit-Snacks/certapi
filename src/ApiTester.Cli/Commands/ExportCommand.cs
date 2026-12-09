@@ -180,7 +180,7 @@ public static class ExportCommand
         Har har;
         try
         {
-            har = HarReader.Parse(File.ReadAllText(harFile));
+            har = HarReader.ParseFile(harFile);
         }
         catch (HarFormatException ex)
         {

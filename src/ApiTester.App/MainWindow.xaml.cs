@@ -1480,7 +1480,7 @@ public partial class MainWindow : Window
         if (dlg.ShowDialog() != true) return;
         try
         {
-            var har = HarReader.Parse(File.ReadAllText(dlg.FileName));
+            var har = HarReader.ParseFile(dlg.FileName);
             var pc = new ParsedCollection { Name = System.IO.Path.GetFileNameWithoutExtension(dlg.FileName) };
             foreach (var entry in har.Log.Entries) pc.Requests.Add(HarReader.ToParsedRequest(entry));
             var node = CollectionNode.FromParsed(pc);
@@ -1541,7 +1541,7 @@ public partial class MainWindow : Window
 
         try
         {
-            var har = HarReader.Parse(File.ReadAllText(dlg.FileName));
+            var har = HarReader.ParseFile(dlg.FileName);
             var pc = HarToCollection.Group(har);
             int count = CountRequests(pc);
             if (count == 0)
@@ -1656,7 +1656,7 @@ public partial class MainWindow : Window
         Har har;
         try
         {
-            har = HarReader.Parse(File.ReadAllText(dlg.FileName));
+            har = HarReader.ParseFile(dlg.FileName);
         }
         catch (HarFormatException ex)
         {

@@ -52,6 +52,10 @@ public static class FuzzCommand
         Discovery:
           --concurrency <n>        Parallel probes, 1–50 (default 8)
           --delay <ms>             Pause between probes (be polite; default 0)
+          --raw-engine             Use the zero-allocation pooled raw Socket/SslStream HTTP/1.1
+                                   probe engine (highest scan speed; drains response bodies without
+                                   buffering; cannot be combined with --har; falls back automatically
+                                   when proxies, HTTP/2/3, or custom CA/revocation options are active)
           --hide <codes>           Hide only these status codes (overrides the default view)
           --match <codes>          Show only these status codes
           --all                    Show every probe, including 404s and errors
@@ -121,6 +125,7 @@ public static class FuzzCommand
         string? saveCollection = args.Value("--save-collection");
         string? workspace = args.Value("--workspace");
         bool quiet = args.Flag("-q", "--quiet");
+        bool rawEngine = args.Flag("--raw-engine");
         string? harPath = args.Value("--har");
         bool harIncludeSecrets = args.Flag("--har-include-secrets");
         // --show-redirects is accepted and has nothing to report: probes never follow redirects.
@@ -140,6 +145,8 @@ public static class FuzzCommand
         // --har's directory must exist before the first probe goes out, not merely before the write.
         if (harPath is not null)
         {
+            if (rawEngine)
+                throw new CliUsageException("--raw-engine cannot be combined with --har (HAR capture requires full response bodies and headers).");
             var harDir = Path.GetDirectoryName(Path.GetFullPath(harPath));
             if (!Directory.Exists(harDir)) throw new CliUsageException($"--har directory does not exist: {harDir}");
         }
@@ -196,8 +203,22 @@ public static class FuzzCommand
             Methods = methods,
             Headers = headerPairs,
             Concurrency = concurrency,
-            DelayMs = delay
+            DelayMs = delay,
+            DiscardBody = harPath is null && (noAutoToken || rawEngine)
         };
+
+        RawHttpProbeClient? rawProbe = null;
+        if (rawEngine)
+        {
+            if (RawHttpProbeClient.CanHandleTransport(baseUrl, transport))
+            {
+                rawProbe = new RawHttpProbeClient(cert, transport, host => predicates.For(host), concurrency);
+            }
+            else if (!json && !quiet)
+            {
+                stderr.WriteLine("note: --raw-engine does not support the active transport options (proxy, HTTP/2/3, --ca-file, --pinnedpubkey, --resolve, --revocation, or retries); using the standard HTTP client.");
+            }
+        }
 
         // The send delegate owns transport: per-request auto-token attach + capture, the cert,
         // insecure, and the timeout.
@@ -210,11 +231,19 @@ public static class FuzzCommand
             var reqHeaders = request.Headers.ToList();
             if (!noAutoToken) { lock (captureLock) TokenService.AutoAttach(state, request.Url, reqHeaders, out _); }
             var probe = request with { Headers = reqHeaders, Timeout = TimeSpan.FromSeconds(timeout) };
-            var response = await services.Client.SendAsync(probe, cert,
-                transport: transport,
-                trustServerCertificate: predicates.For(TokenService.HostOf(request.Url)),
-                cancellationToken: ct);
-            if (!noAutoToken && response.Error is null)
+            ApiResponse response;
+            if (rawProbe is not null && rawProbe.CanHandleProbe(probe))
+            {
+                response = await rawProbe.ProbeAsync(probe, ct);
+            }
+            else
+            {
+                response = await services.Client.SendAsync(probe, cert,
+                    transport: transport,
+                    trustServerCertificate: predicates.For(TokenService.HostOf(request.Url)),
+                    cancellationToken: ct);
+            }
+            if (!noAutoToken && !plan.DiscardBody && response.Error is null)
                 lock (captureLock) TokenService.Capture(state, response.FinalUrl(request.Url), response.Body, response.ContentType, response.Headers);
             // Probes never follow redirects, so one entry per probe (no redirect hops to unfold).
             if (harEntries is not null)
@@ -235,9 +264,15 @@ public static class FuzzCommand
             }
         });
 
-        services.Log.Debug($"fuzz {MarkdownSecrets.RedactUrl(baseUrl)} · {entries.Count} entries × {methods.Length} method(s) · concurrency {concurrency}");
+        services.Log.Debug($"fuzz {MarkdownSecrets.RedactUrl(baseUrl)} · {entries.Count} entries × {methods.Length} method(s) · concurrency {concurrency}" + (rawProbe is not null ? " · raw-engine" : ""));
         FuzzReport report;
-        try { report = EndpointFuzzer.RunAsync(plan, Send, progress, services.Cancel).GetAwaiter().GetResult(); }
+        try
+        {
+            using (rawProbe)
+            {
+                report = EndpointFuzzer.RunAsync(plan, Send, progress, services.Cancel).GetAwaiter().GetResult();
+            }
+        }
         catch (OperationCanceledException)
         {
             stderr.WriteLine("\ncancelled.");

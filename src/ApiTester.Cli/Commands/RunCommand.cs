@@ -714,7 +714,7 @@ public static class RunCommand
         DiffOptions? diffOptions = null)
     {
         Har har;
-        try { har = HarReader.Parse(File.ReadAllText(path)); }
+        try { har = HarReader.ParseFile(path); }
         catch (HarFormatException ex) { throw new CliDataException(ex.Message); }
         if (har.Log.Entries.Count == 0) throw new CliDataException("The HAR has no entries.");
 

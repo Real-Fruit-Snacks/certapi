@@ -161,7 +161,7 @@ public partial class MockServerWindow : Window
         HarButton.IsEnabled = false;
         try
         {
-            var replay = await Task.Run(() => new HarReplaySource(HarReader.Parse(File.ReadAllText(filePath))));
+            var replay = await Task.Run(() => new HarReplaySource(HarReader.ParseFile(filePath)));
             if (!IsLoaded) return;
             _replay = replay;
             _replayFile = Path.GetFileName(filePath);

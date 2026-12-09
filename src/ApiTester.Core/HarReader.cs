@@ -6,33 +6,134 @@ namespace ApiTester.Core;
 /// I/O, no sockets.</summary>
 public static class HarReader
 {
-    /// <summary>Parse a HAR document. Throws <see cref="HarFormatException"/> when the text is not
-    /// valid JSON, or does not describe a HAR archive (missing "log").</summary>
+    /// <summary>Parse a HAR document in a single JSON pass (no intermediate DOM). Throws
+    /// <see cref="HarFormatException"/> when the text is not valid JSON, or does not describe a HAR
+    /// archive (missing "log").</summary>
     public static Har Parse(string json)
     {
-        Har? har;
+        if (json is null)
+            throw new HarFormatException("The file is not a valid HAR archive: no content.");
+
+        ReadOnlySpan<char> span = json.AsSpan();
+        if (span.Length > 0 && span[0] == '\uFEFF')
+            span = span[1..];
+
+        HarEnvelope? envelope;
         try
         {
-            // Har.Log has a non-null default (new HarLog()), so a plain Deserialize<Har> can never
-            // observe a missing "log" — it just leaves the default in place. Check the raw document
-            // for the property first, which is the only way to distinguish "no log at all" (a
-            // malformed file) from "log present but empty".
-            using var doc = JsonDocument.Parse(json);
-            if (doc.RootElement.ValueKind != JsonValueKind.Object || !doc.RootElement.TryGetProperty("log", out _))
-                throw new HarFormatException("The file is not a valid HAR archive: missing \"log\".");
-
-            har = doc.RootElement.Deserialize(HarJson.Default.Har);
+            envelope = JsonSerializer.Deserialize(span, HarJson.Default.HarEnvelope);
         }
         catch (JsonException ex)
         {
             throw new HarFormatException($"The file is not a valid HAR archive: {ex.Message}", ex);
         }
 
-        if (har is null)
-            throw new HarFormatException("The file is not a valid HAR archive: no content.");
+        return FinalizeEnvelope(envelope);
+    }
 
+    /// <summary>Parse a UTF-8 HAR stream directly in a single pass with zero full-file string or
+    /// DOM materialization, transparently stripping any leading UTF-8 BOM (<c>0xEF 0xBB 0xBF</c>).</summary>
+    public static Har Parse(Stream utf8Stream)
+    {
+        ArgumentNullException.ThrowIfNull(utf8Stream);
+        Stream source = StripUtf8Bom(utf8Stream);
+
+        HarEnvelope? envelope;
+        try
+        {
+            envelope = JsonSerializer.Deserialize(source, HarJson.Default.HarEnvelope);
+        }
+        catch (JsonException ex)
+        {
+            throw new HarFormatException($"The file is not a valid HAR archive: {ex.Message}", ex);
+        }
+
+        return FinalizeEnvelope(envelope);
+    }
+
+    /// <summary>Stream-parse a HAR file directly from disk using a sequential 64 KiB buffer.</summary>
+    public static Har ParseFile(string path)
+    {
+        using var fs = new FileStream(
+            path,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.Read,
+            bufferSize: 65_536,
+            FileOptions.SequentialScan);
+        return Parse(fs);
+    }
+
+    private static Har FinalizeEnvelope(HarEnvelope? envelope)
+    {
+        if (envelope is null)
+            throw new HarFormatException("The file is not a valid HAR archive: missing \"log\".");
+        if (!envelope.HasLog)
+            throw new HarFormatException("The file is not a valid HAR archive: missing \"log\".");
+
+        var har = new Har { Log = envelope.Log! };
         Normalize(har);
         return har;
+    }
+
+    private static Stream StripUtf8Bom(Stream stream)
+    {
+        byte[] prefix = new byte[3];
+        int count = 0;
+        while (count < 3)
+        {
+            int n = stream.Read(prefix, count, 3 - count);
+            if (n == 0) break;
+            count += n;
+        }
+        if (count == 3 && prefix[0] == 0xEF && prefix[1] == 0xBB && prefix[2] == 0xBF)
+            return stream;
+        if (stream.CanSeek)
+        {
+            stream.Seek(-count, SeekOrigin.Current);
+            return stream;
+        }
+        return new PrefixReplayStream(prefix, count, stream);
+    }
+
+    private sealed class PrefixReplayStream : Stream
+    {
+        private readonly byte[] _prefix;
+        private readonly int _prefixLen;
+        private readonly Stream _inner;
+        private int _prefixPos;
+
+        public PrefixReplayStream(byte[] prefix, int prefixLen, Stream inner)
+        {
+            _prefix = prefix;
+            _prefixLen = prefixLen;
+            _inner = inner;
+        }
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override int Read(byte[] buffer, int offset, int count) =>
+            Read(buffer.AsSpan(offset, count));
+
+        public override int Read(Span<byte> buffer)
+        {
+            if (_prefixPos < _prefixLen)
+            {
+                int copy = Math.Min(buffer.Length, _prefixLen - _prefixPos);
+                _prefix.AsSpan(_prefixPos, copy).CopyTo(buffer);
+                _prefixPos += copy;
+                return copy;
+            }
+            return _inner.Read(buffer);
+        }
     }
 
     /// <summary>JSON nulls where the format has lists or objects ("entries": null, "headers": null,
