@@ -1344,7 +1344,11 @@ Accepts the [certificate](#certificate-options) block and the gRPC transport sub
 | `--max-messages <n>` | unlimited | Stop a server-streaming or bidirectional call after *n* messages |
 | `--timeout <seconds>` | `100` | Call timeout |
 | `--protoset <file>` | reflection | Read service definitions from a **compiled descriptor set** instead of asking the server. This is how you call a service with reflection disabled — which is most production services. Build one with `protoc --descriptor_set_out` |
-| `--grpc-web` | off | Speak **gRPC-Web** (`application/grpc-web`) instead of native gRPC, for a service behind a browser-facing gateway — Envoy's grpc_web filter, grpcwebproxy, ASP.NET Core's `UseGrpcWeb`, or a Connect server (which speaks gRPC-Web too). It runs over HTTP/1.1, so it also passes proxies and load balancers that only carry HTTP/1.1. Unary and server-streaming methods only (gRPC-Web cannot stream requests, and a client-streaming or bidirectional call is refused before anything is sent), and it needs `--protoset`, because server reflection is itself a bidirectional stream |
+| `--proto <file\|dir>` | none | Parse raw `.proto` source file(s) or a directory directly without needing `protoc` (repeatable). Auto-resolves standard Google Well-Known Types; `grpc list --proto` needs no address |
+| `--proto-path <dir>` | none | Additional import search root for `--proto` imports (repeatable) |
+| `--wire` | off | Schemaless raw protobuf wire mode (no reflection, `--protoset`, or `--proto` needed): sends raw hex/base64 `-d` or binary `--data-file` bytes and decodes responses from wire format |
+| `--server-streaming` | off | With `--wire`, treat the target method as server-streaming |
+| `--grpc-web` | off | Speak **gRPC-Web** (`application/grpc-web`) instead of native gRPC, for a service behind a browser-facing gateway — Envoy's grpc_web filter, grpcwebproxy, ASP.NET Core's `UseGrpcWeb`, or a Connect server (which speaks gRPC-Web too). It runs over HTTP/1.1, so it also passes proxies and load balancers that only carry HTTP/1.1. Unary and server-streaming methods only (gRPC-Web cannot stream requests, and a client-streaming or bidirectional call is refused before anything is sent), and it needs `--protoset`, `--proto`, or `--wire`, because server reflection is itself a bidirectional stream |
 | `--grpc-web-text` | off | The same with base64 framing (`application/grpc-web-text`), for a gateway that only accepts the text form |
 | `--workspace <file>` | live state | Load pins and tokens from a workspace file |
 | `--no-auto-token` | off | Do not attach a captured bearer token for this call |
@@ -1424,6 +1428,7 @@ handshake. The port defaults to 443 (or the STARTTLS protocol's plain port).
 | `--starttls <proto>` | none | Speak the protocol's plain-text opening and upgrade to TLS: `smtp` (25), `imap` (143), `pop3` (110), `ftp` (21), `ldap` (389, the StartTLS extended operation) or `postgres` (5432, the SSLRequest) |
 | `--alpn <a,b>` | none | Offer these application protocols (`h2,http/1.1`, `mqtt`, `x-amzn-mqtt-ca`) and report the one chosen |
 | `--sni <name>` | the host | Send this server name instead |
+| `--ja4` | off | Compute JA3, JA4, and JA4S TLS fingerprints, probe Post-Quantum `X25519MLKEM768` (`0x11ec`), and report corroborated middlebox indicators |
 | `--timeout <seconds>` | `15` | Give up after this long |
 | `--json` | off | The report as JSON |
 
@@ -1780,6 +1785,7 @@ Accepts the [certificate](#certificate-options) and
 | `--server-cert-out <file.pem>` | none | Save the server's leaf certificate as PEM |
 | `--chain-out <file.pem>` | none | Save the server's full presented certificate chain as PEM |
 | `--check-revocation` | off | Run an online OCSP/CRL revocation check on the server certificate during the TLS stage |
+| `--ja4` | off | Include JA3, JA4, and JA4S TLS fingerprints, Post-Quantum `X25519MLKEM768` probe, and middlebox inspection heuristics in the `tls` stage |
 
 **What it reports that an ordinary request cannot:**
 
@@ -2044,6 +2050,7 @@ Audits an API endpoint for TLS/mTLS enforcement, legacy TLS 1.0/1.1 acceptance, 
 | `--swap-cert <sel>` | none | Replay with a second client certificate to detect BOLA/IDOR |
 | `--cert-warn-days <n>` | `30` | Flag server certificates expiring within N days |
 | `--no-legacy-tls-probe` | off | Skip active TLS 1.0/1.1 downgrade probe |
+| `--probe-pq` | off | Actively probe TLS 1.3 Post-Quantum `X25519MLKEM768` (`0x11ec`) key-exchange support |
 | `--sarif <file>` | none | Write SARIF 2.1.0 report for GitHub Code Scanning / Azure DevOps |
 | `--fail-on <severity>` | none | Exit non-zero if any finding is at or above `info`, `low`, `medium`, `high`, or `critical` |
 | `--json` | off | Print machine-readable JSON report |

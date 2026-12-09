@@ -22,6 +22,7 @@ public static class GrpcCommand
     public const string Help = """
         Usage: certapi grpc list <address> [options]
                certapi grpc list --protoset <file> [options]
+               certapi grpc list --proto <file|dir> [options]
                certapi grpc call <address> <Service/Method> [options]
 
         Calls a gRPC service (HTTP/2) that requires a client certificate, using the same Windows-
@@ -69,13 +70,22 @@ public static class GrpcCommand
                                     server reflection when both are available. grpc list --protoset
                                     needs no address and opens no connection at all; an address
                                     given there is ignored.
+          --proto <file|dir>      Parse raw .proto source file(s) or a directory directly without
+                                    needing protoc (repeatable). Built-in Google Well-Known Types
+                                    are resolved automatically; grpc list --proto needs no address.
+          --proto-path <dir>      Additional import search root for --proto imports (repeatable)
+          --wire                  Schemaless raw protobuf wire mode (no reflection, --protoset, or
+                                    --proto needed): sends raw hex/base64/-d bytes or --data-file
+                                    binary directly and decodes responses from wire format.
+          --server-streaming      With --wire, treat the target method as server-streaming
 
         gRPC-Web (for a server or gateway behind a browser-facing proxy — Envoy, grpcwebproxy,
         ASP.NET Core UseGrpcWeb, or a Connect server, which speaks gRPC-Web too):
           --grpc-web               Speak gRPC-Web (application/grpc-web) instead of native gRPC. It
                                     works over HTTP/1.1, so it passes proxies that only carry
                                     HTTP/1.1. Unary and server-streaming methods only; needs
-                                    --protoset, because reflection is a bidirectional stream.
+                                    --protoset, --proto, or --wire, because reflection is a
+                                    bidirectional stream.
           --grpc-web-text          The same, with base64 framing (application/grpc-web-text)
 
         TLS / certificates:
@@ -168,18 +178,29 @@ public static class GrpcCommand
         bool json = args.Flag("--json");
         bool quiet = args.Flag("-q", "--quiet");
         string? protoset = args.Value("--protoset");
+        var protoFiles = args.Values("--proto");
+        var protoPaths = args.Values("--proto-path");
+        bool wireMode = args.Flag("--wire");
+        bool wireServerStreaming = args.Flag("--server-streaming");
         bool grpcWeb = args.Flag("--grpc-web");
         bool grpcWebText = args.Flag("--grpc-web-text");
         var cert = CliCert.Resolve(args, store, services, stderr);
 
         if (dataValues.Count > 0 && dataFile is not null)
             throw new CliUsageException("-d/--data and --data-file are mutually exclusive.");
+        if (protoset is not null && protoFiles.Count > 0)
+            throw new CliUsageException("--protoset and --proto are mutually exclusive.");
+        if (protoPaths.Count > 0 && protoFiles.Count == 0)
+            throw new CliUsageException("--proto-path only applies together with --proto.");
+        if (wireMode && (protoset is not null || protoFiles.Count > 0))
+            throw new CliUsageException("--wire cannot be combined with --protoset or --proto.");
+        if (wireServerStreaming && !wireMode)
+            throw new CliUsageException("--server-streaming only applies together with --wire.");
         if (grpcWeb && grpcWebText)
             throw new CliUsageException("--grpc-web and --grpc-web-text are mutually exclusive (pick the binary or the base64 wire format).");
-        if ((grpcWeb || grpcWebText) && protoset is null)
+        if ((grpcWeb || grpcWebText) && protoset is null && protoFiles.Count == 0 && !wireMode)
             throw new CliUsageException(
-                "gRPC-Web needs --protoset: server reflection is a bidirectional stream, which gRPC-Web cannot carry. " +
-                "Compile the service's .proto files with protoc --descriptor_set_out=<file> --include_imports.");
+                "gRPC-Web needs --protoset, --proto, or --wire: server reflection is a bidirectional stream, which gRPC-Web cannot carry.");
 
         if (proxyFlag is not null && noProxyFlag)
             throw new CliUsageException("--proxy and --no-proxy are mutually exclusive.");
@@ -228,7 +249,7 @@ public static class GrpcCommand
             // Ruling 3: listing what a descriptor set declares needs no server at all, so the
             // address is optional in this one combination — and when one is supplied anyway it is
             // simply ignored, because there is nothing to ask it.
-            case "list" when positionals.Count == 1 && protoset is not null:
+            case "list" when positionals.Count == 1 && (protoset is not null || protoFiles.Count > 0):
                 break;
             case "call" when positionals.Count == 3:
                 addressRaw = positionals[1];
@@ -238,16 +259,18 @@ public static class GrpcCommand
                 throw new CliUsageException(Help);
         }
 
-        // A descriptor-set listing must not open a socket at all (ruling 3), so this returns before
-        // the address is even parsed and before any channel exists — an address supplied alongside
-        // --protoset (see the case above) is accepted and ignored rather than dialed. This is also
-        // why an unreachable or malformed address is not an error in this one combination: it is
-        // never looked at.
-        if (sub == "list" && protoset is not null)
+        if (sub == "list" && wireMode)
+            throw new CliUsageException("--wire only applies to 'certapi grpc call'.");
+
+        // A descriptor-set or .proto listing must not open a socket at all, so this returns before
+        // the address is even parsed and before any channel exists.
+        if (sub == "list" && (protoset is not null || protoFiles.Count > 0))
         {
-            services.Log.Debug($"grpc list from descriptor set {protoset}");
+            services.Log.Debug(protoset is not null
+                ? $"grpc list from descriptor set {protoset}"
+                : $"grpc list from .proto source {string.Join(", ", protoFiles)}");
             var loadStopwatch = Stopwatch.StartNew();
-            var set = LoadDescriptorSet(protoset);
+            var set = protoset is not null ? LoadDescriptorSet(protoset) : LoadProtoFiles(protoFiles, protoPaths);
             loadStopwatch.Stop();
             return RunList(set.Services, loadStopwatch.Elapsed, stdout, stderr, json, quiet);
         }
@@ -277,11 +300,20 @@ public static class GrpcCommand
         // user must see before any connection is even attempted. What this content means (the whole
         // request, or one message among several) depends on the discovered method's kind, resolved
         // later in RunCallAsync once methodInfo is known.
-        string? dataFileContent = dataFile is null ? null : GrpcText(BodyFile.Read(dataFile, "--data-file"), dataFile);
-        // -d @file reads one message from a file, as -d does on send.
-        for (int i = 0; i < dataValues.Count; i++)
-            if (dataValues[i] is { Length: > 1 } v && v[0] == '@')
-                dataValues[i] = GrpcText(BodyFile.Read(v[1..], "-d " + v), v[1..]);
+        byte[]? rawWireDataFile = null;
+        if (wireMode && dataFile is not null)
+        {
+            if (!File.Exists(dataFile)) throw new CliDataException($"Body file not found: {dataFile} (from --data-file)");
+            rawWireDataFile = File.ReadAllBytes(dataFile);
+        }
+        string? dataFileContent = !wireMode && dataFile is not null ? GrpcText(BodyFile.Read(dataFile, "--data-file"), dataFile) : null;
+        if (!wireMode)
+        {
+            // -d @file reads one message from a file, as -d does on send.
+            for (int i = 0; i < dataValues.Count; i++)
+                if (dataValues[i] is { Length: > 1 } v && v[0] == '@')
+                    dataValues[i] = GrpcText(BodyFile.Read(v[1..], "-d " + v), v[1..]);
+        }
 
         // ---- workspace, per-site trust, and the automatic session token (mirrors SendCommand) ----
         var state = LoadWorkspaceOrEmpty(workspace, services, stderr);
@@ -341,8 +373,16 @@ public static class GrpcCommand
             // came from: caller.DiscoverAsync already returns the descriptor set's services without
             // a reflection round trip when one was supplied (ruling 2), so RunList/RunCallAsync below
             // never need to know whether --protoset was given at all — that is why this slice is small.
-            var descriptorSet = protoset is null ? null : LoadDescriptorSet(protoset);
+            var descriptorSet = protoset is not null
+                ? LoadDescriptorSet(protoset)
+                : protoFiles.Count > 0 ? LoadProtoFiles(protoFiles, protoPaths) : null;
             await using var caller = new GrpcCaller(address, cert, transport, trustCert, descriptorSet);
+
+            if (wireMode)
+            {
+                return await RunWireCallAsync(caller, serviceMethodRaw!, dataValues, rawWireDataFile, wireServerStreaming,
+                    metadata, maxMessages, stdout, stderr, json, quiet, cts.Token);
+            }
 
             IReadOnlyList<GrpcServiceInfo> discovered;
             var discoverStopwatch = Stopwatch.StartNew();
@@ -371,7 +411,9 @@ public static class GrpcCommand
             // Ruling 2 wording: with --protoset, no server advertised anything — the descriptor set
             // declared it — so "not found" messages must say so rather than implying a server was
             // asked and answered.
-            string sourceLabel = protoset is null ? "the server advertises" : "the descriptor set declares";
+            string sourceLabel = protoset is not null
+                ? "the descriptor set declares"
+                : protoFiles.Count > 0 ? "the .proto source declares" : "the server advertises";
 
             try
             {
@@ -400,6 +442,107 @@ public static class GrpcCommand
     {
         try { return GrpcDescriptorSet.Load(path); }
         catch (GrpcDescriptorSetException ex) { throw new CliDataException(ex.Message); }
+    }
+
+    private static GrpcDescriptorSet LoadProtoFiles(IReadOnlyList<string> protoFiles, IReadOnlyList<string> includeDirs)
+    {
+        try { return GrpcDescriptorSet.LoadProtoFiles(protoFiles, includeDirs); }
+        catch (GrpcDescriptorSetException ex) { throw new CliDataException(ex.Message); }
+    }
+
+    private static async Task<int> RunWireCallAsync(
+        GrpcCaller caller, string serviceMethodRaw, IReadOnlyList<string> dataValues, byte[]? dataFileBytes,
+        bool serverStreaming, IReadOnlyList<KeyValuePair<string, string>> metadata, int? maxMessages,
+        TextWriter stdout, TextWriter stderr, bool json, bool quiet, CancellationToken ct)
+    {
+        int slash = serviceMethodRaw.LastIndexOf('/');
+        if (slash <= 0 || slash == serviceMethodRaw.Length - 1)
+            throw new CliUsageException($"'{serviceMethodRaw}' doesn't look like Service/Method — expected e.g. my.pkg.Greeter/SayHello.");
+        if (dataValues.Count > 1)
+            throw new CliUsageException("--wire accepts at most one -d/--data payload.");
+
+        string service = serviceMethodRaw[..slash];
+        string method = serviceMethodRaw[(slash + 1)..];
+        byte[] payload;
+        try
+        {
+            if (dataFileBytes is not null)
+            {
+                payload = dataFileBytes;
+            }
+            else if (dataValues.Count == 1)
+            {
+                string raw = dataValues[0];
+                if (raw.Length > 1 && raw[0] == '@')
+                {
+                    string filePath = raw[1..];
+                    if (!File.Exists(filePath)) throw new CliDataException($"Body file not found: {filePath} (from -d {raw})");
+                    payload = File.ReadAllBytes(filePath);
+                }
+                else
+                {
+                    payload = ProtobufWireDecoder.ParseRawWireInput(raw);
+                }
+            }
+            else
+            {
+                payload = Array.Empty<byte>();
+            }
+        }
+        catch (FormatException ex) { throw new CliDataException(ex.Message); }
+
+        if (serverStreaming)
+        {
+            var sw = Stopwatch.StartNew();
+            int count = 0;
+            try
+            {
+                await foreach (var msgJson in caller.InvokeRawWireStreamingAsync(service, method, payload, metadata, ct))
+                {
+                    stdout.WriteLine(msgJson);
+                    count++;
+                    if (maxMessages is { } max && count >= max) break;
+                }
+            }
+            catch (GrpcStatusException ex)
+            {
+                if (!quiet) stderr.WriteLine($"{ex.StatusName} ({ex.StatusCode}): {ex.StatusDetail}");
+                return ExitCodes.Failure;
+            }
+            if (!quiet) stderr.WriteLine($"OK (0) · {count} message{(count == 1 ? "" : "s")} · wire · {sw.Elapsed.TotalMilliseconds:F0} ms");
+            return ExitCodes.Ok;
+        }
+
+        var result = await caller.InvokeRawWireAsync(service, method, payload, metadata, ct);
+        if (json)
+        {
+            stdout.WriteLine(CliJson.WriteIndented(w =>
+            {
+                w.WriteStartObject();
+                w.WriteNumber("statusCode", result.StatusCode);
+                w.WriteString("statusName", result.StatusName);
+                w.WriteString("statusDetail", result.StatusDetail);
+                w.WriteNumber("elapsedMs", Math.Round(result.Elapsed.TotalMilliseconds, 2));
+                if (result.StatusCode == 0 && !string.IsNullOrEmpty(result.ResponseJson))
+                {
+                    using var doc = JsonDocument.Parse(result.ResponseJson);
+                    w.WritePropertyName("response");
+                    doc.RootElement.WriteTo(w);
+                }
+                w.WriteEndObject();
+            }));
+        }
+        else if (result.StatusCode == 0)
+        {
+            stdout.WriteLine(result.ResponseJson);
+        }
+        if (!quiet)
+        {
+            stderr.WriteLine(result.StatusCode == 0
+                ? $"OK (0) · wire · {result.Elapsed.TotalMilliseconds:F0} ms"
+                : $"{result.StatusName} ({result.StatusCode}): {result.StatusDetail}");
+        }
+        return result.StatusCode == 0 ? ExitCodes.Ok : ExitCodes.Failure;
     }
 
     /// <summary>Prints the discovered services/methods (plain or --json) to stdout, and the

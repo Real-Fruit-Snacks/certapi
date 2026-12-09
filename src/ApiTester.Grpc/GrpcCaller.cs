@@ -92,6 +92,68 @@ public sealed class GrpcCaller : IAsyncDisposable
         return services;
     }
 
+    /// <summary>Makes a schemaless unary gRPC call using raw protobuf wire bytes and decodes the
+    /// response with <see cref="ProtobufWireDecoder"/> (no reflection, protoset, or .proto needed).</summary>
+    public async Task<GrpcCallResult> InvokeRawWireAsync(
+        string service, string method, byte[] requestBytes,
+        IReadOnlyList<KeyValuePair<string, string>> metadata, CancellationToken ct)
+    {
+        var callMetadata = BuildMetadata(metadata);
+        var grpcMethod = new Method<byte[], byte[]>(MethodType.Unary, service, method, ByteMarshaller, ByteMarshaller);
+        var stopwatch = Stopwatch.StartNew();
+        using var call = _channel.CreateCallInvoker().AsyncUnaryCall(
+            grpcMethod, host: null, new CallOptions(callMetadata, cancellationToken: ct), requestBytes);
+        try
+        {
+            byte[] responseBytes = await call.ResponseAsync;
+            var elapsed = stopwatch.Elapsed;
+            string responseJson = ProtobufWireDecoder.DecodeMessageToJson(responseBytes, indented: true);
+            return new GrpcCallResult(0, "OK", "", responseJson, GrpcFailure.ToPairs(call.GetTrailers()), elapsed);
+        }
+        catch (RpcException ex) when (ex.StatusCode == StatusCode.Cancelled && ct.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(ct);
+        }
+        catch (RpcException ex)
+        {
+            var elapsed = stopwatch.Elapsed;
+            var failure = GrpcFailure.FromRpcException(ex);
+            return new GrpcCallResult(failure.StatusCode, failure.StatusName, failure.StatusDetail, "",
+                GrpcFailure.ToPairs(ex.Trailers), elapsed);
+        }
+    }
+
+    /// <summary>Makes a schemaless server-streaming gRPC call using raw protobuf wire bytes and
+    /// decodes each received frame with <see cref="ProtobufWireDecoder"/>.</summary>
+    public async IAsyncEnumerable<string> InvokeRawWireStreamingAsync(
+        string service, string method, byte[] requestBytes,
+        IReadOnlyList<KeyValuePair<string, string>> metadata,
+        [EnumeratorCancellation] CancellationToken ct)
+    {
+        var callMetadata = BuildMetadata(metadata);
+        var grpcMethod = new Method<byte[], byte[]>(MethodType.ServerStreaming, service, method, ByteMarshaller, ByteMarshaller);
+        using var call = _channel.CreateCallInvoker().AsyncServerStreamingCall(
+            grpcMethod, host: null, new CallOptions(callMetadata, cancellationToken: ct), requestBytes);
+        while (true)
+        {
+            bool hasNext;
+            try
+            {
+                hasNext = await call.ResponseStream.MoveNext(ct);
+            }
+            catch (RpcException ex) when (ex.StatusCode == StatusCode.Cancelled && ct.IsCancellationRequested)
+            {
+                throw new OperationCanceledException(ct);
+            }
+            catch (RpcException ex)
+            {
+                throw GrpcFailure.FromRpcException(ex);
+            }
+            if (!hasNext) break;
+            yield return ProtobufWireDecoder.DecodeMessageToJson(call.ResponseStream.Current, indented: false);
+        }
+    }
+
     /// <summary>Makes one unary call. Request JSON that does not match the discovered input type
     /// throws <see cref="GrpcJsonException"/> naming the offending field. A metadata key ending in
     /// "-bin" needs a binary value, which a string pair cannot supply, so that throws

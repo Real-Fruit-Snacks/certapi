@@ -41,7 +41,9 @@ public sealed record MitmExchange(
     string? MatchedCaHint,
     IReadOnlyList<KeyValuePair<string, string>> RequestHeaders,
     IReadOnlyList<KeyValuePair<string, string>> ResponseHeaders,
-    string? ResponseBodyPreview);
+    string? ResponseBodyPreview,
+    string? DecodedRequestProtobuf = null,
+    string? DecodedResponseProtobuf = null);
 
 /// <summary>Transparent explicit HTTP/HTTPS CONNECT mTLS interceptor with dynamic per-host leaf
 /// certificate minting (full intermediate chain sent in <c>--ca-dir</c> mode), live TLS
@@ -896,6 +898,14 @@ public sealed class MitmProxy : IAsyncDisposable
             string fullUrl = $"{scheme}://{authority}{pathAndQuery}";
             string safeUrl = MarkdownSecrets.RedactUrl(fullUrl, _options.IncludeSecrets);
             string? bodyPreview = DecodePreview(respBody, contentType, contentEncoding, _options.MaxBodyCaptureBytes, _options.IncludeSecrets);
+            string? reqContentType = reqHeaders.FirstOrDefault(h => h.Key.Equals("Content-Type", StringComparison.OrdinalIgnoreCase)).Value;
+            string? decodedReqProto = ProtobufWireDecoder.TryDecodeHttpPayload(reqContentType, reqBodyMs.ToArray(), out var rProto)
+                ? MarkdownSecrets.RedactBody(rProto!, "application/json", _options.IncludeSecrets)
+                : null;
+            string? decodedRespProto = ProtobufWireDecoder.TryDecodeHttpPayload(contentType, respBody, out var pProto)
+                ? MarkdownSecrets.RedactBody(pProto!, "application/json", _options.IncludeSecrets)
+                : null;
+            if (bodyPreview is null && decodedRespProto is not null) bodyPreview = decodedRespProto;
 
             var exchange = new MitmExchange(
                 DateTime.UtcNow,
@@ -910,7 +920,9 @@ public sealed class MitmProxy : IAsyncDisposable
                 matchedCaHint,
                 RedactHeaders(reqHeaders, _options.IncludeSecrets),
                 RedactHeaders(respHeaders, _options.IncludeSecrets),
-                bodyPreview);
+                bodyPreview,
+                decodedReqProto,
+                decodedRespProto);
 
             while (_exchanges.Count >= MaxCapturedExchanges) _exchanges.TryDequeue(out _);
             _exchanges.Enqueue(exchange);

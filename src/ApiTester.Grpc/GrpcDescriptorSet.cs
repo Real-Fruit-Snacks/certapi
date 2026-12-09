@@ -112,6 +112,25 @@ public sealed partial class GrpcDescriptorSet
         return new GrpcDescriptorSet(path, pool, pool.DescribeServices());
     }
 
+    /// <summary>Compiles one or more raw <c>.proto</c> source files or directories directly into
+    /// a <see cref="GrpcDescriptorSet"/> without needing <c>protoc</c>. Imports resolve across
+    /// <paramref name="includeDirs"/>, each file's directory, and built-in Google Well-Known Types.</summary>
+    public static GrpcDescriptorSet LoadProtoFiles(IReadOnlyList<string> protoPaths, IReadOnlyList<string>? includeDirs = null)
+    {
+        var files = ProtoSourceCompiler.CompileFiles(protoPaths, includeDirs ?? Array.Empty<string>());
+        string label = string.Join(", ", protoPaths);
+        var pool = DescriptorPool.FromDescriptorSet(files, label);
+        return new GrpcDescriptorSet(label, pool, pool.DescribeServices());
+    }
+
+    /// <summary>Compiles an in-memory <c>.proto</c> source string into a <see cref="GrpcDescriptorSet"/>.</summary>
+    public static GrpcDescriptorSet LoadProtoSource(string protoText, string fileName = "inline.proto")
+    {
+        var files = ProtoSourceCompiler.CompileSource(protoText, fileName);
+        var pool = DescriptorPool.FromDescriptorSet(files, fileName);
+        return new GrpcDescriptorSet(fileName, pool, pool.DescribeServices());
+    }
+
     /// <summary>A cheap, deliberately conservative check for the mistake of passing the `.proto`
     /// source instead of the compiled descriptor set. Only ever consulted on a path that has
     /// ALREADY failed to be a usable descriptor set, so a false positive cannot mislead a user
