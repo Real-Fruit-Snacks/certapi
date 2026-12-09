@@ -194,7 +194,7 @@ public static class BenchCommand
         int pipeline = ParsePositive(pipelineRaw, 1, "--pipeline", "pipelined requests");
         if (pipeline > Bench.MaxPipelineDepth)
             throw new CliUsageException($"--pipeline must be between 1 and {Bench.MaxPipelineDepth} (got '{pipelineRaw}').");
-        bool explicitPipeline = pipeline > 1;
+        bool explicitPipeline = pipelineRaw is not null;
         if (explicitPipeline)
         {
             if (streamsRaw is not null)
@@ -376,6 +376,10 @@ public static class BenchCommand
             throw new CliUsageException("--pipeline only applies to HTTP/1.1 (cannot be combined with --http2 or --http3).");
         if (explicitPipeline && request.Method != HttpMethod.Get && request.Method != HttpMethod.Head && request.Method != HttpMethod.Options)
             throw new CliUsageException($"--pipeline only supports idempotent GET, HEAD, or OPTIONS requests (got {request.Method}).");
+        if (explicitPipeline && (request.Body is not null || request.BodyBytes is not null))
+            throw new CliUsageException("--pipeline cannot be combined with a request body (-d/--data).");
+        if (pipeline > 1 && request.Headers.Any(h => h.Key.Equals("Connection", StringComparison.OrdinalIgnoreCase) && h.Value.Contains("close", StringComparison.OrdinalIgnoreCase)))
+            throw new CliUsageException("--pipeline > 1 cannot be combined with 'Connection: close'.");
         // A retry hides the very failure rate a bench exists to measure, so it is off here even when the
         // saved request or a --retry flag asked for it. --bench-retries says "I know, measure it anyway".
         if (!benchRetries) transport = transport with { Retries = 0 };
@@ -431,9 +435,10 @@ public static class BenchCommand
         services.Log.Debug($"bench {request.Method} {MarkdownSecrets.RedactUrl(request.Url)}"
             + (savedPath is null ? "" : $" ({savedPath})"));
         string streamsPlan = streams > 1 ? $" · streams {streams}/conn" : "";
+        string pipelinePlan = pipeline > 1 ? $" · pipeline {pipeline}" : "";
         services.Log.Debug(duration is { } d
-            ? $"plan: {d.TotalSeconds:0.##} s · concurrency {concurrency}{streamsPlan}"
-            : $"plan: {count} requests · concurrency {concurrency}{streamsPlan}");
+            ? $"plan: {d.TotalSeconds:0.##} s · concurrency {concurrency}{streamsPlan}{pipelinePlan}"
+            : $"plan: {count} requests · concurrency {concurrency}{streamsPlan}{pipelinePlan}");
         services.Log.Debug($"retries: {(benchRetries ? $"on ({transport.Retries})" : "off (bench)")}"
             + (warmUp is { } w ? $" · warm-up {w.TotalSeconds:0.##} s" : ""));
         services.Log.Debug(cert is null ? "certificate: none" : $"certificate: {cert.Subject} ({cert.Thumbprint})");
@@ -555,6 +560,7 @@ public static class BenchCommand
             ? $"{d.TotalSeconds:0.##} s · concurrency {options.Concurrency}"
             : $"{options.Count} requests · concurrency {options.Concurrency}";
         if (options.StreamsPerConnection > 1) plan += $" · streams {options.StreamsPerConnection}/conn";
+        if (options.PipelineDepth > 1) plan += $" · pipeline {options.PipelineDepth}";
         if (options.WarmUp is { } w) plan += $" · warm-up {w.TotalSeconds:0.##} s (discarded)";
         stdout.WriteLine($"  plan       {plan}");
         stdout.WriteLine($"  requests   {result.Sent} sent · {result.Succeeded} succeeded · {result.Failed} failed");

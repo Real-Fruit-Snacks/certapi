@@ -120,6 +120,9 @@ public class MoonshotPhaseElevenTests
     [InlineData("--pipeline", "4", "--bench-retries")]
     [InlineData("--pipeline", "4", "-X", "POST")]
     [InlineData("--pipeline", "4", "--proxy", "http://127.0.0.1:9")]
+    [InlineData("--pipeline", "1", "--http2")]
+    [InlineData("--pipeline", "4", "-H", "Connection: close")]
+    [InlineData("--pipeline", "4", "-X", "GET", "-d", "body")]
     public void Bench_pipeline_rejects_incompatible_flags_with_exit_2(params string[] extraFlags)
     {
         var args = new List<string> { "bench", "http://127.0.0.1:9/ok", "-n", "10", "-c", "1" };
@@ -131,6 +134,8 @@ public class MoonshotPhaseElevenTests
     [Theory]
     [InlineData("--fast", "--no-keep-alive")]
     [InlineData("--fast", "--cors")]
+    [InlineData("--fast", "--routes", "routes.json")]
+    [InlineData("--fast", "--har", "session.har")]
     public void Mock_fast_rejects_incompatible_flags_with_exit_2(params string[] extraFlags)
     {
         var args = new List<string> { "mock", "--port", "0" };
@@ -256,5 +261,85 @@ public class MoonshotPhaseElevenTests
         Assert.Equal(200, result.Sent);
         Assert.Equal(200, result.Succeeded);
         Assert.Equal(0, result.Failed);
+    }
+
+    [Fact]
+    public async Task Mock_fast_rejects_whitespace_header_names_and_bare_lf_preventing_smuggling()
+    {
+        await using var mock = MockServer.Start(0, MockTlsMode.Http, fastMode: true);
+        using var tcp = new TcpClient();
+        await tcp.ConnectAsync(IPAddress.Loopback, mock.Port);
+        tcp.NoDelay = true;
+        using var stream = tcp.GetStream();
+
+        // Smuggling attempt: whitespace before colon in Content-Length; body looks like a second GET /ping!
+        string smuggled = "GET /ping HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+        string wire =
+            $"GET /ok HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length : {smuggled.Length}\r\nConnection: close\r\n\r\n{smuggled}";
+        await stream.WriteAsync(Encoding.ASCII.GetBytes(wire));
+        await stream.FlushAsync();
+
+        using var ms = new MemoryStream();
+        var buf = new byte[4096];
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (true)
+        {
+            int n = await stream.ReadAsync(buf, cts.Token);
+            if (n == 0) break;
+            ms.Write(buf, 0, n);
+        }
+
+        string all = Encoding.UTF8.GetString(ms.ToArray());
+        // Must have fallen back to ReadRequestAsync (which consumes the body) and returned ONLY ONE response, never "pong"!
+        Assert.DoesNotContain("pong", all);
+        Assert.Equal(1, all.Split("HTTP/1.1 200 OK").Length - 1);
+    }
+
+    [Fact]
+    public async Task Mock_fast_preserves_text_plain_ok_on_connection_close_and_after_keep_alive_fallback()
+    {
+        await using var mock = MockServer.Start(0, MockTlsMode.Http, fastMode: true);
+        using var tcp = new TcpClient();
+        await tcp.ConnectAsync(IPAddress.Loopback, mock.Port);
+        tcp.NoDelay = true;
+        using var stream = tcp.GetStream();
+
+        // Request 1: non-fast POST /echo (keep-alive); Request 2: GET /ok (Connection: close) on the SAME socket!
+        string wire =
+            "POST /echo HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: text/plain\r\nContent-Length: 4\r\nConnection: keep-alive\r\n\r\nping" +
+            "GET /ok HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+        await stream.WriteAsync(Encoding.ASCII.GetBytes(wire));
+        await stream.FlushAsync();
+
+        using var ms = new MemoryStream();
+        var buf = new byte[4096];
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (true)
+        {
+            int n = await stream.ReadAsync(buf, cts.Token);
+            if (n == 0) break;
+            ms.Write(buf, 0, n);
+        }
+
+        string all = Encoding.UTF8.GetString(ms.ToArray());
+        Assert.Equal(2, all.Split("HTTP/1.1 200 OK").Length - 1);
+        Assert.Contains("Content-Type: text/plain", all);
+        Assert.EndsWith("\r\n\r\nok", all);
+    }
+
+    [Fact]
+    public async Task Bench_pipeline_handles_non_multiple_tail_batches_and_reports_pipeline_in_plan()
+    {
+        await using var mock = MockServer.Start(0, MockTlsMode.Http, fastMode: true);
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+        int exit = CliApp.Run(
+            ["bench", $"{mock.BaseUrl}ok", "-n", "50", "-c", "2", "--pipeline", "16"],
+            stdout, stderr, services: CreateServices());
+
+        Assert.Equal(ExitCodes.Ok, exit);
+        string text = stdout.ToString();
+        Assert.Contains("50 sent · 50 succeeded · 0 failed", text);
+        Assert.Contains("pipeline 16", text);
     }
 }

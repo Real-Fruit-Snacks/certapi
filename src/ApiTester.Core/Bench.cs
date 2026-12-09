@@ -218,7 +218,14 @@ public static class Bench
         var benchRequest = request with { DiscardBody = true };
         bool useRawH2 = options.UseRawEngine && RawHttp2BenchWorker.CanHandle(benchRequest, transport);
         bool useRawH1 = !useRawH2 && options.UseRawEngine && RawHttpBenchWorker.CanHandle(benchRequest, transport);
-        int pipelineDepth = useRawH1 ? Math.Clamp(options.PipelineDepth, 1, RawHttpBenchWorker.MaxPipelineDepth) : 1;
+        bool canPipeline = useRawH1
+            && options.TargetRps is null
+            && benchRequest.Body is null
+            && benchRequest.BodyBytes is null
+            && (benchRequest.Method == System.Net.Http.HttpMethod.Get
+                || benchRequest.Method == System.Net.Http.HttpMethod.Head
+                || benchRequest.Method == System.Net.Http.HttpMethod.Options);
+        int pipelineDepth = canPipeline ? Math.Clamp(options.PipelineDepth, 1, RawHttpBenchWorker.MaxPipelineDepth) : 1;
         int workerTaskCount = useRawH2 ? concurrency * streamsPerConn : concurrency;
 
         async Task<Sample?> SendClientOnceAsync()
@@ -325,11 +332,14 @@ public static class Bench
                             }
 
                             bool okRun = await rawH1.SendBatchAsync(batchSize, batchBuf, ct);
+                            if (batchBuf.Count > 0)
+                            {
+                                foreach (var r in batchBuf)
+                                    bucket.Record(new Sample(r.Ms, r.Status, r.ErrorKind, r.Ok, r.Closed));
+                                int doneBatch = Interlocked.Add(ref completed, batchBuf.Count);
+                                Report(progress, doneBatch, total, clock.Elapsed);
+                            }
                             if (!okRun) return;
-                            foreach (var r in batchBuf)
-                                bucket.Record(new Sample(r.Ms, r.Status, r.ErrorKind, r.Ok, r.Closed));
-                            int doneBatch = Interlocked.Add(ref completed, batchBuf.Count);
-                            Report(progress, doneBatch, total, clock.Elapsed);
                         }
                         return;
                     }
