@@ -624,8 +624,8 @@ public sealed class ApiClient : IDisposable
                 }
                 else if (transport.MaxResponseBytes is long cap)
                 {
+                    (bytes, truncated) = await ReadCappedAsync(response.Content, cap, remainingBudget, cancellationToken);
                     stopwatch.Stop();
-                    (bytes, truncated) = await ReadCappedAsync(response.Content, cap, cancellationToken);
                 }
                 else
                 {
@@ -1295,40 +1295,96 @@ public sealed class ApiClient : IDisposable
         $", more than the {Array.MaxLength / (1024 * 1024 * 1024.0):0.#} GB that can be held in memory.", null);
 
     /// <summary>Reads at most <paramref name="cap"/> bytes of a body and reports whether more was
-    /// there. When a small tail (&lt;= 64 KiB) remains, drains it so the pooled HTTP/1.1/mTLS
-    /// connection can be reused; larger tails are abandoned so huge streams are never buffered.</summary>
+    /// there. When a small tail (&lt;= 64 KiB) remains on a finite non-SSE response, performs a
+    /// short best-effort drain so the pooled HTTP/1.1/mTLS connection can be reused; larger or
+    /// streaming tails are abandoned so huge/open streams are never buffered or stalled.</summary>
     private static async Task<(byte[] Bytes, bool Truncated)> ReadCappedAsync(
-        HttpContent content, long cap, CancellationToken ct)
+        HttpContent content, long cap, TimeSpan remainingBudget, CancellationToken ct)
     {
         const int MaxKeepAliveDrainBytes = 64 * 1024;
-        await using var stream = await content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-        using var buffer = new MemoryStream();
+        const int TailDrainTimeoutMs = 250;
+
+        CancellationTokenSource? timeoutCts = null;
+        CancellationToken effectiveCt = ct;
+        var started = Stopwatch.GetTimestamp();
+        if (remainingBudget != Timeout.InfiniteTimeSpan)
+        {
+            if (remainingBudget <= TimeSpan.Zero)
+                throw new TaskCanceledException("The request timed out.");
+            timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(remainingBudget);
+            effectiveCt = timeoutCts.Token;
+        }
+
         var chunk = System.Buffers.ArrayPool<byte>.Shared.Rent(16 * 1024);
         try
         {
+            await using var stream = await content.ReadAsStreamAsync(effectiveCt).ConfigureAwait(false);
+            using var buffer = new MemoryStream();
             while (buffer.Length <= cap)
             {
                 int toRead = (int)Math.Min(chunk.Length, cap + 1 - buffer.Length);
-                int read = await stream.ReadAsync(chunk.AsMemory(0, toRead), ct).ConfigureAwait(false);
+                int read = await stream.ReadAsync(chunk.AsMemory(0, toRead), effectiveCt).ConfigureAwait(false);
                 if (read == 0) return (buffer.ToArray(), false);
                 buffer.Write(chunk, 0, read);
             }
 
-            // Drain a small remaining tail (<= 64 KiB) so keep-alive pooling survives capped previews.
-            int drained = 0;
-            while (drained < MaxKeepAliveDrainBytes)
+            // Capture the capped preview before the optional keep-alive tail drain.
+            var preview = buffer.GetBuffer().AsSpan(0, (int)cap).ToArray();
+
+            bool skipTailDrain =
+                (content.Headers.ContentLength is long cl && cl - (cap + 1) > MaxKeepAliveDrainBytes) ||
+                string.Equals(content.Headers.ContentType?.MediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase);
+
+            if (!skipTailDrain && !ct.IsCancellationRequested)
             {
-                int toRead = Math.Min(chunk.Length, MaxKeepAliveDrainBytes - drained);
-                int read = await stream.ReadAsync(chunk.AsMemory(0, toRead), ct).ConfigureAwait(false);
-                if (read == 0) break;
-                drained += read;
+                TimeSpan tailBudget = TimeSpan.FromMilliseconds(TailDrainTimeoutMs);
+                if (remainingBudget != Timeout.InfiniteTimeSpan)
+                {
+                    var left = remainingBudget - Stopwatch.GetElapsedTime(started);
+                    if (left <= TimeSpan.Zero) tailBudget = TimeSpan.Zero;
+                    else if (left < tailBudget) tailBudget = left;
+                }
+
+                if (tailBudget > TimeSpan.Zero)
+                {
+                    using var drainCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    drainCts.CancelAfter(tailBudget);
+                    try
+                    {
+                        int drained = 0;
+                        while (drained < MaxKeepAliveDrainBytes)
+                        {
+                            int toRead = Math.Min(chunk.Length, MaxKeepAliveDrainBytes - drained);
+                            int read = await stream.ReadAsync(chunk.AsMemory(0, toRead), drainCts.Token).ConfigureAwait(false);
+                            if (read == 0) break;
+                            drained += read;
+                        }
+                    }
+                    catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                    {
+                        // Best-effort tail drain timed out (e.g. trickling/open stream): abandon keep-alive and return preview.
+                    }
+                    catch (IOException)
+                    {
+                        // Best-effort tail drain reset: abandon keep-alive and return already-captured preview.
+                    }
+                }
             }
 
-            var all = buffer.GetBuffer();
-            return (all.AsSpan(0, (int)cap).ToArray(), true);
+            return (preview, true);
+        }
+        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
+        {
+            throw new TaskCanceledException("The request timed out.", ex);
+        }
+        catch (IOException ex)
+        {
+            throw new HttpRequestException(HttpRequestError.ResponseEnded, "Error while reading response body.", ex);
         }
         finally
         {
+            timeoutCts?.Dispose();
             System.Buffers.ArrayPool<byte>.Shared.Return(chunk);
         }
     }

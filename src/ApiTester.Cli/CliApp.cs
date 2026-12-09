@@ -275,10 +275,8 @@ public static class CliApp
                 // files the operator never chose (a cloned repository), and a profile there could
                 // turn off certificate checks or add a proxy for an agent's traffic.
                 services.Profile = ResolveProfile(g.Config, g.Profile, g.NoConfig, services, log, walkUp: cmd != "mcp");
-                // mcp reads stdin line by line; fuzz with "-w -" and batch without a file (or "-") read stdin.
-                SecondCtrlCQuits = cmd == "mcp"
-                    || (cmd == "fuzz" && g.Remaining.Contains("-"))
-                    || (cmd == "batch" && (g.Remaining.Contains("-") || !g.Remaining.Any(a => !a.StartsWith('-'))));
+                // mcp reads stdin line by line; fuzz with "-w -" reads it to the end; batch sets SecondCtrlCQuits itself when reading stdin.
+                SecondCtrlCQuits = cmd == "mcp" || (cmd == "fuzz" && g.Remaining.Contains("-"));
                 return cmd switch
                 {
                     "mcp"  => Commands.McpCommand.Run(new Args(g.Remaining, cmd), input, stdout, err, services),
@@ -296,7 +294,11 @@ public static class CliApp
             catch (CliDataException ex) { err.WriteLine(ex.Message); return ExitCodes.Data; }
             catch (CliFailureException ex) { err.WriteLine("error: " + ex.Message); return ExitCodes.Failure; }
             catch (Exception ex) { err.WriteLine("error: " + log.Describe(ex)); return ExitCodes.Failure; }
-            finally { services.DisposeOwned(); }
+            finally
+            {
+                SecondCtrlCQuits = false;
+                services.DisposeOwned();
+            }
         }
         return RunNonStreaming(g, stdout, stderr, bodyOut, services);
     }
