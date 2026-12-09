@@ -147,7 +147,8 @@ public static class ConnectionDoctor
         IReadOnlyList<X509Certificate2> storeCertificates,
         TransportOptions options,
         Func<string, Task<string?>>? probe = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        bool includeJa4 = false)
     {
         var stages = new List<DoctorStage>();
         var clock = Stopwatch.StartNew();
@@ -272,7 +273,8 @@ public static class ConnectionDoctor
             if (uri.Scheme == Uri.UriSchemeHttps)
             {
                 start = clock.Elapsed;
-                var ssl = new SslStream(stream, leaveInnerStreamOpen: false);
+                var tlsCapture = includeJa4 ? new TlsWireFingerprint.CapturingStream(stream) : null;
+                var ssl = new SslStream(tlsCapture ?? stream, leaveInnerStreamOpen: false);
                 var detail = new List<string>();
                 acceptableIssuers = Array.Empty<string>();
                 ChainSnapshot? seenChain = null;
@@ -330,6 +332,33 @@ public static class ConnectionDoctor
                         asked: handshakeAskedForCertificate ? true : clientCertificate is not null ? false : null));
 
                     string? note = InterceptionNoteFor(seenChain);
+                    if (tlsCapture is not null)
+                    {
+                        tlsCapture.StopCapturing();
+                        var chainInfos = seenChain is null
+                            ? (presented is null ? null : new List<TlsCertificateInfo> { TlsProbe.Describe(presented) })
+                            : seenChain.Elements.Select((e, idx) => new TlsCertificateInfo(
+                                e.Subject,
+                                idx == 0 && presented is not null ? presented.Issuer : e.Subject,
+                                DateTime.MinValue, DateTime.MaxValue, e.Thumbprint, "", "", 0, Array.Empty<string>())).ToList();
+                        var fp = TlsWireFingerprint.ComputeFromCaptured(
+                            tlsCapture.OutboundBytes, tlsCapture.InboundBytes, chainInfos, seenErrors == SslPolicyErrors.None,
+                            seenErrors == SslPolicyErrors.None ? null : seenErrors.ToString());
+                        if (fp is not null)
+                        {
+                            if (fp.Ja3 is not null) detail.Add($"ja3: {fp.Ja3}");
+                            if (fp.Ja4 is not null) detail.Add($"ja4: {fp.Ja4}");
+                            if (fp.Ja4S is not null) detail.Add($"ja4s: {fp.Ja4S}");
+                            if (fp.MiddleboxSuspected)
+                                detail.Add($"middlebox: suspected ({fp.MiddleboxConfidence}) — {string.Join("; ", fp.MiddleboxReasons)}");
+                        }
+                        if (proxyUri is null)
+                        {
+                            var pq = await TlsWireFingerprint.ProbePostQuantumAsync(
+                                uri.Host, uri.Port, uri.Host, options, TimeSpan.FromSeconds(5), ct).ConfigureAwait(false);
+                            detail.Add($"post-quantum (X25519MLKEM768): {(pq.Supported ? "supported" : "not negotiated")} — {pq.Detail}");
+                        }
+                    }
                     seenChainNotTimeValid = seenChain?.NotTimeValid == true;
                     string summary = seenErrors == SslPolicyErrors.None
                         ? $"handshake succeeded ({ssl.SslProtocol})"

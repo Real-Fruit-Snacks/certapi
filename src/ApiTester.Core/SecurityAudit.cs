@@ -34,7 +34,8 @@ public sealed record SecurityAuditOptions(
     string? SwapBearerToken = null,
     X509Certificate2? SwapClientCert = null,
     int CertExpiryWarnDays = 30,
-    bool ProbeLegacyTls = true);
+    bool ProbeLegacyTls = true,
+    bool ProbePostQuantum = false);
 
 public sealed record SecurityAuditReport(
     string TargetUrl,
@@ -158,6 +159,33 @@ public static class SecurityAudit
                         AuditSeverity.High,
                         $"Server at {uri.Authority} completed a TLS 1.0 or TLS 1.1 handshake.",
                         "Disable TLS 1.0 and TLS 1.1; enforce TLS 1.2+ (prefer TLS 1.3).",
+                        safeUrl));
+                }
+            }
+
+            if (uri is not null && transport.Proxy != ProxyMode.Explicit)
+            {
+                var tlsProbe = await TlsProbe.ProbeAsync(
+                    uri.Host, uri.Port, StartTls.None, uri.Host, clientCert, Array.Empty<string>(),
+                    transport, TimeSpan.FromSeconds(10), ct, probePostQuantum: options.ProbePostQuantum).ConfigureAwait(false);
+                if (tlsProbe.Fingerprint is { MiddleboxSuspected: true } fp)
+                {
+                    findings.Add(new AuditFinding(
+                        "CERTAPI-TLS-006",
+                        "Possible TLS-intercepting middlebox detected",
+                        AuditSeverity.Medium,
+                        $"Corroborated inspection indicators ({fp.MiddleboxConfidence} confidence; JA4S={fp.Ja4S ?? "n/a"}): {string.Join("; ", fp.MiddleboxReasons)}",
+                        "Verify whether an enterprise TLS proxy is terminating TLS in front of this endpoint; mTLS requires TLS passthrough.",
+                        safeUrl));
+                }
+                if (options.ProbePostQuantum && tlsProbe.PostQuantum is { Probed: true, Supported: false } pq)
+                {
+                    findings.Add(new AuditFinding(
+                        "CERTAPI-TLS-005",
+                        "Post-quantum key exchange (X25519MLKEM768) not negotiated",
+                        AuditSeverity.Info,
+                        pq.Detail ?? "Server did not select X25519MLKEM768 (0x11ec).",
+                        "Enable TLS 1.3 X25519MLKEM768 hybrid post-quantum key exchange on your TLS terminator when supported.",
                         safeUrl));
                 }
             }

@@ -35,6 +35,8 @@ public sealed record TlsProbeResult
     public string? TrustProblem { get; init; }
     public IReadOnlyList<TlsCertificateInfo> Chain { get; init; } = Array.Empty<TlsCertificateInfo>();
     public TimeSpan Elapsed { get; init; }
+    public TlsFingerprintInfo? Fingerprint { get; init; }
+    public PostQuantumProbeResult? PostQuantum { get; init; }
 }
 
 public sealed record TlsCertificateInfo(string Subject, string Issuer, DateTime NotBefore, DateTime NotAfter,
@@ -47,7 +49,7 @@ public static class TlsProbe
 {
     public static async Task<TlsProbeResult> ProbeAsync(string host, int port, StartTls startTls, string? sni,
         X509Certificate2? clientCertificate, IReadOnlyList<string> alpn, TransportOptions transport, TimeSpan timeout,
-        CancellationToken ct = default)
+        CancellationToken ct = default, bool probePostQuantum = false)
     {
         var clock = System.Diagnostics.Stopwatch.StartNew();
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -117,10 +119,17 @@ public static class TlsProbe
         };
         TlsPolicy.Apply(options, transport with { Sni = null });
 
-        var ssl = new SslStream(network, leaveInnerStreamOpen: false);
+        var capture = new TlsWireFingerprint.CapturingStream(network);
+        var ssl = new SslStream(capture, leaveInnerStreamOpen: false);
         try
         {
             await ssl.AuthenticateAsClientAsync(options, limit.Token);
+            capture.StopCapturing();
+            var fingerprint = TlsWireFingerprint.ComputeFromCaptured(
+                capture.OutboundBytes, capture.InboundBytes, chain, trusted, trustProblem, alpn);
+            PostQuantumProbeResult? pqResult = probePostQuantum && startTls == StartTls.None
+                ? await TlsWireFingerprint.ProbePostQuantumAsync(host, port, sni, transport, TimeSpan.FromSeconds(Math.Min(10, Math.Max(3, timeout.TotalSeconds))), limit.Token)
+                : null;
             // One short read after the handshake, for two things only the server's next move shows:
             //  - a TLS 1.3 server may ask for a certificate after its Finished (post-handshake), and
             //    the read nudges that request through;
@@ -157,17 +166,23 @@ public static class TlsProbe
                 AcceptableIssuers = issuers.Distinct().ToList(),
                 ClientCertificateSent = ssl.LocalCertificate is { } sent ? sent.Subject : null,
                 RefusedAfterHandshake = refused,
-                ServerTrusted = trusted, TrustProblem = trustProblem, Chain = chain
+                ServerTrusted = trusted, TrustProblem = trustProblem, Chain = chain,
+                Fingerprint = fingerprint,
+                PostQuantum = pqResult
             };
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
+            capture.StopCapturing();
+            var fingerprint = TlsWireFingerprint.ComputeFromCaptured(
+                capture.OutboundBytes, capture.InboundBytes, chain, trusted, trustProblem, alpn);
             return new TlsProbeResult
             {
                 Host = host, Port = port, RemoteAddress = remote, Connected = true, Elapsed = clock.Elapsed,
                 Error = "TLS handshake failed: " + (ex.InnerException?.Message is { } inner ? $"{ex.Message} ({inner})" : ex.Message),
                 ClientCertificateRequested = requested, AcceptableIssuers = issuers.Distinct().ToList(),
-                ServerTrusted = trusted, TrustProblem = trustProblem, Chain = chain
+                ServerTrusted = trusted, TrustProblem = trustProblem, Chain = chain,
+                Fingerprint = fingerprint
             };
         }
         finally { await ssl.DisposeAsync(); }

@@ -54,6 +54,8 @@ public static class DoctorCommand
           --server-cert-out <p>   Save the server's leaf certificate to a PEM file
           --chain-out <p>         Save the server's full presented certificate chain to a PEM file
           --check-revocation      Run an online OCSP/CRL revocation check on the server certificate
+          --ja4                   Include JA3/JA4/JA4S TLS fingerprints, Post-Quantum X25519MLKEM768
+                                  probe, and middlebox inspection heuristics in the tls stage
 
         """ + "\n" + TransportFlags.StreamHelp + "\n" + """
 
@@ -82,6 +84,7 @@ public static class DoctorCommand
         string? serverCertOut = args.Value("--server-cert-out");
         string? chainOut = args.Value("--chain-out");
         bool checkRevocation = args.Flag("--check-revocation");
+        bool ja4 = args.Flag("--ja4");
         string? corsOrigin = args.Value("--origin");
         if (corsOrigin is not null) corsOrigin = CorsCommand.NormalizeOrigin(corsOrigin);
         if (mdFile is not null && mdVault is not null)
@@ -109,7 +112,7 @@ public static class DoctorCommand
         catch (Exception ex) { services.Log.Debug("could not enumerate the certificate store: " + ex.Message); }
 
         var report = ConnectionDoctor
-            .RunAsync(url, cert, storeCerts, transport, probe: null, services.Cancel)
+            .RunAsync(url, cert, storeCerts, transport, probe: null, services.Cancel, includeJa4: ja4)
             .GetAwaiter().GetResult();
         if (corsOrigin is not null && report.Ok)
             report = report with { Stages = report.Stages.Append(CorsStage(url, corsOrigin, cert, transport, services)).ToList() };

@@ -23,6 +23,8 @@ public static class TlsCommand
                                   postgres (the port defaults to that protocol's plain port)
           --alpn <a,b>            Offer these application protocols (e.g. h2,http/1.1)
           --sni <name>            Send this server name instead of the host
+          --ja4                   Compute JA3, JA4, and JA4S TLS fingerprints, probe Post-Quantum
+                                  X25519MLKEM768 (0x11ec), and check middlebox indicators
           --timeout <seconds>     Give up after this long (default 15)
           --json                  The result as JSON
 
@@ -49,6 +51,7 @@ public static class TlsCommand
         string? startRaw = args.Value("--starttls");
         string? alpnRaw = args.ListValue("--alpn");
         string? sni = args.Value("--sni");
+        bool ja4 = args.Flag("--ja4");
         string? timeoutRaw = args.Value("--timeout");
         bool json = args.Flag("--json");
         string store = args.Value("--store") ?? services.Profile?.Store ?? "CurrentUser";
@@ -71,11 +74,11 @@ public static class TlsCommand
         var alpn = alpnRaw?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList() ?? new List<string>();
         var transport = overrides.ApplyTo(new TransportOptions());
 
-        var result = TlsProbe.ProbeAsync(host, port, startTls, sni, cert, alpn, transport, TimeSpan.FromSeconds(timeout), services.Cancel)
+        var result = TlsProbe.ProbeAsync(host, port, startTls, sni, cert, alpn, transport, TimeSpan.FromSeconds(timeout), services.Cancel, probePostQuantum: ja4)
             .GetAwaiter().GetResult();
 
         if (json) stdout.WriteLine(JsonSerializer.Serialize(result, CliIndentedJsonContext.Default.TlsProbeResult));
-        else Print(result, cert is not null, stdout);
+        else Print(result, cert is not null, ja4, stdout);
         if (result.Error is not null && !json) stderr.WriteLine("error: " + result.Error);
         // A certificate offered and refused is the failure an mTLS check is run to catch; a server
         // that requires one when none was offered is what the report is for, not a failure.
@@ -98,7 +101,7 @@ public static class TlsCommand
         throw new CliUsageException($"'{raw}' is not a host, host:port or URL.");
     }
 
-    private static void Print(TlsProbeResult r, bool offered, TextWriter o)
+    private static void Print(TlsProbeResult r, bool offered, bool showJa4, TextWriter o)
     {
         o.WriteLine($"{r.Host}:{r.Port}{(r.RemoteAddress is null ? "" : $" ({r.RemoteAddress})")}  {r.Elapsed.TotalMilliseconds:0} ms");
         if (!r.Connected) return;
@@ -107,6 +110,18 @@ public static class TlsCommand
             o.WriteLine($"  protocol   {r.Protocol}");
             o.WriteLine($"  cipher     {r.Cipher}");
             if (r.Alpn is not null) o.WriteLine($"  alpn       {r.Alpn}");
+        }
+        if (showJa4 && r.Fingerprint is { } fp)
+        {
+            if (fp.Ja3 is not null) o.WriteLine($"  ja3        {fp.Ja3}");
+            if (fp.Ja4 is not null) o.WriteLine($"  ja4        {fp.Ja4}");
+            if (fp.Ja4S is not null) o.WriteLine($"  ja4s       {fp.Ja4S}");
+            if (fp.MiddleboxSuspected)
+                o.WriteLine($"  middlebox  SUSPECTED ({fp.MiddleboxConfidence}) — {string.Join("; ", fp.MiddleboxReasons)}");
+        }
+        if (showJa4 && r.PostQuantum is { } pq)
+        {
+            o.WriteLine($"  pq/ml-kem  {(pq.Supported ? "SUPPORTED" : "not negotiated")} — {pq.Detail}");
         }
         o.WriteLine($"  trusted    {(r.ServerTrusted ? "yes" : "NO — " + r.TrustProblem)}");
         for (int i = 0; i < r.Chain.Count; i++)

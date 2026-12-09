@@ -30,6 +30,7 @@ public static class AuditCommand
           --swap-cert <sel>        BOLA/IDOR diff: replay with this second client certificate
           --cert-warn-days <n>     Flag server certificates expiring within N days (default: 30)
           --no-legacy-tls-probe    Skip active TLS 1.0/1.1 downgrade probe
+          --probe-pq               Actively probe TLS 1.3 Post-Quantum X25519MLKEM768 (0x11ec) support
           --sarif <file>           Write SARIF 2.1.0 report to this file
           --fail-on <severity>     Exit non-zero if any finding is at or above: info, low, medium, high, critical
           --json                   Print machine-readable JSON report to stdout
@@ -57,6 +58,7 @@ public static class AuditCommand
         string? swapCertSel = args.Value("--swap-cert");
         string? warnDaysRaw = args.Value("--cert-warn-days");
         bool skipLegacyProbe = args.Flag("--no-legacy-tls-probe");
+        bool probePq = args.Flag("--probe-pq");
         string? sarifPath = args.Value("--sarif");
         string? failOnRaw = args.Value("--fail-on");
         bool json = args.Flag("--json");
@@ -122,7 +124,8 @@ public static class AuditCommand
             SwapBearerToken: swapToken,
             SwapClientCert: swapCert,
             CertExpiryWarnDays: warnDays,
-            ProbeLegacyTls: !skipLegacyProbe);
+            ProbeLegacyTls: !skipLegacyProbe,
+            ProbePostQuantum: probePq);
 
         var report = SecurityAudit.RunAsync(services.Client, req, cert, transport, auditOpts, trust, services.Cancel)
             .GetAwaiter().GetResult();
