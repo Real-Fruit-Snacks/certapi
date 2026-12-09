@@ -202,7 +202,7 @@ public static class BatchRunner
                 if (overridden.Contains(dh.Key)) continue;
                 if (dh.Key.Equals("Content-Type", StringComparison.OrdinalIgnoreCase))
                 {
-                    contentType ??= dh.Value;
+                    contentType = dh.Value;
                     continue;
                 }
                 merged.Add(dh);
@@ -319,6 +319,7 @@ public static class BatchRunner
                 }
             }
             catch (OperationCanceledException) { /* fail-fast, worker fault, or user cancel */ }
+            catch (ChannelClosedException) when (runToken.IsCancellationRequested) { /* worker fault cancelled run */ }
             catch (IOException ex)
             {
                 producerError = new BatchInputException($"Failed reading batch input: {ex.Message}", ex);
@@ -361,7 +362,6 @@ public static class BatchRunner
                 {
                     Interlocked.CompareExchange(ref workerError, ex, null);
                     try { runCts.Cancel(); } catch (ObjectDisposedException) { }
-                    channel.Writer.TryComplete();
                 }
             }, CancellationToken.None);
         }
@@ -381,10 +381,10 @@ public static class BatchRunner
             }
         }
 
-        if (producerError is not null)
-            ExceptionDispatchInfo.Capture(producerError).Throw();
         if (workerError is not null)
             ExceptionDispatchInfo.Capture(workerError).Throw();
+        if (producerError is not null)
+            ExceptionDispatchInfo.Capture(producerError).Throw();
 
         ct.ThrowIfCancellationRequested();
 
