@@ -290,6 +290,7 @@ public sealed class LocalUiServer : IAsyncDisposable
     private readonly SemaphoreSlim _benchGate = new(1, 1);
     private readonly ConcurrentDictionary<Task, byte> _activeConnections = new();
     private readonly object _workspaceLock = new();
+    private readonly WorkspaceWal _wal;
     private readonly Task _acceptLoop;
     private int _bootstrapConsumed;
     private int _disposed;
@@ -312,6 +313,7 @@ public sealed class LocalUiServer : IAsyncDisposable
         _baseDirectory = Path.GetFullPath(string.IsNullOrWhiteSpace(_options.BaseDirectory)
             ? Directory.GetCurrentDirectory()
             : _options.BaseDirectory);
+        _wal = WorkspaceWal.ForWorkspace(_options.WorkspacePath);
 
         BootstrapToken = NewToken();
         SessionCookieValue = NewToken();
@@ -647,28 +649,69 @@ public sealed class LocalUiServer : IAsyncDisposable
         await WriteJsonAsync(stream, 200, payload, null, ct).ConfigureAwait(false);
     }
 
+    private static readonly UnavailableSecretProtector RedactedWalProtector = new();
+
+    private static DateTime ToUtc(DateTime dt) => dt.Kind switch
+    {
+        DateTimeKind.Utc => dt,
+        DateTimeKind.Local => dt.ToUniversalTime(),
+        _ => DateTime.SpecifyKind(dt, DateTimeKind.Utc)
+    };
+
     private async Task HandleGetWorkspaceAsync(Stream stream, CancellationToken ct)
     {
         UiWorkspaceResponse resp;
         lock (_workspaceLock)
         {
-            // PeekFrom reads collection counts and history metadata without invoking LSASS DPAPI decryption.
+            // PeekFrom reads collection counts and legacy history metadata without invoking LSASS DPAPI;
+            // WorkspaceWal.ReadRecentIndex reads only .history.idx with zero WAL body reads or DPAPI.
             AppState state = File.Exists(_options.WorkspacePath)
                 ? AppState.PeekFrom(_options.WorkspacePath)
                 : new AppState();
+            var walRecent = _wal.ReadRecentIndex(50);
+
+            var combined = new List<(DateTime Utc, int Order, UiHistoryItem Item)>(walRecent.Count + Math.Min(state.History.Count, 50));
+            int seq = 0;
+            foreach (var w in walRecent)
+            {
+                combined.Add((w.TimestampUtc, seq++, new UiHistoryItem
+                {
+                    Method = w.Method,
+                    Url = MarkdownSecrets.RedactUrl(w.Url),
+                    StatusCode = w.StatusCode,
+                    ElapsedMs = w.ElapsedMs
+                }));
+            }
+            foreach (var h in state.History.Take(50))
+            {
+                combined.Add((ToUtc(h.Timestamp), seq++, new UiHistoryItem
+                {
+                    Method = h.Method,
+                    Url = MarkdownSecrets.RedactUrl(h.EffectiveUrl),
+                    StatusCode = h.StatusCode,
+                    ElapsedMs = h.Response?.ElapsedMs ?? 0
+                }));
+            }
+
+            combined.Sort((a, b) =>
+            {
+                int cmp = b.Utc.CompareTo(a.Utc);
+                return cmp != 0 ? cmp : a.Order.CompareTo(b.Order);
+            });
+
+            var seen = new HashSet<(long Ticks, string Method, string Url, int? Status)>();
+            var merged = new List<UiHistoryItem>(50);
+            foreach (var entry in combined)
+            {
+                if (merged.Count >= 50) break;
+                if (seen.Add((entry.Utc.Ticks, entry.Item.Method, entry.Item.Url, entry.Item.StatusCode)))
+                    merged.Add(entry.Item);
+            }
+
             resp = new UiWorkspaceResponse
             {
                 CollectionCount = state.Collections.Count,
-                History = state.History
-                    .Take(50)
-                    .Select(h => new UiHistoryItem
-                    {
-                        Method = h.Method,
-                        Url = MarkdownSecrets.RedactUrl(h.EffectiveUrl),
-                        StatusCode = h.StatusCode,
-                        ElapsedMs = h.Response?.ElapsedMs ?? 0
-                    })
-                    .ToList()
+                History = merged
             };
         }
         byte[] payload = JsonSerializer.SerializeToUtf8Bytes(resp, UiJsonContext.Default.UiWorkspaceResponse);
@@ -679,13 +722,21 @@ public sealed class LocalUiServer : IAsyncDisposable
     {
         lock (_workspaceLock)
         {
+            // Strict lock hierarchy: StateLock -> WalLock.
             AppState.RunWithStateLock(_options.WorkspacePath, () =>
             {
-                // Never overwrite an unreadable existing workspace with a blank AppState.
-                if (!File.Exists(_options.WorkspacePath)) return;
-                var state = AppState.LoadFrom(_options.WorkspacePath);
-                state.History.Clear();
-                state.SaveTo(_options.WorkspacePath);
+                if (File.Exists(_options.WorkspacePath))
+                {
+                    // Validate/peek first so a corrupt workspace throws instead of clearing or clobbering.
+                    var peeked = AppState.PeekFrom(_options.WorkspacePath);
+                    if (peeked.History.Count > 0)
+                    {
+                        var state = AppState.LoadFrom(_options.WorkspacePath);
+                        state.History.Clear();
+                        state.SaveTo(_options.WorkspacePath);
+                    }
+                }
+                _wal.Clear();
             });
         }
         byte[] payload = JsonSerializer.SerializeToUtf8Bytes(new UiOkResponse(), UiJsonContext.Default.UiOkResponse);
@@ -1058,44 +1109,25 @@ public sealed class LocalUiServer : IAsyncDisposable
     {
         try
         {
-            lock (_workspaceLock)
+            // O(1) append-only WAL persistence: zero state.json rewrite, zero StateLock, zero LSASS DPAPI.
+            var entry = new HistoryEntry
             {
-                AppState.RunWithStateLock(_options.WorkspacePath, () =>
+                Timestamp = DateTime.UtcNow,
+                Method = method,
+                Url = MarkdownSecrets.RedactUrl(url),
+                StatusCode = response.StatusCode,
+                Response = new HistorySnapshot
                 {
-                    AppState state;
-                    if (File.Exists(_options.WorkspacePath))
-                    {
-                        // Never substitute a blank AppState when an existing file cannot be read;
-                        // aborting preserves user collections, environments, and DPAPI secrets.
-                        state = AppState.LoadFrom(_options.WorkspacePath);
-                    }
-                    else
-                    {
-                        state = new AppState();
-                    }
-
-                    state.History.Insert(0, new HistoryEntry
-                    {
-                        Timestamp = DateTime.Now,
-                        Method = method,
-                        Url = MarkdownSecrets.RedactUrl(url),
-                        StatusCode = response.StatusCode,
-                        Response = new HistorySnapshot
-                        {
-                            StatusCode = response.StatusCode,
-                            ReasonPhrase = response.ReasonPhrase,
-                            ElapsedMs = response.Elapsed.TotalMilliseconds,
-                            ContentType = response.ContentType,
-                            ErrorMessage = response.Error?.Message
-                        }
-                    });
-                    if (state.History.Count > 100)
-                        state.History.RemoveRange(100, state.History.Count - 100);
-                    state.SaveTo(_options.WorkspacePath);
-                });
-            }
+                    StatusCode = response.StatusCode,
+                    ReasonPhrase = response.ReasonPhrase,
+                    ElapsedMs = response.Elapsed.TotalMilliseconds,
+                    ContentType = response.ContentType,
+                    ErrorMessage = response.Error?.Message
+                }
+            };
+            _wal.AppendAndMaintain(entry, RedactedWalProtector);
         }
-        catch { /* best-effort history persistence; never clobber existing workspace on read failure */ }
+        catch { /* best-effort history persistence; never clobber existing workspace */ }
     }
 
     internal static HttpVersionMode ParseHttpVersion(string? raw) => (raw ?? "").Trim().ToLowerInvariant() switch
