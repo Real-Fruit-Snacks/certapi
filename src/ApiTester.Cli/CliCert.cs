@@ -35,6 +35,8 @@ public static class CliCert
     public static X509Certificate2? Resolve(Args args, string store, CliServices services, TextWriter stderr,
         Func<string, string?> environment) => Resolve(args, store, services, stderr, environment, out _);
 
+    private static readonly string[] UnsupportedPkcs11Flags = { "--pkcs11-module", "--pkcs11-slot", "--pkcs11-label" };
+
     /// <param name="origin">How the certificate was chosen — the store query or the file — so a
     /// long-running command (`serve`) can choose again and find a renewal. Null with no certificate.</param>
     public static X509Certificate2? Resolve(Args args, string store, CliServices services, TextWriter stderr,
@@ -46,6 +48,13 @@ public static class CliCert
         // supplies it; otherwise the built-in default stands. There is no separate precedence
         // engine, and adding one would be the thing that made this hard to reason about.
         var profile = services.Profile;
+        foreach (string flag in UnsupportedPkcs11Flags)
+        {
+            if (args.Value(flag) is not null)
+                throw new CliUsageException(
+                    "Direct --pkcs11-module signing is supported by 'certapi token --client-auth private_key_jwt', 'certapi pki', and 'certapi certs --providers'. " +
+                    "For TLS/mTLS handshakes on Windows, SChannel requires a CNG Key Storage Provider (KSP) certificate in the Windows store — install your smart-card/YubiKey minidriver and pass --cert + --cert-pin instead.");
+        }
         string? certQueryFlag = args.Value("--cert");
         string? certFileFlag = args.Value("--cert-file");
         string? curlPassword = null;

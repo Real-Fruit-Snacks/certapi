@@ -75,6 +75,20 @@ internal sealed class RawHttp2BenchWorker : IDisposable
         if (transport.UnixSocket is not null || transport.NamedPipe is not null) return false;
         if (!string.IsNullOrWhiteSpace(transport.LocalAddress)) return false;
         if (transport.Retries > 0) return false;
+        if (!IsValidRequest(request, uri)) return false;
+        return true;
+    }
+
+    private static bool IsValidRequest(ApiRequest request, Uri uri)
+    {
+        if (string.IsNullOrWhiteSpace(request.Method.Method) || !IsHttpToken(request.Method.Method)) return false;
+        if (ContainsCtl(uri.PathAndQuery) || ContainsCtl(uri.Authority)) return false;
+        if (!string.IsNullOrWhiteSpace(request.ContentType) && ContainsCtl(request.ContentType)) return false;
+        foreach (var h in request.Headers)
+        {
+            if (string.IsNullOrWhiteSpace(h.Key) || !IsHttpToken(h.Key)) return false;
+            if (ContainsCtl(h.Value)) return false;
+        }
         return true;
     }
 
@@ -118,11 +132,14 @@ internal sealed class RawHttp2BenchWorker : IDisposable
 
     private static byte[] BuildEncodedHeaders(ApiRequest request, Uri uri, int bodyLen)
     {
+        string authorityHost = uri.IdnHost.Contains(':') && !uri.IdnHost.StartsWith('[')
+            ? $"[{uri.IdnHost}]"
+            : uri.IdnHost;
         var headers = new List<KeyValuePair<string, string>>(request.Headers.Count + 8)
         {
             new(":method", request.Method.Method.ToUpperInvariant()),
             new(":scheme", uri.Scheme),
-            new(":authority", uri.IsDefaultPort ? uri.IdnHost : $"{uri.IdnHost}:{uri.Port}"),
+            new(":authority", uri.IsDefaultPort ? authorityHost : $"{authorityHost}:{uri.Port}"),
             new(":path", string.IsNullOrEmpty(uri.PathAndQuery) ? "/" : uri.PathAndQuery)
         };
 
@@ -278,6 +295,7 @@ internal sealed class RawHttp2BenchWorker : IDisposable
 
                         bool dataLockHeld = false;
                         bool dataPartial = false;
+                        bool dataWritten = false;
                         try
                         {
                             await conn.WriteLock.WaitAsync(effectiveCt).ConfigureAwait(false);
@@ -291,6 +309,7 @@ internal sealed class RawHttp2BenchWorker : IDisposable
                             if (lastData)
                                 await conn.Stream.FlushAsync(effectiveCt).ConfigureAwait(false);
                             dataPartial = false;
+                            dataWritten = true;
                             bodyOff += streamGranted;
                         }
                         catch (Exception ex) when (dataPartial)
@@ -300,6 +319,11 @@ internal sealed class RawHttp2BenchWorker : IDisposable
                         }
                         finally
                         {
+                            if (!dataWritten && !dataPartial)
+                            {
+                                conn.ConnSendWindow.Release(streamGranted);
+                                pending.SendWindow.Release(streamGranted);
+                            }
                             if (dataLockHeld)
                                 try { conn.WriteLock.Release(); } catch (ObjectDisposedException) { }
                         }
@@ -897,7 +921,7 @@ internal sealed class RawHttp2BenchWorker : IDisposable
             }
             if (toWake is not null)
                 foreach (var (tcs, grant) in toWake)
-                    tcs.TrySetResult(grant);
+                    if (!tcs.TrySetResult(grant)) Release(grant);
             return true;
         }
 
@@ -915,7 +939,7 @@ internal sealed class RawHttp2BenchWorker : IDisposable
             }
             if (toWake is not null)
                 foreach (var (tcs, grant) in toWake)
-                    tcs.TrySetResult(grant);
+                    if (!tcs.TrySetResult(grant)) Release(grant);
             return true;
         }
 
@@ -1027,7 +1051,8 @@ internal sealed class RawHttp2BenchWorker : IDisposable
                 }
             }
             if (toWake is not null)
-                foreach (var w in toWake) w.TrySetResult(true);
+                foreach (var w in toWake)
+                    if (!w.TrySetResult(true)) ReleaseStreamSlot();
         }
 
         public async Task AcquireStreamSlotAsync(CancellationToken ct)
@@ -1066,7 +1091,8 @@ internal sealed class RawHttp2BenchWorker : IDisposable
                     break;
                 }
             }
-            wake?.TrySetResult(true);
+            if (wake is not null && !wake.TrySetResult(true))
+                ReleaseStreamSlot();
         }
 
         public void Abort(Exception ex)

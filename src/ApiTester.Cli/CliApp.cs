@@ -179,6 +179,7 @@ public static class CliApp
           twin              Stateful offline digital twin from OpenAPI and/or HAR recordings
           mitm              Transparent HTTP/HTTPS CONNECT mTLS interceptor (HAR/OpenAPI export)
           map <url>         Crawl & reverse-engineer an mTLS portal into OpenAPI 3.1 + test suite
+          trace             Zero-proxy Windows ETW kernel SChannel & .NET TLS handshake tracer
           grpc              Discover and call a gRPC service (all four method kinds)
           mcp               Run an MCP server so AI agents can make mTLS calls
           completion        Tab completion for PowerShell (certapi completion powershell)
@@ -307,7 +308,7 @@ public static class CliApp
 
     private static readonly HashSet<string> MultiCallSubcommands = new(StringComparer.OrdinalIgnoreCase)
     {
-        "daemon", "serve", "mitm", "pki", "tui", "guard", "twin", "audit", "map", "bench", "mock", "grpc",
+        "daemon", "serve", "mitm", "pki", "tui", "guard", "twin", "audit", "map", "bench", "mock", "grpc", "trace",
     };
 
     private static readonly HashSet<string> GlobalLeadingFlagsWithValue = new(StringComparer.OrdinalIgnoreCase)
@@ -459,6 +460,7 @@ public static class CliApp
                 "twin" => Commands.TwinCommand.Run(new Args(rest, command), stdout, err, services),
                 "mitm" => Commands.MitmCommand.Run(new Args(rest, command), stdout, err, services),
                 "map" => Commands.MapCommand.Run(new Args(rest, command), stdout, err, services),
+                "trace" => Commands.TraceCommand.Run(new Args(rest, command), stdout, err, services),
                 "grpc" => Commands.GrpcCommand.Run(new Args(rest, command), TextReader.Null, stdout, err, services),
                 "doctor" => Commands.DoctorCommand.Run(new Args(rest, command), stdout, err, services),
                 "proxy" => Commands.ProxyCommand.Run(new Args(rest, command), stdout, err, services),
@@ -616,6 +618,7 @@ public static class CliApp
         "twin" => Commands.TwinCommand.Help,
         "mitm" => Commands.MitmCommand.Help,
         "map" => Commands.MapCommand.Help,
+        "trace" => Commands.TraceCommand.Help,
         "mcp" => Commands.McpCommand.Help,
         "grpc" => Commands.GrpcCommand.Help,
         "doctor" => Commands.DoctorCommand.Help,

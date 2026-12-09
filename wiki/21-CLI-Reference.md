@@ -649,6 +649,9 @@ the command fails and names where the redirect pointed.
 | `--password <p>` | none | For the password grant |
 | `--refresh-token <t>` | none | For the refresh grant |
 | `--param k=v` | none | An extra form parameter — `audience`, `resource`, anything the server wants. Repeatable |
+| `--pkcs11-module <path>` | none | Sign `private_key_jwt` assertions directly via PKCS#11 Cryptoki `C_Sign` (YubiKey PIV, OpenSC, SoftHSM2 — private key stays on token) |
+| `--pkcs11-slot <id>` | first token | PKCS#11 token slot ID (requires `--pkcs11-module`) |
+| `--pkcs11-label <label>` | first key | PKCS#11 `CKA_LABEL`, ID hex, or thumbprint selector (requires `--pkcs11-module`) |
 
 ### Reuse
 
@@ -829,7 +832,7 @@ Accepts the [certificate](#certificate-options), [transport](#transport-options)
 | `--pool` | off | Also report the connections the run actually used: how many were opened and how many requests each served. Turns the pooling note below into a measurement — a server answering `Connection: close` makes every request pay a fresh handshake, and that dominates the latency being reported |
 | `--rate <rps>` | unlimited | Pace requests to a constant arrival rate (requests per second) across workers |
 | `--raw-engine` | off | Use the zero-allocation pooled raw `Socket`/`SslStream` HTTP/1.1 or multiplexed HTTP/2 (`--http2 --streams`) bench engine for maximum RPS (falls back automatically when HTTP/3, proxy, redirects, or dynamic auth are used) |
-| `--streams <n>` | `1` | Concurrent HTTP/2 streams multiplexed per connection (implies `--http2` unless `--http1.1`/`--http3` is set, and defaults `-c` to `1` when `-c` is omitted) |
+| `--streams <n>` | `1` | Concurrent HTTP/2 streams multiplexed per connection (enables `--raw-engine` and `--http2` unless `--http1.1`/`--http3` is set, and defaults `-c` to `1` when `-c` is omitted) |
 | `--threshold <expr>` | none | Fail (exit 1) when an SLO regresses (repeatable), e.g. `p99 < 250ms`, `p50 <= 50ms`, `error-rate <= 1%`, `rps >= 50` |
 | `--max-error-rate <value>` | none | Shorthand for `--threshold "error-rate <= <value>"` (accepts `0.01` or `1%`) |
 
@@ -950,6 +953,7 @@ List the client certificates available to you — the same list the app's picker
 | `--key-file <path>` | none | Separate private key file for a PEM file with `--inspect-file` |
 | `--check-revocation` | off | With `--inspect` or `--inspect-file`, perform online OCSP/CRL revocation checking |
 | `--providers` | off | Probe and list available OS and hardware PKI providers (Windows Store, PKCS#11, macOS Keychain, TPM 2.0) |
+| `--pkcs11-module <path>` | none | Probe an explicit local PKCS#11 module path with `--providers` |
 | `--json` | off | Machine-readable output instead of the table |
 
 Each row gives the subject, issuer, thumbprint and expiry, and flags whether the certificate is
@@ -2037,6 +2041,10 @@ Self-contained local enterprise PKI lab with Root CA → Intermediate CA → Lea
 | `--password <pw>` | none | Optional password protecting exported `.pfx` and PKCS#8 `.key` |
 | `--reason <name>` | `unspecified` | CRL revocation reason (`revoke`) |
 | `--port <n>` | `8890` | Port for `pki serve` (`0` picks a free port) |
+| `--pkcs11-module <path>` | none | Sign issued certificates, CRLs, or OCSP responses directly via a PKCS#11 hardware CA key |
+| `--pkcs11-slot <id>` | first token | PKCS#11 token slot ID (requires `--pkcs11-module`) |
+| `--pkcs11-label <label>` | first key | PKCS#11 `CKA_LABEL`, ID hex, or thumbprint selector (requires `--pkcs11-module`) |
+| `--cert-pin <pin>` | `CERTAPI_CERT_PIN` | PIN for the PKCS#11 hardware token |
 | `--json` | off | Machine-readable JSON output |
 
 ---
@@ -2199,3 +2207,25 @@ Crawls an authenticated portal within its same-origin boundary, extracts REST, G
 | `--collection <file>` | none | Write runnable `certapi` collection JSON with baseline assertions |
 | `--docs <file>` | none | Write Obsidian/Markdown API inventory and Mermaid diagram |
 | `--json` | off | Print machine-readable `PortalMapResult` JSON |
+
+---
+
+## trace
+
+```
+certapi trace [options]
+```
+
+Streams Windows ETW kernel SChannel (`Microsoft-Windows-Schannel-Events`) and .NET `System.Net.Security` TLS handshake events across processes without configuring a proxy or modifying certificates. Live capture requires an elevated prompt or membership in the Windows `Performance Log Users` group; `--replay-events` replays recorded JSONL traces offline with no special privileges.
+
+| Option | Default | What it does |
+|---|---|---|
+| `--pid <n>` | all | Filter events to a single Process ID |
+| `--process <name>` | all | Filter events by process name substring (case-insensitive) |
+| `--host <substr>` | all | Filter events by target hostname or message substring |
+| `--duration <seconds>` | until Ctrl+C | Stop live capture automatically after `<seconds>` seconds |
+| `--errors-only` | off | Show only warnings, alerts, and TLS/handshake failures |
+| `--capi2` | off | Also subscribe to `Microsoft-Windows-CAPI2` certificate/chain events |
+| `--replay-events <file>` | none | Replay recorded JSONL `TlsTraceEvent` lines offline |
+| `--out <file.jsonl>` | none | Write matched events as newline-delimited JSON (JSONL) |
+| `--json` | off | Print a single structured JSON summary + events envelope |
