@@ -22,13 +22,24 @@ public static class TwinCommand
           --chaos-rate <0..1>    Probability (0.0–1.0) of injecting a synthetic fault response
           --chaos-status <code>  HTTP status code for injected chaos faults (default: 503)
           --seed <n>             Deterministic PRNG seed for reproducible chaos injection
+          --diff <upstream-url>  Compare live twin responses asynchronously against a real upstream
+                                 URL and log structural status/header/JSON drift
+          --diff-out <file>      Write JSON diff report on shutdown (requires --diff)
+          --diff-ignore <path>   JSON path to ignore when diffing (repeatable; requires --diff)
+          --insecure             Ignore upstream server certificate errors when using --diff
+          --ca-file, --cacert <path>  Extra root CA file(s) for --diff upstream validation (repeatable)
           --check                Load specs/HAR, print inferred route/collection summary, and exit
+
+        TLS / certificates (for --diff mTLS upstreams):
+
+        """ + CliCert.HelpLines + """
 
         Global: --debug (verbose diagnostics) and --log-file <path> work here too.
 
         Examples:
           certapi twin --openapi ./orders-openapi.json --port 8899
           certapi twin --openapi ./api.json --har ./session.har --replay-latency --chaos-rate 0.05
+          certapi twin --openapi ./api.json --diff https://staging.corp --cert "CN=svc" --diff-out drift.json
         """;
 
     public static int Run(Args args, TextWriter stdout, TextWriter stderr, CliServices services)
@@ -40,7 +51,30 @@ public static class TwinCommand
         string? chaosRateRaw = args.Value("--chaos-rate");
         string? chaosStatusRaw = args.Value("--chaos-status");
         string? seedRaw = args.Value("--seed");
+        string? diffUrlRaw = args.Value("--diff");
+        string? diffOut = args.Value("--diff-out");
+        var diffIgnores = args.Values("--diff-ignore");
+        bool insecure = args.Switch("--insecure", services.Profile?.Insecure);
+        var caFiles = args.Values("--ca-file", "--cacert");
+        string store = args.Value("--store") ?? services.Profile?.Store ?? "CurrentUser";
+        var cert = CliCert.Resolve(args, store, services, stderr);
         bool check = args.Flag("--check");
+
+        if ((diffOut is not null || diffIgnores.Count > 0) && string.IsNullOrWhiteSpace(diffUrlRaw))
+            throw new CliUsageException("--diff-out and --diff-ignore require --diff <upstream-url>.");
+
+        Uri? diffUri = null;
+        if (!string.IsNullOrWhiteSpace(diffUrlRaw))
+        {
+            if (!Uri.TryCreate(diffUrlRaw, UriKind.Absolute, out diffUri) || diffUri.Scheme is not ("http" or "https"))
+                throw new CliUsageException($"--diff expects an absolute http(s) URL, got '{diffUrlRaw}'.");
+        }
+        ExtraRootSet? extraRoots = null;
+        if (caFiles.Count > 0)
+        {
+            try { extraRoots = ExtraRootSet.Load(caFiles); }
+            catch (CertificateFileException ex) { throw new CliDataException(ex.Message); }
+        }
 
         var positionals = args.Positionals();
         if (positionals.Count > 0)
@@ -79,20 +113,47 @@ public static class TwinCommand
 
         if (check)
         {
-            stdout.WriteLine($"twin ready: {engine.RouteCount} OpenAPI route(s), {engine.CollectionCount} stateful collection(s), {engine.HarEntryCount} HAR entry(ies)");
+            stdout.WriteLine($"twin ready: {engine.RouteCount} OpenAPI route(s), {engine.CollectionCount} stateful collection(s), {engine.HarEntryCount} HAR entry(ies)" +
+                (diffUri is null ? "" : $", upstream diff -> {diffUri}"));
             return ExitCodes.Ok;
         }
 
-        var server = new DigitalTwinServer(engine, port);
+        TrafficShadowEngine? shadowDiff = null;
+        if (diffUri is not null)
+        {
+            var shadowOpts = new ShadowOptions(
+                ShadowBaseUri: diffUri,
+                Rate: 1.0,
+                ClientCertificate: cert,
+                Insecure: insecure,
+                ExtraRoots: extraRoots,
+                IgnoreJsonPaths: diffIgnores,
+                DiffOutputPath: diffOut);
+            shadowDiff = new TrafficShadowEngine(shadowOpts, d =>
+            {
+                if (d.ShadowError is not null)
+                    stderr.WriteLine($"[!] diff {d.Method} {d.PathAndQuery}: upstream error ({d.ShadowError})");
+                else if (!d.Identical)
+                    stderr.WriteLine($"[!] diff {d.Method} {d.PathAndQuery}: twin={d.PrimaryStatus} upstream={d.ShadowStatus} headers={d.HeaderDiffs.Count} body={d.BodyDiffs.Count}");
+            });
+        }
+
+        var server = new DigitalTwinServer(engine, port, shadowDiff);
         try
         {
             server.Start();
-            stdout.WriteLine($"Digital twin listening on {server.BaseUrl} ({engine.RouteCount} routes, {engine.CollectionCount} stateful collections, {engine.HarEntryCount} HAR entries)");
+            stdout.WriteLine($"Digital twin listening on {server.BaseUrl} ({engine.RouteCount} routes, {engine.CollectionCount} stateful collections, {engine.HarEntryCount} HAR entries)" +
+                (diffUri is null ? "" : $" · diffing against {diffUri}"));
             stdout.Flush();
             try { Task.Delay(Timeout.Infinite, services.Cancel).GetAwaiter().GetResult(); }
             catch (OperationCanceledException) { }
         }
-        finally { server.DisposeAsync().AsTask().GetAwaiter().GetResult(); }
+        finally
+        {
+            server.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            if (shadowDiff is not null)
+                shadowDiff.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        }
         return ExitCodes.Ok;
     }
 }

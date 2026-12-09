@@ -1449,6 +1449,11 @@ public sealed class ApiClient : IDisposable
     /// <summary>Why a --http3 request cannot be sent here, or null when it can. A single-file
     /// Windows build loads msquic.dll from exactly one place, beside the exe, and the .NET runtime
     /// leaves it out of a single-file publish: the release ships it as a file of its own.</summary>
+    internal static string? CheckHttp3Available() =>
+        Http3Unavailable(QuicAvailable(), OperatingSystem.IsWindows(),
+            singleFile: !File.Exists(Path.Combine(AppContext.BaseDirectory, "ApiTester.Core.dll")),
+            AppContext.BaseDirectory, File.Exists);
+
     internal static string? Http3Unavailable(bool quicAvailable, bool isWindows, bool singleFile,
                                              string baseDirectory, Func<string, bool> fileExists)
     {

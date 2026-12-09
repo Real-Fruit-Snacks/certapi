@@ -52,6 +52,9 @@ public static class TlsProbe
         CancellationToken ct = default, bool probePostQuantum = false)
     {
         var clock = System.Diagnostics.Stopwatch.StartNew();
+        if (transport.Version == HttpVersionMode.Http3)
+            return await ProbeQuicAsync(host, port, sni, clientCertificate, alpn, transport, timeout, ct).ConfigureAwait(false);
+
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
         limit.CancelAfter(timeout);
         Stream? network = null;
@@ -189,6 +192,128 @@ public static class TlsProbe
             };
         }
         finally { await ssl.DisposeAsync(); }
+    }
+
+    /// <summary>Probes a QUIC / HTTP/3 (UDP) endpoint using <see cref="System.Net.Quic.QuicConnection"/>,
+    /// reporting negotiated TLS 1.3 cipher, ALPN (<c>h3</c>), and server certificate chain.</summary>
+    public static async Task<TlsProbeResult> ProbeQuicAsync(
+        string host, int port, string? sni, X509Certificate2? clientCertificate,
+        IReadOnlyList<string> alpn, TransportOptions transport, TimeSpan timeout, CancellationToken ct)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        string cleanHost = host.Trim().Trim('[', ']');
+        if (ApiClient.CheckHttp3Available() is { } noQuic)
+        {
+            return new TlsProbeResult
+            {
+                Host = cleanHost, Port = port, Connected = false, Elapsed = clock.Elapsed,
+                Error = noQuic
+            };
+        }
+
+        if (!(OperatingSystem.IsWindows() || OperatingSystem.IsLinux() || OperatingSystem.IsMacOS()))
+        {
+            return new TlsProbeResult
+            {
+                Host = cleanHost, Port = port, Connected = false, Elapsed = clock.Elapsed,
+                Error = "--http3 / QUIC is not supported on this operating system."
+            };
+        }
+
+        var chain = new List<TlsCertificateInfo>();
+        string? trustProblem = null;
+        bool trusted = false;
+        bool requested = false;
+        var issuers = new List<string>();
+
+        var protocols = alpn.Count == 0
+            ? new List<SslApplicationProtocol> { SslApplicationProtocol.Http3 }
+            : alpn.Select(a => new SslApplicationProtocol(a)).ToList();
+
+        var sslOpts = new SslClientAuthenticationOptions
+        {
+            TargetHost = sni ?? cleanHost,
+            ApplicationProtocols = protocols,
+            CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
+            RemoteCertificateValidationCallback = (_, cert, x509Chain, errors) =>
+            {
+                if (x509Chain is not null)
+                    foreach (var el in x509Chain.ChainElements) chain.Add(Describe(el.Certificate));
+                else if (cert is not null) chain.Add(Describe(new X509Certificate2(cert)));
+                var (judged, _) = ExtraRoots.Reconsider(errors, RevocationCheck.ChainFlagsOf(x509Chain), cert, x509Chain, transport.ExtraRoots);
+                trusted = judged == SslPolicyErrors.None;
+                if (!trusted) trustProblem = judged.ToString();
+                return true;
+            },
+            LocalCertificateSelectionCallback = (_, _, _, r, acceptable) =>
+            {
+                if (acceptable.Length > 0) { requested = true; issuers.Clear(); issuers.AddRange(acceptable); }
+                else if (r is not null) requested = true;
+                return clientCertificate!;
+            }
+        };
+        if (clientCertificate is not null)
+            sslOpts.ClientCertificates = new X509CertificateCollection { clientCertificate };
+
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(timeout);
+
+        try
+        {
+            var quicOpts = new System.Net.Quic.QuicClientConnectionOptions
+            {
+                RemoteEndPoint = new DnsEndPoint(cleanHost, port),
+                DefaultStreamErrorCode = 0,
+                DefaultCloseErrorCode = 0,
+                ClientAuthenticationOptions = sslOpts
+            };
+            await using var conn = await System.Net.Quic.QuicConnection.ConnectAsync(quicOpts, limit.Token).ConfigureAwait(false);
+            string negotiatedAlpn = conn.NegotiatedApplicationProtocol.Protocol.Length == 0
+                ? "h3"
+                : conn.NegotiatedApplicationProtocol.ToString();
+            string? cipher = conn.NegotiatedCipherSuite.ToString();
+            if (chain.Count == 0 && conn.RemoteCertificate is { } rc)
+                chain.Add(Describe(new X509Certificate2(rc)));
+            return new TlsProbeResult
+            {
+                Host = cleanHost,
+                Port = port,
+                RemoteAddress = conn.RemoteEndPoint?.ToString(),
+                Connected = true,
+                Elapsed = clock.Elapsed,
+                Protocol = "QUIC / TLS 1.3",
+                Cipher = cipher,
+                Alpn = negotiatedAlpn,
+                ClientCertificateRequested = requested,
+                AcceptableIssuers = issuers.Distinct().ToList(),
+                ClientCertificateSent = clientCertificate is not null && requested ? clientCertificate.Subject : null,
+                ServerTrusted = trusted,
+                TrustProblem = trustProblem,
+                Chain = chain
+            };
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return new TlsProbeResult
+            {
+                Host = cleanHost,
+                Port = port,
+                Connected = false,
+                Elapsed = clock.Elapsed,
+                Error = ex is OperationCanceledException
+                    ? $"QUIC handshake timed out after {timeout.TotalSeconds:0} s"
+                    : "QUIC/HTTP/3 handshake failed: " + (ex.InnerException?.Message is { Length: > 0 } inner ? $"{ex.Message} ({inner})" : ex.Message),
+                ClientCertificateRequested = requested,
+                AcceptableIssuers = issuers.Distinct().ToList(),
+                ServerTrusted = trusted,
+                TrustProblem = trustProblem,
+                Chain = chain
+            };
+        }
     }
 
     /// <summary>How long to wait for a post-handshake certificate request: two round trips (the

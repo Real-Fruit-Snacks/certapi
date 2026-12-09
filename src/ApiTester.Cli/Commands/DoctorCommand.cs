@@ -56,6 +56,8 @@ public static class DoctorCommand
           --check-revocation      Run an online OCSP/CRL revocation check on the server certificate
           --ja4                   Include JA3/JA4/JA4S TLS fingerprints, Post-Quantum X25519MLKEM768
                                   probe, and middlebox inspection heuristics in the tls stage
+          --http3                 Diagnose over QUIC / HTTP/3 (UDP, ALPN h3) using msquic instead
+                                  of TCP TLS (cannot be combined with a proxy)
 
         """ + "\n" + TransportFlags.StreamHelp + "\n" + """
 
@@ -85,6 +87,7 @@ public static class DoctorCommand
         string? chainOut = args.Value("--chain-out");
         bool checkRevocation = args.Flag("--check-revocation");
         bool ja4 = args.Flag("--ja4");
+        bool http3 = args.Flag("--http3");
         string? corsOrigin = args.Value("--origin");
         if (corsOrigin is not null) corsOrigin = CorsCommand.NormalizeOrigin(corsOrigin);
         if (mdFile is not null && mdVault is not null)
@@ -92,6 +95,12 @@ public static class DoctorCommand
         if ((mdOpen || includeSecrets) && mdFile is null && mdVault is null)
             throw new CliUsageException("--md-open and --include-secrets only apply with --md or --md-vault.");
         var transport = TransportFlags.ParseStreamSubset(args, insecure, environment: null, services.Profile);
+        if (http3)
+        {
+            if (transport.Proxy == ProxyMode.Explicit)
+                throw new CliUsageException("--http3 uses QUIC over UDP and cannot be combined with --proxy.");
+            transport = transport with { Version = HttpVersionMode.Http3, Proxy = ProxyMode.None };
+        }
         if (checkRevocation && transport.Revocation == RevocationMode.None)
             transport = transport with { Revocation = RevocationMode.Online };
         var cert = CliCert.Resolve(args, store, services, stderr);

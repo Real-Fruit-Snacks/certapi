@@ -220,6 +220,51 @@ public static class ConnectionDoctor
             }
         }
 
+        // ---- stage 4 (HTTP/3): QUIC handshake + HTTP/3 GET -----------------------------------
+        if (options.Version == HttpVersionMode.Http3)
+        {
+            if (uri.Scheme != Uri.UriSchemeHttps)
+            {
+                stages.Add(DoctorStage.Fail("quic", "--http3 requires an https:// URL (QUIC always encrypts with TLS 1.3).", TimeSpan.Zero));
+                return new DoctorReport(url, stages);
+            }
+            start = clock.Elapsed;
+            var quicTimeout = options.ConnectTimeout ?? TimeSpan.FromSeconds(15);
+            var quic = await TlsProbe.ProbeQuicAsync(
+                uri.Host.Trim('[', ']'), uri.Port, options.Sni ?? uri.Host.Trim('[', ']'),
+                clientCertificate, new[] { "h3" }, options, quicTimeout, ct).ConfigureAwait(false);
+            var quicDetail = new List<string>();
+            if (quic.Protocol is not null) quicDetail.Add($"protocol: {quic.Protocol}");
+            if (quic.Cipher is not null) quicDetail.Add($"cipher: {quic.Cipher}");
+            if (quic.Alpn is not null) quicDetail.Add($"alpn: {quic.Alpn}");
+            if (quic.RemoteAddress is not null) quicDetail.Add($"remote: {quic.RemoteAddress}");
+            if (quic.Chain.Count > 0)
+            {
+                quicDetail.Add($"server certificate: {quic.Chain[0].Subject} (issuer: {quic.Chain[0].Issuer})");
+                quicDetail.Add($"trusted: {(quic.ServerTrusted ? "yes" : "no — " + quic.TrustProblem)}");
+            }
+            if (!quic.Connected || quic.Error is not null)
+            {
+                stages.Add(DoctorStage.Fail("quic", quic.Error ?? "QUIC handshake failed", clock.Elapsed - start, quicDetail));
+                return new DoctorReport(url, stages);
+            }
+            stages.Add(DoctorStage.Pass("quic", $"handshake succeeded ({quic.Protocol}, alpn {quic.Alpn ?? "h3"})", clock.Elapsed - start, quicDetail));
+
+            start = clock.Elapsed;
+            using var h3Client = new ApiClient();
+            var h3Resp = await h3Client.SendAsync(
+                new ApiRequest { Method = System.Net.Http.HttpMethod.Get, Url = url, Timeout = TimeSpan.FromSeconds(30) },
+                clientCertificate, options, trustServerCertificate: null, cookies: null, cancellationToken: ct).ConfigureAwait(false);
+            if (h3Resp.Error is not null)
+            {
+                stages.Add(DoctorStage.Fail("http", $"HTTP/3 GET failed — {h3Resp.Error.Message}", clock.Elapsed - start));
+                return new DoctorReport(url, stages);
+            }
+            stages.Add(DoctorStage.Pass("http", $"HTTP/3 {h3Resp.StatusCode} {h3Resp.ReasonPhrase}".Trim(), clock.Elapsed - start,
+                new[] { $"version: 3.0", $"body: {h3Resp.Body?.Length ?? 0} bytes" }));
+            return new DoctorReport(url, stages);
+        }
+
         // ---- stage 4: TCP --------------------------------------------------------------------
         start = clock.Elapsed;
         Socket socket;
