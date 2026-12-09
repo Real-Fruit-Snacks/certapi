@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
@@ -572,6 +573,8 @@ public sealed class MockServer : IAsyncDisposable
     private readonly bool _fastMode;
     private bool _disposed;
 
+    private static readonly SearchValues<byte> FastTokenBytes =
+        SearchValues.Create("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&'*+-.^_`|~"u8);
     private static readonly byte[] FastOkResponse =
         "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok"u8.ToArray();
     private static readonly byte[] FastPingResponse =
@@ -729,17 +732,17 @@ public sealed class MockServer : IAsyncDisposable
         // Requests on this connection, one after another, for as long as each response can share
         // it. Bytes that arrived past one request (a pipelining client) are carried to the next.
         var carry = new List<byte>();
+        bool canFastLoop = _fastMode && _onRequest is null && _scenario is null && _replay is null && _cors is null && _keepAlive;
         try
         {
-            int served = 0;
-            if (_fastMode && _onRequest is null && _scenario is null && _replay is null && _cors is null && _keepAlive)
+            for (int served = 0; ; served++)
             {
-                var (fallback, fastServed) = await HandleFastLoopAsync(stream, carry, ct);
-                served = fastServed;
-                if (!fallback || !client.Connected) return;
-            }
-            for (; ; served++)
-            {
+                if (canFastLoop && carry.Count <= 65_536)
+                {
+                    var (fallback, fastServed) = await HandleFastLoopAsync(stream, carry, served, ct);
+                    served = fastServed;
+                    if (!fallback || !client.Connected) return;
+                }
                 var request = await ReadRequestAsync(stream, carry, served == 0 ? RequestReadTimeout : KeepAliveIdle, ct);
                 if (request is null) return;
                 bool clientKeeps = _keepAlive && !request.Value.Http10 &&
@@ -757,15 +760,23 @@ public sealed class MockServer : IAsyncDisposable
     /// <c>GET /ok</c> and <c>GET /ping</c>. Coalesces all complete fast requests in a read buffer
     /// into a single response write; falls back seamlessly to the standard loop with seeded
     /// <paramref name="carry"/> bytes on any other route, method, body, upgrade, or <c>Connection: close</c>.</summary>
-    private async Task<(bool Fallback, int Served)> HandleFastLoopAsync(Stream stream, List<byte> carry, CancellationToken ct)
+    private async Task<(bool Fallback, int Served)> HandleFastLoopAsync(Stream stream, List<byte> carry, int initialServed, CancellationToken ct)
     {
         byte[] rxBuf = ArrayPool<byte>.Shared.Rent(65_536);
         byte[] txBuf = ArrayPool<byte>.Shared.Rent(65_536);
-        CancellationTokenSource? readCts = new();
+        CancellationTokenSource readCts = new();
         CancellationTokenRegistration outerReg = ct.CanBeCanceled
             ? ct.UnsafeRegister(static s => ((CancellationTokenSource)s!).Cancel(), readCts)
             : default;
-        int pos = 0, len = 0, txLen = 0, served = 0;
+        int pos = 0, len = 0, txLen = 0, served = initialServed;
+        long partialStartTicks = 0;
+        if (carry.Count > 0)
+        {
+            carry.CopyTo(rxBuf, 0);
+            len = carry.Count;
+            carry.Clear();
+            partialStartTicks = Stopwatch.GetTimestamp();
+        }
         try
         {
             while (!ct.IsCancellationRequested)
@@ -813,10 +824,26 @@ public sealed class MockServer : IAsyncDisposable
                     len = rem;
                 }
 
+                if (len == 0)
+                    partialStartTicks = 0;
+                else if (partialStartTicks == 0)
+                    partialStartTicks = Stopwatch.GetTimestamp();
+
                 if (len == rxBuf.Length)
                 {
                     for (int i = 0; i < len; i++) carry.Add(rxBuf[i]);
                     return (true, served);
+                }
+
+                TimeSpan readBudget;
+                if (len == 0)
+                {
+                    readBudget = served == 0 ? RequestReadTimeout : KeepAliveIdle;
+                }
+                else
+                {
+                    readBudget = RequestReadTimeout - Stopwatch.GetElapsedTime(partialStartTicks);
+                    if (readBudget <= TimeSpan.Zero) return (false, served);
                 }
 
                 if (!readCts.TryReset())
@@ -828,7 +855,7 @@ public sealed class MockServer : IAsyncDisposable
                         ? ct.UnsafeRegister(static s => ((CancellationTokenSource)s!).Cancel(), readCts)
                         : default;
                 }
-                readCts.CancelAfter(served == 0 ? RequestReadTimeout : KeepAliveIdle);
+                readCts.CancelAfter(readBudget);
                 int n;
                 try
                 {
@@ -843,6 +870,7 @@ public sealed class MockServer : IAsyncDisposable
                     readCts.CancelAfter(Timeout.InfiniteTimeSpan);
                 }
                 if (n <= 0) return (false, served);
+                if (len == 0) partialStartTicks = Stopwatch.GetTimestamp();
                 len += n;
             }
             return (false, served);
@@ -860,14 +888,23 @@ public sealed class MockServer : IAsyncDisposable
     {
         responseBytes = Array.Empty<byte>();
         int firstLf = head.IndexOf((byte)'\n');
-        var reqLine = firstLf < 0 ? head : head[..firstLf];
-        if (reqLine.Length > 0 && reqLine[^1] == '\r') reqLine = reqLine[..^1];
+        ReadOnlySpan<byte> reqLine;
+        if (firstLf < 0)
+        {
+            reqLine = head;
+        }
+        else
+        {
+            if (firstLf == 0 || head[firstLf - 1] != '\r') return false;
+            reqLine = head[..(firstLf - 1)];
+        }
+        if (reqLine.IndexOf((byte)'\r') >= 0) return false;
         if (reqLine.Length < 16 || !reqLine.StartsWith("GET /"u8) || !reqLine.EndsWith(" HTTP/1.1"u8))
             return false;
 
         var target = reqLine[4..^9];
-        if (target.IndexOf((byte)' ') >= 0 || target.IndexOf((byte)'\t') >= 0)
-            return false;
+        foreach (byte b in target)
+            if (b <= 0x20 || b >= 0x7F) return false;
         if (target.SequenceEqual("/ok"u8) || target.StartsWith("/ok?"u8))
             responseBytes = FastOkResponse;
         else if (target.SequenceEqual("/ping"u8) || target.StartsWith("/ping?"u8))
@@ -880,14 +917,26 @@ public sealed class MockServer : IAsyncDisposable
         while (p < head.Length)
         {
             int nl = head[p..].IndexOf((byte)'\n');
-            var line = nl < 0 ? head[p..] : head.Slice(p, nl);
-            p = nl < 0 ? head.Length : p + nl + 1;
-            if (line.Length > 0 && line[^1] == '\r') line = line[..^1];
-            if (line.Length == 0) continue;
+            ReadOnlySpan<byte> line;
+            if (nl < 0)
+            {
+                line = head[p..];
+                p = head.Length;
+            }
+            else
+            {
+                if (nl == 0 || head[p + nl - 1] != '\r') return false;
+                line = head.Slice(p, nl - 1);
+                p += nl + 1;
+            }
+            if (line.Length == 0 || line.IndexOf((byte)'\r') >= 0) return false;
             int colon = line.IndexOf((byte)':');
             if (colon <= 0) return false;
             var name = line[..colon];
+            if (name.ContainsAnyExcept(FastTokenBytes)) return false;
             var val = TrimFastOws(line[(colon + 1)..]);
+            foreach (byte b in val)
+                if ((b < 0x20 && b != (byte)'\t') || b == 0x7F) return false;
             if (AsciiFastEquals(name, "Transfer-Encoding"u8) || AsciiFastEquals(name, "Upgrade"u8))
                 return false;
             if (AsciiFastEquals(name, "Content-Length"u8))
@@ -1130,6 +1179,14 @@ public sealed class MockServer : IAsyncDisposable
                     await WriteResponseAsync(stream, 200, "application/json",
                         "{\"server\":\"certapi mock\",\"authenticated\":false}", ct,
                         setCookie: "MOCKSID=ok; Path=/");
+            }
+            else if (_fastMode && _scenario is null && _replay is null && _cors is null &&
+                     method.Equals("GET", StringComparison.Ordinal) &&
+                     (path.Equals("/ok", StringComparison.Ordinal) || path.Equals("/ping", StringComparison.Ordinal)))
+            {
+                status = 200;
+                await WriteResponseAsync(stream, 200, "text/plain",
+                    path.Equals("/ok", StringComparison.Ordinal) ? "ok" : "pong", ct);
             }
             else
             {

@@ -38,6 +38,7 @@ internal sealed class RawHttpBenchWorker : IDisposable
     private Socket? _socket;
     private Stream? _stream;
     private bool _lastCertRejected;
+    private bool _sawResponseBytes;
     private int _bufPos;
     private int _bufLen;
     private bool _disposed;
@@ -73,7 +74,8 @@ internal sealed class RawHttpBenchWorker : IDisposable
         _pipelineDepth = Math.Clamp(pipelineDepth, 1, MaxPipelineDepth);
         if (_pipelineDepth > 1)
         {
-            _pipelinedWireRequest = new byte[_wireRequest.Length * _pipelineDepth];
+            int totalBytes = checked(_wireRequest.Length * _pipelineDepth);
+            _pipelinedWireRequest = new byte[totalBytes];
             for (int i = 0; i < _pipelineDepth; i++)
                 Buffer.BlockCopy(_wireRequest, 0, _pipelinedWireRequest, i * _wireRequest.Length, _wireRequest.Length);
         }
@@ -183,6 +185,11 @@ internal sealed class RawHttpBenchWorker : IDisposable
         else if (!outerCt.Equals(_registeredOuterCt))
         {
             _outerReg.Dispose();
+            if (_timeoutCts.IsCancellationRequested || !_timeoutCts.TryReset())
+            {
+                _timeoutCts.Dispose();
+                _timeoutCts = new CancellationTokenSource();
+            }
             _registeredOuterCt = outerCt;
             _outerReg = outerCt.CanBeCanceled
                 ? outerCt.UnsafeRegister(static s => ((CancellationTokenSource)s!).Cancel(), _timeoutCts)
@@ -211,12 +218,12 @@ internal sealed class RawHttpBenchWorker : IDisposable
             for (int attempt = 0; attempt < 2; attempt++)
             {
                 bool reused = _stream is not null;
-                bool sawResponseBytes = false;
+                _sawResponseBytes = false;
                 try
                 {
                     if (_stream is null) await ConnectAsync(opCt).ConfigureAwait(false);
                     await _stream!.WriteAsync(_wireRequest, opCt).ConfigureAwait(false);
-                    var (status, closed) = await ReadResponseAsync(opCt, () => sawResponseBytes = true).ConfigureAwait(false);
+                    var (status, closed) = await ReadResponseAsync(opCt).ConfigureAwait(false);
                     if (closed) CloseConnection();
                     double ms = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
                     return (ms, status, null, status is >= 200 and < 400, closed);
@@ -237,7 +244,7 @@ internal sealed class RawHttpBenchWorker : IDisposable
                     CloseConnection();
                     // Only reconnect once if a stale keep-alive socket broke BEFORE sending back any
                     // response bytes (never replay a request after a partial response was observed).
-                    if (reused && attempt == 0 && !sawResponseBytes && ex is IOException or SocketException)
+                    if (reused && attempt == 0 && !_sawResponseBytes && ex is IOException or SocketException)
                         continue;
                     double ms = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
                     return (ms, null, ClassifyError(ex), false, false);
@@ -276,7 +283,7 @@ internal sealed class RawHttpBenchWorker : IDisposable
             long started = Stopwatch.GetTimestamp();
             CancellationToken opCt = BeginRequestTimeout(ct);
             bool reused = _stream is not null;
-            bool sawResponseBytes = false;
+            _sawResponseBytes = false;
             int completedInRound = 0;
             try
             {
@@ -288,7 +295,9 @@ internal sealed class RawHttpBenchWorker : IDisposable
 
                 for (int k = 0; k < remaining; k++)
                 {
-                    var (status, closed) = await ReadResponseAsync(opCt, () => sawResponseBytes = true).ConfigureAwait(false);
+                    if (k > 0 && _timeoutCts is not null && !_timeoutCts.IsCancellationRequested)
+                        _timeoutCts.CancelAfter(_requestTimeout);
+                    var (status, closed) = await ReadResponseAsync(opCt).ConfigureAwait(false);
                     double ms = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
                     results.Add((ms, status, null, status is >= 200 and < 400, closed));
                     completedInRound++;
@@ -317,7 +326,7 @@ internal sealed class RawHttpBenchWorker : IDisposable
             catch (Exception ex)
             {
                 CloseConnection();
-                if (reused && completedInRound == 0 && !sawResponseBytes && ex is IOException or SocketException)
+                if (reused && completedInRound == 0 && !_sawResponseBytes && ex is IOException or SocketException)
                     continue;
                 double ms = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
                 string errKind = ClassifyError(ex);
@@ -463,9 +472,9 @@ internal sealed class RawHttpBenchWorker : IDisposable
         return all;
     }
 
-    private async ValueTask<(int Status, bool Closed)> ReadResponseAsync(CancellationToken ct, Action markBytesReceived)
+    private async ValueTask<(int Status, bool Closed)> ReadResponseAsync(CancellationToken ct)
     {
-        if (_bufPos < _bufLen) markBytesReceived();
+        if (_bufPos < _bufLen) _sawResponseBytes = true;
         for (int interim = 0; interim < MaxInterimResponses; interim++)
         {
             int headerEnd;
@@ -483,7 +492,7 @@ internal sealed class RawHttpBenchWorker : IDisposable
                 if (_bufLen == _buf.Length) throw new IOException("Response header exceeded 64 KB buffer");
                 int n = await _stream!.ReadAsync(_buf.AsMemory(_bufLen), ct).ConfigureAwait(false);
                 if (n == 0) throw new IOException("Connection closed before response headers");
-                markBytesReceived();
+                _sawResponseBytes = true;
                 _bufLen += n;
             }
 

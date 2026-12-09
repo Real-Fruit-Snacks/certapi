@@ -242,6 +242,8 @@ public static class MockCommand
         }
 
         stderr.WriteLine($"certapi mock listening on {server.BaseUrl}  ({mode})");
+        if (fast)
+            stderr.WriteLine("fast mode: zero-alloc pipelined GET /ok and GET /ping (other routes use standard echo)");
         if (cors is not null)
         {
             stderr.WriteLine(cors.Star

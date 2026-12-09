@@ -37,6 +37,7 @@ internal sealed class RawHttp2BenchWorker : IDisposable
     private readonly SemaphoreSlim _connectLock = new(1, 1);
     private readonly ConcurrentBag<H2Connection> _retired = new();
     private readonly ConcurrentBag<PooledRequestCts> _ctsPool = new();
+    private int _ctsPoolCount;
 
     private volatile H2Connection? _current;
     private int _disposed;
@@ -69,6 +70,7 @@ internal sealed class RawHttp2BenchWorker : IDisposable
 
         while (_ctsPool.TryTake(out var pooled))
         {
+            Interlocked.Decrement(ref _ctsPoolCount);
             if (pooled.OuterCt.Equals(outerCt) && pooled.Cts.TryReset())
             {
                 pooled.Cts.CancelAfter(_request.Timeout);
@@ -88,17 +90,28 @@ internal sealed class RawHttp2BenchWorker : IDisposable
         try { entry.Cts.CancelAfter(Timeout.InfiniteTimeSpan); }
         catch (ObjectDisposedException) { entry.Dispose(); return; }
 
-        if (Volatile.Read(ref _disposed) == 0 && _ctsPool.Count < 256 && entry.Cts.TryReset())
+        if (Volatile.Read(ref _disposed) == 0 && entry.Cts.TryReset())
         {
-            _ctsPool.Add(entry);
-            if (Volatile.Read(ref _disposed) != 0)
+            if (Interlocked.Increment(ref _ctsPoolCount) <= 256)
             {
-                while (_ctsPool.TryTake(out var leftover))
-                    leftover.Dispose();
+                _ctsPool.Add(entry);
+                Interlocked.MemoryBarrier();
+                if (Volatile.Read(ref _disposed) != 0)
+                    DrainCtsPool();
+                return;
             }
-            return;
+            Interlocked.Decrement(ref _ctsPoolCount);
         }
         entry.Dispose();
+    }
+
+    private void DrainCtsPool()
+    {
+        while (_ctsPool.TryTake(out var pooled))
+        {
+            Interlocked.Decrement(ref _ctsPoolCount);
+            pooled.Dispose();
+        }
     }
 
     public RawHttp2BenchWorker(
@@ -912,8 +925,7 @@ internal sealed class RawHttp2BenchWorker : IDisposable
         cur?.Dispose();
         while (_retired.TryTake(out var old))
             old.Dispose();
-        while (_ctsPool.TryTake(out var pooled))
-            pooled.Dispose();
+        DrainCtsPool();
         _connectLock.Dispose();
     }
 
