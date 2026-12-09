@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Net;
 using System.Net.Http;
@@ -86,9 +87,11 @@ internal sealed class UiSendResponse
     public int? StatusCode { get; set; }
     public string? ReasonPhrase { get; set; }
     public string? HttpVersion { get; set; }
+    public string? TlsProtocol { get; set; }
     public long ElapsedMs { get; set; }
     public string? ContentType { get; set; }
     public long BodyBytes { get; set; }
+    public bool BodyTruncated { get; set; }
     public string? Body { get; set; }
     public List<UiHeaderItem> Headers { get; set; } = new();
     public string? Error { get; set; }
@@ -148,6 +151,7 @@ internal sealed class UiAuditResponse
 internal sealed class UiBenchRequest
 {
     public string? Url { get; set; }
+    public string? CertThumbprint { get; set; }
     public int Count { get; set; } = 50;
     public int Concurrency { get; set; } = 4;
     public int Streams { get; set; } = 1;
@@ -236,35 +240,34 @@ internal sealed partial class UiJsonContext : JsonSerializerContext { }
 
 /// <summary>Hardened loopback-only embedded workbench server for <c>certapi ui</c>. Serves the
 /// self-hosted Cyclorama Dawn v2.3.2 SPA and local JSON API with strict Host/Origin/Sec-Fetch-Site
-/// checks, zero CORS/PNA headers, strict CSP, and two-stage bootstrap-token → HttpOnly cookie +
-/// CSRF token session binding.</summary>
+/// checks, zero CORS/PNA headers, strict CSP, and two-stage one-time bootstrap-token → HttpOnly
+/// cookie + CSRF token session binding.</summary>
 public sealed class LocalUiServer : IAsyncDisposable
 {
     private const int MaxHeaderBytes = 32 * 1024;
     private const int MaxBodyBytes = 2 * 1024 * 1024;
     private const int MaxResponsePreviewBytes = 512 * 1024;
     private const int MaxConcurrentConnections = 64;
-    private const string SessionCookieName = "certapi_session";
     private const string CspHeader =
         "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; " +
         "font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 
-    private static readonly Dictionary<string, (string Resource, string ContentType, bool NoStore)> StaticAssets =
+    private static readonly Dictionary<string, (string Resource, string ContentType, string CacheControl)> StaticAssets =
         new(StringComparer.Ordinal)
         {
-            ["/"] = ("ApiTester.Core.Ui.index.html", "text/html; charset=utf-8", true),
-            ["/app.css"] = ("ApiTester.Core.Ui.app.css", "text/css; charset=utf-8", false),
-            ["/app.js"] = ("ApiTester.Core.Ui.app.js", "application/javascript; charset=utf-8", false),
-            ["/rfs.css"] = ("ApiTester.Core.Ui.rfs.css", "text/css; charset=utf-8", false),
-            ["/rfs-components.css"] = ("ApiTester.Core.Ui.rfs-components.css", "text/css; charset=utf-8", false),
-            ["/rfs-icons.svg"] = ("ApiTester.Core.Ui.rfs-icons.svg", "image/svg+xml", false),
-            ["/icon.svg"] = ("ApiTester.Core.Ui.icon.svg", "image/svg+xml", false),
-            ["/fonts/albert-sans-latin.woff2"] = ("ApiTester.Core.Ui.fonts.albert-sans-latin.woff2", "font/woff2", false),
-            ["/fonts/albert-sans-latin-ext.woff2"] = ("ApiTester.Core.Ui.fonts.albert-sans-latin-ext.woff2", "font/woff2", false),
-            ["/fonts/azeret-mono-latin.woff2"] = ("ApiTester.Core.Ui.fonts.azeret-mono-latin.woff2", "font/woff2", false),
-            ["/fonts/azeret-mono-latin-ext.woff2"] = ("ApiTester.Core.Ui.fonts.azeret-mono-latin-ext.woff2", "font/woff2", false),
-            ["/fonts/big-shoulders-stencil-latin.woff2"] = ("ApiTester.Core.Ui.fonts.big-shoulders-stencil-latin.woff2", "font/woff2", false),
-            ["/fonts/big-shoulders-stencil-latin-ext.woff2"] = ("ApiTester.Core.Ui.fonts.big-shoulders-stencil-latin-ext.woff2", "font/woff2", false),
+            ["/"] = ("ApiTester.Core.Ui.index.html", "text/html; charset=utf-8", "no-store"),
+            ["/app.css"] = ("ApiTester.Core.Ui.app.css", "text/css; charset=utf-8", "no-cache"),
+            ["/app.js"] = ("ApiTester.Core.Ui.app.js", "application/javascript; charset=utf-8", "no-cache"),
+            ["/rfs.css"] = ("ApiTester.Core.Ui.rfs.css", "text/css; charset=utf-8", "no-cache"),
+            ["/rfs-components.css"] = ("ApiTester.Core.Ui.rfs-components.css", "text/css; charset=utf-8", "no-cache"),
+            ["/rfs-icons.svg"] = ("ApiTester.Core.Ui.rfs-icons.svg", "image/svg+xml", "public, max-age=3600"),
+            ["/icon.svg"] = ("ApiTester.Core.Ui.icon.svg", "image/svg+xml", "public, max-age=3600"),
+            ["/fonts/albert-sans-latin.woff2"] = ("ApiTester.Core.Ui.fonts.albert-sans-latin.woff2", "font/woff2", "public, max-age=86400"),
+            ["/fonts/albert-sans-latin-ext.woff2"] = ("ApiTester.Core.Ui.fonts.albert-sans-latin-ext.woff2", "font/woff2", "public, max-age=86400"),
+            ["/fonts/azeret-mono-latin.woff2"] = ("ApiTester.Core.Ui.fonts.azeret-mono-latin.woff2", "font/woff2", "public, max-age=86400"),
+            ["/fonts/azeret-mono-latin-ext.woff2"] = ("ApiTester.Core.Ui.fonts.azeret-mono-latin-ext.woff2", "font/woff2", "public, max-age=86400"),
+            ["/fonts/big-shoulders-stencil-latin.woff2"] = ("ApiTester.Core.Ui.fonts.big-shoulders-stencil-latin.woff2", "font/woff2", "public, max-age=86400"),
+            ["/fonts/big-shoulders-stencil-latin-ext.woff2"] = ("ApiTester.Core.Ui.fonts.big-shoulders-stencil-latin-ext.woff2", "font/woff2", "public, max-age=86400"),
         };
 
     private static readonly HashSet<string> AllowedMethods = new(StringComparer.OrdinalIgnoreCase)
@@ -284,14 +287,18 @@ public sealed class LocalUiServer : IAsyncDisposable
     private readonly TcpListener _listener;
     private readonly CancellationTokenSource _cts = new();
     private readonly SemaphoreSlim _concurrency = new(MaxConcurrentConnections, MaxConcurrentConnections);
+    private readonly SemaphoreSlim _benchGate = new(1, 1);
+    private readonly ConcurrentDictionary<Task, byte> _activeConnections = new();
     private readonly object _workspaceLock = new();
     private readonly Task _acceptLoop;
+    private int _bootstrapConsumed;
     private int _disposed;
 
     public int Port { get; }
     public string BootstrapToken { get; }
     public string BaseUrl => $"http://127.0.0.1:{Port}";
     public string LaunchUrl => $"{BaseUrl}/#token={BootstrapToken}";
+    internal string SessionCookieName { get; }
     internal string SessionCookieValue { get; }
     internal string CsrfTokenValue { get; }
 
@@ -316,6 +323,7 @@ public sealed class LocalUiServer : IAsyncDisposable
         _listener = new TcpListener(IPAddress.Loopback, _options.Port);
         _listener.Start();
         Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
+        SessionCookieName = $"certapi_session_{Port}";
         _acceptLoop = Task.Run(AcceptLoopAsync);
     }
 
@@ -353,16 +361,19 @@ public sealed class LocalUiServer : IAsyncDisposable
                 continue;
             }
 
-            _ = Task.Run(async () =>
+            Task? connTask = null;
+            connTask = Task.Run(async () =>
             {
                 try { await HandleConnectionAsync(client).ConfigureAwait(false); }
                 catch { /* swallow per-connection socket faults */ }
                 finally
                 {
                     try { client.Dispose(); } catch { }
-                    _concurrency.Release();
+                    try { _concurrency.Release(); } catch (ObjectDisposedException) { }
+                    if (connTask is not null) _activeConnections.TryRemove(connTask, out _);
                 }
             });
+            _activeConnections[connTask] = 0;
         }
     }
 
@@ -377,10 +388,7 @@ public sealed class LocalUiServer : IAsyncDisposable
         if (parsed is null) return;
         if (parsed.ErrorStatus is { } errStatus)
         {
-            await WriteJsonAsync(stream, errStatus,
-                JsonSerializer.SerializeToUtf8Bytes(new UiErrorResponse { Error = parsed.ErrorMessage ?? "Bad request." },
-                    UiJsonContext.Default.UiErrorResponse),
-                noStore: true, extraHeaders: null, readCts.Token).ConfigureAwait(false);
+            await WriteJsonErrorAsync(stream, errStatus, parsed.ErrorMessage ?? "Bad request.", readCts.Token).ConfigureAwait(false);
             return;
         }
 
@@ -412,7 +420,9 @@ public sealed class LocalUiServer : IAsyncDisposable
                 return;
             }
 
-            await HandleApiAsync(stream, parsed, _cts.Token).ConfigureAwait(false);
+            using var apiCts = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+            apiCts.CancelAfter(TimeSpan.FromSeconds(120));
+            await HandleApiAsync(stream, parsed, apiCts.Token).ConfigureAwait(false);
             return;
         }
 
@@ -436,24 +446,34 @@ public sealed class LocalUiServer : IAsyncDisposable
             return;
         }
 
+        using var writeCts = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+        writeCts.CancelAfter(TimeSpan.FromSeconds(30));
         bool isHead = parsed.Method.Equals("HEAD", StringComparison.OrdinalIgnoreCase);
-        await WriteResponseAsync(stream, 200, asset.ContentType, bytes, asset.NoStore,
-            extraHeaders: null, headOnly: isHead, _cts.Token).ConfigureAwait(false);
+        await WriteResponseAsync(stream, 200, asset.ContentType, bytes, asset.CacheControl,
+            extraHeaders: null, headOnly: isHead, writeCts.Token).ConfigureAwait(false);
     }
 
     private bool IsAllowedHost(string? host)
     {
         if (string.IsNullOrWhiteSpace(host)) return false;
         string h = host.Trim();
-        return h.Equals($"127.0.0.1:{Port}", StringComparison.OrdinalIgnoreCase) ||
-               h.Equals($"localhost:{Port}", StringComparison.OrdinalIgnoreCase);
+        if (h.Equals($"127.0.0.1:{Port}", StringComparison.OrdinalIgnoreCase) ||
+            h.Equals($"localhost:{Port}", StringComparison.OrdinalIgnoreCase))
+            return true;
+        return Port == 80 &&
+               (h.Equals("127.0.0.1", StringComparison.OrdinalIgnoreCase) ||
+                h.Equals("localhost", StringComparison.OrdinalIgnoreCase));
     }
 
     private bool IsAllowedOrigin(string origin)
     {
         string o = origin.Trim();
-        return o.Equals($"http://127.0.0.1:{Port}", StringComparison.OrdinalIgnoreCase) ||
-               o.Equals($"http://localhost:{Port}", StringComparison.OrdinalIgnoreCase);
+        if (o.Equals($"http://127.0.0.1:{Port}", StringComparison.OrdinalIgnoreCase) ||
+            o.Equals($"http://localhost:{Port}", StringComparison.OrdinalIgnoreCase))
+            return true;
+        return Port == 80 &&
+               (o.Equals("http://127.0.0.1", StringComparison.OrdinalIgnoreCase) ||
+                o.Equals("http://localhost", StringComparison.OrdinalIgnoreCase));
     }
 
     private bool HasValidSessionCookie(ParsedHttpRequest req)
@@ -464,8 +484,9 @@ public sealed class LocalUiServer : IAsyncDisposable
         {
             int eq = part.IndexOf('=');
             if (eq <= 0) continue;
-            if (part[..eq].Trim().Equals(SessionCookieName, StringComparison.Ordinal))
-                return FixedEquals(part[(eq + 1)..].Trim(), _sessionCookieBytes);
+            if (part[..eq].Trim().Equals(SessionCookieName, StringComparison.Ordinal) &&
+                FixedEquals(part[(eq + 1)..].Trim(), _sessionCookieBytes))
+                return true;
         }
         return false;
     }
@@ -487,10 +508,15 @@ public sealed class LocalUiServer : IAsyncDisposable
                         await WriteJsonErrorAsync(stream, 401, "Invalid bootstrap token.", ct).ConfigureAwait(false);
                         return;
                     }
-                    string cookie = $"Set-Cookie: {SessionCookieName}={SessionCookieValue}; HttpOnly; SameSite=Strict; Path=/\r\n";
+                    if (Interlocked.CompareExchange(ref _bootstrapConsumed, 1, 0) != 0)
+                    {
+                        await WriteJsonErrorAsync(stream, 401, "Bootstrap token has already been used.", ct).ConfigureAwait(false);
+                        return;
+                    }
+                    string cookie = $"Set-Cookie: {SessionCookieName}={SessionCookieValue}; HttpOnly; SameSite=Strict; Path=/api\r\n";
                     byte[] payload = JsonSerializer.SerializeToUtf8Bytes(
                         new UiAuthResponse { CsrfToken = CsrfTokenValue }, UiJsonContext.Default.UiAuthResponse);
-                    await WriteJsonAsync(stream, 200, payload, noStore: true, cookie, ct).ConfigureAwait(false);
+                    await WriteJsonAsync(stream, 200, payload, cookie, ct).ConfigureAwait(false);
                     return;
                 }
                 if (req.Method.Equals("GET", StringComparison.OrdinalIgnoreCase))
@@ -502,7 +528,7 @@ public sealed class LocalUiServer : IAsyncDisposable
                     }
                     byte[] payload = JsonSerializer.SerializeToUtf8Bytes(
                         new UiAuthResponse { CsrfToken = CsrfTokenValue }, UiJsonContext.Default.UiAuthResponse);
-                    await WriteJsonAsync(stream, 200, payload, noStore: true, null, ct).ConfigureAwait(false);
+                    await WriteJsonAsync(stream, 200, payload, null, ct).ConfigureAwait(false);
                     return;
                 }
                 await WriteJsonErrorAsync(stream, 405, "Method not allowed.", ct).ConfigureAwait(false);
@@ -564,6 +590,10 @@ public sealed class LocalUiServer : IAsyncDisposable
         {
             await WriteJsonErrorAsync(stream, 400, $"Malformed JSON request: {ex.Message}", ct).ConfigureAwait(false);
         }
+        catch (FormatException ex)
+        {
+            await WriteJsonErrorAsync(stream, 400, ex.Message, ct).ConfigureAwait(false);
+        }
         catch (ArgumentException ex)
         {
             await WriteJsonErrorAsync(stream, 400, ex.Message, ct).ConfigureAwait(false);
@@ -579,6 +609,10 @@ public sealed class LocalUiServer : IAsyncDisposable
         catch (FileNotFoundException ex)
         {
             await WriteJsonErrorAsync(stream, 404, ex.Message, ct).ConfigureAwait(false);
+        }
+        catch (TimeoutException ex)
+        {
+            await WriteJsonErrorAsync(stream, 503, ex.Message, ct).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -609,7 +643,7 @@ public sealed class LocalUiServer : IAsyncDisposable
             foreach (var c in certs) c.Certificate?.Dispose();
         }
         byte[] payload = JsonSerializer.SerializeToUtf8Bytes(resp, UiJsonContext.Default.UiCertsResponse);
-        await WriteJsonAsync(stream, 200, payload, noStore: true, null, ct).ConfigureAwait(false);
+        await WriteJsonAsync(stream, 200, payload, null, ct).ConfigureAwait(false);
     }
 
     private async Task HandleGetWorkspaceAsync(Stream stream, CancellationToken ct)
@@ -617,7 +651,10 @@ public sealed class LocalUiServer : IAsyncDisposable
         UiWorkspaceResponse resp;
         lock (_workspaceLock)
         {
-            var state = LoadWorkspaceState();
+            // PeekFrom reads collection counts and history metadata without invoking LSASS DPAPI decryption.
+            AppState state = File.Exists(_options.WorkspacePath)
+                ? AppState.PeekFrom(_options.WorkspacePath)
+                : new AppState();
             resp = new UiWorkspaceResponse
             {
                 CollectionCount = state.Collections.Count,
@@ -634,19 +671,24 @@ public sealed class LocalUiServer : IAsyncDisposable
             };
         }
         byte[] payload = JsonSerializer.SerializeToUtf8Bytes(resp, UiJsonContext.Default.UiWorkspaceResponse);
-        await WriteJsonAsync(stream, 200, payload, noStore: true, null, ct).ConfigureAwait(false);
+        await WriteJsonAsync(stream, 200, payload, null, ct).ConfigureAwait(false);
     }
 
     private async Task HandleClearHistoryAsync(Stream stream, CancellationToken ct)
     {
         lock (_workspaceLock)
         {
-            var state = LoadWorkspaceState();
-            state.History.Clear();
-            state.SaveTo(_options.WorkspacePath);
+            AppState.RunWithStateLock(_options.WorkspacePath, () =>
+            {
+                // Never overwrite an unreadable existing workspace with a blank AppState.
+                if (!File.Exists(_options.WorkspacePath)) return;
+                var state = AppState.LoadFrom(_options.WorkspacePath);
+                state.History.Clear();
+                state.SaveTo(_options.WorkspacePath);
+            });
         }
         byte[] payload = JsonSerializer.SerializeToUtf8Bytes(new UiOkResponse(), UiJsonContext.Default.UiOkResponse);
-        await WriteJsonAsync(stream, 200, payload, noStore: true, null, ct).ConfigureAwait(false);
+        await WriteJsonAsync(stream, 200, payload, null, ct).ConfigureAwait(false);
     }
 
     private async Task HandleSendAsync(Stream stream, ParsedHttpRequest req, CancellationToken ct)
@@ -679,18 +721,18 @@ public sealed class LocalUiServer : IAsyncDisposable
             }
         }
 
-        X509Certificate2? cert = null;
-        if (!string.IsNullOrWhiteSpace(input.CertThumbprint))
-        {
-            cert = _findCert(input.CertThumbprint.Trim())
-                ?? throw new KeyNotFoundException($"Certificate '{input.CertThumbprint}' was not found in the Windows certificate store.");
-        }
+        using X509Certificate2? cert = !string.IsNullOrWhiteSpace(input.CertThumbprint)
+            ? _findCert(input.CertThumbprint.Trim())
+              ?? throw new KeyNotFoundException($"Certificate '{input.CertThumbprint}' was not found in the Windows certificate store.")
+            : null;
 
+        HttpVersionMode versionMode = ParseHttpVersion(input.HttpVersion);
         var transport = new TransportOptions
         {
-            Version = ParseHttpVersion(input.HttpVersion),
+            Version = versionMode,
             IgnoreServerCertificateErrors = input.Insecure,
-            Proxy = input.NoProxy ? ProxyMode.None : ProxyMode.System
+            Proxy = input.NoProxy ? ProxyMode.None : ProxyMode.System,
+            MaxResponseBytes = MaxResponsePreviewBytes
         };
 
         var apiReq = new ApiRequest
@@ -702,16 +744,7 @@ public sealed class LocalUiServer : IAsyncDisposable
             ContentType = explicitContentType ?? (string.IsNullOrEmpty(input.Body) ? null : "application/json")
         };
 
-        ApiResponse response;
-        try
-        {
-            response = await _client.SendAsync(apiReq, cert, transport, cancellationToken: ct).ConfigureAwait(false);
-        }
-        finally
-        {
-            cert?.Dispose();
-        }
-
+        var response = await _client.SendAsync(apiReq, cert, transport, cancellationToken: ct).ConfigureAwait(false);
         RecordRedactedHistory(methodName, url, response);
 
         string? bodyText = null;
@@ -719,23 +752,26 @@ public sealed class LocalUiServer : IAsyncDisposable
         {
             int take = Math.Min(response.Body.Length, MaxResponsePreviewBytes);
             bodyText = Encoding.UTF8.GetString(response.Body, 0, take);
-            if (response.Body.Length > take) bodyText += "\n... (truncated preview)";
+            if (response.BodyTruncated || response.Body.Length > take)
+                bodyText += "\n... (truncated preview)";
         }
 
         var resp = new UiSendResponse
         {
             StatusCode = response.StatusCode,
             ReasonPhrase = response.ReasonPhrase,
-            HttpVersion = response.Connection?.TlsProtocol ?? (transport.Version == HttpVersionMode.Auto ? "1.1" : transport.Version.ToString()),
+            HttpVersion = FormatHttpVersion(versionMode),
+            TlsProtocol = response.Connection?.TlsProtocol,
             ElapsedMs = (long)Math.Round(response.Elapsed.TotalMilliseconds),
             ContentType = response.ContentType,
             BodyBytes = response.BodyLength,
+            BodyTruncated = response.BodyTruncated,
             Body = bodyText,
             Headers = response.Headers.Select(h => new UiHeaderItem { Name = h.Key, Value = h.Value }).ToList(),
             Error = response.Error?.Message
         };
         byte[] payload = JsonSerializer.SerializeToUtf8Bytes(resp, UiJsonContext.Default.UiSendResponse);
-        await WriteJsonAsync(stream, 200, payload, noStore: true, null, ct).ConfigureAwait(false);
+        await WriteJsonAsync(stream, 200, payload, null, ct).ConfigureAwait(false);
     }
 
     private async Task HandleDoctorAsync(Stream stream, ParsedHttpRequest req, CancellationToken ct)
@@ -748,12 +784,10 @@ public sealed class LocalUiServer : IAsyncDisposable
             target.Scheme is not ("http" or "https"))
             throw new ArgumentException("Doctor target URL must be an absolute http:// or https:// URL.");
 
-        X509Certificate2? cert = null;
-        if (!string.IsNullOrWhiteSpace(input.CertThumbprint))
-        {
-            cert = _findCert(input.CertThumbprint.Trim())
-                ?? throw new KeyNotFoundException($"Certificate '{input.CertThumbprint}' not found.");
-        }
+        using X509Certificate2? cert = !string.IsNullOrWhiteSpace(input.CertThumbprint)
+            ? _findCert(input.CertThumbprint.Trim())
+              ?? throw new KeyNotFoundException($"Certificate '{input.CertThumbprint}' not found.")
+            : null;
 
         var storeInfos = _listCerts(true);
         var storeCerts = storeInfos.Where(c => c.Certificate is not null).Select(c => c.Certificate!).ToList();
@@ -771,7 +805,6 @@ public sealed class LocalUiServer : IAsyncDisposable
         }
         finally
         {
-            cert?.Dispose();
             foreach (var c in storeCerts) c.Dispose();
         }
 
@@ -789,7 +822,7 @@ public sealed class LocalUiServer : IAsyncDisposable
             }).ToList()
         };
         byte[] payload = JsonSerializer.SerializeToUtf8Bytes(resp, UiJsonContext.Default.UiDoctorResponse);
-        await WriteJsonAsync(stream, 200, payload, noStore: true, null, ct).ConfigureAwait(false);
+        await WriteJsonAsync(stream, 200, payload, null, ct).ConfigureAwait(false);
     }
 
     private async Task HandleAuditAsync(Stream stream, ParsedHttpRequest req, CancellationToken ct)
@@ -802,26 +835,21 @@ public sealed class LocalUiServer : IAsyncDisposable
             target.Scheme is not ("http" or "https"))
             throw new ArgumentException("Audit target URL must be an absolute http:// or https:// URL.");
 
-        X509Certificate2? cert = null;
-        if (!string.IsNullOrWhiteSpace(input.CertThumbprint))
-        {
-            cert = _findCert(input.CertThumbprint.Trim())
-                ?? throw new KeyNotFoundException($"Certificate '{input.CertThumbprint}' not found.");
-        }
+        using X509Certificate2? cert = !string.IsNullOrWhiteSpace(input.CertThumbprint)
+            ? _findCert(input.CertThumbprint.Trim())
+              ?? throw new KeyNotFoundException($"Certificate '{input.CertThumbprint}' not found.")
+            : null;
 
-        var transport = new TransportOptions { IgnoreServerCertificateErrors = input.Insecure, Retries = 0 };
+        var transport = new TransportOptions
+        {
+            IgnoreServerCertificateErrors = input.Insecure,
+            Retries = 0,
+            MaxResponseBytes = MaxResponsePreviewBytes
+        };
         var auditOpts = new SecurityAuditOptions(ProbePostQuantum: input.ProbePq);
 
-        SecurityAuditReport report;
-        try
-        {
-            report = await SecurityAudit.RunAsync(_client, new ApiRequest { Method = HttpMethod.Get, Url = url },
-                cert, transport, auditOpts, trustServerCertificate: null, ct).ConfigureAwait(false);
-        }
-        finally
-        {
-            cert?.Dispose();
-        }
+        var report = await SecurityAudit.RunAsync(_client, new ApiRequest { Method = HttpMethod.Get, Url = url },
+            cert, transport, auditOpts, trustServerCertificate: null, ct).ConfigureAwait(false);
 
         int penalty = 0;
         foreach (var f in report.Findings)
@@ -861,7 +889,7 @@ public sealed class LocalUiServer : IAsyncDisposable
             }).ToList()
         };
         byte[] payload = JsonSerializer.SerializeToUtf8Bytes(resp, UiJsonContext.Default.UiAuditResponse);
-        await WriteJsonAsync(stream, 200, payload, noStore: true, null, ct).ConfigureAwait(false);
+        await WriteJsonAsync(stream, 200, payload, null, ct).ConfigureAwait(false);
     }
 
     private async Task HandleBenchAsync(Stream stream, ParsedHttpRequest req, CancellationToken ct)
@@ -874,35 +902,55 @@ public sealed class LocalUiServer : IAsyncDisposable
             target.Scheme is not ("http" or "https"))
             throw new ArgumentException("Bench target URL must be an absolute http:// or https:// URL.");
 
-        int count = Math.Clamp(input.Count <= 0 ? 50 : input.Count, 1, 5000);
-        int concurrency = Math.Clamp(input.Concurrency <= 0 ? 4 : input.Concurrency, 1, 64);
-        int streams = Math.Clamp(input.Streams <= 0 ? 1 : input.Streams, 1, 32);
-        bool useRaw = input.RawEngine || streams > 1;
-
-        var transport = new TransportOptions
+        if (!_benchGate.Wait(0))
         {
-            IgnoreServerCertificateErrors = input.Insecure,
-            Retries = 0,
-            Version = streams > 1 ? HttpVersionMode.Http2 : HttpVersionMode.Auto
-        };
-        var opts = new BenchOptions(count, concurrency, UseRawEngine: useRaw, StreamsPerConnection: streams);
-        var result = await Bench.RunAsync(new ApiRequest { Method = HttpMethod.Get, Url = url },
-            certificate: null, transport, opts, progress: null, ct).ConfigureAwait(false);
+            await WriteJsonErrorAsync(stream, 429, "A benchmark run is already in progress. Wait for it to finish.", ct).ConfigureAwait(false);
+            return;
+        }
 
-        var resp = new UiBenchResponse
+        try
         {
-            Sent = result.Sent,
-            Succeeded = result.Succeeded,
-            Failed = result.Failed,
-            RequestsPerSecond = result.RequestsPerSecond,
-            MinMs = result.MinMs,
-            P50Ms = result.P50Ms,
-            P90Ms = result.P90Ms,
-            P99Ms = result.P99Ms,
-            MaxMs = result.MaxMs
-        };
-        byte[] payload = JsonSerializer.SerializeToUtf8Bytes(resp, UiJsonContext.Default.UiBenchResponse);
-        await WriteJsonAsync(stream, 200, payload, noStore: true, null, ct).ConfigureAwait(false);
+            using X509Certificate2? cert = !string.IsNullOrWhiteSpace(input.CertThumbprint)
+                ? _findCert(input.CertThumbprint.Trim())
+                  ?? throw new KeyNotFoundException($"Certificate '{input.CertThumbprint}' not found.")
+                : null;
+
+            int count = Math.Clamp(input.Count <= 0 ? 50 : input.Count, 1, 5000);
+            int concurrency = Math.Clamp(input.Concurrency <= 0 ? 4 : input.Concurrency, 1, 64);
+            int streams = Math.Clamp(input.Streams <= 0 ? 1 : input.Streams, 1, 32);
+            bool useRaw = input.RawEngine || streams > 1;
+
+            var transport = new TransportOptions
+            {
+                IgnoreServerCertificateErrors = input.Insecure,
+                Retries = 0,
+                Version = streams > 1 ? HttpVersionMode.Http2 : HttpVersionMode.Auto
+            };
+            var opts = new BenchOptions(count, concurrency, UseRawEngine: useRaw, StreamsPerConnection: streams);
+            using var benchCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            benchCts.CancelAfter(TimeSpan.FromSeconds(60));
+            var result = await Bench.RunAsync(new ApiRequest { Method = HttpMethod.Get, Url = url },
+                cert, transport, opts, progress: null, benchCts.Token).ConfigureAwait(false);
+
+            var resp = new UiBenchResponse
+            {
+                Sent = result.Sent,
+                Succeeded = result.Succeeded,
+                Failed = result.Failed,
+                RequestsPerSecond = result.RequestsPerSecond,
+                MinMs = result.MinMs,
+                P50Ms = result.P50Ms,
+                P90Ms = result.P90Ms,
+                P99Ms = result.P99Ms,
+                MaxMs = result.MaxMs
+            };
+            byte[] payload = JsonSerializer.SerializeToUtf8Bytes(resp, UiJsonContext.Default.UiBenchResponse);
+            await WriteJsonAsync(stream, 200, payload, null, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            try { _benchGate.Release(); } catch (ObjectDisposedException) { }
+        }
     }
 
     private async Task HandlePkiListAsync(Stream stream, ParsedHttpRequest req, CancellationToken ct)
@@ -924,7 +972,7 @@ public sealed class LocalUiServer : IAsyncDisposable
             }).ToList()
         };
         byte[] payload = JsonSerializer.SerializeToUtf8Bytes(resp, UiJsonContext.Default.UiPkiListResponse);
-        await WriteJsonAsync(stream, 200, payload, noStore: true, null, ct).ConfigureAwait(false);
+        await WriteJsonAsync(stream, 200, payload, null, ct).ConfigureAwait(false);
     }
 
     private async Task HandlePkiInitAsync(Stream stream, ParsedHttpRequest req, CancellationToken ct)
@@ -937,7 +985,7 @@ public sealed class LocalUiServer : IAsyncDisposable
             rootCn: string.IsNullOrWhiteSpace(input.RootCn) ? "certapi Local Root CA" : input.RootCn.Trim(),
             intermediateCn: string.IsNullOrWhiteSpace(input.IntermediateCn) ? "certapi Local Issuing CA" : input.IntermediateCn.Trim());
         byte[] payload = JsonSerializer.SerializeToUtf8Bytes(new UiOkResponse(), UiJsonContext.Default.UiOkResponse);
-        await WriteJsonAsync(stream, 200, payload, noStore: true, null, ct).ConfigureAwait(false);
+        await WriteJsonAsync(stream, 200, payload, null, ct).ConfigureAwait(false);
     }
 
     private async Task HandlePkiIssueAsync(Stream stream, ParsedHttpRequest req, CancellationToken ct)
@@ -949,7 +997,7 @@ public sealed class LocalUiServer : IAsyncDisposable
             throw new ArgumentException("Common Name (commonName) is required.");
         LocalPki.Issue(dir, input.CommonName.Trim(), dnsSans: input.DnsSans, serverAuth: true, clientAuth: input.ClientAuth);
         byte[] payload = JsonSerializer.SerializeToUtf8Bytes(new UiOkResponse(), UiJsonContext.Default.UiOkResponse);
-        await WriteJsonAsync(stream, 200, payload, noStore: true, null, ct).ConfigureAwait(false);
+        await WriteJsonAsync(stream, 200, payload, null, ct).ConfigureAwait(false);
     }
 
     private async Task HandlePkiRevokeAsync(Stream stream, ParsedHttpRequest req, CancellationToken ct)
@@ -961,26 +1009,48 @@ public sealed class LocalUiServer : IAsyncDisposable
             throw new ArgumentException("Serial hex (serialHex) is required.");
         LocalPki.Revoke(dir, input.SerialHex.Trim());
         byte[] payload = JsonSerializer.SerializeToUtf8Bytes(new UiOkResponse(), UiJsonContext.Default.UiOkResponse);
-        await WriteJsonAsync(stream, 200, payload, noStore: true, null, ct).ConfigureAwait(false);
+        await WriteJsonAsync(stream, 200, payload, null, ct).ConfigureAwait(false);
     }
 
-    private string ValidatePkiDirectory(string? rawDir)
+    internal string ValidatePkiDirectory(string? rawDir)
     {
         string d = string.IsNullOrWhiteSpace(rawDir) ? "./pki" : rawDir.Trim();
-        if (d.StartsWith(@"\\", StringComparison.Ordinal) || d.StartsWith("//", StringComparison.Ordinal))
+        // Reject UNC, mixed-slash UNC (\/, /\), and NT device paths (\??\, \\.\, \\?\) before normalization.
+        if ((d.Length >= 2 && (d[0] is '\\' or '/') && (d[1] is '\\' or '/')) ||
+            d.StartsWith(@"\??\", StringComparison.Ordinal) ||
+            d.StartsWith("/??/", StringComparison.Ordinal))
             throw new ArgumentException("UNC and device paths are not permitted for PKI directories.");
-        string full = Path.IsPathRooted(d) ? Path.GetFullPath(d) : Path.GetFullPath(Path.Combine(_baseDirectory, d));
-        string winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
-        if (!string.IsNullOrEmpty(winDir) && full.StartsWith(winDir, StringComparison.OrdinalIgnoreCase))
-            throw new ArgumentException("PKI directory cannot target the Windows system folder.");
+
+        string full = Path.IsPathFullyQualified(d)
+            ? Path.GetFullPath(d)
+            : Path.GetFullPath(Path.Combine(_baseDirectory, d));
+
+        // Re-check after canonicalization so no mixed-slash or relative trick can resolve to UNC/device.
+        if (full.StartsWith(@"\\", StringComparison.Ordinal) ||
+            (Uri.TryCreate(full, UriKind.Absolute, out var uri) && uri.IsUnc))
+            throw new ArgumentException("UNC and device paths are not permitted for PKI directories.");
+
+        string[] blockedRoots =
+        {
+            Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86)
+        };
+        foreach (var root in blockedRoots)
+        {
+            if (IsSameOrSubPath(full, root))
+                throw new ArgumentException("PKI directory cannot target a Windows system or Program Files folder.");
+        }
         return full;
     }
 
-    private AppState LoadWorkspaceState()
+    private static bool IsSameOrSubPath(string candidate, string root)
     {
-        if (!File.Exists(_options.WorkspacePath)) return new AppState();
-        try { return AppState.LoadFrom(_options.WorkspacePath); }
-        catch { return new AppState(); }
+        if (string.IsNullOrWhiteSpace(root)) return false;
+        string cleanRoot = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        string cleanCand = Path.GetFullPath(candidate).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        return cleanCand.Equals(cleanRoot, StringComparison.OrdinalIgnoreCase) ||
+               cleanCand.StartsWith(cleanRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
     }
 
     private void RecordRedactedHistory(string method, string url, ApiResponse response)
@@ -989,36 +1059,58 @@ public sealed class LocalUiServer : IAsyncDisposable
         {
             lock (_workspaceLock)
             {
-                var state = LoadWorkspaceState();
-                state.History.Insert(0, new HistoryEntry
+                AppState.RunWithStateLock(_options.WorkspacePath, () =>
                 {
-                    Timestamp = DateTime.Now,
-                    Method = method,
-                    Url = MarkdownSecrets.RedactUrl(url),
-                    StatusCode = response.StatusCode,
-                    Response = new HistorySnapshot
+                    AppState state;
+                    if (File.Exists(_options.WorkspacePath))
                     {
-                        StatusCode = response.StatusCode,
-                        ReasonPhrase = response.ReasonPhrase,
-                        ElapsedMs = response.Elapsed.TotalMilliseconds,
-                        ContentType = response.ContentType,
-                        ErrorMessage = response.Error?.Message
+                        // Never substitute a blank AppState when an existing file cannot be read;
+                        // aborting preserves user collections, environments, and DPAPI secrets.
+                        state = AppState.LoadFrom(_options.WorkspacePath);
                     }
+                    else
+                    {
+                        state = new AppState();
+                    }
+
+                    state.History.Insert(0, new HistoryEntry
+                    {
+                        Timestamp = DateTime.Now,
+                        Method = method,
+                        Url = MarkdownSecrets.RedactUrl(url),
+                        StatusCode = response.StatusCode,
+                        Response = new HistorySnapshot
+                        {
+                            StatusCode = response.StatusCode,
+                            ReasonPhrase = response.ReasonPhrase,
+                            ElapsedMs = response.Elapsed.TotalMilliseconds,
+                            ContentType = response.ContentType,
+                            ErrorMessage = response.Error?.Message
+                        }
+                    });
+                    if (state.History.Count > 100)
+                        state.History.RemoveRange(100, state.History.Count - 100);
+                    state.SaveTo(_options.WorkspacePath);
                 });
-                if (state.History.Count > 100)
-                    state.History.RemoveRange(100, state.History.Count - 100);
-                state.SaveTo(_options.WorkspacePath);
             }
         }
-        catch { /* workspace history persistence is best-effort */ }
+        catch { /* best-effort history persistence; never clobber existing workspace on read failure */ }
     }
 
-    private static HttpVersionMode ParseHttpVersion(string? raw) => (raw ?? "").Trim().ToLowerInvariant() switch
+    internal static HttpVersionMode ParseHttpVersion(string? raw) => (raw ?? "").Trim().ToLowerInvariant() switch
     {
-        "1.1" or "http1.1" => HttpVersionMode.Http11,
+        "1.1" or "http1.1" or "http11" => HttpVersionMode.Http11,
         "2" or "2.0" or "http2" => HttpVersionMode.Http2,
         "3" or "3.0" or "http3" => HttpVersionMode.Http3,
         _ => HttpVersionMode.Auto
+    };
+
+    private static string FormatHttpVersion(HttpVersionMode mode) => mode switch
+    {
+        HttpVersionMode.Http11 => "1.1",
+        HttpVersionMode.Http2 => "2",
+        HttpVersionMode.Http3 => "3",
+        _ => "auto"
     };
 
     private static T? DeserializeBody<T>(byte[] body, System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> typeInfo)
@@ -1040,14 +1132,14 @@ public sealed class LocalUiServer : IAsyncDisposable
     {
         byte[] payload = JsonSerializer.SerializeToUtf8Bytes(
             new UiErrorResponse { Error = message }, UiJsonContext.Default.UiErrorResponse);
-        return WriteJsonAsync(stream, status, payload, noStore: true, null, ct);
+        return WriteJsonAsync(stream, status, payload, null, ct);
     }
 
-    private static Task WriteJsonAsync(Stream stream, int status, byte[] body, bool noStore, string? extraHeaders, CancellationToken ct) =>
-        WriteResponseAsync(stream, status, "application/json; charset=utf-8", body, noStore, extraHeaders, headOnly: false, ct);
+    private static Task WriteJsonAsync(Stream stream, int status, byte[] body, string? extraHeaders, CancellationToken ct) =>
+        WriteResponseAsync(stream, status, "application/json; charset=utf-8", body, "no-store", extraHeaders, headOnly: false, ct);
 
     private static async Task WriteResponseAsync(
-        Stream stream, int status, string contentType, byte[] body, bool noStore,
+        Stream stream, int status, string contentType, byte[] body, string cacheControl,
         string? extraHeaders, bool headOnly, CancellationToken ct)
     {
         string reason = status switch
@@ -1059,7 +1151,9 @@ public sealed class LocalUiServer : IAsyncDisposable
             404 => "Not Found",
             405 => "Method Not Allowed",
             413 => "Payload Too Large",
+            429 => "Too Many Requests",
             431 => "Request Header Fields Too Large",
+            503 => "Service Unavailable",
             _ => "Internal Server Error"
         };
 
@@ -1071,7 +1165,7 @@ public sealed class LocalUiServer : IAsyncDisposable
         sb.Append("X-Content-Type-Options: nosniff\r\n");
         sb.Append("X-Frame-Options: DENY\r\n");
         sb.Append("Referrer-Policy: no-referrer\r\n");
-        sb.Append(noStore ? "Cache-Control: no-store\r\n" : "Cache-Control: public, max-age=3600\r\n");
+        sb.Append($"Cache-Control: {cacheControl}\r\n");
         if (!string.IsNullOrEmpty(extraHeaders)) sb.Append(extraHeaders);
         sb.Append("Connection: close\r\n\r\n");
 
@@ -1105,20 +1199,26 @@ public sealed class LocalUiServer : IAsyncDisposable
             int n = await stream.ReadAsync(buf, ct).ConfigureAwait(false);
             if (n == 0) return null;
             ms.Write(buf, 0, n);
-            if (ms.Length > MaxHeaderBytes)
-                return new ParsedHttpRequest { ErrorStatus = 431, ErrorMessage = "Request headers exceed 32 KiB limit." };
-
             headerEnd = FindHeaderEnd(ms.GetBuffer().AsSpan(0, (int)ms.Length));
+            if (headerEnd > MaxHeaderBytes || (headerEnd < 0 && ms.Length > MaxHeaderBytes))
+                return new ParsedHttpRequest { ErrorStatus = 431, ErrorMessage = "Request headers exceed 32 KiB limit." };
         }
 
         string headerText = Encoding.ASCII.GetString(ms.GetBuffer(), 0, headerEnd);
         string[] lines = headerText.Split("\r\n");
-        if (lines.Length == 0)
+        if (lines.Length == 0 || string.IsNullOrEmpty(lines[0]))
             return new ParsedHttpRequest { ErrorStatus = 400, ErrorMessage = "Empty HTTP request." };
 
+        // Reject bare CR or LF inside any header line (RFC 9112 §2.2).
+        foreach (var line in lines)
+        {
+            if (line.IndexOf('\r') >= 0 || line.IndexOf('\n') >= 0)
+                return new ParsedHttpRequest { ErrorStatus = 400, ErrorMessage = "Bare CR or LF in HTTP header block." };
+        }
+
         string[] parts = lines[0].Split(' ');
-        if (parts.Length < 2)
-            return new ParsedHttpRequest { ErrorStatus = 400, ErrorMessage = "Malformed HTTP request line." };
+        if (parts.Length != 3 || !parts[2].StartsWith("HTTP/1.", StringComparison.Ordinal))
+            return new ParsedHttpRequest { ErrorStatus = 400, ErrorMessage = "Malformed HTTP/1.x request line." };
 
         string method = parts[0];
         string rawTarget = parts[1];
@@ -1129,21 +1229,39 @@ public sealed class LocalUiServer : IAsyncDisposable
         {
             path = rawTarget[..qIdx];
             string qs = rawTarget[(qIdx + 1)..];
-            foreach (var kv in qs.Split('&', StringSplitOptions.RemoveEmptyEntries))
+            try
             {
-                int eq = kv.IndexOf('=');
-                if (eq > 0)
-                    query[Uri.UnescapeDataString(kv[..eq])] = Uri.UnescapeDataString(kv[(eq + 1)..].Replace('+', ' '));
+                foreach (var kv in qs.Split('&', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    int eq = kv.IndexOf('=');
+                    if (eq > 0)
+                    {
+                        string rawKey = kv[..eq];
+                        string rawVal = kv[(eq + 1)..];
+                        if (!HasValidPercentEncoding(rawKey) || !HasValidPercentEncoding(rawVal))
+                            return new ParsedHttpRequest { ErrorStatus = 400, ErrorMessage = "Malformed percent-encoding in query string." };
+                        query[Uri.UnescapeDataString(rawKey)] = Uri.UnescapeDataString(rawVal.Replace('+', ' '));
+                    }
+                }
+            }
+            catch (UriFormatException)
+            {
+                return new ParsedHttpRequest { ErrorStatus = 400, ErrorMessage = "Malformed percent-encoding in query string." };
             }
         }
 
         var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         for (int i = 1; i < lines.Length; i++)
         {
-            int colon = lines[i].IndexOf(':');
-            if (colon <= 0) continue;
-            string name = lines[i][..colon].Trim().ToLowerInvariant();
-            string val = lines[i][(colon + 1)..].Trim();
+            string line = lines[i];
+            int colon = line.IndexOf(':');
+            if (colon <= 0)
+                return new ParsedHttpRequest { ErrorStatus = 400, ErrorMessage = "Malformed HTTP header line." };
+            string rawName = line[..colon];
+            if (rawName.Any(char.IsWhiteSpace))
+                return new ParsedHttpRequest { ErrorStatus = 400, ErrorMessage = "Whitespace is not permitted in HTTP header names." };
+            string name = rawName.ToLowerInvariant();
+            string val = line[(colon + 1)..].Trim();
             headers[name] = headers.TryGetValue(name, out var prev) ? prev + "; " + val : val;
         }
 
@@ -1188,6 +1306,18 @@ public sealed class LocalUiServer : IAsyncDisposable
         };
     }
 
+    private static bool HasValidPercentEncoding(string s)
+    {
+        for (int i = 0; i < s.Length; i++)
+        {
+            if (s[i] != '%') continue;
+            if (i + 2 >= s.Length || !Uri.IsHexDigit(s[i + 1]) || !Uri.IsHexDigit(s[i + 2]))
+                return false;
+            i += 2;
+        }
+        return true;
+    }
+
     private static int FindHeaderEnd(ReadOnlySpan<byte> data)
     {
         for (int i = 0; i <= data.Length - 4; i++)
@@ -1204,7 +1334,16 @@ public sealed class LocalUiServer : IAsyncDisposable
         _cts.Cancel();
         try { _listener.Stop(); } catch { }
         try { await _acceptLoop.ConfigureAwait(false); } catch { }
+
+        var pending = _activeConnections.Keys.ToArray();
+        if (pending.Length > 0)
+        {
+            try { await Task.WhenAll(pending).WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); }
+            catch { /* bounded shutdown drain */ }
+        }
+
         if (_ownsClient) _client.Dispose();
+        _benchGate.Dispose();
         _concurrency.Dispose();
         _cts.Dispose();
     }

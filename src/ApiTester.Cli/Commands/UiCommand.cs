@@ -58,7 +58,14 @@ public static class UiCommand
                 throw new CliUsageException($"--port expects an integer between 0 and 65535, got '{portRaw}'.");
         }
 
-        string workspacePath = string.IsNullOrWhiteSpace(workspace) ? services.LiveStatePath : Path.GetFullPath(workspace);
+        if (workspace is not null && string.IsNullOrWhiteSpace(workspace))
+            throw new CliUsageException("--workspace expects a non-empty file path.");
+
+        string workspacePath = workspace is null
+            ? services.LiveStatePath
+            : Path.IsPathFullyQualified(workspace)
+                ? Path.GetFullPath(workspace)
+                : Path.GetFullPath(Path.Combine(services.WorkingDirectory, workspace));
 
         LocalUiServer server;
         try
@@ -75,14 +82,21 @@ public static class UiCommand
             stdout.WriteLine($"[ok] certapi ui listening on {server.BaseUrl}");
             stdout.WriteLine($"[i] Launch URL: {server.LaunchUrl}");
             stdout.WriteLine("[i] Press Ctrl+C to stop.");
+            stdout.Flush();
 
             if (!noBrowser)
             {
                 try
                 {
-                    if (webview && TryLaunchAppWindow(server.LaunchUrl))
+                    if (webview)
                     {
-                        stderr.WriteLine("[i] Opened chromeless app window.");
+                        if (TryLaunchAppWindow(server.LaunchUrl))
+                            stderr.WriteLine("[i] Opened chromeless app window.");
+                        else
+                        {
+                            stderr.WriteLine("[!] Edge/Chrome not found; falling back to default browser.");
+                            services.OpenFile(server.LaunchUrl);
+                        }
                     }
                     else
                     {
@@ -138,8 +152,10 @@ public static class UiCommand
         {
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Microsoft", "Edge", "Application", "msedge.exe"),
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Microsoft", "Edge", "Application", "msedge.exe"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "Edge", "Application", "msedge.exe"),
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Google", "Chrome", "Application", "chrome.exe"),
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Google", "Chrome", "Application", "chrome.exe"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Google", "Chrome", "Application", "chrome.exe"),
         };
 
         foreach (var exe in candidates)

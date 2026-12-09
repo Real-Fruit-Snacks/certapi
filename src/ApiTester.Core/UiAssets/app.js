@@ -69,6 +69,7 @@
   function setAuthBadge(kind, text) {
     const el = $("auth-status");
     if (!el) return;
+    el.className = `rfs-badge wb-auth-badge ${kind === "[ok]" ? "b-ok" : kind === "[x]" ? "b-fail" : "b-steel"}`;
     el.innerHTML = "";
     const k = document.createElement("span");
     k.className = "k";
@@ -124,7 +125,7 @@
 
   function populateCertSelects(certs) {
     cachedCerts = certs || [];
-    for (const id of ["req-cert", "doc-cert", "aud-cert"]) {
+    for (const id of ["req-cert", "doc-cert", "aud-cert", "bench-cert"]) {
       const sel = $(id);
       if (!sel) continue;
       const prev = sel.value;
@@ -238,6 +239,7 @@
       const k = document.createElement("span");
       k.className = "k";
       if (res.error) {
+        badge.className = "rfs-badge b-fail";
         k.textContent = "[x]";
         badge.append(k, document.createTextNode(" error"));
         $("resp-meta").textContent = `${res.elapsedMs} ms · ${res.error}`;
@@ -249,9 +251,12 @@
         showToast("fail", `[x] Request failed: ${res.error}`);
       } else {
         const ok = res.statusCode >= 200 && res.statusCode < 400;
+        badge.className = `rfs-badge ${ok ? "b-ok" : "b-warn"}`;
         k.textContent = ok ? "[ok]" : "[!]";
         badge.append(k, document.createTextNode(` ${res.statusCode} ${res.reasonPhrase || ""}`.trim()));
-        $("resp-meta").textContent = `HTTP/${res.httpVersion || "1.1"} · ${res.elapsedMs} ms · ${res.bodyBytes || 0} B`;
+        const protoLabel = res.httpVersion && res.httpVersion !== "auto" ? `HTTP/${res.httpVersion}` : "HTTP";
+        const tlsPart = res.tlsProtocol ? ` · ${res.tlsProtocol}` : "";
+        $("resp-meta").textContent = `${protoLabel}${tlsPart} · ${res.elapsedMs} ms · ${res.bodyBytes || 0} B`;
         let pretty = res.body || "";
         if ((res.contentType || "").includes("json") && pretty) {
           try { pretty = JSON.stringify(JSON.parse(pretty), null, 2); } catch { }
@@ -297,7 +302,7 @@
         const head = document.createElement("div");
         head.className = "wb-stage-head";
         const b = document.createElement("span");
-        b.className = "rfs-badge";
+        b.className = `rfs-badge ${st.passed ? "b-ok" : "b-fail"}`;
         const k = document.createElement("span");
         k.className = "k";
         k.textContent = st.passed ? "[ok]" : "[x]";
@@ -351,7 +356,14 @@
       wrap.innerHTML = "";
       const headRow = document.createElement("div");
       headRow.className = "wb-stage-row";
-      headRow.textContent = `[i] Grade ${res.grade} · Score ${res.score}/100 · ${(res.findings || []).length} finding(s)`;
+      const baseMeta = [
+        `Grade ${res.grade}`,
+        `Score ${res.score}/100`,
+        res.baselineStatus ? `HTTP ${res.baselineStatus}` : null,
+        res.tlsProtocol || null,
+        `${(res.findings || []).length} finding(s)`
+      ].filter(Boolean).join(" · ");
+      headRow.textContent = `[i] ${baseMeta}`;
       wrap.appendChild(headRow);
       for (const f of (res.findings || [])) {
         const row = document.createElement("div");
@@ -359,15 +371,22 @@
         const head = document.createElement("div");
         head.className = "wb-stage-head";
         const b = document.createElement("span");
-        b.className = "rfs-badge";
+        const isHigh = f.severity === "Critical" || f.severity === "High";
+        b.className = `rfs-badge ${isHigh ? "b-fail" : f.severity === "Medium" ? "b-warn" : "b-steel"}`;
         const k = document.createElement("span");
         k.className = "k";
-        k.textContent = f.severity === "Critical" || f.severity === "High" ? "[x]" : f.severity === "Medium" ? "[!]" : "[i]";
+        k.textContent = isHigh ? "[x]" : f.severity === "Medium" ? "[!]" : "[i]";
         b.append(k, document.createTextNode(` ${f.ruleId} · ${f.severity}`));
         head.append(b);
         const msg = document.createElement("div");
         msg.textContent = `${f.title}: ${f.detail}`;
         row.append(head, msg);
+        if (f.recommendation) {
+          const rec = document.createElement("div");
+          rec.className = "wb-mute";
+          rec.textContent = `Recommendation: ${f.recommendation}`;
+          row.append(rec);
+        }
         wrap.appendChild(row);
       }
       showToast("ok", `[ok] Audit finished (grade ${res.grade}, ${res.score}/100).`);
@@ -389,6 +408,7 @@
         method: "POST",
         body: {
           url,
+          certThumbprint: $("bench-cert") ? ($("bench-cert").value || null) : null,
           count: parseInt($("bench-count").value, 10) || 50,
           concurrency: parseInt($("bench-conc").value, 10) || 4,
           streams: parseInt($("bench-streams").value, 10) || 1,
@@ -446,7 +466,7 @@
         const top = document.createElement("div");
         top.className = "wb-stage-head";
         const b = document.createElement("span");
-        b.className = "rfs-badge";
+        b.className = `rfs-badge ${cert.revoked ? "b-fail" : "b-ok"}`;
         const k = document.createElement("span");
         k.className = "k";
         k.textContent = cert.revoked ? "[x]" : "[ok]";
@@ -536,7 +556,15 @@
       if (!cn) { showToast("warn", "[!] Enter a Common Name (CN) to issue."); return; }
       const sans = ($("pki-san").value || "").split(",").map((s) => s.trim()).filter(Boolean);
       try {
-        await apiFetch("/api/pki/issue", { method: "POST", body: { directory: dir, commonName: cn, dnsSans: sans } });
+        await apiFetch("/api/pki/issue", {
+          method: "POST",
+          body: {
+            directory: dir,
+            commonName: cn,
+            dnsSans: sans,
+            clientAuth: Boolean($("pki-client-auth") && $("pki-client-auth").checked)
+          }
+        });
         showToast("ok", `[ok] Issued leaf certificate for CN=${cn}.`);
         await loadPkiLedger();
       } catch (e) {

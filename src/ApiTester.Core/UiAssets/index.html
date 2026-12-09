@@ -42,7 +42,7 @@
     </nav>
 
     <div class="wb-header-actions">
-      <span class="rfs-badge wb-auth-badge" id="auth-status"><span class="k">[i]</span> authenticating</span>
+      <span class="rfs-badge b-steel wb-auth-badge" id="auth-status"><span class="k">[i]</span> authenticating</span>
       <button type="button" class="rfs-btn wb-theme-btn" id="theme-toggle" aria-pressed="false">
         <span class="k" id="theme-tag">[LX 263]</span>
         <span id="theme-label">DARK</span>
@@ -87,7 +87,7 @@
               </select>
               <label class="sr-only" for="req-url">Request URL</label>
               <input id="req-url" type="url" class="wb-input wb-url" placeholder="https://api.internal/v1/health" value="">
-              <button type="button" class="rfs-btn rfs-btn-primary" id="btn-send">Send</button>
+              <button type="button" class="rfs-btn rfs-btn-beacon" id="btn-send">Send</button>
             </div>
 
             <div class="wb-form-grid">
@@ -168,7 +168,7 @@
           <div class="wb-url-row">
             <label class="sr-only" for="doc-url">Target URL</label>
             <input id="doc-url" type="url" class="wb-input wb-url" placeholder="https://client.badssl.com/">
-            <button type="button" class="rfs-btn rfs-btn-primary" id="btn-doctor">Run doctor</button>
+            <button type="button" class="rfs-btn rfs-btn-beacon" id="btn-doctor">Run doctor</button>
           </div>
           <div class="wb-form-grid">
             <div class="wb-field">
@@ -201,7 +201,7 @@
           <div class="wb-url-row">
             <label class="sr-only" for="aud-url">Target URL</label>
             <input id="aud-url" type="url" class="wb-input wb-url" placeholder="https://api.internal/v1/orders">
-            <button type="button" class="rfs-btn rfs-btn-primary" id="btn-audit">Run audit</button>
+            <button type="button" class="rfs-btn rfs-btn-beacon" id="btn-audit">Run audit</button>
           </div>
           <div class="wb-form-grid">
             <div class="wb-field">
@@ -233,7 +233,13 @@
           <div class="wb-url-row">
             <label class="sr-only" for="bench-url">Target URL</label>
             <input id="bench-url" type="url" class="wb-input wb-url" placeholder="https://127.0.0.1:8443/health">
-            <button type="button" class="rfs-btn rfs-btn-primary" id="btn-bench">Run bench</button>
+            <button type="button" class="rfs-btn rfs-btn-beacon" id="btn-bench">Run bench</button>
+          </div>
+          <div class="wb-form-grid">
+            <div class="wb-field">
+              <label for="bench-cert">Client certificate (optional mTLS)</label>
+              <select id="bench-cert" class="wb-input"><option value="">None</option></select>
+            </div>
           </div>
           <div class="wb-form-grid wb-four-col">
             <div class="wb-field">
@@ -274,9 +280,9 @@
             <label class="sr-only" for="pki-dir">PKI directory</label>
             <input id="pki-dir" type="text" class="wb-input wb-url" placeholder="./pki" value="./pki">
             <button type="button" class="rfs-btn" id="btn-pki-list">Load ledger</button>
-            <button type="button" class="rfs-btn rfs-btn-primary" id="btn-pki-init">Init CA</button>
+            <button type="button" class="rfs-btn rfs-btn-beacon" id="btn-pki-init">Init CA</button>
           </div>
-          <div class="wb-form-grid wb-three-col">
+          <div class="wb-form-grid wb-four-col">
             <div class="wb-field">
               <label for="pki-cn">Issue leaf CN</label>
               <input id="pki-cn" type="text" class="wb-input" placeholder="api.local">
@@ -285,8 +291,11 @@
               <label for="pki-san">DNS SANs (comma-separated)</label>
               <input id="pki-san" type="text" class="wb-input" placeholder="localhost,api.local">
             </div>
+            <div class="wb-field wb-checkbox-row">
+              <label class="wb-check"><input type="checkbox" id="pki-client-auth"> Client Auth EKU (mTLS)</label>
+            </div>
             <div class="wb-field wb-align-end">
-              <button type="button" class="rfs-btn rfs-btn-primary" id="btn-pki-issue">Issue leaf cert</button>
+              <button type="button" class="rfs-btn rfs-btn-beacon" id="btn-pki-issue">Issue leaf cert</button>
             </div>
           </div>
           <div id="pki-list" class="wb-stages"></div>
@@ -298,11 +307,15 @@
 
   <!-- Branded destructive confirmation modal (never window.confirm / window.alert) -->
   <dialog id="confirm-dialog" class="rfs-dialog is-destructive" aria-labelledby="confirm-title">
-    <h2 id="confirm-title">Confirm destructive action</h2>
-    <p id="confirm-message">This action cannot be undone.</p>
-    <div class="wb-dialog-actions">
-      <button type="button" class="rfs-btn" id="confirm-cancel" autofocus>Cancel</button>
-      <button type="button" class="rfs-btn rfs-btn-fault" id="confirm-ok">Confirm</button>
+    <div class="rfs-dialog-bar"></div>
+    <div class="rfs-dialog-body">
+      <span class="rfs-badge b-fail"><span class="k">[!]</span> destructive</span>
+      <h2 id="confirm-title" class="rfs-dialog-title">Confirm destructive action</h2>
+      <p id="confirm-message" class="rfs-dialog-copy">This action cannot be undone.</p>
+      <div class="rfs-dialog-actions">
+        <button type="button" class="rfs-btn" id="confirm-cancel" autofocus>Cancel</button>
+        <button type="button" class="rfs-btn rfs-btn-fault" id="confirm-ok">Confirm</button>
+      </div>
     </div>
   </dialog>
 
