@@ -87,9 +87,10 @@ public class MoonshotPhaseTwelveTests
             var noop = new UnavailableSecretProtector();
 
             // Append 15 entries with threshold=10, keepLatest=6 -> should compact when passing 10!
+            WalIndexEntry? lastEntry = null;
             for (int i = 0; i < 15; i++)
             {
-                wal.AppendAndMaintain(new HistoryEntry
+                lastEntry = wal.AppendAndMaintain(new HistoryEntry
                 {
                     Timestamp = new DateTime(2026, 1, 1, 0, 0, i, DateTimeKind.Utc),
                     Method = "GET",
@@ -97,12 +98,19 @@ public class MoonshotPhaseTwelveTests
                     StatusCode = 200,
                     Response = new HistorySnapshot { StatusCode = 200, ElapsedMs = 5 }
                 }, noop, compactThreshold: 10, keepLatest: 6);
+
+                // Every returned WalIndexEntry (including the compaction-triggering 11th append!) must resolve cleanly via ReadAt!
+                var resolved = wal.ReadAt(lastEntry.WalOffset, noop);
+                Assert.NotNull(resolved);
+                Assert.Equal($"https://api.example.com/r/{i}", resolved!.Url);
             }
 
             var all = wal.ReadIndex();
             Assert.True(all.Count <= 10, $"Expected compacted index <= 10 entries, got {all.Count}");
             Assert.Contains("/r/14", all[^1].Url);
             Assert.Equal(10, all.Count); // compacted at 11->6, then +4 more (11,12,13,14 -> 6+4=10)
+            Assert.NotNull(lastEntry);
+            Assert.Equal(all[^1].WalOffset, lastEntry!.WalOffset);
         }
         finally
         {
@@ -241,6 +249,135 @@ public class MoonshotPhaseTwelveTests
 
             using (var afterDoc = JsonDocument.Parse(await http.GetStringAsync("/api/workspace")))
                 Assert.Equal(0, afterDoc.RootElement.GetProperty("history").GetArrayLength());
+
+            // Second DELETE when legacy state.json history is already empty leaves state.json untouched!
+            DateTime emptyMtime = File.GetLastWriteTimeUtc(wsPath);
+            await Task.Delay(50);
+            using (var del2 = await http.DeleteAsync("/api/workspace/history"))
+                Assert.Equal(HttpStatusCode.OK, del2.StatusCode);
+            Assert.Equal(emptyMtime, File.GetLastWriteTimeUtc(wsPath));
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task WorkspaceWal_recovers_abandoned_mutex_and_enforces_intra_process_timeout()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            string wsPath = Path.Combine(dir, "abandoned.json");
+            var wal = WorkspaceWal.ForWorkspace(wsPath);
+
+            // 1. Thread acquires named mutex and exits without releasing -> AbandonedMutexException must recover cleanly.
+            var abandoner = new Thread(() =>
+            {
+                var m = new Mutex(false, WorkspaceWal.WalLockMutexName(wal.WalPath));
+                m.WaitOne(TimeSpan.FromSeconds(5));
+                // Deliberately abandon mutex without calling ReleaseMutex
+            });
+            abandoner.Start();
+            abandoner.Join(TimeSpan.FromSeconds(5));
+
+            int val = wal.RunWithWalLock(() => 99, timeout: TimeSpan.FromSeconds(2));
+            Assert.Equal(99, val);
+
+            // 2. Intra-process contention must respect timeout (Monitor.TryEnter) rather than hanging.
+            using var entered = new ManualResetEventSlim(false);
+            using var release = new ManualResetEventSlim(false);
+            var holder = Task.Run(() => wal.RunWithWalLock(() =>
+            {
+                entered.Set();
+                release.Wait(TimeSpan.FromSeconds(5));
+                return 1;
+            }, timeout: TimeSpan.FromSeconds(5)));
+
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+            try
+            {
+                var sw = Stopwatch.StartNew();
+                Assert.Throws<TimeoutException>(() =>
+                    wal.RunWithWalLock(() => 2, timeout: TimeSpan.FromMilliseconds(150)));
+                sw.Stop();
+                Assert.True(sw.Elapsed < TimeSpan.FromSeconds(2));
+            }
+            finally
+            {
+                release.Set();
+                await holder.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task LocalUiServer_deduplicates_matching_wal_and_legacy_entries_across_local_utc_and_base_url()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            string wsPath = Path.Combine(dir, "dedup.json");
+            var sharedUtc = new DateTime(2026, 5, 1, 12, 0, 0, DateTimeKind.Utc);
+            var seed = new AppState();
+            seed.History.Add(new HistoryEntry
+            {
+                Timestamp = sharedUtc.ToLocalTime(),
+                Method = "GET",
+                BaseUrl = "https://dup.example",
+                Url = "",
+                StatusCode = 200,
+                Response = new HistorySnapshot { StatusCode = 200, ElapsedMs = 15 }
+            });
+            seed.SaveTo(wsPath);
+
+            var wal = WorkspaceWal.ForWorkspace(wsPath);
+            wal.Append(new HistoryEntry
+            {
+                Timestamp = sharedUtc,
+                Method = "GET",
+                BaseUrl = "https://dup.example",
+                Url = "",
+                StatusCode = 200,
+                Response = new HistorySnapshot { StatusCode = 200, ElapsedMs = 15 }
+            }, new UnavailableSecretProtector());
+
+            await using var server = new LocalUiServer(new LocalUiServerOptions
+            {
+                Port = 0,
+                WorkspacePath = wsPath,
+                ListCertificates = _ => Array.Empty<CertificateInfo>(),
+                BaseDirectory = dir
+            });
+
+            var cookies = new CookieContainer();
+            using var http = new HttpClient(new HttpClientHandler { UseProxy = false, CookieContainer = cookies })
+            {
+                BaseAddress = new Uri(server.BaseUrl)
+            };
+            using (var boot = new HttpRequestMessage(HttpMethod.Post, "/api/auth/session")
+            {
+                Content = new StringContent(JsonSerializer.Serialize(new { token = server.BootstrapToken }), Encoding.UTF8, "application/json")
+            })
+            {
+                boot.Headers.Add("Origin", server.BaseUrl);
+                boot.Headers.Add("Sec-Fetch-Site", "same-origin");
+                using var resp = await http.SendAsync(boot);
+                Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+            }
+            http.DefaultRequestHeaders.Add("Origin", server.BaseUrl);
+            http.DefaultRequestHeaders.Add("Sec-Fetch-Site", "same-origin");
+            http.DefaultRequestHeaders.Add("X-Certapi-Token", server.CsrfTokenValue);
+
+            using var doc = JsonDocument.Parse(await http.GetStringAsync("/api/workspace"));
+            var history = doc.RootElement.GetProperty("history");
+            Assert.Equal(1, history.GetArrayLength());
+            Assert.Equal("https://dup.example", history[0].GetProperty("url").GetString());
         }
         finally
         {

@@ -235,6 +235,31 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>Snapshot the workspace on the UI thread, save <c>state.json</c> off-thread, and
+    /// then clear the companion WAL so <c>StateLock -> WalLock</c> order is preserved without
+    /// blocking the WPF Dispatcher.</summary>
+    private void SaveStateAndClearWal()
+    {
+        var snapshot = _state.SnapshotForSave();
+        lock (_saveSync)
+        {
+            _pendingSave = _pendingSave.ContinueWith(_ =>
+            {
+                try
+                {
+                    var result = _state.SaveSnapshotTo(snapshot, AppState.DefaultPath);
+                    ReportSaveNotice(result);
+                }
+                catch { /* best effort for routine background saves */ }
+                try
+                {
+                    WorkspaceWal.ForWorkspace(AppState.DefaultPath).Clear();
+                }
+                catch { /* best-effort WAL clear */ }
+            }, TaskScheduler.Default);
+        }
+    }
+
     /// <summary>Wait for any queued background save, then write synchronously (used on window close
     /// and crash recovery so nothing is ever lost).</summary>
     private void SaveStateImmediate()
@@ -1210,6 +1235,7 @@ public partial class MainWindow : Window
         RefreshEnvCombo();
         UpdateCollectionsHint();
         UpdateChainsHint();
+        if (plan.ClearExisting) SaveStateAndClearWal();
         StatusText.Text = merge ? "Workspace merged into your current one." : "Workspace loaded.";
     }
 
@@ -3144,8 +3170,8 @@ public partial class MainWindow : Window
     private void ClearHistoryButton_Click(object sender, RoutedEventArgs e)
     {
         _state.History.Clear();
-        try { WorkspaceWal.ForWorkspace(AppState.DefaultPath).Clear(); } catch { /* best-effort WAL clear */ }
         RefreshHistoryList();
+        SaveStateAndClearWal();
     }
 
     private void HistoryList_SelectionChanged(object sender, SelectionChangedEventArgs e)

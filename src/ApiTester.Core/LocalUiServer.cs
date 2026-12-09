@@ -676,8 +676,8 @@ public sealed class LocalUiServer : IAsyncDisposable
             {
                 combined.Add((w.TimestampUtc, seq++, new UiHistoryItem
                 {
-                    Method = w.Method,
-                    Url = MarkdownSecrets.RedactUrl(w.Url),
+                    Method = w.Method ?? "",
+                    Url = MarkdownSecrets.RedactUrl(w.Url ?? ""),
                     StatusCode = w.StatusCode,
                     ElapsedMs = w.ElapsedMs
                 }));
@@ -686,7 +686,7 @@ public sealed class LocalUiServer : IAsyncDisposable
             {
                 combined.Add((ToUtc(h.Timestamp), seq++, new UiHistoryItem
                 {
-                    Method = h.Method,
+                    Method = h.Method ?? "",
                     Url = MarkdownSecrets.RedactUrl(h.EffectiveUrl),
                     StatusCode = h.StatusCode,
                     ElapsedMs = h.Response?.ElapsedMs ?? 0

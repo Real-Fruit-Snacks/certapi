@@ -436,12 +436,16 @@ public class MoonshotPhaseEightTests
                 }
                 Assert.Equal(corruptSentinel, File.ReadAllText(wsPath));
 
-                // Clear history fails rather than overwriting the unreadable workspace file
+                // Clear history fails rather than overwriting the unreadable workspace file or clearing WAL
+                var wal = WorkspaceWal.ForWorkspace(wsPath);
+                Assert.True(File.Exists(wal.WalPath));
                 using (var delResp = await http.DeleteAsync("/api/workspace/history"))
                 {
                     Assert.False(delResp.IsSuccessStatusCode);
                 }
                 Assert.Equal(corruptSentinel, File.ReadAllText(wsPath));
+                Assert.True(File.Exists(wal.WalPath));
+                Assert.NotEmpty(wal.ReadRecentIndex(10));
             }
         }
         finally
