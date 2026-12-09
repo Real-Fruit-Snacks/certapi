@@ -836,6 +836,7 @@ Accepts the [certificate](#certificate-options), [transport](#transport-options)
 | `--rate <rps>` | unlimited | Pace requests to a constant arrival rate (requests per second) across workers |
 | `--raw-engine` | off | Use the zero-allocation pooled raw `Socket`/`SslStream` HTTP/1.1 or multiplexed HTTP/2 (`--http2 --streams`) bench engine for maximum RPS (falls back automatically when HTTP/3, proxy, redirects, or dynamic auth are used) |
 | `--streams <n>` | `1` | Concurrent HTTP/2 streams multiplexed per connection (enables `--raw-engine` and `--http2` unless `--http1.1`/`--http3` is set, and defaults `-c` to `1` when `-c` is omitted) |
+| `--pipeline <n>` | `1` | HTTP/1.1 pipelined requests per write batch (`1`..`64`; enables `--raw-engine` for `GET`/`HEAD`/`OPTIONS`; cannot be combined with `--http2`, `--http3`, `--streams`, `--pool`, `--rate`, or `--bench-retries`) |
 | `--threshold <expr>` | none | Fail (exit 1) when an SLO regresses (repeatable), e.g. `p99 < 250ms`, `p50 <= 50ms`, `error-rate <= 1%`, `rps >= 50` |
 | `--max-error-rate <value>` | none | Shorthand for `--threshold "error-rate <= <value>"` (accepts `0.01` or `1%`) |
 
@@ -1003,6 +1004,7 @@ A local test server to fire requests at. Runs until Ctrl+C. See [Mock Server](18
 | `--cert-dir <dir>` | `./certapi-mock-certs` | Where generated certificates are written. They are kept and used again on the next start while they are good, so `mock-ca.cer` is trusted once; the private keys are kept encrypted to your Windows account ([details](18-Mock-Server.md#modes-and-certificates)) |
 | `--new-certs` | off | Make new certificates, with a new `mock-ca.cer`, instead of the kept ones |
 | `-q, --quiet` | off | Do not log each request |
+| `--fast` | off | Zero-allocation pipelined benchmark fast-path on `GET /ok` and `GET /ping` (implies `--quiet`; other routes fall back to the built-in echo server; cannot be combined with `--routes`, `--har`, `--cors`, or `--no-keep-alive`) |
 | `--no-keep-alive` | off | One request per connection: every response says `Connection: close`, as a server that does not keep connections would. By default a connection is kept for the next request whenever the response is framed by its length (not a stream, a WebSocket, a HEAD, a 204/304, or a route's deliberate fault), so a client or `bench` measures requests rather than handshakes |
 | `--cors [<origins>]` | off | Behave like a server with a CORS policy: answer preflights itself (204, or 403 for an origin it does not allow) and put `Access-Control-*` headers on every response to a page — the exact origin, credentials allowed, every header exposed, `Vary: Origin`. With no value any origin is allowed; a comma-separated list (repeatable) allows only those, and any other origin gets **no** CORS headers, so a browser blocks it — a front end can be tested against both answers. Applies to declared routes and replays too. Without `--cors` the built-in routes answer `Access-Control-Allow-Origin: *`, as before |
 | `--cors-headers <list>` | echo | The request headers a preflight is allowed, comma-separated (repeatable), instead of echoing what it asked for. Only with `--cors` |

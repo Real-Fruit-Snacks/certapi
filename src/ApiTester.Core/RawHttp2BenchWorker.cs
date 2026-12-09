@@ -36,9 +36,70 @@ internal sealed class RawHttp2BenchWorker : IDisposable
     private readonly byte[] _bodyBytes;
     private readonly SemaphoreSlim _connectLock = new(1, 1);
     private readonly ConcurrentBag<H2Connection> _retired = new();
+    private readonly ConcurrentBag<PooledRequestCts> _ctsPool = new();
 
     private volatile H2Connection? _current;
     private int _disposed;
+
+    private sealed class PooledRequestCts : IDisposable
+    {
+        public CancellationTokenSource Cts { get; } = new();
+        public CancellationToken OuterCt { get; }
+        public CancellationTokenRegistration Reg { get; }
+
+        public PooledRequestCts(CancellationToken outerCt)
+        {
+            OuterCt = outerCt;
+            Reg = outerCt.CanBeCanceled
+                ? outerCt.UnsafeRegister(static s => ((CancellationTokenSource)s!).Cancel(), Cts)
+                : default;
+        }
+
+        public void Dispose()
+        {
+            Reg.Dispose();
+            Cts.Dispose();
+        }
+    }
+
+    private (PooledRequestCts? Entry, CancellationToken Token) RentRequestCts(CancellationToken outerCt)
+    {
+        if (_request.Timeout <= TimeSpan.Zero || _request.Timeout == Timeout.InfiniteTimeSpan)
+            return (null, outerCt);
+
+        while (_ctsPool.TryTake(out var pooled))
+        {
+            if (pooled.OuterCt.Equals(outerCt) && pooled.Cts.TryReset())
+            {
+                pooled.Cts.CancelAfter(_request.Timeout);
+                return (pooled, pooled.Cts.Token);
+            }
+            pooled.Dispose();
+        }
+
+        var fresh = new PooledRequestCts(outerCt);
+        fresh.Cts.CancelAfter(_request.Timeout);
+        return (fresh, fresh.Cts.Token);
+    }
+
+    private void ReturnRequestCts(PooledRequestCts? entry)
+    {
+        if (entry is null) return;
+        try { entry.Cts.CancelAfter(Timeout.InfiniteTimeSpan); }
+        catch (ObjectDisposedException) { entry.Dispose(); return; }
+
+        if (Volatile.Read(ref _disposed) == 0 && _ctsPool.Count < 256 && entry.Cts.TryReset())
+        {
+            _ctsPool.Add(entry);
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                while (_ctsPool.TryTake(out var leftover))
+                    leftover.Dispose();
+            }
+            return;
+        }
+        entry.Dispose();
+    }
 
     public RawHttp2BenchWorker(
         ApiRequest request,
@@ -175,12 +236,10 @@ internal sealed class RawHttp2BenchWorker : IDisposable
     public async Task<(double Ms, int? Status, string? ErrorKind, bool Ok, bool Closed)?> SendOnceAsync(CancellationToken ct)
     {
         long started = Stopwatch.GetTimestamp();
-        using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        if (_request.Timeout > TimeSpan.Zero)
-            reqCts.CancelAfter(_request.Timeout);
-        CancellationToken effectiveCt = reqCts.Token;
-
-        for (int attempt = 0; attempt < 2; attempt++)
+        var (pooledCts, effectiveCt) = RentRequestCts(ct);
+        try
+        {
+            for (int attempt = 0; attempt < 2; attempt++)
         {
             H2Connection? conn = null;
             bool reusedExisting = false;
@@ -366,6 +425,11 @@ internal sealed class RawHttp2BenchWorker : IDisposable
             }
         }
         return (Stopwatch.GetElapsedTime(started).TotalMilliseconds, null, nameof(ApiErrorKind.Network), false, false);
+        }
+        finally
+        {
+            ReturnRequestCts(pooledCts);
+        }
     }
 
     private string ClassifyError(Exception ex, bool lastCertRejected)
@@ -737,6 +801,7 @@ internal sealed class RawHttp2BenchWorker : IDisposable
                                 if (len < 1 || payload[0] >= len)
                                     throw new IOException("HTTP/2 PROTOCOL_ERROR: invalid DATA padding.");
                             }
+                            bool dataEndStream = (flags & 0x01) != 0;
                             if (len > 0)
                             {
                                 connRecvConsumed += len;
@@ -747,7 +812,8 @@ internal sealed class RawHttp2BenchWorker : IDisposable
                                     connRecvConsumed = 0;
                                     await SendControlFrameAsync(conn, 0x08, 0x00, 0, wu, ct).ConfigureAwait(false);
                                 }
-                                if (conn.Pending.TryGetValue(streamId, out var ds))
+                                // Skip stream-level WINDOW_UPDATE when END_STREAM is set (stream is closing).
+                                if (!dataEndStream && conn.Pending.TryGetValue(streamId, out var ds))
                                 {
                                     ds.RecvConsumed += len;
                                     if (ds.RecvConsumed >= InitialStreamWindow / 2)
@@ -759,7 +825,7 @@ internal sealed class RawHttp2BenchWorker : IDisposable
                                     }
                                 }
                             }
-                            if ((flags & 0x01) != 0 && conn.Pending.TryRemove(streamId, out var completed))
+                            if (dataEndStream && conn.Pending.TryRemove(streamId, out var completed))
                             {
                                 completed.SendWindow.Abort(new IOException("Stream completed."));
                                 completed.Tcs.TrySetResult(new StreamResponse(completed.StatusCode));
@@ -807,22 +873,23 @@ internal sealed class RawHttp2BenchWorker : IDisposable
     private static async Task WriteFrameLockedAsync(Stream stream, byte type, byte flags, int streamId, ReadOnlyMemory<byte> payload, CancellationToken ct)
     {
         int len = payload.Length;
-        byte[] hdr = ArrayPool<byte>.Shared.Rent(9);
+        int total = 9 + len;
+        byte[] frame = ArrayPool<byte>.Shared.Rent(total);
         try
         {
-            hdr[0] = (byte)(len >> 16);
-            hdr[1] = (byte)(len >> 8);
-            hdr[2] = (byte)len;
-            hdr[3] = type;
-            hdr[4] = flags;
-            BinaryPrimitives.WriteInt32BigEndian(hdr.AsSpan(5, 4), streamId & 0x7FFFFFFF);
-            await stream.WriteAsync(hdr.AsMemory(0, 9), ct).ConfigureAwait(false);
+            frame[0] = (byte)(len >> 16);
+            frame[1] = (byte)(len >> 8);
+            frame[2] = (byte)len;
+            frame[3] = type;
+            frame[4] = flags;
+            BinaryPrimitives.WriteInt32BigEndian(frame.AsSpan(5, 4), streamId & 0x7FFFFFFF);
             if (len > 0)
-                await stream.WriteAsync(payload, ct).ConfigureAwait(false);
+                payload.Span.CopyTo(frame.AsSpan(9, len));
+            await stream.WriteAsync(frame.AsMemory(0, total), ct).ConfigureAwait(false);
         }
         finally
         {
-            ArrayPool<byte>.Shared.Return(hdr);
+            ArrayPool<byte>.Shared.Return(frame);
         }
     }
 
@@ -845,6 +912,8 @@ internal sealed class RawHttp2BenchWorker : IDisposable
         cur?.Dispose();
         while (_retired.TryTake(out var old))
             old.Dispose();
+        while (_ctsPool.TryTake(out var pooled))
+            pooled.Dispose();
         _connectLock.Dispose();
     }
 
