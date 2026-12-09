@@ -76,7 +76,7 @@ public static class PkiCommand
         ulong? pkcs11Slot = null;
         if (pkcs11SlotRaw is not null)
         {
-            if (!ulong.TryParse(pkcs11SlotRaw, out ulong parsedSlot))
+            if (!ulong.TryParse(pkcs11SlotRaw, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out ulong parsedSlot))
                 throw new CliUsageException($"--pkcs11-slot expects a non-negative integer, got '{pkcs11SlotRaw}'.");
             pkcs11Slot = parsedSlot;
         }
@@ -86,6 +86,8 @@ public static class PkiCommand
             throw new CliUsageException("pki needs a subcommand: init, issue, revoke, list, or serve.\n" + Help);
 
         string sub = positionals[0].ToLowerInvariant();
+        if (!string.IsNullOrWhiteSpace(pkcs11Module) && sub is not ("issue" or "revoke" or "serve"))
+            throw new CliUsageException($"--pkcs11-module is only supported on 'pki issue', 'pki revoke', and 'pki serve' (not 'pki {sub}').");
         try
         {
             return RunSubcommand(sub, positionals, dir, rootCn, caCn, baseUrl, force, cn,

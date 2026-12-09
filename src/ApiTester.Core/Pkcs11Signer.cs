@@ -1,5 +1,3 @@
-using System.Formats.Asn1;
-using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -33,7 +31,8 @@ public sealed record Pkcs11TokenObject(
     Pkcs11KeyType KeyType,
     string Subject,
     string Thumbprint,
-    byte[] CertificateDer);
+    byte[] CertificateDer,
+    string? PrivateKeyLabel = null);
 
 public sealed record Pkcs11Mechanism(
     uint MechanismType,
@@ -52,7 +51,8 @@ public interface IPkcs11Api : IDisposable
 {
     IReadOnlyList<Pkcs11SlotInfo> ListSlots(bool tokenPresentOnly = true);
     IReadOnlyList<Pkcs11TokenObject> ListObjects(ulong slotId, string? pin = null);
-    ulong OpenSession(ulong slotId, string? pin = null);
+    IReadOnlyList<Pkcs11TokenObject> ListObjectsInSession(ulong sessionHandle, ulong slotId);
+    ulong OpenSession(ulong slotId, string? pin = null, bool protectedAuthPathLogin = false);
     void CloseSession(ulong sessionHandle);
     byte[] Sign(ulong sessionHandle, ulong keyHandle, Pkcs11Mechanism mechanism, ReadOnlySpan<byte> data);
 }
@@ -106,7 +106,8 @@ public sealed class Pkcs11SigningContext : IDisposable
 }
 
 /// <summary>High-level factory for opening PKCS#11 Cryptoki modules and binding non-extractable
-/// RSA/ECDSA signing handles to <see cref="Pkcs11Rsa"/> / <see cref="Pkcs11ECDsa"/>.</summary>
+/// RSA/ECDSA signing handles to <see cref="Pkcs11Rsa"/> / <see cref="Pkcs11ECDsa"/> within a single
+/// live Cryptoki session so session-scoped object handles remain valid for signing.</summary>
 public static class Pkcs11Signer
 {
     public static Pkcs11SigningContext Open(
@@ -138,58 +139,65 @@ public static class Pkcs11Signer
         if (slots.Count == 0)
             throw new CryptographicException("No PKCS#11 token slots found in the loaded module.");
 
-        ulong chosenSlot;
+        Pkcs11SlotInfo chosenSlot;
         if (slotId is { } explicitSlot)
         {
-            if (!slots.Any(s => s.SlotId == explicitSlot))
-                throw new CryptographicException($"PKCS#11 slot {explicitSlot} was not found (available: {string.Join(", ", slots.Select(s => s.SlotId))}).");
-            chosenSlot = explicitSlot;
+            chosenSlot = slots.FirstOrDefault(s => s.SlotId == explicitSlot)
+                ?? throw new CryptographicException($"PKCS#11 slot {explicitSlot} was not found (available: {string.Join(", ", slots.Select(s => s.SlotId))}).");
         }
         else
         {
-            chosenSlot = slots[0].SlotId;
+            chosenSlot = slots[0];
         }
 
-        var objects = api.ListObjects(chosenSlot, pin);
-        if (objects.Count == 0)
-            throw new CryptographicException($"No X.509 certificate + private key pairs found on PKCS#11 slot {chosenSlot}.");
-
-        Pkcs11TokenObject match;
-        if (!string.IsNullOrWhiteSpace(label))
-        {
-            var matched = objects.Where(o =>
-                o.Label.Equals(label, StringComparison.OrdinalIgnoreCase) ||
-                o.IdHex.Equals(label, StringComparison.OrdinalIgnoreCase) ||
-                o.Thumbprint.Equals(label, StringComparison.OrdinalIgnoreCase) ||
-                o.Subject.Contains(label, StringComparison.OrdinalIgnoreCase)).ToList();
-            if (matched.Count == 0)
-                throw new CryptographicException($"No PKCS#11 signing key matching '{label}' on slot {chosenSlot}.");
-            if (matched.Count > 1)
-                throw new CryptographicException($"'{label}' matched {matched.Count} PKCS#11 objects on slot {chosenSlot}; specify the exact CKA_LABEL or thumbprint.");
-            match = matched[0];
-        }
-        else
-        {
-            match = objects[0];
-        }
-
-        ulong session = api.OpenSession(chosenSlot, pin);
+        // Open ONE session and enumerate objects inside that live session so private CK_OBJECT_HANDLEs
+        // are never invalidated by closing the last session (Cryptoki v2.40 §5.6.2).
+        bool useProtectedAuthPath = pin is null && chosenSlot.LoginRequired && chosenSlot.ProtectedAuthPath;
+        ulong session = api.OpenSession(chosenSlot.SlotId, pin, useProtectedAuthPath);
         X509Certificate2? cert = null;
         AsymmetricAlgorithm? signer = null;
         try
         {
-            cert = X509CertificateLoader.LoadCertificate(match.CertificateDer);
-            if (match.KeyType == Pkcs11KeyType.Rsa || cert.GetRSAPublicKey() is not null)
+            var objects = api.ListObjectsInSession(session, chosenSlot.SlotId);
+            if (objects.Count == 0)
             {
-                using var pubRsa = cert.GetRSAPublicKey()
-                    ?? throw new CryptographicException("PKCS#11 certificate does not contain an RSA public key.");
+                string pinHint = chosenSlot.LoginRequired && pin is null && !chosenSlot.ProtectedAuthPath
+                    ? " Token requires user login — supply --cert-pin or CERTAPI_CERT_PIN."
+                    : "";
+                throw new CryptographicException($"No X.509 certificate + private key pairs found on PKCS#11 slot {chosenSlot.SlotId}.{pinHint}");
+            }
+
+            Pkcs11TokenObject match;
+            if (!string.IsNullOrWhiteSpace(label))
+            {
+                var matched = objects.Where(o =>
+                    o.Label.Equals(label, StringComparison.OrdinalIgnoreCase) ||
+                    (o.PrivateKeyLabel is not null && o.PrivateKeyLabel.Equals(label, StringComparison.OrdinalIgnoreCase)) ||
+                    o.IdHex.Equals(label, StringComparison.OrdinalIgnoreCase) ||
+                    o.Thumbprint.Equals(label, StringComparison.OrdinalIgnoreCase) ||
+                    o.Subject.Contains(label, StringComparison.OrdinalIgnoreCase)).ToList();
+                if (matched.Count == 0)
+                    throw new CryptographicException($"No PKCS#11 signing key matching '{label}' on slot {chosenSlot.SlotId}.");
+                if (matched.Count > 1)
+                    throw new CryptographicException($"'{label}' matched {matched.Count} PKCS#11 objects on slot {chosenSlot.SlotId}; specify the exact CKA_LABEL or thumbprint.");
+                match = matched[0];
+            }
+            else
+            {
+                match = objects[0];
+            }
+
+            cert = X509CertificateLoader.LoadCertificate(match.CertificateDer);
+            using var pubRsa = cert.GetRSAPublicKey();
+            using var pubEc = pubRsa is null ? cert.GetECDsaPublicKey() : null;
+
+            if (pubRsa is not null && (match.KeyType == Pkcs11KeyType.Rsa || match.KeyType == Pkcs11KeyType.Unknown))
+            {
                 signer = new Pkcs11Rsa(api, session, match.PrivateKeyHandle, pubRsa.ExportParameters(false));
             }
-            else if (match.KeyType == Pkcs11KeyType.Ec || cert.GetECDsaPublicKey() is not null)
+            else if (pubEc is not null && (match.KeyType == Pkcs11KeyType.Ec || match.KeyType == Pkcs11KeyType.Unknown))
             {
-                using var pubEc = cert.GetECDsaPublicKey()
-                    ?? throw new CryptographicException("PKCS#11 certificate does not contain an ECDSA public key.");
-                signer = new Pkcs11ECDsa(api, session, match.PrivateKeyHandle, pubEc.ExportParameters(false));
+                signer = new Pkcs11ECDsa(api, session, match.PrivateKeyHandle, pubEc.ExportParameters(false), pubEc.KeySize);
             }
             else
             {
@@ -225,23 +233,25 @@ public static class Pkcs11Signer
     /// <summary>RFC 8017 §9.2 ASN.1 DER DigestInfo prefixes prepended before raw <c>CKM_RSA_PKCS</c> signing.</summary>
     internal static byte[] WrapDigestInfo(ReadOnlySpan<byte> hash, HashAlgorithmName hashAlgorithm)
     {
-        ReadOnlySpan<byte> prefix = hashAlgorithm.Name?.ToUpperInvariant() switch
+        (byte[] prefix, int expectedLen) = hashAlgorithm.Name?.ToUpperInvariant() switch
         {
-            "SHA256" => new byte[] { 0x30, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x05, 0x00, 0x04, 0x20 },
-            "SHA384" => new byte[] { 0x30, 0x41, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x02, 0x05, 0x00, 0x04, 0x30 },
-            "SHA512" => new byte[] { 0x30, 0x51, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x03, 0x05, 0x00, 0x04, 0x40 },
-            "SHA1" => new byte[] { 0x30, 0x21, 0x30, 0x09, 0x06, 0x05, 0x2b, 0x0e, 0x03, 0x02, 0x1a, 0x05, 0x00, 0x04, 0x14 },
+            "SHA256" => (new byte[] { 0x30, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x05, 0x00, 0x04, 0x20 }, 32),
+            "SHA384" => (new byte[] { 0x30, 0x41, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x02, 0x05, 0x00, 0x04, 0x30 }, 48),
+            "SHA512" => (new byte[] { 0x30, 0x51, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x03, 0x05, 0x00, 0x04, 0x40 }, 64),
+            "SHA1" => (new byte[] { 0x30, 0x21, 0x30, 0x09, 0x06, 0x05, 0x2b, 0x0e, 0x03, 0x02, 0x1a, 0x05, 0x00, 0x04, 0x14 }, 20),
             _ => throw new NotSupportedException($"Unsupported RSA hash algorithm '{hashAlgorithm.Name}'.")
         };
+        if (hash.Length != expectedLen)
+            throw new CryptographicException($"Invalid {hashAlgorithm.Name} hash length: expected {expectedLen} bytes, got {hash.Length}.");
         byte[] result = new byte[prefix.Length + hash.Length];
-        prefix.CopyTo(result);
+        prefix.CopyTo(result, 0);
         hash.CopyTo(result.AsSpan(prefix.Length));
         return result;
     }
 
-    /// <summary>Builds platform-ABI <c>CK_RSA_PKCS_PSS_PARAMS</c> bytes (<c>uint[3]</c> on Windows LLP64,
-    /// <c>ulong[3]</c> on Unix LP64).</summary>
-    internal static byte[] BuildPssParams(HashAlgorithmName hashAlgorithm)
+    /// <summary>Builds platform-ABI <c>CK_RSA_PKCS_PSS_PARAMS</c> bytes (<c>uint[3]</c> on Windows LLP64
+    /// and 32-bit platforms, <c>ulong[3]</c> on 64-bit Unix LP64).</summary>
+    internal static byte[] BuildPssParams(HashAlgorithmName hashAlgorithm, int hashLength)
     {
         (uint hashMech, uint mgf, uint sLen) = hashAlgorithm.Name?.ToUpperInvariant() switch
         {
@@ -251,7 +261,9 @@ public static class Pkcs11Signer
             "SHA1" => (0x00000220u, 0x00000001u, 20u),   // CKM_SHA_1, CKG_MGF1_SHA1
             _ => throw new NotSupportedException($"Unsupported RSA-PSS hash algorithm '{hashAlgorithm.Name}'.")
         };
-        if (OperatingSystem.IsWindows())
+        if (hashLength != (int)sLen)
+            throw new CryptographicException($"Invalid {hashAlgorithm.Name} hash length for RSA-PSS: expected {sLen} bytes, got {hashLength}.");
+        if (OperatingSystem.IsWindows() || IntPtr.Size == 4)
         {
             byte[] buf = new byte[12];
             BitConverter.TryWriteBytes(buf.AsSpan(0, 4), hashMech);
@@ -267,24 +279,6 @@ public static class Pkcs11Signer
             BitConverter.TryWriteBytes(buf.AsSpan(16, 8), (ulong)sLen);
             return buf;
         }
-    }
-
-    /// <summary>Converts PKCS#11 IEEE-P1363 <c>r || s</c> ECDSA signature bytes to RFC 3279 ASN.1 DER
-    /// <c>SEQUENCE { INTEGER r, INTEGER s }</c>.</summary>
-    internal static byte[] IeeeP1363ToDer(ReadOnlySpan<byte> ieee)
-    {
-        if (ieee.Length == 0 || (ieee.Length & 1) != 0)
-            throw new CryptographicException($"Invalid IEEE-P1363 ECDSA signature length ({ieee.Length}).");
-        int half = ieee.Length / 2;
-        var r = new BigInteger(ieee[..half], isUnsigned: true, isBigEndian: true);
-        var s = new BigInteger(ieee[half..], isUnsigned: true, isBigEndian: true);
-        var w = new AsnWriter(AsnEncodingRules.DER);
-        using (w.PushSequence())
-        {
-            w.WriteInteger(r);
-            w.WriteInteger(s);
-        }
-        return w.Encode();
     }
 }
 
@@ -338,7 +332,7 @@ public sealed class Pkcs11Rsa : RSA
         }
         if (padding == RSASignaturePadding.Pss)
         {
-            byte[] pssParams = Pkcs11Signer.BuildPssParams(hashAlgorithm);
+            byte[] pssParams = Pkcs11Signer.BuildPssParams(hashAlgorithm, hash.Length);
             return _api.Sign(_sessionHandle, _keyHandle, new Pkcs11Mechanism(Pkcs11Mechanism.CkmRsaPkcsPss, pssParams), hash);
         }
         throw new NotSupportedException($"Unsupported RSA signature padding '{padding}'.");
@@ -376,7 +370,7 @@ public sealed class Pkcs11Rsa : RSA
 
 /// <summary>Non-extractable <see cref="ECDsa"/> implementation delegating <c>SignHash</c> directly to
 /// PKCS#11 <c>CKM_ECDSA</c> (<c>C_SignInit</c> + <c>C_Sign</c>), supporting both IEEE-P1363 (JWT)
-/// and RFC 3279 ASN.1 DER (X.509 / CRL / OCSP) signature formats.</summary>
+/// and RFC 3279 ASN.1 DER (X.509 / CRL / OCSP) signature formats via .NET's base <see cref="ECDsa"/>.</summary>
 public sealed class Pkcs11ECDsa : ECDsa
 {
     private readonly IPkcs11Api _api;
@@ -384,7 +378,7 @@ public sealed class Pkcs11ECDsa : ECDsa
     private readonly ulong _keyHandle;
     private readonly ECParameters _publicParams;
 
-    public Pkcs11ECDsa(IPkcs11Api api, ulong sessionHandle, ulong keyHandle, ECParameters publicParameters)
+    public Pkcs11ECDsa(IPkcs11Api api, ulong sessionHandle, ulong keyHandle, ECParameters publicParameters, int? keySizeBits = null)
     {
         _api = api ?? throw new ArgumentNullException(nameof(api));
         _sessionHandle = sessionHandle;
@@ -398,9 +392,18 @@ public sealed class Pkcs11ECDsa : ECDsa
                 Y = publicParameters.Q.Y is null ? null : (byte[])publicParameters.Q.Y.Clone()
             }
         };
-        KeySizeValue = (_publicParams.Q.X?.Length ?? 32) * 8;
-        LegalKeySizesValue = new[] { new KeySizes(256, 521, 1) };
+        KeySizeValue = keySizeBits ?? InferCurveBitLength(_publicParams.Q.X?.Length ?? 32);
+        LegalKeySizesValue = new[] { new KeySizes(224, 521, 1) };
     }
+
+    private static int InferCurveBitLength(int coordinateBytes) => coordinateBytes switch
+    {
+        66 => 521, // NIST P-521 field size is 521 bits (66 bytes)
+        48 => 384,
+        32 => 256,
+        28 => 224,
+        _ => coordinateBytes * 8
+    };
 
     public override ECParameters ExportParameters(bool includePrivateParameters)
     {
@@ -476,6 +479,7 @@ public sealed class Pkcs11ECDsa : ECDsa
 public sealed unsafe class NativePkcs11Api : IPkcs11Api
 {
     private const uint CkrOk = 0x00000000;
+    private const uint CkrCantLock = 0x0000000A;
     private const uint CkrUserAlreadyLoggedIn = 0x00000100;
     private const uint CkrCryptokiAlreadyInitialized = 0x00000191;
 
@@ -521,8 +525,13 @@ public sealed unsafe class NativePkcs11Api : IPkcs11Api
     private readonly bool _weInitialized;
     private int _disposed;
 
-    private IntPtr GetFn(int index) =>
-        Unsafe.ReadUnaligned<IntPtr>(_fnBase + (index * IntPtr.Size));
+    private IntPtr GetFn(int index, string name)
+    {
+        IntPtr fn = Unsafe.ReadUnaligned<IntPtr>(_fnBase + (index * IntPtr.Size));
+        if (fn == IntPtr.Zero)
+            throw new CryptographicException($"PKCS#11 module does not implement required function {name}.");
+        return fn;
+    }
 
     public NativePkcs11Api(string modulePath)
     {
@@ -558,18 +567,21 @@ public sealed unsafe class NativePkcs11Api : IPkcs11Api
             int ptrOffset = _isWindows ? 2 : IntPtr.Size;
             _fnBase = (byte*)fnListPtr + ptrOffset;
 
-            // Call C_Initialize with CKF_OS_LOCKING_OK.
+            // Call C_Initialize with CKF_OS_LOCKING_OK; if a single-threaded module returns
+            // CKR_CANT_LOCK (0x0A), retry with null since _gate already serializes all calls.
             if (_isWindows)
             {
                 CkInitializeArgsWin initArgs = new() { Flags = CkfOsLockingOk };
-                var cInit = (delegate* unmanaged[Cdecl]<void*, uint>)GetFn(FnInitialize);
+                var cInit = (delegate* unmanaged[Cdecl]<void*, uint>)GetFn(FnInitialize, "C_Initialize");
                 rv = cInit(&initArgs);
+                if (rv == CkrCantLock) rv = cInit(null);
             }
             else
             {
                 CkInitializeArgsUnix initArgs = new() { Flags = CkfOsLockingOk };
-                var cInit = (delegate* unmanaged[Cdecl]<void*, nuint>)GetFn(FnInitialize);
+                var cInit = (delegate* unmanaged[Cdecl]<void*, nuint>)GetFn(FnInitialize, "C_Initialize");
                 rv = cInit(&initArgs);
+                if (rv == CkrCantLock) rv = cInit(null);
             }
 
             if (rv == CkrOk)
@@ -593,7 +605,7 @@ public sealed unsafe class NativePkcs11Api : IPkcs11Api
             var result = new List<Pkcs11SlotInfo>();
             if (_isWindows)
             {
-                var getSlots = (delegate* unmanaged[Cdecl]<byte, uint*, uint*, uint>)GetFn(FnGetSlotList);
+                var getSlots = (delegate* unmanaged[Cdecl]<byte, uint*, uint*, uint>)GetFn(FnGetSlotList, "C_GetSlotList");
                 uint count = 0;
                 uint rv = getSlots(present, null, &count);
                 CheckRv("C_GetSlotList(count)", rv);
@@ -605,12 +617,13 @@ public sealed unsafe class NativePkcs11Api : IPkcs11Api
                     rv = getSlots(present, pSlots, &count);
                     CheckRv("C_GetSlotList", rv);
                 }
-                for (int i = 0; i < count; i++)
+                int limit = (int)Math.Min(count, (uint)slots.Length);
+                for (int i = 0; i < limit; i++)
                     result.Add(ReadTokenInfoWin(slots[i]));
             }
             else
             {
-                var getSlots = (delegate* unmanaged[Cdecl]<byte, nuint*, nuint*, nuint>)GetFn(FnGetSlotList);
+                var getSlots = (delegate* unmanaged[Cdecl]<byte, nuint*, nuint*, nuint>)GetFn(FnGetSlotList, "C_GetSlotList");
                 nuint count = 0;
                 nuint rv = getSlots(present, null, &count);
                 CheckRv("C_GetSlotList(count)", rv);
@@ -622,7 +635,8 @@ public sealed unsafe class NativePkcs11Api : IPkcs11Api
                     rv = getSlots(present, pSlots, &count);
                     CheckRv("C_GetSlotList", rv);
                 }
-                for (int i = 0; i < (int)count; i++)
+                int limit = (int)Math.Min((ulong)count, (ulong)slots.Length);
+                for (int i = 0; i < limit; i++)
                     result.Add(ReadTokenInfoUnix(slots[i]));
             }
             return result;
@@ -635,54 +649,7 @@ public sealed unsafe class NativePkcs11Api : IPkcs11Api
         ulong session = OpenSession(slotId, pin);
         try
         {
-            lock (_gate)
-            {
-                var certs = FindHandlesLocked(session, CkoCertificate);
-                var keys = FindHandlesLocked(session, CkoPrivateKey);
-                var keyEntries = new List<(ulong Handle, byte[] Id, string Label, Pkcs11KeyType KeyType)>();
-                foreach (ulong kh in keys)
-                {
-                    byte[] id = GetAttributeBytesLocked(session, kh, CkaId) ?? Array.Empty<byte>();
-                    string lbl = DecodeUtf8Trim(GetAttributeBytesLocked(session, kh, CkaLabel));
-                    uint kt = ReadUlongAttrLocked(session, kh, CkaKeyType);
-                    Pkcs11KeyType parsedKt = kt == CkkRsa ? Pkcs11KeyType.Rsa : kt == CkkEc ? Pkcs11KeyType.Ec : Pkcs11KeyType.Unknown;
-                    keyEntries.Add((kh, id, lbl, parsedKt));
-                }
-
-                var result = new List<Pkcs11TokenObject>();
-                foreach (ulong ch in certs)
-                {
-                    uint certType = ReadUlongAttrLocked(session, ch, CkaCertificateType);
-                    if (certType != CkcX509) continue;
-                    byte[]? der = GetAttributeBytesLocked(session, ch, CkaValue);
-                    if (der is null || der.Length == 0) continue;
-                    byte[] cid = GetAttributeBytesLocked(session, ch, CkaId) ?? Array.Empty<byte>();
-                    string clbl = DecodeUtf8Trim(GetAttributeBytesLocked(session, ch, CkaLabel));
-
-                    var matchedKey = keyEntries.FirstOrDefault(k => cid.Length > 0 && k.Id.AsSpan().SequenceEqual(cid));
-                    if (matchedKey.Handle == 0 && clbl.Length > 0)
-                        matchedKey = keyEntries.FirstOrDefault(k => k.Label.Equals(clbl, StringComparison.OrdinalIgnoreCase));
-                    if (matchedKey.Handle == 0) continue;
-
-                    string subject = "";
-                    string thumb = "";
-                    try
-                    {
-                        using var x2 = X509CertificateLoader.LoadCertificate(der);
-                        subject = x2.Subject;
-                        thumb = x2.Thumbprint;
-                    }
-                    catch { continue; }
-
-                    result.Add(new Pkcs11TokenObject(
-                        slotId, ch, matchedKey.Handle,
-                        string.IsNullOrEmpty(clbl) ? matchedKey.Label : clbl,
-                        Convert.ToHexString(cid),
-                        matchedKey.KeyType,
-                        subject, thumb, der));
-                }
-                return result;
-            }
+            return ListObjectsInSession(session, slotId);
         }
         finally
         {
@@ -690,7 +657,61 @@ public sealed unsafe class NativePkcs11Api : IPkcs11Api
         }
     }
 
-    public ulong OpenSession(ulong slotId, string? pin = null)
+    public IReadOnlyList<Pkcs11TokenObject> ListObjectsInSession(ulong sessionHandle, ulong slotId)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        lock (_gate)
+        {
+            var certs = FindHandlesLocked(sessionHandle, CkoCertificate);
+            var keys = FindHandlesLocked(sessionHandle, CkoPrivateKey);
+            var keyEntries = new List<(ulong Handle, byte[] Id, string Label, Pkcs11KeyType KeyType)>();
+            foreach (ulong kh in keys)
+            {
+                byte[] id = GetAttributeBytesLocked(sessionHandle, kh, CkaId) ?? Array.Empty<byte>();
+                string lbl = DecodeUtf8Trim(GetAttributeBytesLocked(sessionHandle, kh, CkaLabel));
+                uint kt = ReadUlongAttrLocked(sessionHandle, kh, CkaKeyType);
+                Pkcs11KeyType parsedKt = kt == CkkRsa ? Pkcs11KeyType.Rsa : kt == CkkEc ? Pkcs11KeyType.Ec : Pkcs11KeyType.Unknown;
+                keyEntries.Add((kh, id, lbl, parsedKt));
+            }
+
+            var result = new List<Pkcs11TokenObject>();
+            foreach (ulong ch in certs)
+            {
+                uint certType = ReadUlongAttrLocked(sessionHandle, ch, CkaCertificateType);
+                if (certType != CkcX509) continue;
+                byte[]? der = GetAttributeBytesLocked(sessionHandle, ch, CkaValue);
+                if (der is null || der.Length == 0) continue;
+                byte[] cid = GetAttributeBytesLocked(sessionHandle, ch, CkaId) ?? Array.Empty<byte>();
+                string clbl = DecodeUtf8Trim(GetAttributeBytesLocked(sessionHandle, ch, CkaLabel));
+
+                var matchedKey = keyEntries.FirstOrDefault(k => cid.Length > 0 && k.Id.AsSpan().SequenceEqual(cid));
+                if (matchedKey.Handle == 0 && clbl.Length > 0)
+                    matchedKey = keyEntries.FirstOrDefault(k => k.Label.Equals(clbl, StringComparison.OrdinalIgnoreCase));
+                if (matchedKey.Handle == 0) continue;
+
+                string subject = "";
+                string thumb = "";
+                try
+                {
+                    using var x2 = X509CertificateLoader.LoadCertificate(der);
+                    subject = x2.Subject;
+                    thumb = x2.Thumbprint;
+                }
+                catch { continue; }
+
+                result.Add(new Pkcs11TokenObject(
+                    slotId, ch, matchedKey.Handle,
+                    string.IsNullOrEmpty(clbl) ? matchedKey.Label : clbl,
+                    Convert.ToHexString(cid),
+                    matchedKey.KeyType,
+                    subject, thumb, der,
+                    PrivateKeyLabel: string.IsNullOrEmpty(matchedKey.Label) ? null : matchedKey.Label));
+            }
+            return result;
+        }
+    }
+
+    public ulong OpenSession(ulong slotId, string? pin = null, bool protectedAuthPathLogin = false)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         lock (_gate)
@@ -698,7 +719,7 @@ public sealed unsafe class NativePkcs11Api : IPkcs11Api
             ulong session;
             if (_isWindows)
             {
-                var open = (delegate* unmanaged[Cdecl]<uint, uint, void*, void*, uint*, uint>)GetFn(FnOpenSession);
+                var open = (delegate* unmanaged[Cdecl]<uint, uint, void*, void*, uint*, uint>)GetFn(FnOpenSession, "C_OpenSession");
                 uint h = 0;
                 uint rv = open((uint)slotId, CkfSerialSession, null, null, &h);
                 CheckRv("C_OpenSession", rv);
@@ -706,7 +727,7 @@ public sealed unsafe class NativePkcs11Api : IPkcs11Api
             }
             else
             {
-                var open = (delegate* unmanaged[Cdecl]<nuint, nuint, void*, void*, nuint*, nuint>)GetFn(FnOpenSession);
+                var open = (delegate* unmanaged[Cdecl]<nuint, nuint, void*, void*, nuint*, nuint>)GetFn(FnOpenSession, "C_OpenSession");
                 nuint h = 0;
                 nuint rv = open((nuint)slotId, CkfSerialSession, null, null, &h);
                 CheckRv("C_OpenSession", rv);
@@ -723,12 +744,12 @@ public sealed unsafe class NativePkcs11Api : IPkcs11Api
                     {
                         if (_isWindows)
                         {
-                            var login = (delegate* unmanaged[Cdecl]<uint, uint, byte*, uint, uint>)GetFn(FnLogin);
+                            var login = (delegate* unmanaged[Cdecl]<uint, uint, byte*, uint, uint>)GetFn(FnLogin, "C_Login");
                             rv = login((uint)session, CkuUser, pPin, (uint)pinBytes.Length);
                         }
                         else
                         {
-                            var login = (delegate* unmanaged[Cdecl]<nuint, nuint, byte*, nuint, nuint>)GetFn(FnLogin);
+                            var login = (delegate* unmanaged[Cdecl]<nuint, nuint, byte*, nuint, nuint>)GetFn(FnLogin, "C_Login");
                             rv = login((nuint)session, CkuUser, pPin, (nuint)pinBytes.Length);
                         }
                     }
@@ -741,6 +762,26 @@ public sealed unsafe class NativePkcs11Api : IPkcs11Api
                 finally
                 {
                     CryptographicOperations.ZeroMemory(pinBytes);
+                }
+            }
+            else if (protectedAuthPathLogin)
+            {
+                // Cryptoki v2.40 §5.6.5: hardware PIN pad login passes null PIN and length 0.
+                ulong rv;
+                if (_isWindows)
+                {
+                    var login = (delegate* unmanaged[Cdecl]<uint, uint, byte*, uint, uint>)GetFn(FnLogin, "C_Login");
+                    rv = login((uint)session, CkuUser, null, 0);
+                }
+                else
+                {
+                    var login = (delegate* unmanaged[Cdecl]<nuint, nuint, byte*, nuint, nuint>)GetFn(FnLogin, "C_Login");
+                    rv = login((nuint)session, CkuUser, null, 0);
+                }
+                if (rv != CkrOk && rv != CkrUserAlreadyLoggedIn)
+                {
+                    CloseSessionLocked(session);
+                    CheckRv("C_Login(protected-auth-path)", rv);
                 }
             }
             return session;
@@ -757,12 +798,12 @@ public sealed unsafe class NativePkcs11Api : IPkcs11Api
     {
         if (_isWindows)
         {
-            var close = (delegate* unmanaged[Cdecl]<uint, uint>)GetFn(FnCloseSession);
+            var close = (delegate* unmanaged[Cdecl]<uint, uint>)GetFn(FnCloseSession, "C_CloseSession");
             _ = close((uint)sessionHandle);
         }
         else
         {
-            var close = (delegate* unmanaged[Cdecl]<nuint, nuint>)GetFn(FnCloseSession);
+            var close = (delegate* unmanaged[Cdecl]<nuint, nuint>)GetFn(FnCloseSession, "C_CloseSession");
             _ = close((nuint)sessionHandle);
         }
     }
@@ -784,14 +825,22 @@ public sealed unsafe class NativePkcs11Api : IPkcs11Api
                         Parameter = pParam,
                         ParameterLen = (uint)(mechanism.ParameterBytes?.Length ?? 0)
                     };
-                    var signInit = (delegate* unmanaged[Cdecl]<uint, CkMechanismWin*, uint, uint>)GetFn(FnSignInit);
+                    var signInit = (delegate* unmanaged[Cdecl]<uint, CkMechanismWin*, uint, uint>)GetFn(FnSignInit, "C_SignInit");
                     CheckRv("C_SignInit", signInit((uint)sessionHandle, &mech, (uint)keyHandle));
 
-                    var cSign = (delegate* unmanaged[Cdecl]<uint, byte*, uint, byte*, uint*, uint>)GetFn(FnSign);
+                    var cSign = (delegate* unmanaged[Cdecl]<uint, byte*, uint, byte*, uint*, uint>)GetFn(FnSign, "C_Sign");
                     uint sigLen = 0;
-                    CheckRv("C_Sign(len)", cSign((uint)sessionHandle, pData, (uint)dataCopy.Length, null, &sigLen));
+                    uint lenRv = cSign((uint)sessionHandle, pData, (uint)dataCopy.Length, null, &sigLen);
+                    if (lenRv != CkrOk)
+                    {
+                        _ = signInit((uint)sessionHandle, null, 0); // clear active operation on strict tokens
+                        CheckRv("C_Sign(len)", lenRv);
+                    }
                     if (sigLen == 0 || sigLen > 65_536)
+                    {
+                        _ = signInit((uint)sessionHandle, null, 0);
                         throw new CryptographicException($"PKCS#11 C_Sign returned invalid signature length ({sigLen}).");
+                    }
                     byte[] sig = new byte[sigLen];
                     fixed (byte* pSig = sig)
                         CheckRv("C_Sign", cSign((uint)sessionHandle, pData, (uint)dataCopy.Length, pSig, &sigLen));
@@ -805,14 +854,22 @@ public sealed unsafe class NativePkcs11Api : IPkcs11Api
                         Parameter = pParam,
                         ParameterLen = (nuint)(mechanism.ParameterBytes?.Length ?? 0)
                     };
-                    var signInit = (delegate* unmanaged[Cdecl]<nuint, CkMechanismUnix*, nuint, nuint>)GetFn(FnSignInit);
+                    var signInit = (delegate* unmanaged[Cdecl]<nuint, CkMechanismUnix*, nuint, nuint>)GetFn(FnSignInit, "C_SignInit");
                     CheckRv("C_SignInit", signInit((nuint)sessionHandle, &mech, (nuint)keyHandle));
 
-                    var cSign = (delegate* unmanaged[Cdecl]<nuint, byte*, nuint, byte*, nuint*, nuint>)GetFn(FnSign);
+                    var cSign = (delegate* unmanaged[Cdecl]<nuint, byte*, nuint, byte*, nuint*, nuint>)GetFn(FnSign, "C_Sign");
                     nuint sigLen = 0;
-                    CheckRv("C_Sign(len)", cSign((nuint)sessionHandle, pData, (nuint)dataCopy.Length, null, &sigLen));
+                    nuint lenRv = cSign((nuint)sessionHandle, pData, (nuint)dataCopy.Length, null, &sigLen);
+                    if (lenRv != CkrOk)
+                    {
+                        _ = signInit((nuint)sessionHandle, null, 0);
+                        CheckRv("C_Sign(len)", lenRv);
+                    }
                     if (sigLen == 0 || sigLen > 65_536)
+                    {
+                        _ = signInit((nuint)sessionHandle, null, 0);
                         throw new CryptographicException($"PKCS#11 C_Sign returned invalid signature length ({sigLen}).");
+                    }
                     byte[] sig = new byte[(int)sigLen];
                     fixed (byte* pSig = sig)
                         CheckRv("C_Sign", cSign((nuint)sessionHandle, pData, (nuint)dataCopy.Length, pSig, &sigLen));
@@ -824,7 +881,7 @@ public sealed unsafe class NativePkcs11Api : IPkcs11Api
 
     private Pkcs11SlotInfo ReadTokenInfoWin(uint slotId)
     {
-        var fn = (delegate* unmanaged[Cdecl]<uint, CkTokenInfoWin*, uint>)GetFn(FnGetTokenInfo);
+        var fn = (delegate* unmanaged[Cdecl]<uint, CkTokenInfoWin*, uint>)GetFn(FnGetTokenInfo, "C_GetTokenInfo");
         CkTokenInfoWin info = default;
         uint rv = fn(slotId, &info);
         if (rv != CkrOk)
@@ -841,7 +898,7 @@ public sealed unsafe class NativePkcs11Api : IPkcs11Api
 
     private Pkcs11SlotInfo ReadTokenInfoUnix(nuint slotId)
     {
-        var fn = (delegate* unmanaged[Cdecl]<nuint, CkTokenInfoUnix*, nuint>)GetFn(FnGetTokenInfo);
+        var fn = (delegate* unmanaged[Cdecl]<nuint, CkTokenInfoUnix*, nuint>)GetFn(FnGetTokenInfo, "C_GetTokenInfo");
         CkTokenInfoUnix info = default;
         nuint rv = fn(slotId, &info);
         if (rv != CkrOk)
@@ -863,9 +920,9 @@ public sealed unsafe class NativePkcs11Api : IPkcs11Api
         {
             uint cls = objectClass;
             CkAttributeWin attr = new() { Type = CkaClass, Value = &cls, ValueLen = sizeof(uint) };
-            var init = (delegate* unmanaged[Cdecl]<uint, CkAttributeWin*, uint, uint>)GetFn(FnFindObjectsInit);
-            var find = (delegate* unmanaged[Cdecl]<uint, uint*, uint, uint*, uint>)GetFn(FnFindObjects);
-            var fin = (delegate* unmanaged[Cdecl]<uint, uint>)GetFn(FnFindObjectsFinal);
+            var init = (delegate* unmanaged[Cdecl]<uint, CkAttributeWin*, uint, uint>)GetFn(FnFindObjectsInit, "C_FindObjectsInit");
+            var find = (delegate* unmanaged[Cdecl]<uint, uint*, uint, uint*, uint>)GetFn(FnFindObjects, "C_FindObjects");
+            var fin = (delegate* unmanaged[Cdecl]<uint, uint>)GetFn(FnFindObjectsFinal, "C_FindObjectsFinal");
             CheckRv("C_FindObjectsInit", init((uint)session, &attr, 1));
             try
             {
@@ -875,7 +932,8 @@ public sealed unsafe class NativePkcs11Api : IPkcs11Api
                     uint found = 0;
                     CheckRv("C_FindObjects", find((uint)session, batch, 32, &found));
                     if (found == 0) break;
-                    for (int i = 0; i < found; i++) handles.Add(batch[i]);
+                    int lim = (int)Math.Min(found, 32u);
+                    for (int i = 0; i < lim; i++) handles.Add(batch[i]);
                 }
             }
             finally { _ = fin((uint)session); }
@@ -884,9 +942,9 @@ public sealed unsafe class NativePkcs11Api : IPkcs11Api
         {
             nuint cls = objectClass;
             CkAttributeUnix attr = new() { Type = CkaClass, Value = &cls, ValueLen = (nuint)sizeof(nuint) };
-            var init = (delegate* unmanaged[Cdecl]<nuint, CkAttributeUnix*, nuint, nuint>)GetFn(FnFindObjectsInit);
-            var find = (delegate* unmanaged[Cdecl]<nuint, nuint*, nuint, nuint*, nuint>)GetFn(FnFindObjects);
-            var fin = (delegate* unmanaged[Cdecl]<nuint, nuint>)GetFn(FnFindObjectsFinal);
+            var init = (delegate* unmanaged[Cdecl]<nuint, CkAttributeUnix*, nuint, nuint>)GetFn(FnFindObjectsInit, "C_FindObjectsInit");
+            var find = (delegate* unmanaged[Cdecl]<nuint, nuint*, nuint, nuint*, nuint>)GetFn(FnFindObjects, "C_FindObjects");
+            var fin = (delegate* unmanaged[Cdecl]<nuint, nuint>)GetFn(FnFindObjectsFinal, "C_FindObjectsFinal");
             CheckRv("C_FindObjectsInit", init((nuint)session, &attr, 1));
             try
             {
@@ -896,7 +954,8 @@ public sealed unsafe class NativePkcs11Api : IPkcs11Api
                     nuint found = 0;
                     CheckRv("C_FindObjects", find((nuint)session, batch, 32, &found));
                     if (found == 0) break;
-                    for (int i = 0; i < (int)found; i++) handles.Add(batch[i]);
+                    int lim = (int)Math.Min((ulong)found, 32ul);
+                    for (int i = 0; i < lim; i++) handles.Add(batch[i]);
                 }
             }
             finally { _ = fin((nuint)session); }
@@ -909,7 +968,7 @@ public sealed unsafe class NativePkcs11Api : IPkcs11Api
         const int MaxAttrBytes = 1024 * 1024;
         if (_isWindows)
         {
-            var getAttr = (delegate* unmanaged[Cdecl]<uint, uint, CkAttributeWin*, uint, uint>)GetFn(FnGetAttributeValue);
+            var getAttr = (delegate* unmanaged[Cdecl]<uint, uint, CkAttributeWin*, uint, uint>)GetFn(FnGetAttributeValue, "C_GetAttributeValue");
             CkAttributeWin attr = new() { Type = attrType, Value = null, ValueLen = 0 };
             if (getAttr((uint)session, (uint)objHandle, &attr, 1) != CkrOk || attr.ValueLen == 0 || attr.ValueLen == unchecked((uint)-1) || attr.ValueLen > MaxAttrBytes)
                 return null;
@@ -924,7 +983,7 @@ public sealed unsafe class NativePkcs11Api : IPkcs11Api
         }
         else
         {
-            var getAttr = (delegate* unmanaged[Cdecl]<nuint, nuint, CkAttributeUnix*, nuint, nuint>)GetFn(FnGetAttributeValue);
+            var getAttr = (delegate* unmanaged[Cdecl]<nuint, nuint, CkAttributeUnix*, nuint, nuint>)GetFn(FnGetAttributeValue, "C_GetAttributeValue");
             CkAttributeUnix attr = new() { Type = attrType, Value = null, ValueLen = 0 };
             if (getAttr((nuint)session, (nuint)objHandle, &attr, 1) != CkrOk || attr.ValueLen == 0 || attr.ValueLen == unchecked((nuint)(-1)) || attr.ValueLen > (nuint)MaxAttrBytes)
                 return null;
@@ -971,12 +1030,12 @@ public sealed unsafe class NativePkcs11Api : IPkcs11Api
                 {
                     if (_isWindows)
                     {
-                        var fin = (delegate* unmanaged[Cdecl]<void*, uint>)GetFn(FnFinalize);
+                        var fin = (delegate* unmanaged[Cdecl]<void*, uint>)GetFn(FnFinalize, "C_Finalize");
                         _ = fin(null);
                     }
                     else
                     {
-                        var fin = (delegate* unmanaged[Cdecl]<void*, nuint>)GetFn(FnFinalize);
+                        var fin = (delegate* unmanaged[Cdecl]<void*, nuint>)GetFn(FnFinalize, "C_Finalize");
                         _ = fin(null);
                     }
                 }

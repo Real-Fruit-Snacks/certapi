@@ -92,7 +92,8 @@ public static class TokenCommand
         string? tokenUrl = args.Value("--token-url");
         string? clientId = args.Value("--client-id");
         string? clientSecret = args.Value("--client-secret");
-        var clientAuth = args.Value("--client-auth")?.Trim().ToLowerInvariant() switch
+        string? clientAuthRaw = args.Value("--client-auth");
+        var clientAuth = clientAuthRaw?.Trim().ToLowerInvariant() switch
         {
             null or "body" or "client_secret_post" => OAuthClientAuth.Body,
             "basic" or "client_secret_basic" => OAuthClientAuth.Basic,
@@ -124,12 +125,25 @@ public static class TokenCommand
             ? (args.Value("--cert-pin") ?? services.Environment(SmartCardPin.EnvironmentVariable))
             : null;
         var transport = TransportFlags.ParseStreamSubset(args, insecure, environment: null, services.Profile);
-        // Resolve the certificate before Positionals()/validation so its options aren't leftovers.
-        var cert = CliCert.Resolve(args, store, services, stderr);
+        // When --pkcs11-module is given, only check explicit CLI cert flags (never let a config
+        // profile's default Cert/CertFile collide with an explicit --pkcs11-module choice).
+        System.Security.Cryptography.X509Certificates.X509Certificate2? cert = null;
+        if (string.IsNullOrWhiteSpace(pkcs11Module))
+        {
+            cert = CliCert.Resolve(args, store, services, stderr);
+        }
+        else if (args.Value("--cert") is not null || args.Value("--cert-file") is not null || args.Value("-E") is not null)
+        {
+            throw new CliUsageException("--pkcs11-module cannot be combined with --cert, --cert-file, or -E.");
+        }
 
         var positionals = args.Positionals();
         if (positionals.Count >= 1 && positionals[0].Equals("inspect", StringComparison.OrdinalIgnoreCase))
+        {
+            if (pkcs11Module is not null || pkcs11SlotRaw is not null || pkcs11Label is not null)
+                throw new CliUsageException("--pkcs11-* options do not apply to 'token inspect'.");
             return RunInspect(positionals, workspace, json, stdout, stderr, services);
+        }
 
         if (positionals.Count != 0)
             throw new CliUsageException("token takes no positional arguments — pass the endpoint with --token-url.\n" + Help);
@@ -152,16 +166,16 @@ public static class TokenCommand
             throw new CliUsageException("--pkcs11-slot and --pkcs11-label require --pkcs11-module <path>.");
         if (!string.IsNullOrWhiteSpace(pkcs11Module))
         {
-            if (pkcs11SlotRaw is not null && !ulong.TryParse(pkcs11SlotRaw, out ulong parsedSlot))
-                throw new CliUsageException($"--pkcs11-slot expects a non-negative integer, got '{pkcs11SlotRaw}'.");
-            else if (pkcs11SlotRaw is not null)
-                pkcs11Slot = ulong.Parse(pkcs11SlotRaw);
+            if (pkcs11SlotRaw is not null)
+            {
+                if (!ulong.TryParse(pkcs11SlotRaw, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out ulong parsedSlot))
+                    throw new CliUsageException($"--pkcs11-slot expects a non-negative integer, got '{pkcs11SlotRaw}'.");
+                pkcs11Slot = parsedSlot;
+            }
             if (clientAuth != OAuthClientAuth.PrivateKeyJwt)
                 throw new CliUsageException(
                     "--pkcs11-module signs RFC 7523 assertions and requires --client-auth private_key_jwt. " +
                     "For mTLS tls_client_auth on Windows, SChannel uses a CNG KSP store certificate (--cert + --cert-pin).");
-            if (cert is not null)
-                throw new CliUsageException("--pkcs11-module cannot be combined with --cert or --cert-file.");
             if (grant == OAuthGrant.DeviceCode)
                 throw new CliUsageException("--pkcs11-module is not supported with --grant device.");
         }
@@ -169,7 +183,12 @@ public static class TokenCommand
         if (clientAuth is OAuthClientAuth.PrivateKeyJwt or OAuthClientAuth.TlsClientAuth)
         {
             if (cert is null && string.IsNullOrWhiteSpace(pkcs11Module))
-                throw new CliUsageException($"--client-auth {args.Value("--client-auth")} needs the client certificate: give --cert, --cert-file, or --pkcs11-module (for private_key_jwt).");
+            {
+                string hint = clientAuth == OAuthClientAuth.PrivateKeyJwt
+                    ? "give --cert, --cert-file, or --pkcs11-module."
+                    : "give --cert or --cert-file.";
+                throw new CliUsageException($"--client-auth {clientAuthRaw ?? clientAuth.ToString()} needs the client certificate: {hint}");
+            }
             if (string.IsNullOrEmpty(clientId)) throw new CliUsageException("--client-auth private_key_jwt and tls_client_auth need --client-id.");
             if (clientSecret is not null) throw new CliUsageException("--client-secret has no place with a certificate client: the certificate is the credential.");
         }
@@ -219,7 +238,12 @@ public static class TokenCommand
             (TrustService.IsTrusted(trustState, TokenService.HostOf(tokenUrl), c, TrustContext.CurrentChain) ||
              (deviceUrl is not null && TrustService.IsTrusted(trustState, TokenService.HostOf(deviceUrl), c, TrustContext.CurrentChain)));
 
-        services.Log.Debug($"OAuth {grant} → {MarkdownSecrets.RedactUrl(tokenUrl)} · client {clientId ?? "—"} · auth {clientAuth} · cert {(cert is null ? "none" : cert.Subject)}");
+        using var pkcs11 = string.IsNullOrWhiteSpace(pkcs11Module)
+            ? null
+            : OpenPkcs11(pkcs11Module, pkcs11Slot, pkcs11Label, pkcs11Pin);
+        var effectiveCert = pkcs11?.PublicCertificate ?? cert;
+
+        services.Log.Debug($"OAuth {grant} → {MarkdownSecrets.RedactUrl(tokenUrl)} · client {clientId ?? "—"} · auth {clientAuth} · cert {(effectiveCert is null ? "none" : effectiveCert.Subject)}");
         if (!quiet) stderr.WriteLine($"requesting a token ({GrantLabel(grant)}) from {tokenUrl} …");
 
         if (grant == OAuthGrant.AuthorizationCode)
@@ -256,11 +280,6 @@ public static class TokenCommand
             request = request with { Code = redirect.Code, RedirectUri = redirectUri, CodeVerifier = verifier };
         }
 
-        using var pkcs11 = string.IsNullOrWhiteSpace(pkcs11Module)
-            ? null
-            : OpenPkcs11(pkcs11Module, pkcs11Slot, pkcs11Label, pkcs11Pin);
-        var effectiveCert = pkcs11?.PublicCertificate ?? cert;
-
         var result = grant == OAuthGrant.DeviceCode
             ? OAuthClient.RequestDeviceTokenAsync(request,
                 // The prompt is the flow: it goes to stderr even under -q, or the user could
@@ -286,7 +305,7 @@ public static class TokenCommand
             stderr.WriteLine($"got an access token ({result.TokenType ?? "Bearer"}{exp})" +
                              (result.RefreshToken is not null ? " with a refresh token" : ""));
             // RFC 8705 §3: a token bound to the certificate only works when sent with it.
-            if (cert is not null && ClientAssertion.BoundTo(result.AccessToken!, cert) is { } bound)
+            if (effectiveCert is not null && ClientAssertion.BoundTo(result.AccessToken!, effectiveCert) is { } bound)
                 stderr.WriteLine(bound
                     ? "the token is bound to this certificate (cnf x5t#S256): send it with the same --cert"
                     : "warning: the token is bound to a different certificate than --cert");

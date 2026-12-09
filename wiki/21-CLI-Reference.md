@@ -56,6 +56,7 @@ other.
 | [`twin`](#twin) | Run a stateful offline digital twin from OpenAPI and/or HAR recordings |
 | [`mitm`](#mitm) | Run a transparent HTTP/HTTPS CONNECT mTLS interceptor with dynamic leaf certs and HAR/OpenAPI export |
 | [`map <url>`](#map) | Crawl and reverse-engineer an authenticated portal into OpenAPI 3.1, collections, and Markdown docs |
+| [`trace`](#trace) | Stream Windows ETW kernel Schannel and .NET TLS handshake events with zero proxy |
 | [`grpc`](#grpc) | Discover and call a gRPC service |
 | [`mcp`](#mcp) | Run a Model Context Protocol server for AI agents |
 | [`doctor <url>`](#doctor) | Diagnose a connection stage by stage |
@@ -2216,7 +2217,7 @@ Crawls an authenticated portal within its same-origin boundary, extracts REST, G
 certapi trace [options]
 ```
 
-Streams Windows ETW kernel SChannel (`Microsoft-Windows-Schannel-Events`) and .NET `System.Net.Security` TLS handshake events across processes without configuring a proxy or modifying certificates. Live capture requires an elevated prompt or membership in the Windows `Performance Log Users` group; `--replay-events` replays recorded JSONL traces offline with no special privileges.
+Streams Windows ETW kernel `Schannel`, `Microsoft-Windows-Schannel-Events`, and .NET `System.Net.Security` TLS handshake events across processes without configuring a proxy or modifying certificates. Live capture requires an elevated prompt or membership in the Windows `Performance Log Users` group; `--replay-events` replays recorded JSONL traces offline with no special privileges.
 
 | Option | Default | What it does |
 |---|---|---|

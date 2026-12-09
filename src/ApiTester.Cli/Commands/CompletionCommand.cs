@@ -284,7 +284,7 @@ public static class CompletionCommand
         "--revocation" => ["none", "offline", "online"],
         "--tls-min" => ["1.2", "1.3"],
         "--grant" => ["client_credentials", "password", "refresh", "device"],
-        "--client-auth" => ["body", "basic"],
+        "--client-auth" => ["body", "basic", "private_key_jwt", "tls_client_auth"],
         "--tls-mode" => ["valid", "expired", "wrong-host", "self-signed"],
         "--suggest" => CorsSuggest.Frameworks,
         "--cors-fault" => MockCors.FaultNames,
