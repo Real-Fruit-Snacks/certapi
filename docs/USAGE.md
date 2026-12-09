@@ -33,11 +33,12 @@ When a server turns you away, `certapi doctor` connects one stage at a time and,
 
 ## Commands Overview
 
-Three front ends over one engine (`ApiTester.Core`). The WPF desktop app (`ApiTester.App.exe`) and embedded web workbench (`certapi ui`) cover interactive workflows; `certapi` ships **40 commands** in the standard self-contained R2R build (including `browse`) and **39 commands** in the Native AOT build (`-p:CertapiAot=true`, `19.6 MiB`, omitting WebView2 `browse`).
+Three front ends over one engine (`ApiTester.Core`). The WPF desktop app (`ApiTester.App.exe`) and embedded web workbench (`certapi ui`) cover interactive workflows; `certapi` ships **41 commands** in the standard self-contained R2R build (including `browse`) and **40 commands** in the Native AOT build (`-p:CertapiAot=true`, `19.9 MiB`, omitting WebView2 `browse`).
 
 | Command | Does |
 |---|---|
 | `certapi send <url>` | Sends one request with a store certificate; `--warm` (via `daemon`), `--capture`, `--cookie-jar`, `--diff`, `--har`, `--trace`, `--wire`, `--retry`, and curl's `-b`, `-w`, `-C`, `--data-urlencode`, `--connect-to`, `--unix-socket`, `--pinnedpubkey` |
+| `certapi batch [file\|-]` | Single-process streaming mTLS runner over a shared connection pool; reads plain URLs or `--ndjson` from a file or stdin, emits `--jsonl` summaries and `--stats` HDR latency percentiles (`-c`, `--fail-fast`, `--max-body`, `--include-body`, `--rate`) |
 | `certapi call <spec> <operationId>` | Calls an OpenAPI operation by name and checks the answer against the spec |
 | `certapi run <name\|path\|.har>` | Runs saved requests, a collection, a chain or a HAR as a pass/fail suite with exit codes |
 | `certapi doctor <url>` | Connects stage by stage and names the stage that broke, with accepted CAs, `--ja4` passive JA3/JA4/JA4S + Post-Quantum probes, and `--http3` QUIC diagnostics |
@@ -54,15 +55,15 @@ Three front ends over one engine (`ApiTester.Core`). The WPF desktop app (`ApiTe
 | `certapi ui` | Embedded Cyclorama Dawn v2.3.2 loopback web workbench (`--webview` app mode) sharing your Windows certificate store and workspace |
 | `certapi tui` | Interactive split-pane terminal workbench for SSH, Windows Terminal, and Server Core |
 | `certapi daemon` | Background warm connection pool (`start \| status \| stop`) used by `certapi send ... --warm` |
-| `certapi mock` | Standing test server over HTTP, HTTPS or mTLS, or HAR replay with optional `--cors` |
+| `certapi mock` | Standing test server over HTTP, HTTPS or mTLS, or HAR replay with optional `--cors` and `--fast` (zero-allocation `/ok` and `/ping` benchmark responder) |
 | `certapi grpc list\|call` | gRPC behind mutual TLS via reflection, `--protoset`, or built-in `--proto <file.proto>` compiler; gRPC-Web & schemaless protobuf wire decoding |
 | `certapi token` | OAuth 2.0 client-credentials, password, refresh, device code, auth-code + PKCE, `private_key_jwt` (Windows store or `--pkcs11-module`), `tls_client_auth` |
 | `certapi ws` / `certapi sse` | WebSocket and Server-Sent Events through the same certificate |
 | `certapi signalr` / `certapi mqtt` | SignalR hub (invoke, stream, listen) and MQTT broker (`mqtts://`, `wss://`) with client certificates |
 | `certapi browse <url>` | Renders a certificate-protected page in WebView2: screenshot, PDF, DOM, script result (standard R2R build) |
 | `certapi crawl <url>` | Walks a site's links with the certificate: broken links or offline mirror |
-| `certapi fuzz <url>` | Probes a wordlist to map an undocumented API |
-| `certapi bench <url>` | Fixed-memory `152 KB` `HdrHistogram` latency stats (`min`/`p50`/`p90`/`p99`/`max`) over pooled connections, `--raw-engine`, or multiplexed HTTP/2 `--streams` |
+| `certapi fuzz <url>` | Probes a wordlist to map an undocumented API, with optional `--raw-engine` pooled HTTP/1.1 raw socket probing |
+| `certapi bench <url>` | Fixed-memory `152 KB` `HdrHistogram` latency stats (`min`/`p50`/`p90`/`p99`/`max`) over pooled connections, `--raw-engine`, HTTP/1.1 `--pipeline <depth>`, or multiplexed HTTP/2 `--streams` |
 | `certapi import` / `certapi export` | cURL, Postman, Insomnia, Bruno, OpenAPI, WSDL, `.http`, HAR, workspaces, code snippets, markdown notes |
 | `certapi mcp` | Model Context Protocol server for an AI agent, behind a host allowlist |
 
@@ -79,7 +80,11 @@ certapi pki init --dir ./pki; certapi pki issue --dir ./pki --cn api.local --san
 certapi serve https://internal.corp --port 8819 --cert "CN=matt" --h2-listener
 certapi serve https://api.corp --port 8819 --cert "CN=matt" --shadow https://canary.corp --shadow-diff diffs.json
 certapi daemon start; certapi send https://internal.corp/api/orders --cert "CN=matt" --warm
+certapi batch urls.txt -c 16 --cert "CN=matt" --jsonl --stats
 certapi bench https://api.internal/health -n 5000 -c 16 --streams 16
+certapi bench http://127.0.0.1:8770/ok -n 100000 -c 16 --pipeline 16
+certapi fuzz https://api.internal -w endpoints.txt --concurrency 16 --raw-engine
+certapi mock --port 8770 --fast --quiet
 certapi trace --process dotnet --errors-only --out tls-errors.jsonl
 certapi ui --webview
 certapi mitm --port 8888 --ca-dir ./mitm-ca --export-har capture.har
@@ -101,7 +106,7 @@ Nothing is required. Optional:
 - **Certificates:** `--cert` by subject or thumbprint, narrowed by `--cert-issuer`/`--cert-serial`; `--cert-file` for PEM/PFX; `--cert-pin` or `CERTAPI_CERT_PIN` for a smart card or HSM in a headless job; `certapi certs --providers` inspects pluggable `ICertificateProvider` backends (Windows CNG store, TPM 2.0 TBS, and PKCS#11 modules).
 - **Gateway (`serve`):** Fronts named sites (`--upstream api=https://api.corp`), per-site certs/trust/Windows auth/headers (`--routes <file>` or `serve.sites`), one origin per site (`--vhost`), HTTP/2 + gRPC forwarding (`--h2-listener`), and `--allow` hosts; `--check` prints the routing table without starting. Supports `--browser`, `--cookie-jar`, `--auto-token`, `--windows-auth`, and LAN sharing (`--listen` + `--token`).
 - `{{env:NAME}}` in a request reads the process environment, so CI credentials are never stored.
-- Live workspace state lives in `%APPDATA%\CertApiTester\state.json` via atomic temp-file writes with DPAPI-encrypted secrets (tokens, cookies, passwords, secret variables, stored bodies), alongside the binary `CWAL` + `.history.idx` `WorkspaceWal` engine in `ApiTester.Core`. `certapi export workspace` strips secrets by default.
+- Live workspace state lives in `%APPDATA%\CertApiTester\state.json` via atomic temp-file writes with DPAPI-encrypted secrets (tokens, cookies, passwords, secret variables, stored bodies), paired with live O(1) append-only `CWAL` + `.history.idx` (`WorkspaceWal`) history persistence in `certapi ui` and `ApiTester.App.exe` under cross-process named locks. `certapi export workspace` strips secrets by default.
 
 ## Tested On
 
@@ -112,7 +117,7 @@ Nothing is required. Optional:
 
 ## Known Issues
 
-- The Rendered view and `certapi browse` need the Edge WebView2 runtime. Windows 10 and 11 ship it; without it that one tab (or command) says so and everything else works. Native AOT CLI builds (`-p:CertapiAot=true`) omit `certapi browse` (39 commands vs 40 in the standard R2R build) to remain WebView2-free while keeping the embedded `certapi ui` workbench.
+- The Rendered view and `certapi browse` need the Edge WebView2 runtime. Windows 10 and 11 ship it; without it that one tab (or command) says so and everything else works. Native AOT CLI builds (`-p:CertapiAot=true`) omit `certapi browse` (40 commands vs 41 in the standard R2R build) to remain WebView2-free while keeping `certapi batch` and the embedded `certapi ui` workbench.
 - `grpc --grpc-web` carries unary and server-streaming calls only (gRPC-Web cannot stream requests or use bidirectional server reflection); supply `--proto`, `--protoset`, or `--wire` for schemaless protobuf wire decoding.
 - `certapi mqtt` does QoS 0 and 1, not 2; `certapi signalr` speaks the JSON hub protocol over WebSockets only.
 - gRPC proxying in `certapi serve` requires `--h2-listener` (built-in RFC 9113 HTTP/2 listener over `TcpListener`/`SslStream` supporting plaintext `h2c` or TLS ALPN `h2`); `--h2-listener` cannot be combined with `--vhost`, `--listen`, `--tls-trust`, `--record`/`--replay`, or browser/header rewriting flags. The default HTTP/1.1 listener forwards REST, SSE, and WebSockets.
@@ -134,10 +139,10 @@ Nothing is required. Optional:
 dotnet build -c Release -warnaserror
 dotnet test -c Release --no-build --filter "Category!=StoreRoundTrip"
 
-# Standard self-contained R2R CLI (40 commands, includes WebView2 browse)
+# Standard self-contained R2R CLI (41 commands, includes WebView2 browse)
 dotnet publish src/ApiTester.Cli -c Release -r win-x64 --self-contained true -o publish
 
-# Native AOT CLI (39 commands including embedded certapi ui, ~19.6 MiB single binary, omits WebView2 browse)
+# Native AOT CLI (40 commands including certapi batch and embedded certapi ui, ~19.9 MiB single binary, omits WebView2 browse)
 dotnet publish src/ApiTester.Cli -c Release -r win-x64 -p:CertapiAot=true -o publish-aot
 
 # Release bundle with multi-call .cmd shims, SHA256SUMS.txt, and Scoop certapi.json
