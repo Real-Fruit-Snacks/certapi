@@ -127,9 +127,6 @@ public static class TlsProbe
             capture.StopCapturing();
             var fingerprint = TlsWireFingerprint.ComputeFromCaptured(
                 capture.OutboundBytes, capture.InboundBytes, chain, trusted, trustProblem, alpn);
-            PostQuantumProbeResult? pqResult = probePostQuantum && startTls == StartTls.None
-                ? await TlsWireFingerprint.ProbePostQuantumAsync(host, port, sni, transport, TimeSpan.FromSeconds(Math.Min(10, Math.Max(3, timeout.TotalSeconds))), limit.Token)
-                : null;
             // One short read after the handshake, for two things only the server's next move shows:
             //  - a TLS 1.3 server may ask for a certificate after its Finished (post-handshake), and
             //    the read nudges that request through;
@@ -155,9 +152,15 @@ public static class TlsProbe
                 if ((closed || alert is not null) && (requested || ssl.LocalCertificate is not null))
                     refused = alert is null ? "the server closed the connection" : $"the server ended the connection with an alert ({alert.TrimEnd('.')})";
             }
+            var handshakeElapsed = clock.Elapsed;
+            // Run optional PQ probe AFTER the primary handshake + mTLS judgement read so a slow or
+            // blackholed 0x11ec probe never skews handshake Elapsed or causes false idle-timeout refusal.
+            PostQuantumProbeResult? pqResult = probePostQuantum && startTls == StartTls.None
+                ? await TlsWireFingerprint.ProbePostQuantumAsync(host, port, sni, transport, TimeSpan.FromSeconds(Math.Min(10, Math.Max(3, timeout.TotalSeconds))), limit.Token)
+                : null;
             return new TlsProbeResult
             {
-                Host = host, Port = port, RemoteAddress = remote, Connected = true, Elapsed = clock.Elapsed,
+                Host = host, Port = port, RemoteAddress = remote, Connected = true, Elapsed = handshakeElapsed,
                 Protocol = Name(ssl.SslProtocol),
                 Cipher = ssl.NegotiatedCipherSuite.ToString(),
                 Alpn = ssl.NegotiatedApplicationProtocol.Protocol.Length == 0 ? null : ssl.NegotiatedApplicationProtocol.ToString(),

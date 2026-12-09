@@ -304,7 +304,9 @@ public static class GrpcCommand
         if (wireMode && dataFile is not null)
         {
             if (!File.Exists(dataFile)) throw new CliDataException($"Body file not found: {dataFile} (from --data-file)");
-            rawWireDataFile = File.ReadAllBytes(dataFile);
+            try { rawWireDataFile = File.ReadAllBytes(dataFile); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            { throw new CliDataException($"Could not read --data-file '{dataFile}': {ex.Message}"); }
         }
         string? dataFileContent = !wireMode && dataFile is not null ? GrpcText(BodyFile.Read(dataFile, "--data-file"), dataFile) : null;
         if (!wireMode)
@@ -489,48 +491,55 @@ public static class GrpcCommand
                 payload = Array.Empty<byte>();
             }
         }
-        catch (FormatException ex) { throw new CliDataException(ex.Message); }
+        catch (Exception ex) when (ex is FormatException or IOException or UnauthorizedAccessException)
+        {
+            throw new CliDataException(ex.Message);
+        }
 
         if (serverStreaming)
         {
             var sw = Stopwatch.StartNew();
             int count = 0;
+            var collected = json ? new List<JsonNode?>() : null;
             try
             {
                 await foreach (var msgJson in caller.InvokeRawWireStreamingAsync(service, method, payload, metadata, ct))
                 {
-                    stdout.WriteLine(msgJson);
+                    if (collected is not null) collected.Add(JsonNode.Parse(msgJson));
+                    else { stdout.WriteLine(msgJson); stdout.Flush(); }
                     count++;
                     if (maxMessages is { } max && count >= max) break;
                 }
             }
+            catch (FormatException ex) { throw new CliDataException(ex.Message); }
             catch (GrpcStatusException ex)
             {
+                if (json)
+                    stdout.WriteLine(BuildCallEnvelope(ex.StatusCode, ex.StatusName, ex.StatusDetail,
+                        sw.Elapsed.TotalMilliseconds, ex.Trailers, message: null, messages: collected));
                 if (!quiet) stderr.WriteLine($"{ex.StatusName} ({ex.StatusCode}): {ex.StatusDetail}");
                 return ExitCodes.Failure;
             }
+            if (json)
+                stdout.WriteLine(BuildCallEnvelope(0, "OK", "", sw.Elapsed.TotalMilliseconds,
+                    Array.Empty<KeyValuePair<string, string>>(), message: null, messages: collected));
             if (!quiet) stderr.WriteLine($"OK (0) · {count} message{(count == 1 ? "" : "s")} · wire · {sw.Elapsed.TotalMilliseconds:F0} ms");
             return ExitCodes.Ok;
         }
 
-        var result = await caller.InvokeRawWireAsync(service, method, payload, metadata, ct);
+        GrpcCallResult result;
+        try { result = await caller.InvokeRawWireAsync(service, method, payload, metadata, ct); }
+        catch (FormatException ex) { throw new CliDataException(ex.Message); }
+
         if (json)
         {
-            stdout.WriteLine(CliJson.WriteIndented(w =>
-            {
-                w.WriteStartObject();
-                w.WriteNumber("statusCode", result.StatusCode);
-                w.WriteString("statusName", result.StatusName);
-                w.WriteString("statusDetail", result.StatusDetail);
-                w.WriteNumber("elapsedMs", Math.Round(result.Elapsed.TotalMilliseconds, 2));
-                if (result.StatusCode == 0 && !string.IsNullOrEmpty(result.ResponseJson))
-                {
-                    using var doc = JsonDocument.Parse(result.ResponseJson);
-                    w.WritePropertyName("response");
-                    doc.RootElement.WriteTo(w);
-                }
-                w.WriteEndObject();
-            }));
+            JsonNode? parsed = result.StatusCode == 0 && !string.IsNullOrEmpty(result.ResponseJson)
+                ? JsonNode.Parse(result.ResponseJson)
+                : null;
+            stdout.WriteLine(BuildCallEnvelope(
+                result.StatusCode, result.StatusName, result.StatusDetail,
+                result.Elapsed.TotalMilliseconds, result.Trailers,
+                message: parsed, messages: null));
         }
         else if (result.StatusCode == 0)
         {

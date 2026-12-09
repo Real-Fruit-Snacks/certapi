@@ -47,7 +47,15 @@ public static class TlsWireFingerprint
         "zscaler", "netskope", "palo alto", "blue coat", "bluecoat", "symantec web security",
         "fortinet", "fortigate", "checkpoint", "check point", "cisco umbrella", "sophos",
         "mcafee web gateway", "forcepoint", "barracuda", "iboss", "menlo security",
-        "cloudflare gateway", "fiddler", "mitmproxy", "charles proxy", "burp", "certapi mitm"
+        "cloudflare gateway", "fiddler", "mitmproxy", "charles proxy", "portswigger", "burp suite", "certapi mitm"
+    ];
+
+    private static ReadOnlySpan<byte> HelloRetryRequestRandom =>
+    [
+        0xCF, 0x21, 0xAD, 0x74, 0xE5, 0x9A, 0x61, 0x11,
+        0xBE, 0x1D, 0x8C, 0x02, 0x1E, 0x65, 0xB8, 0x91,
+        0xC2, 0xA2, 0x11, 0x16, 0x7A, 0xBB, 0x8C, 0x5E,
+        0x07, 0x9E, 0x09, 0xE2, 0xC8, 0xA8, 0x33, 0x9C
     ];
 
     /// <summary>Passive wrapper placed beneath <see cref="System.Net.Security.SslStream"/> (after
@@ -156,7 +164,10 @@ public static class TlsWireFingerprint
     public static bool IsGrease(ushort v) => (v & 0x0f0f) == 0x0a0a && ((v >> 8) == (v & 0xff));
 
     /// <summary>Extracts a reassembled TLS handshake message (e.g. ClientHello=1, ServerHello=2)
-    /// from captured raw TLS record bytes.</summary>
+    /// from captured raw TLS record bytes. Stops at ChangeCipherSpec (0x14), Alert (0x15), or
+    /// ApplicationData (0x17) so encrypted TLS 1.2 records are never concatenated. When searching
+    /// for <c>ServerHello</c> (0x02) in a passive capture that underwent a TLS 1.3 HelloRetryRequest,
+    /// prefers the final non-HRR ServerHello if present.</summary>
     public static bool TryExtractHandshakeMessage(ReadOnlySpan<byte> records, byte wantedHandshakeType, out byte[] messageBody)
     {
         messageBody = Array.Empty<byte>();
@@ -174,13 +185,14 @@ public static class TlsWireFingerprint
             }
             if (contentType == 0x16)
                 hsStream.Write(records.Slice(pos, recLen));
-            else if (contentType == 0x15 || contentType == 0x17)
+            else if (contentType is 0x14 or 0x15 or 0x17)
                 break;
             pos += recLen;
         }
 
         var hs = hsStream.ToArray().AsSpan();
         int hpos = 0;
+        byte[]? fallbackHrr = null;
         while (hpos + 4 <= hs.Length)
         {
             byte htype = hs[hpos];
@@ -189,10 +201,22 @@ public static class TlsWireFingerprint
             if (hpos + hlen > hs.Length) break;
             if (htype == wantedHandshakeType)
             {
-                messageBody = hs.Slice(hpos, hlen).ToArray();
+                var body = hs.Slice(hpos, hlen);
+                if (wantedHandshakeType == 0x02 && body.Length >= 34 && body.Slice(2, 32).SequenceEqual(HelloRetryRequestRandom))
+                {
+                    fallbackHrr ??= body.ToArray();
+                    hpos += hlen;
+                    continue;
+                }
+                messageBody = body.ToArray();
                 return true;
             }
             hpos += hlen;
+        }
+        if (fallbackHrr is not null)
+        {
+            messageBody = fallbackHrr;
+            return true;
         }
         return false;
     }
@@ -263,7 +287,7 @@ public static class TlsWireFingerprint
         var ecFormats = new List<byte>();
         var sigAlgs = new List<ushort>();
         bool hasSni = false;
-        string? firstAlpn = null;
+        byte[]? firstAlpnBytes = null;
         ushort maxSupportedVersion = legacyVersion;
 
         if (pos + 2 <= body.Length)
@@ -311,7 +335,10 @@ public static class TlsWireFingerprint
                         {
                             int slen = BinaryPrimitives.ReadUInt16BigEndian(extData[..2]);
                             for (int i = 2; i + 1 < Math.Min(extData.Length, 2 + slen); i += 2)
-                                sigAlgs.Add(BinaryPrimitives.ReadUInt16BigEndian(extData.Slice(i, 2)));
+                            {
+                                ushort alg = BinaryPrimitives.ReadUInt16BigEndian(extData.Slice(i, 2));
+                                if (!IsGrease(alg)) sigAlgs.Add(alg);
+                            }
                         }
                         break;
                     case 0x0010: // ALPN
@@ -319,20 +346,24 @@ public static class TlsWireFingerprint
                         {
                             int alen = extData[2];
                             if (3 + alen <= extData.Length && alen > 0)
-                                firstAlpn = Encoding.ASCII.GetString(extData.Slice(3, alen));
+                                firstAlpnBytes = extData.Slice(3, alen).ToArray();
                         }
                         break;
                     case 0x002b: // supported_versions
                         if (extData.Length >= 3)
                         {
                             int vlen = extData[0];
-                            ushort best = 0;
+                            ushort bestKnown = 0;
+                            ushort bestAny = 0;
                             for (int i = 1; i + 1 < Math.Min(extData.Length, 1 + vlen); i += 2)
                             {
                                 ushort v = BinaryPrimitives.ReadUInt16BigEndian(extData.Slice(i, 2));
-                                if (!IsGrease(v) && v > best) best = v;
+                                if (IsGrease(v)) continue;
+                                if (v is >= 0x0300 and <= 0x0304 && v > bestKnown) bestKnown = v;
+                                else if (v > bestAny) bestAny = v;
                             }
-                            if (best > 0) maxSupportedVersion = best;
+                            if (bestKnown > 0) maxSupportedVersion = bestKnown;
+                            else if (bestAny > 0) maxSupportedVersion = bestAny;
                         }
                         break;
                 }
@@ -353,7 +384,7 @@ public static class TlsWireFingerprint
         char sniCode = hasSni ? 'd' : 'i';
         int cCnt = Math.Min(99, ciphers.Count);
         int eCnt = Math.Min(99, extensions.Count);
-        string alpnCode = AlpnPair(firstAlpn);
+        string alpnCode = AlpnPair(firstAlpnBytes);
 
         var sortedCiphers = ciphers.OrderBy(c => c).Select(c => c.ToString("x4")).ToList();
         string cHash = sortedCiphers.Count == 0
@@ -389,14 +420,7 @@ public static class TlsWireFingerprint
 
         ushort legacyVersion = BinaryPrimitives.ReadUInt16BigEndian(body[..2]);
         // RFC 8446 §4.1.3 HelloRetryRequest sentinel random.
-        ReadOnlySpan<byte> hrrRandom =
-        [
-            0xCF, 0x21, 0xAD, 0x74, 0xE5, 0x9A, 0x61, 0x11,
-            0xBE, 0x1D, 0x8C, 0x02, 0x1E, 0x65, 0xB8, 0x91,
-            0xC2, 0xA2, 0x11, 0x16, 0x7A, 0xBB, 0x8C, 0x5E,
-            0x07, 0x9E, 0x09, 0xE2, 0xC8, 0xA8, 0x33, 0x9C
-        ];
-        isHelloRetryRequest = body.Slice(2, 32).SequenceEqual(hrrRandom);
+        isHelloRetryRequest = body.Slice(2, 32).SequenceEqual(HelloRetryRequestRandom);
 
         int pos = 34;
         int sidLen = body[pos++];
@@ -409,6 +433,7 @@ public static class TlsWireFingerprint
 
         var extensions = new List<ushort>();
         ushort negotiatedVersion = legacyVersion;
+        byte[]? selectedAlpnBytes = null;
         if (pos + 2 <= body.Length)
         {
             int extTotalLen = BinaryPrimitives.ReadUInt16BigEndian(body.Slice(pos, 2));
@@ -430,7 +455,10 @@ public static class TlsWireFingerprint
                 {
                     int alen = extData[2];
                     if (3 + alen <= extData.Length && alen > 0)
-                        selectedAlpn = Encoding.ASCII.GetString(extData.Slice(3, alen));
+                    {
+                        selectedAlpnBytes = extData.Slice(3, alen).ToArray();
+                        selectedAlpn = Encoding.ASCII.GetString(selectedAlpnBytes);
+                    }
                 }
                 else if (extType == 0x0033 && extData.Length >= 2)
                 {
@@ -450,7 +478,7 @@ public static class TlsWireFingerprint
 
         string verCode = Ja4VersionCode(negotiatedVersion);
         int eCnt = Math.Min(99, extensions.Count);
-        string alpnCode = AlpnPair(selectedAlpn);
+        string alpnCode = AlpnPair(selectedAlpnBytes);
         string extHash = extensions.Count == 0
             ? "000000000000"
             : Sha256Prefix12(string.Join(",", extensions.Select(e => e.ToString("x4"))));
@@ -467,16 +495,22 @@ public static class TlsWireFingerprint
     {
         var ext = new MemoryStream();
 
-        // 0x0000 SNI (skip for literal IP addresses per RFC 6066)
-        if (!string.IsNullOrWhiteSpace(sniHost) && !IPAddress.TryParse(sniHost.Trim('[', ']'), out _))
+        // 0x0000 SNI (skip for literal IP addresses per RFC 6066; Punycode IDN hosts)
+        string cleanSni = sniHost.Trim().Trim('[', ']');
+        if (!string.IsNullOrWhiteSpace(cleanSni) && !IPAddress.TryParse(cleanSni, out _))
         {
-            byte[] hostBytes = Encoding.ASCII.GetBytes(sniHost);
-            var sni = new MemoryStream();
-            WriteUInt16(sni, (ushort)(hostBytes.Length + 3));
-            sni.WriteByte(0x00); // host_name
-            WriteUInt16(sni, (ushort)hostBytes.Length);
-            sni.Write(hostBytes);
-            WriteExtension(ext, 0x0000, sni.ToArray());
+            string asciiHost = cleanSni;
+            try { asciiHost = new System.Globalization.IdnMapping().GetAscii(cleanSni); } catch { }
+            byte[] hostBytes = Encoding.ASCII.GetBytes(asciiHost);
+            if (hostBytes.Length is > 0 and <= 255)
+            {
+                var sni = new MemoryStream();
+                WriteUInt16(sni, (ushort)(hostBytes.Length + 3));
+                sni.WriteByte(0x00); // host_name
+                WriteUInt16(sni, (ushort)hostBytes.Length);
+                sni.Write(hostBytes);
+                WriteExtension(ext, 0x0000, sni.ToArray());
+            }
         }
 
         // 0x002b supported_versions: TLS 1.3 (0x0304), TLS 1.2 (0x0303)
@@ -497,26 +531,30 @@ public static class TlsWireFingerprint
             0x08, 0x06  // rsa_pss_rsae_sha512
         ]);
 
-        // 0x0033 key_share: optional 1216-byte X25519MLKEM768 share + 32-byte x25519 share
+        // 0x0033 key_share: when OS ML-KEM-768 is available, send the 1216-byte X25519MLKEM768 share
+        // + 32-byte x25519 fallback. When OS ML-KEM-768 is unavailable, send an empty client_shares
+        // list (RFC 8446 §4.2.8) so PQ-capable servers authoritatively reply with HelloRetryRequest(0x11ec)
+        // instead of silently avoiding HRR via a classical x25519 share.
         var shares = new MemoryStream();
-        byte[] x25519Pub = new byte[32];
-        RandomNumberGenerator.Fill(x25519Pub);
-        x25519Pub[31] &= 0x7f;
-
         if (includeHybridKeyShare)
         {
             byte[]? mlkemPub = TryGenerateMlKem768EncapsulationKey();
             if (mlkemPub is { Length: 1184 })
             {
+                byte[] x25519Pub = new byte[32];
+                RandomNumberGenerator.Fill(x25519Pub);
+                x25519Pub[31] &= 0x7f;
+
                 WriteUInt16(shares, GroupX25519MLKEM768);
                 WriteUInt16(shares, (ushort)(mlkemPub.Length + x25519Pub.Length));
                 shares.Write(mlkemPub);
                 shares.Write(x25519Pub);
+
+                WriteUInt16(shares, GroupX25519);
+                WriteUInt16(shares, (ushort)x25519Pub.Length);
+                shares.Write(x25519Pub);
             }
         }
-        WriteUInt16(shares, GroupX25519);
-        WriteUInt16(shares, (ushort)x25519Pub.Length);
-        shares.Write(x25519Pub);
 
         byte[] shareBytes = shares.ToArray();
         var ksExt = new MemoryStream();
@@ -584,13 +622,14 @@ public static class TlsWireFingerprint
         TimeSpan timeout,
         CancellationToken ct = default)
     {
+        string cleanHost = host.Trim().Trim('[', ']');
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
         limit.CancelAfter(timeout);
         try
         {
             await using var stream = await ConnectionDialer.DialAsync(
-                transport with { Proxy = ProxyMode.None }, new DnsEndPoint(host, port), limit.Token).ConfigureAwait(false);
-            byte[] clientHello = BuildPostQuantumClientHello(sni ?? host, includeHybridKeyShare: true);
+                transport with { Proxy = ProxyMode.None }, new DnsEndPoint(cleanHost, port), limit.Token).ConfigureAwait(false);
+            byte[] clientHello = BuildPostQuantumClientHello((sni ?? cleanHost).Trim().Trim('[', ']'), includeHybridKeyShare: true);
             await stream.WriteAsync(clientHello, limit.Token).ConfigureAwait(false);
             await stream.FlushAsync(limit.Token).ConfigureAwait(false);
 
@@ -601,9 +640,18 @@ public static class TlsWireFingerprint
                 int n = await stream.ReadAsync(buf, limit.Token).ConfigureAwait(false);
                 if (n <= 0) break;
                 received.Write(buf, 0, n);
-                if (TryExtractHandshakeMessage(received.ToArray(), 0x02, out var shBody))
+                byte[] snapshot = received.ToArray();
+                if (TryExtractHandshakeMessage(snapshot, 0x02, out var shBody))
                 {
-                    ParseServerHello(shBody, out var ja4s, out _, out var ver, out _, out var selGroup, out bool hrr);
+                    if (!ParseServerHello(shBody, out var ja4s, out _, out var ver, out _, out var selGroup, out bool hrr))
+                    {
+                        return new PostQuantumProbeResult
+                        {
+                            Probed = true,
+                            Supported = false,
+                            Detail = "Received malformed or truncated TLS ServerHello in response to X25519MLKEM768 ClientHello."
+                        };
+                    }
                     bool pq = selGroup == GroupX25519MLKEM768;
                     string groupName = GroupName(selGroup);
                     string detail = pq
@@ -621,10 +669,9 @@ public static class TlsWireFingerprint
                         Detail = detail
                     };
                 }
-                // Stop immediately if the server sent a TLS Alert record (0x15).
-                if (received.Length >= 7 && received.GetBuffer()[0] == 0x15)
+                // Stop immediately if any TLS Alert record (0x15) appeared in the stream.
+                if (TryFindAlert(snapshot, out byte alertDesc))
                 {
-                    byte alertDesc = received.GetBuffer()[6];
                     return new PostQuantumProbeResult
                     {
                         Probed = true,
@@ -640,6 +687,10 @@ public static class TlsWireFingerprint
                 Detail = "No TLS ServerHello received before connection closed."
             };
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             return new PostQuantumProbeResult
@@ -649,6 +700,26 @@ public static class TlsWireFingerprint
                 Detail = "Post-quantum probe failed: " + ex.Message
             };
         }
+    }
+
+    private static bool TryFindAlert(ReadOnlySpan<byte> records, out byte alertDescription)
+    {
+        alertDescription = 0;
+        int pos = 0;
+        while (pos + 5 <= records.Length)
+        {
+            byte ct = records[pos];
+            ushort len = BinaryPrimitives.ReadUInt16BigEndian(records.Slice(pos + 3, 2));
+            pos += 5;
+            if (ct == 0x15 && len >= 2 && pos + 2 <= records.Length)
+            {
+                alertDescription = records[pos + 1];
+                return true;
+            }
+            if (pos + len > records.Length) break;
+            pos += len;
+        }
+        return false;
     }
 
     public static (bool Suspected, string? Confidence, IReadOnlyList<string> Reasons) DetectMiddlebox(
@@ -663,15 +734,23 @@ public static class TlsWireFingerprint
         bool vendorMatch = false;
         if (chain is { Count: > 0 })
         {
-            foreach (var cert in chain)
+            // Match known TLS inspection vendors ONLY against issuers (and CA cert subjects at index > 0),
+            // never against the leaf certificate's Subject (so legitimate vendor sites like fortinet.com
+            // or zscaler.com never trigger false positives).
+            for (int i = 0; i < chain.Count; i++)
             {
-                string combined = (cert.Issuer + " " + cert.Subject).ToLowerInvariant();
+                var cert = chain[i];
+                string target = i == 0 ? cert.Issuer : (cert.Issuer + " " + cert.Subject);
+                string lowered = target.ToLowerInvariant();
                 foreach (var vendor in KnownMiddleboxVendors)
                 {
-                    if (combined.Contains(vendor, StringComparison.Ordinal))
+                    if (lowered.Contains(vendor, StringComparison.Ordinal))
                     {
                         vendorMatch = true;
-                        reasons.Add($"Certificate chain matches known TLS inspection vendor/proxy pattern ('{vendor}' in '{cert.Issuer}').");
+                        string matchedField = !string.IsNullOrEmpty(cert.Issuer) && cert.Issuer.Contains(vendor, StringComparison.OrdinalIgnoreCase)
+                            ? cert.Issuer
+                            : cert.Subject;
+                        reasons.Add($"Certificate chain matches known TLS inspection vendor/proxy CA ('{vendor}' in '{matchedField}').");
                         break;
                     }
                 }
@@ -730,13 +809,22 @@ public static class TlsWireFingerprint
         _ => "00"
     };
 
-    private static string AlpnPair(string? alpn)
+    /// <summary>FoxIO JA4 / JA4S ALPN two-char encoding: first and last ASCII alphanumeric characters,
+    /// or when either endpoint byte is non-alphanumeric (including GREASE / binary ALPN), the first hex
+    /// character of the first byte and the second hex character of the last byte.</summary>
+    private static string AlpnPair(byte[]? alpn)
     {
-        if (string.IsNullOrEmpty(alpn)) return "00";
-        char first = char.IsAsciiLetterOrDigit(alpn[0]) ? alpn[0] : '9';
-        char last = char.IsAsciiLetterOrDigit(alpn[^1]) ? alpn[^1] : '9';
-        return $"{first}{last}";
+        if (alpn is null || alpn.Length == 0) return "00";
+        byte first = alpn[0];
+        byte last = alpn[^1];
+        if (IsAsciiAlphaNum(first) && IsAsciiAlphaNum(last))
+            return $"{(char)first}{(char)last}";
+        const string Hex = "0123456789abcdef";
+        return $"{Hex[first >> 4]}{Hex[last & 0x0f]}";
     }
+
+    private static bool IsAsciiAlphaNum(byte b) =>
+        b is (>= (byte)'0' and <= (byte)'9') or (>= (byte)'A' and <= (byte)'Z') or (>= (byte)'a' and <= (byte)'z');
 
     private static string Sha256Prefix12(string input) =>
         Convert.ToHexString(SHA256.HashData(Encoding.ASCII.GetBytes(input)))[..12].ToLowerInvariant();

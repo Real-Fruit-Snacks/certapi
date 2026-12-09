@@ -18,6 +18,26 @@ namespace ApiTester.Grpc;
 /// <c>extensions</c>, <c>edition</c>) fail cleanly with line/column diagnostics.</para></summary>
 internal static class ProtoSourceCompiler
 {
+    private const int MaxProtoFiles = 512;
+    private const long MaxProtoFileBytes = 16L * 1024 * 1024;
+    private const int MaxNestingDepth = 64;
+
+    private static readonly Dictionary<string, FieldDescriptorProto.Types.Type> ValidMapKeyTypes = new(StringComparer.Ordinal)
+    {
+        ["int32"] = FieldDescriptorProto.Types.Type.Int32,
+        ["int64"] = FieldDescriptorProto.Types.Type.Int64,
+        ["uint32"] = FieldDescriptorProto.Types.Type.Uint32,
+        ["uint64"] = FieldDescriptorProto.Types.Type.Uint64,
+        ["sint32"] = FieldDescriptorProto.Types.Type.Sint32,
+        ["sint64"] = FieldDescriptorProto.Types.Type.Sint64,
+        ["fixed32"] = FieldDescriptorProto.Types.Type.Fixed32,
+        ["fixed64"] = FieldDescriptorProto.Types.Type.Fixed64,
+        ["sfixed32"] = FieldDescriptorProto.Types.Type.Sfixed32,
+        ["sfixed64"] = FieldDescriptorProto.Types.Type.Sfixed64,
+        ["bool"] = FieldDescriptorProto.Types.Type.Bool,
+        ["string"] = FieldDescriptorProto.Types.Type.String
+    };
+
     private static readonly Dictionary<string, Func<ByteString>> WellKnownTypes = new(StringComparer.Ordinal)
     {
         ["google/protobuf/any.proto"] = () => AnyReflection.Descriptor.SerializedData,
@@ -81,7 +101,10 @@ internal static class ProtoSourceCompiler
                 if (found.Count == 0)
                     throw new GrpcDescriptorSetException($"No .proto files found in directory '{raw}'.");
                 foreach (var f in found)
-                    rootFiles.Add((NormalizeProtoName(Path.GetRelativePath(fullDir, f)), f));
+                {
+                    string full = Path.GetFullPath(f);
+                    rootFiles.Add((LogicalNameFor(full, searchRoots), full));
+                }
             }
             else if (File.Exists(raw))
             {
@@ -98,12 +121,35 @@ internal static class ProtoSourceCompiler
             }
         }
 
+        // Recompute logical names now that every --proto parent directory has been added to searchRoots,
+        // and deduplicate by canonical full path while disambiguating distinct files that share a basename.
         var compiled = new Dictionary<string, FileDescriptorProto>(StringComparer.Ordinal);
+        var compiledPaths = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var queue = new Queue<(string LogicalName, string? FullPath)>();
-        foreach (var rf in rootFiles) queue.Enqueue(rf);
+        var queuedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var assignedNames = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (_, fullPath) in rootFiles)
+        {
+            if (!queuedPaths.Add(fullPath)) continue;
+            string logical = LogicalNameFor(fullPath, searchRoots);
+            if (!assignedNames.Add(logical))
+            {
+                // Distinct file on disk with the same short name (e.g. dirA/types.proto + dirB/types.proto):
+                // disambiguate using parent directory name so neither file is silently dropped.
+                string parentName = Path.GetFileName(Path.GetDirectoryName(fullPath) ?? "") ?? "alt";
+                string disambig = NormalizeProtoName(parentName + "/" + logical);
+                int suffix = 2;
+                while (!assignedNames.Add(disambig)) disambig = NormalizeProtoName($"{parentName}_{suffix++}/{logical}");
+                logical = disambig;
+            }
+            queue.Enqueue((logical, fullPath));
+        }
 
         while (queue.Count > 0)
         {
+            if (compiled.Count >= MaxProtoFiles)
+                throw new GrpcDescriptorSetException($"Proto compilation exceeded the maximum limit of {MaxProtoFiles} files.");
+
             var (logicalName, fullPath) = queue.Dequeue();
             if (compiled.ContainsKey(logicalName)) continue;
 
@@ -120,24 +166,54 @@ internal static class ProtoSourceCompiler
                 throw new GrpcDescriptorSetException(
                     $"Could not resolve imported .proto file '{logicalName}'. Pass --proto-path <dir> pointing to its import root.");
 
-            string text;
-            try { text = File.ReadAllText(fullPath, Encoding.UTF8); }
+            string canonical = Path.GetFullPath(fullPath);
+            if (compiledPaths.TryGetValue(canonical, out var existingLogical))
+            {
+                // Same physical file already compiled under another logical name (e.g. direct --proto + relative import):
+                // never compile duplicate symbols into the FileDescriptorSet.
+                if (existingLogical != logicalName) continue;
+                continue;
+            }
+
+            FileInfo fi;
+            try { fi = new FileInfo(canonical); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                throw new GrpcDescriptorSetException($"Could not read '{fullPath}': {ex.Message}");
+                throw new GrpcDescriptorSetException($"Could not inspect '{canonical}': {ex.Message}");
+            }
+            if (fi.Length > MaxProtoFileBytes)
+                throw new GrpcDescriptorSetException($"Proto file '{canonical}' exceeds the {MaxProtoFileBytes / (1024 * 1024)} MiB size limit.");
+
+            string text;
+            try { text = File.ReadAllText(canonical, Encoding.UTF8); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                throw new GrpcDescriptorSetException($"Could not read '{canonical}': {ex.Message}");
             }
 
             var parser = new Parser(text, logicalName);
             var fileProto = parser.ParseFile();
             compiled[logicalName] = fileProto;
+            compiledPaths[canonical] = logicalName;
 
-            foreach (var dep in fileProto.Dependency)
+            var weakSet = new HashSet<int>(fileProto.WeakDependency);
+            for (int di = 0; di < fileProto.Dependency.Count; di++)
             {
+                string dep = fileProto.Dependency[di];
                 if (compiled.ContainsKey(dep)) continue;
                 string? resolved = ResolveImport(dep, searchRoots);
                 if (resolved is null && !WellKnownTypes.ContainsKey(dep))
+                {
+                    if (weakSet.Contains(di)) continue;
                     throw new GrpcDescriptorSetException(
                         $"'{logicalName}' imports '{dep}', which was not found in any --proto-path directory.");
+                }
+                if (resolved is not null && compiledPaths.TryGetValue(Path.GetFullPath(resolved), out var existingDepName) && existingDepName != dep)
+                {
+                    // Rewrite import to match the logical name already compiled for this exact file.
+                    fileProto.Dependency[di] = existingDepName;
+                    continue;
+                }
                 queue.Enqueue((dep, resolved));
             }
         }
@@ -184,10 +260,40 @@ internal static class ProtoSourceCompiler
 
     private static string? ResolveImport(string importName, IReadOnlyList<string> searchRoots)
     {
-        string osRel = importName.Replace('/', Path.DirectorySeparatorChar);
+        if (string.IsNullOrWhiteSpace(importName))
+            throw new GrpcDescriptorSetException("Empty .proto import path is not allowed.");
+        // Strictly reject rooted paths, UNC paths, drive-letter paths, and parent-directory traversal (`..`).
+        if (Path.IsPathRooted(importName) ||
+            importName.StartsWith('/') ||
+            importName.StartsWith('\\') ||
+            importName.Contains(':', StringComparison.Ordinal))
+        {
+            throw new GrpcDescriptorSetException(
+                $"Invalid .proto import path '{importName}': rooted, drive-qualified, and UNC import paths are forbidden.");
+        }
+        string[] segments = importName.Split(['/', '\\']);
+        foreach (string seg in segments)
+        {
+            if (seg == "..")
+                throw new GrpcDescriptorSetException(
+                    $"Invalid .proto import path '{importName}': parent-directory traversal ('..') is forbidden.");
+        }
+
+        string osRel = string.Join(Path.DirectorySeparatorChar, segments.Where(s => s.Length > 0 && s != "."));
+        if (osRel.Length == 0)
+            throw new GrpcDescriptorSetException($"Invalid .proto import path '{importName}'.");
+
+        StringComparison pathCmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         foreach (var root in searchRoots)
         {
-            string candidate = Path.Combine(root, osRel);
+            string fullRoot = Path.GetFullPath(root);
+            string rootPrefix = fullRoot.EndsWith(Path.DirectorySeparatorChar)
+                ? fullRoot
+                : fullRoot + Path.DirectorySeparatorChar;
+            string candidate = Path.GetFullPath(Path.Combine(fullRoot, osRel));
+            if (!candidate.StartsWith(rootPrefix, pathCmp))
+                throw new GrpcDescriptorSetException(
+                    $"Invalid .proto import path '{importName}': resolved path escapes import root.");
             if (File.Exists(candidate)) return candidate;
         }
         return null;
@@ -230,19 +336,23 @@ internal static class ProtoSourceCompiler
     }
 
     private static void IndexMessageSymbols(
-        DescriptorProto msg, string parentScope, Dictionary<string, FieldDescriptorProto.Types.Type> kindMap)
+        DescriptorProto msg, string parentScope, Dictionary<string, FieldDescriptorProto.Types.Type> kindMap, int depth = 0)
     {
+        if (depth > MaxNestingDepth)
+            throw new GrpcDescriptorSetException($"Message nesting depth exceeded {MaxNestingDepth} at '{msg.Name}'.");
         string full = $"{parentScope}.{msg.Name}";
         kindMap[full] = FieldDescriptorProto.Types.Type.Message;
         foreach (var e in msg.EnumType)
             kindMap[$"{full}.{e.Name}"] = FieldDescriptorProto.Types.Type.Enum;
         foreach (var nested in msg.NestedType)
-            IndexMessageSymbols(nested, full, kindMap);
+            IndexMessageSymbols(nested, full, kindMap, depth + 1);
     }
 
     private static void ResolveMessageTypes(
-        DescriptorProto msg, string parentScope, Dictionary<string, FieldDescriptorProto.Types.Type> kindMap, string fileName)
+        DescriptorProto msg, string parentScope, Dictionary<string, FieldDescriptorProto.Types.Type> kindMap, string fileName, int depth = 0)
     {
+        if (depth > MaxNestingDepth)
+            throw new GrpcDescriptorSetException($"{fileName}: Message nesting depth exceeded {MaxNestingDepth} at '{msg.Name}'.");
         string myScope = $"{parentScope}.{msg.Name}";
         foreach (var field in msg.Field)
         {
@@ -251,7 +361,7 @@ internal static class ProtoSourceCompiler
             field.Type = resolvedKind;
         }
         foreach (var nested in msg.NestedType)
-            ResolveMessageTypes(nested, myScope, kindMap, fileName);
+            ResolveMessageTypes(nested, myScope, kindMap, fileName, depth + 1);
     }
 
     private static string ResolveSymbol(
@@ -350,15 +460,28 @@ internal static class ProtoSourceCompiler
             if (Peek().Kind == TokKind.Symbol && Peek().Text == "-") { Next(); neg = true; }
             var t = Next();
             if (t.Kind != TokKind.Number) throw Error(t, $"Expected integer, found '{t.Text}'.");
-            long val;
-            if (t.Text.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
-                val = Convert.ToInt64(t.Text[2..], 16);
-            else if (t.Text.Length > 1 && t.Text[0] == '0' && t.Text.All(c => c is >= '0' and <= '7'))
-                val = Convert.ToInt64(t.Text, 8);
-            else if (!long.TryParse(t.Text, out val))
-                throw Error(t, $"Invalid integer '{t.Text}'.");
-            if (neg) val = -val;
-            return checked((int)val);
+            try
+            {
+                long val;
+                if (t.Text.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+                    val = Convert.ToInt64(t.Text[2..], 16);
+                else if (t.Text.Length > 1 && t.Text[0] == '0' && t.Text.All(c => c is >= '0' and <= '7'))
+                    val = Convert.ToInt64(t.Text, 8);
+                else if (!long.TryParse(t.Text, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out val))
+                    throw Error(t, $"Invalid integer '{t.Text}'.");
+                if (neg) val = -val;
+                return checked((int)val);
+            }
+            catch (Exception ex) when (ex is FormatException or OverflowException or ArgumentException)
+            {
+                throw Error(t, $"Invalid or out-of-range 32-bit integer '{(neg ? "-" : "")}{t.Text}'.");
+            }
+        }
+
+        private void ValidateFieldNumber(int number, Token tok)
+        {
+            if (number < 1 || number > 536_870_911 || number is >= 19_000 and <= 19_999)
+                throw Error(tok, $"Field number {number} is out of range (must be 1..536870911 and not 19000..19999).");
         }
 
         public FileDescriptorProto ParseFile()
@@ -389,6 +512,8 @@ internal static class ProtoSourceCompiler
                             throw Error(t, "Protobuf 'edition' syntax is not supported by the built-in .proto compiler; use proto2/proto3 or supply --protoset.");
                         case "package":
                             Next();
+                            if (Peek().Kind == TokKind.Symbol && Peek().Text == ".")
+                                throw Error(Peek(), "Package name cannot start with '.'.");
                             file.Package = ReadQualifiedIdent();
                             ExpectSymbol(";");
                             continue;
@@ -427,9 +552,11 @@ internal static class ProtoSourceCompiler
             return file;
         }
 
-        private DescriptorProto ParseMessage(bool isProto3)
+        private DescriptorProto ParseMessage(bool isProto3, int depth = 0)
         {
-            Next(); // 'message'
+            var startTok = Next(); // 'message'
+            if (depth > MaxNestingDepth)
+                throw Error(startTok, $"Message nesting depth exceeded {MaxNestingDepth}.");
             string name = ExpectIdent().Text;
             ExpectSymbol("{");
             var msg = new DescriptorProto { Name = name };
@@ -443,13 +570,29 @@ internal static class ProtoSourceCompiler
 
                 if (t.Kind == TokKind.Ident)
                 {
-                    if (t.Text == "message") { msg.NestedType.Add(ParseMessage(isProto3)); continue; }
-                    if (t.Text == "enum") { msg.EnumType.Add(ParseEnum()); continue; }
-                    if (t.Text == "option") { SkipOptionStatement(); continue; }
-                    if (t.Text == "reserved") { SkipStatement(); continue; }
+                    if (t.Text == "message" && Peek(1).Kind == TokKind.Ident && Peek(2).Kind == TokKind.Symbol && Peek(2).Text == "{")
+                    {
+                        msg.NestedType.Add(ParseMessage(isProto3, depth + 1));
+                        continue;
+                    }
+                    if (t.Text == "enum" && Peek(1).Kind == TokKind.Ident && Peek(2).Kind == TokKind.Symbol && Peek(2).Text == "{")
+                    {
+                        msg.EnumType.Add(ParseEnum());
+                        continue;
+                    }
+                    if (t.Text == "option" && !(Peek(1).Kind == TokKind.Ident && Peek(2).Kind == TokKind.Symbol && Peek(2).Text == "="))
+                    {
+                        SkipOptionStatement();
+                        continue;
+                    }
+                    if (t.Text == "reserved" && !(Peek(1).Kind == TokKind.Ident && Peek(2).Kind == TokKind.Symbol && Peek(2).Text == "="))
+                    {
+                        SkipStatement();
+                        continue;
+                    }
                     if (t.Text is "extensions" or "extend")
                         throw Error(t, $"Protobuf '{t.Text}' is not supported by the built-in .proto compiler; use --protoset.");
-                    if (t.Text == "oneof")
+                    if (t.Text == "oneof" && Peek(1).Kind == TokKind.Ident && Peek(2).Kind == TokKind.Symbol && Peek(2).Text == "{")
                     {
                         ParseOneof(msg, isProto3);
                         continue;
@@ -467,11 +610,14 @@ internal static class ProtoSourceCompiler
             }
             ExpectSymbol("}");
 
-            // Proto3 `optional` fields require synthetic trailing oneofs named `_<fieldName>`.
+            // Proto3 `optional` fields require synthetic trailing oneofs named `_<fieldName>` (collision-free per protoc).
+            var usedOneofNames = new HashSet<string>(msg.OneofDecl.Select(o => o.Name), StringComparer.Ordinal);
             foreach (var f in proto3OptionalFields)
             {
+                string synth = "_" + f.Name;
+                while (!usedOneofNames.Add(synth)) synth += "_";
                 int idx = msg.OneofDecl.Count;
-                msg.OneofDecl.Add(new OneofDescriptorProto { Name = "_" + f.Name });
+                msg.OneofDecl.Add(new OneofDescriptorProto { Name = synth });
                 f.OneofIndex = idx;
                 f.Proto3Optional = true;
             }
@@ -502,18 +648,20 @@ internal static class ProtoSourceCompiler
         {
             Next(); // 'map'
             ExpectSymbol("<");
+            var keyTok = Peek();
             string keyTypeName = ReadQualifiedIdent();
+            if (!ValidMapKeyTypes.TryGetValue(keyTypeName, out var keyType))
+                throw Error(keyTok, $"Map key type '{keyTypeName}' is not allowed; map keys must be integral, bool, or string (not float/double/bytes/message/enum).");
             ExpectSymbol(",");
             string valTypeName = ReadQualifiedIdent();
             ExpectSymbol(">");
             string fieldName = ExpectIdent().Text;
             ExpectSymbol("=");
+            var numTok = Peek();
             int number = ReadInt32();
-            SkipFieldOptions();
+            ValidateFieldNumber(number, numTok);
+            string? jsonNameOverride = ParseFieldOptions(out _, out _);
             ExpectSymbol(";");
-
-            if (!ScalarTypes.TryGetValue(keyTypeName, out var keyType))
-                throw Error(Peek(), $"Map key type '{keyTypeName}' must be a scalar integral/string/bool type.");
 
             string entryName = ToPascalCase(fieldName) + "Entry";
             var keyField = new FieldDescriptorProto
@@ -545,7 +693,7 @@ internal static class ProtoSourceCompiler
             msg.Field.Add(new FieldDescriptorProto
             {
                 Name = fieldName,
-                JsonName = ToCamelCase(fieldName),
+                JsonName = jsonNameOverride ?? ToCamelCase(fieldName),
                 Number = number,
                 Label = FieldDescriptorProto.Types.Label.Repeated,
                 Type = FieldDescriptorProto.Types.Type.Message,
@@ -557,18 +705,29 @@ internal static class ProtoSourceCompiler
         {
             isProto3Optional = false;
             var label = FieldDescriptorProto.Types.Label.Optional;
+            bool explicitLabel = false;
             if (!inOneof && Peek().Kind == TokKind.Ident)
             {
-                if (Peek().Text == "repeated") { Next(); label = FieldDescriptorProto.Types.Label.Repeated; }
-                else if (Peek().Text == "required") { Next(); label = FieldDescriptorProto.Types.Label.Required; }
-                else if (Peek().Text == "optional") { Next(); label = FieldDescriptorProto.Types.Label.Optional; isProto3Optional = isProto3; }
+                if (Peek().Text == "repeated") { Next(); label = FieldDescriptorProto.Types.Label.Repeated; explicitLabel = true; }
+                else if (Peek().Text == "required")
+                {
+                    var reqTok = Next();
+                    if (isProto3) throw Error(reqTok, "Explicit 'required' fields are not allowed in proto3.");
+                    label = FieldDescriptorProto.Types.Label.Required;
+                    explicitLabel = true;
+                }
+                else if (Peek().Text == "optional") { Next(); label = FieldDescriptorProto.Types.Label.Optional; isProto3Optional = isProto3; explicitLabel = true; }
             }
+            if (!isProto3 && !inOneof && !explicitLabel)
+                throw Error(Peek(), "Proto2 fields require an explicit 'optional', 'required', or 'repeated' label.");
 
             string typeName = ReadQualifiedIdent();
             string fieldName = ExpectIdent().Text;
             ExpectSymbol("=");
+            var numTok = Peek();
             int number = ReadInt32();
-            string? jsonNameOverride = ParseFieldOptions(out string? defaultVal);
+            ValidateFieldNumber(number, numTok);
+            string? jsonNameOverride = ParseFieldOptions(out string? defaultVal, out bool? packed);
             ExpectSymbol(";");
 
             var field = new FieldDescriptorProto
@@ -579,6 +738,11 @@ internal static class ProtoSourceCompiler
                 Label = label
             };
             if (defaultVal is not null && !isProto3) field.DefaultValue = defaultVal;
+            if (packed is { } p)
+            {
+                field.Options ??= new FieldOptions();
+                field.Options.Packed = p;
+            }
             AssignFieldType(field, typeName);
             return field;
         }
@@ -605,8 +769,8 @@ internal static class ProtoSourceCompiler
                 var t = Peek();
                 if (t.Kind == TokKind.Eof) throw Error(t, $"Unterminated enum '{name}'.");
                 if (t.Kind == TokKind.Symbol && t.Text == ";") { Next(); continue; }
-                if (t.Kind == TokKind.Ident && t.Text == "reserved") { SkipStatement(); continue; }
-                if (t.Kind == TokKind.Ident && t.Text == "option")
+                if (t.Kind == TokKind.Ident && t.Text == "reserved" && !(Peek(1).Kind == TokKind.Symbol && Peek(1).Text == "=")) { SkipStatement(); continue; }
+                if (t.Kind == TokKind.Ident && t.Text == "option" && !(Peek(1).Kind == TokKind.Symbol && Peek(1).Text == "="))
                 {
                     Next();
                     string optName = ReadOptionName();
@@ -678,9 +842,10 @@ internal static class ProtoSourceCompiler
             return svc;
         }
 
-        private string? ParseFieldOptions(out string? defaultValue)
+        private string? ParseFieldOptions(out string? defaultValue, out bool? packed)
         {
             defaultValue = null;
+            packed = null;
             string? jsonName = null;
             if (!(Peek().Kind == TokKind.Symbol && Peek().Text == "[")) return null;
             Next(); // '['
@@ -692,13 +857,18 @@ internal static class ProtoSourceCompiler
                 string val = ReadOptionValueAsString();
                 if (optName == "json_name") jsonName = val;
                 else if (optName == "default") defaultValue = val;
+                else if (optName == "packed")
+                {
+                    if (val.Equals("true", StringComparison.OrdinalIgnoreCase)) packed = true;
+                    else if (val.Equals("false", StringComparison.OrdinalIgnoreCase)) packed = false;
+                }
                 if (Peek().Kind == TokKind.Symbol && Peek().Text == ",") Next();
             }
             ExpectSymbol("]");
             return jsonName;
         }
 
-        private void SkipFieldOptions() => ParseFieldOptions(out _);
+        private void SkipFieldOptions() => ParseFieldOptions(out _, out _);
 
         private void SkipOptionStatement()
         {
@@ -733,32 +903,53 @@ internal static class ProtoSourceCompiler
                 SkipBraceBlock();
                 return "{}";
             }
+            if (Peek().Kind == TokKind.Symbol && Peek().Text == "<")
+            {
+                SkipBalanced("<", ">");
+                return "<>";
+            }
+            if (Peek().Kind == TokKind.Symbol && Peek().Text == "[")
+            {
+                SkipBalanced("[", "]");
+                return "[]";
+            }
             if (Peek().Kind == TokKind.String) return ReadStringLiteral();
             var sb = new StringBuilder();
             if (Peek().Kind == TokKind.Symbol && Peek().Text is "-" or "+") sb.Append(Next().Text);
+            if (Peek().Kind == TokKind.Eof) throw Error(Peek(), "Expected option value.");
             sb.Append(Next().Text);
+            while (Peek().Kind == TokKind.Symbol && Peek().Text == ".")
+            {
+                sb.Append(Next().Text);
+                if (Peek().Kind is TokKind.Ident or TokKind.Number) sb.Append(Next().Text);
+            }
             return sb.ToString();
         }
 
-        private void SkipBraceBlock()
+        private void SkipBraceBlock() => SkipBalanced("{", "}");
+
+        private void SkipBalanced(string open, string close)
         {
-            ExpectSymbol("{");
+            var start = ExpectSymbol(open);
             int depth = 1;
-            while (depth > 0 && Peek().Kind != TokKind.Eof)
+            while (depth > 0)
             {
                 var t = Next();
-                if (t.Kind == TokKind.Symbol && t.Text == "{") depth++;
-                else if (t.Kind == TokKind.Symbol && t.Text == "}") depth--;
+                if (t.Kind == TokKind.Eof) throw Error(start, $"Unterminated '{open}...{close}' block.");
+                if (t.Kind == TokKind.Symbol && t.Text == open) depth++;
+                else if (t.Kind == TokKind.Symbol && t.Text == close) depth--;
             }
         }
 
         private void SkipStatement()
         {
+            var start = Peek();
             while (Peek().Kind != TokKind.Eof)
             {
                 var t = Next();
                 if (t.Kind == TokKind.Symbol && t.Text == ";") return;
             }
+            throw Error(start, "Unterminated statement (expected ';').");
         }
 
         private static string ToCamelCase(string snake)
@@ -769,7 +960,7 @@ internal static class ProtoSourceCompiler
             {
                 char c = snake[i];
                 if (c == '_') { upper = true; continue; }
-                sb.Append(upper && sb.Length > 0 ? char.ToUpperInvariant(c) : c);
+                sb.Append(upper ? char.ToUpperInvariant(c) : c);
                 upper = false;
             }
             return sb.ToString();
@@ -831,7 +1022,31 @@ internal static class ProtoSourceCompiler
                         if (ch == '\\' && i < src.Length)
                         {
                             char esc = src[i++]; col++;
-                            sb.Append(esc switch { 'n' => '\n', 'r' => '\r', 't' => '\t', '\\' => '\\', '"' => '"', '\'' => '\'', _ => esc });
+                            if (esc is 'x' or 'X' && i < src.Length)
+                            {
+                                int hStart = i;
+                                while (i < src.Length && i - hStart < 2 && Uri.IsHexDigit(src[i])) { i++; col++; }
+                                sb.Append(i > hStart ? (char)Convert.ToInt32(src[hStart..i], 16) : esc);
+                            }
+                            else if (esc == 'u' && i + 4 <= src.Length && src.AsSpan(i, 4).ToString().All(Uri.IsHexDigit))
+                            {
+                                sb.Append((char)Convert.ToInt32(src.Substring(i, 4), 16));
+                                i += 4; col += 4;
+                            }
+                            else if (esc is >= '0' and <= '7')
+                            {
+                                int val = esc - '0';
+                                for (int k = 0; k < 2 && i < src.Length && src[i] is >= '0' and <= '7'; k++)
+                                {
+                                    val = (val << 3) | (src[i++] - '0');
+                                    col++;
+                                }
+                                sb.Append((char)val);
+                            }
+                            else
+                            {
+                                sb.Append(esc switch { 'a' => '\a', 'b' => '\b', 'f' => '\f', 'n' => '\n', 'r' => '\r', 't' => '\t', 'v' => '\v', '\\' => '\\', '"' => '"', '\'' => '\'', _ => esc });
+                            }
                         }
                         else sb.Append(ch);
                     }
@@ -849,11 +1064,25 @@ internal static class ProtoSourceCompiler
                     continue;
                 }
 
-                // Number (decimal, hex, float)
-                if (char.IsDigit(c))
+                // Number (decimal, hex, octal, leading-dot float `.5`, scientific notation `1.5e-3`)
+                if (char.IsDigit(c) || (c == '.' && i + 1 < src.Length && char.IsDigit(src[i + 1])))
                 {
                     int startCol = col, start = i;
-                    while (i < src.Length && (char.IsLetterOrDigit(src[i]) || src[i] == '.')) { i++; col++; }
+                    if (c == '0' && i + 1 < src.Length && src[i + 1] is 'x' or 'X')
+                    {
+                        i += 2; col += 2;
+                        while (i < src.Length && Uri.IsHexDigit(src[i])) { i++; col++; }
+                    }
+                    else
+                    {
+                        while (i < src.Length && (char.IsDigit(src[i]) || src[i] == '.')) { i++; col++; }
+                        if (i < src.Length && src[i] is 'e' or 'E')
+                        {
+                            i++; col++;
+                            if (i < src.Length && src[i] is '+' or '-') { i++; col++; }
+                            while (i < src.Length && char.IsDigit(src[i])) { i++; col++; }
+                        }
+                    }
                     list.Add(new Token(TokKind.Number, src[start..i], line, startCol));
                     continue;
                 }

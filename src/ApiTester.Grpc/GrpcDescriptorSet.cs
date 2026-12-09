@@ -63,7 +63,7 @@ public sealed partial class GrpcDescriptorSet
             {
                 throw new GrpcDescriptorSetException(
                     $"'{path}' looks like a .proto source file, not a compiled descriptor set. " +
-                    $"Compile it first: protoc --descriptor_set_out=<file> --include_imports {path}");
+                    $"Pass it directly with --proto {path} (or compile with protoc --descriptor_set_out=<file> --include_imports {path}).");
             }
             throw new GrpcDescriptorSetException(
                 $"'{path}' is not a parseable Protobuf FileDescriptorSet. A descriptor set is the binary output of: " +
@@ -80,7 +80,7 @@ public sealed partial class GrpcDescriptorSet
             {
                 throw new GrpcDescriptorSetException(
                     $"'{path}' looks like a .proto source file, not a compiled descriptor set. " +
-                    $"Compile it first: protoc --descriptor_set_out=<file> --include_imports {path}");
+                    $"Pass it directly with --proto {path} (or compile with protoc --descriptor_set_out=<file> --include_imports {path}).");
             }
             throw new GrpcDescriptorSetException(
                 $"'{path}' parsed as a FileDescriptorSet but declares no files. A descriptor set is the binary output " +

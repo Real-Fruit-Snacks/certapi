@@ -121,7 +121,8 @@ public static class TlsCommand
         }
         if (showJa4 && r.PostQuantum is { } pq)
         {
-            o.WriteLine($"  pq/ml-kem  {(pq.Supported ? "SUPPORTED" : "not negotiated")} — {pq.Detail}");
+            string pqLabel = !pq.Probed ? "NOT PROBED" : pq.Supported ? "SUPPORTED" : "not negotiated";
+            o.WriteLine($"  pq/ml-kem  {pqLabel} — {pq.Detail}");
         }
         o.WriteLine($"  trusted    {(r.ServerTrusted ? "yes" : "NO — " + r.TrustProblem)}");
         for (int i = 0; i < r.Chain.Count; i++)
