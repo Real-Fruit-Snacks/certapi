@@ -201,10 +201,25 @@ public sealed class ResponseFormatter
 
     private static bool TryXml(byte[] body, out string pretty)
     {
+        if (TryStreamXml(body, useTextReaderFallback: false, out pretty))
+            return true;
+        // UTF-8 HTTP XML bodies that declare encoding="utf-16" (e.g. .NET StringWriter + XmlSerializer)
+        // or unregistered codepages fail XmlReader(Stream)'s BOM/encoding switch; retry streaming via
+        // StreamReader(UTF-8) with zero full-body string or XDocument allocation.
+        return TryStreamXml(body, useTextReaderFallback: true, out pretty);
+    }
+
+    private static bool TryStreamXml(byte[] body, bool useTextReaderFallback, out string pretty)
+    {
         try
         {
             using var ms = new MemoryStream(body, writable: false);
-            using var reader = XmlReader.Create(ms, StreamingXmlReaderSettings);
+            using var sr = useTextReaderFallback
+                ? new StreamReader(ms, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, bufferSize: 4096, leaveOpen: true)
+                : null;
+            using var reader = useTextReaderFallback
+                ? XmlReader.Create(sr!, StreamingXmlReaderSettings)
+                : XmlReader.Create(ms, StreamingXmlReaderSettings);
             var sb = new StringBuilder(Math.Max(256, body.Length + body.Length / 4));
             using (var writer = XmlWriter.Create(sb, StreamingXmlWriterSettings))
             {

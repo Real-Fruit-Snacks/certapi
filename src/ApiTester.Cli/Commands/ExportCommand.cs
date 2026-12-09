@@ -186,6 +186,10 @@ public static class ExportCommand
         {
             throw new CliDataException(ex.Message);
         }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new CliDataException($"Could not read HAR file '{harFile}': {ex.Message}");
+        }
 
         var pc = HarToCollection.Group(har, new HarGroupOptions { Host = host, TemplateIds = templateIds });
         int count = CountRequests(pc);

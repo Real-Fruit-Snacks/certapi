@@ -791,6 +791,7 @@ public static class ServeCommand
             Har replayHar;
             try { replayHar = HarReader.ParseFile(replayPath); }
             catch (HarFormatException ex) { throw new CliDataException(ex.Message); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { throw new CliDataException($"Could not read HAR file '{replayPath}': {ex.Message}"); }
             replay = new HarReplaySource(replayHar);
         }
         var recorder = recordPath is not null ? new GatewayRecorder(recordIncludeSecrets) : null;

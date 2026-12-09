@@ -1,4 +1,5 @@
 using System.IO;
+using System.IO.Compression;
 using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
@@ -110,6 +111,15 @@ public class MoonshotPhaseThirteenTests
             var rChunked = results.Single(r => r.GetProperty("path").GetString() == "/chunked");
             Assert.Equal(200, rChunked.GetProperty("status").GetInt32());
             Assert.Equal(11, rChunked.GetProperty("sizeBytes").GetInt64()); // "hello" (5) + " world" (6)
+
+            // Verify multi-word ReasonPhrase values directly via RawHttpProbeClient + EndpointFuzzer
+            using (var directProbe = new RawHttpProbeClient(null, new TransportOptions(), null, concurrency: 2))
+            {
+                var pFixed = await directProbe.ProbeAsync(new ApiRequest { Method = HttpMethod.Get, Url = $"http://127.0.0.1:{port}/fixed" }, CancellationToken.None);
+                var pChunked = await directProbe.ProbeAsync(new ApiRequest { Method = HttpMethod.Get, Url = $"http://127.0.0.1:{port}/chunked" }, CancellationToken.None);
+                Assert.Equal("Custom OK", pFixed.ReasonPhrase);
+                Assert.Equal("Chunked Fine", pChunked.ReasonPhrase);
+            }
 
             var rHead = results.Single(r => r.GetProperty("method").GetString() == "HEAD");
             Assert.Equal(200, rHead.GetProperty("status").GetInt32());
@@ -262,5 +272,144 @@ public class MoonshotPhaseThirteenTests
             Body = Encoding.UTF8.GetBytes("<root><a/></root>GARBAGE")
         });
         Assert.Equal(BodyKind.Text, rTrailing.Kind);
+
+        // Comment/PI-only XML with no root element must return Text (not Xml)
+        var rCommentOnly = fmt.Format(new ApiResponse
+        {
+            StatusCode = 200,
+            ContentType = "application/xml",
+            Body = Encoding.UTF8.GetBytes("<!-- just a comment -->")
+        });
+        Assert.Equal(BodyKind.Text, rCommentOnly.Kind);
+
+        // UTF-8 XML body declaring encoding="utf-16" (common .NET StringWriter + XmlSerializer output) formats cleanly via streaming fallback
+        var rUtf16Decl = fmt.Format(new ApiResponse
+        {
+            StatusCode = 200,
+            ContentType = "application/xml",
+            Body = Encoding.UTF8.GetBytes("<?xml version=\"1.0\" encoding=\"utf-16\"?><order><id>42</id></order>")
+        });
+        Assert.Equal(BodyKind.Xml, rUtf16Decl.Kind);
+        Assert.Contains("<id>42</id>", rUtf16Decl.Text);
+    }
+
+    [Fact]
+    public async Task RawHttpProbeClient_handles_204_304_gzip_decompression_and_header_guards()
+    {
+        byte[] plainPayload = Encoding.UTF8.GetBytes(new string('Z', 200));
+        byte[] gzipPayload;
+        using (var ms = new MemoryStream())
+        {
+            using (var gz = new GZipStream(ms, CompressionLevel.Fastest, leaveOpen: true))
+                gz.Write(plainPayload);
+            gzipPayload = ms.ToArray();
+        }
+
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        using var cts = new CancellationTokenSource();
+        var serverTask = Task.Run(async () =>
+        {
+            while (!cts.IsCancellationRequested)
+            {
+                TcpClient tcp;
+                try { tcp = await listener.AcceptTcpClientAsync(cts.Token); }
+                catch { break; }
+                _ = Task.Run(async () =>
+                {
+                    using (tcp)
+                    using (var s = tcp.GetStream())
+                    {
+                        var buf = new byte[4096];
+                        while (!cts.IsCancellationRequested)
+                        {
+                            int n;
+                            try { n = await s.ReadAsync(buf, cts.Token); }
+                            catch { break; }
+                            if (n <= 0) break;
+                            string line = Encoding.ASCII.GetString(buf, 0, n).Split('\n')[0].Trim();
+                            string path = line.Split(' ')[1];
+                            if (path == "/204")
+                                await s.WriteAsync("HTTP/1.1 204 No Content\r\nConnection: keep-alive\r\n\r\n"u8.ToArray(), cts.Token);
+                            else if (path == "/304")
+                                await s.WriteAsync("HTTP/1.1 304 Not Modified\r\nConnection: keep-alive\r\n\r\n"u8.ToArray(), cts.Token);
+                            else if (path == "/gz")
+                            {
+                                var hdr = Encoding.ASCII.GetBytes(
+                                    $"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {gzipPayload.Length}\r\nConnection: keep-alive\r\n\r\n");
+                                await s.WriteAsync(hdr, cts.Token);
+                                await s.WriteAsync(gzipPayload, cts.Token);
+                            }
+                            await s.FlushAsync(cts.Token);
+                        }
+                    }
+                });
+            }
+        });
+
+        try
+        {
+            using var probe = new RawHttpProbeClient(null, new TransportOptions(), null, concurrency: 2, primaryHost: "127.0.0.1");
+
+            var r204 = await probe.ProbeAsync(new ApiRequest { Method = HttpMethod.Get, Url = $"http://127.0.0.1:{port}/204" }, CancellationToken.None);
+            Assert.Equal(204, r204.StatusCode);
+            Assert.Equal("No Content", r204.ReasonPhrase);
+            Assert.Equal(0, r204.BodyLength);
+
+            var r304 = await probe.ProbeAsync(new ApiRequest { Method = HttpMethod.Get, Url = $"http://127.0.0.1:{port}/304" }, CancellationToken.None);
+            Assert.Equal(304, r304.StatusCode);
+            Assert.Equal(0, r304.BodyLength);
+
+            var rGz = await probe.ProbeAsync(new ApiRequest { Method = HttpMethod.Get, Url = $"http://127.0.0.1:{port}/gz" }, CancellationToken.None);
+            Assert.Equal(200, rGz.StatusCode);
+            Assert.Equal(200, rGz.BodyLength); // decompressed byte count matches 200 'Z' bytes!
+
+            // Framing / compression / sink guards return false for safe ApiClient fallback
+            Assert.False(probe.CanHandleProbe(new ApiRequest
+            {
+                Method = HttpMethod.Get,
+                Url = $"http://127.0.0.1:{port}/204",
+                Headers = new[] { new KeyValuePair<string, string>("Accept-Encoding", "gzip") }
+            }));
+            Assert.False(probe.CanHandleProbe(new ApiRequest
+            {
+                Method = HttpMethod.Get,
+                Url = $"http://127.0.0.1:{port}/204",
+                Headers = new[] { new KeyValuePair<string, string>("Transfer-Encoding", "chunked") }
+            }));
+            Assert.False(probe.CanHandleProbe(new ApiRequest
+            {
+                Method = HttpMethod.Get,
+                Url = $"http://127.0.0.1:{port}/204",
+                Headers = new[] { new KeyValuePair<string, string>("Content-Length", "10") }
+            }));
+        }
+        finally
+        {
+            cts.Cancel();
+            listener.Stop();
+            await serverTask;
+        }
+    }
+
+    [Fact]
+    public void Cors_from_har_returns_exit_3_on_malformed_har_file()
+    {
+        string badHar = Path.Combine(Path.GetTempPath(), $"certapi-p13-bad-{Guid.NewGuid():N}.har");
+        try
+        {
+            File.WriteAllText(badHar, "{}");
+            int exit = CliApp.Run(
+                ["cors", "--from-har", badHar],
+                new StringWriter(),
+                new StringWriter(),
+                services: CreateServices());
+            Assert.Equal(ExitCodes.Data, exit);
+        }
+        finally
+        {
+            if (File.Exists(badHar)) File.Delete(badHar);
+        }
     }
 }

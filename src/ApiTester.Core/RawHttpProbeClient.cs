@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.IO.Compression;
 using System.Net;
 using System.Net.Http;
 using System.Net.Security;
@@ -27,6 +28,7 @@ public sealed class RawHttpProbeClient : IDisposable
     private readonly X509Certificate2? _cert;
     private readonly TransportOptions _transport;
     private readonly Func<string, Func<X509Certificate2?, bool>?>? _trustForHost;
+    private readonly string? _primaryHost;
     private readonly int _maxPoolPerOrigin;
     private readonly ConcurrentDictionary<OriginKey, OriginPool> _pools = new();
     private int _disposed;
@@ -43,11 +45,13 @@ public sealed class RawHttpProbeClient : IDisposable
         X509Certificate2? cert,
         TransportOptions transport,
         Func<string, Func<X509Certificate2?, bool>?>? trustForHost,
-        int concurrency)
+        int concurrency,
+        string? primaryHost = null)
     {
         _cert = cert;
         _transport = transport with { FollowRedirects = false };
         _trustForHost = trustForHost;
+        _primaryHost = string.IsNullOrWhiteSpace(primaryHost) ? null : primaryHost.Trim();
         _maxPoolPerOrigin = Math.Clamp(concurrency * 2, 4, 128);
     }
 
@@ -64,26 +68,46 @@ public sealed class RawHttpProbeClient : IDisposable
         if (transport.ConnectTo is { Count: > 0 } || transport.Resolve is { Count: > 0 }) return false;
         if (transport.LocalAddress is not null || transport.PinnedPublicKeys is { Count: > 0 }) return false;
         if (transport.ExtraRoots is { Count: > 0 } || transport.Revocation != RevocationMode.None) return false;
+        if (transport.MaxResponseBytes is not null) return false;
         if (transport.Retries > 0) return false;
         return true;
     }
 
     /// <summary>True when <paramref name="request"/> can be sent safely through this raw HTTP/1.1
-    /// probe client (no body, no dynamic auth, valid RFC 9110 tokens &amp; header values, compatible transport).</summary>
+    /// probe client (no body, no stream sink, no dynamic auth, valid RFC 9110 tokens &amp; header values,
+    /// compatible transport and framing/compression settings).</summary>
     public bool CanHandleProbe(ApiRequest request)
     {
         if (!CanHandleTransport(request.Url, _transport)) return false;
+        if (request.ResponseStreamSink is not null) return false;
         if (request.Parts is { Count: > 0 } || request.RequestBodyFilePath is not null) return false;
         if (request.Body is not null || request.BodyBytes is not null) return false;
         if (request.WindowsAuth is not null || request.AwsSigV4 is not null || request.Hmac is not null) return false;
-        var uri = new Uri(request.Url);
+        if (!Uri.TryCreate(request.Url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
+            return false;
+        if (!string.IsNullOrWhiteSpace(_transport.Sni) && _primaryHost is not null &&
+            !uri.IdnHost.Equals(_primaryHost, StringComparison.OrdinalIgnoreCase))
+            return false;
+        foreach (var h in request.Headers)
+        {
+            if (h.Key.Equals("Transfer-Encoding", StringComparison.OrdinalIgnoreCase))
+                return false;
+            if (h.Key.Equals("Content-Length", StringComparison.OrdinalIgnoreCase) &&
+                !h.Value.Trim().Equals("0", StringComparison.Ordinal))
+                return false;
+            if (_transport.Decompress &&
+                h.Key.Equals("Accept-Encoding", StringComparison.OrdinalIgnoreCase) &&
+                !h.Value.Trim().Equals("identity", StringComparison.OrdinalIgnoreCase))
+                return false;
+        }
         return ValidateWireInputs(uri, request);
     }
 
     public async Task<ApiResponse> ProbeAsync(ApiRequest request, CancellationToken ct)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        var uri = new Uri(request.Url);
+        if (!Uri.TryCreate(request.Url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
+            return new ApiResponse { Error = new ApiError(ApiErrorKind.Unknown, $"Invalid request URL: '{request.Url}'.") };
         if (!ValidateWireInputs(uri, request))
             return new ApiResponse { Error = new ApiError(ApiErrorKind.Unknown, "Invalid HTTP/1.1 method, target, or header characters.") };
 
@@ -224,7 +248,7 @@ public sealed class RawHttpProbeClient : IDisposable
                 _timeoutCts = new CancellationTokenSource();
                 _registeredOuterCt = outerCt;
                 _outerReg = outerCt.CanBeCanceled
-                    ? outerCt.UnsafeRegister(static s => ((CancellationTokenSource)s!).Cancel(), _timeoutCts)
+                    ? outerCt.UnsafeRegister(static s => { try { ((CancellationTokenSource)s!).Cancel(); } catch (ObjectDisposedException) { } }, _timeoutCts)
                     : default;
             }
             else if (!outerCt.Equals(_registeredOuterCt))
@@ -237,7 +261,7 @@ public sealed class RawHttpProbeClient : IDisposable
                 }
                 _registeredOuterCt = outerCt;
                 _outerReg = outerCt.CanBeCanceled
-                    ? outerCt.UnsafeRegister(static s => ((CancellationTokenSource)s!).Cancel(), _timeoutCts)
+                    ? outerCt.UnsafeRegister(static s => { try { ((CancellationTokenSource)s!).Cancel(); } catch (ObjectDisposedException) { } }, _timeoutCts)
                     : default;
             }
 
@@ -257,10 +281,9 @@ public sealed class RawHttpProbeClient : IDisposable
         public async ValueTask<(ApiResponse Response, bool KeepAlive)> SendProbeAsync(Uri uri, ApiRequest request, CancellationToken ct)
         {
             long started = Stopwatch.GetTimestamp();
-            CancellationToken opCt = BeginTimeout(request.Timeout, ct);
             bool isHead = request.Method == HttpMethod.Head;
-
-            var wireBuf = EncodeProbeRequest(uri, request, out int wireLen);
+            var wireBuf = EncodeProbeRequest(uri, request, out int wireLen, out bool requestClosed);
+            CancellationToken opCt = BeginTimeout(request.Timeout, ct);
             try
             {
                 for (int attempt = 0; attempt < 2; attempt++)
@@ -271,7 +294,7 @@ public sealed class RawHttpProbeClient : IDisposable
                     {
                         if (_stream is null) await ConnectAsync(opCt).ConfigureAwait(false);
                         await _stream!.WriteAsync(wireBuf.AsMemory(0, wireLen), opCt).ConfigureAwait(false);
-                        var (status, reason, bodyBytes, closed) = await ReadResponseAsync(isHead, opCt).ConfigureAwait(false);
+                        var (status, reason, bodyBytes, closed) = await ReadResponseAsync(isHead, requestClosed, opCt).ConfigureAwait(false);
                         if (closed) CloseConnection();
                         var elapsed = Stopwatch.GetElapsedTime(started);
                         var resp = new ApiResponse
@@ -326,15 +349,20 @@ public sealed class RawHttpProbeClient : IDisposable
             }
         }
 
-        private byte[] EncodeProbeRequest(Uri uri, ApiRequest request, out int length)
+        private byte[] EncodeProbeRequest(Uri uri, ApiRequest request, out int length, out bool requestClosed)
         {
             var sb = new StringBuilder(256);
             sb.Append(request.Method.Method).Append(' ').Append(uri.PathAndQuery).Append(" HTTP/1.1\r\n");
             bool hasHost = false, hasConn = false, hasUa = false, hasCl = false;
+            requestClosed = false;
             foreach (var h in request.Headers)
             {
                 if (h.Key.Equals("Host", StringComparison.OrdinalIgnoreCase)) hasHost = true;
-                else if (h.Key.Equals("Connection", StringComparison.OrdinalIgnoreCase)) hasConn = true;
+                else if (h.Key.Equals("Connection", StringComparison.OrdinalIgnoreCase))
+                {
+                    hasConn = true;
+                    if (ContainsTokenOrdinalIgnoreCase(h.Value, "close")) requestClosed = true;
+                }
                 else if (h.Key.Equals("User-Agent", StringComparison.OrdinalIgnoreCase)) hasUa = true;
                 else if (h.Key.Equals("Content-Length", StringComparison.OrdinalIgnoreCase)) hasCl = true;
                 sb.Append(h.Key).Append(": ").Append(h.Value).Append("\r\n");
@@ -350,6 +378,13 @@ public sealed class RawHttpProbeClient : IDisposable
             byte[] buf = ArrayPool<byte>.Shared.Rent(maxBytes);
             length = Encoding.ASCII.GetBytes(sb.ToString(), buf);
             return buf;
+        }
+
+        private static bool ContainsTokenOrdinalIgnoreCase(string list, string token)
+        {
+            foreach (var part in list.Split(','))
+                if (part.Trim().Equals(token, StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
         }
 
         private ApiError ClassifyError(Exception ex)
@@ -432,12 +467,11 @@ public sealed class RawHttpProbeClient : IDisposable
                     stream = ssl;
                     var authOpts = new SslClientAuthenticationOptions
                     {
-                        TargetHost = string.IsNullOrWhiteSpace(_transport.Sni) ? _host : _transport.Sni,
-                        EnabledSslProtocols = _transport.MinTls == TlsFloor.Tls13
-                            ? SslProtocols.Tls13
-                            : SslProtocols.Tls12 | SslProtocols.Tls13,
+                        TargetHost = _host,
+                        ApplicationProtocols = new List<SslApplicationProtocol> { SslApplicationProtocol.Http11 },
                         CertificateRevocationCheckMode = X509RevocationMode.NoCheck
                     };
+                    TlsPolicy.Apply(authOpts, _transport);
                     if (_cert is not null)
                         authOpts.ClientCertificates = new X509CertificateCollection { _cert };
                     await ssl.AuthenticateAsClientAsync(authOpts, dialCt).ConfigureAwait(false);
@@ -485,7 +519,9 @@ public sealed class RawHttpProbeClient : IDisposable
             return all;
         }
 
-        private async ValueTask<(int Status, string? Reason, long BodyBytes, bool Closed)> ReadResponseAsync(bool isHead, CancellationToken ct)
+        private enum BodyCompression { None, Gzip, Deflate, Brotli }
+
+        private async ValueTask<(int Status, string? Reason, long BodyBytes, bool Closed)> ReadResponseAsync(bool isHead, bool requestClosed, CancellationToken ct)
         {
             if (_bufPos < _bufLen) _sawResponseBytes = true;
             for (int interim = 0; interim < MaxInterimResponses; interim++)
@@ -511,20 +547,27 @@ public sealed class RawHttpProbeClient : IDisposable
 
                 var headSpan = _buf.AsSpan(_bufPos, headerEnd);
                 int status = ParseStatusLine(headSpan, out string? reason, out bool isHttp10);
-                ParseFraming(headSpan, isHttp10, out long contentLength, out bool chunked, out bool closed);
+                ParseFraming(headSpan, isHttp10, out long contentLength, out bool chunked, out bool closed, out BodyCompression compression);
                 _bufPos += headerEnd + 4;
 
                 if (status is >= 100 and < 200 and not 101)
                     continue;
 
-                if (status == 101) closed = true;
+                if (status == 101 || requestClosed) closed = true;
 
                 long bodyBytes = 0;
                 bool noBody = isHead || status is 101 or 204 or 304;
                 if (!noBody)
                 {
-                    if (chunked)
+                    bool decompress = _transport.Decompress && compression != BodyCompression.None;
+                    if (decompress)
+                    {
+                        bodyBytes = await DrainDecompressedBodyAsync(chunked, contentLength, compression, () => closed = true, ct).ConfigureAwait(false);
+                    }
+                    else if (chunked)
+                    {
                         bodyBytes = await DrainChunkedAsync(ct).ConfigureAwait(false);
+                    }
                     else if (contentLength >= 0)
                     {
                         await DrainFixedAsync(contentLength, ct).ConfigureAwait(false);
@@ -543,9 +586,100 @@ public sealed class RawHttpProbeClient : IDisposable
                         closed = true;
                     }
                 }
+
+                // Unsolicited trailing bytes on a non-pipelined socket must not poison the pool.
+                if (_bufPos < _bufLen) closed = true;
                 return (status, reason, bodyBytes, closed);
             }
             throw new IOException("Too many interim 1xx responses.");
+        }
+
+        private async ValueTask<long> DrainDecompressedBodyAsync(
+            bool chunked, long contentLength, BodyCompression compression, Action markClosed, CancellationToken ct)
+        {
+            using var compressed = new MemoryStream();
+            if (chunked)
+            {
+                while (true)
+                {
+                    long size = await ReadChunkSizeAsync(ct).ConfigureAwait(false);
+                    if (size == 0)
+                    {
+                        while (await SkipLineAsync(ct).ConfigureAwait(false) != 0) { }
+                        break;
+                    }
+                    await CopyFixedToStreamAsync(size, compressed, ct).ConfigureAwait(false);
+                    byte cr = await ReadByteAsync(ct).ConfigureAwait(false);
+                    byte lf = await ReadByteAsync(ct).ConfigureAwait(false);
+                    if (cr != '\r' || lf != '\n')
+                        throw new IOException("Malformed chunk terminator (expected CRLF).");
+                }
+            }
+            else if (contentLength >= 0)
+            {
+                await CopyFixedToStreamAsync(contentLength, compressed, ct).ConfigureAwait(false);
+            }
+            else
+            {
+                int avail = _bufLen - _bufPos;
+                if (avail > 0) { compressed.Write(_buf, _bufPos, avail); _bufPos = _bufLen; }
+                int n;
+                while ((n = await FillAsync(ct).ConfigureAwait(false)) > 0)
+                {
+                    compressed.Write(_buf, 0, n);
+                    _bufPos = _bufLen;
+                }
+                markClosed();
+            }
+
+            if (compressed.Length == 0) return 0;
+            compressed.Position = 0;
+            byte[] scratch = ArrayPool<byte>.Shared.Rent(16_384);
+            try
+            {
+                Stream decoder = compression switch
+                {
+                    BodyCompression.Gzip => new GZipStream(compressed, CompressionMode.Decompress, leaveOpen: true),
+                    BodyCompression.Deflate => new ZLibStream(compressed, CompressionMode.Decompress, leaveOpen: true),
+                    BodyCompression.Brotli => new BrotliStream(compressed, CompressionMode.Decompress, leaveOpen: true),
+                    _ => compressed
+                };
+                using (decoder)
+                {
+                    long decoded = 0;
+                    int r;
+                    while ((r = decoder.Read(scratch, 0, scratch.Length)) > 0)
+                        decoded += r;
+                    return decoded;
+                }
+            }
+            catch (InvalidDataException)
+            {
+                // Fallback to raw wire length if the server mislabeled Content-Encoding.
+                return compressed.Length;
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(scratch);
+            }
+        }
+
+        private async ValueTask CopyFixedToStreamAsync(long remaining, Stream dst, CancellationToken ct)
+        {
+            while (remaining > 0)
+            {
+                int avail = _bufLen - _bufPos;
+                if (avail > 0)
+                {
+                    int take = (int)Math.Min(avail, remaining);
+                    dst.Write(_buf, _bufPos, take);
+                    _bufPos += take;
+                    remaining -= take;
+                    continue;
+                }
+                if (await FillAsync(ct).ConfigureAwait(false) == 0)
+                    throw new IOException("Unexpected EOF reading fixed body");
+            }
         }
 
         private async ValueTask DrainFixedAsync(long remaining, CancellationToken ct)
@@ -673,11 +807,17 @@ public sealed class RawHttpProbeClient : IDisposable
             return (d1 - '0') * 100 + (d2 - '0') * 10 + (d3 - '0');
         }
 
-        private static void ParseFraming(ReadOnlySpan<byte> head, bool isHttp10, out long contentLength, out bool chunked, out bool closed)
+        private static void ParseFraming(
+            ReadOnlySpan<byte> head, bool isHttp10,
+            out long contentLength, out bool chunked, out bool closed, out BodyCompression compression)
         {
             contentLength = -1;
             chunked = false;
+            compression = BodyCompression.None;
             bool sawKeepAlive = false, sawClose = false;
+            bool sawTransferEncoding = false;
+            int chunkedCount = 0;
+            bool lastTokenWasChunked = false;
             int pos = head.IndexOf((byte)'\n');
             if (pos < 0) { closed = isHttp10; return; }
             pos++;
@@ -698,9 +838,29 @@ public sealed class RawHttpProbeClient : IDisposable
                         throw new IOException("Conflicting Content-Length headers.");
                     contentLength = cl;
                 }
-                else if (AsciiEquals(name, "Transfer-Encoding"u8) && AsciiContainsToken(val, "chunked"u8))
+                else if (AsciiEquals(name, "Transfer-Encoding"u8))
                 {
-                    chunked = true;
+                    sawTransferEncoding = true;
+                    int ti = 0;
+                    while (ti < val.Length)
+                    {
+                        int comma = val[ti..].IndexOf((byte)',');
+                        var tok = TrimOws(comma < 0 ? val[ti..] : val.Slice(ti, comma));
+                        if (tok.Length > 0)
+                        {
+                            bool isChunk = AsciiEquals(tok, "chunked"u8);
+                            if (isChunk) chunkedCount++;
+                            lastTokenWasChunked = isChunk;
+                        }
+                        if (comma < 0) break;
+                        ti += comma + 1;
+                    }
+                }
+                else if (AsciiEquals(name, "Content-Encoding"u8))
+                {
+                    if (AsciiEquals(val, "gzip"u8) || AsciiEquals(val, "x-gzip"u8)) compression = BodyCompression.Gzip;
+                    else if (AsciiEquals(val, "deflate"u8)) compression = BodyCompression.Deflate;
+                    else if (AsciiEquals(val, "br"u8)) compression = BodyCompression.Brotli;
                 }
                 else if (AsciiEquals(name, "Connection"u8))
                 {
@@ -708,7 +868,13 @@ public sealed class RawHttpProbeClient : IDisposable
                     if (AsciiContainsToken(val, "keep-alive"u8)) sawKeepAlive = true;
                 }
             }
-            if (chunked) contentLength = -1;
+            if (sawTransferEncoding)
+            {
+                if (contentLength >= 0) sawClose = true; // RFC 9112 §6.3: both TE and CL present
+                contentLength = -1;
+                chunked = chunkedCount == 1 && lastTokenWasChunked;
+                if (!chunked) sawClose = true; // non-chunked TE drains to EOF
+            }
             closed = sawClose || (isHttp10 && !sawKeepAlive);
         }
 

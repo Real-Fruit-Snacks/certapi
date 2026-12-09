@@ -54,8 +54,9 @@ public static class FuzzCommand
           --delay <ms>             Pause between probes (be polite; default 0)
           --raw-engine             Use the zero-allocation pooled raw Socket/SslStream HTTP/1.1
                                    probe engine (highest scan speed; drains response bodies without
-                                   buffering; cannot be combined with --har; falls back automatically
-                                   when proxies, HTTP/2/3, or custom CA/revocation options are active)
+                                   buffering and skips response-body auto-token capture; cannot be
+                                   combined with --har; falls back automatically when proxies,
+                                   HTTP/2/3, or custom CA/revocation options are active)
           --hide <codes>           Hide only these status codes (overrides the default view)
           --match <codes>          Show only these status codes
           --all                    Show every probe, including 404s and errors
@@ -196,6 +197,20 @@ public static class FuzzCommand
         }
         if (bearer is not null) headerPairs.Add(new("Authorization", "Bearer " + R(bearer)));
 
+        RawHttpProbeClient? rawProbe = null;
+        if (rawEngine)
+        {
+            if (RawHttpProbeClient.CanHandleTransport(baseUrl, transport))
+            {
+                string? primaryHost = Uri.TryCreate(baseUrl, UriKind.Absolute, out var bu) ? bu.IdnHost : null;
+                rawProbe = new RawHttpProbeClient(cert, transport, host => predicates.For(host), concurrency, primaryHost);
+            }
+            else if (!json && !quiet)
+            {
+                stderr.WriteLine("note: --raw-engine does not support the active transport options (proxy, HTTP/2/3, --offline, --ca-file, --pinnedpubkey, --resolve, --connect-to, --interface, --unix-socket, --named-pipe, --revocation, or retries); using the standard HTTP client.");
+            }
+        }
+
         var plan = new FuzzPlan
         {
             BaseUrl = baseUrl,
@@ -204,21 +219,8 @@ public static class FuzzCommand
             Headers = headerPairs,
             Concurrency = concurrency,
             DelayMs = delay,
-            DiscardBody = harPath is null && (noAutoToken || rawEngine)
+            DiscardBody = harPath is null && (noAutoToken || rawProbe is not null)
         };
-
-        RawHttpProbeClient? rawProbe = null;
-        if (rawEngine)
-        {
-            if (RawHttpProbeClient.CanHandleTransport(baseUrl, transport))
-            {
-                rawProbe = new RawHttpProbeClient(cert, transport, host => predicates.For(host), concurrency);
-            }
-            else if (!json && !quiet)
-            {
-                stderr.WriteLine("note: --raw-engine does not support the active transport options (proxy, HTTP/2/3, --ca-file, --pinnedpubkey, --resolve, --revocation, or retries); using the standard HTTP client.");
-            }
-        }
 
         // The send delegate owns transport: per-request auto-token attach + capture, the cert,
         // insecure, and the timeout.

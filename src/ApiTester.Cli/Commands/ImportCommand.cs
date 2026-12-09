@@ -109,6 +109,7 @@ public static class ImportCommand
                 Har har;
                 try { har = HarReader.ParseFile(positionals[1]); }
                 catch (HarFormatException ex) { throw new CliDataException(ex.Message); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { throw new CliDataException($"Could not read HAR file '{positionals[1]}': {ex.Message}"); }
                 var pc = new ParsedCollection { Name = Path.GetFileNameWithoutExtension(positionals[1]) };
                 foreach (var entry in har.Log.Entries) pc.Requests.Add(HarReader.ToParsedRequest(entry));
                 var node = CollectionNode.FromParsed(pc);

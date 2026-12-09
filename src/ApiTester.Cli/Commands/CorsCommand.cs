@@ -360,7 +360,8 @@ public static class CorsCommand
         if (!File.Exists(file)) throw new CliDataException($"--from-har: file not found: {file}");
         Har har;
         try { har = HarReader.ParseFile(file); }
-        catch (Exception ex) when (ex is JsonException or FormatException or InvalidDataException) { throw new CliDataException($"--from-har: {file} is not a HAR file: {ex.Message}"); }
+        catch (HarFormatException ex) { throw new CliDataException($"--from-har: {file} is not a HAR file: {ex.Message}"); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { throw new CliDataException($"--from-har: could not read {file}: {ex.Message}"); }
         var rows = CorsHar.Check(har, origins.FirstOrDefault(), credentials);
         var liveResults = new List<(CorsRequest Request, CorsProbeResult Result, string Url)>();
         if (live)
