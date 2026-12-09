@@ -677,14 +677,44 @@ public sealed class MtlsGateway : IDisposable
         Stream? effectiveBodyStream = request.Body;
         if (willShadow && request.Body is not null)
         {
-            // Tee up to ShadowEngine.MaxBodyBytes forward-only into memory so the request body can
-            // be replayed to the canary without buffering huge uploads or breaking streaming.
-            reqTee = new ShadowTeeStream(request.Body, shadow!.MaxBodyBytes, (bytes, exceeded) =>
+            if (request.Body.CanSeek)
             {
-                shadowReqBody = bytes;
-                shadowReqOversized = exceeded;
-            });
-            effectiveBodyStream = reqTee;
+                // Preserve seekability so ResendableBody.CanResend stays true for --retry and
+                // NTLM/Negotiate 401 replays, while capturing up to MaxBodyBytes for shadowing.
+                long startPos = request.Body.Position;
+                long remaining = request.Body.Length - startPos;
+                if (remaining > shadow!.MaxBodyBytes)
+                {
+                    shadowReqOversized = true;
+                }
+                else if (remaining > 0)
+                {
+                    byte[] copy = new byte[(int)remaining];
+                    int readTotal = 0;
+                    while (readTotal < copy.Length)
+                    {
+                        int r = request.Body.Read(copy, readTotal, copy.Length - readTotal);
+                        if (r <= 0) break;
+                        readTotal += r;
+                    }
+                    shadowReqBody = readTotal == copy.Length ? copy : copy[..readTotal];
+                    request.Body.Position = startPos;
+                }
+                else
+                {
+                    shadowReqBody = Array.Empty<byte>();
+                }
+            }
+            else
+            {
+                // Non-seekable stream: tee up to ShadowEngine.MaxBodyBytes forward-only into memory.
+                reqTee = new ShadowTeeStream(request.Body, shadow!.MaxBodyBytes, (bytes, exceeded) =>
+                {
+                    shadowReqBody = bytes;
+                    shadowReqOversized = exceeded;
+                }, leaveInnerOpen: true);
+                effectiveBodyStream = reqTee;
+            }
         }
         var body = effectiveBodyStream is null ? null : new ResendableBody(effectiveBodyStream);
         int retries = Math.Max(0, siteTransport?.Retries ?? 0);
@@ -809,6 +839,10 @@ public sealed class MtlsGateway : IDisposable
                         foreach (var v in h.Value) headers.Add(new(h.Key, v));
 
                 var bodyStream = await response.Content.ReadAsStreamAsync(ct);
+                IDisposable lifetime = new Both(response, message);
+                if (reqTee is not null)
+                    lifetime = new Both(lifetime, reqTee);
+
                 if (willShadow && shadow is not null && !TrafficShadowEngine.IsStreamingResponse(headers))
                 {
                     int primaryStatus = (int)response.StatusCode;
@@ -820,24 +854,44 @@ public sealed class MtlsGateway : IDisposable
                     string? reqCtSnap = contentType;
                     double primaryHeaderMs = started.Elapsed.TotalMilliseconds;
                     var capturedReqTee = reqTee;
-                    var teeResp = new ShadowTeeStream(bodyStream, shadow.MaxBodyBytes, (respBytes, respExceeded) =>
+
+                    void EnqueueShadow(byte[] respBytes, bool respExceeded)
                     {
-                        bool reqTooBig = shadowReqOversized || (capturedReqTee?.Exceeded ?? false);
+                        byte[] finalReqBody = shadowReqBody ?? Array.Empty<byte>();
+                        bool reqTooBig = shadowReqOversized;
+                        if (capturedReqTee is not null)
+                        {
+                            var (teeBytes, teeExceeded) = capturedReqTee.GetSnapshot();
+                            reqTooBig |= teeExceeded;
+                            if (shadowReqBody is null) finalReqBody = teeBytes;
+                        }
                         if (reqTooBig || respExceeded)
                         {
                             shadow.RecordSkippedOversized();
                             return;
                         }
-                        byte[] finalReqBody = shadowReqBody ?? capturedReqTee?.CapturedBytes ?? Array.Empty<byte>();
                         var primarySnap = new ResponseSnapshot(primaryStatus, capturedHeaders, respBytes, primaryCt);
                         shadow.TryEnqueue(new ShadowJob(
                             methodSnap, pathSnap, reqHeadersSnap, reqCtSnap,
                             finalReqBody, primarySnap, primaryHeaderMs));
-                    });
-                    bodyStream = teeResp;
+                    }
+
+                    bool bodyless = methodSnap.Equals("HEAD", StringComparison.OrdinalIgnoreCase)
+                        || primaryStatus is 204 or 304
+                        || response.Content.Headers.ContentLength == 0;
+                    if (bodyless)
+                    {
+                        EnqueueShadow(Array.Empty<byte>(), false);
+                    }
+                    else
+                    {
+                        var teeResp = new ShadowTeeStream(bodyStream, shadow.MaxBodyBytes, EnqueueShadow);
+                        bodyStream = teeResp;
+                        lifetime = new Both(lifetime, teeResp);
+                    }
                 }
                 return new GatewayResponse(
-                    (int)response.StatusCode, response.ReasonPhrase, headers, bodyStream, new Both(response, message))
+                    (int)response.StatusCode, response.ReasonPhrase, headers, bodyStream, lifetime)
                 {
                     Attempts = attempt,
                     Version = response.Version.Major >= 2 ? response.Version.Major.ToString(CultureInfo.InvariantCulture) : response.Version.ToString(2),

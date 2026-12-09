@@ -147,6 +147,8 @@ public static class ServeCommand
           --shadow-rate <0..1>    Fraction of requests to shadow (default: 1.0)
           --shadow-cert <sel>     Client certificate (store selector or .pfx/.pem path) for shadow
                                   upstream (defaults to the gateway's --cert)
+          --shadow-cert-password <pw>  Password for an encrypted --shadow-cert .pfx/.p12 file
+          --shadow-key-file <path>     Private-key file for a split --shadow-cert PEM file
           --shadow-ca-file <path> Extra root CA file(s) for shadow upstream validation (repeatable)
           --shadow-insecure       Ignore server certificate errors on the shadow upstream
           --shadow-timeout <sec>  Per-request timeout for shadowed calls (default: 10)
@@ -476,6 +478,8 @@ public static class ServeCommand
         string? shadowUrlRaw = args.Value("--shadow");
         string? shadowRateRaw = args.Value("--shadow-rate");
         string? shadowCertSel = args.Value("--shadow-cert");
+        string? shadowCertPassword = args.Value("--shadow-cert-password");
+        string? shadowKeyFile = args.Value("--shadow-key-file");
         var shadowCaFiles = args.Values("--shadow-ca-file");
         bool shadowInsecure = args.Flag("--shadow-insecure");
         string? shadowTimeoutRaw = args.Value("--shadow-timeout");
@@ -487,7 +491,8 @@ public static class ServeCommand
         string? replayPath = args.Value("--replay");
         bool recordIncludeSecrets = args.Flag("--record-include-secrets");
 
-        bool anyShadowSecondary = shadowRateRaw is not null || shadowCertSel is not null || shadowCaFiles.Count > 0 ||
+        bool anyShadowSecondary = shadowRateRaw is not null || shadowCertSel is not null || shadowCertPassword is not null ||
+            shadowKeyFile is not null || shadowCaFiles.Count > 0 ||
             shadowInsecure || shadowTimeoutRaw is not null || shadowMaxBodyRaw is not null ||
             shadowIgnores.Count > 0 || shadowDiffPath is not null || shadowExportSuitePath is not null;
         if (anyShadowSecondary && string.IsNullOrWhiteSpace(shadowUrlRaw))
@@ -521,6 +526,8 @@ public static class ServeCommand
         // both at once has no meaning — you cannot record a session you are inventing.
         if (recordPath is not null && replayPath is not null)
             throw new CliUsageException("--record and --replay are mutually exclusive: one captures the upstream, the other answers without it.");
+        if (shadowUri is not null && replayPath is not null)
+            throw new CliUsageException("--shadow and --replay are mutually exclusive: replay answers without forwarding upstream.");
         if (recordIncludeSecrets && recordPath is null)
             throw new CliUsageException("--record-include-secrets only applies with --record.");
         if (h2Listener)
@@ -851,8 +858,11 @@ public static class ServeCommand
         X509Certificate2? shadowCert = null;
         if (shadowUri is not null)
         {
-            shadowCert = shadowCertSel is null ? cert : ResolveShadowCert(shadowCertSel, store, services);
-            summary.Add($"  shadowing {shadowRate * 100:0.#}% of forwarded requests to {shadowUri} (max body {shadowMaxBody} B, timeout {shadowTimeoutSec} s)" +
+            shadowCert = shadowCertSel is null
+                ? cert
+                : ResolveShadowCert(shadowCertSel, shadowCertPassword, shadowKeyFile, store, services);
+            string safeShadowUrl = HarWriter.RecordedUrl(shadowUri.AbsoluteUri, includeSecrets: false);
+            summary.Add($"  shadowing {shadowRate * 100:0.#}% of forwarded requests to {safeShadowUrl} (max body {shadowMaxBody} B, timeout {shadowTimeoutSec} s)" +
                 (shadowDiffPath is not null ? $" · diff -> {shadowDiffPath}" : "") +
                 (shadowExportSuitePath is not null ? $" · suite -> {shadowExportSuitePath}" : ""));
         }
@@ -877,9 +887,9 @@ public static class ServeCommand
             return ExitCodes.Ok;
         }
 
-        TrafficShadowEngine? shadowEngine = null;
-        if (shadowUri is not null)
+        TrafficShadowEngine? CreateShadowEngine()
         {
+            if (shadowUri is null) return null;
             var shadowOptions = new ShadowOptions(
                 ShadowBaseUri: shadowUri,
                 Rate: shadowRate,
@@ -892,14 +902,15 @@ public static class ServeCommand
                 DiffOutputPath: shadowDiffPath,
                 ExportSuitePath: shadowExportSuitePath,
                 IncludeSecrets: false);
-            shadowEngine = new TrafficShadowEngine(shadowOptions, d =>
+            var engine = new TrafficShadowEngine(shadowOptions, d =>
             {
                 if (d.ShadowError is not null)
                     Log($"[!] shadow {d.Method} {d.PathAndQuery}: error ({d.ShadowError})");
                 else if (!d.Identical)
                     Log($"[!] shadow drift {d.Method} {d.PathAndQuery}: primary={d.PrimaryStatus} shadow={d.ShadowStatus} headers={d.HeaderDiffs.Count} body={d.BodyDiffs.Count}");
             });
-            gateway.ShadowEngine = shadowEngine;
+            gateway.ShadowEngine = engine;
+            return engine;
         }
 
         if (h2Listener)
@@ -913,9 +924,11 @@ public static class ServeCommand
                 enforceLoopbackHost: true,
                 maxRequestBodyBytes: maxBody,
                 maxConcurrentConnections: maxRequests);
+            TrafficShadowEngine? h2ShadowEngine = null;
             try
             {
                 h2Server.Start();
+                h2ShadowEngine = CreateShadowEngine();
                 Log($"HTTP/2 + gRPC gateway listening on {h2Server.BaseUrl}/ (ALPN {(tls ? "h2, http/1.1" : "h2c, http/1.1")}, trailers preserved)");
                 foreach (var line in summary) Log(line);
                 try { Task.Delay(Timeout.Infinite, services.Cancel).GetAwaiter().GetResult(); }
@@ -924,10 +937,10 @@ public static class ServeCommand
             finally
             {
                 h2Server.DisposeAsync().AsTask().GetAwaiter().GetResult();
-                if (shadowEngine is not null)
+                if (h2ShadowEngine is not null)
                 {
-                    shadowEngine.DisposeAsync().AsTask().GetAwaiter().GetResult();
-                    Log($"shadow summary: {shadowEngine.CompletedCount} completed, {shadowEngine.DriftedCount} drifted, {shadowEngine.ErrorCount} errors, {shadowEngine.DroppedCount} dropped.");
+                    h2ShadowEngine.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                    Log($"shadow summary: {h2ShadowEngine.CompletedCount} completed, {h2ShadowEngine.DriftedCount} drifted, {h2ShadowEngine.ErrorCount} errors, {h2ShadowEngine.DroppedCount} dropped.");
                 }
                 h2Cert?.Dispose();
             }
@@ -1088,11 +1101,13 @@ public static class ServeCommand
             }
             catch (OperationCanceledException) { }
         });
+        TrafficShadowEngine? shadowEngine = null;
         try
         {
             var inFlight = new System.Collections.Concurrent.ConcurrentDictionary<Task, byte>();
             try
             {
+                shadowEngine = CreateShadowEngine();
                 while (!ct.IsCancellationRequested)
                 {
                     HttpListenerContext context;
@@ -1178,11 +1193,11 @@ public static class ServeCommand
         return ExitCodes.Ok;
     }
 
-    private static X509Certificate2 ResolveShadowCert(string selector, string store, CliServices services)
+    private static X509Certificate2 ResolveShadowCert(string selector, string? password, string? keyFile, string store, CliServices services)
     {
         if (File.Exists(selector))
         {
-            try { return CertificateFileLoader.Load(selector, null, null); }
+            try { return services.Own(CertificateFileLoader.Load(selector, password, keyFile)); }
             catch (CertificateFileException ex) { throw new CliDataException($"--shadow-cert: {ex.Message}"); }
         }
         bool includeLocalMachine = store.Equals("LocalMachine", StringComparison.OrdinalIgnoreCase);
@@ -1194,8 +1209,8 @@ public static class ServeCommand
             throw new CliDataException($"--shadow-cert: no certificate matching '{selector}' in {store} store (and no file found at that path).");
         if (matches.Count > 1)
             throw new CliDataException($"--shadow-cert: '{selector}' matched {matches.Count} certificates; use a full thumbprint.");
-        return services.FindCertificate(matches[0].Thumbprint)
-            ?? throw new CliDataException($"--shadow-cert: could not open certificate {matches[0].Thumbprint}.");
+        return services.Own(services.FindCertificate(matches[0].Thumbprint)
+            ?? throw new CliDataException($"--shadow-cert: could not open certificate {matches[0].Thumbprint}."));
     }
 
     /// <summary>`serve --tls-untrust`: remove a previously trusted gateway certificate and exit. A

@@ -483,10 +483,17 @@ public sealed class DigitalTwinServer : IAsyncDisposable
 
             if (_shadowDiff is not null && _shadowDiff.ShouldShadow(reqHeaders, reqBody.Length))
             {
-                var twinHeaders = new List<KeyValuePair<string, string>> { new("Content-Type", resp.ContentType) };
-                var twinSnap = new ResponseSnapshot(resp.StatusCode, twinHeaders, resp.Body, resp.ContentType);
-                _shadowDiff.TryEnqueue(new ShadowJob(
-                    ctx.Request.HttpMethod, rawUrl, reqHeaders, reqCt, reqBody, twinSnap, sw.Elapsed.TotalMilliseconds));
+                if (resp.Body.Length > _shadowDiff.MaxBodyBytes)
+                {
+                    _shadowDiff.RecordSkippedOversized();
+                }
+                else
+                {
+                    var twinHeaders = new List<KeyValuePair<string, string>> { new("Content-Type", resp.ContentType) };
+                    var twinSnap = new ResponseSnapshot(resp.StatusCode, twinHeaders, resp.Body, resp.ContentType);
+                    _shadowDiff.TryEnqueue(new ShadowJob(
+                        ctx.Request.HttpMethod, rawUrl, reqHeaders, reqCt, reqBody, twinSnap, sw.Elapsed.TotalMilliseconds));
+                }
             }
         }
         catch { try { ctx.Response.StatusCode = 500; ctx.Response.Close(); } catch { } }

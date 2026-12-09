@@ -437,6 +437,462 @@ public class MoonshotPhaseSixTests
         Assert.NotEmpty(diff.BodyDiffs);
     }
 
+    // ---- 5. HTTP/2 Outbound Flow Control (> 65,535 B POST) & Concurrent GOAWAY Rollover ----
+
+    [Fact]
+    public async Task RawHttp2BenchWorker_respects_peer_send_window_for_large_post_body()
+    {
+        // Mock h2c server enforces RFC 9113 default 65,535 B send window: rejects if client exceeds
+        // window before WINDOW_UPDATE, and grants WINDOW_UPDATE only after receiving bytes!
+        const int bodySize = 100_000;
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        int totalBodyReceived = 0;
+        bool flowViolation = false;
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+
+        var serverTask = Task.Run(async () =>
+        {
+            using var tcp = await listener.AcceptTcpClientAsync(cts.Token);
+            using var ns = tcp.GetStream();
+            byte[] pref = new byte[24];
+            if (!await ReadExactAsync(ns, pref, cts.Token)) return;
+
+            // Default SETTINGS (65,535 B initial window size)
+            await WriteH2FrameAsync(ns, 0x04, 0x00, 0, Array.Empty<byte>(), cts.Token);
+
+            int peerWindowRemaining = 65_535;
+            byte[] hdr = new byte[9];
+            while (!cts.Token.IsCancellationRequested)
+            {
+                if (!await ReadExactAsync(ns, hdr, cts.Token)) break;
+                int len = (hdr[0] << 16) | (hdr[1] << 8) | hdr[2];
+                byte type = hdr[3];
+                byte flags = hdr[4];
+                int sid = BinaryPrimitives.ReadInt32BigEndian(hdr.AsSpan(5, 4)) & 0x7FFF_FFFF;
+                byte[] payload = len > 0 ? new byte[len] : Array.Empty<byte>();
+                if (len > 0 && !await ReadExactAsync(ns, payload, cts.Token)) break;
+
+                if (type == 0x00) // DATA
+                {
+                    if (len > peerWindowRemaining)
+                    {
+                        flowViolation = true;
+                        break;
+                    }
+                    peerWindowRemaining -= len;
+                    totalBodyReceived += len;
+                    if (len > 0)
+                    {
+                        byte[] wu = new byte[4];
+                        BinaryPrimitives.WriteUInt32BigEndian(wu, (uint)len);
+                        await WriteH2FrameAsync(ns, 0x08, 0x00, 0, wu, cts.Token);
+                        await WriteH2FrameAsync(ns, 0x08, 0x00, sid, wu, cts.Token);
+                        peerWindowRemaining += len;
+                    }
+                    if ((flags & 0x01) != 0)
+                    {
+                        await WriteH2FrameAsync(ns, 0x01, 0x05, sid, [0x88], cts.Token);
+                        break;
+                    }
+                }
+            }
+        });
+
+        try
+        {
+            var req = new ApiRequest
+            {
+                Method = HttpMethod.Post,
+                Url = $"http://127.0.0.1:{port}/upload",
+                ContentType = "application/octet-stream",
+                BodyBytes = Enumerable.Repeat((byte)0x58, bodySize).ToArray(),
+                Timeout = TimeSpan.FromSeconds(10)
+            };
+            var transport = new TransportOptions { Version = HttpVersionMode.Http2, FollowRedirects = false, Proxy = ProxyMode.None };
+            var res = await Bench.RunAsync(req, null, transport,
+                new BenchOptions(Count: 1, Concurrency: 1, UseRawEngine: true, StreamsPerConnection: 1),
+                null, cts.Token);
+
+            await serverTask;
+            Assert.False(flowViolation, "Client exceeded RFC 9113 peer send window before WINDOW_UPDATE.");
+            Assert.Equal(bodySize, totalBodyReceived);
+            Assert.Equal(1, res.Succeeded);
+            Assert.Equal(0, res.Failed);
+        }
+        finally
+        {
+            cts.Cancel();
+            listener.Stop();
+        }
+    }
+
+    [Fact]
+    public async Task RawHttp2BenchWorker_goaway_preserves_in_flight_stream_while_rolling_over_rejected_stream()
+    {
+        // Conn 1 accepts stream 1 (in flight), sends GOAWAY(lastStream=1), holds stream 1 open while
+        // Conn 2 accepts and completes stream 1's sibling, then finishes stream 1 on Conn 1 without
+        // Conn 1's exiting reader clobbering Conn 2!
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        int connCount = 0;
+        var conn2Served = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+
+        var serverTask = Task.Run(async () =>
+        {
+            var connTasks = new List<Task>();
+            while (!cts.Token.IsCancellationRequested && connCount < 2)
+            {
+                TcpClient tcp;
+                try { tcp = await listener.AcceptTcpClientAsync(cts.Token); }
+                catch { break; }
+                int cNum = Interlocked.Increment(ref connCount);
+                connTasks.Add(Task.Run(async () =>
+                {
+                    using (tcp)
+                    using (var ns = tcp.GetStream())
+                    {
+                        byte[] pref = new byte[24];
+                        if (!await ReadExactAsync(ns, pref, cts.Token)) return;
+                        await WriteH2FrameAsync(ns, 0x04, 0x00, 0, Array.Empty<byte>(), cts.Token);
+
+                        byte[] hdr = new byte[9];
+                        bool sentGoAway = false;
+                        int heldStreamId = 0;
+                        while (!cts.Token.IsCancellationRequested)
+                        {
+                            if (!await ReadExactAsync(ns, hdr, cts.Token)) break;
+                            int len = (hdr[0] << 16) | (hdr[1] << 8) | hdr[2];
+                            byte type = hdr[3];
+                            int sid = BinaryPrimitives.ReadInt32BigEndian(hdr.AsSpan(5, 4)) & 0x7FFF_FFFF;
+                            byte[] payload = len > 0 ? new byte[len] : Array.Empty<byte>();
+                            if (len > 0 && !await ReadExactAsync(ns, payload, cts.Token)) break;
+
+                            if (type == 0x01)
+                            {
+                                if (cNum == 1 && !sentGoAway)
+                                {
+                                    sentGoAway = true;
+                                    heldStreamId = sid;
+                                    // Send GOAWAY with lastStreamId = heldStreamId BEFORE replying to heldStreamId!
+                                    byte[] goaway = new byte[8];
+                                    BinaryPrimitives.WriteInt32BigEndian(goaway.AsSpan(0, 4), heldStreamId);
+                                    await WriteH2FrameAsync(ns, 0x07, 0x00, 0, goaway, cts.Token);
+
+                                    // Wait until Conn 2 has completed its rolled-over request, then complete heldStreamId on Conn 1!
+                                    await conn2Served.Task.WaitAsync(TimeSpan.FromSeconds(8));
+                                    await WriteH2FrameAsync(ns, 0x01, 0x05, heldStreamId, [0x88], cts.Token);
+                                    // Half-close gracefully so Windows loopback does not emit TCP RST while client reads the final frame.
+                                    try { tcp.Client.Shutdown(SocketShutdown.Send); } catch { }
+                                    byte[] drain = new byte[256];
+                                    try { while (await ns.ReadAsync(drain, cts.Token) > 0) { } } catch { }
+                                    break;
+                                }
+                                else if (cNum == 2)
+                                {
+                                    await WriteH2FrameAsync(ns, 0x01, 0x05, sid, [0x88], cts.Token);
+                                    conn2Served.TrySetResult();
+                                    try { tcp.Client.Shutdown(SocketShutdown.Send); } catch { }
+                                    byte[] drain = new byte[256];
+                                    try { while (await ns.ReadAsync(drain, cts.Token) > 0) { } } catch { }
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }, CancellationToken.None));
+            }
+            await Task.WhenAll(connTasks);
+        });
+
+        try
+        {
+            var req = new ApiRequest { Method = HttpMethod.Get, Url = $"http://127.0.0.1:{port}/rollover", Timeout = TimeSpan.FromSeconds(8) };
+            var transport = new TransportOptions { Version = HttpVersionMode.Http2, FollowRedirects = false, Proxy = ProxyMode.None };
+            var res = await Bench.RunAsync(req, null, transport,
+                new BenchOptions(Count: 2, Concurrency: 1, UseRawEngine: true, StreamsPerConnection: 2),
+                null, cts.Token);
+
+            await serverTask.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(2, res.Sent);
+            Assert.True(res.Succeeded == 2, $"Sent={res.Sent} Succeeded={res.Succeeded} Errors={string.Join(",", res.ErrorCounts.Select(kv => $"{kv.Key}:{kv.Value}"))}");
+            Assert.Equal(0, res.Failed);
+            Assert.Equal(2, connCount);
+        }
+        finally
+        {
+            cts.Cancel();
+            listener.Stop();
+        }
+    }
+
+    // ---- 6. SSRF Authority Guard, Secret Redaction, Backpressure, Retry & HEAD/204 Shadowing ----
+
+    [Fact]
+    public void TrafficShadowEngine_ResolveShadowUri_blocks_ssrf_and_preserves_base_path()
+    {
+        var baseWithPrefix = new Uri("https://canary.corp:8443/v2");
+        Assert.Equal("https://canary.corp:8443/v2/orders?limit=5",
+            TrafficShadowEngine.ResolveShadowUri(baseWithPrefix, "/orders?limit=5")?.AbsoluteUri);
+        Assert.Equal("https://canary.corp:8443/v2/",
+            TrafficShadowEngine.ResolveShadowUri(baseWithPrefix, "/")?.AbsoluteUri);
+
+        // Off-host / protocol-relative / absolute-form / backslash escapes must be refused
+        Assert.Null(TrafficShadowEngine.ResolveShadowUri(baseWithPrefix, "//evil.example/exfil"));
+        Assert.Null(TrafficShadowEngine.ResolveShadowUri(baseWithPrefix, "\\\\evil.example\\exfil"));
+        Assert.Null(TrafficShadowEngine.ResolveShadowUri(baseWithPrefix, "https://evil.example/exfil"));
+        Assert.Null(TrafficShadowEngine.ResolveShadowUri(baseWithPrefix, "http://canary.corp:8443/orders"));
+    }
+
+    [Fact]
+    public async Task TrafficShadowEngine_redacts_body_secrets_location_queries_counts_drops_and_blocks_offhost()
+    {
+        // 1. Backpressure drop accounting: Capacity=1 with a slow/blocked upstream must increment DroppedCount!
+        using var slowTcp = new TcpListener(IPAddress.Loopback, 0);
+        slowTcp.Start();
+        int slowPort = ((IPEndPoint)slowTcp.LocalEndpoint).Port;
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var holdAccepted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var slowAccept = Task.Run(async () =>
+        {
+            try
+            {
+                using var tcp = await slowTcp.AcceptTcpClientAsync(cts.Token);
+                await holdAccepted.Task.WaitAsync(cts.Token);
+            }
+            catch { }
+        });
+
+        await using (var saturated = new TrafficShadowEngine(new ShadowOptions(
+            new Uri($"http://127.0.0.1:{slowPort}"), QueueCapacity: 1, MaxWorkers: 1, Timeout: TimeSpan.FromMilliseconds(300))))
+        {
+            var snap = new ResponseSnapshot(200, Array.Empty<KeyValuePair<string, string>>(), Array.Empty<byte>(), "application/json");
+            var job = new ShadowJob("GET", "/slow", Array.Empty<KeyValuePair<string, string>>(), null, Array.Empty<byte>(), snap, 1.0);
+            for (int i = 0; i < 10; i++) saturated.TryEnqueue(job);
+            Assert.True(saturated.DroppedCount > 0, $"Expected DroppedCount > 0 under queue capacity 1, got {saturated.DroppedCount}");
+        }
+        holdAccepted.TrySetResult();
+        slowTcp.Stop();
+        await slowAccept;
+
+        // 2. Body secret redaction, BodyDiff secret redaction, Location query secret redaction, and SSRF refusal
+        await using var canary = MockServer.Start(0, MockTlsMode.Http, scenario: MockScenario.Parse("""
+            {
+              "routes": [
+                {
+                  "match": { "method": "POST", "path": "/v2/login" },
+                  "respond": {
+                    "status": 200,
+                    "headers": {
+                      "Content-Type": "application/json",
+                      "Location": "https://canary.corp/cb?code=CANARY_OAUTH_SECRET"
+                    },
+                    "body": "{\"access_token\":\"CANARY_JWT_SECRET\",\"ok\":true}"
+                  }
+                }
+              ]
+            }
+            """));
+
+        string tmp = Path.Combine(Path.GetTempPath(), "certapi-p6-redact-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(tmp);
+        string diffFile = Path.Combine(tmp, "diff.json");
+        string suiteFile = Path.Combine(tmp, "suite.json");
+        try
+        {
+            var twoDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            int seen = 0;
+            await using var engine = new TrafficShadowEngine(
+                new ShadowOptions(
+                    ShadowBaseUri: new Uri(canary.BaseUrl + "/v2"),
+                    DiffOutputPath: diffFile,
+                    ExportSuitePath: suiteFile,
+                    IncludeSecrets: false),
+                _ => { if (Interlocked.Increment(ref seen) >= 2) twoDone.TrySetResult(); });
+
+            // Job A: POST with password in JSON body + differing access_token & Location ?code= in response
+            var primarySnap = new ResponseSnapshot(
+                200,
+                new List<KeyValuePair<string, string>>
+                {
+                    new("Content-Type", "application/json"),
+                    new("Location", "https://primary.corp/cb?code=PRIMARY_OAUTH_SECRET")
+                },
+                Encoding.UTF8.GetBytes("{\"access_token\":\"PRIMARY_JWT_SECRET\",\"ok\":true}"),
+                "application/json");
+            byte[] loginReqBody = Encoding.UTF8.GetBytes("{\"user\":\"alice\",\"password\":\"SUPER_SECRET_PW\",\"client_secret\":\"CLI_SECRET_99\"}");
+            Assert.True(engine.TryEnqueue(new ShadowJob(
+                "POST", "/login",
+                new List<KeyValuePair<string, string>> { new("Referer", "https://app.corp/?token=REF_SECRET") },
+                "application/json", loginReqBody, primarySnap, 5.0)));
+
+            // Job B: Off-host SSRF attempt (must be refused without dialing)
+            Assert.True(engine.TryEnqueue(new ShadowJob(
+                "GET", "//evil.example/exfil",
+                Array.Empty<KeyValuePair<string, string>>(), null, Array.Empty<byte>(), primarySnap, 1.0)));
+
+            await twoDone.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await engine.FlushAndWriteOutputsAsync(TimeSpan.FromSeconds(5));
+
+            Assert.Equal(1, engine.ErrorCount);
+            Assert.Equal(1, engine.DriftedCount);
+
+            string diffJson = File.ReadAllText(diffFile);
+            Assert.DoesNotContain("PRIMARY_JWT_SECRET", diffJson);
+            Assert.DoesNotContain("CANARY_JWT_SECRET", diffJson);
+            Assert.DoesNotContain("PRIMARY_OAUTH_SECRET", diffJson);
+            Assert.DoesNotContain("CANARY_OAUTH_SECRET", diffJson);
+            Assert.Contains("Refused off-host", diffJson);
+
+            string suiteJson = File.ReadAllText(suiteFile);
+            Assert.DoesNotContain("SUPER_SECRET_PW", suiteJson);
+            Assert.DoesNotContain("CLI_SECRET_99", suiteJson);
+            Assert.DoesNotContain("REF_SECRET", suiteJson);
+            Assert.Contains("alice", suiteJson);
+        }
+        finally
+        {
+            if (Directory.Exists(tmp)) Directory.Delete(tmp, true);
+        }
+    }
+
+    [Fact]
+    public async Task MtlsGateway_shadow_preserves_retry_for_seekable_post_and_shadows_head_204()
+    {
+        // Primary fails once with 503 then succeeds with 200 on POST, and returns 204 on DELETE.
+        int primaryPostHits = 0;
+        using var primaryTcp = new TcpListener(IPAddress.Loopback, 0);
+        primaryTcp.Start();
+        int primaryPort = ((IPEndPoint)primaryTcp.LocalEndpoint).Port;
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var primaryLoop = Task.Run(async () =>
+        {
+            while (!cts.Token.IsCancellationRequested)
+            {
+                TcpClient tcp;
+                try { tcp = await primaryTcp.AcceptTcpClientAsync(cts.Token); }
+                catch { break; }
+                _ = Task.Run(async () =>
+                {
+                    using (tcp)
+                    using (var ns = tcp.GetStream())
+                    {
+                        byte[] buf = new byte[4096];
+                        int n = await ns.ReadAsync(buf, cts.Token);
+                        if (n <= 0) return;
+                        string req = Encoding.ASCII.GetString(buf, 0, n);
+                        string resp;
+                        if (req.StartsWith("POST ", StringComparison.Ordinal))
+                        {
+                            int hit = Interlocked.Increment(ref primaryPostHits);
+                            resp = hit == 1
+                                ? "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                                : "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}";
+                        }
+                        else
+                        {
+                            resp = "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n";
+                        }
+                        await ns.WriteAsync(Encoding.ASCII.GetBytes(resp), cts.Token);
+                        await ns.FlushAsync(cts.Token);
+                    }
+                }, CancellationToken.None);
+            }
+        });
+
+        await using var canary = MockServer.Start(0, MockTlsMode.Http, scenario: MockScenario.Parse("""
+            {
+              "routes": [
+                { "match": { "method": "POST", "path": "/submit" }, "respond": { "status": 200, "headers": { "Content-Type": "application/json" }, "body": "{\"ok\":true}" } },
+                { "match": { "method": "DELETE", "path": "/item" }, "respond": { "status": 204, "body": "" } }
+              ]
+            }
+            """));
+
+        try
+        {
+            var twoShadowDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            int shadowDone = 0;
+            await using var shadow = new TrafficShadowEngine(
+                new ShadowOptions(new Uri(canary.BaseUrl), Rate: 1.0),
+                _ => { if (Interlocked.Increment(ref shadowDone) >= 2) twoShadowDone.TrySetResult(); });
+
+            using var gw = new MtlsGateway(
+                new GatewayRoutes(new[] { new GatewayRoute("/", new Uri($"http://127.0.0.1:{primaryPort}")) }),
+                null, true, TimeSpan.FromSeconds(10),
+                new TransportOptions { Proxy = ProxyMode.None, Retries = 2, RetryDelay = TimeSpan.FromMilliseconds(20), RetryUnsafeMethods = true })
+            {
+                ShadowEngine = shadow
+            };
+
+            // 1. Seekable POST body must survive retry #1 (503) -> #2 (200) AND be shadowed cleanly!
+            using var postBody = new MemoryStream(Encoding.UTF8.GetBytes("{\"id\":42}"));
+            var postResp = await gw.ForwardAsync(new GatewayRequest(
+                "POST", "/submit",
+                new List<KeyValuePair<string, string>> { new("Content-Type", "application/json") },
+                postBody, "application/json") { ContentLength = postBody.Length }, cts.Token);
+            using (postResp.Lifetime)
+            {
+                Assert.Equal(200, postResp.StatusCode);
+                Assert.Equal(2, postResp.Attempts);
+                using var sr = new StreamReader(postResp.Body);
+                _ = await sr.ReadToEndAsync(cts.Token);
+            }
+
+            // 2. Bodyless 204 response must be shadowed even if caller never reads resp.Body!
+            var delResp = await gw.ForwardAsync(new GatewayRequest(
+                "DELETE", "/item", Array.Empty<KeyValuePair<string, string>>(), null, null) { ContentLength = 0 }, cts.Token);
+            using (delResp.Lifetime)
+            {
+                Assert.Equal(204, delResp.StatusCode);
+            }
+
+            await twoShadowDone.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(2, shadow.CompletedCount);
+            Assert.True(shadow.DriftedCount == 0, shadow.ExportDiffReportJson());
+        }
+        finally
+        {
+            cts.Cancel();
+            primaryTcp.Stop();
+            await primaryLoop;
+        }
+    }
+
+    [Fact]
+    public async Task Additional_cli_contradictions_and_quic_unreachable_probe_are_handled_cleanly()
+    {
+        // serve --shadow --replay contradiction
+        var rReplayShadow = RunCli(null, "serve", "https://api.corp", "--replay", "a.har", "--shadow", "https://canary.corp");
+        Assert.Equal(ExitCodes.Usage, rReplayShadow.Code);
+        Assert.Contains("mutually exclusive", rReplayShadow.Err);
+
+        // bench --streams with --pool or too small -n
+        var rPoolStreams = RunCli(null, "bench", "https://127.0.0.1:443", "--streams", "4", "--pool");
+        Assert.Equal(ExitCodes.Usage, rPoolStreams.Code);
+        var rSmallCount = RunCli(null, "bench", "https://127.0.0.1:443", "--streams", "4", "-n", "2");
+        Assert.Equal(ExitCodes.Usage, rSmallCount.Code);
+
+        // tls / doctor --http3 contradictions (--ja4, --resolve, --pac)
+        var rTlsJa4 = RunCli(null, "tls", "localhost:443", "--http3", "--ja4");
+        Assert.Equal(ExitCodes.Usage, rTlsJa4.Code);
+        var rDocJa4 = RunCli(null, "doctor", "https://localhost:443", "--http3", "--ja4");
+        Assert.Equal(ExitCodes.Usage, rDocJa4.Code);
+        var rDocResolve = RunCli(null, "doctor", "https://localhost:443", "--http3", "--resolve", "localhost:443:127.0.0.1");
+        Assert.Equal(ExitCodes.Usage, rDocResolve.Code);
+
+        // Direct ProbeQuicAsync timeout/failure against closed loopback UDP port returns structured error
+        var q = await TlsProbe.ProbeQuicAsync(
+            "127.0.0.1", 1, "localhost", null, new[] { "h3" },
+            new TransportOptions { Version = HttpVersionMode.Http3, Proxy = ProxyMode.None },
+            TimeSpan.FromMilliseconds(400), CancellationToken.None);
+        Assert.False(q.Connected);
+        Assert.False(string.IsNullOrWhiteSpace(q.Error));
+    }
+
     private static async Task WriteH2FrameAsync(Stream s, byte type, byte flags, int streamId, byte[] payload, CancellationToken ct)
     {
         byte[] hdr = new byte[9];
