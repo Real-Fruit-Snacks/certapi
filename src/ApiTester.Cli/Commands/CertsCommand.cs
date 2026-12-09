@@ -14,7 +14,7 @@ public static class CertsCommand
                              [--check-revocation] [--json]
                certapi certs --inspect-file <path> [--cert-password <pw>] [--key-file <path>]
                              [--check-revocation] [--json]
-               certapi certs --providers [--json]
+               certapi certs --providers [--pkcs11-module <path>] [--json]
 
         Lists client certificates from the Windows store (subject, thumbprint, expiry,
         client-auth EKU), or inspects one certificate in detail (SANs, EKUs, key algorithm/size,
@@ -32,6 +32,7 @@ public static class CertsCommand
           --key-file <path>          Separate private key file for a PEM file with --inspect-file
           --check-revocation         Check online OCSP/CRL revocation when inspecting a certificate
           --providers                List available OS and hardware PKI providers (Windows Store, PKCS#11, Keychain, TPM 2.0)
+          --pkcs11-module <path>     Probe an explicit local PKCS#11 module path with --providers
           --json                     Emit JSON instead of text
 
         Global: --debug (verbose diagnostics) and --log-file <path> work here too.
@@ -60,15 +61,19 @@ public static class CertsCommand
         string? keyFile = args.Value("--key-file");
         bool checkRevocation = args.Flag("--check-revocation");
         bool showProviders = args.Flag("--providers");
+        string? pkcs11Module = args.Value("--pkcs11-module");
         if (args.Positionals().Count > 0) throw new CliUsageException(Help);
+
+        if (pkcs11Module is not null && !showProviders)
+            throw new CliUsageException("--pkcs11-module on 'certs' requires --providers.");
 
         if (showProviders)
         {
             if (filter is not null || validOnly || clientAuthOnly || expiringRaw is not null || fail ||
                 inspectQuery is not null || inspectFile is not null || certPassword is not null ||
                 keyFile is not null || checkRevocation)
-                throw new CliUsageException("--providers cannot be combined with certificate listing or inspection flags (only --json is accepted).");
-            var registry = new CertificateProviderRegistry();
+                throw new CliUsageException("--providers cannot be combined with certificate listing or inspection flags (only --pkcs11-module and --json are accepted).");
+            var registry = new CertificateProviderRegistry(pkcs11ModulePath: pkcs11Module);
             var probed = registry.ProbeAll();
             if (json)
             {

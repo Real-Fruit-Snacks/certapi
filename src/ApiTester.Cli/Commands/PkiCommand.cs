@@ -34,6 +34,10 @@ public static class PkiCommand
           --password <pw>      Encrypt exported .pfx and PKCS#8 .key with this password
           --reason <name>      CRL revocation reason (unspecified, key-compromise, superseded, ...)
           --port <n>           Port for 'pki serve' (default: 8890; 0 picks a free port)
+          --pkcs11-module <p>  Sign issued certs, CRLs, or OCSP via a PKCS#11 hardware CA key
+          --pkcs11-slot <id>   PKCS#11 token slot ID (requires --pkcs11-module)
+          --pkcs11-label <l>   PKCS#11 CKA_LABEL / ID / thumbprint selector (requires --pkcs11-module)
+          --cert-pin <pin>     PIN for the PKCS#11 hardware token (or CERTAPI_CERT_PIN)
           --json               Machine-readable JSON output
 
         Global: --debug (verbose diagnostics) and --log-file <path> work here too.
@@ -61,7 +65,21 @@ public static class PkiCommand
         string? password = args.Value("--password");
         string reason = args.Value("--reason") ?? "unspecified";
         string? portRaw = args.Value("--port");
+        string? pkcs11Module = args.Value("--pkcs11-module");
+        string? pkcs11SlotRaw = args.Value("--pkcs11-slot");
+        string? pkcs11Label = args.Value("--pkcs11-label");
+        string? certPin = args.Value("--cert-pin") ?? services.Environment(SmartCardPin.EnvironmentVariable);
         bool json = args.Flag("--json");
+
+        if ((pkcs11SlotRaw is not null || pkcs11Label is not null) && string.IsNullOrWhiteSpace(pkcs11Module))
+            throw new CliUsageException("--pkcs11-slot and --pkcs11-label require --pkcs11-module <path>.");
+        ulong? pkcs11Slot = null;
+        if (pkcs11SlotRaw is not null)
+        {
+            if (!ulong.TryParse(pkcs11SlotRaw, out ulong parsedSlot))
+                throw new CliUsageException($"--pkcs11-slot expects a non-negative integer, got '{pkcs11SlotRaw}'.");
+            pkcs11Slot = parsedSlot;
+        }
 
         var positionals = args.Positionals();
         if (positionals.Count == 0)
@@ -72,7 +90,7 @@ public static class PkiCommand
         {
             return RunSubcommand(sub, positionals, dir, rootCn, caCn, baseUrl, force, cn,
                 sanValues, ipValues, serverAuthFlag, clientAuthFlag, daysRaw, password, reason,
-                portRaw, json, stdout, stderr, services);
+                portRaw, pkcs11Module, pkcs11Slot, pkcs11Label, certPin, json, stdout, stderr, services);
         }
         catch (InvalidOperationException ex)
         {
@@ -97,7 +115,8 @@ public static class PkiCommand
         string? rootCn, string? caCn, string? baseUrl, bool force, string? cn,
         IReadOnlyList<string> sanValues, IReadOnlyList<string> ipValues,
         bool serverAuthFlag, bool clientAuthFlag, string? daysRaw, string? password,
-        string reason, string? portRaw, bool json, TextWriter stdout, TextWriter stderr, CliServices services)
+        string reason, string? portRaw, string? pkcs11Module, ulong? pkcs11Slot,
+        string? pkcs11Label, string? certPin, bool json, TextWriter stdout, TextWriter stderr, CliServices services)
     {
         switch (sub)
         {
@@ -142,7 +161,9 @@ public static class PkiCommand
                     ipSans.Add(ip);
                 }
                 bool srvAuth = serverAuthFlag || !clientAuthFlag;
-                var rec = LocalPki.Issue(dir, cn, dnsSans, ipSans, srvAuth, clientAuthFlag, days, password);
+                using var pkcs11 = OpenOptionalPkcs11(pkcs11Module, pkcs11Slot, pkcs11Label, certPin);
+                var rec = LocalPki.Issue(dir, cn, dnsSans, ipSans, srvAuth, clientAuthFlag, days, password,
+                    pkcs11?.PublicCertificate, pkcs11?.Signer);
                 if (json)
                 {
                     stdout.WriteLine(LocalPki.SerializeJson(rec));
@@ -161,7 +182,8 @@ public static class PkiCommand
             {
                 if (positionals.Count < 2)
                     throw new CliUsageException("pki revoke requires <serial>.");
-                var rec = LocalPki.Revoke(dir, positionals[1], reason);
+                using var pkcs11 = OpenOptionalPkcs11(pkcs11Module, pkcs11Slot, pkcs11Label, certPin);
+                var rec = LocalPki.Revoke(dir, positionals[1], reason, pkcs11?.PublicCertificate, pkcs11?.Signer);
                 if (json)
                     stdout.WriteLine(LocalPki.SerializeJson(rec));
                 else
@@ -193,7 +215,8 @@ public static class PkiCommand
                 int port = 8890;
                 if (portRaw is not null && (!int.TryParse(portRaw, out port) || port < 0 || port > 65535))
                     throw new CliUsageException($"--port expects 0–65535, got '{portRaw}'.");
-                var server = new LocalPkiServer(dir, port);
+                using var pkcs11 = OpenOptionalPkcs11(pkcs11Module, pkcs11Slot, pkcs11Label, certPin);
+                var server = new LocalPkiServer(dir, port, pkcs11);
                 try
                 {
                     server.Start();
@@ -209,5 +232,12 @@ public static class PkiCommand
             default:
                 throw new CliUsageException($"Unknown pki subcommand '{sub}'. Use init, issue, revoke, list, or serve.");
         }
+    }
+
+    private static Pkcs11SigningContext? OpenOptionalPkcs11(string? modulePath, ulong? slotId, string? label, string? pin)
+    {
+        if (string.IsNullOrWhiteSpace(modulePath)) return null;
+        try { return Pkcs11Signer.Open(modulePath, slotId, label, pin); }
+        catch (Exception ex) { throw new CliDataException($"PKCS#11 signer error: {ex.Message}"); }
     }
 }

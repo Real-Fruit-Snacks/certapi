@@ -59,6 +59,10 @@ public static class TokenCommand
           -E <file[:password]>
           --cert-issuer <substr>  --cert-serial <hex>  --cert-pin <pin> (or CERTAPI_CERT_PIN)
           --store <location>      --insecure
+          --pkcs11-module <path>  Sign private_key_jwt assertions directly via PKCS#11 C_Sign
+                                  (YubiKey PIV, OpenSC, SoftHSM2 — private key stays on token)
+          --pkcs11-slot <id>      PKCS#11 token slot ID (requires --pkcs11-module)
+          --pkcs11-label <label>  PKCS#11 CKA_LABEL / ID / thumbprint selector (requires --pkcs11-module)
         A token endpoint pinned with `certapi trust add` needs no --insecure.
 
         """ + "\n" + TransportFlags.StreamHelp + "\n" + """
@@ -113,6 +117,12 @@ public static class TokenCommand
         bool json = args.Flag("--json");
         bool quiet = args.Flag("-q", "--quiet");
         string? deviceUrl = args.Value("--device-url");
+        string? pkcs11Module = args.Value("--pkcs11-module");
+        string? pkcs11SlotRaw = args.Value("--pkcs11-slot");
+        string? pkcs11Label = args.Value("--pkcs11-label");
+        string? pkcs11Pin = pkcs11Module is not null
+            ? (args.Value("--cert-pin") ?? services.Environment(SmartCardPin.EnvironmentVariable))
+            : null;
         var transport = TransportFlags.ParseStreamSubset(args, insecure, environment: null, services.Profile);
         // Resolve the certificate before Positionals()/validation so its options aren't leftovers.
         var cert = CliCert.Resolve(args, store, services, stderr);
@@ -137,9 +147,29 @@ public static class TokenCommand
             case OAuthGrant.AuthorizationCode when string.IsNullOrWhiteSpace(authorizeUrl) || string.IsNullOrEmpty(clientId):
                 throw new CliUsageException("the code grant needs --authorize-url and --client-id.");
         }
+        ulong? pkcs11Slot = null;
+        if ((pkcs11SlotRaw is not null || pkcs11Label is not null) && string.IsNullOrWhiteSpace(pkcs11Module))
+            throw new CliUsageException("--pkcs11-slot and --pkcs11-label require --pkcs11-module <path>.");
+        if (!string.IsNullOrWhiteSpace(pkcs11Module))
+        {
+            if (pkcs11SlotRaw is not null && !ulong.TryParse(pkcs11SlotRaw, out ulong parsedSlot))
+                throw new CliUsageException($"--pkcs11-slot expects a non-negative integer, got '{pkcs11SlotRaw}'.");
+            else if (pkcs11SlotRaw is not null)
+                pkcs11Slot = ulong.Parse(pkcs11SlotRaw);
+            if (clientAuth != OAuthClientAuth.PrivateKeyJwt)
+                throw new CliUsageException(
+                    "--pkcs11-module signs RFC 7523 assertions and requires --client-auth private_key_jwt. " +
+                    "For mTLS tls_client_auth on Windows, SChannel uses a CNG KSP store certificate (--cert + --cert-pin).");
+            if (cert is not null)
+                throw new CliUsageException("--pkcs11-module cannot be combined with --cert or --cert-file.");
+            if (grant == OAuthGrant.DeviceCode)
+                throw new CliUsageException("--pkcs11-module is not supported with --grant device.");
+        }
+
         if (clientAuth is OAuthClientAuth.PrivateKeyJwt or OAuthClientAuth.TlsClientAuth)
         {
-            if (cert is null) throw new CliUsageException($"--client-auth {args.Value("--client-auth")} needs the client certificate: give --cert or --cert-file.");
+            if (cert is null && string.IsNullOrWhiteSpace(pkcs11Module))
+                throw new CliUsageException($"--client-auth {args.Value("--client-auth")} needs the client certificate: give --cert, --cert-file, or --pkcs11-module (for private_key_jwt).");
             if (string.IsNullOrEmpty(clientId)) throw new CliUsageException("--client-auth private_key_jwt and tls_client_auth need --client-id.");
             if (clientSecret is not null) throw new CliUsageException("--client-secret has no place with a certificate client: the certificate is the credential.");
         }
@@ -226,6 +256,11 @@ public static class TokenCommand
             request = request with { Code = redirect.Code, RedirectUri = redirectUri, CodeVerifier = verifier };
         }
 
+        using var pkcs11 = string.IsNullOrWhiteSpace(pkcs11Module)
+            ? null
+            : OpenPkcs11(pkcs11Module, pkcs11Slot, pkcs11Label, pkcs11Pin);
+        var effectiveCert = pkcs11?.PublicCertificate ?? cert;
+
         var result = grant == OAuthGrant.DeviceCode
             ? OAuthClient.RequestDeviceTokenAsync(request,
                 // The prompt is the flow: it goes to stderr even under -q, or the user could
@@ -233,9 +268,9 @@ public static class TokenCommand
                 prompt => stderr.WriteLine(prompt.VerificationUriComplete is { } complete
                     ? $"To sign in, visit: {complete}  (code {prompt.UserCode}, expires in {prompt.ExpiresInSeconds}s)"
                     : $"To sign in, visit {prompt.VerificationUri} and enter code: {prompt.UserCode}  (expires in {prompt.ExpiresInSeconds}s)"),
-                cert, insecure, transport, trust, delay: null, services.Cancel)
+                effectiveCert, insecure, transport, trust, delay: null, services.Cancel)
                 .GetAwaiter().GetResult()
-            : OAuthClient.RequestTokenAsync(request, cert, insecure, transport, trust, services.Cancel)
+            : OAuthClient.RequestTokenAsync(request, effectiveCert, insecure, transport, trust, services.Cancel, pkcs11?.Signer)
                 .GetAwaiter().GetResult();
 
         if (!result.Success)
@@ -441,4 +476,10 @@ public static class TokenCommand
         OAuthGrant.AuthorizationCode => "browser sign-in",
         _ => g.ToString()
     };
+
+    private static Pkcs11SigningContext OpenPkcs11(string modulePath, ulong? slotId, string? label, string? pin)
+    {
+        try { return Pkcs11Signer.Open(modulePath, slotId, label, pin); }
+        catch (Exception ex) { throw new CliDataException($"PKCS#11 signer error: {ex.Message}"); }
+    }
 }

@@ -93,7 +93,8 @@ public static class OAuthClient
         bool ignoreServerCertificateErrors = false,
         TransportOptions? transport = null,
         Func<X509Certificate2?, bool>? trustServerCertificate = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        AsymmetricAlgorithm? signingKey = null)
     {
         var form = new List<KeyValuePair<string, string>>
         {
@@ -129,7 +130,12 @@ public static class OAuthClient
             if (string.IsNullOrEmpty(req.ClientId))
                 return Failure("no_client_id", "private_key_jwt needs a client id.", "");
             string assertion;
-            try { assertion = ClientAssertion.Create(clientCertificate, req.ClientId, req.AssertionAudience ?? req.TokenEndpoint, DateTimeOffset.UtcNow); }
+            try
+            {
+                assertion = signingKey is not null
+                    ? ClientAssertion.Create(clientCertificate, signingKey, req.ClientId, req.AssertionAudience ?? req.TokenEndpoint, DateTimeOffset.UtcNow)
+                    : ClientAssertion.Create(clientCertificate, req.ClientId, req.AssertionAudience ?? req.TokenEndpoint, DateTimeOffset.UtcNow);
+            }
             catch (Exception ex) when (ex is CryptographicException or InvalidOperationException or NotSupportedException)
             { return Failure("signing_failed", ex.Message, ""); }
             Add(form, "client_id", req.ClientId);
@@ -157,7 +163,10 @@ public static class OAuthClient
 
         var options = transport ?? new TransportOptions();
         if (ignoreServerCertificateErrors) options = options with { IgnoreServerCertificateErrors = true };
-        var handler = StreamTransport.CreateHandler(clientCertificate, options, trustServerCertificate,
+        // Do not attach a private-key-less public certificate (e.g. direct PKCS#11 private_key_jwt)
+        // to SocketsHttpHandler's TLS options, since Windows SChannel requires a CNG private key.
+        var tlsCert = clientCertificate is { HasPrivateKey: true } ? clientCertificate : null;
+        var handler = StreamTransport.CreateHandler(tlsCert, options, trustServerCertificate,
             Uri.TryCreate(req.TokenEndpoint, UriKind.Absolute, out var tokenDestination) ? tokenDestination : null);
         // Never followed: a token request's body is the client secret or the user's password, and
         // a 307 would replay it — and present the client certificate — wherever Location points.
@@ -504,20 +513,37 @@ public static class ClientAssertion
 
     public static string Create(X509Certificate2 certificate, string clientId, string audience, DateTimeOffset now)
     {
+        if (certificate.GetRSAPrivateKey() is { } rsa)
+        {
+            using (rsa) return Create(certificate, rsa, clientId, audience, now);
+        }
+        if (certificate.GetECDsaPrivateKey() is { } ec)
+        {
+            using (ec) return Create(certificate, ec, clientId, audience, now);
+        }
+        throw new InvalidOperationException("The certificate has no RSA or EC private key this machine can sign with.");
+    }
+
+    /// <summary>Creates a signed RFC 7523 <c>private_key_jwt</c> client assertion using an external
+    /// <see cref="AsymmetricAlgorithm"/> (for example, a non-extractable <see cref="Pkcs11Rsa"/> or
+    /// <see cref="Pkcs11ECDsa"/> hardware signer) paired with <paramref name="certificate"/>'s public
+    /// thumbprints.</summary>
+    public static string Create(X509Certificate2 certificate, AsymmetricAlgorithm signingKey, string clientId, string audience, DateTimeOffset now)
+    {
         string alg;
         Func<byte[], byte[]> sign;
-        if (certificate.GetRSAPrivateKey() is { } rsa)
+        if (signingKey is RSA rsa)
         {
             alg = "RS256";
             sign = data => rsa.SignData(data, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
         }
-        else if (certificate.GetECDsaPrivateKey() is { } ec)
+        else if (signingKey is ECDsa ec)
         {
             int bits = ec.KeySize;
             (alg, var hash) = bits switch { <= 256 => ("ES256", HashAlgorithmName.SHA256), <= 384 => ("ES384", HashAlgorithmName.SHA384), _ => ("ES512", HashAlgorithmName.SHA512) };
             sign = data => ec.SignData(data, hash, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
         }
-        else throw new InvalidOperationException("The certificate has no RSA or EC private key this machine can sign with.");
+        else throw new NotSupportedException($"Unsupported signing key algorithm: {signingKey.GetType().Name}.");
 
         long iat = now.ToUnixTimeSeconds();
         byte[] headerBytes;

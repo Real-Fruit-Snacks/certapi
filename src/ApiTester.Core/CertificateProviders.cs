@@ -107,13 +107,22 @@ public sealed class Pkcs11CertificateProvider : ICertificateProvider
         string? path = ResolvedModulePath;
         if (string.IsNullOrWhiteSpace(path))
             return new(Id, DisplayName, Platform, false,
-                "No PKCS#11 module detected (set CERTAPI_PKCS11_MODULE to a local absolute path for YubiKey/OpenSC/SoftHSM2)");
+                "No PKCS#11 module detected (set CERTAPI_PKCS11_MODULE or pass --pkcs11-module <path> for YubiKey/OpenSC/SoftHSM2)");
 
         bool loadable = CanLoadNativeModule(path);
-        string detail = loadable
-            ? $"PKCS#11 module detected and verified (C_GetFunctionList exported): {path}; on Windows, PIV/smart-card certs are also served via windows-store KSP"
-            : $"PKCS#11 module found but could not be loaded: {path}";
-        return new(Id, DisplayName, Platform, loadable, detail, path);
+        if (!loadable)
+            return new(Id, DisplayName, Platform, false,
+                $"PKCS#11 module found but could not be loaded: {path}", path);
+
+        var slots = Pkcs11Signer.TryProbeSlots(path, out string? slotErr);
+        string slotSummary = slotErr is not null
+            ? $"slot probe note: {slotErr}"
+            : slots.Count == 0
+                ? "0 active token slots inserted"
+                : $"{slots.Count} token slot(s): " + string.Join(", ", slots.Select(s => $"slot {s.SlotId} '{s.TokenLabel}' ({s.Model})"));
+
+        string detail = $"PKCS#11 Cryptoki C_Sign ready ({path}) — {slotSummary}; direct signing via 'token --client-auth private_key_jwt' and 'pki' (Windows SChannel mTLS uses windows-store CNG KSP)";
+        return new(Id, DisplayName, Platform, true, detail, path);
     }
 
     public IReadOnlyList<CertificateInfo> ListCertificates(bool includeMachineStore = false) =>
@@ -334,12 +343,12 @@ public sealed class CertificateProviderRegistry
 {
     private readonly IReadOnlyList<ICertificateProvider> _providers;
 
-    public CertificateProviderRegistry(IEnumerable<ICertificateProvider>? providers = null)
+    public CertificateProviderRegistry(IEnumerable<ICertificateProvider>? providers = null, string? pkcs11ModulePath = null)
     {
         _providers = providers?.ToList() ?? new List<ICertificateProvider>
         {
             new WindowsStoreCertificateProvider(),
-            new Pkcs11CertificateProvider(),
+            new Pkcs11CertificateProvider(pkcs11ModulePath),
             new MacOsKeychainCertificateProvider(),
             new Tpm2CertificateProvider()
         };
