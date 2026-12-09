@@ -152,7 +152,7 @@ try {
         }
     }
     if (-not $SkipDesktop) {
-        $scoopObj["shortcuts"] = @(@("ApiTester.App.exe", "certapi"))
+        $scoopObj["shortcuts"] = @(, @("ApiTester.App.exe", "certapi"))
     }
     $scoopPath = Join-Path $absOut "certapi.json"
     $scoopJson = (($scoopObj | ConvertTo-Json -Depth 8) -replace "`r`n", "`n") + "`n"
