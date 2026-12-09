@@ -450,11 +450,17 @@ public sealed class ApiClient : IDisposable
                 TimeSpan remainingBudget = request.Timeout == Timeout.InfiniteTimeSpan
                     ? Timeout.InfiniteTimeSpan
                     : request.Timeout - Stopwatch.GetElapsedTime(hopSent);
-                byte[]? body = request.DiscardBody || (request.ResponseStreamSink is not null && (willRedirect || willRetryStatus))
-                    ? await DrainBodyAsync(response.Content, remainingBudget, cancellationToken)
-                    : !streamToSink && transport.MaxResponseBytes is null
-                        ? await ReadBodyAsync(response.Content, remainingBudget, cancellationToken)
-                        : null;
+                long drainedBytes = 0;
+                byte[]? body = null;
+                if (request.DiscardBody || (request.ResponseStreamSink is not null && (willRedirect || willRetryStatus)))
+                {
+                    drainedBytes = await DrainBodyAsync(response.Content, remainingBudget, cancellationToken);
+                    body = Array.Empty<byte>();
+                }
+                else if (!streamToSink && transport.MaxResponseBytes is null)
+                {
+                    body = await ReadBodyAsync(response.Content, remainingBudget, cancellationToken);
+                }
 
                 // Applied before the redirect decision below, so the next hop carries what this one
                 // just set.
@@ -540,6 +546,7 @@ public sealed class ApiClient : IDisposable
                 byte[] bytes;
                 if (request.DiscardBody)
                 {
+                    streamedBytes = drainedBytes;
                     bytes = Array.Empty<byte>();
                     stopwatch.Stop();
                 }
@@ -1197,16 +1204,19 @@ public sealed class ApiClient : IDisposable
         }
     }
 
-    private static async Task<byte[]> DrainBodyAsync(HttpContent content, TimeSpan remaining, CancellationToken ct)
+    private static async Task<long> DrainBodyAsync(HttpContent content, TimeSpan remaining, CancellationToken ct)
     {
         using var cts = remaining == Timeout.InfiniteTimeSpan ? null : CancellationTokenSource.CreateLinkedTokenSource(ct);
         if (cts is not null) cts.CancelAfter(remaining > TimeSpan.Zero ? remaining : TimeSpan.FromMilliseconds(1));
         var token = cts?.Token ?? ct;
         var buf = System.Buffers.ArrayPool<byte>.Shared.Rent(16 * 1024);
+        long total = 0;
         try
         {
             await using var stream = await content.ReadAsStreamAsync(token).ConfigureAwait(false);
-            while (await stream.ReadAsync(buf.AsMemory(), token).ConfigureAwait(false) > 0) { }
+            int read;
+            while ((read = await stream.ReadAsync(buf.AsMemory(), token).ConfigureAwait(false)) > 0)
+                total += read;
         }
         catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
         {
@@ -1217,7 +1227,7 @@ public sealed class ApiClient : IDisposable
             throw new HttpRequestException(HttpRequestError.ResponseEnded, "Error while draining response body.", ex);
         }
         finally { System.Buffers.ArrayPool<byte>.Shared.Return(buf); }
-        return Array.Empty<byte>();
+        return total;
     }
 
     private static async Task<byte[]> ReadBodyAsync(HttpContent content, TimeSpan remaining, CancellationToken ct)
@@ -1285,22 +1295,42 @@ public sealed class ApiClient : IDisposable
         $", more than the {Array.MaxLength / (1024 * 1024 * 1024.0):0.#} GB that can be held in memory.", null);
 
     /// <summary>Reads at most <paramref name="cap"/> bytes of a body and reports whether more was
-    /// there. The rest is never buffered: the connection is dropped instead of being drained.</summary>
+    /// there. When a small tail (&lt;= 64 KiB) remains, drains it so the pooled HTTP/1.1/mTLS
+    /// connection can be reused; larger tails are abandoned so huge streams are never buffered.</summary>
     private static async Task<(byte[] Bytes, bool Truncated)> ReadCappedAsync(
         HttpContent content, long cap, CancellationToken ct)
     {
+        const int MaxKeepAliveDrainBytes = 64 * 1024;
         await using var stream = await content.ReadAsStreamAsync(ct).ConfigureAwait(false);
         using var buffer = new MemoryStream();
-        var chunk = new byte[81920];
-        while (buffer.Length <= cap)
+        var chunk = System.Buffers.ArrayPool<byte>.Shared.Rent(16 * 1024);
+        try
         {
-            int toRead = (int)Math.Min(chunk.Length, cap + 1 - buffer.Length);
-            int read = await stream.ReadAsync(chunk.AsMemory(0, toRead), ct).ConfigureAwait(false);
-            if (read == 0) return (buffer.ToArray(), false);
-            buffer.Write(chunk, 0, read);
+            while (buffer.Length <= cap)
+            {
+                int toRead = (int)Math.Min(chunk.Length, cap + 1 - buffer.Length);
+                int read = await stream.ReadAsync(chunk.AsMemory(0, toRead), ct).ConfigureAwait(false);
+                if (read == 0) return (buffer.ToArray(), false);
+                buffer.Write(chunk, 0, read);
+            }
+
+            // Drain a small remaining tail (<= 64 KiB) so keep-alive pooling survives capped previews.
+            int drained = 0;
+            while (drained < MaxKeepAliveDrainBytes)
+            {
+                int toRead = Math.Min(chunk.Length, MaxKeepAliveDrainBytes - drained);
+                int read = await stream.ReadAsync(chunk.AsMemory(0, toRead), ct).ConfigureAwait(false);
+                if (read == 0) break;
+                drained += read;
+            }
+
+            var all = buffer.GetBuffer();
+            return (all.AsSpan(0, (int)cap).ToArray(), true);
         }
-        var all = buffer.GetBuffer();
-        return (all.AsSpan(0, (int)cap).ToArray(), true);
+        finally
+        {
+            System.Buffers.ArrayPool<byte>.Shared.Return(chunk);
+        }
     }
 
     private static string OriginKey(Uri uri) => uri.Host.Trim('[', ']').ToLowerInvariant() + ":" + uri.Port;

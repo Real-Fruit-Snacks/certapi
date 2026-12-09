@@ -161,6 +161,7 @@ public class DocsTests
         ["PkiCommand.cs"] = "pki", ["AuditCommand.cs"] = "audit", ["TuiCommand.cs"] = "tui",
         ["GuardCommand.cs"] = "guard", ["TwinCommand.cs"] = "twin",
         ["MitmCommand.cs"] = "mitm", ["MapCommand.cs"] = "map", ["TraceCommand.cs"] = "trace", ["UiCommand.cs"] = "ui",
+        ["BatchCommand.cs"] = "batch",
     };
 
     /// <summary>Every option literal the argument parser is asked for, per file.</summary>
