@@ -1,0 +1,480 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Net.Http;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Threading.Channels;
+
+namespace ApiTester.Core;
+
+public sealed class BatchFormatException : Exception
+{
+    public BatchFormatException(string message, Exception? inner = null) : base(message, inner) { }
+}
+
+internal sealed class BatchJsonLine
+{
+    public string? Id { get; set; }
+    public string? Method { get; set; }
+    public string? Url { get; set; }
+    public Dictionary<string, string>? Headers { get; set; }
+    public string? Body { get; set; }
+    public string? ContentType { get; set; }
+}
+
+public sealed record BatchItem(
+    int Index,
+    int LineNumber,
+    string? Id,
+    HttpMethod Method,
+    string Url,
+    IReadOnlyList<KeyValuePair<string, string>> Headers,
+    string? Body,
+    string? ContentType);
+
+public sealed class BatchResult
+{
+    public int Index { get; set; }
+    public string? Id { get; set; }
+    public string Method { get; set; } = "GET";
+    public string Url { get; set; } = "";
+    public int? StatusCode { get; set; }
+    public string? ReasonPhrase { get; set; }
+    public double ElapsedMs { get; set; }
+    public long BodyBytes { get; set; }
+    public bool BodyTruncated { get; set; }
+    public string? BodyPreview { get; set; }
+    public bool Ok { get; set; }
+    public string? Error { get; set; }
+}
+
+public sealed record BatchOptions(
+    int Concurrency = 16,
+    bool Ordered = false,
+    bool FailFast = false,
+    int MaxBodyBytes = 0,
+    bool IncludeSecrets = false,
+    TimeSpan? RequestTimeout = null,
+    IReadOnlyList<KeyValuePair<string, string>>? DefaultHeaders = null);
+
+public sealed record BatchSummary(
+    int Total,
+    int Succeeded,
+    int Failed,
+    TimeSpan Elapsed,
+    double RequestsPerSecond,
+    double MinMs,
+    double P50Ms,
+    double P90Ms,
+    double P99Ms,
+    double MaxMs);
+
+[JsonSerializable(typeof(BatchJsonLine))]
+[JsonSerializable(typeof(BatchResult))]
+[JsonSourceGenerationOptions(
+    PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
+    PropertyNameCaseInsensitive = true,
+    DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
+internal sealed partial class BatchJsonContext : JsonSerializerContext { }
+
+/// <summary>High-throughput single-process batch &amp; pipeline HTTP runner. Streams plain URL lines
+/// or NDJSON request objects through a bounded channel over one shared warm <see cref="ApiClient"/>
+/// (pooled HTTP/1.1 &amp; multiplexed HTTP/2 connections + single Windows certificate lookup),
+/// eliminating per-request process-launch overhead for scripted bursts.</summary>
+public static class BatchRunner
+{
+    public const int MaxConcurrency = 256;
+    public const int MaxAllowedBodyBytes = 4 * 1024 * 1024;
+
+    public static string SerializeResultLine(BatchResult result) =>
+        JsonSerializer.Serialize(result, BatchJsonContext.Default.BatchResult);
+
+    public static string FormatResultText(BatchResult result)
+    {
+        string prefix = result.Ok ? "[ok]" : "[x]";
+        string idPart = string.IsNullOrEmpty(result.Id) ? $"#{result.Index + 1}" : result.Id;
+        if (result.Error is not null)
+            return $"{prefix} {idPart} {result.Method} {result.Url} -> ERROR ({result.ElapsedMs:0.0} ms): {result.Error}";
+        return $"{prefix} {idPart} {result.Method} {result.Url} -> {result.StatusCode} {result.ReasonPhrase} ({result.ElapsedMs:0.0} ms, {result.BodyBytes} B)";
+    }
+
+    /// <summary>Parses a single non-empty, non-comment input line as either NDJSON
+    /// (<c>{"method":"POST","url":"..."}</c>) or plain text (<c>URL</c> / <c>METHOD URL</c>).</summary>
+    public static BatchItem ParseLine(string rawLine, int index, int lineNumber, IReadOnlyList<KeyValuePair<string, string>>? defaultHeaders = null)
+    {
+        string trimmed = rawLine.Trim();
+        string? id = null;
+        string methodRaw;
+        string url;
+        string? body = null;
+        string? contentType = null;
+        var itemHeaders = new List<KeyValuePair<string, string>>();
+
+        if (trimmed.StartsWith('{'))
+        {
+            BatchJsonLine? obj;
+            try
+            {
+                obj = JsonSerializer.Deserialize(trimmed, BatchJsonContext.Default.BatchJsonLine);
+            }
+            catch (JsonException ex)
+            {
+                throw new BatchFormatException($"Line {lineNumber}: invalid JSON: {ex.Message}", ex);
+            }
+            if (obj is null || string.IsNullOrWhiteSpace(obj.Url))
+                throw new BatchFormatException($"Line {lineNumber}: JSON object must include a non-empty \"url\" property.");
+
+            id = string.IsNullOrWhiteSpace(obj.Id) ? null : obj.Id.Trim();
+            methodRaw = string.IsNullOrWhiteSpace(obj.Method) ? "GET" : obj.Method.Trim().ToUpperInvariant();
+            url = obj.Url.Trim();
+            body = obj.Body;
+            contentType = string.IsNullOrWhiteSpace(obj.ContentType) ? null : obj.ContentType.Trim();
+
+            if (contentType is not null && HeaderValues.HasLineBreak(contentType))
+                throw new BatchFormatException($"Line {lineNumber}: contentType contains a line break or NUL character.");
+
+            if (obj.Headers is not null)
+            {
+                foreach (var kv in obj.Headers)
+                {
+                    string name = kv.Key.Trim();
+                    string val = kv.Value ?? "";
+                    if (!IsValidToken(name))
+                        throw new BatchFormatException($"Line {lineNumber}: invalid header name '{kv.Key}'.");
+                    if (HeaderValues.HasLineBreak(val))
+                        throw new BatchFormatException($"Line {lineNumber}: header '{name}' contains a line break or NUL character.");
+                    if (name.Equals("Content-Type", StringComparison.OrdinalIgnoreCase))
+                        contentType ??= val;
+                    else
+                        itemHeaders.Add(new KeyValuePair<string, string>(name, val));
+                }
+            }
+        }
+        else
+        {
+            if (trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            {
+                methodRaw = "GET";
+                url = trimmed;
+            }
+            else
+            {
+                int sp = trimmed.IndexOfAny(new[] { ' ', '\t' });
+                if (sp <= 0)
+                    throw new BatchFormatException($"Line {lineNumber}: expected 'http(s)://...' or 'METHOD http(s)://...', got '{Truncate(trimmed, 80)}'.");
+                methodRaw = trimmed[..sp].Trim().ToUpperInvariant();
+                url = trimmed[(sp + 1)..].Trim();
+            }
+        }
+
+        if (!IsValidToken(methodRaw))
+            throw new BatchFormatException($"Line {lineNumber}: invalid HTTP method '{methodRaw}'.");
+
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var parsedUri) ||
+            parsedUri.Scheme is not ("http" or "https"))
+            throw new BatchFormatException($"Line {lineNumber}: only absolute http:// and https:// URLs are supported, got '{Truncate(url, 80)}'.");
+
+        // Merge standing default headers (item-level headers take precedence).
+        if (defaultHeaders is { Count: > 0 })
+        {
+            var merged = new List<KeyValuePair<string, string>>(defaultHeaders.Count + itemHeaders.Count);
+            var overridden = new HashSet<string>(itemHeaders.Select(h => h.Key), StringComparer.OrdinalIgnoreCase);
+            foreach (var dh in defaultHeaders)
+            {
+                if (!overridden.Contains(dh.Key))
+                    merged.Add(dh);
+            }
+            merged.AddRange(itemHeaders);
+            itemHeaders = merged;
+        }
+
+        return new BatchItem(
+            Index: index,
+            LineNumber: lineNumber,
+            Id: id,
+            Method: ParseMethod(methodRaw),
+            Url: url,
+            Headers: itemHeaders,
+            Body: body,
+            ContentType: contentType ?? (string.IsNullOrEmpty(body) ? null : "application/json"));
+    }
+
+    public static async Task<BatchSummary> RunAsync(
+        TextReader input,
+        ApiClient client,
+        X509Certificate2? clientCertificate,
+        TransportOptions transport,
+        BatchOptions options,
+        Action<BatchResult> onResult,
+        Func<string, Func<X509Certificate2?, bool>?>? trustForHost = null,
+        CancellationToken ct = default)
+    {
+        int concurrency = Math.Clamp(options.Concurrency, 1, MaxConcurrency);
+        int maxBody = Math.Clamp(options.MaxBodyBytes, 0, MaxAllowedBodyBytes);
+        TimeSpan timeout = options.RequestTimeout ?? TimeSpan.FromSeconds(100);
+        int reorderLimit = Math.Max(concurrency * 4, 1024);
+
+        var effectiveTransport = maxBody > 0
+            ? transport with { MaxResponseBytes = maxBody }
+            : transport;
+
+        var channel = Channel.CreateBounded<BatchItem>(new BoundedChannelOptions(Math.Clamp(concurrency * 2, 16, 512))
+        {
+            SingleWriter = true,
+            SingleReader = false,
+            FullMode = BoundedChannelFullMode.Wait
+        });
+
+        using var runCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var runToken = runCts.Token;
+
+        // Bounded reorder window when --ordered is active so workers stall instead of growing RAM unboundedly.
+        using var reorderSlots = options.Ordered ? new SemaphoreSlim(reorderLimit, reorderLimit) : null;
+        var reorderBuffer = options.Ordered ? new Dictionary<int, BatchResult>() : null;
+        int nextEmitIndex = 0;
+
+        var emitLock = new object();
+        var histLock = new object();
+        var histogram = new HdrHistogram();
+        int total = 0;
+        int succeeded = 0;
+        int failed = 0;
+        Exception? producerError = null;
+
+        var totalSw = Stopwatch.StartNew();
+
+        void EmitResult(BatchResult result)
+        {
+            if (result.Ok) Interlocked.Increment(ref succeeded);
+            else Interlocked.Increment(ref failed);
+
+            lock (histLock) histogram.RecordMs(result.ElapsedMs);
+
+            if (options.Ordered)
+            {
+                lock (emitLock)
+                {
+                    reorderBuffer![result.Index] = result;
+                    while (reorderBuffer.Remove(nextEmitIndex, out var ready))
+                    {
+                        onResult(ready);
+                        nextEmitIndex++;
+                        reorderSlots!.Release();
+                    }
+                }
+            }
+            else
+            {
+                lock (emitLock) onResult(result);
+            }
+
+            if (options.FailFast && !result.Ok)
+            {
+                try { runCts.Cancel(); } catch (ObjectDisposedException) { }
+            }
+        }
+
+        var producer = Task.Run(async () =>
+        {
+            int lineNo = 0;
+            int idx = 0;
+            try
+            {
+                while (!runToken.IsCancellationRequested)
+                {
+                    string? line = await input.ReadLineAsync(runToken).ConfigureAwait(false);
+                    if (line is null) break;
+                    lineNo++;
+                    string trimmed = line.Trim();
+                    if (trimmed.Length == 0 || trimmed.StartsWith('#')) continue;
+
+                    var item = ParseLine(trimmed, idx, lineNo, options.DefaultHeaders);
+                    if (reorderSlots is not null)
+                        await reorderSlots.WaitAsync(runToken).ConfigureAwait(false);
+                    await channel.Writer.WriteAsync(item, runToken).ConfigureAwait(false);
+                    idx++;
+                }
+            }
+            catch (OperationCanceledException) { /* fail-fast or user cancel */ }
+            catch (Exception ex)
+            {
+                producerError = ex;
+                try { runCts.Cancel(); } catch (ObjectDisposedException) { }
+            }
+            finally
+            {
+                Interlocked.Exchange(ref total, idx);
+                channel.Writer.TryComplete();
+            }
+        }, CancellationToken.None);
+
+        var workers = new Task[concurrency];
+        for (int w = 0; w < concurrency; w++)
+        {
+            workers[w] = Task.Run(async () =>
+            {
+                var reader = channel.Reader;
+                try
+                {
+                    while (await reader.WaitToReadAsync(runToken).ConfigureAwait(false))
+                    {
+                        while (reader.TryRead(out var item))
+                        {
+                            if (runToken.IsCancellationRequested) return;
+                            var result = await ExecuteOneAsync(
+                                item, client, clientCertificate, effectiveTransport, timeout,
+                                maxBody, options.IncludeSecrets, trustForHost, runToken).ConfigureAwait(false);
+                            if (result is not null)
+                                EmitResult(result);
+                        }
+                    }
+                }
+                catch (OperationCanceledException) { /* fail-fast or user cancel */ }
+            }, CancellationToken.None);
+        }
+
+        await producer.ConfigureAwait(false);
+        await Task.WhenAll(workers).ConfigureAwait(false);
+        totalSw.Stop();
+
+        // If --fail-fast or cancellation stopped mid-stream with --ordered, flush any buffered completed results in order.
+        if (options.Ordered && reorderBuffer is { Count: > 0 })
+        {
+            lock (emitLock)
+            {
+                foreach (var key in reorderBuffer.Keys.OrderBy(k => k))
+                    onResult(reorderBuffer[key]);
+                reorderBuffer.Clear();
+            }
+        }
+
+        if (producerError is not null)
+            throw producerError;
+
+        ct.ThrowIfCancellationRequested();
+
+        int completed = succeeded + failed;
+        double rps = totalSw.Elapsed.TotalSeconds > 0 ? completed / totalSw.Elapsed.TotalSeconds : 0;
+        return new BatchSummary(
+            Total: completed,
+            Succeeded: succeeded,
+            Failed: failed,
+            Elapsed: totalSw.Elapsed,
+            RequestsPerSecond: rps,
+            MinMs: histogram.TotalCount > 0 ? histogram.MinMs : 0,
+            P50Ms: histogram.TotalCount > 0 ? histogram.PercentileMs(50) : 0,
+            P90Ms: histogram.TotalCount > 0 ? histogram.PercentileMs(90) : 0,
+            P99Ms: histogram.TotalCount > 0 ? histogram.PercentileMs(99) : 0,
+            MaxMs: histogram.TotalCount > 0 ? histogram.MaxMs : 0);
+    }
+
+    private static async Task<BatchResult?> ExecuteOneAsync(
+        BatchItem item,
+        ApiClient client,
+        X509Certificate2? cert,
+        TransportOptions transport,
+        TimeSpan timeout,
+        int maxBody,
+        bool includeSecrets,
+        Func<string, Func<X509Certificate2?, bool>?>? trustForHost,
+        CancellationToken ct)
+    {
+        var req = new ApiRequest
+        {
+            Method = item.Method,
+            Url = item.Url,
+            Headers = item.Headers,
+            Body = item.Body,
+            ContentType = item.ContentType,
+            Timeout = timeout,
+            DiscardBody = maxBody == 0
+        };
+
+        Func<X509Certificate2?, bool>? trust = null;
+        if (trustForHost is not null && Uri.TryCreate(item.Url, UriKind.Absolute, out var u))
+            trust = trustForHost(u.Host);
+
+        string displayUrl = includeSecrets ? item.Url : MarkdownSecrets.RedactUrl(item.Url);
+        long started = Stopwatch.GetTimestamp();
+        try
+        {
+            var resp = await client.SendAsync(req, cert, transport, trust, cookies: null, wireLog: null, ct).ConfigureAwait(false);
+            if (ct.IsCancellationRequested && resp.Error is { Kind: ApiErrorKind.None })
+                return null;
+
+            double ms = resp.Elapsed > TimeSpan.Zero
+                ? resp.Elapsed.TotalMilliseconds
+                : Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+            bool ok = resp.Error is null && resp.StatusCode is >= 200 and < 400;
+
+            string? preview = null;
+            if (maxBody > 0 && resp.Body.Length > 0)
+            {
+                int take = Math.Min(resp.Body.Length, maxBody);
+                preview = Encoding.UTF8.GetString(resp.Body, 0, take);
+            }
+
+            return new BatchResult
+            {
+                Index = item.Index,
+                Id = item.Id,
+                Method = item.Method.Method,
+                Url = displayUrl,
+                StatusCode = resp.StatusCode,
+                ReasonPhrase = resp.ReasonPhrase,
+                ElapsedMs = Math.Round(ms, 3),
+                BodyBytes = resp.BodyLength,
+                BodyTruncated = resp.BodyTruncated,
+                BodyPreview = preview,
+                Ok = ok,
+                Error = resp.Error?.Message
+            };
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return null;
+        }
+        catch (Exception ex)
+        {
+            return new BatchResult
+            {
+                Index = item.Index,
+                Id = item.Id,
+                Method = item.Method.Method,
+                Url = displayUrl,
+                ElapsedMs = Math.Round(Stopwatch.GetElapsedTime(started).TotalMilliseconds, 3),
+                Ok = false,
+                Error = ex.Message
+            };
+        }
+    }
+
+    private static bool IsValidToken(string s)
+    {
+        if (string.IsNullOrEmpty(s)) return false;
+        foreach (char c in s)
+        {
+            if (c is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9') continue;
+            if ("!#$%&'*+-.^_`|~".IndexOf(c) >= 0) continue;
+            return false;
+        }
+        return true;
+    }
+
+    private static HttpMethod ParseMethod(string m) => m switch
+    {
+        "GET" => HttpMethod.Get,
+        "POST" => HttpMethod.Post,
+        "PUT" => HttpMethod.Put,
+        "PATCH" => HttpMethod.Patch,
+        "DELETE" => HttpMethod.Delete,
+        "HEAD" => HttpMethod.Head,
+        "OPTIONS" => HttpMethod.Options,
+        _ => new HttpMethod(m)
+    };
+
+    private static string Truncate(string s, int max) => s.Length <= max ? s : s[..max] + "...";
+}

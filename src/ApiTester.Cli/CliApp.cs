@@ -146,6 +146,7 @@ public static class CliApp
 
         Commands:
           send <url>        Send a one-off request (client cert from the Windows store)
+          batch [file|-]    Stream many URLs or NDJSON requests over one warm mTLS pool
           curl <args…>      Run a pasted curl command with curl's meaning, through send
           call <spec> <op>  Call an OpenAPI operation by operationId, checked against the spec
           token             Fetch an OAuth 2.0 access token (and optionally save it)
@@ -274,12 +275,15 @@ public static class CliApp
                 // files the operator never chose (a cloned repository), and a profile there could
                 // turn off certificate checks or add a proxy for an agent's traffic.
                 services.Profile = ResolveProfile(g.Config, g.Profile, g.NoConfig, services, log, walkUp: cmd != "mcp");
-                // mcp reads stdin line by line; fuzz with "-w -" reads it to the end.
-                SecondCtrlCQuits = cmd == "mcp" || (cmd == "fuzz" && g.Remaining.Contains("-"));
+                // mcp reads stdin line by line; fuzz with "-w -" and batch without a file (or "-") read stdin.
+                SecondCtrlCQuits = cmd == "mcp"
+                    || (cmd == "fuzz" && g.Remaining.Contains("-"))
+                    || (cmd == "batch" && (g.Remaining.Contains("-") || !g.Remaining.Any(a => !a.StartsWith('-'))));
                 return cmd switch
                 {
                     "mcp"  => Commands.McpCommand.Run(new Args(g.Remaining, cmd), input, stdout, err, services),
                     "fuzz" => Commands.FuzzCommand.Run(new Args(g.Remaining, cmd), input, stdout, err, services),
+                    "batch" => Commands.BatchCommand.Run(new Args(g.Remaining, cmd), input, stdout, err, services),
                     "ws"   => Commands.WsCommand.Run(new Args(g.Remaining, cmd), input, stdout, err, services),
                     "sse"  => Commands.SseCommand.Run(new Args(g.Remaining, cmd), stdout, err, services),
                     "grpc" => Commands.GrpcCommand.Run(new Args(g.Remaining, cmd), input, stdout, err, services),
@@ -309,7 +313,7 @@ public static class CliApp
 
     private static readonly HashSet<string> MultiCallSubcommands = new(StringComparer.OrdinalIgnoreCase)
     {
-        "daemon", "serve", "mitm", "pki", "tui", "guard", "twin", "audit", "map", "bench", "mock", "grpc", "trace", "ui",
+        "daemon", "serve", "mitm", "pki", "tui", "guard", "twin", "audit", "map", "bench", "mock", "grpc", "trace", "ui", "batch",
     };
 
     private static readonly HashSet<string> GlobalLeadingFlagsWithValue = new(StringComparer.OrdinalIgnoreCase)
@@ -377,6 +381,7 @@ public static class CliApp
     private static bool IsStreamingCommand(string arg) =>
         arg.Equals("mcp", StringComparison.OrdinalIgnoreCase) ||
         arg.Equals("fuzz", StringComparison.OrdinalIgnoreCase) ||
+        arg.Equals("batch", StringComparison.OrdinalIgnoreCase) ||
         arg.Equals("ws", StringComparison.OrdinalIgnoreCase) ||
         arg.Equals("sse", StringComparison.OrdinalIgnoreCase) ||
         arg.Equals("grpc", StringComparison.OrdinalIgnoreCase) ||
@@ -446,6 +451,7 @@ public static class CliApp
                 "run" => Commands.RunCommand.Run(new Args(rest, command), stdout, err, services),
                 "token" => Commands.TokenCommand.Run(new Args(rest, command), stdout, err, services),
                 "fuzz" => Commands.FuzzCommand.Run(new Args(rest, command), TextReader.Null, stdout, err, services),
+                "batch" => Commands.BatchCommand.Run(new Args(rest, command), TextReader.Null, stdout, err, services),
                 "bench" => Commands.BenchCommand.Run(new Args(rest, command), stdout, err, services),
                 "selftest" => Commands.SelfTestCommand.Run(new Args(rest, command), stdout, err),
                 "mock" => Commands.MockCommand.Run(new Args(rest, command), stdout, err, services),
@@ -603,6 +609,7 @@ public static class CliApp
         "run" => Commands.RunCommand.Help,
         "token" => Commands.TokenCommand.Help,
         "fuzz" => Commands.FuzzCommand.Help,
+        "batch" => Commands.BatchCommand.Help,
         "bench" => Commands.BenchCommand.Help,
         "sse" => Commands.SseCommand.Help,
         "ws" => Commands.WsCommand.Help,

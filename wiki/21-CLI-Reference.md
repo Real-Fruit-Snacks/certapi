@@ -27,6 +27,7 @@ other.
 | Command | Purpose |
 |---|---|
 | [`send <url>`](#send) | Send a one-off request |
+| [`batch [file\|-]`](#batch) | Stream many URLs or NDJSON requests over one warm mTLS pool |
 | [`curl <args…>`](#curl) | Run a pasted curl command with curl's meaning, through `send` |
 | [`call <spec> <operation>`](#call) | Call an OpenAPI operation by its operationId, checked against the spec |
 | [`token`](#token) | Fetch an OAuth 2.0 access token (and optionally save it) |
@@ -2250,3 +2251,29 @@ Launches the embedded Cyclorama Dawn v2.3.2 local web workbench on `127.0.0.1` w
 | `--workspace <file>` | live state | Workspace `state.json` file to read and save history to |
 | `--no-browser` | off | Do not open a browser; print the authenticated launch URL and wait |
 | `--webview` | off | Open in a chromeless Edge/Chrome app-mode window instead of a browser tab |
+
+---
+
+## batch
+
+```
+certapi batch [file|-] [options]
+```
+
+Streams a list of plain URLs, `METHOD URL` lines, or NDJSON request objects through one warm process with shared pooled HTTP/1.1 & multiplexed HTTP/2 connections and a single Windows certificate lookup, eliminating per-request process-launch overhead for scripted bursts.
+
+Accepts the [certificate](#certificate-options), [transport](#transport-options), and [global](#global-options) option blocks.
+
+| Option | Default | What it does |
+|---|---|---|
+| `-c`, `--concurrency <n>` | `16` | Parallel workers (`1`..`256`) |
+| `-H`, `--header "k: v"` | none | Default header added to every request (repeatable; item headers win) |
+| `--bearer <token>` | none | Default `Authorization: Bearer` header for every request |
+| `--json`, `--ndjson` | off | Emit one NDJSON result object per completed request |
+| `--ordered` | off | Emit results in input line order using a bounded reorder window |
+| `--fail-fast` | off | Stop scheduling new requests after the first error or non-2xx/3xx status |
+| `--max-body <bytes>` | `0` | Capture up to N response body bytes into `bodyPreview` (`0` drains with zero allocation; max `4194304`) |
+| `--stats` | off | Print summary totals, RPS, and p50/p90/p99 latency to stderr |
+| `--include-secrets` | off | Keep query-string secrets and credentials in emitted URLs instead of redacting |
+| `--timeout <seconds>` | `100` | Per-request timeout |
+| `--workspace <file>` | live state | Read pinned server certificates from a workspace file |
