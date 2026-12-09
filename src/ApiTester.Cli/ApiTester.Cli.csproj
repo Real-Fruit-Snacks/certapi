@@ -23,7 +23,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>certapi</AssemblyName>
     <RootNamespace>ApiTester.Cli</RootNamespace>
-    <Version>2.1.0</Version>
+    <Version>2.1.1</Version>
     <Product>certapi</Product>
     <Description>mTLS API client for the Windows certificate store</Description>
     <Authors>RFS</Authors>

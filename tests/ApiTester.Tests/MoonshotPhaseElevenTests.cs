@@ -16,6 +16,7 @@ public class MoonshotPhaseElevenTests
     {
         UserConfigPath = null,
         FileExists = _ => false,
+        Environment = _ => null,
         LiveStatePath = Path.Combine(Path.GetTempPath(), $"certapi-p11-missing-{Guid.NewGuid():N}.json")
     };
 
@@ -119,7 +120,7 @@ public class MoonshotPhaseElevenTests
     [InlineData("--pipeline", "4", "--rate", "10")]
     [InlineData("--pipeline", "4", "--bench-retries")]
     [InlineData("--pipeline", "4", "-X", "POST")]
-    [InlineData("--pipeline", "4", "--proxy", "http://127.0.0.1:9")]
+    [InlineData("--pipeline", "4", "--proxy", "http://127.0.0.1:9", "--no-env-proxy")]
     [InlineData("--pipeline", "1", "--http2")]
     [InlineData("--pipeline", "4", "-H", "Connection: close")]
     [InlineData("--pipeline", "4", "-X", "GET", "-d", "body")]

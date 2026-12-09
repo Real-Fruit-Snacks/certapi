@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.1.1] - 2026-12-09
+
+### Fixed
+- Isolated `MoonshotPhaseElevenTests` from ambient `HTTP_PROXY`/`NO_PROXY` environment variables so the offline dev-kit test suite passes cleanly when `127.0.0.1` is listed in `NO_PROXY`.
+
 ## [2.1.0] - 2026-12-09
 
 ### Added
@@ -3790,7 +3795,8 @@ Initial release.
 - Save any response (including binary) to a file.
 - Self-contained single-file executable — no installer, no admin rights, no runtime dependency.
 
-[Unreleased]: https://github.com/Real-Fruit-Snacks/certapi/compare/v2.1.0...HEAD
+[Unreleased]: https://github.com/Real-Fruit-Snacks/certapi/compare/v2.1.1...HEAD
+[2.1.1]: https://github.com/Real-Fruit-Snacks/certapi/compare/v2.1.0...v2.1.1
 [2.1.0]: https://github.com/Real-Fruit-Snacks/certapi/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/Real-Fruit-Snacks/certapi/compare/v1.104.0...v2.0.0
 [1.104.0]: https://github.com/Real-Fruit-Snacks/certapi/compare/v1.103.1...v1.104.0
