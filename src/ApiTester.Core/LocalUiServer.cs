@@ -374,6 +374,7 @@ public sealed class LocalUiServer : IAsyncDisposable
                 }
             });
             _activeConnections[connTask] = 0;
+            if (connTask.IsCompleted) _activeConnections.TryRemove(connTask, out _);
         }
     }
 

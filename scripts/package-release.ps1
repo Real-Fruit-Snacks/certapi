@@ -18,7 +18,7 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 if ([string]::IsNullOrWhiteSpace($Version)) {
     $cliProj = [System.IO.File]::ReadAllText((Join-Path $repoRoot "src\ApiTester.Cli\ApiTester.Cli.csproj"))
     $verMatch = [regex]::Match($cliProj, "<Version>([^<]+)</Version>")
-    $Version = if ($verMatch.Success) { $verMatch.Groups[1].Value.Trim() } else { "1.104.0" }
+    $Version = if ($verMatch.Success) { $verMatch.Groups[1].Value.Trim() } else { "2.0.0" }
 }
 Push-Location $repoRoot
 try {
@@ -31,8 +31,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Native AOT publish failed." }
 
     # Emit tiny zero-bloat .cmd shims beside certapi.exe & msquic.dll (ZIP-safe: Compress-Archive
-    # would otherwise dereference NTFS hardlinks and duplicate the binary 12x).
-    $aliases = @("daemon", "serve", "mitm", "pki", "tui", "guard", "twin", "audit", "map", "bench", "mock", "grpc")
+    # would otherwise dereference NTFS hardlinks and duplicate the binary 14x).
+    $aliases = @("daemon", "serve", "mitm", "pki", "tui", "guard", "twin", "audit", "map", "bench", "mock", "grpc", "trace", "ui")
     foreach ($cmd in $aliases) {
         $shimPath = Join-Path $aotDir "certapi-$cmd.cmd"
         $shimContent = "@echo off`r`n`"%~dp0certapi.exe`" $cmd %*`r`n"
@@ -87,7 +87,7 @@ try {
     $binList = @("certapi.exe") + ($aliases | ForEach-Object { "certapi-$_.cmd" })
     $scoopObj = [ordered]@{
         version     = $Version
-        description = "Native AOT Windows mTLS API tester, gateway, local PKI lab, security auditor, MITM proxy, and portal mapper"
+        description = "Native AOT Windows mTLS API tester, embedded web UI, gateway, local PKI lab, ETW TLS tracer, security auditor, MITM proxy, and portal mapper"
         homepage    = "https://github.com/Real-Fruit-Snacks/certapi"
         license     = "MIT"
         architecture = [ordered]@{

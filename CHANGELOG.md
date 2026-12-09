@@ -6,6 +6,31 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-09
+
+### Added
+- **Built-in `.proto` Compiler & Schemaless Protobuf Wire Decoder**:
+  - Zero-dependency pure-C# `.proto` lexer, parser, and `FileDescriptorSet` compiler supporting `proto2`/`proto3`, `import` + `-I`/`--proto-path`, nested messages, enums, maps, `oneof`, well-known types, and `service`/`rpc` streaming definitions (`certapi grpc --proto <file.proto> --proto-path <dir>` — no external `protoc` binary required).
+  - Schemaless protobuf / `application/grpc-web` / `application/grpc-web-text` binary wire decoder (`ProtobufWireDecoder`) integrated into response formatting (`FormattedResponse`) and `certapi send --pretty`.
+- **Passive JA3/JA4/JA4S TLS Fingerprinting & Active Post-Quantum `X25519MLKEM768` Probes**:
+  - Passive TLS record-layer observer (`TlsWireFingerprint`) capturing ClientHello/ServerHello bytes to compute MD5 JA3, FoxIO JA4, and JA4S fingerprints plus GREASE/ALPN/SNI details, wired into `certapi tls --ja4` and `certapi doctor --ja4`.
+  - Active hybrid Post-Quantum TLS 1.3 ClientHello probe offering `X25519MLKEM768` (`0x11ec`) and `X25519` (`0x001d`) to detect server PQ key-exchange negotiation (`--ja4`, `certapi audit --probe-pq` with SARIF 2.1.0 finding `CERTAPI-TLS-PQ-001`).
+- **Multiplexed HTTP/2 Raw Bench, Async Canary Traffic Shadowing & Native QUIC/HTTP/3 Probes**:
+  - Zero-allocation multiplexed HTTP/2 raw socket worker (`RawHttp2BenchWorker`) with per-connection `H2Connection` state, RFC 9113 §6.9 bidirectional connection/stream flow-control windows, and `GOAWAY` rollover, wired into `certapi bench --streams <n>`.
+  - Asynchronous non-blocking canary traffic shadowing (`TrafficShadowEngine`) with bounded channel drop accounting, SSRF authority guards, and `MarkdownSecrets`-redacted JSONL diffs + HAR 1.2 exports, wired into `certapi serve --shadow <url>` and `certapi twin --shadow <url>`.
+  - Native QUIC/HTTP/3 TLS handshake inspection (`--http3`) in `certapi tls` and `certapi doctor` with full `ChainPems`, revocation checking, and clock-skew diagnostics.
+- **Direct PKCS#11 Cryptoki `C_Sign` & Zero-Proxy Windows ETW Kernel TLS Tracer**:
+  - Direct PKCS#11 v2.40/v3.0 dynamic P/Invoke signer (`Pkcs11Signer`) supporting Windows x64 `Pack=1` 32-bit `CK_ULONG` and Unix LP64 `nuint` ABIs, non-extractable RSA & ECDSA (P-256/P-384/P-521) signing, `CKF_PROTECTED_AUTH_PATH`, and PIN zeroization, wired into `certapi token --pkcs11-module` (`private_key_jwt`), `certapi pki` (leaf, CRL, and `POST`/`GET /ocsp` signing), and `certapi certs --providers --pkcs11-module`.
+  - Zero-proxy Windows ETW TLS tracer (`certapi trace`) subscribing to kernel `Schannel`, `Microsoft-Windows-Schannel-Events`, `.NET System.Net.Security`, and optional `Microsoft-Windows-CAPI2` via `advapi32.dll`/`tdh.dll` (with `lsass.exe` `CallerProcessId` attribution and offline `--replay-events <file.jsonl>` replay).
+- **Embedded Cyclorama Dawn Local Web Workbench (`certapi ui`)**:
+  - Loopback-only (`127.0.0.1`) embedded web workbench bundled directly into the `19.6 MiB` Native AOT `certapi.exe` (zero external CDN calls, self-hosted Cyclorama Dawn v2.3.2 fonts/CSS/SVG sprite, dark LX 263 default + light LX 512 toggle, `--webview` chromeless Edge/Chrome app mode).
+  - Hardened against DNS rebinding and cross-site attacks via strict `Host`/`Origin`/`Sec-Fetch-Site` validation, `OPTIONS` 403 with zero CORS/PNA headers, strict external-JS CSP, one-time bootstrap token → port-scoped `HttpOnly; SameSite=Strict` cookie + `X-Certapi-Token` CSRF binding, and cross-process named-mutex `AppState` locking (`RunWithStateLock` + `FileShare.Delete` shared reads).
+
+### Changed
+- Added `certapi-trace.cmd` and `certapi-ui.cmd` multi-call shims (14 total `.cmd` shims) to `scripts/package-release.ps1` and `CliApp.ResolveMultiCallArgs`.
+- Rewrote `docs/index.html` and `README.md` store copy in plain English ("your Windows Personal certificate store (Current User or Local Machine)") and updated `docs/USAGE.md`, `wiki/21-CLI-Reference.md`, and in-app `HelpWindow` for all 40 commands.
+- Hardened `AppState.WriteCloneTo` and `AppState.LoadFrom`/`PeekFrom` with cross-process named-mutex synchronization (`Local\CertApiTester.StateLock.<hash>`) and `FileShare.Read | FileShare.Delete` shared opens so `certapi`, `certapi ui`, and `ApiTester.App.exe` safely share `state.json`.
+
 ## [1.104.0] - 2026-12-08
 
 ### Added
@@ -3739,7 +3764,8 @@ Initial release.
 - Save any response (including binary) to a file.
 - Self-contained single-file executable — no installer, no admin rights, no runtime dependency.
 
-[Unreleased]: https://github.com/Real-Fruit-Snacks/certapi/compare/v1.104.0...HEAD
+[Unreleased]: https://github.com/Real-Fruit-Snacks/certapi/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/Real-Fruit-Snacks/certapi/compare/v1.104.0...v2.0.0
 [1.104.0]: https://github.com/Real-Fruit-Snacks/certapi/compare/v1.103.1...v1.104.0
 [1.103.1]: https://github.com/Real-Fruit-Snacks/certapi/compare/v1.103.0...v1.103.1
 [1.103.0]: https://github.com/Real-Fruit-Snacks/certapi/compare/v1.102.0...v1.103.0
