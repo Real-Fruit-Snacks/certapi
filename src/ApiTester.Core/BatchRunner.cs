@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Net.Http;
+using System.Runtime.ExceptionServices;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
@@ -12,6 +13,11 @@ namespace ApiTester.Core;
 public sealed class BatchFormatException : Exception
 {
     public BatchFormatException(string message, Exception? inner = null) : base(message, inner) { }
+}
+
+public sealed class BatchInputException : Exception
+{
+    public BatchInputException(string message, Exception? inner = null) : base(message, inner) { }
 }
 
 internal sealed class BatchJsonLine
@@ -94,10 +100,13 @@ public static class BatchRunner
     public static string FormatResultText(BatchResult result)
     {
         string prefix = result.Ok ? "[ok]" : "[x]";
-        string idPart = string.IsNullOrEmpty(result.Id) ? $"#{result.Index + 1}" : result.Id;
+        string idPart = string.IsNullOrEmpty(result.Id) ? $"#{result.Index + 1}" : SanitizeSingleLine(result.Id);
         if (result.Error is not null)
-            return $"{prefix} {idPart} {result.Method} {result.Url} -> ERROR ({result.ElapsedMs:0.0} ms): {result.Error}";
-        return $"{prefix} {idPart} {result.Method} {result.Url} -> {result.StatusCode} {result.ReasonPhrase} ({result.ElapsedMs:0.0} ms, {result.BodyBytes} B)";
+            return string.Create(CultureInfo.InvariantCulture,
+                $"{prefix} {idPart} {result.Method} {result.Url} -> ERROR ({result.ElapsedMs:0.0} ms): {SanitizeSingleLine(result.Error)}");
+        string reason = SanitizeSingleLine(result.ReasonPhrase ?? "");
+        return string.Create(CultureInfo.InvariantCulture,
+            $"{prefix} {idPart} {result.Method} {result.Url} -> {result.StatusCode} {reason} ({result.ElapsedMs:0.0} ms, {result.BodyBytes} B)");
     }
 
     /// <summary>Parses a single non-empty, non-comment input line as either NDJSON
@@ -127,8 +136,12 @@ public static class BatchRunner
                 throw new BatchFormatException($"Line {lineNumber}: JSON object must include a non-empty \"url\" property.");
 
             id = string.IsNullOrWhiteSpace(obj.Id) ? null : obj.Id.Trim();
+            if (id is not null && HeaderValues.HasLineBreak(id))
+                throw new BatchFormatException($"Line {lineNumber}: id contains a line break or NUL character.");
             methodRaw = string.IsNullOrWhiteSpace(obj.Method) ? "GET" : obj.Method.Trim().ToUpperInvariant();
             url = obj.Url.Trim();
+            if (HeaderValues.HasLineBreak(url))
+                throw new BatchFormatException($"Line {lineNumber}: url contains a line break or NUL character.");
             body = obj.Body;
             contentType = string.IsNullOrWhiteSpace(obj.ContentType) ? null : obj.ContentType.Trim();
 
@@ -164,7 +177,7 @@ public static class BatchRunner
             {
                 int sp = trimmed.IndexOfAny(new[] { ' ', '\t' });
                 if (sp <= 0)
-                    throw new BatchFormatException($"Line {lineNumber}: expected 'http(s)://...' or 'METHOD http(s)://...', got '{Truncate(trimmed, 80)}'.");
+                    throw new BatchFormatException($"Line {lineNumber}: expected 'http(s)://...' or 'METHOD http(s)://...', got '{Truncate(MarkdownSecrets.RedactUrl(trimmed), 80)}'.");
                 methodRaw = trimmed[..sp].Trim().ToUpperInvariant();
                 url = trimmed[(sp + 1)..].Trim();
             }
@@ -173,19 +186,26 @@ public static class BatchRunner
         if (!IsValidToken(methodRaw))
             throw new BatchFormatException($"Line {lineNumber}: invalid HTTP method '{methodRaw}'.");
 
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var parsedUri) ||
+        if (url.IndexOfAny(new[] { ' ', '\t', '\r', '\n', '\0' }) >= 0 ||
+            !Uri.TryCreate(url, UriKind.Absolute, out var parsedUri) ||
             parsedUri.Scheme is not ("http" or "https"))
-            throw new BatchFormatException($"Line {lineNumber}: only absolute http:// and https:// URLs are supported, got '{Truncate(url, 80)}'.");
+            throw new BatchFormatException($"Line {lineNumber}: only absolute http:// and https:// URLs are supported, got '{Truncate(MarkdownSecrets.RedactUrl(url), 80)}'.");
 
-        // Merge standing default headers (item-level headers take precedence).
+        // Merge standing default headers (item-level headers & contentType take precedence).
         if (defaultHeaders is { Count: > 0 })
         {
             var merged = new List<KeyValuePair<string, string>>(defaultHeaders.Count + itemHeaders.Count);
             var overridden = new HashSet<string>(itemHeaders.Select(h => h.Key), StringComparer.OrdinalIgnoreCase);
+            if (contentType is not null) overridden.Add("Content-Type");
             foreach (var dh in defaultHeaders)
             {
-                if (!overridden.Contains(dh.Key))
-                    merged.Add(dh);
+                if (overridden.Contains(dh.Key)) continue;
+                if (dh.Key.Equals("Content-Type", StringComparison.OrdinalIgnoreCase))
+                {
+                    contentType ??= dh.Value;
+                    continue;
+                }
+                merged.Add(dh);
             }
             merged.AddRange(itemHeaders);
             itemHeaders = merged;
@@ -239,10 +259,10 @@ public static class BatchRunner
         var emitLock = new object();
         var histLock = new object();
         var histogram = new HdrHistogram();
-        int total = 0;
         int succeeded = 0;
         int failed = 0;
         Exception? producerError = null;
+        Exception? workerError = null;
 
         var totalSw = Stopwatch.StartNew();
 
@@ -260,9 +280,9 @@ public static class BatchRunner
                     reorderBuffer![result.Index] = result;
                     while (reorderBuffer.Remove(nextEmitIndex, out var ready))
                     {
-                        onResult(ready);
                         nextEmitIndex++;
                         reorderSlots!.Release();
+                        onResult(ready);
                     }
                 }
             }
@@ -285,7 +305,7 @@ public static class BatchRunner
             {
                 while (!runToken.IsCancellationRequested)
                 {
-                    string? line = await input.ReadLineAsync(runToken).ConfigureAwait(false);
+                    string? line = await input.ReadLineAsync(runToken).AsTask().WaitAsync(runToken).ConfigureAwait(false);
                     if (line is null) break;
                     lineNo++;
                     string trimmed = line.Trim();
@@ -298,7 +318,12 @@ public static class BatchRunner
                     idx++;
                 }
             }
-            catch (OperationCanceledException) { /* fail-fast or user cancel */ }
+            catch (OperationCanceledException) { /* fail-fast, worker fault, or user cancel */ }
+            catch (IOException ex)
+            {
+                producerError = new BatchInputException($"Failed reading batch input: {ex.Message}", ex);
+                try { runCts.Cancel(); } catch (ObjectDisposedException) { }
+            }
             catch (Exception ex)
             {
                 producerError = ex;
@@ -306,7 +331,6 @@ public static class BatchRunner
             }
             finally
             {
-                Interlocked.Exchange(ref total, idx);
                 channel.Writer.TryComplete();
             }
         }, CancellationToken.None);
@@ -332,16 +356,22 @@ public static class BatchRunner
                         }
                     }
                 }
-                catch (OperationCanceledException) { /* fail-fast or user cancel */ }
+                catch (OperationCanceledException) when (runToken.IsCancellationRequested) { /* fail-fast or cancel */ }
+                catch (Exception ex)
+                {
+                    Interlocked.CompareExchange(ref workerError, ex, null);
+                    try { runCts.Cancel(); } catch (ObjectDisposedException) { }
+                    channel.Writer.TryComplete();
+                }
             }, CancellationToken.None);
         }
 
-        await producer.ConfigureAwait(false);
-        await Task.WhenAll(workers).ConfigureAwait(false);
+        await Task.WhenAll(workers.Append(producer)).ConfigureAwait(false);
         totalSw.Stop();
 
-        // If --fail-fast or cancellation stopped mid-stream with --ordered, flush any buffered completed results in order.
-        if (options.Ordered && reorderBuffer is { Count: > 0 })
+        // If --fail-fast or cancellation stopped mid-stream with --ordered (and no output fault occurred),
+        // flush any buffered completed results in order.
+        if (workerError is null && options.Ordered && reorderBuffer is { Count: > 0 })
         {
             lock (emitLock)
             {
@@ -352,7 +382,9 @@ public static class BatchRunner
         }
 
         if (producerError is not null)
-            throw producerError;
+            ExceptionDispatchInfo.Capture(producerError).Throw();
+        if (workerError is not null)
+            ExceptionDispatchInfo.Capture(workerError).Throw();
 
         ct.ThrowIfCancellationRequested();
 
@@ -393,14 +425,14 @@ public static class BatchRunner
             DiscardBody = maxBody == 0
         };
 
-        Func<X509Certificate2?, bool>? trust = null;
-        if (trustForHost is not null && Uri.TryCreate(item.Url, UriKind.Absolute, out var u))
-            trust = trustForHost(u.Host);
-
         string displayUrl = includeSecrets ? item.Url : MarkdownSecrets.RedactUrl(item.Url);
         long started = Stopwatch.GetTimestamp();
         try
         {
+            Func<X509Certificate2?, bool>? trust = null;
+            if (trustForHost is not null && Uri.TryCreate(item.Url, UriKind.Absolute, out var u))
+                trust = trustForHost(u.Host);
+
             var resp = await client.SendAsync(req, cert, transport, trust, cookies: null, wireLog: null, ct).ConfigureAwait(false);
             if (ct.IsCancellationRequested && resp.Error is { Kind: ApiErrorKind.None })
                 return null;
@@ -417,6 +449,10 @@ public static class BatchRunner
                 preview = Encoding.UTF8.GetString(resp.Body, 0, take);
             }
 
+            string? errText = resp.Error?.Message;
+            if (errText is not null && !includeSecrets)
+                errText = MarkdownSecrets.RedactUrl(errText);
+
             return new BatchResult
             {
                 Index = item.Index,
@@ -430,7 +466,7 @@ public static class BatchRunner
                 BodyTruncated = resp.BodyTruncated,
                 BodyPreview = preview,
                 Ok = ok,
-                Error = resp.Error?.Message
+                Error = errText
             };
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -439,6 +475,7 @@ public static class BatchRunner
         }
         catch (Exception ex)
         {
+            string errText = includeSecrets ? ex.Message : MarkdownSecrets.RedactUrl(ex.Message);
             return new BatchResult
             {
                 Index = item.Index,
@@ -447,12 +484,12 @@ public static class BatchRunner
                 Url = displayUrl,
                 ElapsedMs = Math.Round(Stopwatch.GetElapsedTime(started).TotalMilliseconds, 3),
                 Ok = false,
-                Error = ex.Message
+                Error = errText
             };
         }
     }
 
-    private static bool IsValidToken(string s)
+    public static bool IsValidToken(string s)
     {
         if (string.IsNullOrEmpty(s)) return false;
         foreach (char c in s)
@@ -463,6 +500,9 @@ public static class BatchRunner
         }
         return true;
     }
+
+    private static string SanitizeSingleLine(string s) =>
+        s.Replace('\r', ' ').Replace('\n', ' ').Replace('\0', ' ');
 
     private static HttpMethod ParseMethod(string m) => m switch
     {

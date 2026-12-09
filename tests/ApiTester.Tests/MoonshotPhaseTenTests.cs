@@ -372,4 +372,225 @@ public class MoonshotPhaseTenTests
         var resolved = CliApp.ResolveMultiCallArgs(@"C:\tools\certapi-batch.exe", ["urls.txt", "-c", "16"]);
         Assert.Equal(["batch", "urls.txt", "-c", "16"], resolved);
     }
+
+    private sealed class ThrowingWriter : TextWriter
+    {
+        private int _lines;
+        private readonly int _throwAfter;
+        public ThrowingWriter(int throwAfter) => _throwAfter = throwAfter;
+        public override Encoding Encoding => Encoding.UTF8;
+        public override void WriteLine(string? value)
+        {
+            if (Interlocked.Increment(ref _lines) > _throwAfter)
+                throw new IOException("Broken pipe");
+        }
+    }
+
+    private sealed class BlockingAfterFirstLineReader : TextReader
+    {
+        private readonly string _firstLine;
+        private int _calls;
+        private readonly ManualResetEventSlim _release = new(false);
+
+        public BlockingAfterFirstLineReader(string firstLine) => _firstLine = firstLine;
+        public void Release() => _release.Set();
+
+        public override string? ReadLine()
+        {
+            if (Interlocked.Increment(ref _calls) == 1) return _firstLine;
+            _release.Wait(TimeSpan.FromSeconds(10));
+            return null;
+        }
+    }
+
+    [Fact]
+    public async Task Batch_broken_stdout_pipe_does_not_deadlock_unordered_or_ordered()
+    {
+        await using var mock = MockServer.Start(0, MockTlsMode.Http);
+        var sb = new StringBuilder();
+        for (int i = 0; i < 600; i++)
+            sb.AppendLine($"{mock.BaseUrl}ok?i={i}");
+        string payload = sb.ToString();
+
+        using var client = new ApiClient();
+        foreach (bool ordered in new[] { false, true })
+        {
+            var args = ordered
+                ? new[] { "batch", "-", "-c", "8", "--ordered" }
+                : new[] { "batch", "-", "-c", "8" };
+            var stderr = new StringWriter();
+            var task = Task.Run(() => CliApp.Run(
+                args,
+                new StringReader(payload),
+                new ThrowingWriter(throwAfter: 3),
+                stderr,
+                services: CreateServices(client)));
+            var completed = await Task.WhenAny(task, Task.Delay(TimeSpan.FromSeconds(10)));
+            Assert.Same(task, completed);
+            Assert.Equal(ExitCodes.Failure, await task);
+            Assert.Contains("Output write failed", stderr.ToString());
+        }
+    }
+
+    [Fact]
+    public async Task Batch_max_body_timeout_handles_stalled_body_and_open_streaming_tail()
+    {
+        // Server 1: sends headers + 64 bytes then holds socket open (open streaming tail) -> ReadCappedAsync must return preview fast.
+        using var openListener = new TcpListener(IPAddress.Loopback, 0);
+        openListener.Start();
+        int openPort = ((IPEndPoint)openListener.LocalEndpoint).Port;
+        using var openCts = new CancellationTokenSource();
+        var openTask = Task.Run(async () =>
+        {
+            try
+            {
+                using var tcp = await openListener.AcceptTcpClientAsync(openCts.Token);
+                using var s = tcp.GetStream();
+                var reqBuf = new byte[1024];
+                _ = await s.ReadAsync(reqBuf, openCts.Token);
+                var head = Encoding.ASCII.GetBytes(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n20\r\n0123456789abcdef0123456789abcdef\r\n");
+                await s.WriteAsync(head, openCts.Token);
+                await s.FlushAsync(openCts.Token);
+                await Task.Delay(TimeSpan.FromSeconds(10), openCts.Token);
+            }
+            catch { }
+        });
+
+        // Server 2: sends headers only, then stalls before cap bytes arrive -> must honor --timeout 1!
+        using var stallListener = new TcpListener(IPAddress.Loopback, 0);
+        stallListener.Start();
+        int stallPort = ((IPEndPoint)stallListener.LocalEndpoint).Port;
+        using var stallCts = new CancellationTokenSource();
+        var stallTask = Task.Run(async () =>
+        {
+            try
+            {
+                using var tcp = await stallListener.AcceptTcpClientAsync(stallCts.Token);
+                using var s = tcp.GetStream();
+                var reqBuf = new byte[1024];
+                _ = await s.ReadAsync(reqBuf, stallCts.Token);
+                var head = Encoding.ASCII.GetBytes(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 100\r\n\r\n");
+                await s.WriteAsync(head, stallCts.Token);
+                await s.FlushAsync(stallCts.Token);
+                await Task.Delay(TimeSpan.FromSeconds(10), stallCts.Token);
+            }
+            catch { }
+        });
+
+        try
+        {
+            using var client = new ApiClient();
+
+            // Open streaming tail completes within ~250ms tail budget and returns capped preview
+            var outOpen = new StringWriter();
+            var swOpen = Stopwatch.StartNew();
+            int exitOpen = CliApp.Run(
+                ["batch", "-", "-c", "1", "--ndjson", "--max-body", "16", "--timeout", "5"],
+                new StringReader($"http://127.0.0.1:{openPort}/stream"),
+                outOpen,
+                new StringWriter(),
+                services: CreateServices(client));
+            swOpen.Stop();
+            Assert.Equal(ExitCodes.Ok, exitOpen);
+            Assert.True(swOpen.Elapsed < TimeSpan.FromSeconds(3), $"Open tail stalled for {swOpen.Elapsed.TotalSeconds:0.00}s");
+            using var docOpen = JsonDocument.Parse(outOpen.ToString().Trim());
+            Assert.Equal("0123456789abcdef", docOpen.RootElement.GetProperty("bodyPreview").GetString());
+            Assert.True(docOpen.RootElement.GetProperty("bodyTruncated").GetBoolean());
+
+            // Stalled preview honors --timeout 1
+            var outStall = new StringWriter();
+            var swStall = Stopwatch.StartNew();
+            int exitStall = CliApp.Run(
+                ["batch", "-", "-c", "1", "--ndjson", "--max-body", "16", "--timeout", "1"],
+                new StringReader($"http://127.0.0.1:{stallPort}/stall"),
+                outStall,
+                new StringWriter(),
+                services: CreateServices(client));
+            swStall.Stop();
+            Assert.Equal(ExitCodes.Failure, exitStall);
+            Assert.True(swStall.Elapsed < TimeSpan.FromSeconds(4), $"Stalled body ignored timeout: {swStall.Elapsed.TotalSeconds:0.00}s");
+            Assert.Contains("timed out", outStall.ToString(), StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            openCts.Cancel();
+            stallCts.Cancel();
+            openListener.Stop();
+            stallListener.Stop();
+            await Task.WhenAll(openTask, stallTask);
+        }
+    }
+
+    [Fact]
+    public async Task Batch_default_content_type_header_preserved_for_ndjson_body_and_static_transport_validated()
+    {
+        await using var mock = MockServer.Start(0, MockTlsMode.Http);
+        string ndjson = JsonSerializer.Serialize(new
+        {
+            id = "plain-post",
+            method = "POST",
+            url = $"{mock.BaseUrl}echo",
+            body = "hello-plain"
+        });
+
+        using var client = new ApiClient();
+        var stdout = new StringWriter();
+        int exit = CliApp.Run(
+            ["batch", "-", "-c", "1", "--ndjson", "--max-body", "4096", "-H", "Content-Type: text/plain"],
+            new StringReader(ndjson),
+            stdout,
+            new StringWriter(),
+            services: CreateServices(client));
+        Assert.Equal(ExitCodes.Ok, exit);
+        using var doc = JsonDocument.Parse(stdout.ToString().Trim());
+        string preview = doc.RootElement.GetProperty("bodyPreview").GetString()!;
+        Assert.Contains("text/plain", preview, StringComparison.OrdinalIgnoreCase);
+
+        // Static transport validation fails fast with exit 2
+        int exitBadTransport = CliApp.Run(
+            ["batch", "-", "--revocation-strict"],
+            new StringReader(""),
+            new StringWriter(),
+            new StringWriter(),
+            services: CreateServices(client));
+        Assert.Equal(ExitCodes.Usage, exitBadTransport);
+
+        // Invalid RFC header token fails fast with exit 2
+        int exitBadHeaderName = CliApp.Run(
+            ["batch", "-", "-H", "Bad Name: value"],
+            new StringReader(""),
+            new StringWriter(),
+            new StringWriter(),
+            services: CreateServices(client));
+        Assert.Equal(ExitCodes.Usage, exitBadHeaderName);
+    }
+
+    [Fact]
+    public async Task Batch_fail_fast_unblocks_slow_blocking_reader()
+    {
+        await using var mock = MockServer.Start(0, MockTlsMode.Http);
+        using var client = new ApiClient();
+        var slowReader = new BlockingAfterFirstLineReader($"{mock.BaseUrl}status/500");
+        try
+        {
+            var sw = Stopwatch.StartNew();
+            var task = Task.Run(() => CliApp.Run(
+                ["batch", "-", "-c", "2", "--fail-fast"],
+                slowReader,
+                new StringWriter(),
+                new StringWriter(),
+                services: CreateServices(client)));
+            var completed = await Task.WhenAny(task, Task.Delay(TimeSpan.FromSeconds(5)));
+            sw.Stop();
+            Assert.Same(task, completed);
+            Assert.Equal(ExitCodes.Failure, await task);
+            Assert.True(sw.Elapsed < TimeSpan.FromSeconds(3), $"--fail-fast blocked on slow reader for {sw.Elapsed.TotalSeconds:0.00}s");
+        }
+        finally
+        {
+            slowReader.Release();
+        }
+    }
 }

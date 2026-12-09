@@ -41,6 +41,8 @@ public static class BatchCommand
 
         """ + TransportFlags.Help + """
 
+        Note: --show-redirects has no effect in batch mode.
+
         Global: --debug (verbose diagnostics) and --log-file <path> work here too.
 
         Examples:
@@ -68,7 +70,7 @@ public static class BatchCommand
         string? timeoutRaw = args.Value("--timeout");
         string store = args.Value("--store") ?? services.Profile?.Store ?? "CurrentUser";
         bool insecure = args.Switch("--insecure", services.Profile?.Insecure);
-        string? workspace = args.Value("--workspace");
+        string? workspace = args.Value("--workspace") ?? services.Profile?.Workspace;
 
         var transportOverrides = TransportFlags.Parse(args, out _, environment: null, services.Profile);
         var cert = CliCert.Resolve(args, store, services, stderr);
@@ -79,12 +81,13 @@ public static class BatchCommand
 
         int concurrency = ParseIntInRange(concurrencyRaw, 16, 1, BatchRunner.MaxConcurrency, "--concurrency");
         int maxBody = ParseIntInRange(maxBodyRaw, 0, 0, BatchRunner.MaxAllowedBodyBytes, "--max-body");
-        int timeoutSeconds = ParseIntInRange(timeoutRaw, 100, 1, 86400, "--timeout");
+        int defaultTimeout = services.Profile?.Timeout is int pt && pt >= 1 && pt <= 86400 ? pt : 100;
+        int timeoutSeconds = ParseIntInRange(timeoutRaw, defaultTimeout, 1, 86400, "--timeout");
 
         if (workspace is not null && !File.Exists(workspace))
             throw new CliDataException($"Workspace file not found: {workspace}");
 
-        var defaultHeaders = new List<KeyValuePair<string, string>>();
+        var cliHeaders = new List<KeyValuePair<string, string>>();
         foreach (string line in headerLines)
         {
             int colon = line.IndexOf(':');
@@ -92,21 +95,30 @@ public static class BatchCommand
                 throw new CliUsageException($"--header expects 'Name: Value', got '{line}'.");
             string name = line[..colon].Trim();
             string val = line[(colon + 1)..].Trim();
-            if (string.IsNullOrEmpty(name) || HeaderValues.HasLineBreak(name) || HeaderValues.HasLineBreak(val))
+            if (!BatchRunner.IsValidToken(name) || HeaderValues.HasLineBreak(val))
                 throw new CliUsageException($"--header contains an invalid header name or line break: '{line}'.");
-            defaultHeaders.Add(new KeyValuePair<string, string>(name, val));
+            cliHeaders.Add(new KeyValuePair<string, string>(name, val));
         }
         if (bearer is not null)
         {
             if (HeaderValues.HasLineBreak(bearer))
                 throw new CliUsageException("--bearer cannot contain a line break or NUL character.");
-            defaultHeaders.Add(new KeyValuePair<string, string>("Authorization", "Bearer " + bearer));
+            cliHeaders.Add(new KeyValuePair<string, string>("Authorization", "Bearer " + bearer));
         }
+        var defaultHeaders = services.Profile is not null
+            ? services.Profile.WithStandingHeaders(cliHeaders)
+            : cliHeaders;
 
         var state = LoadState(workspace, services, stderr);
         var predicates = new TrustPredicates(state);
+        Func<string, Func<System.Security.Cryptography.X509Certificates.X509Certificate2?, bool>?>? trustForHost =
+            state.TrustedServerCerts.Count == 0
+                ? null
+                : host => TrustService.HasPinsForHost(state, host) ? predicates.For(host) : null;
         var transport = transportOverrides.ApplyTo(
             new TransportOptions { IgnoreServerCertificateErrors = insecure });
+        if (ApiClient.ValidateTransport(transport, "") is { } transportProblem)
+            throw new CliUsageException(transportProblem);
 
         string? inputPath = positionals.Count == 1 && positionals[0] != "-" ? positionals[0] : null;
         StreamReader? fileReader = null;
@@ -117,7 +129,14 @@ public static class BatchCommand
                 throw new CliDataException($"Batch input file not found: {inputPath}");
             try
             {
-                fileReader = new StreamReader(inputPath, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+                var fs = new FileStream(
+                    inputPath,
+                    FileMode.Open,
+                    FileAccess.Read,
+                    FileShare.Read,
+                    bufferSize: 4096,
+                    FileOptions.Asynchronous | FileOptions.SequentialScan);
+                fileReader = new StreamReader(fs, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
                 reader = fileReader;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -148,7 +167,7 @@ public static class BatchCommand
 
         BatchSummary summary;
         bool prevSecondCtrlC = CliApp.SecondCtrlCQuits;
-        if (inputPath is null) CliApp.SecondCtrlCQuits = true;
+        CliApp.SecondCtrlCQuits = inputPath is null;
         try
         {
             using (fileReader)
@@ -160,7 +179,7 @@ public static class BatchCommand
                     transport,
                     options,
                     onResult: r => stdout.WriteLine(ndjson ? BatchRunner.SerializeResultLine(r) : BatchRunner.FormatResultText(r)),
-                    trustForHost: predicates.For,
+                    trustForHost: trustForHost,
                     ct: services.Cancel).GetAwaiter().GetResult();
             }
         }
@@ -168,9 +187,13 @@ public static class BatchCommand
         {
             throw new CliDataException(ex.Message);
         }
+        catch (BatchInputException ex)
+        {
+            throw new CliDataException(ex.Message);
+        }
         catch (IOException ex)
         {
-            throw new CliDataException($"Failed reading batch input: {ex.Message}");
+            throw new CliFailureException($"Output write failed: {ex.Message}");
         }
         catch (OperationCanceledException) when (services.Cancel.IsCancellationRequested)
         {
@@ -199,7 +222,7 @@ public static class BatchCommand
         if (!File.Exists(path)) return new AppState();
         try
         {
-            return AppState.LoadFrom(path);
+            return AppState.PeekFrom(path);
         }
         catch (Exception ex) when (workspace is not null)
         {
