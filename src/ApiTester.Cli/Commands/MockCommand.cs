@@ -31,6 +31,9 @@ public static class MockCommand
                             encrypted to your Windows account
           --new-certs       Make new certificates (a new mock-ca.cer) instead of the kept ones
           -q, --quiet       Don't log each request
+          --fast            Zero-allocation pipelined benchmark fast-path on GET /ok and GET /ping
+                            (implies --quiet; other routes fall back to the built-in echo server;
+                            cannot be combined with --routes, --har, --cors, or --no-keep-alive)
           --no-keep-alive   One request per connection, every response Connection: close, as a
                             server that does not keep connections answers (by default a
                             connection is kept for the next request)
@@ -116,6 +119,7 @@ public static class MockCommand
         string certDir = args.Value("--cert-dir") ?? Path.Combine(Directory.GetCurrentDirectory(), "certapi-mock-certs");
         bool newCerts = args.Flag("--new-certs");
         bool quiet = args.Flag("-q", "--quiet");
+        bool fast = args.Flag("--fast");
         bool noKeepAlive = args.Flag("--no-keep-alive");
 
         string? harFile = args.Value("--har");
@@ -175,6 +179,12 @@ public static class MockCommand
             throw new CliUsageException("--tls-mode needs --tls or --mtls: there is no certificate to spoil over plain HTTP.");
 
         if (args.Positionals().Count > 0) throw new CliUsageException(Help);
+        if (fast)
+        {
+            if (routesFile is not null || harFile is not null || corsOn || noKeepAlive)
+                throw new CliUsageException("--fast cannot be combined with --routes, --har, --cors, or --no-keep-alive.");
+            quiet = true;
+        }
 
         MockScenario? scenario = null;
         if (routesFile is not null)
@@ -222,7 +232,7 @@ public static class MockCommand
         MockServer server;
         try
         {
-            server = MockServer.Start(port, mode, serverCert, onRequest, replay, scenario, cors, keepAlive: !noKeepAlive);
+            server = MockServer.Start(port, mode, serverCert, onRequest, replay, scenario, cors, keepAlive: !noKeepAlive, fastMode: fast);
         }
         catch (System.Net.Sockets.SocketException ex)
         {

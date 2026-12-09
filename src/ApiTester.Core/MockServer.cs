@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Security;
@@ -568,16 +569,23 @@ public sealed class MockServer : IAsyncDisposable
     private readonly HarReplaySource? _replay;
     private readonly MockScenario? _scenario;
     private readonly MockCors? _cors;
+    private readonly bool _fastMode;
     private bool _disposed;
+
+    private static readonly byte[] FastOkResponse =
+        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok"u8.ToArray();
+    private static readonly byte[] FastPingResponse =
+        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 4\r\nConnection: keep-alive\r\n\r\npong"u8.ToArray();
 
     public string BaseUrl { get; }
     public int Port { get; }
 
     private MockServer(TcpListener listener, TcpListener? listener6, int port, MockTlsMode tls,
         X509Certificate2? serverCert, Action<MockRequestLog>? onRequest, HarReplaySource? replay,
-        MockScenario? scenario, MockCors? cors, bool keepAlive)
+        MockScenario? scenario, MockCors? cors, bool keepAlive, bool fastMode)
     {
         _keepAlive = keepAlive;   // before the accept loop starts, so the first connection sees it
+        _fastMode = fastMode;
         _cors = cors;
         _listener = listener;
         _listener6 = listener6;
@@ -601,7 +609,7 @@ public sealed class MockServer : IAsyncDisposable
     public static MockServer Start(int port, MockTlsMode tls,
         X509Certificate2? serverCert = null, Action<MockRequestLog>? onRequest = null,
         HarReplaySource? replay = null, MockScenario? scenario = null, MockCors? cors = null,
-        bool keepAlive = true)
+        bool keepAlive = true, bool fastMode = false)
     {
         if (tls != MockTlsMode.Http && serverCert is null)
             throw new ArgumentException("A server certificate is required for HTTPS/mTLS.", nameof(serverCert));
@@ -624,7 +632,7 @@ public sealed class MockServer : IAsyncDisposable
                 listener6 = null;
             }
         }
-        return new MockServer(listener, listener6, actualPort, tls, serverCert, onRequest, replay, scenario, cors, keepAlive);
+        return new MockServer(listener, listener6, actualPort, tls, serverCert, onRequest, replay, scenario, cors, keepAlive, fastMode);
     }
 
     /// <summary>The largest request body the mock reads; a larger one closes the connection.</summary>
@@ -723,7 +731,14 @@ public sealed class MockServer : IAsyncDisposable
         var carry = new List<byte>();
         try
         {
-            for (int served = 0; ; served++)
+            int served = 0;
+            if (_fastMode && _onRequest is null && _scenario is null && _replay is null && _cors is null && _keepAlive)
+            {
+                var (fallback, fastServed) = await HandleFastLoopAsync(stream, carry, ct);
+                served = fastServed;
+                if (!fallback || !client.Connected) return;
+            }
+            for (; ; served++)
             {
                 var request = await ReadRequestAsync(stream, carry, served == 0 ? RequestReadTimeout : KeepAliveIdle, ct);
                 if (request is null) return;
@@ -736,6 +751,189 @@ public sealed class MockServer : IAsyncDisposable
             }
         }
         finally { await stream.DisposeAsync(); }
+    }
+
+    /// <summary>Opt-in zero-allocation pipelined fast-path for <c>certapi mock --fast</c> on
+    /// <c>GET /ok</c> and <c>GET /ping</c>. Coalesces all complete fast requests in a read buffer
+    /// into a single response write; falls back seamlessly to the standard loop with seeded
+    /// <paramref name="carry"/> bytes on any other route, method, body, upgrade, or <c>Connection: close</c>.</summary>
+    private async Task<(bool Fallback, int Served)> HandleFastLoopAsync(Stream stream, List<byte> carry, CancellationToken ct)
+    {
+        byte[] rxBuf = ArrayPool<byte>.Shared.Rent(65_536);
+        byte[] txBuf = ArrayPool<byte>.Shared.Rent(65_536);
+        CancellationTokenSource? readCts = new();
+        CancellationTokenRegistration outerReg = ct.CanBeCanceled
+            ? ct.UnsafeRegister(static s => ((CancellationTokenSource)s!).Cancel(), readCts)
+            : default;
+        int pos = 0, len = 0, txLen = 0, served = 0;
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                while (true)
+                {
+                    int hdrEnd = rxBuf.AsSpan(pos, len - pos).IndexOf("\r\n\r\n"u8);
+                    if (hdrEnd < 0) break;
+
+                    if (TryMatchFastRequest(rxBuf.AsSpan(pos, hdrEnd), out var respBytes))
+                    {
+                        if (txLen + respBytes.Length > txBuf.Length)
+                        {
+                            await stream.WriteAsync(txBuf.AsMemory(0, txLen), ct).ConfigureAwait(false);
+                            txLen = 0;
+                        }
+                        Buffer.BlockCopy(respBytes, 0, txBuf, txLen, respBytes.Length);
+                        txLen += respBytes.Length;
+                        pos += hdrEnd + 4;
+                        served++;
+                    }
+                    else
+                    {
+                        if (txLen > 0)
+                        {
+                            await stream.WriteAsync(txBuf.AsMemory(0, txLen), ct).ConfigureAwait(false);
+                            txLen = 0;
+                        }
+                        for (int i = pos; i < len; i++) carry.Add(rxBuf[i]);
+                        return (true, served);
+                    }
+                }
+
+                if (txLen > 0)
+                {
+                    await stream.WriteAsync(txBuf.AsMemory(0, txLen), ct).ConfigureAwait(false);
+                    txLen = 0;
+                }
+
+                if (pos > 0)
+                {
+                    int rem = len - pos;
+                    if (rem > 0) Buffer.BlockCopy(rxBuf, pos, rxBuf, 0, rem);
+                    pos = 0;
+                    len = rem;
+                }
+
+                if (len == rxBuf.Length)
+                {
+                    for (int i = 0; i < len; i++) carry.Add(rxBuf[i]);
+                    return (true, served);
+                }
+
+                if (!readCts.TryReset())
+                {
+                    outerReg.Dispose();
+                    readCts.Dispose();
+                    readCts = new CancellationTokenSource();
+                    outerReg = ct.CanBeCanceled
+                        ? ct.UnsafeRegister(static s => ((CancellationTokenSource)s!).Cancel(), readCts)
+                        : default;
+                }
+                readCts.CancelAfter(served == 0 ? RequestReadTimeout : KeepAliveIdle);
+                int n;
+                try
+                {
+                    n = await stream.ReadAsync(rxBuf.AsMemory(len, rxBuf.Length - len), readCts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    return (false, served);
+                }
+                finally
+                {
+                    readCts.CancelAfter(Timeout.InfiniteTimeSpan);
+                }
+                if (n <= 0) return (false, served);
+                len += n;
+            }
+            return (false, served);
+        }
+        finally
+        {
+            outerReg.Dispose();
+            readCts.Dispose();
+            ArrayPool<byte>.Shared.Return(rxBuf);
+            ArrayPool<byte>.Shared.Return(txBuf);
+        }
+    }
+
+    private static bool TryMatchFastRequest(ReadOnlySpan<byte> head, out byte[] responseBytes)
+    {
+        responseBytes = Array.Empty<byte>();
+        int firstLf = head.IndexOf((byte)'\n');
+        var reqLine = firstLf < 0 ? head : head[..firstLf];
+        if (reqLine.Length > 0 && reqLine[^1] == '\r') reqLine = reqLine[..^1];
+        if (reqLine.Length < 16 || !reqLine.StartsWith("GET /"u8) || !reqLine.EndsWith(" HTTP/1.1"u8))
+            return false;
+
+        var target = reqLine[4..^9];
+        if (target.IndexOf((byte)' ') >= 0 || target.IndexOf((byte)'\t') >= 0)
+            return false;
+        if (target.SequenceEqual("/ok"u8) || target.StartsWith("/ok?"u8))
+            responseBytes = FastOkResponse;
+        else if (target.SequenceEqual("/ping"u8) || target.StartsWith("/ping?"u8))
+            responseBytes = FastPingResponse;
+        else
+            return false;
+
+        if (firstLf < 0) return true;
+        int p = firstLf + 1;
+        while (p < head.Length)
+        {
+            int nl = head[p..].IndexOf((byte)'\n');
+            var line = nl < 0 ? head[p..] : head.Slice(p, nl);
+            p = nl < 0 ? head.Length : p + nl + 1;
+            if (line.Length > 0 && line[^1] == '\r') line = line[..^1];
+            if (line.Length == 0) continue;
+            int colon = line.IndexOf((byte)':');
+            if (colon <= 0) return false;
+            var name = line[..colon];
+            var val = TrimFastOws(line[(colon + 1)..]);
+            if (AsciiFastEquals(name, "Transfer-Encoding"u8) || AsciiFastEquals(name, "Upgrade"u8))
+                return false;
+            if (AsciiFastEquals(name, "Content-Length"u8))
+            {
+                if (!val.SequenceEqual("0"u8)) return false;
+            }
+            else if (AsciiFastEquals(name, "Connection"u8))
+            {
+                if (AsciiFastContainsToken(val, "close"u8)) return false;
+            }
+        }
+        return true;
+    }
+
+    private static ReadOnlySpan<byte> TrimFastOws(ReadOnlySpan<byte> s)
+    {
+        int start = 0, end = s.Length;
+        while (start < end && (s[start] == ' ' || s[start] == '\t')) start++;
+        while (end > start && (s[end - 1] == ' ' || s[end - 1] == '\t')) end--;
+        return s.Slice(start, end - start);
+    }
+
+    private static bool AsciiFastEquals(ReadOnlySpan<byte> a, ReadOnlySpan<byte> b)
+    {
+        if (a.Length != b.Length) return false;
+        for (int i = 0; i < a.Length; i++)
+        {
+            byte ca = a[i] is >= (byte)'A' and <= (byte)'Z' ? (byte)(a[i] | 0x20) : a[i];
+            byte cb = b[i] is >= (byte)'A' and <= (byte)'Z' ? (byte)(b[i] | 0x20) : b[i];
+            if (ca != cb) return false;
+        }
+        return true;
+    }
+
+    private static bool AsciiFastContainsToken(ReadOnlySpan<byte> list, ReadOnlySpan<byte> token)
+    {
+        int i = 0;
+        while (i < list.Length)
+        {
+            int comma = list[i..].IndexOf((byte)',');
+            var part = TrimFastOws(comma < 0 ? list[i..] : list.Slice(i, comma));
+            if (AsciiFastEquals(part, token)) return true;
+            if (comma < 0) break;
+            i += comma + 1;
+        }
+        return false;
     }
 
     /// <summary>Answer one request. True when the response left the connection open for another.</summary>

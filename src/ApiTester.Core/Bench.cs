@@ -16,7 +16,8 @@ public sealed record BenchOptions(
     double? TargetRps = null,
     bool CollectSamples = false,
     bool UseRawEngine = false,
-    int StreamsPerConnection = 1);
+    int StreamsPerConnection = 1,
+    int PipelineDepth = 1);
 
 /// <summary>One measured request exported when <see cref="BenchOptions.CollectSamples"/> is set.</summary>
 public sealed record BenchSample(double ElapsedMs, int? StatusCode, string? Error, bool Succeeded);
@@ -158,11 +159,18 @@ public static class BenchHistogram
 /// actually does rather than a second implementation of it.</summary>
 public static class Bench
 {
+    public const int MaxPipelineDepth = RawHttpBenchWorker.MaxPipelineDepth;
+
     /// <summary>True when either the zero-allocation raw HTTP/1.1 bench worker or the multiplexed
     /// raw HTTP/2 bench worker can handle <paramref name="request"/> with <paramref name="transport"/>
     /// without falling back to <see cref="ApiClient"/>.</summary>
     public static bool CanUseRawEngine(ApiRequest request, TransportOptions transport) =>
         RawHttpBenchWorker.CanHandle(request, transport) || RawHttp2BenchWorker.CanHandle(request, transport);
+
+    /// <summary>True when the zero-allocation raw HTTP/1.1 bench worker (supporting pipelining)
+    /// can handle <paramref name="request"/> with <paramref name="transport"/>.</summary>
+    public static bool CanUseRawHttp1Engine(ApiRequest request, TransportOptions transport) =>
+        RawHttpBenchWorker.CanHandle(request, transport);
     /// <summary>Send <paramref name="request"/> repeatedly and report the distribution of its
     /// latency. Never writes a file, never touches saved state, and never records a known-good
     /// result: a measurement is not an observation worth keeping.
@@ -210,6 +218,7 @@ public static class Bench
         var benchRequest = request with { DiscardBody = true };
         bool useRawH2 = options.UseRawEngine && RawHttp2BenchWorker.CanHandle(benchRequest, transport);
         bool useRawH1 = !useRawH2 && options.UseRawEngine && RawHttpBenchWorker.CanHandle(benchRequest, transport);
+        int pipelineDepth = useRawH1 ? Math.Clamp(options.PipelineDepth, 1, RawHttpBenchWorker.MaxPipelineDepth) : 1;
         int workerTaskCount = useRawH2 ? concurrency * streamsPerConn : concurrency;
 
         async Task<Sample?> SendClientOnceAsync()
@@ -245,7 +254,7 @@ public static class Bench
         {
             rawH1Workers = new RawHttpBenchWorker[concurrency];
             for (int w = 0; w < concurrency; w++)
-                rawH1Workers[w] = new RawHttpBenchWorker(benchRequest, certificate, transport, trustServerCertificate);
+                rawH1Workers[w] = new RawHttpBenchWorker(benchRequest, certificate, transport, trustServerCertificate, pipelineDepth);
         }
         else if (useRawH2)
         {
@@ -267,9 +276,13 @@ public static class Bench
                     {
                         var rawH1 = rawH1Workers?[idx];
                         var rawH2 = rawH2Workers?[idx / streamsPerConn];
+                        var warmBatch = rawH1 is not null && pipelineDepth > 1
+                            ? new List<(double Ms, int? Status, string? ErrorKind, bool Ok, bool Closed)>(pipelineDepth)
+                            : null;
                         while (!ct.IsCancellationRequested && warmClock.Elapsed < warmUp)
                         {
                             if (rawH2 is not null) await rawH2.SendOnceAsync(ct);
+                            else if (rawH1 is not null && warmBatch is not null) await rawH1.SendBatchAsync(pipelineDepth, warmBatch, ct);
                             else if (rawH1 is not null) await rawH1.SendOnceAsync(ct);
                             else await SendClientOnceAsync();
                         }
@@ -294,6 +307,32 @@ public static class Bench
                     var bucket = buckets[index];
                     var rawH1 = rawH1Workers?[index];
                     var rawH2 = rawH2Workers?[index / streamsPerConn];
+                    if (rawH1 is not null && pipelineDepth > 1)
+                    {
+                        var batchBuf = new List<(double Ms, int? Status, string? ErrorKind, bool Ok, bool Closed)>(pipelineDepth);
+                        while (!ct.IsCancellationRequested)
+                        {
+                            int batchSize;
+                            if (duration is { } deadline)
+                            {
+                                if (clock.Elapsed >= deadline) return;
+                                batchSize = pipelineDepth;
+                            }
+                            else
+                            {
+                                batchSize = ClaimBatch(ref claimed, total, pipelineDepth);
+                                if (batchSize == 0) return;
+                            }
+
+                            bool okRun = await rawH1.SendBatchAsync(batchSize, batchBuf, ct);
+                            if (!okRun) return;
+                            foreach (var r in batchBuf)
+                                bucket.Record(new Sample(r.Ms, r.Status, r.ErrorKind, r.Ok, r.Closed));
+                            int doneBatch = Interlocked.Add(ref completed, batchBuf.Count);
+                            Report(progress, doneBatch, total, clock.Elapsed);
+                        }
+                        return;
+                    }
                     while (!ct.IsCancellationRequested)
                     {
                         if (duration is { } deadline) { if (clock.Elapsed >= deadline) return; }
@@ -345,6 +384,19 @@ public static class Bench
                 foreach (var rw in rawH1Workers) rw?.Dispose();
             if (rawH2Workers is not null)
                 foreach (var rw in rawH2Workers) rw?.Dispose();
+        }
+    }
+
+    private static int ClaimBatch(ref int claimed, int total, int maxBatch)
+    {
+        while (true)
+        {
+            int cur = Volatile.Read(ref claimed);
+            int avail = total - cur;
+            if (avail <= 0) return 0;
+            int take = Math.Min(avail, maxBatch);
+            if (Interlocked.CompareExchange(ref claimed, cur + take, cur) == cur)
+                return take;
         }
     }
 

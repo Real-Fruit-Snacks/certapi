@@ -17,9 +17,14 @@ internal sealed class RawHttpBenchWorker : IDisposable
 {
     private const int MaxChunkLineBytes = 1024;
     private const int MaxInterimResponses = 16;
+    public const int MaxPipelineDepth = 64;
+    private static readonly SearchValues<char> TokenChars =
+        SearchValues.Create("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&'*+-.^_`|~");
 
     private readonly Uri _uri;
     private readonly byte[] _wireRequest;
+    private readonly int _pipelineDepth;
+    private readonly byte[]? _pipelinedWireRequest;
     private readonly X509Certificate2? _cert;
     private readonly TransportOptions _transport;
     private readonly Func<X509Certificate2?, bool>? _trust;
@@ -27,6 +32,9 @@ internal sealed class RawHttpBenchWorker : IDisposable
     private readonly TimeSpan _requestTimeout;
     private readonly byte[] _buf = ArrayPool<byte>.Shared.Rent(65_536);
 
+    private CancellationTokenSource? _timeoutCts;
+    private CancellationToken _registeredOuterCt;
+    private CancellationTokenRegistration _outerReg;
     private Socket? _socket;
     private Stream? _stream;
     private bool _lastCertRejected;
@@ -53,7 +61,7 @@ internal sealed class RawHttpBenchWorker : IDisposable
         return true;
     }
 
-    public RawHttpBenchWorker(ApiRequest request, X509Certificate2? cert, TransportOptions transport, Func<X509Certificate2?, bool>? trust)
+    public RawHttpBenchWorker(ApiRequest request, X509Certificate2? cert, TransportOptions transport, Func<X509Certificate2?, bool>? trust, int pipelineDepth = 1)
     {
         _uri = new Uri(request.Url);
         _cert = cert;
@@ -62,11 +70,16 @@ internal sealed class RawHttpBenchWorker : IDisposable
         _isHead = request.Method == System.Net.Http.HttpMethod.Head;
         _requestTimeout = request.Timeout;
         _wireRequest = BuildWireRequest(_uri, request);
+        _pipelineDepth = Math.Clamp(pipelineDepth, 1, MaxPipelineDepth);
+        if (_pipelineDepth > 1)
+        {
+            _pipelinedWireRequest = new byte[_wireRequest.Length * _pipelineDepth];
+            for (int i = 0; i < _pipelineDepth; i++)
+                Buffer.BlockCopy(_wireRequest, 0, _pipelinedWireRequest, i * _wireRequest.Length, _wireRequest.Length);
+        }
     }
 
-    private static bool IsTokenChar(char c) =>
-        c is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' ||
-        "!#$%&'*+-.^_`|~".IndexOf(c) >= 0;
+    private static bool IsTokenChar(char c) => TokenChars.Contains(c);
 
     private static bool IsSafeHeaderValue(string value)
     {
@@ -152,51 +165,173 @@ internal sealed class RawHttpBenchWorker : IDisposable
         return full;
     }
 
+    private CancellationToken BeginRequestTimeout(CancellationToken outerCt)
+    {
+        if (_requestTimeout <= TimeSpan.Zero || _requestTimeout == Timeout.InfiniteTimeSpan)
+            return outerCt;
+
+        if (_timeoutCts is null || !_timeoutCts.TryReset())
+        {
+            _outerReg.Dispose();
+            _timeoutCts?.Dispose();
+            _timeoutCts = new CancellationTokenSource();
+            _registeredOuterCt = outerCt;
+            _outerReg = outerCt.CanBeCanceled
+                ? outerCt.UnsafeRegister(static s => ((CancellationTokenSource)s!).Cancel(), _timeoutCts)
+                : default;
+        }
+        else if (!outerCt.Equals(_registeredOuterCt))
+        {
+            _outerReg.Dispose();
+            _registeredOuterCt = outerCt;
+            _outerReg = outerCt.CanBeCanceled
+                ? outerCt.UnsafeRegister(static s => ((CancellationTokenSource)s!).Cancel(), _timeoutCts)
+                : default;
+        }
+
+        _timeoutCts.CancelAfter(_requestTimeout);
+        return _timeoutCts.Token;
+    }
+
+    private void EndRequestTimeout()
+    {
+        if (_timeoutCts is not null)
+        {
+            try { _timeoutCts.CancelAfter(Timeout.InfiniteTimeSpan); }
+            catch (ObjectDisposedException) { }
+        }
+    }
+
     public async ValueTask<(double Ms, int? Status, string? ErrorKind, bool Ok, bool Closed)?> SendOnceAsync(CancellationToken ct)
     {
         long started = Stopwatch.GetTimestamp();
-        using var reqCts = _requestTimeout > TimeSpan.Zero && _requestTimeout != Timeout.InfiniteTimeSpan
-            ? CancellationTokenSource.CreateLinkedTokenSource(ct)
-            : null;
-        if (reqCts is not null) reqCts.CancelAfter(_requestTimeout);
-        CancellationToken opCt = reqCts?.Token ?? ct;
-
-        for (int attempt = 0; attempt < 2; attempt++)
+        CancellationToken opCt = BeginRequestTimeout(ct);
+        try
         {
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                bool reused = _stream is not null;
+                bool sawResponseBytes = false;
+                try
+                {
+                    if (_stream is null) await ConnectAsync(opCt).ConfigureAwait(false);
+                    await _stream!.WriteAsync(_wireRequest, opCt).ConfigureAwait(false);
+                    var (status, closed) = await ReadResponseAsync(opCt, () => sawResponseBytes = true).ConfigureAwait(false);
+                    if (closed) CloseConnection();
+                    double ms = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                    return (ms, status, null, status is >= 200 and < 400, closed);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    CloseConnection();
+                    return null;
+                }
+                catch (OperationCanceledException)
+                {
+                    CloseConnection();
+                    double ms = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                    return (ms, null, nameof(ApiErrorKind.Timeout), false, false);
+                }
+                catch (Exception ex)
+                {
+                    CloseConnection();
+                    // Only reconnect once if a stale keep-alive socket broke BEFORE sending back any
+                    // response bytes (never replay a request after a partial response was observed).
+                    if (reused && attempt == 0 && !sawResponseBytes && ex is IOException or SocketException)
+                        continue;
+                    double ms = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                    return (ms, null, ClassifyError(ex), false, false);
+                }
+            }
+            return (Stopwatch.GetElapsedTime(started).TotalMilliseconds, null, nameof(ApiErrorKind.Network), false, false);
+        }
+        finally
+        {
+            EndRequestTimeout();
+        }
+    }
+
+    /// <summary>Sends <paramref name="batchSize"/> pipelined HTTP/1.1 idempotent requests in a single
+    /// write syscall and drains responses in FIFO order. Handles stale-socket retry before response
+    /// bytes and mid-pipeline <c>Connection: close</c> replay cleanly without exceeding
+    /// <paramref name="batchSize"/> reconnects. Returns <c>false</c> when cancelled by the caller.</summary>
+    public async ValueTask<bool> SendBatchAsync(
+        int batchSize,
+        List<(double Ms, int? Status, string? ErrorKind, bool Ok, bool Closed)> results,
+        CancellationToken ct)
+    {
+        results.Clear();
+        int remaining = Math.Clamp(batchSize, 1, _pipelineDepth);
+        if (remaining == 1)
+        {
+            var single = await SendOnceAsync(ct).ConfigureAwait(false);
+            if (single is null) return false;
+            results.Add(single.Value);
+            return true;
+        }
+
+        int maxRounds = remaining + 1; // at most 1 stale-socket retry + 1 round per Connection: close
+        for (int round = 0; remaining > 0 && round < maxRounds; round++)
+        {
+            long started = Stopwatch.GetTimestamp();
+            CancellationToken opCt = BeginRequestTimeout(ct);
             bool reused = _stream is not null;
             bool sawResponseBytes = false;
+            int completedInRound = 0;
             try
             {
                 if (_stream is null) await ConnectAsync(opCt).ConfigureAwait(false);
-                await _stream!.WriteAsync(_wireRequest, opCt).ConfigureAwait(false);
-                var (status, closed) = await ReadResponseAsync(opCt, () => sawResponseBytes = true).ConfigureAwait(false);
-                if (closed) CloseConnection();
-                double ms = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-                return (ms, status, null, status is >= 200 and < 400, closed);
+                ReadOnlyMemory<byte> payload = remaining == 1
+                    ? _wireRequest
+                    : _pipelinedWireRequest!.AsMemory(0, _wireRequest.Length * remaining);
+                await _stream!.WriteAsync(payload, opCt).ConfigureAwait(false);
+
+                for (int k = 0; k < remaining; k++)
+                {
+                    var (status, closed) = await ReadResponseAsync(opCt, () => sawResponseBytes = true).ConfigureAwait(false);
+                    double ms = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                    results.Add((ms, status, null, status is >= 200 and < 400, closed));
+                    completedInRound++;
+                    if (closed)
+                    {
+                        CloseConnection();
+                        break;
+                    }
+                }
+                remaining -= completedInRound;
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
                 CloseConnection();
-                return null;
+                return false;
             }
             catch (OperationCanceledException)
             {
                 CloseConnection();
                 double ms = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-                return (ms, null, nameof(ApiErrorKind.Timeout), false, false);
+                int left = remaining - completedInRound;
+                for (int i = 0; i < left; i++)
+                    results.Add((ms, null, nameof(ApiErrorKind.Timeout), false, false));
+                return true;
             }
             catch (Exception ex)
             {
                 CloseConnection();
-                // Only reconnect once if a stale keep-alive socket broke BEFORE sending back any
-                // response bytes (never replay a request after a partial response was observed).
-                if (reused && attempt == 0 && !sawResponseBytes && ex is IOException or SocketException)
+                if (reused && completedInRound == 0 && !sawResponseBytes && ex is IOException or SocketException)
                     continue;
                 double ms = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-                return (ms, null, ClassifyError(ex), false, false);
+                string errKind = ClassifyError(ex);
+                int left = remaining - completedInRound;
+                for (int i = 0; i < left; i++)
+                    results.Add((ms, null, errKind, false, false));
+                return true;
+            }
+            finally
+            {
+                EndRequestTimeout();
             }
         }
-        return (Stopwatch.GetElapsedTime(started).TotalMilliseconds, null, nameof(ApiErrorKind.Network), false, false);
+        return true;
     }
 
     private string ClassifyError(Exception ex)
@@ -330,6 +465,7 @@ internal sealed class RawHttpBenchWorker : IDisposable
 
     private async ValueTask<(int Status, bool Closed)> ReadResponseAsync(CancellationToken ct, Action markBytesReceived)
     {
+        if (_bufPos < _bufLen) markBytesReceived();
         for (int interim = 0; interim < MaxInterimResponses; interim++)
         {
             int headerEnd;
@@ -494,13 +630,8 @@ internal sealed class RawHttpBenchWorker : IDisposable
         return _bufLen;
     }
 
-    private static int IndexOfHeaderEnd(ReadOnlySpan<byte> span)
-    {
-        for (int i = 0; i <= span.Length - 4; i++)
-            if (span[i] == '\r' && span[i + 1] == '\n' && span[i + 2] == '\r' && span[i + 3] == '\n')
-                return i;
-        return -1;
-    }
+    private static int IndexOfHeaderEnd(ReadOnlySpan<byte> span) =>
+        span.IndexOf("\r\n\r\n"u8);
 
     private static int ParseStatusLine(ReadOnlySpan<byte> head, out bool isHttp10)
     {
@@ -623,6 +754,9 @@ internal sealed class RawHttpBenchWorker : IDisposable
         if (_disposed) return;
         _disposed = true;
         CloseConnection();
+        _outerReg.Dispose();
+        _timeoutCts?.Dispose();
+        _timeoutCts = null;
         ArrayPool<byte>.Shared.Return(_buf);
     }
 }

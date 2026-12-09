@@ -34,6 +34,10 @@ public static class BenchCommand
           --streams <n>           Concurrent HTTP/2 streams multiplexed per connection (default 1;
                                   enables --raw-engine and --http2 unless --http1.1/--http3 is set,
                                   and defaults -c to 1 when -c is omitted)
+          --pipeline <n>          HTTP/1.1 pipelined requests per write batch (default 1; range
+                                  1..64; enables --raw-engine for GET/HEAD/OPTIONS; cannot be
+                                  combined with --http2, --http3, --streams, --pool, --rate, or
+                                  --bench-retries)
           --bench-retries         Let the retry flags below apply during the bench (off by default)
           --pool                  Also report the connections this run actually used: how many
                                   were opened and how many requests each served. Turns the note
@@ -146,6 +150,7 @@ public static class BenchCommand
         string? countRaw = args.Value("-n", "--count");
         string? concurrencyRaw = args.Value("-c", "--concurrency");
         string? streamsRaw = args.Value("--streams");
+        string? pipelineRaw = args.Value("--pipeline");
         string? durationRaw = args.Value("--duration");
         string? warmupRaw = args.Value("--warmup");
         string? rateRaw = args.Value("--rate");
@@ -186,6 +191,21 @@ public static class BenchCommand
                 "requests or for a period, not both.");
         int count = ParsePositive(countRaw, 100, "-n/--count", "requests");
         int streams = ParsePositive(streamsRaw, 1, "--streams", "streams");
+        int pipeline = ParsePositive(pipelineRaw, 1, "--pipeline", "pipelined requests");
+        if (pipeline > Bench.MaxPipelineDepth)
+            throw new CliUsageException($"--pipeline must be between 1 and {Bench.MaxPipelineDepth} (got '{pipelineRaw}').");
+        bool explicitPipeline = pipeline > 1;
+        if (explicitPipeline)
+        {
+            if (streamsRaw is not null)
+                throw new CliUsageException("--pipeline only applies to HTTP/1.1 and cannot be combined with --streams.");
+            if (pool)
+                throw new CliUsageException("--pipeline requires --raw-engine, which cannot be combined with --pool.");
+            if (rateRaw is not null)
+                throw new CliUsageException("--pipeline cannot be combined with --rate.");
+            if (benchRetries)
+                throw new CliUsageException("--pipeline cannot be combined with --bench-retries.");
+        }
         int defaultConcurrency = streamsRaw is not null ? 1 : 10;
         int concurrency = ParsePositive(concurrencyRaw, defaultConcurrency, "-c/--concurrency", "workers");
         // The default never outnumbers the requests: "-n 5" alone runs 5 workers, as the help's
@@ -352,6 +372,10 @@ public static class BenchCommand
             if (transport.Version == HttpVersionMode.Auto)
                 transport = transport with { Version = HttpVersionMode.Http2 };
         }
+        if (explicitPipeline && transport.Version is HttpVersionMode.Http2 or HttpVersionMode.Http3)
+            throw new CliUsageException("--pipeline only applies to HTTP/1.1 (cannot be combined with --http2 or --http3).");
+        if (explicitPipeline && request.Method != HttpMethod.Get && request.Method != HttpMethod.Head && request.Method != HttpMethod.Options)
+            throw new CliUsageException($"--pipeline only supports idempotent GET, HEAD, or OPTIONS requests (got {request.Method}).");
         // A retry hides the very failure rate a bench exists to measure, so it is off here even when the
         // saved request or a --retry flag asked for it. --bench-retries says "I know, measure it anyway".
         if (!benchRetries) transport = transport with { Retries = 0 };
@@ -363,7 +387,7 @@ public static class BenchCommand
         string host = TokenService.HostOf(request.Url);
         bool collectSamples = csvFile is not null;
         bool explicitStreams = streamsRaw is not null;
-        bool effectiveRaw = rawEngine || explicitStreams;
+        bool effectiveRaw = rawEngine || explicitStreams || explicitPipeline;
         if (effectiveRaw)
         {
             if (pool)
@@ -377,7 +401,13 @@ public static class BenchCommand
             {
                 // Raw HTTP/1.1 or HTTP/2 benchmarking measures single-hop endpoint latency without redirect chasing.
                 var rawTransport = transport with { FollowRedirects = false };
-                if (Bench.CanUseRawEngine(request, rawTransport))
+                if (explicitPipeline)
+                {
+                    if (!Bench.CanUseRawHttp1Engine(request, rawTransport))
+                        throw new CliUsageException("--pipeline requires the raw HTTP/1.1 engine, which does not support the active proxy, --ca-file, --pinnedpubkey, --resolve, --revocation, or Windows/OAuth2 auth options.");
+                    transport = rawTransport;
+                }
+                else if (Bench.CanUseRawEngine(request, rawTransport))
                 {
                     transport = rawTransport;
                 }
@@ -390,7 +420,7 @@ public static class BenchCommand
                 }
             }
         }
-        var options = new BenchOptions(count, concurrency, duration, warmUp, targetRps, collectSamples, effectiveRaw, streams);
+        var options = new BenchOptions(count, concurrency, duration, warmUp, targetRps, collectSamples, effectiveRaw, streams, pipeline);
 
         // The note this command has always printed — "connections are pooled and reused" — is a
         // claim about what happened. --pool measures it rather than asserting it, which matters
