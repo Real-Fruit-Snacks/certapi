@@ -13,6 +13,11 @@ public static class ProtobufWireDecoder
 {
     private const int DefaultMaxDepth = 8;
     private const int MaxFieldsPerMessage = 2048;
+    private const int MaxGrpcFrames = 512;
+
+    private static readonly JsonSerializerOptions IndentedJson = new() { WriteIndented = true };
+    private static readonly JsonSerializerOptions CompactJson = new() { WriteIndented = false };
+    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
     public static bool IsProtobufOrGrpcWebContentType(string? contentType)
     {
@@ -30,7 +35,8 @@ public static class ProtobufWireDecoder
     /// <summary>Decodes an HTTP/1.1 protobuf or gRPC-Web payload into formatted JSON. Returns
     /// <c>false</c> when <paramref name="contentType"/> is not protobuf/gRPC-Web or the bytes are
     /// not valid wire framing.</summary>
-    public static bool TryDecodeHttpPayload(string? contentType, ReadOnlySpan<byte> body, out string? decodedJson)
+    public static bool TryDecodeHttpPayload(
+        string? contentType, ReadOnlySpan<byte> body, out string? decodedJson, bool redactSecrets = false)
     {
         decodedJson = null;
         if (!IsProtobufOrGrpcWebContentType(contentType)) return false;
@@ -41,16 +47,16 @@ public static class ProtobufWireDecoder
         {
             if (media.StartsWith("application/grpc-web-text", StringComparison.Ordinal))
             {
-                string b64 = Encoding.ASCII.GetString(body).Trim();
-                byte[] raw = b64.Length == 0 ? Array.Empty<byte>() : Convert.FromBase64String(b64);
-                return TryDecodeGrpcFrames(raw, out decodedJson);
+                if (!TryDecodeChunkedBase64(body, out byte[] raw)) return false;
+                return TryDecodeGrpcFrames(raw, out decodedJson, redactSecrets);
             }
             if (media.StartsWith("application/grpc-web", StringComparison.Ordinal))
             {
-                return TryDecodeGrpcFrames(body, out decodedJson);
+                return TryDecodeGrpcFrames(body, out decodedJson, redactSecrets);
             }
             if (!TryDecodeMessage(body, 0, DefaultMaxDepth, out var obj)) return false;
-            decodedJson = obj.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
+            if (redactSecrets) RedactNode(obj);
+            decodedJson = obj.ToJsonString(IndentedJson);
             return true;
         }
         catch
@@ -59,16 +65,60 @@ public static class ProtobufWireDecoder
         }
     }
 
+    /// <summary>Decodes <c>application/grpc-web-text</c> streams where Envoy / ASP.NET Core
+    /// base64-encode each length-prefixed frame independently (placing <c>=</c>/<c>==</c> padding
+    /// between adjacent chunks in the same HTTP body).</summary>
+    private static bool TryDecodeChunkedBase64(ReadOnlySpan<byte> body, out byte[] raw)
+    {
+        raw = Array.Empty<byte>();
+        if (body.IsEmpty) return true;
+
+        // Strip ASCII whitespace into a compact char buffer, then decode each padded segment independently.
+        var clean = new StringBuilder(body.Length);
+        foreach (byte b in body)
+        {
+            if (b is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n') continue;
+            if (b > 0x7F) return false;
+            clean.Append((char)b);
+        }
+        if (clean.Length == 0) return true;
+
+        string s = clean.ToString();
+        using var ms = new MemoryStream((s.Length * 3) / 4);
+        int pos = 0;
+        while (pos < s.Length)
+        {
+            int eq = s.IndexOf('=', pos);
+            int end;
+            if (eq < 0)
+            {
+                end = s.Length;
+            }
+            else
+            {
+                end = eq;
+                while (end < s.Length && s[end] == '=') end++;
+            }
+            string segment = s[pos..end];
+            if (segment.Length % 4 != 0) return false;
+            byte[] decoded = Convert.FromBase64String(segment);
+            ms.Write(decoded, 0, decoded.Length);
+            pos = end;
+        }
+        raw = ms.ToArray();
+        return true;
+    }
+
     /// <summary>Decodes a single raw protobuf message into a JSON string.</summary>
     public static string DecodeMessageToJson(ReadOnlySpan<byte> bytes, bool indented = true)
     {
         if (!TryDecodeMessage(bytes, 0, DefaultMaxDepth, out var obj))
             throw new FormatException("Payload is not valid Protocol Buffers wire format.");
-        return obj.ToJsonString(new JsonSerializerOptions { WriteIndented = indented });
+        return obj.ToJsonString(indented ? IndentedJson : CompactJson);
     }
 
     /// <summary>Decodes a sequence of 5-byte length-prefixed gRPC / gRPC-Web frames.</summary>
-    public static bool TryDecodeGrpcFrames(ReadOnlySpan<byte> framed, out string? decodedJson)
+    public static bool TryDecodeGrpcFrames(ReadOnlySpan<byte> framed, out string? decodedJson, bool redactSecrets = false)
     {
         decodedJson = null;
         if (framed.Length == 0)
@@ -80,10 +130,14 @@ public static class ProtobufWireDecoder
         var messages = new JsonArray();
         var trailers = new JsonObject();
         int pos = 0;
+        int frameCount = 0;
         while (pos < framed.Length)
         {
+            if (++frameCount > MaxGrpcFrames) return false;
             if (framed.Length - pos < 5) return false;
             byte flags = framed[pos];
+            // Only bit 7 (trailer) and bit 0 (compressed) are defined by gRPC / gRPC-Web framing.
+            if ((flags & 0x7E) != 0) return false;
             uint len = BinaryPrimitives.ReadUInt32BigEndian(framed.Slice(pos + 1, 4));
             pos += 5;
             if (len > (uint)(framed.Length - pos)) return false;
@@ -92,37 +146,95 @@ public static class ProtobufWireDecoder
 
             if ((flags & 0x80) != 0)
             {
+                if ((flags & 0x01) != 0)
+                {
+                    trailers["_compressedTrailerBase64"] = JsonValue.Create(redactSecrets ? "[REDACTED]" : Convert.ToBase64String(slice));
+                    continue;
+                }
                 string trailerText = Encoding.UTF8.GetString(slice);
                 foreach (var line in trailerText.Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries))
                 {
                     int colon = line.IndexOf(':');
                     if (colon > 0)
-                        trailers[line[..colon].Trim()] = JsonValue.Create(line[(colon + 1)..].Trim());
+                    {
+                        string k = line[..colon].Trim();
+                        string v = line[(colon + 1)..].Trim();
+                        if (redactSecrets && SecretHeaders.IsSecret(k)) v = "[REDACTED]";
+                        trailers[k] = JsonValue.Create(v);
+                    }
                 }
                 continue;
             }
 
             if ((flags & 0x01) != 0)
             {
-                messages.Add((JsonNode?)new JsonObject { ["_compressedBase64"] = JsonValue.Create(Convert.ToBase64String(slice)) });
+                messages.Add((JsonNode?)new JsonObject { ["_compressedBase64"] = JsonValue.Create(redactSecrets ? "[REDACTED]" : Convert.ToBase64String(slice)) });
                 continue;
             }
 
             if (!TryDecodeMessage(slice, 0, DefaultMaxDepth, out var msgObj)) return false;
+            if (redactSecrets) RedactNode(msgObj);
             messages.Add((JsonNode?)msgObj);
         }
 
         if (messages.Count == 1 && trailers.Count == 0)
         {
-            decodedJson = messages[0]!.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
+            decodedJson = messages[0]!.ToJsonString(IndentedJson);
             return true;
         }
         var envelope = new JsonObject();
         if (messages.Count == 1) envelope["message"] = messages[0]!.DeepClone();
         else envelope["messages"] = messages;
         if (trailers.Count > 0) envelope["trailers"] = trailers;
-        decodedJson = envelope.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
+        decodedJson = envelope.ToJsonString(IndentedJson);
         return true;
+    }
+
+    private static void RedactNode(JsonNode? node)
+    {
+        if (node is JsonObject obj)
+        {
+            var keys = obj.Select(kv => kv.Key).ToList();
+            foreach (string key in keys)
+            {
+                var val = obj[key];
+                if (val is JsonValue jv && jv.TryGetValue<string>(out var s))
+                {
+                    if (LooksLikeSecretValue(s))
+                        obj[key] = JsonValue.Create("[REDACTED]");
+                }
+                else
+                {
+                    RedactNode(val);
+                }
+            }
+        }
+        else if (node is JsonArray arr)
+        {
+            for (int i = 0; i < arr.Count; i++)
+            {
+                if (arr[i] is JsonValue jv && jv.TryGetValue<string>(out var s) && LooksLikeSecretValue(s))
+                    arr[i] = JsonValue.Create("[REDACTED]");
+                else
+                    RedactNode(arr[i]);
+            }
+        }
+    }
+
+    private static bool LooksLikeSecretValue(string s)
+    {
+        if (string.IsNullOrEmpty(s)) return false;
+        string trimmed = s.Trim();
+        if (trimmed.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.StartsWith("Basic ", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.StartsWith("eyJ", StringComparison.Ordinal) && trimmed.Count(c => c == '.') == 2 ||
+            trimmed.StartsWith("ghp_", StringComparison.Ordinal) ||
+            trimmed.StartsWith("gho_", StringComparison.Ordinal) ||
+            trimmed.StartsWith("sk-", StringComparison.Ordinal) ||
+            trimmed.StartsWith("AKIA", StringComparison.Ordinal) ||
+            trimmed.Contains("-----BEGIN ", StringComparison.Ordinal))
+            return true;
+        return false;
     }
 
     public static bool TryDecodeMessage(ReadOnlySpan<byte> data, int depth, int maxDepth, out JsonObject result)
@@ -219,8 +331,7 @@ public static class ProtobufWireDecoder
         text = null;
         try
         {
-            var strict = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
-            string s = strict.GetString(bytes);
+            string s = StrictUtf8.GetString(bytes);
             foreach (char c in s)
             {
                 if (c < 0x20 && c is not ('\t' or '\r' or '\n')) return false;
@@ -242,6 +353,9 @@ public static class ProtobufWireDecoder
         while (pos < data.Length && shift < 64)
         {
             byte b = data[pos++];
+            // On the 10th byte (shift == 63), only bit 0 is representable in 64-bit unsigned;
+            // bits 1..6 (0x7E) overflow uint64 and bit 7 (0x80) would exceed 10 bytes.
+            if (shift == 63 && (b & 0xFE) != 0) return false;
             value |= (ulong)(b & 0x7F) << shift;
             if ((b & 0x80) == 0) return true;
             shift += 7;

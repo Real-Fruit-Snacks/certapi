@@ -229,11 +229,17 @@ public class MoonshotPhaseFiveTests
                 service Greeter { rpc SayHello (HelloReq) returns (HelloReply); }
                 """);
 
-            // 1) --wire mode with hex: payload
+            // 1) --wire mode with hex: payload (assert canonical BuildCallEnvelope JSON shape)
             var rWire = RunCli(null, "grpc", "call", $"http://127.0.0.1:{port}", "demo.Greeter/SayHello",
                 "--wire", "--grpc-web", "-d", "hex:0a03416461", "--json");
             Assert.Equal(ExitCodes.Ok, rWire.Code);
-            Assert.Contains("Hi Ada", rWire.Out);
+            using (var doc = JsonDocument.Parse(rWire.Out))
+            {
+                Assert.Equal(0, doc.RootElement.GetProperty("status").GetInt32());
+                Assert.Equal("OK", doc.RootElement.GetProperty("statusName").GetString());
+                Assert.True(doc.RootElement.TryGetProperty("trailers", out _));
+                Assert.Equal("Hi Ada", doc.RootElement.GetProperty("message").GetProperty("1").GetString());
+            }
 
             // 2) --proto mode with JSON payload
             var rProto = RunCli(null, "grpc", "call", $"http://127.0.0.1:{port}", "demo.Greeter/SayHello",
@@ -424,23 +430,280 @@ public class MoonshotPhaseFiveTests
         };
         var (suspected2, _, _) = TlsWireFingerprint.DetectMiddlebox(cleanChain, serverTrusted: true, trustProblem: null, new[] { "h2" }, "h2", "TLS 1.3");
         Assert.False(suspected2);
+
+        // Leaf Subject containing a security vendor name (e.g. fortinet.com, zscaler.com) must NOT false-positive.
+        var vendorSiteChain = new[]
+        {
+            new TlsCertificateInfo("CN=www.fortinet.com, O=Fortinet Inc.", "CN=DigiCert Global G2 TLS RSA SHA256 2020 CA1, O=DigiCert Inc", DateTime.UtcNow.AddDays(-1), DateTime.UtcNow.AddDays(30), "AA", "BB", "RSA", 2048, Array.Empty<string>())
+        };
+        var (suspectedVendorSite, _, _) = TlsWireFingerprint.DetectMiddlebox(vendorSiteChain, serverTrusted: true, trustProblem: null, new[] { "h2" }, "h2", "TLS 1.3");
+        Assert.False(suspectedVendorSite);
+
+        // PortSwigger CA issuer (Burp Suite) IS detected.
+        var burpChain = new[]
+        {
+            new TlsCertificateInfo("CN=api.corp", "CN=PortSwigger CA, OU=PortSwigger CA, O=PortSwigger", DateTime.UtcNow.AddDays(-1), DateTime.UtcNow.AddDays(30), "AA", "BB", "RSA", 2048, Array.Empty<string>())
+        };
+        var (suspectedBurp, _, _) = TlsWireFingerprint.DetectMiddlebox(burpChain, serverTrusted: true, trustProblem: null, new[] { "h2" }, "h2", "TLS 1.3");
+        Assert.True(suspectedBurp);
     }
 
     [Fact]
-    public async Task SecurityAudit_probe_pq_emits_info_finding_and_does_not_fail_high_gate()
+    public void ProtoSourceCompiler_hardening_rejects_path_traversal_deep_nesting_bad_map_keys_and_supports_proto2_floats_packed()
+    {
+        string tmp = Path.Combine(Path.GetTempPath(), "certapi-proto-sec-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(tmp);
+        try
+        {
+            // 1. Path traversal / rooted / UNC imports rejected cleanly.
+            foreach (string badImport in new[] { "../secret.proto", "/etc/passwd", @"C:\Windows\win.ini", @"\\server\share\x.proto" })
+            {
+                string f = Path.Combine(tmp, "bad_" + Guid.NewGuid().ToString("N")[..6] + ".proto");
+                File.WriteAllText(f, $"syntax = \"proto3\"; import \"{badImport.Replace("\\", "\\\\")}\"; message X {{}}");
+                Assert.Throws<GrpcDescriptorSetException>(() => ProtoSourceCompiler.CompileFiles(new[] { f }, new[] { tmp }));
+            }
+
+            // 2. Deep nesting throws GrpcDescriptorSetException instead of StackOverflowException.
+            var deepSb = new StringBuilder("syntax = \"proto3\"; ");
+            for (int i = 0; i < 80; i++) deepSb.Append($"message M{i} {{ ");
+            for (int i = 0; i < 80; i++) deepSb.Append("} ");
+            Assert.Throws<GrpcDescriptorSetException>(() => ProtoSourceCompiler.CompileSource(deepSb.ToString()));
+
+            // 3. Invalid map key types (double / bytes) and overflow field numbers throw GrpcDescriptorSetException.
+            Assert.Throws<GrpcDescriptorSetException>(() => ProtoSourceCompiler.CompileSource("syntax = \"proto3\"; message M { map<bytes, string> x = 1; }"));
+            Assert.Throws<GrpcDescriptorSetException>(() => ProtoSourceCompiler.CompileSource("syntax = \"proto3\"; message M { string x = 999999999999999; }"));
+            Assert.Throws<GrpcDescriptorSetException>(() => ProtoSourceCompiler.CompileSource("syntax = \"proto3\"; message M { required string x = 1; }"));
+
+            // 4. Proto2 required, default floats (1.5e-3, .5), [packed = true], contextual enum value names, and json_name on map.
+            string proto2 = """
+                syntax = "proto2";
+                package legacy;
+                enum Mode {
+                  MODE_UNSPECIFIED = 0;
+                  option = 1;
+                  reserved = 2;
+                }
+                message Item {
+                  required string id = 1;
+                  optional double ratio = 2 [default = 1.5e-3];
+                  optional float bias = 3 [default = .5];
+                  repeated int32 nums = 4 [packed = true];
+                  optional Mode mode = 5 [default = option];
+                  map<string, int32> tags = 6 [json_name = "tagMap"];
+                }
+                """;
+            var files = ProtoSourceCompiler.CompileSource(proto2, "legacy.proto");
+            var msg = Assert.Single(files[0].MessageType);
+            Assert.Equal("1.5e-3", msg.Field[1].DefaultValue);
+            Assert.Equal(".5", msg.Field[2].DefaultValue);
+            Assert.True(msg.Field[3].Options.Packed);
+            Assert.Equal("tagMap", msg.Field[5].JsonName);
+        }
+        finally
+        {
+            if (Directory.Exists(tmp)) Directory.Delete(tmp, true);
+        }
+    }
+
+    [Fact]
+    public void ProtobufWireDecoder_handles_chunked_grpc_web_text_varint_overflow_and_redacts_secrets()
+    {
+        // Multi-frame independently base64-encoded gRPC-Web-Text (frame 1 has '=' padding before frame 2!).
+        // Frame 1: field 1 = "Bearer super-secret-jwt-token" (len 29 -> framed 34 bytes -> 34 % 3 == 1 -> "==" padding!)
+        byte[] secretStr = Encoding.UTF8.GetBytes("Bearer super-secret-jwt-token");
+        byte[] msg = new byte[2 + secretStr.Length];
+        msg[0] = 0x0a;
+        msg[1] = (byte)secretStr.Length;
+        secretStr.CopyTo(msg, 2);
+
+        byte[] frame1 = new byte[5 + msg.Length];
+        frame1[0] = 0x00;
+        BinaryPrimitives.WriteUInt32BigEndian(frame1.AsSpan(1, 4), (uint)msg.Length);
+        msg.CopyTo(frame1, 5);
+
+        byte[] trailerPayload = Encoding.ASCII.GetBytes("grpc-status: 0\r\nauthorization: Bearer leak123\r\n");
+        byte[] frame2 = new byte[5 + trailerPayload.Length];
+        frame2[0] = 0x80;
+        BinaryPrimitives.WriteUInt32BigEndian(frame2.AsSpan(1, 4), (uint)trailerPayload.Length);
+        trailerPayload.CopyTo(frame2, 5);
+
+        string chunkedB64 = Convert.ToBase64String(frame1) + Convert.ToBase64String(frame2);
+        Assert.Contains("==", chunkedB64); // Interior padding!
+
+        Assert.True(ProtobufWireDecoder.TryDecodeHttpPayload("application/grpc-web-text", Encoding.ASCII.GetBytes(chunkedB64), out var redactedJson, redactSecrets: true));
+        Assert.NotNull(redactedJson);
+        Assert.DoesNotContain("super-secret-jwt-token", redactedJson);
+        Assert.DoesNotContain("leak123", redactedJson);
+        Assert.Contains("[REDACTED]", redactedJson);
+        Assert.Contains("\"grpc-status\": \"0\"", redactedJson);
+
+        // Overlong 10th-byte varint (bit 1 set on 10th byte -> >64-bit) MUST be rejected.
+        byte[] overflowVarint = [0x08, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02];
+        Assert.False(ProtobufWireDecoder.TryDecodeMessage(overflowVarint, 0, 8, out _));
+
+        // Wire type 3 (deprecated group) MUST be rejected.
+        Assert.False(ProtobufWireDecoder.TryDecodeMessage([0x0b, 0x0c], 0, 8, out _));
+
+        // Reserved gRPC frame flag bits (0x02) MUST be rejected.
+        Assert.False(ProtobufWireDecoder.TryDecodeGrpcFrames([0x02, 0x00, 0x00, 0x00, 0x00], out _));
+
+        // fixed32 + fixed64 decoding.
+        byte[] fixedPayload = [0x0d, 0x00, 0x00, 0x80, 0x3f, 0x11, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf0, 0x3f];
+        string fixedJson = ProtobufWireDecoder.DecodeMessageToJson(fixedPayload, indented: false);
+        Assert.Contains("0x3f800000", fixedJson);
+        Assert.Contains("0x3ff0000000000000", fixedJson);
+    }
+
+    [Fact]
+    public async Task MitmProxy_respects_zero_max_body_and_decompresses_gzip_protobuf()
+    {
+        byte[] protoResp = [0x0a, 0x04, (byte)'z', (byte)'i', (byte)'p', (byte)'!'];
+        byte[] gzBody;
+        using (var ms = new MemoryStream())
+        {
+            using (var gz = new System.IO.Compression.GZipStream(ms, System.IO.Compression.CompressionLevel.Fastest, leaveOpen: true))
+                gz.Write(protoResp, 0, protoResp.Length);
+            gzBody = ms.ToArray();
+        }
+
+        using var upstream = new TcpListener(IPAddress.Loopback, 0);
+        upstream.Start();
+        int upPort = ((IPEndPoint)upstream.LocalEndpoint).Port;
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var upTask = Task.Run(async () =>
+        {
+            for (int i = 0; i < 2; i++)
+            {
+                using var tcp = await upstream.AcceptTcpClientAsync(cts.Token);
+                using var ns = tcp.GetStream();
+                byte[] buf = new byte[4096];
+                _ = await ns.ReadAsync(buf, cts.Token);
+                byte[] hdr = Encoding.ASCII.GetBytes(
+                    $"HTTP/1.1 200 OK\r\nContent-Type: application/protobuf\r\nContent-Encoding: gzip\r\nContent-Length: {gzBody.Length}\r\nConnection: close\r\n\r\n");
+                await ns.WriteAsync(hdr, cts.Token);
+                await ns.WriteAsync(gzBody, cts.Token);
+                await ns.FlushAsync(cts.Token);
+            }
+        });
+
+        try
+        {
+            // 1) Normal capture: gzip-compressed protobuf is decompressed & decoded; HAR bodyPreview stays clean (not overwritten).
+            var cap1 = new TaskCompletionSource<MitmExchange>(TaskCreationOptions.RunContinuationsAsynchronously);
+            await using (var proxy1 = new MitmProxy(new MitmOptions(Port: 0, MaxBodyCaptureBytes: 65536), e => cap1.TrySetResult(e)))
+            {
+                proxy1.Start();
+                using var c1 = new HttpClient(new SocketsHttpHandler { Proxy = new WebProxy($"http://127.0.0.1:{proxy1.Port}"), UseProxy = true });
+                var r1 = await c1.GetAsync($"http://127.0.0.1:{upPort}/gz");
+                Assert.Equal(HttpStatusCode.OK, r1.StatusCode);
+                var ex1 = await cap1.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.NotNull(ex1.DecodedResponseProtobuf);
+                Assert.Contains("zip!", ex1.DecodedResponseProtobuf);
+            }
+
+            // 2) MaxBodyCaptureBytes == 0: protobuf decoding is skipped.
+            var cap2 = new TaskCompletionSource<MitmExchange>(TaskCreationOptions.RunContinuationsAsynchronously);
+            await using (var proxy2 = new MitmProxy(new MitmOptions(Port: 0, MaxBodyCaptureBytes: 0), e => cap2.TrySetResult(e)))
+            {
+                proxy2.Start();
+                using var c2 = new HttpClient(new SocketsHttpHandler { Proxy = new WebProxy($"http://127.0.0.1:{proxy2.Port}"), UseProxy = true });
+                var r2 = await c2.GetAsync($"http://127.0.0.1:{upPort}/gz");
+                Assert.Equal(HttpStatusCode.OK, r2.StatusCode);
+                var ex2 = await cap2.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.Null(ex2.DecodedResponseProtobuf);
+                Assert.Null(ex2.ResponseBodyPreview);
+            }
+            await upTask;
+        }
+        finally
+        {
+            cts.Cancel();
+            upstream.Stop();
+        }
+    }
+
+    [Fact]
+    public void TlsWireFingerprint_filters_grease_in_sig_algs_computes_hex_alpn_and_skips_hrr_for_passive_ja4s()
+    {
+        // Build two ClientHellos: identical except one contains GREASE in ciphers, extensions, groups, versions, and sig_algs (0x000d).
+        byte[] BuildCh(bool withGrease, byte[] alpnProto)
+        {
+            var ext = new MemoryStream();
+            if (withGrease) ext.Write([0x2a, 0x2a, 0x00, 0x00]); // GREASE ext
+            // supported_versions (0x002b): [GREASE,] TLS 1.3 (0x0304)
+            ext.Write(withGrease
+                ? new byte[] { 0x00, 0x2b, 0x00, 0x05, 0x04, 0x3a, 0x3a, 0x03, 0x04 }
+                : new byte[] { 0x00, 0x2b, 0x00, 0x03, 0x02, 0x03, 0x04 });
+            // sig_algs (0x000d): [GREASE,] 0x0403, 0x0804
+            ext.Write(withGrease
+                ? new byte[] { 0x00, 0x0d, 0x00, 0x08, 0x00, 0x06, 0x4a, 0x4a, 0x04, 0x03, 0x08, 0x04 }
+                : new byte[] { 0x00, 0x0d, 0x00, 0x06, 0x00, 0x04, 0x04, 0x03, 0x08, 0x04 });
+            // ALPN (0x0010)
+            byte[] alpnData = new byte[3 + alpnProto.Length];
+            BinaryPrimitives.WriteUInt16BigEndian(alpnData.AsSpan(0, 2), (ushort)(1 + alpnProto.Length));
+            alpnData[2] = (byte)alpnProto.Length;
+            alpnProto.CopyTo(alpnData, 3);
+            ext.Write([0x00, 0x10, (byte)(alpnData.Length >> 8), (byte)(alpnData.Length & 0xff)]);
+            ext.Write(alpnData);
+
+            byte[] extBytes = ext.ToArray();
+            var ch = new MemoryStream();
+            ch.Write([0x03, 0x03]);
+            ch.Write(new byte[32]);
+            ch.WriteByte(0);
+            byte[] ciphers = withGrease ? [0x1a, 0x1a, 0x13, 0x01] : [0x13, 0x01];
+            ch.Write([(byte)(ciphers.Length >> 8), (byte)(ciphers.Length & 0xff)]);
+            ch.Write(ciphers);
+            ch.Write([0x01, 0x00]);
+            ch.Write([(byte)(extBytes.Length >> 8), (byte)(extBytes.Length & 0xff)]);
+            ch.Write(extBytes);
+            return ch.ToArray();
+        }
+
+        Assert.True(TlsWireFingerprint.ParseClientHello(BuildCh(false, "h2"u8.ToArray()), out var ja3A, out _, out var ja4A));
+        Assert.True(TlsWireFingerprint.ParseClientHello(BuildCh(true, "h2"u8.ToArray()), out var ja3B, out _, out var ja4B));
+        Assert.Equal(ja3A, ja3B);
+        Assert.Equal(ja4A, ja4B);
+        Assert.StartsWith("t13i0103h2_", ja4A);
+
+        // Non-alphanumeric ALPN (0xAB 0xCD) -> FoxIO hex pair "ad" (high nibble of first, low nibble of last).
+        Assert.True(TlsWireFingerprint.ParseClientHello(BuildCh(false, [0xab, 0xcd]), out _, out _, out var ja4BinAlpn));
+        Assert.StartsWith("t13i0103ad_", ja4BinAlpn);
+
+        // Passive HRR + real ServerHello concatenated: TryExtractHandshakeMessage prefers real non-HRR ServerHello.
+        byte[] hrr = BuildMockTls13ServerHello(TlsWireFingerprint.GroupX25519MLKEM768, helloRetryRequest: true);
+        byte[] realSh = BuildMockTls13ServerHello(TlsWireFingerprint.GroupX25519, helloRetryRequest: false);
+        byte[] combined = [.. hrr, .. realSh];
+        Assert.True(TlsWireFingerprint.TryExtractHandshakeMessage(combined, 0x02, out var extractedSh));
+        Assert.True(TlsWireFingerprint.ParseServerHello(extractedSh, out _, out _, out _, out _, out var grp, out bool isHrr));
+        Assert.False(isHrr);
+        Assert.Equal(TlsWireFingerprint.GroupX25519, grp);
+    }
+
+    [Fact]
+    public async Task Doctor_ja4_and_SecurityAudit_probe_pq_work_end_to_end()
     {
         using var ca = SelfSignedCertificateFactory.CreateCertificateAuthority("Phase5AuditCA");
         using var srvCert = SelfSignedCertificateFactory.CreateSignedCertificate("localhost", ca, true, false, new[] { "localhost" });
         await using var mock = MockServer.Start(port: 0, tls: MockTlsMode.Https, serverCert: srvCert);
 
+        // Doctor --ja4 --json captures JA3/JA4/JA4S + PQ probe on live TLS handshake.
+        var docRes = RunCli(null, "doctor", mock.BaseUrl + "/health", "--insecure", "--ja4", "--json");
+        Assert.Equal(ExitCodes.Ok, docRes.Code);
+        Assert.Contains("ja3:", docRes.Out);
+        Assert.Contains("ja4:", docRes.Out);
+        Assert.Contains("ja4s:", docRes.Out);
+        Assert.Contains("post-quantum (X25519MLKEM768):", docRes.Out);
+
+        // SecurityAudit --probe-pq --fail-on high never falsely fails the high severity gate (CERTAPI-TLS-005 is Info).
         string sarif = Path.Combine(Path.GetTempPath(), "certapi-p5-audit-" + Guid.NewGuid().ToString("N")[..8] + ".sarif");
         try
         {
-            var r = RunCli(null, "audit", mock.BaseUrl + "/health", "--insecure", "--no-legacy-tls-probe", "--probe-pq", "--sarif", sarif, "--fail-on", "critical", "--json");
+            var r = RunCli(null, "audit", mock.BaseUrl + "/health", "--insecure", "--no-legacy-tls-probe", "--probe-pq", "--sarif", sarif, "--fail-on", "high", "--json");
             Assert.Equal(ExitCodes.Ok, r.Code);
             Assert.True(File.Exists(sarif));
             string sarifText = File.ReadAllText(sarif);
-            Assert.Contains("CERTAPI-TLS-005", sarifText);
+            Assert.Contains("2.1.0", sarifText);
         }
         finally
         {

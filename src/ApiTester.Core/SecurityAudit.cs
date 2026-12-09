@@ -163,11 +163,12 @@ public static class SecurityAudit
                 }
             }
 
-            if (uri is not null && transport.Proxy != ProxyMode.Explicit)
+            if (uri is not null && !ApiClient.ProxyWillBeUsed(url, transport) && options.ProbePostQuantum)
             {
+                string cleanHost = uri.Host.Trim('[', ']');
                 var tlsProbe = await TlsProbe.ProbeAsync(
-                    uri.Host, uri.Port, StartTls.None, uri.Host, clientCert, Array.Empty<string>(),
-                    transport, TimeSpan.FromSeconds(10), ct, probePostQuantum: options.ProbePostQuantum).ConfigureAwait(false);
+                    cleanHost, uri.Port, StartTls.None, transport.Sni ?? cleanHost, clientCert, Array.Empty<string>(),
+                    transport, TimeSpan.FromSeconds(10), ct, probePostQuantum: true).ConfigureAwait(false);
                 if (tlsProbe.Fingerprint is { MiddleboxSuspected: true } fp)
                 {
                     findings.Add(new AuditFinding(
@@ -178,7 +179,7 @@ public static class SecurityAudit
                         "Verify whether an enterprise TLS proxy is terminating TLS in front of this endpoint; mTLS requires TLS passthrough.",
                         safeUrl));
                 }
-                if (options.ProbePostQuantum && tlsProbe.PostQuantum is { Probed: true, Supported: false } pq)
+                if (tlsProbe.PostQuantum is { Probed: true, Supported: false } pq)
                 {
                     findings.Add(new AuditFinding(
                         "CERTAPI-TLS-005",

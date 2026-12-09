@@ -337,9 +337,9 @@ public static class ConnectionDoctor
                         tlsCapture.StopCapturing();
                         var chainInfos = seenChain is null
                             ? (presented is null ? null : new List<TlsCertificateInfo> { TlsProbe.Describe(presented) })
-                            : seenChain.Elements.Select((e, idx) => new TlsCertificateInfo(
+                            : seenChain.Elements.Select(e => new TlsCertificateInfo(
                                 e.Subject,
-                                idx == 0 && presented is not null ? presented.Issuer : e.Subject,
+                                e.Issuer,
                                 DateTime.MinValue, DateTime.MaxValue, e.Thumbprint, "", "", 0, Array.Empty<string>())).ToList();
                         var fp = TlsWireFingerprint.ComputeFromCaptured(
                             tlsCapture.OutboundBytes, tlsCapture.InboundBytes, chainInfos, seenErrors == SslPolicyErrors.None,
@@ -354,9 +354,11 @@ public static class ConnectionDoctor
                         }
                         if (proxyUri is null)
                         {
+                            string cleanHost = uri.Host.Trim('[', ']');
                             var pq = await TlsWireFingerprint.ProbePostQuantumAsync(
-                                uri.Host, uri.Port, uri.Host, options, TimeSpan.FromSeconds(5), ct).ConfigureAwait(false);
-                            detail.Add($"post-quantum (X25519MLKEM768): {(pq.Supported ? "supported" : "not negotiated")} — {pq.Detail}");
+                                cleanHost, uri.Port, options.Sni ?? cleanHost, options, TimeSpan.FromSeconds(5), ct).ConfigureAwait(false);
+                            string pqStatus = !pq.Probed ? "not probed" : pq.Supported ? "supported" : "not negotiated";
+                            detail.Add($"post-quantum (X25519MLKEM768): {pqStatus} — {pq.Detail}");
                         }
                     }
                     seenChainNotTimeValid = seenChain?.NotTimeValid == true;
@@ -368,6 +370,15 @@ public static class ConnectionDoctor
                 }
                 catch (Exception ex)
                 {
+                    if (tlsCapture is not null)
+                    {
+                        tlsCapture.StopCapturing();
+                        var fpFail = TlsWireFingerprint.ComputeFromCaptured(
+                            tlsCapture.OutboundBytes, tlsCapture.InboundBytes);
+                        if (fpFail?.Ja3 is not null) detail.Add($"ja3: {fpFail.Ja3}");
+                        if (fpFail?.Ja4 is not null) detail.Add($"ja4: {fpFail.Ja4}");
+                        if (fpFail?.Ja4S is not null) detail.Add($"ja4s: {fpFail.Ja4S}");
+                    }
                     detail.AddRange(DescribeIssuerRequest(acceptableIssuers, storeCertificates, clientCertificate, asked: null));
                     detail.AddRange(DescribeChain(seenChain));
                     stages.Add(DoctorStage.Fail("tls", "handshake failed — " + ex.Message, clock.Elapsed - start,
@@ -669,7 +680,7 @@ public static class ConnectionDoctor
     }
 
     /// <summary>What the handshake's chain said, copied while it was still alive.</summary>
-    private sealed record ChainSnapshot(IReadOnlyList<(string Subject, string Thumbprint, string Status)> Elements)
+    private sealed record ChainSnapshot(IReadOnlyList<(string Subject, string Issuer, string Thumbprint, string Status)> Elements)
     {
         public bool NotTimeValid => Elements.Any(e => e.Status.Contains("NotTimeValid", StringComparison.Ordinal));
 
@@ -678,9 +689,9 @@ public static class ConnectionDoctor
             if (chain is null) return null;
             try
             {
-                var elements = new List<(string, string, string)>();
+                var elements = new List<(string, string, string, string)>();
                 foreach (var element in chain.ChainElements)
-                    elements.Add((element.Certificate.Subject, element.Certificate.Thumbprint,
+                    elements.Add((element.Certificate.Subject, element.Certificate.Issuer, element.Certificate.Thumbprint,
                         element.ChainElementStatus.Length == 0 ? "" : string.Join(", ", element.ChainElementStatus.Select(s => s.Status))));
                 return new ChainSnapshot(elements);
             }
@@ -694,7 +705,7 @@ public static class ConnectionDoctor
         var lines = new List<string> { $"chain ({chain.Elements.Count} certificate{(chain.Elements.Count == 1 ? "" : "s")}):" };
         for (int i = 0; i < chain.Elements.Count; i++)
         {
-            var (subject, thumbprint, status) = chain.Elements[i];
+            var (subject, _, thumbprint, status) = chain.Elements[i];
             lines.Add($"  {i + 1}. {subject}  {thumbprint}{(status.Length == 0 ? "" : " [" + status + "]")}");
         }
         return lines;
@@ -703,7 +714,7 @@ public static class ConnectionDoctor
     private static string? InterceptionNoteFor(ChainSnapshot? chain)
     {
         if (chain is null || chain.Elements.Count == 0) return null;
-        var (rootSubject, rootThumbprint, _) = chain.Elements[^1];
+        var (rootSubject, _, rootThumbprint, _) = chain.Elements[^1];
         // "Added locally" means trusted here but not one of the public roots Windows distributes:
         // the Trusted Root store also shows every public root (the AuthRoot store feeds it), so
         // being in it says nothing on its own — google.com's root is there too.

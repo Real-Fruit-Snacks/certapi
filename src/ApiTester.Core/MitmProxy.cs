@@ -898,14 +898,29 @@ public sealed class MitmProxy : IAsyncDisposable
             string fullUrl = $"{scheme}://{authority}{pathAndQuery}";
             string safeUrl = MarkdownSecrets.RedactUrl(fullUrl, _options.IncludeSecrets);
             string? bodyPreview = DecodePreview(respBody, contentType, contentEncoding, _options.MaxBodyCaptureBytes, _options.IncludeSecrets);
-            string? reqContentType = reqHeaders.FirstOrDefault(h => h.Key.Equals("Content-Type", StringComparison.OrdinalIgnoreCase)).Value;
-            string? decodedReqProto = ProtobufWireDecoder.TryDecodeHttpPayload(reqContentType, reqBodyMs.ToArray(), out var rProto)
-                ? MarkdownSecrets.RedactBody(rProto!, "application/json", _options.IncludeSecrets)
-                : null;
-            string? decodedRespProto = ProtobufWireDecoder.TryDecodeHttpPayload(contentType, respBody, out var pProto)
-                ? MarkdownSecrets.RedactBody(pProto!, "application/json", _options.IncludeSecrets)
-                : null;
-            if (bodyPreview is null && decodedRespProto is not null) bodyPreview = decodedRespProto;
+            string? decodedReqProto = null;
+            string? decodedRespProto = null;
+            if (_options.MaxBodyCaptureBytes > 0)
+            {
+                string? reqContentType = reqHeaders.FirstOrDefault(h => h.Key.Equals("Content-Type", StringComparison.OrdinalIgnoreCase)).Value;
+                if (ProtobufWireDecoder.IsProtobufOrGrpcWebContentType(reqContentType) &&
+                    reqBodyMs.Length > 0 && reqBodyMs.Length <= _options.MaxBodyCaptureBytes)
+                {
+                    var reqSpan = reqBodyMs.GetBuffer().AsSpan(0, (int)reqBodyMs.Length);
+                    if (ProtobufWireDecoder.TryDecodeHttpPayload(reqContentType, reqSpan, out var rProto, redactSecrets: !_options.IncludeSecrets))
+                        decodedReqProto = MarkdownSecrets.RedactBody(rProto!, "application/json", _options.IncludeSecrets);
+                }
+                if (ProtobufWireDecoder.IsProtobufOrGrpcWebContentType(contentType) &&
+                    respBody.Length > 0 && respBody.Length <= _options.MaxBodyCaptureBytes)
+                {
+                    byte[]? decomp = TryDecompressForPreview(respBody, contentEncoding, _options.MaxBodyCaptureBytes);
+                    if (decomp is not null &&
+                        ProtobufWireDecoder.TryDecodeHttpPayload(contentType, decomp, out var pProto, redactSecrets: !_options.IncludeSecrets))
+                    {
+                        decodedRespProto = MarkdownSecrets.RedactBody(pProto!, "application/json", _options.IncludeSecrets);
+                    }
+                }
+            }
 
             var exchange = new MitmExchange(
                 DateTime.UtcNow,
