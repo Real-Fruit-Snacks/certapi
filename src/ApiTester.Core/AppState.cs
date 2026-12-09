@@ -272,32 +272,59 @@ public sealed class AppState
 
     private StateSaveResult WriteCloneTo(AppState clone, string path, ISecretProtector protector)
     {
-        string? backup = null;
-        if (File.Exists(path) && NeedsSecretUpgrade(path))
+        string fullPath = Path.GetFullPath(path);
+        byte[] pathHash = System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(fullPath.ToLowerInvariant()));
+        string mutexName = @"Local\CertApiTester.StateLock." + Convert.ToHexString(pathHash.AsSpan(0, 8));
+
+        using var mutex = new Mutex(initiallyOwned: false, name: mutexName);
+        bool acquired = false;
+        try
         {
-            backup = path + "." + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".bak";
-            File.Copy(path, backup, overwrite: true);
-        }
+            try { acquired = mutex.WaitOne(TimeSpan.FromSeconds(10)); }
+            catch (AbandonedMutexException) { acquired = true; }
 
-        // The load's own protector when this is the protector it wraps, so unchanged values keep
-        // their stored form; otherwise one that remembers from here on.
-        if (_protector is null || !ReferenceEquals(_protector.Inner, protector)) _protector = new ReusingProtector(protector);
-        bool encrypted;
-        lock (_protector)   // one save's pass at a time
+            string? backup = null;
+            if (File.Exists(fullPath) && NeedsSecretUpgrade(fullPath))
+            {
+                backup = fullPath + "." + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".bak";
+                File.Copy(fullPath, backup, overwrite: true);
+            }
+
+            // The load's own protector when this is the protector it wraps, so unchanged values keep
+            // their stored form; otherwise one that remembers from here on.
+            if (_protector is null || !ReferenceEquals(_protector.Inner, protector)) _protector = new ReusingProtector(protector);
+            bool encrypted;
+            lock (_protector)   // one save's pass at a time
+            {
+                _protector.BeginPass();
+                try { encrypted = StateSecrets.Protect(clone, _protector); }
+                finally { _protector.EndPass(); }
+            }
+
+            if (Path.GetDirectoryName(fullPath) is { Length: > 0 } dir) Directory.CreateDirectory(dir);
+            string tmp = $"{fullPath}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
+            try
+            {
+                using (var fs = File.Create(tmp))
+                    JsonSerializer.Serialize(fs, clone, AppStateJsonIndented.Default.AppState);
+                File.Move(tmp, fullPath, overwrite: true);
+            }
+            finally
+            {
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+            }
+            LoadedSchemaVersion = CurrentSchemaVersion;
+
+            return new StateSaveResult { BackupPath = backup, SecretsEncrypted = encrypted };
+        }
+        finally
         {
-            _protector.BeginPass();
-            try { encrypted = StateSecrets.Protect(clone, _protector); }
-            finally { _protector.EndPass(); }
+            if (acquired)
+            {
+                try { mutex.ReleaseMutex(); } catch { }
+            }
         }
-
-        if (Path.GetDirectoryName(path) is { Length: > 0 } dir) Directory.CreateDirectory(dir);
-        var tmp = path + ".tmp";
-        using (var fs = File.Create(tmp))
-            JsonSerializer.Serialize(fs, clone, AppStateJsonIndented.Default.AppState);
-        File.Move(tmp, path, overwrite: true);
-        LoadedSchemaVersion = CurrentSchemaVersion;
-
-        return new StateSaveResult { BackupPath = backup, SecretsEncrypted = encrypted };
     }
 
     private AppState CloneForSave(bool stripWindowGeometry)

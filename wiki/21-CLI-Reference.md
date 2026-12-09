@@ -57,6 +57,7 @@ other.
 | [`mitm`](#mitm) | Run a transparent HTTP/HTTPS CONNECT mTLS interceptor with dynamic leaf certs and HAR/OpenAPI export |
 | [`map <url>`](#map) | Crawl and reverse-engineer an authenticated portal into OpenAPI 3.1, collections, and Markdown docs |
 | [`trace`](#trace) | Stream Windows ETW kernel Schannel and .NET TLS handshake events with zero proxy |
+| [`ui`](#ui) | Launch the embedded Cyclorama Dawn local web workbench on loopback |
 | [`grpc`](#grpc) | Discover and call a gRPC service |
 | [`mcp`](#mcp) | Run a Model Context Protocol server for AI agents |
 | [`doctor <url>`](#doctor) | Diagnose a connection stage by stage |
@@ -2230,3 +2231,20 @@ Streams Windows ETW kernel `Schannel`, `Microsoft-Windows-Schannel-Events`, and 
 | `--replay-events <file>` | none | Replay recorded JSONL `TlsTraceEvent` lines offline |
 | `--out <file.jsonl>` | none | Write matched events as newline-delimited JSON (JSONL) |
 | `--json` | off | Print a single structured JSON summary + events envelope |
+
+---
+
+## ui
+
+```
+certapi ui [options]
+```
+
+Launches the embedded Cyclorama Dawn v2.3.2 local web workbench on `127.0.0.1` with strict `Host`/`Origin`/`Sec-Fetch-Site`/CSP isolation and a two-stage bootstrap-token → `HttpOnly` cookie + CSRF token session, sharing your Windows certificate store and workspace file with `certapi` and `ApiTester.App`.
+
+| Option | Default | What it does |
+|---|---|---|
+| `--port <n>` | `8820` | Loopback TCP port to listen on (`0` picks a free port; falls back to a free port when default `8820` is busy) |
+| `--workspace <file>` | live state | Workspace `state.json` file to read and save history to |
+| `--no-browser` | off | Do not open a browser; print the authenticated launch URL and wait |
+| `--webview` | off | Open in a chromeless Edge/Chrome app-mode window instead of a browser tab |
