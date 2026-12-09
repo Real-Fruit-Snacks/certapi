@@ -219,7 +219,7 @@ All stages passed in 643 ms.</code></pre>
 <span class="rfs-tok-fn">certapi</span> send https://internal.corp/api/orders <span class="rfs-tok-kw">--cert</span> <span class="rfs-tok-str">"CN=matt"</span>
 <span class="rfs-tok-com"># keep a warm TLS pool alive, or stream a batch in one process</span>
 <span class="rfs-tok-fn">certapi</span> daemon start; <span class="rfs-tok-fn">certapi</span> send https://internal.corp/api/orders <span class="rfs-tok-kw">--cert</span> <span class="rfs-tok-str">"CN=matt"</span> <span class="rfs-tok-kw">--warm</span>
-<span class="rfs-tok-fn">certapi</span> batch urls.txt <span class="rfs-tok-kw">-c</span> 16 <span class="rfs-tok-kw">--cert</span> <span class="rfs-tok-str">"CN=matt"</span> <span class="rfs-tok-kw">--jsonl</span> <span class="rfs-tok-kw">--stats</span>
+<span class="rfs-tok-fn">certapi</span> batch urls.txt <span class="rfs-tok-kw">-c</span> 16 <span class="rfs-tok-kw">--cert</span> <span class="rfs-tok-str">"CN=matt"</span> <span class="rfs-tok-kw">--ndjson</span> <span class="rfs-tok-kw">--stats</span>
 <span class="rfs-tok-com"># a collection as a pass/fail suite (exit 1 on any failure)</span>
 <span class="rfs-tok-fn">certapi</span> run <span class="rfs-tok-str">"internal api"</span> <span class="rfs-tok-kw">--env</span> Prod <span class="rfs-tok-kw">--json</span>
 <span class="rfs-tok-com"># gRPC behind mutual TLS (reflection, --protoset, or built-in --proto)</span>
@@ -233,7 +233,7 @@ All stages passed in 643 ms.</code></pre>
 <span class="rfs-tok-com"># pipelined HTTP/1.1 &amp; multiplexed HTTP/2 raw bench, raw fuzz, local PKI &amp; web UI</span>
 <span class="rfs-tok-fn">certapi</span> bench https://api.internal/health <span class="rfs-tok-kw">-n</span> 5000 <span class="rfs-tok-kw">-c</span> 16 <span class="rfs-tok-kw">--streams</span> 16
 <span class="rfs-tok-fn">certapi</span> bench http://127.0.0.1:8770/ok <span class="rfs-tok-kw">-n</span> 100000 <span class="rfs-tok-kw">-c</span> 16 <span class="rfs-tok-kw">--pipeline</span> 16
-<span class="rfs-tok-fn">certapi</span> fuzz https://api.internal <span class="rfs-tok-kw">-w</span> endpoints.txt <span class="rfs-tok-kw">-c</span> 16 <span class="rfs-tok-kw">--raw-engine</span>
+<span class="rfs-tok-fn">certapi</span> fuzz https://api.internal <span class="rfs-tok-kw">-w</span> endpoints.txt <span class="rfs-tok-kw">--concurrency</span> 16 <span class="rfs-tok-kw">--raw-engine</span>
 <span class="rfs-tok-fn">certapi</span> pki init <span class="rfs-tok-kw">--dir</span> ./pki; <span class="rfs-tok-fn">certapi</span> pki issue <span class="rfs-tok-kw">--dir</span> ./pki <span class="rfs-tok-kw">--cn</span> api.local <span class="rfs-tok-kw">--san</span> api.local
 <span class="rfs-tok-fn">certapi</span> token <span class="rfs-tok-kw">--token-url</span> https://idp.corp/token <span class="rfs-tok-kw">--client-id</span> svc <span class="rfs-tok-kw">--client-auth</span> private_key_jwt <span class="rfs-tok-kw">--pkcs11-module</span> ykcs11.dll
 <span class="rfs-tok-fn">certapi</span> ui <span class="rfs-tok-kw">--webview</span>
@@ -320,7 +320,7 @@ GET    /badssl/  -&gt; <b class="ok">200</b>  4787 ms
       <article class="tool-card">
         <span class="rfs-badge b-beacon"><span class="k">[perf]</span> Batch &amp; Bench</span>
         <h3>STREAMING BATCH &amp; PIPELINE</h3>
-        <p><code>certapi batch</code> streams NDJSON/URLs over one pooled mTLS client (<code>--jsonl</code>, <code>--stats</code>); <code>bench --pipeline 16</code> and <code>--streams</code> drive raw HTTP/1.1 and HTTP/2 load; <code>daemon</code> holds warm sessions for <code>send --warm</code>.</p>
+        <p><code>certapi batch</code> streams NDJSON/URLs over one pooled mTLS client (<code>--ndjson</code>, <code>--ordered</code>, <code>--stats</code>); <code>bench --pipeline 16</code> and <code>--streams</code> drive raw HTTP/1.1 and HTTP/2 load; <code>daemon</code> holds warm sessions for <code>send --warm</code>.</p>
       </article>
       <article class="tool-card">
         <span class="rfs-badge b-steel"><span class="k">[hw]</span> PKCS#11 &amp; PKI</span>

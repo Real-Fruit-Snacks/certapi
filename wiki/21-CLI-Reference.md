@@ -193,7 +193,7 @@ it has nothing to report.
 
 ### Certificate options
 
-Accepted by [`send`](#send), [`fuzz`](#fuzz), [`bench`](#bench), [`sse`](#sse),
+Accepted by [`send`](#send), [`batch`](#batch), [`fuzz`](#fuzz), [`bench`](#bench), [`sse`](#sse),
 [`ws`](#ws), [`grpc`](#grpc), [`mcp`](#mcp), [`serve`](#serve), [`token`](#token),
 [`doctor`](#doctor) and [`connections`](#connections). [`run`](#run) and [`trust`](#trust) accept
 every option here **except `--insecure`**: on `run` they apply only to a HAR replay, and on `trust`
@@ -226,7 +226,7 @@ ticket queue, which is the process the notice exists to start.
 
 ### Transport options
 
-How a request reaches the server. Accepted by [`send`](#send), [`call`](#call), [`run`](#run), [`fuzz`](#fuzz),
+How a request reaches the server. Accepted by [`send`](#send), [`batch`](#batch), [`call`](#call), [`run`](#run), [`fuzz`](#fuzz),
 [`bench`](#bench), [`crawl`](#crawl), [`mcp`](#mcp), [`serve`](#serve) and [`connections`](#connections);
 [`tls`](#tls) takes the routing and TLS ones (it never uses a proxy).
 [`sse`](#sse), [`ws`](#ws), [`signalr`](#signalr), [`mqtt`](#mqtt), [`browse`](#browse), [`token`](#token) and [`doctor`](#doctor) take the

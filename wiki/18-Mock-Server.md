@@ -278,7 +278,7 @@ certapi bench https://127.0.0.1:8770/ -n 500 --insecure    # the note says every
 
 ## Fast benchmark mode (`--fast`)
 
-When benchmarking the client itself (for example with `certapi bench --pipeline 16` or `certapi batch`), pass `--fast` to enable a zero-allocation loopback fast path for `GET /ok` and `GET /ping` returning `200 OK` (`ok`) with strict RFC 9110 framing and pipelined keep-alive support. All other paths, `--routes`, `--har`, and default runs (without `--fast`) keep the standard JSON echo behavior.
+When benchmarking the client itself (for example with `certapi bench --pipeline 16` or `certapi batch`), pass `--fast` to enable a zero-allocation loopback fast path for `GET /ok` (returning `200 OK` with body `ok`) and `GET /ping` (returning `200 OK` with body `pong`) with strict RFC 9110 framing and pipelined keep-alive support. `--fast` implies `--quiet` and cannot be combined with `--routes`, `--har`, `--cors`, or `--no-keep-alive`; other paths under `--fast`, as well as default runs without `--fast`, keep the standard JSON echo behavior.
 
 ```powershell
 certapi mock --port 8770 --fast --quiet
