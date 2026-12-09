@@ -25,6 +25,8 @@ public static class TlsCommand
           --sni <name>            Send this server name instead of the host
           --ja4                   Compute JA3, JA4, and JA4S TLS fingerprints, probe Post-Quantum
                                   X25519MLKEM768 (0x11ec), and check middlebox indicators
+          --http3                 Probe the endpoint over QUIC / HTTP/3 (UDP, ALPN h3) using
+                                  msquic instead of TCP TLS (cannot be combined with --starttls)
           --timeout <seconds>     Give up after this long (default 15)
           --json                  The result as JSON
 
@@ -73,6 +75,8 @@ public static class TlsCommand
         var (host, port) = Target(positionals[0], startTls);
         var alpn = alpnRaw?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList() ?? new List<string>();
         var transport = overrides.ApplyTo(new TransportOptions());
+        if (transport.Version == HttpVersionMode.Http3 && startTls != StartTls.None)
+            throw new CliUsageException("--http3 uses QUIC over UDP and cannot be combined with --starttls.");
 
         var result = TlsProbe.ProbeAsync(host, port, startTls, sni, cert, alpn, transport, TimeSpan.FromSeconds(timeout), services.Cancel, probePostQuantum: ja4)
             .GetAwaiter().GetResult();

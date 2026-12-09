@@ -828,7 +828,8 @@ Accepts the [certificate](#certificate-options), [transport](#transport-options)
 | `--bench-retries` | off | Let the [retry options](#retries) apply during the bench. They are forced off by default, because a retry hides the very failure rate a bench exists to measure |
 | `--pool` | off | Also report the connections the run actually used: how many were opened and how many requests each served. Turns the pooling note below into a measurement — a server answering `Connection: close` makes every request pay a fresh handshake, and that dominates the latency being reported |
 | `--rate <rps>` | unlimited | Pace requests to a constant arrival rate (requests per second) across workers |
-| `--raw-engine` | off | Use the zero-allocation pooled raw `Socket`/`SslStream` HTTP/1.1 bench engine for maximum RPS (falls back automatically when HTTP/2, HTTP/3, proxy, redirects, or dynamic auth are used) |
+| `--raw-engine` | off | Use the zero-allocation pooled raw `Socket`/`SslStream` HTTP/1.1 or multiplexed HTTP/2 (`--http2 --streams`) bench engine for maximum RPS (falls back automatically when HTTP/3, proxy, redirects, or dynamic auth are used) |
+| `--streams <n>` | `1` | Concurrent HTTP/2 streams multiplexed per connection (implies `--http2` unless `--http1.1`/`--http3` is set, and defaults `-c` to `1` when `-c` is omitted) |
 | `--threshold <expr>` | none | Fail (exit 1) when an SLO regresses (repeatable), e.g. `p99 < 250ms`, `p50 <= 50ms`, `error-rate <= 1%`, `rps >= 50` |
 | `--max-error-rate <value>` | none | Shorthand for `--threshold "error-rate <= <value>"` (accepts `0.01` or `1%`) |
 
@@ -1209,6 +1210,16 @@ Accepts the [certificate](#certificate-options) and [transport](#transport-optio
 | `--workspace <file>` | live state | Resolve a saved-website upstream from a workspace file |
 | `--open [<path>]` | off | Once the gateway is listening, open the default browser at the first site (its `--vhost` host, or its mount), or at this path on the gateway |
 | `-q, --quiet` | off | No startup table, per-request log or notes; warnings and the once-a-minute health line still print |
+| `--shadow <url>` | none | Asynchronously mirror live traffic to a canary/shadow base URL on both `HttpListener` and `--h2-listener` and diff status, headers, and JSON bodies via `ResponseDiff` |
+| `--shadow-rate <0..1>` | `1.0` | Fraction of requests to shadow (`0.0`–`1.0`; requires `--shadow`) |
+| `--shadow-cert <sel>` | gateway `--cert` | Client certificate (store selector or `.pfx`/`.pem` path) for the shadow upstream |
+| `--shadow-ca-file <path>` | none | Extra root CA file(s) for shadow upstream validation (repeatable) |
+| `--shadow-insecure` | off | Ignore server certificate errors on the shadow upstream |
+| `--shadow-timeout <sec>` | `10` | Per-request timeout for shadowed calls |
+| `--shadow-max-body <n>` | `1048576` | Maximum request/response body bytes to tee for shadowing (larger bodies and SSE streams are skipped) |
+| `--shadow-ignore <path>` | none | JSON path to ignore when diffing shadow responses (repeatable) |
+| `--shadow-diff <file>` | none | Write JSON shadow diff report to this file on shutdown |
+| `--shadow-export-suite <file>` | none | Export shadowed exchanges as a runnable `AppState` workspace JSON suite on shutdown |
 
 While it runs, the gateway looks for a renewal of each client certificate every 5 minutes and
 presents one it finds without a restart, and warns daily within 14 days of a certificate's expiry
@@ -1429,6 +1440,7 @@ handshake. The port defaults to 443 (or the STARTTLS protocol's plain port).
 | `--alpn <a,b>` | none | Offer these application protocols (`h2,http/1.1`, `mqtt`, `x-amzn-mqtt-ca`) and report the one chosen |
 | `--sni <name>` | the host | Send this server name instead |
 | `--ja4` | off | Compute JA3, JA4, and JA4S TLS fingerprints, probe Post-Quantum `X25519MLKEM768` (`0x11ec`), and report corroborated middlebox indicators |
+| `--http3` | off | Probe over QUIC / HTTP/3 (UDP, ALPN `h3`) using `msquic` instead of TCP TLS (cannot be combined with `--starttls`) |
 | `--timeout <seconds>` | `15` | Give up after this long |
 | `--json` | off | The report as JSON |
 
@@ -1786,6 +1798,7 @@ Accepts the [certificate](#certificate-options) and
 | `--chain-out <file.pem>` | none | Save the server's full presented certificate chain as PEM |
 | `--check-revocation` | off | Run an online OCSP/CRL revocation check on the server certificate during the TLS stage |
 | `--ja4` | off | Include JA3, JA4, and JA4S TLS fingerprints, Post-Quantum `X25519MLKEM768` probe, and middlebox inspection heuristics in the `tls` stage |
+| `--http3` | off | Diagnose over QUIC / HTTP/3 (UDP, ALPN `h3`) using `msquic` instead of TCP TLS (cannot be combined with `--proxy`) |
 
 **What it reports that an ordinary request cannot:**
 
@@ -2119,6 +2132,12 @@ Synthesizes a stateful offline digital twin from an OpenAPI 3.x / Swagger 2.0 JS
 | `--chaos-rate <0..1>` | `0.0` | Probability (`0.0`–`1.0`) of injecting a synthetic fault |
 | `--chaos-status <code>` | `503` | HTTP status code for injected chaos faults |
 | `--seed <n>` | random | Deterministic PRNG seed for reproducible chaos injection |
+| `--diff <upstream-url>` | none | Compare live twin responses asynchronously against a real upstream URL and report structural drift |
+| `--diff-out <file>` | none | Write JSON drift report on shutdown (requires `--diff`) |
+| `--diff-ignore <path>` | none | JSON path to ignore when diffing against upstream (repeatable; requires `--diff`) |
+| `--insecure` | off | Ignore upstream server certificate errors when using `--diff` |
+| `--ca-file <path>` | none | Extra root CA file(s) for `--diff` upstream validation (repeatable) |
+| `--cert <thumb\|subject>` | none | Client certificate for `--diff` mTLS upstream (plus `--cert-file`, `--cert-password`, `--key-file`, `--store`, `-E`) |
 | `--check` | off | Load specs/HAR, print inferred summary, and exit |
 
 ---

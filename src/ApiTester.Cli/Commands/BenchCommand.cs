@@ -27,9 +27,13 @@ public static class BenchCommand
                                   figures describe a warmed-up endpoint. Warm-up requests are
                                   extra — they do not come out of --count.
           --rate <rps>            Pace requests to a constant arrival rate (requests/second)
-          --raw-engine            Use the zero-allocation pooled raw Socket/SslStream HTTP/1.1
-                                  engine (highest throughput; falls back automatically when HTTP/2,
-                                  HTTP/3, proxy, redirects, or dynamic per-request auth are used)
+          --raw-engine            Use the zero-allocation pooled raw Socket/SslStream HTTP/1.1 or
+                                  multiplexed HTTP/2 (--http2 --streams) engine (highest throughput;
+                                  falls back automatically when HTTP/3, proxy, redirects, or dynamic
+                                  per-request auth are used)
+          --streams <n>           Concurrent HTTP/2 streams multiplexed per connection (default 1;
+                                  implies --http2 unless --http1.1/--http3 is set, and defaults -c
+                                  to 1 when -c is omitted)
           --bench-retries         Let the retry flags below apply during the bench (off by default)
           --pool                  Also report the connections this run actually used: how many
                                   were opened and how many requests each served. Turns the note
@@ -141,6 +145,7 @@ public static class BenchCommand
         bool pool = args.Flag("--pool");
         string? countRaw = args.Value("-n", "--count");
         string? concurrencyRaw = args.Value("-c", "--concurrency");
+        string? streamsRaw = args.Value("--streams");
         string? durationRaw = args.Value("--duration");
         string? warmupRaw = args.Value("--warmup");
         string? rateRaw = args.Value("--rate");
@@ -180,7 +185,9 @@ public static class BenchCommand
                 "-n/--count and --duration are alternatives: a bench runs either a fixed number of " +
                 "requests or for a period, not both.");
         int count = ParsePositive(countRaw, 100, "-n/--count", "requests");
-        int concurrency = ParsePositive(concurrencyRaw, 10, "-c/--concurrency", "workers");
+        int streams = ParsePositive(streamsRaw, 1, "--streams", "streams");
+        int defaultConcurrency = streamsRaw is not null ? 1 : 10;
+        int concurrency = ParsePositive(concurrencyRaw, defaultConcurrency, "-c/--concurrency", "workers");
         // The default never outnumbers the requests: "-n 5" alone runs 5 workers, as the help's
         // "never more than --count" says. A typed -c larger than -n is still refused below.
         if (concurrencyRaw is null && durationRaw is null) concurrency = Math.Min(concurrency, count);
@@ -334,6 +341,13 @@ public static class BenchCommand
 
         // ---- transport ----
         var transport = transportOverrides.ApplyTo(baseline);
+        if (streamsRaw is not null)
+        {
+            if (transport.Version is HttpVersionMode.Http11 or HttpVersionMode.Http3)
+                throw new CliUsageException("--streams only applies to HTTP/2 multiplexing (cannot be combined with --http1.1 or --http3).");
+            if (transport.Version == HttpVersionMode.Auto)
+                transport = transport with { Version = HttpVersionMode.Http2 };
+        }
         // A retry hides the very failure rate a bench exists to measure, so it is off here even when the
         // saved request or a --retry flag asked for it. --bench-retries says "I know, measure it anyway".
         if (!benchRetries) transport = transport with { Retries = 0 };
@@ -354,7 +368,7 @@ public static class BenchCommand
             }
             else
             {
-                // Raw HTTP/1.1 benchmarking measures single-hop endpoint latency without redirect chasing.
+                // Raw HTTP/1.1 or HTTP/2 benchmarking measures single-hop endpoint latency without redirect chasing.
                 var rawTransport = transport with { FollowRedirects = false };
                 if (Bench.CanUseRawEngine(request, rawTransport))
                 {
@@ -367,7 +381,7 @@ public static class BenchCommand
                 }
             }
         }
-        var options = new BenchOptions(count, concurrency, duration, warmUp, targetRps, collectSamples, effectiveRaw);
+        var options = new BenchOptions(count, concurrency, duration, warmUp, targetRps, collectSamples, effectiveRaw, streams);
 
         // The note this command has always printed — "connections are pooled and reused" — is a
         // claim about what happened. --pool measures it rather than asserting it, which matters

@@ -374,6 +374,7 @@ public sealed class DigitalTwinServer : IAsyncDisposable
 {
     private const int MaxBodyBytes = 16 * 1024 * 1024;
     private readonly DigitalTwinEngine _engine;
+    private readonly TrafficShadowEngine? _shadowDiff;
     private HttpListener _listener = new();
     private readonly CancellationTokenSource _cts = new();
     private Task? _loop;
@@ -381,9 +382,10 @@ public sealed class DigitalTwinServer : IAsyncDisposable
     public int Port { get; private set; }
     public string BaseUrl => $"http://127.0.0.1:{Port}";
 
-    public DigitalTwinServer(DigitalTwinEngine engine, int port = 0)
+    public DigitalTwinServer(DigitalTwinEngine engine, int port = 0, TrafficShadowEngine? shadowDiff = null)
     {
         _engine = engine;
+        _shadowDiff = shadowDiff;
         Port = port;
     }
 
@@ -457,9 +459,20 @@ public sealed class DigitalTwinServer : IAsyncDisposable
             }
 
             string rawUrl = ctx.Request.RawUrl ?? "/";
+            var reqHeaders = new List<KeyValuePair<string, string>>();
+            foreach (string? key in ctx.Request.Headers.AllKeys)
+            {
+                if (key is null) continue;
+                var vals = ctx.Request.Headers.GetValues(key);
+                if (vals is null) continue;
+                foreach (var v in vals) reqHeaders.Add(new(key, v));
+            }
+            string? reqCt = ctx.Request.ContentType;
+            var sw = System.Diagnostics.Stopwatch.StartNew();
             var resp = _engine.Handle(ctx.Request.HttpMethod, rawUrl, reqBody);
             if (resp.DelayMs > 0)
                 await Task.Delay(resp.DelayMs, ct).ConfigureAwait(false);
+            sw.Stop();
 
             ctx.Response.StatusCode = resp.StatusCode;
             ctx.Response.ContentType = resp.ContentType;
@@ -467,6 +480,14 @@ public sealed class DigitalTwinServer : IAsyncDisposable
             if (resp.Body.Length > 0)
                 await ctx.Response.OutputStream.WriteAsync(resp.Body, ct).ConfigureAwait(false);
             ctx.Response.Close();
+
+            if (_shadowDiff is not null && _shadowDiff.ShouldShadow(reqHeaders, reqBody.Length))
+            {
+                var twinHeaders = new List<KeyValuePair<string, string>> { new("Content-Type", resp.ContentType) };
+                var twinSnap = new ResponseSnapshot(resp.StatusCode, twinHeaders, resp.Body, resp.ContentType);
+                _shadowDiff.TryEnqueue(new ShadowJob(
+                    ctx.Request.HttpMethod, rawUrl, reqHeaders, reqCt, reqBody, twinSnap, sw.Elapsed.TotalMilliseconds));
+            }
         }
         catch { try { ctx.Response.StatusCode = 500; ctx.Response.Close(); } catch { } }
     }
