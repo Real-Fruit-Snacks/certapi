@@ -501,7 +501,10 @@ public partial class HelpWindow : Window
             "certapi certs lists client certificates; certapi selftest proves the mutual-TLS path end to end.",
             "certapi mock runs a standing local test server to fire requests at — it echoes each request and serves /status/<code>, /sse, /token, /windows-auth, /cookie-auth, and a WebSocket echo, over http, --tls, or --mtls (generating the certs). Point the app at it to try every feature without a real API. --har <file> replays a captured session instead — the built-in routes aren't served while replaying, and --no-match-status (default 404) sets what a request matching nothing gets back.",
             "certapi serve <upstream> --port <n> runs a local gateway on 127.0.0.1: point an app's base URL at the port and it reaches a certificate-protected site with your client certificate attached — no mTLS code in the app. Mount several upstreams behind the one port with --upstream /api=https://api.internal, add --browser when the caller is a web page (below), and add --tls to serve the gateway itself over HTTPS.",
-            "certapi grpc list <address> discovers the services and methods a gRPC server advertises via server reflection; certapi grpc call <address> <Service/Method> -d '<json>' invokes one — unary, server-streaming, client-streaming, or bidirectional, chosen from the method's own definition — with your Windows-store client certificate attached exactly as send uses it. A response prints as JSON — one compact object per line for a streaming method as each arrives — and --max-messages <n> stops a stream early. See the note below for what this command deliberately does not do.",
+            "certapi grpc list <address> discovers the services and methods a gRPC server advertises via server reflection; certapi grpc call <address> <Service/Method> -d '<json>' invokes one — unary, server-streaming, client-streaming, or bidirectional — using reflection, --protoset, or built-in --proto <file.proto> compilation (with schemaless protobuf wire decoding for --grpc-web / --grpc-web-text).",
+            "certapi ui launches the embedded Cyclorama Dawn local web workbench on 127.0.0.1 (--webview for an app-mode window); certapi tui opens the split-pane terminal workbench; certapi trace streams zero-proxy Windows ETW Schannel and .NET TLS handshake events (--replay-events for offline replay).",
+            "certapi doctor --ja4 / --http3 and certapi tls --ja4 / --http3 capture passive JA3/JA4/JA4S fingerprints, Post-Quantum X25519MLKEM768 readiness, and QUIC/HTTP/3 TLS handshakes; certapi audit --probe-pq emits SARIF 2.1.0 security reports.",
+            "certapi bench --streams <n> multiplexes HTTP/2 streams on the raw socket engine; certapi serve --shadow <url> mirrors live traffic asynchronously to a canary upstream and writes redacted diff reports; certapi token / pki support direct PKCS#11 hardware C_Sign (--pkcs11-module).",
             "certapi cors <url> --origin <o> checks a cross-origin request the way a browser does — preflight, redirects, cross-site Set-Cookie, CORP/COEP/COOP, Timing-Allow-Origin, Private Network Access, --audit (WebSockets too), --diff <other-url>, --from-har, --from-openapi, and --suggest for 14 frameworks (also in the app via CORS…).",
             "certapi mcp runs a Model Context Protocol server so an AI agent can make mTLS calls with a certificate you pin at launch, bounded by a host allowlist — send_request, run_saved, run_chain, list_saved, list_environments, list_certificates, grpc_list, grpc_call, ws_exchange, sse_read, cors_check, doctor, inspect_cert, inspect_token, diff_known_good, and self_test tools over stdio.",
             "certapi import / export move cURL, Postman, Insomnia, Bruno, OpenAPI, WSDL, .http, HAR, workspaces, code snippets (export code), and markdown notes in and out.",
@@ -571,12 +574,9 @@ public partial class HelpWindow : Window
         NoteBox("While the app is open, headless runs skip writing results (the app would overwrite them when it closes) — scheduled checks record normally."),
         NoteBox("In the desktop app, open Tools ▾ → gRPC Client… to browse services and invoke calls " +
                 "interactively. On the CLI, certapi grpc call handles unary, server-streaming, " +
-                "client-streaming, and bidirectional methods, choosing the kind from the service's own " +
-                "definition rather than a flag. It normally learns a service's methods from server " +
-                "reflection, but a server with reflection turned off can still be reached by supplying a " +
-                "compiled descriptor set with --protoset (produced by protoc --descriptor_set_out=... " +
-                "--include_imports). The default HTTP/1.1 certapi serve listener does not proxy gRPC; " +
-                "pass certapi serve --h2-listener for HTTP/2 and gRPC proxying, or use certapi grpc " +
+                "client-streaming, and bidirectional methods via server reflection, --protoset, or " +
+                "built-in --proto <file.proto> compilation (no external protoc binary required). " +
+                "Pass certapi serve --h2-listener for HTTP/2 and gRPC proxying, or use certapi grpc " +
                 "directly with your certificate."));
 
     private UIElement Rendered() => Section("Rendered website",

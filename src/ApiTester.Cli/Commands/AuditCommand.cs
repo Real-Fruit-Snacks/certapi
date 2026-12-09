@@ -132,7 +132,7 @@ public static class AuditCommand
 
         if (!string.IsNullOrWhiteSpace(sarifPath))
         {
-            string version = typeof(AuditCommand).Assembly.GetName().Version?.ToString(3) ?? "1.104.0";
+            string version = typeof(AuditCommand).Assembly.GetName().Version?.ToString(3) ?? "2.0.0";
             File.WriteAllText(sarifPath, SarifWriter.Write(report, version));
             stderr.WriteLine($"SARIF 2.1.0 report written to {sarifPath}");
         }
