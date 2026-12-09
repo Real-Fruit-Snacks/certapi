@@ -38,7 +38,7 @@ Three front ends over one engine (`ApiTester.Core`). The WPF desktop app (`ApiTe
 | Command | Does |
 |---|---|
 | `certapi send <url>` | Sends one request with a store certificate; `--warm` (via `daemon`), `--capture`, `--cookie-jar`, `--diff`, `--har`, `--trace`, `--wire`, `--retry`, and curl's `-b`, `-w`, `-C`, `--data-urlencode`, `--connect-to`, `--unix-socket`, `--pinnedpubkey` |
-| `certapi batch [file\|-]` | Single-process streaming mTLS runner over a shared connection pool; reads plain URLs or `--ndjson` from a file or stdin, emits `--jsonl` summaries and `--stats` HDR latency percentiles (`-c`, `--fail-fast`, `--max-body`, `--include-body`, `--rate`) |
+| `certapi batch [file\|-]` | Single-process streaming mTLS runner over a shared connection pool; auto-detects plain URLs or NDJSON lines from a file or stdin, emits `--ndjson` / `--json` summaries and `--stats` HDR latency percentiles (`-c`, `--ordered`, `--fail-fast`, `--max-body`, `--include-secrets`, `--timeout`, `--workspace`) |
 | `certapi call <spec> <operationId>` | Calls an OpenAPI operation by name and checks the answer against the spec |
 | `certapi run <name\|path\|.har>` | Runs saved requests, a collection, a chain or a HAR as a pass/fail suite with exit codes |
 | `certapi doctor <url>` | Connects stage by stage and names the stage that broke, with accepted CAs, `--ja4` passive JA3/JA4/JA4S + Post-Quantum probes, and `--http3` QUIC diagnostics |
@@ -80,7 +80,7 @@ certapi pki init --dir ./pki; certapi pki issue --dir ./pki --cn api.local --san
 certapi serve https://internal.corp --port 8819 --cert "CN=matt" --h2-listener
 certapi serve https://api.corp --port 8819 --cert "CN=matt" --shadow https://canary.corp --shadow-diff diffs.json
 certapi daemon start; certapi send https://internal.corp/api/orders --cert "CN=matt" --warm
-certapi batch urls.txt -c 16 --cert "CN=matt" --jsonl --stats
+certapi batch urls.txt -c 16 --cert "CN=matt" --ndjson --stats
 certapi bench https://api.internal/health -n 5000 -c 16 --streams 16
 certapi bench http://127.0.0.1:8770/ok -n 100000 -c 16 --pipeline 16
 certapi fuzz https://api.internal -w endpoints.txt --concurrency 16 --raw-engine
@@ -106,7 +106,7 @@ Nothing is required. Optional:
 - **Certificates:** `--cert` by subject or thumbprint, narrowed by `--cert-issuer`/`--cert-serial`; `--cert-file` for PEM/PFX; `--cert-pin` or `CERTAPI_CERT_PIN` for a smart card or HSM in a headless job; `certapi certs --providers` inspects pluggable `ICertificateProvider` backends (Windows CNG store, TPM 2.0 TBS, and PKCS#11 modules).
 - **Gateway (`serve`):** Fronts named sites (`--upstream api=https://api.corp`), per-site certs/trust/Windows auth/headers (`--routes <file>` or `serve.sites`), one origin per site (`--vhost`), HTTP/2 + gRPC forwarding (`--h2-listener`), and `--allow` hosts; `--check` prints the routing table without starting. Supports `--browser`, `--cookie-jar`, `--auto-token`, `--windows-auth`, and LAN sharing (`--listen` + `--token`).
 - `{{env:NAME}}` in a request reads the process environment, so CI credentials are never stored.
-- Live workspace state lives in `%APPDATA%\CertApiTester\state.json` via atomic temp-file writes with DPAPI-encrypted secrets (tokens, cookies, passwords, secret variables, stored bodies), paired with live O(1) append-only `CWAL` + `.history.idx` (`WorkspaceWal`) history persistence in `certapi ui` and `ApiTester.App.exe` under cross-process named locks. `certapi export workspace` strips secrets by default.
+- Live workspace state lives in `%APPDATA%\CertApiTester\state.json` via atomic temp-file writes with DPAPI-encrypted secrets (tokens, cookies, passwords, secret variables, stored bodies), paired with live O(1) append-only `CWAL` + `.history.idx` (`WorkspaceWal`) history persistence in `certapi ui` under cross-process named locks (cleared in lockstep by `ApiTester.App.exe` on clear or replace). `certapi export workspace` strips secrets by default.
 
 ## Tested On
 

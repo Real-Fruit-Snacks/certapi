@@ -10,10 +10,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 - **Single-Process Streaming mTLS Batch Runner (`certapi batch`)**:
-  - New `certapi batch [file|-]` command and `BatchRunner` engine executing hundreds or thousands of requests in one process over a single shared HTTP/mTLS connection pool and certificate lookup (`-c/--concurrency`, `--ndjson`, `--jsonl`, `--stats` HDR latency summary, `--rate`, `--fail-fast`, `--max-body`, `--include-body`, `--timeout`, `--verbose`, plus full `--cert`/`--cert-file`/`--ca-file`/proxy/TLS flags).
+  - New `certapi batch [file|-]` command and `BatchRunner` engine executing hundreds or thousands of requests in one process over a single shared HTTP/mTLS connection pool and certificate lookup (auto-detecting plain URLs or NDJSON input lines; `-c/--concurrency`, `-H/--header`, `--bearer`, `--json`/`--ndjson` output, `--ordered`, `--fail-fast`, `--max-body`, `--stats` HDR latency summary, `--include-secrets`, `--timeout`, `--workspace`, plus full `--cert`/`--cert-file`/`--ca-file`/proxy/TLS flags).
   - Measured at `35.8 ms` for 100 loopback requests (`-c 16`) versus `3,959.5 ms` for 100 sequential `certapi send` spawns (`110.6×` faster), with streaming `stdin` consumption, bounded channel backpressure, and `certapi-batch.cmd` multi-call shim support (15 shims total).
 - **HTTP/1.1 Pipelining (`bench --pipeline`), SIMD Header Scanning, H2 Frame Coalescing & `mock --fast`**:
-  - Added RFC 9112 HTTP/1.1 pipelined batching (`--pipeline <1..64>`) on `RawHttpBenchClient`, paired with SIMD `\r\n\r\n` header scanning (`ReadOnlySpan<byte>.IndexOf`), `SearchValues<char>` token scanning, pooled unlinked `CancellationTokenSource` reuse, per-response timeout refresh, and mid-pipeline `Connection: close` replay.
+  - Added RFC 9112 HTTP/1.1 pipelined batching (`--pipeline <1..64>`) on `RawHttpBenchWorker` (`RawHttpBenchClient.cs`), paired with SIMD `\r\n\r\n` header scanning (`ReadOnlySpan<byte>.IndexOf`), `SearchValues<char>` token scanning, pooled unlinked `CancellationTokenSource` reuse, per-response timeout refresh, and mid-pipeline `Connection: close` replay.
   - Coalesced HTTP/2 frame header + payload writes into a single socket write in `RawHttp2BenchWorker`, eliminated redundant per-stream `WINDOW_UPDATE` frames on `DATA` `END_STREAM`, and pooled unlinked per-stream `CancellationTokenSource` instances.
   - Added opt-in `certapi mock --fast` zero-allocation loopback responder for `/ok` and `/ping` (strict RFC 9110 request-line/header framing, anti-Slowloris deadline guard, default JSON echo unchanged when `--fast` is omitted).
   - Measured against `certapi mock --fast` (`-c 16`): `708,912 req/s` (`p50 0.26 ms`, `p99 0.90 ms`) with `--pipeline 16`, `42,866 req/s` with `--raw-engine`, versus `29,435 req/s` on standard `SocketsHttpHandler` (`24.1×` speedup).
@@ -3790,7 +3790,8 @@ Initial release.
 - Save any response (including binary) to a file.
 - Self-contained single-file executable — no installer, no admin rights, no runtime dependency.
 
-[Unreleased]: https://github.com/Real-Fruit-Snacks/certapi/compare/v2.0.0...HEAD
+[Unreleased]: https://github.com/Real-Fruit-Snacks/certapi/compare/v2.1.0...HEAD
+[2.1.0]: https://github.com/Real-Fruit-Snacks/certapi/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/Real-Fruit-Snacks/certapi/compare/v1.104.0...v2.0.0
 [1.104.0]: https://github.com/Real-Fruit-Snacks/certapi/compare/v1.103.1...v1.104.0
 [1.103.1]: https://github.com/Real-Fruit-Snacks/certapi/compare/v1.103.0...v1.103.1
