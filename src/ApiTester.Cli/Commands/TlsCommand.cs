@@ -75,8 +75,17 @@ public static class TlsCommand
         var (host, port) = Target(positionals[0], startTls);
         var alpn = alpnRaw?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList() ?? new List<string>();
         var transport = overrides.ApplyTo(new TransportOptions());
-        if (transport.Version == HttpVersionMode.Http3 && startTls != StartTls.None)
-            throw new CliUsageException("--http3 uses QUIC over UDP and cannot be combined with --starttls.");
+        if (transport.Version == HttpVersionMode.Http3)
+        {
+            if (startTls != StartTls.None)
+                throw new CliUsageException("--http3 uses QUIC over UDP and cannot be combined with --starttls.");
+            if (ja4)
+                throw new CliUsageException("--ja4 inspects TCP TLS ClientHello/ServerHello bytes and cannot be combined with --http3 (QUIC/UDP).");
+            if (transport.Proxy == ProxyMode.Explicit || !string.IsNullOrWhiteSpace(transport.PacUrl))
+                throw new CliUsageException("--http3 uses QUIC over UDP and cannot be combined with --proxy or --pac.");
+            if (transport.Resolve.Count > 0 || transport.ConnectTo.Count > 0 || !string.IsNullOrWhiteSpace(transport.LocalAddress) || transport.AddressFamily != AddressFamilyPreference.Any)
+                throw new CliUsageException("--http3 uses QUIC over UDP and does not support --resolve, --connect-to, --interface, or -4/-6.");
+        }
 
         var result = TlsProbe.ProbeAsync(host, port, startTls, sni, cert, alpn, transport, TimeSpan.FromSeconds(timeout), services.Cancel, probePostQuantum: ja4)
             .GetAwaiter().GetResult();

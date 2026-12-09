@@ -32,8 +32,8 @@ public static class BenchCommand
                                   falls back automatically when HTTP/3, proxy, redirects, or dynamic
                                   per-request auth are used)
           --streams <n>           Concurrent HTTP/2 streams multiplexed per connection (default 1;
-                                  implies --http2 unless --http1.1/--http3 is set, and defaults -c
-                                  to 1 when -c is omitted)
+                                  enables --raw-engine and --http2 unless --http1.1/--http3 is set,
+                                  and defaults -c to 1 when -c is omitted)
           --bench-retries         Let the retry flags below apply during the bench (off by default)
           --pool                  Also report the connections this run actually used: how many
                                   were opened and how many requests each served. Turns the note
@@ -218,6 +218,10 @@ public static class BenchCommand
             throw new CliUsageException(
                 $"-c/--concurrency {concurrency} is more than the {count} request(s) -n/--count asks " +
                 "for: the extra workers would sit idle and the rate would mean nothing.");
+        if (duration is null && streamsRaw is not null && (long)concurrency * streams > count)
+            throw new CliUsageException(
+                $"-c {concurrency} × --streams {streams} ({(long)concurrency * streams} concurrent streams) is more than " +
+                $"the {count} request(s) -n/--count asks for.");
 
         // ---- workspace (read-only) ----
         // Loaded for variables, saved requests, and pinned certificates. Never saved back: a bench is
@@ -358,11 +362,14 @@ public static class BenchCommand
         // bypass — the same courtesy `certapi send` extends.
         string host = TokenService.HostOf(request.Url);
         bool collectSamples = csvFile is not null;
-        bool effectiveRaw = rawEngine;
+        bool explicitStreams = streamsRaw is not null;
+        bool effectiveRaw = rawEngine || explicitStreams;
         if (effectiveRaw)
         {
             if (pool)
             {
+                if (explicitStreams)
+                    throw new CliUsageException("--streams requires --raw-engine, which cannot be combined with --pool.");
                 effectiveRaw = false;
                 if (!json) stderr.WriteLine("note: --raw-engine is incompatible with --pool (which inspects SocketsHttpHandler); using the standard HTTP client.");
             }
@@ -376,6 +383,8 @@ public static class BenchCommand
                 }
                 else
                 {
+                    if (explicitStreams)
+                        throw new CliUsageException("--streams requires the raw HTTP/2 engine, which does not support the active proxy, --ca-file, --pinnedpubkey, --resolve, --revocation, or Windows/OAuth2 auth options.");
                     effectiveRaw = false;
                     if (!json) stderr.WriteLine("note: --raw-engine does not support the active transport/auth options; falling back to the standard HTTP client.");
                 }
@@ -391,9 +400,10 @@ public static class BenchCommand
 
         services.Log.Debug($"bench {request.Method} {MarkdownSecrets.RedactUrl(request.Url)}"
             + (savedPath is null ? "" : $" ({savedPath})"));
+        string streamsPlan = streams > 1 ? $" · streams {streams}/conn" : "";
         services.Log.Debug(duration is { } d
-            ? $"plan: {d.TotalSeconds:0.##} s · concurrency {concurrency}"
-            : $"plan: {count} requests · concurrency {concurrency}");
+            ? $"plan: {d.TotalSeconds:0.##} s · concurrency {concurrency}{streamsPlan}"
+            : $"plan: {count} requests · concurrency {concurrency}{streamsPlan}");
         services.Log.Debug($"retries: {(benchRetries ? $"on ({transport.Retries})" : "off (bench)")}"
             + (warmUp is { } w ? $" · warm-up {w.TotalSeconds:0.##} s" : ""));
         services.Log.Debug(cert is null ? "certificate: none" : $"certificate: {cert.Subject} ({cert.Thumbprint})");
@@ -514,6 +524,7 @@ public static class BenchCommand
         string plan = options.Duration is { } d
             ? $"{d.TotalSeconds:0.##} s · concurrency {options.Concurrency}"
             : $"{options.Count} requests · concurrency {options.Concurrency}";
+        if (options.StreamsPerConnection > 1) plan += $" · streams {options.StreamsPerConnection}/conn";
         if (options.WarmUp is { } w) plan += $" · warm-up {w.TotalSeconds:0.##} s (discarded)";
         stdout.WriteLine($"  plan       {plan}");
         stdout.WriteLine($"  requests   {result.Sent} sent · {result.Succeeded} succeeded · {result.Failed} failed");

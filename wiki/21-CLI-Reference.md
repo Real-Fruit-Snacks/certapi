@@ -1213,6 +1213,8 @@ Accepts the [certificate](#certificate-options) and [transport](#transport-optio
 | `--shadow <url>` | none | Asynchronously mirror live traffic to a canary/shadow base URL on both `HttpListener` and `--h2-listener` and diff status, headers, and JSON bodies via `ResponseDiff` |
 | `--shadow-rate <0..1>` | `1.0` | Fraction of requests to shadow (`0.0`–`1.0`; requires `--shadow`) |
 | `--shadow-cert <sel>` | gateway `--cert` | Client certificate (store selector or `.pfx`/`.pem` path) for the shadow upstream |
+| `--shadow-cert-password <pw>` | none | Password for an encrypted `--shadow-cert` `.pfx`/`.p12` file |
+| `--shadow-key-file <path>` | none | Private-key file for a split `--shadow-cert` PEM certificate |
 | `--shadow-ca-file <path>` | none | Extra root CA file(s) for shadow upstream validation (repeatable) |
 | `--shadow-insecure` | off | Ignore server certificate errors on the shadow upstream |
 | `--shadow-timeout <sec>` | `10` | Per-request timeout for shadowed calls |

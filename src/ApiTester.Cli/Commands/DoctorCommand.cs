@@ -97,8 +97,12 @@ public static class DoctorCommand
         var transport = TransportFlags.ParseStreamSubset(args, insecure, environment: null, services.Profile);
         if (http3)
         {
-            if (transport.Proxy == ProxyMode.Explicit)
-                throw new CliUsageException("--http3 uses QUIC over UDP and cannot be combined with --proxy.");
+            if (ja4)
+                throw new CliUsageException("--ja4 inspects TCP TLS ClientHello/ServerHello bytes and cannot be combined with --http3 (QUIC/UDP).");
+            if (transport.Proxy == ProxyMode.Explicit || !string.IsNullOrWhiteSpace(transport.PacUrl))
+                throw new CliUsageException("--http3 uses QUIC over UDP and cannot be combined with --proxy or --pac.");
+            if (transport.Resolve.Count > 0 || transport.ConnectTo.Count > 0 || !string.IsNullOrWhiteSpace(transport.LocalAddress) || transport.AddressFamily != AddressFamilyPreference.Any)
+                throw new CliUsageException("--http3 uses QUIC over UDP and does not support --resolve, --connect-to, --interface, or -4/-6.");
             transport = transport with { Version = HttpVersionMode.Http3, Proxy = ProxyMode.None };
         }
         if (checkRevocation && transport.Revocation == RevocationMode.None)

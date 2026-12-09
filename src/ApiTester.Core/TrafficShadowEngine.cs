@@ -52,15 +52,17 @@ public sealed record ShadowJob(
 
 /// <summary>Asynchronous, non-blocking live traffic shadowing and response-diff engine shared by
 /// <c>certapi serve --shadow</c> (both <see cref="HttpListener"/> and <see cref="Http2GatewayServer"/>)
-/// and <c>certapi twin --diff</c>. Uses a bounded drop-oldest/drop-write channel, enforces
-/// <c>X-Certapi-Shadow: 1</c> loop prevention, redacts secrets via <see cref="HarWriter.RecordedUrl"/>
-/// and <see cref="SecretHeaders"/>, compares responses with <see cref="ResponseDiff"/>, and optionally
+/// and <c>certapi twin --diff</c>. Uses a bounded non-blocking channel, enforces
+/// <c>X-Certapi-Shadow: 1</c> loop prevention and target authority pinning, redacts secrets via
+/// <see cref="HarWriter.RecordedUrl"/>, <see cref="SecretHeaders"/>, and
+/// <see cref="MarkdownSecrets"/>, compares responses with <see cref="ResponseDiff"/>, and optionally
 /// exports a runnable <see cref="AppState"/> regression suite.</summary>
 public sealed class TrafficShadowEngine : IAsyncDisposable
 {
     public const string LoopHeaderName = "X-Certapi-Shadow";
     private const int MaxStoredDiffs = 5_000;
     private const int MaxExportedRequests = 500;
+    private static readonly string[] UrlHeaders = { "Location", "Content-Location", "Refresh", "Referer" };
 
     private readonly ShadowOptions _options;
     private readonly Action<ShadowDiffRecord>? _onDiff;
@@ -80,6 +82,8 @@ public sealed class TrafficShadowEngine : IAsyncDisposable
     private long _errors;
     private long _dropped;
     private long _skippedOversized;
+    private int _exportedCount;
+    private int _flushed;
     private int _disposed;
 
     public int MaxBodyBytes => _options.MaxBodyBytes;
@@ -108,9 +112,11 @@ public sealed class TrafficShadowEngine : IAsyncDisposable
         };
 
         int cap = Math.Max(1, options.QueueCapacity);
+        // FullMode.Wait makes non-blocking ChannelWriter.TryWrite return false when full so
+        // DroppedCount accurately reflects backpressure drops without blocking the primary path.
         _channel = Channel.CreateBounded<ShadowJob>(new BoundedChannelOptions(cap)
         {
-            FullMode = BoundedChannelFullMode.DropWrite,
+            FullMode = BoundedChannelFullMode.Wait,
             SingleReader = false,
             SingleWriter = false
         });
@@ -132,6 +138,47 @@ public sealed class TrafficShadowEngine : IAsyncDisposable
         _workers = new Task[workerCount];
         for (int i = 0; i < workerCount; i++)
             _workers[i] = Task.Run(() => WorkerLoopAsync(_cts.Token), CancellationToken.None);
+    }
+
+    /// <summary>Resolves <paramref name="rawPathAndQuery"/> safely against <paramref name="baseUri"/>,
+    /// preserving any non-root base path prefix on <paramref name="baseUri"/> and rejecting any
+    /// protocol-relative (<c>//evil</c>), backslash-prefixed, or absolute off-host URI.</summary>
+    public static Uri? ResolveShadowUri(Uri baseUri, string? rawPathAndQuery)
+    {
+        string raw = string.IsNullOrEmpty(rawPathAndQuery) ? "/" : rawPathAndQuery;
+        if (raw.StartsWith("//", StringComparison.Ordinal) || raw.StartsWith("\\\\", StringComparison.Ordinal))
+            return null;
+
+        int queryIdx = raw.IndexOf('?');
+        string pathPart = queryIdx >= 0 ? raw[..queryIdx] : raw;
+        string queryPart = queryIdx >= 0 ? raw[queryIdx..] : "";
+        if (pathPart.Contains("://", StringComparison.Ordinal) || pathPart.Contains('\\'))
+            return null;
+        if (!pathPart.StartsWith('/'))
+            return null;
+
+        string basePath = baseUri.AbsolutePath;
+        string combinedPath;
+        if (basePath.Length <= 1)
+        {
+            combinedPath = pathPart;
+        }
+        else
+        {
+            string trimmedBase = basePath.TrimEnd('/');
+            combinedPath = trimmedBase + pathPart;
+        }
+
+        string candidateStr = $"{baseUri.Scheme}://{baseUri.Authority}{combinedPath}{queryPart}";
+        if (!Uri.TryCreate(candidateStr, UriKind.Absolute, out var resolved))
+            return null;
+
+        if (!resolved.Scheme.Equals(baseUri.Scheme, StringComparison.OrdinalIgnoreCase) ||
+            !resolved.IdnHost.Equals(baseUri.IdnHost, StringComparison.OrdinalIgnoreCase) ||
+            resolved.Port != baseUri.Port)
+            return null;
+
+        return resolved;
     }
 
     /// <summary>Returns true when a request should be shadowed (checks loop header, sampling rate,
@@ -197,7 +244,29 @@ public sealed class TrafficShadowEngine : IAsyncDisposable
 
     private async Task ExecuteJobAsync(ShadowJob job, CancellationToken ct)
     {
-        var targetUri = new Uri(_options.ShadowBaseUri, job.PathAndQuery);
+        var targetUri = ResolveShadowUri(_options.ShadowBaseUri, job.PathAndQuery);
+        if (targetUri is null)
+        {
+            string safeBase = HarWriter.RecordedUrl(_options.ShadowBaseUri.AbsoluteUri, _options.IncludeSecrets);
+            var rejected = new ShadowDiffRecord(
+                DateTime.UtcNow,
+                job.Method,
+                HarWriter.RecordedUrl(job.PathAndQuery, _options.IncludeSecrets),
+                safeBase,
+                job.PrimaryResponse.StatusCode,
+                ShadowStatus: null,
+                Math.Round(job.PrimaryMs, 2),
+                ShadowMs: 0,
+                Identical: false,
+                ShadowError: "Refused off-host or invalid shadow request target.",
+                Array.Empty<HeaderDiff>(),
+                Array.Empty<BodyDiff>());
+            RecordDiff(rejected, job, safeBase, exportEligible: false);
+            Interlocked.Increment(ref _errors);
+            Interlocked.Increment(ref _completed);
+            return;
+        }
+
         string safeUrl = HarWriter.RecordedUrl(targetUri.AbsoluteUri, _options.IncludeSecrets);
         var sw = Stopwatch.StartNew();
 
@@ -216,7 +285,10 @@ public sealed class TrafficShadowEngine : IAsyncDisposable
                     bodyHeaders.Add(h);
             }
 
-            if (job.RequestBody.Length > 0 || job.Method is "POST" or "PUT" or "PATCH")
+            bool allowsBody = job.Method.Equals("POST", StringComparison.OrdinalIgnoreCase)
+                || job.Method.Equals("PUT", StringComparison.OrdinalIgnoreCase)
+                || job.Method.Equals("PATCH", StringComparison.OrdinalIgnoreCase);
+            if (job.RequestBody.Length > 0 || allowsBody)
             {
                 req.Content = new ByteArrayContent(job.RequestBody);
                 if (!string.IsNullOrEmpty(job.RequestContentType) && MediaTypeHeaderValue.TryParse(job.RequestContentType, out var mt))
@@ -226,9 +298,6 @@ public sealed class TrafficShadowEngine : IAsyncDisposable
             }
 
             using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
-            byte[] shadowBody = await ReadBoundedAsync(resp.Content, _options.MaxBodyBytes, ct).ConfigureAwait(false);
-            sw.Stop();
-
             var shadowHeaders = new List<KeyValuePair<string, string>>();
             foreach (var h in resp.Headers)
                 if (!HopByHop.Is(h.Key))
@@ -237,11 +306,26 @@ public sealed class TrafficShadowEngine : IAsyncDisposable
                 if (!HopByHop.Is(h.Key))
                     foreach (var v in h.Value) shadowHeaders.Add(new(h.Key, v));
 
+            if (IsStreamingResponse(shadowHeaders))
+            {
+                RecordSkippedOversized();
+                return;
+            }
+
+            var (shadowBody, shadowExceeded) = await ReadBoundedAsync(resp.Content, _options.MaxBodyBytes, ct).ConfigureAwait(false);
+            if (shadowExceeded)
+            {
+                RecordSkippedOversized();
+                return;
+            }
+            sw.Stop();
+
             string? shadowCt = resp.Content.Headers.ContentType?.ToString();
             var shadowSnap = new ResponseSnapshot((int)resp.StatusCode, shadowHeaders, shadowBody, shadowCt);
             var diff = ResponseDiff.Compare(job.PrimaryResponse, shadowSnap, _diffOptions);
 
             var safeHeaderDiffs = RedactHeaderDiffs(diff.Headers, _options.IncludeSecrets);
+            var safeBodyDiffs = RedactBodyDiffs(diff.Body, job.PrimaryResponse.ContentType ?? shadowCt, _options.IncludeSecrets);
             var record = new ShadowDiffRecord(
                 DateTime.UtcNow,
                 job.Method,
@@ -254,9 +338,9 @@ public sealed class TrafficShadowEngine : IAsyncDisposable
                 diff.Identical,
                 ShadowError: null,
                 safeHeaderDiffs,
-                diff.Body);
+                safeBodyDiffs);
 
-            RecordDiff(record, job, safeUrl);
+            RecordDiff(record, job, safeUrl, exportEligible: true);
             if (!diff.Identical) Interlocked.Increment(ref _drifted);
             Interlocked.Increment(ref _completed);
         }
@@ -281,14 +365,17 @@ public sealed class TrafficShadowEngine : IAsyncDisposable
                 Array.Empty<HeaderDiff>(),
                 Array.Empty<BodyDiff>());
 
-            RecordDiff(record, job, safeUrl);
+            RecordDiff(record, job, safeUrl, exportEligible: true);
             Interlocked.Increment(ref _errors);
             Interlocked.Increment(ref _completed);
         }
     }
 
-    private static async Task<byte[]> ReadBoundedAsync(HttpContent content, int maxBytes, CancellationToken ct)
+    private static async Task<(byte[] Bytes, bool Exceeded)> ReadBoundedAsync(HttpContent content, int maxBytes, CancellationToken ct)
     {
+        if (content.Headers.ContentLength is { } declared && declared > maxBytes)
+            return (Array.Empty<byte>(), true);
+
         await using var stream = await content.ReadAsStreamAsync(ct).ConfigureAwait(false);
         using var ms = new MemoryStream();
         byte[] buf = ArrayPool<byte>.Shared.Rent(8192);
@@ -297,16 +384,25 @@ public sealed class TrafficShadowEngine : IAsyncDisposable
             int n;
             while ((n = await stream.ReadAsync(buf, ct).ConfigureAwait(false)) > 0)
             {
-                int remaining = maxBytes - (int)ms.Length;
-                if (remaining <= 0) break;
-                ms.Write(buf, 0, Math.Min(n, remaining));
+                if (ms.Length + n > maxBytes)
+                    return (Array.Empty<byte>(), true);
+                ms.Write(buf, 0, n);
             }
-            return ms.ToArray();
+            return (ms.ToArray(), false);
         }
         finally
         {
             ArrayPool<byte>.Shared.Return(buf);
         }
+    }
+
+    private static string RedactHeaderValue(string name, string value, bool includeSecrets)
+    {
+        if (includeSecrets) return value;
+        if (SecretHeaders.IsSecret(name)) return "[REDACTED]";
+        if (UrlHeaders.Contains(name, StringComparer.OrdinalIgnoreCase))
+            return HarWriter.RecordedUrl(value, includeSecrets: false);
+        return value;
     }
 
     private static IReadOnlyList<HeaderDiff> RedactHeaderDiffs(IReadOnlyList<HeaderDiff> diffs, bool includeSecrets)
@@ -315,27 +411,83 @@ public sealed class TrafficShadowEngine : IAsyncDisposable
         var list = new List<HeaderDiff>(diffs.Count);
         foreach (var d in diffs)
         {
-            if (SecretHeaders.IsSecret(d.Name))
-                list.Add(new HeaderDiff(d.Name, d.Before is null ? null : "[REDACTED]", d.After is null ? null : "[REDACTED]"));
-            else
-                list.Add(d);
+            string? before = d.Before is null ? null : RedactHeaderValue(d.Name, d.Before, false);
+            string? after = d.After is null ? null : RedactHeaderValue(d.Name, d.After, false);
+            list.Add(new HeaderDiff(d.Name, before, after));
         }
         return list;
     }
 
-    private void RecordDiff(ShadowDiffRecord record, ShadowJob job, string safeUrl)
+    private static bool PathNamesSecretField(string path)
+    {
+        if (string.IsNullOrEmpty(path)) return false;
+        string normalized = path.StartsWith("$.", StringComparison.Ordinal) ? path[2..] : path.TrimStart('$', '.');
+        foreach (string rawSeg in normalized.Split('.'))
+        {
+            string seg = rawSeg;
+            int bracket = seg.IndexOf('[');
+            if (bracket >= 0) seg = seg[..bracket];
+            if (seg.Length > 0 && MarkdownSecrets.IsSecretField(seg))
+                return true;
+        }
+        return false;
+    }
+
+    private static IReadOnlyList<BodyDiff> RedactBodyDiffs(IReadOnlyList<BodyDiff> diffs, string? contentType, bool includeSecrets)
+    {
+        if (includeSecrets || diffs.Count == 0) return diffs;
+        var list = new List<BodyDiff>(diffs.Count);
+        foreach (var d in diffs)
+        {
+            if (PathNamesSecretField(d.Path))
+            {
+                list.Add(new BodyDiff(d.Path, d.Kind, d.Before is null ? null : "[REDACTED]", d.After is null ? null : "[REDACTED]"));
+            }
+            else if (d.Path == "(body)")
+            {
+                string? before = d.Before is null ? null : MarkdownSecrets.RedactBody(d.Before, contentType, false);
+                string? after = d.After is null ? null : MarkdownSecrets.RedactBody(d.After, contentType, false);
+                list.Add(new BodyDiff(d.Path, d.Kind, before, after));
+            }
+            else
+            {
+                list.Add(d);
+            }
+        }
+        return list;
+    }
+
+    private static string FormatExportedBody(byte[] body, string? contentType, bool includeSecrets)
+    {
+        if (body.Length == 0) return "";
+        if (contentType is not null &&
+            (contentType.Contains("octet-stream", StringComparison.OrdinalIgnoreCase) ||
+             contentType.Contains("protobuf", StringComparison.OrdinalIgnoreCase) ||
+             contentType.Contains("application/grpc", StringComparison.OrdinalIgnoreCase)))
+            return "";
+        if (Array.IndexOf(body, (byte)0) >= 0)
+            return "";
+        string text = Encoding.UTF8.GetString(body);
+        if (text.Contains('\uFFFD'))
+            return "";
+        return MarkdownSecrets.RedactBody(text, contentType, includeSecrets);
+    }
+
+    private void RecordDiff(ShadowDiffRecord record, ShadowJob job, string safeUrl, bool exportEligible)
     {
         while (_diffs.Count >= MaxStoredDiffs) _diffs.TryDequeue(out _);
         _diffs.Enqueue(record);
 
-        if (_options.ExportSuitePath is not null && _exportedRequests.Count < MaxExportedRequests)
+        if (exportEligible &&
+            _options.ExportSuitePath is not null &&
+            Interlocked.Increment(ref _exportedCount) <= MaxExportedRequests)
         {
             var model = new RequestModel
             {
                 Method = job.Method,
                 Path = safeUrl,
                 ContentType = job.RequestContentType ?? "application/json",
-                Body = job.RequestBody.Length > 0 ? Encoding.UTF8.GetString(job.RequestBody) : "",
+                Body = FormatExportedBody(job.RequestBody, job.RequestContentType, _options.IncludeSecrets),
                 AuthType = "None"
             };
             foreach (var h in job.RequestHeaders)
@@ -345,7 +497,7 @@ public sealed class TrafficShadowEngine : IAsyncDisposable
                 model.Headers.Add(new HeaderRow
                 {
                     Name = h.Key,
-                    Value = !_options.IncludeSecrets && SecretHeaders.IsSecret(h.Key) ? "[REDACTED]" : h.Value,
+                    Value = RedactHeaderValue(h.Key, h.Value, _options.IncludeSecrets),
                     Enabled = true
                 });
             }
@@ -367,28 +519,38 @@ public sealed class TrafficShadowEngine : IAsyncDisposable
         _onDiff?.Invoke(record);
     }
 
+    private static void WriteFileAtomic(string path, string contents)
+    {
+        string full = Path.GetFullPath(path);
+        if (Path.GetDirectoryName(full) is { Length: > 0 } dir)
+            Directory.CreateDirectory(dir);
+        string tmp = $"{full}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            File.WriteAllText(tmp, contents, new UTF8Encoding(false));
+            File.Move(tmp, full, overwrite: true);
+        }
+        finally
+        {
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+        }
+    }
+
     /// <summary>Completes the queue, drains in-flight shadow requests up to <paramref name="drainTimeout"/>,
-    /// and writes <c>--shadow-diff</c> / <c>--shadow-export-suite</c> files if configured.</summary>
+    /// and atomically writes <c>--shadow-diff</c> / <c>--shadow-export-suite</c> files once if configured.</summary>
     public async Task FlushAndWriteOutputsAsync(TimeSpan? drainTimeout = null)
     {
+        if (Interlocked.Exchange(ref _flushed, 1) != 0) return;
         _channel.Writer.TryComplete();
         var wait = drainTimeout ?? TimeSpan.FromSeconds(5);
         try { await Task.WhenAll(_workers).WaitAsync(wait).ConfigureAwait(false); }
         catch { /* timeout or cancel during shutdown */ }
 
         if (!string.IsNullOrWhiteSpace(_options.DiffOutputPath))
-        {
-            if (Path.GetDirectoryName(Path.GetFullPath(_options.DiffOutputPath)) is { Length: > 0 } dir)
-                Directory.CreateDirectory(dir);
-            File.WriteAllText(_options.DiffOutputPath, ExportDiffReportJson(), new UTF8Encoding(false));
-        }
+            WriteFileAtomic(_options.DiffOutputPath, ExportDiffReportJson());
 
         if (!string.IsNullOrWhiteSpace(_options.ExportSuitePath))
-        {
-            if (Path.GetDirectoryName(Path.GetFullPath(_options.ExportSuitePath)) is { Length: > 0 } dir)
-                Directory.CreateDirectory(dir);
-            File.WriteAllText(_options.ExportSuitePath, ExportSuiteJson(), new UTF8Encoding(false));
-        }
+            WriteFileAtomic(_options.ExportSuitePath, ExportSuiteJson());
     }
 
     public string ExportDiffReportJson()
@@ -476,56 +638,91 @@ public sealed class TrafficShadowEngine : IAsyncDisposable
     }
 }
 
-/// <summary>Forward-only bounded tee stream that copies up to <paramref name="maxBytes"/> as the
-/// caller reads through <paramref name="inner"/>. Releases its capture buffer immediately if the
-/// stream exceeds <paramref name="maxBytes"/>, and invokes <paramref name="onCompleted"/> once on
-/// EOF or disposal.</summary>
+/// <summary>Thread-safe forward-only bounded tee stream that copies up to <paramref name="maxBytes"/>
+/// as the caller reads through <paramref name="inner"/>. Releases its capture buffer immediately if
+/// the stream exceeds <paramref name="maxBytes"/>, and invokes <paramref name="onCompleted"/> once
+/// only when EOF is reached (so aborted/disconnected downloads never enqueue truncated diffs).</summary>
 internal sealed class ShadowTeeStream : Stream
 {
     private readonly Stream _inner;
     private readonly int _maxBytes;
     private readonly Action<byte[], bool> _onCompleted;
+    private readonly bool _leaveInnerOpen;
+    private readonly object _gate = new();
     private MemoryStream? _capture = new();
+    private byte[]? _finalBytes;
     private bool _exceeded;
-    private int _completed;
+    private bool _completed;
 
-    public ShadowTeeStream(Stream inner, int maxBytes, Action<byte[], bool> onCompleted)
+    public ShadowTeeStream(Stream inner, int maxBytes, Action<byte[], bool> onCompleted, bool leaveInnerOpen = false)
     {
         _inner = inner;
         _maxBytes = Math.Max(0, maxBytes);
         _onCompleted = onCompleted;
+        _leaveInnerOpen = leaveInnerOpen;
     }
 
-    public byte[] CapturedBytes => _exceeded || _capture is null ? Array.Empty<byte>() : _capture.ToArray();
-    public bool Exceeded => _exceeded;
+    public (byte[] Bytes, bool Exceeded) GetSnapshot()
+    {
+        lock (_gate)
+        {
+            if (_exceeded) return (Array.Empty<byte>(), true);
+            if (_finalBytes is not null) return (_finalBytes, false);
+            return (_capture is null ? Array.Empty<byte>() : _capture.ToArray(), false);
+        }
+    }
 
     private void Record(ReadOnlySpan<byte> data)
     {
-        if (_exceeded || _capture is null || data.Length == 0) return;
-        if (_capture.Length + data.Length > _maxBytes)
+        if (data.Length == 0) return;
+        lock (_gate)
         {
-            _exceeded = true;
-            _capture.Dispose();
-            _capture = null;
-            return;
+            if (_exceeded || _completed || _capture is null) return;
+            if (_capture.Length + data.Length > _maxBytes)
+            {
+                _exceeded = true;
+                _capture.Dispose();
+                _capture = null;
+                return;
+            }
+            _capture.Write(data);
         }
-        _capture.Write(data);
     }
 
-    private void CompleteOnce()
+    private void CompleteOnEof()
     {
-        if (Interlocked.Exchange(ref _completed, 1) != 0) return;
-        byte[] bytes = _exceeded || _capture is null ? Array.Empty<byte>() : _capture.ToArray();
-        _capture?.Dispose();
-        _capture = null;
-        try { _onCompleted(bytes, _exceeded); } catch { }
+        byte[] bytes;
+        bool exceeded;
+        lock (_gate)
+        {
+            if (_completed) return;
+            _completed = true;
+            exceeded = _exceeded;
+            bytes = exceeded || _capture is null ? Array.Empty<byte>() : _capture.ToArray();
+            _finalBytes = bytes;
+            _capture?.Dispose();
+            _capture = null;
+        }
+        try { _onCompleted(bytes, exceeded); } catch { }
+    }
+
+    private void AbandonOnDispose()
+    {
+        lock (_gate)
+        {
+            if (_completed) return;
+            _completed = true;
+            _finalBytes = _exceeded || _capture is null ? Array.Empty<byte>() : _capture.ToArray();
+            _capture?.Dispose();
+            _capture = null;
+        }
     }
 
     public override int Read(byte[] buffer, int offset, int count)
     {
         int n = _inner.Read(buffer, offset, count);
         if (n > 0) Record(buffer.AsSpan(offset, n));
-        else CompleteOnce();
+        else CompleteOnEof();
         return n;
     }
 
@@ -533,7 +730,7 @@ internal sealed class ShadowTeeStream : Stream
     {
         int n = await _inner.ReadAsync(buffer, ct).ConfigureAwait(false);
         if (n > 0) Record(buffer.Span[..n]);
-        else CompleteOnce();
+        else CompleteOnEof();
         return n;
     }
 
@@ -554,16 +751,16 @@ internal sealed class ShadowTeeStream : Stream
     {
         if (disposing)
         {
-            CompleteOnce();
-            _inner.Dispose();
+            AbandonOnDispose();
+            if (!_leaveInnerOpen) _inner.Dispose();
         }
         base.Dispose(disposing);
     }
 
     public override async ValueTask DisposeAsync()
     {
-        CompleteOnce();
-        await _inner.DisposeAsync().ConfigureAwait(false);
+        AbandonOnDispose();
+        if (!_leaveInnerOpen) await _inner.DisposeAsync().ConfigureAwait(false);
         await base.DisposeAsync().ConfigureAwait(false);
     }
 }

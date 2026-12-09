@@ -220,6 +220,8 @@ public static class ConnectionDoctor
             }
         }
 
+        List<string>? serverChainPems = null;
+
         // ---- stage 4 (HTTP/3): QUIC handshake + HTTP/3 GET -----------------------------------
         if (options.Version == HttpVersionMode.Http3)
         {
@@ -233,22 +235,41 @@ public static class ConnectionDoctor
             var quic = await TlsProbe.ProbeQuicAsync(
                 uri.Host.Trim('[', ']'), uri.Port, options.Sni ?? uri.Host.Trim('[', ']'),
                 clientCertificate, new[] { "h3" }, options, quicTimeout, ct).ConfigureAwait(false);
+            if (quic.ChainPems is { Count: > 0 })
+                serverChainPems = quic.ChainPems.ToList();
             var quicDetail = new List<string>();
             if (quic.Protocol is not null) quicDetail.Add($"protocol: {quic.Protocol}");
             if (quic.Cipher is not null) quicDetail.Add($"cipher: {quic.Cipher}");
             if (quic.Alpn is not null) quicDetail.Add($"alpn: {quic.Alpn}");
             if (quic.RemoteAddress is not null) quicDetail.Add($"remote: {quic.RemoteAddress}");
+            if (quic.ClientCertificateSent is not null) quicDetail.Add($"client certificate: {quic.ClientCertificateSent}");
+            bool quicNotTimeValid = false;
             if (quic.Chain.Count > 0)
             {
-                quicDetail.Add($"server certificate: {quic.Chain[0].Subject} (issuer: {quic.Chain[0].Issuer})");
+                var leaf = quic.Chain[0];
+                quicDetail.Add($"server certificate: {leaf.Subject} (issuer: {leaf.Issuer})");
                 quicDetail.Add($"trusted: {(quic.ServerTrusted ? "yes" : "no — " + quic.TrustProblem)}");
+                DateTime nowUtc = DateTime.UtcNow;
+                if (nowUtc < leaf.NotBefore.ToUniversalTime() || nowUtc > leaf.NotAfter.ToUniversalTime())
+                    quicNotTimeValid = true;
             }
             if (!quic.Connected || quic.Error is not null)
             {
                 stages.Add(DoctorStage.Fail("quic", quic.Error ?? "QUIC handshake failed", clock.Elapsed - start, quicDetail));
-                return new DoctorReport(url, stages);
+                return new DoctorReport(url, stages, serverChainPems);
             }
-            stages.Add(DoctorStage.Pass("quic", $"handshake succeeded ({quic.Protocol}, alpn {quic.Alpn ?? "h3"})", clock.Elapsed - start, quicDetail));
+            if (!quic.ServerTrusted && !options.IgnoreServerCertificateErrors)
+            {
+                stages.Add(DoctorStage.Fail("quic",
+                    $"handshake succeeded ({quic.Protocol}, alpn {quic.Alpn ?? "h3"}) but server certificate is untrusted: {quic.TrustProblem}",
+                    clock.Elapsed - start, quicDetail,
+                    advice: "Supply the issuing CA with --ca-file, pin the server certificate with 'certapi trust', or pass --insecure to bypass."));
+                return new DoctorReport(url, stages, serverChainPems);
+            }
+            string quicSummary = quic.ServerTrusted
+                ? $"handshake succeeded ({quic.Protocol}, alpn {quic.Alpn ?? "h3"})"
+                : $"handshake succeeded ({quic.Protocol}, alpn {quic.Alpn ?? "h3"}; untrusted certificate ignored via --insecure)";
+            stages.Add(DoctorStage.Pass("quic", quicSummary, clock.Elapsed - start, quicDetail));
 
             start = clock.Elapsed;
             using var h3Client = new ApiClient();
@@ -258,11 +279,30 @@ public static class ConnectionDoctor
             if (h3Resp.Error is not null)
             {
                 stages.Add(DoctorStage.Fail("http", $"HTTP/3 GET failed — {h3Resp.Error.Message}", clock.Elapsed - start));
-                return new DoctorReport(url, stages);
+                return new DoctorReport(url, stages, serverChainPems);
             }
-            stages.Add(DoctorStage.Pass("http", $"HTTP/3 {h3Resp.StatusCode} {h3Resp.ReasonPhrase}".Trim(), clock.Elapsed - start,
-                new[] { $"version: 3.0", $"body: {h3Resp.Body?.Length ?? 0} bytes" }));
-            return new DoctorReport(url, stages);
+            DateTimeOffset? serverDate = null;
+            foreach (var h in h3Resp.Headers)
+            {
+                if (h.Key.Equals("Date", StringComparison.OrdinalIgnoreCase) &&
+                    DateTimeOffset.TryParse(h.Value.Trim(), System.Globalization.CultureInfo.InvariantCulture,
+                        System.Globalization.DateTimeStyles.AssumeUniversal, out var parsedDate))
+                {
+                    serverDate = parsedDate;
+                    break;
+                }
+            }
+            string? skewNote = serverDate is { } d ? DoctorReport.ClockSkewNote(DateTimeOffset.UtcNow, d, quicNotTimeValid) : null;
+            var h3Detail = new List<string> { "version: 3.0", $"body: {h3Resp.Body?.Length ?? 0} bytes" };
+            if (skewNote is not null) h3Detail.Add(skewNote);
+            string? httpAdvice = h3Resp.StatusCode is 401 or 403
+                ? (clientCertificate is not null && !quic.ClientCertificateRequested
+                    ? DoctorReport.PerPathCertificateAdvice
+                    : "The connection is fine; the server refused the request itself. Check the client certificate and any token.")
+                : skewNote;
+            stages.Add(DoctorStage.Pass("http", $"HTTP/3 {h3Resp.StatusCode} {h3Resp.ReasonPhrase}".Trim(),
+                clock.Elapsed - start, h3Detail, advice: httpAdvice));
+            return new DoctorReport(url, stages, serverChainPems);
         }
 
         // ---- stage 4: TCP --------------------------------------------------------------------
@@ -291,7 +331,6 @@ public static class ConnectionDoctor
             return new DoctorReport(url, stages);
         }
 
-        List<string>? serverChainPems = null;
         try
         {
             Stream stream = new NetworkStream(socket, ownsSocket: true);

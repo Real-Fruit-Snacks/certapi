@@ -35,6 +35,7 @@ public static class TwinCommand
         """ + CliCert.HelpLines + """
 
         Global: --debug (verbose diagnostics) and --log-file <path> work here too.
+        Exit 0 when stopped cleanly or --check succeeds; 1 on runtime/data error; 2 on bad options.
 
         Examples:
           certapi twin --openapi ./orders-openapi.json --port 8899
@@ -114,7 +115,7 @@ public static class TwinCommand
         if (check)
         {
             stdout.WriteLine($"twin ready: {engine.RouteCount} OpenAPI route(s), {engine.CollectionCount} stateful collection(s), {engine.HarEntryCount} HAR entry(ies)" +
-                (diffUri is null ? "" : $", upstream diff -> {diffUri}"));
+                (diffUri is null ? "" : $", upstream diff -> {HarWriter.RecordedUrl(diffUri.AbsoluteUri, includeSecrets: false)}"));
             return ExitCodes.Ok;
         }
 
@@ -139,11 +140,12 @@ public static class TwinCommand
         }
 
         var server = new DigitalTwinServer(engine, port, shadowDiff);
+
         try
         {
             server.Start();
             stdout.WriteLine($"Digital twin listening on {server.BaseUrl} ({engine.RouteCount} routes, {engine.CollectionCount} stateful collections, {engine.HarEntryCount} HAR entries)" +
-                (diffUri is null ? "" : $" · diffing against {diffUri}"));
+                (diffUri is null ? "" : $" · diffing against {HarWriter.RecordedUrl(diffUri.AbsoluteUri, includeSecrets: false)}"));
             stdout.Flush();
             try { Task.Delay(Timeout.Infinite, services.Cancel).GetAwaiter().GetResult(); }
             catch (OperationCanceledException) { }

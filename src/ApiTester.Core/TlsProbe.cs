@@ -37,6 +37,8 @@ public sealed record TlsProbeResult
     public TimeSpan Elapsed { get; init; }
     public TlsFingerprintInfo? Fingerprint { get; init; }
     public PostQuantumProbeResult? PostQuantum { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlyList<string>? ChainPems { get; init; }
 }
 
 public sealed record TlsCertificateInfo(string Subject, string Issuer, DateTime NotBefore, DateTime NotAfter,
@@ -221,9 +223,11 @@ public static class TlsProbe
         }
 
         var chain = new List<TlsCertificateInfo>();
+        var chainPems = new List<string>();
         string? trustProblem = null;
         bool trusted = false;
         bool requested = false;
+        bool localSelected = false;
         var issuers = new List<string>();
 
         var protocols = alpn.Count == 0
@@ -238,8 +242,19 @@ public static class TlsProbe
             RemoteCertificateValidationCallback = (_, cert, x509Chain, errors) =>
             {
                 if (x509Chain is not null)
-                    foreach (var el in x509Chain.ChainElements) chain.Add(Describe(el.Certificate));
-                else if (cert is not null) chain.Add(Describe(new X509Certificate2(cert)));
+                {
+                    foreach (var el in x509Chain.ChainElements)
+                    {
+                        chain.Add(Describe(el.Certificate));
+                        try { chainPems.Add(el.Certificate.ExportCertificatePem()); } catch { }
+                    }
+                }
+                else if (cert is not null)
+                {
+                    using var x2 = new X509Certificate2(cert);
+                    chain.Add(Describe(x2));
+                    try { chainPems.Add(x2.ExportCertificatePem()); } catch { }
+                }
                 var (judged, _) = ExtraRoots.Reconsider(errors, RevocationCheck.ChainFlagsOf(x509Chain), cert, x509Chain, transport.ExtraRoots);
                 trusted = judged == SslPolicyErrors.None;
                 if (!trusted) trustProblem = judged.ToString();
@@ -249,9 +264,11 @@ public static class TlsProbe
             {
                 if (acceptable.Length > 0) { requested = true; issuers.Clear(); issuers.AddRange(acceptable); }
                 else if (r is not null) requested = true;
+                if (clientCertificate is not null) localSelected = true;
                 return clientCertificate!;
             }
         };
+        RevocationCheck.Apply(sslOpts, transport);
         if (clientCertificate is not null)
             sslOpts.ClientCertificates = new X509CertificateCollection { clientCertificate };
 
@@ -273,12 +290,18 @@ public static class TlsProbe
                 : conn.NegotiatedApplicationProtocol.ToString();
             string? cipher = conn.NegotiatedCipherSuite.ToString();
             if (chain.Count == 0 && conn.RemoteCertificate is { } rc)
-                chain.Add(Describe(new X509Certificate2(rc)));
+            {
+                using var x2 = new X509Certificate2(rc);
+                chain.Add(Describe(x2));
+                try { chainPems.Add(x2.ExportCertificatePem()); } catch { }
+            }
+            string? remoteAddr = conn.RemoteEndPoint?.ToString();
+            try { await conn.CloseAsync(0, limit.Token).ConfigureAwait(false); } catch { }
             return new TlsProbeResult
             {
                 Host = cleanHost,
                 Port = port,
-                RemoteAddress = conn.RemoteEndPoint?.ToString(),
+                RemoteAddress = remoteAddr,
                 Connected = true,
                 Elapsed = clock.Elapsed,
                 Protocol = "QUIC / TLS 1.3",
@@ -286,10 +309,11 @@ public static class TlsProbe
                 Alpn = negotiatedAlpn,
                 ClientCertificateRequested = requested,
                 AcceptableIssuers = issuers.Distinct().ToList(),
-                ClientCertificateSent = clientCertificate is not null && requested ? clientCertificate.Subject : null,
+                ClientCertificateSent = clientCertificate is not null && (requested || localSelected) ? clientCertificate.Subject : null,
                 ServerTrusted = trusted,
                 TrustProblem = trustProblem,
-                Chain = chain
+                Chain = chain,
+                ChainPems = chainPems.Count > 0 ? chainPems : null
             };
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
