@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -56,15 +57,20 @@ public sealed class EtwPrivilegeException : UnauthorizedAccessException
 /// <summary>Zero-proxy Windows kernel &amp; runtime TLS tracer built directly on <c>advapi32.dll</c>
 /// ETW (<c>StartTraceW</c> / <c>EnableTraceEx2</c> / <c>OpenTraceW</c> / <c>ProcessTrace</c> /
 /// <c>CloseTrace</c>) and <c>tdh.dll</c> (<c>TdhGetEventInformation</c> / <c>TdhFormatProperty</c>).
-/// Subscribes to <c>Microsoft-Windows-Schannel-Events</c>, .NET <c>System.Net.Security</c>, and
-/// optionally <c>Microsoft-Windows-CAPI2</c>. Also supports deterministic offline JSONL replay via
-/// <see cref="ReplayJsonlAsync"/>.</summary>
+/// Subscribes to Windows <c>Schannel</c> (<c>lsasrv.dll</c>), <c>Microsoft-Windows-Schannel-Events</c>,
+/// .NET <c>System.Net.Security</c>, and optionally <c>Microsoft-Windows-CAPI2</c>. Also supports
+/// deterministic offline JSONL replay via <see cref="ReplayJsonlAsync"/>.</summary>
 public static class EtwTlsTracer
 {
     public const string SessionName = "certapi-mtls-trace";
 
+    // Classic Windows Schannel (lsasrv.dll, Event IDs 36864..36888)
     public static readonly Guid SchannelProviderGuid = new("1f678132-5938-4686-9fdc-c8ff68f15c85");
-    public static readonly Guid DotNetSecurityProviderGuid = new("7beee6b1-e3fa-5ddb-34be-140470556161");
+    // Microsoft-Windows-Schannel-Events perf/diagnostic provider
+    public static readonly Guid SchannelEventsProviderGuid = new("91cc1150-71aa-47e2-ae18-c96e61736b6f");
+    // .NET System.Net.Security EventSource (RFC 4122 v5 SHA-1 hash of "SYSTEM.NET.SECURITY")
+    public static readonly Guid DotNetSecurityProviderGuid = new("7beee6b1-e3fa-5ddb-34be-1404ad0e2520");
+    // Microsoft-Windows-CAPI2 certificate chain/revocation provider
     public static readonly Guid Capi2ProviderGuid = new("5bbca4a8-b209-48dc-a8c7-b23d3e5216fb");
 
     private const uint ErrorSuccess = 0;
@@ -147,6 +153,42 @@ public static class EtwTlsTracer
     public static string SerializeSummaryJson(EtwTraceSummary summary) =>
         JsonSerializer.Serialize(summary, EtwTraceJsonIndentedContext.Default.EtwTraceSummary);
 
+    /// <summary>Windows <c>Schannel</c> ETW events are emitted by <c>lsass.exe</c>, carrying the
+    /// real SSPI client identity in <c>CallerProcessId</c> / <c>CallerProcessImageName</c>. Prefers
+    /// caller attribution when present so <c>--pid</c> and <c>--process</c> match client processes.</summary>
+    internal static (int Pid, string? ProcessName) ResolveEffectiveProcess(
+        int headerPid,
+        IReadOnlyDictionary<string, string> props,
+        Func<int, string?> lookupPid)
+    {
+        int effectivePid = headerPid;
+        if (props.TryGetValue("CallerProcessId", out string? rawCallerPid) &&
+            TryParsePid(rawCallerPid, out int callerPid) && callerPid > 0)
+        {
+            effectivePid = callerPid;
+        }
+
+        string? procName = null;
+        if (props.TryGetValue("CallerProcessImageName", out string? img) && !string.IsNullOrWhiteSpace(img))
+        {
+            string file = Path.GetFileNameWithoutExtension(img.Trim().Trim('"'));
+            if (!string.IsNullOrWhiteSpace(file))
+                procName = file;
+        }
+        procName ??= lookupPid(effectivePid);
+        return (effectivePid, procName);
+    }
+
+    private static bool TryParsePid(string? raw, out int pid)
+    {
+        pid = 0;
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        string s = raw.Trim();
+        if (s.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+            return int.TryParse(s[2..], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out pid);
+        return int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out pid);
+    }
+
     /// <summary>Deterministically replays a JSONL file of <see cref="TlsTraceEvent"/> records
     /// through the exact same filter, counting, and callback pipeline as live ETW tracing.</summary>
     public static async Task<EtwTraceSummary> ReplayJsonlAsync(
@@ -194,8 +236,9 @@ public static class EtwTlsTracer
     }
 
     /// <summary>Starts a live Windows ETW real-time trace session (<c>certapi-mtls-trace</c>)
-    /// subscribing to SChannel and .NET <c>System.Net.Security</c> (plus optional CAPI2) until
-    /// <paramref name="duration"/> elapses or <paramref name="ct"/> is cancelled.</summary>
+    /// subscribing to SChannel, <c>Microsoft-Windows-Schannel-Events</c>, and .NET
+    /// <c>System.Net.Security</c> (plus optional CAPI2) until <paramref name="duration"/> elapses
+    /// or <paramref name="ct"/> is cancelled.</summary>
     public static async Task<EtwTraceSummary> RunLiveAsync(
         EtwTraceFilter filter,
         TimeSpan? duration = null,
@@ -212,20 +255,29 @@ public static class EtwTlsTracer
         IntPtr sessionNamePtr = IntPtr.Zero;
         ulong sessionHandle = 0;
         ulong traceHandle = InvalidProcessTraceHandle;
+        int traceClosed = 0;
         bool sessionStarted = false;
+
+        void CloseTraceOnce(ulong handle)
+        {
+            if (handle != InvalidProcessTraceHandle && Interlocked.Exchange(ref traceClosed, 1) == 0)
+            {
+                try { _ = CloseTrace(handle); } catch { }
+            }
+        }
 
         try
         {
             // Clean up any stale orphaned session from a prior crash/kill before starting fresh.
             StopSessionBestEffort(SessionName);
 
-            propsMem = AllocateTraceProperties(SessionName, out int propsSize);
+            propsMem = AllocateTraceProperties(SessionName, out _);
             uint startRv = StartTraceW(out sessionHandle, SessionName, propsMem);
             if (startRv == ErrorAlreadyExists)
             {
                 StopSessionBestEffort(SessionName);
                 Marshal.FreeHGlobal(propsMem);
-                propsMem = AllocateTraceProperties(SessionName, out propsSize);
+                propsMem = AllocateTraceProperties(SessionName, out _);
                 startRv = StartTraceW(out sessionHandle, SessionName, propsMem);
             }
             if (startRv == ErrorAccessDenied)
@@ -240,6 +292,7 @@ public static class EtwTlsTracer
             sessionStarted = true;
 
             EnableProvider(sessionHandle, SchannelProviderGuid);
+            EnableProvider(sessionHandle, SchannelEventsProviderGuid);
             EnableProvider(sessionHandle, DotNetSecurityProviderGuid);
             if (filter.IncludeCapi2)
                 EnableProvider(sessionHandle, Capi2ProviderGuid);
@@ -258,7 +311,9 @@ public static class EtwTlsTracer
             {
                 int err = Marshal.GetLastWin32Error();
                 if (err == ErrorAccessDenied)
-                    throw new EtwPrivilegeException("Access denied opening Windows ETW trace consumer (Win32 error 5).");
+                    throw new EtwPrivilegeException(
+                        "Access denied opening Windows ETW trace consumer (Win32 error 5). " +
+                        "Run from an elevated prompt or add your user account to the 'Performance Log Users' group.");
                 throw new InvalidOperationException($"OpenTraceW failed for '{SessionName}' (Win32 error {err}).");
             }
 
@@ -267,10 +322,7 @@ public static class EtwTlsTracer
                 linkedCts.CancelAfter(dur);
 
             ulong handleCopy = traceHandle;
-            using var cancelReg = linkedCts.Token.Register(() =>
-            {
-                try { _ = CloseTrace(handleCopy); } catch { }
-            });
+            using var cancelReg = linkedCts.Token.Register(() => CloseTraceOnce(handleCopy));
 
             var processTask = Task.Factory.StartNew(() =>
             {
@@ -283,10 +335,7 @@ public static class EtwTlsTracer
         }
         finally
         {
-            if (traceHandle != InvalidProcessTraceHandle)
-            {
-                try { _ = CloseTrace(traceHandle); } catch { }
-            }
+            CloseTraceOnce(traceHandle);
             if (sessionStarted)
                 StopSessionBestEffort(SessionName);
             if (sessionNamePtr != IntPtr.Zero)
@@ -309,6 +358,12 @@ public static class EtwTlsTracer
             matchAllKeyword: 0,
             timeout: 0,
             enableParameters: IntPtr.Zero);
+        if (rv == ErrorAccessDenied)
+        {
+            throw new EtwPrivilegeException(
+                $"Access denied enabling ETW provider {providerGuid:D} (Win32 error 5). " +
+                "Run from an elevated prompt or add your user account to the 'Performance Log Users' group.");
+        }
         if (rv != ErrorSuccess && rv != ErrorWmiInstanceNotFound)
             throw new InvalidOperationException($"EnableTraceEx2 failed for provider {providerGuid:D} (Win32 error {rv}).");
     }
@@ -383,12 +438,13 @@ public static class EtwTlsTracer
     {
         Guid providerId = record->EventHeader.ProviderId;
         string providerName = providerId == SchannelProviderGuid ? "Schannel"
+            : providerId == SchannelEventsProviderGuid ? "Schannel-Events"
             : providerId == DotNetSecurityProviderGuid ? "System.Net.Security"
             : providerId == Capi2ProviderGuid ? "CAPI2"
             : providerId.ToString("D");
 
         int eventId = record->EventHeader.EventDescriptor.Id;
-        int pid = (int)record->EventHeader.ProcessId;
+        int headerPid = (int)record->EventHeader.ProcessId;
         string level = record->EventHeader.EventDescriptor.Level switch
         {
             1 => "Critical",
@@ -402,15 +458,17 @@ public static class EtwTlsTracer
         try { tsUtc = DateTime.FromFileTimeUtc(record->EventHeader.TimeStamp); }
         catch { tsUtc = DateTime.UtcNow; }
 
-        string? procName = state.ResolveProcessName(pid);
-        string eventName = DescribeKnownEventName(providerName, eventId);
-        var props = ExtractTdhProperties(record, ref eventName);
+        (string eventName, bool isKnownName) = DescribeKnownEventName(providerName, eventId);
+        var props = ExtractTdhProperties(record, ref eventName, isKnownName);
+
+        // SChannel emits from lsass.exe with the real client PID/image in CallerProcessId / CallerProcessImageName.
+        var (effectivePid, procName) = ResolveEffectiveProcess(headerPid, props, state.ResolveProcessName);
 
         string? targetHost = FirstProp(props, "TargetName", "ServerName", "TargetHost", "HostName", "Host");
         string? tlsVersion = FirstProp(props, "ProtocolVersion", "Protocol", "TlsVersion", "SslProtocol");
         string? cipher = FirstProp(props, "CipherSuite", "Cipher", "NegotiatedCipherSuite");
-        string? errCode = FirstProp(props, "ErrorState", "ErrorCode", "AlertDesc", "Status", "ErrorMessage");
-        string? msg = FirstProp(props, "Message", "ErrorMessage", "Reason");
+        string? errCode = FirstProp(props, "ErrorState", "ErrorCode", "AlertDesc", "Status", "ErrorMessage", "ExceptionMessage");
+        string? msg = FirstProp(props, "Message", "ErrorMessage", "ExceptionMessage", "Reason");
 
         if (string.IsNullOrEmpty(msg))
         {
@@ -424,7 +482,7 @@ public static class EtwTlsTracer
             providerName,
             eventId,
             eventName,
-            pid,
+            effectivePid,
             procName,
             level,
             targetHost,
@@ -435,31 +493,31 @@ public static class EtwTlsTracer
             props.Count > 0 ? props : null);
     }
 
-    private static string DescribeKnownEventName(string provider, int eventId)
+    private static (string Name, bool Known) DescribeKnownEventName(string provider, int eventId)
     {
         if (provider == "Schannel")
         {
             return eventId switch
             {
-                36864 or 36880 => "HandshakeComplete",
-                36870 or 36871 => "CredentialError",
-                36874 => "CipherMismatch",
-                36887 => "FatalAlertReceived",
-                36888 => "FatalAlertGenerated",
-                _ => $"SchannelEvent_{eventId}"
+                36864 or 36880 => ("HandshakeComplete", true),
+                36870 or 36871 => ("CredentialError", true),
+                36874 => ("CipherMismatch", true),
+                36887 => ("FatalAlertReceived", true),
+                36888 => ("FatalAlertGenerated", true),
+                _ => ($"SchannelEvent_{eventId}", false)
             };
         }
         if (provider == "System.Net.Security")
         {
             return eventId switch
             {
-                1 => "HandshakeStart",
-                2 => "HandshakeStop",
-                3 => "HandshakeFailed",
-                _ => $"NetSecurityEvent_{eventId}"
+                1 => ("HandshakeStart", true),
+                2 => ("HandshakeStop", true),
+                3 => ("HandshakeFailed", true),
+                _ => ($"NetSecurityEvent_{eventId}", false)
             };
         }
-        return $"{provider}_{eventId}";
+        return ($"{provider}_{eventId}", false);
     }
 
     private static string? FirstProp(Dictionary<string, string> props, params string[] keys)
@@ -470,36 +528,43 @@ public static class EtwTlsTracer
         return null;
     }
 
-    private static unsafe Dictionary<string, string> ExtractTdhProperties(EventRecord* record, ref string eventName)
+    private static unsafe Dictionary<string, string> ExtractTdhProperties(EventRecord* record, ref string eventName, bool keepKnownName)
     {
         var dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         uint bufSize = 0;
         uint rv = TdhGetEventInformation(record, 0, IntPtr.Zero, IntPtr.Zero, ref bufSize);
-        if (rv != ErrorInsufficientBuffer || bufSize == 0 || bufSize > 256 * 1024)
+        if (rv != ErrorInsufficientBuffer || bufSize < (uint)Marshal.SizeOf<TraceEventInfo>() || bufSize > 256 * 1024)
             return dict;
 
         IntPtr infoMem = Marshal.AllocHGlobal((int)bufSize);
         try
         {
             rv = TdhGetEventInformation(record, 0, IntPtr.Zero, infoMem, ref bufSize);
-            if (rv != ErrorSuccess) return dict;
+            if (rv != ErrorSuccess || bufSize < (uint)Marshal.SizeOf<TraceEventInfo>())
+                return dict;
 
             var info = (TraceEventInfo*)infoMem;
-            if (info->TaskNameOffset > 0 && info->TaskNameOffset < bufSize)
+            if (!keepKnownName)
             {
-                string? taskName = Marshal.PtrToStringUni(infoMem + (int)info->TaskNameOffset)?.Trim();
-                if (!string.IsNullOrEmpty(taskName))
-                    eventName = taskName;
+                // Prefer EventNameOffset (ActivityIDNameOffset slot for XMLFile/Tlg) or TaskNameOffset only when unknown.
+                string? tdhName = null;
+                if (info->TaskNameOffset > 0 && info->TaskNameOffset < bufSize)
+                    tdhName = Marshal.PtrToStringUni(infoMem + (int)info->TaskNameOffset)?.Trim();
+                if (!string.IsNullOrEmpty(tdhName) && !tdhName.Equals("None", StringComparison.OrdinalIgnoreCase))
+                    eventName = tdhName;
             }
 
             if (record->UserData == IntPtr.Zero || record->UserDataLength == 0)
                 return dict;
 
-            uint propCount = Math.Min(info->TopLevelPropertyCount, 32u);
+            int headerSize = Marshal.SizeOf<TraceEventInfo>();
+            int propEntrySize = Marshal.SizeOf<EventPropertyInfo>();
+            long maxEntries = Math.Max(0, ((long)bufSize - headerSize) / propEntrySize);
+            uint propCount = (uint)Math.Min(Math.Min(info->TopLevelPropertyCount, 32u), (uint)maxEntries);
             byte* userDataPtr = (byte*)record->UserData;
             int remaining = record->UserDataLength;
             uint pointerSize = (record->EventHeader.Flags & 0x0020) != 0 ? 4u : 8u;
-            var propArray = (EventPropertyInfo*)((byte*)infoMem + Marshal.SizeOf<TraceEventInfo>());
+            var propArray = (EventPropertyInfo*)((byte*)infoMem + headerSize);
 
             char* fmtBuf = stackalloc char[512];
             for (uint i = 0; i < propCount && remaining > 0; i++)
@@ -513,6 +578,7 @@ public static class EtwTlsTracer
                 if (string.IsNullOrEmpty(propName)) break;
 
                 ushort propLen = prop.Length;
+                fmtBuf[0] = '\0';
                 // TdhFormatProperty BufferSize is in BYTES (not characters).
                 uint fmtBytes = 512 * sizeof(char);
                 ushort consumed = 0;
@@ -528,14 +594,40 @@ public static class EtwTlsTracer
                     ref fmtBytes,
                     (IntPtr)fmtBuf,
                     out consumed);
-                if (fmtRv != ErrorSuccess || consumed == 0 || consumed > remaining)
-                    break;
 
-                string val = new string(fmtBuf).TrimEnd('\0', ' ');
-                if (val.Length > 0)
+                string? val = null;
+                if (fmtRv == ErrorSuccess && consumed > 0 && consumed <= remaining)
+                {
+                    int maxChars = (int)Math.Min(fmtBytes / sizeof(char), 512u);
+                    val = ReadNullTerminated(fmtBuf, maxChars);
+                }
+                else if (fmtRv == ErrorInsufficientBuffer && fmtBytes > 0 && fmtBytes <= 32 * 1024)
+                {
+                    // Retry once with a heap buffer for long properties (e.g. ExceptionMessage > 511 chars).
+                    IntPtr heapBuf = Marshal.AllocHGlobal((int)fmtBytes);
+                    try
+                    {
+                        uint retryBytes = fmtBytes;
+                        fmtRv = TdhFormatProperty(
+                            infoMem, IntPtr.Zero, pointerSize, prop.InType, prop.OutType, propLen,
+                            (ushort)remaining, (IntPtr)userDataPtr, ref retryBytes, heapBuf, out consumed);
+                        if (fmtRv != ErrorSuccess || consumed == 0 || consumed > remaining) break;
+                        int maxChars = (int)(retryBytes / sizeof(char));
+                        val = ReadNullTerminated((char*)heapBuf, maxChars);
+                    }
+                    finally { Marshal.FreeHGlobal(heapBuf); }
+                }
+                else
+                {
+                    break;
+                }
+
+                if (!string.IsNullOrEmpty(val))
+                {
                     dict[propName] = SecretHeaders.IsSecret(propName) || MarkdownSecrets.IsSecretField(propName)
                         ? "[REDACTED]"
-                        : val;
+                        : MarkdownSecrets.RedactUrl(val, includeSecrets: false);
+                }
 
                 userDataPtr += consumed;
                 remaining -= consumed;
@@ -546,6 +638,13 @@ public static class EtwTlsTracer
             Marshal.FreeHGlobal(infoMem);
         }
         return dict;
+    }
+
+    private static unsafe string ReadNullTerminated(char* ptr, int maxChars)
+    {
+        int len = 0;
+        while (len < maxChars && ptr[len] != '\0') len++;
+        return new string(ptr, 0, len).TrimEnd(' ');
     }
 
     private sealed class LiveTraceState
@@ -567,6 +666,7 @@ public static class EtwTlsTracer
         public string? ResolveProcessName(int pid)
         {
             if (pid <= 0) return null;
+            if (_procNames.Count > 2048) _procNames.Clear();
             return _procNames.GetOrAdd(pid, static p =>
             {
                 try
@@ -599,12 +699,15 @@ public static class EtwTlsTracer
     // ---- Native ETW / TDH P/Invokes and Struct Layouts (Windows x64/x86) ----
 
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern uint StartTraceW(out ulong sessionHandle, string sessionName, IntPtr properties);
 
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern uint ControlTraceW(ulong sessionHandle, string sessionName, IntPtr properties, uint controlCode);
 
     [DllImport("advapi32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern uint EnableTraceEx2(
         ulong traceHandle,
         ref Guid providerId,
@@ -616,15 +719,19 @@ public static class EtwTlsTracer
         IntPtr enableParameters);
 
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern ulong OpenTraceW(ref EventTraceLogfileW logfile);
 
     [DllImport("advapi32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern unsafe uint ProcessTrace(ulong* handleArray, uint handleCount, IntPtr startTime, IntPtr endTime);
 
     [DllImport("advapi32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern uint CloseTrace(ulong traceHandle);
 
     [DllImport("tdh.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern unsafe uint TdhGetEventInformation(
         EventRecord* pEvent,
         uint tdhContextCount,
@@ -633,6 +740,7 @@ public static class EtwTlsTracer
         ref uint pBufferSize);
 
     [DllImport("tdh.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern uint TdhFormatProperty(
         IntPtr eventInfo,
         IntPtr mapInfo,

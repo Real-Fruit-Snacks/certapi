@@ -24,17 +24,20 @@ public class MoonshotPhaseSevenTests
     }
 
     /// <summary>In-memory mock PKCS#11 hardware token whose private keys remain isolated inside the
-    /// mock token boundary and are only ever exercised via <see cref="Sign"/> (<c>C_Sign</c>).</summary>
+    /// mock token boundary and are only ever exercised via <see cref="Sign"/> (<c>C_Sign</c>), with
+    /// strict session-scoped handle invalidation matching OpenSC / SoftHSM2 behavior.</summary>
     private sealed class MockPkcs11Token : IPkcs11Api
     {
-        private readonly Dictionary<ulong, (AsymmetricAlgorithm Key, X509Certificate2 PublicCert, Pkcs11TokenObject Meta)> _objects = new();
+        private readonly List<(AsymmetricAlgorithm Key, X509Certificate2 PublicCert, string Label, string? KeyLabel, Pkcs11KeyType KeyType, byte[] Der)> _stored = new();
+        private readonly Dictionary<ulong, Dictionary<ulong, AsymmetricAlgorithm>> _sessionHandles = new();
         private ulong _nextSession = 100;
+        private ulong _nextHandle = 1000;
         public int SignCalls { get; private set; }
         public int SessionsOpened { get; private set; }
         public int SessionsClosed { get; private set; }
         public string? LastPin { get; private set; }
 
-        public void AddRsaKey(ulong handle, string label, string cn, bool isCa = false)
+        public void AddRsaKey(ulong id, string label, string cn, bool isCa = false, string? keyLabel = null)
         {
             var rsa = RSA.Create(2048);
             var req = new CertificateRequest($"CN={cn}", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
@@ -47,14 +50,15 @@ public class MoonshotPhaseSevenTests
             using var full = req.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(2));
             byte[] der = full.Export(X509ContentType.Cert);
             var pubOnly = X509CertificateLoader.LoadCertificate(der);
-            var meta = new Pkcs11TokenObject(0, handle + 1000, handle, label, handle.ToString("X4"), Pkcs11KeyType.Rsa, pubOnly.Subject, pubOnly.Thumbprint, der);
-            _objects[handle] = (rsa, pubOnly, meta);
+            _stored.Add((rsa, pubOnly, label, keyLabel ?? label, Pkcs11KeyType.Rsa, der));
         }
 
-        public void AddEcKey(ulong handle, string label, string cn, bool isCa = false)
+        public void AddEcKey(ulong id, string label, string cn, bool isCa = false, ECCurve? curve = null)
         {
-            var ec = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-            var req = new CertificateRequest($"CN={cn}", ec, HashAlgorithmName.SHA256);
+            var c = curve ?? ECCurve.NamedCurves.nistP256;
+            var hash = c.Oid?.FriendlyName?.Contains("521") == true ? HashAlgorithmName.SHA512 : HashAlgorithmName.SHA256;
+            var ec = ECDsa.Create(c);
+            var req = new CertificateRequest($"CN={cn}", ec, hash);
             if (isCa)
             {
                 req.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, true, 0, true));
@@ -64,8 +68,7 @@ public class MoonshotPhaseSevenTests
             using var full = req.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(2));
             byte[] der = full.Export(X509ContentType.Cert);
             var pubOnly = X509CertificateLoader.LoadCertificate(der);
-            var meta = new Pkcs11TokenObject(0, handle + 1000, handle, label, handle.ToString("X4"), Pkcs11KeyType.Ec, pubOnly.Subject, pubOnly.Thumbprint, der);
-            _objects[handle] = (ec, pubOnly, meta);
+            _stored.Add((ec, pubOnly, label, label, Pkcs11KeyType.Ec, der));
         }
 
         public IReadOnlyList<Pkcs11SlotInfo> ListSlots(bool tokenPresentOnly = true) =>
@@ -73,26 +76,54 @@ public class MoonshotPhaseSevenTests
 
         public IReadOnlyList<Pkcs11TokenObject> ListObjects(ulong slotId, string? pin = null)
         {
-            LastPin = pin;
-            return _objects.Values.Select(v => v.Meta).ToList();
+            ulong s = OpenSession(slotId, pin);
+            try { return ListObjectsInSession(s, slotId); }
+            finally { CloseSession(s); }
         }
 
-        public ulong OpenSession(ulong slotId, string? pin = null)
+        public IReadOnlyList<Pkcs11TokenObject> ListObjectsInSession(ulong sessionHandle, ulong slotId)
+        {
+            if (!_sessionHandles.TryGetValue(sessionHandle, out var map))
+                throw new CryptographicException("CKR_SESSION_HANDLE_INVALID");
+            var list = new List<Pkcs11TokenObject>();
+            int idx = 1;
+            foreach (var item in _stored)
+            {
+                ulong kh = ++_nextHandle;
+                map[kh] = item.Key;
+                list.Add(new Pkcs11TokenObject(
+                    slotId, kh + 10000, kh, item.Label, idx.ToString("X4"),
+                    item.KeyType, item.PublicCert.Subject, item.PublicCert.Thumbprint, item.Der,
+                    PrivateKeyLabel: item.KeyLabel));
+                idx++;
+            }
+            return list;
+        }
+
+        public ulong OpenSession(ulong slotId, string? pin = null, bool protectedAuthPathLogin = false)
         {
             LastPin = pin;
             SessionsOpened++;
-            return ++_nextSession;
+            ulong s = ++_nextSession;
+            _sessionHandles[s] = new Dictionary<ulong, AsymmetricAlgorithm>();
+            return s;
         }
 
-        public void CloseSession(ulong sessionHandle) => SessionsClosed++;
+        public void CloseSession(ulong sessionHandle)
+        {
+            SessionsClosed++;
+            _sessionHandles.Remove(sessionHandle); // Invalidates all session-scoped handles!
+        }
 
         public byte[] Sign(ulong sessionHandle, ulong keyHandle, Pkcs11Mechanism mechanism, ReadOnlySpan<byte> data)
         {
             SignCalls++;
-            var (key, _, _) = _objects[keyHandle];
+            if (!_sessionHandles.TryGetValue(sessionHandle, out var map))
+                throw new CryptographicException("CKR_SESSION_HANDLE_INVALID");
+            if (!map.TryGetValue(keyHandle, out var key))
+                throw new CryptographicException("CKR_OBJECT_HANDLE_INVALID (stale handle from closed session)");
             if (mechanism.MechanismType == Pkcs11Mechanism.CkmRsaPkcs && key is RSA rsa)
             {
-                // Input is ASN.1 DER DigestInfo (19-byte SHA-256 prefix + 32-byte hash)
                 byte[] hash = data[^32..].ToArray();
                 return rsa.SignHash(hash, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
             }
@@ -109,12 +140,13 @@ public class MoonshotPhaseSevenTests
 
         public void Dispose()
         {
-            foreach (var v in _objects.Values)
+            foreach (var v in _stored)
             {
                 v.Key.Dispose();
                 v.PublicCert.Dispose();
             }
-            _objects.Clear();
+            _stored.Clear();
+            _sessionHandles.Clear();
         }
     }
 
@@ -124,11 +156,14 @@ public class MoonshotPhaseSevenTests
     public void Pkcs11Rsa_and_Pkcs11ECDsa_enforce_non_extractable_private_keys_and_produce_valid_signatures()
     {
         using var token = new MockPkcs11Token();
-        token.AddRsaKey(1, "rsa-auth", "rsa-client.corp");
+        token.AddRsaKey(1, "X.509 Certificate for PIV Auth", "rsa-client.corp", keyLabel: "Private key for PIV Auth");
         token.AddEcKey(2, "ec-auth", "ec-client.corp");
+        token.AddEcKey(3, "ec-p521", "ec521-client.corp", curve: ECCurve.NamedCurves.nistP521);
 
-        using (var rsaCtx = Pkcs11Signer.Open(token, ownsApi: false, slotId: 0, label: "rsa-auth", pin: "123456"))
+        // Select by PrivateKeyLabel (YubiKey PIV / OpenSC pattern where cert & key labels differ)
+        using (var rsaCtx = Pkcs11Signer.Open(token, ownsApi: false, slotId: 0, label: "Private key for PIV Auth", pin: "123456"))
         {
+            Assert.Equal(1, token.SessionsOpened); // Single session — no double login!
             Assert.False(rsaCtx.PublicCertificate.HasPrivateKey);
             var rsa = Assert.IsType<Pkcs11Rsa>(rsaCtx.Signer);
 
@@ -150,6 +185,7 @@ public class MoonshotPhaseSevenTests
         {
             Assert.False(ecCtx.PublicCertificate.HasPrivateKey);
             var ec = Assert.IsType<Pkcs11ECDsa>(ecCtx.Signer);
+            Assert.Equal(256, ec.KeySize);
 
             // Private key MUST be strictly non-extractable!
             Assert.Throws<CryptographicException>(() => ec.ExportParameters(includePrivateParameters: true));
@@ -163,7 +199,17 @@ public class MoonshotPhaseSevenTests
             Assert.True(pubKey.VerifyData(msg, sigDer, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence));
         }
 
-        Assert.Equal(4, token.SignCalls);
+        // NIST P-521 must report KeySize == 521 (not 528 = 66 * 8) and produce valid ES512 JWTs!
+        using (var p521Ctx = Pkcs11Signer.Open(token, ownsApi: false, slotId: 0, label: "ec-p521", pin: "123456"))
+        {
+            var ec521 = Assert.IsType<Pkcs11ECDsa>(p521Ctx.Signer);
+            Assert.Equal(521, ec521.KeySize);
+            string jwt = ClientAssertion.Create(p521Ctx.PublicCertificate, ec521, "app-p521", "https://auth.corp/token", DateTimeOffset.UtcNow);
+            VerifyJwtSignature(jwt, p521Ctx.PublicCertificate, expectedAlg: "ES512");
+        }
+
+        Assert.Equal(5, token.SignCalls);
+        Assert.Equal(3, token.SessionsOpened);
         Assert.Equal(token.SessionsOpened, token.SessionsClosed);
     }
 
@@ -250,7 +296,7 @@ public class MoonshotPhaseSevenTests
     }
 
     [Fact]
-    public void Pkcs11_signs_local_pki_leaf_cert_crl_and_ocsp_response_with_non_extractable_ca_keys()
+    public async Task Pkcs11_signs_local_pki_leaf_cert_crl_and_live_http_get_and_post_ocsp()
     {
         using var token = new MockPkcs11Token();
         token.AddRsaKey(10, "hw-rsa-ca", "Hardware RSA Issuing CA", isCa: true);
@@ -262,7 +308,7 @@ public class MoonshotPhaseSevenTests
         {
             LocalPki.Init(tmp, baseUrl: "http://127.0.0.1:8890");
 
-            // 1. Hardware RSA CA signs leaf cert, CRL after revoke, and OCSP response
+            // 1. Hardware RSA CA signs leaf cert, CRL after revoke, and live HTTP POST + GET /ocsp/<base64>
             using (var rsaCa = Pkcs11Signer.Open(token, ownsApi: false, slotId: 0, label: "hw-rsa-ca"))
             {
                 var issued = LocalPki.Issue(tmp, "leaf-rsa.corp", dnsSans: new[] { "leaf-rsa.corp" },
@@ -282,12 +328,22 @@ public class MoonshotPhaseSevenTests
                 byte[] crlDer = File.ReadAllBytes(Path.Combine(tmp, "crl.der"));
                 Assert.True(crlDer.Length > 100);
 
-                // Build OCSP response signed by hardware RSA key
+                // Start live LocalPkiServer backed by Pkcs11SigningContext and verify BOTH POST /ocsp and GET /ocsp/<b64>!
+                await using var srv = new LocalPkiServer(tmp, port: 0, pkcs11Issuer: rsaCa);
+                srv.Start();
                 byte[] ocspReq = LocalPki.BuildOcspRequest(leafCert, rsaCa.PublicCertificate);
-                byte[] ocspResp = LocalPki.BuildOcspResponse(tmp, ocspReq, rsaCa.PublicCertificate, rsaCa.Signer);
-                Assert.True(ocspResp.Length > 100);
-                var reader = new AsnReader(ocspResp, AsnEncodingRules.DER).ReadSequence();
-                Assert.Equal(0, (int)reader.ReadEnumeratedBytes().Span[0]); // OcspResponseStatus.Successful
+                using var http = new System.Net.Http.HttpClient(new System.Net.Http.SocketsHttpHandler { UseProxy = false });
+
+                using var postResp = await http.PostAsync($"{srv.BaseUrl}/ocsp", new System.Net.Http.ByteArrayContent(ocspReq));
+                Assert.Equal(HttpStatusCode.OK, postResp.StatusCode);
+                byte[] postDer = await postResp.Content.ReadAsByteArrayAsync();
+                Assert.Equal(0, (int)new AsnReader(postDer, AsnEncodingRules.DER).ReadSequence().ReadEnumeratedBytes().Span[0]);
+
+                string b64Url = Uri.EscapeDataString(Convert.ToBase64String(ocspReq));
+                using var getResp = await http.GetAsync($"{srv.BaseUrl}/ocsp/{b64Url}");
+                Assert.Equal(HttpStatusCode.OK, getResp.StatusCode);
+                byte[] getDer = await getResp.Content.ReadAsByteArrayAsync();
+                Assert.Equal(0, (int)new AsnReader(getDer, AsnEncodingRules.DER).ReadSequence().ReadEnumeratedBytes().Span[0]);
             }
 
             // 2. Hardware ECDSA CA signs leaf cert and OCSP response
@@ -334,17 +390,46 @@ public class MoonshotPhaseSevenTests
         Assert.Equal(ExitCodes.Usage, rTok.Code);
         Assert.Contains("private_key_jwt", rTok.Err);
 
+        // token --client-auth private_key_jwt --pkcs11-module must NOT collide with a loaded profile's default Cert
+        var profileSvc = new CliServices
+        {
+            Environment = _ => null,
+            Profile = new ConfigProfile { Cert = "CN=ProfileDefaultCert" }
+        };
+        var rTokProfile = RunCli(profileSvc, "token", "--token-url", "https://auth.corp/token", "--client-id", "app",
+            "--client-auth", "private_key_jwt", "--pkcs11-module", @"C:\nonexistent\missing.dll");
+        Assert.Equal(ExitCodes.Data, rTokProfile.Code); // Passed CLI validation and reached PKCS#11 open!
+        Assert.Contains("PKCS#11 signer error", rTokProfile.Err);
+
+        // token inspect and pki init reject --pkcs11-module
+        Assert.Equal(ExitCodes.Usage, RunCli(null, "token", "inspect", "eyJ.eyJ.sig", "--pkcs11-module", @"C:\fake.dll").Code);
+        Assert.Equal(ExitCodes.Usage, RunCli(null, "pki", "init", "--pkcs11-module", @"C:\fake.dll").Code);
+
         // certs --providers --pkcs11-module reports cleanly in JSON
         var rProv = RunCli(null, "certs", "--providers", "--pkcs11-module", @"C:\nonexistent\missing.dll", "--json");
         Assert.Equal(ExitCodes.Ok, rProv.Code);
         Assert.Contains("\"id\": \"pkcs11\"", rProv.Out);
     }
 
-    // ---- 2. Windows ETW Kernel TLS Tracer (ABI Layouts + Replay + CLI Validation) ----
+    // ---- 2. Windows ETW Kernel TLS Tracer (ABI Layouts + GUID + Caller Attribution + Replay) ----
 
     [Fact]
-    public void EtwTlsTracer_native_struct_sizes_match_windows_sdk_x64_abi()
+    public void EtwTlsTracer_native_struct_sizes_provider_guid_and_schannel_caller_attribution_are_exact()
     {
+        // Verify DotNetSecurityProviderGuid matches .NET EventSource RFC 4122 v5 GUID for "System.Net.Security"
+        using var es = new System.Diagnostics.Tracing.EventSource("System.Net.Security");
+        Assert.Equal(es.Guid, EtwTlsTracer.DotNetSecurityProviderGuid);
+
+        // Verify Windows SChannel lsass.exe events attribute CallerProcessId / CallerProcessImageName to the client process!
+        var schannelProps = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["CallerProcessId"] = "4242",
+            ["CallerProcessImageName"] = @"C:\Program Files\dotnet\dotnet.exe"
+        };
+        var (pid, procName) = EtwTlsTracer.ResolveEffectiveProcess(headerPid: 700, schannelProps, _ => "lsass");
+        Assert.Equal(4242, pid);
+        Assert.Equal("dotnet", procName);
+
         if (!OperatingSystem.IsWindows() || IntPtr.Size != 8) return;
         Assert.Equal(48, Marshal.SizeOf<EtwTlsTracer.WnodeHeader>());
         Assert.Equal(120, Marshal.SizeOf<EtwTlsTracer.EventTraceProperties>());
@@ -394,6 +479,7 @@ public class MoonshotPhaseSevenTests
 
             // 3. CLI usage contradictions
             Assert.Equal(ExitCodes.Usage, RunCli(null, "trace", "--replay-events", inFile, "--duration", "5").Code);
+            Assert.Equal(ExitCodes.Usage, RunCli(null, "trace", "--replay-events", inFile, "--out", inFile).Code);
             Assert.Equal(ExitCodes.Usage, RunCli(null, "trace", "--pid", "-1").Code);
             Assert.Equal(ExitCodes.Usage, RunCli(null, "trace", "--duration", "0").Code);
             Assert.Equal(ExitCodes.Data, RunCli(null, "trace", "--replay-events", Path.Combine(tmp, "missing.jsonl")).Code);
@@ -442,10 +528,11 @@ public class MoonshotPhaseSevenTests
             using var rsa = publicCert.GetRSAPublicKey()!;
             Assert.True(rsa.VerifyData(signingInput, sig, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
         }
-        else if (expectedAlg == "ES256")
+        else if (expectedAlg is "ES256" or "ES512")
         {
+            var hash = expectedAlg == "ES512" ? HashAlgorithmName.SHA512 : HashAlgorithmName.SHA256;
             using var ec = publicCert.GetECDsaPublicKey()!;
-            Assert.True(ec.VerifyData(signingInput, sig, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation));
+            Assert.True(ec.VerifyData(signingInput, sig, hash, DSASignatureFormat.IeeeP1363FixedFieldConcatenation));
         }
     }
 

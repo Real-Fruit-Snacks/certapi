@@ -48,9 +48,11 @@ public static class CliCert
         // supplies it; otherwise the built-in default stands. There is no separate precedence
         // engine, and adding one would be the thing that made this hard to reason about.
         var profile = services.Profile;
-        foreach (string flag in UnsupportedPkcs11Flags)
+        foreach (string rawTok in args.Original)
         {
-            if (args.Value(flag) is not null)
+            if (rawTok == "--") break;
+            string flagName = rawTok.IndexOf('=') is int eq && eq > 0 ? rawTok[..eq] : rawTok;
+            if (UnsupportedPkcs11Flags.Contains(flagName, StringComparer.OrdinalIgnoreCase))
                 throw new CliUsageException(
                     "Direct --pkcs11-module signing is supported by 'certapi token --client-auth private_key_jwt', 'certapi pki', and 'certapi certs --providers'. " +
                     "For TLS/mTLS handshakes on Windows, SChannel requires a CNG Key Storage Provider (KSP) certificate in the Windows store — install your smart-card/YubiKey minidriver and pass --cert + --cert-pin instead.");

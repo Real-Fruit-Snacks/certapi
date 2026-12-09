@@ -12,10 +12,11 @@ public static class TraceCommand
     public const string Help = """
         Usage: certapi trace [options]
 
-        Streams Windows ETW kernel SChannel and .NET System.Net.Security TLS handshake events
-        across processes without configuring a proxy or modifying certificates. Requires either
-        an elevated prompt or membership in the Windows 'Performance Log Users' group for live
-        capture; --replay-events replays recorded JSONL traces offline with no special privileges.
+        Streams Windows ETW kernel Schannel, Microsoft-Windows-Schannel-Events, and .NET
+        System.Net.Security TLS handshake events across processes without configuring a proxy or
+        modifying certificates. Requires either an elevated prompt or membership in the Windows
+        'Performance Log Users' group for live capture; --replay-events replays recorded JSONL
+        traces offline with no special privileges.
 
           --pid <n>                   Filter events to a single Process ID
           --process <name>            Filter events by process name substring (case-insensitive)
@@ -72,6 +73,9 @@ public static class TraceCommand
 
         if (replayPath is not null && duration is not null)
             throw new CliUsageException("--duration only applies to live ETW capture, not --replay-events.");
+        if (!string.IsNullOrWhiteSpace(replayPath) && !string.IsNullOrWhiteSpace(outPath) &&
+            string.Equals(Path.GetFullPath(replayPath), Path.GetFullPath(outPath), StringComparison.OrdinalIgnoreCase))
+            throw new CliUsageException("--out cannot point to the same file as --replay-events.");
 
         var filter = new EtwTraceFilter(pid, processName, hostSub, errorsOnly, includeCapi2);
 

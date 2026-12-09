@@ -59,6 +59,8 @@ public static class LocalPki
     private const string OidOcspBasic = "1.3.6.1.5.5.7.48.1.1";
     private const string OidSha256WithRsa = "1.2.840.113549.1.1.11";
     private const string OidEcdsaWithSha256 = "1.2.840.10045.4.3.2";
+    private const string OidEcdsaWithSha384 = "1.2.840.10045.4.3.3";
+    private const string OidEcdsaWithSha512 = "1.2.840.10045.4.3.4";
     private const string OidSha1 = "1.3.14.3.2.26";
     private const string OidSha256 = "2.16.840.1.101.3.4.2.1";
     private const string OidAia = "1.3.6.1.5.5.7.1.1";
@@ -439,8 +441,14 @@ public static class LocalPki
                     }
                     else if (signingKey is ECDsa ec)
                     {
-                        signature = ec.SignData(tbsBytes, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence);
-                        sigOid = OidEcdsaWithSha256;
+                        var (ecHash, ecOid) = ec.KeySize switch
+                        {
+                            <= 256 => (HashAlgorithmName.SHA256, OidEcdsaWithSha256),
+                            <= 384 => (HashAlgorithmName.SHA384, OidEcdsaWithSha384),
+                            _ => (HashAlgorithmName.SHA512, OidEcdsaWithSha512)
+                        };
+                        signature = ec.SignData(tbsBytes, ecHash, DSASignatureFormat.Rfc3279DerSequence);
+                        sigOid = ecOid;
                         writeNullParam = false;
                     }
                     else
@@ -817,7 +825,7 @@ public sealed class LocalPkiServer : IAsyncDisposable
                     await WriteBytesAsync(ctx, 400, "text/plain", Encoding.UTF8.GetBytes("Invalid base64 OCSP request.")).ConfigureAwait(false);
                     return;
                 }
-                byte[] resp = LocalPki.BuildOcspResponse(_directory, reqBytes, _cachedIssuer);
+                byte[] resp = LocalPki.BuildOcspResponse(_directory, reqBytes, _cachedIssuer, _pkcs11?.Signer);
                 ctx.Response.Headers["Cache-Control"] = "no-store, no-cache, max-age=0";
                 await WriteBytesAsync(ctx, 200, "application/ocsp-response", resp).ConfigureAwait(false);
                 return;
