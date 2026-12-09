@@ -276,6 +276,15 @@ certapi mock --tls --no-keep-alive
 certapi bench https://127.0.0.1:8770/ -n 500 --insecure    # the note says every request paid a handshake
 ```
 
+## Fast benchmark mode (`--fast`)
+
+When benchmarking the client itself (for example with `certapi bench --pipeline 16` or `certapi batch`), pass `--fast` to enable a zero-allocation loopback fast path for `GET /ok` and `GET /ping` returning `200 OK` (`ok`) with strict RFC 9110 framing and pipelined keep-alive support. All other paths, `--routes`, `--har`, and default runs (without `--fast`) keep the standard JSON echo behavior.
+
+```powershell
+certapi mock --port 8770 --fast --quiet
+certapi bench http://127.0.0.1:8770/ok -n 100000 -c 16 --pipeline 16
+```
+
 ## Modes and certificates
 
 - **`--http`** (default) — plain HTTP; hit it with anything (curl, a browser, the app), no

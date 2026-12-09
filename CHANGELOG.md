@@ -6,6 +6,32 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-09
+
+### Added
+- **Single-Process Streaming mTLS Batch Runner (`certapi batch`)**:
+  - New `certapi batch [file|-]` command and `BatchRunner` engine executing hundreds or thousands of requests in one process over a single shared HTTP/mTLS connection pool and certificate lookup (`-c/--concurrency`, `--ndjson`, `--jsonl`, `--stats` HDR latency summary, `--rate`, `--fail-fast`, `--max-body`, `--include-body`, `--timeout`, `--verbose`, plus full `--cert`/`--cert-file`/`--ca-file`/proxy/TLS flags).
+  - Measured at `35.8 ms` for 100 loopback requests (`-c 16`) versus `3,959.5 ms` for 100 sequential `certapi send` spawns (`110.6×` faster), with streaming `stdin` consumption, bounded channel backpressure, and `certapi-batch.cmd` multi-call shim support (15 shims total).
+- **HTTP/1.1 Pipelining (`bench --pipeline`), SIMD Header Scanning, H2 Frame Coalescing & `mock --fast`**:
+  - Added RFC 9112 HTTP/1.1 pipelined batching (`--pipeline <1..64>`) on `RawHttpBenchClient`, paired with SIMD `\r\n\r\n` header scanning (`ReadOnlySpan<byte>.IndexOf`), `SearchValues<char>` token scanning, pooled unlinked `CancellationTokenSource` reuse, per-response timeout refresh, and mid-pipeline `Connection: close` replay.
+  - Coalesced HTTP/2 frame header + payload writes into a single socket write in `RawHttp2BenchWorker`, eliminated redundant per-stream `WINDOW_UPDATE` frames on `DATA` `END_STREAM`, and pooled unlinked per-stream `CancellationTokenSource` instances.
+  - Added opt-in `certapi mock --fast` zero-allocation loopback responder for `/ok` and `/ping` (strict RFC 9110 request-line/header framing, anti-Slowloris deadline guard, default JSON echo unchanged when `--fast` is omitted).
+  - Measured against `certapi mock --fast` (`-c 16`): `708,912 req/s` (`p50 0.26 ms`, `p99 0.90 ms`) with `--pipeline 16`, `42,866 req/s` with `--raw-engine`, versus `29,435 req/s` on standard `SocketsHttpHandler` (`24.1×` speedup).
+- **Live O(1) `WorkspaceWal` History Persistence & Cross-Process `WalLock`**:
+  - Wired `LocalUiServer` (`certapi ui`) to persist live request history via O(1) append-only `WorkspaceWal` (`state.history.wal` / `state.history.idx`) with zero DPAPI/full-`state.json` rewrites on every send, merging WAL and legacy history entries on `GET /api/workspace` and clearing both atomically on `DELETE /api/workspace/history`.
+  - Added cross-process `Local\CertApiTester.WalLock.<hash>` synchronization, shared `FileShare.ReadWrite | FileShare.Delete` opens, in-process `(KnownIdxBytes, KnownCount)` hysteresis compaction watermarks, and off-UI-thread WAL clearing in `MainWindow` on clear/replace.
+  - Measured `1.81 ms/op` on `WorkspaceWal.AppendAndMaintain` versus `38.94 ms/op` on full `state.json` `LoadFrom`+`SaveTo` across 100 writes on a 200-entry workspace (`21.5×` faster).
+- **Raw-Socket Endpoint Fuzzer (`fuzz --raw-engine`), Single-Pass Streaming `HarReader` & Streaming XML Formatter**:
+  - Added `RawHttpProbeClient` (origin-keyed pooled HTTP/1.1 + TLS 1.2/1.3 ALPN raw socket prober supporting `--sni`, `Transfer-Encoding: chunked`, and gzip/deflate/brotli response length measurement) and wired `certapi fuzz --raw-engine` (`1.40×` faster end-to-end on a 1,000-path sweep including startup).
+  - Replaced DOM-backed HAR parsing with single-pass streaming `HarReader.Parse(Stream)` and `HarReader.ParseFile(string)` across all CLI and desktop HAR callers (`1.64×` faster and `70.9%` less managed allocation on a 14.5 MB / 4,000-entry archive).
+  - Replaced `XDocument.Parse` in `ResponseFormatter.TryXml` with streaming `XmlReader → XmlWriter` indentation (`DtdProcessing.Prohibit`, `XmlResolver = null`, `MaxCharactersFromEntities = 1024`, streaming UTF-8 fallback for declared-encoding mismatches), cutting allocation by `55.0%` on a 3.05 MB XML payload.
+
+### Changed
+- Added `DrainBodyAsync` byte counting and bounded keep-alive tail draining in `ApiClient.ReadCappedAsync` so capped requests keep pooled connections reusable and record accurate total transfer elapsed time.
+- Standardized CLI disk HAR callers (`import`, `run`, `cors`, `mock`, `serve`, `export`) to map malformed archives (`HarFormatException`) and file I/O errors to exit code `3`.
+- Updated `AuditCommand` SARIF tool version to track `CliApp.ProductVersion` dynamically, bumped package version to `2.1.0`, and updated `scripts/package-release.ps1` with `certapi-batch.cmd` (15 multi-call shims).
+- Updated `README.md`, `docs/index.html`, `docs/USAGE.md`, `wiki/14-Endpoint-Discovery.md`, `wiki/18-Mock-Server.md`, `wiki/21-CLI-Reference.md`, and in-app `HelpWindow` for all 41 R2R / 40 Native AOT (`19.9 MiB`) commands.
+
 ## [2.0.0] - 2026-12-09
 
 ### Added

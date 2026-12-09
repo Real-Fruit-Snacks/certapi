@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
 Builds unified release artifacts for Windows Cert API Tester:
-  - Native AOT certapi CLI (win-x64, < 20 MiB) + 14 zero-bloat .cmd multi-call shims beside msquic.dll
+  - Native AOT certapi CLI (win-x64, < 20 MiB) + 15 zero-bloat .cmd multi-call shims beside msquic.dll
   - Trimmed single-file ReadyToRun certapi CLI (win-x64, standalone certapi.exe + msquic.dll)
   - WPF Desktop App (standalone ApiTester.App.exe, win-x64)
   - Standalone common-api-endpoints.txt wordlist
@@ -19,7 +19,7 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 if ([string]::IsNullOrWhiteSpace($Version)) {
     $cliProj = [System.IO.File]::ReadAllText((Join-Path $repoRoot "src\ApiTester.Cli\ApiTester.Cli.csproj"))
     $verMatch = [regex]::Match($cliProj, "<Version>([^<]+)</Version>")
-    $Version = if ($verMatch.Success) { $verMatch.Groups[1].Value.Trim() } else { "2.0.0" }
+    $Version = if ($verMatch.Success) { $verMatch.Groups[1].Value.Trim() } else { "2.1.0" }
 }
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
@@ -34,8 +34,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Native AOT publish failed." }
 
     # Emit tiny zero-bloat .cmd shims beside certapi.exe & msquic.dll (ZIP-safe: Compress-Archive
-    # would otherwise dereference NTFS hardlinks and duplicate the binary 14x).
-    $aliases = @("daemon", "serve", "mitm", "pki", "tui", "guard", "twin", "audit", "map", "bench", "mock", "grpc", "trace", "ui")
+    # would otherwise dereference NTFS hardlinks and duplicate the binary 15x).
+    $aliases = @("daemon", "serve", "mitm", "pki", "tui", "guard", "twin", "audit", "map", "bench", "mock", "grpc", "trace", "ui", "batch")
     foreach ($cmd in $aliases) {
         $shimPath = Join-Path $aotDir "certapi-$cmd.cmd"
         $shimContent = "@echo off`r`n`"%~dp0certapi.exe`" $cmd %*`r`n"

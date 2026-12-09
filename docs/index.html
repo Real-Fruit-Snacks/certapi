@@ -217,8 +217,9 @@ All stages passed in 643 ms.</code></pre>
           </div>
           <pre class="rfs-code-block sheet"><code><span class="rfs-tok-com"># one request, certificate from the store</span>
 <span class="rfs-tok-fn">certapi</span> send https://internal.corp/api/orders <span class="rfs-tok-kw">--cert</span> <span class="rfs-tok-str">"CN=matt"</span>
-<span class="rfs-tok-com"># keep a warm TLS pool alive between scripted calls</span>
+<span class="rfs-tok-com"># keep a warm TLS pool alive, or stream a batch in one process</span>
 <span class="rfs-tok-fn">certapi</span> daemon start; <span class="rfs-tok-fn">certapi</span> send https://internal.corp/api/orders <span class="rfs-tok-kw">--cert</span> <span class="rfs-tok-str">"CN=matt"</span> <span class="rfs-tok-kw">--warm</span>
+<span class="rfs-tok-fn">certapi</span> batch urls.txt <span class="rfs-tok-kw">-c</span> 16 <span class="rfs-tok-kw">--cert</span> <span class="rfs-tok-str">"CN=matt"</span> <span class="rfs-tok-kw">--jsonl</span> <span class="rfs-tok-kw">--stats</span>
 <span class="rfs-tok-com"># a collection as a pass/fail suite (exit 1 on any failure)</span>
 <span class="rfs-tok-fn">certapi</span> run <span class="rfs-tok-str">"internal api"</span> <span class="rfs-tok-kw">--env</span> Prod <span class="rfs-tok-kw">--json</span>
 <span class="rfs-tok-com"># gRPC behind mutual TLS (reflection, --protoset, or built-in --proto)</span>
@@ -229,8 +230,10 @@ All stages passed in 643 ms.</code></pre>
 <span class="rfs-tok-com"># zero-proxy Windows ETW TLS tracer &amp; live canary traffic shadowing</span>
 <span class="rfs-tok-fn">certapi</span> trace <span class="rfs-tok-kw">--process</span> dotnet <span class="rfs-tok-kw">--errors-only</span> <span class="rfs-tok-kw">--out</span> tls-errors.jsonl
 <span class="rfs-tok-fn">certapi</span> serve https://api.corp <span class="rfs-tok-kw">--port</span> 8819 <span class="rfs-tok-kw">--cert</span> <span class="rfs-tok-str">"CN=matt"</span> <span class="rfs-tok-kw">--shadow</span> https://canary.corp <span class="rfs-tok-kw">--shadow-diff</span> diffs.json
-<span class="rfs-tok-com"># multiplexed HTTP/2 raw bench, local PKI, direct PKCS#11, embedded web UI &amp; TUI</span>
+<span class="rfs-tok-com"># pipelined HTTP/1.1 &amp; multiplexed HTTP/2 raw bench, raw fuzz, local PKI &amp; web UI</span>
 <span class="rfs-tok-fn">certapi</span> bench https://api.internal/health <span class="rfs-tok-kw">-n</span> 5000 <span class="rfs-tok-kw">-c</span> 16 <span class="rfs-tok-kw">--streams</span> 16
+<span class="rfs-tok-fn">certapi</span> bench http://127.0.0.1:8770/ok <span class="rfs-tok-kw">-n</span> 100000 <span class="rfs-tok-kw">-c</span> 16 <span class="rfs-tok-kw">--pipeline</span> 16
+<span class="rfs-tok-fn">certapi</span> fuzz https://api.internal <span class="rfs-tok-kw">-w</span> endpoints.txt <span class="rfs-tok-kw">-c</span> 16 <span class="rfs-tok-kw">--raw-engine</span>
 <span class="rfs-tok-fn">certapi</span> pki init <span class="rfs-tok-kw">--dir</span> ./pki; <span class="rfs-tok-fn">certapi</span> pki issue <span class="rfs-tok-kw">--dir</span> ./pki <span class="rfs-tok-kw">--cn</span> api.local <span class="rfs-tok-kw">--san</span> api.local
 <span class="rfs-tok-fn">certapi</span> token <span class="rfs-tok-kw">--token-url</span> https://idp.corp/token <span class="rfs-tok-kw">--client-id</span> svc <span class="rfs-tok-kw">--client-auth</span> private_key_jwt <span class="rfs-tok-kw">--pkcs11-module</span> ykcs11.dll
 <span class="rfs-tok-fn">certapi</span> ui <span class="rfs-tok-kw">--webview</span>
@@ -267,25 +270,25 @@ GET    /badssl/  -&gt; <b class="ok">200</b>  4787 ms
 
 <section id="tools" class="tools" aria-labelledby="tools-h">
   <div class="wrap">
-    <span class="rfs-badge b-beacon"><span class="k">[toolkit]</span> 40 commands · single binary</span>
+    <span class="rfs-badge b-beacon"><span class="k">[toolkit]</span> 41 commands · single binary</span>
     <h2 id="tools-h">POWER TOOLS &amp; ENGINE ARCHITECTURE</h2>
-    <p class="lede">Beyond single requests, <code>certapi</code> packages an entire mTLS lab and embedded web workbench into one self-contained executable — or a 19.6 MiB Native AOT binary (<code>-p:CertapiAot=true</code>) with 14 multi-call <code>certapi-*.cmd</code> shims.</p>
+    <p class="lede">Beyond single requests, <code>certapi</code> packages an entire mTLS lab and embedded web workbench into one self-contained executable — or a 19.9 MiB Native AOT binary (<code>-p:CertapiAot=true</code>) with 15 multi-call <code>certapi-*.cmd</code> shims.</p>
     <div class="metrics-strip">
       <div class="metric-card">
-        <span class="metric-val">19.6 MiB</span>
-        <span class="metric-lbl">Native AOT CLI (39 cmds incl. <code>certapi ui</code>; 40 in R2R with <code>browse</code>)</span>
+        <span class="metric-val">19.9 MiB</span>
+        <span class="metric-lbl">Native AOT CLI (40 cmds incl. <code>batch</code> &amp; <code>ui</code>; 41 in R2R with <code>browse</code>)</span>
       </div>
       <div class="metric-card">
-        <span class="metric-val">152 KB</span>
-        <span class="metric-lbl">Fixed-memory <code>HdrHistogram</code> + H2 <code>--streams</code></span>
+        <span class="metric-val">708K req/s</span>
+        <span class="metric-lbl">Loopback <code>bench --pipeline 16</code> vs <code>mock --fast</code> (152 KB <code>HdrHistogram</code>)</span>
       </div>
       <div class="metric-card">
-        <span class="metric-val">JA4 · PQ · ETW</span>
-        <span class="metric-lbl">TLS fingerprinting, <code>X25519MLKEM768</code> &amp; kernel <code>trace</code></span>
+        <span class="metric-val">110× · 21×</span>
+        <span class="metric-lbl"><code>certapi batch</code> vs spawns · live O(1) <code>WorkspaceWal</code> history</span>
       </div>
       <div class="metric-card">
-        <span class="metric-val">DPAPI + PKCS#11</span>
-        <span class="metric-lbl">Per-user encrypted state &amp; direct hardware <code>C_Sign</code></span>
+        <span class="metric-val">JA4 · PQ · PKCS#11</span>
+        <span class="metric-lbl">TLS fingerprinting, <code>X25519MLKEM768</code>, ETW <code>trace</code> &amp; <code>C_Sign</code></span>
       </div>
     </div>
     <div class="tool-grid">
@@ -315,9 +318,9 @@ GET    /badssl/  -&gt; <b class="ok">200</b>  4787 ms
         <p><code>serve --h2-listener</code> forwards HTTP/2 &amp; gRPC; <code>--shadow</code> mirrors live traffic asynchronously to a canary upstream and writes secret-redacted JSON diffs and runnable test suites.</p>
       </article>
       <article class="tool-card">
-        <span class="rfs-badge b-beacon"><span class="k">[perf]</span> Bench &amp; Daemon</span>
-        <h3>H2 MULTIPLEX &amp; WARM POOL</h3>
-        <p><code>bench --streams</code> multiplexes HTTP/2 streams on the raw socket engine with <code>HdrHistogram</code> tails; <code>daemon</code> holds pooled mTLS sessions for <code>send --warm</code>.</p>
+        <span class="rfs-badge b-beacon"><span class="k">[perf]</span> Batch &amp; Bench</span>
+        <h3>STREAMING BATCH &amp; PIPELINE</h3>
+        <p><code>certapi batch</code> streams NDJSON/URLs over one pooled mTLS client (<code>--jsonl</code>, <code>--stats</code>); <code>bench --pipeline 16</code> and <code>--streams</code> drive raw HTTP/1.1 and HTTP/2 load; <code>daemon</code> holds warm sessions for <code>send --warm</code>.</p>
       </article>
       <article class="tool-card">
         <span class="rfs-badge b-steel"><span class="k">[hw]</span> PKCS#11 &amp; PKI</span>
@@ -345,11 +348,11 @@ GET    /badssl/  -&gt; <b class="ok">200</b>  4787 ms
     <p class="lede">The WPF desktop app, embedded web UI (<code>certapi ui</code>), and CLI share one engine, one request model, and one workspace on disk, so a request built visually runs from any script.</p>
     <dl class="fields">
       <div><dt>Certificates and networks</dt><dd>The Windows Personal certificate store (Current User or Local Machine), direct PKCS#11 <code>C_Sign</code> (<code>--pkcs11-module</code>), hardware providers (TPM 2.0 TBS via <code>certs --providers</code>), smart-card PINs for headless jobs, or <code>.pfx</code>/<code>.pem</code> files. Server pins by leaf, issuer or key; private roots via <code>--ca-file</code>; revocation checking; system proxy, PAC, SOCKS, <code>--offline</code>, <code>--connect-to</code>, <code>--interface</code>, Unix sockets and named pipes.</dd></div>
-      <div><dt>Requests and workspace</dt><dd>Tabs, collections, environments with <code>{{variables}}</code>, response captures, request chains, assertions (JSON Schema and CORS), data-driven CSV/JSON runs, and baseline diffs. Import cURL, Postman, Insomnia, Bruno, OpenAPI, WSDL, <code>.http</code>, HAR; export OpenAPI, HAR, code snippets, markdown notes. Live <code>state.json</code> uses cross-process mutex-locked atomic writes + DPAPI encryption alongside the binary <code>WorkspaceWal</code> engine.</dd></div>
+      <div><dt>Requests and workspace</dt><dd>Tabs, collections, environments with <code>{{variables}}</code>, response captures, request chains, assertions (JSON Schema and CORS), data-driven CSV/JSON runs, and baseline diffs. Import cURL, Postman, Insomnia, Bruno, OpenAPI, WSDL, <code>.http</code>, and single-pass streaming HAR; export OpenAPI, HAR, code snippets, markdown notes; streaming XML pretty-formatting. Live <code>state.json</code> uses cross-process mutex-locked atomic writes + DPAPI encryption paired with live O(1) <code>WorkspaceWal</code> history appends.</dd></div>
       <div><dt>Diagnostics, Trace &amp; Audit</dt><dd><code>doctor</code> and <code>tls</code> connect stage by stage with <code>--ja4</code> passive JA3/JA4/JA4S fingerprinting, Post-Quantum <code>X25519MLKEM768</code> readiness, and <code>--http3</code> QUIC probes. <code>trace</code> streams zero-proxy Windows ETW SChannel and .NET TLS events (plus offline <code>--replay-events</code>). <code>audit --probe-pq</code> emits SARIF 2.1.0 reports; <code>cors</code> prints fixes for 14 frameworks.</dd></div>
-      <div><dt>Protocols &amp; Discovery</dt><dd>HTTP/1.1–3, WebSocket, Server-Sent Events, SignalR hubs, MQTT brokers (<code>mqtts://</code>, <code>wss://</code>), gRPC and gRPC-Web with built-in <code>--proto</code> compilation and schemaless protobuf wire decoding. <code>browse</code> renders protected pages in WebView2; <code>crawl</code> verifies links; <code>map</code> builds OpenAPI 3.1 specs; <code>fuzz</code> probes undocumented endpoints.</dd></div>
-      <div><dt>Gateways, Shadowing &amp; PKI</dt><dd><code>serve</code> adds client certificates for apps that can't, including HTTP/2 + gRPC via <code>--h2-listener</code> and async canary traffic mirroring via <code>--shadow</code>. <code>mitm</code> intercepts TLS to HAR 1.2; <code>pki</code> runs a local Root/Intermediate CA with CRL, OCSP, and optional PKCS#11 HSM signing; <code>twin</code> runs a stateful offline digital twin with chaos faults.</dd></div>
-      <div><dt>Auth, Ops &amp; Automation</dt><dd>Bearer, Basic, Digest, AWS SigV4, HMAC, HTTP Message Signatures, Windows Integrated (Kerberos/NTLM), and OAuth 2.0 including PKCS#11-backed <code>private_key_jwt</code> and <code>tls_client_auth</code>. <code>run</code> for CI suites, <code>bench --streams</code> multiplexed H2 load testing, <code>daemon</code> warm pools, <code>guard</code> Prometheus metrics, <code>ui</code>, <code>tui</code>, and <code>mcp</code>.</dd></div>
+      <div><dt>Protocols &amp; Discovery</dt><dd>HTTP/1.1–3, WebSocket, Server-Sent Events, SignalR hubs, MQTT brokers (<code>mqtts://</code>, <code>wss://</code>), gRPC and gRPC-Web with built-in <code>--proto</code> compilation and schemaless protobuf wire decoding. <code>browse</code> renders protected pages in WebView2; <code>crawl</code> verifies links; <code>map</code> builds OpenAPI 3.1 specs; <code>fuzz --raw-engine</code> probes undocumented endpoints over pooled raw sockets.</dd></div>
+      <div><dt>Gateways, Shadowing &amp; PKI</dt><dd><code>serve</code> adds client certificates for apps that can't, including HTTP/2 + gRPC via <code>--h2-listener</code> and async canary traffic mirroring via <code>--shadow</code>. <code>mitm</code> intercepts TLS to HAR 1.2; <code>pki</code> runs a local Root/Intermediate CA with CRL, OCSP, and optional PKCS#11 HSM signing; <code>twin</code> runs a stateful offline digital twin with chaos faults; <code>mock --fast</code> serves zero-allocation loopback benchmarks.</dd></div>
+      <div><dt>Auth, Ops &amp; Automation</dt><dd>Bearer, Basic, Digest, AWS SigV4, HMAC, HTTP Message Signatures, Windows Integrated (Kerberos/NTLM), and OAuth 2.0 including PKCS#11-backed <code>private_key_jwt</code> and <code>tls_client_auth</code>. <code>batch</code> for streaming single-process runs, <code>run</code> for CI suites, <code>bench --pipeline</code> / <code>--streams</code> load testing, <code>daemon</code> warm pools, <code>guard</code> Prometheus metrics, <code>ui</code>, <code>tui</code>, and <code>mcp</code>.</dd></div>
     </dl>
   </div>
 </section>
@@ -381,7 +384,7 @@ GET    /badssl/  -&gt; <b class="ok">200</b>  4787 ms
       <span class="rfs-badge b-warn"><span class="k">[!]</span> Limits</span>
       <h2>KNOWN ISSUES</h2>
       <ul class="plain">
-        <li>The Rendered view and <code>certapi browse</code> need the Edge WebView2 runtime. Windows 10 and 11 ship it; without it that tab says so and the rest works. Native AOT builds (<code>-p:CertapiAot=true</code>) omit <code>browse</code> (39 commands vs 40 in R2R) while keeping the embedded <code>certapi ui</code> workbench.</li>
+        <li>The Rendered view and <code>certapi browse</code> need the Edge WebView2 runtime. Windows 10 and 11 ship it; without it that tab says so and the rest works. Native AOT builds (<code>-p:CertapiAot=true</code>) omit <code>browse</code> (40 commands vs 41 in R2R) while keeping <code>certapi batch</code> and the embedded <code>certapi ui</code> workbench.</li>
         <li><code>grpc --grpc-web</code> is unary and server-streaming only; <code>mqtt</code> does QoS 0 and 1.</li>
         <li>gRPC proxying in <code>certapi serve</code> requires <code>--h2-listener</code> (built-in RFC 9113 HTTP/2 listener supporting plaintext <code>h2c</code> or TLS ALPN <code>h2</code>); it cannot be combined with <code>--vhost</code>, <code>--listen</code>, <code>--tls-trust</code>, <code>--record</code>/<code>--replay</code>, or browser/header rewriting flags.</li>
         <li>Live ETW capture in <code>certapi trace</code> requires membership in Windows <code>Performance Log Users</code> or an elevated prompt; <code>--replay-events</code> works with no special privileges.</li>
