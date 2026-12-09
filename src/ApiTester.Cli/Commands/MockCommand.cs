@@ -214,6 +214,10 @@ public static class MockCommand
             {
                 throw new CliDataException(ex.Message);
             }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                throw new CliDataException($"Could not read HAR file '{harFile}': {ex.Message}");
+            }
             replay = new HarReplaySource(har, new HarReplayOptions { NoMatchStatus = noMatchStatus });
         }
 

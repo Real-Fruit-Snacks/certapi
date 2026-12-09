@@ -716,6 +716,7 @@ public static class RunCommand
         Har har;
         try { har = HarReader.ParseFile(path); }
         catch (HarFormatException ex) { throw new CliDataException(ex.Message); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { throw new CliDataException($"Could not read HAR file '{path}': {ex.Message}"); }
         if (har.Log.Entries.Count == 0) throw new CliDataException("The HAR has no entries.");
 
         var transport = transportOverrides.ApplyTo(new TransportOptions());

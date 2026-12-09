@@ -785,7 +785,7 @@ Accepts the [certificate](#certificate-options), [transport](#transport-options)
 |---|---|---|
 | `--concurrency <n>` | `8` | Parallel probes, 1–50 |
 | `--delay <ms>` | `0` | Pause between probes. Be polite to somebody else's server — and to any rate limiter between you and it |
-| `--raw-engine` | off | Use the zero-allocation pooled raw `Socket`/`SslStream` HTTP/1.1 probe engine (highest scan speed; drains response bodies without buffering; cannot be combined with `--har`; falls back automatically when proxies, HTTP/2/3, or custom CA/revocation options are active) |
+| `--raw-engine` | off | Use the zero-allocation pooled raw `Socket`/`SslStream` HTTP/1.1 probe engine (highest scan speed; drains response bodies without buffering and skips response-body auto-token capture; cannot be combined with `--har`; falls back automatically when proxies, HTTP/2/3, or custom CA/revocation options are active) |
 | `--match <codes>` | none | Show **only** these status codes |
 | `--hide <codes>` | none | Hide these status codes, overriding the default view |
 | `--all` | off | Show every probe, including 404s and connection errors |
