@@ -1,0 +1,313 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>certapi · Local mTLS Workbench</title>
+  <link rel="icon" type="image/svg+xml" href="/icon.svg">
+  <link rel="stylesheet" href="/rfs.css">
+  <link rel="stylesheet" href="/rfs-components.css">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body class="rfs-shell">
+  <header class="rfs-shell-header wb-header">
+    <div class="wb-brand">
+      <img src="/icon.svg" alt="" width="28" height="28" class="wb-logo">
+      <span class="wb-wordmark">CERTAPI</span>
+      <span class="rfs-badge wb-badge"><span class="k">[ui]</span> loopback · 127.0.0.1</span>
+    </div>
+
+    <nav class="wb-nav" role="tablist" aria-label="Workbench panels">
+      <button type="button" class="wb-tab is-active" role="tab" aria-selected="true" data-tab="request">
+        <svg class="rfs-icon" aria-hidden="true"><use href="/rfs-icons.svg#rfs-i-arrow-right"></use></svg>
+        <span>Request</span>
+      </button>
+      <button type="button" class="wb-tab" role="tab" aria-selected="false" data-tab="doctor">
+        <svg class="rfs-icon" aria-hidden="true"><use href="/rfs-icons.svg#rfs-i-shield-check"></use></svg>
+        <span>Doctor · JA4</span>
+      </button>
+      <button type="button" class="wb-tab" role="tab" aria-selected="false" data-tab="audit">
+        <svg class="rfs-icon" aria-hidden="true"><use href="/rfs-icons.svg#rfs-i-lock"></use></svg>
+        <span>Audit</span>
+      </button>
+      <button type="button" class="wb-tab" role="tab" aria-selected="false" data-tab="bench">
+        <svg class="rfs-icon" aria-hidden="true"><use href="/rfs-icons.svg#rfs-i-sliders"></use></svg>
+        <span>Bench</span>
+      </button>
+      <button type="button" class="wb-tab" role="tab" aria-selected="false" data-tab="pki">
+        <svg class="rfs-icon" aria-hidden="true"><use href="/rfs-icons.svg#rfs-i-certificate"></use></svg>
+        <span>PKI Lab</span>
+      </button>
+    </nav>
+
+    <div class="wb-header-actions">
+      <span class="rfs-badge wb-auth-badge" id="auth-status"><span class="k">[i]</span> authenticating</span>
+      <button type="button" class="rfs-btn wb-theme-btn" id="theme-toggle" aria-pressed="false">
+        <span class="k" id="theme-tag">[LX 263]</span>
+        <span id="theme-label">DARK</span>
+      </button>
+    </div>
+  </header>
+
+  <div class="rfs-scroll-region wb-main" id="wb-scroll">
+    <main class="wb-container">
+
+      <!-- PANEL 1: REQUEST BUILDER -->
+      <section class="wb-panel is-active" id="panel-request" role="tabpanel" aria-label="Request Workbench">
+        <div class="wb-panel-head">
+          <div>
+            <h1>MTLS REQUEST WORKBENCH</h1>
+            <p class="wb-sub">Send HTTP/1.1, HTTP/2, or HTTP/3 requests directly from your machine with a client certificate from the Windows Personal store.</p>
+          </div>
+          <div class="wb-panel-actions">
+            <button type="button" class="rfs-btn" id="btn-refresh-certs">
+              <svg class="rfs-icon" aria-hidden="true"><use href="/rfs-icons.svg#rfs-i-refresh"></use></svg>
+              <span>Reload certs</span>
+            </button>
+            <button type="button" class="rfs-btn rfs-btn-fault" id="btn-clear-history">
+              <svg class="rfs-icon" aria-hidden="true"><use href="/rfs-icons.svg#rfs-i-trash"></use></svg>
+              <span>Clear history</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="wb-split">
+          <div class="wb-card">
+            <div class="wb-url-row">
+              <label class="sr-only" for="req-method">HTTP method</label>
+              <select id="req-method" class="wb-input wb-method">
+                <option>GET</option>
+                <option>POST</option>
+                <option>PUT</option>
+                <option>PATCH</option>
+                <option>DELETE</option>
+                <option>HEAD</option>
+                <option>OPTIONS</option>
+              </select>
+              <label class="sr-only" for="req-url">Request URL</label>
+              <input id="req-url" type="url" class="wb-input wb-url" placeholder="https://api.internal/v1/health" value="">
+              <button type="button" class="rfs-btn rfs-btn-primary" id="btn-send">Send</button>
+            </div>
+
+            <div class="wb-form-grid">
+              <div class="wb-field">
+                <label for="req-cert">Client certificate (Windows Personal store)</label>
+                <select id="req-cert" class="wb-input">
+                  <option value="">None (anonymous TLS)</option>
+                </select>
+              </div>
+              <div class="wb-field">
+                <label for="req-proto">HTTP version</label>
+                <select id="req-proto" class="wb-input">
+                  <option value="auto">Auto (HTTP/2 or HTTP/1.1)</option>
+                  <option value="http11">HTTP/1.1</option>
+                  <option value="http2">HTTP/2</option>
+                  <option value="http3">HTTP/3 (QUIC)</option>
+                </select>
+              </div>
+              <div class="wb-field wb-checkbox-row">
+                <label class="wb-check"><input type="checkbox" id="req-insecure"> Ignore server TLS errors (--insecure)</label>
+                <label class="wb-check"><input type="checkbox" id="req-no-proxy" checked> Bypass proxy (--no-proxy)</label>
+              </div>
+            </div>
+
+            <div class="wb-form-grid wb-two-col">
+              <div class="wb-field">
+                <label for="req-headers">Headers (one <code>Name: value</code> per line)</label>
+                <textarea id="req-headers" class="wb-input wb-mono" rows="5" placeholder="Accept: application/json"></textarea>
+              </div>
+              <div class="wb-field">
+                <label for="req-body">Request body</label>
+                <textarea id="req-body" class="wb-input wb-mono" rows="5" placeholder='{"ping":true}'></textarea>
+              </div>
+            </div>
+
+            <div class="wb-progress-wrap" id="req-loading" hidden>
+              <progress class="rfs-progress" aria-label="Sending request"></progress>
+              <span class="wb-mono wb-mute">[i] sending request...</span>
+            </div>
+
+            <div class="wb-result" id="req-result">
+              <div class="wb-result-bar">
+                <span class="rfs-badge" id="resp-status-badge"><span class="k">[i]</span> ready</span>
+                <span class="wb-mono wb-mute" id="resp-meta">No response yet</span>
+                <button type="button" class="rfs-btn wb-copy-btn" id="btn-copy-resp" hidden>
+                  <svg class="rfs-icon" aria-hidden="true"><use href="/rfs-icons.svg#rfs-i-copy"></use></svg>
+                  <span>Copy body</span>
+                </button>
+              </div>
+              <div class="rfs-code-card wb-code-card">
+                <div class="rfs-code-head"><span class="wb-mono">response</span><span class="wb-mono wb-mute" id="resp-ct">text/plain</span></div>
+                <pre class="wb-pre"><code id="resp-body">Send a request to inspect status, timing, headers, and body.</code></pre>
+              </div>
+              <details class="wb-details">
+                <summary>Response headers (<span id="resp-hdr-count">0</span>)</summary>
+                <pre class="wb-pre"><code id="resp-headers"></code></pre>
+              </details>
+            </div>
+          </div>
+
+          <aside class="wb-card wb-sidebar" aria-label="Workspace and history">
+            <h2>WORKSPACE &amp; HISTORY</h2>
+            <p class="wb-sub" id="ws-meta">Loading workspace summary...</p>
+            <ul class="wb-list" id="history-list"></ul>
+          </aside>
+        </div>
+      </section>
+
+      <!-- PANEL 2: DOCTOR + JA4/PQ -->
+      <section class="wb-panel" id="panel-doctor" role="tabpanel" aria-label="Connection Doctor">
+        <div class="wb-panel-head">
+          <div>
+            <h1>CONNECTION DOCTOR · JA4 · POST-QUANTUM</h1>
+            <p class="wb-sub">Diagnose URL, proxy, DNS, TCP/QUIC, TLS handshake, passive JA3/JA4/JA4S fingerprints, X25519MLKEM768 readiness, and HTTP response stage by stage.</p>
+          </div>
+        </div>
+        <div class="wb-card">
+          <div class="wb-url-row">
+            <label class="sr-only" for="doc-url">Target URL</label>
+            <input id="doc-url" type="url" class="wb-input wb-url" placeholder="https://client.badssl.com/">
+            <button type="button" class="rfs-btn rfs-btn-primary" id="btn-doctor">Run doctor</button>
+          </div>
+          <div class="wb-form-grid">
+            <div class="wb-field">
+              <label for="doc-cert">Client certificate</label>
+              <select id="doc-cert" class="wb-input"><option value="">None</option></select>
+            </div>
+            <div class="wb-field wb-checkbox-row">
+              <label class="wb-check"><input type="checkbox" id="doc-ja4" checked> Capture JA3/JA4/JA4S &amp; PQ (--ja4)</label>
+              <label class="wb-check"><input type="checkbox" id="doc-http3"> Probe QUIC / HTTP/3 (--http3)</label>
+              <label class="wb-check"><input type="checkbox" id="doc-insecure"> Ignore server TLS errors</label>
+            </div>
+          </div>
+          <div class="wb-progress-wrap" id="doc-loading" hidden>
+            <progress class="rfs-progress" aria-label="Running connection doctor"></progress>
+            <span class="wb-mono wb-mute">[i] probing stages...</span>
+          </div>
+          <div id="doc-stages" class="wb-stages"></div>
+        </div>
+      </section>
+
+      <!-- PANEL 3: SECURITY AUDIT -->
+      <section class="wb-panel" id="panel-audit" role="tabpanel" aria-label="Security Audit">
+        <div class="wb-panel-head">
+          <div>
+            <h1>MTLS &amp; API SECURITY AUDIT</h1>
+            <p class="wb-sub">Check TLS/mTLS enforcement, legacy protocols, certificate expiry, security headers, CORS, TRACE, and optional Post-Quantum X25519MLKEM768 readiness.</p>
+          </div>
+        </div>
+        <div class="wb-card">
+          <div class="wb-url-row">
+            <label class="sr-only" for="aud-url">Target URL</label>
+            <input id="aud-url" type="url" class="wb-input wb-url" placeholder="https://api.internal/v1/orders">
+            <button type="button" class="rfs-btn rfs-btn-primary" id="btn-audit">Run audit</button>
+          </div>
+          <div class="wb-form-grid">
+            <div class="wb-field">
+              <label for="aud-cert">Client certificate</label>
+              <select id="aud-cert" class="wb-input"><option value="">None</option></select>
+            </div>
+            <div class="wb-field wb-checkbox-row">
+              <label class="wb-check"><input type="checkbox" id="aud-pq" checked> Probe Post-Quantum X25519MLKEM768 (--probe-pq)</label>
+              <label class="wb-check"><input type="checkbox" id="aud-insecure"> Ignore server TLS errors</label>
+            </div>
+          </div>
+          <div class="wb-progress-wrap" id="aud-loading" hidden>
+            <progress class="rfs-progress" aria-label="Running security audit"></progress>
+            <span class="wb-mono wb-mute">[i] running security checks...</span>
+          </div>
+          <div id="aud-summary" class="wb-stages"></div>
+        </div>
+      </section>
+
+      <!-- PANEL 4: BENCHMARK -->
+      <section class="wb-panel" id="panel-bench" role="tabpanel" aria-label="HTTP Benchmark">
+        <div class="wb-panel-head">
+          <div>
+            <h1>RAW SOCKET &amp; HTTP/2 MULTIPLEX BENCH</h1>
+            <p class="wb-sub">Measure p50, p90, p99 latency and sustained RPS with pooled sockets or multiplexed HTTP/2 streams.</p>
+          </div>
+        </div>
+        <div class="wb-card">
+          <div class="wb-url-row">
+            <label class="sr-only" for="bench-url">Target URL</label>
+            <input id="bench-url" type="url" class="wb-input wb-url" placeholder="https://127.0.0.1:8443/health">
+            <button type="button" class="rfs-btn rfs-btn-primary" id="btn-bench">Run bench</button>
+          </div>
+          <div class="wb-form-grid wb-four-col">
+            <div class="wb-field">
+              <label for="bench-count">Requests (-n)</label>
+              <input id="bench-count" type="number" class="wb-input" min="1" max="5000" value="50">
+            </div>
+            <div class="wb-field">
+              <label for="bench-conc">Connections (-c)</label>
+              <input id="bench-conc" type="number" class="wb-input" min="1" max="64" value="4">
+            </div>
+            <div class="wb-field">
+              <label for="bench-streams">H2 Streams (--streams)</label>
+              <input id="bench-streams" type="number" class="wb-input" min="1" max="32" value="1">
+            </div>
+            <div class="wb-field wb-checkbox-row">
+              <label class="wb-check"><input type="checkbox" id="bench-raw" checked> Raw engine (--raw-engine)</label>
+              <label class="wb-check"><input type="checkbox" id="bench-insecure"> Insecure</label>
+            </div>
+          </div>
+          <div class="wb-progress-wrap" id="bench-loading" hidden>
+            <progress class="rfs-progress" aria-label="Running benchmark"></progress>
+            <span class="wb-mono wb-mute">[i] benchmarking endpoint...</span>
+          </div>
+          <div id="bench-output" class="wb-stages"></div>
+        </div>
+      </section>
+
+      <!-- PANEL 5: LOCAL PKI LAB -->
+      <section class="wb-panel" id="panel-pki" role="tabpanel" aria-label="Local PKI Lab">
+        <div class="wb-panel-head">
+          <div>
+            <h1>LOCAL ENTERPRISE PKI LAB</h1>
+            <p class="wb-sub">Initialize a local Root and Intermediate CA, issue leaf certificates, and revoke serials into a live RFC 5280 CRL.</p>
+          </div>
+        </div>
+        <div class="wb-card">
+          <div class="wb-url-row">
+            <label class="sr-only" for="pki-dir">PKI directory</label>
+            <input id="pki-dir" type="text" class="wb-input wb-url" placeholder="./pki" value="./pki">
+            <button type="button" class="rfs-btn" id="btn-pki-list">Load ledger</button>
+            <button type="button" class="rfs-btn rfs-btn-primary" id="btn-pki-init">Init CA</button>
+          </div>
+          <div class="wb-form-grid wb-three-col">
+            <div class="wb-field">
+              <label for="pki-cn">Issue leaf CN</label>
+              <input id="pki-cn" type="text" class="wb-input" placeholder="api.local">
+            </div>
+            <div class="wb-field">
+              <label for="pki-san">DNS SANs (comma-separated)</label>
+              <input id="pki-san" type="text" class="wb-input" placeholder="localhost,api.local">
+            </div>
+            <div class="wb-field wb-align-end">
+              <button type="button" class="rfs-btn rfs-btn-primary" id="btn-pki-issue">Issue leaf cert</button>
+            </div>
+          </div>
+          <div id="pki-list" class="wb-stages"></div>
+        </div>
+      </section>
+
+    </main>
+  </div>
+
+  <!-- Branded destructive confirmation modal (never window.confirm / window.alert) -->
+  <dialog id="confirm-dialog" class="rfs-dialog is-destructive" aria-labelledby="confirm-title">
+    <h2 id="confirm-title">Confirm destructive action</h2>
+    <p id="confirm-message">This action cannot be undone.</p>
+    <div class="wb-dialog-actions">
+      <button type="button" class="rfs-btn" id="confirm-cancel" autofocus>Cancel</button>
+      <button type="button" class="rfs-btn rfs-btn-fault" id="confirm-ok">Confirm</button>
+    </div>
+  </dialog>
+
+  <div class="wb-toast-region" id="toast-region" aria-live="polite"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

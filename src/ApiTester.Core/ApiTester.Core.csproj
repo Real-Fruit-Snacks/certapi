@@ -14,6 +14,20 @@
     <EmbeddedResource Include="..\..\wordlists\common-api-endpoints.txt">
       <LogicalName>ApiTester.Core.common-api-endpoints.txt</LogicalName>
     </EmbeddedResource>
+    <!-- Embedded Cyclorama Dawn v2.3.2 brand assets & SPA for `certapi ui` (~340 KB total). -->
+    <EmbeddedResource Include="..\..\docs\rfs.css" LogicalName="ApiTester.Core.Ui.rfs.css" />
+    <EmbeddedResource Include="..\..\docs\rfs-components.css" LogicalName="ApiTester.Core.Ui.rfs-components.css" />
+    <EmbeddedResource Include="..\..\docs\rfs-icons.svg" LogicalName="ApiTester.Core.Ui.rfs-icons.svg" />
+    <EmbeddedResource Include="..\..\docs\icon.svg" LogicalName="ApiTester.Core.Ui.icon.svg" />
+    <EmbeddedResource Include="..\..\docs\fonts\albert-sans-latin.woff2" LogicalName="ApiTester.Core.Ui.fonts.albert-sans-latin.woff2" />
+    <EmbeddedResource Include="..\..\docs\fonts\albert-sans-latin-ext.woff2" LogicalName="ApiTester.Core.Ui.fonts.albert-sans-latin-ext.woff2" />
+    <EmbeddedResource Include="..\..\docs\fonts\azeret-mono-latin.woff2" LogicalName="ApiTester.Core.Ui.fonts.azeret-mono-latin.woff2" />
+    <EmbeddedResource Include="..\..\docs\fonts\azeret-mono-latin-ext.woff2" LogicalName="ApiTester.Core.Ui.fonts.azeret-mono-latin-ext.woff2" />
+    <EmbeddedResource Include="..\..\docs\fonts\big-shoulders-stencil-latin.woff2" LogicalName="ApiTester.Core.Ui.fonts.big-shoulders-stencil-latin.woff2" />
+    <EmbeddedResource Include="..\..\docs\fonts\big-shoulders-stencil-latin-ext.woff2" LogicalName="ApiTester.Core.Ui.fonts.big-shoulders-stencil-latin-ext.woff2" />
+    <EmbeddedResource Include="UiAssets\index.html" LogicalName="ApiTester.Core.Ui.index.html" />
+    <EmbeddedResource Include="UiAssets\app.css" LogicalName="ApiTester.Core.Ui.app.css" />
+    <EmbeddedResource Include="UiAssets\app.js" LogicalName="ApiTester.Core.Ui.app.js" />
   </ItemGroup>
 
 </Project>
