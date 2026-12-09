@@ -10,14 +10,14 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 - **Built-in `.proto` Compiler & Schemaless Protobuf Wire Decoder**:
-  - Zero-dependency pure-C# `.proto` lexer, parser, and `FileDescriptorSet` compiler supporting `proto2`/`proto3`, `import` + `-I`/`--proto-path`, nested messages, enums, maps, `oneof`, well-known types, and `service`/`rpc` streaming definitions (`certapi grpc --proto <file.proto> --proto-path <dir>` — no external `protoc` binary required).
-  - Schemaless protobuf / `application/grpc-web` / `application/grpc-web-text` binary wire decoder (`ProtobufWireDecoder`) integrated into response formatting (`FormattedResponse`) and `certapi send --pretty`.
+  - Zero-dependency pure-C# `.proto` lexer, parser, and `FileDescriptorSet` compiler supporting `proto2`/`proto3`, `import` + `--proto-path`, nested messages, enums, maps, `oneof`, well-known types, and `service`/`rpc` streaming definitions (`certapi grpc list|call --proto <file.proto> --proto-path <dir>` — no external `protoc` binary required).
+  - Schemaless protobuf / `application/grpc-web` / `application/grpc-web-text` binary wire decoder (`ProtobufWireDecoder`) integrated into `certapi grpc call --wire` / `--grpc-web` (`GrpcCaller`) and `certapi mitm` (`MitmProxy`).
 - **Passive JA3/JA4/JA4S TLS Fingerprinting & Active Post-Quantum `X25519MLKEM768` Probes**:
   - Passive TLS record-layer observer (`TlsWireFingerprint`) capturing ClientHello/ServerHello bytes to compute MD5 JA3, FoxIO JA4, and JA4S fingerprints plus GREASE/ALPN/SNI details, wired into `certapi tls --ja4` and `certapi doctor --ja4`.
-  - Active hybrid Post-Quantum TLS 1.3 ClientHello probe offering `X25519MLKEM768` (`0x11ec`) and `X25519` (`0x001d`) to detect server PQ key-exchange negotiation (`--ja4`, `certapi audit --probe-pq` with SARIF 2.1.0 finding `CERTAPI-TLS-PQ-001`).
+  - Active hybrid Post-Quantum TLS 1.3 ClientHello probe offering `X25519MLKEM768` (`0x11ec`) and `X25519` (`0x001d`) to detect server PQ key-exchange negotiation (`--ja4`, `certapi audit --probe-pq` with SARIF 2.1.0 finding `CERTAPI-TLS-005`).
 - **Multiplexed HTTP/2 Raw Bench, Async Canary Traffic Shadowing & Native QUIC/HTTP/3 Probes**:
   - Zero-allocation multiplexed HTTP/2 raw socket worker (`RawHttp2BenchWorker`) with per-connection `H2Connection` state, RFC 9113 §6.9 bidirectional connection/stream flow-control windows, and `GOAWAY` rollover, wired into `certapi bench --streams <n>`.
-  - Asynchronous non-blocking canary traffic shadowing (`TrafficShadowEngine`) with bounded channel drop accounting, SSRF authority guards, and `MarkdownSecrets`-redacted JSONL diffs + HAR 1.2 exports, wired into `certapi serve --shadow <url>` and `certapi twin --shadow <url>`.
+  - Asynchronous non-blocking canary traffic shadowing (`TrafficShadowEngine`) with bounded channel drop accounting, SSRF authority guards, and `MarkdownSecrets`-redacted JSON diff reports (`--shadow-diff`) + runnable `AppState` suite exports (`--shadow-export-suite`) on `certapi serve --shadow <url>`, alongside live upstream diffing on `certapi twin --diff <upstream-url>` (`--diff-out`, `--diff-ignore`).
   - Native QUIC/HTTP/3 TLS handshake inspection (`--http3`) in `certapi tls` and `certapi doctor` with full `ChainPems`, revocation checking, and clock-skew diagnostics.
 - **Direct PKCS#11 Cryptoki `C_Sign` & Zero-Proxy Windows ETW Kernel TLS Tracer**:
   - Direct PKCS#11 v2.40/v3.0 dynamic P/Invoke signer (`Pkcs11Signer`) supporting Windows x64 `Pack=1` 32-bit `CK_ULONG` and Unix LP64 `nuint` ABIs, non-extractable RSA & ECDSA (P-256/P-384/P-521) signing, `CKF_PROTECTED_AUTH_PATH`, and PIN zeroization, wired into `certapi token --pkcs11-module` (`private_key_jwt`), `certapi pki` (leaf, CRL, and `POST`/`GET /ocsp` signing), and `certapi certs --providers --pkcs11-module`.
@@ -27,8 +27,8 @@ All notable changes to this project are documented here. The format follows
   - Hardened against DNS rebinding and cross-site attacks via strict `Host`/`Origin`/`Sec-Fetch-Site` validation, `OPTIONS` 403 with zero CORS/PNA headers, strict external-JS CSP, one-time bootstrap token → port-scoped `HttpOnly; SameSite=Strict` cookie + `X-Certapi-Token` CSRF binding, and cross-process named-mutex `AppState` locking (`RunWithStateLock` + `FileShare.Delete` shared reads).
 
 ### Changed
-- Added `certapi-trace.cmd` and `certapi-ui.cmd` multi-call shims (14 total `.cmd` shims) to `scripts/package-release.ps1` and `CliApp.ResolveMultiCallArgs`.
-- Rewrote `docs/index.html` and `README.md` store copy in plain English ("your Windows Personal certificate store (Current User or Local Machine)") and updated `docs/USAGE.md`, `wiki/21-CLI-Reference.md`, and in-app `HelpWindow` for all 40 commands.
+- Added `certapi-trace.cmd` and `certapi-ui.cmd` multi-call shims (14 total `.cmd` shims), standalone asset staging/hashing, and Scoop `checkver`/`autoupdate` metadata to `scripts/package-release.ps1` and `CliApp.ResolveMultiCallArgs`.
+- Rewrote `docs/index.html`, `README.md`, and `HelpWindow` store copy in plain English ("your Windows Personal certificate store (Current User or Local Machine)") and updated `docs/USAGE.md`, `wiki/README.md`, `wiki/21-CLI-Reference.md`, and in-app `HelpWindow` for all 40 commands.
 - Hardened `AppState.WriteCloneTo` and `AppState.LoadFrom`/`PeekFrom` with cross-process named-mutex synchronization (`Local\CertApiTester.StateLock.<hash>`) and `FileShare.Read | FileShare.Delete` shared opens so `certapi`, `certapi ui`, and `ApiTester.App.exe` safely share `state.json`.
 
 ## [1.104.0] - 2026-12-08

@@ -1,6 +1,6 @@
 # certapi Quick Reference, Configuration & Known Issues
 
-Install alternatives, sample CLI output, command overview, configuration summary, tested environments, known issues, and build commands for `certapi`. For the complete 21-chapter handbook and every CLI option see [`wiki/README.md`](../wiki/README.md) and [`wiki/21-CLI-Reference.md`](../wiki/21-CLI-Reference.md).
+Install alternatives, sample CLI output, command overview, configuration summary, tested environments, known issues, and build commands for `certapi`. For the complete 28-chapter handbook and every CLI option see [`wiki/README.md`](../wiki/README.md) and [`wiki/21-CLI-Reference.md`](../wiki/21-CLI-Reference.md).
 
 ## Install Options
 
@@ -49,7 +49,7 @@ Three front ends over one engine (`ApiTester.Core`). The WPF desktop app (`ApiTe
 | `certapi mitm` | Dynamic TLS-intercepting proxy with full Root→Intermediate→Leaf chain (`--ca-dir`, `--export-ca`), secret redaction, and HAR 1.2 export |
 | `certapi map <url>` | Authenticated portal crawler that maps endpoints and exports OpenAPI 3.1 specs and workspace collections |
 | `certapi guard` | Continuous certificate expiry & endpoint health monitor with Prometheus `/metrics` endpoint and webhook alerts |
-| `certapi twin` | Synthesizes a stateful offline digital twin from `--openapi` and/or `--har` with CRUD inference, latency replay, `--shadow` comparison, and `--chaos-rate` faults |
+| `certapi twin` | Synthesizes a stateful offline digital twin from `--openapi` and/or `--har` with CRUD inference, latency replay, `--diff <upstream-url>` comparison, and `--chaos-rate` faults |
 | `certapi trace` | Zero-proxy Windows ETW kernel SChannel and .NET `System.Net.Security` TLS handshake tracer with `--replay-events` offline replay |
 | `certapi ui` | Embedded Cyclorama Dawn v2.3.2 loopback web workbench (`--webview` app mode) sharing your Windows certificate store and workspace |
 | `certapi tui` | Interactive split-pane terminal workbench for SSH, Windows Terminal, and Server Core |
@@ -77,7 +77,7 @@ certapi audit https://api.corp/me --cert "CN=matt" --probe-pq --sarif report.sar
 certapi grpc call https://api.internal:5001 my.pkg.Greeter/SayHello --proto greeter.proto -d '{"name":"world"}'
 certapi pki init --dir ./pki; certapi pki issue --dir ./pki --cn api.local --san api.local
 certapi serve https://internal.corp --port 8819 --cert "CN=matt" --h2-listener
-certapi serve https://api.corp --cert "CN=matt" --shadow https://canary.corp --shadow-diff diffs.jsonl
+certapi serve https://api.corp --port 8819 --cert "CN=matt" --shadow https://canary.corp --shadow-diff diffs.json
 certapi daemon start; certapi send https://internal.corp/api/orders --cert "CN=matt" --warm
 certapi bench https://api.internal/health -n 5000 -c 16 --streams 16
 certapi trace --process dotnet --errors-only --out tls-errors.jsonl
@@ -113,7 +113,7 @@ Nothing is required. Optional:
 ## Known Issues
 
 - The Rendered view and `certapi browse` need the Edge WebView2 runtime. Windows 10 and 11 ship it; without it that one tab (or command) says so and everything else works. Native AOT CLI builds (`-p:CertapiAot=true`) omit `certapi browse` (39 commands vs 40 in the standard R2R build) to remain WebView2-free while keeping the embedded `certapi ui` workbench.
-- `grpc --grpc-web` carries unary and server-streaming calls only (gRPC-Web cannot stream requests); use `--proto`, `--protoset`, or server reflection (or schemaless wire decoding when inspecting raw protobuf responses).
+- `grpc --grpc-web` carries unary and server-streaming calls only (gRPC-Web cannot stream requests or use bidirectional server reflection); supply `--proto`, `--protoset`, or `--wire` for schemaless protobuf wire decoding.
 - `certapi mqtt` does QoS 0 and 1, not 2; `certapi signalr` speaks the JSON hub protocol over WebSockets only.
 - gRPC proxying in `certapi serve` requires `--h2-listener` (built-in RFC 9113 HTTP/2 listener over `TcpListener`/`SslStream` supporting plaintext `h2c` or TLS ALPN `h2`); `--h2-listener` cannot be combined with `--vhost`, `--listen`, `--tls-trust`, `--record`/`--replay`, or browser/header rewriting flags. The default HTTP/1.1 listener forwards REST, SSE, and WebSockets.
 - Live ETW capture in `certapi trace` requires membership in Windows `Performance Log Users` or an elevated prompt; `--replay-events <file.jsonl>` works offline with no special privileges.
@@ -137,7 +137,7 @@ dotnet test -c Release --no-build --filter "Category!=StoreRoundTrip"
 # Standard self-contained R2R CLI (40 commands, includes WebView2 browse)
 dotnet publish src/ApiTester.Cli -c Release -r win-x64 --self-contained true -o publish
 
-# Native AOT CLI (39 commands + embedded certapi ui, ~19.6 MiB single binary, omits WebView2 browse)
+# Native AOT CLI (39 commands including embedded certapi ui, ~19.6 MiB single binary, omits WebView2 browse)
 dotnet publish src/ApiTester.Cli -c Release -r win-x64 -p:CertapiAot=true -o publish-aot
 
 # Release bundle with multi-call .cmd shims, SHA256SUMS.txt, and Scoop certapi.json

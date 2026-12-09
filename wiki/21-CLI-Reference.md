@@ -641,7 +641,7 @@ the command fails and names where the redirect pointed.
 | `--device-url <url>` | none | The device-authorization endpoint. Device grant only |
 | `--client-id <id>` | none | The client identifier |
 | `--client-secret <secret>` | none | The client secret |
-| `--client-auth <how>` | `body` | How the client proves who it is. `body` — `client_id` and `client_secret` form-encoded in the body; `basic` — an HTTP Basic header (servers differ, and some accept only one). **With the certificate instead of a secret:** `private_key_jwt` (alias `jwt`) — an RFC 7523 client assertion, a short-lived JWT signed by `--cert`'s private key (RS256 for RSA, ES256/384/512 for EC) whose header names the certificate by `x5t` and `x5t#S256`: Microsoft Entra ID's "certificate credentials", and the same at Okta, Ping and Keycloak; `tls_client_auth` (aliases `self_signed_tls_client_auth`, `mtls`) — RFC 8705: the mutual-TLS handshake itself authenticates the client and only `client_id` is sent. Both need a certificate and `--client-id`, and refuse `--client-secret` |
+| `--client-auth <how>` | `body` | How the client proves who it is. `body` — `client_id` and `client_secret` form-encoded in the body; `basic` — an HTTP Basic header (servers differ, and some accept only one). **With the certificate instead of a secret:** `private_key_jwt` (alias `jwt`) — an RFC 7523 client assertion, a short-lived JWT signed by `--cert`'s private key or `--pkcs11-module` (RS256 for RSA, ES256/384/512 for EC) whose header names the certificate by `x5t` and `x5t#S256`: Microsoft Entra ID's "certificate credentials", and the same at Okta, Ping and Keycloak; `tls_client_auth` (aliases `self_signed_tls_client_auth`, `mtls`) — RFC 8705: the mutual-TLS handshake itself authenticates the client and only `client_id` is sent. Both need a certificate (or `--pkcs11-module` for `private_key_jwt`) and `--client-id`, and refuse `--client-secret` |
 | `--assertion-aud <aud>` | the token URL | The `aud` claim of a `private_key_jwt` assertion, for the server that wants its issuer URL rather than its token endpoint |
 | `--authorize-url <url>` | none | The authorization endpoint. Code grant only |
 | `--redirect-port <n>` | any free port | The loopback port the code grant listens on, for a provider that needs the exact redirect URI registered |
@@ -1063,6 +1063,7 @@ Bring requests in from somewhere else. See [Import & Export](17-Import-and-Expor
 | `insomnia` | a v4 export | Folders rebuilt from the flat resource list, disabled rows preserved, text and form bodies, bearer and basic auth, environments. `{{ _.name }}` is translated to `{{name}}` |
 | `wsdl` | a WSDL 1.1 document (or the SOAP 1.2 binding variant) | One POST per operation at the port's address, with the right content type, `SOAPAction`, and an envelope skeleton |
 | `http` | a VS Code / JetBrains `.http` or `.rest` file | `###` request separators, `@var = value` file variables, query continuations, headers, bearer auth, and bodies |
+| `bruno` | a Bruno `.bru` file or collection directory | Imports requests, folders, headers, query parameters, bodies, auth, and assertions |
 
 | Option | Default | What it does |
 |---|---|---|
@@ -1345,6 +1346,7 @@ An upstream pinned with [`trust add`](#trust) is reachable without `--insecure`.
 ```
 certapi grpc list <address> [options]
 certapi grpc list --protoset <file> [options]
+certapi grpc list --proto <file|dir> [options]
 certapi grpc call <address> <Service/Method> [options]
 ```
 
