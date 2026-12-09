@@ -308,7 +308,11 @@ public class MoonshotPhaseOneTwoTests
         Assert.Equal(Environment.ProcessId, status.Pid);
 
         // Route a CLI `send --warm` through the live daemon.
-        var services = new CliServices { LiveStatePath = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName() + ".json") };
+        var services = new CliServices
+        {
+            LiveStatePath = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName() + ".json"),
+            Environment = _ => null
+        };
         var r = RunCli(services, "send", mock.BaseUrl + "/warm-ping", "--warm", "--warm-pipe", pipeName);
 
         Assert.Equal(ExitCodes.Ok, r.Code);
@@ -1199,7 +1203,11 @@ public class MoonshotPhaseOneTwoTests
         });
         try
         {
-            var services = new CliServices { LiveStatePath = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName() + ".json") };
+            var services = new CliServices
+            {
+                LiveStatePath = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName() + ".json"),
+                Environment = _ => null
+            };
             var r = RunCli(services, "send", $"https://localhost:{tls12Port}/", "--insecure", "--tls-min", "1.3", "--warm", "--warm-pipe", pipeName);
             Assert.NotEqual(ExitCodes.Ok, r.Code);
         }
@@ -1217,18 +1225,23 @@ public class MoonshotPhaseOneTwoTests
             if (log.Method == "POST") Interlocked.Increment(ref postHits);
         });
         string dropPipe = "certapi-test-drop-" + Guid.NewGuid().ToString("N")[..10];
+        using var dropCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var dropServerTask = Task.Run(async () =>
         {
             using var pipe = new System.IO.Pipes.NamedPipeServerStream(dropPipe, System.IO.Pipes.PipeDirection.InOut, 1,
                 System.IO.Pipes.PipeTransmissionMode.Byte, System.IO.Pipes.PipeOptions.Asynchronous | System.IO.Pipes.PipeOptions.CurrentUserOnly);
-            await pipe.WaitForConnectionAsync();
-            var req = await WarmDaemonClient.ReadFrameAsync(pipe, WarmDaemonJsonContext.Default.WarmDaemonRequest, CancellationToken.None);
-            using var http = new HttpClient();
-            _ = await http.PostAsync(req!.Url, new StringContent("{}"));
+            await pipe.WaitForConnectionAsync(dropCts.Token);
+            var req = await WarmDaemonClient.ReadFrameAsync(pipe, WarmDaemonJsonContext.Default.WarmDaemonRequest, dropCts.Token);
+            using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false });
+            _ = await http.PostAsync(req!.Url, new StringContent("{}"), dropCts.Token);
             // Drop the pipe WITHOUT sending a response frame.
         });
         await Task.Delay(50);
-        var postServices = new CliServices { LiveStatePath = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName() + ".json") };
+        var postServices = new CliServices
+        {
+            LiveStatePath = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName() + ".json"),
+            Environment = _ => null
+        };
         var postRes = RunCli(postServices, "send", mock.BaseUrl + "/charge", "-X", "POST", "-d", "{}", "--warm", "--warm-pipe", dropPipe);
         await dropServerTask;
         Assert.NotEqual(ExitCodes.Ok, postRes.Code);
@@ -1249,7 +1262,7 @@ public class MoonshotPhaseOneTwoTests
             TrustService.Trust(pinState, "::1", pinSrv.Thumbprint!, pinSrv.Subject);
             Assert.True(TrustService.HasPinsForHost(pinState, "[::1]"));
             pinState.SaveTo(pinStatePath);
-            var pinServices = new CliServices { LiveStatePath = pinStatePath };
+            var pinServices = new CliServices { LiveStatePath = pinStatePath, Environment = _ => null };
             var pinRes = RunCli(pinServices, "send", pinServer.BaseUrl, "--cert-file", pfxPath, "--cert-password", "pw", "--warm", "--warm-pipe", pipeName);
             Assert.Equal(ExitCodes.Ok, pinRes.Code);
         }
@@ -1264,22 +1277,23 @@ public class MoonshotPhaseOneTwoTests
         using var originAListener = new TcpListener(IPAddress.Loopback, 0);
         originAListener.Start();
         int portA = ((IPEndPoint)originAListener.LocalEndpoint).Port;
+        using var originACts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var originATask = Task.Run(async () =>
         {
-            using var tcp = await originAListener.AcceptTcpClientAsync();
+            using var tcp = await originAListener.AcceptTcpClientAsync(originACts.Token);
             using var s = tcp.GetStream();
             byte[] buf = new byte[4096];
-            _ = await s.ReadAsync(buf);
+            _ = await s.ReadAsync(buf, originACts.Token);
             byte[] redir = Encoding.ASCII.GetBytes(
                 $"HTTP/1.1 302 Found\r\nLocation: {originB.BaseUrl.TrimEnd('/')}/token\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-            await s.WriteAsync(redir);
-            await s.FlushAsync();
+            await s.WriteAsync(redir, originACts.Token);
+            await s.FlushAsync(originACts.Token);
         });
         string redirStatePath = Path.Combine(Path.GetTempPath(), "certapi-warm-redir-" + Guid.NewGuid().ToString("N")[..8] + ".json");
         try
         {
             new AppState().SaveTo(redirStatePath);
-            var redirServices = new CliServices { LiveStatePath = redirStatePath };
+            var redirServices = new CliServices { LiveStatePath = redirStatePath, Environment = _ => null };
             var redirRes = RunCli(redirServices, "send", $"http://127.0.0.1:{portA}/login", "--warm", "--warm-pipe", pipeName, "--json");
             Assert.Equal(ExitCodes.Ok, redirRes.Code);
             using var redirDoc = JsonDocument.Parse(redirRes.Out);

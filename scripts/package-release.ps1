@@ -7,7 +7,7 @@ Builds unified release artifacts for Windows Cert API Tester:
   - SHA256SUMS.txt + Scoop manifest (certapi.json)
 #>
 param(
-    [string]$Version = "2.0.0",
+    [string]$Version = "",
     [string]$OutputDir = ".\dist\release",
     [switch]$SkipDesktop,
     [switch]$SkipR2R
@@ -15,6 +15,11 @@ param(
 
 $ErrorActionPreference = "Stop"
 $repoRoot = Split-Path -Parent $PSScriptRoot
+if ([string]::IsNullOrWhiteSpace($Version)) {
+    $cliProj = [System.IO.File]::ReadAllText((Join-Path $repoRoot "src\ApiTester.Cli\ApiTester.Cli.csproj"))
+    $verMatch = [regex]::Match($cliProj, "<Version>([^<]+)</Version>")
+    $Version = if ($verMatch.Success) { $verMatch.Groups[1].Value.Trim() } else { "1.104.0" }
+}
 Push-Location $repoRoot
 try {
     New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null

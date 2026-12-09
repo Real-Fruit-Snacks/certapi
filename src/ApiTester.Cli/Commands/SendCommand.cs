@@ -382,7 +382,7 @@ public static class SendCommand
         bool windowsAuth = args.Flag("--windows-auth", "--ntlm", "--negotiate");
         string? winUser = args.Value("--windows-user");
         string? winPass = args.Value("--windows-password");
-        var transportOverrides = TransportFlags.Parse(args, out bool showRedirects, environment: null, services.Profile);
+        var transportOverrides = TransportFlags.Parse(args, out bool showRedirects, environment: services.Environment, services.Profile);
         bool allIps = args.Flag("--all-ips");
         string? diffBaseline = args.Value("--diff");
         bool diffFail = args.Flag("--diff-fail");
