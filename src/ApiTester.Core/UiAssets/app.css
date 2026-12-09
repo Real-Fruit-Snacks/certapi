@@ -45,6 +45,10 @@
 
 * { box-sizing: border-box; }
 
+html {
+  overflow: clip;
+}
+
 body.rfs-shell {
   position: fixed;
   inset: 0;
@@ -257,6 +261,7 @@ body.rfs-shell {
 
 .wb-mono {
   font-family: "Azeret Mono", monospace;
+  font-variant-numeric: tabular-nums;
 }
 
 .wb-mute {
@@ -453,16 +458,10 @@ body.rfs-shell {
 
 .wb-metric-val {
   font-family: "Azeret Mono", monospace;
+  font-variant-numeric: tabular-nums;
   font-size: 1.15rem;
   font-weight: 600;
   margin-top: 4px;
-}
-
-.wb-dialog-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 10px;
-  margin-top: 16px;
 }
 
 .wb-toast-region {
@@ -474,6 +473,11 @@ body.rfs-shell {
   gap: 8px;
   z-index: 900;
   max-width: calc(100vw - 36px);
+  pointer-events: none;
+}
+
+.wb-toast-region .rfs-toast {
+  pointer-events: auto;
 }
 
 @media (max-width: 960px) {
@@ -486,4 +490,5 @@ body.rfs-shell {
   .wb-main { padding: 14px 12px 28px; }
   .wb-panel-head h1 { font-size: 1.6rem; }
   .wb-badge { display: none; }
+  .wb-tab, .wb-check { min-height: 44px; }
 }

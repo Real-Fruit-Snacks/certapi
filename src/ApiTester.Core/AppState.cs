@@ -139,12 +139,52 @@ public sealed class AppState
     /// <summary>Load from an explicit file. Throws on missing/corrupt files — callers decide.</summary>
     public static AppState LoadFrom(string path) => LoadFrom(path, SecretProtection.Default);
 
+    private static FileStream OpenSharedRead(string path) =>
+        new(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+
+    /// <summary>Deterministic per-file cross-process named mutex identifier for <paramref name="path"/>.</summary>
+    internal static string StateLockMutexName(string path)
+    {
+        string fullPath = Path.GetFullPath(path);
+        byte[] pathHash = System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(fullPath.ToLowerInvariant()));
+        return @"Local\CertApiTester.StateLock." + Convert.ToHexString(pathHash.AsSpan(0, 8));
+    }
+
+    /// <summary>Executes <paramref name="action"/> while holding the cross-process named mutex for
+    /// <paramref name="path"/>. Throws <see cref="TimeoutException"/> if the lock cannot be acquired
+    /// within <paramref name="timeout"/> (default 10 seconds), rather than mutating unlocked.</summary>
+    public static T RunWithStateLock<T>(string path, Func<T> action, TimeSpan? timeout = null)
+    {
+        using var mutex = new Mutex(initiallyOwned: false, name: StateLockMutexName(path));
+        bool acquired = false;
+        try
+        {
+            var wait = timeout ?? TimeSpan.FromSeconds(10);
+            try { acquired = mutex.WaitOne(wait); }
+            catch (AbandonedMutexException) { acquired = true; }
+            if (!acquired)
+                throw new TimeoutException($"Timed out waiting for workspace lock on '{Path.GetFullPath(path)}'.");
+            return action();
+        }
+        finally
+        {
+            if (acquired)
+            {
+                try { mutex.ReleaseMutex(); } catch { }
+            }
+        }
+    }
+
+    public static void RunWithStateLock(string path, Action action, TimeSpan? timeout = null) =>
+        RunWithStateLock(path, () => { action(); return 0; }, timeout);
+
     /// <summary>The file as stored, its secrets left encrypted: for a caller that needs only names
     /// or settings (the app's theme at start, tab completion), and never saves it. Decrypting is a
     /// call into lsass per secret, and a workspace can hold hundreds. Throws on missing/corrupt files.</summary>
     public static AppState PeekFrom(string path)
     {
-        using var fs = File.OpenRead(path);
+        using var fs = OpenSharedRead(path);
         return JsonSerializer.Deserialize(fs, AppStateJson.Default.AppState) ?? new AppState();
     }
 
@@ -155,7 +195,7 @@ public sealed class AppState
         try
         {
             if (!File.Exists(path)) return null;
-            using var fs = File.OpenRead(path);
+            using var fs = OpenSharedRead(path);
             return ScanRoot(fs, stopOnTheme: true, out string? theme, out _) ? theme : null;
         }
         catch { return null; }
@@ -177,7 +217,7 @@ public sealed class AppState
     public static AppState LoadFrom(string path, ISecretProtector protector)
     {
         AppState state;
-        using (var fs = File.OpenRead(path))
+        using (var fs = OpenSharedRead(path))
             state = JsonSerializer.Deserialize(fs, AppStateJson.Default.AppState) ?? new AppState();
         state.LoadedSchemaVersion = state.SchemaVersion;
         // Remembered, so a save writes back what was read for every value that has not changed.
@@ -195,7 +235,7 @@ public sealed class AppState
     public static AppState LoadLightFrom(string path, ISecretProtector? protector = null)
     {
         AppState state;
-        using (var fs = File.OpenRead(path))
+        using (var fs = OpenSharedRead(path))
             state = JsonSerializer.Deserialize(fs, AppStateJson.Default.AppState) ?? new AppState();
         state.LoadedSchemaVersion = state.SchemaVersion;
         StateSecrets.UnprotectLight(state, protector ?? SecretProtection.Default, state.SecretWarnings);
@@ -273,17 +313,8 @@ public sealed class AppState
     private StateSaveResult WriteCloneTo(AppState clone, string path, ISecretProtector protector)
     {
         string fullPath = Path.GetFullPath(path);
-        byte[] pathHash = System.Security.Cryptography.SHA256.HashData(
-            System.Text.Encoding.UTF8.GetBytes(fullPath.ToLowerInvariant()));
-        string mutexName = @"Local\CertApiTester.StateLock." + Convert.ToHexString(pathHash.AsSpan(0, 8));
-
-        using var mutex = new Mutex(initiallyOwned: false, name: mutexName);
-        bool acquired = false;
-        try
+        return RunWithStateLock(fullPath, () =>
         {
-            try { acquired = mutex.WaitOne(TimeSpan.FromSeconds(10)); }
-            catch (AbandonedMutexException) { acquired = true; }
-
             string? backup = null;
             if (File.Exists(fullPath) && NeedsSecretUpgrade(fullPath))
             {
@@ -317,14 +348,7 @@ public sealed class AppState
             LoadedSchemaVersion = CurrentSchemaVersion;
 
             return new StateSaveResult { BackupPath = backup, SecretsEncrypted = encrypted };
-        }
-        finally
-        {
-            if (acquired)
-            {
-                try { mutex.ReleaseMutex(); } catch { }
-            }
-        }
+        });
     }
 
     private AppState CloneForSave(bool stripWindowGeometry)
@@ -470,7 +494,7 @@ public sealed class AppState
         if (!File.Exists(path)) return false;
         try
         {
-            using var fs = File.OpenRead(path);
+            using var fs = OpenSharedRead(path);
             if (!ScanRoot(fs, stopOnTheme: false, out _, out int? version)) return true;
             return version is null || version < CurrentSchemaVersion;
         }

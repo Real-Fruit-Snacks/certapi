@@ -2,8 +2,11 @@ using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
+using System.Threading;
 using ApiTester.Cli;
 using ApiTester.Core;
 
@@ -56,7 +59,7 @@ public class MoonshotPhaseEightTests
     }
 
     [Fact]
-    public async Task LocalUiServer_blocks_dns_rebinding_cross_origin_cors_preflight_and_missing_auth()
+    public async Task LocalUiServer_blocks_dns_rebinding_cross_origin_cors_preflight_malformed_http_and_token_reuse()
     {
         string dir = NewTempDir();
         try
@@ -86,28 +89,69 @@ public class MoonshotPhaseEightTests
             Assert.StartsWith("HTTP/1.1 403 Forbidden", preflight);
             Assert.DoesNotContain("Access-Control-Allow-", preflight, StringComparison.OrdinalIgnoreCase);
 
-            // 4. Cross-site Sec-Fetch-Site on /api/* -> 403
+            // 4. Cross-site & same-site (cross-port) Sec-Fetch-Site on /api/* -> 403
             string crossSite = await SendRawHttpAsync(server.Port,
                 $"GET /api/certs HTTP/1.1\r\nHost: 127.0.0.1:{server.Port}\r\nSec-Fetch-Site: cross-site\r\nConnection: close\r\n\r\n");
             Assert.StartsWith("HTTP/1.1 403 Forbidden", crossSite);
+            string sameSite = await SendRawHttpAsync(server.Port,
+                $"GET /api/certs HTTP/1.1\r\nHost: 127.0.0.1:{server.Port}\r\nSec-Fetch-Site: same-site\r\nConnection: close\r\n\r\n");
+            Assert.StartsWith("HTTP/1.1 403 Forbidden", sameSite);
 
-            // 5. Unauthenticated /api/certs -> 401
+            // 5. Malformed percent-encoding in query, Transfer-Encoding, bare LF, missing colon, oversized body/headers
+            string badQuery = await SendRawHttpAsync(server.Port,
+                $"GET /api/pki/list?dir=%ZZ HTTP/1.1\r\nHost: 127.0.0.1:{server.Port}\r\nConnection: close\r\n\r\n");
+            Assert.StartsWith("HTTP/1.1 400 Bad Request", badQuery);
+
+            string badTe = await SendRawHttpAsync(server.Port,
+                $"POST /api/send HTTP/1.1\r\nHost: 127.0.0.1:{server.Port}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n0\r\n\r\n");
+            Assert.StartsWith("HTTP/1.1 400 Bad Request", badTe);
+
+            string bareLf = await SendRawHttpAsync(server.Port,
+                $"GET / HTTP/1.1\r\nHost: 127.0.0.1:{server.Port}\r\nX-Pad: a\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n");
+            Assert.StartsWith("HTTP/1.1 400 Bad Request", bareLf);
+
+            string badHeader = await SendRawHttpAsync(server.Port,
+                $"GET / HTTP/1.1\r\nHost: 127.0.0.1:{server.Port}\r\nNotAHeader\r\nConnection: close\r\n\r\n");
+            Assert.StartsWith("HTTP/1.1 400 Bad Request", badHeader);
+
+            string tooLargeBody = await SendRawHttpAsync(server.Port,
+                $"POST /api/send HTTP/1.1\r\nHost: 127.0.0.1:{server.Port}\r\nContent-Length: 99999999\r\nConnection: close\r\n\r\n");
+            Assert.StartsWith("HTTP/1.1 413 Payload Too Large", tooLargeBody);
+
+            string hugeHeader = "GET / HTTP/1.1\r\nHost: 127.0.0.1:" + server.Port + "\r\nX-Big: " + new string('A', 35000) + "\r\n\r\n";
+            string tooLargeHdr = await SendRawHttpAsync(server.Port, hugeHeader);
+            Assert.StartsWith("HTTP/1.1 431 Request Header Fields Too Large", tooLargeHdr);
+
+            // 6. Unauthenticated /api/certs -> 401
             string unauth = await SendRawHttpAsync(server.Port,
                 $"GET /api/certs HTTP/1.1\r\nHost: 127.0.0.1:{server.Port}\r\nConnection: close\r\n\r\n");
             Assert.StartsWith("HTTP/1.1 401 Unauthorized", unauth);
 
-            // 6. Wrong bootstrap token -> 401
+            // 7. Wrong bootstrap token -> 401
             string wrongTokBody = "{\"token\":\"wrong-token\"}";
             string wrongTok = await SendRawHttpAsync(server.Port,
                 $"POST /api/auth/session HTTP/1.1\r\nHost: 127.0.0.1:{server.Port}\r\nContent-Length: {wrongTokBody.Length}\r\nConnection: close\r\n\r\n{wrongTokBody}");
             Assert.StartsWith("HTTP/1.1 401 Unauthorized", wrongTok);
 
-            // 7. Valid cookie WITHOUT X-Certapi-Token -> 403
+            // 8. Port-scoped cookie without X-Certapi-Token -> 403; stale cookie before valid cookie still works
             string missingCsrf = await SendRawHttpAsync(server.Port,
-                $"GET /api/certs HTTP/1.1\r\nHost: 127.0.0.1:{server.Port}\r\nCookie: certapi_session={server.SessionCookieValue}\r\nConnection: close\r\n\r\n");
+                $"GET /api/certs HTTP/1.1\r\nHost: 127.0.0.1:{server.Port}\r\nCookie: {server.SessionCookieName}={server.SessionCookieValue}\r\nConnection: close\r\n\r\n");
             Assert.StartsWith("HTTP/1.1 403 Forbidden", missingCsrf);
 
-            // 8. Strict security headers on index HTML
+            string multiCookieOk = await SendRawHttpAsync(server.Port,
+                $"GET /api/certs HTTP/1.1\r\nHost: 127.0.0.1:{server.Port}\r\nCookie: {server.SessionCookieName}=stale; {server.SessionCookieName}={server.SessionCookieValue}\r\nX-Certapi-Token: {server.CsrfTokenValue}\r\nConnection: close\r\n\r\n");
+            Assert.StartsWith("HTTP/1.1 200 OK", multiCookieOk);
+
+            // 9. One-time bootstrap token: first exchange succeeds, second exchange returns 401
+            var (http, _) = await AuthenticateAsync(server);
+            using (http)
+            {
+                using var replayResp = await http.PostAsync("/api/auth/session",
+                    new StringContent(JsonSerializer.Serialize(new { token = server.BootstrapToken }), Encoding.UTF8, "application/json"));
+                Assert.Equal(HttpStatusCode.Unauthorized, replayResp.StatusCode);
+            }
+
+            // 10. Strict security headers on index HTML
             string home = await SendRawHttpAsync(server.Port,
                 $"GET / HTTP/1.1\r\nHost: 127.0.0.1:{server.Port}\r\nConnection: close\r\n\r\n");
             Assert.StartsWith("HTTP/1.1 200 OK", home);
@@ -169,10 +213,14 @@ public class MoonshotPhaseEightTests
     }
 
     [Fact]
-    public async Task LocalUiServer_api_send_workspace_redaction_doctor_bench_and_pki_work_end_to_end()
+    public async Task LocalUiServer_api_certs_send_workspace_redaction_doctor_audit_bench_and_pki_work_end_to_end()
     {
         string dir = NewTempDir();
         string wsPath = Path.Combine(dir, "state.json");
+        using var rsa = RSA.Create(2048);
+        var certReq = new CertificateRequest("CN=UI Test Client", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        using var testCert = certReq.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(30));
+
         try
         {
             // Pre-populate workspace with sensitive DPAPI-protected values to verify /api/workspace masks them all
@@ -198,9 +246,38 @@ public class MoonshotPhaseEightTests
             {
                 Port = 0,
                 WorkspacePath = wsPath,
-                ListCertificates = _ => Array.Empty<CertificateInfo>(),
+                ListCertificates = _ => new[]
+                {
+                    new CertificateInfo
+                    {
+                        Subject = testCert.Subject,
+                        Issuer = testCert.Issuer,
+                        Thumbprint = testCert.Thumbprint,
+                        NotBefore = testCert.NotBefore,
+                        NotAfter = testCert.NotAfter,
+                        HasClientAuthEku = true,
+                        Certificate = X509CertificateLoader.LoadCertificate(testCert.RawData)
+                    }
+                },
                 BaseDirectory = dir
             });
+
+            // Verify ParseHttpVersion handles UI option "http11"
+            Assert.Equal(HttpVersionMode.Http11, LocalUiServer.ParseHttpVersion("http11"));
+            Assert.Equal(HttpVersionMode.Http2, LocalUiServer.ParseHttpVersion("http2"));
+            Assert.Equal(HttpVersionMode.Http3, LocalUiServer.ParseHttpVersion("http3"));
+
+            // Verify ValidatePkiDirectory rejects mixed-slash UNC and Windows dir but allows C:\WindowsBackup
+            Assert.Throws<ArgumentException>(() => server.ValidatePkiDirectory(@"\/evil-server\share\pki"));
+            Assert.Throws<ArgumentException>(() => server.ValidatePkiDirectory(@"/\evil-server/share/pki"));
+            Assert.Throws<ArgumentException>(() => server.ValidatePkiDirectory(@"\??\UNC\evil-server\share"));
+            string winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            if (!string.IsNullOrEmpty(winDir))
+            {
+                Assert.Throws<ArgumentException>(() => server.ValidatePkiDirectory(winDir));
+                string sibling = winDir.TrimEnd('\\', '/') + "Backup";
+                Assert.Equal(Path.GetFullPath(sibling), server.ValidatePkiDirectory(sibling));
+            }
 
             var (http, csrf) = await AuthenticateAsync(server);
             using (http)
@@ -209,8 +286,14 @@ public class MoonshotPhaseEightTests
 
                 // GET /api/auth/session with active HttpOnly cookie works on reload
                 using (var reload = await http.GetAsync("/api/auth/session"))
-                {
                     Assert.Equal(HttpStatusCode.OK, reload.StatusCode);
+
+                // GET /api/certs returns injected cert cleanly
+                using (var certsDoc = JsonDocument.Parse(await http.GetStringAsync("/api/certs")))
+                {
+                    var arr = certsDoc.RootElement.GetProperty("certificates");
+                    Assert.Equal(1, arr.GetArrayLength());
+                    Assert.Equal(testCert.Thumbprint, arr[0].GetProperty("thumbprint").GetString());
                 }
 
                 // GET /api/workspace must redact query secret & omit all DPAPI secrets
@@ -221,30 +304,27 @@ public class MoonshotPhaseEightTests
                 Assert.DoesNotContain("SUPER_SECRET_QUERY_777", wsRaw);
                 Assert.Contains("api_key=REDACTED", wsRaw);
 
-                // POST /api/send against local MockServer
+                // POST /api/send with UI value "http11" returns status 200 and clean httpVersion "1.1"
                 using (var sendResp = await http.PostAsync("/api/send",
                     new StringContent(JsonSerializer.Serialize(new
                     {
                         method = "GET",
                         url = mock.BaseUrl.TrimEnd('/') + "/ok",
-                        httpVersion = "1.1",
+                        httpVersion = "http11",
                         noProxy = true
                     }), Encoding.UTF8, "application/json")))
                 {
                     Assert.Equal(HttpStatusCode.OK, sendResp.StatusCode);
                     using var doc = JsonDocument.Parse(await sendResp.Content.ReadAsStringAsync());
                     Assert.Equal(200, doc.RootElement.GetProperty("statusCode").GetInt32());
+                    Assert.Equal("1.1", doc.RootElement.GetProperty("httpVersion").GetString());
                 }
 
                 // DELETE /api/workspace/history clears history cleanly
                 using (var delResp = await http.DeleteAsync("/api/workspace/history"))
-                {
                     Assert.Equal(HttpStatusCode.OK, delResp.StatusCode);
-                }
                 using (var wsAfter = JsonDocument.Parse(await http.GetStringAsync("/api/workspace")))
-                {
                     Assert.Equal(0, wsAfter.RootElement.GetProperty("history").GetArrayLength());
-                }
 
                 // POST /api/doctor against local MockServer
                 using (var docResp = await http.PostAsync("/api/doctor",
@@ -253,6 +333,16 @@ public class MoonshotPhaseEightTests
                     Assert.Equal(HttpStatusCode.OK, docResp.StatusCode);
                     using var doc = JsonDocument.Parse(await docResp.Content.ReadAsStringAsync());
                     Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
+                }
+
+                // POST /api/audit against local MockServer
+                using (var audResp = await http.PostAsync("/api/audit",
+                    new StringContent(JsonSerializer.Serialize(new { url = mock.BaseUrl.TrimEnd('/') + "/ok", probePq = false }), Encoding.UTF8, "application/json")))
+                {
+                    Assert.Equal(HttpStatusCode.OK, audResp.StatusCode);
+                    using var doc = JsonDocument.Parse(await audResp.Content.ReadAsStringAsync());
+                    Assert.True(doc.RootElement.GetProperty("score").GetInt32() <= 100);
+                    Assert.False(string.IsNullOrWhiteSpace(doc.RootElement.GetProperty("grade").GetString()));
                 }
 
                 // POST /api/bench against local MockServer
@@ -272,10 +362,10 @@ public class MoonshotPhaseEightTests
                     Assert.Equal(10, doc.RootElement.GetProperty("succeeded").GetInt32());
                 }
 
-                // PKI lifecycle + UNC path rejection
+                // PKI lifecycle + UNC & mixed-slash rejection
                 string pkiDir = Path.Combine(dir, "ui-pki");
                 using (var badPki = await http.PostAsync("/api/pki/init",
-                    new StringContent(JsonSerializer.Serialize(new { directory = @"\\evil-server\share\pki" }), Encoding.UTF8, "application/json")))
+                    new StringContent(JsonSerializer.Serialize(new { directory = @"\/evil-server\share\pki" }), Encoding.UTF8, "application/json")))
                 {
                     Assert.Equal(HttpStatusCode.BadRequest, badPki.StatusCode);
                 }
@@ -285,7 +375,7 @@ public class MoonshotPhaseEightTests
                     Assert.Equal(HttpStatusCode.OK, initResp.StatusCode);
                 }
                 using (var issueResp = await http.PostAsync("/api/pki/issue",
-                    new StringContent(JsonSerializer.Serialize(new { directory = pkiDir, commonName = "ui.local", dnsSans = new[] { "ui.local" } }), Encoding.UTF8, "application/json")))
+                    new StringContent(JsonSerializer.Serialize(new { directory = pkiDir, commonName = "ui.local", dnsSans = new[] { "ui.local" }, clientAuth = true }), Encoding.UTF8, "application/json")))
                 {
                     Assert.Equal(HttpStatusCode.OK, issueResp.StatusCode);
                 }
@@ -315,12 +405,78 @@ public class MoonshotPhaseEightTests
     }
 
     [Fact]
-    public async Task AppState_SaveTo_concurrent_writers_produce_valid_json_with_no_tmp_leftovers()
+    public async Task LocalUiServer_never_clobbers_unreadable_workspace_on_send_or_clear()
+    {
+        string dir = NewTempDir();
+        string wsPath = Path.Combine(dir, "state.json");
+        const string corruptSentinel = "{ INVALID JSON - DO NOT OVERWRITE MY WORKSPACE";
+        File.WriteAllText(wsPath, corruptSentinel);
+        try
+        {
+            await using var mock = MockServer.Start(0, MockTlsMode.Http);
+            await using var server = new LocalUiServer(new LocalUiServerOptions
+            {
+                Port = 0,
+                WorkspacePath = wsPath,
+                ListCertificates = _ => Array.Empty<CertificateInfo>(),
+                BaseDirectory = dir
+            });
+
+            var (http, csrf) = await AuthenticateAsync(server);
+            using (http)
+            {
+                http.DefaultRequestHeaders.Add("X-Certapi-Token", csrf);
+
+                // Send succeeds, but MUST NOT overwrite the corrupt workspace file
+                using (var sendResp = await http.PostAsync("/api/send",
+                    new StringContent(JsonSerializer.Serialize(new { method = "GET", url = mock.BaseUrl.TrimEnd('/') + "/ok", noProxy = true }),
+                        Encoding.UTF8, "application/json")))
+                {
+                    Assert.Equal(HttpStatusCode.OK, sendResp.StatusCode);
+                }
+                Assert.Equal(corruptSentinel, File.ReadAllText(wsPath));
+
+                // Clear history fails rather than overwriting the unreadable workspace file
+                using (var delResp = await http.DeleteAsync("/api/workspace/history"))
+                {
+                    Assert.False(delResp.IsSuccessStatusCode);
+                }
+                Assert.Equal(corruptSentinel, File.ReadAllText(wsPath));
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task AppState_RunWithStateLock_throws_on_timeout_and_SaveTo_concurrent_writers_stay_clean()
     {
         string dir = NewTempDir();
         string path = Path.Combine(dir, "concurrent-state.json");
         try
         {
+            // Verify lock timeout throws TimeoutException instead of proceeding unlocked
+            using var held = new ManualResetEventSlim(false);
+            using var release = new ManualResetEventSlim(false);
+            var holder = Task.Run(() =>
+            {
+                using var m = new Mutex(false, AppState.StateLockMutexName(path));
+                m.WaitOne();
+                try
+                {
+                    held.Set();
+                    release.Wait(TimeSpan.FromSeconds(5));
+                }
+                finally { m.ReleaseMutex(); }
+            });
+            Assert.True(held.Wait(TimeSpan.FromSeconds(3)));
+            Assert.Throws<TimeoutException>(() => AppState.RunWithStateLock(path, () => { }, TimeSpan.FromMilliseconds(50)));
+            release.Set();
+            await holder;
+
+            // Verify concurrent saves produce valid JSON with zero leftover .tmp files
             var tasks = Enumerable.Range(0, 8).Select(i => Task.Run(() =>
             {
                 for (int j = 0; j < 5; j++)
@@ -349,6 +505,9 @@ public class MoonshotPhaseEightTests
         var stderr = new StringWriter();
         int badPort = CliApp.Run(new[] { "ui", "--port", "70000" }, stdout, stderr);
         Assert.Equal(ExitCodes.Usage, badPort);
+
+        int emptyWs = CliApp.Run(new[] { "ui", "--workspace", "" }, stdout, stderr);
+        Assert.Equal(ExitCodes.Usage, emptyWs);
 
         int conflict = CliApp.Run(new[] { "ui", "--no-browser", "--webview" }, stdout, stderr);
         Assert.Equal(ExitCodes.Usage, conflict);
