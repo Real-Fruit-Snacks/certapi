@@ -483,6 +483,41 @@ public class HardeningTests
         Assert.Contains("X-Amz-Algorithm=AWS4-HMAC-SHA256", redacted);
     }
 
+    // ---- send --capture: saving the capture does not undo what another process saved meanwhile ----
+
+    [Fact]
+    public async Task Send_capture_keeps_changes_another_process_saved_during_the_request()
+    {
+        var scenario = MockScenario.Parse(System.Text.Json.JsonSerializer.Serialize(new
+        {
+            routes = new object[] { new { match = new { path = "/slow" }, respond = new { status = 200, body = "{\"t\":\"captured-value\"}", delayMs = 1500 } } }
+        }));
+        await using var srv = MockServer.Start(0, MockTlsMode.Http, scenario: scenario);
+        string dir = Path.Combine(Path.GetTempPath(), "certapi-hardening-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        string ws = Path.Combine(dir, "ws.json");
+        try
+        {
+            new AppState().SaveTo(ws);
+            var send = Task.Run(() => ApiTester.Cli.CliApp.Run(
+                new[] { "send", $"{srv.BaseUrl}slow", "--workspace", ws, "--capture", "tok=t" }, new StringWriter(), new StringWriter()));
+
+            await Task.Delay(600);   // the send has loaded the workspace and is waiting on the server
+            var other = AppState.LoadFrom(ws);
+            other.Environments.Add(new ApiEnvironment { Name = "Saved meanwhile" });
+            other.SaveTo(ws);
+
+            Assert.Equal(0, await send);
+            var after = AppState.LoadFrom(ws);
+            Assert.Contains(after.Environments, e => e.Name == "Saved meanwhile");
+            Assert.Contains(after.Environments.SelectMany(e => e.Variables), v => v.Key == "tok" && v.Value == "captured-value");
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
     // ---- Helpers ----
 
     internal static int FreePort()
