@@ -717,7 +717,8 @@ public class HardeningTests
     }
 
     // ---- Built assemblies do not carry the folder they were built in ----
-
+    // Release builds only (CI and the release script build Release); Debug keeps real paths.
+#if !DEBUG
     [Fact]
     public void Built_assemblies_do_not_embed_the_build_folder()
     {
@@ -733,6 +734,7 @@ public class HardeningTests
             Assert.False(bytes.AsSpan().IndexOf(Encoding.Unicode.GetBytes(root)) >= 0, $"{Path.GetFileName(asm.Location)} contains {root} (UTF-16)");
         }
     }
+#endif
 
     // ---- Helpers ----
 
