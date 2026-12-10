@@ -18,7 +18,10 @@ Grab the latest release from the repository's **Releases** page. Each release at
 | `certapi.exe` | The command-line client (self-contained, x64) |
 | `msquic.dll` | The QUIC library HTTP/3 needs. Keep it in the same folder as the `.exe` files; everything else works without it |
 | `common-api-endpoints.txt` | A starter wordlist for [endpoint discovery](14-Endpoint-Discovery.md) |
-| `certapi-source-<tag>.zip` | The full repository source at that tag |
+| `certapi-<version>-win-x64-aot.zip` | The Native AOT `certapi.exe` (about 20 MiB, no `browse`), `msquic.dll` and the `certapi-*.cmd` shims |
+| `certapi-<version>-win-x64-r2r.zip` | The standard `certapi.exe` with `msquic.dll` and the same shims |
+| `certapi-<version>-win-x64-app.zip` | The desktop app's publish folder |
+| `certapi-<version>-src.tar.gz` | The full repository source at that tag |
 | `certapi-<version>-dev-windows-x64.zip` | A dev kit: that source with every package it needs, to build, test and publish with no network ([Developing offline](../CONTRIBUTING.md#developing-offline)) |
 | `SHA256SUMS.txt` | The SHA-256 of each file |
 | `certapi.json` | A [Scoop](https://scoop.sh) manifest: `scoop install https://github.com/Real-Fruit-Snacks/certapi/releases/latest/download/certapi.json` |
@@ -67,7 +70,7 @@ Both check every file against the SHA-256 GitHub publishes for it before anythin
 
 ## Verifying a download
 
-The self-contained `.exe` files are large (about 95 MB for `certapi.exe` and 160 MB for the app) because they bundle the runtime, already compiled for Windows x64 so they start fast — that's
+The self-contained `.exe` files are large (about 50 MB for `certapi.exe` and 170 MB for the app) because they bundle the runtime, already compiled for Windows x64 so they start fast — that's
 expected. To verify a file by hand, compare `Get-FileHash certapi.exe` with its line in the release's
 `SHA256SUMS.txt`. The executables are **not** code-signed unless your build pipeline signs them.
 
