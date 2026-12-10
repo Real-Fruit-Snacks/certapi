@@ -352,14 +352,20 @@ public class HardeningTests
         var reader = Task.Run(async () =>
         {
             byte[] hdr = new byte[9];
-            while (true)
+            try
             {
-                if (!await ReadExactAsync(s, hdr, cts.Token)) return uint.MaxValue;
-                int len = (hdr[0] << 16) | (hdr[1] << 8) | hdr[2];
-                byte[] pay = new byte[len];
-                if (len > 0 && !await ReadExactAsync(s, pay, cts.Token)) return uint.MaxValue;
-                if (hdr[3] == 0x07) return (uint)((pay[4] << 24) | (pay[5] << 16) | (pay[6] << 8) | pay[7]);
+                while (true)
+                {
+                    if (!await ReadExactAsync(s, hdr, cts.Token)) return ConnectionEnded;
+                    int len = (hdr[0] << 16) | (hdr[1] << 8) | hdr[2];
+                    byte[] pay = new byte[len];
+                    if (len > 0 && !await ReadExactAsync(s, pay, cts.Token)) return ConnectionEnded;
+                    if (hdr[3] == 0x07) return (uint)((pay[4] << 24) | (pay[5] << 16) | (pay[6] << 8) | pay[7]);
+                }
             }
+            // The server closing while frames are still arriving resets the connection, and the
+            // reset can discard the GOAWAY before it is read: the connection ended either way.
+            catch (IOException) { return ConnectionEnded; }
         });
         byte[] empty = H2Frame(0x09, 0x00, 1, Array.Empty<byte>());
         try
@@ -369,10 +375,14 @@ public class HardeningTests
         }
         catch (IOException) { }   // the server closed the connection
 
-        Assert.Equal(0x0Bu, await reader);   // GOAWAY ENHANCE_YOUR_CALM
+        // Without the cap the server reads empty frames until the 10 s token cancels the reader.
+        uint result = await reader;
+        Assert.True(result is 0x0Bu or ConnectionEnded, $"expected GOAWAY ENHANCE_YOUR_CALM or a closed connection, got 0x{result:x}");
     }
 
     private const string CrLf = "\r\n";
+
+    private const uint ConnectionEnded = uint.MaxValue;
 
     private static byte[] H2Frame(byte type, byte flags, int streamId, byte[] payload)
     {
@@ -394,6 +404,39 @@ public class HardeningTests
             read += n;
         }
         return true;
+    }
+
+    // ---- HAR import: UTF-16 files (Windows PowerShell 5.1's default) load as they did in v2.0.0 ----
+
+    [Theory]
+    [InlineData("utf-16le")]
+    [InlineData("utf-16be")]
+    [InlineData("utf-8-bom")]
+    [InlineData("utf-8")]
+    public void Har_files_load_in_utf16_and_utf8(string encodingName)
+    {
+        var entry = new HarEntry
+        {
+            StartedDateTime = DateTimeOffset.UtcNow,
+            Request = new HarRequest { Method = "GET", Url = "https://example.test/café" },
+            Response = new HarResponse { Status = 200, StatusText = "OK" }
+        };
+        string json = HarWriter.Write(new[] { entry }, "2.1.2");
+        Encoding encoding = encodingName switch
+        {
+            "utf-16le" => new UnicodeEncoding(bigEndian: false, byteOrderMark: true),
+            "utf-16be" => new UnicodeEncoding(bigEndian: true, byteOrderMark: true),
+            "utf-8-bom" => new UTF8Encoding(encoderShouldEmitUTF8Identifier: true),
+            _ => new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
+        };
+        string path = Path.Combine(Path.GetTempPath(), $"certapi-har-{Guid.NewGuid():N}.har");
+        try
+        {
+            File.WriteAllText(path, json, encoding);
+            var har = HarReader.ParseFile(path);
+            Assert.Equal("https://example.test/café", Assert.Single(har.Log.Entries).Request.Url);
+        }
+        finally { File.Delete(path); }
     }
 
     // ---- Helpers ----

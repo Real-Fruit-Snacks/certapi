@@ -88,6 +88,15 @@ public static class HarReader
         }
         if (count == 3 && prefix[0] == 0xEF && prefix[1] == 0xBB && prefix[2] == 0xBF)
             return stream;
+        // A UTF-16 file with its BOM, as Windows PowerShell 5.1's > and Out-File write by default
+        // (File.ReadAllText, which the HAR callers used before, read these too). Transcoded to
+        // UTF-8 as it streams, still without a whole-file string.
+        if (count >= 2 && ((prefix[0] == 0xFF && prefix[1] == 0xFE) || (prefix[0] == 0xFE && prefix[1] == 0xFF)))
+        {
+            var encoding = prefix[0] == 0xFF ? System.Text.Encoding.Unicode : System.Text.Encoding.BigEndianUnicode;
+            Stream rest = count > 2 ? new PrefixReplayStream(prefix[2..], count - 2, stream) : stream;
+            return System.Text.Encoding.CreateTranscodingStream(rest, encoding, System.Text.Encoding.UTF8, leaveOpen: true);
+        }
         if (stream.CanSeek)
         {
             stream.Seek(-count, SeekOrigin.Current);
