@@ -638,6 +638,51 @@ public class HardeningTests
         Assert.Equal("/items?api_key={{my_key}}&page=1", state.Tabs[0].Path);   // a reference, not the secret
     }
 
+    [Fact]
+    public void Export_strip_covers_request_bodies_and_a_cookie_typed_beside_a_variable()
+    {
+        var state = new AppState();
+        var login = new RequestModel { Method = "POST", BaseUrl = "https://api.internal", Path = "/login", ContentType = "application/json",
+                                       Body = "{\"user\":\"alice\",\"password\":\"BODY_PASS_111\",\"otp\":\"{{otp}}\"}" };
+        login.Headers.Add(new HeaderRow { Name = "Cookie", Value = "sid=MIXED_COOKIE_222; theme={{theme}}" });
+        login.Headers.Add(new HeaderRow { Name = "Authorization", Value = "Bearer {{token}}" });
+        state.Tabs.Add(login);
+        var form = new RequestModel { Method = "POST", BaseUrl = "https://api.internal", Path = "/token",
+                                      ContentType = "application/x-www-form-urlencoded", Body = "grant_type=client_credentials&client_secret=FORM_SECRET_333" };
+        state.Collections.Add(new CollectionNode { Name = "token", Request = form });
+        var history = new HistoryEntry { Method = "POST", BaseUrl = "https://api.internal", Url = "/upload", IsMultipart = true };
+        history.FormParts.Add(new FormPart { Name = "password", Value = "PART_PASS_444" });
+        history.FormParts.Add(new FormPart { Name = "note", Value = "hello" });
+        state.History.Add(history);
+
+        StateSecrets.Strip(state);
+        string json = state.ToJson();
+
+        foreach (var secret in new[] { "BODY_PASS_111", "MIXED_COOKIE_222", "FORM_SECRET_333", "PART_PASS_444" })
+            Assert.DoesNotContain(secret, json);
+        Assert.Contains("alice", state.Tabs[0].Body);
+        Assert.Contains("{{otp}}", state.Tabs[0].Body);
+        Assert.Contains("grant_type=client_credentials", state.Collections[0].Request!.Body);
+        Assert.Equal("Bearer {{token}}", state.Tabs[0].Headers[1].Value);
+        Assert.Equal("hello", state.History[0].FormParts[1].Value);
+    }
+
+    [Fact]
+    public void Markdown_export_redacts_a_folder_name_that_carries_a_query_secret()
+    {
+        var state = new AppState();
+        state.Collections.Add(new CollectionNode
+        {
+            Name = "GET /x?api_key=FOLDER_SECRET_555", IsFolder = true,
+            Children = { new CollectionNode { Name = "child", Request = new RequestModel { Method = "GET", BaseUrl = "https://api.internal", Path = "/x" } } }
+        });
+
+        var files = MarkdownExport.Build(state, new MarkdownExportOptions());
+
+        Assert.DoesNotContain(files, f => f.RelativePath.Contains("FOLDER_SECRET_555") || f.Content.Contains("FOLDER_SECRET_555"));
+        Assert.Contains(files, f => f.RelativePath.Contains("child"));
+    }
+
     [Theory]
     [InlineData("https://app.internal/#/callback?access_token=SPA_SECRET_111&state=1", "https://app.internal/#/callback?access_token=REDACTED&state=1")]
     [InlineData("https://app.internal/#?access_token=SPA_SECRET_222&state=1", "https://app.internal/#?access_token=REDACTED&state=1")]

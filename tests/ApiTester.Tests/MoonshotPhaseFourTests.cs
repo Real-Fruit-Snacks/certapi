@@ -70,12 +70,7 @@ public class MoonshotPhaseFourTests
         using var resp = await http.SendAsync(req);
         Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
 
-        // The proxy records the exchange after it has flushed the response to the client, so the
-        // client can see the response a moment before the capture exists.
-        var captureDeadline = DateTime.UtcNow.AddSeconds(5);
-        while (proxy.GetCapturedExchanges().Count == 0 && DateTime.UtcNow < captureDeadline)
-            await Task.Delay(10);
-        var captured = proxy.GetCapturedExchanges();
+        var captured = await WaitForCaptureAsync(proxy);
         Assert.Single(captured);
         Assert.Equal(1, proxy.InterceptedCount);
         Assert.Equal(clientCert.Thumbprint, captured[0].ClientCertThumbprint);
@@ -210,7 +205,7 @@ public class MoonshotPhaseFourTests
             using var resp = await http.SendAsync(post);
             Assert.Equal(HttpStatusCode.Created, resp.StatusCode);
 
-            var ex = Assert.Single(proxy.GetCapturedExchanges());
+            var ex = Assert.Single(await WaitForCaptureAsync(proxy));
             Assert.Equal(201, ex.StatusCode);
             Assert.Contains("page=2", ex.Url);
             Assert.DoesNotContain("QUERY_SECRET", ex.Url);
@@ -233,6 +228,16 @@ public class MoonshotPhaseFourTests
             httpUp.Stop();
             await upLoop;
         }
+    }
+
+    // The proxy records an exchange after it has flushed the response to the client, so the client
+    // can see the response a moment before the capture exists.
+    private static async Task<IReadOnlyList<MitmExchange>> WaitForCaptureAsync(MitmProxy proxy)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (proxy.GetCapturedExchanges().Count == 0 && DateTime.UtcNow < deadline)
+            await Task.Delay(10);
+        return proxy.GetCapturedExchanges();
     }
 
     [Fact]
