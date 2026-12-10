@@ -11,6 +11,7 @@ All notable changes to this project are documented here. The format follows
 - The test suite no longer leaves a test CA in the user's Intermediate Certification Authorities store on every run. Windows copies the intermediates a TLS server sends into that store; hundreds of them made certificate chain building fail.
 
 ### Changed
+- The Release workflow publishes the same files a release built by hand has: the Native AOT, ReadyToRun and desktop zips beside the two exes, `msquic.dll`, the wordlist, the source as `certapi-<version>-src.tar.gz`, the dev kit, the Scoop manifest and `SHA256SUMS.txt`. It builds them with `scripts/package-release.ps1`. The dev-kit workflow takes `ref` and `upload` inputs when run by hand.
 - The help for `fuzz --raw-engine`, `send --dry-run` and `serve --h2-listener` describes the 2.1.2 limits and masking, and the wiki covers them along with UTF-16 HAR files and deeply nested XML.
 
 ## [2.1.2] - 2026-12-10

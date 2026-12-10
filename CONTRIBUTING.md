@@ -17,7 +17,8 @@ Issues and pull requests are welcome. This is a one-maintainer project, so small
 - Every behaviour lives in `ApiTester.Core` with a test. The app and `certapi` are thin layers over it.
 - Anything that writes an archive, export or log must route credentials through the existing redaction (`SecretHeaders` for headers). A test fails if new code builds a HAR request without passing its URL through `RecordedUrl`; other writers are covered only by their own tests, so add one for a new writer.
 - Add a `CHANGELOG.md` entry under `[Unreleased]` in the house style: what changed, what broke, nothing else.
-- Bump `<Version>` in both `.csproj` files only when cutting a release; the tag is `vX.Y.Z`, the release title is the tag.
+- Bump `<Version>` in the `.csproj` files only when cutting a release; the tag is `vX.Y.Z`, the release title is `certapi vX.Y.Z`.
+- To release: push the annotated tag, then run the **Release** workflow with it (`gh workflow run release.yml -f tag=vX.Y.Z`). It builds the dev kit and checks it offline, runs the suite, builds every file with `scripts/package-release.ps1` (the script a release built by hand uses), adds the source archive and the kit, writes `SHA256SUMS.txt`, and publishes the release with notes taken from this version's `CHANGELOG.md` section.
 
 ## Developing offline
 

@@ -21,7 +21,7 @@ jobs:
       upload: true
 
   release:
-    name: Build & publish portable exe
+    name: Build & publish the release
     needs: dev-kit
     runs-on: windows-latest
 
@@ -85,19 +85,26 @@ jobs:
       - name: Test
         run: dotnet test --configuration Release --filter "Category!=StoreRoundTrip"
 
-      - name: Publish self-contained single-file exe
+      # The same script a release built by hand uses, so the workflow and a manual release publish
+      # the same files: the Native AOT, ReadyToRun and desktop builds (each zipped, and the two exes
+      # standalone), msquic.dll, the wordlist and the Scoop manifest.
+      - name: Build the release files
+        shell: pwsh
+        env:
+          TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         run: |
-          dotnet publish src/ApiTester.App -c Release -r win-x64 --self-contained -o publish
-          dotnet publish src/ApiTester.Cli -c Release -r win-x64 --self-contained -o publish-cli
-          # HTTP/3 needs msquic.dll beside each exe (a single-file publish leaves it out; see
-          # src/MsQuicBesideExe.targets). Both exes are built from one runtime, so one file serves both.
-          if ((Get-FileHash publish/msquic.dll).Hash -ne (Get-FileHash publish-cli/msquic.dll).Hash) { throw 'the app and the command line were published with different msquic.dll files' }
+          ./scripts/package-release.ps1 -Version $env:TAG.TrimStart('v') -OutputDir dist/release
+          if ($LASTEXITCODE -ne 0) { throw "package-release.ps1 exited $LASTEXITCODE" }
+          ./dist/release/certapi-aot-win-x64/certapi.exe --version
+          if ($LASTEXITCODE -ne 0) { throw "the Native AOT certapi.exe did not start" }
+          ./dist/release/certapi.exe --version
+          if ($LASTEXITCODE -ne 0) { throw "certapi.exe did not start" }
 
       - name: Bundle the full repository source
         shell: bash
         env:
           TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
-        run: git archive --format=zip --prefix="certapi-${TAG}/" -o "certapi-source-${TAG}.zip" HEAD
+        run: git archive --format=tar.gz --prefix="certapi-${TAG#v}/" -o "dist/release/certapi-${TAG#v}-src.tar.gz" HEAD
 
       - name: Fetch the dev kit
         uses: actions/download-artifact@v8
@@ -112,55 +119,26 @@ jobs:
         run: |
           KIT="dev-kit/certapi-${TAG#v}-dev-windows-x64.zip"
           if [ ! -f "$KIT" ]; then echo "::error::the dev-kit job left no $KIT"; ls -l dev-kit; exit 1; fi
-          ls -l "$KIT"
+          cp "$KIT" dist/release/
+          ls -l dist/release
 
-      - name: Checksums and a Scoop manifest
+      # Every asset but this list itself, LF line endings, no BOM. certapi update and Scoop look a
+      # file up by its name.
+      - name: Checksums
         shell: bash
         env:
           TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        working-directory: dist/release
         run: |
-          VERSION="${TAG#v}"
-          BASE="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
-          CLI_SHA=$(sha256sum publish-cli/certapi.exe | cut -d' ' -f1)
-          APP_SHA=$(sha256sum publish/ApiTester.App.exe | cut -d' ' -f1)
-          QUIC_SHA=$(sha256sum publish-cli/msquic.dll | cut -d' ' -f1)
-          # Installed with: scoop install https://github.com/<repo>/releases/latest/download/certapi.json
-          cat > certapi.json <<JSON
-          {
-            "version": "${VERSION}",
-            "description": "mTLS API client for the Windows certificate store",
-            "homepage": "https://github.com/${GITHUB_REPOSITORY}",
-            "license": "MIT",
-            "architecture": {
-              "64bit": {
-                "url": ["${BASE}/certapi.exe", "${BASE}/ApiTester.App.exe", "${BASE}/msquic.dll"],
-                "hash": ["${CLI_SHA}", "${APP_SHA}", "${QUIC_SHA}"]
-              }
-            },
-            "bin": "certapi.exe",
-            "shortcuts": [["ApiTester.App.exe", "certapi"]],
-            "checkver": "github",
-            "autoupdate": {
-              "architecture": {
-                "64bit": {
-                  "url": [
-                    "https://github.com/${GITHUB_REPOSITORY}/releases/download/v\$version/certapi.exe",
-                    "https://github.com/${GITHUB_REPOSITORY}/releases/download/v\$version/ApiTester.App.exe",
-                    "https://github.com/${GITHUB_REPOSITORY}/releases/download/v\$version/msquic.dll"
-                  ]
-                }
-              },
-              "hash": { "url": "\$baseurl/SHA256SUMS.txt" }
-            }
-          }
-          JSON
-          python -c "import json; json.load(open('certapi.json'))"
-          # Every asset but this list itself. certapi update and Scoop look up a file by its name.
-          for f in publish-cli/certapi.exe publish/ApiTester.App.exe publish-cli/msquic.dll \
-                   wordlists/common-api-endpoints.txt "certapi-source-${TAG}.zip" \
-                   "dev-kit/certapi-${VERSION}-dev-windows-x64.zip" certapi.json; do
-            echo "$(sha256sum "$f" | cut -d' ' -f1)  $(basename "$f")"
+          V="${TAG#v}"
+          for f in ApiTester.App.exe certapi.exe certapi.json "certapi-$V-dev-windows-x64.zip" "certapi-$V-src.tar.gz" \
+                   "certapi-$V-win-x64-aot.zip" "certapi-$V-win-x64-app.zip" "certapi-$V-win-x64-r2r.zip" \
+                   common-api-endpoints.txt msquic.dll; do
+            [ -f "$f" ] || { echo "::error::missing release file $f"; exit 1; }
+            echo "$(sha256sum "$f" | cut -d' ' -f1)  $f"
           done > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          python -c "import json; json.load(open('certapi.json'))"
           cat SHA256SUMS.txt certapi.json
 
       - name: Compose release notes from CHANGELOG
@@ -188,10 +166,11 @@ jobs:
             printf '| You want | Download |\n|---|---|\n'
             printf '| The desktop app | [`ApiTester.App.exe`](%s/ApiTester.App.exe) |\n' "$DL"
             printf '| The command line | [`certapi.exe`](%s/certapi.exe) |\n' "$DL"
-            printf '| HTTP/3 (`--http3`) with either | [`msquic.dll`](%s/msquic.dll), saved in the same folder |\n\n' "$DL"
-            printf 'Both are self-contained: nothing else to install, no .NET needed. Keep them in one folder and the app'\''s update prompt, or `certapi update`, keeps them current.\n\n'
+            printf '| The command line, smallest and fastest (no `browse`) | [`certapi-%s-win-x64-aot.zip`](%s/certapi-%s-win-x64-aot.zip) |\n' "$VERSION" "$DL" "$VERSION"
+            printf '| HTTP/3 (`--http3`) with either exe | [`msquic.dll`](%s/msquic.dll), saved in the same folder |\n\n' "$DL"
+            printf 'All of them are self-contained: nothing else to install, no .NET needed. Keep the exes in one folder and the app'\''s update prompt, or `certapi update`, keeps them current.\n\n'
             printf 'With [Scoop](https://scoop.sh): `scoop install %s/certapi.json`\n\n' "$DL"
-            printf 'Every file'\''s SHA-256 is in [`SHA256SUMS.txt`](%s/SHA256SUMS.txt). The rest are for building from source (the source at this tag, and a dev kit that builds and tests with no network) and a copy of the fuzz wordlist built into `certapi.exe`.\n\n' "$DL"
+            printf 'Every file'\''s SHA-256 is in [`SHA256SUMS.txt`](%s/SHA256SUMS.txt). The rest are zipped builds, the source at this tag, a dev kit that builds and tests with no network, and a copy of the fuzz wordlist built into `certapi.exe`.\n\n' "$DL"
             printf '## What'\''s new\n\n'
             cat notes-body.md
           } > notes-full.md
@@ -204,14 +183,19 @@ jobs:
           TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         shell: bash
         run: |
+          V="${TAG#v}"
+          R=dist/release
           gh release create "$TAG" \
-            "publish/ApiTester.App.exe#certapi desktop app (Windows x64, self-contained)" \
-            "publish-cli/certapi.exe#certapi command line (Windows x64, self-contained)" \
-            "publish-cli/msquic.dll#HTTP/3 (QUIC) library: keep it beside certapi.exe and ApiTester.App.exe" \
-            "wordlists/common-api-endpoints.txt#Starter wordlist for certapi fuzz" \
-            "certapi-source-${TAG}.zip#Source at this tag" \
-            "dev-kit/certapi-${TAG#v}-dev-windows-x64.zip#Dev kit: the source and every package it needs, to build and test with no network (Windows x64)" \
-            "SHA256SUMS.txt#SHA-256 of each file (certapi update checks against these)" \
-            "certapi.json#Scoop manifest" \
-            --title "$TAG" \
+            "$R/ApiTester.App.exe#certapi desktop app (Windows x64, self-contained)" \
+            "$R/certapi.exe#certapi command line (Windows x64, self-contained, ReadyToRun)" \
+            "$R/msquic.dll#HTTP/3 (QUIC) library: keep it beside certapi.exe and ApiTester.App.exe" \
+            "$R/common-api-endpoints.txt#Starter wordlist for certapi fuzz" \
+            "$R/certapi-$V-win-x64-aot.zip#Native AOT command line, msquic.dll and the certapi-*.cmd shims" \
+            "$R/certapi-$V-win-x64-r2r.zip#ReadyToRun command line, msquic.dll and the certapi-*.cmd shims" \
+            "$R/certapi-$V-win-x64-app.zip#Desktop app folder" \
+            "$R/certapi-$V-src.tar.gz#Source at this tag" \
+            "$R/certapi-$V-dev-windows-x64.zip#Dev kit: the source and every package it needs, to build and test with no network (Windows x64)" \
+            "$R/certapi.json#Scoop manifest" \
+            "$R/SHA256SUMS.txt#SHA-256 of each file (certapi update checks against these)" \
+            --title "certapi $TAG" \
             --notes-file notes-body.md
