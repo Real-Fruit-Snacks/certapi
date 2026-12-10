@@ -157,7 +157,7 @@ public static class CliApp
           ws <url>          Open a WebSocket, send messages, print what arrives
           signalr <hub>     Connect to a SignalR hub: invoke methods, print events
           mqtt <broker>     Subscribe and publish over MQTT (mqtts:// or wss://)
-          browse <url>      Render a page in WebView2 with the certificate: screenshot, PDF, DOM
+          browse <url>      Render a page in WebView2 with the certificate (not in the AOT build)
           crawl <url>       Crawl a site with the certificate: broken links, or a mirror
           tls <host>        Inspect any TLS service: chain, protocol, the CAs it asks a cert from
           cors <url>        Would a browser on --origin allow this request? Preflight and all
