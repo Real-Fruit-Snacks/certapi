@@ -15,10 +15,14 @@ public static class CertsCommand
                certapi certs --inspect-file <path> [--cert-password <pw>] [--key-file <path>]
                              [--check-revocation] [--json]
                certapi certs --providers [--pkcs11-module <path>] [--json]
+               certapi certs --health [--target <url|@file>]... [--store CurrentUser|LocalMachine]
+                             [--warn-days <n>] [--fail-days <n>] [--concurrency <n>]
+                             [--check-revocation] [--ca-file <pem>] [--insecure]
+                             [--workspace <file>] [--json | --prometheus] [--html-report <file>]
 
         Lists client certificates from the Windows store (subject, thumbprint, expiry,
-        client-auth EKU), or inspects one certificate in detail (SANs, EKUs, key algorithm/size,
-        CNG provider / hardware backing, and chain status) without needing openssl.
+        client-auth EKU), inspects one certificate in detail without needing openssl, or runs
+        the Fleet Certificate Health Radar (--health) across your store and remote TLS endpoints.
 
           --filter <text>            Substring-match subject, issuer, or thumbprint
           --store <location>         CurrentUser (default); LocalMachine searches both stores
@@ -30,9 +34,19 @@ public static class CertsCommand
           --inspect-file <path>      Show full X.509 details for a .pfx/.p12/.pem/.crt/.cer file
           --cert-password <pw>       Password for an encrypted .pfx/.p12 file with --inspect-file
           --key-file <path>          Separate private key file for a PEM file with --inspect-file
-          --check-revocation         Check online OCSP/CRL revocation when inspecting a certificate
+          --check-revocation         Check online OCSP/CRL revocation when inspecting or auditing health
           --providers                List available OS and hardware PKI providers (Windows Store, PKCS#11, Keychain, TPM 2.0)
           --pkcs11-module <path>     Probe an explicit local PKCS#11 module path with --providers
+          --health                   Run the Fleet Certificate Health Radar on store certs and any --target URLs
+          --target <url|@file>       Remote TLS endpoint URL or @file list for --health (repeatable)
+          --warn-days <n>            Warn threshold in days for --health (default: 30)
+          --fail-days <n>            Fail threshold in days for --health (default: 14; exits 1 on violation)
+          --concurrency <n>          Max parallel endpoint probes for --health (default: 8)
+          --ca-file <pem>            Extra trusted root CA PEM/DER file for --health (repeatable)
+          --insecure                 Ignore server trust chain errors for --health endpoint probes
+          --workspace <file>         Workspace file supplying pinned TrustedServerCerts for --health
+          --prometheus               Emit Prometheus exposition metrics for --health
+          --html-report <file>       Write a self-contained Cyclorama Dawn HTML5 health report for --health
           --json                     Emit JSON instead of text
 
         Global: --debug (verbose diagnostics) and --log-file <path> work here too.
@@ -62,10 +76,106 @@ public static class CertsCommand
         bool checkRevocation = args.Flag("--check-revocation");
         bool showProviders = args.Flag("--providers");
         string? pkcs11Module = args.Value("--pkcs11-module");
+        bool health = args.Flag("--health");
+        var targetSpecs = args.Values("--target");
+        string? warnDaysRaw = args.Value("--warn-days");
+        string? failDaysRaw = args.Value("--fail-days");
+        string? concurrencyRaw = args.Value("--concurrency");
+        var caFiles = args.Values("--ca-file");
+        bool insecure = args.Switch("--insecure", services.Profile?.Insecure);
+        string? workspace = args.Value("--workspace") ?? services.Profile?.Workspace;
+        bool prometheus = args.Flag("--prometheus");
+        string? htmlReport = args.Value("--html-report");
         if (args.Positionals().Count > 0) throw new CliUsageException(Help);
+
+        bool anyHealthOnly = targetSpecs.Count > 0 || warnDaysRaw is not null || failDaysRaw is not null ||
+            concurrencyRaw is not null || caFiles.Count > 0 || prometheus || htmlReport is not null;
+        if (anyHealthOnly && !health)
+            throw new CliUsageException("--target, --warn-days, --fail-days, --concurrency, --ca-file, --prometheus, and --html-report on 'certs' require --health.");
 
         if (pkcs11Module is not null && !showProviders)
             throw new CliUsageException("--pkcs11-module on 'certs' requires --providers.");
+
+        if (health)
+        {
+            if (showProviders || inspectQuery is not null || inspectFile is not null)
+                throw new CliUsageException("--health cannot be combined with --providers, --inspect, or --inspect-file.");
+            if (json && prometheus)
+                throw new CliUsageException("--json and --prometheus are mutually exclusive.");
+
+            int warnDays = 30;
+            if (warnDaysRaw is not null && (!int.TryParse(warnDaysRaw, out warnDays) || warnDays < 0))
+                throw new CliUsageException($"--warn-days expects a non-negative integer, got '{warnDaysRaw}'.");
+            int failDays = 14;
+            if (failDaysRaw is not null && (!int.TryParse(failDaysRaw, out failDays) || failDays < 0))
+                throw new CliUsageException($"--fail-days expects a non-negative integer, got '{failDaysRaw}'.");
+            int concurrency = 8;
+            if (concurrencyRaw is not null && (!int.TryParse(concurrencyRaw, out concurrency) || concurrency < 1 || concurrency > 64))
+                throw new CliUsageException($"--concurrency expects an integer between 1 and 64, got '{concurrencyRaw}'.");
+
+            bool healthMachine = store.Equals("LocalMachine", StringComparison.OrdinalIgnoreCase);
+            if (!healthMachine && !store.Equals("CurrentUser", StringComparison.OrdinalIgnoreCase))
+                throw new CliUsageException("--store must be CurrentUser or LocalMachine.");
+
+            var targets = new List<string>();
+            foreach (string spec in targetSpecs)
+            {
+                if (spec.StartsWith('@'))
+                {
+                    string filePath = spec[1..];
+                    if (!File.Exists(filePath))
+                        throw new CliDataException($"--target file not found: {filePath}");
+                    foreach (string line in File.ReadAllLines(filePath))
+                    {
+                        string t = line.Trim();
+                        if (t.Length > 0 && !t.StartsWith('#'))
+                            targets.Add(t);
+                    }
+                }
+                else
+                {
+                    targets.Add(spec);
+                }
+            }
+
+            var effectiveCaFiles = caFiles.Count > 0 ? caFiles : (services.Profile?.CaFiles ?? Array.Empty<string>());
+            ExtraRootSet? extraRoots = null;
+            if (effectiveCaFiles.Count > 0)
+            {
+                try { extraRoots = ExtraRootSet.Load(effectiveCaFiles); }
+                catch (CertificateFileException ex) { throw new CliDataException(ex.Message); }
+            }
+
+            var state = CliWorkspace.Load(workspace, services.LiveStatePath, stderr);
+            var trustPredicates = state.TrustedServerCerts.Count > 0 ? new TrustPredicates(state) : null;
+            var transport = new TransportOptions
+            {
+                IgnoreServerCertificateErrors = insecure,
+                ExtraRoots = extraRoots
+            };
+
+            var storeCerts = services.ListCertificates(healthMachine);
+            try
+            {
+                var report = CertHealthRadar.RunAsync(
+                    storeCerts, targets, transport, trustPredicates, clientCertificate: null,
+                    checkRevocation, warnDays, failDays, concurrency, ct: services.Cancel)
+                    .GetAwaiter().GetResult();
+
+                if (json) stdout.WriteLine(CertHealthRadar.SerializeJson(report));
+                else if (prometheus) stdout.Write(CertHealthRadar.FormatPrometheus(report));
+                else stdout.WriteLine(CertHealthRadar.FormatText(report));
+
+                if (!string.IsNullOrWhiteSpace(htmlReport))
+                    HtmlReportOutput.Write(htmlReport, CertHealthRadar.RenderHtml(report, CliApp.ProductVersion), stderr);
+
+                return report.AllHealthy ? ExitCodes.Ok : ExitCodes.Failure;
+            }
+            finally
+            {
+                foreach (var c in storeCerts) c.Certificate?.Dispose();
+            }
+        }
 
         if (showProviders)
         {
