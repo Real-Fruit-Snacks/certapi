@@ -50,6 +50,7 @@ public static class BenchCommand
           --max-error-rate <v>    Fail (exit 1) if failed/sent exceeds this rate (e.g. 0.01 or 1%)
           --histogram             Print an ASCII latency distribution histogram
           --csv <file>            Write every measured request sample to a CSV file
+          --html-report <file>    Write a self-contained offline Cyclorama Dawn HTML5 latency report
 
         Request:
           -X, --method <m>        HTTP method (default GET, or POST with -d)
@@ -158,6 +159,7 @@ public static class BenchCommand
         string? maxErrorRateRaw = args.Value("--max-error-rate");
         bool histogram = args.Flag("--histogram");
         string? csvFile = args.Value("--csv");
+        string? htmlReport = args.Value("--html-report");
         bool rawEngine = args.Flag("--raw-engine");
         bool json = args.Flag("--json");
         bool benchRetries = args.Flag("--bench-retries");
@@ -501,6 +503,9 @@ public static class BenchCommand
             File.WriteAllText(csvFile, sb.ToString(), new UTF8Encoding(false));
             stderr.WriteLine($"wrote {csvSamples.Count} sample(s) to {csvFile}");
         }
+
+        if (!string.IsNullOrWhiteSpace(htmlReport))
+            HtmlReportOutput.Write(htmlReport, HtmlReportBuilder.RenderBench(result, request.Method.Method, request.Url, savedPath, DateTimeOffset.UtcNow, CliApp.ProductVersion), stderr);
 
         bool thresholdFailed = false;
         if (thresholds.Count > 0)

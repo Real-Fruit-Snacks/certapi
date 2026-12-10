@@ -66,6 +66,8 @@ public static class RunCommand
                                   history a trend needs is never overwritten
           --md-include-secrets    Keep credential-looking query values in the report (redacted by
                                   default, because a vault syncs)
+          --html-report <file>    Write a self-contained offline Cyclorama Dawn HTML5 report with
+                                  pass/fail cards, searchable rows, and redacted URLs/assertions
           --fail-fast             Stop the run on the first failing request (remaining requests marked SKIP)
           --parallel <n>          Run independent requests concurrently with up to <n> workers (not with --chain/--cookies)
           --filter <glob>         Keep only saved requests whose path matches this glob (* and ?, case-insensitive)
@@ -177,6 +179,7 @@ public static class RunCommand
         string? mdFile = args.Value("--md");
         string? mdVault = args.Value("--md-vault");
         string? junitFile = args.Value("--junit");
+        string? htmlReport = args.Value("--html-report");
         bool failFast = args.Flag("--fail-fast");
         string? parallelRaw = args.Value("--parallel");
         string? filterGlob = args.Value("--filter");
@@ -296,7 +299,7 @@ public static class RunCommand
                 CompareHeaderValues = true
             };
             return RunHar(diffHar, cert, state, transportOverrides, showRedirects, json, stdout, stderr, services,
-                          predicates, diffOptions);
+                          predicates, diffOptions, htmlReport);
         }
 
         // A <file.har> positional (versus a live collection/folder name) replays its entries as an
@@ -304,7 +307,8 @@ public static class RunCommand
         // saved-collection path below.
         if (positionals.Count == 1 && positionals[0].EndsWith(".har", StringComparison.OrdinalIgnoreCase) &&
             File.Exists(positionals[0]))
-            return RunHar(positionals[0], cert, state, transportOverrides, showRedirects, json, stdout, stderr, services, predicates);
+            return RunHar(positionals[0], cert, state, transportOverrides, showRedirects, json, stdout, stderr, services, predicates,
+                          htmlReport: htmlReport);
 
         // A chain resolves every step up front — a chain naming a request that no longer exists must
         // fail before it makes a network call, not half-way through with a login already sent.
@@ -659,6 +663,8 @@ public static class RunCommand
                 stderr.WriteLine($"warning: could not write --junit {junitFile}: {ex.Message}");
             }
         }
+        if (!string.IsNullOrWhiteSpace(htmlReport))
+            HtmlReportOutput.Write(htmlReport, HtmlReportBuilder.RenderRun(BuildReport(outcomes, skippedSteps, chainName, clock.Elapsed), DateTimeOffset.UtcNow, CliApp.ProductVersion), stderr);
 
         return failed == 0 ? ExitCodes.Ok : ExitCodes.Failure;
     }
@@ -781,7 +787,7 @@ public static class RunCommand
         string path, System.Security.Cryptography.X509Certificates.X509Certificate2? cert, AppState state,
         TransportOverrides transportOverrides, bool showRedirects, bool json,
         TextWriter stdout, TextWriter stderr, CliServices services, TrustPredicates predicates,
-        DiffOptions? diffOptions = null)
+        DiffOptions? diffOptions = null, string? htmlReport = null)
     {
         Har har;
         try { har = HarReader.ParseFile(path); }
@@ -932,6 +938,18 @@ public static class RunCommand
                     $"{verdict}  {status,4}  {r.Elapsed.TotalMilliseconds,6:F0} ms  {OutputText.Size(r.Body.LongLength),9}  {label}{detail}");
             }
             stdout.WriteLine($"----\n{results.Count} request{(results.Count == 1 ? "" : "s")} · {passed} passed · {failed} failed · {clock.Elapsed.TotalSeconds:F1} s");
+        }
+
+        if (!string.IsNullOrWhiteSpace(htmlReport))
+        {
+            var harRows = results.Select(r => new RunReportRow(
+                r.Label, r.Method, r.Url, r.Response.StatusCode, r.Response.Elapsed,
+                r.Response.Body.LongLength, EntryPassed(r),
+                Array.Empty<AssertionResult>(),
+                r.Response.Error?.Message ?? (r.Diff is { Identical: false } ? DiffText.Format(r.Diff) : null),
+                Array.Empty<(string Variable, bool Ok, string? Error)>())).ToList();
+            var harRunReport = new RunReport(Path.GetFileName(path), harRows, Array.Empty<string>(), clock.Elapsed);
+            HtmlReportOutput.Write(htmlReport, HtmlReportBuilder.RenderRun(harRunReport, DateTimeOffset.UtcNow, CliApp.ProductVersion), stderr);
         }
 
         return failed == 0 ? ExitCodes.Ok : ExitCodes.Failure;
