@@ -1168,6 +1168,29 @@ catalogue should record.
 
 ---
 
+## workspace
+
+```
+certapi workspace init <dir> [--force] [--json]
+certapi workspace export-dir <dir> [--workspace <file|dir>] [--strip-secrets] [--json]
+certapi workspace import-dir <dir> [--workspace <file|dir>] [--replace] [--json]
+certapi workspace status <dir> [--json]
+```
+
+Manage Git-native plain-text folder workspaces (`certapi-workspace.json`, `collections/**/*.http`, `chains/*.chain.json`, `environments/*.env`, and gitignored DPAPI-encrypted `.env.local`). Tracked files never contain plaintext secrets, `KnownGood` response snapshots, or captured session tokens/cookies, and any command taking `--workspace <path>` accepts either a `.json` file or an initialized folder workspace transparently.
+
+| Option | Applies to | Default | What it does |
+|---|---|---|---|
+| `--workspace <path>` | `export-dir`, `import-dir` | live state | Source workspace for `export-dir` or target workspace for `import-dir` |
+| `--strip-secrets` | `export-dir` | off | Omit `.env.local` and write only redacted/placeholder tracked files (required when per-user encryption is unavailable and secrets exist) |
+| `--replace` | `import-dir` | off | Replace target collections, chains, and environments instead of merging |
+| `--force` | `init` | off | Overwrite an existing `certapi-workspace.json` during `init` |
+| `--json` | all | off | Print machine-readable JSON output |
+
+In `--safe-mode`, read-only `status` is permitted while `init`, `export-dir`, and `import-dir` are refused (exit `2`).
+
+---
+
 ## trust
 
 ```

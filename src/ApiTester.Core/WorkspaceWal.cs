@@ -54,11 +54,20 @@ public sealed class WorkspaceWal
 
     public WorkspaceWal(string workspacePath)
     {
-        string basePath = workspacePath.EndsWith(".json", StringComparison.OrdinalIgnoreCase)
-            ? workspacePath[..^5]
-            : workspacePath;
-        WalPath = basePath + ".history.wal";
-        IndexPath = basePath + ".history.idx";
+        if (WorkspaceStore.IsFolder(workspacePath))
+        {
+            string dir = Path.GetFullPath(workspacePath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            WalPath = Path.Combine(dir, ".certapi.history.wal");
+            IndexPath = Path.Combine(dir, ".certapi.history.idx");
+        }
+        else
+        {
+            string basePath = workspacePath.EndsWith(".json", StringComparison.OrdinalIgnoreCase)
+                ? workspacePath[..^5]
+                : workspacePath;
+            WalPath = basePath + ".history.wal";
+            IndexPath = basePath + ".history.idx";
+        }
         _pathState = PathLocks.GetOrAdd(Path.GetFullPath(WalPath), _ => new WalPathState());
     }
 

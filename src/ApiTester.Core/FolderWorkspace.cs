@@ -1,0 +1,2094 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace ApiTester.Core;
+
+[JsonSourceGenerationOptions(
+    PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
+    DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+    WriteIndented = true)]
+[JsonSerializable(typeof(FolderWorkspaceManifest))]
+[JsonSerializable(typeof(FolderWorkspaceLocalSecrets))]
+[JsonSerializable(typeof(FolderChainFile))]
+internal sealed partial class FolderWorkspaceIndentedJson : JsonSerializerContext { }
+
+[JsonSourceGenerationOptions(
+    PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
+    DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+    WriteIndented = false)]
+[JsonSerializable(typeof(FolderTransportDto))]
+[JsonSerializable(typeof(FolderCaptureDto))]
+[JsonSerializable(typeof(FolderAssertionDto))]
+[JsonSerializable(typeof(FolderFormPartDto))]
+[JsonSerializable(typeof(FolderHeaderDto))]
+[JsonSerializable(typeof(FolderParamDto))]
+[JsonSerializable(typeof(List<SessionToken>))]
+[JsonSerializable(typeof(List<SessionCookie>))]
+internal sealed partial class FolderWorkspaceCompactJson : JsonSerializerContext { }
+
+internal sealed class FolderWorkspaceManifest
+{
+    public int SchemaVersion { get; set; } = 1;
+    public string? ActiveEnvironmentId { get; set; }
+    public string? LastCertThumbprint { get; set; }
+    public bool IgnoreServerCertErrors { get; set; }
+    public int TimeoutSeconds { get; set; } = 100;
+    public string? LastBaseUrl { get; set; }
+    public List<string> SavedBaseUrls { get; set; } = new();
+    public List<TrustedServerCert> TrustedServerCerts { get; set; } = new();
+    public bool AutoTokens { get; set; } = true;
+    public bool AutoCookies { get; set; } = true;
+    public string Theme { get; set; } = "Dark";
+    public List<FolderMetaEntry> Folders { get; set; } = new();
+}
+
+internal sealed class FolderMetaEntry
+{
+    public string Path { get; set; } = "";
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public int Order { get; set; }
+    public string? DefaultBaseUrl { get; set; }
+    public string? DefaultCertThumbprint { get; set; }
+}
+
+internal sealed class FolderChainFile
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string? EnvironmentName { get; set; }
+    public int Order { get; set; }
+    public List<ChainStep> Steps { get; set; } = new();
+}
+
+internal sealed class FolderWorkspaceLocalSecrets
+{
+    public int SchemaVersion { get; set; } = 1;
+    public Dictionary<string, string> Secrets { get; set; } = new(StringComparer.Ordinal);
+}
+
+internal sealed class FolderTransportDto
+{
+    public ProxyMode Proxy { get; set; } = ProxyMode.System;
+    public string? ProxyUrl { get; set; }
+    public string? ProxyUser { get; set; }
+    public bool FollowRedirects { get; set; } = true;
+    public int MaxRedirects { get; set; } = 20;
+    public bool Decompress { get; set; } = true;
+    public HttpVersionMode Version { get; set; } = HttpVersionMode.Auto;
+    public int Retries { get; set; }
+    public string RetryOn { get; set; } = "429,502,503,504";
+    public int RetryDelayMs { get; set; } = 500;
+    public bool RetryOnTransportError { get; set; } = true;
+    public bool HonorRetryAfter { get; set; } = true;
+    public bool RetryUnsafeMethods { get; set; }
+    public string? NoProxy { get; set; }
+    public RevocationMode Revocation { get; set; } = RevocationMode.None;
+    public bool RevocationStrict { get; set; }
+}
+
+internal sealed class FolderCaptureDto
+{
+    public bool Enabled { get; set; } = true;
+    public string Variable { get; set; } = "";
+    public CaptureSource Source { get; set; } = CaptureSource.Body;
+    public string Path { get; set; } = "";
+}
+
+internal sealed class FolderAssertionDto
+{
+    public bool Enabled { get; set; } = true;
+    public AssertTarget Target { get; set; } = AssertTarget.Status;
+    public string Path { get; set; } = "";
+    public AssertOp Op { get; set; } = AssertOp.Equals;
+    public string Value { get; set; } = "";
+}
+
+internal sealed class FolderFormPartDto
+{
+    public bool Enabled { get; set; } = true;
+    public string Name { get; set; } = "";
+    public bool IsFile { get; set; }
+    public string Value { get; set; } = "";
+}
+
+internal sealed class FolderHeaderDto
+{
+    public bool Enabled { get; set; } = true;
+    public string Name { get; set; } = "";
+    public string Value { get; set; } = "";
+}
+
+internal sealed class FolderParamDto
+{
+    public bool Enabled { get; set; } = true;
+    public string Key { get; set; } = "";
+    public string Value { get; set; } = "";
+}
+
+/// <summary>Summary produced by <see cref="FolderWorkspace.InspectStatus"/>.</summary>
+public sealed class FolderWorkspaceStatus
+{
+    public string DirectoryPath { get; init; } = "";
+    public bool HasManifest { get; init; }
+    public int SchemaVersion { get; init; }
+    public int FolderCount { get; init; }
+    public int RequestCount { get; init; }
+    public int ChainCount { get; init; }
+    public int EnvironmentCount { get; init; }
+    public int TrustedServerCertCount { get; init; }
+    public bool HasLocalSecretsFile { get; init; }
+    public int LocalSecretEntryCount { get; init; }
+    public bool LocalSecretsReadable { get; init; }
+    public bool GitIgnoreProtectsSecrets { get; init; }
+    public bool GitIgnoreProtectsHistory { get; init; }
+    public List<string> Warnings { get; init; } = new();
+}
+
+/// <summary>Deterministic bidirectional serializer between <see cref="AppState"/> and a Git-native
+/// plain-text folder workspace (<c>certapi-workspace.json</c>, <c>collections/**/*.http</c>,
+/// <c>chains/*.chain.json</c>, <c>environments/*.env</c>, and gitignored DPAPI-encrypted
+/// <c>.env.local</c>). Tracked files never contain plaintext secrets, response baselines
+/// (<c>KnownGood</c>), or captured session tokens/cookies.</summary>
+public static class FolderWorkspace
+{
+    public const string ManifestFileName = "certapi-workspace.json";
+    public const string LocalSecretsFileName = ".env.local";
+    public const string CollectionsDirName = "collections";
+    public const string ChainsDirName = "chains";
+    public const string EnvironmentsDirName = "environments";
+    public const string SecretPlaceholder = "{{secret}}";
+
+    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+
+    private static readonly HashSet<string> WindowsReservedNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
+    };
+
+    private static readonly string[] RequiredGitIgnoreEntries =
+    {
+        ".env.local",
+        ".certapi.history.*"
+    };
+
+    /// <summary>Initialize an empty Git-native folder workspace on disk.</summary>
+    public static void Init(string directoryPath, bool force = false)
+    {
+        string root = ValidateRootPath(directoryPath);
+        if (Directory.Exists(root))
+            AssertPathNotReparsePoint(root);
+
+        string manifestPath = EnsureWithinRoot(root, Path.Combine(root, ManifestFileName));
+        if (!force && File.Exists(manifestPath))
+            throw new InvalidOperationException($"Folder workspace already initialized at '{root}'.");
+
+        Save(new AppState(), root, SecretProtection.Default, stripSecrets: true);
+    }
+
+    /// <summary>Serialize <paramref name="state"/> deterministically into <paramref name="directoryPath"/>.
+    /// Fails closed when secrets are present, <paramref name="stripSecrets"/> is false, and
+    /// <paramref name="protector"/> is unavailable — never writes plaintext secrets to disk.</summary>
+    public static StateSaveResult Save(
+        AppState state,
+        string directoryPath,
+        ISecretProtector? protector = null,
+        bool stripSecrets = false)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        protector ??= SecretProtection.Default;
+
+        string root = ValidateRootPath(directoryPath);
+        return WorkspaceStore.RunWithLock(root, () => SaveLocked(state, root, protector, stripSecrets));
+    }
+
+    private static StateSaveResult SaveLocked(
+        AppState state,
+        string root,
+        ISecretProtector protector,
+        bool stripSecrets)
+    {
+        if (Directory.Exists(root))
+            AssertNoReparsePointsUnder(root);
+        else
+            Directory.CreateDirectory(root);
+
+        var localSecrets = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        var foldersMeta = new List<FolderMetaEntry>();
+        var expectedCollectionFiles = new HashSet<string>(PathComparer);
+        var expectedChainFiles = new HashSet<string>(PathComparer);
+        var expectedEnvFiles = new HashSet<string>(PathComparer);
+
+        string collectionsRoot = EnsureWithinRoot(root, Path.Combine(root, CollectionsDirName));
+        string chainsRoot = EnsureWithinRoot(root, Path.Combine(root, ChainsDirName));
+        string envsRoot = EnsureWithinRoot(root, Path.Combine(root, EnvironmentsDirName));
+
+        Directory.CreateDirectory(collectionsRoot);
+        Directory.CreateDirectory(chainsRoot);
+        Directory.CreateDirectory(envsRoot);
+
+        // 1. Collect all file payloads into memory first so a fail-closed secret check aborts
+        //    before mutating any file on disk.
+        var pendingWrites = new List<(string FullPath, string Content)>();
+
+        PlanCollectionLevel(
+            state.Collections,
+            root,
+            collectionsRoot,
+            relativePrefix: "",
+            foldersMeta,
+            localSecrets,
+            expectedCollectionFiles,
+            pendingWrites);
+
+        PlanChains(
+            state.Chains,
+            root,
+            chainsRoot,
+            expectedChainFiles,
+            pendingWrites);
+
+        PlanEnvironments(
+            state.Environments,
+            root,
+            envsRoot,
+            localSecrets,
+            expectedEnvFiles,
+            pendingWrites);
+
+        // Ephemeral session tokens and cookies NEVER enter tracked files. When not stripping
+        // secrets, keep them encrypted inside gitignored .env.local so `send` / `token --save`
+        // work transparently on folder workspaces.
+        if (state.SessionTokens.Count > 0)
+        {
+            string tokensJson = JsonSerializer.Serialize(
+                state.SessionTokens, FolderWorkspaceCompactJson.Default.ListSessionToken);
+            localSecrets["session/tokens"] = tokensJson;
+        }
+        if (state.SessionCookies.Count > 0)
+        {
+            string cookiesJson = JsonSerializer.Serialize(
+                state.SessionCookies, FolderWorkspaceCompactJson.Default.ListSessionCookie);
+            localSecrets["session/cookies"] = cookiesJson;
+        }
+
+        // Fail closed BEFORE writing any tracked or local file if secrets exist and encryption is unavailable.
+        FolderWorkspaceLocalSecrets? encryptedLocal = null;
+        if (!stripSecrets && localSecrets.Count > 0)
+        {
+            if (!protector.IsAvailable)
+                throw new InvalidOperationException(
+                    "Per-user encryption is unavailable on this system and the workspace contains secrets; " +
+                    "refusing to write plaintext secrets into a Git workspace. Pass --strip-secrets to export without local secrets.");
+
+            encryptedLocal = new FolderWorkspaceLocalSecrets();
+            foreach (var (key, plain) in localSecrets)
+            {
+                string? cipher = protector.Protect(plain);
+                if (cipher is null)
+                    throw new InvalidOperationException(
+                        $"Per-user encryption failed for secret '{key}'; refusing to write plaintext secrets.");
+                encryptedLocal.Secrets[key] = cipher;
+            }
+        }
+
+        // 2. Build manifest (zero secrets: redact any URL credentials in SavedBaseUrls/LastBaseUrl).
+        var manifest = new FolderWorkspaceManifest
+        {
+            SchemaVersion = 1,
+            ActiveEnvironmentId = state.ActiveEnvironmentId,
+            LastCertThumbprint = state.LastCertThumbprint,
+            IgnoreServerCertErrors = state.IgnoreServerCertErrors,
+            TimeoutSeconds = state.TimeoutSeconds,
+            LastBaseUrl = string.IsNullOrEmpty(state.LastBaseUrl) ? null : MarkdownSecrets.RedactUrl(state.LastBaseUrl),
+            SavedBaseUrls = state.SavedBaseUrls.Select(u => MarkdownSecrets.RedactUrl(u)).ToList(),
+            TrustedServerCerts = state.TrustedServerCerts.Select(t => new TrustedServerCert
+            {
+                Host = t.Host,
+                Thumbprint = t.Thumbprint,
+                Subject = t.Subject,
+                AddedUtc = t.AddedUtc,
+                Kind = t.Kind
+            }).ToList(),
+            AutoTokens = state.AutoTokens,
+            AutoCookies = state.AutoCookies,
+            Theme = state.Theme,
+            Folders = foldersMeta
+        };
+
+        string manifestPath = EnsureWithinRoot(root, Path.Combine(root, ManifestFileName));
+        string manifestJson = JsonSerializer.Serialize(manifest, FolderWorkspaceIndentedJson.Default.FolderWorkspaceManifest)
+            .Replace("\r\n", "\n") + "\n";
+
+        // 3. Write all files atomically after re-verifying no reparse points were introduced.
+        WriteAtomicText(root, manifestPath, manifestJson);
+        foreach (var (fullPath, content) in pendingWrites)
+            WriteAtomicText(root, fullPath, content);
+
+        string localSecretsPath = EnsureWithinRoot(root, Path.Combine(root, LocalSecretsFileName));
+        if (encryptedLocal is not null && encryptedLocal.Secrets.Count > 0)
+        {
+            string localJson = JsonSerializer.Serialize(encryptedLocal, FolderWorkspaceIndentedJson.Default.FolderWorkspaceLocalSecrets)
+                .Replace("\r\n", "\n") + "\n";
+            WriteAtomicText(root, localSecretsPath, localJson);
+        }
+        else if (File.Exists(localSecretsPath))
+        {
+            AssertNoReparsePointsBetween(root, localSecretsPath);
+            File.Delete(localSecretsPath);
+        }
+
+        // 4. Prune stale tracked workspace artifacts removed from AppState, without touching unrelated files.
+        PruneStaleFiles(root, collectionsRoot, "*.http", expectedCollectionFiles, pruneEmptyDirs: true);
+        PruneStaleFiles(root, chainsRoot, "*.chain.json", expectedChainFiles, pruneEmptyDirs: false);
+        PruneStaleFiles(root, envsRoot, "*.env", expectedEnvFiles, pruneEmptyDirs: false);
+
+        // 5. Ensure .gitignore protects .env.local and .certapi.history.*
+        EnsureGitIgnore(root);
+
+        return new StateSaveResult { BackupPath = null, SecretsEncrypted = true };
+    }
+
+    /// <summary>Load a Git-native folder workspace into an <see cref="AppState"/>.</summary>
+    public static AppState Load(string directoryPath, ISecretProtector? protector = null, bool light = false)
+    {
+        protector ??= SecretProtection.Default;
+        string root = ValidateRootPath(directoryPath);
+        if (!Directory.Exists(root))
+            throw new DirectoryNotFoundException($"Workspace directory not found: {directoryPath}");
+        AssertNoReparsePointsUnder(root);
+
+        return LoadCore(root, protector, decryptSecrets: true, light: light);
+    }
+
+    /// <summary>Read folder workspace structure, settings, and names without decrypting <c>.env.local</c>
+    /// (zero DPAPI calls — for tab completion, UI header counts, and batch pin lookup).</summary>
+    public static AppState Peek(string directoryPath)
+    {
+        string root = ValidateRootPath(directoryPath);
+        if (!Directory.Exists(root))
+            throw new DirectoryNotFoundException($"Workspace directory not found: {directoryPath}");
+        AssertNoReparsePointsUnder(root);
+
+        return LoadCore(root, protector: null, decryptSecrets: false, light: false);
+    }
+
+    /// <summary>Inspect a folder workspace without modifying it and report counts, secret readability,
+    /// and <c>.gitignore</c> protection status.</summary>
+    public static FolderWorkspaceStatus InspectStatus(string directoryPath, ISecretProtector? protector = null)
+    {
+        protector ??= SecretProtection.Default;
+        string root = ValidateRootPath(directoryPath);
+        if (!Directory.Exists(root))
+            throw new DirectoryNotFoundException($"Workspace directory not found: {directoryPath}");
+        AssertNoReparsePointsUnder(root);
+
+        string manifestPath = EnsureWithinRoot(root, Path.Combine(root, ManifestFileName));
+        bool hasManifest = File.Exists(manifestPath);
+        int schemaVersion = 0;
+        if (hasManifest)
+        {
+            string mText = File.ReadAllText(manifestPath, Encoding.UTF8);
+            var manifest = JsonSerializer.Deserialize(mText, FolderWorkspaceIndentedJson.Default.FolderWorkspaceManifest);
+            schemaVersion = manifest?.SchemaVersion ?? 0;
+        }
+
+        var state = LoadCore(root, protector, decryptSecrets: true, light: false);
+        int folderCount = 0, requestCount = 0;
+        CountNodes(state.Collections, ref folderCount, ref requestCount);
+
+        string localPath = EnsureWithinRoot(root, Path.Combine(root, LocalSecretsFileName));
+        bool hasLocal = File.Exists(localPath);
+        int localCount = 0;
+        bool localReadable = true;
+        if (hasLocal)
+        {
+            try
+            {
+                string lText = File.ReadAllText(localPath, Encoding.UTF8);
+                var local = JsonSerializer.Deserialize(lText, FolderWorkspaceIndentedJson.Default.FolderWorkspaceLocalSecrets);
+                localCount = local?.Secrets.Count ?? 0;
+                if (localCount > 0 && state.SecretWarnings.Count > 0)
+                    localReadable = false;
+            }
+            catch
+            {
+                localReadable = false;
+            }
+        }
+
+        var (giSecrets, giHistory) = CheckGitIgnore(root);
+        var warnings = new List<string>(state.SecretWarnings);
+        if (!hasManifest)
+            warnings.Add($"Missing {ManifestFileName}; workspace metadata uses defaults.");
+        if (!giSecrets)
+            warnings.Add(".gitignore does not exclude .env.local.");
+        if (!giHistory)
+            warnings.Add(".gitignore does not exclude .certapi.history.*.");
+
+        return new FolderWorkspaceStatus
+        {
+            DirectoryPath = root,
+            HasManifest = hasManifest,
+            SchemaVersion = schemaVersion,
+            FolderCount = folderCount,
+            RequestCount = requestCount,
+            ChainCount = state.Chains.Count,
+            EnvironmentCount = state.Environments.Count,
+            TrustedServerCertCount = state.TrustedServerCerts.Count,
+            HasLocalSecretsFile = hasLocal,
+            LocalSecretEntryCount = localCount,
+            LocalSecretsReadable = localReadable,
+            GitIgnoreProtectsSecrets = giSecrets,
+            GitIgnoreProtectsHistory = giHistory,
+            Warnings = warnings
+        };
+
+        static void CountNodes(IEnumerable<CollectionNode> nodes, ref int folders, ref int requests)
+        {
+            foreach (var n in nodes)
+            {
+                if (n.IsFolder)
+                {
+                    folders++;
+                    CountNodes(n.Children, ref folders, ref requests);
+                }
+                else
+                {
+                    requests++;
+                }
+            }
+        }
+    }
+
+    private static AppState LoadCore(string root, ISecretProtector? protector, bool decryptSecrets, bool light)
+    {
+        var state = new AppState { SchemaVersion = AppState.CurrentSchemaVersion };
+
+        string manifestPath = EnsureWithinRoot(root, Path.Combine(root, ManifestFileName));
+        FolderWorkspaceManifest? manifest = null;
+        if (File.Exists(manifestPath))
+        {
+            string json = File.ReadAllText(manifestPath, Encoding.UTF8);
+            manifest = JsonSerializer.Deserialize(json, FolderWorkspaceIndentedJson.Default.FolderWorkspaceManifest)
+                ?? throw new FormatException($"Could not parse {ManifestFileName}.");
+            state.ActiveEnvironmentId = manifest.ActiveEnvironmentId;
+            state.LastCertThumbprint = manifest.LastCertThumbprint;
+            state.IgnoreServerCertErrors = manifest.IgnoreServerCertErrors;
+            state.TimeoutSeconds = manifest.TimeoutSeconds > 0 ? manifest.TimeoutSeconds : 100;
+            state.LastBaseUrl = manifest.LastBaseUrl;
+            state.SavedBaseUrls = manifest.SavedBaseUrls ?? new();
+            state.TrustedServerCerts = manifest.TrustedServerCerts ?? new();
+            state.AutoTokens = manifest.AutoTokens;
+            state.AutoCookies = manifest.AutoCookies;
+            state.Theme = string.IsNullOrWhiteSpace(manifest.Theme) ? "Dark" : manifest.Theme;
+        }
+
+        // Load and optionally decrypt .env.local
+        var plainSecrets = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (decryptSecrets && protector is not null)
+            LoadLocalSecrets(root, protector, plainSecrets, state.SecretWarnings, light);
+
+        // Restore session tokens / cookies from .env.local
+        if (plainSecrets.TryGetValue("session/tokens", out string? tokensJson) && !string.IsNullOrEmpty(tokensJson))
+        {
+            try
+            {
+                var tokens = JsonSerializer.Deserialize(tokensJson, FolderWorkspaceCompactJson.Default.ListSessionToken);
+                if (tokens is not null) state.SessionTokens = tokens;
+            }
+            catch { state.SecretWarnings.Add("Could not read saved session tokens from .env.local."); }
+        }
+        if (plainSecrets.TryGetValue("session/cookies", out string? cookiesJson) && !string.IsNullOrEmpty(cookiesJson))
+        {
+            try
+            {
+                var cookies = JsonSerializer.Deserialize(cookiesJson, FolderWorkspaceCompactJson.Default.ListSessionCookie);
+                if (cookies is not null) state.SessionCookies = cookies;
+            }
+            catch { state.SecretWarnings.Add("Could not read saved session cookies from .env.local."); }
+        }
+
+        // Load environments (always loaded, even in light mode)
+        string envsRoot = EnsureWithinRoot(root, Path.Combine(root, EnvironmentsDirName));
+        if (Directory.Exists(envsRoot))
+            LoadEnvironments(root, envsRoot, plainSecrets, state.Environments);
+
+        if (!light)
+        {
+            // Load collections
+            string collectionsRoot = EnsureWithinRoot(root, Path.Combine(root, CollectionsDirName));
+            var folderMetaByPath = new Dictionary<string, FolderMetaEntry>(StringComparer.OrdinalIgnoreCase);
+            if (manifest?.Folders is { } fmList)
+            {
+                foreach (var fm in fmList)
+                {
+                    if (HasUnsafeRelativeSegments(fm.Path))
+                        throw new InvalidOperationException($"Manifest folder path '{fm.Path}' escapes workspace root.");
+                    string norm = NormalizeRelativePath(fm.Path);
+                    if (norm.Length > 0) folderMetaByPath[norm] = fm;
+                }
+            }
+            if (Directory.Exists(collectionsRoot) || folderMetaByPath.Count > 0)
+                LoadCollections(root, collectionsRoot, folderMetaByPath, plainSecrets, state.Collections);
+
+            // Load chains
+            string chainsRoot = EnsureWithinRoot(root, Path.Combine(root, ChainsDirName));
+            if (Directory.Exists(chainsRoot))
+                LoadChains(root, chainsRoot, state.Chains);
+        }
+
+        return state;
+    }
+
+    private static void LoadLocalSecrets(
+        string root,
+        ISecretProtector protector,
+        Dictionary<string, string> plainSecrets,
+        List<string> warnings,
+        bool light)
+    {
+        string localPath = EnsureWithinRoot(root, Path.Combine(root, LocalSecretsFileName));
+        if (!File.Exists(localPath)) return;
+
+        FolderWorkspaceLocalSecrets? stored;
+        try
+        {
+            string json = File.ReadAllText(localPath, Encoding.UTF8);
+            stored = JsonSerializer.Deserialize(json, FolderWorkspaceIndentedJson.Default.FolderWorkspaceLocalSecrets);
+        }
+        catch (Exception ex)
+        {
+            warnings.Add($"Could not parse {LocalSecretsFileName}: {ex.Message}");
+            return;
+        }
+        if (stored?.Secrets is null) return;
+
+        bool anyFailed = false;
+        foreach (var (key, val) in stored.Secrets)
+        {
+            if (light && !key.StartsWith("env/", StringComparison.Ordinal) &&
+                !key.StartsWith("session/", StringComparison.Ordinal))
+                continue;
+
+            if (SecretProtection.LooksProtected(val))
+            {
+                string? plain = protector.Unprotect(val);
+                if (plain is null)
+                {
+                    warnings.Add($"Could not decrypt local secret '{key}' in {LocalSecretsFileName} — it was left empty.");
+                    anyFailed = true;
+                }
+                else
+                {
+                    plainSecrets[key] = plain;
+                }
+            }
+            else
+            {
+                // Refuse to silently trust unexpected plaintext if the file was tampered with? No,
+                // keep backward tolerance like StateSecrets while flagging nothing lost.
+                plainSecrets[key] = val;
+            }
+        }
+        if (anyFailed)
+            warnings.Add("Secrets in .env.local are encrypted for your Windows user — copy from another user or machine cannot be decrypted.");
+    }
+
+    // =========================================================================
+    // Planning & Serialization (Save)
+    // =========================================================================
+
+    private static void PlanCollectionLevel(
+        IList<CollectionNode> nodes,
+        string root,
+        string currentDir,
+        string relativePrefix,
+        List<FolderMetaEntry> foldersMeta,
+        SortedDictionary<string, string> localSecrets,
+        HashSet<string> expectedFiles,
+        List<(string FullPath, string Content)> pendingWrites)
+    {
+        if (nodes.Count == 0) return;
+
+        // Pre-compute base slugs and detect case-insensitive collisions among siblings (both
+        // folders and requests share the same directory namespace).
+        var baseKeys = new List<(CollectionNode Node, string BaseSlug, string EntryKey)>(nodes.Count);
+        var keyCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
+        for (int i = 0; i < nodes.Count; i++)
+        {
+            var n = nodes[i];
+            string baseSlug = Slugify(n.Name, n.IsFolder ? "folder" : "request");
+            string entryKey = n.IsFolder ? baseSlug : baseSlug + ".http";
+            baseKeys.Add((n, baseSlug, entryKey));
+            keyCounts[entryKey] = keyCounts.TryGetValue(entryKey, out int c) ? c + 1 : 1;
+        }
+
+        var allocated = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        for (int i = 0; i < baseKeys.Count; i++)
+        {
+            var (node, baseSlug, entryKey) = baseKeys[i];
+            string nodeId = EnsureId(node.Id, relativePrefix + "/" + node.Name + "#" + i);
+            node.Id = nodeId;
+
+            string slug = baseSlug;
+            bool collides = keyCounts[entryKey] > 1;
+            string candidateName = node.IsFolder ? slug : slug + ".http";
+
+            if (collides || allocated.Contains(candidateName))
+            {
+                string shortId = ShortId(nodeId);
+                slug = $"{TrimForSuffix(baseSlug, shortId.Length + 1)}-{shortId}";
+                candidateName = node.IsFolder ? slug : slug + ".http";
+
+                int disambig = 2;
+                while (allocated.Contains(candidateName))
+                {
+                    string suff = $"{shortId}-{disambig++}";
+                    slug = $"{TrimForSuffix(baseSlug, suff.Length + 1)}-{suff}";
+                    candidateName = node.IsFolder ? slug : slug + ".http";
+                }
+            }
+            allocated.Add(candidateName);
+
+            if (node.IsFolder)
+            {
+                string relPath = string.IsNullOrEmpty(relativePrefix) ? slug : $"{relativePrefix}/{slug}";
+                string subDir = EnsureWithinRoot(root, Path.Combine(currentDir, slug));
+                Directory.CreateDirectory(subDir);
+
+                string? safeDefaultBase = node.DefaultBaseUrl;
+                if (!string.IsNullOrEmpty(safeDefaultBase))
+                {
+                    string redacted = MarkdownSecrets.RedactUrl(safeDefaultBase);
+                    if (!string.Equals(redacted, safeDefaultBase, StringComparison.Ordinal))
+                    {
+                        localSecrets[$"folder/{nodeId}/defaultBaseUrl"] = safeDefaultBase;
+                        safeDefaultBase = redacted;
+                    }
+                }
+
+                foldersMeta.Add(new FolderMetaEntry
+                {
+                    Path = relPath,
+                    Id = nodeId,
+                    Name = node.Name,
+                    Order = i,
+                    DefaultBaseUrl = safeDefaultBase,
+                    DefaultCertThumbprint = node.DefaultCertThumbprint
+                });
+
+                PlanCollectionLevel(
+                    node.Children,
+                    root,
+                    subDir,
+                    relPath,
+                    foldersMeta,
+                    localSecrets,
+                    expectedFiles,
+                    pendingWrites);
+            }
+            else if (node.Request is { } req)
+            {
+                string filePath = EnsureWithinRoot(root, Path.Combine(currentDir, candidateName));
+                expectedFiles.Add(filePath);
+                string httpContent = SerializeRequestHttp(node, i, req, localSecrets);
+                pendingWrites.Add((filePath, httpContent));
+            }
+        }
+    }
+
+    private static string SerializeRequestHttp(
+        CollectionNode node,
+        int order,
+        RequestModel r,
+        SortedDictionary<string, string> localSecrets)
+    {
+        string id = node.Id;
+        var sb = new StringBuilder();
+
+        sb.Append("# @name ").AppendLine(SanitizeDirectiveValue(node.Name));
+        sb.Append("# @certapi.id ").AppendLine(SanitizeDirectiveValue(id));
+        sb.Append("# @certapi.order ").AppendLine(order.ToString(System.Globalization.CultureInfo.InvariantCulture));
+
+        // BaseUrl (externalize if it contains userinfo/query secrets)
+        string? safeBaseUrl = null;
+        if (!string.IsNullOrEmpty(r.BaseUrl))
+        {
+            string redacted = MarkdownSecrets.RedactUrl(r.BaseUrl);
+            if (!string.Equals(redacted, r.BaseUrl, StringComparison.Ordinal))
+            {
+                localSecrets[$"req/{id}/baseUrl"] = r.BaseUrl;
+                safeBaseUrl = redacted;
+            }
+            else
+            {
+                safeBaseUrl = r.BaseUrl;
+            }
+            sb.Append("# @certapi.baseUrl ").AppendLine(SanitizeDirectiveValue(safeBaseUrl));
+        }
+
+        // Auth (NEVER write literal AuthSecret into .http!)
+        string authType = SavedAuth.Normalize(r.AuthType);
+        if (!string.Equals(authType, "Auto", StringComparison.Ordinal))
+            sb.Append("# @certapi.auth.type ").AppendLine(SanitizeDirectiveValue(authType));
+        if (!string.IsNullOrEmpty(r.AuthUser))
+            sb.Append("# @certapi.auth.user ").AppendLine(SanitizeDirectiveValue(r.AuthUser));
+        if (!string.IsNullOrEmpty(r.AuthScope))
+            sb.Append("# @certapi.auth.scope ").AppendLine(SanitizeDirectiveValue(r.AuthScope));
+        if (!string.IsNullOrEmpty(r.AuthSecret))
+        {
+            if (IsVariableReference(r.AuthSecret))
+                sb.Append("# @certapi.auth.secretRef ").AppendLine(SanitizeDirectiveValue(r.AuthSecret));
+            else
+                localSecrets[$"req/{id}/authSecret"] = r.AuthSecret;
+        }
+
+        if (!string.IsNullOrEmpty(r.CertThumbprint))
+            sb.Append("# @certapi.certThumbprint ").AppendLine(SanitizeDirectiveValue(r.CertThumbprint));
+        if (r.IgnoreServerCert)
+            sb.AppendLine("# @certapi.ignoreServerCert true");
+        if (r.TimeoutSeconds != 100)
+            sb.Append("# @certapi.timeout ").AppendLine(r.TimeoutSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        if (!string.Equals(r.ContentType, "application/json", StringComparison.Ordinal))
+            sb.Append("# @certapi.contentType ").AppendLine(SanitizeDirectiveValue(r.ContentType ?? ""));
+
+        // Transport (NEVER write ProxyPassword; redact ProxyUrl if it carries creds)
+        if (!string.IsNullOrEmpty(r.Transport.ProxyPassword))
+            localSecrets[$"req/{id}/proxyPassword"] = r.Transport.ProxyPassword;
+
+        string? safeProxyUrl = r.Transport.ProxyUrl;
+        if (!string.IsNullOrEmpty(safeProxyUrl))
+        {
+            string redactedProxy = MarkdownSecrets.RedactUrl(safeProxyUrl);
+            if (!string.Equals(redactedProxy, safeProxyUrl, StringComparison.Ordinal))
+            {
+                localSecrets[$"req/{id}/proxyUrl"] = safeProxyUrl;
+                safeProxyUrl = redactedProxy;
+            }
+        }
+        if (HasNonDefaultTransport(r.Transport, safeProxyUrl))
+        {
+            var tDto = new FolderTransportDto
+            {
+                Proxy = r.Transport.Proxy,
+                ProxyUrl = safeProxyUrl,
+                ProxyUser = r.Transport.ProxyUser,
+                FollowRedirects = r.Transport.FollowRedirects,
+                MaxRedirects = r.Transport.MaxRedirects,
+                Decompress = r.Transport.Decompress,
+                Version = r.Transport.Version,
+                Retries = r.Transport.Retries,
+                RetryOn = r.Transport.RetryOn,
+                RetryDelayMs = r.Transport.RetryDelayMs,
+                RetryOnTransportError = r.Transport.RetryOnTransportError,
+                HonorRetryAfter = r.Transport.HonorRetryAfter,
+                RetryUnsafeMethods = r.Transport.RetryUnsafeMethods,
+                NoProxy = r.Transport.NoProxy,
+                Revocation = r.Transport.Revocation,
+                RevocationStrict = r.Transport.RevocationStrict
+            };
+            sb.Append("# @certapi.transport ")
+              .AppendLine(JsonSerializer.Serialize(tDto, FolderWorkspaceCompactJson.Default.FolderTransportDto));
+        }
+
+        // Captures
+        foreach (var c in r.Captures)
+        {
+            var cDto = new FolderCaptureDto
+            {
+                Enabled = c.Enabled,
+                Variable = c.Variable,
+                Source = c.Source,
+                Path = c.Path
+            };
+            sb.Append("# @certapi.capture ")
+              .AppendLine(JsonSerializer.Serialize(cDto, FolderWorkspaceCompactJson.Default.FolderCaptureDto));
+        }
+
+        // Assertions
+        foreach (var a in r.Assertions)
+        {
+            var aDto = new FolderAssertionDto
+            {
+                Enabled = a.Enabled,
+                Target = a.Target,
+                Path = a.Path,
+                Op = a.Op,
+                Value = a.Value
+            };
+            sb.Append("# @certapi.assertion ")
+              .AppendLine(JsonSerializer.Serialize(aDto, FolderWorkspaceCompactJson.Default.FolderAssertionDto));
+        }
+
+        // Multipart form parts
+        if (r.IsMultipart)
+        {
+            sb.AppendLine("# @certapi.multipart true");
+            for (int fi = 0; fi < r.FormParts.Count; fi++)
+            {
+                var fp = r.FormParts[fi];
+                string val = fp.Value ?? "";
+                if (!fp.IsFile && MarkdownSecrets.IsSecretField(fp.Name) &&
+                    !string.IsNullOrEmpty(val) && !IsVariableReference(val))
+                {
+                    localSecrets[$"req/{id}/formPart/{fi}"] = val;
+                    val = SecretPlaceholder;
+                }
+                var fpDto = new FolderFormPartDto
+                {
+                    Enabled = fp.Enabled,
+                    Name = fp.Name,
+                    IsFile = fp.IsFile,
+                    Value = val
+                };
+                sb.Append("# @certapi.formPart ")
+                  .AppendLine(JsonSerializer.Serialize(fpDto, FolderWorkspaceCompactJson.Default.FolderFormPartDto));
+            }
+        }
+
+        // Path & QueryParams
+        string rawPath = r.Path ?? "";
+        string safePath = MarkdownSecrets.RedactUrl(rawPath);
+        if (!string.Equals(safePath, rawPath, StringComparison.Ordinal))
+            localSecrets[$"req/{id}/path"] = rawPath;
+
+        bool pathHasQueryOrFragment = rawPath.Contains('?') || rawPath.Contains('#') ||
+            !string.Equals(safePath, rawPath, StringComparison.Ordinal);
+
+        if (pathHasQueryOrFragment)
+            sb.Append("# @certapi.rawPath ").AppendLine(SanitizeDirectiveValue(safePath));
+
+        var safeEnabledParams = new List<KeyValuePair<string, string>>();
+        int enabledParamIndex = 0;
+        int disabledParamIndex = 0;
+        foreach (var p in r.QueryParams)
+        {
+            string val = p.Value ?? "";
+            bool isSecretParam = MarkdownSecrets.IsSecretParameter(p.Key) &&
+                !string.IsNullOrEmpty(val) && !IsVariableReference(val);
+
+            if (p.Enabled && !string.IsNullOrWhiteSpace(p.Key))
+            {
+                if (isSecretParam)
+                {
+                    localSecrets[$"req/{id}/param/enabled/{enabledParamIndex}"] = val;
+                    val = SecretPlaceholder;
+                }
+                safeEnabledParams.Add(new KeyValuePair<string, string>(p.Key.Trim(), val));
+                if (pathHasQueryOrFragment)
+                {
+                    var pDto = new FolderParamDto { Enabled = true, Key = p.Key, Value = val };
+                    sb.Append("# @certapi.param ")
+                      .AppendLine(JsonSerializer.Serialize(pDto, FolderWorkspaceCompactJson.Default.FolderParamDto));
+                }
+                enabledParamIndex++;
+            }
+            else
+            {
+                if (isSecretParam)
+                {
+                    localSecrets[$"req/{id}/param/disabled/{disabledParamIndex}"] = val;
+                    val = SecretPlaceholder;
+                }
+                var pDto = new FolderParamDto { Enabled = p.Enabled, Key = p.Key, Value = val };
+                sb.Append("# @certapi.disabledParam ")
+                  .AppendLine(JsonSerializer.Serialize(pDto, FolderWorkspaceCompactJson.Default.FolderParamDto));
+                disabledParamIndex++;
+            }
+        }
+
+        // Disabled headers (externalize secrets too!)
+        int disabledHeaderIndex = 0;
+        foreach (var h in r.Headers)
+        {
+            if (h.Enabled) continue;
+            string val = h.Value ?? "";
+            if (SecretHeaders.IsSecret(h.Name) && !string.IsNullOrEmpty(val) && !IsVariableReference(val))
+            {
+                localSecrets[$"req/{id}/header/disabled/{disabledHeaderIndex}"] = val;
+                val = SecretPlaceholder;
+            }
+            var hDto = new FolderHeaderDto { Enabled = false, Name = h.Name, Value = val };
+            sb.Append("# @certapi.disabledHeader ")
+              .AppendLine(JsonSerializer.Serialize(hDto, FolderWorkspaceCompactJson.Default.FolderHeaderDto));
+            disabledHeaderIndex++;
+        }
+
+        // Request line (clean runnable .http syntax, zero plaintext secrets)
+        string method = string.IsNullOrWhiteSpace(r.Method) ? "GET" : r.Method.Trim().ToUpperInvariant();
+        string requestUrl;
+        if (pathHasQueryOrFragment)
+        {
+            string combined = UrlHelper.Combine(safeBaseUrl, safePath);
+            if (safeEnabledParams.Count > 0)
+            {
+                string extra = QueryString.BuildTemplate(safeEnabledParams);
+                int hash = combined.IndexOf('#');
+                string frag = hash >= 0 ? combined[hash..] : "";
+                string head = hash >= 0 ? combined[..hash] : combined;
+                string sep = !head.Contains('?') ? "?" : head.EndsWith('?') || head.EndsWith('&') ? "" : "&";
+                requestUrl = head + sep + extra + frag;
+            }
+            else
+            {
+                requestUrl = combined;
+            }
+        }
+        else
+        {
+            requestUrl = RequestUrl.EffectiveTemplate(safeBaseUrl, safePath, safeEnabledParams);
+        }
+        if (string.IsNullOrWhiteSpace(requestUrl)) requestUrl = "/";
+        sb.Append(method).Append(' ').AppendLine(requestUrl);
+
+        // Enabled headers
+        int enabledHeaderIndex = 0;
+        foreach (var h in r.Headers)
+        {
+            if (!h.Enabled) continue;
+            string name = h.Name ?? "";
+            string val = h.Value ?? "";
+            if (SecretHeaders.IsSecret(name) && !string.IsNullOrEmpty(val) && !IsVariableReference(val))
+            {
+                localSecrets[$"req/{id}/header/enabled/{enabledHeaderIndex}"] = val;
+                val = SecretPlaceholder;
+            }
+            // Strip CR/LF from header lines to keep .http syntactically valid.
+            sb.Append(SanitizeDirectiveValue(name)).Append(": ").AppendLine(SanitizeDirectiveValue(val));
+            enabledHeaderIndex++;
+        }
+
+        // Body (redact secret JSON / form fields and externalize original to .env.local)
+        if (!string.IsNullOrEmpty(r.Body))
+        {
+            string? effectiveCt = MarkdownSecrets.BodyContentType(r.ContentType, r.Headers);
+            string safeBody = MarkdownSecrets.RedactBody(r.Body, effectiveCt, includeSecrets: false);
+            if (!string.Equals(safeBody, r.Body, StringComparison.Ordinal))
+                localSecrets[$"req/{id}/body"] = r.Body;
+            sb.AppendLine();
+            sb.Append(safeBody.Replace("\r\n", "\n"));
+            if (!safeBody.EndsWith('\n')) sb.Append('\n');
+        }
+
+        return sb.ToString().Replace("\r\n", "\n");
+    }
+
+    private static void PlanChains(
+        IList<RequestChain> chains,
+        string root,
+        string chainsRoot,
+        HashSet<string> expectedFiles,
+        List<(string FullPath, string Content)> pendingWrites)
+    {
+        if (chains.Count == 0) return;
+
+        var baseSlugs = chains.Select(c => Slugify(c.Name, "chain")).ToList();
+        var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var s in baseSlugs) counts[s] = counts.TryGetValue(s, out int n) ? n + 1 : 1;
+        var allocated = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        for (int i = 0; i < chains.Count; i++)
+        {
+            var chain = chains[i];
+            chain.Id = EnsureId(chain.Id, $"chain/{chain.Name}#{i}");
+            string slug = DisambiguateSlug(baseSlugs[i], counts[baseSlugs[i]] > 1, chain.Id, ".chain.json", allocated);
+            string filePath = EnsureWithinRoot(root, Path.Combine(chainsRoot, slug + ".chain.json"));
+            expectedFiles.Add(filePath);
+
+            var dto = new FolderChainFile
+            {
+                Id = chain.Id,
+                Name = chain.Name,
+                EnvironmentName = chain.EnvironmentName,
+                Order = i,
+                Steps = chain.Steps.Select(s => new ChainStep
+                {
+                    RequestId = s.RequestId,
+                    StopOnFailure = s.StopOnFailure
+                }).ToList()
+            };
+            string json = JsonSerializer.Serialize(dto, FolderWorkspaceIndentedJson.Default.FolderChainFile)
+                .Replace("\r\n", "\n") + "\n";
+            pendingWrites.Add((filePath, json));
+        }
+    }
+
+    private static void PlanEnvironments(
+        IList<ApiEnvironment> environments,
+        string root,
+        string envsRoot,
+        SortedDictionary<string, string> localSecrets,
+        HashSet<string> expectedFiles,
+        List<(string FullPath, string Content)> pendingWrites)
+    {
+        if (environments.Count == 0) return;
+
+        var baseSlugs = environments.Select(e => Slugify(e.Name, "env")).ToList();
+        var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var s in baseSlugs) counts[s] = counts.TryGetValue(s, out int n) ? n + 1 : 1;
+        var allocated = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        for (int i = 0; i < environments.Count; i++)
+        {
+            var env = environments[i];
+            env.Id = EnsureId(env.Id, $"env/{env.Name}#{i}");
+            string slug = DisambiguateSlug(baseSlugs[i], counts[baseSlugs[i]] > 1, env.Id, ".env", allocated);
+            string filePath = EnsureWithinRoot(root, Path.Combine(envsRoot, slug + ".env"));
+            expectedFiles.Add(filePath);
+
+            var sb = new StringBuilder();
+            sb.Append("# @certapi.id ").AppendLine(SanitizeDirectiveValue(env.Id));
+            sb.Append("# @certapi.name ").AppendLine(SanitizeDirectiveValue(env.Name));
+            sb.Append("# @certapi.order ").AppendLine(i.ToString(System.Globalization.CultureInfo.InvariantCulture));
+
+            // Sort deterministically by key
+            var orderedVars = env.Variables
+                .Where(v => !string.IsNullOrWhiteSpace(v.Key))
+                .OrderBy(v => v.Key, StringComparer.Ordinal)
+                .ToList();
+
+            foreach (var v in orderedVars)
+            {
+                string key = v.Key.Trim();
+                string val = v.Value ?? "";
+                if (v.Secret)
+                {
+                    if (!string.IsNullOrEmpty(val))
+                        localSecrets[$"env/{env.Name}/{key}"] = val;
+                    sb.Append(key).Append('=').AppendLine(SecretPlaceholder);
+                }
+                else
+                {
+                    // Guard against accidental URL credentials in non-secret env vars too.
+                    if (val.Contains("://", StringComparison.Ordinal))
+                    {
+                        string redacted = MarkdownSecrets.RedactUrl(val);
+                        if (!string.Equals(redacted, val, StringComparison.Ordinal))
+                        {
+                            localSecrets[$"env/{env.Name}/{key}"] = val;
+                            sb.Append(key).Append('=').AppendLine(FormatEnvValue(redacted));
+                            continue;
+                        }
+                    }
+                    sb.Append(key).Append('=').AppendLine(FormatEnvValue(val));
+                }
+            }
+
+            pendingWrites.Add((filePath, sb.ToString().Replace("\r\n", "\n")));
+        }
+    }
+
+    // =========================================================================
+    // Deserialization (Load)
+    // =========================================================================
+
+    private static void LoadEnvironments(
+        string root,
+        string envsRoot,
+        Dictionary<string, string> plainSecrets,
+        List<ApiEnvironment> target)
+    {
+        var loaded = new List<(int Order, string FileName, ApiEnvironment Env)>();
+        foreach (string file in Directory.EnumerateFiles(envsRoot, "*.env").OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
+        {
+            EnsureWithinRoot(root, file);
+            AssertNoReparsePointsBetween(root, file);
+            string text = File.ReadAllText(file, Encoding.UTF8);
+            var (order, env) = ParseEnvFile(Path.GetFileNameWithoutExtension(file), text, plainSecrets);
+            loaded.Add((order, Path.GetFileName(file), env));
+        }
+
+        loaded.Sort((a, b) =>
+        {
+            int cmp = a.Order.CompareTo(b.Order);
+            return cmp != 0 ? cmp : StringComparer.OrdinalIgnoreCase.Compare(a.FileName, b.FileName);
+        });
+        foreach (var item in loaded) target.Add(item.Env);
+    }
+
+    private static (int Order, ApiEnvironment Env) ParseEnvFile(
+        string fallbackName,
+        string content,
+        Dictionary<string, string> plainSecrets)
+    {
+        string? id = null;
+        string? name = null;
+        int order = int.MaxValue;
+        var rawPairs = new List<(string Key, string Value, bool IsSecret)>();
+
+        foreach (string rawLine in content.Replace("\r\n", "\n").Replace("\r", "\n").Split('\n'))
+        {
+            string trimmed = rawLine.Trim();
+            if (trimmed.Length == 0) continue;
+            if (trimmed.StartsWith("# @certapi.id ", StringComparison.Ordinal))
+            {
+                id = trimmed["# @certapi.id ".Length..].Trim();
+                continue;
+            }
+            if (trimmed.StartsWith("# @certapi.name ", StringComparison.Ordinal))
+            {
+                name = trimmed["# @certapi.name ".Length..].Trim();
+                continue;
+            }
+            if (trimmed.StartsWith("# @certapi.order ", StringComparison.Ordinal) &&
+                int.TryParse(trimmed["# @certapi.order ".Length..].Trim(), out int parsedOrder))
+            {
+                order = parsedOrder;
+                continue;
+            }
+            if (trimmed.StartsWith('#')) continue;
+
+            int eq = rawLine.IndexOf('=');
+            if (eq <= 0) continue;
+            string key = rawLine[..eq].Trim();
+            string rawVal = rawLine[(eq + 1)..];
+            if (key.Length == 0) continue;
+
+            if (string.Equals(rawVal.Trim(), SecretPlaceholder, StringComparison.Ordinal))
+            {
+                rawPairs.Add((key, "", true));
+            }
+            else
+            {
+                rawPairs.Add((key, ParseEnvValue(rawVal), false));
+            }
+        }
+
+        string finalName = string.IsNullOrWhiteSpace(name) ? fallbackName : name;
+        var env = new ApiEnvironment
+        {
+            Id = string.IsNullOrWhiteSpace(id) ? DeterministicId($"env/{finalName}") : id,
+            Name = finalName
+        };
+
+        foreach (var (key, val, isSecret) in rawPairs)
+        {
+            string resolvedVal = val;
+            if (plainSecrets.TryGetValue($"env/{finalName}/{key}", out string? localVal))
+                resolvedVal = localVal;
+            env.Variables.Add(new Variable
+            {
+                Key = key,
+                Value = resolvedVal,
+                Secret = isSecret
+            });
+        }
+
+        return (order, env);
+    }
+
+    private static void LoadCollections(
+        string root,
+        string collectionsRoot,
+        Dictionary<string, FolderMetaEntry> folderMetaByPath,
+        Dictionary<string, string> plainSecrets,
+        List<CollectionNode> target)
+    {
+        var folderNodesByPath = new Dictionary<string, (int Order, CollectionNode Node)>(StringComparer.OrdinalIgnoreCase);
+
+        // First materialize any folders declared in the manifest (preserves empty folders & exact names/defaults).
+        foreach (var (relPath, meta) in folderMetaByPath.OrderBy(kv => kv.Key.Count(c => c == '/')).ThenBy(kv => kv.Value.Order))
+        {
+            EnsureFolderHierarchy(relPath, folderMetaByPath, folderNodesByPath, plainSecrets);
+        }
+
+        // Then discover all subdirectories & .http files on disk under collections/.
+        var childBuckets = new Dictionary<string, List<(int Order, string SortKey, CollectionNode Node)>>(StringComparer.OrdinalIgnoreCase);
+
+        void AddChild(string parentRel, int order, string sortKey, CollectionNode child)
+        {
+            if (!childBuckets.TryGetValue(parentRel, out var list))
+            {
+                list = new List<(int, string, CollectionNode)>();
+                childBuckets[parentRel] = list;
+            }
+            list.Add((order, sortKey, child));
+        }
+
+        if (Directory.Exists(collectionsRoot))
+        {
+            WalkCollectionsDir(root, collectionsRoot, collectionsRoot, "", folderMetaByPath, folderNodesByPath, plainSecrets, AddChild);
+        }
+
+        // Attach folders into their parent buckets
+        foreach (var (relPath, (order, node)) in folderNodesByPath)
+        {
+            int slash = relPath.LastIndexOf('/');
+            string parentRel = slash >= 0 ? relPath[..slash] : "";
+            AddChild(parentRel, order, relPath, node);
+        }
+
+        // Sort and wire children
+        foreach (var (parentRel, items) in childBuckets)
+        {
+            items.Sort((a, b) =>
+            {
+                int cmp = a.Order.CompareTo(b.Order);
+                return cmp != 0 ? cmp : StringComparer.OrdinalIgnoreCase.Compare(a.SortKey, b.SortKey);
+            });
+
+            if (parentRel.Length == 0)
+            {
+                foreach (var item in items) target.Add(item.Node);
+            }
+            else if (folderNodesByPath.TryGetValue(parentRel, out var parentFolder))
+            {
+                foreach (var item in items) parentFolder.Node.Children.Add(item.Node);
+            }
+        }
+    }
+
+    private static void WalkCollectionsDir(
+        string root,
+        string collectionsRoot,
+        string currentDir,
+        string currentRel,
+        Dictionary<string, FolderMetaEntry> folderMetaByPath,
+        Dictionary<string, (int Order, CollectionNode Node)> folderNodesByPath,
+        Dictionary<string, string> plainSecrets,
+        Action<string, int, string, CollectionNode> addChild)
+    {
+        foreach (string subDir in Directory.EnumerateDirectories(currentDir).OrderBy(d => d, StringComparer.OrdinalIgnoreCase))
+        {
+            EnsureWithinRoot(root, subDir);
+            AssertNoReparsePointsBetween(root, subDir);
+            string dirName = Path.GetFileName(subDir);
+            string childRel = string.IsNullOrEmpty(currentRel) ? dirName : $"{currentRel}/{dirName}";
+            EnsureFolderHierarchy(childRel, folderMetaByPath, folderNodesByPath, plainSecrets);
+            WalkCollectionsDir(root, collectionsRoot, subDir, childRel, folderMetaByPath, folderNodesByPath, plainSecrets, addChild);
+        }
+
+        foreach (string file in Directory.EnumerateFiles(currentDir, "*.http").OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
+        {
+            EnsureWithinRoot(root, file);
+            AssertNoReparsePointsBetween(root, file);
+            string relFile = NormalizeRelativePath(Path.GetRelativePath(collectionsRoot, file));
+            string text = File.ReadAllText(file, Encoding.UTF8);
+            var (order, reqNode) = ParseRequestHttp(relFile, Path.GetFileNameWithoutExtension(file), text, plainSecrets);
+            addChild(currentRel, order, relFile, reqNode);
+        }
+    }
+
+    private static CollectionNode EnsureFolderHierarchy(
+        string relPath,
+        Dictionary<string, FolderMetaEntry> folderMetaByPath,
+        Dictionary<string, (int Order, CollectionNode Node)> folderNodesByPath,
+        Dictionary<string, string> plainSecrets)
+    {
+        string norm = NormalizeRelativePath(relPath);
+        if (folderNodesByPath.TryGetValue(norm, out var existing))
+            return existing.Node;
+
+        int slash = norm.LastIndexOf('/');
+        if (slash >= 0)
+            EnsureFolderHierarchy(norm[..slash], folderMetaByPath, folderNodesByPath, plainSecrets);
+
+        string fallbackName = slash >= 0 ? norm[(slash + 1)..] : norm;
+        if (folderMetaByPath.TryGetValue(norm, out var meta))
+        {
+            string id = string.IsNullOrWhiteSpace(meta.Id) ? DeterministicId($"folder/{norm}") : meta.Id;
+            string? defaultBase = plainSecrets.TryGetValue($"folder/{id}/defaultBaseUrl", out string? localBase)
+                ? localBase
+                : meta.DefaultBaseUrl;
+            var node = new CollectionNode
+            {
+                Id = id,
+                IsFolder = true,
+                Name = string.IsNullOrWhiteSpace(meta.Name) ? fallbackName : meta.Name,
+                DefaultBaseUrl = defaultBase,
+                DefaultCertThumbprint = meta.DefaultCertThumbprint
+            };
+            folderNodesByPath[norm] = (meta.Order, node);
+            return node;
+        }
+        else
+        {
+            var node = new CollectionNode
+            {
+                Id = DeterministicId($"folder/{norm}"),
+                IsFolder = true,
+                Name = fallbackName
+            };
+            folderNodesByPath[norm] = (int.MaxValue, node);
+            return node;
+        }
+    }
+
+    private static (int Order, CollectionNode Node) ParseRequestHttp(
+        string relFile,
+        string fallbackName,
+        string content,
+        Dictionary<string, string> plainSecrets)
+    {
+        var lines = content.Replace("\r\n", "\n").Replace("\r", "\n").Split('\n');
+        int i = 0;
+
+        string? name = null;
+        string? id = null;
+        int order = int.MaxValue;
+        string? directiveBaseUrl = null;
+        string? rawPathDirective = null;
+        string? authType = null;
+        string? authUser = null;
+        string? authScope = null;
+        string? authSecretRef = null;
+        string? certThumbprint = null;
+        bool ignoreServerCert = false;
+        int timeoutSeconds = 100;
+        string? contentTypeDirective = null;
+        FolderTransportDto? transportDto = null;
+        var captures = new List<CaptureRule>();
+        var assertions = new List<AssertionRule>();
+        bool isMultipart = false;
+        var formParts = new List<FormPart>();
+        var disabledHeaders = new List<HeaderRow>();
+        var explicitEnabledParams = new List<ParamRow>();
+        var disabledParams = new List<ParamRow>();
+        bool sawAnyCertapiDirective = false;
+
+        while (i < lines.Length)
+        {
+            string trimmed = lines[i].Trim();
+            if (trimmed.Length == 0) { i++; continue; }
+            if (trimmed.StartsWith("###", StringComparison.Ordinal))
+            {
+                string after = trimmed[3..].Trim();
+                if (after.Length > 0 && name is null) name = after;
+                i++;
+                continue;
+            }
+            if (trimmed.StartsWith("# @name ", StringComparison.OrdinalIgnoreCase))
+            {
+                name = trimmed["# @name ".Length..].Trim();
+                i++;
+                continue;
+            }
+            if (trimmed.StartsWith("# @certapi.", StringComparison.Ordinal))
+            {
+                sawAnyCertapiDirective = true;
+                int sp = trimmed.IndexOf(' ', "# @certapi.".Length);
+                string key = sp > 0 ? trimmed["# @certapi.".Length..sp] : trimmed["# @certapi.".Length..];
+                string val = sp > 0 ? trimmed[(sp + 1)..] : "";
+                switch (key)
+                {
+                    case "id": id = val.Trim(); break;
+                    case "order": if (int.TryParse(val.Trim(), out int o)) order = o; break;
+                    case "baseUrl": directiveBaseUrl = val.Trim(); break;
+                    case "rawPath": rawPathDirective = val; break;
+                    case "auth.type": authType = val.Trim(); break;
+                    case "auth.user": authUser = val; break;
+                    case "auth.scope": authScope = val; break;
+                    case "auth.secretRef": authSecretRef = val.Trim(); break;
+                    case "certThumbprint": certThumbprint = val.Trim(); break;
+                    case "ignoreServerCert": ignoreServerCert = string.Equals(val.Trim(), "true", StringComparison.OrdinalIgnoreCase); break;
+                    case "timeout": if (int.TryParse(val.Trim(), out int t) && t > 0) timeoutSeconds = t; break;
+                    case "contentType": contentTypeDirective = val; break;
+                    case "transport":
+                        transportDto = JsonSerializer.Deserialize(val, FolderWorkspaceCompactJson.Default.FolderTransportDto);
+                        break;
+                    case "capture":
+                        if (JsonSerializer.Deserialize(val, FolderWorkspaceCompactJson.Default.FolderCaptureDto) is { } cd)
+                            captures.Add(new CaptureRule { Enabled = cd.Enabled, Variable = cd.Variable, Source = cd.Source, Path = cd.Path });
+                        break;
+                    case "assertion":
+                        if (JsonSerializer.Deserialize(val, FolderWorkspaceCompactJson.Default.FolderAssertionDto) is { } ad)
+                            assertions.Add(new AssertionRule { Enabled = ad.Enabled, Target = ad.Target, Path = ad.Path, Op = ad.Op, Value = ad.Value });
+                        break;
+                    case "multipart":
+                        isMultipart = string.Equals(val.Trim(), "true", StringComparison.OrdinalIgnoreCase);
+                        break;
+                    case "formPart":
+                        if (JsonSerializer.Deserialize(val, FolderWorkspaceCompactJson.Default.FolderFormPartDto) is { } fpd)
+                            formParts.Add(new FormPart { Enabled = fpd.Enabled, Name = fpd.Name, IsFile = fpd.IsFile, Value = fpd.Value });
+                        break;
+                    case "disabledHeader":
+                        if (JsonSerializer.Deserialize(val, FolderWorkspaceCompactJson.Default.FolderHeaderDto) is { } hd)
+                            disabledHeaders.Add(new HeaderRow { Enabled = false, Name = hd.Name, Value = hd.Value });
+                        break;
+                    case "param":
+                        if (JsonSerializer.Deserialize(val, FolderWorkspaceCompactJson.Default.FolderParamDto) is { } pd)
+                            explicitEnabledParams.Add(new ParamRow { Enabled = pd.Enabled, Key = pd.Key, Value = pd.Value });
+                        break;
+                    case "disabledParam":
+                        if (JsonSerializer.Deserialize(val, FolderWorkspaceCompactJson.Default.FolderParamDto) is { } dpd)
+                            disabledParams.Add(new ParamRow { Enabled = dpd.Enabled, Key = dpd.Key, Value = dpd.Value });
+                        break;
+                }
+                i++;
+                continue;
+            }
+            if (trimmed.StartsWith('#') || trimmed.StartsWith("//"))
+            {
+                i++;
+                continue;
+            }
+            break;
+        }
+
+        if (i >= lines.Length)
+            throw new FormatException($"No HTTP request line found in '{relFile}'.");
+
+        if (!TryParseRequestLine(lines[i].Trim(), out string method, out string requestUrl))
+            throw new FormatException($"Invalid HTTP request line in '{relFile}': '{lines[i].Trim()}'.");
+        i++;
+
+        // Support multi-line query continuation lines (? / &) for hand-edited .http files.
+        var urlSb = new StringBuilder(requestUrl);
+        while (i < lines.Length)
+        {
+            string t = lines[i].Trim();
+            if (t.StartsWith('?') || t.StartsWith('&'))
+            {
+                urlSb.Append(t);
+                i++;
+                continue;
+            }
+            break;
+        }
+        requestUrl = urlSb.ToString();
+
+        string finalId = string.IsNullOrWhiteSpace(id) ? DeterministicId($"req/{relFile}") : id;
+
+        // Parse enabled headers until first blank line
+        var enabledHeaders = new List<HeaderRow>();
+        while (i < lines.Length)
+        {
+            string raw = lines[i];
+            if (string.IsNullOrWhiteSpace(raw)) { i++; break; }
+            string t = raw.Trim();
+            if (t.StartsWith('#') || t.StartsWith("//")) { i++; continue; }
+            int colon = raw.IndexOf(':');
+            if (colon <= 0) break;
+            string hName = raw[..colon].Trim();
+            string hVal = raw[(colon + 1)..];
+            if (hVal.StartsWith(' ')) hVal = hVal[1..];
+            enabledHeaders.Add(new HeaderRow { Enabled = true, Name = hName, Value = hVal });
+            i++;
+        }
+
+        // Remaining lines are body (preserve internal blank lines; trim the single trailing newline we wrote)
+        string? body = null;
+        if (i < lines.Length)
+        {
+            int end = lines.Length - 1;
+            if (end >= i && lines[end].Length == 0) end--;
+            if (end >= i)
+                body = string.Join("\n", lines[i..(end + 1)]);
+        }
+
+        // Restore externalized secrets from .env.local
+        string? finalBaseUrl = directiveBaseUrl;
+        string path;
+        var queryParams = new List<ParamRow>();
+
+        if (rawPathDirective is not null)
+        {
+            path = plainSecrets.TryGetValue($"req/{finalId}/path", out string? localPath) ? localPath : rawPathDirective;
+            for (int pi = 0; pi < explicitEnabledParams.Count; pi++)
+            {
+                var p = explicitEnabledParams[pi];
+                if (string.Equals(p.Value, SecretPlaceholder, StringComparison.Ordinal))
+                    p.Value = plainSecrets.TryGetValue($"req/{finalId}/param/enabled/{pi}", out string? lv) ? lv : "";
+                queryParams.Add(p);
+            }
+        }
+        else
+        {
+            string remainder = requestUrl;
+            if (!string.IsNullOrEmpty(directiveBaseUrl))
+            {
+                string trimmedBase = directiveBaseUrl.TrimEnd('/');
+                if (remainder.StartsWith(trimmedBase, StringComparison.Ordinal))
+                    remainder = remainder[trimmedBase.Length..];
+            }
+            else if (Uri.TryCreate(requestUrl, UriKind.Absolute, out var absUri) &&
+                     absUri.Scheme is "http" or "https")
+            {
+                finalBaseUrl = absUri.GetLeftPart(UriPartial.Authority);
+                remainder = requestUrl[finalBaseUrl.Length..];
+                if (string.IsNullOrEmpty(remainder)) remainder = "/";
+            }
+
+            var (splitPath, splitQuery) = RequestUrl.SplitForEditing(remainder);
+            path = splitPath;
+            for (int pi = 0; pi < splitQuery.Count; pi++)
+            {
+                string v = splitQuery[pi].Value;
+                if (string.Equals(v, SecretPlaceholder, StringComparison.Ordinal))
+                    v = plainSecrets.TryGetValue($"req/{finalId}/param/enabled/{pi}", out string? lv) ? lv : "";
+                queryParams.Add(new ParamRow { Enabled = true, Key = splitQuery[pi].Key, Value = v });
+            }
+        }
+
+        if (plainSecrets.TryGetValue($"req/{finalId}/baseUrl", out string? localBaseUrl))
+            finalBaseUrl = localBaseUrl;
+
+        for (int di = 0; di < disabledParams.Count; di++)
+        {
+            var dp = disabledParams[di];
+            if (string.Equals(dp.Value, SecretPlaceholder, StringComparison.Ordinal))
+                dp.Value = plainSecrets.TryGetValue($"req/{finalId}/param/disabled/{di}", out string? lv) ? lv : "";
+            queryParams.Add(dp);
+        }
+
+        for (int hi = 0; hi < enabledHeaders.Count; hi++)
+        {
+            var h = enabledHeaders[hi];
+            if (string.Equals(h.Value, SecretPlaceholder, StringComparison.Ordinal))
+                h.Value = plainSecrets.TryGetValue($"req/{finalId}/header/enabled/{hi}", out string? lv) ? lv : "";
+        }
+
+        for (int hi = 0; hi < disabledHeaders.Count; hi++)
+        {
+            var h = disabledHeaders[hi];
+            if (string.Equals(h.Value, SecretPlaceholder, StringComparison.Ordinal))
+                h.Value = plainSecrets.TryGetValue($"req/{finalId}/header/disabled/{hi}", out string? lv) ? lv : "";
+        }
+
+        if (plainSecrets.TryGetValue($"req/{finalId}/body", out string? localBody))
+            body = localBody;
+
+        for (int fi = 0; fi < formParts.Count; fi++)
+        {
+            if (string.Equals(formParts[fi].Value, SecretPlaceholder, StringComparison.Ordinal))
+                formParts[fi].Value = plainSecrets.TryGetValue($"req/{finalId}/formPart/{fi}", out string? lv) ? lv : "";
+        }
+
+        string? finalAuthSecret = authSecretRef;
+        if (plainSecrets.TryGetValue($"req/{finalId}/authSecret", out string? localAuthSecret))
+            finalAuthSecret = localAuthSecret;
+
+        string contentType = contentTypeDirective ?? "application/json";
+        if (!sawAnyCertapiDirective)
+        {
+            var ctRow = enabledHeaders.LastOrDefault(h => h.Name.Equals("Content-Type", StringComparison.OrdinalIgnoreCase));
+            if (ctRow is not null && !string.IsNullOrWhiteSpace(ctRow.Value))
+                contentType = ctRow.Value.Trim();
+        }
+
+        var model = new RequestModel
+        {
+            Method = method,
+            BaseUrl = finalBaseUrl,
+            Path = path,
+            Body = body,
+            ContentType = contentType,
+            AuthType = SavedAuth.Normalize(authType ?? "Auto"),
+            AuthUser = authUser,
+            AuthSecret = finalAuthSecret,
+            AuthScope = authScope,
+            CertThumbprint = certThumbprint,
+            IgnoreServerCert = ignoreServerCert,
+            TimeoutSeconds = timeoutSeconds,
+            IsMultipart = isMultipart
+        };
+
+        if (transportDto is not null)
+        {
+            model.Transport.Proxy = transportDto.Proxy;
+            model.Transport.ProxyUrl = transportDto.ProxyUrl;
+            model.Transport.ProxyUser = transportDto.ProxyUser;
+            model.Transport.FollowRedirects = transportDto.FollowRedirects;
+            model.Transport.MaxRedirects = transportDto.MaxRedirects;
+            model.Transport.Decompress = transportDto.Decompress;
+            model.Transport.Version = transportDto.Version;
+            model.Transport.Retries = transportDto.Retries;
+            model.Transport.RetryOn = transportDto.RetryOn;
+            model.Transport.RetryDelayMs = transportDto.RetryDelayMs;
+            model.Transport.RetryOnTransportError = transportDto.RetryOnTransportError;
+            model.Transport.HonorRetryAfter = transportDto.HonorRetryAfter;
+            model.Transport.RetryUnsafeMethods = transportDto.RetryUnsafeMethods;
+            model.Transport.NoProxy = transportDto.NoProxy;
+            model.Transport.Revocation = transportDto.Revocation;
+            model.Transport.RevocationStrict = transportDto.RevocationStrict;
+        }
+        if (plainSecrets.TryGetValue($"req/{finalId}/proxyUrl", out string? localProxyUrl))
+            model.Transport.ProxyUrl = localProxyUrl;
+        if (plainSecrets.TryGetValue($"req/{finalId}/proxyPassword", out string? localProxyPw))
+            model.Transport.ProxyPassword = localProxyPw;
+
+        foreach (var h in enabledHeaders) model.Headers.Add(h);
+        foreach (var h in disabledHeaders) model.Headers.Add(h);
+        foreach (var p in queryParams) model.QueryParams.Add(p);
+        foreach (var c in captures) model.Captures.Add(c);
+        foreach (var a in assertions) model.Assertions.Add(a);
+        foreach (var fp in formParts) model.FormParts.Add(fp);
+
+        var node = new CollectionNode
+        {
+            Id = finalId,
+            IsFolder = false,
+            Name = string.IsNullOrWhiteSpace(name) ? fallbackName : name,
+            Request = model
+        };
+        return (order, node);
+    }
+
+    private static void LoadChains(string root, string chainsRoot, List<RequestChain> target)
+    {
+        var loaded = new List<(int Order, string FileName, RequestChain Chain)>();
+        foreach (string file in Directory.EnumerateFiles(chainsRoot, "*.chain.json").OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
+        {
+            EnsureWithinRoot(root, file);
+            AssertNoReparsePointsBetween(root, file);
+            string json = File.ReadAllText(file, Encoding.UTF8);
+            var dto = JsonSerializer.Deserialize(json, FolderWorkspaceIndentedJson.Default.FolderChainFile)
+                ?? throw new FormatException($"Could not parse chain file '{Path.GetFileName(file)}'.");
+            var chain = new RequestChain
+            {
+                Id = string.IsNullOrWhiteSpace(dto.Id) ? DeterministicId($"chain/{Path.GetFileName(file)}") : dto.Id,
+                Name = string.IsNullOrWhiteSpace(dto.Name) ? Path.GetFileNameWithoutExtension(file) : dto.Name,
+                EnvironmentName = dto.EnvironmentName,
+                Steps = dto.Steps ?? new()
+            };
+            loaded.Add((dto.Order, Path.GetFileName(file), chain));
+        }
+
+        loaded.Sort((a, b) =>
+        {
+            int cmp = a.Order.CompareTo(b.Order);
+            return cmp != 0 ? cmp : StringComparer.OrdinalIgnoreCase.Compare(a.FileName, b.FileName);
+        });
+        foreach (var item in loaded) target.Add(item.Chain);
+    }
+
+    // =========================================================================
+    // Path Safety, Slugification, .gitignore & Atomic I/O
+    // =========================================================================
+
+    private static readonly StringComparer PathComparer =
+        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
+    private static readonly StringComparison PathComparison =
+        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
+    internal static string ValidateRootPath(string directoryPath)
+    {
+        if (string.IsNullOrWhiteSpace(directoryPath))
+            throw new ArgumentException("Workspace directory path cannot be empty.", nameof(directoryPath));
+        return Path.GetFullPath(directoryPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+    }
+
+    /// <summary>Canonicalize <paramref name="candidatePath"/> and guarantee it lies strictly beneath
+    /// <paramref name="rootFullPath"/> (trailing directory separator check prevents prefix tricks
+    /// like <c>/ws-evil</c> matching <c>/ws</c>).</summary>
+    internal static string EnsureWithinRoot(string rootFullPath, string candidatePath)
+    {
+        string root = Path.GetFullPath(rootFullPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        string rootPrefix = root + Path.DirectorySeparatorChar;
+        string full = Path.GetFullPath(candidatePath);
+        if (!full.StartsWith(rootPrefix, PathComparison))
+            throw new InvalidOperationException($"Path '{candidatePath}' escapes workspace root '{root}'.");
+        return full;
+    }
+
+    /// <summary>Reject symbolic links, directory junctions, and mount reparse points at the workspace
+    /// root, its metadata/secret files, or anywhere inside <c>collections/</c>, <c>chains/</c>, and
+    /// <c>environments/</c> (never walking above <paramref name="rootFullPath"/> or descending into
+    /// unrelated folders like <c>.git/</c>).</summary>
+    internal static void AssertNoReparsePointsUnder(string rootFullPath)
+    {
+        AssertPathNotReparsePoint(rootFullPath);
+        if (!Directory.Exists(rootFullPath)) return;
+
+        foreach (string file in new[] { ManifestFileName, LocalSecretsFileName, ".gitignore" })
+        {
+            string full = Path.Combine(rootFullPath, file);
+            if (File.Exists(full) || Directory.Exists(full))
+                AssertPathNotReparsePoint(full);
+        }
+
+        foreach (string sub in new[] { CollectionsDirName, ChainsDirName, EnvironmentsDirName })
+        {
+            string subPath = Path.Combine(rootFullPath, sub);
+            if (!Directory.Exists(subPath) && !File.Exists(subPath)) continue;
+            AssertPathNotReparsePoint(subPath);
+            if (!Directory.Exists(subPath)) continue;
+
+            var pending = new Stack<string>();
+            pending.Push(subPath);
+            while (pending.Count > 0)
+            {
+                string dir = pending.Pop();
+                foreach (var entry in Directory.EnumerateFileSystemEntries(dir))
+                {
+                    AssertPathNotReparsePoint(entry);
+                    if (Directory.Exists(entry))
+                        pending.Push(entry);
+                }
+            }
+        }
+    }
+
+    private static bool HasUnsafeRelativeSegments(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        if (Path.IsPathRooted(path)) return true;
+        foreach (string seg in path.Split(new[] { '/', '\\' }, StringSplitOptions.RemoveEmptyEntries))
+            if (seg == ".." || seg == ".") return true;
+        return false;
+    }
+
+    internal static void AssertNoReparsePointsBetween(string rootFullPath, string targetFullPath)
+    {
+        string root = Path.GetFullPath(rootFullPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        string full = EnsureWithinRoot(root, targetFullPath);
+        AssertPathNotReparsePoint(root);
+
+        string rel = Path.GetRelativePath(root, full);
+        string current = root;
+        foreach (string seg in rel.Split(new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            current = Path.Combine(current, seg);
+            if (File.Exists(current) || Directory.Exists(current))
+                AssertPathNotReparsePoint(current);
+        }
+    }
+
+    internal static void AssertPathNotReparsePoint(string path)
+    {
+        if (!File.Exists(path) && !Directory.Exists(path)) return;
+        var attrs = File.GetAttributes(path);
+        if ((attrs & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidOperationException($"Refusing to follow symbolic link or reparse point: '{path}'.");
+        // Additional LinkTarget check for POSIX symlinks on Linux/macOS.
+        if (Directory.Exists(path))
+        {
+            if (new DirectoryInfo(path).LinkTarget is not null)
+                throw new InvalidOperationException($"Refusing to follow symbolic link: '{path}'.");
+        }
+        else if (File.Exists(path))
+        {
+            if (new FileInfo(path).LinkTarget is not null)
+                throw new InvalidOperationException($"Refusing to follow symbolic link: '{path}'.");
+        }
+    }
+
+    /// <summary>Convert an arbitrary node/chain/environment name into a deterministic, safe,
+    /// cross-platform filename slug — never allowing traversal, empty names, trailing dots, or
+    /// Windows reserved device names (<c>CON</c>, <c>PRN</c>, <c>AUX</c>, <c>NUL</c>, <c>COM1..9</c>,
+    /// <c>LPT1..9</c>).</summary>
+    public static string Slugify(string? name, string fallback = "item")
+    {
+        var sb = new StringBuilder();
+        bool lastDash = false;
+        if (!string.IsNullOrWhiteSpace(name))
+        {
+            foreach (char ch in name.Trim().ToLowerInvariant())
+            {
+                if ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_')
+                {
+                    sb.Append(ch);
+                    lastDash = false;
+                }
+                else
+                {
+                    if (!lastDash && sb.Length > 0)
+                    {
+                        sb.Append('-');
+                        lastDash = true;
+                    }
+                }
+            }
+        }
+
+        string slug = sb.ToString().Trim('-', '.', '_');
+        if (slug.Length == 0) slug = fallback;
+        if (slug.Length > 64) slug = slug[..64].TrimEnd('-', '.');
+        if (slug.Length == 0) slug = fallback;
+
+        // Sanitize Windows reserved device names (including stem before first dot/hyphen if exact match).
+        string stem = slug.Split('.')[0];
+        if (WindowsReservedNames.Contains(stem))
+            slug = "_" + slug;
+
+        return slug;
+    }
+
+    private static string DisambiguateSlug(
+        string baseSlug,
+        bool collides,
+        string id,
+        string extension,
+        HashSet<string> allocated)
+    {
+        string slug = baseSlug;
+        string full = slug + extension;
+        if (collides || allocated.Contains(full))
+        {
+            string shortId = ShortId(id);
+            slug = $"{TrimForSuffix(baseSlug, shortId.Length + 1)}-{shortId}";
+            full = slug + extension;
+            int n = 2;
+            while (allocated.Contains(full))
+            {
+                string suff = $"{shortId}-{n++}";
+                slug = $"{TrimForSuffix(baseSlug, suff.Length + 1)}-{suff}";
+                full = slug + extension;
+            }
+        }
+        allocated.Add(full);
+        return slug;
+    }
+
+    private static string TrimForSuffix(string slug, int suffixLen)
+    {
+        int maxBase = Math.Max(1, 64 - suffixLen);
+        return slug.Length <= maxBase ? slug : slug[..maxBase].TrimEnd('-');
+    }
+
+    private static string ShortId(string id)
+    {
+        var clean = new string(id.Where(char.IsLetterOrDigit).ToArray()).ToLowerInvariant();
+        if (clean.Length >= 8) return clean[..8];
+        return DeterministicId(id)[..8];
+    }
+
+    private static string EnsureId(string? id, string seed) =>
+        string.IsNullOrWhiteSpace(id) ? DeterministicId(seed) : id.Trim();
+
+    private static string DeterministicId(string seed)
+    {
+        byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(seed));
+        return Convert.ToHexString(hash.AsSpan(0, 16)).ToLowerInvariant();
+    }
+
+    private static void WriteAtomicText(string root, string targetPath, string content)
+    {
+        string full = EnsureWithinRoot(root, targetPath);
+        AssertNoReparsePointsBetween(root, full);
+        if (Path.GetDirectoryName(full) is { Length: > 0 } dir)
+            Directory.CreateDirectory(dir);
+
+        string tmp = $"{full}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            File.WriteAllText(tmp, content, Utf8NoBom);
+            File.Move(tmp, full, overwrite: true);
+        }
+        finally
+        {
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+        }
+    }
+
+    private static void PruneStaleFiles(
+        string root,
+        string subRoot,
+        string searchPattern,
+        HashSet<string> expectedFiles,
+        bool pruneEmptyDirs)
+    {
+        if (!Directory.Exists(subRoot)) return;
+        foreach (string file in Directory.EnumerateFiles(subRoot, searchPattern, SearchOption.AllDirectories).ToList())
+        {
+            string full = EnsureWithinRoot(root, file);
+            if (expectedFiles.Contains(full)) continue;
+            AssertNoReparsePointsBetween(root, full);
+            File.Delete(full);
+        }
+
+        if (pruneEmptyDirs)
+        {
+            // Delete deepest empty subdirectories first (never deleting subRoot itself).
+            var dirs = Directory.EnumerateDirectories(subRoot, "*", SearchOption.AllDirectories)
+                .OrderByDescending(d => d.Length)
+                .ToList();
+            foreach (string d in dirs)
+            {
+                string full = EnsureWithinRoot(root, d);
+                AssertNoReparsePointsBetween(root, full);
+                if (!Directory.EnumerateFileSystemEntries(full).Any())
+                    Directory.Delete(full);
+            }
+        }
+    }
+
+    private static void EnsureGitIgnore(string root)
+    {
+        string giPath = EnsureWithinRoot(root, Path.Combine(root, ".gitignore"));
+        AssertNoReparsePointsBetween(root, giPath);
+
+        var lines = File.Exists(giPath)
+            ? File.ReadAllText(giPath, Encoding.UTF8).Replace("\r\n", "\n").Replace("\r", "\n").Split('\n').ToList()
+            : new List<string>();
+
+        // Trim a single trailing empty entry created by Split on trailing newline.
+        if (lines.Count > 0 && lines[^1].Length == 0)
+            lines.RemoveAt(lines.Count - 1);
+
+        var existing = new HashSet<string>(lines.Select(l => l.Trim()), StringComparer.Ordinal);
+        bool changed = !File.Exists(giPath);
+
+        foreach (string entry in RequiredGitIgnoreEntries)
+        {
+            if (!existing.Contains(entry))
+            {
+                lines.Add(entry);
+                existing.Add(entry);
+                changed = true;
+            }
+        }
+
+        if (changed)
+            WriteAtomicText(root, giPath, string.Join("\n", lines) + "\n");
+    }
+
+    private static (bool ProtectsSecrets, bool ProtectsHistory) CheckGitIgnore(string root)
+    {
+        string giPath = EnsureWithinRoot(root, Path.Combine(root, ".gitignore"));
+        if (!File.Exists(giPath)) return (false, false);
+
+        var entries = File.ReadAllText(giPath, Encoding.UTF8)
+            .Replace("\r\n", "\n")
+            .Split('\n')
+            .Select(l => l.Trim())
+            .Where(l => l.Length > 0 && !l.StartsWith('#'))
+            .ToHashSet(StringComparer.Ordinal);
+
+        bool secrets = entries.Contains(".env.local") || entries.Contains("*.local");
+        bool history = entries.Contains(".certapi.history.*") ||
+            (entries.Contains(".certapi.history.wal") && entries.Contains(".certapi.history.idx"));
+        return (secrets, history);
+    }
+
+    private static bool TryParseRequestLine(string line, out string method, out string url)
+    {
+        method = "GET";
+        url = "";
+        int sp = line.IndexOf(' ');
+        if (sp <= 0)
+        {
+            if (line.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                line.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            {
+                url = line;
+                return true;
+            }
+            return false;
+        }
+
+        string first = line[..sp];
+        if (!IsHttpMethodToken(first)) return false;
+        method = first.ToUpperInvariant();
+        string rest = line[(sp + 1)..].Trim();
+        int lastSp = rest.LastIndexOf(' ');
+        if (lastSp > 0 && rest[(lastSp + 1)..].StartsWith("HTTP/", StringComparison.OrdinalIgnoreCase))
+            rest = rest[..lastSp].TrimEnd();
+        if (rest.Length == 0) return false;
+        url = rest;
+        return true;
+    }
+
+    private static bool IsHttpMethodToken(string token)
+    {
+        if (token.Length == 0 || token.Length > 24) return false;
+        for (int i = 0; i < token.Length; i++)
+        {
+            char c = token[i];
+            if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c is '-' or '_'))
+                return false;
+        }
+        return char.IsLetter(token[0]);
+    }
+
+    private static bool HasNonDefaultTransport(TransportSettings t, string? safeProxyUrl)
+    {
+        return t.Proxy != ProxyMode.System ||
+            !string.IsNullOrEmpty(safeProxyUrl) ||
+            !string.IsNullOrEmpty(t.ProxyUser) ||
+            !t.FollowRedirects ||
+            t.MaxRedirects != 20 ||
+            !t.Decompress ||
+            t.Version != HttpVersionMode.Auto ||
+            t.Retries != 0 ||
+            !string.Equals(t.RetryOn, "429,502,503,504", StringComparison.Ordinal) ||
+            t.RetryDelayMs != 500 ||
+            !t.RetryOnTransportError ||
+            !t.HonorRetryAfter ||
+            t.RetryUnsafeMethods ||
+            !string.IsNullOrEmpty(t.NoProxy) ||
+            t.Revocation != RevocationMode.None ||
+            t.RevocationStrict;
+    }
+
+    private static bool IsVariableReference(string value)
+    {
+        string v = value.Trim();
+        return v.StartsWith("{{", StringComparison.Ordinal) &&
+               v.EndsWith("}}", StringComparison.Ordinal) &&
+               v.IndexOf("}}", StringComparison.Ordinal) == v.Length - 2 &&
+               !string.Equals(v, SecretPlaceholder, StringComparison.Ordinal);
+    }
+
+    private static string SanitizeDirectiveValue(string? value) =>
+        (value ?? "").Replace("\r", "").Replace("\n", " ");
+
+    private static string NormalizeRelativePath(string path) =>
+        (path ?? "").Replace('\\', '/').Trim('/');
+
+    private static string FormatEnvValue(string value)
+    {
+        if (value.Length == 0) return "";
+        bool needsQuotes = value.Contains('\n') || value.Contains('\r') ||
+            value.StartsWith('"') || value.StartsWith(' ') || value.EndsWith(' ') ||
+            value.StartsWith('#');
+        if (!needsQuotes) return value;
+
+        var sb = new StringBuilder(value.Length + 4);
+        sb.Append('"');
+        foreach (char c in value)
+        {
+            switch (c)
+            {
+                case '\\': sb.Append("\\\\"); break;
+                case '"': sb.Append("\\\""); break;
+                case '\n': sb.Append("\\n"); break;
+                case '\r': sb.Append("\\r"); break;
+                case '\t': sb.Append("\\t"); break;
+                default: sb.Append(c); break;
+            }
+        }
+        sb.Append('"');
+        return sb.ToString();
+    }
+
+    private static string ParseEnvValue(string raw)
+    {
+        string trimmed = raw.Trim();
+        if (trimmed.Length >= 2 && trimmed[0] == '"' && trimmed[^1] == '"')
+        {
+            var sb = new StringBuilder(trimmed.Length - 2);
+            for (int i = 1; i < trimmed.Length - 1; i++)
+            {
+                char c = trimmed[i];
+                if (c == '\\' && i + 1 < trimmed.Length - 1)
+                {
+                    char next = trimmed[++i];
+                    sb.Append(next switch
+                    {
+                        'n' => '\n',
+                        'r' => '\r',
+                        't' => '\t',
+                        '"' => '"',
+                        '\\' => '\\',
+                        _ => next
+                    });
+                }
+                else
+                {
+                    sb.Append(c);
+                }
+            }
+            return sb.ToString();
+        }
+        return raw.TrimEnd('\r', '\n');
+    }
+}

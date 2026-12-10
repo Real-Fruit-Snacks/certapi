@@ -666,8 +666,8 @@ public sealed class LocalUiServer : IAsyncDisposable
         {
             // PeekFrom reads collection counts and legacy history metadata without invoking LSASS DPAPI;
             // WorkspaceWal.ReadRecentIndex reads only .history.idx with zero WAL body reads or DPAPI.
-            AppState state = File.Exists(_options.WorkspacePath)
-                ? AppState.PeekFrom(_options.WorkspacePath)
+            AppState state = WorkspaceStore.Exists(_options.WorkspacePath)
+                ? WorkspaceStore.PeekFrom(_options.WorkspacePath)
                 : new AppState();
             var walRecent = _wal.ReadRecentIndex(50);
 
@@ -729,17 +729,17 @@ public sealed class LocalUiServer : IAsyncDisposable
         lock (_workspaceLock)
         {
             // Strict lock hierarchy: StateLock -> WalLock.
-            AppState.RunWithStateLock(_options.WorkspacePath, () =>
+            WorkspaceStore.RunWithLock(_options.WorkspacePath, () =>
             {
-                if (File.Exists(_options.WorkspacePath))
+                if (WorkspaceStore.Exists(_options.WorkspacePath))
                 {
                     // Validate/peek first so a corrupt workspace throws instead of clearing or clobbering.
-                    var peeked = AppState.PeekFrom(_options.WorkspacePath);
+                    var peeked = WorkspaceStore.PeekFrom(_options.WorkspacePath);
                     if (peeked.History.Count > 0)
                     {
-                        var state = AppState.LoadFrom(_options.WorkspacePath);
+                        var state = WorkspaceStore.LoadFrom(_options.WorkspacePath);
                         state.History.Clear();
-                        state.SaveTo(_options.WorkspacePath);
+                        WorkspaceStore.SaveTo(state, _options.WorkspacePath);
                     }
                 }
                 _wal.Clear();

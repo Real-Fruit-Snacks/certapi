@@ -139,10 +139,10 @@ public static class FuzzCommand
         if (positionals.Count != 1) throw new CliUsageException(Help);
         string baseUrl = positionals[0];
 
-        // An explicit --workspace file that doesn't exist is an error — unless --save-collection is
+        // An explicit --workspace that doesn't exist is an error — unless --save-collection is
         // creating it (a discovery write starts from an empty workspace).
-        if (workspace is not null && saveCollection is null && !File.Exists(workspace))
-            throw new CliDataException($"Workspace file not found: {workspace}");
+        if (workspace is not null && saveCollection is null && !WorkspaceStore.Exists(workspace))
+            throw new CliDataException($"Workspace not found: {workspace}");
 
         // --har's directory must exist before the first probe goes out, not merely before the write.
         if (harPath is not null)
@@ -345,8 +345,8 @@ public static class FuzzCommand
     }
 
     private static AppState LoadState(string? workspace, CliServices services, TextWriter stderr) =>
-        workspace is not null && !File.Exists(workspace) ? new AppState()
-        : workspace is null && !File.Exists(services.LiveStatePath) ? new AppState()
+        workspace is not null && !WorkspaceStore.Exists(workspace) ? new AppState()
+        : workspace is null && !WorkspaceStore.Exists(services.LiveStatePath) ? new AppState()
         : CliWorkspace.Load(workspace, services.LiveStatePath, stderr);
 
     private static void SaveDiscovered(AppState state, FuzzReport report, string baseUrl,

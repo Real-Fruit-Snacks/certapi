@@ -176,6 +176,7 @@ public static class CliApp
           mock              Run a local test server to fire requests at (http/tls/mtls)
           import            Import a cURL command or an OpenAPI file into collections
           export            Export collections as OpenAPI, or the whole workspace
+          workspace         Manage Git-native plain-text folder workspaces (.http, .env, .env.local)
           trust             Manage per-site trusted (pinned) server certificates
           serve             Run a local mTLS gateway in front of one site or many
           daemon            Manage the background warm mTLS connection/cert daemon
@@ -326,7 +327,7 @@ public static class CliApp
 
     private static readonly HashSet<string> MultiCallSubcommands = new(StringComparer.OrdinalIgnoreCase)
     {
-        "daemon", "serve", "mitm", "pki", "tui", "guard", "twin", "audit", "map", "bench", "mock", "grpc", "trace", "ui", "batch", "inspect",
+        "daemon", "serve", "mitm", "pki", "tui", "guard", "twin", "audit", "map", "bench", "mock", "grpc", "trace", "ui", "batch", "inspect", "workspace",
     };
 
     private static readonly HashSet<string> GlobalLeadingFlagsWithValue = new(StringComparer.OrdinalIgnoreCase)
@@ -499,6 +500,7 @@ public static class CliApp
                 "signalr" => Commands.SignalRCommand.Run(new Args(rest, command), TextReader.Null, stdout, err, services),
                 "mqtt" => Commands.MqttCommand.Run(new Args(rest, command), TextReader.Null, stdout, err, services),
                 "inspect" => Commands.InspectCommand.Run(new Args(rest, command), TextReader.Null, stdout, err, services),
+                "workspace" => Commands.WorkspaceCommand.Run(new Args(rest, command), stdout, err, services),
                 _ => throw new CliUsageException($"Unknown command '{g.Remaining[0]}'.\n{Usage}")
             };
         }
@@ -667,6 +669,7 @@ public static class CliApp
         "signalr" => Commands.SignalRCommand.Help,
         "mqtt" => Commands.MqttCommand.Help,
         "inspect" => Commands.InspectCommand.Help,
+        "workspace" => Commands.WorkspaceCommand.Help,
         _ => null
     };
 

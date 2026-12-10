@@ -84,8 +84,8 @@ public static class BatchCommand
         int defaultTimeout = services.Profile?.Timeout is int pt && pt >= 1 && pt <= 86400 ? pt : 100;
         int timeoutSeconds = ParseIntInRange(timeoutRaw, defaultTimeout, 1, 86400, "--timeout");
 
-        if (workspace is not null && !File.Exists(workspace))
-            throw new CliDataException($"Workspace file not found: {workspace}");
+        if (workspace is not null && !WorkspaceStore.Exists(workspace))
+            throw new CliDataException($"Workspace not found: {workspace}");
 
         var cliHeaders = new List<KeyValuePair<string, string>>();
         foreach (string line in headerLines)
@@ -224,10 +224,10 @@ public static class BatchCommand
     private static AppState LoadState(string? workspace, CliServices services, TextWriter stderr)
     {
         string path = workspace ?? services.LiveStatePath;
-        if (!File.Exists(path)) return new AppState();
+        if (!WorkspaceStore.Exists(path)) return new AppState();
         try
         {
-            return AppState.PeekFrom(path);
+            return WorkspaceStore.PeekFrom(path);
         }
         catch (Exception ex) when (workspace is not null)
         {
