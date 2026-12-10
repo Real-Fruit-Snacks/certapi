@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- `run`, `fuzz --save-collection`, `token --save`, `trust add`, `trust remove` and `import` apply their change to the workspace as it is when they save, read and written under the workspace lock, as `send --capture` does since 2.1.2. Before, a command that ran for a while saved the copy it loaded at the start and undid any pin, token or edit another certapi process saved meanwhile.
+- The test suite no longer leaves a test CA in the user's Intermediate Certification Authorities store on every run. Windows copies the intermediates a TLS server sends into that store; hundreds of them made certificate chain building fail.
+
 ### Changed
 - The help for `fuzz --raw-engine`, `send --dry-run` and `serve --h2-listener` describes the 2.1.2 limits and masking, and the wiki covers them along with UTF-16 HAR files and deeply nested XML.
 

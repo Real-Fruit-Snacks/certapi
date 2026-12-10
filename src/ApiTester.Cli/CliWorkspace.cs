@@ -55,6 +55,40 @@ public static class CliWorkspace
     /// previous file before its secrets were first encrypted, and the case where per-user encryption
     /// was unavailable so secrets had to be written in the clear. Both are notices — the command has
     /// already succeeded and the exit code is unaffected.</summary>
+    /// <summary>Applies a change to the workspace file as it is now and saves it, reading and writing
+    /// under the workspace lock. A command that loaded the file earlier and then worked for a while
+    /// (a request, a scan, a parse) would otherwise save its earlier copy and undo whatever another
+    /// certapi process saved meanwhile. <paramref name="createIfMissing"/> starts from an empty
+    /// workspace when the file does not exist yet.</summary>
+    public static void Update(string? workspacePath, string liveStatePath, Action<AppState> change,
+        TextWriter? warn, bool createIfMissing = false)
+    {
+        string path = Path.GetFullPath(workspacePath ?? liveStatePath);
+        AppState.RunWithStateLock(path, () =>
+        {
+            var fresh = createIfMissing && !File.Exists(path) ? new AppState() : LoadCore(workspacePath, liveStatePath);
+            change(fresh);
+            ReportSaveResult(fresh.SaveTo(path), path, warn);
+        });
+    }
+
+    /// <summary>The session tokens a workspace holds as loaded, to tell later which ones a command
+    /// picked up itself.</summary>
+    public static IReadOnlySet<SessionToken> TokensAtLoad(AppState state) =>
+        new HashSet<SessionToken>(state.SessionTokens, ReferenceEqualityComparer.Instance);
+
+    /// <summary>Copies the tokens a command picked up (those in <paramref name="worked"/> that were
+    /// not there at load) into <paramref name="fresh"/>, replacing any token for the same origin.</summary>
+    public static void ApplyNewTokens(AppState worked, AppState fresh, IReadOnlySet<SessionToken> tokensAtLoad)
+    {
+        foreach (var token in worked.SessionTokens)
+        {
+            if (tokensAtLoad.Contains(token)) continue;
+            fresh.SessionTokens.RemoveAll(t => t.Origin == token.Origin);
+            fresh.SessionTokens.Add(token);
+        }
+    }
+
     public static void ReportSaveResult(StateSaveResult result, string path, TextWriter? warn)
     {
         if (warn is null) return;

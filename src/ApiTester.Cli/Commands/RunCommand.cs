@@ -272,6 +272,9 @@ public static class RunCommand
         }
 
         var state = CliWorkspace.Load(workspace, services.LiveStatePath, stderr);
+        // What the run starts from, so the save at the end applies only what the run itself changed.
+        string? activeEnvironmentAtLoad = state.ActiveEnvironmentId;
+        var tokensAtLoad = CliWorkspace.TokensAtLoad(state);
         // One instance for the whole run: ApiClient's handler cache keys the per-host trust
         // predicate by delegate identity, so a caller that built a fresh lambda per request could
         // never pool a connection with itself. This makes repeated requests to the same host reuse
@@ -380,9 +383,9 @@ public static class RunCommand
         var results = new List<(string Path, RequestModel Model, string Url, ApiResponse Response)>();
         // Kept alongside the tuples above so the markdown report can name what each step
         // captured; the tuple shape is load-bearing for the existing text and JSON output.
-        // --origin: one CORS check per request, added for the run and taken out again before
-        // anything is saved, so the collection on disk is unchanged.
-        var corsRules = new List<(RequestModel Model, AssertionRule Rule)>();
+        // --origin: one CORS check per request, added to this run's copy only. What is saved at the
+        // end is the workspace on disk with the run's results applied, so the collection there is
+        // unchanged.
         if (corsOrigin is not null)
             foreach (var model in targets.Select(t => t.Node.Request).Concat(chainSteps.Select(st => st.Node.Request)).OfType<RequestModel>().Distinct())
             {
@@ -392,7 +395,6 @@ public static class RunCommand
                     Value = corsCredentials ? "credentials" : "allowed"
                 };
                 model.Assertions.Add(rule);
-                corsRules.Add((model, rule));
             }
 
         var outcomes = new List<RequestOutcome>();
@@ -400,6 +402,7 @@ public static class RunCommand
         // output that just stops leaves the reader guessing whether the rest passed.
         var skippedSteps = new List<string>();
         var clock = Stopwatch.StartNew();
+        DateTime runStartUtc = DateTime.UtcNow;
         var certCache = new System.Collections.Concurrent.ConcurrentDictionary<string, System.Security.Cryptography.X509Certificates.X509Certificate2?>(StringComparer.OrdinalIgnoreCase);
         var runContext = new RequestRunContext
         {
@@ -524,11 +527,17 @@ public static class RunCommand
         bool guiBlocksLiveWrite = workspace is null && services.IsGuiRunning();
         if ((record || capturedAny || tokensCaptured) && !guiBlocksLiveWrite)
         {
-            string path = workspace ?? services.LiveStatePath;
-            foreach (var (model, rule) in corsRules) model.Assertions.Remove(rule);
-            try { CliWorkspace.ReportSaveResult(state.SaveTo(path), path, stderr); }
+            // Applied to the workspace as it is now, read and written under the workspace lock: a run
+            // can take minutes, and a pin, token or edit another process saved meanwhile is kept.
+            var captured = outcomes.SelectMany(o => o.Captures).Where(c => c.Ok)
+                                   .Select(c => c.Variable).Distinct(StringComparer.Ordinal).ToList();
+            try
+            {
+                CliWorkspace.Update(workspace, services.LiveStatePath,
+                    fresh => ApplyRunChanges(state, fresh, activeEnvironmentAtLoad, tokensAtLoad, runStartUtc, captured, record),
+                    stderr);
+            }
             catch (Exception ex) { stderr.WriteLine($"warning: could not save results: {ex.Message}"); }
-            finally { foreach (var (model, rule) in corsRules) model.Assertions.Add(rule); }
         }
         else if ((capturedAny || tokensCaptured) && guiBlocksLiveWrite)
         {
@@ -652,6 +661,53 @@ public static class RunCommand
         sb.Append('$');
         return new System.Text.RegularExpressions.Regex(sb.ToString(),
             System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+    }
+
+    /// <summary>Applies what a run changed in the workspace it loaded (<paramref name="ran"/>) to the
+    /// workspace as it is now (<paramref name="fresh"/>): the results it recorded on saved requests,
+    /// the values its capture rules stored, the tokens it picked up, and the environment it made
+    /// active (<c>--env</c>, or a chain's own).</summary>
+    internal static void ApplyRunChanges(AppState ran, AppState fresh, string? activeEnvironmentAtLoad,
+        IReadOnlySet<SessionToken> tokensAtLoad, DateTime runStartUtc, IReadOnlyList<string> captured, bool record)
+    {
+        if (record)
+        {
+            var targets = new Dictionary<string, CollectionNode>(StringComparer.Ordinal);
+            foreach (var node in Flatten(fresh.Collections)) targets.TryAdd(node.Id, node);
+            foreach (var node in Flatten(ran.Collections))
+                if (node.LastCheckedUtc is { } at && at >= runStartUtc && targets.TryGetValue(node.Id, out var target))
+                    target.RecordResult(node.LastStatusCode, at, node.LastStatusCode is >= 200 and < 300 ? node.KnownGood : null);
+        }
+
+        bool activeChanged = ran.ActiveEnvironmentId != activeEnvironmentAtLoad;
+        if ((activeChanged || captured.Count > 0) &&
+            ran.Environments.FirstOrDefault(e => e.Id == ran.ActiveEnvironmentId) is { } env)
+        {
+            // The same environment on disk: by id, else by name (a chain's environment the run
+            // created, which another process may have created too), else a new one like it.
+            var target = fresh.Environments.FirstOrDefault(e => e.Id == env.Id)
+                         ?? fresh.Environments.FirstOrDefault(e => e.Name.Equals(env.Name, StringComparison.OrdinalIgnoreCase));
+            if (target is null)
+            {
+                target = new ApiEnvironment { Id = env.Id, Name = env.Name };
+                fresh.Environments.Add(target);
+            }
+            if (activeChanged) fresh.ActiveEnvironmentId = target.Id;
+            foreach (string name in captured)
+                if (env.Variables.FirstOrDefault(v => v.Key == name) is { } variable)
+                    CaptureApplier.Store(fresh, name, variable.Value ?? "", target.Id);
+        }
+
+        CliWorkspace.ApplyNewTokens(ran, fresh, tokensAtLoad);
+
+        static IEnumerable<CollectionNode> Flatten(IEnumerable<CollectionNode> nodes)
+        {
+            foreach (var n in nodes)
+            {
+                if (!n.IsFolder) yield return n;
+                foreach (var child in Flatten(n.Children)) yield return child;
+            }
+        }
     }
 
     private static RunReport BuildReport(List<RequestOutcome> outcomes, List<string> skipped, string? chainName, TimeSpan elapsed) =>
