@@ -514,10 +514,11 @@ public static class StateSecrets
         }
 
         // A value made only of variable references is kept: "{{token}}", "{{user}}:{{pass}}",
-        // "sid={{sid}}" (a name and '=' before a reference are not a secret), and the same after a
-        // scheme word and a space ("Bearer {{token}}", "Api-Key {{k}}", "OAuth2 {{a}}.{{b}}").
-        // Any other letter or digit typed beside a reference may be the secret itself
-        // ("sid=LITERAL; theme={{theme}}", "SECRET{{x}}"), so that value is stripped.
+        // "sid={{sid}}" (a pair name directly before "={{" is not a secret), and the same after a
+        // scheme word and a space ("Bearer {{token}}", "Api-Key {{k}}", "OAuth2 {{a}}.{{b}}"; a
+        // scheme starts with a letter and has only letters, digits and '-'). Any other letter or
+        // digit typed beside a reference may be the secret itself ("sid=LITERAL; theme={{theme}}",
+        // "SECRET{{x}}", "session=BASE64==; csrf={{csrf}}", "sk_live_abc {{x}}"), so that value is stripped.
         static bool IsLiteral(string value)
         {
             string v = value.Trim();
@@ -525,7 +526,7 @@ public static class StateSecrets
             if (!v.Contains("{{", StringComparison.Ordinal)) return true;
 
             int space = v.IndexOfAny(new[] { ' ', '\t' });
-            if (space > 0 && v[..space].All(c => char.IsLetterOrDigit(c) || c is '-' or '_' or '.'))
+            if (space is > 0 and <= 24 && char.IsLetter(v[0]) && v[..space].All(c => char.IsLetterOrDigit(c) || c == '-'))
                 v = v[space..];
 
             int i = 0;
@@ -540,7 +541,8 @@ public static class StateSecrets
                     if (!char.IsLetterOrDigit(v[k])) continue;
                     int name = k;
                     while (name < literalEnd && (char.IsLetterOrDigit(v[name]) || v[name] is '-' or '_' or '.')) name++;
-                    if (name < literalEnd && v[name] == '=') { k = name; continue; }   // "sid=" names a pair
+                    // "sid={{sid}}": the name, then '=', then the reference itself.
+                    if (open >= 0 && close >= 0 && name == literalEnd - 1 && v[name] == '=') { k = name; continue; }
                     return true;
                 }
                 if (open < 0 || close < 0) break;
