@@ -185,6 +185,105 @@ public class HardeningTests
     public void Url_redaction_covers_oauth_fragment_tokens(string url, string expected) =>
         Assert.Equal(expected, MarkdownSecrets.RedactUrl(url));
 
+    // ---- fuzz --raw-engine: a hostile compressed body cannot choose the probe's memory or time ----
+
+    [Fact]
+    public async Task Raw_probe_caps_decoded_bytes_of_a_gzip_bomb()
+    {
+        byte[] bomb;
+        using (var ms = new MemoryStream())
+        {
+            using (var gz = new System.IO.Compression.GZipStream(ms, System.IO.Compression.CompressionLevel.Fastest, leaveOpen: true))
+            {
+                byte[] zeros = new byte[1024 * 1024];
+                for (int i = 0; i < 320; i++) gz.Write(zeros);   // 320 MiB decoded
+            }
+            bomb = ms.ToArray();
+        }
+        await using var server = OneShotServer.Start(bomb, "gzip");
+        using var probe = new RawHttpProbeClient(null, new TransportOptions(), null, concurrency: 1, primaryHost: "127.0.0.1");
+
+        var r = await probe.ProbeAsync(new ApiRequest { Method = HttpMethod.Get, Url = $"http://127.0.0.1:{server.Port}/bomb" }, CancellationToken.None);
+
+        Assert.Equal(200, r.StatusCode);
+        Assert.InRange(r.BodyLength, RawHttpProbeClient.MaxDecodedBytes, RawHttpProbeClient.MaxDecodedBytes + 64 * 1024);
+    }
+
+    [Fact]
+    public async Task Raw_probe_reports_wire_length_instead_of_buffering_a_huge_compressed_body()
+    {
+        var rng = new Random(7);
+        byte[] raw = new byte[RawHttpProbeClient.MaxBufferedCompressedBytes + 1024 * 1024];
+        rng.NextBytes(raw);
+        byte[] gzipped;
+        using (var ms = new MemoryStream())
+        {
+            using (var gz = new System.IO.Compression.GZipStream(ms, System.IO.Compression.CompressionLevel.Fastest, leaveOpen: true))
+                gz.Write(raw);
+            gzipped = ms.ToArray();
+        }
+        await using var server = OneShotServer.Start(gzipped, "gzip");
+        using var probe = new RawHttpProbeClient(null, new TransportOptions(), null, concurrency: 1, primaryHost: "127.0.0.1");
+
+        var r = await probe.ProbeAsync(new ApiRequest { Method = HttpMethod.Get, Url = $"http://127.0.0.1:{server.Port}/big" }, CancellationToken.None);
+
+        Assert.Equal(200, r.StatusCode);
+        Assert.Equal(gzipped.Length, r.BodyLength);
+    }
+
+    /// <summary>A loopback server that answers every request on a connection with one fixed body.</summary>
+    private sealed class OneShotServer : IAsyncDisposable
+    {
+        private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
+        private readonly CancellationTokenSource _cts = new();
+        private Task _loop = Task.CompletedTask;
+        public int Port { get; private set; }
+
+        public static OneShotServer Start(byte[] body, string? contentEncoding)
+        {
+            var s = new OneShotServer();
+            s._listener.Start();
+            s.Port = ((IPEndPoint)s._listener.LocalEndpoint).Port;
+            s._loop = Task.Run(async () =>
+            {
+                while (!s._cts.IsCancellationRequested)
+                {
+                    TcpClient tcp;
+                    try { tcp = await s._listener.AcceptTcpClientAsync(s._cts.Token); }
+                    catch { break; }
+                    _ = Task.Run(async () =>
+                    {
+                        using (tcp)
+                        using (var st = tcp.GetStream())
+                        {
+                            try
+                            {
+                                var buf = new byte[4096];
+                                if (await st.ReadAsync(buf, s._cts.Token) <= 0) return;
+                                const string crlf = "\r\n";
+                                string enc = contentEncoding is null ? "" : $"Content-Encoding: {contentEncoding}{crlf}";
+                                await st.WriteAsync(Encoding.ASCII.GetBytes(
+                                    $"HTTP/1.1 200 OK{crlf}{enc}Content-Length: {body.Length}{crlf}Connection: close{crlf}{crlf}"), s._cts.Token);
+                                await st.WriteAsync(body, s._cts.Token);
+                                await st.FlushAsync(s._cts.Token);
+                            }
+                            catch { }
+                        }
+                    });
+                }
+            });
+            return s;
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            _cts.Cancel();
+            _listener.Stop();
+            try { await _loop; } catch { }
+            _cts.Dispose();
+        }
+    }
+
     // ---- Helpers ----
 
     internal static int FreePort()

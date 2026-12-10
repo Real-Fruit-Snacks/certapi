@@ -19,6 +19,10 @@ namespace ApiTester.Core;
 /// and HTTP reason phrases.</summary>
 public sealed class RawHttpProbeClient : IDisposable
 {
+    /// <summary>How much of a compressed body a probe keeps to inflate, and how many decoded bytes it counts.</summary>
+    internal const int MaxBufferedCompressedBytes = 32 * 1024 * 1024;
+    internal const long MaxDecodedBytes = 256L * 1024 * 1024;
+
     private const int MaxChunkLineBytes = 1024;
     private const int MaxInterimResponses = 16;
 
@@ -597,7 +601,11 @@ public sealed class RawHttpProbeClient : IDisposable
         private async ValueTask<long> DrainDecompressedBodyAsync(
             bool chunked, long contentLength, BodyCompression compression, Action markClosed, CancellationToken ct)
         {
-            using var compressed = new MemoryStream();
+            // A hostile server must not get to choose how much memory a probe holds or how long it
+            // spends inflating: the compressed body is kept only up to a cap (beyond it the probe
+            // reports the wire length, as for a mislabeled encoding), and the decoded count stops
+            // at its own cap, checking for cancellation (the probe's timeout) as it goes.
+            using var compressed = new CappedBuffer(MaxBufferedCompressedBytes);
             if (chunked)
             {
                 while (true)
@@ -632,36 +640,69 @@ public sealed class RawHttpProbeClient : IDisposable
                 markClosed();
             }
 
-            if (compressed.Length == 0) return 0;
-            compressed.Position = 0;
+            if (compressed.Total == 0) return 0;
+            if (compressed.Overflowed) return compressed.Total;
+            var buffered = compressed.Inner;
+            buffered.Position = 0;
             byte[] scratch = ArrayPool<byte>.Shared.Rent(16_384);
             try
             {
                 Stream decoder = compression switch
                 {
-                    BodyCompression.Gzip => new GZipStream(compressed, CompressionMode.Decompress, leaveOpen: true),
-                    BodyCompression.Deflate => new ZLibStream(compressed, CompressionMode.Decompress, leaveOpen: true),
-                    BodyCompression.Brotli => new BrotliStream(compressed, CompressionMode.Decompress, leaveOpen: true),
-                    _ => compressed
+                    BodyCompression.Gzip => new GZipStream(buffered, CompressionMode.Decompress, leaveOpen: true),
+                    BodyCompression.Deflate => new ZLibStream(buffered, CompressionMode.Decompress, leaveOpen: true),
+                    BodyCompression.Brotli => new BrotliStream(buffered, CompressionMode.Decompress, leaveOpen: true),
+                    _ => buffered
                 };
                 using (decoder)
                 {
                     long decoded = 0;
                     int r;
-                    while ((r = decoder.Read(scratch, 0, scratch.Length)) > 0)
+                    while (decoded < MaxDecodedBytes && (r = decoder.Read(scratch, 0, scratch.Length)) > 0)
+                    {
+                        ct.ThrowIfCancellationRequested();
                         decoded += r;
+                    }
                     return decoded;
                 }
             }
             catch (InvalidDataException)
             {
                 // Fallback to raw wire length if the server mislabeled Content-Encoding.
-                return compressed.Length;
+                return compressed.Total;
             }
             finally
             {
                 ArrayPool<byte>.Shared.Return(scratch);
             }
+        }
+
+        /// <summary>A write-only sink that keeps the first <c>cap</c> bytes in memory and only
+        /// counts the rest.</summary>
+        private sealed class CappedBuffer : Stream
+        {
+            private readonly long _cap;
+            public CappedBuffer(long cap) => _cap = cap;
+            public MemoryStream Inner { get; } = new();
+            public long Total { get; private set; }
+            public bool Overflowed { get; private set; }
+            public override void Write(byte[] buffer, int offset, int count)
+            {
+                Total += count;
+                if (Overflowed) return;
+                if (Inner.Length + count > _cap) { Overflowed = true; Inner.SetLength(0); Inner.Capacity = 0; return; }
+                Inner.Write(buffer, offset, count);
+            }
+            protected override void Dispose(bool disposing) { if (disposing) Inner.Dispose(); base.Dispose(disposing); }
+            public override bool CanRead => false;
+            public override bool CanSeek => false;
+            public override bool CanWrite => true;
+            public override long Length => Total;
+            public override long Position { get => Total; set => throw new NotSupportedException(); }
+            public override void Flush() { }
+            public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+            public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+            public override void SetLength(long value) => throw new NotSupportedException();
         }
 
         private async ValueTask CopyFixedToStreamAsync(long remaining, Stream dst, CancellationToken ct)
