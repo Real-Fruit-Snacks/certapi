@@ -103,8 +103,7 @@ public static class TransportDiagnostics
         var entries = new List<NetworkEntry>();
         if (response.Redirects.Count == 0) return entries;
 
-        var headers = (request.Headers ?? Array.Empty<KeyValuePair<string, string>>())
-            .Select(h => new KeyValuePair<string, string>(h.Key, SecretHeaders.MaskValue(h.Key, h.Value))).ToList();
+        var headers = SecretHeaders.MaskAll(request.Headers);
 
         foreach (var h in response.Redirects)
         {

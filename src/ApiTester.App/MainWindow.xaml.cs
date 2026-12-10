@@ -1873,7 +1873,7 @@ public partial class MainWindow : Window
                 ElapsedMs = result.ElapsedMs,
                 ClientCertSubject = _renderCertSubject,
                 Source = "Rendered",
-                RequestHeaders = headers,
+                RequestHeaders = SecretHeaders.MaskAll(headers),
                 ResponseHeaders = result.Headers ?? new List<KeyValuePair<string, string>>()
             });
         }
@@ -1892,7 +1892,7 @@ public partial class MainWindow : Window
                 RecordNetwork(_renderTraceTarget, new NetworkEntry
                 {
                     Method = method, Url = uri, Error = ex.Message,
-                    ClientCertSubject = _renderCertSubject, Source = "Rendered", RequestHeaders = headers
+                    ClientCertSubject = _renderCertSubject, Source = "Rendered", RequestHeaders = SecretHeaders.MaskAll(headers)
                 });
         }
         finally { deferral.Complete(); }
@@ -2823,8 +2823,7 @@ public partial class MainWindow : Window
                     ClientCertPresented = response.Connection?.ClientCertificateSent ?? false,
                     Error = response.Error?.Message,
                     Source = "Request",
-                    RequestHeaders = (request.Headers ?? new List<KeyValuePair<string, string>>())
-                        .Select(h => new KeyValuePair<string, string>(h.Key, SecretHeaders.MaskValue(h.Key, h.Value))).ToList(),
+                    RequestHeaders = SecretHeaders.MaskAll(request.Headers),
                     ResponseHeaders = response.Headers?.ToList() ?? new List<KeyValuePair<string, string>>()
                 });
             }
