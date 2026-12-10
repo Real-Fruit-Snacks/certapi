@@ -1112,8 +1112,11 @@ a security scheme description only, never the secrets.**
 
 Writes the whole workspace as a portable JSON file, with window geometry stripped. Secrets —
 captured tokens and cookies, saved auth values, saved proxy passwords, secret environment variables,
-history response bodies and credential response headers, and known-good snapshots — are **stripped by default**, since an exported workspace is a file people email to each
-other. `--include-secrets` keeps them, written **encrypted for the current Windows user**, so even
+history response bodies and credential response headers, known-good snapshots, and credentials
+typed into requests (secret header and query values, password and secret fields in JSON, form and
+multipart bodies, `user:password@` in addresses) — are **stripped by default**, since an exported
+workspace is a file people email to each other. A value that only refers to a variable is kept;
+see [Import and Export](17-Import-and-Export.md) for the details. `--include-secrets` keeps them, written **encrypted for the current Windows user**, so even
 then a recipient on another machine cannot read them. The command reports on stderr what was
 stripped or kept.
 
