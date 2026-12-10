@@ -360,34 +360,58 @@ public sealed class WorkspaceWal
         try
         {
             using var wal = new FileStream(WalPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            if (offset < 0 || offset > wal.Length - 8) return false;
-            wal.Seek(offset, SeekOrigin.Begin);
-            Span<byte> hdr = stackalloc byte[8];
-            while (wal.Position <= wal.Length - 8)
+            // A frame found here must also end here: before the next indexed frame, and in the file.
+            long limit = Math.Min(wal.Length, end);
+            if (offset < 0 || offset > limit - 8) return false;
+
+            // Torn bytes that are not a frame stay in the file until it is compacted, so this scan
+            // runs on every index read. It looks for the frame's magic a chunk at a time, rather
+            // than seeking and reading a header at every byte, and only checks a frame where the
+            // magic is. Chunks overlap by three bytes so a magic split between two is still found.
+            Span<byte> magic = stackalloc byte[4];
+            BinaryPrimitives.WriteUInt32LittleEndian(magic, Magic);
+            byte[] chunk = new byte[64 * 1024];
+            long chunkStart = offset;
+            while (chunkStart <= limit - 8)
             {
-                long pos = wal.Position;
-                if (!ReadExact(wal, hdr)) return false;
-                uint magic = BinaryPrimitives.ReadUInt32LittleEndian(hdr);
-                int len = BinaryPrimitives.ReadInt32LittleEndian(hdr[4..]);
-                if (pos >= end) return false;
-                if (magic == Magic && len > 0 && len <= MaxFramePayloadBytes && pos <= wal.Length - 8 - len && pos + 8 + len <= end)
+                int length = (int)Math.Min(chunk.Length, limit - chunkStart);
+                wal.Seek(chunkStart, SeekOrigin.Begin);
+                if (!ReadExact(wal, chunk.AsSpan(0, length))) return false;
+                int from = 0;
+                while (from < length)
                 {
-                    byte[] payload = new byte[len];
-                    if (ReadExact(wal, payload))
-                    {
-                        try
-                        {
-                            if (JsonSerializer.Deserialize(payload, WalJsonContext.Default.HistoryEntry) is not null)
-                                return true;
-                        }
-                        catch (JsonException) { /* header happened to match torn/zeroed payload; keep scanning */ }
-                    }
+                    int found = chunk.AsSpan(from, length - from).IndexOf(magic);
+                    if (found < 0) break;
+                    long pos = chunkStart + from + found;
+                    if (pos > limit - 8) return false;
+                    if (IsFrameAt(wal, pos, limit)) return true;
+                    from += found + 1;
                 }
-                wal.Seek(pos + 1, SeekOrigin.Begin);
+                if (chunkStart + length >= limit) break;
+                chunkStart += length - 3;
             }
             return false;
         }
         catch (IOException) { return false; }
+    }
+
+    /// <summary>True when a whole, readable frame starts at <paramref name="pos"/> and ends by
+    /// <paramref name="limit"/>.</summary>
+    private static bool IsFrameAt(FileStream wal, long pos, long limit)
+    {
+        Span<byte> hdr = stackalloc byte[8];
+        wal.Seek(pos, SeekOrigin.Begin);
+        if (!ReadExact(wal, hdr)) return false;
+        if (BinaryPrimitives.ReadUInt32LittleEndian(hdr) != Magic) return false;
+        int len = BinaryPrimitives.ReadInt32LittleEndian(hdr[4..]);
+        if (len <= 0 || len > MaxFramePayloadBytes || pos + 8 + len > limit) return false;
+        byte[] payload = new byte[len];
+        if (!ReadExact(wal, payload)) return false;
+        try
+        {
+            return JsonSerializer.Deserialize(payload, WalJsonContext.Default.HistoryEntry) is not null;
+        }
+        catch (JsonException) { return false; /* the magic happened to appear in torn or zeroed bytes */ }
     }
 
     /// <summary>Read one history entry directly by its WAL byte offset in O(1) disk seek. Returns
