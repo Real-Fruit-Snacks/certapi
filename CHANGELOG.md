@@ -6,6 +6,32 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.1.2] - 2026-12-10
+
+### Security
+- `serve --h2-listener` refuses cross-site browser requests (a cross-site `Origin`, or `Sec-Fetch-Site: cross-site` on anything but a top-level navigation) with 403 on both HTTP/2 and HTTP/1.1, as the default gateway already did. Before, a web page could have the listener forward a form POST with the user's client certificate.
+- The HTTP/2 listener ends a connection that sends more than 64 `CONTINUATION` frames in one header block (`GOAWAY ENHANCE_YOUR_CALM`).
+- `export workspace` now also strips credentials typed straight into requests, in tabs, history and collections: credential header values (`Authorization`, `Cookie`, `X-Api-Key`, ...), credential query values in the address or the query rows, password and secret fields in JSON, form and multipart bodies, and a `user:password@` in a request, proxy or saved base address. A value that only refers to a variable (`Bearer {{token}}`, `api_key={{apiKey}}`) is kept.
+- URL redaction (exports, Markdown notes, logs, the history index) covers tokens in the fragment (`#access_token=...`, `#/callback?access_token=...`) and presigned S3 and GCS links and Azure API Management keys (`X-Amz-Signature`, `X-Amz-Credential`, `X-Amz-Security-Token`, `X-Goog-Signature`, `X-Goog-Credential`, `subscription-key`).
+- `export markdown` redacts request and folder names that carry a query secret.
+- `--debug` and `--log-file` mask every credential header in `send` and `grpc`, not only `Authorization`, and mask the whole value: a `Cookie` header with several cookies no longer shows the first one. `send --dry-run` and the desktop network view mask the same headers, and `--dry-run` redacts credential query values in the address.
+- The HTTP/2 wire log hides every credential header, not only four names.
+- Published binaries no longer carry the path of the folder they were built in.
+
+### Fixed
+- `fuzz --raw-engine` keeps at most 32 MiB of a compressed response body (beyond that it reports the length on the wire), decodes at most 256 MiB, and stops decoding when the probe times out. Before, a hostile server could make it buffer gigabytes.
+- A deeply nested XML response is shown as it came instead of being indented into a body thousands of times its size.
+- Saving `state.json` retries for up to 2 s while another process is reading it, instead of failing. The desktop app keeps its unsaved history log when a save fails.
+- `send --capture` re-reads the workspace under the workspace lock before saving the capture, so a change another process saved during the request is kept.
+- A history entry written by a crashed process and followed by a later one is recovered, and reading the history stays fast when a crash left torn bytes in the log.
+- HAR files saved as UTF-16 (the default of Windows PowerShell 5.1's `>` and `Out-File`) load again.
+- The release zips no longer carry debug symbols (the Native AOT `certapi.pdb` alone is about 90 MB), and the R2R zip has the 15 `certapi-*.cmd` shims the AOT zip has.
+- Clearer wording for a response body over 2 GB.
+
+### Changed
+- CI publishes the Native AOT build with warnings as errors and runs it.
+- `wiki/02-Installation.md` lists the release files as published, and `wiki/17-Import-and-Export.md` lists what an export strips.
+
 ## [2.1.1] - 2026-12-09
 
 ### Fixed
@@ -3795,7 +3821,8 @@ Initial release.
 - Save any response (including binary) to a file.
 - Self-contained single-file executable — no installer, no admin rights, no runtime dependency.
 
-[Unreleased]: https://github.com/Real-Fruit-Snacks/certapi/compare/v2.1.1...HEAD
+[Unreleased]: https://github.com/Real-Fruit-Snacks/certapi/compare/v2.1.2...HEAD
+[2.1.2]: https://github.com/Real-Fruit-Snacks/certapi/compare/v2.1.1...v2.1.2
 [2.1.1]: https://github.com/Real-Fruit-Snacks/certapi/compare/v2.1.0...v2.1.1
 [2.1.0]: https://github.com/Real-Fruit-Snacks/certapi/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/Real-Fruit-Snacks/certapi/compare/v1.104.0...v2.0.0

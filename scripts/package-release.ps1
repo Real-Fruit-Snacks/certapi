@@ -19,7 +19,7 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 if ([string]::IsNullOrWhiteSpace($Version)) {
     $cliProj = [System.IO.File]::ReadAllText((Join-Path $repoRoot "src\ApiTester.Cli\ApiTester.Cli.csproj"))
     $verMatch = [regex]::Match($cliProj, "<Version>([^<]+)</Version>")
-    $Version = if ($verMatch.Success) { $verMatch.Groups[1].Value.Trim() } else { "2.1.1" }
+    $Version = if ($verMatch.Success) { $verMatch.Groups[1].Value.Trim() } else { "2.1.2" }
 }
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
