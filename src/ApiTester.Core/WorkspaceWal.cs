@@ -315,6 +315,13 @@ public sealed class WorkspaceWal
                     needsRebuild = true;
                     break;
                 }
+                // A frame orphaned by a crash (written to the WAL, never indexed) and then followed
+                // by a later append leaves a gap between two index records, not an unindexed tail.
+                if (offset > prevEnd && HasRecoverableFrameAfter(prevEnd, offset))
+                {
+                    needsRebuild = true;
+                    break;
+                }
                 if (ticks < DateTime.MinValue.Ticks || ticks > DateTime.MaxValue.Ticks)
                 {
                     needsRebuild = true;
@@ -348,7 +355,7 @@ public sealed class WorkspaceWal
         return list;
     }
 
-    private bool HasRecoverableFrameAfter(long offset)
+    private bool HasRecoverableFrameAfter(long offset, long end = long.MaxValue)
     {
         try
         {
@@ -362,7 +369,8 @@ public sealed class WorkspaceWal
                 if (!ReadExact(wal, hdr)) return false;
                 uint magic = BinaryPrimitives.ReadUInt32LittleEndian(hdr);
                 int len = BinaryPrimitives.ReadInt32LittleEndian(hdr[4..]);
-                if (magic == Magic && len > 0 && len <= MaxFramePayloadBytes && pos <= wal.Length - 8 - len)
+                if (pos >= end) return false;
+                if (magic == Magic && len > 0 && len <= MaxFramePayloadBytes && pos <= wal.Length - 8 - len && pos + 8 + len <= end)
                 {
                     byte[] payload = new byte[len];
                     if (ReadExact(wal, payload))
