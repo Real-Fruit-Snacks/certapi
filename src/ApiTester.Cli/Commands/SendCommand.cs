@@ -1612,7 +1612,7 @@ public static class SendCommand
                 w.WriteStartObject();
                 w.WriteBoolean("dryRun", true);
                 w.WriteString("method", request.Method.Method);
-                w.WriteString("url", request.Url);
+                w.WriteString("url", MarkdownSecrets.RedactUrl(request.Url));
                 w.WriteStartArray("headers");
                 foreach (var h in request.Headers)
                 {
@@ -1639,7 +1639,7 @@ public static class SendCommand
             return ExitCodes.Ok;
         }
 
-        stdout.WriteLine($"[dry-run] {request.Method} {request.Url}");
+        stdout.WriteLine($"[dry-run] {request.Method} {MarkdownSecrets.RedactUrl(request.Url)}");
         stdout.WriteLine($"  certificate : {(cert is null ? "(none)" : $"{cert.Subject} ({cert.Thumbprint})")}");
         stdout.WriteLine($"  transport   : {DescribeTransport(transport)}");
         stdout.WriteLine($"  proxy       : {(ApiClient.ProxyWillBeUsed(request.Url, transport) ? "yes" : "direct")}");
