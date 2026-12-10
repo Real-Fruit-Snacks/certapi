@@ -42,7 +42,8 @@ other.
 | [`crawl <url>`](#crawl) | Crawl a site with the certificate: broken links, or an offline mirror |
 | [`tls <host[:port]>`](#tls) | Inspect any TLS service: chain, protocol, the CAs it asks a certificate from |
 | [`cors <url> --origin <o>`](#cors) | Would a browser on that origin allow this request? Preflight and all |
-| [`certs`](#certs) | List client certificates |
+| [`certs`](#certs) | List client certificates, inspect one, or run fleet health radar |
+| [`inspect [<value\|file\|->]`](#inspect) | Decode JWT, SAML 2.0, ASN.1/X.509/CRL/OCSP, SPNEGO/NTLM, and OIDC offline |
 | [`selftest`](#selftest) | Prove the mutual-TLS path end-to-end against a loopback server |
 | [`mock`](#mock) | Run a local test server to fire requests at |
 | [`import`](#import) | Import cURL, OpenAPI, HAR, Postman, Insomnia, or WSDL |
@@ -962,10 +963,37 @@ List the client certificates available to you — the same list the app's picker
 | `--check-revocation` | off | With `--inspect` or `--inspect-file`, perform online OCSP/CRL revocation checking |
 | `--providers` | off | Probe and list available OS and hardware PKI providers (Windows Store, PKCS#11, macOS Keychain, TPM 2.0) |
 | `--pkcs11-module <path>` | none | Probe an explicit local PKCS#11 module path with `--providers` |
+| `--health` | off | Run the Fleet Certificate Health Radar on local store certificates and any `--target` remote TLS endpoints |
+| `--target <url\|@file>` | none | Remote TLS endpoint URL or `@file` list of URLs to probe under `--health` (repeatable) |
+| `--warn-days <n>` | `30` | Warning expiry window in days for `--health` |
+| `--fail-days <n>` | `14` | Failure expiry window in days for `--health` (exits `1` on violation) |
+| `--concurrency <n>` | `8` | Maximum parallel TLS endpoint probes for `--health` (`1`..`64`) |
+| `--ca-file <pem>` | none | Extra trusted root CA PEM/DER file for `--health` endpoint probes (repeatable) |
+| `--insecure` | off | Ignore server trust chain errors for `--health` endpoint probes |
+| `--workspace <file>` | live state | Workspace file supplying pinned `TrustedServerCerts` for `--health` |
+| `--prometheus` | off | Emit Prometheus exposition metrics (`certapi_cert_expiry_days`, `certapi_cert_health_ok`) for `--health` |
+| `--html-report <file>` | none | Write a self-contained offline Cyclorama Dawn HTML5 health report for `--health` |
 | `--json` | off | Machine-readable output instead of the table |
 
 Each row gives the subject, issuer, thumbprint and expiry, and flags whether the certificate is
 marked for client authentication. Start here when `--cert` cannot find what you meant.
+
+---
+
+## inspect
+
+```
+certapi inspect [<value|file|->] [options]
+```
+
+Decodes enterprise authentication tokens and PKI artifacts completely offline with zero network calls: JWT/JWS, SAML 2.0 XML (raw, HTTP-POST Base64, and HTTP-Redirect URL+Deflate with a 2 MiB inflation cap and DTD-prohibited XML reader), ASN.1 DER/BER and PEM (X.509, CRL, OCSP, PKCS#7, CSR), SPNEGO and NTLM (redacting offline-crackable NTLMv2 challenge responses), and OIDC discovery JSON.
+
+| Option | Default | What it does |
+|---|---|---|
+| `--type <kind>` | `auto` | Format to decode: `auto`, `jwt`, `saml`, `asn1`, `x509`, `crl`, `ocsp`, `spnego`, `ntlm`, or `oidc` |
+| `--json` | off | Print machine-readable JSON output |
+
+Pass `-` (or omit the positional when piping stdin) to decode from standard input. XML/SAML signatures are explicitly marked unverified in offline mode.
 
 ---
 

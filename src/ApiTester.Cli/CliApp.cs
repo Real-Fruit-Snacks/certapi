@@ -170,7 +170,8 @@ public static class CliApp
           proxy [<url>]     Show the machine's proxy settings, and which proxy a URL gets
           connections <url> Are connections actually being reused? (pool inspector)
           config            Show the configuration file and profile in effect
-          certs             List client certificates
+          certs             List client certificates, inspect one, or run fleet health radar
+          inspect [<val>]   Offline decoder for JWT, SAML 2.0, ASN.1/X.509/CRL/OCSP, SPNEGO/NTLM, OIDC
           selftest          Prove the mTLS path end-to-end against a loopback server
           mock              Run a local test server to fire requests at (http/tls/mtls)
           import            Import a cURL command or an OpenAPI file into collections
@@ -296,6 +297,7 @@ public static class CliApp
                     "grpc" => Commands.GrpcCommand.Run(new Args(g.Remaining, cmd), input, stdout, err, services),
                     "mqtt" => Commands.MqttCommand.Run(new Args(g.Remaining, cmd), input, stdout, err, services),
                     "signalr" => Commands.SignalRCommand.Run(new Args(g.Remaining, cmd), input, stdout, err, services),
+                    "inspect" => Commands.InspectCommand.Run(new Args(g.Remaining, cmd), input, stdout, err, services),
                     _      => throw new CliUsageException($"Unknown command '{cmd}'.\n{Usage}")
                 };
             }
@@ -324,7 +326,7 @@ public static class CliApp
 
     private static readonly HashSet<string> MultiCallSubcommands = new(StringComparer.OrdinalIgnoreCase)
     {
-        "daemon", "serve", "mitm", "pki", "tui", "guard", "twin", "audit", "map", "bench", "mock", "grpc", "trace", "ui", "batch",
+        "daemon", "serve", "mitm", "pki", "tui", "guard", "twin", "audit", "map", "bench", "mock", "grpc", "trace", "ui", "batch", "inspect",
     };
 
     private static readonly HashSet<string> GlobalLeadingFlagsWithValue = new(StringComparer.OrdinalIgnoreCase)
@@ -397,7 +399,8 @@ public static class CliApp
         arg.Equals("sse", StringComparison.OrdinalIgnoreCase) ||
         arg.Equals("grpc", StringComparison.OrdinalIgnoreCase) ||
         arg.Equals("mqtt", StringComparison.OrdinalIgnoreCase) ||
-        arg.Equals("signalr", StringComparison.OrdinalIgnoreCase);
+        arg.Equals("signalr", StringComparison.OrdinalIgnoreCase) ||
+        arg.Equals("inspect", StringComparison.OrdinalIgnoreCase);
 
     public static int Run(string[] args, TextWriter stdout, TextWriter stderr,
                           Stream? bodyOut = null, CliServices? services = null)
@@ -495,6 +498,7 @@ public static class CliApp
                 "browse" => Commands.BrowseCommand.Run(new Args(rest, command), TextReader.Null, stdout, err, services),
                 "signalr" => Commands.SignalRCommand.Run(new Args(rest, command), TextReader.Null, stdout, err, services),
                 "mqtt" => Commands.MqttCommand.Run(new Args(rest, command), TextReader.Null, stdout, err, services),
+                "inspect" => Commands.InspectCommand.Run(new Args(rest, command), TextReader.Null, stdout, err, services),
                 _ => throw new CliUsageException($"Unknown command '{g.Remaining[0]}'.\n{Usage}")
             };
         }
@@ -662,6 +666,7 @@ public static class CliApp
         "browse" => Commands.BrowseCommand.Help,
         "signalr" => Commands.SignalRCommand.Help,
         "mqtt" => Commands.MqttCommand.Help,
+        "inspect" => Commands.InspectCommand.Help,
         _ => null
     };
 
