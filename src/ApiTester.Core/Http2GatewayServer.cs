@@ -31,6 +31,7 @@ public sealed class Http2GatewayServer : IAsyncDisposable
     private readonly X509Certificate2? _serverCert;
     private readonly string? _requiredToken;
     private readonly bool _enforceLoopbackHost;
+    private BrowserOptions? _browser;
     private readonly long _maxRequestBodyBytes;
     private readonly TimeSpan _idleReadTimeout;
     private readonly TcpListener _listener;
@@ -70,6 +71,20 @@ public sealed class Http2GatewayServer : IAsyncDisposable
         int connCap = Math.Max(1, maxConcurrentConnections);
         _connSlots = new SemaphoreSlim(connCap, connCap);
         _listener = new TcpListener(bindAddress ?? IPAddress.Loopback, port);
+    }
+
+    /// <summary>The browser rules the cross-site check is measured against (serve's --cors and
+    /// --cors-origin). Null until Start: then only pages on this machine count as same-site.</summary>
+    public BrowserOptions? Browser { get => _browser; init => _browser = value; }
+
+    /// <summary>Why a request from a browser must not be forwarded, or null. Same rule as the
+    /// HttpListener gateway (<see cref="BrowserRewriter.RefuseCrossSite"/>): a form POST or an
+    /// image from another site reaches a loopback listener without a preflight, and would be
+    /// forwarded with the user's client certificate.</summary>
+    private string? RefuseCrossSite(string method, IReadOnlyList<KeyValuePair<string, string>> headers)
+    {
+        var browser = _browser ?? new BrowserOptions(false, null, false, false, false, new Uri(BaseUrl));
+        return BrowserRewriter.RefuseCrossSite(method, headers, browser);
     }
 
     public void Start()
@@ -790,6 +805,11 @@ public sealed class Http2GatewayServer : IAsyncDisposable
                 await SendH2SimpleStatusAsync(stream, writeLock, flow, st, streamId, 401, "Unauthorized: gateway token required.", ct).ConfigureAwait(false);
                 return;
             }
+            if (RefuseCrossSite(st.Method, st.Headers) is { } crossSite)
+            {
+                await SendH2SimpleStatusAsync(stream, writeLock, flow, st, streamId, 403, $"Forbidden: {crossSite}.", ct).ConfigureAwait(false);
+                return;
+            }
 
             if (st.ContentType is not null && st.ContentType.StartsWith("application/grpc", StringComparison.OrdinalIgnoreCase))
                 Interlocked.Increment(ref _grpcRequests);
@@ -1072,6 +1092,11 @@ public sealed class Http2GatewayServer : IAsyncDisposable
         if (!AuthorizeToken(headers))
         {
             await WriteHttp11SimpleAsync(stream, 401, "Unauthorized", "Unauthorized: gateway token required.", ct).ConfigureAwait(false);
+            return;
+        }
+        if (RefuseCrossSite(method, headers) is { } crossSite)
+        {
+            await WriteHttp11SimpleAsync(stream, 403, "Forbidden", $"Forbidden: {crossSite}.", ct).ConfigureAwait(false);
             return;
         }
         if (hasChunkedTe)

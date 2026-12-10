@@ -924,7 +924,10 @@ public static class ServeCommand
                 requiredToken: token,
                 enforceLoopbackHost: true,
                 maxRequestBodyBytes: maxBody,
-                maxConcurrentConnections: maxRequests);
+                maxConcurrentConnections: maxRequests)
+            {
+                Browser = browser
+            };
             TrafficShadowEngine? h2ShadowEngine = null;
             try
             {
