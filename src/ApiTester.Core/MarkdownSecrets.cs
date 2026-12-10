@@ -132,9 +132,11 @@ public static class MarkdownSecrets
             }
         }
         // A form body saved under no content type, or under the JSON default a new request starts
-        // with, is still a form body when it is one line of name=value pairs.
-        bool looksLikePairs = trimmed.Length > 0 && trimmed[0] is not ('{' or '[' or '<')
-                              && !trimmed.Any(char.IsWhiteSpace) && trimmed.Contains('=');
+        // with, is still a form body when it is one line of name=value pairs (a line break or
+        // space after the last pair does not make it something else).
+        string whole = body.Trim();
+        bool looksLikePairs = whole.Length > 0 && whole[0] is not ('{' or '[' or '<')
+                              && !whole.Any(char.IsWhiteSpace) && whole.Contains('=');
         bool untyped = string.IsNullOrEmpty(contentType) || contentType.Contains("json", StringComparison.OrdinalIgnoreCase);
         if (form || (untyped && looksLikePairs))
         {
@@ -146,9 +148,12 @@ public static class MarkdownSecrets
                 if (eq <= 0) continue;
                 string name = Uri.UnescapeDataString(pairs[i][..eq].Replace('+', ' '));
                 string value = pairs[i][(eq + 1)..];
-                if (IsSecretField(name) && value.Length > 0 && !IsVariableReference(value))
+                // "https://host/secret-docs?page" is an address, not a field name.
+                if (name.IndexOfAny(new[] { '/', ':', '?' }) >= 0) continue;
+                string kept = value[value.TrimEnd().Length..];   // a trailing line break stays
+                if (IsSecretField(name) && value.Trim().Length > 0 && !IsVariableReference(value))
                 {
-                    pairs[i] = pairs[i][..eq] + "=REDACTED";
+                    pairs[i] = pairs[i][..eq] + "=REDACTED" + kept;
                     changed = true;
                 }
             }
