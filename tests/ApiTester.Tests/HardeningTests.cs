@@ -439,6 +439,39 @@ public class HardeningTests
         finally { File.Delete(path); }
     }
 
+    // ---- --debug / --log-file: every credential header is masked, not only Authorization ----
+
+    [Fact]
+    public async Task Debug_log_masks_every_credential_header()
+    {
+        await using var srv = MockServer.Start(0, MockTlsMode.Http);
+        string dir = Path.Combine(Path.GetTempPath(), "certapi-hardening-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        string log = Path.Combine(dir, "run.log");
+        string ws = Path.Combine(dir, "ws.json");
+        new AppState().SaveTo(ws);
+        try
+        {
+            var so = new StringWriter();
+            var se = new StringWriter();
+            int code = await Task.Run(() => ApiTester.Cli.CliApp.Run(new[]
+            {
+                "--debug", "--log-file", log, "send", $"{srv.BaseUrl}ok", "--workspace", ws,
+                "-H", "X-Api-Key: APIKEYSECRET222", "-H", "Cookie: sid=COOKIESECRET333", "-H", "Accept: text/plain"
+            }, so, se));
+            string text = File.ReadAllText(log);
+            Assert.Contains("header: X-Api-Key:", text);
+            Assert.Contains("header: Accept: text/plain", text);
+            Assert.DoesNotContain("APIKEYSECRET222", text);
+            Assert.DoesNotContain("COOKIESECRET333", text);
+            Assert.DoesNotContain("APIKEYSECRET222", se.ToString());
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
     // ---- Helpers ----
 
     internal static int FreePort()

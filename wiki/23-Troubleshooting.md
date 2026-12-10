@@ -366,7 +366,7 @@ interface).
 
 Add `--debug` (optionally `--log-file diag.log`) to any CLI (command-line interface) command for a
 full trace — resolved URL (Uniform Resource Locator),
-headers (Authorization masked), certificate lookup, TLS version/cipher, timings, and full stack
+headers (Authorization, cookies and other credential headers masked), certificate lookup, TLS version/cipher, timings, and full stack
 traces. In the app, the **Diagnostics** response tab shows the connection details.
 
 Every line says when it happened, counted from the start of the process, which makes "where did
