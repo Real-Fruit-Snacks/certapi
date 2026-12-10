@@ -159,6 +159,12 @@ public static class FuzzCommand
         var methods = (methodsRaw ?? "GET").Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
             .Select(m => m.ToUpperInvariant()).ToArray();
         MethodOption.RequireList(methodsRaw, "-X/--methods", methods.Length);
+        if (services.SafeMode)
+        {
+            foreach (var m in methods)
+                if (SafeModePolicy.DescribeHttpBlock(m) is { } safeBlock)
+                    throw new CliUsageException(safeBlock);
+        }
 
         // ---- variables ----
         var state = LoadState(workspace, services, stderr);

@@ -718,12 +718,16 @@ public static class SendCommand
         if (services.Profile is { } sendProfile)
             headerPairs = new List<KeyValuePair<string, string>>(sendProfile.WithStandingHeaders(headerPairs));
         if (body is not null) body = R(body);
+        string? resolvedGraphql = null;
         if (graphql is not null)
         {
-            try { body = GraphQL.BuildBody(R(graphql), string.IsNullOrWhiteSpace(gqlVars) ? null : R(gqlVars)); }
+            resolvedGraphql = R(graphql);
+            try { body = GraphQL.BuildBody(resolvedGraphql, string.IsNullOrWhiteSpace(gqlVars) ? null : R(gqlVars)); }
             catch (System.Text.Json.JsonException ex)
             { throw new CliDataException($"--gql-variables must be a JSON object: {ex.Message}"); }
         }
+        if (services.SafeMode && SafeModePolicy.DescribeHttpBlock(method, resolvedGraphql) is { } safeBlock)
+            throw new CliUsageException(safeBlock);
 
         if (unresolved.Count > 0)
         {

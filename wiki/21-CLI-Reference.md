@@ -83,6 +83,7 @@ These work on **every** command, before or after its own options.
 | `--trace` | off | Report what the network stack itself did — DNS, TCP, TLS handshake, connection reuse, request lifecycle. Redacted by default; see [Watching the network stack](#watching-the-network-stack) |
 | `--trace-verbose` / `--trace-file <path>` / `--trace-filter <s>` | off | More detail, a file instead of stderr, or only lines containing these substrings (repeatable). Each one turns `--trace` on by itself |
 | `--trace-include-secrets` | off | Keep credential values in the trace instead of redacting them. Needs `--trace`, or an option that turns it on |
+| `--safe-mode` | off | Enforce corporate read-only mode (also settable via top-level or per-profile `"safeMode": true` in `certapi.config.json`): blocks non-idempotent HTTP methods (permitting `GET`, `HEAD`, `OPTIONS`, and read-only GraphQL `query` operations), gRPC calls, outbound WebSocket/MQTT/SignalR writes, active audit probes, and host trust/proxy mutations (exit `2`) |
 
 Global options take the `--name=value` form too (`--profile=corp`), a single-value one given twice is
 a usage error, and nothing after `--` is read as one. `certapi --version` (or `-v`) prints the

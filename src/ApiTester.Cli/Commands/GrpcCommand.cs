@@ -261,6 +261,8 @@ public static class GrpcCommand
 
         if (sub == "list" && wireMode)
             throw new CliUsageException("--wire only applies to 'certapi grpc call'.");
+        if (services.SafeMode && sub == "call")
+            throw new CliUsageException(SafeModePolicy.DescribeBlockedAction("grpc call"));
 
         // A descriptor-set or .proto listing must not open a socket at all, so this returns before
         // the address is even parsed and before any channel exists.

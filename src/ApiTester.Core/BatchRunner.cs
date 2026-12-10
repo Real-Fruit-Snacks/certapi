@@ -20,6 +20,11 @@ public sealed class BatchInputException : Exception
     public BatchInputException(string message, Exception? inner = null) : base(message, inner) { }
 }
 
+public sealed class BatchSafeModeException : Exception
+{
+    public BatchSafeModeException(string message) : base(message) { }
+}
+
 internal sealed class BatchJsonLine
 {
     public string? Id { get; set; }
@@ -63,7 +68,8 @@ public sealed record BatchOptions(
     int MaxBodyBytes = 0,
     bool IncludeSecrets = false,
     TimeSpan? RequestTimeout = null,
-    IReadOnlyList<KeyValuePair<string, string>>? DefaultHeaders = null);
+    IReadOnlyList<KeyValuePair<string, string>>? DefaultHeaders = null,
+    bool SafeMode = false);
 
 public sealed record BatchSummary(
     int Total,
@@ -312,6 +318,8 @@ public static class BatchRunner
                     if (trimmed.Length == 0 || trimmed.StartsWith('#')) continue;
 
                     var item = ParseLine(trimmed, idx, lineNo, options.DefaultHeaders);
+                    if (options.SafeMode && SafeModePolicy.DescribeHttpBlock(item.Method.Method) is { } safeBlock)
+                        throw new BatchSafeModeException($"Line {lineNo}: {safeBlock}");
                     if (reorderSlots is not null)
                         await reorderSlots.WaitAsync(runToken).ConfigureAwait(false);
                     await channel.Writer.WriteAsync(item, runToken).ConfigureAwait(false);

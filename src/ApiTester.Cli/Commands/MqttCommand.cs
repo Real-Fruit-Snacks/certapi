@@ -107,6 +107,8 @@ public static class MqttCommand
             throw new CliUsageException($"--keepalive expects 0–65535 seconds, got '{keepAliveRaw}'.");
         if (topics.Count == 0 && publishTopic is null)
             throw new CliUsageException("mqtt needs --topic to subscribe, --publish to publish, or both.");
+        if (services.SafeMode && publishTopic is not null)
+            throw new CliUsageException(SafeModePolicy.DescribeBlockedAction("mqtt --publish"));
         if (messages.Count > 0 && publishTopic is null)
             throw new CliUsageException("-m/--message needs --publish <topic>.");
         if (retain && publishTopic is null)

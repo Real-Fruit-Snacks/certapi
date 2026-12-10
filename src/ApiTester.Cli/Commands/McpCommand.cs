@@ -248,6 +248,8 @@ public static class McpCommand
         ToolResult SendUrl(string method, string url, IEnumerable<KeyValuePair<string, string>> headers,
             string? body, string? contentType)
         {
+            if (services.SafeMode && SafeModePolicy.DescribeHttpBlock(method) is { } safeBlock)
+                return Err(safeBlock);
             if (Gate(url) is { } refused)
                 return new ToolResult(CliJson.Error(refused), true);
 
@@ -436,6 +438,9 @@ public static class McpCommand
                 try { leaves = CliWorkspace.ResolveTargets(state, path, all: false); }
                 catch (CliDataException ex) { return Err(ex.Message); }
                 if (leaves.Count != 1) return Err($"'{path}' resolves to {leaves.Count} requests; name a single request");
+                if (services.SafeMode && leaves[0].Node.Request is { } savedReq &&
+                    SafeModePolicy.DescribeHttpBlock(savedReq.Method) is { } safeBlock)
+                    return Err(safeBlock);
 
                 var notes = new List<string>();
                 string? env = Str(a, "env");
@@ -475,6 +480,12 @@ public static class McpCommand
                     steps = ChainRunner.Resolve(state, chain);
                 }
                 catch (ChainRunException ex) { return Err(ex.Message); }
+                if (services.SafeMode)
+                {
+                    foreach (var step in steps)
+                        if (step.Node.Request is { } stepReq && SafeModePolicy.DescribeHttpBlock(stepReq.Method) is { } safeBlock)
+                            return Err($"{step.Label}: {safeBlock}");
+                }
 
                 string? envName = Str(a, "env") ?? ChainRunner.PrepareCaptureEnvironment(state, chain);
                 var notes = new List<string>();
@@ -592,7 +603,9 @@ public static class McpCommand
                   "metadata":{"type":"object","additionalProperties":{"type":"string"}},
                   "maxMessages":{"type":"integer","description":"Stop a streaming response after this many messages (default 100)"}}}
                 """)!,
-            a => GrpcCallTool(a, cert, protoset, predicates, Gate, McpTransport, CallCt(), timeout))
+            a => services.SafeMode
+                ? Err(SafeModePolicy.DescribeBlockedAction("grpc_call"))
+                : GrpcCallTool(a, cert, protoset, predicates, Gate, McpTransport, CallCt(), timeout))
         { Annotations = new ToolAnnotations(ReadOnlyHint: false, DestructiveHint: true, IdempotentHint: false, OpenWorldHint: true) };
 
         // ---- ws_exchange / sse_read ----
@@ -610,8 +623,14 @@ public static class McpCommand
                   "maxMessages":{"type":"integer","description":"Stop after this many messages arrive (default 20; 0 sends only)"},
                   "seconds":{"type":"number","description":"Stop listening after this long (default 10, at most the --timeout)"}}}
                 """)!,
-            a => McpStreamTools.WebSocket(a, cert, StreamGate, McpTransport(new TransportOptions()), predicates, state,
-                                       noAutoToken, timeout, maxBody, CallCt()))
+            a =>
+            {
+                if (services.SafeMode && a.TryGetProperty("messages", out var msgEl) &&
+                    msgEl.ValueKind == JsonValueKind.Array && msgEl.GetArrayLength() > 0)
+                    return Err(SafeModePolicy.DescribeBlockedAction("ws_exchange outbound messages"));
+                return McpStreamTools.WebSocket(a, cert, StreamGate, McpTransport(new TransportOptions()), predicates, state,
+                                           noAutoToken, timeout, maxBody, CallCt());
+            })
         { Annotations = new ToolAnnotations(ReadOnlyHint: false, DestructiveHint: true, IdempotentHint: false, OpenWorldHint: true) };
 
         var sseRead = new ToolDef("sse_read",
@@ -716,6 +735,12 @@ public static class McpCommand
                 bool sendActual = a.TryGetProperty("sendActual", out var sa) && sa.ValueKind == JsonValueKind.True;
                 bool preflightOnly = a.TryGetProperty("preflightOnly", out var po) && po.ValueKind == JsonValueKind.True;
                 if (sendActual && preflightOnly) return Err("sendActual and preflightOnly contradict each other");
+                if (services.SafeMode && sendActual)
+                {
+                    foreach (var m in methods)
+                        if (SafeModePolicy.DescribeHttpBlock(m) is { } safeBlock)
+                            return Err(safeBlock);
+                }
                 bool preflightWithoutCert = a.TryGetProperty("preflightWithoutCert", out var pwc) && pwc.ValueKind == JsonValueKind.True;
                 bool privateNetwork = a.TryGetProperty("privateNetwork", out var pn) && pn.ValueKind == JsonValueKind.True;
                 string? suggestArg = Str(a, "suggest");
@@ -946,6 +971,9 @@ public static class McpCommand
                     if (targets.Count != 1) return Err($"'{path}' matched {targets.Count} requests; name one saved request.");
                     var (label, node) = targets[0];
                     if (node.KnownGood is null) return Err($"'{label}' has no stored known-good baseline.");
+                    if (services.SafeMode && node.Request is { } kgReq &&
+                        SafeModePolicy.DescribeHttpBlock(kgReq.Method) is { } safeBlock)
+                        return Err(safeBlock);
                     var envName = Str(a, "env");
                     var vars = new RunVariables(() => CliWorkspace.BuildVars(state, envName, Array.Empty<string>()));
                     string resolvedUrl = node.Request!.EffectiveUrl(s => VariableResolver.Resolve(s, vars.Current).Result);

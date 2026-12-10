@@ -67,6 +67,18 @@ public static class AuditCommand
         if (positionals.Count != 1)
             throw new CliUsageException("audit expects exactly one target <url>.\n" + Help);
 
+        if (services.SafeMode)
+        {
+            if (SafeModePolicy.DescribeHttpBlock(method) is { } safeBlock)
+                throw new CliUsageException(safeBlock);
+            if (probeJwt)
+                throw new CliUsageException(SafeModePolicy.DescribeBlockedAction("audit --probe-jwt"));
+            if (!string.IsNullOrWhiteSpace(swapToken))
+                throw new CliUsageException(SafeModePolicy.DescribeBlockedAction("audit --swap-token"));
+            if (!string.IsNullOrWhiteSpace(swapCertSel))
+                throw new CliUsageException(SafeModePolicy.DescribeBlockedAction("audit --swap-cert"));
+        }
+
         int warnDays = 30;
         if (warnDaysRaw is not null && (!int.TryParse(warnDaysRaw, out warnDays) || warnDays < 0))
             throw new CliUsageException($"--cert-warn-days expects a non-negative integer, got '{warnDaysRaw}'.");

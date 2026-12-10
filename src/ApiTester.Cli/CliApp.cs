@@ -61,6 +61,11 @@ public sealed class CliServices
     /// rather than re-running discovery and possibly disagreeing with it.</summary>
     public ConfigSource? ProfileSource { get; set; }
 
+    /// <summary>Corporate read-only safe mode: true when <c>--safe-mode</c> was passed on the
+    /// command line, top-level <c>"safeMode": true</c> is set in <c>certapi.config.json</c>, or the
+    /// active profile sets <c>"safeMode": true</c>. Can only tighten; there is no override flag.</summary>
+    public bool SafeMode { get; set; }
+
     /// <summary>The directory discovery walks up from. Overridable so a test never depends on
     /// where the test host happens to be running.</summary>
     public string WorkingDirectory { get; init; } = Directory.GetCurrentDirectory();
@@ -207,6 +212,9 @@ public static class CliApp
                             (repeatable)
           --trace-include-secrets  Keep credential values in the trace. By default every
                             Authorization/Cookie-style header and URL secret is redacted
+          --safe-mode       Enforce corporate read-only mode: blocks non-idempotent HTTP methods
+                            (allowing GET/HEAD/OPTIONS and read-only GraphQL queries), protocol
+                            writes, active security probes, and host trust/proxy changes (exit 2)
 
         Examples:
           certapi certs
@@ -240,7 +248,7 @@ public static class CliApp
             return Run(args, stdout, stderr, bodyOut, services);
 
         (string[] Remaining, bool Debug, string? LogFile, string? Config, string? Profile, bool NoConfig,
-         bool Trace, string? TraceFile, IReadOnlyList<string> TraceFilters, bool TraceVerbose, bool TraceIncludeSecrets) g;
+         bool Trace, string? TraceFile, IReadOnlyList<string> TraceFilters, bool TraceVerbose, bool TraceIncludeSecrets, bool SafeMode) g;
         try
         {
             g = GlobalOptions.ExtractEverything(args);
@@ -274,6 +282,7 @@ public static class CliApp
                 // mcp skips the walk-up rule: an MCP host picks its working directory, which may hold
                 // files the operator never chose (a cloned repository), and a profile there could
                 // turn off certificate checks or add a proxy for an agent's traffic.
+                if (g.SafeMode) services.SafeMode = true;
                 services.Profile = ResolveProfile(g.Config, g.Profile, g.NoConfig, services, log, walkUp: cmd != "mcp");
                 // mcp reads stdin line by line; fuzz with "-w -" reads it to the end; batch sets SecondCtrlCQuits itself when reading stdin.
                 SecondCtrlCQuits = cmd == "mcp" || (cmd == "fuzz" && g.Remaining.Contains("-"));
@@ -325,7 +334,7 @@ public static class CliApp
 
     private static readonly HashSet<string> GlobalLeadingSwitchFlags = new(StringComparer.OrdinalIgnoreCase)
     {
-        "--debug", "--no-config", "--trace", "--trace-verbose", "--trace-include-secrets"
+        "--debug", "--no-config", "--trace", "--trace-verbose", "--trace-include-secrets", "--safe-mode"
     };
 
     /// <summary>Multi-call binary dispatch: when <c>certapi.exe</c> is invoked through a symlink,
@@ -400,7 +409,7 @@ public static class CliApp
         if (args[0] == "__complete") return Commands.CompletionCommand.RunComplete(args[1..], stdout, services);
 
         (string[] Remaining, bool Debug, string? LogFile, string? Config, string? Profile, bool NoConfig,
-         bool Trace, string? TraceFile, IReadOnlyList<string> TraceFilters, bool TraceVerbose, bool TraceIncludeSecrets) g;
+         bool Trace, string? TraceFile, IReadOnlyList<string> TraceFilters, bool TraceVerbose, bool TraceIncludeSecrets, bool SafeMode) g;
         try { g = GlobalOptions.ExtractEverything(args); }
         catch (CliUsageException ex) { stderr.WriteLine(ex.Message); return ExitCodes.Usage; }
         return RunNonStreamingCore(g, stdout, stderr, bodyOut, services);
@@ -408,7 +417,7 @@ public static class CliApp
 
     private static int RunNonStreaming(
         (string[] Remaining, bool Debug, string? LogFile, string? Config, string? Profile, bool NoConfig,
-         bool Trace, string? TraceFile, IReadOnlyList<string> TraceFilters, bool TraceVerbose, bool TraceIncludeSecrets) g,
+         bool Trace, string? TraceFile, IReadOnlyList<string> TraceFilters, bool TraceVerbose, bool TraceIncludeSecrets, bool SafeMode) g,
         TextWriter stdout, TextWriter stderr, Stream? bodyOut, CliServices services)
     {
         Commands.UpdateCommand.CleanUpPrevious(services.ExecutablePath);
@@ -417,7 +426,7 @@ public static class CliApp
 
     private static int RunNonStreamingCore(
         (string[] Remaining, bool Debug, string? LogFile, string? Config, string? Profile, bool NoConfig,
-         bool Trace, string? TraceFile, IReadOnlyList<string> TraceFilters, bool TraceVerbose, bool TraceIncludeSecrets) g,
+         bool Trace, string? TraceFile, IReadOnlyList<string> TraceFilters, bool TraceVerbose, bool TraceIncludeSecrets, bool SafeMode) g,
         TextWriter stdout, TextWriter stderr, Stream? bodyOut, CliServices services)
     {
         using var log = CliLog.Create(g.Debug, g.LogFile, stderr);
@@ -441,6 +450,7 @@ public static class CliApp
             // `config init` writes a configuration, so it must work when the current one is broken.
             bool writesConfig = command == "config" &&
                 rest.FirstOrDefault(a => !a.StartsWith('-'))?.Equals("init", StringComparison.OrdinalIgnoreCase) == true;
+            if (g.SafeMode) services.SafeMode = true;
             if (!writesConfig) services.Profile = ResolveProfile(g.Config, g.Profile, g.NoConfig, services, log);
             else services.ExplicitConfigPath = g.Config;
             return command switch
@@ -568,9 +578,15 @@ public static class CliApp
         try
         {
             var config = ConfigLoader.Parse(File.ReadAllText(source.Path), source, services.Environment);
+            // Propagate top-level safeMode before profile resolution so corporate lockdown holds even
+            // when no defaultProfile is set or a profile writes "safeMode": false.
+            if (config.SafeMode == true) services.SafeMode = true;
             var profile = config.Resolve(profileName);
+            if (profile?.SafeMode == true) services.SafeMode = true;
             if (profile is not null)
                 log.Debug($"configuration: {source.Path} ({source.Rule}), profile '{profileName ?? config.DefaultProfile}'");
+            if (services.SafeMode)
+                log.Debug("safeMode: true (read-only policy active)");
             return profile;
         }
         catch (ConfigException ex) { throw new CliDataException(ex.Message); }

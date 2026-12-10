@@ -174,6 +174,14 @@ try {
     [System.IO.File]::WriteAllText($scoopPath, $scoopJson, $utf8NoBom)
     $releaseAssets += $scoopPath
 
+    $sbomScript = Join-Path $repoRoot "tools\generate-sbom.ps1"
+    if (Test-Path -LiteralPath $sbomScript) {
+        $sbomPath = Join-Path $absOut "certapi-$Version.cdx.json"
+        & $sbomScript -Version $Version -OutputPath $sbomPath
+        if ($LASTEXITCODE -ne 0) { throw "generate-sbom.ps1 failed (exit $LASTEXITCODE)." }
+        $releaseAssets += $sbomPath
+    }
+
     $sumsFile = Join-Path $absOut "SHA256SUMS.txt"
     $lines = foreach ($a in $releaseAssets) {
         $hash = (Get-FileHash -Algorithm SHA256 -Path $a).Hash.ToLowerInvariant()

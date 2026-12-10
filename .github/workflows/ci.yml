@@ -73,13 +73,17 @@ jobs:
       - name: Publish (warnings as errors)
         run: dotnet publish src/ApiTester.Cli/ApiTester.Cli.csproj -c Release -r win-x64 -p:CertapiAot=true -warnaserror -o aot-out
 
-      - name: Smoke test
+      - name: Smoke test & AOT size gate (< 25 MiB)
         shell: pwsh
         run: |
           ./aot-out/certapi.exe --version
           if ($LASTEXITCODE -ne 0) { throw "certapi --version exited $LASTEXITCODE" }
           ./aot-out/certapi.exe batch --help | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "certapi batch --help exited $LASTEXITCODE" }
+          $bytes = (Get-Item ./aot-out/certapi.exe).Length
+          $mib = [math]::Round($bytes / 1MB, 2)
+          Write-Host "Native AOT certapi.exe size: $mib MiB ($bytes bytes)"
+          if ($bytes -gt 26214400) { throw "Native AOT certapi.exe exceeded 25 MiB budget ($mib MiB / $bytes bytes)" }
 
   art:
     # The README seal (docs/assets/seal-*.svg), the page's seal in docs/index.html and the social

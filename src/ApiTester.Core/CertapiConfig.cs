@@ -40,6 +40,9 @@ public sealed record ConfigProfile
     /// <summary>Seconds — the profile form of <c>--connect-timeout</c>.</summary>
     public int? ConnectTimeout { get; init; }
     public string? Workspace { get; init; }
+    /// <summary>Corporate read-only safe mode — blocks mutating HTTP methods, protocol writes,
+    /// active probes, and host trust/proxy changes.</summary>
+    public bool? SafeMode { get; init; }
 
     /// <summary>Headers added to every request a command sends, unless the command line sets the
     /// same name — the one place a profile contributes something a flag cannot simply replace.</summary>
@@ -119,10 +122,11 @@ public sealed record ConfigSource(string Path, string Rule);
 public sealed record CertapiConfig(
     string? DefaultProfile,
     IReadOnlyDictionary<string, ConfigProfile> Profiles,
-    ConfigSource? Source)
+    ConfigSource? Source,
+    bool? SafeMode = null)
 {
     public static CertapiConfig Empty { get; } =
-        new(null, new Dictionary<string, ConfigProfile>(StringComparer.OrdinalIgnoreCase), null);
+        new(null, new Dictionary<string, ConfigProfile>(StringComparer.OrdinalIgnoreCase), null, null);
 
     /// <summary>The profile a command should use: the one named, else the file's default, else
     /// none. Throws <see cref="ConfigException"/> when a name is asked for and is not there —
@@ -239,6 +243,14 @@ public static class ConfigLoader
             string? defaultProfile = root.TryGetProperty("defaultProfile", out var dp) && dp.ValueKind == JsonValueKind.String
                 ? dp.GetString() : null;
 
+            bool? topSafeMode = null;
+            if (root.TryGetProperty("safeMode", out var sm) && sm.ValueKind != JsonValueKind.Null)
+            {
+                if (sm.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                    throw new ConfigException($"{source?.Path ?? "the configuration"}: \"safeMode\" must be true or false (without quotes).");
+                topSafeMode = sm.GetBoolean();
+            }
+
             // Each profile is read on first use, not up front: an unset ${env:…} in profile "prod"
             // must not stop `--profile dev` from running. The dictionary is populated with lazy
             // readers and the resolution step unwraps the one that was asked for.
@@ -253,7 +265,7 @@ public static class ConfigLoader
                         deferred[name] = () => ReadProfile(elementCopy, name, source, environment);
                     }
 
-            return new CertapiConfig(defaultProfile, new LazyProfiles(deferred), source);
+            return new CertapiConfig(defaultProfile, new LazyProfiles(deferred), source, topSafeMode);
         }
     }
 
@@ -349,6 +361,7 @@ public static class ConfigLoader
             TlsMin = Str("tlsMin"),
             ConnectTimeout = Int("connectTimeout"),
             Workspace = Str("workspace"),
+            SafeMode = Bool("safeMode"),
             Headers = headers,
             SecretHeaderNames = secretHeaders
         };

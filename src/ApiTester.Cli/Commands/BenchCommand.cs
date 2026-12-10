@@ -364,6 +364,8 @@ public static class BenchCommand
                              string.Join(", ", unresolved.Select(u => "{{" + u + "}}")));
 
         // ---- transport ----
+        if (services.SafeMode && SafeModePolicy.DescribeHttpBlock(request.Method.Method) is { } safeBlock)
+            throw new CliUsageException(safeBlock);
         var transport = transportOverrides.ApplyTo(baseline);
         if (streamsRaw is not null)
         {

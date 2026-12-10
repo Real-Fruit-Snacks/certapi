@@ -105,7 +105,15 @@ public class MoonshotPhaseTenTests
     [Fact]
     public async Task Batch_ordered_emits_strict_input_order_under_latency_skew()
     {
-        await using var mock = MockServer.Start(0, MockTlsMode.Http);
+        var scenario = new MockScenario(
+            Routes:
+            [
+                new MockRoute("GET", "/delay/80", null, [], [], new MockResponse(200, [], Encoding.UTF8.GetBytes("slow"), "text/plain") { DelayMs = 80 }),
+                new MockRoute("GET", "/ok", null, [], [], new MockResponse(200, [], Encoding.UTF8.GetBytes("ok"), "text/plain")),
+            ],
+            Fallback: null,
+            Warnings: []);
+        await using var mock = MockServer.Start(0, MockTlsMode.Http, scenario: scenario);
         var sb = new StringBuilder();
         sb.AppendLine($"{{\"id\":\"first-slow\",\"url\":\"{mock.BaseUrl}delay/80\"}}");
         for (int i = 1; i <= 10; i++)
@@ -137,11 +145,19 @@ public class MoonshotPhaseTenTests
     [Fact]
     public async Task Batch_fail_fast_aborts_after_first_error_and_returns_exit_1()
     {
-        await using var mock = MockServer.Start(0, MockTlsMode.Http);
+        var scenario = new MockScenario(
+            Routes:
+            [
+                new MockRoute("GET", "/status/500", null, [], [], new MockResponse(500, [], Encoding.UTF8.GetBytes("boom"), "text/plain")),
+                new MockRoute("GET", "/delay/250", null, [], [], new MockResponse(200, [], Encoding.UTF8.GetBytes("slow"), "text/plain") { DelayMs = 250 }),
+            ],
+            Fallback: null,
+            Warnings: []);
+        await using var mock = MockServer.Start(0, MockTlsMode.Http, scenario: scenario);
         var sb = new StringBuilder();
         sb.AppendLine($"{mock.BaseUrl}status/500");
         for (int i = 0; i < 40; i++)
-            sb.AppendLine($"{mock.BaseUrl}delay/150");
+            sb.AppendLine($"{mock.BaseUrl}delay/250");
 
         using var client = new ApiClient();
         var stdout = new StringWriter();

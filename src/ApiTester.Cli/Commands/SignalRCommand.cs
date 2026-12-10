@@ -102,6 +102,8 @@ public static class SignalRCommand
         AddCalls(invokes, "invoke");
         AddCalls(sends, "send");
         AddCalls(streams, "stream");
+        if (services.SafeMode && (invokes.Count > 0 || sends.Count > 0))
+            throw new CliUsageException(SafeModePolicy.DescribeBlockedAction("signalr --invoke/--send"));
 
         var headerPairs = new List<KeyValuePair<string, string>>();
         foreach (var raw in headers)

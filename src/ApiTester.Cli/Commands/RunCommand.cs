@@ -333,6 +333,20 @@ public static class RunCommand
                 throw new CliDataException($"No saved requests matched --filter '{filterGlob}'.");
         }
 
+        if (services.SafeMode)
+        {
+            foreach (var (tPath, tNode) in targets)
+            {
+                if (tNode.Request is { } rm && SafeModePolicy.DescribeHttpBlock(rm.Method) is { } safeBlock)
+                    throw new CliUsageException($"{tPath}: {safeBlock}");
+            }
+            foreach (var step in chainSteps)
+            {
+                if (step.Node.Request is { } rm && SafeModePolicy.DescribeHttpBlock(rm.Method) is { } safeBlock)
+                    throw new CliUsageException($"{step.Label}: {safeBlock}");
+            }
+        }
+
         // Data-driven runs: one iteration per dataset row, its columns overriding the variables.
         IReadOnlyList<IReadOnlyDictionary<string, string>?> rows;
         if (dataFile is null) rows = new IReadOnlyDictionary<string, string>?[] { null };
@@ -774,6 +788,16 @@ public static class RunCommand
         catch (HarFormatException ex) { throw new CliDataException(ex.Message); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { throw new CliDataException($"Could not read HAR file '{path}': {ex.Message}"); }
         if (har.Log.Entries.Count == 0) throw new CliDataException("The HAR has no entries.");
+
+        if (services.SafeMode)
+        {
+            for (int hi = 0; hi < har.Log.Entries.Count; hi++)
+            {
+                var hpr = HarReader.ToParsedRequest(har.Log.Entries[hi]);
+                if (SafeModePolicy.DescribeHttpBlock(hpr.Method) is { } safeBlock)
+                    throw new CliUsageException($"HAR entry {hi + 1} ({hpr.Url}): {safeBlock}");
+            }
+        }
 
         var transport = transportOverrides.ApplyTo(new TransportOptions());
         if (ApiClient.ValidateTransport(transport, har.Log.Entries[0].Request.Url) is { } transportProblem)

@@ -173,6 +173,12 @@ public static class CorsCommand
             .Select(m => m.ToUpperInvariant()).Distinct(StringComparer.Ordinal).ToList();
         if (methods.Count == 0) methods.Add("GET");
         if (actual && preflightOnly) throw new CliUsageException("--actual and --preflight-only contradict each other; give one.");
+        if (services.SafeMode && actual)
+        {
+            foreach (var m in methods)
+                if (SafeModePolicy.DescribeHttpBlock(m) is { } safeBlock)
+                    throw new CliUsageException($"--actual: {safeBlock}");
+        }
         foreach (var m in methods)
             if (m.Any(c => char.IsWhiteSpace(c) || !char.IsAsciiLetterOrDigit(c) && c is not ('-' or '_' or '.')))
                 throw new CliUsageException($"-X expects a method name, got '{m}'.");

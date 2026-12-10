@@ -76,6 +76,7 @@ check a gateway profile with `certapi config show`.
 | `timeout` | `--timeout`, in seconds. Read only by `send` (`serve` takes `serve.timeout`) |
 | `insecure` | `--insecure` |
 | `workspace` | `--workspace`. Read only by `send` and `run` |
+| `safeMode` | `--safe-mode` (`true`) — enforces corporate read-only mode (also accepted at the top level of `certapi.config.json`, where it applies across every profile and cannot be turned off by a profile) |
 | `headers` | Standing headers added to every request `send` and `run` make (collections and HAR replay), unless the command line or the saved request sets the same name. Read only by `send` and `run` |
 | `serve` | A whole gateway for `certapi serve` — [below](#a-gateway-in-a-profile) |
 

@@ -98,6 +98,15 @@ public static class WsCommand
         // script) would then hold the connection back for ever, --expect or not.
         var toSend = new List<string>(messages);
         bool interactive = ReferenceEquals(input, Console.In) && !Console.IsInputRedirected;
+        if (services.SafeMode)
+        {
+            if (toSend.Count > 0)
+                throw new CliUsageException(SafeModePolicy.DescribeBlockedAction("ws outbound --message"));
+            if (expect == 0)
+                throw new CliUsageException(SafeModePolicy.DescribeBlockedAction("ws send-only mode (--expect 0)"));
+            if (input is StringReader sr && sr.Peek() >= 0)
+                throw new CliUsageException(SafeModePolicy.DescribeBlockedAction("ws outbound stdin messages"));
+        }
 
         return RunAsync().GetAwaiter().GetResult();
 
@@ -127,19 +136,21 @@ public static class WsCommand
                 if (!quiet) stderr.WriteLine($"> {m}");
             }
 
-            var lines = Task.Run(async () =>
-            {
-                try
+            var lines = services.SafeMode
+                ? Task.CompletedTask
+                : Task.Run(async () =>
                 {
-                    while (!services.Cancel.IsCancellationRequested &&
-                           await input.ReadLineAsync(services.Cancel) is { } line)
+                    try
                     {
-                        await session.SendTextAsync(line, services.Cancel);
-                        if (!quiet) stderr.WriteLine($"> {line}");
+                        while (!services.Cancel.IsCancellationRequested &&
+                               await input.ReadLineAsync(services.Cancel) is { } line)
+                        {
+                            await session.SendTextAsync(line, services.Cancel);
+                            if (!quiet) stderr.WriteLine($"> {line}");
+                        }
                     }
-                }
-                catch { /* the session ended or Ctrl+C: nothing more to send */ }
-            });
+                    catch { /* the session ended or Ctrl+C: nothing more to send */ }
+                });
             // --expect 0 sends and leaves: everything piped is sent first. (At a terminal it leaves
             // at once, as before: there is no end of input to wait for.)
             if (expect == 0 && !interactive) await lines;
