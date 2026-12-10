@@ -250,7 +250,7 @@ public partial class MainWindow : Window
                     var result = _state.SaveSnapshotTo(snapshot, AppState.DefaultPath);
                     ReportSaveNotice(result);
                 }
-                catch { /* best effort for routine background saves */ }
+                catch { return; /* best effort; the WAL still holds what the failed save did not write */ }
                 try
                 {
                     WorkspaceWal.ForWorkspace(AppState.DefaultPath).Clear();

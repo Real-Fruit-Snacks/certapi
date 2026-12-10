@@ -85,6 +85,47 @@ public class HardeningTests
         }
     }
 
+    // ---- state.json: a save is not lost while another process reads the file ----
+
+    [Fact]
+    public async Task Save_succeeds_while_readers_hold_the_state_file_open()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "certapi-hardening-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        string path = Path.Combine(dir, "state.json");
+        try
+        {
+            var state = new AppState();
+            state.SaveTo(path);
+            using var stop = new CancellationTokenSource();
+            var readers = Enumerable.Range(0, 2).Select(i => Task.Run(() =>
+            {
+                while (!stop.IsCancellationRequested)
+                {
+                    try { _ = AppState.PeekFrom(path); }
+                    catch (IOException) { }   // the file is briefly absent between moves
+                }
+            })).ToArray();
+
+            int failures = 0;
+            var until = DateTime.UtcNow.AddSeconds(1.5);
+            int saves = 0;
+            while (DateTime.UtcNow < until)
+            {
+                try { state.SaveTo(path); saves++; }
+                catch (Exception ex) when (ex is UnauthorizedAccessException or IOException) { failures++; }
+            }
+            stop.Cancel();
+            await Task.WhenAll(readers);
+            Assert.True(saves > 0);
+            Assert.Equal(0, failures);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
     // ---- Helpers ----
 
     internal static int FreePort()
