@@ -513,25 +513,34 @@ public static class StateSecrets
             return 1;
         }
 
-        // A value that only refers to a variable, with at most a scheme word beside it ("{{token}}",
-        // "Bearer {{token}}"), is kept. Anything else typed beside a variable may be the secret
-        // itself: "sid=LITERAL; theme={{theme}}" carries a session.
+        // A value made only of variable references is kept: "{{token}}", "{{user}}:{{pass}}", and
+        // the same after a scheme word and a space ("Bearer {{token}}", "Api-Key {{k}}",
+        // "OAuth2 {{a}}.{{b}}"). Any letter or digit typed beside a reference may be the secret
+        // itself ("sid=LITERAL; theme={{theme}}", "SECRET{{x}}"), so that value is stripped.
         static bool IsLiteral(string value)
         {
-            if (value.Length == 0) return false;
-            if (!value.Contains("{{", StringComparison.Ordinal)) return true;
-            string rest = "";
+            string v = value.Trim();
+            if (v.Length == 0) return false;
+            if (!v.Contains("{{", StringComparison.Ordinal)) return true;
+
+            int space = v.IndexOfAny(new[] { ' ', '\t' });
+            if (space > 0 && v[..space].All(c => char.IsLetterOrDigit(c) || c is '-' or '_' or '.'))
+                v = v[space..];
+
             int i = 0;
-            while (i < value.Length)
+            while (i < v.Length)
             {
-                int open = value.IndexOf("{{", i, StringComparison.Ordinal);
-                int close = open < 0 ? -1 : value.IndexOf("}}", open + 2, StringComparison.Ordinal);
-                if (open < 0 || close < 0) { rest += value[i..]; break; }
-                rest += value[i..open];
+                int open = v.IndexOf("{{", i, StringComparison.Ordinal);
+                int close = open < 0 ? -1 : v.IndexOf("}}", open + 2, StringComparison.Ordinal);
+                bool named = close > open + 2 && v[(open + 2)..close].Trim().Length > 0;
+                int literalEnd = open < 0 || close < 0 ? v.Length : open;
+                for (int k = i; k < literalEnd; k++)
+                    if (char.IsLetterOrDigit(v[k])) return true;
+                if (open < 0 || close < 0) break;
+                if (!named) return true;   // "{{}}" refers to nothing
                 i = close + 2;
             }
-            rest = rest.Trim();
-            return rest.Length > 0 && !rest.All(char.IsLetter);
+            return false;
         }
 
         static int StripNode(CollectionNode node, ref int bodies, ref int proxyPasswords, ref int requestCredentials)
