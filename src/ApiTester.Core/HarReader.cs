@@ -47,6 +47,11 @@ public static class HarReader
         {
             throw new HarFormatException($"The file is not a valid HAR archive: {ex.Message}", ex);
         }
+        finally
+        {
+            // A wrapper (a transcoder or a prefix replay) leaves the caller's stream open.
+            if (!ReferenceEquals(source, utf8Stream)) source.Dispose();
+        }
 
         return FinalizeEnvelope(envelope);
     }
