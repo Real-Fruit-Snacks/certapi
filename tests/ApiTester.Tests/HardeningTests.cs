@@ -732,6 +732,7 @@ public class HardeningTests
     [InlineData("key=value={{x}}", false)]
     [InlineData("sk_live_abc123 {{suffix}}", false)]
     [InlineData("{{}}", false)]
+    [InlineData("SECRETWORD {{", false)]
     [InlineData("sid={{sid}}; theme={{theme}}", true)]
     public void Export_strip_keeps_a_value_only_when_it_is_made_of_variable_references(string value, bool kept)
     {
@@ -852,6 +853,22 @@ public class HardeningTests
     [InlineData("grant_type=client_credentials&client_secret=", "application/x-www-form-urlencoded")]
     public void Body_redaction_leaves_an_empty_secret_value_empty(string body, string contentType) =>
         Assert.Equal(body, MarkdownSecrets.RedactBody(body, contentType));
+
+    [Theory]
+    [InlineData("grant_type=client_credentials&client_secret=TRAIL_NL\n", "application/json", "grant_type=client_credentials&client_secret=REDACTED\n")]
+    [InlineData("client_secret=TRAIL_SP ", null, "client_secret=REDACTED ")]
+    [InlineData("https://api.example.com/secret-docs?page=1", "application/json", "https://api.example.com/secret-docs?page=1")]
+    public void Body_redaction_reads_a_form_with_a_trailing_line_break_and_leaves_an_address_alone(string body, string? contentType, string expected) =>
+        Assert.Equal(expected, MarkdownSecrets.RedactBody(body, contentType));
+
+    [Fact]
+    public void Header_masking_accepts_null_names_and_values()
+    {
+        Assert.Equal("", SecretHeaders.MaskValue("Cookie", null));
+        Assert.Equal("", SecretHeaders.MaskValue("Authorization", null));
+        Assert.Equal("plain", SecretHeaders.MaskValue(null, "plain"));
+        Assert.Single(SecretHeaders.MaskAll(new[] { new KeyValuePair<string, string>(null!, null!) }));
+    }
 
     [Fact]
     public void Markdown_export_redacts_a_folder_name_that_carries_a_query_secret()
