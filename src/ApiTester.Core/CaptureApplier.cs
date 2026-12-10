@@ -53,6 +53,16 @@ public static class CaptureApplier
         }
     }
 
+    /// <summary>Stores a captured value the way a capture rule does (a secret variable), in the
+    /// environment with this id, or the active one (created if there is none) when the workspace
+    /// has no environment with that id.</summary>
+    public static void Store(AppState state, string variable, string value, string? environmentId = null)
+    {
+        var env = (environmentId is null ? null : state.Environments.FirstOrDefault(e => e.Id == environmentId))
+                  ?? ActiveEnvironment(state);
+        Upsert(env, variable, value);
+    }
+
     private static ApiEnvironment ActiveEnvironment(AppState state)
     {
         if (state.ActiveEnvironmentId is { } id &&

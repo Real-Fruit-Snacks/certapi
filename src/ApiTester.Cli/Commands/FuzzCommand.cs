@@ -162,6 +162,7 @@ public static class FuzzCommand
 
         // ---- variables ----
         var state = LoadState(workspace, services, stderr);
+        var tokensAtLoad = CliWorkspace.TokensAtLoad(state);
         // Every probe targets the same base URL, so one predicate covers the whole run — and,
         // unlike a fresh lambda per probe, lets probes to the same host share a pooled connection.
         var predicates = new TrustPredicates(state);
@@ -283,21 +284,24 @@ public static class FuzzCommand
         }
         if (!quiet) stderr.WriteLine();
 
-        // ---- persist captured tokens / discovered collection ----
-        bool dirty = false;
+        // ---- persist the discovered collection, and the tokens the probes captured ----
+        // Into the workspace as it is now: a scan takes minutes, and anything another process saved
+        // meanwhile is kept.
         if (saveCollection is not null)
-        {
-            SaveDiscovered(state, report, baseUrl, cert, saveCollection);
-            dirty = true;
-        }
-        if (dirty)
         {
             if (workspace is null && services.IsGuiRunning())
                 stderr.WriteLine("note: the GUI is running — the discovered collection was not saved (it would overwrite it on close).");
             else
             {
-                string path = workspace ?? services.LiveStatePath;
-                try { CliWorkspace.ReportSaveResult(state.SaveTo(path), path, stderr); }
+                try
+                {
+                    CliWorkspace.Update(workspace, services.LiveStatePath,
+                        fresh =>
+                        {
+                            SaveDiscovered(fresh, report, baseUrl, cert, saveCollection);
+                            CliWorkspace.ApplyNewTokens(state, fresh, tokensAtLoad);
+                        }, stderr, createIfMissing: true);
+                }
                 catch (Exception ex) { stderr.WriteLine($"warning: could not save: {ex.Message}"); }
             }
         }

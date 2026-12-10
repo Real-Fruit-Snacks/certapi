@@ -66,19 +66,30 @@ public static class ImportCommand
         var positionals = args.Positionals();
         if (positionals.Count != 2) throw new CliUsageException(Help);
 
-        string targetPath = workspace ?? services.LiveStatePath;
         if (workspace is null && services.IsGuiRunning())
             throw new CliDataException(
                 "The GUI is running and would overwrite this change when it closes — close the app, or import into a --workspace file.");
 
-        // Importing may target a brand-new workspace file: start empty and create it on save.
-        var state = workspace is not null && !File.Exists(workspace)
-            ? new AppState()
-            : CliWorkspace.Load(workspace, services.LiveStatePath, stderr);
+        // Read now so a workspace that cannot be read fails before the import is parsed (and its
+        // secret warnings show). Importing may target a brand-new workspace file, created on save.
+        if (workspace is null || File.Exists(workspace))
+            CliWorkspace.Load(workspace, services.LiveStatePath, stderr);
 
         int added;
         string what;
-        var add = Target(state, into);
+        // What the import adds, applied when it saves to the workspace as it is then: parsing a large
+        // file takes a while, and a save another process made meanwhile is kept.
+        var changes = new List<Action<AppState>>();
+        Action<CollectionNode> add = node => changes.Add(s => Target(s, into)(node));
+        void addEnvironment(ApiEnvironment env) => changes.Add(s =>
+        {
+            // Merged by name, not duplicated: re-importing the same collection updates the
+            // environment it created rather than growing a second copy.
+            var existing = s.Environments.FirstOrDefault(
+                e => e.Name.Equals(env.Name, StringComparison.OrdinalIgnoreCase));
+            if (existing is not null) s.Environments.Remove(existing);
+            s.Environments.Add(env);
+        });
         switch (positionals[0].ToLowerInvariant())
         {
             case "curl":
@@ -126,12 +137,7 @@ public static class ImportCommand
                 add(result.Root);
                 if (result.Variables is { } env)
                 {
-                    // Merged by name, not duplicated: re-importing the same collection updates
-                    // the environment it created rather than growing a second copy.
-                    var existing = state.Environments.FirstOrDefault(
-                        e => e.Name.Equals(env.Name, StringComparison.OrdinalIgnoreCase));
-                    if (existing is not null) state.Environments.Remove(existing);
-                    state.Environments.Add(env);
+                    addEnvironment(env);
                     stderr.WriteLine($"Imported environment '{env.Name}' ({env.Variables.Count} variable{(env.Variables.Count == 1 ? "" : "s")}).");
                 }
                 foreach (var warning in result.Warnings) stderr.WriteLine("warning: " + warning);
@@ -147,12 +153,7 @@ public static class ImportCommand
                 add(result.Root);
                 foreach (var env in result.Environments)
                 {
-                    // Merged by name, exactly as the Postman import does, so re-importing updates
-                    // the environment it created rather than growing a second copy.
-                    var existing = state.Environments.FirstOrDefault(
-                        e => e.Name.Equals(env.Name, StringComparison.OrdinalIgnoreCase));
-                    if (existing is not null) state.Environments.Remove(existing);
-                    state.Environments.Add(env);
+                    addEnvironment(env);
                     stderr.WriteLine($"Imported environment '{env.Name}' ({env.Variables.Count} variable{(env.Variables.Count == 1 ? "" : "s")}).");
                 }
                 foreach (var warning in result.Warnings) stderr.WriteLine("warning: " + warning);
@@ -167,10 +168,7 @@ public static class ImportCommand
                 add(result.Root);
                 foreach (var env in result.Environments)
                 {
-                    var existing = state.Environments.FirstOrDefault(
-                        e => e.Name.Equals(env.Name, StringComparison.OrdinalIgnoreCase));
-                    if (existing is not null) state.Environments.Remove(existing);
-                    state.Environments.Add(env);
+                    addEnvironment(env);
                     stderr.WriteLine($"Imported environment '{env.Name}' ({env.Variables.Count} variable{(env.Variables.Count == 1 ? "" : "s")}).");
                 }
                 foreach (var warning in result.Warnings) stderr.WriteLine("warning: " + warning);
@@ -202,7 +200,10 @@ public static class ImportCommand
             default: throw new CliUsageException(Help);
         }
 
-        CliWorkspace.ReportSaveResult(state.SaveTo(targetPath), targetPath, stderr);
+        CliWorkspace.Update(workspace, services.LiveStatePath, fresh =>
+        {
+            foreach (var change in changes) change(fresh);
+        }, stderr, createIfMissing: workspace is not null);
         stderr.WriteLine($"Imported {added} request{(added == 1 ? "" : "s")} ({what}) into {(workspace is null ? "the live workspace" : workspace)}.");
         return ExitCodes.Ok;
     }

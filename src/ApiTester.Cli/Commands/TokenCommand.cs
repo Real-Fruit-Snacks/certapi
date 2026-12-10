@@ -428,20 +428,7 @@ public static class TokenCommand
     private static void SaveToken(OAuthTokenResult result, IReadOnlyList<string> forUrls,
         string? workspace, CliServices services, TextWriter stderr)
     {
-        AppState state;
-        // A --workspace file that doesn't exist yet is created fresh (like `send --capture`); a
-        // missing live state is already handled by CliWorkspace.Load returning an empty state.
-        if (workspace is not null && !File.Exists(workspace))
-        {
-            state = new AppState();
-        }
-        else
-        {
-            try { state = CliWorkspace.Load(workspace, services.LiveStatePath, stderr); }
-            catch (CliDataException ex) { stderr.WriteLine($"warning: could not load state to save the token ({ex.Message})"); return; }
-        }
-
-        var saved = new List<string>();
+        var origins = new List<string>();
         foreach (var url in forUrls)
         {
             if (TokenService.OriginOf(url) is not { } origin)
@@ -449,30 +436,39 @@ public static class TokenCommand
                 stderr.WriteLine($"warning: --for '{url}' is not an http(s) URL — skipped");
                 continue;
             }
-            state.SessionTokens.RemoveAll(t => t.Origin == origin);
-            state.SessionTokens.Add(new SessionToken
-            {
-                Origin = origin,
-                Token = result.AccessToken!,
-                Source = "oauth",
-                CapturedUtc = DateTime.UtcNow,
-                ExpiresUtc = result.ExpiresUtc
-            });
-            saved.Add(origin);
+            origins.Add(origin);
         }
 
-        if (saved.Count == 0) return;
+        if (origins.Count == 0) return;
         if (workspace is null && services.IsGuiRunning())
         {
             stderr.WriteLine("note: the GUI is running — the token was not saved (it would overwrite it on close).");
             return;
         }
-        string path = workspace ?? services.LiveStatePath;
+        DateTime capturedUtc = DateTime.UtcNow;
         try
         {
-            CliWorkspace.ReportSaveResult(state.SaveTo(path), path, stderr);
-            stderr.WriteLine("saved the token for " + string.Join(", ", saved));
+            // Read and written under the workspace lock, so a save another process made meanwhile
+            // is kept. A --workspace file that doesn't exist yet is created (like `send --capture`);
+            // a missing live state is read as an empty one.
+            CliWorkspace.Update(workspace, services.LiveStatePath, state =>
+            {
+                foreach (string origin in origins)
+                {
+                    state.SessionTokens.RemoveAll(t => t.Origin == origin);
+                    state.SessionTokens.Add(new SessionToken
+                    {
+                        Origin = origin,
+                        Token = result.AccessToken!,
+                        Source = "oauth",
+                        CapturedUtc = capturedUtc,
+                        ExpiresUtc = result.ExpiresUtc
+                    });
+                }
+            }, stderr, createIfMissing: workspace is not null);
+            stderr.WriteLine("saved the token for " + string.Join(", ", origins));
         }
+        catch (CliDataException ex) { stderr.WriteLine($"warning: could not load state to save the token ({ex.Message})"); }
         catch (Exception ex) { stderr.WriteLine($"warning: could not save the token: {ex.Message}"); }
     }
 

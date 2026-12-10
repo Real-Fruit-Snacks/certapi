@@ -86,10 +86,10 @@ public static class TrustCommand
         {
             "list" when positionals.Count == 1 => List(state, json, stdout, stderr),
             "add" when positionals.Count == 2 =>
-                Add(state, positionals[1], thumbprint, fromUrl, cert, fromUrlTransport,
+                Add(positionals[1], thumbprint, fromUrl, cert, fromUrlTransport,
                     caFlag ? (caThumbprint ?? "") : null, spkiFlag ? (spkiValue ?? "") : null, workspace, targetPath, services, stderr),
             "remove" when positionals.Count == 2 =>
-                Remove(state, positionals[1], thumbprint, workspace, targetPath, services, stderr),
+                Remove(positionals[1], thumbprint, workspace, targetPath, services, stderr),
             _ => throw new CliUsageException(Help)
         };
     }
@@ -124,7 +124,7 @@ public static class TrustCommand
     }
 
     private static int Add(
-        AppState state, string host, string? thumbprint, string? fromUrl, X509Certificate2? cert,
+        string host, string? thumbprint, string? fromUrl, X509Certificate2? cert,
         TransportOptions fromUrlTransport, string? ca, string? spki, string? workspace, string targetPath,
         CliServices services, TextWriter stderr)
     {
@@ -222,8 +222,10 @@ public static class TrustCommand
             stderr.WriteLine($"Captured {Describe(kind)} for {host}: {finalThumbprint}  ·  {subject ?? "—"}");
         }
 
-        TrustService.Trust(state, host, finalThumbprint, subject, kind);
-        CliWorkspace.ReportSaveResult(state.SaveTo(targetPath), targetPath, stderr);
+        // Into the workspace as it is now (--from-url has just spent a connection on it), so a save
+        // another process made meanwhile is kept.
+        CliWorkspace.Update(workspace, targetPath,
+            fresh => TrustService.Trust(fresh, host, finalThumbprint, subject, kind), stderr);
         stderr.WriteLine($"Trusted {Describe(kind)} {finalThumbprint} for {host}.");
         return ExitCodes.Ok;
     }
@@ -289,7 +291,7 @@ public static class TrustCommand
     }
 
     private static int Remove(
-        AppState state, string host, string? thumbprint, string? workspace, string targetPath,
+        string host, string? thumbprint, string? workspace, string targetPath,
         CliServices services, TextWriter stderr)
     {
         host = NormalizeHost(host, out _);
@@ -298,10 +300,13 @@ public static class TrustCommand
             throw new CliDataException(
                 "The GUI is running and would overwrite this change when it closes — close the app, or write into a --workspace file.");
 
-        int before = state.TrustedServerCerts.Count;
-        TrustService.Untrust(state, host, thumbprint);
-        int removed = before - state.TrustedServerCerts.Count;
-        CliWorkspace.ReportSaveResult(state.SaveTo(targetPath), targetPath, stderr);
+        int removed = 0;
+        CliWorkspace.Update(workspace, targetPath, fresh =>
+        {
+            int before = fresh.TrustedServerCerts.Count;
+            TrustService.Untrust(fresh, host, thumbprint);
+            removed = before - fresh.TrustedServerCerts.Count;
+        }, stderr);
         stderr.WriteLine($"Removed {removed} pin(s) for {host}.");
         return ExitCodes.Ok;
     }
