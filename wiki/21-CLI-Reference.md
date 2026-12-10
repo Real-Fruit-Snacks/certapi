@@ -48,6 +48,9 @@ other.
 | [`mock`](#mock) | Run a local test server to fire requests at |
 | [`import`](#import) | Import cURL, OpenAPI, HAR, Postman, Insomnia, or WSDL |
 | [`export`](#export) | Export as OpenAPI, a workspace, or markdown notes |
+| [`workspace`](#workspace) | Manage Git-native plain-text folder workspaces (`.http`, `.env`, `.env.local`) |
+| [`cassette`](#cassette) | Record, inspect, replay, diff, and export `.certsnap` session cassettes |
+| [`diff-env`](#diff-env) | Cross-environment contract drift and regression radar (staging vs production) |
 | [`trust`](#trust) | Pin server-certificate thumbprints per host |
 | [`serve <upstream>`](#serve) | Run a local mutual-TLS gateway that forwards to an upstream |
 | [`daemon`](#daemon) | Manage the background warm mTLS connection and certificate daemon |
@@ -2381,3 +2384,57 @@ Accepts the [certificate](#certificate-options), [transport](#transport-options)
 | `--json` | off | Print machine-readable JSON output |
 
 In `--safe-mode`, mutating `record --url` and `replay` requests are refused (exit `2`).
+
+---
+
+## diff-env
+
+```
+certapi diff-env [<Collection[/Folder]>] --left <env> --right <env> [options]
+certapi diff-env --openapi <spec.json> --left-url <url> --right-url <url> [options]
+certapi diff-env --paths <p1,p2,...> --left-url <url> --right-url <url> [options]
+```
+
+Cross-environment API contract drift and regression radar. Compares a workspace collection, OpenAPI 3.x / Swagger 2.0 JSON specification, or explicit path list across a Left baseline environment and a Right candidate environment. Non-idempotent methods (`POST`/`PUT`/`PATCH`/`DELETE`) are skipped by default unless `--include-mutations` is passed (always refused under `--safe-mode`). All outputs redact URL, header, and body secrets.
+
+Accepts the [certificate](#certificate-options), [transport](#transport-options), and [global](#global-options) option blocks.
+
+| Option | Default | What it does |
+|---|---|---|
+| `--workspace <file\|dir>` | live state | Load collections and environments from a workspace file or folder |
+| `--collection <path>` | all | Narrow workspace comparison to one collection or folder path |
+| `--openapi <file>` | none | Compare operations from an OpenAPI 3.x / Swagger 2.0 JSON spec and validate Right responses against response schemas (`$ref` supported) |
+| `--paths <p1,p2,...>` | none | Comma-separated paths or `METHOD /path` specs (repeatable) |
+| `--path <spec>` | none | Single path or `METHOD /path` spec (repeatable) |
+| `--left <env>` | none | Workspace environment name for the Left baseline side |
+| `--right <env>` | none | Workspace environment name for the Right candidate side |
+| `--left-url <url>` | none | Base URL for the Left baseline side |
+| `--right-url <url>` | none | Base URL for the Right candidate side |
+| `--var <k=v>` | none | Variable override applied to both sides (repeatable) |
+| `--left-cert <q>` | shared `--cert` | Windows-store client certificate for Left |
+| `--right-cert <q>` | shared `--cert` | Windows-store client certificate for Right |
+| `--left-cert-file <path>` | shared `--cert-file` | Client certificate file (`.pfx`/`.p12`/`.pem`) for Left |
+| `--right-cert-file <path>` | shared `--cert-file` | Client certificate file (`.pfx`/`.p12`/`.pem`) for Right |
+| `--left-cert-password <pw>` | none | Password for `--left-cert-file` |
+| `--right-cert-password <pw>` | none | Password for `--right-cert-file` |
+| `--left-key-file <path>` | none | Separate PEM private key file for `--left-cert-file` |
+| `--right-key-file <path>` | none | Separate PEM private key file for `--right-cert-file` |
+| `--left-ca-file <pem>` | shared `--ca-file` | Extra trusted root CA PEM/DER file for Left (repeatable) |
+| `--right-ca-file <pem>` | shared `--ca-file` | Extra trusted root CA PEM/DER file for Right (repeatable) |
+| `--left-insecure` | off | Ignore server certificate errors on Left |
+| `--right-insecure` | off | Ignore server certificate errors on Right |
+| `--include-mutations` | off | Also send `POST`/`PUT`/`PATCH`/`DELETE` operations (refused under `--safe-mode`, exit `2`) |
+| `--origin <origin>` | none | Send `Origin` header and flag dropped/mismatched `Access-Control-Allow-Origin` as Breaking |
+| `-H`, `--header "k: v"` | none | Extra request header applied to both sides (repeatable) |
+| `--ignore-path <path>` | none | JSON path to ignore in response diffs (repeatable; trailing `*` supported) |
+| `--ignore-header <name>` | volatile defaults | Extra response header to ignore (repeatable) |
+| `--samples <n>` | `1` | Requests per operation per side (`1`..`50`; `>= 3` enables HDR p99 latency regression checks) |
+| `--max-latency-ratio <x>` | `2.0` | p99 latency regression threshold ratio when `--samples >= 3` |
+| `--concurrency <n>` | `4` | Maximum concurrent operations (`1`..`32`) |
+| `--timeout <seconds>` | `100` | Per-request timeout |
+| `--fail-on <level>` | `breaking` | Exit `1` threshold: `breaking`, `warning`, or `any` |
+| `--json` | off | Emit machine-readable JSON drift report to stdout |
+| `--junit <file>` | none | Write redacted JUnit XML report |
+| `--github-annotations` | off | Emit redacted GitHub Actions workflow annotations (`::error`, `::warning`, `::notice`) |
+| `--html-report <file>` | none | Write self-contained Cyclorama Dawn HTML5 drift report |
+| `--insecure` | off | Ignore server certificate errors on both sides |

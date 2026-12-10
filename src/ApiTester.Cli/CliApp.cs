@@ -178,6 +178,7 @@ public static class CliApp
           export            Export collections as OpenAPI, or the whole workspace
           workspace         Manage Git-native plain-text folder workspaces (.http, .env, .env.local)
           cassette          Record, inspect, replay, diff, and export .certsnap session cassettes
+          diff-env          Cross-environment contract drift and regression radar (staging vs prod)
           trust             Manage per-site trusted (pinned) server certificates
           serve             Run a local mTLS gateway in front of one site or many
           daemon            Manage the background warm mTLS connection/cert daemon
@@ -328,7 +329,7 @@ public static class CliApp
 
     private static readonly HashSet<string> MultiCallSubcommands = new(StringComparer.OrdinalIgnoreCase)
     {
-        "daemon", "serve", "mitm", "pki", "tui", "guard", "twin", "audit", "map", "bench", "mock", "grpc", "trace", "ui", "batch", "inspect", "workspace", "cassette",
+        "daemon", "serve", "mitm", "pki", "tui", "guard", "twin", "audit", "map", "bench", "mock", "grpc", "trace", "ui", "batch", "inspect", "workspace", "cassette", "diff-env",
     };
 
     private static readonly HashSet<string> GlobalLeadingFlagsWithValue = new(StringComparer.OrdinalIgnoreCase)
@@ -503,6 +504,7 @@ public static class CliApp
                 "inspect" => Commands.InspectCommand.Run(new Args(rest, command), TextReader.Null, stdout, err, services),
                 "workspace" => Commands.WorkspaceCommand.Run(new Args(rest, command), stdout, err, services),
                 "cassette" => Commands.CassetteCommand.Run(new Args(rest, command), stdout, err, services),
+                "diff-env" => Commands.DiffEnvCommand.Run(new Args(rest, command), stdout, err, services),
                 _ => throw new CliUsageException($"Unknown command '{g.Remaining[0]}'.\n{Usage}")
             };
         }
@@ -673,6 +675,7 @@ public static class CliApp
         "inspect" => Commands.InspectCommand.Help,
         "workspace" => Commands.WorkspaceCommand.Help,
         "cassette" => Commands.CassetteCommand.Help,
+        "diff-env" => Commands.DiffEnvCommand.Help,
         _ => null
     };
 

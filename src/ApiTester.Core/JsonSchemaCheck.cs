@@ -25,6 +25,12 @@ public static class JsonSchemaCheck
     public static string? FirstError(JsonElement schema, JsonElement value) =>
         Check(schema, value, "$", schema, 0);
 
+    /// <summary>The first way <paramref name="value"/> fails <paramref name="schema"/> while
+    /// resolving JSON Pointer <c>$ref</c>s (such as <c>#/components/schemas/...</c>) against
+    /// <paramref name="root"/>, or null when it matches.</summary>
+    public static string? FirstError(JsonElement schema, JsonElement value, JsonElement root) =>
+        Check(schema, value, "$", root, 0);
+
     /// <summary>Parses <paramref name="schemaText"/> and checks <paramref name="value"/>.</summary>
     public static string? FirstError(string schemaText, JsonElement value)
     {
