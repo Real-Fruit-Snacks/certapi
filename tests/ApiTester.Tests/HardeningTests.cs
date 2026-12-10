@@ -560,6 +560,8 @@ public class HardeningTests
     [InlineData("Cookie", "sid=FIRST_COOKIE_111; theme=dark", "FIRST_COOKIE_111")]
     [InlineData("X-Custom-Token", "TOKEN_PART_222 extra", "TOKEN_PART_222")]
     [InlineData("Authorization", "Bearer BEARER_VALUE_333_LONG", "BEARER_VALUE_333_LONG")]
+    [InlineData("Cookie", "theme=dark; pin=4321", "4321")]
+    [InlineData("Cookie", "theme=dark; sid=ABCD1234", "ABCD1234")]
     public void Header_masking_hides_every_part_of_a_credential_value(string name, string value, string secret)
     {
         string shown = SecretHeaders.MaskValue(name, value);
@@ -668,6 +670,136 @@ public class HardeningTests
     }
 
     [Fact]
+    public void Export_strip_handles_bodies_that_are_not_valid_json_and_history_bodies_and_tab_form_parts()
+    {
+        var state = new AppState();
+        var dup = new RequestModel { Method = "POST", BaseUrl = "https://api.internal", Path = "/a", ContentType = "application/json",
+                                     Body = "{\"a\":1,\"a\":2,\"password\":\"DUP_PASS_111\"}" };
+        var unquoted = new RequestModel { Method = "POST", BaseUrl = "https://api.internal", Path = "/b", ContentType = "application/json",
+                                          Body = "{\"user\":\"alice\",\"password\":\"UNQ_PASS_222\",\"count\":{{n}},\"token\":\"{{t}}\"}" };
+        var form = new RequestModel { Method = "POST", BaseUrl = "https://api.internal", Path = "/c", IsMultipart = true };
+        form.FormParts.Add(new FormPart { Name = "api_key", Value = "TAB_PART_333" });
+        state.Tabs.Add(dup);
+        state.Tabs.Add(unquoted);
+        state.Tabs.Add(form);
+        state.History.Add(new HistoryEntry { Method = "POST", BaseUrl = "https://api.internal", Url = "/login", ContentType = "application/json",
+                                             Body = "{\"password\":\"HIST_BODY_444\"}" });
+
+        StateSecrets.Strip(state);   // a repeated key used to throw here and fail the export
+        string json = state.ToJson();
+
+        foreach (var secret in new[] { "DUP_PASS_111", "UNQ_PASS_222", "TAB_PART_333", "HIST_BODY_444" })
+            Assert.DoesNotContain(secret, json);
+        Assert.Equal("{\"user\":\"alice\",\"password\":\"REDACTED\",\"count\":{{n}},\"token\":\"{{t}}\"}", state.Tabs[1].Body);
+    }
+
+    [Theory]
+    [InlineData("Bearer {{token}}", true)]
+    [InlineData("Basic {{b64}}", true)]
+    [InlineData("{{user}}:{{pass}}", true)]
+    [InlineData("Api-Key {{k}}", true)]
+    [InlineData("Client-ID {{id}}", true)]
+    [InlineData("OAuth2 {{t}}", true)]
+    [InlineData("Bearer {{a}}.{{b}}", true)]
+    [InlineData("Bearer {{t}} ", true)]
+    [InlineData("LETTERSONLYSECRET{{x}}", false)]
+    [InlineData("{{x}}hunterpassword", false)]
+    [InlineData("{{}}SECRETXYZ", false)]
+    [InlineData("sid=LITERAL; theme={{theme}}", false)]
+    [InlineData("Bearer SECRET {{x}}", false)]
+    public void Export_strip_keeps_a_value_only_when_it_is_made_of_variable_references(string value, bool kept)
+    {
+        var state = new AppState();
+        var tab = new RequestModel { Method = "GET", BaseUrl = "https://api.internal", Path = "/" };
+        tab.Headers.Add(new HeaderRow { Name = "X-Api-Key", Value = value });
+        state.Tabs.Add(tab);
+
+        StateSecrets.Strip(state);
+
+        Assert.Equal(kept ? value : "", state.Tabs[0].Headers[0].Value);
+    }
+
+    [Fact]
+    public async Task Grpc_debug_and_dry_run_json_mask_credential_headers()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "certapi-hardening-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        string log = Path.Combine(dir, "grpc.log");
+        string ws = Path.Combine(dir, "ws.json");
+        new AppState().SaveTo(ws);
+        try
+        {
+            // Nothing listens on the port: the metadata is logged before the connection is tried.
+            await Task.Run(() => ApiTester.Cli.CliApp.Run(new[]
+            {
+                "--debug", "--log-file", log, "grpc", "list", $"http://127.0.0.1:{FreePort()}", "--workspace", ws, "--timeout", "2",
+                "-H", "x-api-key: GRPC_KEY_111", "-H", "cookie: sid=GRPC_COOKIE_222; theme=dark"
+            }, new StringWriter(), new StringWriter()));
+            string text = File.ReadAllText(log);
+            Assert.Contains("metadata: x-api-key:", text);
+            Assert.DoesNotContain("GRPC_KEY_111", text);
+            Assert.DoesNotContain("GRPC_COOKIE_222", text);
+
+            var dry = new StringWriter();
+            ApiTester.Cli.CliApp.Run(new[]
+            {
+                "send", "http://127.0.0.1:9/ok", "--workspace", ws, "--dry-run", "--json",
+                "-H", "Cookie: sid=JSON_COOKIE_333; theme=dark"
+            }, dry, new StringWriter());
+            Assert.Contains("\"dryRun\"", dry.ToString());
+            Assert.DoesNotContain("JSON_COOKIE_333", dry.ToString());
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void Redirect_rows_in_the_network_view_mask_credential_headers()
+    {
+        var request = new ApiRequest
+        {
+            Method = HttpMethod.Get, Url = "https://a.example/",
+            Headers = new[] { new KeyValuePair<string, string>("Cookie", "sid=REDIRECT_COOKIE_111; theme=dark") }
+        };
+        var response = new ApiResponse { Redirects = [new RedirectHop(302, "https://a.example/", "https://b.example/", false, false)] };
+
+        var row = Assert.Single(ApiTester.App.TransportDiagnostics.RedirectEntries(request, response));
+
+        Assert.DoesNotContain(row.RequestHeaders, h => h.Value.Contains("REDIRECT_COOKIE_111"));
+    }
+
+    [Fact]
+    public void Wal_gap_scan_finds_a_frame_whose_marker_straddles_two_read_chunks()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "certapi-hardening-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var wal = WorkspaceWal.ForWorkspace(Path.Combine(dir, "state.json"));
+            HistoryEntry Entry(int i) => new() { Timestamp = new DateTime(2026, 1, 1, 0, 0, i, DateTimeKind.Utc), Method = "GET", Url = $"https://api.example/{i}", StatusCode = 200 };
+            wal.Append(Entry(1), new PassThroughProtector());
+            var first = wal.ReadIndex()[0];
+            byte[] walBytes = File.ReadAllBytes(wal.WalPath);
+            // Torn bytes up to two bytes before the 64 KiB read boundary, then a whole frame that
+            // was never indexed, then a later append: the frame's marker spans the boundary.
+            using (var fs = new FileStream(wal.WalPath, FileMode.Append, FileAccess.Write))
+            {
+                fs.Write(new byte[64 * 1024 - 2]);
+                fs.Write(walBytes, (int)first.WalOffset, first.WalLength);
+            }
+            wal.Append(Entry(2), new PassThroughProtector());
+
+            Assert.Equal(3, wal.ReadIndex().Count);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
     public void Markdown_export_redacts_a_folder_name_that_carries_a_query_secret()
     {
         var state = new AppState();
@@ -687,6 +819,9 @@ public class HardeningTests
     [InlineData("https://app.internal/#/callback?access_token=SPA_SECRET_111&state=1", "https://app.internal/#/callback?access_token=REDACTED&state=1")]
     [InlineData("https://app.internal/#?access_token=SPA_SECRET_222&state=1", "https://app.internal/#?access_token=REDACTED&state=1")]
     [InlineData("https://api.internal/items?api_key={{my_key}}&page=1", "https://api.internal/items?api_key={{my_key}}&page=1")]
+    [InlineData("https://app/#access_token=FRAG_A&next=/home?tab=1", "https://app/#access_token=REDACTED&next=/home?tab=1")]
+    [InlineData("https://app/#id_token=FRAG_B&state=https://app/cb?x=1", "https://app/#id_token=REDACTED&state=https://app/cb?x=1")]
+    [InlineData("https://app/docs#what?", "https://app/docs#what?")]
     public void Url_redaction_covers_hash_routes_and_keeps_variable_references(string url, string expected) =>
         Assert.Equal(expected, MarkdownSecrets.RedactUrl(url));
 
