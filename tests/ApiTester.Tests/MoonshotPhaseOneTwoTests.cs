@@ -1067,6 +1067,7 @@ public class MoonshotPhaseOneTwoTests
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         using var caPublic = X509CertificateLoader.LoadCertificate(ca.RawData);
         using var srvLoaded = X509CertificateLoader.LoadPkcs12(serverCert.Export(X509ContentType.Pfx), null, X509KeyStorageFlags.Exportable);
+        using var storeCleanup = new IntermediateStoreCleanup(caPublic);
         var ctx = System.Net.Security.SslStreamCertificateContext.Create(srvLoaded, new X509Certificate2Collection { caPublic }, offline: true);
         var serverTask = Task.Run(async () =>
         {

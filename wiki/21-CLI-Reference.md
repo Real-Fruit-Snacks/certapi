@@ -2174,7 +2174,7 @@ Runs a loopback explicit HTTP/HTTPS `CONNECT` intercepting proxy with dynamic pe
 | Option | Default | What it does |
 |---|---|---|
 | `--port <n>` | `8888` | Loopback listen port (`0` picks a free port) |
-| `--ca-dir <path>` | ephemeral | PKI CA directory (auto-initialized if absent) |
+| `--ca-dir <path>` | ephemeral | PKI CA directory (auto-initialized if absent). The proxy sends its issuing CA with each certificate, and to do that Windows keeps a copy of that CA in your Intermediate Certification Authorities store (`Cert:\CurrentUser\CA`); it is not trusted for anything there, and you can delete it |
 | `--export-ca <file>` | none | Export the active Root CA certificate PEM to `<file>` on startup |
 | `--host <pattern>` | `*` | Wildcard host pattern(s) to MITM-intercept; non-matching hosts tunnel transparently (repeatable) |
 | `--cert <thumb\|subject>` | none | Pin a specific Windows store client certificate for upstream mTLS |

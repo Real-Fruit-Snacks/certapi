@@ -197,6 +197,7 @@ public class PinKindTests
         using var withKey = forged0.CopyWithPrivateKey(leafKey);
         using var forged = X509CertificateLoader.LoadPkcs12(withKey.Export(X509ContentType.Pfx), null);
         using var caPublic = X509CertificateLoader.LoadCertificate(ca.RawData);
+        using var storeCleanup = new IntermediateStoreCleanup(caPublic);
 
         var context = System.Net.Security.SslStreamCertificateContext.Create(forged, new X509Certificate2Collection { caPublic }, offline: true);
         var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);

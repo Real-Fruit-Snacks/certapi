@@ -120,6 +120,8 @@ public class MoonshotPhaseFourTests
         try
         {
             LocalPki.Init(caDir);
+            using var intermediate = X509CertificateLoader.LoadPkcs12FromFile(Path.Combine(caDir, "intermediate.pfx"), null, X509KeyStorageFlags.EphemeralKeySet);
+            using var storeCleanup = new IntermediateStoreCleanup(intermediate);
             using var rootPem = X509CertificateLoader.LoadCertificateFromFile(Path.Combine(caDir, "root.pem"));
             await using var caProxy = new MitmProxy(new MitmOptions(
                 Port: 0,
