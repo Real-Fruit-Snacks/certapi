@@ -284,6 +284,29 @@ public class HardeningTests
         }
     }
 
+    // ---- XML pretty-printing: deep nesting cannot blow a small body up into gigabytes ----
+
+    [Fact]
+    public void Deeply_nested_xml_is_shown_raw_instead_of_indented_without_bound()
+    {
+        var sb = new StringBuilder();
+        for (int i = 0; i < 6000; i++) sb.Append("<a>");
+        for (int i = 0; i < 6000; i++) sb.Append("</a>");
+        byte[] body = Encoding.UTF8.GetBytes(sb.ToString());
+
+        var r = new ResponseFormatter().Format(new ApiResponse { StatusCode = 200, ContentType = "application/xml", Body = body });
+
+        Assert.True(r.Text.Length <= ResponseFormatter.MaxPrettyXmlChars(body.Length), $"pretty output was {r.Text.Length:N0} chars");
+        Assert.NotEqual(BodyKind.Xml, r.Kind);
+
+        var ordinary = new ResponseFormatter().Format(new ApiResponse
+        {
+            StatusCode = 200, ContentType = "application/xml", Body = Encoding.UTF8.GetBytes("<root><item id=\"1\">x</item></root>")
+        });
+        Assert.Equal(BodyKind.Xml, ordinary.Kind);
+        Assert.Contains("  <item", ordinary.Text);
+    }
+
     // ---- Helpers ----
 
     internal static int FreePort()

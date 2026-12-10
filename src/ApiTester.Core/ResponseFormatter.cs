@@ -220,8 +220,11 @@ public sealed class ResponseFormatter
             using var reader = useTextReaderFallback
                 ? XmlReader.Create(sr!, StreamingXmlReaderSettings)
                 : XmlReader.Create(ms, StreamingXmlReaderSettings);
-            var sb = new StringBuilder(Math.Max(256, body.Length + body.Length / 4));
-            using (var writer = XmlWriter.Create(sb, StreamingXmlWriterSettings))
+            // Indentation grows with depth, so a small deeply nested body would print as a huge
+            // one (6,000 nested elements: 42 KB in, 72 million characters out). Past a cap the
+            // body is shown as it came instead of pretty-printed.
+            using var capped = new CappedStringWriter(MaxPrettyXmlChars(body.Length));
+            using (var writer = XmlWriter.Create(capped, StreamingXmlWriterSettings))
             {
                 bool hasElement = false;
                 if (reader.Read())
@@ -245,14 +248,34 @@ public sealed class ResponseFormatter
                 }
                 writer.Flush();
             }
-            pretty = sb.ToString();
+            pretty = capped.ToString();
             return true;
         }
-        catch (Exception ex) when (ex is XmlException or InvalidOperationException or ArgumentException)
+        catch (Exception ex) when (ex is XmlException or InvalidOperationException or ArgumentException or PrettyOutputTooLargeException)
         {
             pretty = string.Empty;
             return false;
         }
+    }
+
+    /// <summary>The most characters a pretty-printed XML body may grow to: four times the body
+    /// plus 1 MiB, ample for ordinary indentation.</summary>
+    internal static long MaxPrettyXmlChars(int bodyLength) => 4L * bodyLength + 1024 * 1024;
+
+    private sealed class PrettyOutputTooLargeException : Exception { }
+
+    private sealed class CappedStringWriter : StringWriter
+    {
+        private readonly long _cap;
+        public CappedStringWriter(long cap) : base(System.Globalization.CultureInfo.InvariantCulture) => _cap = cap;
+        private void Check(int adding)
+        {
+            if (GetStringBuilder().Length + (long)adding > _cap) throw new PrettyOutputTooLargeException();
+        }
+        public override void Write(char value) { Check(1); base.Write(value); }
+        public override void Write(char[] buffer, int index, int count) { Check(count); base.Write(buffer, index, count); }
+        public override void Write(ReadOnlySpan<char> buffer) { Check(buffer.Length); base.Write(buffer); }
+        public override void Write(string? value) { Check(value?.Length ?? 0); base.Write(value); }
     }
 
     private static bool IsPrintable(byte[] body)
