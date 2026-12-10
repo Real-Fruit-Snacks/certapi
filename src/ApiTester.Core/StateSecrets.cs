@@ -416,8 +416,9 @@ public static class StateSecrets
             if (!string.IsNullOrEmpty(h.AuthSecret)) { h.AuthSecret = null; authSecrets++; }
             if (!string.IsNullOrEmpty(h.Transport.ProxyPassword))
             { h.Transport.ProxyPassword = null; proxyPasswords++; }
-            requestCredentials += StripHeaders(h.Headers);
+            requestCredentials += StripHeaders(h.Headers) + StripParams(h.Params);
             requestCredentials += StripUrl(h.Url, v => h.Url = v) + StripUrl(h.BaseUrl, v => h.BaseUrl = v);
+            requestCredentials += StripUrl(h.Transport.ProxyUrl, v => h.Transport.ProxyUrl = v);
             // History is a record of what happened: an entry that keeps its method, URL, status and
             // headers but not its body is still a useful record, exactly as a tab that keeps
             // everything but its auth secret is still a useful tab. Every other field is untouched.
@@ -434,6 +435,14 @@ public static class StateSecrets
 
         foreach (var root in state.Collections)
             authSecrets += StripNode(root, ref bodies, ref proxyPasswords, ref requestCredentials);
+
+        // The base URLs the app remembers can carry user:password@ like any other address.
+        requestCredentials += StripUrl(state.LastBaseUrl, v => state.LastBaseUrl = v);
+        for (int i = 0; i < state.SavedBaseUrls.Count; i++)
+        {
+            int at = i;
+            requestCredentials += StripUrl(state.SavedBaseUrls[at], v => state.SavedBaseUrls[at] = v);
+        }
 
         int variables = 0;
         foreach (var env in state.Environments)
@@ -452,10 +461,17 @@ public static class StateSecrets
         // lives, and a secret variable is stripped above.
         static int StripRequest(RequestModel r)
         {
-            int count = StripHeaders(r.Headers);
-            foreach (var p in r.QueryParams)
-                if (MarkdownSecrets.IsSecretParameter(p.Key) && IsLiteral(p.Value)) { p.Value = ""; count++; }
+            int count = StripHeaders(r.Headers) + StripParams(r.QueryParams);
             count += StripUrl(r.Path, v => r.Path = v) + StripUrl(r.BaseUrl, v => r.BaseUrl = v);
+            count += StripUrl(r.Transport.ProxyUrl, v => r.Transport.ProxyUrl = v);
+            return count;
+        }
+
+        static int StripParams(IEnumerable<ParamRow> rows)
+        {
+            int count = 0;
+            foreach (var p in rows)
+                if (MarkdownSecrets.IsSecretParameter(p.Key) && IsLiteral(p.Value)) { p.Value = ""; count++; }
             return count;
         }
 
@@ -484,6 +500,7 @@ public static class StateSecrets
             int count = 0;
             if (node.Request is { } rq) requestCredentials += StripRequest(rq);
             requestCredentials += StripUrl(node.Name, v => node.Name = v);
+            requestCredentials += StripUrl(node.DefaultBaseUrl, v => node.DefaultBaseUrl = v);
             if (node.Request is { } r && !string.IsNullOrEmpty(r.AuthSecret)) { r.AuthSecret = null; count++; }
             if (node.Request is { } pr && !string.IsNullOrEmpty(pr.Transport.ProxyPassword))
             { pr.Transport.ProxyPassword = null; proxyPasswords++; }
@@ -508,11 +525,11 @@ public static class StateSecrets
 public sealed record SecretStripSummary(int Tokens, int Cookies, int AuthSecrets, int Variables,
                                        int ResponseBodies, int ProxyPasswords = 0, int ResponseHeaders = 0)
 {
-    /// <summary>True when anything at all was stripped.</summary>
     /// <summary>Secret header values, secret query values and credential-bearing addresses typed
     /// into requests themselves.</summary>
     public int RequestCredentials { get; init; }
 
+    /// <summary>True when anything at all was stripped.</summary>
     public bool Any => Tokens > 0 || Cookies > 0 || AuthSecrets > 0 || Variables > 0
                     || ResponseBodies > 0 || ProxyPasswords > 0 || ResponseHeaders > 0 || RequestCredentials > 0;
 
