@@ -484,7 +484,7 @@ public static class StateSecrets
         {
             int count = 0;
             foreach (var part in parts)
-                if (!part.IsFile && MarkdownSecrets.IsSecretField(part.Name) && IsLiteral(part.Value)) { part.Value = ""; count++; }
+                if (!part.IsFile && MarkdownSecrets.IsSecretField(part.Name) && IsLiteralSecret(part.Value)) { part.Value = ""; count++; }
             return count;
         }
 
@@ -492,7 +492,7 @@ public static class StateSecrets
         {
             int count = 0;
             foreach (var p in rows)
-                if (MarkdownSecrets.IsSecretParameter(p.Key) && IsLiteral(p.Value)) { p.Value = ""; count++; }
+                if (MarkdownSecrets.IsSecretParameter(p.Key) && IsLiteralSecret(p.Value)) { p.Value = ""; count++; }
             return count;
         }
 
@@ -500,7 +500,7 @@ public static class StateSecrets
         {
             int count = 0;
             foreach (var row in rows)
-                if (SecretHeaders.IsSecret(row.Name) && IsLiteral(row.Value)) { row.Value = ""; count++; }
+                if (SecretHeaders.IsSecret(row.Name) && IsLiteralSecret(row.Value)) { row.Value = ""; count++; }
             return count;
         }
 
@@ -511,46 +511,6 @@ public static class StateSecrets
             if (redacted == url) return 0;
             set(redacted);
             return 1;
-        }
-
-        // A value made only of variable references is kept: "{{token}}", "{{user}}:{{pass}}",
-        // "sid={{sid}}" (a pair name directly before "={{" is not a secret), and the same after a
-        // scheme word and a space ("Bearer {{token}}", "Api-Key {{k}}", "OAuth2 {{a}}.{{b}}"; a
-        // scheme starts with a letter and has only letters, digits and '-'). Any other letter or
-        // digit typed beside a reference may be the secret itself ("sid=LITERAL; theme={{theme}}",
-        // "SECRET{{x}}", "session=BASE64==; csrf={{csrf}}", "sk_live_abc {{x}}"), so that value is stripped.
-        static bool IsLiteral(string value)
-        {
-            string v = value.Trim();
-            if (v.Length == 0) return false;
-            if (!v.Contains("{{", StringComparison.Ordinal)) return true;
-
-            int space = v.IndexOfAny(new[] { ' ', '\t' });
-            if (space is > 0 and <= 24 && char.IsLetter(v[0]) && v[..space].All(c => char.IsLetterOrDigit(c) || c == '-'))
-                v = v[space..];
-
-            int i = 0;
-            while (i < v.Length)
-            {
-                int open = v.IndexOf("{{", i, StringComparison.Ordinal);
-                int close = open < 0 ? -1 : v.IndexOf("}}", open + 2, StringComparison.Ordinal);
-                bool named = close > open + 2 && v[(open + 2)..close].Trim().Length > 0;
-                int literalEnd = open < 0 || close < 0 ? v.Length : open;
-                for (int k = i; k < literalEnd; k++)
-                {
-                    if (!char.IsLetterOrDigit(v[k])) continue;
-                    int name = k;
-                    while (name < literalEnd && (char.IsLetterOrDigit(v[name]) || v[name] is '-' or '_' or '.')) name++;
-                    // "sid={{sid}}": the name, then '=', then the reference itself.
-                    if (open >= 0 && close >= 0 && name == literalEnd - 1 && v[name] == '=') { k = name; continue; }
-                    return true;
-                }
-                if (open < 0) break;
-                if (close < 0) return true;   // "WORD {{" refers to nothing; the word may be the secret
-                if (!named) return true;   // "{{}}" refers to nothing
-                i = close + 2;
-            }
-            return false;
         }
 
         static int StripNode(CollectionNode node, ref int bodies, ref int proxyPasswords, ref int requestCredentials)
@@ -575,6 +535,42 @@ public static class StateSecrets
             foreach (var child in node.Children) count += StripNode(child, ref bodies, ref proxyPasswords, ref requestCredentials);
             return count;
         }
+    }
+
+    /// <summary>True when <paramref name="value"/> contains literal secret text rather than pure
+    /// <c>{{variable}}</c> templates (including <c>Bearer {{token}}</c>, <c>sid={{sid}}</c>,
+    /// <c>{{user}}:{{pass}}</c>). Shared by <see cref="Strip"/> and <see cref="FolderWorkspace"/>.</summary>
+    internal static bool IsLiteralSecret(string? value)
+    {
+        string v = (value ?? "").Trim();
+        if (v.Length == 0) return false;
+        if (!v.Contains("{{", StringComparison.Ordinal)) return true;
+
+        int space = v.IndexOfAny(new[] { ' ', '\t' });
+        if (space is > 0 and <= 24 && char.IsLetter(v[0]) && v[..space].All(c => char.IsLetterOrDigit(c) || c == '-'))
+            v = v[space..];
+
+        int i = 0;
+        while (i < v.Length)
+        {
+            int open = v.IndexOf("{{", i, StringComparison.Ordinal);
+            int close = open < 0 ? -1 : v.IndexOf("}}", open + 2, StringComparison.Ordinal);
+            bool named = close > open + 2 && v[(open + 2)..close].Trim().Length > 0;
+            int literalEnd = open < 0 || close < 0 ? v.Length : open;
+            for (int k = i; k < literalEnd; k++)
+            {
+                if (!char.IsLetterOrDigit(v[k])) continue;
+                int name = k;
+                while (name < literalEnd && (char.IsLetterOrDigit(v[name]) || v[name] is '-' or '_' or '.')) name++;
+                if (open >= 0 && close >= 0 && name == literalEnd - 1 && v[name] == '=') { k = name; continue; }
+                return true;
+            }
+            if (open < 0) break;
+            if (close < 0) return true;
+            if (!named) return true;
+            i = close + 2;
+        }
+        return false;
     }
 }
 

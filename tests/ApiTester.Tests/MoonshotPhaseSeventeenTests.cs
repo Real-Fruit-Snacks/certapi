@@ -282,7 +282,148 @@ public sealed class MoonshotPhaseSeventeenTests
                 Assert.Equal(ExitCodes.Failure, exit);
                 Assert.Contains("untrusted", stdout.ToString(), StringComparison.OrdinalIgnoreCase);
             }
+
+            // Workspace Leaf pin AND SPKI pin both trust the endpoint via real TrustContext
+            {
+                string mockHost = new Uri(httpsMock.BaseUrl).Host;
+                string wsLeaf = Path.Combine(tempDir, "ws-leaf.json");
+                var leafState = new AppState();
+                leafState.TrustedServerCerts.Add(new TrustedServerCert
+                {
+                    Host = mockHost,
+                    Thumbprint = serverCert.Thumbprint,
+                    Subject = serverCert.Subject,
+                    Kind = PinKind.Leaf
+                });
+                leafState.SaveTo(wsLeaf);
+
+                var stdout = new StringWriter();
+                var stderr = new StringWriter();
+                int exit = CliApp.Run(
+                    ["certs", "--health", "--target", httpsMock.BaseUrl, "--workspace", wsLeaf, "--json"],
+                    stdout, stderr, services: CreateServices([]));
+                Assert.Equal(ExitCodes.Ok, exit);
+                using var doc = JsonDocument.Parse(stdout.ToString());
+                Assert.True(doc.RootElement.GetProperty("items")[0].GetProperty("trusted").GetBoolean());
+
+                string wsSpki = Path.Combine(tempDir, "ws-spki.json");
+                var spkiState = new AppState();
+                spkiState.TrustedServerCerts.Add(new TrustedServerCert
+                {
+                    Host = mockHost,
+                    Thumbprint = TrustService.SpkiSha256(serverCert),
+                    Subject = serverCert.Subject,
+                    Kind = PinKind.Spki
+                });
+                spkiState.SaveTo(wsSpki);
+
+                stdout = new StringWriter();
+                stderr = new StringWriter();
+                exit = CliApp.Run(
+                    ["certs", "--health", "--target", httpsMock.BaseUrl, "--workspace", wsSpki, "--json"],
+                    stdout, stderr, services: CreateServices([]));
+                Assert.Equal(ExitCodes.Ok, exit);
+                using var doc2 = JsonDocument.Parse(stdout.ToString());
+                Assert.True(doc2.RootElement.GetProperty("items")[0].GetProperty("trusted").GetBoolean());
+
+                // Verify TlsProbe.ProbeAsync populates ChainPems on TCP/TLS
+                var probe = await TlsProbe.ProbeAsync(
+                    mockHost, new Uri(httpsMock.BaseUrl).Port, StartTls.None, mockHost,
+                    null, ["http/1.1"], new TransportOptions(), TimeSpan.FromSeconds(5));
+                Assert.NotNull(probe.ChainPems);
+                Assert.NotEmpty(probe.ChainPems!);
+            }
+
+            // Prometheus labels include thumbprint to disambiguate renewed certs sharing a Subject
+            {
+                var stdout = new StringWriter();
+                var stderr = new StringWriter();
+                int exit = CliApp.Run(
+                    ["certs", "--health", "--prometheus"],
+                    stdout, stderr, services: CreateServices(storeList));
+                Assert.Equal(ExitCodes.Ok, exit);
+                Assert.Contains($"thumbprint=\"{goodClient.Thumbprint}\"", stdout.ToString());
+            }
+
+            // Listing flags cannot be silently ignored with --health
+            {
+                var stdout = new StringWriter();
+                var stderr = new StringWriter();
+                int exit = CliApp.Run(["certs", "--health", "--filter", "foo"], stdout, stderr, services: CreateServices([]));
+                Assert.Equal(ExitCodes.Usage, exit);
+            }
         }
         finally { try { Directory.Delete(tempDir, true); } catch { } }
+    }
+
+    [Fact]
+    public void Inspect_handles_bom_ber_constructed_octet_string_structured_saml_crl_overflow_and_explicit_types()
+    {
+        // 1. UTF-8 BOM on stdin (Windows PowerShell 5.1 pipe behavior)
+        string ntlmLine = "\uFEFFNegotiate TlRMTVNTUAABAAAAB4IIogAAAAAAAAAAAAAAAAAAAAAGAbEdAAAADw==";
+        {
+            var stdout = new StringWriter();
+            var stderr = new StringWriter();
+            using var stdin = new StringReader(ntlmLine);
+            int code = CliApp.Run(["inspect", "-"], stdin, stdout, stderr, services: CreateServices([]));
+            Assert.Equal(ExitCodes.Ok, code);
+            Assert.Contains("ntlm", stdout.ToString(), StringComparison.OrdinalIgnoreCase);
+        }
+
+        // 2. BER constructed OCTET STRING inside SEQUENCE (0x30 0x06 0x24 0x04 0x04 0x02 0x41 0x42)
+        {
+            var res = AuthTokenInspector.InspectText("MAYkBAQCQUI=", "asn1");
+            Assert.Equal("asn1", res.Kind);
+            Assert.NotNull(res.Asn1Tree);
+            Assert.True(res.Asn1Tree!.Count >= 3);
+        }
+
+        // 3. Structured SAML <AttributeValue> containing nested <saml:NameID> + multiline Base64
+        string structuredSaml = """
+            <samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_1">
+              <saml:Issuer>https://idp.corp.example</saml:Issuer>
+              <saml:Assertion ID="_a1">
+                <saml:AttributeStatement>
+                  <saml:Attribute Name="eduPersonTargetedID">
+                    <saml:AttributeValue><saml:NameID>opaque-user-id</saml:NameID></saml:AttributeValue>
+                  </saml:Attribute>
+                </saml:AttributeStatement>
+              </saml:Assertion>
+            </samlp:Response>
+            """;
+        string wrappedB64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(structuredSaml), Base64FormattingOptions.InsertLineBreaks);
+        {
+            var res = AuthTokenInspector.InspectText(wrappedB64, "saml");
+            Assert.Equal("saml", res.Kind);
+            Assert.Contains(res.Fields, f => f.Name == "attr:eduPersonTargetedID" && f.Value == "opaque-user-id");
+        }
+
+        // 4. Malformed CRL with oversized BigInteger version throws FormatException (not OverflowException)
+        var crlW = new AsnWriter(AsnEncodingRules.DER);
+        using (crlW.PushSequence())
+        {
+            using (crlW.PushSequence())
+            {
+                crlW.WriteInteger(new System.Numerics.BigInteger(1) << 128);
+            }
+        }
+        Assert.Throws<FormatException>(() => AuthTokenInspector.InspectBytes(crlW.Encode(), "crl"));
+
+        // 5. InspectBytes honors explicit --type on binary blobs (and rejects invalid --type)
+        byte[] simpleDer = [0x30, 0x03, 0x02, 0x01, 0x05];
+        Assert.Throws<FormatException>(() => AuthTokenInspector.InspectBytes(simpleDer, "jwt"));
+        Assert.Throws<FormatException>(() => AuthTokenInspector.InspectBytes(simpleDer, "bogus"));
+        // Printable-ASCII DER blob (all bytes >= 0x20): SEQUENCE { IA5String "AB" } = 0x30 0x04 0x16 0x02 0x41 0x42
+        // Make one with all >= 0x20 using context tag or large length? Wait: tag 0x30 ('0'), len 0x20 (' '), 32 bytes of 'A' (0x41)
+        byte[] asciiDer = new byte[34];
+        asciiDer[0] = 0x30; // SEQUENCE
+        asciiDer[1] = 0x20; // length 32 (' ')
+        asciiDer[2] = 0x41; // APPLICATION 1 primitive ('A')
+        asciiDer[3] = 0x1E; // wait: 0x1E < 0x20; use 0x30, 0x22, 0x41, 0x20, 32*'A'
+        byte[] pureAsciiDer = new byte[36];
+        pureAsciiDer[0] = 0x30; pureAsciiDer[1] = 0x22; pureAsciiDer[2] = 0x41; pureAsciiDer[3] = 0x20;
+        Array.Fill(pureAsciiDer, (byte)'A', 4, 32);
+        var asciiRes = AuthTokenInspector.InspectBytes(pureAsciiDer, "asn1");
+        Assert.Equal("asn1", asciiRes.Kind);
     }
 }

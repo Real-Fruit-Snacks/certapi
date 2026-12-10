@@ -98,8 +98,10 @@ public static class CertsCommand
 
         if (health)
         {
-            if (showProviders || inspectQuery is not null || inspectFile is not null)
-                throw new CliUsageException("--health cannot be combined with --providers, --inspect, or --inspect-file.");
+            if (showProviders || inspectQuery is not null || inspectFile is not null ||
+                filter is not null || validOnly || clientAuthOnly || expiringRaw is not null || fail ||
+                certPassword is not null || keyFile is not null)
+                throw new CliUsageException("--health cannot be combined with listing, --providers, or --inspect flags.");
             if (json && prometheus)
                 throw new CliUsageException("--json and --prometheus are mutually exclusive.");
 
@@ -146,7 +148,7 @@ public static class CertsCommand
                 catch (CertificateFileException ex) { throw new CliDataException(ex.Message); }
             }
 
-            var state = CliWorkspace.Load(workspace, services.LiveStatePath, stderr);
+            var state = PeekWorkspacePins(workspace, services, stderr);
             var trustPredicates = state.TrustedServerCerts.Count > 0 ? new TrustPredicates(state) : null;
             var transport = new TransportOptions
             {
@@ -311,5 +313,27 @@ public static class CertsCommand
         }
     }
 
-    private static readonly JsonSerializerOptions IndentedJson = new() { WriteIndented = true };
+    private static AppState PeekWorkspacePins(string? workspace, CliServices services, TextWriter stderr)
+    {
+        string path = workspace ?? services.LiveStatePath;
+        if (!WorkspaceStore.Exists(path))
+        {
+            if (workspace is not null)
+                throw new CliDataException($"Workspace not found: {workspace}");
+            return new AppState();
+        }
+        try
+        {
+            return WorkspaceStore.PeekFrom(path);
+        }
+        catch (Exception ex) when (workspace is not null)
+        {
+            throw new CliDataException($"Could not read workspace '{workspace}': {ex.Message}");
+        }
+        catch (Exception ex)
+        {
+            stderr.WriteLine($"[!] could not read live workspace (continuing without pinned server certs): {ex.Message}");
+            return new AppState();
+        }
+    }
 }

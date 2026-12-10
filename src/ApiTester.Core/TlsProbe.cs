@@ -32,6 +32,8 @@ public sealed record TlsProbeResult
     /// this — not the handshake — is where an mTLS refusal shows.</summary>
     public string? RefusedAfterHandshake { get; init; }
     public bool ServerTrusted { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool ServerRevoked { get; init; }
     public string? TrustProblem { get; init; }
     public IReadOnlyList<TlsCertificateInfo> Chain { get; init; } = Array.Empty<TlsCertificateInfo>();
     public TimeSpan Elapsed { get; init; }
@@ -51,11 +53,12 @@ public static class TlsProbe
 {
     public static async Task<TlsProbeResult> ProbeAsync(string host, int port, StartTls startTls, string? sni,
         X509Certificate2? clientCertificate, IReadOnlyList<string> alpn, TransportOptions transport, TimeSpan timeout,
-        CancellationToken ct = default, bool probePostQuantum = false)
+        CancellationToken ct = default, bool probePostQuantum = false,
+        Func<X509Certificate2?, bool>? trustPredicate = null)
     {
         var clock = System.Diagnostics.Stopwatch.StartNew();
         if (transport.Version == HttpVersionMode.Http3)
-            return await ProbeQuicAsync(host, port, sni, clientCertificate, alpn, transport, timeout, ct).ConfigureAwait(false);
+            return await ProbeQuicAsync(host, port, sni, clientCertificate, alpn, transport, timeout, ct, trustPredicate).ConfigureAwait(false);
 
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
         limit.CancelAfter(timeout);
@@ -82,8 +85,10 @@ public static class TlsProbe
         bool requested = false;
         var issuers = new List<string>();
         var chain = new List<TlsCertificateInfo>();
+        var chainPems = new List<string>();
         string? trustProblem = null;
         bool trusted = false;
+        bool serverRevoked = false;
 
         X509Certificate SelectCertificate(object sender, string targetHost, X509CertificateCollection local, X509Certificate? remoteCert, string[] acceptable)
         {
@@ -97,11 +102,23 @@ public static class TlsProbe
         bool Validate(object sender, X509Certificate? cert, X509Chain? x509Chain, SslPolicyErrors errors)
         {
             if (x509Chain is not null)
-                foreach (var element in x509Chain.ChainElements) chain.Add(Describe(element.Certificate));
-            else if (cert is not null) chain.Add(Describe(new X509Certificate2(cert)));
-            var (judged, _) = ExtraRoots.Reconsider(errors, RevocationCheck.ChainFlagsOf(x509Chain), cert, x509Chain, transport.ExtraRoots);
-            trusted = judged == SslPolicyErrors.None;
-            if (!trusted) trustProblem = judged.ToString();
+            {
+                foreach (var element in x509Chain.ChainElements)
+                {
+                    chain.Add(Describe(element.Certificate));
+                    try { chainPems.Add(element.Certificate.ExportCertificatePem()); } catch { }
+                }
+            }
+            else if (cert is not null)
+            {
+                using var x2 = new X509Certificate2(cert);
+                chain.Add(Describe(x2));
+                try { chainPems.Add(x2.ExportCertificatePem()); } catch { }
+            }
+            var (judged, judgedFlags) = EvaluateProbeTrust(cert, x509Chain, errors, transport, trustPredicate,
+                out trusted, out serverRevoked, out trustProblem);
+            _ = judged;
+            _ = judgedFlags;
             return true;   // a probe looks at a bad certificate rather than stopping at it
         }
 
@@ -123,6 +140,7 @@ public static class TlsProbe
             return null!;
         };
         TlsPolicy.Apply(options, transport with { Sni = null });
+        RevocationCheck.Apply(options, transport);
 
         var capture = new TlsWireFingerprint.CapturingStream(network);
         var ssl = new SslStream(capture, leaveInnerStreamOpen: false);
@@ -174,7 +192,8 @@ public static class TlsProbe
                 AcceptableIssuers = issuers.Distinct().ToList(),
                 ClientCertificateSent = ssl.LocalCertificate is { } sent ? sent.Subject : null,
                 RefusedAfterHandshake = refused,
-                ServerTrusted = trusted, TrustProblem = trustProblem, Chain = chain,
+                ServerTrusted = trusted, ServerRevoked = serverRevoked, TrustProblem = trustProblem, Chain = chain,
+                ChainPems = chainPems.Count > 0 ? chainPems : null,
                 Fingerprint = fingerprint,
                 PostQuantum = pqResult
             };
@@ -189,18 +208,89 @@ public static class TlsProbe
                 Host = host, Port = port, RemoteAddress = remote, Connected = true, Elapsed = clock.Elapsed,
                 Error = "TLS handshake failed: " + (ex.InnerException?.Message is { } inner ? $"{ex.Message} ({inner})" : ex.Message),
                 ClientCertificateRequested = requested, AcceptableIssuers = issuers.Distinct().ToList(),
-                ServerTrusted = trusted, TrustProblem = trustProblem, Chain = chain,
+                ServerTrusted = trusted, ServerRevoked = serverRevoked, TrustProblem = trustProblem, Chain = chain,
+                ChainPems = chainPems.Count > 0 ? chainPems : null,
                 Fingerprint = fingerprint
             };
         }
         finally { await ssl.DisposeAsync(); }
     }
 
+    private static (SslPolicyErrors Judged, X509ChainStatusFlags Flags) EvaluateProbeTrust(
+        X509Certificate? cert,
+        X509Chain? x509Chain,
+        SslPolicyErrors errors,
+        TransportOptions transport,
+        Func<X509Certificate2?, bool>? trustPredicate,
+        out bool trusted,
+        out bool serverRevoked,
+        out string? trustProblem)
+    {
+        var rawFlags = RevocationCheck.ChainFlagsOf(x509Chain);
+        var (judged, judgedFlags) = ExtraRoots.Reconsider(errors, rawFlags, cert, x509Chain, transport.ExtraRoots);
+
+        // When --ca-file supplied custom roots and revocation checking was requested, run a custom-root
+        // revocation build across the full presented chain so private-CA CRL/OCSP endpoints are checked.
+        if (transport.Revocation != RevocationMode.None &&
+            transport.ExtraRoots is { Count: > 0 } extraRoots &&
+            !judgedFlags.HasFlag(X509ChainStatusFlags.Revoked) &&
+            cert is not null)
+        {
+            using var revChain = new X509Chain();
+            revChain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
+            foreach (var rootCert in extraRoots.Certificates) revChain.ChainPolicy.CustomTrustStore.Add(rootCert);
+            revChain.ChainPolicy.RevocationMode = RevocationCheck.ToX509Mode(transport.Revocation);
+            revChain.ChainPolicy.RevocationFlag = X509RevocationFlag.ExcludeRoot;
+            if (x509Chain is not null)
+            {
+                foreach (var el in x509Chain.ChainElements)
+                    revChain.ChainPolicy.ExtraStore.Add(el.Certificate);
+            }
+            using var leafCopy = new X509Certificate2(cert);
+            try
+            {
+                revChain.Build(leafCopy);
+                var customFlags = RevocationCheck.ChainFlagsOf(revChain);
+                if (customFlags.HasFlag(X509ChainStatusFlags.Revoked))
+                    judgedFlags |= X509ChainStatusFlags.Revoked;
+            }
+            catch { }
+        }
+
+        Func<bool>? pinMatch = null;
+        if (trustPredicate is not null && cert is not null)
+        {
+            pinMatch = () =>
+            {
+                X509Certificate2? owned = cert is X509Certificate2 ? null : new X509Certificate2(cert);
+                try
+                {
+                    var leafRef = cert as X509Certificate2 ?? owned!;
+                    return TrustContext.Run(x509Chain, judged, () => trustPredicate(leafRef));
+                }
+                finally { owned?.Dispose(); }
+            };
+        }
+
+        var decision = RevocationCheck.Decide(
+            transport.Revocation, transport.RevocationStrict, insecure: false,
+            judged, judgedFlags, pinMatch);
+        serverRevoked = decision.Status == RevocationStatus.Revoked;
+        trusted = decision.Accepted;
+        trustProblem = serverRevoked
+            ? "Certificate revoked"
+            : !trusted
+                ? (decision.RefusedByRevocation == RevocationStatus.Unknown ? "RevocationStatusUnknown" : judged.ToString())
+                : null;
+        return (judged, judgedFlags);
+    }
+
     /// <summary>Probes a QUIC / HTTP/3 (UDP) endpoint using <see cref="System.Net.Quic.QuicConnection"/>,
     /// reporting negotiated TLS 1.3 cipher, ALPN (<c>h3</c>), and server certificate chain.</summary>
     public static async Task<TlsProbeResult> ProbeQuicAsync(
         string host, int port, string? sni, X509Certificate2? clientCertificate,
-        IReadOnlyList<string> alpn, TransportOptions transport, TimeSpan timeout, CancellationToken ct)
+        IReadOnlyList<string> alpn, TransportOptions transport, TimeSpan timeout, CancellationToken ct,
+        Func<X509Certificate2?, bool>? trustPredicate = null)
     {
         var clock = System.Diagnostics.Stopwatch.StartNew();
         string cleanHost = host.Trim().Trim('[', ']');
@@ -226,6 +316,7 @@ public static class TlsProbe
         var chainPems = new List<string>();
         string? trustProblem = null;
         bool trusted = false;
+        bool serverRevoked = false;
         bool requested = false;
         bool localSelected = false;
         var issuers = new List<string>();
@@ -255,9 +346,8 @@ public static class TlsProbe
                     chain.Add(Describe(x2));
                     try { chainPems.Add(x2.ExportCertificatePem()); } catch { }
                 }
-                var (judged, _) = ExtraRoots.Reconsider(errors, RevocationCheck.ChainFlagsOf(x509Chain), cert, x509Chain, transport.ExtraRoots);
-                trusted = judged == SslPolicyErrors.None;
-                if (!trusted) trustProblem = judged.ToString();
+                var (_, _) = EvaluateProbeTrust(cert, x509Chain, errors, transport, trustPredicate,
+                    out trusted, out serverRevoked, out trustProblem);
                 return true;
             },
             LocalCertificateSelectionCallback = (_, _, _, r, acceptable) =>
@@ -311,6 +401,7 @@ public static class TlsProbe
                 AcceptableIssuers = issuers.Distinct().ToList(),
                 ClientCertificateSent = clientCertificate is not null && (requested || localSelected) ? clientCertificate.Subject : null,
                 ServerTrusted = trusted,
+                ServerRevoked = serverRevoked,
                 TrustProblem = trustProblem,
                 Chain = chain,
                 ChainPems = chainPems.Count > 0 ? chainPems : null
@@ -334,6 +425,7 @@ public static class TlsProbe
                 ClientCertificateRequested = requested,
                 AcceptableIssuers = issuers.Distinct().ToList(),
                 ServerTrusted = trusted,
+                ServerRevoked = serverRevoked,
                 TrustProblem = trustProblem,
                 Chain = chain
             };

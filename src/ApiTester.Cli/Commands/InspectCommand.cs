@@ -43,12 +43,15 @@ public static class InspectCommand
         string? source = positionals.Count == 1 ? positionals[0] : null;
         bool readStdin = source == "-" || source is null;
 
+        if (source is null && ReferenceEquals(input, Console.In) && !Console.IsInputRedirected)
+            throw new CliUsageException("inspect expects a token, file path, or piped stdin.\n" + Help);
+
         AuthInspectResult result;
         try
         {
             if (readStdin)
             {
-                string rawText = input.ReadToEnd();
+                string rawText = ReadBoundedStdin(input, 16 * 1024 * 1024);
                 if (string.IsNullOrWhiteSpace(rawText))
                     throw new CliUsageException("inspect expects a token, file path, or piped stdin.\n" + Help);
                 result = AuthTokenInspector.InspectText(rawText, type);
@@ -79,10 +82,24 @@ public static class InspectCommand
         return ExitCodes.Ok;
     }
 
+    private static string ReadBoundedStdin(TextReader input, int maxChars)
+    {
+        var sb = new System.Text.StringBuilder();
+        char[] buf = new char[8192];
+        int read;
+        while ((read = input.Read(buf, 0, buf.Length)) > 0)
+        {
+            if (sb.Length + read > maxChars)
+                throw new CliDataException($"Stdin input exceeds the {maxChars / (1024 * 1024)} MiB offline inspection limit.");
+            sb.Append(buf, 0, read);
+        }
+        return sb.ToString();
+    }
+
     private static bool TryReadLocalFile(string candidate, out byte[]? bytes)
     {
         bytes = null;
-        if (string.IsNullOrWhiteSpace(candidate) || candidate.Length > 260) return false;
+        if (string.IsNullOrWhiteSpace(candidate) || candidate.Length > 4096) return false;
         if (candidate.Contains('\n') || candidate.Contains('\r')) return false;
         if (candidate.IndexOfAny(Path.GetInvalidPathChars()) >= 0) return false;
         try

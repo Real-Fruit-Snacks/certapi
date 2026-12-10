@@ -45,7 +45,8 @@ public static class WorkspaceCommand
 
     public static int Run(Args args, TextWriter stdout, TextWriter stderr, CliServices services)
     {
-        string? workspace = args.Value("--workspace") ?? services.Profile?.Workspace;
+        string? explicitWorkspace = args.Value("--workspace");
+        string? workspace = explicitWorkspace ?? services.Profile?.Workspace;
         bool stripSecrets = args.Flag("--strip-secrets");
         bool replace = args.Flag("--replace");
         bool force = args.Flag("--force");
@@ -66,16 +67,17 @@ public static class WorkspaceCommand
 
         return sub switch
         {
-            "init" => RunInit(dirPath, force, stripSecrets, replace, json, stdout, services),
+            "init" => RunInit(dirPath, explicitWorkspace, force, stripSecrets, replace, json, stdout, services),
             "export-dir" => RunExportDir(dirPath, workspace, stripSecrets, force, replace, json, stdout, stderr, services),
             "import-dir" => RunImportDir(dirPath, workspace, replace, force, stripSecrets, json, stdout, stderr, services),
-            "status" => RunStatus(dirPath, force, stripSecrets, replace, json, stdout),
+            "status" => RunStatus(dirPath, explicitWorkspace, force, stripSecrets, replace, json, stdout),
             _ => throw new CliUsageException($"Unknown workspace subcommand '{positionals[0]}'.\n" + Help)
         };
     }
 
     private static int RunInit(
         string dirPath,
+        string? explicitWorkspace,
         bool force,
         bool stripSecrets,
         bool replace,
@@ -83,8 +85,8 @@ public static class WorkspaceCommand
         TextWriter stdout,
         CliServices services)
     {
-        if (stripSecrets || replace)
-            throw new CliUsageException("--strip-secrets and --replace do not apply to 'workspace init'.");
+        if (explicitWorkspace is not null || stripSecrets || replace)
+            throw new CliUsageException("--workspace, --strip-secrets, and --replace do not apply to 'workspace init'.");
         if (services.SafeMode)
             throw new CliUsageException(SafeModePolicy.DescribeBlockedAction("workspace init"));
 
@@ -92,7 +94,7 @@ public static class WorkspaceCommand
         {
             FolderWorkspace.Init(dirPath, force);
         }
-        catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
         {
             throw new CliDataException(ex.Message);
         }
@@ -137,7 +139,7 @@ public static class WorkspaceCommand
         {
             FolderWorkspace.Save(state, dirPath, SecretProtection.Default, stripSecrets);
         }
-        catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException or FormatException)
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException or FormatException or System.Text.Json.JsonException)
         {
             throw new CliDataException(ex.Message);
         }
@@ -198,7 +200,7 @@ public static class WorkspaceCommand
         {
             imported = FolderWorkspace.Load(dirPath, SecretProtection.Default);
         }
-        catch (Exception ex) when (ex is DirectoryNotFoundException or FileNotFoundException or InvalidOperationException or FormatException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is DirectoryNotFoundException or FileNotFoundException or InvalidOperationException or FormatException or IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
         {
             throw new CliDataException($"Could not read folder workspace '{dirPath}': {ex.Message}");
         }
@@ -206,8 +208,15 @@ public static class WorkspaceCommand
         CliWorkspace.ReportSecretWarnings(imported, stderr);
 
         string targetPath = workspace ?? services.LiveStatePath;
-        CliWorkspace.Update(workspace, services.LiveStatePath, target => ApplyImport(target, imported, replace),
-            stderr, createIfMissing: true);
+        try
+        {
+            CliWorkspace.Update(workspace, services.LiveStatePath, target => ApplyImport(target, imported, replace),
+                stderr, createIfMissing: true);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or FormatException or IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        {
+            throw new CliDataException($"Could not update target workspace '{targetPath}': {ex.Message}");
+        }
 
         int reqCount = CountRequests(imported.Collections);
         if (json)
@@ -236,21 +245,22 @@ public static class WorkspaceCommand
 
     private static int RunStatus(
         string dirPath,
+        string? explicitWorkspace,
         bool force,
         bool stripSecrets,
         bool replace,
         bool json,
         TextWriter stdout)
     {
-        if (force || stripSecrets || replace)
-            throw new CliUsageException("--force, --strip-secrets, and --replace do not apply to 'workspace status'.");
+        if (explicitWorkspace is not null || force || stripSecrets || replace)
+            throw new CliUsageException("--workspace, --force, --strip-secrets, and --replace do not apply to 'workspace status'.");
 
         FolderWorkspaceStatus status;
         try
         {
             status = FolderWorkspace.InspectStatus(dirPath, SecretProtection.Default);
         }
-        catch (Exception ex) when (ex is DirectoryNotFoundException or FileNotFoundException or InvalidOperationException or FormatException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is DirectoryNotFoundException or FileNotFoundException or InvalidOperationException or FormatException or IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
         {
             throw new CliDataException($"Could not inspect folder workspace '{dirPath}': {ex.Message}");
         }
