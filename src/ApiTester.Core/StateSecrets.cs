@@ -513,10 +513,11 @@ public static class StateSecrets
             return 1;
         }
 
-        // A value made only of variable references is kept: "{{token}}", "{{user}}:{{pass}}", and
-        // the same after a scheme word and a space ("Bearer {{token}}", "Api-Key {{k}}",
-        // "OAuth2 {{a}}.{{b}}"). Any letter or digit typed beside a reference may be the secret
-        // itself ("sid=LITERAL; theme={{theme}}", "SECRET{{x}}"), so that value is stripped.
+        // A value made only of variable references is kept: "{{token}}", "{{user}}:{{pass}}",
+        // "sid={{sid}}" (a name and '=' before a reference are not a secret), and the same after a
+        // scheme word and a space ("Bearer {{token}}", "Api-Key {{k}}", "OAuth2 {{a}}.{{b}}").
+        // Any other letter or digit typed beside a reference may be the secret itself
+        // ("sid=LITERAL; theme={{theme}}", "SECRET{{x}}"), so that value is stripped.
         static bool IsLiteral(string value)
         {
             string v = value.Trim();
@@ -535,7 +536,13 @@ public static class StateSecrets
                 bool named = close > open + 2 && v[(open + 2)..close].Trim().Length > 0;
                 int literalEnd = open < 0 || close < 0 ? v.Length : open;
                 for (int k = i; k < literalEnd; k++)
-                    if (char.IsLetterOrDigit(v[k])) return true;
+                {
+                    if (!char.IsLetterOrDigit(v[k])) continue;
+                    int name = k;
+                    while (name < literalEnd && (char.IsLetterOrDigit(v[name]) || v[name] is '-' or '_' or '.')) name++;
+                    if (name < literalEnd && v[name] == '=') { k = name; continue; }   // "sid=" names a pair
+                    return true;
+                }
                 if (open < 0 || close < 0) break;
                 if (!named) return true;   // "{{}}" refers to nothing
                 i = close + 2;
