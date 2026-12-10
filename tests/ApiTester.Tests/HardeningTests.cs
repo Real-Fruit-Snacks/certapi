@@ -728,6 +728,11 @@ public class HardeningTests
     [InlineData("AWS4-HMAC-SHA256 {{sig}}", true)]
     [InlineData("foo{{a}}bar", false)]
     [InlineData("{{t}} MYSECRET", false)]
+    [InlineData("session=RTJFX0I2NF9DT09LSUU=; csrf={{csrf}}", false)]
+    [InlineData("key=value={{x}}", false)]
+    [InlineData("sk_live_abc123 {{suffix}}", false)]
+    [InlineData("{{}}", false)]
+    [InlineData("sid={{sid}}; theme={{theme}}", true)]
     public void Export_strip_keeps_a_value_only_when_it_is_made_of_variable_references(string value, bool kept)
     {
         var state = new AppState();
@@ -774,6 +779,12 @@ public class HardeningTests
             ApiTester.Cli.CliApp.Run(new[] { "send", "http://127.0.0.1:9/ok?api_key=DRY_URL_444", "--workspace", ws, "--dry-run" },
                                      dryUrl, new StringWriter());
             Assert.Contains("api_key=REDACTED", dryUrl.ToString());
+
+            var dryJsonUrl = new StringWriter();
+            ApiTester.Cli.CliApp.Run(new[] { "send", "http://127.0.0.1:9/ok?api_key=DRY_URL_555", "--workspace", ws, "--dry-run", "--json" },
+                                     dryJsonUrl, new StringWriter());
+            Assert.Contains("\"dryRun\"", dryJsonUrl.ToString());
+            Assert.DoesNotContain("DRY_URL_555", dryJsonUrl.ToString());
         }
         finally
         {
@@ -824,6 +835,23 @@ public class HardeningTests
             try { Directory.Delete(dir, recursive: true); } catch { }
         }
     }
+
+    [Theory]
+    [InlineData("{\n // a 12\" pipe\n \"password\": \"CMT_SECRET\",\n \"n\": {{n}}\n}", "CMT_SECRET")]
+    [InlineData("{\n /* \"quoted\" note */ \"password\": \"BLOCK_SECRET\", \"n\": {{n}}\n}", "BLOCK_SECRET")]
+    [InlineData("{\"pass\\u0077ord\":\"ESCAPED_KEY_SECRET\",\"n\":{{n}}}", "ESCAPED_KEY_SECRET")]
+    public void Body_redaction_reads_comments_and_escaped_keys_in_json_that_does_not_parse(string body, string secret)
+    {
+        string redacted = MarkdownSecrets.RedactBody(body, "application/json");
+        Assert.DoesNotContain(secret, redacted);
+        Assert.Contains("{{n}}", redacted);
+    }
+
+    [Theory]
+    [InlineData("{\"password\":\"\",\"n\":{{n}}}", "application/json")]
+    [InlineData("grant_type=client_credentials&client_secret=", "application/x-www-form-urlencoded")]
+    public void Body_redaction_leaves_an_empty_secret_value_empty(string body, string contentType) =>
+        Assert.Equal(body, MarkdownSecrets.RedactBody(body, contentType));
 
     [Fact]
     public void Markdown_export_redacts_a_folder_name_that_carries_a_query_secret()
