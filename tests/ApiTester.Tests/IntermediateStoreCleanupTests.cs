@@ -27,7 +27,8 @@ public class IntermediateStoreCleanupTests
         caReq.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign, true));
         caReq.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(caReq.PublicKey, false));
         caReq.CertificateExtensions.Add(X509AuthorityKeyIdentifierExtension.CreateFromCertificate(root, true, false));
-        using var caRaw = caReq.Create(root, DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(1), new byte[] { 5, 5 });
+        // Inside the root's lifetime: a second "now" read a moment after the root's must not end later.
+        using var caRaw = caReq.Create(root, DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddMonths(6), new byte[] { 5, 5 });
         using var caWithKey = caRaw.CopyWithPrivateKey(caKey);
         using var ca = X509CertificateLoader.LoadPkcs12(caWithKey.Export(X509ContentType.Pfx), null, X509KeyStorageFlags.Exportable);
         using var caPublic = X509CertificateLoader.LoadCertificate(ca.RawData);

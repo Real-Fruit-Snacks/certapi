@@ -155,7 +155,7 @@ public class MoonshotPhaseTenTests
 
         Assert.Equal(ExitCodes.Failure, exit);
         var lines = stdout.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        Assert.True(lines.Length < 10, $"Expected --fail-fast to stop early, got {lines.Length} results.");
+        Assert.True(lines.Length < 10, $"Expected --fail-fast to stop early, got {lines.Length} results. STDERR: {stderr} LINES: {string.Join(" || ", lines.Take(6))}");
         Assert.Contains(lines, l => l.Contains("\"statusCode\":500"));
     }
 
