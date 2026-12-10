@@ -139,7 +139,8 @@ public static class ServeCommand
           --tls-untrust           Remove a previously trusted gateway certificate and exit
           --h2-listener           Use the native HTTP/2 + HTTP/1.1 + gRPC trailer-preserving
                                   listener (ALPN h2 with --tls, or prior-knowledge h2c without
-                                  --tls) instead of HttpListener — no netsh reservation needed
+                                  --tls) instead of HttpListener — no netsh reservation needed;
+                                  refuses cross-site browser requests as the default listener does
 
         Canary traffic shadowing (non-blocking async mirror + structural diff on both HttpListener and --h2-listener):
           --shadow <url>          Asynchronously mirror live traffic to a canary/shadow base URL

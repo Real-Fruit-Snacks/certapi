@@ -53,10 +53,11 @@ public static class FuzzCommand
           --concurrency <n>        Parallel probes, 1–50 (default 8)
           --delay <ms>             Pause between probes (be polite; default 0)
           --raw-engine             Use the zero-allocation pooled raw Socket/SslStream HTTP/1.1
-                                   probe engine (highest scan speed; drains response bodies without
-                                   buffering and skips response-body auto-token capture; cannot be
-                                   combined with --har; falls back automatically when proxies,
-                                   HTTP/2/3, or custom CA/revocation options are active)
+                                   probe engine (highest scan speed; drains plain response bodies
+                                   without buffering, keeps at most 32 MiB of a compressed one and
+                                   decodes at most 256 MiB; skips response-body auto-token capture;
+                                   cannot be combined with --har; falls back automatically when
+                                   proxies, HTTP/2/3, or custom CA/revocation options are active)
           --hide <codes>           Hide only these status codes (overrides the default view)
           --match <codes>          Show only these status codes
           --all                    Show every probe, including 404s and errors

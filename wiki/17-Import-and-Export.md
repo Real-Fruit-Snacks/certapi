@@ -58,6 +58,9 @@ certapi import har .\session.har --into "captured" --workspace .\suite.json
 
 In the app: **Import ▾ › Import HAR file…** on the request-tab strip.
 
+A HAR file may be UTF-8 or UTF-16 with a byte-order mark, which is what Windows PowerShell 5.1's `>`
+and `Out-File` write.
+
 Each entry in the archive becomes one saved request, in order, in a collection named after the
 file; each is named after its method and path. Headers come across except HTTP/2 pseudo-headers
 (`:authority`, …) and `Host`. A text request body comes across with its content type; a binary body

@@ -467,7 +467,9 @@ A preflight protects only the requests that need one: a form `POST`, an image or
 another site arrives without asking. So the gateway also refuses, with 403 and before anything is
 forwarded, any request or upgrade whose `Origin` it would not answer CORS for (with `--cors` off,
 anything but this machine's pages), and any request marked `Sec-Fetch-Site: cross-site` that is not
-a top-level page load. Programs such as `curl`, which send neither header, are not affected. See
+a top-level page load. Programs such as `curl`, which send neither header, are not affected. The
+HTTP/2 listener (`--h2-listener`) runs the same checks on HTTP/2 and HTTP/1.1 requests, and ends a
+connection that sends more than 64 `CONTINUATION` frames in one header block. See
 [Browsers and Private Network Access](#browsers-and-private-network-access), below, for the further
 check Chrome runs on top of CORS.
 

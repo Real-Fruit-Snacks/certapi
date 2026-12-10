@@ -56,7 +56,7 @@ Control the view:
 - `--concurrency <n>` — parallel probes, 1–50 (default 8).
 - `--delay <ms>` — pause between probes; be polite to the target.
 - `--timeout <seconds>` — per-probe timeout.
-- `--raw-engine` — zero-allocation pooled raw `Socket`/`SslStream` HTTP/1.1 probe engine (drains response bodies without buffering and skips response-body auto-token capture; cannot be combined with `--har`).
+- `--raw-engine` — zero-allocation pooled raw `Socket`/`SslStream` HTTP/1.1 probe engine (drains plain response bodies without buffering, keeps at most 32 MiB of a compressed one and decodes at most 256 MiB, and skips response-body auto-token capture; cannot be combined with `--har`).
 
 ## Auth, variables, and headers
 
