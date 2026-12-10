@@ -22,6 +22,7 @@ public sealed class Http2GatewayServer : IAsyncDisposable
     private const int DefaultHeaderTableSize = 4_096;
     private const int MaxInboundHeaderBlockBytes = 64 * 1024;
     private const int MaxHeaderFieldsPerRequest = 128;
+    internal const int MaxContinuationFrames = 64;
     private const int DefaultMaxRequestBodyBytes = 64 * 1024 * 1024;
     private const int DefaultMaxConcurrentConnections = 256;
     private const int MaxConcurrentStreamsPerConn = 128;
@@ -325,6 +326,9 @@ public sealed class Http2GatewayServer : IAsyncDisposable
         var flow = new H2FlowControl();
         var streams = new ConcurrentDictionary<int, H2StreamState>();
         int continuationStreamId = 0;
+        // CONTINUATION frames in the open header block. The byte cap alone does not stop a peer
+        // sending endless empty ones (CVE-2024-27316 class), each resetting the idle timer.
+        int continuationFrames = 0;
         int lastClientStreamId = 0;
 
         // Advertise SETTINGS: HEADER_TABLE_SIZE=4096, MAX_CONCURRENT_STREAMS=128, INITIAL_WINDOW_SIZE=1 MiB, MAX_FRAME_SIZE=16384.
@@ -560,6 +564,7 @@ public sealed class Http2GatewayServer : IAsyncDisposable
                         else
                         {
                             continuationStreamId = streamId;
+                            continuationFrames = 0;
                         }
                         break;
                     }
@@ -571,9 +576,9 @@ public sealed class Http2GatewayServer : IAsyncDisposable
                             await SendGoAwayAsync(stream, writeLock, lastClientStreamId, 0x01, connCt).ConfigureAwait(false);
                             return;
                         }
-                        if (st.HeaderBlock.Length + len > MaxInboundHeaderBlockBytes)
+                        if (st.HeaderBlock.Length + len > MaxInboundHeaderBlockBytes || ++continuationFrames > MaxContinuationFrames)
                         {
-                            await SendGoAwayAsync(stream, writeLock, lastClientStreamId, 0x0B, connCt).ConfigureAwait(false);
+                            await SendGoAwayAsync(stream, writeLock, lastClientStreamId, 0x0B, connCt).ConfigureAwait(false); // ENHANCE_YOUR_CALM
                             return;
                         }
                         st.HeaderBlock.Write(payload, 0, len);

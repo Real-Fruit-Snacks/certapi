@@ -328,6 +328,74 @@ public class HardeningTests
         Assert.Contains($"{name}: (redacted)", read.Detail);
     }
 
+    // ---- serve --h2-listener: a flood of empty CONTINUATION frames ends the connection ----
+
+    [Fact]
+    public async Task H2_listener_ends_a_connection_that_floods_empty_continuation_frames()
+    {
+        var routes = new GatewayRoutes(new[] { new GatewayRoute("/", new Uri("http://127.0.0.1:9")) });
+        using var gateway = new MtlsGateway(routes, null, ignoreServerCertificateErrors: false, timeout: TimeSpan.FromSeconds(5));
+        await using var h2 = new Http2GatewayServer(gateway, port: 0, serverCertificate: null);
+        h2.Start();
+
+        using var tcp = new TcpClient();
+        await tcp.ConnectAsync(IPAddress.Loopback, h2.Port);
+        using var s = tcp.GetStream();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await s.WriteAsync(Encoding.ASCII.GetBytes("PRI * HTTP/2.0" + CrLf + CrLf + "SM" + CrLf + CrLf), cts.Token);
+        await s.WriteAsync(H2Frame(0x04, 0, 0, Array.Empty<byte>()), cts.Token);
+        byte[] hdrs = Http2GatewayServer.HpackEncoder.Encode(new KeyValuePair<string, string>[]
+        {
+            new(":method", "GET"), new(":path", "/"), new(":scheme", "http"), new(":authority", $"127.0.0.1:{h2.Port}")
+        });
+        await s.WriteAsync(H2Frame(0x01, 0x00, 1, hdrs), cts.Token);   // HEADERS without END_HEADERS
+        var reader = Task.Run(async () =>
+        {
+            byte[] hdr = new byte[9];
+            while (true)
+            {
+                if (!await ReadExactAsync(s, hdr, cts.Token)) return uint.MaxValue;
+                int len = (hdr[0] << 16) | (hdr[1] << 8) | hdr[2];
+                byte[] pay = new byte[len];
+                if (len > 0 && !await ReadExactAsync(s, pay, cts.Token)) return uint.MaxValue;
+                if (hdr[3] == 0x07) return (uint)((pay[4] << 24) | (pay[5] << 16) | (pay[6] << 8) | pay[7]);
+            }
+        });
+        byte[] empty = H2Frame(0x09, 0x00, 1, Array.Empty<byte>());
+        try
+        {
+            for (int i = 0; i < 5_000 && !reader.IsCompleted; i++)
+                await s.WriteAsync(empty, cts.Token);
+        }
+        catch (IOException) { }   // the server closed the connection
+
+        Assert.Equal(0x0Bu, await reader);   // GOAWAY ENHANCE_YOUR_CALM
+    }
+
+    private const string CrLf = "\r\n";
+
+    private static byte[] H2Frame(byte type, byte flags, int streamId, byte[] payload)
+    {
+        byte[] f = new byte[9 + payload.Length];
+        f[0] = (byte)(payload.Length >> 16); f[1] = (byte)(payload.Length >> 8); f[2] = (byte)payload.Length;
+        f[3] = type; f[4] = flags;
+        f[5] = (byte)((streamId >> 24) & 0x7F); f[6] = (byte)(streamId >> 16); f[7] = (byte)(streamId >> 8); f[8] = (byte)streamId;
+        payload.CopyTo(f, 9);
+        return f;
+    }
+
+    private static async Task<bool> ReadExactAsync(Stream s, byte[] buf, CancellationToken ct)
+    {
+        int read = 0;
+        while (read < buf.Length)
+        {
+            int n = await s.ReadAsync(buf.AsMemory(read), ct);
+            if (n == 0) return false;
+            read += n;
+        }
+        return true;
+    }
+
     // ---- Helpers ----
 
     internal static int FreePort()
