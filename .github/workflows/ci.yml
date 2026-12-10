@@ -56,6 +56,31 @@ jobs:
           path: "**/test-results.trx"
           if-no-files-found: ignore
 
+  aot:
+    # The release ships a Native AOT certapi.exe that the build-and-test job never compiles; trim
+    # and AOT warnings, and a binary that fails to start, show up here instead of on release day.
+    name: Native AOT publish
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up .NET 10
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Publish (warnings as errors)
+        run: dotnet publish src/ApiTester.Cli/ApiTester.Cli.csproj -c Release -r win-x64 -p:CertapiAot=true -warnaserror -o aot-out
+
+      - name: Smoke test
+        shell: pwsh
+        run: |
+          ./aot-out/certapi.exe --version
+          if ($LASTEXITCODE -ne 0) { throw "certapi --version exited $LASTEXITCODE" }
+          ./aot-out/certapi.exe batch --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "certapi batch --help exited $LASTEXITCODE" }
+
   art:
     # The README seal (docs/assets/seal-*.svg), the page's seal in docs/index.html and the social
     # card's seal are generated from the transcripts in docs/art; fail if they no longer match.
