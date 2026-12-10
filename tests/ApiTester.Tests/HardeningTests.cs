@@ -307,6 +307,27 @@ public class HardeningTests
         Assert.Contains("  <item", ordinary.Text);
     }
 
+    // ---- HTTP/2 wire log: every credential header is hidden, not only the standard four ----
+
+    [Theory]
+    [InlineData("x-api-key")]
+    [InlineData("x-auth-token")]
+    [InlineData("x-certapi-token")]
+    public void H2_wire_log_hides_non_standard_credential_headers(string name)
+    {
+        var payload = new List<byte> { 0x00, (byte)name.Length };
+        payload.AddRange(Encoding.ASCII.GetBytes(name));
+        payload.Add(13);
+        payload.AddRange("TOPSECRET_XYZ"u8.ToArray());
+        byte[] frame = new byte[9 + payload.Count];
+        frame[2] = (byte)payload.Count; frame[3] = 0x01; frame[4] = 0x04; frame[8] = 1;   // HEADERS, END_HEADERS, stream 1
+        payload.CopyTo(frame, 9);
+
+        var read = Assert.Single(Http2FrameReader.Read(frame, WireDirection.Sent).Frames);
+        Assert.DoesNotContain("TOPSECRET_XYZ", read.Detail);
+        Assert.Contains($"{name}: (redacted)", read.Detail);
+    }
+
     // ---- Helpers ----
 
     internal static int FreePort()
