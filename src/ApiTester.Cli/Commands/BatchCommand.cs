@@ -31,6 +31,7 @@ public static class BatchCommand
           --include-secrets       Keep query-string secrets and credentials in emitted URLs
           --timeout <seconds>     Per-request timeout (default 100)
           --workspace <file>      Read pinned server certificates from a workspace file
+          --cassette <file>       Record batch responses into a redacted .certsnap cassette
 
         TLS / certificates:
 
@@ -71,6 +72,7 @@ public static class BatchCommand
         string store = args.Value("--store") ?? services.Profile?.Store ?? "CurrentUser";
         bool insecure = args.Switch("--insecure", services.Profile?.Insecure);
         string? workspace = args.Value("--workspace") ?? services.Profile?.Workspace;
+        string? cassettePath = args.Value("--cassette");
 
         var transportOverrides = TransportFlags.Parse(args, out _, environment: null, services.Profile);
         var cert = CliCert.Resolve(args, store, services, stderr);
@@ -86,6 +88,11 @@ public static class BatchCommand
 
         if (workspace is not null && !WorkspaceStore.Exists(workspace))
             throw new CliDataException($"Workspace not found: {workspace}");
+        if (cassettePath is not null)
+        {
+            var casDir = Path.GetDirectoryName(Path.GetFullPath(cassettePath));
+            if (!Directory.Exists(casDir)) throw new CliUsageException($"--cassette directory does not exist: {casDir}");
+        }
 
         var cliHeaders = new List<KeyValuePair<string, string>>();
         foreach (string line in headerLines)
@@ -156,16 +163,18 @@ public static class BatchCommand
             }
         }
 
+        int effectiveMaxBody = cassettePath is not null && maxBody == 0 ? 262_144 : maxBody;
         var options = new BatchOptions(
             Concurrency: concurrency,
             Ordered: ordered,
             FailFast: failFast,
-            MaxBodyBytes: maxBody,
+            MaxBodyBytes: effectiveMaxBody,
             IncludeSecrets: includeSecrets,
             RequestTimeout: TimeSpan.FromSeconds(timeoutSeconds),
             DefaultHeaders: defaultHeaders,
             SafeMode: services.SafeMode);
 
+        var recordedBatch = cassettePath is not null ? new List<BatchResult>() : null;
         BatchSummary summary;
         bool prevSecondCtrlC = CliApp.SecondCtrlCQuits;
         CliApp.SecondCtrlCQuits = inputPath is null;
@@ -179,7 +188,12 @@ public static class BatchCommand
                     cert,
                     transport,
                     options,
-                    onResult: r => stdout.WriteLine(ndjson ? BatchRunner.SerializeResultLine(r) : BatchRunner.FormatResultText(r)),
+                    onResult: r =>
+                    {
+                        stdout.WriteLine(ndjson ? BatchRunner.SerializeResultLine(r) : BatchRunner.FormatResultText(r));
+                        if (recordedBatch is not null)
+                            lock (recordedBatch) recordedBatch.Add(r);
+                    },
                     trustForHost: trustForHost,
                     ct: services.Cancel).GetAwaiter().GetResult();
             }
@@ -208,6 +222,36 @@ public static class BatchCommand
         finally
         {
             CliApp.SecondCtrlCQuits = prevSecondCtrlC;
+        }
+
+        if (cassettePath is not null && recordedBatch is not null)
+        {
+            var doc = new CassetteDocument
+            {
+                ToolVersion = CliApp.ProductVersion,
+                SecretsIncluded = includeSecrets
+            };
+            int idx = 0;
+            foreach (var r in recordedBatch.OrderBy(x => x.Index))
+            {
+                if (r.Error is not null) continue;
+                string? body = r.BodyPreview is null
+                    ? null
+                    : (includeSecrets ? r.BodyPreview : CassetteArchive.RedactTextPayload(r.BodyPreview, null));
+                doc.Entries.Add(new CassetteEntry
+                {
+                    Index = idx++,
+                    Protocol = "http1",
+                    Method = r.Method,
+                    Url = HarWriter.RecordedUrl(r.Url, includeSecrets),
+                    StatusCode = r.StatusCode ?? 0,
+                    StatusText = r.ReasonPhrase,
+                    ResponseBody = body,
+                    ElapsedMs = Math.Round(r.ElapsedMs, 2)
+                });
+            }
+            CassetteArchive.Save(doc, cassettePath, compress: true);
+            stderr.WriteLine($"[ok] recorded {doc.Entries.Count} batch entry(ies) to {cassettePath}");
         }
 
         if (stats)

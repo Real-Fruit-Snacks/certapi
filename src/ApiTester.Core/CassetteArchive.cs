@@ -1,0 +1,1070 @@
+using System.Globalization;
+using System.IO.Compression;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
+
+namespace ApiTester.Core;
+
+[JsonSourceGenerationOptions(
+    PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
+    DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+    WriteIndented = true)]
+[JsonSerializable(typeof(CassetteDocument))]
+[JsonSerializable(typeof(CassetteDiffReport))]
+internal sealed partial class CassetteJsonIndented : JsonSerializerContext { }
+
+[JsonSourceGenerationOptions(
+    PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
+    DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+    WriteIndented = false)]
+[JsonSerializable(typeof(CassetteDocument))]
+internal sealed partial class CassetteJsonCompact : JsonSerializerContext { }
+
+public sealed class CassetteDocument
+{
+    public int SchemaVersion { get; set; } = 1;
+    public string Format { get; set; } = "certsnap";
+    public string? ToolVersion { get; set; }
+    public DateTimeOffset CreatedUtc { get; set; } = DateTimeOffset.UtcNow;
+    public bool SecretsIncluded { get; set; }
+    public List<CassetteEntry> Entries { get; set; } = new();
+}
+
+public sealed class CassetteEntry
+{
+    public int Index { get; set; }
+    public DateTimeOffset TimestampUtc { get; set; } = DateTimeOffset.UtcNow;
+    /// <summary>Protocol tag: <c>http1</c>, <c>http2</c>, <c>sse</c>, <c>ws</c>, or <c>grpc</c>.</summary>
+    public string Protocol { get; set; } = "http1";
+    public string Method { get; set; } = "GET";
+    public string Url { get; set; } = "";
+    public List<CassetteHeader> RequestHeaders { get; set; } = new();
+    public string? RequestBody { get; set; }
+    /// <summary><c>null</c> for UTF-8 text, or <c>"base64"</c> for binary bytes.</summary>
+    public string? RequestBodyEncoding { get; set; }
+    public string? RequestContentType { get; set; }
+    public int StatusCode { get; set; }
+    public string? StatusText { get; set; }
+    public List<CassetteHeader> ResponseHeaders { get; set; } = new();
+    public string? ResponseBody { get; set; }
+    /// <summary><c>null</c> for UTF-8 text, or <c>"base64"</c> for binary bytes.</summary>
+    public string? ResponseBodyEncoding { get; set; }
+    public string? ResponseContentType { get; set; }
+    public double ElapsedMs { get; set; }
+    public CassetteTlsMetadata? Tls { get; set; }
+    public List<CassetteFrame>? Frames { get; set; }
+}
+
+public sealed record CassetteHeader(string Name, string Value);
+
+public sealed class CassetteTlsMetadata
+{
+    public string? Protocol { get; set; }
+    public bool ClientCertificateSent { get; set; }
+    public string? ClientCertificateSubject { get; set; }
+    public string? ServerCertificateThumbprint { get; set; }
+    public bool ViaProxy { get; set; }
+}
+
+public sealed class CassetteFrame
+{
+    /// <summary><c>send</c> (client -> server) or <c>recv</c> (server -> client).</summary>
+    public string Direction { get; set; } = "recv";
+    public string? Event { get; set; }
+    public string? Id { get; set; }
+    /// <summary>WebSocket opcode: <c>text</c>, <c>binary</c>, or <c>close</c>.</summary>
+    public string? Opcode { get; set; }
+    public string Payload { get; set; } = "";
+    /// <summary><c>null</c> for UTF-8 text, or <c>"base64"</c> for binary payloads.</summary>
+    public string? Encoding { get; set; }
+    public long OffsetMs { get; set; }
+}
+
+public sealed class CassetteEntryDiff
+{
+    public int Index { get; set; }
+    public string Method { get; set; } = "";
+    public string Url { get; set; } = "";
+    public bool Identical { get; set; }
+    public int? LeftStatus { get; set; }
+    public int? RightStatus { get; set; }
+    public List<string> Differences { get; set; } = new();
+}
+
+public sealed class CassetteDiffReport
+{
+    public string LeftSource { get; set; } = "";
+    public string RightSource { get; set; } = "";
+    public int TotalCompared { get; set; }
+    public int IdenticalCount { get; set; }
+    public int DifferentCount { get; set; }
+    public bool Identical => DifferentCount == 0;
+    public List<CassetteEntryDiff> Entries { get; set; } = new();
+}
+
+/// <summary>Self-contained, versioned <c>.certsnap</c> time-travel cassette archive (plain JSON or
+/// GZip-compressed, auto-detected by <c>0x1F 0x8B</c> magic bytes) with a hard 64 MiB streaming
+/// decompression cap, full default secret redaction across URLs, headers, bodies, and SSE/WebSocket
+/// frames, golden-master diffing, and HAR 1.2 export.</summary>
+public static class CassetteArchive
+{
+    public const int CurrentSchemaVersion = 1;
+    public const long MaxCassetteBytes = 64L * 1024 * 1024;
+
+    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+    private static readonly Regex JwtRegex = new(
+        @"\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]*\b",
+        RegexOptions.Compiled | RegexOptions.NonBacktracking);
+    private static readonly Regex AuthSchemeRegex = new(
+        @"\b(Bearer|Basic|Digest|Negotiate|NTLM|Token)\s+([A-Za-z0-9._~+/=-]{8,})",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.NonBacktracking);
+    private static readonly Regex UrlTokenRegex = new(
+        @"\b(?:https?|wss?)://[^\s""'<>]+",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.NonBacktracking);
+
+    private static readonly HashSet<string> VolatileHeaders = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Date", "Age", "ETag", "Last-Modified", "Expires", "X-Request-Id", "X-Correlation-Id",
+        "X-Trace-Id", "Traceparent", "Server-Timing", "CF-RAY", "X-Amzn-RequestId", "Content-Length"
+    };
+
+    /// <summary>Write <paramref name="document"/> atomically to <paramref name="path"/> (GZip-compressed
+    /// by default, or indented JSON when <paramref name="compress"/> is false).</summary>
+    public static void Save(CassetteDocument document, string path, bool compress = true)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        string full = Path.GetFullPath(path);
+        if (Path.GetDirectoryName(full) is { Length: > 0 } dir)
+            Directory.CreateDirectory(dir);
+
+        string tmp = $"{full}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                if (compress)
+                {
+                    using var gz = new GZipStream(fs, CompressionLevel.Optimal, leaveOpen: false);
+                    JsonSerializer.Serialize(gz, document, CassetteJsonCompact.Default.CassetteDocument);
+                }
+                else
+                {
+                    JsonSerializer.Serialize(fs, document, CassetteJsonIndented.Default.CassetteDocument);
+                }
+            }
+            File.Move(tmp, full, overwrite: true);
+        }
+        finally
+        {
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+        }
+    }
+
+    /// <summary>Load a <c>.certsnap</c> file (auto-detecting GZip by <c>0x1F 0x8B</c> magic bytes)
+    /// while enforcing the streaming <see cref="MaxCassetteBytes"/> (64 MiB) decompression cap.</summary>
+    public static CassetteDocument Load(string path, long maxBytes = MaxCassetteBytes)
+    {
+        if (!File.Exists(path))
+            throw new FileNotFoundException($"Cassette file not found: {path}", path);
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        return Load(fs, maxBytes);
+    }
+
+    /// <summary>Load a cassette from an arbitrary stream (seekable or non-seekable) while enforcing
+    /// a hard streaming byte limit so gzip bombs abort immediately without buffering unbounded output.</summary>
+    public static CassetteDocument Load(Stream source, long maxBytes = MaxCassetteBytes)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        if (maxBytes <= 0) throw new ArgumentOutOfRangeException(nameof(maxBytes));
+
+        byte[] header = new byte[2];
+        int headerRead = ReadAtLeastUpTo(source, header, 2);
+        if (headerRead == 0)
+            throw new FormatException("Cassette file is empty.");
+
+        bool isGzip = headerRead == 2 && header[0] == 0x1F && header[1] == 0x8B;
+        using var combined = new PrefixStream(header, headerRead, source);
+        Stream effective = isGzip
+            ? new GZipStream(combined, CompressionMode.Decompress, leaveOpen: true)
+            : combined;
+        try
+        {
+            using var bounded = new BoundedReadStream(effective, maxBytes);
+            CassetteDocument? doc;
+            try
+            {
+                doc = JsonSerializer.Deserialize(bounded, CassetteJsonCompact.Default.CassetteDocument);
+            }
+            catch (JsonException ex)
+            {
+                throw new FormatException($"Invalid cassette JSON: {ex.Message}", ex);
+            }
+            if (doc is null || doc.SchemaVersion < 1 || doc.Entries is null)
+                throw new FormatException("Invalid cassette archive: missing schemaVersion or entries.");
+            if (!string.IsNullOrEmpty(doc.Format) && !doc.Format.Equals("certsnap", StringComparison.OrdinalIgnoreCase))
+                throw new FormatException($"Unsupported cassette format '{doc.Format}'.");
+            return doc;
+        }
+        finally
+        {
+            if (isGzip) effective.Dispose();
+        }
+    }
+
+    /// <summary>Append a single recorded entry to a <c>.certsnap</c> file atomically under a per-file
+    /// cross-process mutex (creating the archive if absent).</summary>
+    public static void AppendEntry(
+        string path,
+        CassetteEntry entry,
+        bool compress = true,
+        bool includeSecrets = false,
+        string? toolVersion = null)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        string full = Path.GetFullPath(path);
+        WorkspaceStore.RunWithLock(full, () =>
+        {
+            CassetteDocument doc = File.Exists(full)
+                ? Load(full)
+                : new CassetteDocument { ToolVersion = toolVersion, SecretsIncluded = includeSecrets };
+
+            entry.Index = doc.Entries.Count;
+            if (includeSecrets) doc.SecretsIncluded = true;
+            doc.Entries.Add(entry);
+            Save(doc, full, compress);
+        });
+    }
+
+    /// <summary>Create a redacted (or opt-in raw) <see cref="CassetteEntry"/> from an HTTP exchange.</summary>
+    public static CassetteEntry FromExchange(
+        int index,
+        ApiRequest request,
+        ApiResponse response,
+        bool includeSecrets = false,
+        string? protocol = null)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(response);
+
+        string recordedUrl = HarWriter.RecordedUrl(request.Url, includeSecrets);
+        var reqHeaders = RedactHeaders(request.Headers, includeSecrets);
+        var respHeaders = RedactHeaders(response.Headers, includeSecrets);
+
+        string? reqBody = null;
+        string? reqEnc = null;
+        if (request.BodyBytes is { Length: > 0 } rawReq)
+        {
+            EncodeBody(rawReq, request.ContentType, includeSecrets, out reqBody, out reqEnc);
+        }
+        else if (!string.IsNullOrEmpty(request.Body))
+        {
+            reqBody = includeSecrets ? request.Body : RedactTextPayload(request.Body, request.ContentType);
+        }
+
+        string? respBody = null;
+        string? respEnc = null;
+        if (response.Body is { Length: > 0 })
+            EncodeBody(response.Body, response.ContentType, includeSecrets, out respBody, out respEnc);
+
+        string resolvedProto = protocol ?? InferProtocol(response);
+        CassetteTlsMetadata? tls = response.Connection is { } conn
+            ? new CassetteTlsMetadata
+            {
+                Protocol = conn.TlsProtocol,
+                ClientCertificateSent = conn.ClientCertificateSent,
+                ClientCertificateSubject = conn.ClientCertificateSubject,
+                ServerCertificateThumbprint = conn.ServerCertificateThumbprint,
+                ViaProxy = conn.ViaProxy
+            }
+            : null;
+
+        return new CassetteEntry
+        {
+            Index = index,
+            TimestampUtc = DateTimeOffset.UtcNow,
+            Protocol = resolvedProto,
+            Method = request.Method.Method,
+            Url = recordedUrl,
+            RequestHeaders = reqHeaders,
+            RequestBody = reqBody,
+            RequestBodyEncoding = reqEnc,
+            RequestContentType = request.ContentType,
+            StatusCode = response.StatusCode ?? 0,
+            StatusText = response.ReasonPhrase,
+            ResponseHeaders = respHeaders,
+            ResponseBody = respBody,
+            ResponseBodyEncoding = respEnc,
+            ResponseContentType = response.ContentType,
+            ElapsedMs = Math.Round(response.Elapsed.TotalMilliseconds, 2),
+            Tls = tls
+        };
+    }
+
+    /// <summary>Create a redacted (or opt-in raw) streaming <see cref="CassetteEntry"/> for SSE or WebSocket.</summary>
+    public static CassetteEntry FromFrames(
+        int index,
+        string protocol,
+        string method,
+        string url,
+        IEnumerable<KeyValuePair<string, string>>? requestHeaders,
+        int statusCode,
+        IEnumerable<KeyValuePair<string, string>>? responseHeaders,
+        IEnumerable<CassetteFrame> frames,
+        double elapsedMs = 0,
+        bool includeSecrets = false)
+    {
+        var sanitizedFrames = new List<CassetteFrame>();
+        foreach (var f in frames)
+        {
+            bool isBinary = string.Equals(f.Encoding, "base64", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(f.Opcode, "binary", StringComparison.OrdinalIgnoreCase);
+            string payload = isBinary || includeSecrets
+                ? f.Payload
+                : RedactTextPayload(f.Payload, null);
+
+            sanitizedFrames.Add(new CassetteFrame
+            {
+                Direction = f.Direction,
+                Event = f.Event,
+                Id = f.Id,
+                Opcode = f.Opcode,
+                Payload = payload,
+                Encoding = f.Encoding,
+                OffsetMs = f.OffsetMs
+            });
+        }
+
+        return new CassetteEntry
+        {
+            Index = index,
+            TimestampUtc = DateTimeOffset.UtcNow,
+            Protocol = protocol,
+            Method = method.ToUpperInvariant(),
+            Url = HarWriter.RecordedUrl(url, includeSecrets),
+            RequestHeaders = RedactHeaders(requestHeaders ?? Array.Empty<KeyValuePair<string, string>>(), includeSecrets),
+            StatusCode = statusCode,
+            ResponseHeaders = RedactHeaders(responseHeaders ?? Array.Empty<KeyValuePair<string, string>>(), includeSecrets),
+            ResponseContentType = protocol == "sse" ? "text/event-stream" : null,
+            ElapsedMs = Math.Round(elapsedMs, 2),
+            Frames = sanitizedFrames
+        };
+    }
+
+    /// <summary>Convert a HAR 1.2 archive into a <see cref="CassetteDocument"/>, applying full default
+    /// secret redaction across URLs, headers, and bodies unless <paramref name="includeSecrets"/> is true.</summary>
+    public static CassetteDocument FromHar(Har har, bool includeSecrets = false, string? toolVersion = null)
+    {
+        ArgumentNullException.ThrowIfNull(har);
+        var doc = new CassetteDocument
+        {
+            ToolVersion = toolVersion,
+            SecretsIncluded = includeSecrets
+        };
+
+        int idx = 0;
+        foreach (var e in har.Log.Entries)
+        {
+            string url = HarWriter.RecordedUrl(e.Request.Url, includeSecrets);
+            var reqHeaders = RedactHeaders(e.Request.Headers.Select(h => new KeyValuePair<string, string>(h.Name, h.Value)), includeSecrets);
+            var respHeaders = RedactHeaders(e.Response.Headers.Select(h => new KeyValuePair<string, string>(h.Name, h.Value)), includeSecrets);
+
+            string? reqBody = null;
+            string? reqEnc = null;
+            string? reqCt = e.Request.PostData?.MimeType;
+            if (e.Request.PostData is { } pd && !string.IsNullOrEmpty(pd.Text))
+            {
+                if (string.Equals(pd.Encoding, "base64", StringComparison.OrdinalIgnoreCase))
+                {
+                    try
+                    {
+                        byte[] raw = Convert.FromBase64String(pd.Text);
+                        EncodeBody(raw, reqCt, includeSecrets, out reqBody, out reqEnc);
+                    }
+                    catch (FormatException)
+                    {
+                        reqBody = pd.Text;
+                        reqEnc = "base64";
+                    }
+                }
+                else
+                {
+                    reqBody = includeSecrets ? pd.Text : RedactTextPayload(pd.Text, reqCt);
+                }
+            }
+
+            string? respBody = null;
+            string? respEnc = null;
+            string? respCt = string.IsNullOrWhiteSpace(e.Response.Content.MimeType) ? null : e.Response.Content.MimeType;
+            if (!string.IsNullOrEmpty(e.Response.Content.Text))
+            {
+                if (string.Equals(e.Response.Content.Encoding, "base64", StringComparison.OrdinalIgnoreCase))
+                {
+                    try
+                    {
+                        byte[] raw = Convert.FromBase64String(e.Response.Content.Text);
+                        EncodeBody(raw, respCt, includeSecrets, out respBody, out respEnc);
+                    }
+                    catch (FormatException)
+                    {
+                        respBody = e.Response.Content.Text;
+                        respEnc = "base64";
+                    }
+                }
+                else
+                {
+                    respBody = includeSecrets ? e.Response.Content.Text : RedactTextPayload(e.Response.Content.Text, respCt);
+                }
+            }
+
+            string proto = e.Request.HttpVersion.Contains("2", StringComparison.Ordinal) ? "http2" : "http1";
+            if (respCt is not null && respCt.Contains("text/event-stream", StringComparison.OrdinalIgnoreCase))
+                proto = "sse";
+
+            CassetteTlsMetadata? tls = e.Certapi is { } c
+                ? new CassetteTlsMetadata
+                {
+                    Protocol = c.TlsProtocol,
+                    ClientCertificateSent = c.ClientCertificateSent,
+                    ClientCertificateSubject = c.ClientCertificateSubject,
+                    ServerCertificateThumbprint = c.ServerCertificateThumbprint,
+                    ViaProxy = c.ViaProxy
+                }
+                : null;
+
+            doc.Entries.Add(new CassetteEntry
+            {
+                Index = idx++,
+                TimestampUtc = e.StartedDateTime == default ? DateTimeOffset.UtcNow : e.StartedDateTime.ToUniversalTime(),
+                Protocol = proto,
+                Method = e.Request.Method.ToUpperInvariant(),
+                Url = url,
+                RequestHeaders = reqHeaders,
+                RequestBody = reqBody,
+                RequestBodyEncoding = reqEnc,
+                RequestContentType = string.IsNullOrWhiteSpace(reqCt) ? null : reqCt,
+                StatusCode = e.Response.Status,
+                StatusText = e.Response.StatusText,
+                ResponseHeaders = respHeaders,
+                ResponseBody = respBody,
+                ResponseBodyEncoding = respEnc,
+                ResponseContentType = respCt,
+                ElapsedMs = Math.Round(e.Time, 2),
+                Tls = tls
+            });
+        }
+
+        return doc;
+    }
+
+    /// <summary>Export a <see cref="CassetteDocument"/> to a HAR 1.2 <see cref="Har"/> document,
+    /// routing every URL through <see cref="HarWriter.RecordedUrl"/>.</summary>
+    public static Har ExportHar(CassetteDocument document, bool includeSecrets = false, string? version = null)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        var har = new Har
+        {
+            Log = new HarLog
+            {
+                Version = "1.2",
+                Creator = new HarCreator("certapi", version ?? document.ToolVersion ?? "")
+            }
+        };
+
+        foreach (var e in document.Entries)
+        {
+            string recordedUrl = HarWriter.RecordedUrl(e.Url, includeSecrets);
+            var (_, rawQuery) = QueryString.Split(recordedUrl);
+            var queryString = QueryString.Parse(rawQuery).Select(q => new HarNameValue(q.Key, q.Value)).ToList();
+
+            var reqHeaders = HarWriter.Redact(e.RequestHeaders.Select(h => new HarNameValue(h.Name, h.Value)), includeSecrets);
+            var respHeaders = HarWriter.Redact(e.ResponseHeaders.Select(h => new HarNameValue(h.Name, h.Value)), includeSecrets);
+
+            HarPostData? postData = null;
+            if (!string.IsNullOrEmpty(e.RequestBody))
+            {
+                bool isB64 = string.Equals(e.RequestBodyEncoding, "base64", StringComparison.OrdinalIgnoreCase);
+                postData = new HarPostData
+                {
+                    MimeType = e.RequestContentType ?? (isB64 ? "application/octet-stream" : ""),
+                    Text = isB64 || includeSecrets ? e.RequestBody : RedactTextPayload(e.RequestBody, e.RequestContentType),
+                    Encoding = isB64 ? "base64" : null
+                };
+            }
+
+            byte[] respBytes = DecodeResponseBodyBytes(e, includeSecrets);
+            HarContent content = new()
+            {
+                Size = respBytes.Length,
+                MimeType = e.ResponseContentType ?? "",
+                Text = string.Equals(e.ResponseBodyEncoding, "base64", StringComparison.OrdinalIgnoreCase)
+                    ? (e.ResponseBody ?? "")
+                    : (includeSecrets ? (e.ResponseBody ?? "") : RedactTextPayload(e.ResponseBody ?? "", e.ResponseContentType)),
+                Encoding = string.Equals(e.ResponseBodyEncoding, "base64", StringComparison.OrdinalIgnoreCase) ? "base64" : null
+            };
+            if (e.Frames is { Count: > 0 } && string.IsNullOrEmpty(content.Text))
+            {
+                string joined = string.Join("\n", e.Frames.Select(f =>
+                    $"[+{f.OffsetMs}ms {f.Direction}{(f.Event is null ? "" : " " + f.Event)}] {(includeSecrets ? f.Payload : RedactTextPayload(f.Payload, null))}"));
+                content.Text = joined;
+                content.Size = Encoding.UTF8.GetByteCount(joined);
+            }
+
+            string redirectUrl = "";
+            if (e.StatusCode is >= 300 and < 400)
+            {
+                var loc = e.ResponseHeaders.FirstOrDefault(h => h.Name.Equals("Location", StringComparison.OrdinalIgnoreCase));
+                if (loc is not null) redirectUrl = HarWriter.RecordedUrl(loc.Value, includeSecrets);
+            }
+
+            HarCertapi? certapi = e.Tls is { } t
+                ? new HarCertapi
+                {
+                    ClientCertificateSent = t.ClientCertificateSent,
+                    ClientCertificateSubject = t.ClientCertificateSubject,
+                    TlsProtocol = t.Protocol,
+                    ServerCertificateThumbprint = t.ServerCertificateThumbprint,
+                    ViaProxy = t.ViaProxy
+                }
+                : null;
+
+            har.Log.Entries.Add(new HarEntry
+            {
+                StartedDateTime = e.TimestampUtc,
+                Time = e.ElapsedMs,
+                Request = new HarRequest
+                {
+                    Method = e.Method,
+                    Url = recordedUrl,
+                    HttpVersion = e.Protocol == "http2" ? "HTTP/2" : "HTTP/1.1",
+                    Headers = reqHeaders,
+                    QueryString = queryString,
+                    PostData = postData
+                },
+                Response = new HarResponse
+                {
+                    Status = e.StatusCode,
+                    StatusText = e.StatusText ?? "",
+                    HttpVersion = e.Protocol == "http2" ? "HTTP/2" : "HTTP/1.1",
+                    Headers = respHeaders,
+                    Content = content,
+                    RedirectUrl = redirectUrl
+                },
+                Timings = new HarTimings { Wait = e.ElapsedMs, Send = -1, Receive = -1 },
+                Certapi = certapi
+            });
+        }
+
+        return har;
+    }
+
+    /// <summary>Decode an entry's request body bytes cleanly (handling both UTF-8 text and base64).</summary>
+    public static byte[] DecodeRequestBodyBytes(CassetteEntry entry)
+    {
+        if (string.IsNullOrEmpty(entry.RequestBody)) return Array.Empty<byte>();
+        if (string.Equals(entry.RequestBodyEncoding, "base64", StringComparison.OrdinalIgnoreCase))
+            return Convert.FromBase64String(entry.RequestBody);
+        return Utf8NoBom.GetBytes(entry.RequestBody);
+    }
+
+    /// <summary>Decode an entry's response body bytes cleanly (handling both UTF-8 text and base64).</summary>
+    public static byte[] DecodeResponseBodyBytes(CassetteEntry entry, bool includeSecrets = true)
+    {
+        if (string.IsNullOrEmpty(entry.ResponseBody)) return Array.Empty<byte>();
+        if (string.Equals(entry.ResponseBodyEncoding, "base64", StringComparison.OrdinalIgnoreCase))
+            return Convert.FromBase64String(entry.ResponseBody);
+        string text = includeSecrets ? entry.ResponseBody : RedactTextPayload(entry.ResponseBody, entry.ResponseContentType);
+        return Utf8NoBom.GetBytes(text);
+    }
+
+    /// <summary>Compare two cassettes entry-by-entry (status, non-volatile headers, JSON/text body,
+    /// and SSE/WS frame sequences).</summary>
+    public static CassetteDiffReport Diff(
+        CassetteDocument left,
+        CassetteDocument right,
+        string leftSource = "left",
+        string rightSource = "right")
+    {
+        ArgumentNullException.ThrowIfNull(left);
+        ArgumentNullException.ThrowIfNull(right);
+
+        int max = Math.Max(left.Entries.Count, right.Entries.Count);
+        var report = new CassetteDiffReport
+        {
+            LeftSource = leftSource,
+            RightSource = rightSource,
+            TotalCompared = max
+        };
+
+        for (int i = 0; i < max; i++)
+        {
+            var l = i < left.Entries.Count ? left.Entries[i] : null;
+            var r = i < right.Entries.Count ? right.Entries[i] : null;
+            var diff = ComparePair(i, l, r);
+            report.Entries.Add(diff);
+            if (diff.Identical) report.IdenticalCount++;
+            else report.DifferentCount++;
+        }
+
+        return report;
+    }
+
+    /// <summary>Compare a recorded golden-master <see cref="CassetteEntry"/> against a live
+    /// <see cref="ApiResponse"/>.</summary>
+    public static CassetteEntryDiff CompareWithLive(CassetteEntry expected, ApiResponse actual)
+    {
+        var syntheticRight = new CassetteEntry
+        {
+            Index = expected.Index,
+            Protocol = expected.Protocol,
+            Method = expected.Method,
+            Url = expected.Url,
+            StatusCode = actual.StatusCode ?? 0,
+            StatusText = actual.ReasonPhrase,
+            ResponseHeaders = RedactHeaders(actual.Headers, includeSecrets: false),
+            ResponseContentType = actual.ContentType
+        };
+        if (actual.Body is { Length: > 0 })
+        {
+            EncodeBody(actual.Body, actual.ContentType, includeSecrets: false, out string? body, out string? enc);
+            syntheticRight.ResponseBody = body;
+            syntheticRight.ResponseBodyEncoding = enc;
+        }
+        return ComparePair(expected.Index, expected, syntheticRight);
+    }
+
+    private static CassetteEntryDiff ComparePair(int index, CassetteEntry? left, CassetteEntry? right)
+    {
+        var diffs = new List<string>();
+        string method = left?.Method ?? right?.Method ?? "";
+        string url = HarWriter.RecordedUrl(left?.Url ?? right?.Url ?? "", includeSecrets: false);
+
+        if (left is null)
+        {
+            diffs.Add("Entry added in right cassette (absent in left).");
+            return new CassetteEntryDiff { Index = index, Method = method, Url = url, Identical = false, RightStatus = right!.StatusCode, Differences = diffs };
+        }
+        if (right is null)
+        {
+            diffs.Add("Entry missing in right cassette (present in left).");
+            return new CassetteEntryDiff { Index = index, Method = method, Url = url, Identical = false, LeftStatus = left.StatusCode, Differences = diffs };
+        }
+
+        if (!string.Equals(left.Method, right.Method, StringComparison.OrdinalIgnoreCase))
+            diffs.Add($"Method changed: {left.Method} -> {right.Method}");
+        if (left.StatusCode != right.StatusCode)
+            diffs.Add($"Status changed: {left.StatusCode} -> {right.StatusCode}");
+
+        // Compare non-volatile, non-secret response headers
+        var leftHdrs = ToHeaderMap(left.ResponseHeaders);
+        var rightHdrs = ToHeaderMap(right.ResponseHeaders);
+        foreach (var (k, lv) in leftHdrs)
+        {
+            if (!rightHdrs.TryGetValue(k, out string? rv))
+                diffs.Add($"Response header removed: {k}");
+            else if (!string.Equals(lv, rv, StringComparison.Ordinal))
+                diffs.Add($"Response header '{k}' changed: {lv} -> {rv}");
+        }
+        foreach (var k in rightHdrs.Keys)
+        {
+            if (!leftHdrs.ContainsKey(k))
+                diffs.Add($"Response header added: {k}");
+        }
+
+        // Compare response bodies (JSON semantic diff when both are JSON, else canonical text/byte diff)
+        string lb = left.ResponseBody ?? "";
+        string rb = right.ResponseBody ?? "";
+        if (!string.Equals(lb, rb, StringComparison.Ordinal) ||
+            !string.Equals(left.ResponseBodyEncoding, right.ResponseBodyEncoding, StringComparison.OrdinalIgnoreCase))
+        {
+            if (left.ResponseBodyEncoding is null && right.ResponseBodyEncoding is null &&
+                TryDiffJson(lb, rb, diffs))
+            {
+                // JSON structural diffs appended
+            }
+            else
+            {
+                diffs.Add($"Response body changed (left {lb.Length} chars, right {rb.Length} chars).");
+            }
+        }
+
+        // Compare SSE / WS frames if present
+        int lf = left.Frames?.Count ?? 0;
+        int rf = right.Frames?.Count ?? 0;
+        if (lf != rf)
+        {
+            diffs.Add($"Stream frame count changed: {lf} -> {rf}");
+        }
+        else if (lf > 0)
+        {
+            for (int f = 0; f < lf; f++)
+            {
+                var a = left.Frames![f];
+                var b = right.Frames![f];
+                if (a.Direction != b.Direction || a.Event != b.Event || a.Opcode != b.Opcode || a.Payload != b.Payload)
+                    diffs.Add($"Frame #{f} changed ({a.Direction}/{a.Event ?? a.Opcode ?? "frame"}).");
+            }
+        }
+
+        return new CassetteEntryDiff
+        {
+            Index = index,
+            Method = method,
+            Url = url,
+            Identical = diffs.Count == 0,
+            LeftStatus = left.StatusCode,
+            RightStatus = right.StatusCode,
+            Differences = diffs
+        };
+    }
+
+    private static bool TryDiffJson(string leftText, string rightText, List<string> diffs)
+    {
+        if (string.IsNullOrWhiteSpace(leftText) || string.IsNullOrWhiteSpace(rightText)) return false;
+        try
+        {
+            using var lDoc = JsonDocument.Parse(leftText);
+            using var rDoc = JsonDocument.Parse(rightText);
+            DiffJsonElements("$", lDoc.RootElement, rDoc.RootElement, diffs, maxDiffs: 32);
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static void DiffJsonElements(string path, JsonElement left, JsonElement right, List<string> diffs, int maxDiffs)
+    {
+        if (diffs.Count >= maxDiffs) return;
+        if (left.ValueKind != right.ValueKind)
+        {
+            diffs.Add($"JSON {path}: type changed {left.ValueKind} -> {right.ValueKind}");
+            return;
+        }
+        switch (left.ValueKind)
+        {
+            case JsonValueKind.Object:
+                var rMap = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+                foreach (var p in right.EnumerateObject()) rMap[p.Name] = p.Value;
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var p in left.EnumerateObject())
+                {
+                    seen.Add(p.Name);
+                    if (!rMap.TryGetValue(p.Name, out var rv))
+                        diffs.Add($"JSON {path}.{p.Name}: removed");
+                    else
+                        DiffJsonElements($"{path}.{p.Name}", p.Value, rv, diffs, maxDiffs);
+                    if (diffs.Count >= maxDiffs) return;
+                }
+                foreach (var p in right.EnumerateObject())
+                {
+                    if (!seen.Contains(p.Name))
+                        diffs.Add($"JSON {path}.{p.Name}: added");
+                    if (diffs.Count >= maxDiffs) return;
+                }
+                break;
+            case JsonValueKind.Array:
+                int lLen = left.GetArrayLength();
+                int rLen = right.GetArrayLength();
+                if (lLen != rLen)
+                    diffs.Add($"JSON {path}: array length {lLen} -> {rLen}");
+                int min = Math.Min(lLen, rLen);
+                for (int i = 0; i < min && diffs.Count < maxDiffs; i++)
+                    DiffJsonElements($"{path}[{i}]", left[i], right[i], diffs, maxDiffs);
+                break;
+            default:
+                string lv = left.GetRawText();
+                string rv2 = right.GetRawText();
+                if (!string.Equals(lv, rv2, StringComparison.Ordinal))
+                    diffs.Add($"JSON {path}: value changed");
+                break;
+        }
+    }
+
+    public static string FormatInspectText(CassetteDocument doc, int? entryIndex = null)
+    {
+        var sb = new StringBuilder();
+        if (entryIndex is { } idx)
+        {
+            if (idx < 0 || idx >= doc.Entries.Count)
+                throw new ArgumentOutOfRangeException(nameof(entryIndex), $"Entry index {idx} out of range (0..{Math.Max(0, doc.Entries.Count - 1)}).");
+            var e = doc.Entries[idx];
+            sb.AppendLine($"Entry #{e.Index} [{e.Protocol}] {e.Method} {e.Url}");
+            sb.AppendLine($"  Timestamp:  {e.TimestampUtc:O}");
+            sb.AppendLine($"  Status:     {e.StatusCode} {e.StatusText}".TrimEnd());
+            sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"  Elapsed:    {e.ElapsedMs:0.##} ms"));
+            if (e.Tls is { } t)
+                sb.AppendLine($"  TLS:        {t.Protocol ?? "n/a"} · clientCert={(t.ClientCertificateSent ? (t.ClientCertificateSubject ?? "yes") : "no")}");
+            if (e.RequestHeaders.Count > 0)
+            {
+                sb.AppendLine("  Request Headers:");
+                foreach (var h in e.RequestHeaders) sb.AppendLine($"    {h.Name}: {h.Value}");
+            }
+            if (!string.IsNullOrEmpty(e.RequestBody))
+                sb.AppendLine($"  Request Body ({e.RequestBodyEncoding ?? "utf8"}, {e.RequestBody.Length} chars):\n    {Truncate(e.RequestBody, 2000)}");
+            if (e.ResponseHeaders.Count > 0)
+            {
+                sb.AppendLine("  Response Headers:");
+                foreach (var h in e.ResponseHeaders) sb.AppendLine($"    {h.Name}: {h.Value}");
+            }
+            if (!string.IsNullOrEmpty(e.ResponseBody))
+                sb.AppendLine($"  Response Body ({e.ResponseBodyEncoding ?? "utf8"}, {e.ResponseBody.Length} chars):\n    {Truncate(e.ResponseBody, 2000)}");
+            if (e.Frames is { Count: > 0 })
+            {
+                sb.AppendLine($"  Frames ({e.Frames.Count}):");
+                foreach (var f in e.Frames.Take(50))
+                    sb.AppendLine($"    [+{f.OffsetMs}ms {f.Direction} {f.Event ?? f.Opcode ?? "frame"}] {Truncate(f.Payload, 200)}");
+            }
+            return sb.ToString().TrimEnd();
+        }
+
+        sb.AppendLine($"Cassette v{doc.SchemaVersion} ({doc.Entries.Count} entry(ies), created {doc.CreatedUtc:O}, secrets={(doc.SecretsIncluded ? "included" : "redacted")})");
+        foreach (var e in doc.Entries)
+        {
+            string frames = e.Frames is { Count: > 0 } ? $" · {e.Frames.Count} frame(s)" : "";
+            sb.AppendLine(string.Create(CultureInfo.InvariantCulture,
+                $"  [{e.Index,3}] {e.Protocol,-5} {e.Method,-6} {e.StatusCode,3} {e.ElapsedMs,6:0.#}ms  {e.Url}{frames}"));
+        }
+        return sb.ToString().TrimEnd();
+    }
+
+    public static string FormatDiffText(CassetteDiffReport report)
+    {
+        var sb = new StringBuilder();
+        string tag = report.Identical ? "[ok]" : "[!]";
+        sb.AppendLine($"{tag} cassette diff ({report.TotalCompared} compared: {report.IdenticalCount} identical, {report.DifferentCount} different)");
+        foreach (var e in report.Entries)
+        {
+            string et = e.Identical ? "[ok]" : "[x]";
+            sb.AppendLine($"  {et} [{e.Index}] {e.Method} {e.Url} ({e.LeftStatus?.ToString() ?? "-"} vs {e.RightStatus?.ToString() ?? "-"})");
+            foreach (var d in e.Differences)
+                sb.AppendLine($"      - {d}");
+        }
+        return sb.ToString().TrimEnd();
+    }
+
+    public static string SerializeJson(CassetteDocument doc) =>
+        JsonSerializer.Serialize(doc, CassetteJsonIndented.Default.CassetteDocument);
+
+    public static string SerializeDiffJson(CassetteDiffReport report) =>
+        JsonSerializer.Serialize(report, CassetteJsonIndented.Default.CassetteDiffReport);
+
+    public static string RenderDiffHtml(CassetteDiffReport report, string? version = null)
+    {
+        var cards = new List<(string Label, string Value, string Tone)>
+        {
+            ("Verdict", report.Identical ? "[ok] IDENTICAL" : "[!] DRIFT DETECTED", report.Identical ? "is-ok" : "is-fail"),
+            ("Compared", report.TotalCompared.ToString(CultureInfo.InvariantCulture), ""),
+            ("Identical", report.IdenticalCount.ToString(CultureInfo.InvariantCulture), "is-ok"),
+            ("Different", report.DifferentCount.ToString(CultureInfo.InvariantCulture), report.DifferentCount > 0 ? "is-fail" : "is-ok")
+        };
+
+        var rows = new List<HtmlReportRow>(report.Entries.Count);
+        foreach (var e in report.Entries)
+        {
+            rows.Add(new HtmlReportRow(
+                StatusToken: e.Identical ? "[ok]" : "[x]",
+                Passed: e.Identical,
+                FilterBucket: e.Identical ? "pass" : "fail",
+                Cells:
+                [
+                    $"#{e.Index}",
+                    e.Method,
+                    e.Url,
+                    $"{e.LeftStatus?.ToString() ?? "-"} -> {e.RightStatus?.ToString() ?? "-"}",
+                    e.Identical ? "identical" : $"{e.Differences.Count} diff(s)"
+                ],
+                Detail: e.Differences.Count > 0 ? string.Join("\n", e.Differences) : null));
+        }
+
+        return HtmlReportBuilder.RenderCustom(
+            title: "Cassette Golden-Master Diff",
+            subtitle: $"{report.LeftSource} vs {report.RightSource}",
+            cards: cards,
+            columns: ["Status", "Entry", "Method", "URL", "HTTP Status", "Result"],
+            rows: rows,
+            version: version);
+    }
+
+    // ---- Redaction & Encoding Helpers ----------------------------------------------------------
+
+    internal static List<CassetteHeader> RedactHeaders(IEnumerable<KeyValuePair<string, string>> headers, bool includeSecrets)
+    {
+        var list = new List<CassetteHeader>();
+        foreach (var h in headers)
+        {
+            if (includeSecrets)
+            {
+                list.Add(new CassetteHeader(h.Key, h.Value));
+                continue;
+            }
+            if (HarWriter.IsSecretHeader(h.Key))
+                list.Add(new CassetteHeader(h.Key, "[redacted]"));
+            else if (h.Key.Equals("Location", StringComparison.OrdinalIgnoreCase) ||
+                     h.Key.Equals("Referer", StringComparison.OrdinalIgnoreCase))
+                list.Add(new CassetteHeader(h.Key, HarWriter.RecordedUrl(h.Value, includeSecrets: false)));
+            else
+                list.Add(new CassetteHeader(h.Key, h.Value));
+        }
+        return list;
+    }
+
+    public static string RedactTextPayload(string text, string? contentType)
+    {
+        if (string.IsNullOrEmpty(text)) return text;
+        string s = MarkdownSecrets.RedactBody(text, contentType, includeSecrets: false);
+        s = JwtRegex.Replace(s, "[redacted-jwt]");
+        s = AuthSchemeRegex.Replace(s, "$1 [redacted]");
+        s = UrlTokenRegex.Replace(s, m => HarWriter.RecordedUrl(m.Value, includeSecrets: false));
+        return s;
+    }
+
+    private static void EncodeBody(byte[] raw, string? contentType, bool includeSecrets, out string? body, out string? encoding)
+    {
+        if (raw.Length == 0) { body = null; encoding = null; return; }
+        try
+        {
+            string text = StrictUtf8.GetString(raw);
+            body = includeSecrets ? text : RedactTextPayload(text, contentType);
+            encoding = null;
+        }
+        catch (DecoderFallbackException)
+        {
+            body = Convert.ToBase64String(raw);
+            encoding = "base64";
+        }
+    }
+
+    private static string InferProtocol(ApiResponse response)
+    {
+        if (response.ContentType is not null &&
+            response.ContentType.Contains("text/event-stream", StringComparison.OrdinalIgnoreCase))
+            return "sse";
+        if (response.ContentType is not null &&
+            response.ContentType.Contains("application/grpc", StringComparison.OrdinalIgnoreCase))
+            return "grpc";
+        if (response.Connection?.HttpVersion is { } hv)
+        {
+            if (hv.StartsWith("3", StringComparison.Ordinal)) return "http3";
+            if (hv.StartsWith("2", StringComparison.Ordinal)) return "http2";
+        }
+        return "http1";
+    }
+
+    private static Dictionary<string, string> ToHeaderMap(List<CassetteHeader> headers)
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var h in headers)
+        {
+            if (VolatileHeaders.Contains(h.Name) || HarWriter.IsSecretHeader(h.Name)) continue;
+            map[h.Name] = map.TryGetValue(h.Name, out var prev) ? prev + ", " + h.Value : h.Value;
+        }
+        return map;
+    }
+
+    private static string Truncate(string s, int max) =>
+        s.Length <= max ? s : s[..max] + $"... ({s.Length} chars)";
+
+    private static int ReadAtLeastUpTo(Stream s, byte[] buffer, int count)
+    {
+        int total = 0;
+        while (total < count)
+        {
+            int n = s.Read(buffer, total, count - total);
+            if (n <= 0) break;
+            total += n;
+        }
+        return total;
+    }
+
+    /// <summary>Prepends up to 2 peeked magic bytes back onto a stream so non-seekable streams
+    /// can be auto-detected for GZip.</summary>
+    private sealed class PrefixStream : Stream
+    {
+        private readonly byte[] _prefix;
+        private readonly int _prefixLen;
+        private int _prefixPos;
+        private readonly Stream _inner;
+
+        public PrefixStream(byte[] prefix, int prefixLen, Stream inner)
+        {
+            _prefix = prefix;
+            _prefixLen = prefixLen;
+            _inner = inner;
+        }
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            if (_prefixPos < _prefixLen)
+            {
+                int copy = Math.Min(count, _prefixLen - _prefixPos);
+                Buffer.BlockCopy(_prefix, _prefixPos, buffer, offset, copy);
+                _prefixPos += copy;
+                return copy;
+            }
+            return _inner.Read(buffer, offset, count);
+        }
+    }
+
+    /// <summary>Streaming byte-counting wrapper that aborts decompression immediately if the
+    /// decompressed payload exceeds <see cref="MaxCassetteBytes"/> (preventing gzip-bomb OOM).</summary>
+    private sealed class BoundedReadStream : Stream
+    {
+        private readonly Stream _inner;
+        private readonly long _maxBytes;
+        private long _totalRead;
+
+        public BoundedReadStream(Stream inner, long maxBytes)
+        {
+            _inner = inner;
+            _maxBytes = maxBytes;
+        }
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            int n = _inner.Read(buffer, offset, count);
+            if (n > 0)
+            {
+                _totalRead += n;
+                if (_totalRead > _maxBytes)
+                    throw new InvalidDataException($"Cassette decompressed size exceeds the {_maxBytes} byte safety limit.");
+            }
+            return n;
+        }
+
+        public override int Read(Span<byte> buffer)
+        {
+            int n = _inner.Read(buffer);
+            if (n > 0)
+            {
+                _totalRead += n;
+                if (_totalRead > _maxBytes)
+                    throw new InvalidDataException($"Cassette decompressed size exceeds the {_maxBytes} byte safety limit.");
+            }
+            return n;
+        }
+    }
+}

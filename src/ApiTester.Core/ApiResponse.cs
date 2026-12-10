@@ -111,6 +111,7 @@ public sealed record ConnectionInfo
     public string? ProxyBypassRule { get; init; }
     public string? TlsProtocol { get; init; }
     public string? CipherSuite { get; init; }
+    public string? HttpVersion { get; init; }
     public bool ClientCertificateSent { get; init; }
     public string? ClientCertificateSubject { get; init; }
     public string? ServerCertificateSubject { get; init; }
