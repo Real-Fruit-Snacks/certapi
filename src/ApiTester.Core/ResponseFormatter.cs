@@ -16,13 +16,18 @@ public sealed class ResponseFormatter
 
         // Trust a matching content-type first, but fall through if the body doesn't parse.
         if (ct.Contains("json") && TryJson(body, out var cj)) return new(BodyKind.Json, cj);
-        if (ct.Contains("xml") && TryXml(body, out var cx)) return new(BodyKind.Xml, cx);
+        bool xmlTried = false;
+        if (ct.Contains("xml"))
+        {
+            if (TryXml(body, out var cx)) return new(BodyKind.Xml, cx);
+            xmlTried = true;   // the same bytes would fail the same way again below
+        }
         if (ct.Contains("html") && IsPrintable(body)) return new(BodyKind.Html, Encoding.UTF8.GetString(body));
         if (ct.StartsWith("text/") && IsPrintable(body)) return new(BodyKind.Text, Encoding.UTF8.GetString(body));
 
         // Content-type missing or misleading: sniff.
         if (TryJson(body, out var sj)) return new(BodyKind.Json, sj);
-        if (TryXml(body, out var sx)) return new(BodyKind.Xml, sx);
+        if (!xmlTried && TryXml(body, out var sx)) return new(BodyKind.Xml, sx);
         if (IsPrintable(body)) return new(BodyKind.Text, Encoding.UTF8.GetString(body));
         return new(BodyKind.Binary, HexDump(body));
     }
@@ -201,16 +206,19 @@ public sealed class ResponseFormatter
 
     private static bool TryXml(byte[] body, out string pretty)
     {
-        if (TryStreamXml(body, useTextReaderFallback: false, out pretty))
+        if (TryStreamXml(body, useTextReaderFallback: false, out pretty, out bool tooLarge))
             return true;
+        // Too large to indent is a property of the body, not of how it was decoded.
+        if (tooLarge) return false;
         // UTF-8 HTTP XML bodies that declare encoding="utf-16" (e.g. .NET StringWriter + XmlSerializer)
         // or unregistered codepages fail XmlReader(Stream)'s BOM/encoding switch; retry streaming via
         // StreamReader(UTF-8) with zero full-body string or XDocument allocation.
-        return TryStreamXml(body, useTextReaderFallback: true, out pretty);
+        return TryStreamXml(body, useTextReaderFallback: true, out pretty, out _);
     }
 
-    private static bool TryStreamXml(byte[] body, bool useTextReaderFallback, out string pretty)
+    private static bool TryStreamXml(byte[] body, bool useTextReaderFallback, out string pretty, out bool tooLarge)
     {
+        tooLarge = false;
         try
         {
             using var ms = new MemoryStream(body, writable: false);
@@ -251,7 +259,13 @@ public sealed class ResponseFormatter
             pretty = capped.ToString();
             return true;
         }
-        catch (Exception ex) when (ex is XmlException or InvalidOperationException or ArgumentException or PrettyOutputTooLargeException)
+        catch (PrettyOutputTooLargeException)
+        {
+            pretty = string.Empty;
+            tooLarge = true;
+            return false;
+        }
+        catch (Exception ex) when (ex is XmlException or InvalidOperationException or ArgumentException)
         {
             pretty = string.Empty;
             return false;
