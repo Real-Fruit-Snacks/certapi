@@ -20,6 +20,10 @@ public static class MarkdownSecrets
         "token", "access_token", "refresh_token", "id_token", "auth", "authorization",
         "key", "api_key", "apikey", "api-key", "secret", "client_secret", "password", "pwd",
         "sig", "signature", "code", "session", "sessionid", "session_id",
+        // Presigned cloud URLs and API gateway keys: the signature, credential scope and session
+        // token of an S3 or GCS link, and an Azure API Management subscription key.
+        "x-amz-signature", "x-amz-credential", "x-amz-security-token",
+        "x-goog-signature", "x-goog-credential", "subscription-key",
     };
 
     /// <summary>A URL safe to write into a note: credential-bearing query values are replaced, the

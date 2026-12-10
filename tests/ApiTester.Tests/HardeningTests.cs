@@ -472,6 +472,17 @@ public class HardeningTests
         }
     }
 
+    [Fact]
+    public void Url_redaction_covers_presigned_cloud_urls_and_gateway_keys()
+    {
+        string url = "https://bucket.s3.amazonaws.com/o?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIA1/s3&X-Amz-Security-Token=TOK2" +
+                     "&X-Amz-Signature=AMZ000&X-Goog-Signature=GOOG1&X-Goog-Credential=GC2&subscription-key=APIM3";
+        string redacted = MarkdownSecrets.RedactUrl(url);
+        foreach (var secret in new[] { "AKIA1", "TOK2", "AMZ000", "GOOG1", "GC2", "APIM3" })
+            Assert.DoesNotContain(secret, redacted);
+        Assert.Contains("X-Amz-Algorithm=AWS4-HMAC-SHA256", redacted);
+    }
+
     // ---- Helpers ----
 
     internal static int FreePort()
