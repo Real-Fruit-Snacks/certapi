@@ -339,7 +339,7 @@ public sealed class AppState
             {
                 using (var fs = File.Create(tmp))
                     JsonSerializer.Serialize(fs, clone, AppStateJsonIndented.Default.AppState);
-                File.Move(tmp, fullPath, overwrite: true);
+                ReplaceWithRetry(tmp, fullPath);
             }
             finally
             {
@@ -349,6 +349,25 @@ public sealed class AppState
 
             return new StateSaveResult { BackupPath = backup, SecretsEncrypted = encrypted };
         });
+    }
+
+    /// <summary>Move <paramref name="tmp"/> over <paramref name="target"/>. Readers (PeekFrom,
+    /// LoadFrom, another process's load) open the file without the state lock, so they never wait
+    /// on a save; but while one holds it open, Windows refuses to replace it (access denied, or a
+    /// sharing violation). Those reads last milliseconds, so the replace is retried for up to about
+    /// two seconds before the failure is reported.</summary>
+    internal static void ReplaceWithRetry(string tmp, string target)
+    {
+        var deadline = Environment.TickCount64 + 2_000;
+        for (int attempt = 0; ; attempt++)
+        {
+            try { File.Move(tmp, target, overwrite: true); return; }
+            catch (Exception ex) when ((ex is UnauthorizedAccessException || ex is IOException) &&
+                                       Environment.TickCount64 < deadline && File.Exists(tmp))
+            {
+                Thread.Sleep(Math.Min(1 + attempt, 20));
+            }
+        }
     }
 
     private AppState CloneForSave(bool stripWindowGeometry)
