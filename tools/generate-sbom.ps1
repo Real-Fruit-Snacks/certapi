@@ -1,12 +1,14 @@
 <#
 .SYNOPSIS
-    Generates a CycloneDX 1.5 JSON SBOM covering all shipping NuGet packages in src/.
+    Generates a deterministic CycloneDX 1.5 JSON SBOM covering all shipping NuGet packages in src/.
 
 .DESCRIPTION
-    Scans only shipping source projects (src/ApiTester.Core, src/ApiTester.Grpc,
-    src/ApiTester.Cli, src/ApiTester.App) and excludes test-only packages under tests/.
-    Resolves SPDX license identifiers from NuGet .nuspec metadata with a reviewed fallback
-    table for packages that declare file-based or legacy URL licenses.
+    Restores ONLY the shipping source projects (src/ApiTester.Core, src/ApiTester.Grpc,
+    src/ApiTester.Cli, src/ApiTester.App) into an isolated temporary intermediate folder so
+    prior test or Native AOT builds never pollute obj/project.assets.json. Excludes test-only
+    packages under tests/ and build-time-only compiler/linker tool packages, resolves SPDX
+    license identifiers from .nuspec metadata (with the reviewed fallback table matching
+    tools/build-dev-kit.ps1), and emits both components and the CycloneDX dependencies graph.
 
 .PARAMETER Version
     Application version for metadata.component. Defaults to <Version> in ApiTester.Cli.csproj.
@@ -37,6 +39,7 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
     if (-not $m.Success) { throw "Could not determine <Version> from ApiTester.Cli.csproj." }
     $Version = $m.Groups[1].Value.Trim()
 }
+$Version = $Version.Trim().TrimStart("v", "V")
 
 if ([string]::IsNullOrWhiteSpace($OutputPath)) {
     $OutputPath = Join-Path $repoRoot "artifacts\certapi-$Version.cdx.json"
@@ -59,6 +62,23 @@ $ReviewedLicences = @{
     "dotnet-stryker"             = "Apache-2.0"
     "System.Reflection.Metadata" = "MIT"
     "xunit.abstractions"         = "Apache-2.0"
+}
+
+# Build-time SDK compiler/trimmer tooling packages that are never shipped as runtime libraries.
+$BuildOnlyPrefixes = @(
+    "Microsoft.DotNet.ILCompiler",
+    "Microsoft.NET.ILLink",
+    "runtime.win-x64.Microsoft.DotNet.ILCompiler",
+    "runtime.linux-x64.Microsoft.DotNet.ILCompiler",
+    "runtime.osx-arm64.Microsoft.DotNet.ILCompiler"
+)
+
+function Test-IsBuildOnlyPackage {
+    param([string]$PkgId)
+    foreach ($prefix in $BuildOnlyPrefixes) {
+        if ($PkgId.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
+    }
+    return $false
 }
 
 $shippingProjects = @(
@@ -140,49 +160,113 @@ function Get-NuspecMetadata {
 }
 
 $packages = @{}
-foreach ($relProj in $shippingProjects) {
-    $fullProj = Join-Path $repoRoot $relProj
-    if (-not (Test-Path -LiteralPath $fullProj)) { continue }
+$depGraph = @{}
+$rootDependsOn = New-Object System.Collections.Generic.HashSet[string]([System.StringComparer]::Ordinal)
 
-    $projDir = Split-Path -Parent $fullProj
-    $assetsPath = Join-Path $projDir "obj\project.assets.json"
-    if (-not (Test-Path -LiteralPath $assetsPath)) {
-        Write-Host "[i] Restoring $relProj to generate project.assets.json..."
-        & dotnet restore $fullProj --nologo | Out-Host
-        if ($LASTEXITCODE -ne 0) { throw "dotnet restore failed for $relProj (exit $LASTEXITCODE)." }
-    }
-    if (-not (Test-Path -LiteralPath $assetsPath)) {
-        throw "Expected $assetsPath after restore."
-    }
+$tempObjRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("certapi-sbom-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
+New-Item -ItemType Directory -Force -Path $tempObjRoot | Out-Null
 
-    $assets = [System.IO.File]::ReadAllText($assetsPath) | ConvertFrom-Json
-    if (-not $assets.libraries) { continue }
+try {
+    foreach ($relProj in $shippingProjects) {
+        $fullProj = Join-Path $repoRoot $relProj
+        if (-not (Test-Path -LiteralPath $fullProj)) { continue }
 
-    foreach ($prop in $assets.libraries.PSObject.Properties) {
-        $lib = $prop.Value
-        if ($lib.type -ne "package") { continue }
-        $parts = $prop.Name -split "/", 2
-        if ($parts.Count -ne 2) { continue }
-        $pkgId = $parts[0]
-        $pkgVer = $parts[1]
-        $key = "$($pkgId.ToLowerInvariant())/$($pkgVer.ToLowerInvariant())"
-        if (-not $packages.ContainsKey($key)) {
-            $packages[$key] = [pscustomobject]@{ Id = $pkgId; Version = $pkgVer }
+        # Isolated .NET SDK ArtifactsPath restore so every shipping project gets its own
+        # obj/<ProjectName>/project.assets.json without racing or reading stale AOT/test state.
+        $restoreOut = & dotnet restore $fullProj --nologo --force "-p:UseArtifactsOutput=true" "-p:ArtifactsPath=$tempObjRoot" 2>&1
+        if ($LASTEXITCODE -ne 0) {
+            throw "dotnet restore failed for $relProj (exit $LASTEXITCODE): $($restoreOut -join "`n")"
         }
     }
+
+    $assetsFiles = @(Get-ChildItem -LiteralPath (Join-Path $tempObjRoot "obj") -Recurse -Filter "project.assets.json" -File | Sort-Object FullName)
+    if ($assetsFiles.Count -eq 0) {
+        throw "No project.assets.json files produced under $tempObjRoot\obj."
+    }
+
+    foreach ($af in $assetsFiles) {
+        $assets = [System.IO.File]::ReadAllText($af.FullName) | ConvertFrom-Json
+        if (-not $assets.targets) { continue }
+
+        # Build canonical id -> purl lookup from targets
+        $targetPkgLookup = @{}
+        foreach ($targetProp in $assets.targets.PSObject.Properties) {
+            $targetObj = $targetProp.Value
+            if (-not $targetObj) { continue }
+            foreach ($libProp in $targetObj.PSObject.Properties) {
+                $lib = $libProp.Value
+                if ($lib.type -ne "package") { continue }
+                $parts = $libProp.Name -split "/", 2
+                if ($parts.Count -ne 2) { continue }
+                $pkgId = $parts[0]
+                $pkgVer = $parts[1]
+                if (Test-IsBuildOnlyPackage $pkgId) { continue }
+
+                $key = "$($pkgId.ToLowerInvariant())/$($pkgVer.ToLowerInvariant())"
+                $purl = "pkg:nuget/$pkgId@$pkgVer"
+                $targetPkgLookup[$pkgId.ToLowerInvariant()] = $purl
+                if (-not $packages.ContainsKey($key)) {
+                    $packages[$key] = [pscustomobject]@{ Id = $pkgId; Version = $pkgVer; Purl = $purl }
+                }
+                if (-not $depGraph.ContainsKey($purl)) {
+                    $depGraph[$purl] = New-Object System.Collections.Generic.HashSet[string]([System.StringComparer]::Ordinal)
+                }
+            }
+        }
+
+        # Populate direct project dependencies and package-to-package dependency edges
+        if ($assets.project -and $assets.project.frameworks) {
+            foreach ($fwProp in $assets.project.frameworks.PSObject.Properties) {
+                $fwObj = $fwProp.Value
+                if ($fwObj.PSObject.Properties["dependencies"] -and $fwObj.dependencies) {
+                    foreach ($dp in $fwObj.dependencies.PSObject.Properties) {
+                        $depIdLower = $dp.Name.ToLowerInvariant()
+                        if ($targetPkgLookup.ContainsKey($depIdLower)) {
+                            [void]$rootDependsOn.Add($targetPkgLookup[$depIdLower])
+                        }
+                    }
+                }
+            }
+        }
+
+        foreach ($targetProp in $assets.targets.PSObject.Properties) {
+            $targetObj = $targetProp.Value
+            if (-not $targetObj) { continue }
+            foreach ($libProp in $targetObj.PSObject.Properties) {
+                $lib = $libProp.Value
+                if ($lib.type -ne "package") { continue }
+                $parts = $libProp.Name -split "/", 2
+                if ($parts.Count -ne 2) { continue }
+                $pkgId = $parts[0]
+                $pkgVer = $parts[1]
+                if (Test-IsBuildOnlyPackage $pkgId) { continue }
+                $purl = "pkg:nuget/$pkgId@$pkgVer"
+
+                if ($lib.PSObject.Properties["dependencies"] -and $lib.dependencies) {
+                    foreach ($dp in $lib.dependencies.PSObject.Properties) {
+                        $depIdLower = $dp.Name.ToLowerInvariant()
+                        if ($targetPkgLookup.ContainsKey($depIdLower)) {
+                            [void]$depGraph[$purl].Add($targetPkgLookup[$depIdLower])
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+finally {
+    Remove-Item -LiteralPath $tempObjRoot -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 $components = @()
 foreach ($entry in ($packages.Values | Sort-Object Id, Version)) {
     $meta = Get-NuspecMetadata -PkgId $entry.Id -PkgVer $entry.Version -PackagesRoot $NuGetPackagesDir
-    $purl = "pkg:nuget/$($entry.Id)@$($entry.Version)"
-
     $comp = [ordered]@{
         type      = "library"
-        "bom-ref" = $purl
+        "bom-ref" = $entry.Purl
         name      = $entry.Id
         version   = $entry.Version
-        purl      = $purl
+        purl      = $entry.Purl
     }
     if (-not [string]::IsNullOrWhiteSpace($meta.Author)) {
         $comp["author"] = $meta.Author
@@ -208,6 +292,20 @@ foreach ($entry in ($packages.Values | Sort-Object Id, Version)) {
     $components += $comp
 }
 
+$appRef = "pkg:github/Real-Fruit-Snacks/certapi@$Version"
+$dependencies = @(
+    [ordered]@{
+        ref       = $appRef
+        dependsOn = @($rootDependsOn | Sort-Object)
+    }
+)
+foreach ($purl in ($depGraph.Keys | Sort-Object)) {
+    $dependencies += [ordered]@{
+        ref       = $purl
+        dependsOn = @($depGraph[$purl] | Sort-Object)
+    }
+}
+
 $bom = [ordered]@{
     bomFormat    = "CycloneDX"
     specVersion  = "1.5"
@@ -224,10 +322,10 @@ $bom = [ordered]@{
         )
         component = [ordered]@{
             type      = "application"
-            "bom-ref" = "pkg:github/Real-Fruit-Snacks/certapi@$Version"
+            "bom-ref" = $appRef
             name      = "certapi"
             version   = $Version
-            purl      = "pkg:github/Real-Fruit-Snacks/certapi@$Version"
+            purl      = $appRef
             licenses  = @(
                 [ordered]@{
                     license = [ordered]@{ id = "MIT" }
@@ -236,6 +334,7 @@ $bom = [ordered]@{
         }
     }
     components   = $components
+    dependencies = $dependencies
 }
 
 $outDir = Split-Path -Parent ([System.IO.Path]::GetFullPath($OutputPath))

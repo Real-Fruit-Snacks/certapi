@@ -51,6 +51,8 @@ public static class TuiCommand
         if (!store.Equals("CurrentUser", StringComparison.OrdinalIgnoreCase) &&
             !store.Equals("LocalMachine", StringComparison.OrdinalIgnoreCase))
             throw new CliUsageException($"--store expects CurrentUser or LocalMachine, got '{store}'.");
+        if (services.SafeMode && SafeModePolicy.DescribeHttpBlock(method) is { } initSafeBlock)
+            throw new CliUsageException(initSafeBlock);
 
         var state = CliWorkspace.Load(workspace, services.LiveStatePath);
         var wb = new TuiWorkbench { Method = method };
@@ -123,6 +125,15 @@ public static class TuiCommand
 
                     if (sendNow)
                     {
+                        if (services.SafeMode && SafeModePolicy.DescribeHttpBlock(wb.Method) is { } sendSafeBlock)
+                        {
+                            wb.StatusMessage = sendSafeBlock;
+                            screen.Resize(SafeConsoleWidth(), SafeConsoleHeight());
+                            wb.Render(screen);
+                            stdout.Write(screen.FlushDiff());
+                            stdout.Flush();
+                            continue;
+                        }
                         wb.StatusMessage = $"Sending {wb.Method} {wb.Url}…";
                         wb.Render(screen);
                         stdout.Write(screen.FlushDiff());

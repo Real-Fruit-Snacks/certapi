@@ -36,7 +36,8 @@ public static class GraphQL
     /// <summary>True when <paramref name="document"/> resolves to a read-only GraphQL <c>query</c>
     /// operation (including anonymous shorthand <c>{ ... }</c> and <c>__schema</c> introspection).
     /// Fails closed (returns false) for mutations, subscriptions, mixed multi-operation documents
-    /// without a read-only <paramref name="operationName"/>, or invalid/empty documents.</summary>
+    /// without a read-only <paramref name="operationName"/>, duplicate operation names, or
+    /// malformed/empty documents.</summary>
     public static bool IsReadOnlyQuery(string? document, string? operationName = null) =>
         string.Equals(ClassifyOperation(document, operationName), "query", StringComparison.Ordinal);
 
@@ -50,8 +51,6 @@ public static class GraphQL
         var ops = new List<(string Kind, string? Name)>();
         int i = 0;
         int n = document.Length;
-        int braceDepth = 0;
-        int parenDepth = 0;
 
         while (i < n)
         {
@@ -60,35 +59,16 @@ public static class GraphQL
 
             char c = document[i];
 
-            // Skip strings (both block """...""" and single-line "...") so keywords inside literals
-            // never confuse top-level operation scanning.
-            if (c == '"')
-            {
-                SkipString(document, ref i);
-                continue;
-            }
-
             if (c == '{')
             {
-                if (braceDepth == 0 && parenDepth == 0)
-                {
-                    // Shorthand anonymous query: `{ field }`
-                    ops.Add(("query", null));
-                }
-                braceDepth++;
-                i++;
+                // Shorthand anonymous query: `{ field }`
+                ops.Add(("query", null));
+                if (!SkipBalancedSelectionSet(document, ref i))
+                    return "unknown";
                 continue;
             }
-            if (c == '}')
-            {
-                if (braceDepth > 0) braceDepth--;
-                i++;
-                continue;
-            }
-            if (c == '(') { parenDepth++; i++; continue; }
-            if (c == ')') { if (parenDepth > 0) parenDepth--; i++; continue; }
 
-            if (braceDepth == 0 && parenDepth == 0 && IsNameStart(c))
+            if (IsNameStart(c))
             {
                 string kw = ReadName(document, ref i);
                 if (kw is "query" or "mutation" or "subscription")
@@ -99,26 +79,22 @@ public static class GraphQL
                         name = ReadName(document, ref i);
                     ops.Add((kw, name));
 
-                    // Advance past optional variable definitions, directives, and the selection set.
-                    if (!SkipToMatchingSelectionSet(document, ref i))
+                    if (!SkipHeaderAndSelectionSet(document, ref i))
                         return "unknown";
                     continue;
                 }
                 if (kw == "fragment")
                 {
-                    if (!SkipToMatchingSelectionSet(document, ref i))
+                    if (!SkipHeaderAndSelectionSet(document, ref i))
                         return "unknown";
                     continue;
                 }
-                // Unknown top-level keyword (e.g., SDL type/schema or malformed syntax): fail closed.
+                // Unknown top-level keyword (e.g. SDL schema/type or malformed token): fail closed.
                 return "unknown";
             }
 
-            // Unexpected top-level punctuation outside any definition: fail closed.
-            if (braceDepth == 0 && parenDepth == 0)
-                return "unknown";
-
-            i++;
+            // Unexpected top-level token (e.g. stray ')' or '}' or unattached literal): fail closed.
+            return "unknown";
         }
 
         if (ops.Count == 0)
@@ -127,12 +103,18 @@ public static class GraphQL
         if (!string.IsNullOrWhiteSpace(operationName))
         {
             string wanted = operationName.Trim();
+            string? matchedKind = null;
             foreach (var op in ops)
             {
                 if (string.Equals(op.Name, wanted, StringComparison.Ordinal))
-                    return op.Kind;
+                {
+                    // Duplicate operation names are invalid per GraphQL spec — fail closed!
+                    if (matchedKind is not null)
+                        return "unknown";
+                    matchedKind = op.Kind;
+                }
             }
-            return "unknown";
+            return matchedKind ?? "unknown";
         }
 
         if (ops.Count == 1)
@@ -146,40 +128,80 @@ public static class GraphQL
         return "query";
     }
 
-    private static bool SkipToMatchingSelectionSet(string s, ref int i)
+    /// <summary>Skips optional variable definitions <c>(...)</c> (which may contain nested input
+    /// object defaults like <c>$x: In = { a: 1 }</c>), type conditions, and directives <c>@dir(...)</c>,
+    /// then skips the balanced top-level selection set <c>{ ... }</c>.</summary>
+    private static bool SkipHeaderAndSelectionSet(string s, ref int i)
     {
         int n = s.Length;
-        int depth = 0;
-        bool sawOpeningBrace = false;
+        int parenDepth = 0;
+        int bracketDepth = 0;
 
         while (i < n)
         {
             SkipIgnored(s, ref i);
-            if (i >= n) break;
+            if (i >= n) return false;
             char c = s[i];
             if (c == '"')
             {
-                SkipString(s, ref i);
+                if (!SkipString(s, ref i)) return false;
                 continue;
             }
+            if (c == '(') { parenDepth++; i++; continue; }
+            if (c == ')') { if (--parenDepth < 0) return false; i++; continue; }
+            if (c == '[') { bracketDepth++; i++; continue; }
+            if (c == ']') { if (--bracketDepth < 0) return false; i++; continue; }
+
             if (c == '{')
             {
-                sawOpeningBrace = true;
-                depth++;
-                i++;
+                if (parenDepth == 0 && bracketDepth == 0)
+                    return SkipBalancedSelectionSet(s, ref i);
+                // Input-object literal inside (...) or [...] (e.g., `$filter: Filter = { a: 1 }`)
+                if (!SkipBalancedSelectionSet(s, ref i)) return false;
                 continue;
             }
+            if (c == '}') return false;
+            i++;
+        }
+        return false;
+    }
+
+    /// <summary>Skips a balanced <c>{ ... }</c> block (respecting strings, comments, parens, and
+    /// brackets) starting at <c>s[i] == '{'</c>.</summary>
+    private static bool SkipBalancedSelectionSet(string s, ref int i)
+    {
+        int n = s.Length;
+        if (i >= n || s[i] != '{') return false;
+        int braceDepth = 0;
+        int parenDepth = 0;
+        int bracketDepth = 0;
+
+        while (i < n)
+        {
+            SkipIgnored(s, ref i);
+            if (i >= n) return false;
+            char c = s[i];
+            if (c == '"')
+            {
+                if (!SkipString(s, ref i)) return false;
+                continue;
+            }
+            if (c == '(') { parenDepth++; i++; continue; }
+            if (c == ')') { if (--parenDepth < 0) return false; i++; continue; }
+            if (c == '[') { bracketDepth++; i++; continue; }
+            if (c == ']') { if (--bracketDepth < 0) return false; i++; continue; }
+            if (c == '{') { braceDepth++; i++; continue; }
             if (c == '}')
             {
-                if (!sawOpeningBrace) return false;
-                depth--;
+                braceDepth--;
                 i++;
-                if (depth == 0) return true;
+                if (braceDepth == 0)
+                    return parenDepth == 0 && bracketDepth == 0;
                 continue;
             }
             i++;
         }
-        return sawOpeningBrace && depth == 0;
+        return false;
     }
 
     private static void SkipIgnored(string s, ref int i)
@@ -202,7 +224,7 @@ public static class GraphQL
         }
     }
 
-    private static void SkipString(string s, ref int i)
+    private static bool SkipString(string s, ref int i)
     {
         int n = s.Length;
         if (i + 2 < n && s[i] == '"' && s[i + 1] == '"' && s[i + 2] == '"')
@@ -218,20 +240,27 @@ public static class GraphQL
                 if (i + 2 < n && s[i] == '"' && s[i + 1] == '"' && s[i + 2] == '"')
                 {
                     i += 3;
-                    return;
+                    return true;
                 }
                 i++;
             }
-            return;
+            return false; // unclosed block string
         }
 
         i++; // opening '"'
         while (i < n)
         {
             char c = s[i++];
-            if (c == '\\' && i < n) { i++; continue; }
-            if (c == '"' || c == '\n' || c == '\r') return;
+            if (c == '\\')
+            {
+                if (i >= n) return false;
+                i++;
+                continue;
+            }
+            if (c == '"') return true;
+            if (c is '\n' or '\r') return false; // unescaped newline in single-line string
         }
+        return false; // unclosed string
     }
 
     private static bool IsNameStart(char c) => (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_';

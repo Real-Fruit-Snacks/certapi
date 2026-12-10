@@ -99,6 +99,15 @@ public static class GuardCommand
         if (targets.Count == 0)
             throw new CliUsageException("guard needs at least one <url> or --targets <file>.\n" + Help);
 
+        if (services.SafeMode)
+        {
+            if (!string.IsNullOrWhiteSpace(webhook))
+                throw new CliUsageException(SafeModePolicy.DescribeBlockedAction("guard --webhook (sends HTTP POST alerts)"));
+            foreach (var t in targets)
+                if (SafeModePolicy.DescribeHttpBlock(t.Method) is { } safeBlock)
+                    throw new CliUsageException($"guard target '{t.Name}': {safeBlock}");
+        }
+
         X509Certificate2? cert = null;
         if (!string.IsNullOrWhiteSpace(certSelector))
         {

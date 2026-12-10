@@ -88,6 +88,8 @@ public static class MitmCommand
             throw new CliUsageException("--system-proxy is only supported on Windows.");
         if (services.SafeMode && systemProxy)
             throw new CliUsageException(SafeModePolicy.DescribeBlockedAction("mitm --system-proxy"));
+        if (services.SafeMode && !check)
+            throw new CliUsageException(SafeModePolicy.DescribeBlockedAction("mitm live proxy (forwards arbitrary methods upstream)"));
 
         bool includeMachine = store.Equals("LocalMachine", StringComparison.OrdinalIgnoreCase);
         X509Certificate2? pinnedCert = null;

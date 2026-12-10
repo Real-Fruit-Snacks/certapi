@@ -224,6 +224,8 @@ public static class CorsCommand
         // standard sends it — the test for a server that demands one during the handshake.
         Task<ApiResponse> Send(ApiRequest r)
         {
+            if (services.SafeMode && SafeModePolicy.DescribeHttpBlock(r.Method.Method) is { } safeBlock)
+                throw new CliUsageException(safeBlock);
             bool isPreflight = r.Method == HttpMethod.Options && r.Headers.Any(h => h.Key.Equals("Access-Control-Request-Method", StringComparison.OrdinalIgnoreCase));
             return services.Client.SendAsync(r, preflightWithoutCert && isPreflight ? null : cert, transport,
                 predicates.For(new Uri(r.Url).Host), cancellationToken: services.Cancel);
@@ -236,7 +238,7 @@ public static class CorsCommand
         if (fromHar is not null)
             return RunHar(fromHar, origins, credentials, privateNetwork, live, suggest, suggestFor, maxAge, json, quiet, Send, stdout, stderr);
         if (fromOpenApi is not null)
-            return RunOpenApi(fromOpenApi, baseUrlOverride, origins, headers, credentials, privateNetwork, actual, preflightOnly, maxRedirects, suggest, suggestFor, maxAge, json, quiet, Send, stdout);
+            return RunOpenApi(fromOpenApi, baseUrlOverride, origins, headers, credentials, privateNetwork, actual, preflightOnly, maxRedirects, suggest, suggestFor, maxAge, json, quiet, Send, stdout, services.SafeMode);
 
         if (audit)
         {
@@ -467,7 +469,7 @@ public static class CorsCommand
     private static int RunOpenApi(string file, string? baseUrlOverride, List<string> origins, List<KeyValuePair<string, string>> headers,
         bool credentials, bool privateNetwork, bool actual, bool preflightOnly, int maxRedirects,
         bool suggest, string? suggestFor, int maxAge, bool json, bool quiet,
-        Func<ApiRequest, Task<ApiResponse>> send, TextWriter stdout)
+        Func<ApiRequest, Task<ApiResponse>> send, TextWriter stdout, bool safeMode = false)
     {
         if (!File.Exists(file)) throw new CliDataException($"--from-openapi: file not found: {file}");
         ParsedCollection spec;
@@ -486,6 +488,12 @@ public static class CorsCommand
             .Distinct()
             .ToList();
         if (ops.Count == 0) throw new CliDataException($"--from-openapi: {file} defines no operations under \"paths\".");
+        if (safeMode && actual)
+        {
+            foreach (var op in ops)
+                if (SafeModePolicy.DescribeHttpBlock(op.Method) is { } safeBlock)
+                    throw new CliUsageException($"--from-openapi --actual ({op.Method} {op.Path}): {safeBlock}");
+        }
 
         string root = baseUrl.TrimEnd('/');
         var checks = new List<(string Url, CorsRequest Request, CorsProbeResult Result)>();

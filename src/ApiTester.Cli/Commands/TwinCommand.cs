@@ -69,6 +69,8 @@ public static class TwinCommand
         {
             if (!Uri.TryCreate(diffUrlRaw, UriKind.Absolute, out diffUri) || diffUri.Scheme is not ("http" or "https"))
                 throw new CliUsageException($"--diff expects an absolute http(s) URL, got '{diffUrlRaw}'.");
+            if (services.SafeMode)
+                throw new CliUsageException(SafeModePolicy.DescribeBlockedAction("twin --diff (shadows arbitrary incoming methods to live upstream)"));
         }
         ExtraRootSet? extraRoots = null;
         if (caFiles.Count > 0)

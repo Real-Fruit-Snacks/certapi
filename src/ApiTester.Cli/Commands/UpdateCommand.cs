@@ -59,6 +59,8 @@ public static class UpdateCommand
         bool noApp = args.Flag("--no-app");
         var transportOverrides = TransportFlags.Parse(args, out _, environment: null, services.Profile);
         if (args.Positionals().Count != 0) throw new CliUsageException(Help);
+        if (services.SafeMode && !checkOnly)
+            throw new CliUsageException(SafeModePolicy.DescribeBlockedAction("update (replaces binaries on disk; use 'update --check' in safe mode)"));
 
         string current = CliApp.ProductVersion;
         string? exe = services.ExecutablePath;
@@ -113,6 +115,8 @@ public static class UpdateCommand
                                            $"Download {release.Page} instead.");
             if (ReleaseUpdater.IsScoopInstall(exe))
                 throw new CliDataException("This copy was installed with Scoop; update it with: scoop update certapi");
+            if (ReleaseUpdater.IsWingetInstall(exe))
+                throw new CliDataException("This copy was installed with WinGet; update it with: winget upgrade Real-Fruit-Snacks.certapi");
             if (app && services.IsGuiRunning())
                 throw new CliDataException("The desktop app is running. Close it and run update again (or use the app's own Help › About › Check for updates), or add --no-app to update only the command line.");
 

@@ -79,6 +79,8 @@ public static class AuditCommand
                 throw new CliUsageException(SafeModePolicy.DescribeBlockedAction("audit --swap-token"));
             if (!string.IsNullOrWhiteSpace(swapCertSel))
                 throw new CliUsageException(SafeModePolicy.DescribeBlockedAction("audit --swap-cert"));
+            if (probePq)
+                throw new CliUsageException(SafeModePolicy.DescribeBlockedAction("audit --probe-pq"));
         }
 
         int warnDays = 30;
@@ -138,8 +140,9 @@ public static class AuditCommand
             SwapBearerToken: swapToken,
             SwapClientCert: swapCert,
             CertExpiryWarnDays: warnDays,
-            ProbeLegacyTls: !skipLegacyProbe,
-            ProbePostQuantum: probePq);
+            ProbeLegacyTls: !skipLegacyProbe && !services.SafeMode,
+            ProbePostQuantum: probePq && !services.SafeMode,
+            SafeMode: services.SafeMode);
 
         var report = SecurityAudit.RunAsync(services.Client, req, cert, transport, auditOpts, trust, services.Cancel)
             .GetAwaiter().GetResult();
