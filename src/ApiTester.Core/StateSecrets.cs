@@ -417,6 +417,7 @@ public static class StateSecrets
             if (!string.IsNullOrEmpty(h.Transport.ProxyPassword))
             { h.Transport.ProxyPassword = null; proxyPasswords++; }
             requestCredentials += StripHeaders(h.Headers) + StripParams(h.Params);
+            requestCredentials += StripBody(h.Body, h.ContentType, v => h.Body = v) + StripParts(h.FormParts);
             requestCredentials += StripUrl(h.Url, v => h.Url = v) + StripUrl(h.BaseUrl, v => h.BaseUrl = v);
             requestCredentials += StripUrl(h.Transport.ProxyUrl, v => h.Transport.ProxyUrl = v);
             // History is a record of what happened: an entry that keeps its method, URL, status and
@@ -462,8 +463,28 @@ public static class StateSecrets
         static int StripRequest(RequestModel r)
         {
             int count = StripHeaders(r.Headers) + StripParams(r.QueryParams);
+            count += StripBody(r.Body, r.ContentType, v => r.Body = v) + StripParts(r.FormParts);
             count += StripUrl(r.Path, v => r.Path = v) + StripUrl(r.BaseUrl, v => r.BaseUrl = v);
             count += StripUrl(r.Transport.ProxyUrl, v => r.Transport.ProxyUrl = v);
+            return count;
+        }
+
+        // A password or client secret in a JSON or form body (a login request), with the same rule
+        // a Markdown note uses; a multipart text part named like a credential is blanked.
+        static int StripBody(string? body, string? contentType, Action<string> set)
+        {
+            if (string.IsNullOrEmpty(body)) return 0;
+            string redacted = MarkdownSecrets.RedactBody(body, contentType);
+            if (redacted == body) return 0;
+            set(redacted);
+            return 1;
+        }
+
+        static int StripParts(IEnumerable<FormPart> parts)
+        {
+            int count = 0;
+            foreach (var part in parts)
+                if (!part.IsFile && MarkdownSecrets.IsSecretField(part.Name) && IsLiteral(part.Value)) { part.Value = ""; count++; }
             return count;
         }
 
@@ -492,8 +513,26 @@ public static class StateSecrets
             return 1;
         }
 
-        static bool IsLiteral(string value) =>
-            value.Length > 0 && !value.Contains("{{", StringComparison.Ordinal);
+        // A value that only refers to a variable, with at most a scheme word beside it ("{{token}}",
+        // "Bearer {{token}}"), is kept. Anything else typed beside a variable may be the secret
+        // itself: "sid=LITERAL; theme={{theme}}" carries a session.
+        static bool IsLiteral(string value)
+        {
+            if (value.Length == 0) return false;
+            if (!value.Contains("{{", StringComparison.Ordinal)) return true;
+            string rest = "";
+            int i = 0;
+            while (i < value.Length)
+            {
+                int open = value.IndexOf("{{", i, StringComparison.Ordinal);
+                int close = open < 0 ? -1 : value.IndexOf("}}", open + 2, StringComparison.Ordinal);
+                if (open < 0 || close < 0) { rest += value[i..]; break; }
+                rest += value[i..open];
+                i = close + 2;
+            }
+            rest = rest.Trim();
+            return rest.Length > 0 && !rest.All(char.IsLetter);
+        }
 
         static int StripNode(CollectionNode node, ref int bodies, ref int proxyPasswords, ref int requestCredentials)
         {
@@ -525,7 +564,7 @@ public static class StateSecrets
 public sealed record SecretStripSummary(int Tokens, int Cookies, int AuthSecrets, int Variables,
                                        int ResponseBodies, int ProxyPasswords = 0, int ResponseHeaders = 0)
 {
-    /// <summary>Secret header values, secret query values and credential-bearing addresses typed
+    /// <summary>Secret header values, secret query and body values and credential-bearing addresses typed
     /// into requests themselves.</summary>
     public int RequestCredentials { get; init; }
 
@@ -545,7 +584,7 @@ public sealed record SecretStripSummary(int Tokens, int Cookies, int AuthSecrets
         if (ResponseBodies > 0) parts.Add(Pluralize(ResponseBodies, "stored response body", "stored response bodies"));
         if (ProxyPasswords > 0) parts.Add(Pluralize(ProxyPasswords, "saved proxy password"));
         if (ResponseHeaders > 0) parts.Add(Pluralize(ResponseHeaders, "stored credential header"));
-        if (RequestCredentials > 0) parts.Add(Pluralize(RequestCredentials, "credential in a request header, query or address", "credentials in request headers, queries or addresses"));
+        if (RequestCredentials > 0) parts.Add(Pluralize(RequestCredentials, "credential in a request header, query, body or address", "credentials in request headers, queries, bodies or addresses"));
         return string.Join(", ", parts);
 
         static string Pluralize(int count, string noun, string? plural = null) =>

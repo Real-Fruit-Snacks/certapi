@@ -207,7 +207,13 @@ with `--workspace team-setup.json`.
 Secrets — captured tokens and cookies, a saved request's auth secret, **a saved proxy password**,
 any variable marked **secret**, history response bodies, credential response headers in history,
 and known-good snapshots — are **stripped by default**, since an exported workspace is a file people
-end up emailing to each other. The rest of the export is unaffected: a secret variable keeps its key
+end up emailing to each other. So are credentials typed straight into a request, in its tabs,
+history and collections: the value of a credential header (`Authorization`, `Cookie`, `X-Api-Key`,
+…), of a credential query parameter (`api_key=`, `access_token=`, …) in the address or the query
+rows, of a password or secret field in a JSON, form or multipart body, and a `user:password@` in a
+request, proxy or saved base address. The name stays and the value goes. A value that only refers
+to a variable (`Bearer {{token}}`, `api_key={{apiKey}}`) is kept, since the variable is where the
+secret lives. The rest of the export is unaffected: a secret variable keeps its key
 and its flag, just not its value, and a history entry keeps its method, URL, status and header
 names. Add `--include-secrets` to keep them instead:
 
