@@ -132,12 +132,16 @@ public static class MarkdownSecrets
             }
         }
         // A form body saved under no content type, or under the JSON default a new request starts
-        // with, is still a form body when it is one line of name=value pairs (a line break or
-        // space after the last pair does not make it something else).
+        // with, is still a form body when it is one line of name=value pairs: each pair has a name
+        // with no space in it ("username=bob smith" is still a pair), and a line break or space
+        // after the last pair does not make it something else.
         string whole = body.Trim();
-        bool looksLikePairs = whole.Length > 0 && whole[0] is not ('{' or '[' or '<')
-                              && !whole.Any(char.IsWhiteSpace) && whole.Contains('=');
-        bool untyped = string.IsNullOrEmpty(contentType) || contentType.Contains("json", StringComparison.OrdinalIgnoreCase);
+        bool looksLikePairs = whole.Length > 0 && whole[0] is not ('{' or '[' or '<' or '"' or '\'')
+                              && whole.IndexOfAny(new[] { '\r', '\n' }) < 0
+                              && whole.Contains('=')
+                              && whole.Split('&').All(p => !(p.IndexOf('=') is var eq && eq >= 0 ? p[..eq] : p).Any(char.IsWhiteSpace));
+        bool untyped = string.IsNullOrEmpty(contentType) || contentType == "(none)"
+                       || contentType.Contains("json", StringComparison.OrdinalIgnoreCase);
         if (form || (untyped && looksLikePairs))
         {
             var pairs = body.Split('&');
@@ -160,6 +164,16 @@ public static class MarkdownSecrets
             return changed ? string.Join("&", pairs) : body;
         }
         return body;
+    }
+
+    /// <summary>The content type a request body is sent with: an enabled Content-Type header row
+    /// wins over the content type field, and "(none)" means no content type.</summary>
+    public static string? BodyContentType(string? contentType, IEnumerable<HeaderRow>? headers)
+    {
+        var row = headers?.LastOrDefault(h => h.Enabled && h.Name.Trim().Equals("Content-Type", StringComparison.OrdinalIgnoreCase)
+                                               && !string.IsNullOrWhiteSpace(h.Value));
+        if (row is not null) return row.Value.Trim();
+        return contentType == "(none)" ? null : contentType;
     }
 
     /// <summary>JSON-looking text that does not parse, with the string value of every credential
@@ -193,7 +207,17 @@ public static class MarkdownSecrets
             if (j >= text.Length || text[j] != ':') continue;   // a value, not a key
             j++;
             while (j < text.Length && char.IsWhiteSpace(text[j])) j++;
-            if (j >= text.Length || text[j] != '"') continue;   // a number, object, variable, ...
+            if (j < text.Length && (char.IsDigit(text[j]) || text[j] == '-') && IsSecretField(key))
+            {
+                // A number (a PIN) is replaced, as the parsed path replaces it.
+                int numberEnd = j + 1;
+                while (numberEnd < text.Length && (char.IsDigit(text[numberEnd]) || text[numberEnd] is '.' or 'e' or 'E' or '+' or '-')) numberEnd++;
+                rebuilt.Append(text, i, j - i).Append("\"REDACTED\"");
+                i = numberEnd;
+                changed = true;
+                continue;
+            }
+            if (j >= text.Length || text[j] != '"') continue;   // an object, a variable, true, ...
             int valueEnd = StringLiteralEnd(text, j);
             if (valueEnd < 0) continue;
             string value = text[(j + 1)..valueEnd];

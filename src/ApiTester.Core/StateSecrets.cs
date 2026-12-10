@@ -417,7 +417,7 @@ public static class StateSecrets
             if (!string.IsNullOrEmpty(h.Transport.ProxyPassword))
             { h.Transport.ProxyPassword = null; proxyPasswords++; }
             requestCredentials += StripHeaders(h.Headers) + StripParams(h.Params);
-            requestCredentials += StripBody(h.Body, h.ContentType, v => h.Body = v) + StripParts(h.FormParts);
+            requestCredentials += StripBody(h.Body, MarkdownSecrets.BodyContentType(h.ContentType, h.Headers), v => h.Body = v) + StripParts(h.FormParts);
             requestCredentials += StripUrl(h.Url, v => h.Url = v) + StripUrl(h.BaseUrl, v => h.BaseUrl = v);
             requestCredentials += StripUrl(h.Transport.ProxyUrl, v => h.Transport.ProxyUrl = v);
             // History is a record of what happened: an entry that keeps its method, URL, status and
@@ -463,7 +463,7 @@ public static class StateSecrets
         static int StripRequest(RequestModel r)
         {
             int count = StripHeaders(r.Headers) + StripParams(r.QueryParams);
-            count += StripBody(r.Body, r.ContentType, v => r.Body = v) + StripParts(r.FormParts);
+            count += StripBody(r.Body, MarkdownSecrets.BodyContentType(r.ContentType, r.Headers), v => r.Body = v) + StripParts(r.FormParts);
             count += StripUrl(r.Path, v => r.Path = v) + StripUrl(r.BaseUrl, v => r.BaseUrl = v);
             count += StripUrl(r.Transport.ProxyUrl, v => r.Transport.ProxyUrl = v);
             return count;
