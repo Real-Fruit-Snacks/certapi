@@ -45,13 +45,22 @@ public static class SecretHeaders
 
     /// <summary>A header value safe to show in a log, a dry run or a diagnostics view. An
     /// Authorization value keeps its scheme ("Bearer eyJh…f3Qk"); any other credential header is
-    /// masked whole, because a space in it does not end a scheme: "sid=SECRET; theme=dark" is two
-    /// cookies, and the first one is the session. Other headers are returned as they are.</summary>
+    /// replaced whole by a fixed mask, because neither a space nor its ends say where the secret
+    /// is: "sid=SECRET; theme=dark" is two cookies, and "theme=dark; pin=4321" ends in one. Other
+    /// headers are returned as they are.</summary>
     public static string MaskValue(string name, string value)
     {
         if (name.Trim() is var n && (n.Equals("Authorization", StringComparison.OrdinalIgnoreCase)
                                      || n.Equals("Proxy-Authorization", StringComparison.OrdinalIgnoreCase)))
             return TokenService.MaskAuthorization(value);
-        return IsSecret(name) ? TokenService.Mask(value) : value;
+        return IsSecret(name) && value.Length > 0 ? FixedMask : value;
     }
+
+    private const string FixedMask = "••••••••";
+
+    /// <summary>A copy of <paramref name="headers"/> with each value passed through
+    /// <see cref="MaskValue"/>, for a view or a record that shows headers.</summary>
+    public static List<KeyValuePair<string, string>> MaskAll(IEnumerable<KeyValuePair<string, string>>? headers) =>
+        (headers ?? Array.Empty<KeyValuePair<string, string>>())
+            .Select(h => new KeyValuePair<string, string>(h.Key, MaskValue(h.Key, h.Value))).ToList();
 }
