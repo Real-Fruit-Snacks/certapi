@@ -401,11 +401,13 @@ public static class StateSecrets
         // A proxy password is a credential like any other, and it lives on the saved request's own
         // transport rather than beside the auth secret — which is exactly why it was missed here.
         int proxyPasswords = 0;
+        int requestCredentials = 0;
         foreach (var tab in state.Tabs)
         {
             if (!string.IsNullOrEmpty(tab.AuthSecret)) { tab.AuthSecret = null; authSecrets++; }
             if (!string.IsNullOrEmpty(tab.Transport.ProxyPassword))
             { tab.Transport.ProxyPassword = null; proxyPasswords++; }
+            requestCredentials += StripRequest(tab);
         }
 
         int bodies = 0, headers = 0;
@@ -414,6 +416,8 @@ public static class StateSecrets
             if (!string.IsNullOrEmpty(h.AuthSecret)) { h.AuthSecret = null; authSecrets++; }
             if (!string.IsNullOrEmpty(h.Transport.ProxyPassword))
             { h.Transport.ProxyPassword = null; proxyPasswords++; }
+            requestCredentials += StripHeaders(h.Headers);
+            requestCredentials += StripUrl(h.Url, v => h.Url = v) + StripUrl(h.BaseUrl, v => h.BaseUrl = v);
             // History is a record of what happened: an entry that keeps its method, URL, status and
             // headers but not its body is still a useful record, exactly as a tab that keeps
             // everything but its auth secret is still a useful tab. Every other field is untouched.
@@ -429,18 +433,57 @@ public static class StateSecrets
         }
 
         foreach (var root in state.Collections)
-            authSecrets += StripNode(root, ref bodies, ref proxyPasswords);
+            authSecrets += StripNode(root, ref bodies, ref proxyPasswords, ref requestCredentials);
 
         int variables = 0;
         foreach (var env in state.Environments)
             foreach (var v in env.Variables)
                 if (v.Secret && !string.IsNullOrEmpty(v.Value)) { v.Value = ""; variables++; }
 
-        return new SecretStripSummary(tokens, cookies, authSecrets, variables, bodies, proxyPasswords, headers);
+        return new SecretStripSummary(tokens, cookies, authSecrets, variables, bodies, proxyPasswords, headers)
+        {
+            RequestCredentials = requestCredentials
+        };
 
-        static int StripNode(CollectionNode node, ref int bodies, ref int proxyPasswords)
+        // A credential typed straight into a request rather than into its auth fields: a secret
+        // header (Authorization, Cookie, X-Api-Key), a secret query parameter (api_key=...), or one
+        // in the address or a request named after it. The name stays; the value goes. A value that
+        // only refers to a variable ("Bearer {{token}}") is kept: the variable is where the secret
+        // lives, and a secret variable is stripped above.
+        static int StripRequest(RequestModel r)
+        {
+            int count = StripHeaders(r.Headers);
+            foreach (var p in r.QueryParams)
+                if (MarkdownSecrets.IsSecretParameter(p.Key) && IsLiteral(p.Value)) { p.Value = ""; count++; }
+            count += StripUrl(r.Path, v => r.Path = v) + StripUrl(r.BaseUrl, v => r.BaseUrl = v);
+            return count;
+        }
+
+        static int StripHeaders(IEnumerable<HeaderRow> rows)
         {
             int count = 0;
+            foreach (var row in rows)
+                if (SecretHeaders.IsSecret(row.Name) && IsLiteral(row.Value)) { row.Value = ""; count++; }
+            return count;
+        }
+
+        static int StripUrl(string? url, Action<string> set)
+        {
+            if (string.IsNullOrEmpty(url)) return 0;
+            string redacted = MarkdownSecrets.RedactUrl(url);
+            if (redacted == url) return 0;
+            set(redacted);
+            return 1;
+        }
+
+        static bool IsLiteral(string value) =>
+            value.Length > 0 && !value.Contains("{{", StringComparison.Ordinal);
+
+        static int StripNode(CollectionNode node, ref int bodies, ref int proxyPasswords, ref int requestCredentials)
+        {
+            int count = 0;
+            if (node.Request is { } rq) requestCredentials += StripRequest(rq);
+            requestCredentials += StripUrl(node.Name, v => node.Name = v);
             if (node.Request is { } r && !string.IsNullOrEmpty(r.AuthSecret)) { r.AuthSecret = null; count++; }
             if (node.Request is { } pr && !string.IsNullOrEmpty(pr.Transport.ProxyPassword))
             { pr.Transport.ProxyPassword = null; proxyPasswords++; }
@@ -454,7 +497,7 @@ public static class StateSecrets
                 node.KnownGood = null;
                 bodies++;
             }
-            foreach (var child in node.Children) count += StripNode(child, ref bodies, ref proxyPasswords);
+            foreach (var child in node.Children) count += StripNode(child, ref bodies, ref proxyPasswords, ref requestCredentials);
             return count;
         }
     }
@@ -466,8 +509,12 @@ public sealed record SecretStripSummary(int Tokens, int Cookies, int AuthSecrets
                                        int ResponseBodies, int ProxyPasswords = 0, int ResponseHeaders = 0)
 {
     /// <summary>True when anything at all was stripped.</summary>
+    /// <summary>Secret header values, secret query values and credential-bearing addresses typed
+    /// into requests themselves.</summary>
+    public int RequestCredentials { get; init; }
+
     public bool Any => Tokens > 0 || Cookies > 0 || AuthSecrets > 0 || Variables > 0
-                    || ResponseBodies > 0 || ProxyPasswords > 0 || ResponseHeaders > 0;
+                    || ResponseBodies > 0 || ProxyPasswords > 0 || ResponseHeaders > 0 || RequestCredentials > 0;
 
     /// <summary>A human list of what went, e.g. "2 captured tokens, 1 saved auth secret".
     /// Empty string when nothing was stripped.</summary>
@@ -481,6 +528,7 @@ public sealed record SecretStripSummary(int Tokens, int Cookies, int AuthSecrets
         if (ResponseBodies > 0) parts.Add(Pluralize(ResponseBodies, "stored response body", "stored response bodies"));
         if (ProxyPasswords > 0) parts.Add(Pluralize(ProxyPasswords, "saved proxy password"));
         if (ResponseHeaders > 0) parts.Add(Pluralize(ResponseHeaders, "stored credential header"));
+        if (RequestCredentials > 0) parts.Add(Pluralize(RequestCredentials, "credential in a request header, query or address", "credentials in request headers, queries or addresses"));
         return string.Join(", ", parts);
 
         static string Pluralize(int count, string noun, string? plural = null) =>
