@@ -554,6 +554,123 @@ public class HardeningTests
         public string? Unprotect(string stored) => stored;
     }
 
+    // ---- Second pass: the cases the first fixes missed ----
+
+    [Theory]
+    [InlineData("Cookie", "sid=FIRST_COOKIE_111; theme=dark", "FIRST_COOKIE_111")]
+    [InlineData("X-Custom-Token", "TOKEN_PART_222 extra", "TOKEN_PART_222")]
+    [InlineData("Authorization", "Bearer BEARER_VALUE_333_LONG", "BEARER_VALUE_333_LONG")]
+    public void Header_masking_hides_every_part_of_a_credential_value(string name, string value, string secret)
+    {
+        string shown = SecretHeaders.MaskValue(name, value);
+        Assert.DoesNotContain(secret, shown);
+        Assert.Equal("text/plain", SecretHeaders.MaskValue("Accept", "text/plain"));
+        if (name == "Authorization") Assert.StartsWith("Bearer ", shown);
+    }
+
+    [Fact]
+    public async Task Debug_log_and_dry_run_mask_a_cookie_header_that_carries_several_cookies()
+    {
+        await using var srv = MockServer.Start(0, MockTlsMode.Http);
+        string dir = Path.Combine(Path.GetTempPath(), "certapi-hardening-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        string log = Path.Combine(dir, "run.log");
+        string ws = Path.Combine(dir, "ws.json");
+        new AppState().SaveTo(ws);
+        try
+        {
+            var so = new StringWriter();
+            var se = new StringWriter();
+            await Task.Run(() => ApiTester.Cli.CliApp.Run(new[]
+            {
+                "--debug", "--log-file", log, "send", $"{srv.BaseUrl}ok", "--workspace", ws,
+                "-H", "Cookie: sid=MULTI_COOKIE_444; theme=dark"
+            }, so, se));
+            Assert.DoesNotContain("MULTI_COOKIE_444", File.ReadAllText(log));
+
+            var dry = new StringWriter();
+            ApiTester.Cli.CliApp.Run(new[]
+            {
+                "send", $"{srv.BaseUrl}ok", "--workspace", ws, "--dry-run",
+                "-H", "Cookie: sid=DRY_COOKIE_555; theme=dark", "-H", "X-Api-Key: DRY_KEY_666"
+            }, dry, new StringWriter());
+            Assert.Contains("Cookie", dry.ToString());
+            Assert.DoesNotContain("DRY_COOKIE_555", dry.ToString());
+            Assert.DoesNotContain("DRY_KEY_666", dry.ToString());
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void Export_strip_covers_history_params_proxy_addresses_and_saved_base_urls_and_keeps_variables()
+    {
+        var state = new AppState
+        {
+            LastBaseUrl = "https://alice:LAST_PASS_111@api.internal",
+            SavedBaseUrls = { "https://bob:SAVED_PASS_222@api.internal", "https://plain.internal" }
+        };
+        var history = new HistoryEntry { Method = "GET", BaseUrl = "https://api.internal", Url = "/h" };
+        history.Params.Add(new ParamRow { Key = "access_token", Value = "HIST_PARAM_333" });
+        history.Transport.ProxyUrl = "http://carol:HIST_PROXY_444@proxy.internal:8080";
+        state.History.Add(history);
+        var tab = new RequestModel { Method = "GET", BaseUrl = "https://api.internal", Path = "/items?api_key={{my_key}}&page=1" };
+        tab.Transport.ProxyUrl = "http://dave:TAB_PROXY_555@proxy.internal:8080";
+        state.Tabs.Add(tab);
+        var saved = new RequestModel { Method = "GET", BaseUrl = "https://api.internal", Path = "/c" };
+        saved.Transport.ProxyUrl = "http://erin:NODE_PROXY_666@proxy.internal:8080";
+        state.Collections.Add(new CollectionNode
+        {
+            Name = "folder", DefaultBaseUrl = "https://frank:FOLDER_PASS_777@api.internal",
+            Children = { new CollectionNode { Name = "GET /c", Request = saved } }
+        });
+
+        StateSecrets.Strip(state);
+        string json = state.ToJson();
+
+        foreach (var secret in new[] { "LAST_PASS_111", "SAVED_PASS_222", "HIST_PARAM_333", "HIST_PROXY_444",
+                                       "TAB_PROXY_555", "NODE_PROXY_666", "FOLDER_PASS_777" })
+            Assert.DoesNotContain(secret, json);
+        Assert.Contains("proxy.internal:8080", json);
+        Assert.Contains("https://plain.internal", json);
+        Assert.Equal("/items?api_key={{my_key}}&page=1", state.Tabs[0].Path);   // a reference, not the secret
+    }
+
+    [Theory]
+    [InlineData("https://app.internal/#/callback?access_token=SPA_SECRET_111&state=1", "https://app.internal/#/callback?access_token=REDACTED&state=1")]
+    [InlineData("https://app.internal/#?access_token=SPA_SECRET_222&state=1", "https://app.internal/#?access_token=REDACTED&state=1")]
+    [InlineData("https://api.internal/items?api_key={{my_key}}&page=1", "https://api.internal/items?api_key={{my_key}}&page=1")]
+    public void Url_redaction_covers_hash_routes_and_keeps_variable_references(string url, string expected) =>
+        Assert.Equal(expected, MarkdownSecrets.RedactUrl(url));
+
+    [Fact]
+    public void Wal_index_reads_stay_fast_when_a_gap_holds_torn_bytes()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "certapi-hardening-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var wal = WorkspaceWal.ForWorkspace(Path.Combine(dir, "state.json"));
+            HistoryEntry Entry(int i) => new() { Timestamp = new DateTime(2026, 1, 1, 0, 0, i, DateTimeKind.Utc), Method = "GET", Url = $"https://api.example/{i}", StatusCode = 200 };
+            wal.Append(Entry(1), new PassThroughProtector());
+            // A torn write left 4 MiB of bytes that are not a frame; a later append comes after it.
+            using (var fs = new FileStream(wal.WalPath, FileMode.Append, FileAccess.Write))
+                fs.Write(new byte[4 * 1024 * 1024]);
+            wal.Append(Entry(2), new PassThroughProtector());
+
+            Assert.Equal(2, wal.ReadIndex().Count);
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            Assert.Equal(2, wal.ReadIndex().Count);
+            Assert.True(sw.ElapsedMilliseconds < 2000, $"ReadIndex took {sw.ElapsedMilliseconds} ms");
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
     // ---- Built assemblies do not carry the folder they were built in ----
 
     [Fact]
