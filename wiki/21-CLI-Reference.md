@@ -75,7 +75,7 @@ These work on **every** command, before or after its own options.
 
 | Option | Default | What it does |
 |---|---|---|
-| `--debug` | off | Verbose diagnostics on stderr: what was resolved, which certificate was chosen, which proxy, what was negotiated. The first thing to reach for when a command does something you did not expect. Each line carries the time since the process started — `debug: [+0.059s] GET https://…` — so a slow step shows as a gap: the first line's offset is the runtime's own start-up, and the workspace and certificate-store lines say how long reading each took |
+| `--debug` | off | Verbose diagnostics on stderr: what was resolved, which certificate was chosen, which proxy, what was negotiated. The first thing to reach for when a command does something you did not expect. Each line carries the time since the process started — `debug: [+0.059s] GET https://…` — so a slow step shows as a gap: the first line's offset is the runtime's own start-up, and the workspace and certificate-store lines say how long reading each took. Credential headers (`Authorization`, `Cookie`, API keys, ...) are masked, here and in `--log-file` |
 | `--log-file <path>` | none | Also append every diagnostic and all stderr output to this file; the screen still shows them. Each line has the clock time and the same `[+seconds]` offset |
 | `--config <file>` | discovered | Use this configuration file instead of the discovered one — see [Configuration](27-Configuration.md) |
 | `--profile <name>` | file's default | Use this named profile from the configuration file |
@@ -494,7 +494,7 @@ size and equality only.
 | `--select <path>` | none | Extract a JSON value by dotted path (e.g. `data.items[0].id`); exits 1 if the path is missing or the body is not JSON |
 | `--raw` | off | With `--select`, print JSON string values without surrounding quotes |
 | `--max-size <bytes>` | unlimited | Exit 1 if the response body exceeds this many bytes |
-| `--dry-run` | off | Resolve variables, profile defaults, certificate, headers, proxy decision, and URL and print the request without contacting the network |
+| `--dry-run` | off | Resolve variables, profile defaults, certificate, headers, proxy decision, and URL and print the request without contacting the network. Credential header values are masked and credential query values in the URL are redacted |
 | `--until <expr>` | none | Poll until the assertion expression passes (same syntax as `--assert`), reusing pooled connections |
 | `--interval <seconds>` | `2` | Delay in seconds between `--until` or `--watch` attempts |
 | `--max-wait <seconds>` | `60` | Maximum total wait time for `--until` before failing with exit 1 |
@@ -785,7 +785,7 @@ Accepts the [certificate](#certificate-options), [transport](#transport-options)
 |---|---|---|
 | `--concurrency <n>` | `8` | Parallel probes, 1–50 |
 | `--delay <ms>` | `0` | Pause between probes. Be polite to somebody else's server — and to any rate limiter between you and it |
-| `--raw-engine` | off | Use the zero-allocation pooled raw `Socket`/`SslStream` HTTP/1.1 probe engine (highest scan speed; drains response bodies without buffering and skips response-body auto-token capture; cannot be combined with `--har`; falls back automatically when proxies, HTTP/2/3, or custom CA/revocation options are active) |
+| `--raw-engine` | off | Use the zero-allocation pooled raw `Socket`/`SslStream` HTTP/1.1 probe engine (highest scan speed; drains plain response bodies without buffering, keeps at most 32 MiB of a compressed one and decodes at most 256 MiB; skips response-body auto-token capture; cannot be combined with `--har`; falls back automatically when proxies, HTTP/2/3, or custom CA/revocation options are active) |
 | `--match <codes>` | none | Show **only** these status codes |
 | `--hide <codes>` | none | Hide these status codes, overriding the default view |
 | `--all` | off | Show every probe, including 404s and connection errors |
@@ -1275,7 +1275,7 @@ profile's as a pair, and sites typed on the command line replace the profile's l
 | `--tls` | off | Serve HTTPS on 127.0.0.1 with a generated gateway certificate. Needed when the page calling it is itself HTTPS, since a secure page cannot call a plain-HTTP origin |
 | `--tls-trust` | off | Also install that certificate into `CurrentUser\Root`, so the browser accepts it without a warning. Only with `--tls` |
 | `--tls-untrust` | — | Remove the current gateway certificate and every earlier one this tool generated from `CurrentUser\Root`, and exit. The HTTP.sys port binding is left in place |
-| `--h2-listener` | off | Serve via the native HTTP/2 + HTTP/1.1 + gRPC trailer-preserving listener (ALPN `h2` with `--tls`, or prior-knowledge `h2c` without `--tls`) instead of `HttpListener`, with no `netsh` URL reservation required |
+| `--h2-listener` | off | Serve via the native HTTP/2 + HTTP/1.1 + gRPC trailer-preserving listener (ALPN `h2` with `--tls`, or prior-knowledge `h2c` without `--tls`) instead of `HttpListener`, with no `netsh` URL reservation required. Cross-site browser requests are refused as on the default listener |
 
 ### Record and replay
 

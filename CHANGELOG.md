@@ -6,6 +6,9 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- The help for `fuzz --raw-engine`, `send --dry-run` and `serve --h2-listener` describes the 2.1.2 limits and masking, and the wiki covers them along with UTF-16 HAR files and deeply nested XML.
+
 ## [2.1.2] - 2026-12-10
 
 ### Security

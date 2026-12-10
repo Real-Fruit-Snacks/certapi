@@ -179,7 +179,8 @@ public static class SendCommand
           --timing                Where the time went: DNS, connect, TLS, wait for the server,
                                   first byte, download, total (stderr; in the envelope with --json)
           --dry-run               Resolve variables, profile, cert, headers, and URL and print the
-                                  request without sending it
+                                  request without sending it (credential headers masked,
+                                  credential query values redacted)
           --until <expr>          Poll until this assertion passes (same syntax as --assert)
           --interval <seconds>    Delay between --until or --watch attempts (default 2)
           --max-wait <seconds>    Max total wait time for --until before failing (default 60)
