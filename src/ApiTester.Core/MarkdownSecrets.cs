@@ -55,13 +55,13 @@ public static class MarkdownSecrets
         if (hash >= 0)
         {
             // A single-page app routes in the fragment and carries its query there too
-            // (#/callback?access_token=...), so the pairs start after that '?'.
+            // (#/callback?access_token=...), and a token's pairs can come before a '?' that is
+            // only part of a later value (#access_token=...&next=/home?tab=1): both sides get the rule.
             int fragmentQuery = fragment.IndexOf('?');
-            rebuilt.Append('#');
+            string head = fragmentQuery >= 0 ? fragment[..fragmentQuery] : fragment;
+            rebuilt.Append('#').Append(head.Contains('=') ? RedactPairs(head) : head);
             if (fragmentQuery >= 0)
-                rebuilt.Append(fragment, 0, fragmentQuery + 1).Append(RedactPairs(fragment[(fragmentQuery + 1)..]));
-            else
-                rebuilt.Append(fragment.Contains('=') ? RedactPairs(fragment) : fragment);
+                rebuilt.Append('?').Append(RedactPairs(fragment[(fragmentQuery + 1)..]));
         }
         return rebuilt.ToString();
     }
@@ -105,8 +105,9 @@ public static class MarkdownSecrets
 
     /// <summary>A request body safe to write into a note or a spec: in a JSON body or a form
     /// (application/x-www-form-urlencoded) body, every credential field's value is replaced. A
-    /// value that is only a <c>{{variable}}</c> is a reference, not a secret, and stays. Any other
-    /// body — or one that does not parse — is returned unchanged.</summary>
+    /// value that is only a <c>{{variable}}</c> is a reference, not a secret, and stays. JSON-looking
+    /// text that does not parse has its credential string values replaced in place. Any other body
+    /// is returned unchanged.</summary>
     public static string RedactBody(string body, string? contentType, bool includeSecrets = false)
     {
         if (includeSecrets || string.IsNullOrWhiteSpace(body)) return body;
@@ -121,7 +122,14 @@ public static class MarkdownSecrets
                     return node.ToJsonString(RedactedJsonOptions);
                 return body;
             }
-            catch (System.Text.Json.JsonException) { return body; }
+            // Not valid JSON as written: an unquoted {{variable}}, a comment, a trailing comma, or
+            // a repeated key (which JsonNode reports as an ArgumentException when it is first read).
+            // The text is scanned instead, so the body is neither kept with its password nor the
+            // reason an export fails.
+            catch (Exception ex) when (ex is System.Text.Json.JsonException or ArgumentException or InvalidOperationException)
+            {
+                return RedactJsonText(body);
+            }
         }
         if (form || (contentType is null && !trimmed.Contains(' ') && trimmed.Contains('=')))
         {
@@ -142,6 +150,51 @@ public static class MarkdownSecrets
             return changed ? string.Join("&", pairs) : body;
         }
         return body;
+    }
+
+    /// <summary>JSON-looking text that does not parse, with the string value of every credential
+    /// field replaced: each <c>"name": "value"</c> pair is found by reading string literals (with
+    /// their escapes) and the character after them, so the rest of the text is kept exactly.</summary>
+    internal static string RedactJsonText(string text)
+    {
+        var rebuilt = new StringBuilder(text.Length);
+        int i = 0;
+        bool changed = false;
+        while (i < text.Length)
+        {
+            if (text[i] != '"') { rebuilt.Append(text[i++]); continue; }
+            int keyEnd = StringLiteralEnd(text, i);
+            if (keyEnd < 0) { rebuilt.Append(text, i, text.Length - i); break; }
+            rebuilt.Append(text, i, keyEnd - i + 1);
+            string key = text[(i + 1)..keyEnd];
+            i = keyEnd + 1;
+
+            int j = i;
+            while (j < text.Length && char.IsWhiteSpace(text[j])) j++;
+            if (j >= text.Length || text[j] != ':') continue;   // a value, not a key
+            j++;
+            while (j < text.Length && char.IsWhiteSpace(text[j])) j++;
+            if (j >= text.Length || text[j] != '"') continue;   // a number, object, variable, ...
+            int valueEnd = StringLiteralEnd(text, j);
+            if (valueEnd < 0) continue;
+            string value = text[(j + 1)..valueEnd];
+            if (!IsSecretField(key) || IsVariableReference(value)) continue;
+
+            rebuilt.Append(text, i, j - i).Append("\"REDACTED\"");
+            i = valueEnd + 1;
+            changed = true;
+        }
+        return changed ? rebuilt.ToString() : text;
+
+        static int StringLiteralEnd(string s, int open)
+        {
+            for (int k = open + 1; k < s.Length; k++)
+            {
+                if (s[k] == '\\') { k++; continue; }
+                if (s[k] == '"') return k;
+            }
+            return -1;
+        }
     }
 
     private static bool IsVariableReference(string value)
