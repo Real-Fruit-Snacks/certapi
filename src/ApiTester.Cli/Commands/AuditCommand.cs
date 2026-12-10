@@ -32,6 +32,7 @@ public static class AuditCommand
           --no-legacy-tls-probe    Skip active TLS 1.0/1.1 downgrade probe
           --probe-pq               Actively probe TLS 1.3 Post-Quantum X25519MLKEM768 (0x11ec) support
           --sarif <file>           Write SARIF 2.1.0 report to this file
+          --html-report <file>     Write a self-contained offline Cyclorama Dawn HTML5 security report
           --fail-on <severity>     Exit non-zero if any finding is at or above: info, low, medium, high, critical
           --json                   Print machine-readable JSON report to stdout
 
@@ -60,6 +61,7 @@ public static class AuditCommand
         bool skipLegacyProbe = args.Flag("--no-legacy-tls-probe");
         bool probePq = args.Flag("--probe-pq");
         string? sarifPath = args.Value("--sarif");
+        string? htmlReport = args.Value("--html-report");
         string? failOnRaw = args.Value("--fail-on");
         bool json = args.Flag("--json");
 
@@ -148,6 +150,8 @@ public static class AuditCommand
             File.WriteAllText(sarifPath, SarifWriter.Write(report, version));
             stderr.WriteLine($"SARIF 2.1.0 report written to {sarifPath}");
         }
+        if (!string.IsNullOrWhiteSpace(htmlReport))
+            HtmlReportOutput.Write(htmlReport, HtmlReportBuilder.RenderAudit(report, DateTimeOffset.UtcNow, CliApp.ProductVersion), stderr);
 
         if (json)
         {

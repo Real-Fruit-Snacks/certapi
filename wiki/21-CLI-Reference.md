@@ -743,6 +743,7 @@ so it refuses `--har`, `--junit`, `--md`, `--md-vault`, `--cookies`, `--cookie-j
 | `--md <file>` | none | Write the run as a markdown note: a pass/fail table with per-request timings, each failed assertion **and what arrived instead**, and `total`/`passed`/`failed` in frontmatter so a vault can chart a suite's health over time. A chain's report is numbered in step order, shows skipped steps, and links each step back to its request note from [`export markdown`](#export). Captured variables are listed **by name only** — a captured value is usually the credential the next step authenticates with |
 | `--md-vault <folder>` | none | File that report as `certapi/runs/<name>-<timestamp>.md` instead: a new note per run, so the history a trend needs is never overwritten. A second run in the same second gets `-2`, `-3`, … |
 | `--md-include-secrets` | off | Keep credential-looking query values in the report |
+| `--html-report <file>` | none | Write a self-contained offline Cyclorama Dawn HTML5 report with pass/fail cards, searchable rows, and redacted URLs and assertions |
 
 A report that cannot be written warns without changing the exit code: a build must not turn green
 or red because of a folder permission.
@@ -863,6 +864,7 @@ cannot be benched.
 |---|---|---|
 | `--json` | off | A JSON envelope instead of the summary table |
 | `--histogram` | off | Print an ASCII latency distribution histogram below the summary |
+| `--html-report <file>` | none | Write a self-contained offline Cyclorama Dawn HTML5 latency and throughput report with an embedded SVG percentile chart |
 | `--csv <file>` | none | Export every measured request sample (`index,elapsed_ms,status,error,ok`) to a CSV file |
 
 The report gives requests sent / succeeded / failed, elapsed, requests per second, the min / p50 /
@@ -1817,6 +1819,7 @@ Accepts the [certificate](#certificate-options) and
 | `--check-revocation` | off | Run an online OCSP/CRL revocation check on the server certificate during the TLS stage |
 | `--ja4` | off | Include JA3, JA4, and JA4S TLS fingerprints, Post-Quantum `X25519MLKEM768` probe, and middlebox inspection heuristics in the `tls` stage |
 | `--http3` | off | Diagnose over QUIC / HTTP/3 (UDP, ALPN `h3`) using `msquic` instead of TCP TLS (cannot be combined with `--proxy`) |
+| `--html-report <file>` | none | Write a self-contained offline Cyclorama Dawn HTML5 diagnostic report with the live concentric SVG seal and secret redaction |
 
 **What it reports that an ordinary request cannot:**
 
@@ -2087,6 +2090,7 @@ Audits an API endpoint for TLS/mTLS enforcement, legacy TLS 1.0/1.1 acceptance, 
 | `--no-legacy-tls-probe` | off | Skip active TLS 1.0/1.1 downgrade probe |
 | `--probe-pq` | off | Actively probe TLS 1.3 Post-Quantum `X25519MLKEM768` (`0x11ec`) key-exchange support |
 | `--sarif <file>` | none | Write SARIF 2.1.0 report for GitHub Code Scanning / Azure DevOps |
+| `--html-report <file>` | none | Write a self-contained offline Cyclorama Dawn HTML5 security audit report with grade, severity counts, and filterable findings |
 | `--fail-on <severity>` | none | Exit non-zero if any finding is at or above `info`, `low`, `medium`, `high`, or `critical` |
 | `--json` | off | Print machine-readable JSON report |
 

@@ -58,6 +58,8 @@ public static class DoctorCommand
                                   probe, and middlebox inspection heuristics in the tls stage
           --http3                 Diagnose over QUIC / HTTP/3 (UDP, ALPN h3) using msquic instead
                                   of TCP TLS (cannot be combined with a proxy)
+          --html-report <file>    Write a self-contained offline Cyclorama Dawn HTML5 diagnostic
+                                  report (with live concentric SVG seal and secret redaction)
 
         """ + "\n" + TransportFlags.StreamHelp + "\n" + """
 
@@ -88,6 +90,7 @@ public static class DoctorCommand
         bool checkRevocation = args.Flag("--check-revocation");
         bool ja4 = args.Flag("--ja4");
         bool http3 = args.Flag("--http3");
+        string? htmlReport = args.Value("--html-report");
         string? corsOrigin = args.Value("--origin");
         if (corsOrigin is not null) corsOrigin = CorsCommand.NormalizeOrigin(corsOrigin);
         if (mdFile is not null && mdVault is not null)
@@ -140,6 +143,8 @@ public static class DoctorCommand
 
         if (mdFile is not null || mdVault is not null)
             WriteNote(report, mdFile, mdVault, mdOpen, includeSecrets, stderr, services);
+        if (!string.IsNullOrWhiteSpace(htmlReport))
+            HtmlReportOutput.Write(htmlReport, HtmlReportBuilder.RenderDoctor(report, DateTimeOffset.UtcNow, CliApp.ProductVersion), stderr);
 
         return report.Ok ? ExitCodes.Ok : ExitCodes.Failure;
     }
