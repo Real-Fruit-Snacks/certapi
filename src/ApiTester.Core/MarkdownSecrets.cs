@@ -52,7 +52,17 @@ public static class MarkdownSecrets
         var rebuilt = new StringBuilder();
         if (mark < 0) rebuilt.Append(beforeFragment);
         else rebuilt.Append(beforeFragment, 0, mark + 1).Append(RedactPairs(beforeFragment[(mark + 1)..]));
-        if (hash >= 0) rebuilt.Append('#').Append(fragment.Contains('=') ? RedactPairs(fragment) : fragment);
+        if (hash >= 0)
+        {
+            // A single-page app routes in the fragment and carries its query there too
+            // (#/callback?access_token=...), so the pairs start after that '?'.
+            int fragmentQuery = fragment.IndexOf('?');
+            rebuilt.Append('#');
+            if (fragmentQuery >= 0)
+                rebuilt.Append(fragment, 0, fragmentQuery + 1).Append(RedactPairs(fragment[(fragmentQuery + 1)..]));
+            else
+                rebuilt.Append(fragment.Contains('=') ? RedactPairs(fragment) : fragment);
+        }
         return rebuilt.ToString();
     }
 
@@ -69,8 +79,10 @@ public static class MarkdownSecrets
             if (equals <= 0) { rebuilt.Append(pair); continue; }
 
             string name = pair[..equals];
+            string value = pair[(equals + 1)..];
+            // api_key={{my_key}} names a variable, not the secret, exactly as in a body.
             rebuilt.Append(name).Append('=')
-                   .Append(IsSecretParameter(name) ? "REDACTED" : pair[(equals + 1)..]);
+                   .Append(IsSecretParameter(name) && !IsVariableReference(value) ? "REDACTED" : value);
         }
         return rebuilt.ToString();
     }
