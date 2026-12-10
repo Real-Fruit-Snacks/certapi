@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.1.3] - 2026-12-10
+
 ### Fixed
 - `run`, `fuzz --save-collection`, `token --save`, `trust add`, `trust remove` and `import` apply their change to the workspace as it is when they save, read and written under the workspace lock, as `send --capture` does since 2.1.2. Before, a command that ran for a while saved the copy it loaded at the start and undid any pin, token or edit another certapi process saved meanwhile.
 - The test suite no longer leaves a test CA in the user's Intermediate Certification Authorities store on every run. Windows copies the intermediates a TLS server sends into that store; hundreds of them made certificate chain building fail.
@@ -3830,7 +3832,8 @@ Initial release.
 - Save any response (including binary) to a file.
 - Self-contained single-file executable — no installer, no admin rights, no runtime dependency.
 
-[Unreleased]: https://github.com/Real-Fruit-Snacks/certapi/compare/v2.1.2...HEAD
+[Unreleased]: https://github.com/Real-Fruit-Snacks/certapi/compare/v2.1.3...HEAD
+[2.1.3]: https://github.com/Real-Fruit-Snacks/certapi/compare/v2.1.2...v2.1.3
 [2.1.2]: https://github.com/Real-Fruit-Snacks/certapi/compare/v2.1.1...v2.1.2
 [2.1.1]: https://github.com/Real-Fruit-Snacks/certapi/compare/v2.1.0...v2.1.1
 [2.1.0]: https://github.com/Real-Fruit-Snacks/certapi/compare/v2.0.0...v2.1.0
