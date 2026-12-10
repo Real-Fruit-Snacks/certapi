@@ -801,7 +801,7 @@ public static class SendCommand
         };
         services.Log.Debug($"{request.Method} {MarkdownSecrets.RedactUrl(request.Url)}");
         foreach (var h in headerPairs)
-            services.Log.Debug("header: " + (h.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase)
+            services.Log.Debug("header: " + (SecretHeaders.IsSecret(h.Key)
                 ? $"{h.Key}: {TokenService.MaskAuthorization(h.Value)}" : $"{h.Key}: {h.Value}"));
         services.Log.Debug(cert is null ? "certificate: none" : $"certificate: {cert.Subject} ({cert.Thumbprint})");
         services.Log.Debug($"timeout: {timeout} s · insecure: {insecure} · store: {store}");
