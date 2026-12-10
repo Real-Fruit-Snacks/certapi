@@ -685,8 +685,24 @@ public class HardeningTests
         state.History.Add(new HistoryEntry { Method = "POST", BaseUrl = "https://api.internal", Url = "/login", ContentType = "application/json",
                                              Body = "{\"password\":\"HIST_BODY_444\"}" });
 
+        var formUnderJsonDefault = new RequestModel { Method = "POST", BaseUrl = "https://api.internal", Path = "/d",
+                                                      Body = "grant_type=client_credentials&client_secret=DEFAULT_CT_555&scope=" };
+        var flags = new RequestModel { Method = "POST", BaseUrl = "https://api.internal", Path = "/e", ContentType = "application/json",
+                                       Body = "{\"password\":\"A_666\",\"password\":\"B_777\",\"require_password\":true}" };
+        var parsedFlags = new RequestModel { Method = "POST", BaseUrl = "https://api.internal", Path = "/f", ContentType = "application/json",
+                                             Body = "{\"password\":\"C_888\",\"require_password\":true}" };
+        state.Tabs.Add(formUnderJsonDefault);
+        state.Tabs.Add(flags);
+        state.Tabs.Add(parsedFlags);
+
         StateSecrets.Strip(state);   // a repeated key used to throw here and fail the export
         string json = state.ToJson();
+
+        foreach (var secret in new[] { "DEFAULT_CT_555", "A_666", "B_777", "C_888" })
+            Assert.DoesNotContain(secret, json);
+        Assert.Equal("grant_type=client_credentials&client_secret=REDACTED&scope=", state.Tabs[3].Body);
+        Assert.Contains("\"require_password\":true", state.Tabs[4].Body);
+        Assert.Contains("\"require_password\": true", state.Tabs[5].Body);   // re-indented, still a flag
 
         foreach (var secret in new[] { "DUP_PASS_111", "UNQ_PASS_222", "TAB_PART_333", "HIST_BODY_444" })
             Assert.DoesNotContain(secret, json);
@@ -707,6 +723,10 @@ public class HardeningTests
     [InlineData("{{}}SECRETXYZ", false)]
     [InlineData("sid=LITERAL; theme={{theme}}", false)]
     [InlineData("Bearer SECRET {{x}}", false)]
+    [InlineData("sid={{sid}}", true)]
+    [InlineData("AWS4-HMAC-SHA256 {{sig}}", true)]
+    [InlineData("foo{{a}}bar", false)]
+    [InlineData("{{t}} MYSECRET", false)]
     public void Export_strip_keeps_a_value_only_when_it_is_made_of_variable_references(string value, bool kept)
     {
         var state = new AppState();
@@ -748,6 +768,11 @@ public class HardeningTests
             }, dry, new StringWriter());
             Assert.Contains("\"dryRun\"", dry.ToString());
             Assert.DoesNotContain("JSON_COOKIE_333", dry.ToString());
+
+            var dryUrl = new StringWriter();
+            ApiTester.Cli.CliApp.Run(new[] { "send", "http://127.0.0.1:9/ok?api_key=DRY_URL_444", "--workspace", ws, "--dry-run" },
+                                     dryUrl, new StringWriter());
+            Assert.Contains("api_key=REDACTED", dryUrl.ToString());
         }
         finally
         {
