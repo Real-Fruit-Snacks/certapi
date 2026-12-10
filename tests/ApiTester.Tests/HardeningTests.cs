@@ -861,6 +861,30 @@ public class HardeningTests
     public void Body_redaction_reads_a_form_with_a_trailing_line_break_and_leaves_an_address_alone(string body, string? contentType, string expected) =>
         Assert.Equal(expected, MarkdownSecrets.RedactBody(body, contentType));
 
+    [Theory]
+    [InlineData("username=bob smith&password=SPACE_PASS", "application/json", "username=bob smith&password=REDACTED")]
+    [InlineData("grant_type=x&flag&client_secret=FLAG_SECRET", "", "grant_type=x&flag&client_secret=REDACTED")]
+    [InlineData("password=X_FORM_NONE", "(none)", "password=REDACTED")]
+    [InlineData("\"password=abc\"", "application/json", "\"password=abc\"")]
+    [InlineData("{\"a\":1,\"a\":2,\"password\":11112222}", "application/json", "{\"a\":1,\"a\":2,\"password\":\"REDACTED\"}")]
+    [InlineData("this is a=b sentence", null, "this is a=b sentence")]
+    public void Body_redaction_reads_forms_with_spaces_none_type_and_numbers_in_unparseable_json(string body, string? contentType, string expected) =>
+        Assert.Equal(expected, MarkdownSecrets.RedactBody(body, contentType));
+
+    [Fact]
+    public void Export_strip_reads_a_form_body_typed_by_a_header_row()
+    {
+        var state = new AppState();
+        var tab = new RequestModel { Method = "POST", BaseUrl = "https://api.internal", Path = "/login", ContentType = "(none)",
+                                     Body = "username=bob&password=HEADER_ROW_PASS" };
+        tab.Headers.Add(new HeaderRow { Name = "Content-Type", Value = "application/x-www-form-urlencoded" });
+        state.Tabs.Add(tab);
+
+        StateSecrets.Strip(state);
+
+        Assert.Equal("username=bob&password=REDACTED", state.Tabs[0].Body);
+    }
+
     [Fact]
     public void Header_masking_accepts_null_names_and_values()
     {
