@@ -179,7 +179,8 @@ public static class CertHealthRadar
 
         var probe = await TlsProbe.ProbeAsync(
             uri.Host.Trim('[', ']'), port, StartTls.None, transport.Sni ?? uri.Host.Trim('[', ']'),
-            clientCertificate, ["http/1.1"], probeTransport, timeout, ct).ConfigureAwait(false);
+            clientCertificate, ["http/1.1"], probeTransport, timeout, ct,
+            trustPredicate: trustPredicates?.For(uri.Host)).ConfigureAwait(false);
 
         if (!probe.Connected || probe.Error is not null)
         {
@@ -199,29 +200,8 @@ public static class CertHealthRadar
             : new DateTimeOffset(leaf.NotAfter.ToUniversalTime(), TimeSpan.Zero);
         double daysLeft = (notAfterUtc - now).TotalDays;
 
-        bool trusted = probe.ServerTrusted || transport.IgnoreServerCertificateErrors;
-        bool revoked = false;
-        if (!trusted && trustPredicates is not null && probe.ChainPems is { Count: > 0 })
-        {
-            try
-            {
-                using var leafCert = X509Certificate2.CreateFromPem(probe.ChainPems[0]);
-                if (trustPredicates.For(uri.Host)(leafCert))
-                    trusted = true;
-            }
-            catch { /* fall back to probe trust verdict */ }
-        }
-        if (checkRevocation && probe.ChainPems is { Count: > 0 })
-        {
-            try
-            {
-                using var leafCert = X509Certificate2.CreateFromPem(probe.ChainPems[0]);
-                var insp = CertificateInspector.Inspect(leafCert, checkRevocation: true);
-                if (insp.ChainStatus.Any(e => e.Contains("Revoked", StringComparison.OrdinalIgnoreCase)))
-                    revoked = true;
-            }
-            catch { /* best effort revocation check */ }
-        }
+        bool revoked = probe.ServerRevoked;
+        bool trusted = !revoked && (probe.ServerTrusted || transport.IgnoreServerCertificateErrors);
 
         string status = EvaluateStatus(daysLeft, trusted, revoked, warnDays, failDays);
         var parts = new List<string>();
@@ -278,13 +258,14 @@ public static class CertHealthRadar
         {
             string src = EscapePromLabel(item.Source);
             string name = EscapePromLabel(item.Name);
+            string thumb = EscapePromLabel(item.Thumbprint ?? "");
             string status = EscapePromLabel(item.Status);
             if (item.DaysRemaining is { } d)
             {
                 sb.AppendLine(string.Create(CultureInfo.InvariantCulture,
-                    $"certapi_cert_expiry_days{{source=\"{src}\",name=\"{name}\"}} {d:0.0}"));
+                    $"certapi_cert_expiry_days{{source=\"{src}\",name=\"{name}\",thumbprint=\"{thumb}\"}} {d:0.0}"));
             }
-            sb.AppendLine($"certapi_cert_health_ok{{source=\"{src}\",name=\"{name}\",status=\"{status}\"}} {(item.Status == "ok" ? 1 : 0)}");
+            sb.AppendLine($"certapi_cert_health_ok{{source=\"{src}\",name=\"{name}\",thumbprint=\"{thumb}\",status=\"{status}\"}} {(item.Status == "ok" ? 1 : 0)}");
         }
         return sb.ToString();
     }
@@ -327,5 +308,6 @@ public static class CertHealthRadar
     private static string EscapePromLabel(string value) =>
         value.Replace("\\", "\\\\", StringComparison.Ordinal)
              .Replace("\"", "\\\"", StringComparison.Ordinal)
+             .Replace("\r", "", StringComparison.Ordinal)
              .Replace("\n", "\\n", StringComparison.Ordinal);
 }

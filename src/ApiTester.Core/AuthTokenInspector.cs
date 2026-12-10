@@ -132,11 +132,11 @@ public static class AuthTokenInspector
     /// or OIDC discovery JSON).</summary>
     public static AuthInspectResult InspectText(string input, string type = "auto")
     {
-        if (string.IsNullOrWhiteSpace(input))
+        string trimmed = (input ?? "").TrimStart('\uFEFF').Trim();
+        if (trimmed.Length == 0)
             throw new FormatException("Input is empty.");
 
-        string normalizedType = string.IsNullOrWhiteSpace(type) ? "auto" : type.Trim().ToLowerInvariant();
-        string trimmed = input.Trim();
+        string normalizedType = NormalizeType(type);
 
         return normalizedType switch
         {
@@ -154,6 +154,16 @@ public static class AuthTokenInspector
         };
     }
 
+    private static string NormalizeType(string? type)
+    {
+        string normalized = string.IsNullOrWhiteSpace(type) ? "auto" : type.Trim().ToLowerInvariant();
+        return normalized switch
+        {
+            "auto" or "jwt" or "saml" or "oidc" or "ntlm" or "spnego" or "x509" or "crl" or "ocsp" or "asn1" => normalized,
+            _ => throw new FormatException($"Unknown --type '{type}'. Expected auto, jwt, saml, asn1, x509, crl, ocsp, spnego, ntlm, or oidc.")
+        };
+    }
+
     /// <summary>Inspects raw binary bytes (DER/BER X.509, CRL, OCSP, PKCS#7, SPNEGO, NTLM, or
     /// UTF-8 text tokens/PEM/XML/JSON).</summary>
     public static AuthInspectResult InspectBytes(byte[] raw, string type = "auto")
@@ -161,31 +171,71 @@ public static class AuthTokenInspector
         if (raw is null || raw.Length == 0)
             throw new FormatException("Input is empty.");
 
-        string normalizedType = string.IsNullOrWhiteSpace(type) ? "auto" : type.Trim().ToLowerInvariant();
+        string normalizedType = NormalizeType(type);
 
-        // Check binary formats directly first when explicit binary type or binary magic bytes.
-        if (normalizedType == "x509" && !LooksLikeText(raw)) return InspectX509(raw);
-        if (normalizedType == "crl" && !LooksLikeText(raw)) return InspectCrl(raw);
-        if (normalizedType == "ocsp" && !LooksLikeText(raw)) return InspectOcsp(raw);
-        if (normalizedType == "asn1" && !LooksLikeText(raw)) return InspectAsn1(raw, null);
-        if (normalizedType == "ntlm" && StartsWithNtlm(raw)) return InspectNtlm(raw);
-        if (normalizedType == "spnego" && !LooksLikeText(raw)) return InspectSpnego(raw);
+        // Text-only formats always decode through InspectText so explicit --type is honored.
+        if (normalizedType is "jwt" or "saml" or "oidc")
+            return InspectText(Encoding.UTF8.GetString(raw), normalizedType);
 
+        // Explicit binary-capable formats: handle raw binary directly when non-text or NTLM magic,
+        // and fall back to raw DER/BER if a small printable-ASCII binary blob fails PEM/Base64 decode.
+        if (normalizedType != "auto")
+        {
+            if (normalizedType == "ntlm" && StartsWithNtlm(raw))
+                return InspectNtlm(raw);
+            if (!LooksLikeText(raw))
+                return InspectRawBinaryAs(raw, normalizedType);
+
+            string asText = Encoding.UTF8.GetString(raw).TrimStart('\uFEFF').Trim();
+            if (asText.Contains("-----BEGIN ", StringComparison.Ordinal) ||
+                asText.StartsWith("Negotiate ", StringComparison.OrdinalIgnoreCase) ||
+                asText.StartsWith("NTLM ", StringComparison.OrdinalIgnoreCase))
+                return InspectText(asText, normalizedType);
+
+            try { return InspectText(asText, normalizedType); }
+            catch (FormatException)
+            {
+                return InspectRawBinaryAs(raw, normalizedType);
+            }
+        }
+
+        // Auto detection on raw bytes
         if (StartsWithNtlm(raw))
             return InspectNtlm(raw);
 
         if (!LooksLikeText(raw))
         {
-            if (normalizedType is "auto" or "spnego" && LooksLikeSpnegoBytes(raw))
+            if (LooksLikeSpnegoBytes(raw))
                 return InspectSpnego(raw);
-            if (normalizedType == "auto" && TryInspectX509(raw, out var x509Res))
+            if (TryInspectX509(raw, out var x509Res))
                 return x509Res!;
             return InspectAsn1(raw, null);
         }
 
         string text = Encoding.UTF8.GetString(raw).TrimStart('\uFEFF');
-        return InspectText(text, normalizedType);
+        try
+        {
+            return InspectText(text, "auto");
+        }
+        catch (FormatException)
+        {
+            // Fallback for compact printable-ASCII DER/BER structures.
+            if (WalkAsn1(raw, out _).Count > 0)
+                return InspectAsn1(raw, null);
+            throw;
+        }
     }
+
+    private static AuthInspectResult InspectRawBinaryAs(byte[] raw, string normalizedType) => normalizedType switch
+    {
+        "x509" => InspectX509(raw),
+        "crl" => InspectCrl(raw),
+        "ocsp" => InspectOcsp(raw),
+        "asn1" => InspectAsn1(raw, null),
+        "spnego" => InspectSpnego(raw),
+        "ntlm" => InspectNtlm(raw),
+        _ => throw new FormatException($"Unsupported binary inspection type '{normalizedType}'.")
+    };
 
     private static AuthInspectResult DetectAndInspectText(string trimmed)
     {
@@ -319,8 +369,13 @@ public static class AuthTokenInspector
             string unescaped = candidate.Contains('%', StringComparison.Ordinal)
                 ? Uri.UnescapeDataString(candidate)
                 : candidate;
-            // Query-string form encoding may turn '+' into space
-            unescaped = unescaped.Replace(' ', '+');
+            // Strip line breaks/tabs first; query-string form encoding may turn '+' into space.
+            unescaped = unescaped.Replace("\r", "", StringComparison.Ordinal)
+                                 .Replace("\n", "", StringComparison.Ordinal)
+                                 .Replace("\t", "", StringComparison.Ordinal);
+            unescaped = fromRedirectParam
+                ? unescaped.Replace(' ', '+')
+                : StripWhitespace(unescaped);
             rawBytes = Convert.FromBase64String(PadBase64(unescaped));
         }
         catch (FormatException)
@@ -438,23 +493,20 @@ public static class AuthTokenInspector
                 switch (local)
                 {
                     case "Issuer" when issuer is null:
-                        issuer = reader.ReadElementContentAsString().Trim();
-                        moveNext = false;
+                        issuer = ReadElementInnerText(reader);
                         break;
                     case "StatusCode" when statusCode is null:
                         statusCode = reader.GetAttribute("Value");
                         break;
                     case "NameID" when nameId is null:
-                        nameId = reader.ReadElementContentAsString().Trim();
-                        moveNext = false;
+                        nameId = ReadElementInnerText(reader);
                         break;
                     case "Conditions":
                         notBefore ??= reader.GetAttribute("NotBefore");
                         notOnOrAfter ??= reader.GetAttribute("NotOnOrAfter");
                         break;
                     case "Audience":
-                        string aud = reader.ReadElementContentAsString().Trim();
-                        moveNext = false;
+                        string aud = ReadElementInnerText(reader);
                         if (aud.Length > 0 && !audiences.Any(a => a.Equals(aud, StringComparison.Ordinal)))
                             audiences.Add(aud);
                         break;
@@ -462,8 +514,7 @@ public static class AuthTokenInspector
                         currentAttrName = reader.GetAttribute("FriendlyName") ?? reader.GetAttribute("Name");
                         break;
                     case "AttributeValue" when currentAttrName is not null:
-                        string val = reader.ReadElementContentAsString().Trim();
-                        moveNext = false;
+                        string val = ReadElementInnerText(reader);
                         if (attributes.Count < 64)
                             attributes.Add((currentAttrName, val));
                         break;
@@ -890,6 +941,8 @@ public static class AuthTokenInspector
             if (tbs.PeekTag() == Asn1Tag.Integer)
             {
                 var ver = tbs.ReadInteger();
+                if (ver < 0 || ver > 10)
+                    throw new FormatException($"Unsupported or out-of-range CRL version: {ver}.");
                 fields.Add(new("version", $"v{(int)ver + 1}"));
             }
             var sigAlg = tbs.ReadSequence();
@@ -1025,7 +1078,7 @@ public static class AuthTokenInspector
             WalkRecursive(new AsnReader(bytes, AsnEncodingRules.DER), 0, nodes, ref truncated);
             return nodes;
         }
-        catch (AsnContentException)
+        catch (Exception ex) when (ex is AsnContentException or ArgumentException)
         {
             nodes.Clear();
             truncated = false;
@@ -1034,7 +1087,7 @@ public static class AuthTokenInspector
                 WalkRecursive(new AsnReader(bytes, AsnEncodingRules.BER), 0, nodes, ref truncated);
                 return nodes;
             }
-            catch (AsnContentException)
+            catch (Exception berEx) when (berEx is AsnContentException or ArgumentException)
             {
                 return new List<Asn1NodeSummary>();
             }
@@ -1058,10 +1111,8 @@ public static class AuthTokenInspector
             if (tag.IsConstructed)
             {
                 nodes.Add(new Asn1NodeSummary(depth, tagLabel, contentBytes.Length, null));
-                var child = tag == Asn1Tag.SetOf
-                    ? reader.ReadSetOf(skipSortOrderValidation: true)
-                    : reader.ReadSequence(tag);
-                WalkRecursive(child, depth + 1, nodes, ref truncated);
+                reader.ReadEncodedValue();
+                WalkRecursive(new AsnReader(contentBytes, reader.RuleSet), depth + 1, nodes, ref truncated);
             }
             else
             {
@@ -1239,8 +1290,26 @@ public static class AuthTokenInspector
         else if (s.StartsWith("NTLM ", StringComparison.OrdinalIgnoreCase))
             s = s["NTLM ".Length..].Trim();
 
-        try { return Convert.FromBase64String(PadBase64(s)); }
+        try { return Convert.FromBase64String(PadBase64(StripWhitespace(s))); }
         catch (FormatException) { throw new FormatException($"Expected Base64 {expectedPrefix} token."); }
+    }
+
+    private static string ReadElementInnerText(XmlReader reader)
+    {
+        if (reader.IsEmptyElement) return "";
+        int startDepth = reader.Depth;
+        var sb = new StringBuilder();
+        while (reader.Read())
+        {
+            if (reader.NodeType == XmlNodeType.EndElement && reader.Depth == startDepth)
+                break;
+            if (reader.NodeType is XmlNodeType.Text or XmlNodeType.CDATA or XmlNodeType.SignificantWhitespace)
+            {
+                if (sb.Length < 8192)
+                    sb.Append(reader.Value);
+            }
+        }
+        return sb.ToString().Trim();
     }
 
     private static byte[] DecodePemOrBase64(string input, out string? pemLabel)

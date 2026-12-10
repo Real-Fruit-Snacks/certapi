@@ -666,6 +666,112 @@ public class MoonshotPhaseEighteenTests
         }
     }
 
+    [Fact]
+    public void FolderWorkspace_hardening_node_names_templates_headers_env_ids_body_newline_and_clean_abort()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            var prot = new TestProtector(available: true);
+            var unavail = new TestProtector(available: false);
+
+            // 1. Auto-named node with URL password must NEVER leak into filename, # @name, or manifest — even under --strip-secrets.
+            string strippedDir = Path.Combine(dir, "stripped");
+            var req = new RequestModel
+            {
+                Method = "GET",
+                BaseUrl = "https://api.corp.test",
+                Path = "/v1/orders",
+                Body = "line1\nline2\n"
+            };
+            // Composite variable templates MUST survive --strip-secrets and NOT fail closed when DPAPI unavailable!
+            req.Headers.Add(new HeaderRow { Enabled = true, Name = "", Value = "" }); // blank GUI placeholder
+            req.Headers.Add(new HeaderRow { Enabled = true, Name = "#X-Comment-Like", Value = "v1" });
+            req.Headers.Add(new HeaderRow { Enabled = true, Name = "Authorization", Value = "Bearer {{jwt}}" });
+            req.Headers.Add(new HeaderRow { Enabled = true, Name = "Cookie", Value = "sid={{sid}}" });
+            req.QueryParams.Add(new ParamRow { Enabled = true, Key = "clientPassword", Value = "QUERY_CLIENT_PW" });
+
+            var folder = new CollectionNode { IsFolder = true, Name = "https://u:FOLDER_PW@corp.test/f" };
+            folder.Children.Add(new CollectionNode
+            {
+                IsFolder = false,
+                Name = "GET https://svc:NAME_HUNTER2@api.corp.test/v1/orders?api_key=NAME_QUERY_SEC",
+                Request = req
+            });
+            var envA = new ApiEnvironment { Id = "env-id-1", Name = "SharedName" };
+            envA.Variables.Add(new Variable { Key = "KEY", Value = "SECRET_A", Secret = true });
+            envA.Variables.Add(new Variable { Key = "LITERAL_PLACEHOLDER", Value = "{{secret}}", Secret = false });
+            var envB = new ApiEnvironment { Id = "env-id-2", Name = "SharedName" };
+            envB.Variables.Add(new Variable { Key = "KEY", Value = "SECRET_B", Secret = true });
+
+            var state = new AppState { Collections = { folder }, Environments = { envA, envB } };
+
+            // 2. Fail-closed on brand-new directory leaves ZERO directories on disk!
+            string abortedDir = Path.Combine(dir, "aborted-fresh");
+            Assert.Throws<InvalidOperationException>(() => FolderWorkspace.Save(state, abortedDir, unavail, stripSecrets: false));
+            Assert.False(Directory.Exists(abortedDir));
+            Assert.False(WorkspaceStore.Exists(abortedDir));
+
+            // 3. --strip-secrets export: zero leaks in filenames or tracked content, templates preserved!
+            FolderWorkspace.Save(state, strippedDir, unavail, stripSecrets: true);
+            foreach (string f in Directory.EnumerateFiles(strippedDir, "*", SearchOption.AllDirectories))
+            {
+                Assert.DoesNotContain("NAME_HUNTER2", f, StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain("FOLDER_PW", f, StringComparison.OrdinalIgnoreCase);
+                string txt = File.ReadAllText(f, Encoding.UTF8);
+                Assert.DoesNotContain("NAME_HUNTER2", txt, StringComparison.Ordinal);
+                Assert.DoesNotContain("NAME_QUERY_SEC", txt, StringComparison.Ordinal);
+                Assert.DoesNotContain("FOLDER_PW", txt, StringComparison.Ordinal);
+                Assert.DoesNotContain("QUERY_CLIENT_PW", txt, StringComparison.Ordinal);
+            }
+            var strippedLoaded = FolderWorkspace.Load(strippedDir, unavail);
+            var sReq = strippedLoaded.Collections[0].Children[0].Request!;
+            Assert.Equal("Bearer {{jwt}}", sReq.Headers.Single(h => h.Name == "Authorization").Value);
+            Assert.Equal("sid={{sid}}", sReq.Headers.Single(h => h.Name == "Cookie").Value);
+            Assert.Equal("v1", sReq.Headers.Single(h => h.Name == "#X-Comment-Like").Value);
+            Assert.Equal("line1\nline2\n", sReq.Body);
+
+            // 4. Full round-trip with protector: duplicate env names keep separate secrets & literal "{{secret}}" stays non-secret!
+            string fullDir = Path.Combine(dir, "full");
+            FolderWorkspace.Save(state, fullDir, prot, stripSecrets: false);
+            var fullLoaded = FolderWorkspace.Load(fullDir, prot);
+            Assert.Equal("SECRET_A", fullLoaded.Environments.Single(e => e.Id == "env-id-1").Variables.Single(v => v.Key == "KEY").Value);
+            Assert.Equal("SECRET_B", fullLoaded.Environments.Single(e => e.Id == "env-id-2").Variables.Single(v => v.Key == "KEY").Value);
+            var litVar = fullLoaded.Environments.Single(e => e.Id == "env-id-1").Variables.Single(v => v.Key == "LITERAL_PLACEHOLDER");
+            Assert.False(litVar.Secret);
+            Assert.Equal("{{secret}}", litVar.Value);
+            Assert.Equal("QUERY_CLIENT_PW", fullLoaded.Collections[0].Children[0].Request!.QueryParams.Single(p => p.Key == "clientPassword").Value);
+
+            // 5. Template-only workspace saves cleanly even with unavailable protector (no false fail-closed!).
+            string templateDir = Path.Combine(dir, "template-only");
+            var tmplReq = new RequestModel { Method = "GET", BaseUrl = "https://api.test", Path = "/ok" };
+            tmplReq.Headers.Add(new HeaderRow { Enabled = true, Name = "Authorization", Value = "Bearer {{jwt}}" });
+            var tmplState = new AppState
+            {
+                Collections = { new CollectionNode { Name = "Ping", Request = tmplReq } }
+            };
+            FolderWorkspace.Save(tmplState, templateDir, unavail, stripSecrets: false);
+            Assert.True(WorkspaceStore.Exists(templateDir));
+
+            // 6. Init --force preserves existing .http files while rewriting certapi-workspace.json.
+            FolderWorkspace.Init(templateDir, force: true);
+            Assert.Single(Directory.EnumerateFiles(Path.Combine(templateDir, "collections"), "*.http", SearchOption.AllDirectories));
+
+            // 7. Corrupt manifest exits 3 (CliDataException), and explicit --workspace on init/status exits 2.
+            string corruptDir = Path.Combine(dir, "corrupt");
+            Directory.CreateDirectory(corruptDir);
+            File.WriteAllText(Path.Combine(corruptDir, "certapi-workspace.json"), "{ not valid json");
+            var services = new CliServices { WorkingDirectory = dir, LiveStatePath = Path.Combine(dir, "live.json"), UserConfigPath = null, IsGuiRunning = () => false };
+            Assert.Equal(ExitCodes.Data, CliApp.Run(["workspace", "status", corruptDir], new StringWriter(), new StringWriter(), services: services));
+            Assert.Equal(ExitCodes.Usage, CliApp.Run(["workspace", "status", templateDir, "--workspace", "x.json"], new StringWriter(), new StringWriter(), services: services));
+            Assert.Equal(ExitCodes.Usage, CliApp.Run(["workspace", "init", Path.Combine(dir, "bad"), "--workspace", "x.json"], new StringWriter(), new StringWriter(), services: services));
+        }
+        finally
+        {
+            SafeDelete(dir);
+        }
+    }
+
     private static bool TryCreateDirectoryLink(string linkPath, string targetDir)
     {
         if (OperatingSystem.IsWindows())
