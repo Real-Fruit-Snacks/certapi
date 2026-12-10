@@ -2824,9 +2824,7 @@ public partial class MainWindow : Window
                     Error = response.Error?.Message,
                     Source = "Request",
                     RequestHeaders = (request.Headers ?? new List<KeyValuePair<string, string>>())
-                        .Select(h => h.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase)
-                            ? new KeyValuePair<string, string>(h.Key, TokenService.MaskAuthorization(h.Value))
-                            : h).ToList(),
+                        .Select(h => new KeyValuePair<string, string>(h.Key, SecretHeaders.MaskValue(h.Key, h.Value))).ToList(),
                     ResponseHeaders = response.Headers?.ToList() ?? new List<KeyValuePair<string, string>>()
                 });
             }

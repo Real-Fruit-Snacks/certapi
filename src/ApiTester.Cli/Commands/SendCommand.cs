@@ -801,8 +801,7 @@ public static class SendCommand
         };
         services.Log.Debug($"{request.Method} {MarkdownSecrets.RedactUrl(request.Url)}");
         foreach (var h in headerPairs)
-            services.Log.Debug("header: " + (SecretHeaders.IsSecret(h.Key)
-                ? $"{h.Key}: {TokenService.MaskAuthorization(h.Value)}" : $"{h.Key}: {h.Value}"));
+            services.Log.Debug($"header: {h.Key}: {SecretHeaders.MaskValue(h.Key, h.Value)}");
         services.Log.Debug(cert is null ? "certificate: none" : $"certificate: {cert.Subject} ({cert.Thumbprint})");
         services.Log.Debug($"timeout: {timeout} s · insecure: {insecure} · store: {store}");
         services.Log.Debug($"transport: {DescribeTransport(transport)}");
@@ -1619,8 +1618,7 @@ public static class SendCommand
                 {
                     w.WriteStartObject();
                     w.WriteString("name", h.Key);
-                    w.WriteString("value", h.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase)
-                        ? TokenService.MaskAuthorization(h.Value) : h.Value);
+                    w.WriteString("value", SecretHeaders.MaskValue(h.Key, h.Value));
                     w.WriteEndObject();
                 }
                 w.WriteEndArray();
@@ -1647,8 +1645,7 @@ public static class SendCommand
         stdout.WriteLine($"  proxy       : {(ApiClient.ProxyWillBeUsed(request.Url, transport) ? "yes" : "direct")}");
         foreach (var h in request.Headers)
         {
-            string val = h.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase)
-                ? TokenService.MaskAuthorization(h.Value) : h.Value;
+            string val = SecretHeaders.MaskValue(h.Key, h.Value);
             stdout.WriteLine($"  header      : {h.Key}: {val}");
         }
         if (request.ContentType is not null)

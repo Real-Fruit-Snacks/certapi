@@ -42,4 +42,16 @@ public static class SecretHeaders
             if (Words.Contains(w)) return true;
         return false;
     }
+
+    /// <summary>A header value safe to show in a log, a dry run or a diagnostics view. An
+    /// Authorization value keeps its scheme ("Bearer eyJh…f3Qk"); any other credential header is
+    /// masked whole, because a space in it does not end a scheme: "sid=SECRET; theme=dark" is two
+    /// cookies, and the first one is the session. Other headers are returned as they are.</summary>
+    public static string MaskValue(string name, string value)
+    {
+        if (name.Trim() is var n && (n.Equals("Authorization", StringComparison.OrdinalIgnoreCase)
+                                     || n.Equals("Proxy-Authorization", StringComparison.OrdinalIgnoreCase)))
+            return TokenService.MaskAuthorization(value);
+        return IsSecret(name) ? TokenService.Mask(value) : value;
+    }
 }
