@@ -73,6 +73,9 @@ public static class TokenService
     /// <summary>Render an Authorization header value safely for logs: "Bearer eyJh…f3Qk".</summary>
     public static string MaskAuthorization(string value)
     {
+        // Trimmed first: "TOKEN " (a trailing space from a header grid) has no scheme, and the
+        // space must not make the whole token look like one.
+        value = value.Trim();
         int sp = value.IndexOf(' ');
         return sp > 0 ? value[..sp] + " " + Mask(value[(sp + 1)..].Trim()) : Mask(value);
     }

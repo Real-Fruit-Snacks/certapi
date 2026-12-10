@@ -561,13 +561,14 @@ public class HardeningTests
     [InlineData("X-Custom-Token", "TOKEN_PART_222 extra", "TOKEN_PART_222")]
     [InlineData("Authorization", "Bearer BEARER_VALUE_333_LONG", "BEARER_VALUE_333_LONG")]
     [InlineData("Cookie", "theme=dark; pin=4321", "4321")]
+    [InlineData("Authorization", "sk_live_SECRETSECRETSECRET ", "SECRETSECRETSECRET")]
     [InlineData("Cookie", "theme=dark; sid=ABCD1234", "ABCD1234")]
     public void Header_masking_hides_every_part_of_a_credential_value(string name, string value, string secret)
     {
         string shown = SecretHeaders.MaskValue(name, value);
         Assert.DoesNotContain(secret, shown);
         Assert.Equal("text/plain", SecretHeaders.MaskValue("Accept", "text/plain"));
-        if (name == "Authorization") Assert.StartsWith("Bearer ", shown);
+        if (value.StartsWith("Bearer ")) Assert.StartsWith("Bearer ", shown);
     }
 
     [Fact]
