@@ -167,11 +167,20 @@ public static class MarkdownSecrets
         bool changed = false;
         while (i < text.Length)
         {
+            // A comment is copied as it is: a quote inside one ("a 12\" pipe") is not a string.
+            if (text[i] == '/' && i + 1 < text.Length && text[i + 1] is '/' or '*')
+            {
+                int end = text[i + 1] == '/' ? text.IndexOf('\n', i) : text.IndexOf("*/", i + 2, StringComparison.Ordinal);
+                end = end < 0 ? text.Length : (text[i + 1] == '/' ? end : end + 2);
+                rebuilt.Append(text, i, end - i);
+                i = end;
+                continue;
+            }
             if (text[i] != '"') { rebuilt.Append(text[i++]); continue; }
             int keyEnd = StringLiteralEnd(text, i);
-            if (keyEnd < 0) { rebuilt.Append(text, i, text.Length - i); break; }
+            if (keyEnd < 0) { rebuilt.Append(text[i++]); continue; }   // a stray quote, not a string
             rebuilt.Append(text, i, keyEnd - i + 1);
-            string key = text[(i + 1)..keyEnd];
+            string key = Unescape(text[(i + 1)..keyEnd]);
             i = keyEnd + 1;
 
             int j = i;
@@ -183,7 +192,7 @@ public static class MarkdownSecrets
             int valueEnd = StringLiteralEnd(text, j);
             if (valueEnd < 0) continue;
             string value = text[(j + 1)..valueEnd];
-            if (!IsSecretField(key) || IsVariableReference(value)) continue;
+            if (!IsSecretField(key) || value.Length == 0 || IsVariableReference(value)) continue;
 
             rebuilt.Append(text, i, j - i).Append("\"REDACTED\"");
             i = valueEnd + 1;
@@ -191,14 +200,29 @@ public static class MarkdownSecrets
         }
         return changed ? rebuilt.ToString() : text;
 
+        // A JSON string cannot hold a raw line break, so one ends the search: a quote with no
+        // partner on its line is not the start of a string.
         static int StringLiteralEnd(string s, int open)
         {
             for (int k = open + 1; k < s.Length; k++)
             {
                 if (s[k] == '\\') { k++; continue; }
                 if (s[k] == '"') return k;
+                if (s[k] is '\n' or '\r') return -1;
             }
             return -1;
+        }
+
+        // "password" is the key password.
+        static string Unescape(string raw)
+        {
+            if (!raw.Contains('\\')) return raw;
+            try
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse("\"" + raw + "\"");
+                return doc.RootElement.GetString() ?? raw;
+            }
+            catch (System.Text.Json.JsonException) { return raw; }
         }
     }
 
