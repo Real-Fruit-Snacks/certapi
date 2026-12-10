@@ -126,6 +126,65 @@ public class HardeningTests
         }
     }
 
+    // ---- Credentials typed into a request leave an export, a note's name and an OAuth fragment ----
+
+    [Fact]
+    public void Export_strip_removes_credentials_typed_into_request_headers_queries_and_addresses()
+    {
+        var state = new AppState();
+        var tab = new RequestModel { Method = "POST", BaseUrl = "https://api.internal", Path = "/api?api_key=QUERY_SECRET_000&page=2" };
+        tab.Headers.Add(new HeaderRow { Name = "X-Api-Key", Value = "API_KEY_SECRET_456" });
+        tab.Headers.Add(new HeaderRow { Name = "Cookie", Value = "sid=COOKIE_SECRET_789" });
+        tab.Headers.Add(new HeaderRow { Name = "Authorization", Value = "Bearer {{token}}" });
+        tab.Headers.Add(new HeaderRow { Name = "Accept", Value = "application/json" });
+        tab.QueryParams.Add(new ParamRow { Key = "access_token", Value = "PARAM_SECRET_111" });
+        state.Tabs.Add(tab);
+        var history = new HistoryEntry { Method = "GET", BaseUrl = "https://api.internal", Url = "/h?token=HIST_SECRET_222" };
+        history.Headers.Add(new HeaderRow { Name = "Authorization", Value = "Bearer HIST_BEARER_333" });
+        state.History.Add(history);
+        var saved = new RequestModel { Method = "GET", BaseUrl = "https://api.internal", Path = "/c" };
+        saved.Headers.Add(new HeaderRow { Name = "X-Api-Key", Value = "SAVED_KEY_444" });
+        state.Collections.Add(new CollectionNode { Name = "GET /c?api_key=NAME_SECRET_555", Request = saved });
+
+        var summary = StateSecrets.Strip(state);
+        string json = state.ToJson();
+
+        foreach (var secret in new[] { "QUERY_SECRET_000", "API_KEY_SECRET_456", "COOKIE_SECRET_789", "PARAM_SECRET_111",
+                                       "HIST_SECRET_222", "HIST_BEARER_333", "SAVED_KEY_444", "NAME_SECRET_555" })
+            Assert.DoesNotContain(secret, json);
+        Assert.Contains("Bearer {{token}}", json);     // a variable reference is not the secret
+        Assert.Contains("application/json", json);
+        Assert.Contains("page=2", json);
+        Assert.True(summary.Any);
+        Assert.Equal(8, summary.RequestCredentials);
+        Assert.Contains("credentials in request headers", summary.Describe());
+    }
+
+    [Fact]
+    public void Markdown_export_redacts_a_request_name_that_carries_a_query_secret()
+    {
+        var state = new AppState();
+        state.Collections.Add(new CollectionNode
+        {
+            Name = "POST /api?api_key=QUERY_SECRET_000",
+            Request = new RequestModel { Method = "POST", BaseUrl = "https://api.internal", Path = "/api" }
+        });
+
+        var files = MarkdownExport.Build(state, new MarkdownExportOptions());
+
+        Assert.DoesNotContain(files, f => f.RelativePath.Contains("QUERY_SECRET_000") || f.Content.Contains("QUERY_SECRET_000"));
+        var kept = MarkdownExport.Build(state, new MarkdownExportOptions { IncludeSecrets = true });
+        Assert.Contains(kept, f => f.RelativePath.Contains("QUERY_SECRET_000"));
+    }
+
+    [Theory]
+    [InlineData("https://app.internal/cb#access_token=FRAG_SECRET_999&state=1", "https://app.internal/cb#access_token=REDACTED&state=1")]
+    [InlineData("https://app.internal/cb?code=CODE_1#id_token=FRAG_2", "https://app.internal/cb?code=REDACTED#id_token=REDACTED")]
+    [InlineData("https://app.internal/docs#section-2", "https://app.internal/docs#section-2")]
+    [InlineData("https://app.internal/a?page=1#top", "https://app.internal/a?page=1#top")]
+    public void Url_redaction_covers_oauth_fragment_tokens(string url, string expected) =>
+        Assert.Equal(expected, MarkdownSecrets.RedactUrl(url));
+
     // ---- Helpers ----
 
     internal static int FreePort()

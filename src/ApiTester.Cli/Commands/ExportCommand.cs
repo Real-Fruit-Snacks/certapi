@@ -25,7 +25,8 @@ public static class ExportCommand
         -o (long form --output) names the file to write in every form above.
         workspace: writes the whole workspace as a portable JSON file (window geometry stripped).
         Secrets — captured tokens and cookies, saved auth values, secret environment
-        variables, and stored response bodies (history and known-good) — are stripped by default,
+        variables, stored response bodies (history and known-good), and credentials typed into
+        requests (secret header values, secret query values) — are stripped by default,
         since an exported workspace is a file people email to each other.
           --include-secrets   Keep secrets in the export instead of stripping them; they are
                                written encrypted for the current Windows user, same as a saved

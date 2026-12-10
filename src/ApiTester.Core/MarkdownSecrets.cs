@@ -38,17 +38,24 @@ public static class MarkdownSecrets
 
         url = RedactUserInfo(url);
 
-        int mark = url.IndexOf('?');
-        if (mark < 0 || mark == url.Length - 1) return url;
+        // An OAuth implicit or hybrid redirect carries its tokens in the fragment
+        // (#access_token=...&id_token=...), so the fragment's pairs get the same rule as the query's.
+        int hash = url.IndexOf('#');
+        string fragment = hash >= 0 ? url[(hash + 1)..] : "";
+        string beforeFragment = hash >= 0 ? url[..hash] : url;
 
-        // Split off a fragment first: it is not part of the query, and re-attaching it keeps the
-        // URL intact for a reader who wants to paste it somewhere.
-        string queryAndFragment = url[(mark + 1)..];
-        int hash = queryAndFragment.IndexOf('#');
-        string fragment = hash >= 0 ? queryAndFragment[hash..] : "";
-        string query = hash >= 0 ? queryAndFragment[..hash] : queryAndFragment;
+        int mark = beforeFragment.IndexOf('?');
+        var rebuilt = new StringBuilder();
+        if (mark < 0) rebuilt.Append(beforeFragment);
+        else rebuilt.Append(beforeFragment, 0, mark + 1).Append(RedactPairs(beforeFragment[(mark + 1)..]));
+        if (hash >= 0) rebuilt.Append('#').Append(fragment.Contains('=') ? RedactPairs(fragment) : fragment);
+        return rebuilt.ToString();
+    }
 
-        var rebuilt = new StringBuilder(url[..mark]).Append('?');
+    private static string RedactPairs(string query)
+    {
+        if (query.Length == 0) return query;
+        var rebuilt = new StringBuilder();
         var pairs = query.Split('&');
         for (int i = 0; i < pairs.Length; i++)
         {
@@ -61,7 +68,7 @@ public static class MarkdownSecrets
             rebuilt.Append(name).Append('=')
                    .Append(IsSecretParameter(name) ? "REDACTED" : pair[(equals + 1)..]);
         }
-        return rebuilt.Append(fragment).ToString();
+        return rebuilt.ToString();
     }
 
     public static bool IsSecretParameter(string name) =>

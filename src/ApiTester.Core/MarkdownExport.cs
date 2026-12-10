@@ -52,7 +52,7 @@ public static class MarkdownExport
         // Requests are collected first: the index and the chain notes both need to know where each
         // one landed, and a link to a note that was never written is a broken link.
         var requests = new List<ExportedRequest>();
-        foreach (var node in state.Collections) Walk(node, new List<string>(), requests);
+        foreach (var node in state.Collections) Walk(node, new List<string>(), requests, options.IncludeSecrets);
 
         // A name is unique only within its folder, and even there only if the user kept it so. The
         // note title is what wikilinks resolve on, so a duplicate would silently point at the wrong
@@ -91,12 +91,12 @@ public static class MarkdownExport
         public string FileName => NoteFile(Title, "request");
     }
 
-    private static void Walk(CollectionNode node, List<string> folders, List<ExportedRequest> into)
+    private static void Walk(CollectionNode node, List<string> folders, List<ExportedRequest> into, bool includeSecrets)
     {
         if (node.IsFolder)
         {
             var deeper = new List<string>(folders) { Sanitize(node.Name, "folder") };
-            foreach (var child in node.Children) Walk(child, deeper, into);
+            foreach (var child in node.Children) Walk(child, deeper, into, includeSecrets);
             return;
         }
         if (node.Request is null) return;      // a leaf with no request is not exportable
@@ -105,7 +105,10 @@ public static class MarkdownExport
             Node = node,
             Request = node.Request,
             Folders = new List<string>(folders),
-            Title = string.IsNullOrWhiteSpace(node.Name) ? "Untitled request" : node.Name.Trim(),
+            // A request named after its address ("GET /api?api_key=...") would carry the key into
+            // the note's file name and heading, past the URL redaction below.
+            Title = string.IsNullOrWhiteSpace(node.Name) ? "Untitled request"
+                  : includeSecrets ? node.Name.Trim() : MarkdownSecrets.RedactUrl(node.Name.Trim()),
         });
     }
 

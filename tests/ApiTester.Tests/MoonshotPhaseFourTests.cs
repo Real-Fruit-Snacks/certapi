@@ -70,6 +70,11 @@ public class MoonshotPhaseFourTests
         using var resp = await http.SendAsync(req);
         Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
 
+        // The proxy records the exchange after it has flushed the response to the client, so the
+        // client can see the response a moment before the capture exists.
+        var captureDeadline = DateTime.UtcNow.AddSeconds(5);
+        while (proxy.GetCapturedExchanges().Count == 0 && DateTime.UtcNow < captureDeadline)
+            await Task.Delay(10);
         var captured = proxy.GetCapturedExchanges();
         Assert.Single(captured);
         Assert.Equal(1, proxy.InterceptedCount);
