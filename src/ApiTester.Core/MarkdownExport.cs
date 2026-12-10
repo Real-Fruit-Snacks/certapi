@@ -95,7 +95,8 @@ public static class MarkdownExport
     {
         if (node.IsFolder)
         {
-            var deeper = new List<string>(folders) { Sanitize(node.Name, "folder") };
+            string folder = includeSecrets ? node.Name : MarkdownSecrets.RedactUrl(node.Name ?? "");
+            var deeper = new List<string>(folders) { Sanitize(folder, "folder") };
             foreach (var child in node.Children) Walk(child, deeper, into, includeSecrets);
             return;
         }
