@@ -518,6 +518,60 @@ public class HardeningTests
         }
     }
 
+    // ---- WAL: a frame orphaned by a crash is recovered even when an append comes first ----
+
+    [Fact]
+    public void Wal_recovers_an_orphaned_frame_followed_by_a_later_append()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "certapi-hardening-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var wal = WorkspaceWal.ForWorkspace(Path.Combine(dir, "state.json"));
+            HistoryEntry Entry(int i) => new() { Timestamp = new DateTime(2026, 1, 1, 0, 0, i, DateTimeKind.Utc), Method = "GET", Url = $"https://api.example/{i}", StatusCode = 200 };
+            for (int i = 0; i < 4; i++) wal.Append(Entry(i), new PassThroughProtector());
+            var first = wal.ReadIndex()[0];
+
+            // A crash between the WAL write and the index write: a whole frame, never indexed.
+            byte[] walBytes = File.ReadAllBytes(wal.WalPath);
+            using (var fs = new FileStream(wal.WalPath, FileMode.Append, FileAccess.Write))
+                fs.Write(walBytes, (int)first.WalOffset, first.WalLength);
+
+            wal.Append(Entry(9), new PassThroughProtector());
+
+            Assert.Equal(6, wal.ReadIndex().Count);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    private sealed class PassThroughProtector : ISecretProtector
+    {
+        public bool IsAvailable => true;
+        public string? Protect(string plaintext) => plaintext;
+        public string? Unprotect(string stored) => stored;
+    }
+
+    // ---- Built assemblies do not carry the folder they were built in ----
+
+    [Fact]
+    public void Built_assemblies_do_not_embed_the_build_folder()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "ApiTester.sln"))) dir = dir.Parent;
+        Assert.NotNull(dir);
+        string root = dir!.FullName.TrimEnd(Path.DirectorySeparatorChar);
+
+        foreach (var asm in new[] { typeof(AppState).Assembly, typeof(ApiTester.Cli.CliApp).Assembly })
+        {
+            byte[] bytes = File.ReadAllBytes(asm.Location);
+            Assert.False(bytes.AsSpan().IndexOf(Encoding.UTF8.GetBytes(root)) >= 0, $"{Path.GetFileName(asm.Location)} contains {root}");
+            Assert.False(bytes.AsSpan().IndexOf(Encoding.Unicode.GetBytes(root)) >= 0, $"{Path.GetFileName(asm.Location)} contains {root} (UTF-16)");
+        }
+    }
+
     // ---- Helpers ----
 
     internal static int FreePort()

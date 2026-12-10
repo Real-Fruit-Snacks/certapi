@@ -1,0 +1,12 @@
+<Project>
+  <!-- Published binaries must not carry the path of the folder they were built in (it names the
+       builder's account). PathMap rewrites source and .pdb paths in managed assemblies to /_/;
+       PDBALTPATH makes the Native AOT linker record only the .pdb's file name. -->
+  <PropertyGroup>
+    <Deterministic>true</Deterministic>
+    <PathMap>$(MSBuildThisFileDirectory)=/_/</PathMap>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(CertapiAot)' == 'true'">
+    <LinkerArg Include="/PDBALTPATH:%_PDB%" />
+  </ItemGroup>
+</Project>
