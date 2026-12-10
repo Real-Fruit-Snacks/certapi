@@ -21,7 +21,17 @@ on:
         description: "Keep the kit as the artifact dev-kit, for the release to publish"
         type: boolean
         default: false
+  # Run by hand, it takes the same inputs, so a kit for a tag can be built and kept for download.
   workflow_dispatch:
+    inputs:
+      ref:
+        description: "The commit or tag to build the kit from (default: the branch it is run on)"
+        type: string
+        default: ""
+      upload:
+        description: "Keep the kit as the artifact dev-kit"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
