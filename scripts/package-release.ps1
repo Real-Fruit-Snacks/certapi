@@ -57,6 +57,21 @@ try {
     }
 
     Write-Host "[4/4] Staging standalone binaries, zip archives, Scoop manifest, and SHA256SUMS.txt..." -ForegroundColor Cyan
+
+    # The zips carry what runs, not debug symbols (the AOT certapi.pdb alone is ~98 MB) or the
+    # WebView2 SDK API docs (Microsoft.Web.WebView2.*.xml). The R2R zip gets the same .cmd shims as the AOT zip.
+    $publishDirs = @($aotDir)
+    if (-not $SkipR2R) { $publishDirs += $r2rDir }
+    if (-not $SkipDesktop) { $publishDirs += $appDir }
+    foreach ($dir in $publishDirs) {
+        Get-ChildItem -Path $dir -File | Where-Object { $_.Extension -eq ".pdb" -or $_.Name -like "Microsoft.Web.WebView2.*.xml" } | Remove-Item -Force
+    }
+    if (-not $SkipR2R) {
+        foreach ($cmd in $aliases) {
+            $shimContent = "@echo off`r`n`"%~dp0certapi.exe`" $cmd %*`r`n"
+            [System.IO.File]::WriteAllText((Join-Path $r2rDir "certapi-$cmd.cmd"), $shimContent, [System.Text.Encoding]::ASCII)
+        }
+    }
     $releaseAssets = @()
 
     # Stage standalone release binaries for direct download & `certapi update`.
