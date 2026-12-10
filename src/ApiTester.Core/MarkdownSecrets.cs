@@ -131,7 +131,12 @@ public static class MarkdownSecrets
                 return RedactJsonText(body);
             }
         }
-        if (form || (contentType is null && !trimmed.Contains(' ') && trimmed.Contains('=')))
+        // A form body saved under no content type, or under the JSON default a new request starts
+        // with, is still a form body when it is one line of name=value pairs.
+        bool looksLikePairs = trimmed.Length > 0 && trimmed[0] is not ('{' or '[' or '<')
+                              && !trimmed.Any(char.IsWhiteSpace) && trimmed.Contains('=');
+        bool untyped = string.IsNullOrEmpty(contentType) || contentType.Contains("json", StringComparison.OrdinalIgnoreCase);
+        if (form || (untyped && looksLikePairs))
         {
             var pairs = body.Split('&');
             bool changed = false;
@@ -141,7 +146,7 @@ public static class MarkdownSecrets
                 if (eq <= 0) continue;
                 string name = Uri.UnescapeDataString(pairs[i][..eq].Replace('+', ' '));
                 string value = pairs[i][(eq + 1)..];
-                if (IsSecretField(name) && !IsVariableReference(value))
+                if (IsSecretField(name) && value.Length > 0 && !IsVariableReference(value))
                 {
                     pairs[i] = pairs[i][..eq] + "=REDACTED";
                     changed = true;
@@ -212,7 +217,10 @@ public static class MarkdownSecrets
                 foreach (var key in obj.Select(p => p.Key).ToList())
                 {
                     var child = obj[key];
+                    // A flag such as "require_password": true says nothing secret; a string or a
+                    // number (a PIN) may be the secret itself.
                     if (IsSecretField(key) && child is System.Text.Json.Nodes.JsonValue v &&
+                        v.GetValueKind() is not (System.Text.Json.JsonValueKind.True or System.Text.Json.JsonValueKind.False or System.Text.Json.JsonValueKind.Null) &&
                         !(v.TryGetValue<string>(out var s) && (s.Length == 0 || IsVariableReference(s))))
                     {
                         obj[key] = "REDACTED";
