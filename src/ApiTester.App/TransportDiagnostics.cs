@@ -104,9 +104,7 @@ public static class TransportDiagnostics
         if (response.Redirects.Count == 0) return entries;
 
         var headers = (request.Headers ?? Array.Empty<KeyValuePair<string, string>>())
-            .Select(h => h.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase)
-                ? new KeyValuePair<string, string>(h.Key, TokenService.MaskAuthorization(h.Value))
-                : h).ToList();
+            .Select(h => new KeyValuePair<string, string>(h.Key, SecretHeaders.MaskValue(h.Key, h.Value))).ToList();
 
         foreach (var h in response.Redirects)
         {

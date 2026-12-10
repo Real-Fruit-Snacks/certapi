@@ -359,8 +359,7 @@ public static class GrpcCommand
         services.Log.Debug(cert is null ? "certificate: none" : $"certificate: {cert.Subject} ({cert.Thumbprint})");
         services.Log.Debug($"timeout: {timeout} s · insecure: {insecure} · store: {store}");
         foreach (var h in metadata)
-            services.Log.Debug("metadata: " + (h.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase)
-                ? $"{h.Key}: {TokenService.MaskAuthorization(h.Value)}" : $"{h.Key}: {h.Value}"));
+            services.Log.Debug($"metadata: {h.Key}: {SecretHeaders.MaskValue(h.Key, h.Value)}");
 
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(services.Cancel);
         cts.CancelAfter(TimeSpan.FromSeconds(timeout));
