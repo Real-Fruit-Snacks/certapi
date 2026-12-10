@@ -158,7 +158,7 @@ public static class CompletionCommand
     [
         "send", "batch", "curl", "run", "token", "fuzz", "bench", "sse", "ws", "doctor", "proxy", "connections", "config",
         "certs", "selftest", "mock", "import", "export", "trust", "serve", "daemon", "pki", "audit", "tui", "guard", "twin", "mitm", "map", "trace", "ui", "grpc", "mcp", "completion",
-        "update", "call", "tls", "crawl", "browse", "signalr", "mqtt", "cors", "inspect", "workspace", "cassette", "help",
+        "update", "call", "tls", "crawl", "browse", "signalr", "mqtt", "cors", "inspect", "workspace", "cassette", "diff-env", "help",
     ];
 
     private static readonly string[] GlobalValueOptions = ["--log-file", "--profile", "--config", "--trace-file", "--trace-filter"];
@@ -275,7 +275,7 @@ public static class CompletionCommand
     }
 
     private static readonly string[] KnownChoices =
-        ["-X", "--method", "--store", "--revocation", "--tls-min", "--grant", "--client-auth", "--tls-mode", "--cert", "--ca", "--profile", "--env", "--suggest", "--cors-fault"];
+        ["-X", "--method", "--store", "--revocation", "--tls-min", "--grant", "--client-auth", "--tls-mode", "--cert", "--ca", "--profile", "--env", "--suggest", "--cors-fault", "--fail-on", "--left", "--right"];
 
     private static IEnumerable<string> ValuesFor(string option, CliServices services) => option.ToLowerInvariant() switch
     {
@@ -288,9 +288,10 @@ public static class CompletionCommand
         "--tls-mode" => ["valid", "expired", "wrong-host", "self-signed"],
         "--suggest" => CorsSuggest.Frameworks,
         "--cors-fault" => MockCors.FaultNames,
+        "--fail-on" => ["breaking", "warning", "any"],
         "--cert" or "--ca" => Certificates(services),
         "--profile" => ProfileNames(services),
-        "--env" => Safe(() => WorkspaceStore.PeekFrom(services.LiveStatePath).Environments.Select(e => e.Name)),
+        "--env" or "--left" or "--right" => Safe(() => WorkspaceStore.PeekFrom(services.LiveStatePath).Environments.Select(e => e.Name)),
         _ => [],
     };
 

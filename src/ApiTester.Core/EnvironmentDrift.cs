@@ -1,0 +1,1187 @@
+using System.Collections.Concurrent;
+using System.Globalization;
+using System.Net.Http;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
+using System.Xml.Linq;
+
+namespace ApiTester.Core;
+
+public enum DriftSeverity
+{
+    None = 0,
+    Info = 1,
+    Warning = 2,
+    Breaking = 3
+}
+
+public enum DriftFailThreshold
+{
+    Breaking = 0,
+    Warning = 1,
+    Any = 2
+}
+
+public sealed class DriftFinding
+{
+    public string Severity { get; init; } = "info";
+    public string Category { get; init; } = "";
+    public string Message { get; init; } = "";
+    public string? Path { get; init; }
+    public string? LeftValue { get; init; }
+    public string? RightValue { get; init; }
+}
+
+public sealed class DriftOperationResult
+{
+    public string Name { get; init; } = "";
+    public string Method { get; init; } = "GET";
+    public string LeftUrl { get; init; } = "";
+    public string RightUrl { get; init; } = "";
+    public bool Skipped { get; init; }
+    public string? SkipReason { get; init; }
+    public string HighestSeverity { get; set; } = "none";
+    public int? LeftStatus { get; set; }
+    public int? RightStatus { get; set; }
+    public string? LeftTlsProtocol { get; set; }
+    public string? RightTlsProtocol { get; set; }
+    public string? LeftError { get; set; }
+    public string? RightError { get; set; }
+    public double LeftP50Ms { get; set; }
+    public double LeftP99Ms { get; set; }
+    public double RightP50Ms { get; set; }
+    public double RightP99Ms { get; set; }
+    public int Samples { get; set; }
+    public List<DriftFinding> Findings { get; init; } = new();
+}
+
+public sealed class DriftReport
+{
+    public string LeftName { get; init; } = "left";
+    public string RightName { get; init; } = "right";
+    public DateTimeOffset GeneratedUtc { get; init; } = DateTimeOffset.UtcNow;
+    public int TotalOperations { get; set; }
+    public int ComparedCount { get; set; }
+    public int SkippedCount { get; set; }
+    public int ParityCount { get; set; }
+    public int BreakingCount { get; set; }
+    public int WarningCount { get; set; }
+    public int InfoCount { get; set; }
+    public double ElapsedMs { get; set; }
+    public List<DriftOperationResult> Operations { get; init; } = new();
+
+    public bool Fails(DriftFailThreshold threshold) => threshold switch
+    {
+        DriftFailThreshold.Any => BreakingCount > 0 || WarningCount > 0 || InfoCount > 0,
+        DriftFailThreshold.Warning => BreakingCount > 0 || WarningCount > 0,
+        _ => BreakingCount > 0
+    };
+}
+
+/// <summary>One concrete operation to evaluate against both Left and Right environments.</summary>
+public sealed class DriftOperation
+{
+    public required string Name { get; init; }
+    public required string Method { get; init; }
+    /// <summary>URL or relative path template (may contain <c>{{variables}}</c>).</summary>
+    public required string UrlTemplate { get; init; }
+    public IReadOnlyList<KeyValuePair<string, string>> Headers { get; init; } = Array.Empty<KeyValuePair<string, string>>();
+    public string? BodyTemplate { get; init; }
+    public string? ContentType { get; init; }
+    /// <summary>Optional OpenAPI response schemas keyed by status code ("200", "2XX", "default").</summary>
+    public IReadOnlyDictionary<string, JsonElement>? ResponseSchemas { get; init; }
+    /// <summary>Root OpenAPI document element for resolving <c>$ref</c> pointers inside <see cref="ResponseSchemas"/>.</summary>
+    public JsonElement? SchemaRoot { get; init; }
+}
+
+/// <summary>Per-side connection, variable, and mTLS settings for <see cref="EnvironmentDriftRunner"/>.</summary>
+public sealed class DriftSideConfig
+{
+    public required string Name { get; init; }
+    public string? BaseUrl { get; init; }
+    public IReadOnlyDictionary<string, string> Variables { get; init; } = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+    public X509Certificate2? ClientCertificate { get; init; }
+    public TransportOptions Transport { get; init; } = new();
+    public Func<string, Func<X509Certificate2?, bool>?>? TrustForHost { get; init; }
+    public IReadOnlyList<KeyValuePair<string, string>> ExtraHeaders { get; init; } = Array.Empty<KeyValuePair<string, string>>();
+}
+
+public sealed class DriftRunOptions
+{
+    public bool IncludeMutations { get; init; }
+    public bool SafeMode { get; init; }
+    public string? Origin { get; init; }
+    public int Samples { get; init; } = 1;
+    public double MaxLatencyRatio { get; init; } = 2.0;
+    public double MinLatencyDeltaMs { get; init; } = 5.0;
+    public int Concurrency { get; init; } = 4;
+    public TimeSpan Timeout { get; init; } = TimeSpan.FromSeconds(100);
+    public IReadOnlyList<string> IgnorePaths { get; init; } = Array.Empty<string>();
+    public IReadOnlyList<string> IgnoreHeaders { get; init; } = Array.Empty<string>();
+    public Func<string, string?>? EnvironmentLookup { get; init; }
+}
+
+[JsonSerializable(typeof(DriftReport))]
+[JsonSerializable(typeof(DriftOperationResult))]
+[JsonSerializable(typeof(DriftFinding))]
+[JsonSourceGenerationOptions(
+    PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
+    DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+    WriteIndented = true)]
+internal sealed partial class EnvironmentDriftJsonContext : JsonSerializerContext { }
+
+/// <summary>Cross-environment API contract drift and regression engine (<c>certapi diff-env</c>).
+/// Compares two environments (e.g., staging vs production or blue vs green) across a workspace
+/// collection, OpenAPI 3.x spec, or explicit path list, classifying status/schema/field/CORS/TLS/
+/// latency regressions with strict default secret redaction.</summary>
+public static partial class EnvironmentDriftRunner
+{
+    public const int MaxConcurrency = 32;
+    public const int MaxSamples = 50;
+
+    private static readonly HashSet<string> SafeMethods = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "GET", "HEAD", "OPTIONS"
+    };
+
+    private static readonly HashSet<string> OpenApiHttpMethods = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "get", "post", "put", "patch", "delete", "head", "options"
+    };
+
+    [GeneratedRegex(@"\{([A-Za-z0-9_.-]+)\}", RegexOptions.CultureInvariant)]
+    private static partial Regex PathParamRegex();
+
+    public static bool IsSafeMethod(string? method) =>
+        !string.IsNullOrWhiteSpace(method) && SafeMethods.Contains(method.Trim());
+
+    /// <summary>Collects operations from a workspace (optionally narrowed to a collection/folder path).</summary>
+    public static List<DriftOperation> FromWorkspace(AppState state, string? collectionPath = null)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        var ops = new List<DriftOperation>();
+        string? filter = string.IsNullOrWhiteSpace(collectionPath)
+            ? null
+            : collectionPath.Trim().Trim('/');
+
+        void Walk(IEnumerable<CollectionNode> nodes, string prefix, string? inheritedBaseUrl)
+        {
+            foreach (var node in nodes)
+            {
+                string label = string.IsNullOrEmpty(prefix) ? node.Name : $"{prefix}/{node.Name}";
+                string? effBase = !string.IsNullOrWhiteSpace(node.DefaultBaseUrl) ? node.DefaultBaseUrl : inheritedBaseUrl;
+                if (node.IsFolder)
+                {
+                    Walk(node.Children, label, effBase);
+                    continue;
+                }
+
+                if (filter is not null &&
+                    !label.Equals(filter, StringComparison.OrdinalIgnoreCase) &&
+                    !label.StartsWith(filter + "/", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                if (node.Request is not { } req) continue;
+                var reqHeaders = MergeHeaders(Array.Empty<KeyValuePair<string, string>>(), req.Headers);
+                if (!string.IsNullOrWhiteSpace(req.AuthType))
+                {
+                    if (req.AuthType.Equals("Bearer", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(req.AuthSecret))
+                        reqHeaders = MergeHeaders(reqHeaders, [new KeyValuePair<string, string>("Authorization", "Bearer " + req.AuthSecret)]);
+                    else if (req.AuthType.Equals("Basic", StringComparison.OrdinalIgnoreCase) && (!string.IsNullOrEmpty(req.AuthUser) || !string.IsNullOrEmpty(req.AuthSecret)))
+                    {
+                        string basic = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{req.AuthUser ?? ""}:{req.AuthSecret ?? ""}"));
+                        reqHeaders = MergeHeaders(reqHeaders, [new KeyValuePair<string, string>("Authorization", "Basic " + basic)]);
+                    }
+                    else if (req.AuthType.Equals("ApiKey", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(req.AuthUser) && !string.IsNullOrEmpty(req.AuthSecret))
+                        reqHeaders = MergeHeaders(reqHeaders, [new KeyValuePair<string, string>(req.AuthUser, req.AuthSecret)]);
+                }
+
+                string baseToUse = !string.IsNullOrWhiteSpace(req.BaseUrl) ? req.BaseUrl! : (effBase ?? "");
+                string urlTemplate = RequestUrl.EffectiveTemplate(baseToUse, req.Path ?? "", req.EnabledParams());
+
+                ops.Add(new DriftOperation
+                {
+                    Name = label,
+                    Method = string.IsNullOrWhiteSpace(req.Method) ? "GET" : req.Method.Trim().ToUpperInvariant(),
+                    UrlTemplate = urlTemplate,
+                    Headers = reqHeaders,
+                    BodyTemplate = string.IsNullOrEmpty(req.Body) ? null : req.Body,
+                    ContentType = string.IsNullOrWhiteSpace(req.ContentType) ? null : req.ContentType
+                });
+            }
+        }
+
+        Walk(state.Collections, "", null);
+        return ops;
+    }
+
+    /// <summary>Parses an OpenAPI 3.x / Swagger 2.0 JSON specification into <see cref="DriftOperation"/>s
+    /// retaining cloned response sub-schemas AND the root <see cref="JsonElement"/> so <c>$ref</c>s into
+    /// <c>#/components/schemas/...</c> validate directly via <see cref="JsonSchemaCheck.FirstError(JsonElement, JsonElement, JsonElement)"/>.</summary>
+    public static List<DriftOperation> FromOpenApi(string openApiJson, IReadOnlyDictionary<string, string>? pathParamVars = null)
+    {
+        if (string.IsNullOrWhiteSpace(openApiJson))
+            throw new FormatException("OpenAPI specification is empty.");
+        string start = openApiJson.TrimStart('\uFEFF', ' ', '\t', '\r', '\n');
+        if (start.Length > 0 && start[0] != '{')
+            throw new FormatException("OpenAPI specification must be JSON (YAML is not supported directly).");
+
+        using var doc = JsonDocument.Parse(openApiJson, new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
+        JsonElement root = doc.RootElement.Clone();
+        var ops = new List<DriftOperation>();
+
+        if (!root.TryGetProperty("paths", out var paths) || paths.ValueKind != JsonValueKind.Object)
+            return ops;
+
+        foreach (var pathProp in paths.EnumerateObject())
+        {
+            string rawPath = pathProp.Name;
+            if (pathProp.Value.ValueKind != JsonValueKind.Object) continue;
+
+            // Collect path-level parameter defaults if present
+            var pathDefaults = ExtractParamExamples(pathProp.Value, root);
+
+            foreach (var opProp in pathProp.Value.EnumerateObject())
+            {
+                if (!OpenApiHttpMethods.Contains(opProp.Name) || opProp.Value.ValueKind != JsonValueKind.Object)
+                    continue;
+
+                var opEl = opProp.Value;
+                string method = opProp.Name.ToUpperInvariant();
+                string opName = opEl.TryGetProperty("operationId", out var oid) && oid.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(oid.GetString())
+                    ? oid.GetString()!
+                    : $"{method} {rawPath}";
+
+                var opDefaults = new Dictionary<string, string>(pathDefaults, StringComparer.OrdinalIgnoreCase);
+                foreach (var kv in ExtractParamExamples(opEl, root))
+                    opDefaults[kv.Key] = kv.Value;
+
+                string filledPath = PathParamRegex().Replace(rawPath, m =>
+                {
+                    string key = m.Groups[1].Value;
+                    if (pathParamVars is not null && pathParamVars.TryGetValue(key, out string? supplied) && !string.IsNullOrEmpty(supplied))
+                        return Uri.EscapeDataString(supplied);
+                    if (opDefaults.TryGetValue(key, out string? ex) && !string.IsNullOrEmpty(ex))
+                        return Uri.EscapeDataString(ex);
+                    return "1";
+                });
+
+                var schemas = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+                if (opEl.TryGetProperty("responses", out var responses) && responses.ValueKind == JsonValueKind.Object)
+                {
+                    foreach (var r in responses.EnumerateObject())
+                    {
+                        JsonElement respObj = DerefLocal(r.Value, root);
+                        if (ExtractJsonSchema(respObj) is { } s)
+                            schemas[r.Name] = s.Clone();
+                    }
+                }
+
+                ops.Add(new DriftOperation
+                {
+                    Name = opName,
+                    Method = method,
+                    UrlTemplate = filledPath,
+                    ResponseSchemas = schemas.Count > 0 ? schemas : null,
+                    SchemaRoot = schemas.Count > 0 ? root : null
+                });
+            }
+        }
+
+        return ops;
+    }
+
+    /// <summary>Builds operations from an explicit list of paths or <c>METHOD /path</c> specs.</summary>
+    public static List<DriftOperation> FromPaths(IEnumerable<string> pathSpecs)
+    {
+        var ops = new List<DriftOperation>();
+        foreach (string raw in pathSpecs)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) continue;
+            string line = raw.Trim();
+            string method = "GET";
+            string target = line;
+            int sp = line.IndexOf(' ');
+            if (sp > 0)
+            {
+                string candidate = line[..sp].Trim();
+                if (candidate.Length is >= 3 and <= 10 && candidate.All(char.IsLetter))
+                {
+                    method = candidate.ToUpperInvariant();
+                    target = line[(sp + 1)..].Trim();
+                }
+            }
+            if (string.IsNullOrWhiteSpace(target)) continue;
+            ops.Add(new DriftOperation
+            {
+                Name = $"{method} {target}",
+                Method = method,
+                UrlTemplate = target
+            });
+        }
+        return ops;
+    }
+
+    /// <summary>Executes all operations against both Left and Right sides and computes the full drift report.</summary>
+    public static async Task<DriftReport> RunAsync(
+        ApiClient client,
+        IReadOnlyList<DriftOperation> operations,
+        DriftSideConfig left,
+        DriftSideConfig right,
+        DriftRunOptions options,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(client);
+        ArgumentNullException.ThrowIfNull(operations);
+        ArgumentNullException.ThrowIfNull(left);
+        ArgumentNullException.ThrowIfNull(right);
+        options ??= new DriftRunOptions();
+
+        if (options.SafeMode && options.IncludeMutations)
+            throw new InvalidOperationException("Cannot run with --include-mutations while --safe-mode is active.");
+
+        int concurrency = Math.Clamp(options.Concurrency, 1, MaxConcurrency);
+        int samples = Math.Clamp(options.Samples, 1, MaxSamples);
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+
+        var results = new DriftOperationResult[operations.Count];
+        using var gate = new SemaphoreSlim(concurrency, concurrency);
+        var tasks = new Task[operations.Count];
+
+        for (int i = 0; i < operations.Count; i++)
+        {
+            int idx = i;
+            var op = operations[idx];
+            tasks[idx] = Task.Run(async () =>
+            {
+                await gate.WaitAsync(ct).ConfigureAwait(false);
+                try
+                {
+                    results[idx] = await EvaluateOperationAsync(client, op, left, right, options, samples, ct).ConfigureAwait(false);
+                }
+                finally
+                {
+                    gate.Release();
+                }
+            }, ct);
+        }
+
+        await Task.WhenAll(tasks).ConfigureAwait(false);
+        sw.Stop();
+
+        var report = new DriftReport
+        {
+            LeftName = left.Name,
+            RightName = right.Name,
+            GeneratedUtc = DateTimeOffset.UtcNow,
+            TotalOperations = operations.Count,
+            ElapsedMs = Math.Round(sw.Elapsed.TotalMilliseconds, 2)
+        };
+
+        foreach (var r in results)
+        {
+            report.Operations.Add(r);
+            if (r.Skipped)
+            {
+                report.SkippedCount++;
+                continue;
+            }
+            report.ComparedCount++;
+            switch (r.HighestSeverity)
+            {
+                case "breaking": report.BreakingCount++; break;
+                case "warning": report.WarningCount++; break;
+                case "info": report.InfoCount++; break;
+                default: report.ParityCount++; break;
+            }
+        }
+
+        return report;
+    }
+
+    private static async Task<DriftOperationResult> EvaluateOperationAsync(
+        ApiClient client,
+        DriftOperation op,
+        DriftSideConfig left,
+        DriftSideConfig right,
+        DriftRunOptions options,
+        int samples,
+        CancellationToken ct)
+    {
+        string leftUrl = ResolveSideUrl(op.UrlTemplate, left, options.EnvironmentLookup);
+        string rightUrl = ResolveSideUrl(op.UrlTemplate, right, options.EnvironmentLookup);
+        string safeLeftUrl = HarWriter.RecordedUrl(leftUrl, includeSecrets: false);
+        string safeRightUrl = HarWriter.RecordedUrl(rightUrl, includeSecrets: false);
+
+        if (!IsSafeMethod(op.Method) && !options.IncludeMutations)
+        {
+            return new DriftOperationResult
+            {
+                Name = op.Name,
+                Method = op.Method,
+                LeftUrl = safeLeftUrl,
+                RightUrl = safeRightUrl,
+                Skipped = true,
+                SkipReason = "mutating method skipped by default (pass --include-mutations to run)",
+                HighestSeverity = "none"
+            };
+        }
+
+        var leftReq = BuildRequest(op, leftUrl, left, options);
+        var rightReq = BuildRequest(op, rightUrl, right, options);
+
+        if (!Uri.TryCreate(leftUrl, UriKind.Absolute, out var leftUri) || leftUri.Scheme is not ("http" or "https"))
+            return TransportFailureResult(op, safeLeftUrl, safeRightUrl, $"Left URL is invalid: '{safeLeftUrl}'", null);
+        if (!Uri.TryCreate(rightUrl, UriKind.Absolute, out var rightUri) || rightUri.Scheme is not ("http" or "https"))
+            return TransportFailureResult(op, safeLeftUrl, safeRightUrl, null, $"Right URL is invalid: '{safeRightUrl}'");
+
+        var leftHist = new HdrHistogram();
+        var rightHist = new HdrHistogram();
+        ApiResponse? leftResp = null;
+        ApiResponse? rightResp = null;
+
+        for (int s = 0; s < samples; s++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var tLeft = client.SendAsync(
+                leftReq, left.ClientCertificate, left.Transport,
+                trustServerCertificate: left.TrustForHost?.Invoke(leftUri.Host),
+                cancellationToken: ct);
+            var tRight = client.SendAsync(
+                rightReq, right.ClientCertificate, right.Transport,
+                trustServerCertificate: right.TrustForHost?.Invoke(rightUri.Host),
+                cancellationToken: ct);
+
+            await Task.WhenAll(tLeft, tRight).ConfigureAwait(false);
+            var lr = await tLeft.ConfigureAwait(false);
+            var rr = await tRight.ConfigureAwait(false);
+
+            leftHist.RecordMs(lr.Elapsed.TotalMilliseconds);
+            rightHist.RecordMs(rr.Elapsed.TotalMilliseconds);
+
+            leftResp ??= lr;
+            rightResp ??= rr;
+        }
+
+        return CompareResponses(
+            op, leftUri, rightUri, safeLeftUrl, safeRightUrl,
+            leftResp!, rightResp!, leftHist, rightHist, samples, options);
+    }
+
+    /// <summary>Pure comparison between Left and Right <see cref="ApiResponse"/>s (plus HDR latency
+    /// histograms and optional OpenAPI response schema with root <c>$ref</c>s).</summary>
+    public static DriftOperationResult CompareResponses(
+        DriftOperation op,
+        Uri leftUri,
+        Uri rightUri,
+        string safeLeftUrl,
+        string safeRightUrl,
+        ApiResponse left,
+        ApiResponse right,
+        HdrHistogram leftHist,
+        HdrHistogram rightHist,
+        int samples,
+        DriftRunOptions options)
+    {
+        var result = new DriftOperationResult
+        {
+            Name = op.Name,
+            Method = op.Method,
+            LeftUrl = safeLeftUrl,
+            RightUrl = safeRightUrl,
+            LeftStatus = left.StatusCode,
+            RightStatus = right.StatusCode,
+            LeftTlsProtocol = left.Connection?.TlsProtocol,
+            RightTlsProtocol = right.Connection?.TlsProtocol,
+            LeftError = left.Error is null ? null : Redact(left.Error.Message),
+            RightError = right.Error is null ? null : Redact(right.Error.Message),
+            LeftP50Ms = Math.Round(leftHist.PercentileMs(50), 2),
+            LeftP99Ms = Math.Round(leftHist.PercentileMs(99), 2),
+            RightP50Ms = Math.Round(rightHist.PercentileMs(50), 2),
+            RightP99Ms = Math.Round(rightHist.PercentileMs(99), 2),
+            Samples = samples
+        };
+
+        DriftSeverity maxSev = DriftSeverity.None;
+        void AddFinding(DriftSeverity sev, string category, string message, string? path = null, string? lv = null, string? rv = null)
+        {
+            if (sev > maxSev) maxSev = sev;
+            result.Findings.Add(new DriftFinding
+            {
+                Severity = SeverityString(sev),
+                Category = category,
+                Message = Redact(message),
+                Path = path,
+                LeftValue = lv is null ? null : Redact(lv),
+                RightValue = rv is null ? null : Redact(rv)
+            });
+        }
+
+        // 1. Transport errors
+        if (left.Error is not null || right.Error is not null)
+        {
+            if (left.Error is not null && right.Error is null)
+                AddFinding(DriftSeverity.Breaking, "transport", $"Left failed ({left.Error.Message}) while Right returned {right.StatusCode}.");
+            else if (left.Error is null && right.Error is not null)
+                AddFinding(DriftSeverity.Breaking, "transport", $"Right failed ({right.Error.Message}) while Left returned {left.StatusCode}.");
+            else
+                AddFinding(DriftSeverity.Breaking, "transport", $"Both environments failed (Left: {left.Error!.Message}; Right: {right.Error!.Message}).");
+
+            result.HighestSeverity = SeverityString(maxSev);
+            return result;
+        }
+
+        // 2. TLS / Scheme Downgrade check
+        if (leftUri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase) &&
+            rightUri.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase))
+        {
+            AddFinding(DriftSeverity.Breaking, "tls", "Scheme downgraded from https to http.", lv: "https", rv: "http");
+        }
+        else if (TryParseTlsRank(left.Connection?.TlsProtocol, out int lRank) &&
+                 TryParseTlsRank(right.Connection?.TlsProtocol, out int rRank) &&
+                 rRank < lRank)
+        {
+            AddFinding(DriftSeverity.Breaking, "tls",
+                $"TLS protocol downgraded from {left.Connection!.TlsProtocol} to {right.Connection!.TlsProtocol}.",
+                lv: left.Connection.TlsProtocol, rv: right.Connection.TlsProtocol);
+        }
+
+        // 3. HTTP Status comparison
+        int ls = left.StatusCode ?? 0;
+        int rs = right.StatusCode ?? 0;
+        if (ls != rs)
+        {
+            bool classChanged = (ls / 100) != (rs / 100);
+            AddFinding(
+                classChanged ? DriftSeverity.Breaking : DriftSeverity.Warning,
+                "status",
+                classChanged
+                    ? $"HTTP status class changed: {ls} -> {rs}."
+                    : $"HTTP status changed within class: {ls} -> {rs}.",
+                lv: ls.ToString(CultureInfo.InvariantCulture),
+                rv: rs.ToString(CultureInfo.InvariantCulture));
+        }
+
+        // 4. CORS Access-Control-Allow-Origin check:
+        // Flagged ONLY when --origin was sent OR Left returned Access-Control-Allow-Origin and Right dropped/narrowed it.
+        string? leftAcao = FindHeader(left.Headers, "Access-Control-Allow-Origin");
+        string? rightAcao = FindHeader(right.Headers, "Access-Control-Allow-Origin");
+        if (!string.IsNullOrWhiteSpace(options.Origin))
+        {
+            bool leftAllows = CorsOriginMatches(leftAcao, options.Origin);
+            bool rightAllows = CorsOriginMatches(rightAcao, options.Origin);
+            if (leftAllows && !rightAllows)
+            {
+                AddFinding(DriftSeverity.Breaking, "cors",
+                    $"CORS Access-Control-Allow-Origin dropped or no longer matches origin '{options.Origin}'.",
+                    path: "header:Access-Control-Allow-Origin",
+                    lv: leftAcao ?? "(none)",
+                    rv: rightAcao ?? "(none)");
+            }
+            else if (!leftAllows && !rightAllows && leftAcao != rightAcao)
+            {
+                AddFinding(DriftSeverity.Warning, "cors",
+                    $"CORS Access-Control-Allow-Origin header drifted: '{leftAcao ?? "(none)"}' -> '{rightAcao ?? "(none)"}'.",
+                    path: "header:Access-Control-Allow-Origin",
+                    lv: leftAcao ?? "(none)",
+                    rv: rightAcao ?? "(none)");
+            }
+        }
+        else if (!string.IsNullOrEmpty(leftAcao) && string.IsNullOrEmpty(rightAcao))
+        {
+            AddFinding(DriftSeverity.Breaking, "cors",
+                "CORS Access-Control-Allow-Origin header was present on Left and dropped on Right.",
+                path: "header:Access-Control-Allow-Origin",
+                lv: leftAcao,
+                rv: "(none)");
+        }
+
+        // 5. Structural Diff via ResponseDiff (headers + JSON/text body)
+        var ignoredHeaders = new HashSet<string>(DiffOptions.DefaultIgnoredHeaders, StringComparer.OrdinalIgnoreCase)
+        {
+            "Content-Length", "Connection", "Keep-Alive", "Transfer-Encoding", "Access-Control-Allow-Origin"
+        };
+        foreach (string ih in options.IgnoreHeaders)
+            if (!string.IsNullOrWhiteSpace(ih)) ignoredHeaders.Add(ih.Trim());
+
+        var diffOpts = new DiffOptions
+        {
+            IgnorePaths = options.IgnorePaths,
+            IgnoreHeaders = ignoredHeaders.ToList(),
+            CompareHeaderValues = true
+        };
+
+        var diff = ResponseDiff.Compare(
+            RedactedSnapshot(left),
+            RedactedSnapshot(right),
+            diffOpts);
+
+        foreach (var hd in diff.Headers)
+        {
+            bool isCt = hd.Name.Equals("Content-Type", StringComparison.OrdinalIgnoreCase);
+            bool jsonToNonJson = isCt &&
+                (hd.Before?.Contains("json", StringComparison.OrdinalIgnoreCase) ?? false) &&
+                !(hd.After?.Contains("json", StringComparison.OrdinalIgnoreCase) ?? false);
+
+            string lv = SecretHeaders.IsSecret(hd.Name) && hd.Before is not null ? "[REDACTED]" : (hd.Before ?? "(absent)");
+            string rv = SecretHeaders.IsSecret(hd.Name) && hd.After is not null ? "[REDACTED]" : (hd.After ?? "(absent)");
+            AddFinding(
+                jsonToNonJson ? DriftSeverity.Breaking : DriftSeverity.Warning,
+                "header",
+                $"Header '{hd.Name}' changed: {lv} -> {rv}.",
+                path: $"header:{hd.Name}",
+                lv: lv,
+                rv: rv);
+        }
+
+        foreach (var bd in diff.Body)
+        {
+            string p = string.IsNullOrEmpty(bd.Path) ? "$" : bd.Path;
+            bool secretField = IsSecretJsonPath(p);
+            string? before = bd.Before is null ? null : (secretField ? "[REDACTED]" : bd.Before);
+            string? after = bd.After is null ? null : (secretField ? "[REDACTED]" : bd.After);
+            switch (bd.Kind)
+            {
+                case DiffKind.Removed:
+                    AddFinding(DriftSeverity.Breaking, "schema", $"Field removed at {p}.", p, before, null);
+                    break;
+                case DiffKind.TypeChanged:
+                    AddFinding(DriftSeverity.Breaking, "schema", $"JSON type changed at {p}: {before} -> {after}.", p, before, after);
+                    break;
+                case DiffKind.Added:
+                    AddFinding(DriftSeverity.Warning, "schema", $"Unexpected field added at {p}.", p, null, after);
+                    break;
+                case DiffKind.Changed:
+                    AddFinding(DriftSeverity.Info, "value", $"Value changed at {p}.", p, before, after);
+                    break;
+            }
+        }
+
+        // 6. OpenAPI JSON Schema validation with full root $ref resolution
+        if (op.ResponseSchemas is { Count: > 0 } && op.SchemaRoot is { } schemaRoot && rs > 0)
+        {
+            if (FindOpenApiSchema(op.ResponseSchemas, rs) is { } expectedSchema)
+            {
+                if (right.Body is { Length: > 0 })
+                {
+                    try
+                    {
+                        using var bodyDoc = JsonDocument.Parse(right.Body);
+                        if (JsonSchemaCheck.FirstError(expectedSchema, bodyDoc.RootElement, schemaRoot) is { } err)
+                        {
+                            AddFinding(DriftSeverity.Breaking, "openapi-schema",
+                                $"Right response violates OpenAPI schema for HTTP {rs}: {err}");
+                        }
+                    }
+                    catch (JsonException ex)
+                    {
+                        AddFinding(DriftSeverity.Breaking, "openapi-schema",
+                            $"Right response for HTTP {rs} is not valid JSON matching OpenAPI schema: {ex.Message}");
+                    }
+                }
+                else
+                {
+                    AddFinding(DriftSeverity.Breaking, "openapi-schema",
+                        $"Right response for HTTP {rs} has empty body but OpenAPI declares a JSON schema.");
+                }
+            }
+        }
+
+        // 7. p99 Latency Regression check (only when Samples >= 3 via HdrHistogram)
+        if (samples >= 3 && result.LeftP99Ms > 0)
+        {
+            double ratio = result.RightP99Ms / result.LeftP99Ms;
+            double delta = result.RightP99Ms - result.LeftP99Ms;
+            if (ratio > options.MaxLatencyRatio && delta >= options.MinLatencyDeltaMs)
+            {
+                AddFinding(DriftSeverity.Warning, "latency",
+                    $"p99 latency regressed {ratio:0.0}x ({result.LeftP99Ms:0.#} ms -> {result.RightP99Ms:0.#} ms, threshold {options.MaxLatencyRatio:0.#}x).",
+                    lv: $"{result.LeftP99Ms:0.#} ms",
+                    rv: $"{result.RightP99Ms:0.#} ms");
+            }
+        }
+
+        result.HighestSeverity = SeverityString(maxSev);
+        return result;
+    }
+
+    public static string SerializeJson(DriftReport report) =>
+        JsonSerializer.Serialize(report, EnvironmentDriftJsonContext.Default.DriftReport);
+
+    public static string FormatText(DriftReport report)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine($"Cross-environment drift: {Redact(report.LeftName)} -> {Redact(report.RightName)}");
+        sb.AppendLine($"Operations: {report.TotalOperations} total | {report.ComparedCount} compared | {report.SkippedCount} skipped");
+        sb.AppendLine($"Summary:    {report.ParityCount} parity | {report.BreakingCount} breaking | {report.WarningCount} warning | {report.InfoCount} info ({report.ElapsedMs:0.#} ms)");
+
+        foreach (var op in report.Operations)
+        {
+            if (op.Skipped)
+            {
+                sb.AppendLine($"  [i] SKIP     {op.Method,-7} {Redact(op.Name)} — {op.SkipReason}");
+                continue;
+            }
+            string tok = op.HighestSeverity switch
+            {
+                "breaking" => "[x] BREAKING",
+                "warning" => "[!] WARNING ",
+                "info" => "[i] INFO    ",
+                _ => "[ok] PARITY "
+            };
+            string statusPair = $"{op.LeftStatus?.ToString(CultureInfo.InvariantCulture) ?? "ERR"}->{op.RightStatus?.ToString(CultureInfo.InvariantCulture) ?? "ERR"}";
+            string timing = op.Samples >= 3
+                ? $"p99 {op.LeftP99Ms:0.#}ms->{op.RightP99Ms:0.#}ms"
+                : $"{op.LeftP50Ms:0.#}ms->{op.RightP50Ms:0.#}ms";
+            sb.AppendLine($"  {tok} {op.Method,-7} {Redact(op.Name)} ({statusPair}, {timing})");
+            foreach (var f in op.Findings)
+                sb.AppendLine($"      - [{f.Severity}] ({f.Category}) {Redact(f.Message)}");
+        }
+        return sb.ToString().TrimEnd();
+    }
+
+    public static string RenderJUnit(DriftReport report, DriftFailThreshold threshold)
+    {
+        int failures = 0;
+        var suite = new XElement("testsuite",
+            new XAttribute("name", CleanXml($"certapi diff-env: {Redact(report.LeftName)} -> {Redact(report.RightName)}")),
+            new XAttribute("tests", report.Operations.Count),
+            new XAttribute("skipped", report.SkippedCount),
+            new XAttribute("time", (report.ElapsedMs / 1000.0).ToString("0.###", CultureInfo.InvariantCulture)),
+            new XAttribute("timestamp", report.GeneratedUtc.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture)));
+
+        foreach (var op in report.Operations)
+        {
+            var tc = new XElement("testcase",
+                new XAttribute("name", CleanXml($"{op.Method} {Redact(op.Name)}")),
+                new XAttribute("classname", CleanXml($"certapi.diff_env.{SanitizeClass(report.RightName)}")),
+                new XAttribute("time", (op.RightP50Ms / 1000.0).ToString("0.###", CultureInfo.InvariantCulture)));
+
+            if (op.Skipped)
+            {
+                tc.Add(new XElement("skipped", new XAttribute("message", CleanXml(op.SkipReason ?? "skipped"))));
+            }
+            else if (OperationFails(op, threshold))
+            {
+                failures++;
+                string msg = op.Findings.Count > 0
+                    ? string.Join("; ", op.Findings.Take(5).Select(f => $"[{f.Severity}] {Redact(f.Message)}"))
+                    : $"Drift severity: {op.HighestSeverity}";
+                var detail = new StringBuilder();
+                detail.AppendLine($"Left:  {op.Method} {op.LeftUrl} -> {op.LeftStatus?.ToString(CultureInfo.InvariantCulture) ?? "ERR"}");
+                detail.AppendLine($"Right: {op.Method} {op.RightUrl} -> {op.RightStatus?.ToString(CultureInfo.InvariantCulture) ?? "ERR"}");
+                foreach (var f in op.Findings)
+                    detail.AppendLine($"- [{f.Severity}] ({f.Category}) {Redact(f.Message)}");
+                tc.Add(new XElement("failure",
+                    new XAttribute("message", CleanXml(msg)),
+                    new XAttribute("type", CleanXml(op.HighestSeverity)),
+                    CleanXml(detail.ToString().TrimEnd())));
+            }
+
+            tc.Add(new XElement("system-out", CleanXml(
+                $"Left {op.LeftUrl} ({op.LeftStatus?.ToString(CultureInfo.InvariantCulture) ?? "ERR"}) vs Right {op.RightUrl} ({op.RightStatus?.ToString(CultureInfo.InvariantCulture) ?? "ERR"})")));
+            suite.Add(tc);
+        }
+
+        suite.SetAttributeValue("failures", failures);
+        suite.SetAttributeValue("errors", 0);
+
+        var doc = new XDocument(
+            new XDeclaration("1.0", "utf-8", null),
+            new XElement("testsuites",
+                new XAttribute("name", "certapi diff-env"),
+                new XAttribute("tests", report.Operations.Count),
+                new XAttribute("failures", failures),
+                new XAttribute("errors", 0),
+                new XAttribute("time", (report.ElapsedMs / 1000.0).ToString("0.###", CultureInfo.InvariantCulture)),
+                suite));
+
+        using var sw = new Utf8StringWriter();
+        doc.Save(sw);
+        return sw.ToString();
+    }
+
+    public static string RenderGitHubAnnotations(DriftReport report)
+    {
+        var sb = new StringBuilder();
+        foreach (var op in report.Operations)
+        {
+            if (op.Skipped) continue;
+            foreach (var f in op.Findings)
+            {
+                string level = f.Severity switch
+                {
+                    "breaking" => "error",
+                    "warning" => "warning",
+                    _ => "notice"
+                };
+                string title = EscapeGhProp($"diff-env [{f.Category}] {op.Method} {Redact(op.Name)}");
+                string msg = EscapeGhData($"{Redact(f.Message)} ({op.LeftUrl} -> {op.RightUrl})");
+                sb.Append("::").Append(level).Append(" title=").Append(title).Append("::").AppendLine(msg);
+            }
+        }
+        return sb.ToString().TrimEnd();
+    }
+
+    public static string RenderHtmlReport(DriftReport report, string? version = null)
+    {
+        var cards = new List<(string, string, string)>
+        {
+            ("Compared", report.ComparedCount.ToString(CultureInfo.InvariantCulture), ""),
+            ("Parity", report.ParityCount.ToString(CultureInfo.InvariantCulture), "is-ok"),
+            ("Breaking", report.BreakingCount.ToString(CultureInfo.InvariantCulture), report.BreakingCount > 0 ? "is-fail" : "is-ok"),
+            ("Warnings", report.WarningCount.ToString(CultureInfo.InvariantCulture), report.WarningCount > 0 ? "is-warn" : ""),
+            ("Skipped", report.SkippedCount.ToString(CultureInfo.InvariantCulture), "")
+        };
+
+        var rows = new List<HtmlReportRow>();
+        foreach (var op in report.Operations)
+        {
+            if (op.Skipped)
+            {
+                rows.Add(new HtmlReportRow("[i]", true, "pass",
+                    [op.Method, Redact(op.Name), "SKIP", "-", op.SkipReason ?? "mutating skipped"]));
+                continue;
+            }
+            string tok = op.HighestSeverity switch
+            {
+                "breaking" => "[x]",
+                "warning" => "[!]",
+                "info" => "[i]",
+                _ => "[ok]"
+            };
+            bool passed = op.HighestSeverity is not ("breaking");
+            string bucket = op.HighestSeverity is "breaking" or "warning" ? "fail" : "pass";
+            string statusText = $"{op.LeftStatus?.ToString(CultureInfo.InvariantCulture) ?? "ERR"} -> {op.RightStatus?.ToString(CultureInfo.InvariantCulture) ?? "ERR"}";
+            string latencyText = op.Samples >= 3
+                ? $"p99 {op.LeftP99Ms:0.#} ms -> {op.RightP99Ms:0.#} ms"
+                : $"{op.LeftP50Ms:0.#} ms -> {op.RightP50Ms:0.#} ms";
+            string summary = op.Findings.Count == 0
+                ? "Parity"
+                : $"{op.Findings.Count} finding(s) — highest: {op.HighestSeverity}";
+            string? detail = op.Findings.Count == 0
+                ? null
+                : string.Join("\n", op.Findings.Select(f => $"[{f.Severity}] ({f.Category}) {Redact(f.Message)}"));
+            rows.Add(new HtmlReportRow(tok, passed, bucket,
+                [op.Method, Redact(op.Name), statusText, latencyText, summary], detail));
+        }
+
+        return HtmlReportBuilder.RenderCustom(
+            title: "Cross-Environment Contract Drift",
+            subtitle: $"{Redact(report.LeftName)} -> {Redact(report.RightName)}",
+            cards: cards,
+            columns: ["Status", "Method", "Operation", "HTTP", "Latency", "Summary"],
+            rows: rows,
+            generatedUtc: report.GeneratedUtc,
+            version: version);
+    }
+
+    private static bool OperationFails(DriftOperationResult op, DriftFailThreshold threshold) => threshold switch
+    {
+        DriftFailThreshold.Any => op.HighestSeverity is "breaking" or "warning" or "info",
+        DriftFailThreshold.Warning => op.HighestSeverity is "breaking" or "warning",
+        _ => op.HighestSeverity == "breaking"
+    };
+
+    private static ApiRequest BuildRequest(DriftOperation op, string resolvedUrl, DriftSideConfig side, DriftRunOptions options)
+    {
+        var headers = new List<KeyValuePair<string, string>>();
+        foreach (var h in op.Headers)
+        {
+            string val = VariableResolver.Resolve(h.Value, side.Variables, options.EnvironmentLookup).Result;
+            headers.Add(new KeyValuePair<string, string>(h.Key, val));
+        }
+        foreach (var eh in side.ExtraHeaders)
+        {
+            headers.RemoveAll(x => x.Key.Equals(eh.Key, StringComparison.OrdinalIgnoreCase));
+            string val = VariableResolver.Resolve(eh.Value, side.Variables, options.EnvironmentLookup).Result;
+            headers.Add(new KeyValuePair<string, string>(eh.Key, val));
+        }
+        if (!string.IsNullOrWhiteSpace(options.Origin))
+        {
+            headers.RemoveAll(x => x.Key.Equals("Origin", StringComparison.OrdinalIgnoreCase));
+            headers.Add(new KeyValuePair<string, string>("Origin", options.Origin.Trim()));
+        }
+
+        string? body = op.BodyTemplate is null
+            ? null
+            : VariableResolver.Resolve(op.BodyTemplate, side.Variables, options.EnvironmentLookup).Result;
+
+        return new ApiRequest
+        {
+            Method = new HttpMethod(op.Method),
+            Url = resolvedUrl,
+            Headers = headers,
+            Body = body,
+            ContentType = op.ContentType,
+            Timeout = options.Timeout
+        };
+    }
+
+    private static string ResolveSideUrl(string urlTemplate, DriftSideConfig side, Func<string, string?>? envLookup)
+    {
+        string expanded = VariableResolver.Resolve(urlTemplate, side.Variables, envLookup).Result.Trim();
+        if (string.IsNullOrWhiteSpace(side.BaseUrl))
+            return expanded;
+
+        string baseClean = side.BaseUrl.Trim().TrimEnd('/');
+        if (Uri.TryCreate(expanded, UriKind.Absolute, out var abs))
+        {
+            // When an explicit --left-url/--right-url is provided for a workspace request that
+            // already has a host, rewrite scheme + authority onto side.BaseUrl while keeping path + query.
+            if (Uri.TryCreate(baseClean, UriKind.Absolute, out var baseUri))
+            {
+                string basePath = baseUri.AbsolutePath.TrimEnd('/');
+                string reqPath = abs.PathAndQuery;
+                if (!string.IsNullOrEmpty(basePath) && !reqPath.StartsWith(basePath + "/", StringComparison.OrdinalIgnoreCase) && !reqPath.Equals(basePath, StringComparison.OrdinalIgnoreCase))
+                    return baseUri.GetLeftPart(UriPartial.Authority).TrimEnd('/') + basePath + reqPath;
+                return baseUri.GetLeftPart(UriPartial.Authority).TrimEnd('/') + reqPath;
+            }
+            return expanded;
+        }
+
+        string rel = expanded.StartsWith('/') ? expanded : "/" + expanded;
+        return baseClean + rel;
+    }
+
+    private static DriftOperationResult TransportFailureResult(DriftOperation op, string leftUrl, string rightUrl, string? leftErr, string? rightErr)
+    {
+        var res = new DriftOperationResult
+        {
+            Name = op.Name,
+            Method = op.Method,
+            LeftUrl = leftUrl,
+            RightUrl = rightUrl,
+            LeftError = leftErr is null ? null : Redact(leftErr),
+            RightError = rightErr is null ? null : Redact(rightErr),
+            HighestSeverity = "breaking"
+        };
+        res.Findings.Add(new DriftFinding
+        {
+            Severity = "breaking",
+            Category = "url",
+            Message = Redact(leftErr ?? rightErr ?? "Invalid URL.")
+        });
+        return res;
+    }
+
+    private static ResponseSnapshot RedactedSnapshot(ApiResponse resp)
+    {
+        var headers = new List<KeyValuePair<string, string>>(resp.Headers.Count);
+        foreach (var h in resp.Headers)
+        {
+            string val = SecretHeaders.IsSecret(h.Key) ? "[REDACTED]" : h.Value;
+            headers.Add(new KeyValuePair<string, string>(h.Key, val));
+        }
+        return new ResponseSnapshot(resp.StatusCode ?? 0, headers, resp.Body ?? Array.Empty<byte>(), resp.ContentType);
+    }
+
+    private static string? FindHeader(IReadOnlyList<KeyValuePair<string, string>> headers, string name)
+    {
+        foreach (var h in headers)
+            if (h.Key.Equals(name, StringComparison.OrdinalIgnoreCase))
+                return h.Value;
+        return null;
+    }
+
+    private static bool CorsOriginMatches(string? acao, string origin)
+    {
+        if (string.IsNullOrWhiteSpace(acao)) return false;
+        string trimmed = acao.Trim();
+        return trimmed == "*" || trimmed.Equals(origin.Trim(), StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool TryParseTlsRank(string? protocol, out int rank)
+    {
+        rank = 0;
+        if (string.IsNullOrWhiteSpace(protocol)) return false;
+        string p = protocol.Trim().ToLowerInvariant().Replace(" ", "").Replace(".", "");
+        if (p.Contains("tls13") || p.Contains("tls1_3")) { rank = 13; return true; }
+        if (p.Contains("tls12") || p.Contains("tls1_2")) { rank = 12; return true; }
+        if (p.Contains("tls11") || p.Contains("tls1_1")) { rank = 11; return true; }
+        if (p.Contains("tls10") || p == "tls" || p.Contains("tls1_0")) { rank = 10; return true; }
+        if (p.Contains("ssl")) { rank = 5; return true; }
+        return false;
+    }
+
+    private static JsonElement? FindOpenApiSchema(IReadOnlyDictionary<string, JsonElement> schemas, int statusCode)
+    {
+        string code = statusCode.ToString(CultureInfo.InvariantCulture);
+        foreach (string key in new[] { code, code[0] + "XX", code[0] + "xx", "default" })
+            if (schemas.TryGetValue(key, out var schema))
+                return schema;
+        return null;
+    }
+
+    private static JsonElement? ExtractJsonSchema(JsonElement responseObj)
+    {
+        if (responseObj.ValueKind != JsonValueKind.Object) return null;
+        if (responseObj.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var media in content.EnumerateObject())
+            {
+                if (media.Name.StartsWith("application/json", StringComparison.OrdinalIgnoreCase) ||
+                    media.Name.EndsWith("+json", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (media.Value.ValueKind == JsonValueKind.Object && media.Value.TryGetProperty("schema", out var s3))
+                        return s3;
+                }
+            }
+        }
+        if (responseObj.TryGetProperty("schema", out var s2))
+            return s2;
+        return null;
+    }
+
+    private static Dictionary<string, string> ExtractParamExamples(JsonElement holder, JsonElement root)
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (!holder.TryGetProperty("parameters", out var list) || list.ValueKind != JsonValueKind.Array)
+            return map;
+        foreach (var raw in list.EnumerateArray())
+        {
+            var p = DerefLocal(raw, root);
+            if (p.ValueKind != JsonValueKind.Object) continue;
+            if (!p.TryGetProperty("in", out var where) || !string.Equals(where.GetString(), "path", StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (!p.TryGetProperty("name", out var nameEl) || nameEl.ValueKind != JsonValueKind.String)
+                continue;
+            string name = nameEl.GetString()!;
+            if (p.TryGetProperty("example", out var ex) && ex.ValueKind is JsonValueKind.String or JsonValueKind.Number)
+                map[name] = ex.ValueKind == JsonValueKind.String ? ex.GetString()! : ex.GetRawText();
+            else if (p.TryGetProperty("schema", out var sch) && sch.ValueKind == JsonValueKind.Object)
+            {
+                if (sch.TryGetProperty("example", out var sex) && sex.ValueKind is JsonValueKind.String or JsonValueKind.Number)
+                    map[name] = sex.ValueKind == JsonValueKind.String ? sex.GetString()! : sex.GetRawText();
+                else if (sch.TryGetProperty("default", out var sdef) && sdef.ValueKind is JsonValueKind.String or JsonValueKind.Number)
+                    map[name] = sdef.ValueKind == JsonValueKind.String ? sdef.GetString()! : sdef.GetRawText();
+                else if (sch.TryGetProperty("type", out var st) && st.ValueKind == JsonValueKind.String && st.GetString() == "string")
+                    map[name] = "sample";
+            }
+        }
+        return map;
+    }
+
+    private static JsonElement DerefLocal(JsonElement e, JsonElement root)
+    {
+        for (int hops = 0; hops < 8 && e.ValueKind == JsonValueKind.Object &&
+             e.TryGetProperty("$ref", out var r) && r.ValueKind == JsonValueKind.String &&
+             r.GetString()!.StartsWith("#/", StringComparison.Ordinal); hops++)
+        {
+            var node = root;
+            bool ok = true;
+            foreach (string part in r.GetString()![2..].Split('/'))
+            {
+                string key = part.Replace("~1", "/").Replace("~0", "~");
+                if (node.ValueKind != JsonValueKind.Object || !node.TryGetProperty(key, out node))
+                {
+                    ok = false;
+                    break;
+                }
+            }
+            if (!ok) return e;
+            e = node;
+        }
+        return e;
+    }
+
+    private static List<KeyValuePair<string, string>> MergeHeaders(
+        IReadOnlyList<KeyValuePair<string, string>> baseHeaders,
+        IEnumerable<HeaderRow>? overlay)
+    {
+        var list = new List<KeyValuePair<string, string>>(baseHeaders);
+        if (overlay is null) return list;
+        foreach (var h in overlay)
+        {
+            if (!h.Enabled || string.IsNullOrWhiteSpace(h.Name)) continue;
+            list.RemoveAll(x => x.Key.Equals(h.Name, StringComparison.OrdinalIgnoreCase));
+            list.Add(new KeyValuePair<string, string>(h.Name.Trim(), h.Value ?? ""));
+        }
+        return list;
+    }
+
+    private static List<KeyValuePair<string, string>> MergeHeaders(
+        IReadOnlyList<KeyValuePair<string, string>> baseHeaders,
+        IReadOnlyList<KeyValuePair<string, string>> overlay)
+    {
+        var list = new List<KeyValuePair<string, string>>(baseHeaders);
+        foreach (var h in overlay)
+        {
+            list.RemoveAll(x => x.Key.Equals(h.Key, StringComparison.OrdinalIgnoreCase));
+            list.Add(h);
+        }
+        return list;
+    }
+
+    private static string SeverityString(DriftSeverity s) => s switch
+    {
+        DriftSeverity.Breaking => "breaking",
+        DriftSeverity.Warning => "warning",
+        DriftSeverity.Info => "info",
+        _ => "none"
+    };
+
+    private static string Redact(string? s) => HtmlReportBuilder.RedactFreeText(s);
+
+    private static bool IsSecretJsonPath(string path)
+    {
+        if (string.IsNullOrEmpty(path)) return false;
+        foreach (string seg in path.Split('.', '[', ']'))
+        {
+            if (seg.Length == 0) continue;
+            string s = seg.Trim('\'', '"', '$').ToLowerInvariant();
+            if (s.Contains("password", StringComparison.Ordinal) ||
+                s.Contains("passwd", StringComparison.Ordinal) ||
+                s.Contains("secret", StringComparison.Ordinal) ||
+                s.Contains("token", StringComparison.Ordinal) ||
+                s.Contains("apikey", StringComparison.Ordinal) ||
+                s.Contains("api_key", StringComparison.Ordinal) ||
+                s.Contains("api-key", StringComparison.Ordinal) ||
+                s.Contains("private_key", StringComparison.Ordinal) ||
+                s.Contains("privatekey", StringComparison.Ordinal) ||
+                s.Contains("passphrase", StringComparison.Ordinal) ||
+                s.Contains("credential", StringComparison.Ordinal) ||
+                s is "authorization" or "cookie" or "set-cookie" or "pwd")
+                return true;
+        }
+        return false;
+    }
+
+    private static string SanitizeClass(string s)
+    {
+        var sb = new StringBuilder(s.Length);
+        foreach (char c in s)
+            sb.Append(char.IsLetterOrDigit(c) || c == '_' ? c : '_');
+        return sb.Length == 0 ? "env" : sb.ToString();
+    }
+
+    private static string EscapeGhProp(string s) =>
+        s.Replace("%", "%25").Replace("\r", "%0D").Replace("\n", "%0A").Replace(":", "%3A").Replace(",", "%2C");
+
+    private static string EscapeGhData(string s) =>
+        s.Replace("%", "%25").Replace("\r", "%0D").Replace("\n", "%0A");
+
+    private static string CleanXml(string s)
+    {
+        var sb = new StringBuilder(s.Length);
+        for (int i = 0; i < s.Length; i++)
+        {
+            char c = s[i];
+            if (char.IsHighSurrogate(c) && i + 1 < s.Length && char.IsLowSurrogate(s[i + 1]))
+            {
+                sb.Append(c).Append(s[++i]);
+                continue;
+            }
+            if (System.Xml.XmlConvert.IsXmlChar(c)) sb.Append(c);
+        }
+        return sb.ToString();
+    }
+
+    private sealed class Utf8StringWriter : StringWriter
+    {
+        public override Encoding Encoding => new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+    }
+}
