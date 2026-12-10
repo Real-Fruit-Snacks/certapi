@@ -48,12 +48,13 @@ public static class SecretHeaders
     /// replaced whole by a fixed mask, because neither a space nor its ends say where the secret
     /// is: "sid=SECRET; theme=dark" is two cookies, and "theme=dark; pin=4321" ends in one. Other
     /// headers are returned as they are.</summary>
-    public static string MaskValue(string name, string value)
+    public static string MaskValue(string? name, string? value)
     {
-        if (name.Trim() is var n && (n.Equals("Authorization", StringComparison.OrdinalIgnoreCase)
-                                     || n.Equals("Proxy-Authorization", StringComparison.OrdinalIgnoreCase)))
+        if (string.IsNullOrEmpty(value)) return value ?? "";
+        if (name?.Trim() is { } n && (n.Equals("Authorization", StringComparison.OrdinalIgnoreCase)
+                                      || n.Equals("Proxy-Authorization", StringComparison.OrdinalIgnoreCase)))
             return TokenService.MaskAuthorization(value);
-        return IsSecret(name) && value.Length > 0 ? FixedMask : value;
+        return IsSecret(name) ? FixedMask : value;
     }
 
     private const string FixedMask = "••••••••";
