@@ -72,7 +72,7 @@ public static class ImportCommand
 
         // Read now so a workspace that cannot be read fails before the import is parsed (and its
         // secret warnings show). Importing may target a brand-new workspace file, created on save.
-        if (workspace is null || File.Exists(workspace))
+        if (workspace is null || WorkspaceStore.Exists(workspace))
             CliWorkspace.Load(workspace, services.LiveStatePath, stderr);
 
         int added;

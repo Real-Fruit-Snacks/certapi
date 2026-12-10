@@ -232,7 +232,7 @@ public static class TokenCommand
         // server pinned with `trust add` is reachable without --insecure, like everywhere else.
         // --save may be about to CREATE the named workspace, and a file that does not exist yet
         // has no pins in it — that must stay exit 0, not become a data error.
-        var trustState = workspace is not null && !System.IO.File.Exists(workspace)
+        var trustState = workspace is not null && !WorkspaceStore.Exists(workspace)
             ? new AppState()
             : CliWorkspace.Load(workspace, services.LiveStatePath, stderr);
         Func<System.Security.Cryptography.X509Certificates.X509Certificate2?, bool> trust = c =>

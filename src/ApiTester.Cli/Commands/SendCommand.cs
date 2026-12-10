@@ -604,10 +604,10 @@ public static class SendCommand
         if (bodyBytes is not null)
             services.Log.Debug($"body: {bodyBytes.Length} bytes of binary data, sent as they are ({{{{variables}}}} are not resolved in it)");
 
-        // An explicit --workspace file that doesn't exist is an error — unless --capture is
+        // An explicit --workspace that doesn't exist is an error — unless --capture is
         // creating it (a capture write starts from an empty workspace).
-        if (workspace is not null && captureRules.Count == 0 && !File.Exists(workspace))
-            throw new CliDataException($"Workspace file not found: {workspace}");
+        if (workspace is not null && captureRules.Count == 0 && !WorkspaceStore.Exists(workspace))
+            throw new CliDataException($"Workspace not found: {workspace}");
 
         // ---- variables ----
         // Skip loading/decrypting the workspace when nothing in this send reads or writes it.
@@ -1161,7 +1161,7 @@ public static class SendCommand
                 string statePath = Path.GetFullPath(workspace ?? services.LiveStatePath);
                 try
                 {
-                    AppState.RunWithStateLock(statePath, () =>
+                    WorkspaceStore.RunWithLock(statePath, () =>
                     {
                         var fresh = LoadWorkspaceOrEmpty(workspace, services, stderr);
                         if (capturesApplied)
@@ -1585,10 +1585,10 @@ public static class SendCommand
     private static AppState LoadWorkspaceLightOrEmpty(string? workspace, CliServices services, TextWriter stderr)
     {
         string path = workspace ?? services.LiveStatePath;
-        if (!File.Exists(path)) return new AppState();
+        if (!WorkspaceStore.Exists(path)) return new AppState();
         try
         {
-            var state = AppState.LoadLightFrom(path);
+            var state = WorkspaceStore.LoadLightFrom(path);
             CliWorkspace.ReportSecretWarnings(state, stderr);
             return state;
         }
@@ -1730,7 +1730,7 @@ public static class SendCommand
 
     private static AppState LoadWorkspaceOrEmpty(string? workspace, CliServices services, TextWriter stderr)
     {
-        if (workspace is not null && !File.Exists(workspace)) return new AppState();
+        if (workspace is not null && !WorkspaceStore.Exists(workspace)) return new AppState();
         if (workspace is null)
         {
             try { return CliWorkspace.Load(null, services.LiveStatePath, stderr); }
@@ -1755,7 +1755,7 @@ public static class SendCommand
             return;
         }
         string path = workspace ?? services.LiveStatePath;
-        try { CliWorkspace.ReportSaveResult(state.SaveTo(path), path, stderr); }
+        try { CliWorkspace.ReportSaveResult(WorkspaceStore.SaveTo(state, path), path, stderr); }
         catch (Exception ex) { stderr.WriteLine($"warning: could not save captured values: {ex.Message}"); }
     }
 

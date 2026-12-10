@@ -17,8 +17,10 @@ public static class CliWorkspace
         if (Debug is { } debug)
         {
             string path = workspacePath ?? liveStatePath;
-            debug(File.Exists(path)
-                ? $"workspace: {path} ({new FileInfo(path).Length / 1024} KB) read in {clock.Elapsed.TotalMilliseconds:0} ms"
+            debug(WorkspaceStore.Exists(path)
+                ? WorkspaceStore.IsFolder(path)
+                    ? $"workspace: {path} (folder) read in {clock.Elapsed.TotalMilliseconds:0} ms"
+                    : $"workspace: {path} ({new FileInfo(path).Length / 1024} KB) read in {clock.Elapsed.TotalMilliseconds:0} ms"
                 : $"workspace: none at {path}");
         }
         ReportSecretWarnings(state, warn);
@@ -30,12 +32,12 @@ public static class CliWorkspace
         AppState state;
         if (workspacePath is null)
         {
-            state = File.Exists(liveStatePath) ? SafeLoad(liveStatePath) : new AppState();
+            state = WorkspaceStore.Exists(liveStatePath) ? SafeLoad(liveStatePath) : new AppState();
         }
         else
         {
-            if (!File.Exists(workspacePath))
-                throw new CliDataException($"Workspace file not found: {workspacePath}");
+            if (!WorkspaceStore.Exists(workspacePath))
+                throw new CliDataException($"Workspace not found: {workspacePath}");
             state = SafeLoad(workspacePath);
         }
         return state;
@@ -64,11 +66,11 @@ public static class CliWorkspace
         TextWriter? warn, bool createIfMissing = false)
     {
         string path = Path.GetFullPath(workspacePath ?? liveStatePath);
-        AppState.RunWithStateLock(path, () =>
+        WorkspaceStore.RunWithLock(path, () =>
         {
-            var fresh = createIfMissing && !File.Exists(path) ? new AppState() : LoadCore(workspacePath, liveStatePath);
+            var fresh = createIfMissing && !WorkspaceStore.Exists(path) ? new AppState() : LoadCore(workspacePath, liveStatePath);
             change(fresh);
-            ReportSaveResult(fresh.SaveTo(path), path, warn);
+            ReportSaveResult(WorkspaceStore.SaveTo(fresh, path), path, warn);
         });
     }
 
@@ -100,7 +102,7 @@ public static class CliWorkspace
 
     private static AppState SafeLoad(string path)
     {
-        try { return AppState.LoadFrom(path); }
+        try { return WorkspaceStore.LoadFrom(path); }
         catch (Exception ex) { throw new CliDataException($"Could not read '{path}': {ex.Message}"); }
     }
 

@@ -158,7 +158,7 @@ public static class CompletionCommand
     [
         "send", "batch", "curl", "run", "token", "fuzz", "bench", "sse", "ws", "doctor", "proxy", "connections", "config",
         "certs", "selftest", "mock", "import", "export", "trust", "serve", "daemon", "pki", "audit", "tui", "guard", "twin", "mitm", "map", "trace", "ui", "grpc", "mcp", "completion",
-        "update", "call", "tls", "crawl", "browse", "signalr", "mqtt", "cors", "inspect", "help",
+        "update", "call", "tls", "crawl", "browse", "signalr", "mqtt", "cors", "inspect", "workspace", "help",
     ];
 
     private static readonly string[] GlobalValueOptions = ["--log-file", "--profile", "--config", "--trace-file", "--trace-filter"];
@@ -290,7 +290,7 @@ public static class CompletionCommand
         "--cors-fault" => MockCors.FaultNames,
         "--cert" or "--ca" => Certificates(services),
         "--profile" => ProfileNames(services),
-        "--env" => Safe(() => AppState.PeekFrom(services.LiveStatePath).Environments.Select(e => e.Name)),
+        "--env" => Safe(() => WorkspaceStore.PeekFrom(services.LiveStatePath).Environments.Select(e => e.Name)),
         _ => [],
     };
 
@@ -315,7 +315,7 @@ public static class CompletionCommand
     });
 
     private static IEnumerable<string> CollectionNames(CliServices services) => Safe(() =>
-        AppState.PeekFrom(services.LiveStatePath).Collections.Select(c => c.Name));
+        WorkspaceStore.PeekFrom(services.LiveStatePath).Collections.Select(c => c.Name));
 
     private static IEnumerable<string> Safe(Func<IEnumerable<string>> read)
     {
