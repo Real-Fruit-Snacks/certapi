@@ -1291,8 +1291,8 @@ public sealed class ApiClient : IDisposable
     internal const int TrustDeclaredAfter = 64 * 1024 * 1024;
 
     private static HttpRequestException TooLarge(long? declared) => new(HttpRequestError.Unknown,
-        (declared is long n ? $"The response body is {n:N0} bytes" : "The response body is") +
-        $", more than the {Array.MaxLength / (1024 * 1024 * 1024.0):0.#} GB that can be held in memory.", null);
+        (declared is long n ? $"The response body is {n:N0} bytes, more" : "The response body is more") +
+        $" than the {Array.MaxLength / (1024 * 1024 * 1024.0):0.#} GB that can be held in memory.", null);
 
     /// <summary>Reads at most <paramref name="cap"/> bytes of a body and reports whether more was
     /// there. When a small tail (&lt;= 64 KiB) remains on a finite non-SSE response, performs a
