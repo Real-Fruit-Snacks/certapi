@@ -1143,14 +1143,33 @@ public static class SendCommand
         }
         if (stateDirty)
         {
-            if (lightLoad)
+            // The workspace this send loaded is seconds old by now: another certapi run may have
+            // saved a pin, a token or a variable since. So the captures are applied again to the
+            // file as it is now, read and written under the workspace lock, and nothing another
+            // process saved meanwhile is overwritten. (Reading the full file also keeps the
+            // History/Collections secrets a light load skipped.)
+            bool capturesApplied = captureRules.Count > 0 && response.Error is null;
+            bool tokenCaptured = !noAutoToken && response.Error is null;
+            if (workspace is null && services.IsGuiRunning())
+                SaveState(state, workspace, services, stderr);   // says why nothing is saved
+            else
             {
-                // Reload the full workspace before writing so History/Collections secrets are preserved intact.
-                var full = LoadWorkspaceOrEmpty(workspace, services, stderr);
-                TokenService.Capture(full, response.FinalUrl(url), response.Body, response.ContentType, response.Headers);
-                SaveState(full, workspace, services, stderr);
+                string statePath = Path.GetFullPath(workspace ?? services.LiveStatePath);
+                try
+                {
+                    AppState.RunWithStateLock(statePath, () =>
+                    {
+                        var fresh = LoadWorkspaceOrEmpty(workspace, services, stderr);
+                        if (capturesApplied)
+                            CaptureApplier.Apply(fresh, captureRules, response.Body, response.ContentType, response.Headers);
+                        if (tokenCaptured)
+                            TokenService.Capture(fresh, response.FinalUrl(url), response.Body, response.ContentType, response.Headers);
+                        SaveState(fresh, workspace, services, stderr);
+                    });
+                }
+                catch (Exception ex) when (ex is TimeoutException or CliDataException)
+                { stderr.WriteLine($"warning: could not save captured values: {ex.Message}"); }
             }
-            else SaveState(state, workspace, services, stderr);
         }
 
         if (dumpHeaderFile is not null && response.Error is null)
