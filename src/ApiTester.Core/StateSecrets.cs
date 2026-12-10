@@ -545,7 +545,8 @@ public static class StateSecrets
                     if (open >= 0 && close >= 0 && name == literalEnd - 1 && v[name] == '=') { k = name; continue; }
                     return true;
                 }
-                if (open < 0 || close < 0) break;
+                if (open < 0) break;
+                if (close < 0) return true;   // "WORD {{" refers to nothing; the word may be the secret
                 if (!named) return true;   // "{{}}" refers to nothing
                 i = close + 2;
             }
