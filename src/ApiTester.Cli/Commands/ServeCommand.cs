@@ -543,6 +543,9 @@ public static class ServeCommand
                 throw new CliUsageException("--h2-listener does not support --request-header/--response-header/--forwarded rewriting flags.");
         }
 
+        if (services.SafeMode && (tls || tlsTrust || tlsUntrust))
+            throw new CliUsageException(SafeModePolicy.DescribeBlockedAction("serve --tls/--tls-trust/--tls-untrust"));
+
         if (tlsUntrust)
         {
             // A standalone maintenance action: it removes a certificate this tool installed and has

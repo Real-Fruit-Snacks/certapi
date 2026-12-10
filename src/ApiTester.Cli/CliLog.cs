@@ -180,12 +180,12 @@ public static class GlobalOptions
     /// asked of whichever command happens to be failing.</summary>
     public static (string[] Remaining, bool Debug, string? LogFile, string? Config, string? Profile,
                    bool NoConfig, bool Trace, string? TraceFile, IReadOnlyList<string> TraceFilters,
-                   bool TraceVerbose, bool TraceIncludeSecrets)
+                   bool TraceVerbose, bool TraceIncludeSecrets, bool SafeMode)
         ExtractEverything(string[] args)
     {
         var rest = new List<string>(args.Length);
         var traceFilters = new List<string>();
-        bool debug = false, noConfig = false, trace = false, traceVerbose = false, traceIncludeSecrets = false;
+        bool debug = false, noConfig = false, trace = false, traceVerbose = false, traceIncludeSecrets = false, safeMode = false;
         string? logFile = null, config = null, profile = null, traceFile = null;
 
         // The global options follow the same rules as every command's: --name=value is the same as
@@ -216,6 +216,7 @@ public static class GlobalOptions
             if (args[i] == "--") { rest.AddRange(args[i..]); break; }
             if (args[i].Equals("--debug", StringComparison.OrdinalIgnoreCase)) { debug = true; continue; }
             if (args[i].Equals("--no-config", StringComparison.OrdinalIgnoreCase)) { noConfig = true; continue; }
+            if (args[i].Equals("--safe-mode", StringComparison.OrdinalIgnoreCase)) { safeMode = true; continue; }
             if (args[i].Equals("--log-file", StringComparison.OrdinalIgnoreCase))
             {
                 if (i + 1 >= args.Length) throw new CliUsageException("Option --log-file needs a value.");
@@ -262,6 +263,6 @@ public static class GlobalOptions
             throw new CliUsageException("--trace-include-secrets only applies together with --trace.");
 
         return (rest.ToArray(), debug, logFile, config, profile, noConfig,
-                trace, traceFile, traceFilters, traceVerbose, traceIncludeSecrets);
+                trace, traceFile, traceFilters, traceVerbose, traceIncludeSecrets, safeMode);
     }
 }

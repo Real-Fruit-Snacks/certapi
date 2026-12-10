@@ -110,14 +110,20 @@ public static class ConfigCommand
 
             case "show":
             {
-                if (source is null) { stdout.WriteLine("no configuration file found."); return ExitCodes.Ok; }
+                if (source is null)
+                {
+                    stdout.WriteLine("no configuration file found.");
+                    if (services.SafeMode) stdout.WriteLine($"  {"safeMode",-18} true");
+                    return ExitCodes.Ok;
+                }
                 var profile = services.Profile;
                 if (profile is null)
                 {
                     stdout.WriteLine($"{source.Path} has no default profile — name one with --profile.");
+                    if (services.SafeMode) stdout.WriteLine($"  {"safeMode",-18} true");
                     return ExitCodes.Ok;
                 }
-                Render(profile, stdout);
+                Render(profile, stdout, services.SafeMode);
                 return ExitCodes.Ok;
             }
 
@@ -168,6 +174,7 @@ public static class ConfigCommand
               // always wins over what is here. Reference:
               // https://github.com/Real-Fruit-Snacks/certapi/blob/main/wiki/27-Configuration.md
               "defaultProfile": {{Json(name)}},
+              // "safeMode": false,                // set true to enforce corporate read-only mode across all profiles
               "profiles": {
                 {{Json(name)}}: {
             {{Line("cert", cert, "\"CN=My Client\"", "            // a subject or thumbprint from `certapi certs`")}}
@@ -211,7 +218,7 @@ public static class ConfigCommand
         name.Contains("token", StringComparison.OrdinalIgnoreCase) ||
         name.Contains("secret", StringComparison.OrdinalIgnoreCase);
 
-    private static void Render(ConfigProfile p, TextWriter stdout)
+    private static void Render(ConfigProfile p, TextWriter stdout, bool effectiveSafeMode = false)
     {
         void Line(string name, string? value)
         {
@@ -239,6 +246,7 @@ public static class ConfigCommand
         Line("tlsMin", p.TlsMin);
         Line("connectTimeout", p.ConnectTimeout?.ToString());
         Line("workspace", p.Workspace);
+        Line("safeMode", effectiveSafeMode ? "true" : p.SafeMode?.ToString().ToLowerInvariant());
         // A header value is shown only when it was written literally; one resolved from
         // ${env:…} is a secret by declaration (that is why it was put in the environment), and a
         // credential-bearing header is one by name.

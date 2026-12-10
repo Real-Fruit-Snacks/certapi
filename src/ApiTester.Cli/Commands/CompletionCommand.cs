@@ -162,7 +162,7 @@ public static class CompletionCommand
     ];
 
     private static readonly string[] GlobalValueOptions = ["--log-file", "--profile", "--config", "--trace-file", "--trace-filter"];
-    private static readonly string[] GlobalFlags = ["--debug", "--no-config", "--trace", "--trace-verbose", "--trace-include-secrets", "--help"];
+    private static readonly string[] GlobalFlags = ["--debug", "--no-config", "--trace", "--trace-verbose", "--trace-include-secrets", "--safe-mode", "--help"];
 
     /// <summary>Completions for the last word of <paramref name="words"/> (the words typed after
     /// <c>certapi</c>, the last one possibly partial or empty).</summary>

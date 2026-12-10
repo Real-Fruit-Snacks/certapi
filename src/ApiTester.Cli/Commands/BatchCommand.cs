@@ -163,7 +163,8 @@ public static class BatchCommand
             MaxBodyBytes: maxBody,
             IncludeSecrets: includeSecrets,
             RequestTimeout: TimeSpan.FromSeconds(timeoutSeconds),
-            DefaultHeaders: defaultHeaders);
+            DefaultHeaders: defaultHeaders,
+            SafeMode: services.SafeMode);
 
         BatchSummary summary;
         bool prevSecondCtrlC = CliApp.SecondCtrlCQuits;
@@ -182,6 +183,10 @@ public static class BatchCommand
                     trustForHost: trustForHost,
                     ct: services.Cancel).GetAwaiter().GetResult();
             }
+        }
+        catch (BatchSafeModeException ex)
+        {
+            throw new CliUsageException(ex.Message);
         }
         catch (BatchFormatException ex)
         {

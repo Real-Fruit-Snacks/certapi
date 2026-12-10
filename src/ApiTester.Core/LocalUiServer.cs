@@ -19,6 +19,7 @@ public sealed class LocalUiServerOptions
     public Func<string, X509Certificate2?>? FindCertificate { get; init; }
     public ApiClient? Client { get; init; }
     public string? BaseDirectory { get; init; }
+    public bool SafeMode { get; init; }
 }
 
 internal sealed class UiAuthRequest
@@ -720,6 +721,11 @@ public sealed class LocalUiServer : IAsyncDisposable
 
     private async Task HandleClearHistoryAsync(Stream stream, CancellationToken ct)
     {
+        if (_options.SafeMode)
+        {
+            await WriteJsonErrorAsync(stream, 403, SafeModePolicy.DescribeBlockedAction("DELETE /api/workspace/history"), ct).ConfigureAwait(false);
+            return;
+        }
         lock (_workspaceLock)
         {
             // Strict lock hierarchy: StateLock -> WalLock.
@@ -756,6 +762,11 @@ public sealed class LocalUiServer : IAsyncDisposable
         string methodName = string.IsNullOrWhiteSpace(input.Method) ? "GET" : input.Method.Trim().ToUpperInvariant();
         if (!AllowedMethods.Contains(methodName))
             throw new ArgumentException($"Unsupported HTTP method '{methodName}'.");
+        if (_options.SafeMode && SafeModePolicy.DescribeHttpBlock(methodName) is { } safeBlock)
+        {
+            await WriteJsonErrorAsync(stream, 403, safeBlock, ct).ConfigureAwait(false);
+            return;
+        }
 
         var headers = new List<KeyValuePair<string, string>>();
         string? explicitContentType = null;
@@ -1029,6 +1040,11 @@ public sealed class LocalUiServer : IAsyncDisposable
 
     private async Task HandlePkiInitAsync(Stream stream, ParsedHttpRequest req, CancellationToken ct)
     {
+        if (_options.SafeMode)
+        {
+            await WriteJsonErrorAsync(stream, 403, SafeModePolicy.DescribeBlockedAction("POST /api/pki/init"), ct).ConfigureAwait(false);
+            return;
+        }
         var input = DeserializeBody(req.Body, UiJsonContext.Default.UiPkiInitRequest)
             ?? throw new ArgumentException("PKI init payload is required.");
         string dir = ValidatePkiDirectory(input.Directory);
@@ -1042,6 +1058,11 @@ public sealed class LocalUiServer : IAsyncDisposable
 
     private async Task HandlePkiIssueAsync(Stream stream, ParsedHttpRequest req, CancellationToken ct)
     {
+        if (_options.SafeMode)
+        {
+            await WriteJsonErrorAsync(stream, 403, SafeModePolicy.DescribeBlockedAction("POST /api/pki/issue"), ct).ConfigureAwait(false);
+            return;
+        }
         var input = DeserializeBody(req.Body, UiJsonContext.Default.UiPkiIssueRequest)
             ?? throw new ArgumentException("PKI issue payload is required.");
         string dir = ValidatePkiDirectory(input.Directory);
@@ -1054,6 +1075,11 @@ public sealed class LocalUiServer : IAsyncDisposable
 
     private async Task HandlePkiRevokeAsync(Stream stream, ParsedHttpRequest req, CancellationToken ct)
     {
+        if (_options.SafeMode)
+        {
+            await WriteJsonErrorAsync(stream, 403, SafeModePolicy.DescribeBlockedAction("POST /api/pki/revoke"), ct).ConfigureAwait(false);
+            return;
+        }
         var input = DeserializeBody(req.Body, UiJsonContext.Default.UiPkiRevokeRequest)
             ?? throw new ArgumentException("PKI revoke payload is required.");
         string dir = ValidatePkiDirectory(input.Directory);

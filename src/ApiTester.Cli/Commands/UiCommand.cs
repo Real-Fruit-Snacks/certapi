@@ -132,7 +132,8 @@ public static class UiCommand
             ListCertificates = services.ListCertificates,
             FindCertificate = services.FindCertificate,
             Client = services.Client,
-            BaseDirectory = services.WorkingDirectory
+            BaseDirectory = services.WorkingDirectory,
+            SafeMode = services.SafeMode
         };
 
         try

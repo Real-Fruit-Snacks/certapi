@@ -342,7 +342,7 @@ public class DocsTests
         string reference = Path.Combine(root, "wiki", "21-CLI-Reference.md");
         if (!File.Exists(cliApp) || !File.Exists(reference)) return;
 
-        var commands = Regex.Matches(File.ReadAllText(cliApp), @"^\s+""([a-z]+)"" => Commands\.",
+        var commands = Regex.Matches(File.ReadAllText(cliApp), @"^\s+""([a-z0-9-]+)"" => Commands\.",
                                      RegexOptions.Multiline)
                             .Select(m => m.Groups[1].Value)
                             .Distinct(StringComparer.Ordinal)
