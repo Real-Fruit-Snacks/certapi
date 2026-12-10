@@ -96,6 +96,8 @@ public static class BrowseCommand
             throw new CliUsageException("--width and --height must be between 100 and 8000 pixels.");
         if (fullPage && screenshot is null) throw new CliUsageException("--full-page needs --screenshot <file>.");
         if (landscape && pdf is null) throw new CliUsageException("--landscape needs --pdf <file>.");
+        if (services.SafeMode && script is not null)
+            throw new CliUsageException(SafeModePolicy.DescribeBlockedAction("browse --script"));
         if (script is not null && script.StartsWith('@')) script = File.ReadAllText(script[1..]);
         if (!OperatingSystem.IsWindows())
         {
@@ -265,6 +267,13 @@ public static class BrowseCommand
             {
                 // Only the web: data:, blob: and the browser's own schemes stay with the browser.
                 if (uri.Scheme is not ("http" or "https")) return;
+                if (services.SafeMode && SafeModePolicy.DescribeHttpBlock(method) is { } safeBlock)
+                {
+                    byte[] blockedBytes = System.Text.Encoding.UTF8.GetBytes(safeBlock);
+                    e.Response = environment.CreateWebResourceResponse(new MemoryStream(blockedBytes), 403, "Forbidden",
+                        "Content-Type: text/plain; charset=utf-8");
+                    return;
+                }
                 using var message = new HttpRequestMessage(new HttpMethod(method), uri);
                 byte[]? body = null;
                 if (request.Content is { } content)

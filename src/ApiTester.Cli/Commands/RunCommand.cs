@@ -948,8 +948,10 @@ public static class RunCommand
                 Array.Empty<AssertionResult>(),
                 r.Response.Error?.Message ?? (r.Diff is { Identical: false } ? DiffText.Format(r.Diff) : null),
                 Array.Empty<(string Variable, bool Ok, string? Error)>())).ToList();
-            var harRunReport = new RunReport(Path.GetFileName(path), harRows, Array.Empty<string>(), clock.Elapsed);
-            HtmlReportOutput.Write(htmlReport, HtmlReportBuilder.RenderRun(harRunReport, DateTimeOffset.UtcNow, CliApp.ProductVersion), stderr);
+            var harRunReport = new RunReport(null, harRows, Array.Empty<string>(), clock.Elapsed);
+            HtmlReportOutput.Write(htmlReport, HtmlReportBuilder.RenderRun(
+                harRunReport, DateTimeOffset.UtcNow, CliApp.ProductVersion,
+                subtitleOverride: $"HAR replay: {Path.GetFileName(path)}"), stderr);
         }
 
         return failed == 0 ? ExitCodes.Ok : ExitCodes.Failure;

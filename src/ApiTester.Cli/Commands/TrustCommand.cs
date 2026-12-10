@@ -78,6 +78,8 @@ public static class TrustCommand
         var positionals = args.Positionals();
         if (positionals.Count == 0) throw new CliUsageException(Help);
         string sub = positionals[0].ToLowerInvariant();
+        if (services.SafeMode && sub is "add" or "remove")
+            throw new CliUsageException(SafeModePolicy.DescribeBlockedAction($"trust {sub}"));
 
         var state = CliWorkspace.Load(workspace, services.LiveStatePath, stderr);
         string targetPath = workspace ?? services.LiveStatePath;

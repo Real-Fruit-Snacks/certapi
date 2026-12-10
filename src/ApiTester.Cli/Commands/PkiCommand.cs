@@ -88,6 +88,8 @@ public static class PkiCommand
         string sub = positionals[0].ToLowerInvariant();
         if (!string.IsNullOrWhiteSpace(pkcs11Module) && sub is not ("issue" or "revoke" or "serve"))
             throw new CliUsageException($"--pkcs11-module is only supported on 'pki issue', 'pki revoke', and 'pki serve' (not 'pki {sub}').");
+        if (services.SafeMode && sub is "init" or "issue" or "revoke" or "serve")
+            throw new CliUsageException(SafeModePolicy.DescribeBlockedAction($"pki {sub}"));
         try
         {
             return RunSubcommand(sub, positionals, dir, rootCn, caCn, baseUrl, force, cn,

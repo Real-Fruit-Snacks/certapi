@@ -543,8 +543,17 @@ public static class ServeCommand
                 throw new CliUsageException("--h2-listener does not support --request-header/--response-header/--forwarded rewriting flags.");
         }
 
-        if (services.SafeMode && (tls || tlsTrust || tlsUntrust))
-            throw new CliUsageException(SafeModePolicy.DescribeBlockedAction("serve --tls/--tls-trust/--tls-untrust"));
+        if (services.SafeMode)
+        {
+            if (tls || tlsTrust || tlsUntrust)
+                throw new CliUsageException(SafeModePolicy.DescribeBlockedAction("serve --tls/--tls-trust/--tls-untrust"));
+            if (h2Listener)
+                throw new CliUsageException(SafeModePolicy.DescribeBlockedAction("serve --h2-listener (forwards arbitrary HTTP/2 and gRPC writes)"));
+            if (allowUpgrade || browserBundle)
+                throw new CliUsageException(SafeModePolicy.DescribeBlockedAction("serve --allow-upgrade/--browser (permits WebSocket upgrade writes)"));
+            if (shadowUri is not null)
+                throw new CliUsageException(SafeModePolicy.DescribeBlockedAction("serve --shadow"));
+        }
 
         if (tlsUntrust)
         {
@@ -752,6 +761,7 @@ public static class ServeCommand
         using var gateway = services.GatewayFactory(
             routes, cert, insecure, TimeSpan.FromSeconds(timeoutSeconds), transport, trustPredicates.For);
         if (allow is not null) gateway.EnableDynamicUpstreams(allow);
+        gateway.SafeMode = services.SafeMode;
         gateway.MaxConnectionsPerSite = maxConnections;
         gateway.ConnectionLifetime = connectionLifetime;
         if (winUser is not null || windowsAuth)

@@ -15,7 +15,7 @@ public static partial class DoctorSealSvg
     private const double ViewSize = 380.0;
     private const double Center = 190.0;
 
-    [GeneratedRegex(@"\bHTTP\s+(\d{3})\b|\b(\d{3})\s+[A-Za-z]", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"HTTP(?:/\d(?:\.\d)?)?\s+([1-5]\d{2})\b|^([1-5]\d{2})\s+[A-Za-z]", RegexOptions.CultureInvariant)]
     private static partial Regex HttpStatusRegex();
 
     /// <summary>Renders a complete standalone Cyclorama Dawn diagnostic seal SVG for
@@ -26,15 +26,16 @@ public static partial class DoctorSealSvg
         ArgumentNullException.ThrowIfNull(report);
         int clampedSize = Math.Clamp(size, 180, 1024);
 
+        // Exact Cyclorama Dawn v2.3.2 matte tokens from docs/rfs.css
         string bg = lightTheme ? "#F5F7F9" : "#050507";
-        string ringBg = lightTheme ? "#E2E8F0" : "#151A22";
-        string border = lightTheme ? "#CBD5E1" : "#242C38";
-        string steel = lightTheme ? "#1F547A" : "#4A98CC";
-        string beacon = lightTheme ? "#C85018" : "#F06E2B";
-        string okCol = lightTheme ? "#16794B" : "#38C97E";
-        string failCol = lightTheme ? "#B82A22" : "#E85449";
-        string ink = lightTheme ? "#0D1117" : "#EDF1F5";
-        string muted = lightTheme ? "#475569" : "#8A94A3";
+        string ringBg = lightTheme ? "#E3E8EE" : "#14141A";
+        string border = lightTheme ? "#C7CFD9" : "#26262E";
+        string steel = lightTheme ? "#164669" : "#74B8E8";
+        string beacon = lightTheme ? "#AD3D0A" : "#F06E2B";
+        string okCol = lightTheme ? "#127247" : "#3DDC97";
+        string failCol = lightTheme ? "#B91C2E" : "#FF5C6C";
+        string ink = lightTheme ? "#0D1016" : "#F4F5F8";
+        string muted = lightTheme ? "#474D59" : "#B3B5C0";
 
         var stages = report.Stages;
         string safeUrl = MarkdownSecrets.RedactUrl(report.Url);
@@ -53,15 +54,11 @@ public static partial class DoctorSealSvg
         sb.Append($"<title>{Esc(titleText)}</title>");
         sb.Append($"<desc>{Esc(descText)}</desc>");
 
-        // Background disc + subtle structural outer hairline
         sb.Append(FormattableString.Invariant(
             $"<rect x=\"0\" y=\"0\" width=\"{ViewSize:0}\" height=\"{ViewSize:0}\" rx=\"12\" fill=\"{bg}\" stroke=\"{border}\" stroke-width=\"1\"/>"));
-
-        // Outer reference perimeter
         sb.Append(FormattableString.Invariant(
             $"<circle cx=\"{Center:0}\" cy=\"{Center:0}\" r=\"170\" fill=\"none\" stroke=\"{border}\" stroke-width=\"1\" stroke-dasharray=\"3 4\"/>"));
 
-        // Dynamic concentric rings from outermost stage to innermost stage
         int count = stages.Count;
         double outerR = 154.0;
         double innerR = 62.0;
@@ -73,7 +70,6 @@ public static partial class DoctorSealSvg
             _ => 5.5
         };
 
-        // Top gap angular span (degrees centered at 12 o'clock) so stage labels sit cleanly in the gap.
         double gapDeg = count > 6 ? 78.0 : 88.0;
         double arcSpanDeg = 360.0 - gapDeg;
         double startDeg = -90.0 + (gapDeg / 2.0);
@@ -86,23 +82,21 @@ public static partial class DoctorSealSvg
             string ringColor = !stage.Ok
                 ? failCol
                 : (stage.Name.Equals("tls", StringComparison.OrdinalIgnoreCase) ||
+                   stage.Name.Equals("quic", StringComparison.OrdinalIgnoreCase) ||
                    stage.Name.Equals("http", StringComparison.OrdinalIgnoreCase))
                     ? beacon
                     : (i % 2 == 0 ? steel : okCol);
 
-            // Track arc (open at top for crisp label legibility)
             string trackPath = DescribeArc(Center, Center, r, startDeg, endDeg);
             sb.Append(FormattableString.Invariant(
                 $"<path d=\"{trackPath}\" fill=\"none\" stroke=\"{ringBg}\" stroke-width=\"{strokeW:0.##}\" stroke-linecap=\"butt\"/>"));
 
-            // Active status arc: full span when passed, 65% clipped warning span when failed
             double activeEnd = stage.Ok ? endDeg : startDeg + (arcSpanDeg * 0.65);
             string activePath = DescribeArc(Center, Center, r, startDeg, activeEnd);
             string dashAttr = stage.Ok ? "" : " stroke-dasharray=\"8 4\"";
             sb.Append(FormattableString.Invariant(
                 $"<path d=\"{activePath}\" fill=\"none\" stroke=\"{ringColor}\" stroke-width=\"{strokeW:0.##}\" stroke-linecap=\"butt\"{dashAttr}/>"));
 
-            // Label centered cleanly in the top gap at radius r
             double labelY = Center - r + 3.0;
             double ms = Math.Round(stage.Elapsed.TotalMilliseconds);
             string shortName = stage.Name.ToUpperInvariant();
@@ -115,7 +109,6 @@ public static partial class DoctorSealSvg
                 $"<text x=\"{Center:0}\" y=\"{labelY:0.##}\" text-anchor=\"middle\" font-family=\"'Azeret Mono', ui-monospace, monospace\" font-size=\"{fontSize:0.##}\" font-weight=\"700\" letter-spacing=\"0.6\" fill=\"{(stage.Ok ? ink : failCol)}\">{Esc(tag)}</text>"));
         }
 
-        // Center inner aperture & status stamp
         sb.Append(FormattableString.Invariant(
             $"<circle cx=\"{Center:0}\" cy=\"{Center:0}\" r=\"46\" fill=\"{bg}\" stroke=\"{centerColor}\" stroke-width=\"1.75\"/>"));
         sb.Append(FormattableString.Invariant(
@@ -133,7 +126,6 @@ public static partial class DoctorSealSvg
                 $"<text x=\"{Center:0}\" y=\"{Center + 27:0.##}\" text-anchor=\"middle\" font-family=\"'Azeret Mono', ui-monospace, monospace\" font-size=\"8.5\" font-weight=\"700\" letter-spacing=\"1\" fill=\"{muted}\">{sub}</text>"));
         }
 
-        // Bottom caption: redacted host + stage summary
         string footer = hostLabel.Length > 36 ? hostLabel[..33] + "..." : hostLabel;
         sb.Append(FormattableString.Invariant(
             $"<text x=\"{Center:0}\" y=\"368\" text-anchor=\"middle\" font-family=\"'Azeret Mono', ui-monospace, monospace\" font-size=\"9\" fill=\"{muted}\">{Esc(footer)}</text>"));
@@ -167,23 +159,42 @@ public static partial class DoctorSealSvg
         var httpStage = report.Stages.FirstOrDefault(s => s.Name.Equals("http", StringComparison.OrdinalIgnoreCase));
         if (httpStage is not null)
         {
-            var m = HttpStatusRegex().Match(httpStage.Summary);
+            var m = HttpStatusRegex().Match(httpStage.Summary.Trim());
             if (m.Success)
                 return m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value;
         }
         return report.Ok ? "OK" : "ERR";
     }
 
-    private static bool HasClientCertificateEvidence(DoctorReport report)
+    /// <summary>True ONLY when the <c>tls</c> or <c>quic</c> stage explicitly reports a presented
+    /// client certificate (never matching ConnectionDoctor's plain-HTTPS issuer-list diagnostics like
+    /// <c>"client certificate: the server named no authority..."</c>).</summary>
+    internal static bool HasClientCertificateEvidence(DoctorReport report)
     {
-        var tlsStage = report.Stages.FirstOrDefault(s => s.Name.Equals("tls", StringComparison.OrdinalIgnoreCase));
-        if (tlsStage is null) return false;
-        foreach (var line in tlsStage.Detail)
+        foreach (var stage in report.Stages)
         {
-            if (line.Contains("client certificate", StringComparison.OrdinalIgnoreCase) &&
-                !line.Contains("no client certificate", StringComparison.OrdinalIgnoreCase) &&
-                !line.Contains("none", StringComparison.OrdinalIgnoreCase))
-                return true;
+            bool isTls = stage.Name.Equals("tls", StringComparison.OrdinalIgnoreCase);
+            bool isQuic = stage.Name.Equals("quic", StringComparison.OrdinalIgnoreCase);
+            if (!isTls && !isQuic) continue;
+
+            foreach (var raw in stage.Detail)
+            {
+                string line = raw.Trim();
+                if (line.StartsWith("client certificate presented:", StringComparison.OrdinalIgnoreCase))
+                {
+                    string val = line["client certificate presented:".Length..].Trim();
+                    if (val.Length > 0 && !val.Equals("none", StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+                else if (isQuic && line.StartsWith("client certificate:", StringComparison.OrdinalIgnoreCase))
+                {
+                    string val = line["client certificate:".Length..].Trim();
+                    if (val.Length > 0 &&
+                        !val.Equals("none", StringComparison.OrdinalIgnoreCase) &&
+                        !val.StartsWith("the server ", StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+            }
         }
         return false;
     }

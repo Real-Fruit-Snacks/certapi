@@ -138,6 +138,8 @@ public static class TokenCommand
         }
 
         var positionals = args.Positionals();
+        if (services.SafeMode)
+            throw new CliUsageException(SafeModePolicy.DescribeBlockedAction("token (OAuth token POST / workspace mutation)"));
         if (positionals.Count >= 1 && positionals[0].Equals("inspect", StringComparison.OrdinalIgnoreCase))
         {
             if (pkcs11Module is not null || pkcs11SlotRaw is not null || pkcs11Label is not null)

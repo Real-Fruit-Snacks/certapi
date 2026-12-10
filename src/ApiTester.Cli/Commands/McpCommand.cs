@@ -625,9 +625,15 @@ public static class McpCommand
                 """)!,
             a =>
             {
-                if (services.SafeMode && a.TryGetProperty("messages", out var msgEl) &&
-                    msgEl.ValueKind == JsonValueKind.Array && msgEl.GetArrayLength() > 0)
-                    return Err(SafeModePolicy.DescribeBlockedAction("ws_exchange outbound messages"));
+                if (services.SafeMode)
+                {
+                    if (a.TryGetProperty("messages", out var msgEl) &&
+                        msgEl.ValueKind == JsonValueKind.Array && msgEl.GetArrayLength() > 0)
+                        return Err(SafeModePolicy.DescribeBlockedAction("ws_exchange outbound messages"));
+                    if (a.TryGetProperty("maxMessages", out var maxEl) &&
+                        maxEl.ValueKind == JsonValueKind.Number && maxEl.TryGetInt32(out int mm) && mm == 0)
+                        return Err(SafeModePolicy.DescribeBlockedAction("ws_exchange send-only mode (maxMessages=0)"));
+                }
                 return McpStreamTools.WebSocket(a, cert, StreamGate, McpTransport(new TransportOptions()), predicates, state,
                                            noAutoToken, timeout, maxBody, CallCt());
             })

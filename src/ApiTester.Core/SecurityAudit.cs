@@ -35,7 +35,8 @@ public sealed record SecurityAuditOptions(
     X509Certificate2? SwapClientCert = null,
     int CertExpiryWarnDays = 30,
     bool ProbeLegacyTls = true,
-    bool ProbePostQuantum = false);
+    bool ProbePostQuantum = false,
+    bool SafeMode = false);
 
 public sealed record SecurityAuditReport(
     string TargetUrl,
@@ -149,7 +150,7 @@ public static class SecurityAudit
                     safeUrl));
             }
 
-            if (options.ProbeLegacyTls && uri is not null)
+            if (!options.SafeMode && options.ProbeLegacyTls && uri is not null)
             {
                 if (await AcceptsLegacyTlsAsync(uri, ct).ConfigureAwait(false))
                 {
@@ -163,7 +164,7 @@ public static class SecurityAudit
                 }
             }
 
-            if (uri is not null && !ApiClient.ProxyWillBeUsed(url, transport) && options.ProbePostQuantum)
+            if (!options.SafeMode && uri is not null && !ApiClient.ProxyWillBeUsed(url, transport) && options.ProbePostQuantum)
             {
                 string cleanHost = uri.Host.Trim('[', ']');
                 var tlsProbe = await TlsProbe.ProbeAsync(
@@ -205,7 +206,7 @@ public static class SecurityAudit
         }
 
         // 3. mTLS bypass probe: if caller provided a client certificate and got 2xx, test without it.
-        if (clientCert is not null && baseline.IsSuccess)
+        if (!options.SafeMode && clientCert is not null && baseline.IsSuccess)
         {
             var noCertResp = await client.SendAsync(req, clientCertificate: null, transport, trustServerCertificate, cancellationToken: ct).ConfigureAwait(false);
             if (noCertResp.Error is null && noCertResp.IsSuccess)
@@ -220,19 +221,22 @@ public static class SecurityAudit
             }
         }
 
-        // 4. TRACE method enabled check.
-        var traceResp = await client.SendAsync(
-            new ApiRequest { Method = HttpMethod.Trace, Url = url, Timeout = req.Timeout },
-            clientCert, transport with { FollowRedirects = false, Retries = 0 }, trustServerCertificate, cancellationToken: ct).ConfigureAwait(false);
-        if (traceResp.Error is null && traceResp.StatusCode == 200)
+        // 4. TRACE method enabled check (skipped in safe mode: TRACE is not an RFC 9110 safe method).
+        if (!options.SafeMode)
         {
-            findings.Add(new AuditFinding(
-                "CERTAPI-HTTP-001",
-                "HTTP TRACE method enabled",
-                AuditSeverity.Medium,
-                "Server answered HTTP 200 to TRACE, which can echo sensitive request headers.",
-                "Disable TRACE at the web server or reverse proxy (return 405 Method Not Allowed).",
-                safeUrl));
+            var traceResp = await client.SendAsync(
+                new ApiRequest { Method = HttpMethod.Trace, Url = url, Timeout = req.Timeout },
+                clientCert, transport with { FollowRedirects = false, Retries = 0 }, trustServerCertificate, cancellationToken: ct).ConfigureAwait(false);
+            if (traceResp.Error is null && traceResp.StatusCode == 200)
+            {
+                findings.Add(new AuditFinding(
+                    "CERTAPI-HTTP-001",
+                    "HTTP TRACE method enabled",
+                    AuditSeverity.Medium,
+                    "Server answered HTTP 200 to TRACE, which can echo sensitive request headers.",
+                    "Disable TRACE at the web server or reverse proxy (return 405 Method Not Allowed).",
+                    safeUrl));
+            }
         }
 
         // 5. CORS posture check when Origin is specified: also send an untrusted probe origin so a
@@ -260,7 +264,7 @@ public static class SecurityAudit
                         "Replace wildcard '*' with an explicit allowlisted origin.",
                         safeUrl));
                 }
-                else if (acao is not null && acao.Equals(options.Origin, StringComparison.OrdinalIgnoreCase) &&
+                else if (!options.SafeMode && acao is not null && acao.Equals(options.Origin, StringComparison.OrdinalIgnoreCase) &&
                          string.Equals(acac, "true", StringComparison.OrdinalIgnoreCase))
                 {
                     // Confirm reflection by probing a distinct untrusted canary origin.
@@ -294,7 +298,7 @@ public static class SecurityAudit
         if (!string.IsNullOrWhiteSpace(jwt) && jwt.Count(c => c == '.') == 2)
         {
             InspectJwt(jwt, safeUrl, findings);
-            if (options.ProbeJwtBypass && baseline.IsSuccess)
+            if (!options.SafeMode && options.ProbeJwtBypass && baseline.IsSuccess)
             {
                 await ProbeJwtForgeriesAsync(client, req, safeUrl, jwt, clientCert, transport, trustServerCertificate, findings, ct).ConfigureAwait(false);
             }
@@ -305,7 +309,7 @@ public static class SecurityAudit
             !string.Equals(options.SwapBearerToken.Trim(), jwt, StringComparison.Ordinal);
         bool hasSwapCert = options.SwapClientCert is not null &&
             !string.Equals(options.SwapClientCert.Thumbprint, clientCert?.Thumbprint, StringComparison.OrdinalIgnoreCase);
-        if ((hasSwapToken || hasSwapCert) && baseline.IsSuccess && baseline.Body.Length > 0)
+        if (!options.SafeMode && (hasSwapToken || hasSwapCert) && baseline.IsSuccess && baseline.Body.Length > 0)
         {
             // Preserve baseline Authorization header when doing a certificate-only swap!
             var swapHeaders = hasSwapToken

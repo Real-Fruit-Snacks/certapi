@@ -28,12 +28,19 @@ public sealed class MoonshotPhaseFifteenTests
     [InlineData("# mutation comment\nquery { field(arg: \"mutation { drop }\") }", null, "query", true)]
     [InlineData("fragment F on User { id }\nquery Q { user { ...F } }", null, "query", true)]
     [InlineData("query ($id: ID!) { user(id: $id) { id } }", null, "query", true)]
+    [InlineData("query Q($filter: Filter = { a: 1 }, $limit: Int = 10) { users { id } }", null, "query", true)]
+    [InlineData("query Q @cached(opts: { ttl: 60 }, fast: true) { ok }", null, "query", true)]
+    [InlineData("mutation M($x: In = {}) { deleteAll }", null, "mutation", false)]
     [InlineData("mutation CreateUser { createUser { id } }", null, "mutation", false)]
     [InlineData("subscription OnMsg { msg { id } }", null, "subscription", false)]
     [InlineData("query A { a } mutation B { b }", null, "mutation", false)]
     [InlineData("query A { a } mutation B { b }", "A", "query", true)]
     [InlineData("query A { a } mutation B { b }", "B", "mutation", false)]
     [InlineData("query A { a } mutation B { b }", "Missing", "unknown", false)]
+    [InlineData("query Op { a } mutation Op { del }", "Op", "unknown", false)]
+    [InlineData("{ viewer { id ", null, "unknown", false)]
+    [InlineData(") { viewer }", null, "unknown", false)]
+    [InlineData("query { x(a: \"unclosed) }", null, "unknown", false)]
     [InlineData("   # only comment", null, "unknown", false)]
     [InlineData("type Query { ok: Boolean }", null, "unknown", false)]
     public void Graphql_operation_classification_handles_all_cases_fail_closed(
@@ -381,6 +388,146 @@ public sealed class MoonshotPhaseFifteenTests
                 using var resp = await http.SendAsync(req);
                 Assert.Equal(HttpStatusCode.Forbidden, resp.StatusCode);
             }
+
+            // POST /api/pki/issue & /api/pki/revoke -> 403 Forbidden
+            using (var req = new HttpRequestMessage(HttpMethod.Post, "/api/pki/issue"))
+            {
+                req.Headers.Add("X-Certapi-Token", csrf);
+                req.Content = new StringContent("{\"directory\":\"./pki\",\"commonName\":\"svc\"}", Encoding.UTF8, "application/json");
+                using var resp = await http.SendAsync(req);
+                Assert.Equal(HttpStatusCode.Forbidden, resp.StatusCode);
+            }
+            using (var req = new HttpRequestMessage(HttpMethod.Post, "/api/pki/revoke"))
+            {
+                req.Headers.Add("X-Certapi-Token", csrf);
+                req.Content = new StringContent("{\"directory\":\"./pki\",\"serialHex\":\"01\"}", Encoding.UTF8, "application/json");
+                using var resp = await http.SendAsync(req);
+                Assert.Equal(HttpStatusCode.Forbidden, resp.StatusCode);
+            }
+
+            // POST /api/audit with probePq -> 403 Forbidden
+            using (var req = new HttpRequestMessage(HttpMethod.Post, "/api/audit"))
+            {
+                req.Headers.Add("X-Certapi-Token", csrf);
+                req.Content = new StringContent($"{{\"url\":\"{mock.BaseUrl}ok\",\"probePq\":true}}", Encoding.UTF8, "application/json");
+                using var resp = await http.SendAsync(req);
+                Assert.Equal(HttpStatusCode.Forbidden, resp.StatusCode);
+            }
+        }
+        finally { try { Directory.Delete(tempDir, true); } catch { } }
+    }
+
+    [Fact]
+    public async Task Safe_mode_blocks_graphql_mutation_even_on_get_and_blocks_all_secondary_mutating_commands()
+    {
+        var seenMethods = new System.Collections.Concurrent.ConcurrentBag<string>();
+        await using var mock = MockServer.Start(0, MockTlsMode.Http, onRequest: r => seenMethods.Add(r.Method));
+        using var client = new ApiClient();
+        string tempDir = Path.Combine(Path.GetTempPath(), "certapi-p15-ext-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            // GraphQL mutation forced via -X GET must STILL be blocked
+            Assert.Equal(ExitCodes.Usage, CliApp.Run(
+                ["--safe-mode", "send", $"{mock.BaseUrl}graphql", "-X", "GET", "--graphql", "mutation { dropAll }"],
+                new StringWriter(), new StringWriter(), services: CreateServices(client)));
+
+            // trust add/remove blocked, trust list allowed
+            Assert.Equal(ExitCodes.Usage, CliApp.Run(
+                ["--safe-mode", "trust", "add", "api.test", "--thumbprint", "AABB"],
+                new StringWriter(), new StringWriter(), services: CreateServices(client)));
+            Assert.Equal(ExitCodes.Usage, CliApp.Run(
+                ["--safe-mode", "trust", "remove", "api.test"],
+                new StringWriter(), new StringWriter(), services: CreateServices(client)));
+            Assert.Equal(ExitCodes.Ok, CliApp.Run(
+                ["--safe-mode", "trust", "list"],
+                new StringWriter(), new StringWriter(), services: CreateServices(client)));
+
+            // pki init/issue/revoke/serve blocked
+            Assert.Equal(ExitCodes.Usage, CliApp.Run(
+                ["--safe-mode", "pki", "init", "--dir", Path.Combine(tempDir, "pki")],
+                new StringWriter(), new StringWriter(), services: CreateServices(client)));
+
+            // tui -X DELETE blocked
+            Assert.Equal(ExitCodes.Usage, CliApp.Run(
+                ["--safe-mode", "tui", $"{mock.BaseUrl}x", "-X", "DELETE", "--once"],
+                new StringWriter(), new StringWriter(), services: CreateServices(client)));
+
+            // guard --webhook and POST target blocked
+            Assert.Equal(ExitCodes.Usage, CliApp.Run(
+                ["--safe-mode", "guard", $"{mock.BaseUrl}ok", "--webhook", $"{mock.BaseUrl}hook", "--once"],
+                new StringWriter(), new StringWriter(), services: CreateServices(client)));
+
+            // twin --diff blocked
+            string oaPath = Path.Combine(tempDir, "oa.json");
+            File.WriteAllText(oaPath, """{"openapi":"3.0.3","info":{"title":"t","version":"1"},"paths":{"/items":{"post":{"responses":{"200":{"description":"ok"}}}}}}""");
+            Assert.Equal(ExitCodes.Usage, CliApp.Run(
+                ["--safe-mode", "twin", "--openapi", oaPath, "--diff", mock.BaseUrl, "--check"],
+                new StringWriter(), new StringWriter(), services: CreateServices(client)));
+
+            // cors --from-openapi --actual with POST operation blocked
+            Assert.Equal(ExitCodes.Usage, CliApp.Run(
+                ["--safe-mode", "cors", "--from-openapi", oaPath, "--base-url", mock.BaseUrl, "--origin", "https://app.test", "--actual"],
+                new StringWriter(), new StringWriter(), services: CreateServices(client)));
+
+            // token blocked
+            Assert.Equal(ExitCodes.Usage, CliApp.Run(
+                ["--safe-mode", "token", "--token-url", $"{mock.BaseUrl}oauth/token", "--client-id", "c", "--client-secret", "s"],
+                new StringWriter(), new StringWriter(), services: CreateServices(client)));
+
+            // update without --check blocked
+            Assert.Equal(ExitCodes.Usage, CliApp.Run(
+                ["--safe-mode", "update"],
+                new StringWriter(), new StringWriter(), services: CreateServices(client)));
+
+            // signalr --stream and HTTP negotiate blocked
+            Assert.Equal(ExitCodes.Usage, CliApp.Run(
+                ["--safe-mode", "signalr", $"ws://127.0.0.1:{mock.Port}/hub", "--stream", "Watch()"],
+                TextReader.Null, new StringWriter(), new StringWriter(), services: CreateServices(client)));
+            Assert.Equal(ExitCodes.Usage, CliApp.Run(
+                ["--safe-mode", "signalr", $"{mock.BaseUrl}hub"],
+                TextReader.Null, new StringWriter(), new StringWriter(), services: CreateServices(client)));
+
+            // serve --h2-listener, --allow-upgrade, --shadow blocked
+            Assert.Equal(ExitCodes.Usage, CliApp.Run(
+                ["--safe-mode", "serve", mock.BaseUrl, "--h2-listener", "--check"],
+                new StringWriter(), new StringWriter(), services: CreateServices(client)));
+            Assert.Equal(ExitCodes.Usage, CliApp.Run(
+                ["--safe-mode", "serve", mock.BaseUrl, "--allow-upgrade", "--check"],
+                new StringWriter(), new StringWriter(), services: CreateServices(client)));
+            Assert.Equal(ExitCodes.Usage, CliApp.Run(
+                ["--safe-mode", "serve", mock.BaseUrl, "--shadow", mock.BaseUrl, "--check"],
+                new StringWriter(), new StringWriter(), services: CreateServices(client)));
+
+            // mitm live proxy blocked (while --check allowed)
+            Assert.Equal(ExitCodes.Usage, CliApp.Run(
+                ["--safe-mode", "mitm", "--port", "0"],
+                new StringWriter(), new StringWriter(), services: CreateServices(client)));
+
+            // MtlsGateway.SafeMode blocks POST with 403 and allows GET
+            using var gw = new MtlsGateway(new GatewayRoutes([new GatewayRoute("/", new Uri(mock.BaseUrl))]), null, true, TimeSpan.FromSeconds(5)) { SafeMode = true };
+            var postGwResp = await gw.ForwardAsync(new GatewayRequest("POST", "/ok", [], null, null), CancellationToken.None);
+            using (postGwResp.Lifetime)
+            {
+                Assert.Equal(403, postGwResp.StatusCode);
+            }
+            var getGwResp = await gw.ForwardAsync(new GatewayRequest("GET", "/ok", [], null, null), CancellationToken.None);
+            using (getGwResp.Lifetime)
+            {
+                Assert.Equal(200, getGwResp.StatusCode);
+            }
+
+            // audit in safe mode must NOT send HTTP TRACE
+            seenMethods.Clear();
+            Assert.Equal(ExitCodes.Ok, CliApp.Run(
+                ["--safe-mode", "audit", $"{mock.BaseUrl}ok"],
+                new StringWriter(), new StringWriter(), services: CreateServices(client)));
+            Assert.DoesNotContain("TRACE", seenMethods, StringComparer.OrdinalIgnoreCase);
+
+            // ReleaseUpdater detects WinGet portable/links paths
+            Assert.True(ReleaseUpdater.IsWingetInstall(@"C:\Users\me\AppData\Local\Microsoft\WinGet\Packages\Real-Fruit-Snacks.certapi_abc\certapi.exe"));
+            Assert.True(ReleaseUpdater.IsWingetInstall(@"C:\Users\me\AppData\Local\Microsoft\WinGet\Links\certapi.exe"));
+            Assert.False(ReleaseUpdater.IsWingetInstall(@"C:\tools\certapi\certapi.exe"));
         }
         finally { try { Directory.Delete(tempDir, true); } catch { } }
     }

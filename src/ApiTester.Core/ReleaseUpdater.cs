@@ -277,4 +277,13 @@ public sealed class ReleaseUpdater
     /// <summary>True when <paramref name="exe"/> lives in a Scoop install, which Scoop itself updates.</summary>
     public static bool IsScoopInstall(string exe) =>
         exe.Replace('/', '\\').Contains(@"\scoop\apps\", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>True when <paramref name="exe"/> lives in a WinGet portable install or Links folder,
+    /// which WinGet itself updates.</summary>
+    public static bool IsWingetInstall(string exe)
+    {
+        string normalized = exe.Replace('/', '\\');
+        return normalized.Contains(@"\Microsoft\WinGet\Packages\", StringComparison.OrdinalIgnoreCase)
+            || normalized.Contains(@"\Microsoft\WinGet\Links\", StringComparison.OrdinalIgnoreCase);
+    }
 }

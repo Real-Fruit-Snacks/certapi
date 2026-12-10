@@ -1,10 +1,12 @@
 <#
 .SYNOPSIS
-    Generates standard WinGet v1.6 multi-file portable manifests for Real-Fruit-Snacks.certapi.
+    Generates standard WinGet v1.9 multi-file portable manifests for Real-Fruit-Snacks.certapi.
 
 .DESCRIPTION
     Targets certapi-<Version>-win-x64-r2r.zip (InstallerType: zip, NestedInstallerType: portable)
-    so msquic.dll (HTTP/3) and the certapi-*.cmd multi-call shims ship alongside certapi.exe.
+    with ArchiveBinariesDependOnPath: true so WinGet adds the extracted package directory to PATH,
+    preserving msquic.dll (HTTP/3) resolution beside certapi.exe and exposing all certapi-*.cmd
+    multi-call shims.
 
 .PARAMETER Version
     Release version (e.g. 3.0.0). Defaults to <Version> in ApiTester.Cli.csproj.
@@ -39,6 +41,7 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
     if (-not $m.Success) { throw "Could not determine <Version> from ApiTester.Cli.csproj." }
     $Version = $m.Groups[1].Value.Trim()
 }
+$Version = $Version.Trim().TrimStart("v", "V")
 
 if (-not [string]::IsNullOrWhiteSpace($ZipPath)) {
     if (-not (Test-Path -LiteralPath $ZipPath)) {
@@ -63,17 +66,17 @@ $installerUrl = "https://github.com/Real-Fruit-Snacks/certapi/releases/download/
 $releaseDate = [DateTimeOffset]::UtcNow.ToString("yyyy-MM-dd")
 
 $versionYaml = @"
-# yaml-language-server: `$schema=https://aka.ms/winget-manifest.version.1.6.0.schema.json
+# yaml-language-server: `$schema=https://aka.ms/winget-manifest.version.1.9.0.schema.json
 
 PackageIdentifier: $packageId
 PackageVersion: $Version
 DefaultLocale: en-US
 ManifestType: version
-ManifestVersion: 1.6.0
+ManifestVersion: 1.9.0
 "@
 
 $installerYaml = @"
-# yaml-language-server: `$schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
+# yaml-language-server: `$schema=https://aka.ms/winget-manifest.installer.1.9.0.schema.json
 
 PackageIdentifier: $packageId
 PackageVersion: $Version
@@ -83,6 +86,7 @@ NestedInstallerType: portable
 NestedInstallerFiles:
 - RelativeFilePath: certapi.exe
   PortableCommandAlias: certapi
+ArchiveBinariesDependOnPath: true
 UpgradeBehavior: install
 Commands:
 - certapi
@@ -92,11 +96,11 @@ Installers:
   InstallerUrl: $installerUrl
   InstallerSha256: $Sha256
 ManifestType: installer
-ManifestVersion: 1.6.0
+ManifestVersion: 1.9.0
 "@
 
 $localeYaml = @"
-# yaml-language-server: `$schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+# yaml-language-server: `$schema=https://aka.ms/winget-manifest.defaultLocale.1.9.0.schema.json
 
 PackageIdentifier: $packageId
 PackageVersion: $Version
@@ -128,7 +132,7 @@ Documentations:
 - DocumentLabel: Documentation
   DocumentUrl: https://github.com/Real-Fruit-Snacks/certapi/blob/main/docs/USAGE.md
 ManifestType: defaultLocale
-ManifestVersion: 1.6.0
+ManifestVersion: 1.9.0
 "@
 
 function Write-UnixFile {
@@ -141,4 +145,4 @@ Write-UnixFile (Join-Path $OutputDir "$packageId.yaml") $versionYaml
 Write-UnixFile (Join-Path $OutputDir "$packageId.installer.yaml") $installerYaml
 Write-UnixFile (Join-Path $OutputDir "$packageId.locale.en-US.yaml") $localeYaml
 
-Write-Host "[ok] WinGet 1.6 manifests written to $OutputDir"
+Write-Host "[ok] WinGet 1.9 manifests written to $OutputDir"

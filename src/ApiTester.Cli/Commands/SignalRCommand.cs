@@ -102,8 +102,13 @@ public static class SignalRCommand
         AddCalls(invokes, "invoke");
         AddCalls(sends, "send");
         AddCalls(streams, "stream");
-        if (services.SafeMode && (invokes.Count > 0 || sends.Count > 0))
-            throw new CliUsageException(SafeModePolicy.DescribeBlockedAction("signalr --invoke/--send"));
+        if (services.SafeMode)
+        {
+            if (invokes.Count > 0 || sends.Count > 0 || streams.Count > 0)
+                throw new CliUsageException(SafeModePolicy.DescribeBlockedAction("signalr --invoke/--send/--stream"));
+            if (!skipNegotiation)
+                throw new CliUsageException(SafeModePolicy.DescribeBlockedAction("signalr HTTP POST /negotiate (use ws(s):// or --skip-negotiation in safe mode)"));
+        }
 
         var headerPairs = new List<KeyValuePair<string, string>>();
         foreach (var raw in headers)

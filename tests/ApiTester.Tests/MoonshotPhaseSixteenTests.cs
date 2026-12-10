@@ -36,7 +36,7 @@ public sealed class MoonshotPhaseSixteenTests
         {
             bool ok = !(stageCount == 2 && i == 1);
             var details = names[i] == "tls"
-                ? new[] { "TLS 1.3 · client certificate CN=svc-prod presented" }
+                ? new[] { "client certificate presented: CN=svc-prod" }
                 : new[] { "ok detail" };
             string summary = names[i] == "http" ? "HTTP 200 OK" : $"{names[i]} ok";
             stages.Add(ok
@@ -65,6 +65,72 @@ public sealed class MoonshotPhaseSixteenTests
         // Client cert indicator when TLS stage reports a client cert
         if (stageCount >= 6)
             Assert.Contains("MTLS", svg);
+    }
+
+    [Fact]
+    public async Task DoctorSealSvg_does_not_stamp_mtls_on_plain_https_and_stamps_err_on_timeout()
+    {
+        // Real plain HTTPS handshake with NO client certificate must NEVER stamp MTLS
+        using var serverCert = SelfSignedCertificateFactory.CreateSelfSignedServerCertificate("localhost");
+        await using var httpsMock = MockServer.Start(0, MockTlsMode.Https, serverCert);
+        var realReport = await ConnectionDoctor.RunAsync(
+            $"{httpsMock.BaseUrl}ok",
+            clientCertificate: null,
+            storeCertificates: [],
+            options: new TransportOptions { IgnoreServerCertificateErrors = true });
+
+        string realSvg = DoctorSealSvg.Render(realReport, lightTheme: false);
+        Assert.DoesNotContain(">MTLS<", realSvg);
+        Assert.Contains(">200<", realSvg);
+
+        // Timeout summary containing "100 s" must stamp ERR, not "100"
+        var timeoutReport = new DoctorReport("https://api.example.com/slow",
+            [DoctorStage.Fail("http", "request failed — no HTTP answer within 100 s", TimeSpan.FromSeconds(100))]);
+        string timeoutSvg = DoctorSealSvg.Render(timeoutReport, lightTheme: false);
+        Assert.Contains(">ERR<", timeoutSvg);
+        Assert.DoesNotContain(">100<", timeoutSvg);
+
+        // HTTP/3 status without reason phrase and QUIC client cert detection
+        var h3Report = new DoctorReport("https://api.example.com/h3",
+            [
+                DoctorStage.Pass("quic", "handshake succeeded (Tls13, alpn h3)", TimeSpan.FromMilliseconds(22), ["client certificate: CN=h3-client"]),
+                DoctorStage.Pass("http", "HTTP/3 200", TimeSpan.FromMilliseconds(12))
+            ]);
+        string h3Svg = DoctorSealSvg.Render(h3Report, lightTheme: true);
+        Assert.Contains(">200<", h3Svg);
+        Assert.Contains(">MTLS<", h3Svg);
+    }
+
+    [Fact]
+    public void HtmlReportBuilder_redacts_alg_none_jwts_headers_non_http_urls_json_secrets_and_sanitizes_custom_tones()
+    {
+        const string algNoneJwt = "eyJhbGciOiJub25lIn0.eyJzdWIiOiJ1c2VyMTIzIn0.";
+        string customHtml = HtmlReportBuilder.RenderCustom(
+            title: "Custom Report",
+            subtitle: "wss://bob:wsPass99@stream.test/ws?token=WSTOK88",
+            cards: [("Risk", "Cookie: sid=COOKIE_SECRET_77", "\" onclick=\"alert(1)")],
+            columns: ["Status", "Item", "Evidence"],
+            rows:
+            [
+                new HtmlReportRow("[x]", false, "fail", ["X-Api-Key: API_KEY_555", $"alg-none={algNoneJwt}"],
+                    "socks5://proxyu:proxyPass44@proxy.corp:1080\n{\"client_secret\": \"CSEC_333\"}\npassword=PW_222")
+            ]);
+
+        Assert.DoesNotContain("onclick=", customHtml, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("wsPass99", customHtml);
+        Assert.DoesNotContain("WSTOK88", customHtml);
+        Assert.DoesNotContain("COOKIE_SECRET_77", customHtml);
+        Assert.DoesNotContain("API_KEY_555", customHtml);
+        Assert.DoesNotContain("eyJzdWIiOiJ1c2VyMTIzIn0", customHtml);
+        Assert.DoesNotContain("proxyPass44", customHtml);
+        Assert.DoesNotContain("CSEC_333", customHtml);
+        Assert.DoesNotContain("PW_222", customHtml);
+
+        // Audit Low-severity finding goes into filter bucket "fail" so "Issues / Fail" reveals it
+        var lowAudit = new SecurityAuditReport("https://api.test", DateTime.UtcNow, 200, "Tls13", null,
+            [new AuditFinding("CERTAPI-HDR-002", "Missing X-Content-Type-Options", AuditSeverity.Low, "detail", "fix", "https://api.test")]);
+        string auditHtml = HtmlReportBuilder.RenderAudit(lowAudit);
+        Assert.Contains("data-bucket=\"fail\"", auditHtml);
     }
 
     [Fact]

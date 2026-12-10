@@ -648,8 +648,24 @@ public sealed class MtlsGateway : IDisposable
     private static bool UsesHttp2(Uri upstream, TransportOptions? transport, WindowsAuthOptions? windowsAuth) =>
         transport?.Version == HttpVersionMode.Http2 && upstream.Scheme == Uri.UriSchemeHttps && windowsAuth is null;
 
+    /// <summary>When true, enforces corporate read-only mode on every forwarded request, refusing
+    /// non-safe HTTP methods (anything other than GET, HEAD, OPTIONS) with HTTP 403 before
+    /// contacting any upstream.</summary>
+    public bool SafeMode { get; set; }
+
     public async Task<GatewayResponse> ForwardAsync(GatewayRequest request, CancellationToken ct)
     {
+        if (SafeMode && SafeModePolicy.DescribeHttpBlock(request.Method) is { } safeBlock)
+        {
+            byte[] errBytes = System.Text.Encoding.UTF8.GetBytes(safeBlock);
+            var ms = new MemoryStream(errBytes);
+            return new GatewayResponse(
+                403,
+                "Forbidden",
+                new[] { new KeyValuePair<string, string>("Content-Type", "text/plain; charset=utf-8") },
+                ms,
+                ms);
+        }
         var route = ResolveTarget(request.PathAndQuery, out var uri, out string forwardedPathAndQuery)
                     ?? throw new GatewayRouteNotFoundException(request.PathAndQuery);
         var http = ClientFor(route);

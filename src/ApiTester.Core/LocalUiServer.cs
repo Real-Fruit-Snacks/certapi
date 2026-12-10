@@ -909,7 +909,15 @@ public sealed class LocalUiServer : IAsyncDisposable
             Retries = 0,
             MaxResponseBytes = MaxResponsePreviewBytes
         };
-        var auditOpts = new SecurityAuditOptions(ProbePostQuantum: input.ProbePq);
+        if (_options.SafeMode && input.ProbePq)
+        {
+            await WriteJsonErrorAsync(stream, 403, SafeModePolicy.DescribeBlockedAction("audit Post-Quantum active probe"), ct).ConfigureAwait(false);
+            return;
+        }
+        var auditOpts = new SecurityAuditOptions(
+            ProbeLegacyTls: !_options.SafeMode,
+            ProbePostQuantum: input.ProbePq,
+            SafeMode: _options.SafeMode);
 
         var report = await SecurityAudit.RunAsync(_client, new ApiRequest { Method = HttpMethod.Get, Url = url },
             cert, transport, auditOpts, trustServerCertificate: null, ct).ConfigureAwait(false);

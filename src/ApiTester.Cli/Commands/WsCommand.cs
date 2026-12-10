@@ -112,6 +112,8 @@ public static class WsCommand
 
         async Task<int> RunAsync()
         {
+            using var safeStdinCts = CancellationTokenSource.CreateLinkedTokenSource(services.Cancel);
+            bool safeStdinViolation = false;
             await using var session = new WebSocketSession();
             try
             {
@@ -137,7 +139,20 @@ public static class WsCommand
             }
 
             var lines = services.SafeMode
-                ? Task.CompletedTask
+                ? Task.Run(async () =>
+                {
+                    if (interactive || ReferenceEquals(input, TextReader.Null)) return;
+                    try
+                    {
+                        if (await input.ReadLineAsync(safeStdinCts.Token) is not null)
+                        {
+                            safeStdinViolation = true;
+                            stderr.WriteLine(SafeModePolicy.DescribeBlockedAction("ws outbound stdin messages"));
+                            try { safeStdinCts.Cancel(); } catch (ObjectDisposedException) { }
+                        }
+                    }
+                    catch { /* session closed before stdin produced anything */ }
+                })
                 : Task.Run(async () =>
                 {
                     try
@@ -161,7 +176,7 @@ public static class WsCommand
             {
                 // --expect 0 means "send only" — don't wait for any reply.
                 if (want > 0)
-                    await foreach (var msg in session.ReceiveAllAsync(services.Cancel))
+                    await foreach (var msg in session.ReceiveAllAsync(safeStdinCts.Token))
                     {
                         if (msg.IsClose)
                         {
@@ -173,12 +188,14 @@ public static class WsCommand
                         if (++got >= want) break;
                     }
             }
-            catch (OperationCanceledException) when (services.Cancel.IsCancellationRequested)
+            catch (OperationCanceledException) when (safeStdinViolation || services.Cancel.IsCancellationRequested)
             {
-                if (!quiet) stderr.WriteLine("cancelled.");
+                if (!safeStdinViolation && !quiet) stderr.WriteLine("cancelled.");
             }
 
+            try { safeStdinCts.Cancel(); } catch (ObjectDisposedException) { }
             await session.CloseAsync(CancellationToken.None);
+            if (safeStdinViolation) return ExitCodes.Usage;
             if (session.Fault is { } fault && !services.Cancel.IsCancellationRequested)
             {
                 // A reset is not a close: a script waiting on --expect must be able to tell.
