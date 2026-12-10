@@ -349,7 +349,7 @@ public sealed class ApiClient : IDisposable
         // catch below, where a server-certificate refusal means the handshake never completed and
         // so never reached RecordHandshake at all; every other caller leaves it null and gets
         // whatever the connection this response actually used recorded, or NotChecked if none did.
-        ConnectionInfo BuildConnection(RevocationStatus? observed = null)
+        ConnectionInfo BuildConnection(RevocationStatus? observed = null, string? httpVersion = null)
         {
             // Scan backwards: the most recent visited origin that has a recorded handshake is the
             // one that established the connection this response actually came back over. Never an
@@ -367,6 +367,7 @@ public sealed class ApiClient : IDisposable
                 ProxyBypassRule = bypassRule,
                 TlsProtocol = info?.TlsProtocol,
                 CipherSuite = info?.CipherSuite,
+                HttpVersion = httpVersion,
                 ClientCertificateSent = info?.ClientCertificateSent ?? false,
                 ClientCertificateSubject = clientCertificate?.Subject,
                 ServerCertificateSubject = info?.ServerCertificateSubject,
@@ -651,7 +652,7 @@ public sealed class ApiClient : IDisposable
                     ContentType = response.Content.Headers.ContentType?.ToString(),
                     Elapsed = stopwatch.Elapsed,
                     Redirects = hops,
-                    Connection = BuildConnection()
+                    Connection = BuildConnection(httpVersion: response.Version?.ToString())
                 };
             }
         }

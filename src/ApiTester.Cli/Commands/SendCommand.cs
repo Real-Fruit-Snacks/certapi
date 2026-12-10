@@ -190,6 +190,7 @@ public static class SendCommand
           --har-include-secrets   Keep credential header values in the captured HAR (Authorization,
                                   Cookie, Set-Cookie, token, secret and API-key headers;
                                   redacted by default)
+          --cassette <file>       Append this exchange to a redacted .certsnap time-travel cassette
           --wire                  Print the plaintext bytes of the exchange: the request as it was
                                   actually framed and the response as it actually arrived, hex and
                                   ASCII for anything that isn't text. Direct connections only —
@@ -391,6 +392,7 @@ public static class SendCommand
         var diffIgnoreHeaders = args.Values("--diff-ignore-header");
         string? harPath = args.Value("--har");
         bool harIncludeSecrets = args.Flag("--har-include-secrets");
+        string? cassettePath = args.Value("--cassette");
         bool wire = args.Flag("--wire");
         string? wireFile = args.Value("--wire-file");
         bool wireIncludeSecrets = args.Flag("--wire-include-secrets");
@@ -565,6 +567,11 @@ public static class SendCommand
         {
             var harDir = Path.GetDirectoryName(Path.GetFullPath(harPath));
             if (!Directory.Exists(harDir)) throw new CliUsageException($"--har directory does not exist: {harDir}");
+        }
+        if (cassettePath is not null)
+        {
+            var casDir = Path.GetDirectoryName(Path.GetFullPath(cassettePath));
+            if (!Directory.Exists(casDir)) throw new CliUsageException($"--cassette directory does not exist: {casDir}");
         }
 
         // Multipart form parts: "name=value" (text) or "name=@path" (file, optionally ";type=<ct>").
@@ -1247,6 +1254,12 @@ public static class SendCommand
         {
             File.WriteAllText(harPath, HarWriter.Write(harEntries, harVersion));
             if (!quiet) stderr.WriteLine($"wrote HAR to {harPath} ({harEntries.Count} entr{(harEntries.Count == 1 ? "y" : "ies")})");
+        }
+        if (cassettePath is not null && response.Error is null)
+        {
+            var entry = CassetteArchive.FromExchange(0, request, response, includeSecrets: harIncludeSecrets);
+            CassetteArchive.AppendEntry(cassettePath, entry, compress: true, includeSecrets: harIncludeSecrets, toolVersion: CliApp.ProductVersion);
+            if (!quiet) stderr.WriteLine($"appended entry to cassette {cassettePath}");
         }
 
         if (writeOutTemplate is not null)

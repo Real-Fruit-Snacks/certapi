@@ -531,6 +531,7 @@ output (`> file`, a pipe), `-o <file>` and `-o -` get every byte. `--json` is ne
 |---|---|---|
 | `--har <file>` | none | Write the request and response — and every redirect hop — as an HTTP Archive file when the command finishes |
 | `--har-include-secrets` | off | Keep the credentials in that archive, which are redacted by default: the values of credential headers — `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, `X-Api-Key`, `X-Auth-Token`, and any header named like a token, secret, password, API key, session or credential (CORS `Access-Control-*` headers and `WWW-Authenticate` are never redacted) — credential-looking query parameters, and a `user:password@` prefix in any recorded URL. See the note above on what redaction does **not** cover |
+| `--cassette <file>` | none | Append this exchange to a redacted `.certsnap` time-travel cassette archive |
 | `--wire` | off | Print the **plaintext bytes** of the exchange: the request exactly as it was framed and the response exactly as it arrived, with hex and ASCII side by side for anything that is not text |
 | `--wire-file <path>` | stdout | Write that transcript to a file instead |
 | `--wire-include-secrets` | off | Keep credential header values in it. The header *name* is kept either way |
@@ -2195,15 +2196,16 @@ Continuously monitors one or more mTLS/API endpoints for HTTP status availabilit
 ## twin
 
 ```
-certapi twin [--openapi <file>] [--har <file>] [options]
+certapi twin [--openapi <file>] [--har <file>] [--cassette <file>] [options]
 ```
 
-Synthesizes a stateful offline digital twin from an OpenAPI 3.x / Swagger 2.0 JSON specification and/or a HAR 1.2 recording, supporting inferred CRUD collections, schema-aware response generation, HAR latency replay, and deterministic chaos faults.
+Synthesizes a stateful offline digital twin from an OpenAPI 3.x / Swagger 2.0 JSON specification, a HAR 1.2 recording, and/or a `.certsnap` time-travel cassette, supporting inferred CRUD collections, schema-aware response generation, HTTP/SSE/WebSocket cassette playback, latency replay, and deterministic chaos faults.
 
 | Option | Default | What it does |
 |---|---|---|
 | `--openapi <file>` | none | OpenAPI 3.x / Swagger 2.0 JSON specification file |
 | `--har <file>` | none | HAR 1.2 recording file for response and latency replay |
+| `--cassette <file>` | none | Time-travel `.certsnap` cassette for HTTP, flushed SSE, and RFC 6455 WebSocket playback |
 | `--port <n>` | `8899` | Local port to listen on (`0` picks a free port) |
 | `--replay-latency` | off | Replay recorded HAR response latency timings |
 | `--chaos-rate <0..1>` | `0.0` | Probability (`0.0`–`1.0`) of injecting a synthetic fault |
@@ -2339,3 +2341,43 @@ Accepts the [certificate](#certificate-options), [transport](#transport-options)
 | `--include-secrets` | off | Keep query-string secrets and credentials in emitted URLs instead of redacting |
 | `--timeout <seconds>` | `100` | Per-request timeout |
 | `--workspace <file>` | live state | Read pinned server certificates from a workspace file |
+| `--cassette <file>` | none | Record batch responses into a redacted `.certsnap` time-travel cassette |
+
+---
+
+## cassette
+
+```
+certapi cassette record <file.certsnap> (--from-har <har> | --url <url>...) [options]
+certapi cassette inspect <file.certsnap> [--entry <n>] [--json]
+certapi cassette replay <file.certsnap> [--entry <n>] [--base-url <url>] [--diff] [--fail-on-diff] [--json]
+certapi cassette diff <left.certsnap> <right.certsnap> [--json] [--html-report <file>]
+certapi cassette export-har <file.certsnap> -o <out.har> [--include-secrets]
+```
+
+Record, inspect, replay, diff, and export self-contained `.certsnap` time-travel session cassettes (plain JSON or GZip-compressed with a 64 MiB streaming decompression cap). Credentials across URLs, headers, request/response bodies, and SSE/WebSocket frames are redacted by default unless `--include-secrets` is passed explicitly.
+
+Accepts the [certificate](#certificate-options), [transport](#transport-options), and [global](#global-options) option blocks.
+
+| Option | Default | What it does |
+|---|---|---|
+| `--from-har <file>` | none | Import a HAR 1.2 archive into a `.certsnap` cassette (`record`) |
+| `--url <url>` | none | Target URL to fetch and record into the cassette (`record`; repeatable) |
+| `-X`, `--method <m>` | `GET` | HTTP method when recording `--url` targets |
+| `-H`, `--header "k: v"` | none | Request header for `record` or `replay` (repeatable) |
+| `-d`, `--data <body>` | none | Request body when recording `--url` targets |
+| `--content-type <ct>` | `application/json` | `Content-Type` header for `-d` bodies |
+| `--include-secrets` | off | Keep credentials unredacted when recording or exporting (warns on stderr) |
+| `--no-compress` | off | Write plain indented JSON instead of GZip-compressed `.certsnap` |
+| `--entry <n>` | all | Zero-based entry index to `inspect` or `replay` |
+| `--base-url <url>` | recorded | Rewrite recorded URL scheme and authority onto this base URL during `replay` |
+| `--diff` | off | Compare live `replay` responses against the recorded golden master |
+| `--fail-on-diff` | off | Exit `1` when `--diff` finds drift during `replay` |
+| `--html-report <file>` | none | Write a self-contained offline Cyclorama Dawn HTML5 diff report (`diff`) |
+| `-o`, `--output <file>` | required | Output HAR 1.2 file path for `export-har` |
+| `--timeout <seconds>` | `100` | Per-request timeout for `record` / `replay` |
+| `--workspace <path>` | live state | Read pinned server certificates from a workspace file or folder |
+| `--insecure` | off | Ignore server certificate errors |
+| `--json` | off | Print machine-readable JSON output |
+
+In `--safe-mode`, mutating `record --url` and `replay` requests are refused (exit `2`).

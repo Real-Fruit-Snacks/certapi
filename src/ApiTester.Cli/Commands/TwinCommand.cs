@@ -9,14 +9,16 @@ namespace ApiTester.Cli.Commands;
 public static class TwinCommand
 {
     public const string Help = """
-        Usage: certapi twin [--openapi <file>] [--har <file>] [options]
+        Usage: certapi twin [--openapi <file>] [--har <file>] [--cassette <file>] [options]
 
-        Synthesizes a stateful local mock backend from an OpenAPI JSON specification and/or a HAR
-        recording: infers in-memory CRUD collections (POST/GET/PUT/PATCH/DELETE), generates schema-
-        aware JSON responses for unrecorded routes, replays HAR latency, and injects chaos faults.
+        Synthesizes a stateful local mock backend from an OpenAPI JSON specification, a HAR
+        recording, and/or a .certsnap time-travel cassette: infers in-memory CRUD collections
+        (POST/GET/PUT/PATCH/DELETE), generates schema-aware JSON responses for unrecorded routes,
+        replays HAR/cassette HTTP, SSE, and WebSocket streams, and injects chaos faults.
 
           --openapi <file>       OpenAPI 3.x / Swagger 2.0 JSON specification file
           --har <file>           HAR 1.2 recording file for response & latency replay
+          --cassette <file>      Time-travel .certsnap cassette for HTTP/SSE/WebSocket replay
           --port <n>             Local port to listen on (default: 8899; 0 picks a free port)
           --replay-latency       Replay recorded HAR response latency timings
           --chaos-rate <0..1>    Probability (0.0–1.0) of injecting a synthetic fault response
@@ -47,6 +49,7 @@ public static class TwinCommand
     {
         string? openApiPath = args.Value("--openapi");
         string? harPath = args.Value("--har");
+        string? cassettePath = args.Value("--cassette");
         string? portRaw = args.Value("--port");
         bool replayLatency = args.Flag("--replay-latency");
         string? chaosRateRaw = args.Value("--chaos-rate");
@@ -81,9 +84,9 @@ public static class TwinCommand
 
         var positionals = args.Positionals();
         if (positionals.Count > 0)
-            throw new CliUsageException($"Unexpected argument '{positionals[0]}'. Use --openapi or --har.\n" + Help);
-        if (string.IsNullOrWhiteSpace(openApiPath) && string.IsNullOrWhiteSpace(harPath))
-            throw new CliUsageException("twin requires --openapi <file>, --har <file>, or both.\n" + Help);
+            throw new CliUsageException($"Unexpected argument '{positionals[0]}'. Use --openapi, --har, or --cassette.\n" + Help);
+        if (string.IsNullOrWhiteSpace(openApiPath) && string.IsNullOrWhiteSpace(harPath) && string.IsNullOrWhiteSpace(cassettePath))
+            throw new CliUsageException("twin requires --openapi <file>, --har <file>, --cassette <file>, or a combination.\n" + Help);
 
         int port = 8899;
         if (portRaw is not null && (!int.TryParse(portRaw, out port) || port < 0 || port > 65535))
@@ -113,10 +116,15 @@ public static class TwinCommand
             try { engine.LoadHarJson(File.ReadAllText(harPath)); }
             catch (Exception ex) { throw new CliDataException($"Could not load --har '{harPath}': {ex.Message}"); }
         }
+        if (!string.IsNullOrWhiteSpace(cassettePath))
+        {
+            try { engine.LoadCassette(CassetteArchive.Load(cassettePath)); }
+            catch (Exception ex) { throw new CliDataException($"Could not load --cassette '{cassettePath}': {ex.Message}"); }
+        }
 
         if (check)
         {
-            stdout.WriteLine($"twin ready: {engine.RouteCount} OpenAPI route(s), {engine.CollectionCount} stateful collection(s), {engine.HarEntryCount} HAR entry(ies)" +
+            stdout.WriteLine($"twin ready: {engine.RouteCount} OpenAPI route(s), {engine.CollectionCount} stateful collection(s), {engine.HarEntryCount} HAR entry(ies), {engine.CassetteEntryCount} cassette entry(ies)" +
                 (diffUri is null ? "" : $", upstream diff -> {HarWriter.RecordedUrl(diffUri.AbsoluteUri, includeSecrets: false)}"));
             return ExitCodes.Ok;
         }
@@ -146,7 +154,7 @@ public static class TwinCommand
         try
         {
             server.Start();
-            stdout.WriteLine($"Digital twin listening on {server.BaseUrl} ({engine.RouteCount} routes, {engine.CollectionCount} stateful collections, {engine.HarEntryCount} HAR entries)" +
+            stdout.WriteLine($"Digital twin listening on {server.BaseUrl} ({engine.RouteCount} routes, {engine.CollectionCount} stateful collections, {engine.HarEntryCount} HAR entries, {engine.CassetteEntryCount} cassette entries)" +
                 (diffUri is null ? "" : $" · diffing against {HarWriter.RecordedUrl(diffUri.AbsoluteUri, includeSecrets: false)}"));
             stdout.Flush();
             try { Task.Delay(Timeout.Infinite, services.Cancel).GetAwaiter().GetResult(); }
