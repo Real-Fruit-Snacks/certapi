@@ -364,8 +364,9 @@ internal static class Hpack
         return -1;
     }
 
-    private static bool IsSecret(string name) =>
-        name is "authorization" or "proxy-authorization" or "cookie" or "set-cookie";
+    // The shared rule, so a wire log hides the same headers as HAR files, notes and saved state
+    // (x-api-key, x-auth-token, x-certapi-token, not only the four standard ones).
+    private static bool IsSecret(string name) => SecretHeaders.IsSecret(name);
 
     /// <summary>RFC 7541 Appendix A. Fixed for all connections, which is exactly why references
     /// into it are the part of a header block that can be read without any history.</summary>
