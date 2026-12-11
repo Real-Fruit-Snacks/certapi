@@ -170,8 +170,8 @@ public static partial class HtmlReportBuilder
     [GeneratedRegex(@"(?i)\b(Bearer|Basic|Token|Digest|ApiKey|AWS4-HMAC-SHA256)\s+[A-Za-z0-9\-._~+/=,:=]+", RegexOptions.CultureInvariant)]
     private static partial Regex AuthSchemeTokenRegex();
 
-    // Covers both signed JWS (3 parts) and unsigned alg=none JWTs ending with a trailing dot.
-    [GeneratedRegex(@"(?<![A-Za-z0-9_\-])eyJ[A-Za-z0-9_\-]{4,}\.eyJ[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]*(?=$|[\s""'<>,;)\]}])", RegexOptions.CultureInvariant)]
+    // Covers both signed JWS (3 parts, any base64url payload) and unsigned alg=none JWTs ending with a trailing dot.
+    [GeneratedRegex(@"(?<![A-Za-z0-9_\-])eyJ[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]*(?![A-Za-z0-9_\-\.])", RegexOptions.CultureInvariant)]
     private static partial Regex JwtRegex();
 
     [GeneratedRegex(@"(?:https?|wss?|socks5?|mqtts?|ftp)://[^\s""'<>]+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
@@ -180,13 +180,13 @@ public static partial class HtmlReportBuilder
     [GeneratedRegex(@"(?im)^(\s*)([A-Za-z0-9\-_]+)(\s*:\s*)(.+)$", RegexOptions.CultureInvariant)]
     private static partial Regex HeaderLineRegex();
 
-    [GeneratedRegex(@"(?i)(""[^""]*(?:password|passwd|pwd|secret|token|api[_-]?key|private[_-]?key|passphrase|credential|session(?:[_-]?id)?|sig(?:nature)?|auth(?:orization)?|cookie|subscription[_-]?key|x-amz-signature)[^""]*""\s*:\s*"")(?:\\.|[^""\\])*(?:""|$)", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"(?i)(""((?:[^""]*(?:password|passwd|secret))|(?:[^""]*[_\-])?(?:pwd|token|access[_-]?token|refresh[_-]?token|id[_-]?token|api[_-]?key|private[_-]?key|passphrase|credential|credentials|session[_-]?id|cookie|subscription[_-]?key|x-amz-signature|x-amz-security-token|x-amz-credential|x-goog-signature|x-goog-credential)|auth|authorization|sig|signature|session|key|code|pin|otp|totp)""\s*:\s*"")(?:\\.|[^""\\])*(?:""|$)", RegexOptions.CultureInvariant)]
     private static partial Regex JsonSecretStringRegex();
 
-    [GeneratedRegex(@"(?i)(""[^""]*(?:password|passwd|pwd|secret|token|api[_-]?key|private[_-]?key|passphrase|credential|session(?:[_-]?id)?|sig(?:nature)?|auth(?:orization)?|cookie|subscription[_-]?key|x-amz-signature)[^""]*""\s*:\s*)(-?\d+(?:\.\d+)?)", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"(?i)(""((?:[^""]*(?:password|passwd|secret))|(?:[^""]*[_\-])?(?:pwd|token|access[_-]?token|refresh[_-]?token|id[_-]?token|api[_-]?key|private[_-]?key|passphrase|credential|credentials|session[_-]?id|cookie|subscription[_-]?key|x-amz-signature|x-amz-security-token|x-amz-credential|x-goog-signature|x-goog-credential)|auth|authorization|sig|signature|session|key|code|pin|otp|totp)""\s*:\s*)(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)", RegexOptions.CultureInvariant)]
     private static partial Regex JsonSecretNumberRegex();
 
-    [GeneratedRegex(@"(?i)(?<![A-Za-z0-9_\-])((?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|private[_-]?key|passphrase|credential|session(?:[_-]?id)?|subscription[_-]?key|x-amz-signature|x-amz-security-token|x-amz-credential|signature|sig|token|auth|key|code)\s*=\s*)([^\s&;""'<>]+)", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"(?i)(?<![A-Za-z0-9_\-])((?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|private[_-]?key|passphrase|credential|session(?:[_-]?id)?|subscription[_-]?key|x-amz-signature|x-amz-security-token|x-amz-credential|x-goog-signature|x-goog-credential|authorization|signature|sig|token|auth|key|code)\s*=\s*)([^\s&;""'<>\\]+)", RegexOptions.CultureInvariant)]
     private static partial Regex KvSecretFieldRegex();
 
     /// <summary>Renders a ticket-ready HTML diagnostic report for <c>certapi doctor</c>, including

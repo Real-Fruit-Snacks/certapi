@@ -295,6 +295,17 @@ public sealed class DigitalTwinEngine : IDisposable
             }
         }
 
+        var found = TryHandleCore(m, path, pathAndQuery, requestBody);
+        if (found is null && m == "HEAD")
+            found = TryHandleCore("GET", path, pathAndQuery, requestBody);
+        if (found is not null)
+            return found;
+
+        return JsonResp(404, $"{{\"error\":\"route not found\",\"method\":{JsonValue.Create(m)!.ToJsonString()},\"path\":{JsonValue.Create(path)!.ToJsonString()}}}");
+    }
+
+    private TwinResponse? TryHandleCore(string m, string path, string pathAndQuery, ReadOnlySpan<byte> requestBody)
+    {
         // 1. Exact static OpenAPI routes (non-parameterized), cassette matches, & exact HAR matches
         //    take precedence over parameterized collection lookups (e.g. GET /orders/summary vs /orders/{id}).
         var segs = SplitSegments(path);
@@ -391,7 +402,7 @@ public sealed class DigitalTwinEngine : IDisposable
             return JsonResp(route.SuccessStatus, node?.ToJsonString() ?? "{}");
         }
 
-        return JsonResp(404, $"{{\"error\":\"route not found\",\"method\":{JsonValue.Create(m)!.ToJsonString()},\"path\":{JsonValue.Create(path)!.ToJsonString()}}}");
+        return null;
     }
 
     private JsonNode SynthesizeFromSchema(JsonElement schema, int depth)
@@ -620,10 +631,9 @@ public sealed class DigitalTwinServer : IAsyncDisposable
                     await Task.Delay(resp.DelayMs, ct).ConfigureAwait(false);
                 sw.Stop();
 
-                bool suppressBody = parsed.Method.Equals("HEAD", StringComparison.OrdinalIgnoreCase) ||
-                    resp.StatusCode is 204 or 304;
+                bool isHead = parsed.Method.Equals("HEAD", StringComparison.OrdinalIgnoreCase);
                 headersWritten = true;
-                await WriteSimpleResponseAsync(stream, resp.StatusCode, resp.ContentType, resp.Body, resp.Headers, suppressBody, ct)
+                await WriteSimpleResponseAsync(stream, resp.StatusCode, resp.ContentType, resp.Body, resp.Headers, isHead, ct)
                     .ConfigureAwait(false);
 
                 if (_shadowDiff is not null && _shadowDiff.ShouldShadow(parsed.Headers, parsed.Body.Length))
@@ -1046,13 +1056,18 @@ public sealed class DigitalTwinServer : IAsyncDisposable
         string contentType,
         byte[] body,
         IReadOnlyList<KeyValuePair<string, string>>? extraHeaders,
-        bool suppressBody,
+        bool isHead,
         CancellationToken ct)
     {
+        bool noBodyByStatus = statusCode is (>= 100 and < 200) or 204 or 304;
+        bool suppressBody = isHead || noBodyByStatus;
         var sb = new StringBuilder();
         sb.Append("HTTP/1.1 ").Append(statusCode).Append(' ').Append(ReasonPhrase(statusCode)).Append("\r\n");
         sb.Append("Content-Type: ").Append(SanitizeHeaderValue(contentType)).Append("\r\n");
-        sb.Append("Content-Length: ").Append(body.Length).Append("\r\n");
+        // RFC 9110 §8.6: MUST NOT emit Content-Length on 1xx/204, and avoid emitting non-zero
+        // Content-Length on 304 when body bytes are suppressed; HEAD preserves representation length.
+        if (!noBodyByStatus)
+            sb.Append("Content-Length: ").Append(body.Length).Append("\r\n");
         if (extraHeaders is not null)
         {
             foreach (var h in extraHeaders)

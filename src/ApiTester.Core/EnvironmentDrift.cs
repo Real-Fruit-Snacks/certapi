@@ -202,7 +202,7 @@ public static class EnvironmentDriftRunner
                     UrlTemplate = req.Path ?? "",
                     QueryParams = enabledParams,
                     Headers = reqHeaders,
-                    AuthType = SavedAuth.Normalize(req.AuthType),
+                    AuthType = NormalizeDriftAuthType(req.AuthType),
                     AuthUserTemplate = req.AuthUser,
                     AuthSecretTemplate = req.AuthSecret,
                     AuthScope = req.AuthScope,
@@ -231,6 +231,7 @@ public static class EnvironmentDriftRunner
         JsonElement root = doc.RootElement.Clone();
         var ops = new List<DriftOperation>();
         string specBasePath = ExtractOpenApiBasePath(root);
+        var serverDefaults = ExtractOpenApiServerDefaults(root);
 
         if (!root.TryGetProperty("paths", out var paths) || paths.ValueKind != JsonValueKind.Object)
             return ops;
@@ -254,7 +255,9 @@ public static class EnvironmentDriftRunner
                     ? oid.GetString()!
                     : $"{method} {rawPath}";
 
-                var opDefaults = new Dictionary<string, string>(pathDefaults, StringComparer.OrdinalIgnoreCase);
+                var opDefaults = new Dictionary<string, string>(serverDefaults, StringComparer.OrdinalIgnoreCase);
+                foreach (var kv in pathDefaults)
+                    opDefaults[kv.Key] = kv.Value;
                 foreach (var kv in ExtractParamExamples(opEl, root))
                     opDefaults[kv.Key] = kv.Value;
                 if (pathParamVars is not null)
@@ -1019,7 +1022,9 @@ public static class EnvironmentDriftRunner
                     AuthSecret = op.AuthSecretTemplate,
                     AuthScope = op.AuthScope
                 };
-                var parts = SavedAuth.For(stub, Resolve, resolvedUrl, out _);
+                var parts = SavedAuth.For(stub, Resolve, resolvedUrl, out string? authProblem);
+                if (!string.IsNullOrWhiteSpace(authProblem))
+                    throw new InvalidOperationException(authProblem);
                 winAuth = parts.Windows;
                 awsAuth = parts.Aws;
                 hmacAuth = parts.Hmac;
@@ -1101,13 +1106,15 @@ public static class EnvironmentDriftRunner
         }
 
         // Preserve any inline query parameters on req.Path when op.QueryParams is empty;
-        // when op.QueryParams is populated, expand variables first and percent-encode cleanly.
+        // when op.QueryParams is populated, replace the inline query (matching RequestModel.EffectiveUrl)
+        // and expand variables first before percent-encoding cleanly.
         if (op.QueryParams.Count > 0)
         {
+            var (bare, _) = QueryString.Split(combined);
             var resolvedParams = op.QueryParams
                 .Select(p => new KeyValuePair<string, string>(Resolve(p.Key).Trim(), Resolve(p.Value)))
                 .Where(p => p.Key.Length > 0);
-            combined = RequestUrl.AppendQuery(combined, resolvedParams);
+            combined = RequestUrl.AppendQuery(bare, resolvedParams);
         }
 
         return ResolveSideUrl(combined, side);
@@ -1163,7 +1170,11 @@ public static class EnvironmentDriftRunner
         string basePath = baseUri.AbsolutePath.TrimEnd('/');
         string baseQuery = baseUri.Query;
 
-        if (Uri.TryCreate(expandedUrl, UriKind.Absolute, out var abs))
+        if (Uri.TryCreate(expandedUrl, UriKind.Absolute, out var abs) &&
+            (abs.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase) ||
+             abs.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase) ||
+             abs.Scheme.Equals("ws", StringComparison.OrdinalIgnoreCase) ||
+             abs.Scheme.Equals("wss", StringComparison.OrdinalIgnoreCase)))
         {
             string reqAbsPath = abs.AbsolutePath;
             string reqQuery = abs.Query;
@@ -1172,9 +1183,22 @@ public static class EnvironmentDriftRunner
             return baseAuthority + finalPath + finalQuery;
         }
 
-        int qi = expandedUrl.IndexOf('?');
-        string relPath = qi >= 0 ? expandedUrl[..qi] : expandedUrl;
-        string relQuery = qi >= 0 ? expandedUrl[qi..] : "";
+        string rel = expandedUrl;
+        if (rel.StartsWith("//", StringComparison.Ordinal))
+        {
+            // Protocol-relative URL: strip //authority and keep /path?query cleanly
+            int slash = rel.IndexOf('/', 2);
+            int q = rel.IndexOf('?', 2);
+            if (slash >= 0 && (q < 0 || slash < q))
+                rel = rel[slash..];
+            else if (q >= 0)
+                rel = "/" + rel[q..];
+            else
+                rel = "/";
+        }
+        int qi = rel.IndexOf('?');
+        string relPath = qi >= 0 ? rel[..qi] : rel;
+        string relQuery = qi >= 0 ? rel[qi..] : "";
         if (!relPath.StartsWith('/')) relPath = "/" + relPath;
         string joinedPath = CombineBaseAndRequestPath(basePath, relPath);
         string mergedQuery = MergeQueries(baseQuery, relQuery);
@@ -1239,7 +1263,7 @@ public static class EnvironmentDriftRunner
             {
                 var strictUtf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
                 string text = strictUtf8.GetString(body);
-                string redacted = CassetteArchive.RedactTextPayload(text, resp.ContentType);
+                string redacted = CassetteArchive.RedactTextPayload(text, resp.ContentType, preserveNumericType: true);
                 if (!string.Equals(redacted, text, StringComparison.Ordinal))
                     body = Encoding.UTF8.GetBytes(redacted);
             }
@@ -1300,20 +1324,48 @@ public static class EnvironmentDriftRunner
         return schemas.TryGetValue("default", out var def) ? def : null;
     }
 
+    private static string NormalizeDriftAuthType(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return "Auto";
+        string t = raw.Trim();
+        if (t.Equals("ApiKey", StringComparison.OrdinalIgnoreCase)) return "ApiKey";
+        if (t.Equals("Bearer", StringComparison.OrdinalIgnoreCase)) return "Bearer";
+        if (t.Equals("Basic", StringComparison.OrdinalIgnoreCase)) return "Basic";
+        if (t.Equals("None", StringComparison.OrdinalIgnoreCase)) return "None";
+        if (t.Equals("Auto", StringComparison.OrdinalIgnoreCase)) return "Auto";
+        if (t.Equals("Windows", StringComparison.OrdinalIgnoreCase)) return "Windows";
+        if (t.Equals("Digest", StringComparison.OrdinalIgnoreCase)) return "Digest";
+        if (t.Equals("AwsSigV4", StringComparison.OrdinalIgnoreCase)) return "AwsSigV4";
+        if (t.Equals("Hmac", StringComparison.OrdinalIgnoreCase)) return "Hmac";
+        return SavedAuth.Normalize(t);
+    }
+
     private static string ExtractOpenApiBasePath(JsonElement root)
     {
-        // OpenAPI 3.x: servers[0].url path component
+        // OpenAPI 3.x: servers[0].url path component — parse manually so {param} template braces
+        // are preserved verbatim (Uri.TryCreate percent-encodes '{'/' }' or fails on host templates).
         if (root.TryGetProperty("servers", out var servers) && servers.ValueKind == JsonValueKind.Array &&
             servers.GetArrayLength() > 0 && servers[0].TryGetProperty("url", out var urlEl) &&
             urlEl.ValueKind == JsonValueKind.String)
         {
             string raw = (urlEl.GetString() ?? "").Trim();
-            if (Uri.TryCreate(raw, UriKind.Absolute, out var u))
-                return u.AbsolutePath.TrimEnd('/');
+            int qOrH = raw.IndexOfAny(['?', '#']);
+            if (qOrH >= 0) raw = raw[..qOrH];
+            int schemeIdx = raw.IndexOf("://", StringComparison.Ordinal);
+            if (schemeIdx >= 0)
+            {
+                int slash = raw.IndexOf('/', schemeIdx + 3);
+                if (slash >= 0)
+                {
+                    string path = raw[slash..].TrimEnd('/');
+                    return path.Length > 0 && path != "/" ? path : "";
+                }
+                return "";
+            }
             if (raw.StartsWith('/'))
             {
-                int qi = raw.IndexOf('?');
-                return (qi >= 0 ? raw[..qi] : raw).TrimEnd('/');
+                string path = raw.TrimEnd('/');
+                return path.Length > 0 && path != "/" ? path : "";
             }
         }
         // Swagger 2.0: basePath
@@ -1324,6 +1376,27 @@ public static class EnvironmentDriftRunner
                 return raw.StartsWith('/') ? raw : "/" + raw;
         }
         return "";
+    }
+
+    private static Dictionary<string, string> ExtractOpenApiServerDefaults(JsonElement root)
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (root.TryGetProperty("servers", out var servers) && servers.ValueKind == JsonValueKind.Array &&
+            servers.GetArrayLength() > 0 && servers[0].TryGetProperty("variables", out var vars) &&
+            vars.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var v in vars.EnumerateObject())
+            {
+                if (v.Value.ValueKind == JsonValueKind.Object &&
+                    v.Value.TryGetProperty("default", out var defEl) &&
+                    defEl.ValueKind == JsonValueKind.String &&
+                    !string.IsNullOrEmpty(defEl.GetString()))
+                {
+                    map[v.Name] = defEl.GetString()!;
+                }
+            }
+        }
+        return map;
     }
 
     private static string CombinePathPrefix(string prefix, string path)

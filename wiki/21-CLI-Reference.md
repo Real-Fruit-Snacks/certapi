@@ -2352,7 +2352,7 @@ Accepts the [certificate](#certificate-options), [transport](#transport-options)
 
 ```
 certapi cassette record <file.certsnap> (--from-har <har> | --url <url>...) [options]
-certapi cassette inspect <file.certsnap> [--entry <n>] [--json]
+certapi cassette inspect <file.certsnap> [--entry <n>] [--include-secrets] [--json]
 certapi cassette replay <file.certsnap> [--entry <n>] [--base-url <url>] [--diff] [--fail-on-diff] [--json]
 certapi cassette diff <left.certsnap> <right.certsnap> [--json] [--html-report <file>]
 certapi cassette export-har <file.certsnap> -o <out.har> [--include-secrets]

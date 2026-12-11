@@ -2,6 +2,7 @@ using System.Globalization;
 using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
@@ -116,7 +117,7 @@ public static partial class CassetteArchive
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
 
-    [GeneratedRegex(@"(?<![A-Za-z0-9_\-])eyJ[A-Za-z0-9_\-]{4,}\.eyJ[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]*(?=$|[\s""'<>,;)\]}])", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"(?<![A-Za-z0-9_\-])eyJ[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]*(?![A-Za-z0-9_\-\.])", RegexOptions.CultureInvariant)]
     private static partial Regex JwtRegex();
 
     [GeneratedRegex(@"(?i)\b(Bearer|Basic|Digest|Negotiate|NTLM|Token|ApiKey|AWS4-HMAC-SHA256)\s+([A-Za-z0-9._~+/=:-]{6,})", RegexOptions.CultureInvariant)]
@@ -677,9 +678,10 @@ public static partial class CassetteArchive
         }
 
         // Compare response bodies (JSON semantic diff when both are JSON, else canonical text/byte diff),
-        // redacting text payloads first so `diff` never leaks secrets from SecretsIncluded cassettes.
-        string lb = left.ResponseBody is null ? "" : (left.ResponseBodyEncoding is null ? RedactTextPayload(left.ResponseBody, left.ResponseContentType) : left.ResponseBody);
-        string rb = right.ResponseBody is null ? "" : (right.ResponseBodyEncoding is null ? RedactTextPayload(right.ResponseBody, right.ResponseContentType) : right.ResponseBody);
+        // redacting text payloads first so `diff` never leaks secrets from SecretsIncluded cassettes
+        // while preserving JSON numeric types on secret fields so number->string regressions are still caught.
+        string lb = left.ResponseBody is null ? "" : (left.ResponseBodyEncoding is null ? RedactTextPayload(left.ResponseBody, left.ResponseContentType, preserveNumericType: true) : left.ResponseBody);
+        string rb = right.ResponseBody is null ? "" : (right.ResponseBodyEncoding is null ? RedactTextPayload(right.ResponseBody, right.ResponseContentType, preserveNumericType: true) : right.ResponseBody);
         if (!string.Equals(lb, rb, StringComparison.Ordinal) ||
             !string.Equals(left.ResponseBodyEncoding, right.ResponseBodyEncoding, StringComparison.OrdinalIgnoreCase))
         {
@@ -973,10 +975,10 @@ public static partial class CassetteArchive
     {
         if (HarWriter.IsSecretHeader(name))
             return "[redacted]";
+        if (string.IsNullOrEmpty(value)) return value;
         if (name.Equals("Location", StringComparison.OrdinalIgnoreCase) ||
             name.Equals("Referer", StringComparison.OrdinalIgnoreCase))
             return RedactUrlOrRelative(value);
-        if (string.IsNullOrEmpty(value)) return value;
         string s = UrlTokenRegex().Replace(value, m => HarWriter.RecordedUrl(m.Value, includeSecrets: false));
         s = JwtRegex().Replace(s, "[redacted-jwt]");
         s = AuthSchemeRegex().Replace(s, "$1 [redacted]");
@@ -986,39 +988,239 @@ public static partial class CassetteArchive
     public static string RedactUrlOrRelative(string raw)
     {
         if (string.IsNullOrWhiteSpace(raw)) return raw;
-        if (raw.Contains("://", StringComparison.Ordinal))
-            return HarWriter.RecordedUrl(raw, includeSecrets: false);
-        if (raw.StartsWith('/') && raw.Contains('?', StringComparison.Ordinal))
+        string s = raw;
+        bool singleToken = !s.Any(char.IsWhiteSpace);
+        int firstScheme = s.IndexOf("://", StringComparison.Ordinal);
+        if (singleToken && firstScheme >= 0 && s.IndexOf("://", firstScheme + 3, StringComparison.Ordinal) < 0)
+        {
+            s = HarWriter.RecordedUrl(s, includeSecrets: false);
+        }
+        else if (singleToken && s.StartsWith("//", StringComparison.Ordinal))
+        {
+            // Protocol-relative URL (e.g. //user:pass@host/path?code=1): prepend scheme so authority userinfo is redacted.
+            string withScheme = HarWriter.RecordedUrl("https:" + s, includeSecrets: false);
+            s = withScheme.StartsWith("https:", StringComparison.OrdinalIgnoreCase)
+                ? withScheme["https:".Length..]
+                : withScheme;
+        }
+        else if (singleToken && (s.Contains('?', StringComparison.Ordinal) || s.Contains('#', StringComparison.Ordinal)))
         {
             const string sentinelOrigin = "https://redaction-placeholder.invalid";
-            string redacted = HarWriter.RecordedUrl(sentinelOrigin + raw, includeSecrets: false);
-            return redacted.StartsWith(sentinelOrigin, StringComparison.OrdinalIgnoreCase)
-                ? redacted[sentinelOrigin.Length..]
-                : HtmlReportBuilder.RedactFreeText(raw);
+            bool hadLeadingSlash = s.StartsWith('/');
+            string prefix = hadLeadingSlash ? sentinelOrigin : sentinelOrigin + "/";
+            string redacted = HarWriter.RecordedUrl(prefix + s, includeSecrets: false);
+            s = redacted.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+                ? redacted[prefix.Length..]
+                : s;
         }
-        return HtmlReportBuilder.RedactFreeText(raw);
-    }
-
-    public static string RedactTextPayload(string text, string? contentType)
-    {
-        if (string.IsNullOrEmpty(text)) return text;
-        string s = text;
-        bool isSse = (contentType is not null && contentType.Contains("text/event-stream", StringComparison.OrdinalIgnoreCase))
-            || s.Contains("\ndata:", StringComparison.OrdinalIgnoreCase)
-            || s.StartsWith("data:", StringComparison.OrdinalIgnoreCase);
-        if (isSse)
+        else if (firstScheme >= 0)
         {
-            s = RedactSseLines(s);
+            s = UrlTokenRegex().Replace(s, m => HarWriter.RecordedUrl(m.Value, includeSecrets: false));
         }
-        s = MarkdownSecrets.RedactBody(s, contentType, includeSecrets: false);
+
         s = JwtRegex().Replace(s, "[redacted-jwt]");
         s = AuthSchemeRegex().Replace(s, "$1 [redacted]");
-        s = UrlTokenRegex().Replace(s, m => HarWriter.RecordedUrl(m.Value, includeSecrets: false));
+        return HtmlReportBuilder.RedactFreeText(s);
+    }
+
+    public static bool IsSecretJsonKey(string key)
+    {
+        if (string.IsNullOrWhiteSpace(key)) return false;
+        string k = key.Trim();
+        if (MarkdownSecrets.IsSecretField(k)) return true;
+        if (k.Equals("passwd", StringComparison.OrdinalIgnoreCase) ||
+            k.Equals("private_key", StringComparison.OrdinalIgnoreCase) ||
+            k.Equals("private-key", StringComparison.OrdinalIgnoreCase) ||
+            k.Equals("privatekey", StringComparison.OrdinalIgnoreCase) ||
+            k.Equals("passphrase", StringComparison.OrdinalIgnoreCase) ||
+            k.Equals("credential", StringComparison.OrdinalIgnoreCase) ||
+            k.Equals("credentials", StringComparison.OrdinalIgnoreCase) ||
+            k.Equals("cookie", StringComparison.OrdinalIgnoreCase) ||
+            k.Equals("set-cookie", StringComparison.OrdinalIgnoreCase) ||
+            k.Equals("subscription_key", StringComparison.OrdinalIgnoreCase) ||
+            k.Equals("pin", StringComparison.OrdinalIgnoreCase) ||
+            k.Equals("otp", StringComparison.OrdinalIgnoreCase) ||
+            k.Equals("totp", StringComparison.OrdinalIgnoreCase) ||
+            k.Equals("bearer", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        // Suffix checks with clear word/delimiter boundaries (so 'author', 'design', 'signal',
+        // 'max_tokens', 'tokenCount', 'sessionCount', 'signatureAlgorithm' are never false-matched).
+        if (EndsWithToken(k, "token") || EndsWithToken(k, "secret") || EndsWithToken(k, "password") ||
+            EndsWithToken(k, "passwd") || EndsWithToken(k, "pwd") || EndsWithToken(k, "passphrase") ||
+            EndsWithToken(k, "credential") || EndsWithToken(k, "credentials") || EndsWithToken(k, "cookie") ||
+            EndsWithToken(k, "api_key") || EndsWithToken(k, "api-key") || EndsWithToken(k, "apikey") ||
+            EndsWithToken(k, "private_key") || EndsWithToken(k, "private-key") || EndsWithToken(k, "privatekey") ||
+            EndsWithToken(k, "session_id") || EndsWithToken(k, "session-id") || EndsWithToken(k, "sessionid") ||
+            EndsWithToken(k, "subscription_key") || EndsWithToken(k, "subscription-key"))
+            return true;
+
+        return false;
+    }
+
+    private static bool EndsWithToken(string key, string suffix)
+    {
+        if (key.Length <= suffix.Length) return false;
+        if (!key.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)) return false;
+        int boundaryIdx = key.Length - suffix.Length - 1;
+        char prev = key[boundaryIdx];
+        if (prev is '_' or '-' or '.' or ' ') return true;
+        // camelCase boundary: lowercase followed by uppercase start of suffix (e.g. accessToken, clientSecret)
+        char first = key[boundaryIdx + 1];
+        return char.IsLower(prev) && char.IsUpper(first);
+    }
+
+    public static string RedactTextPayload(string text, string? contentType, bool preserveNumericType = false)
+    {
+        if (string.IsNullOrEmpty(text)) return text;
+
+        // 1. Valid JSON: redact structurally so valid JSON syntax, escapes, and non-secret
+        //    fields (e.g. author, design, signal, max_tokens, token_ttl: 1e5) are never corrupted.
+        string trimmed = text.TrimStart();
+        bool form = contentType?.Contains("x-www-form-urlencoded", StringComparison.OrdinalIgnoreCase) == true;
+        if (!form && trimmed.Length > 0 && trimmed[0] is '{' or '[')
+        {
+            if (TryRedactJsonStructurally(text, preserveNumericType, compact: false, out string? redactedJson))
+                return redactedJson!;
+        }
+
+        // 2. SSE stream: redact each data: line cleanly while preserving single-line SSE wire framing.
+        bool isSse = (contentType is not null && contentType.Contains("text/event-stream", StringComparison.OrdinalIgnoreCase))
+            || text.Contains("\ndata:", StringComparison.OrdinalIgnoreCase)
+            || text.StartsWith("data:", StringComparison.OrdinalIgnoreCase);
+        if (isSse)
+            return RedactSseLines(text, preserveNumericType);
+
+        // 3. Plain text, form-urlencoded, or malformed/truncated JSON
+        string s = MarkdownSecrets.RedactBody(text, contentType, includeSecrets: false);
+        s = RedactInlineStringSecrets(s);
+        return s;
+    }
+
+    private static string RedactInlineStringSecrets(string s)
+    {
+        if (string.IsNullOrEmpty(s)) return s;
+        s = JwtRegex().Replace(s, "[redacted-jwt]");
+        s = AuthSchemeRegex().Replace(s, "$1 [redacted]");
+        if (s.Contains("://", StringComparison.Ordinal))
+            s = UrlTokenRegex().Replace(s, m => HarWriter.RecordedUrl(m.Value, includeSecrets: false));
         s = HtmlReportBuilder.RedactFreeText(s);
         return s;
     }
 
-    private static string RedactSseLines(string text)
+    private static bool TryRedactJsonStructurally(string json, bool preserveNumericType, bool compact, out string? result)
+    {
+        result = null;
+        try
+        {
+            var node = JsonNode.Parse(json);
+            if (node is null) return false;
+            bool changed = RedactJsonNode(node, preserveNumericType);
+            if (!changed && !compact)
+            {
+                result = json;
+                return true;
+            }
+            result = node.ToJsonString();
+            return true;
+        }
+        catch (Exception ex) when (ex is JsonException or ArgumentException or InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    private static bool RedactJsonNode(JsonNode node, bool preserveNumericType)
+    {
+        bool changed = false;
+        switch (node)
+        {
+            case JsonObject obj:
+                foreach (var key in obj.Select(p => p.Key).ToList())
+                {
+                    var child = obj[key];
+                    if (child is null) continue;
+                    if (IsSecretJsonKey(key) && child is JsonValue v)
+                    {
+                        var kind = v.GetValueKind();
+                        if (kind == JsonValueKind.String)
+                        {
+                            string str = v.GetValue<string>();
+                            if (str.Length > 0 && !IsTemplateVar(str) && str != "[REDACTED]")
+                            {
+                                obj[key] = "[REDACTED]";
+                                changed = true;
+                            }
+                        }
+                        else if (kind == JsonValueKind.Number)
+                        {
+                            obj[key] = preserveNumericType ? JsonValue.Create(0) : JsonValue.Create("[REDACTED]");
+                            changed = true;
+                        }
+                    }
+                    else if (child is JsonValue sv && sv.GetValueKind() == JsonValueKind.String)
+                    {
+                        string raw = sv.GetValue<string>();
+                        string red = RedactPlainJsonStringValue(raw);
+                        if (!string.Equals(red, raw, StringComparison.Ordinal))
+                        {
+                            obj[key] = red;
+                            changed = true;
+                        }
+                    }
+                    else
+                    {
+                        changed |= RedactJsonNode(child, preserveNumericType);
+                    }
+                }
+                break;
+
+            case JsonArray arr:
+                for (int i = 0; i < arr.Count; i++)
+                {
+                    var item = arr[i];
+                    if (item is null) continue;
+                    if (item is JsonValue sv && sv.GetValueKind() == JsonValueKind.String)
+                    {
+                        string raw = sv.GetValue<string>();
+                        string red = RedactPlainJsonStringValue(raw);
+                        if (!string.Equals(red, raw, StringComparison.Ordinal))
+                        {
+                            arr[i] = red;
+                            changed = true;
+                        }
+                    }
+                    else
+                    {
+                        changed |= RedactJsonNode(item, preserveNumericType);
+                    }
+                }
+                break;
+        }
+        return changed;
+    }
+
+    private static string RedactPlainJsonStringValue(string s)
+    {
+        if (string.IsNullOrEmpty(s)) return s;
+        string r = JwtRegex().Replace(s, "[redacted-jwt]");
+        r = AuthSchemeRegex().Replace(r, "$1 [redacted]");
+        if (r.Contains("://", StringComparison.Ordinal))
+            r = UrlTokenRegex().Replace(r, m => HarWriter.RecordedUrl(m.Value, includeSecrets: false));
+        // Only redact embedded secret header lines or key=value credential params inside string values
+        if (r.Contains(':', StringComparison.Ordinal) || r.Contains('=', StringComparison.Ordinal))
+            r = HtmlReportBuilder.RedactFreeText(r);
+        return r;
+    }
+
+    private static bool IsTemplateVar(string value)
+    {
+        string v = value.Trim();
+        return v.StartsWith("{{", StringComparison.Ordinal) && v.EndsWith("}}", StringComparison.Ordinal)
+            && v.IndexOf("}}", StringComparison.Ordinal) == v.Length - 2;
+    }
+
+    private static string RedactSseLines(string text, bool preserveNumericType)
     {
         string normalized = text.Replace("\r\n", "\n").Replace('\r', '\n');
         var lines = normalized.Split('\n');
@@ -1026,18 +1228,38 @@ public static partial class CassetteArchive
         for (int i = 0; i < lines.Length; i++)
         {
             string line = lines[i];
+            if (line.Length == 0) continue;
             if (line.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
             {
                 string payload = line[5..].TrimStart();
-                if (payload.Length > 0 && (payload[0] == '{' || payload[0] == '['))
+                int prefixLen = line.Length - payload.Length;
+                string prefix = line[..prefixLen];
+                if (payload.Length == 0) continue;
+
+                string red;
+                if ((payload[0] == '{' || payload[0] == '[') &&
+                    TryRedactJsonStructurally(payload, preserveNumericType, compact: true, out string? compactJson))
                 {
-                    string red = MarkdownSecrets.RedactBody(payload, "application/json", includeSecrets: false);
-                    if (!string.Equals(red, payload, StringComparison.Ordinal))
-                    {
-                        int prefixLen = line.Length - payload.Length;
-                        lines[i] = line[..prefixLen] + red;
-                        changed = true;
-                    }
+                    red = compactJson!;
+                }
+                else
+                {
+                    red = RedactInlineStringSecrets(payload).Replace("\r\n", " ").Replace('\r', ' ').Replace('\n', ' ');
+                }
+
+                if (!string.Equals(red, payload, StringComparison.Ordinal))
+                {
+                    lines[i] = prefix + red;
+                    changed = true;
+                }
+            }
+            else
+            {
+                string red = RedactInlineStringSecrets(line).Replace("\r\n", " ").Replace('\r', ' ').Replace('\n', ' ');
+                if (!string.Equals(red, line, StringComparison.Ordinal))
+                {
+                    lines[i] = red;
+                    changed = true;
                 }
             }
         }
