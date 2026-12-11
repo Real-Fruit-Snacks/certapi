@@ -13,7 +13,7 @@ know what you want to do but not what it is called.
 | # | Page | What's on it |
 |---|---|---|
 | 1 | [Introduction](01-Introduction.md) | What this is, who it's for, and why it exists |
-| 2 | [Installation](02-Installation.md) | Download, requirements, first run — nothing to install |
+| 2 | [Installation](02-Installation.md) | Download, release asset use cases, requirements, first run — nothing to install |
 | 3 | [Quick Start](03-Quick-Start.md) | Your first authenticated request, in about two minutes |
 | 4 | [Core Concepts](04-Concepts.md) | Certificates, mutual TLS, and the workspace model |
 | 5 | [The Interface](05-The-Interface.md) | A guided tour of the desktop application |
@@ -64,6 +64,11 @@ know what you want to do but not what it is called.
 ---
 
 ## Find it by what you're trying to do
+
+**"Which file on the Releases page should I download?"**
+[Release asset use cases](02-Installation.md#release-asset-use-cases) explains what each of the 12
+release files is for and when to choose the desktop exe, standalone CLI, Native AOT zip, ReadyToRun
+zip, `msquic.dll`, Scoop manifest, SBOM, source archive, or offline dev kit.
 
 **"It won't connect and I don't know why."**
 [`certapi doctor`](23-Troubleshooting.md#start-here-certapi-doctor) makes the connection one stage

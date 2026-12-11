@@ -10,22 +10,22 @@
 
 ## Download (recommended)
 
-Grab the latest release from the repository's **Releases** page. Each release attaches:
+Grab the latest release from the repository's **Releases** page. Each release attaches 12 files:
 
-| Asset | What it is |
-|---|---|
-| `ApiTester.App.exe` | The desktop app (self-contained, x64) |
-| `certapi.exe` | The command-line client (self-contained, x64) |
-| `msquic.dll` | The QUIC library HTTP/3 needs. Keep it in the same folder as the `.exe` files; everything else works without it |
-| `common-api-endpoints.txt` | A starter wordlist for [endpoint discovery](14-Endpoint-Discovery.md) |
-| `certapi-<version>-win-x64-aot.zip` | The Native AOT `certapi.exe` (about 22.2 MiB, 45 commands, no `browse`), `msquic.dll`, `certapi-studio.cmd`, and 20 `certapi-*.cmd` multi-call shims |
-| `certapi-<version>-win-x64-r2r.zip` | The standard `certapi.exe` (46 commands) with `msquic.dll` and the same shims |
-| `certapi-<version>-win-x64-app.zip` | The desktop app's publish folder |
-| `certapi-<version>-src.tar.gz` | The full repository source at that tag |
-| `certapi-<version>-dev-windows-x64.zip` | A dev kit: that source with every package it needs, to build, test and publish with no network ([Developing offline](../CONTRIBUTING.md#developing-offline)) |
-| `certapi-<version>.cdx.json` | CycloneDX 1.5 SBOM (Software Bill of Materials) of shipping dependencies |
-| `SHA256SUMS.txt` | The SHA-256 of each file (attested via GitHub SLSA build provenance) |
-| `certapi.json` | A [Scoop](https://scoop.sh) manifest: `scoop install https://github.com/Real-Fruit-Snacks/certapi/releases/latest/download/certapi.json` |
+| Asset | What it is | Primary use case |
+|---|---|---|
+| `ApiTester.App.exe` | Standalone WPF desktop app (self-contained, x64) | Interactive Windows desktop client with zero extraction or install |
+| `certapi.exe` | Standalone ReadyToRun CLI (self-contained, x64, all 46 commands) | Drop-in scripting/CI binary when you need every command including `browse` |
+| `certapi-<version>-win-x64-aot.zip` | Native AOT CLI (~22.2 MiB exe, 45 commands, no `browse`) + `msquic.dll` + 21 `.cmd` shims | Smallest footprint, fastest startup, and `certapi-studio.cmd` on locked-down machines |
+| `certapi-<version>-win-x64-r2r.zip` | ReadyToRun CLI (all 46 commands) + `msquic.dll` + 21 `.cmd` shims | Full CLI + HTTP/3 + shortcut shims in one `PATH`-ready archive (also WinGet target) |
+| `certapi-<version>-win-x64-app.zip` | Zipped publish folder for `ApiTester.App.exe` | Internal software catalogs or proxies that prefer `.zip` archives over raw `.exe` files |
+| `msquic.dll` | Microsoft QUIC native library | Pair beside standalone `certapi.exe` or `ApiTester.App.exe` to enable `--http3` |
+| `common-api-endpoints.txt` | Starter wordlist for [endpoint discovery](14-Endpoint-Discovery.md) | Customize or version-control your own endpoint list for `certapi fuzz -w` |
+| `certapi.json` | [Scoop](https://scoop.sh) package manifest | Managed install and upgrades (`scoop install` / `scoop update certapi`) |
+| `certapi-<version>.cdx.json` | CycloneDX 1.5 SBOM of shipping NuGet dependencies | Security, InfoSec, and compliance dependency/license scanning |
+| `SHA256SUMS.txt` | SHA-256 digest list for all release files (SLSA-attested) | Manual integrity checks, `certapi update` verification, and provenance checks |
+| `certapi-<version>-src.tar.gz` | Tagged repository source snapshot (`git archive`) | Auditing release source or building online on Windows, Linux, or macOS |
+| `certapi-<version>-dev-windows-x64.zip` | Complete offline developer kit (source + NuGet + Python/seal bundle) | Building, testing, and publishing inside an air-gapped network with zero internet |
 
 Both `.exe` files are **portable** — no installer, no admin rights. Put them anywhere (a USB
 (Universal Serial Bus) stick, a locked-down VM (virtual machine)) and run them, with `msquic.dll`
@@ -34,6 +34,80 @@ beside them if you want `--http3`. To use `certapi` from any prompt, drop `certa
 
 On a machine with no network, copy them across the same way: they need nothing from the internet
 and no .NET install.
+
+## Release asset use cases
+
+You do not need to download everything on the Releases page. Pick only the files that match how you
+plan to run, deploy, or audit `certapi`:
+
+### Desktop and CLI binaries
+
+- **`ApiTester.App.exe`** — Pick this if you want the Windows WPF desktop GUI as a single
+  double-click executable. It needs no installer, no admin rights, and no `.NET` install. Keep
+  `certapi.exe` in the same folder if you want the in-app updater (or `certapi update`) to keep
+  both front ends in sync.
+- **`certapi.exe`** — Pick this if you want a single standalone CLI binary with all **46 commands**,
+  including headless WebView2 `certapi browse` and embedded **Certapi Studio** (`certapi ui`).
+  Best for PowerShell scripts, CI runners, and Windows Server hosts where copying one file onto
+  `PATH` is simplest.
+- **`certapi-<version>-win-x64-aot.zip`** — Pick this when binary size and cold-start speed matter
+  most (locked-down corporate laptops, jump boxes, USB drives, high-frequency shell calls, or tight
+  CI caches). It contains the ~22.2 MiB Native AOT `certapi.exe` (45 commands — everything except
+  WebView2 `browse`, including `batch` and the 10-panel Certapi Studio), `msquic.dll` for HTTP/3,
+  `certapi-studio.cmd` (double-click to open Certapi Studio in app mode), and 20 `certapi-*.cmd`
+  multi-call shims (`certapi-doctor`, `certapi-bench`, `certapi-inspect`, `certapi-graphql`,
+  `certapi-diff-env`, and more).
+- **`certapi-<version>-win-x64-r2r.zip`** — Pick this when you want a single zip archive with the
+  full **46-command** ReadyToRun `certapi.exe` (keeping `certapi browse`), `msquic.dll`,
+  `certapi-studio.cmd`, and all 20 `certapi-*.cmd` shims ready to unpack onto `PATH`. This is also
+  the portable bundle referenced by WinGet manifests generated via `tools/generate-winget.ps1`.
+- **`certapi-<version>-win-x64-app.zip`** — Pick this when distributing the WPF desktop app through
+  corporate proxies, internal artifact repositories, or IT packaging scripts that block raw `.exe`
+  downloads or expect an extracted application folder.
+
+### Companion runtime and wordlist files
+
+- **`msquic.dll`** — Download this **only** if you grabbed standalone `ApiTester.App.exe` or
+  `certapi.exe` and want HTTP/3 over QUIC (`--http3` in `send`, `doctor`, `tls`, or Studio). Place
+  it in the exact same directory as the `.exe`. You do **not** need a separate download if you
+  installed via Scoop or extracted `win-x64-aot.zip` or `win-x64-r2r.zip` (all three already
+  include it). Every HTTP/1.1 and HTTP/2 feature works without it.
+- **`common-api-endpoints.txt`** — Download this when you want to inspect, edit, or extend the
+  starter endpoint list with internal API routes before running `certapi fuzz <url> -w common-api-endpoints.txt`
+  (see [Endpoint Discovery](14-Endpoint-Discovery.md)). `certapi.exe` already embeds a default copy
+  internally, so skip this file unless you want to customize it.
+
+### Package managers, integrity, and compliance
+
+- **`certapi.json`** — Use this with [Scoop](https://scoop.sh) if you want automated installation,
+  `PATH` wiring, a Start Menu shortcut, and one-command upgrades:
+
+  ```powershell
+  scoop install https://github.com/Real-Fruit-Snacks/certapi/releases/latest/download/certapi.json
+  scoop update certapi
+  ```
+
+  Scoop pulls `certapi.exe`, `ApiTester.App.exe`, and `msquic.dll` together and checks their hashes
+  automatically.
+- **`certapi-<version>.cdx.json`** — Hand this CycloneDX 1.5 SBOM (Software Bill of Materials) to
+  InfoSec, compliance, or vulnerability-management tools (Dependency-Track, Grype, Snyk, or
+  internal review boards). It lists only the shipping NuGet dependencies compiled into the release
+  binaries, with exact versions and licenses.
+- **`SHA256SUMS.txt`** — Download this alongside any binary or archive to verify file integrity
+  before execution (or verify GitHub's SLSA build provenance attestation against it). `certapi update`
+  and the desktop updater download and verify this file automatically before replacing binaries.
+
+### Source and offline builds
+
+- **`certapi-<version>-src.tar.gz`** — Pick this for source-code security review at the exact
+  release tag, for compiling your own internally signed Windows binaries on an online build machine,
+  or for building the portable `net10.0` headless CLI on Linux or macOS (`-p:CertapiPortable=true`;
+  see [Building from Source](25-Building-from-Source.md)).
+- **`certapi-<version>-dev-windows-x64.zip`** — Pick this for air-gapped or restricted corporate
+  networks where build machines cannot reach `nuget.org` or the public internet. It bundles the
+  tagged source tree together with every NuGet package and seal-generation tool required to run
+  `offline\setup.ps1`, build with `-warnaserror`, run the test suite, and publish self-contained
+  executables completely offline (see [Developing offline](../CONTRIBUTING.md#developing-offline)).
 
 ## First run
 
