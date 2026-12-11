@@ -10,7 +10,7 @@
 
 ## Download (recommended)
 
-Grab the latest release from the repository's **Releases** page. Each release attaches 12 files:
+Grab the latest release from the repository's **Releases** page. Each release attaches:
 
 | Asset | What it is | Primary use case |
 |---|---|---|
@@ -24,6 +24,7 @@ Grab the latest release from the repository's **Releases** page. Each release at
 | `certapi.json` | [Scoop](https://scoop.sh) package manifest | Managed install and upgrades (`scoop install` / `scoop update certapi`) |
 | `certapi-<version>.cdx.json` | CycloneDX 1.5 SBOM of shipping NuGet dependencies | Security, InfoSec, and compliance dependency/license scanning |
 | `SHA256SUMS.txt` | SHA-256 digest list for all release files (SLSA-attested) | Manual integrity checks, `certapi update` verification, and provenance checks |
+| `certapi-<version>-wiki.zip` | Offline Markdown bundle of this entire handbook (`wiki/*.md`, starting after `v3.0.0`) | Reading or searching the complete handbook on air-gapped or restricted machines |
 | `certapi-<version>-src.tar.gz` | Tagged repository source snapshot (`git archive`) | Auditing release source or building online on Windows, Linux, or macOS |
 | `certapi-<version>-dev-windows-x64.zip` | Complete offline developer kit (source + NuGet + Python/seal bundle) | Building, testing, and publishing inside an air-gapped network with zero internet |
 
@@ -97,8 +98,12 @@ plan to run, deploy, or audit `certapi`:
   before execution (or verify GitHub's SLSA build provenance attestation against it). `certapi update`
   and the desktop updater download and verify this file automatically before replacing binaries.
 
-### Source and offline builds
+### Documentation, source, and offline builds
 
+- **`certapi-<version>-wiki.zip`** *(included in releases after `v3.0.0`)* — Pick this when you
+  want a lightweight, offline copy of this entire handbook (`wiki/*.md`, including the full CLI
+  reference and troubleshooting chapters) to keep alongside `certapi.exe` on an air-gapped jump box
+  or restricted corporate workstation with no GitHub access.
 - **`certapi-<version>-src.tar.gz`** — Pick this for source-code security review at the exact
   release tag, for compiling your own internally signed Windows binaries on an online build machine,
   or for building the portable `net10.0` headless CLI on Linux or macOS (`-p:CertapiPortable=true`;

@@ -136,7 +136,7 @@ jobs:
         run: |
           V="${TAG#v}"
           for f in ApiTester.App.exe certapi.exe certapi.json "certapi-$V.cdx.json" \
-                   "certapi-$V-dev-windows-x64.zip" "certapi-$V-src.tar.gz" \
+                   "certapi-$V-dev-windows-x64.zip" "certapi-$V-src.tar.gz" "certapi-$V-wiki.zip" \
                    "certapi-$V-win-x64-aot.zip" "certapi-$V-win-x64-app.zip" "certapi-$V-win-x64-r2r.zip" \
                    common-api-endpoints.txt msquic.dll; do
             [ -f "$f" ] || { echo "::error::missing release file $f"; exit 1; }
@@ -176,9 +176,11 @@ jobs:
             printf '| You want | Download |\n|---|---|\n'
             printf '| The desktop app | [`ApiTester.App.exe`](%s/ApiTester.App.exe) |\n' "$DL"
             printf '| The command line | [`certapi.exe`](%s/certapi.exe) |\n' "$DL"
-            printf '| The command line, smallest and fastest (no `browse`) | [`certapi-%s-win-x64-aot.zip`](%s/certapi-%s-win-x64-aot.zip) |\n' "$VERSION" "$DL" "$VERSION"
-            printf '| HTTP/3 (`--http3`) with either exe | [`msquic.dll`](%s/msquic.dll), saved in the same folder |\n\n' "$DL"
+            printf '| The command line, smallest and fastest (includes Certapi Studio, omits `browse`) | [`certapi-%s-win-x64-aot.zip`](%s/certapi-%s-win-x64-aot.zip) |\n' "$VERSION" "$DL" "$VERSION"
+            printf '| HTTP/3 (`--http3`) with either exe | [`msquic.dll`](%s/msquic.dll), saved in the same folder |\n' "$DL"
+            printf '| The offline handbook (all wiki chapters) | [`certapi-%s-wiki.zip`](%s/certapi-%s-wiki.zip) |\n\n' "$VERSION" "$DL" "$VERSION"
             printf 'All of them are self-contained: nothing else to install, no .NET needed. Keep the exes in one folder and the app'\''s update prompt, or `certapi update`, keeps them current.\n\n'
+            printf 'Not sure which file fits your workflow? See [Release asset use cases](https://github.com/%s/blob/main/wiki/02-Installation.md#release-asset-use-cases) and the full [Handbook](https://github.com/%s/blob/main/wiki/README.md).\n\n' "$GITHUB_REPOSITORY" "$GITHUB_REPOSITORY"
             printf 'With [Scoop](https://scoop.sh): `scoop install %s/certapi.json`\n\n' "$DL"
             printf 'Every file'\''s SHA-256 is in [`SHA256SUMS.txt`](%s/SHA256SUMS.txt). The rest are zipped builds, the source at this tag, a dev kit that builds and tests with no network, and a copy of the fuzz wordlist built into `certapi.exe`.\n\n' "$DL"
             printf '## What'\''s new\n\n'
@@ -204,6 +206,7 @@ jobs:
             "$R/certapi-$V-win-x64-r2r.zip#ReadyToRun command line, msquic.dll and the certapi-*.cmd shims" \
             "$R/certapi-$V-win-x64-app.zip#Desktop app folder" \
             "$R/certapi-$V-src.tar.gz#Source at this tag" \
+            "$R/certapi-$V-wiki.zip#Offline handbook (all wiki chapters in Markdown)" \
             "$R/certapi-$V-dev-windows-x64.zip#Dev kit: the source and every package it needs, to build and test with no network (Windows x64)" \
             "$R/certapi-$V.cdx.json#CycloneDX 1.5 SBOM of shipping dependencies" \
             "$R/certapi.json#Scoop manifest" \

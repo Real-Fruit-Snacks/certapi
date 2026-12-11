@@ -4,7 +4,7 @@ Builds unified release artifacts for Windows Cert API Tester:
   - Native AOT certapi CLI (win-x64, < 25 MiB) + 20 multi-call .cmd shims + certapi-studio.cmd beside msquic.dll
   - Trimmed single-file ReadyToRun certapi CLI (win-x64, standalone certapi.exe + msquic.dll)
   - WPF Desktop App (standalone ApiTester.App.exe, win-x64)
-  - Standalone common-api-endpoints.txt wordlist
+  - Standalone common-api-endpoints.txt wordlist and offline wiki handbook archive (certapi-<version>-wiki.zip)
   - CycloneDX 1.5 SBOM (certapi-<version>.cdx.json), WinGet 1.9 manifests, Scoop manifest, and SHA256SUMS.txt (Unix LF, UTF-8 no-BOM)
 #>
 param(
@@ -120,6 +120,18 @@ try {
         if (Test-Path $appZip) { Remove-Item -Force $appZip }
         Compress-Archive -Path "$absOut\ApiTester-App-win-x64\*" -DestinationPath $appZip
         $releaseAssets += $appZip
+    }
+
+    $wikiSrc = Join-Path $repoRoot "wiki"
+    if (Test-Path $wikiSrc) {
+        $wikiStage = Join-Path $absOut "wiki"
+        if (Test-Path $wikiStage) { Remove-Item -Recurse -Force $wikiStage }
+        New-Item -ItemType Directory -Force -Path $wikiStage | Out-Null
+        Get-ChildItem -Path $wikiSrc -Filter "*.md" -File | Copy-Item -Destination $wikiStage -Force
+        $wikiZip = Join-Path $absOut "certapi-$Version-wiki.zip"
+        if (Test-Path $wikiZip) { Remove-Item -Force $wikiZip }
+        Compress-Archive -Path $wikiStage -DestinationPath $wikiZip
+        $releaseAssets += $wikiZip
     }
 
     # Build Scoop manifest (matching release.yml layout with checkver + autoupdate + shortcuts).
