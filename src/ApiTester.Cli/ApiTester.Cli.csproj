@@ -1,14 +1,19 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+  <PropertyGroup>
+    <_IsPortable Condition="'$(CertapiPortable)' == 'true' or $(RuntimeIdentifier.StartsWith('linux-')) or $(RuntimeIdentifier.StartsWith('osx-'))">true</_IsPortable>
+  </PropertyGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\ApiTester.Core\ApiTester.Core.csproj" />
     <ProjectReference Include="..\ApiTester.Grpc\ApiTester.Grpc.csproj" />
   </ItemGroup>
 
-  <ItemGroup Condition="'$(CertapiAot)' != 'true'">
+  <ItemGroup Condition="'$(CertapiAot)' != 'true' and '$(_IsPortable)' != 'true'">
     <!-- certapi browse: renders a page in WebView2 hosted on a plain Win32 window (no WinForms or
          WPF, so the command line keeps needing only the base .NET runtime). Omitted in the Native
-         AOT build (-p:CertapiAot=true) because Microsoft.Web.WebView2.Core relies on built-in COM. -->
+         AOT build (-p:CertapiAot=true) because Microsoft.Web.WebView2.Core relies on built-in COM,
+         and omitted in the portable net10.0 Linux/macOS build (-p:CertapiPortable=true). -->
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4078.44" />
   </ItemGroup>
 
@@ -18,7 +23,8 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net10.0-windows</TargetFramework>
+    <TargetFramework Condition="'$(_IsPortable)' != 'true'">net10.0-windows</TargetFramework>
+    <TargetFramework Condition="'$(_IsPortable)' == 'true'">net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>certapi</AssemblyName>
@@ -31,6 +37,7 @@
     <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
     <EnableAotAnalyzer>true</EnableAotAnalyzer>
     <HttpActivityPropagationSupport>false</HttpActivityPropagationSupport>
+    <DefineConstants Condition="'$(_IsPortable)' == 'true'">$(DefineConstants);CERTAPI_PORTABLE</DefineConstants>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(Configuration)' == 'Release'">
@@ -39,22 +46,22 @@
   </PropertyGroup>
 
   <!-- Standard self-contained single-file ReadyToRun build with ILLink trimming (~46 MB vs 96 MB
-       untrimmed). BuiltInComInteropSupport keeps WebView2 working for `certapi browse`. Roslyn
-       trim/AOT analyzers remain strictly enforced on our own code via EnableTrimAnalyzer/EnableAotAnalyzer;
-       only ILLink's external warnings on Microsoft.Web.WebView2.Core / built-in COM are quieted
-       during publish so -warnaserror publishes cleanly. -->
+       untrimmed). BuiltInComInteropSupport keeps WebView2 working for `certapi browse` on Windows.
+       Roslyn trim/AOT analyzers remain strictly enforced on our own code via EnableTrimAnalyzer /
+       EnableAotAnalyzer; only ILLink's external warnings on Microsoft.Web.WebView2.Core / built-in
+       COM are quieted during publish so -warnaserror publishes cleanly. -->
   <PropertyGroup Condition="'$(CertapiAot)' != 'true'">
     <PublishSingleFile>true</PublishSingleFile>
     <EnableCompressionInSingleFile>false</EnableCompressionInSingleFile>
     <PublishReadyToRun>true</PublishReadyToRun>
     <PublishTrimmed>true</PublishTrimmed>
     <TrimMode>partial</TrimMode>
-    <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
+    <BuiltInComInteropSupport Condition="'$(_IsPortable)' != 'true'">true</BuiltInComInteropSupport>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
-    <_ExtraTrimmerArgs>$(_ExtraTrimmerArgs) --nowarn IL2026 --nowarn IL2104</_ExtraTrimmerArgs>
+    <_ExtraTrimmerArgs Condition="'$(_IsPortable)' != 'true'">$(_ExtraTrimmerArgs) --nowarn IL2026 --nowarn IL2104</_ExtraTrimmerArgs>
   </PropertyGroup>
 
-  <!-- Native AOT build (`dotnet publish -c Release -r win-x64 -p:CertapiAot=true`): ~19.9 MiB native
+  <!-- Native AOT build (`dotnet publish -c Release -r win-x64 -p:CertapiAot=true`): ~21 MiB native
        binary with sub-20 ms cold start and zero external runtime or WebView2 DLLs. -->
   <PropertyGroup Condition="'$(CertapiAot)' == 'true'">
     <PublishAot>true</PublishAot>
@@ -66,12 +73,11 @@
     <DefineConstants>$(DefineConstants);CERTAPI_AOT</DefineConstants>
   </PropertyGroup>
 
-  <!-- Culture data from Windows itself (NLS) rather than ICU: loading ICU costs every command that
-       formats a number or a date about 10 ms (measured on Windows x64: send 111 → 102 ms, certs
-       85 → 75 ms). Number and date formatting, casing and IDN host names come out the same for
-       what certapi prints; only culture-sensitive sorting can differ, and certapi compares
-       ordinally. -->
-  <ItemGroup>
+  <!-- Culture data from Windows itself (NLS) rather than ICU on Windows builds: loading ICU costs
+       every command that formats a number or a date about 10 ms (measured on Windows x64: send
+       111 -> 102 ms, certs 85 -> 75 ms). Omitted on portable Linux/macOS targets where ICU is the
+       platform provider. -->
+  <ItemGroup Condition="'$(_IsPortable)' != 'true'">
     <RuntimeHostConfigurationOption Include="System.Globalization.UseNls" Value="true" />
   </ItemGroup>
 

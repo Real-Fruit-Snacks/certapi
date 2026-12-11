@@ -11,6 +11,7 @@ namespace ApiTester.Tests;
 /// graceful degradation when a secret cannot be decrypted. "Never lose a user's data" is the whole
 /// point of this release, so several of these tests are deliberately exhaustive rather than
 /// representative.</summary>
+[Trait("Category", "WindowsOnly")]
 public class SecretsAtRestTests
 {
     private const string PlainToken = "session-token-plaintext-abc123";

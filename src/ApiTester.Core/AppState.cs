@@ -148,33 +148,71 @@ public sealed class AppState
         string fullPath = Path.GetFullPath(path);
         byte[] pathHash = System.Security.Cryptography.SHA256.HashData(
             System.Text.Encoding.UTF8.GetBytes(fullPath.ToLowerInvariant()));
-        return @"Local\CertApiTester.StateLock." + Convert.ToHexString(pathHash.AsSpan(0, 8));
+        string hex = Convert.ToHexString(pathHash.AsSpan(0, 8));
+        return OperatingSystem.IsWindows()
+            ? @"Local\CertApiTester.StateLock." + hex
+            : "CertApiTester.StateLock." + hex;
+    }
+
+    /// <summary>Cross-process lock helper: uses a named <see cref="Mutex"/> where supported and falls
+    /// back cleanly to an exclusive <see cref="FileStream"/> lockfile on platforms without named mutexes.</summary>
+    internal static T RunWithCrossProcessLock<T>(string path, string mutexName, Func<T> action, TimeSpan wait, string lockKind)
+    {
+        try
+        {
+            using var mutex = new Mutex(initiallyOwned: false, name: mutexName);
+            bool acquired = false;
+            try
+            {
+                try { acquired = mutex.WaitOne(wait); }
+                catch (AbandonedMutexException) { acquired = true; }
+                if (!acquired)
+                    throw new TimeoutException($"Timed out waiting for {lockKind} lock on '{Path.GetFullPath(path)}'.");
+                return action();
+            }
+            finally
+            {
+                if (acquired)
+                {
+                    try { mutex.ReleaseMutex(); } catch { }
+                }
+            }
+        }
+        catch (Exception ex) when (!OperatingSystem.IsWindows() && ex is PlatformNotSupportedException or UnauthorizedAccessException or IOException)
+        {
+            string lockFile = Path.Combine(Path.GetTempPath(), mutexName.Replace('\\', '_').Replace('/', '_') + ".lock");
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            FileStream? fs = null;
+            try
+            {
+                while (true)
+                {
+                    try
+                    {
+                        fs = new FileStream(lockFile, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                        break;
+                    }
+                    catch (IOException)
+                    {
+                        if (sw.Elapsed >= wait)
+                            throw new TimeoutException($"Timed out waiting for {lockKind} lock on '{Path.GetFullPath(path)}'.");
+                        Thread.Sleep(15);
+                    }
+                }
+                return action();
+            }
+            finally
+            {
+                fs?.Dispose();
+            }
+        }
     }
 
     /// <summary>Executes <paramref name="action"/> while holding the cross-process named mutex for
     /// <paramref name="path"/>. Throws <see cref="TimeoutException"/> if the lock cannot be acquired
     /// within <paramref name="timeout"/> (default 10 seconds), rather than mutating unlocked.</summary>
-    public static T RunWithStateLock<T>(string path, Func<T> action, TimeSpan? timeout = null)
-    {
-        using var mutex = new Mutex(initiallyOwned: false, name: StateLockMutexName(path));
-        bool acquired = false;
-        try
-        {
-            var wait = timeout ?? TimeSpan.FromSeconds(10);
-            try { acquired = mutex.WaitOne(wait); }
-            catch (AbandonedMutexException) { acquired = true; }
-            if (!acquired)
-                throw new TimeoutException($"Timed out waiting for workspace lock on '{Path.GetFullPath(path)}'.");
-            return action();
-        }
-        finally
-        {
-            if (acquired)
-            {
-                try { mutex.ReleaseMutex(); } catch { }
-            }
-        }
-    }
+    public static T RunWithStateLock<T>(string path, Func<T> action, TimeSpan? timeout = null) =>
+        RunWithCrossProcessLock(path, StateLockMutexName(path), action, timeout ?? TimeSpan.FromSeconds(10), "workspace");
 
     public static void RunWithStateLock(string path, Action action, TimeSpan? timeout = null) =>
         RunWithStateLock(path, () => { action(); return 0; }, timeout);

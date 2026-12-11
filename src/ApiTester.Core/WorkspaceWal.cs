@@ -78,7 +78,10 @@ public sealed class WorkspaceWal
     {
         string fullPath = Path.GetFullPath(walPath);
         byte[] pathHash = SHA256.HashData(Encoding.UTF8.GetBytes(fullPath.ToLowerInvariant()));
-        return @"Local\CertApiTester.WalLock." + Convert.ToHexString(pathHash.AsSpan(0, 8));
+        string hex = Convert.ToHexString(pathHash.AsSpan(0, 8));
+        return OperatingSystem.IsWindows()
+            ? @"Local\CertApiTester.WalLock." + hex
+            : "CertApiTester.WalLock." + hex;
     }
 
     /// <summary>Executes <paramref name="action"/> while holding both the in-process path lock
@@ -98,23 +101,7 @@ public sealed class WorkspaceWal
             TimeSpan remaining = wait - sw.Elapsed;
             if (remaining < TimeSpan.Zero) remaining = TimeSpan.Zero;
 
-            using var mutex = new Mutex(initiallyOwned: false, name: WalLockMutexName(WalPath));
-            bool acquired = false;
-            try
-            {
-                try { acquired = mutex.WaitOne(remaining); }
-                catch (AbandonedMutexException) { acquired = true; }
-                if (!acquired)
-                    throw new TimeoutException($"Timed out waiting for WAL lock on '{Path.GetFullPath(WalPath)}'.");
-                return action();
-            }
-            finally
-            {
-                if (acquired)
-                {
-                    try { mutex.ReleaseMutex(); } catch { }
-                }
-            }
+            return AppState.RunWithCrossProcessLock(WalPath, WalLockMutexName(WalPath), action, remaining, "WAL");
         }
         finally
         {

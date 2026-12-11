@@ -8,6 +8,7 @@ namespace ApiTester.Tests.Cli;
 /// decrypts a captured token transparently, a save through the CLI writes ciphertext rather than
 /// plaintext, an undecryptable secret degrades to a stderr warning instead of a crash, and a
 /// genuinely unreadable workspace still maps to the existing exit-3 data-error contract.</summary>
+[Trait("Category", "WindowsOnly")]
 public class SecretsCliTests
 {
     private static string TempState() => Path.Combine(Path.GetTempPath(), Path.GetRandomFileName() + ".json");

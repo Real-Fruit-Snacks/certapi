@@ -1,3 +1,4 @@
+#if !CERTAPI_AOT && !CERTAPI_PORTABLE
 using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
@@ -164,3 +165,4 @@ internal sealed class Win32Host
     [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr GetModuleHandleW(string? name);
 }
+#endif

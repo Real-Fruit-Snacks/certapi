@@ -219,6 +219,7 @@ public class ExportSecretsCliTests
     }
 
     [Fact]
+    [Trait("Category", "WindowsOnly")]
     public void Include_secrets_keeps_every_secret_encrypted()
     {
         var (services, live) = FreshServices();

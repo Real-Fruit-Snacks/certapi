@@ -56,6 +56,27 @@ jobs:
           path: "**/test-results.trx"
           if-no-files-found: ignore
 
+  build-and-test-linux:
+    name: Build & test (Linux)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up .NET 10
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Build portable CLI & tests (warnings as errors)
+        run: |
+          dotnet build src/ApiTester.Cli/ApiTester.Cli.csproj -c Release -p:CertapiPortable=true -warnaserror
+          dotnet build tests/ApiTester.Tests/ApiTester.Tests.csproj -c Release -p:CertapiPortable=true -warnaserror
+
+      - name: Test (portable net10.0)
+        run: dotnet test tests/ApiTester.Tests/ApiTester.Tests.csproj -c Release --no-build -p:CertapiPortable=true --filter "Category!=WindowsOnly&Category!=StoreRoundTrip"
+
   aot:
     # The release ships a Native AOT certapi.exe that the build-and-test job never compiles; trim
     # and AOT warnings, and a binary that fails to start, show up here instead of on release day.
