@@ -128,7 +128,7 @@ public static class DoctorCommand
         catch (Exception ex) { services.Log.Debug("could not enumerate the certificate store: " + ex.Message); }
 
         var report = ConnectionDoctor
-            .RunAsync(url, cert, storeCerts, transport, probe: null, services.Cancel, includeJa4: ja4)
+            .RunAsync(url, cert, storeCerts, transport, probe: null, services.Cancel, includeJa4: ja4, probePostQuantum: !services.SafeMode)
             .GetAwaiter().GetResult();
         if (corsOrigin is not null && report.Ok)
             report = report with { Stages = report.Stages.Append(CorsStage(url, corsOrigin, cert, transport, services)).ToList() };

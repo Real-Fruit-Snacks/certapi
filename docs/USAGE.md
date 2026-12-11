@@ -45,7 +45,7 @@ Three front ends over one engine (`ApiTester.Core`). The WPF desktop app (`ApiTe
 | `certapi audit <url>` | Security scanner checking TLS, Post-Quantum (`--probe-pq`), headers, auth, and JWT weaknesses (`--probe-jwt`); emits SARIF 2.1.0 (`--sarif`, `--fail-on`) and `--html-report <file>` |
 | `certapi inspect [<val\|file\|->]` | 100% offline Auth & PKI decoder for JWT/JWS, SAML 2.0 (XML/Base64/Redirect), X.509/CRL/OCSP/ASN.1 PEM or DER, SPNEGO/NTLM (redacted), and OIDC metadata |
 | `certapi certs --health` | Fleet certificate health radar auditing local store certificates and remote TLS endpoints concurrently for expiry windows, trust chains, and revocation (`--json`, `--prometheus`, `--html-report`) |
-| `certapi workspace` | Git-native plain-text folder workspaces (`init`, `pack`, `unpack`, `status`, `diff`) using `.http` requests, `.env` variables, and `.gitignore`-protected `.env.local` secrets |
+| `certapi workspace` | Git-native plain-text folder workspaces (`init`, `export-dir`, `import-dir`, `status`) using `.http` requests, `.env` variables, and `.gitignore`-protected `.env.local` secrets |
 | `certapi cassette` | Time-travel `.certsnap` session cassettes (`record`, `inspect`, `replay`, `diff`, `export-har`) with automatic secret redaction and `--html-report` diffs |
 | `certapi diff-env` | Cross-environment contract drift and regression radar (staging vs prod) checking status codes, OpenAPI `$ref` schemas, JSON fields, CORS, TLS downgrade, and latency (`--junit`, `--github-annotations`, `--html-report`) |
 | `certapi graphql` | First-class GraphQL client (`introspect --sdl`, `query`, `subscribe` over RFC `graphql-transport-ws` and GraphQL-over-SSE) over mutual TLS |
@@ -82,7 +82,7 @@ certapi run "internal api" --env Prod --json
 certapi doctor https://internal.corp/api/orders --cert "CN=matt" --ja4 --html-report doctor.html
 certapi audit https://api.corp/me --cert "CN=matt" --probe-pq --sarif report.sarif --fail-on high
 certapi inspect ./token.jwt
-certapi certs --health --url https://api.corp/health --warn-days 30 --fail-days 14 --html-report certs.html
+certapi certs --health --target https://api.corp/health --warn-days 30 --fail-days 14 --html-report certs.html
 certapi workspace init ./api-workspace
 certapi cassette record session.certsnap --url https://api.corp/v1/orders --cert "CN=matt"
 certapi diff-env --left-url https://staging.corp --right-url https://prod.corp --path /v1/health --html-report drift.html

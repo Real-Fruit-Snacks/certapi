@@ -118,6 +118,8 @@ body.rfs-shell {
   overflow-x: auto;
   flex-wrap: nowrap;
   padding-bottom: 2px;
+  padding-inline-end: 16px;
+  scroll-snap-type: x proximity;
   scrollbar-width: thin;
 }
 
@@ -125,6 +127,7 @@ body.rfs-shell {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  min-height: 36px;
   padding: 6px 11px;
   border: 1px solid var(--rfs-line);
   border-radius: 4px;
@@ -134,6 +137,7 @@ body.rfs-shell {
   cursor: pointer;
   white-space: nowrap;
   flex: 0 0 auto;
+  scroll-snap-align: start;
   transition: border-color 140ms var(--rfs-ease-detent, ease), color 140ms ease, background 140ms ease;
 }
 
@@ -172,7 +176,7 @@ body.rfs-shell {
   flex: 1 1 auto;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 20px 18px 36px;
+  padding: 18px 18px 72px;
 }
 
 .wb-container {
@@ -416,6 +420,14 @@ body.rfs-shell {
 }
 
 .wb-list-item {
+  margin: 0;
+  padding: 0;
+}
+
+.wb-list-btn {
+  width: 100%;
+  text-align: left;
+  color: inherit;
   border: 1px solid var(--rfs-line);
   border-radius: 4px;
   padding: 8px 10px;
@@ -426,8 +438,13 @@ body.rfs-shell {
   cursor: pointer;
 }
 
-.wb-list-item:hover {
+.wb-list-btn:hover {
   border-color: var(--rfs-primary);
+}
+
+.wb-list-btn:focus-visible {
+  outline: 2px solid var(--rfs-focus);
+  outline-offset: 1px;
 }
 
 .wb-list-top {
@@ -617,14 +634,14 @@ body.rfs-shell {
 @media (max-width: 1024px) {
   .wb-split { grid-template-columns: minmax(0, 1fr); }
   .wb-five-col, .wb-four-col, .wb-three-col, .wb-two-col { grid-template-columns: minmax(0, 1fr); }
+  .wb-tab, .wb-check, .rfs-btn { min-height: 44px; }
 }
 
 @media (max-width: 640px) {
   .wb-header { padding: 8px 12px 6px; }
-  .wb-main { padding: 14px 12px 28px; }
+  .wb-main { padding: 14px 12px 64px; }
   .wb-panel-head h1 { font-size: 1.55rem; }
   .wb-badge { display: none; }
   .wb-auth-badge { font-size: 0.72rem; padding: 3px 6px; }
-  .wb-tab, .wb-check, .rfs-btn { min-height: 44px; }
   .wb-seal-img { width: 200px; height: 200px; }
 }

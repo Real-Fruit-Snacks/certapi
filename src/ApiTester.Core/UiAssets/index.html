@@ -30,43 +30,43 @@
     </div>
 
     <nav class="wb-nav" role="tablist" aria-label="Certapi Studio panels">
-      <button type="button" class="wb-tab is-active" role="tab" aria-selected="true" data-tab="request">
+      <button type="button" class="wb-tab is-active" id="tab-request" role="tab" aria-selected="true" aria-controls="panel-request" tabindex="0" data-tab="request">
         <svg class="rfs-icon" aria-hidden="true"><use href="/rfs-icons.svg#rfs-i-arrow-right"></use></svg>
         <span>Request</span>
       </button>
-      <button type="button" class="wb-tab" role="tab" aria-selected="false" data-tab="doctor">
+      <button type="button" class="wb-tab" id="tab-doctor" role="tab" aria-selected="false" aria-controls="panel-doctor" tabindex="-1" data-tab="doctor">
         <svg class="rfs-icon" aria-hidden="true"><use href="/rfs-icons.svg#rfs-i-shield-check"></use></svg>
         <span>Doctor</span>
       </button>
-      <button type="button" class="wb-tab" role="tab" aria-selected="false" data-tab="audit">
+      <button type="button" class="wb-tab" id="tab-audit" role="tab" aria-selected="false" aria-controls="panel-audit" tabindex="-1" data-tab="audit">
         <svg class="rfs-icon" aria-hidden="true"><use href="/rfs-icons.svg#rfs-i-lock"></use></svg>
         <span>Audit</span>
       </button>
-      <button type="button" class="wb-tab" role="tab" aria-selected="false" data-tab="bench">
+      <button type="button" class="wb-tab" id="tab-bench" role="tab" aria-selected="false" aria-controls="panel-bench" tabindex="-1" data-tab="bench">
         <svg class="rfs-icon" aria-hidden="true"><use href="/rfs-icons.svg#rfs-i-sliders"></use></svg>
         <span>Bench</span>
       </button>
-      <button type="button" class="wb-tab" role="tab" aria-selected="false" data-tab="chains">
+      <button type="button" class="wb-tab" id="tab-chains" role="tab" aria-selected="false" aria-controls="panel-chains" tabindex="-1" data-tab="chains">
         <svg class="rfs-icon" aria-hidden="true"><use href="/rfs-icons.svg#rfs-i-git-branch"></use></svg>
         <span>Chains</span>
       </button>
-      <button type="button" class="wb-tab" role="tab" aria-selected="false" data-tab="inspect">
+      <button type="button" class="wb-tab" id="tab-inspect" role="tab" aria-selected="false" aria-controls="panel-inspect" tabindex="-1" data-tab="inspect">
         <svg class="rfs-icon" aria-hidden="true"><use href="/rfs-icons.svg#rfs-i-key"></use></svg>
         <span>Inspect</span>
       </button>
-      <button type="button" class="wb-tab" role="tab" aria-selected="false" data-tab="health">
+      <button type="button" class="wb-tab" id="tab-health" role="tab" aria-selected="false" aria-controls="panel-health" tabindex="-1" data-tab="health">
         <svg class="rfs-icon" aria-hidden="true"><use href="/rfs-icons.svg#rfs-i-shield"></use></svg>
         <span>Cert Health</span>
       </button>
-      <button type="button" class="wb-tab" role="tab" aria-selected="false" data-tab="graphql">
+      <button type="button" class="wb-tab" id="tab-graphql" role="tab" aria-selected="false" aria-controls="panel-graphql" tabindex="-1" data-tab="graphql">
         <svg class="rfs-icon" aria-hidden="true"><use href="/rfs-icons.svg#rfs-i-code"></use></svg>
         <span>GraphQL</span>
       </button>
-      <button type="button" class="wb-tab" role="tab" aria-selected="false" data-tab="diff">
+      <button type="button" class="wb-tab" id="tab-diff" role="tab" aria-selected="false" aria-controls="panel-diff" tabindex="-1" data-tab="diff">
         <svg class="rfs-icon" aria-hidden="true"><use href="/rfs-icons.svg#rfs-i-diff"></use></svg>
         <span>Diff Env</span>
       </button>
-      <button type="button" class="wb-tab" role="tab" aria-selected="false" data-tab="pki">
+      <button type="button" class="wb-tab" id="tab-pki" role="tab" aria-selected="false" aria-controls="panel-pki" tabindex="-1" data-tab="pki">
         <svg class="rfs-icon" aria-hidden="true"><use href="/rfs-icons.svg#rfs-i-certificate"></use></svg>
         <span>PKI Lab</span>
       </button>
@@ -77,7 +77,7 @@
     <main class="wb-container">
 
       <!-- PANEL 1: REQUEST BUILDER + WAL HISTORY -->
-      <section class="wb-panel is-active" id="panel-request" role="tabpanel" aria-label="Request Workbench">
+      <section class="wb-panel is-active" id="panel-request" role="tabpanel" aria-labelledby="tab-request">
         <div class="wb-panel-head">
           <div>
             <h1>MTLS REQUEST WORKBENCH</h1>
@@ -190,7 +190,7 @@
       </section>
 
       <!-- PANEL 2: DOCTOR + LIVE SEAL + HTML REPORT -->
-      <section class="wb-panel" id="panel-doctor" role="tabpanel" aria-label="Connection Doctor">
+      <section class="wb-panel" id="panel-doctor" role="tabpanel" aria-labelledby="tab-doctor">
         <div class="wb-panel-head">
           <div>
             <h1>CONNECTION DOCTOR · LIVE SEAL · JA4</h1>
@@ -234,7 +234,7 @@
       </section>
 
       <!-- PANEL 3: SECURITY AUDIT -->
-      <section class="wb-panel" id="panel-audit" role="tabpanel" aria-label="Security Audit">
+      <section class="wb-panel" id="panel-audit" role="tabpanel" aria-labelledby="tab-audit">
         <div class="wb-panel-head">
           <div>
             <h1>MTLS &amp; API SECURITY AUDIT</h1>
@@ -272,7 +272,7 @@
       </section>
 
       <!-- PANEL 4: BENCHMARK + LIVE HDR HISTOGRAM SVG -->
-      <section class="wb-panel" id="panel-bench" role="tabpanel" aria-label="HTTP Benchmark">
+      <section class="wb-panel" id="panel-bench" role="tabpanel" aria-labelledby="tab-bench">
         <div class="wb-panel-head">
           <div>
             <h1>PIPELINED &amp; HTTP/2 HDR BENCHMARK</h1>
@@ -329,7 +329,7 @@
       </section>
 
       <!-- PANEL 5: VISUAL CHAINS / DAG RUNNER -->
-      <section class="wb-panel" id="panel-chains" role="tabpanel" aria-label="Request Chains">
+      <section class="wb-panel" id="panel-chains" role="tabpanel" aria-labelledby="tab-chains">
         <div class="wb-panel-head">
           <div>
             <h1>REQUEST CHAINS &amp; WORKFLOWS</h1>
@@ -375,7 +375,7 @@
       </section>
 
       <!-- PANEL 6: OFFLINE AUTH & PKI INSPECTOR -->
-      <section class="wb-panel" id="panel-inspect" role="tabpanel" aria-label="Offline Auth and PKI Inspector">
+      <section class="wb-panel" id="panel-inspect" role="tabpanel" aria-labelledby="tab-inspect">
         <div class="wb-panel-head">
           <div>
             <h1>OFFLINE AUTH &amp; PKI INSPECTOR</h1>
@@ -412,7 +412,7 @@
       </section>
 
       <!-- PANEL 7: FLEET CERTIFICATE HEALTH RADAR -->
-      <section class="wb-panel" id="panel-health" role="tabpanel" aria-label="Fleet Certificate Health Radar">
+      <section class="wb-panel" id="panel-health" role="tabpanel" aria-labelledby="tab-health">
         <div class="wb-panel-head">
           <div>
             <h1>FLEET CERTIFICATE HEALTH RADAR</h1>
@@ -461,7 +461,7 @@
       </section>
 
       <!-- PANEL 8: GRAPHQL EXPLORER -->
-      <section class="wb-panel" id="panel-graphql" role="tabpanel" aria-label="GraphQL Explorer">
+      <section class="wb-panel" id="panel-graphql" role="tabpanel" aria-labelledby="tab-graphql">
         <div class="wb-panel-head">
           <div>
             <h1>GRAPHQL EXPLORER</h1>
@@ -489,14 +489,18 @@
               <label class="wb-check"><input type="checkbox" id="gql-no-proxy" checked> Bypass proxy</label>
             </div>
           </div>
-          <div class="wb-form-grid wb-two-col">
+          <div class="wb-form-grid wb-three-col">
             <div class="wb-field">
               <label for="gql-query">GraphQL document</label>
-              <textarea id="gql-query" class="wb-input wb-mono" rows="6" placeholder="query { __typename }"></textarea>
+              <textarea id="gql-query" class="wb-input wb-mono" rows="5" placeholder="query { __typename }"></textarea>
             </div>
             <div class="wb-field">
               <label for="gql-vars">Variables JSON object (optional)</label>
-              <textarea id="gql-vars" class="wb-input wb-mono" rows="6" placeholder='{"limit": 10}'></textarea>
+              <textarea id="gql-vars" class="wb-input wb-mono" rows="5" placeholder='{"limit": 10}'></textarea>
+            </div>
+            <div class="wb-field">
+              <label for="gql-headers">Headers (one <code>Name: value</code> per line)</label>
+              <textarea id="gql-headers" class="wb-input wb-mono" rows="5" placeholder="Authorization: Bearer ..."></textarea>
             </div>
           </div>
           <div class="wb-progress-wrap" id="gql-loading" hidden>
@@ -508,7 +512,7 @@
       </section>
 
       <!-- PANEL 9: CROSS-ENVIRONMENT CONTRACT DRIFT -->
-      <section class="wb-panel" id="panel-diff" role="tabpanel" aria-label="Cross-Environment Contract Drift">
+      <section class="wb-panel" id="panel-diff" role="tabpanel" aria-labelledby="tab-diff">
         <div class="wb-panel-head">
           <div>
             <h1>CROSS-ENVIRONMENT CONTRACT DRIFT</h1>
@@ -572,7 +576,7 @@
       </section>
 
       <!-- PANEL 10: LOCAL PKI LAB -->
-      <section class="wb-panel" id="panel-pki" role="tabpanel" aria-label="Local PKI Lab">
+      <section class="wb-panel" id="panel-pki" role="tabpanel" aria-labelledby="tab-pki">
         <div class="wb-panel-head">
           <div>
             <h1>LOCAL ENTERPRISE PKI LAB</h1>

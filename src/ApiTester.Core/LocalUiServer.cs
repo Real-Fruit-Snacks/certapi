@@ -636,6 +636,9 @@ public sealed class LocalUiServer : IAsyncDisposable
     private readonly SemaphoreSlim _driftGate = new(1, 1);
     private readonly ConcurrentDictionary<Task, byte> _activeConnections = new();
     private readonly object _workspaceLock = new();
+    private DateTime _legacyHistoryCheckUtc;
+    private long _legacyHistoryCheckLen = -1;
+    private bool _hasLegacyHistory;
     private readonly object _reportCacheLock = new();
     private readonly LinkedList<(string Id, string Kind, string FileName, Func<string> RenderHtml)> _reportRing = new();
     private readonly Dictionary<string, LinkedListNode<(string Id, string Kind, string FileName, Func<string> RenderHtml)>> _reportById = new(StringComparer.Ordinal);
@@ -1124,11 +1127,22 @@ public sealed class LocalUiServer : IAsyncDisposable
         UiHistorySearchResponse resp;
         lock (_workspaceLock)
         {
-            AppState state = WorkspaceStore.Exists(_options.WorkspacePath)
-                ? WorkspaceStore.PeekFrom(_options.WorkspacePath)
-                : new AppState();
+            AppState? legacyState = null;
+            if (!Directory.Exists(_options.WorkspacePath) && File.Exists(_options.WorkspacePath))
+            {
+                var fi = new FileInfo(_options.WorkspacePath);
+                bool unchanged = fi.LastWriteTimeUtc == _legacyHistoryCheckUtc && fi.Length == _legacyHistoryCheckLen;
+                if (!unchanged || _hasLegacyHistory)
+                {
+                    var peeked = WorkspaceStore.PeekFrom(_options.WorkspacePath);
+                    _legacyHistoryCheckUtc = fi.LastWriteTimeUtc;
+                    _legacyHistoryCheckLen = fi.Length;
+                    _hasLegacyHistory = peeked.History.Count > 0;
+                    if (_hasLegacyHistory) legacyState = peeked;
+                }
+            }
 
-            if (state.History.Count == 0)
+            if (legacyState is null)
             {
                 var (items, total) = _wal.SearchIndex(q, offset, limit);
                 resp = new UiHistorySearchResponse
@@ -1148,6 +1162,7 @@ public sealed class LocalUiServer : IAsyncDisposable
             }
             else
             {
+                var state = legacyState;
                 bool all = q.Length == 0;
                 static bool Matches(string query, bool matchAll, string method, string url, int? status) =>
                     matchAll ||
@@ -1244,6 +1259,8 @@ public sealed class LocalUiServer : IAsyncDisposable
                     }
                 }
                 _wal.Clear();
+                _legacyHistoryCheckLen = -1;
+                _hasLegacyHistory = false;
             });
         }
         byte[] payload = JsonSerializer.SerializeToUtf8Bytes(new UiOkResponse(), UiJsonContext.Default.UiOkResponse);
@@ -1333,6 +1350,8 @@ public sealed class LocalUiServer : IAsyncDisposable
         if (!Uri.TryCreate(url, UriKind.Absolute, out var target) ||
             target.Scheme is not ("http" or "https"))
             throw new ArgumentException("Doctor target URL must be an absolute http:// or https:// URL.");
+        if (input.Http3 && input.IncludeJa4)
+            throw new ArgumentException("Cannot combine includeJa4 with http3 (QUIC/UDP).");
 
         using X509Certificate2? cert = !string.IsNullOrWhiteSpace(input.CertThumbprint)
             ? _findCert(input.CertThumbprint.Trim())
@@ -1344,13 +1363,17 @@ public sealed class LocalUiServer : IAsyncDisposable
         var options = new TransportOptions
         {
             IgnoreServerCertificateErrors = input.Insecure,
-            Version = input.Http3 ? HttpVersionMode.Http3 : HttpVersionMode.Auto
+            Version = input.Http3 ? HttpVersionMode.Http3 : HttpVersionMode.Auto,
+            Proxy = input.Http3 ? ProxyMode.None : ProxyMode.System
         };
 
         DoctorReport report;
         try
         {
-            report = await ConnectionDoctor.RunAsync(url, cert, storeCerts, options, probe: null, ct, includeJa4: input.IncludeJa4)
+            report = await ConnectionDoctor.RunAsync(
+                url, cert, storeCerts, options, probe: null, ct,
+                includeJa4: input.IncludeJa4,
+                probePostQuantum: !_options.SafeMode)
                 .ConfigureAwait(false);
         }
         finally
@@ -1375,9 +1398,11 @@ public sealed class LocalUiServer : IAsyncDisposable
                 Name = s.Name,
                 Passed = s.Ok,
                 ElapsedMs = (long)Math.Round(s.Elapsed.TotalMilliseconds),
-                Summary = s.Summary,
-                Details = s.Detail.ToList(),
-                Advice = s.Advice
+                Summary = s.Name.Equals("url", StringComparison.OrdinalIgnoreCase)
+                    ? MarkdownSecrets.RedactUrl(s.Summary)
+                    : HtmlReportBuilder.RedactFreeText(s.Summary),
+                Details = s.Detail.Select(HtmlReportBuilder.RedactFreeText).ToList(),
+                Advice = s.Advice is null ? null : HtmlReportBuilder.RedactFreeText(s.Advice)
             }).ToList()
         };
         byte[] payload = JsonSerializer.SerializeToUtf8Bytes(resp, UiJsonContext.Default.UiDoctorResponse);
@@ -1511,8 +1536,8 @@ public sealed class LocalUiServer : IAsyncDisposable
                 RuleId = f.RuleId,
                 Title = f.Title,
                 Severity = f.Severity.ToString(),
-                Detail = f.Detail,
-                Recommendation = f.Recommendation
+                Detail = HtmlReportBuilder.RedactFreeText(f.Detail),
+                Recommendation = HtmlReportBuilder.RedactFreeText(f.Recommendation ?? "")
             }).ToList()
         };
         byte[] payload = JsonSerializer.SerializeToUtf8Bytes(resp, UiJsonContext.Default.UiAuditResponse);
@@ -1628,7 +1653,7 @@ public sealed class LocalUiServer : IAsyncDisposable
                         {
                             Number = i + 1,
                             RequestId = step.RequestId,
-                            Name = node?.Name ?? "(missing request)",
+                            Name = node is null ? "(missing request)" : CassetteArchive.RedactUrlOrRelative(node.Name),
                             Method = node?.Request?.Method ?? "",
                             Url = MarkdownSecrets.RedactUrl(rawUrl),
                             StopOnFailure = step.StopOnFailure,
@@ -1692,36 +1717,66 @@ public sealed class LocalUiServer : IAsyncDisposable
                 }
             }
 
-            string? targetEnv = !string.IsNullOrWhiteSpace(input.EnvironmentName)
-                ? input.EnvironmentName.Trim()
-                : ChainRunner.PrepareCaptureEnvironment(state, chain);
+            string? targetEnv;
+            if (!string.IsNullOrWhiteSpace(input.EnvironmentName))
+            {
+                string requested = input.EnvironmentName.Trim();
+                var namedEnv = state.Environments.FirstOrDefault(e =>
+                    e.Name.Equals(requested, StringComparison.OrdinalIgnoreCase) ||
+                    e.Id.Equals(requested, StringComparison.OrdinalIgnoreCase))
+                    ?? throw new KeyNotFoundException($"Environment '{requested}' was not found in workspace.");
+                state.ActiveEnvironmentId = namedEnv.Id;
+                targetEnv = namedEnv.Name;
+            }
+            else
+            {
+                targetEnv = ChainRunner.PrepareCaptureEnvironment(state, chain);
+            }
 
             using X509Certificate2? defaultCert = !string.IsNullOrWhiteSpace(input.CertThumbprint)
                 ? _findCert(input.CertThumbprint.Trim())
                   ?? throw new KeyNotFoundException($"Certificate '{input.CertThumbprint}' not found.")
                 : null;
 
-            var ctx = new RequestRunContext
+            var loadedCerts = new Dictionary<string, X509Certificate2?>(StringComparer.OrdinalIgnoreCase);
+            X509Certificate2? FindAndTrackCert(string thumbprint)
             {
-                State = state,
-                Client = _client,
-                Predicates = new TrustPredicates(state),
-                FindCertificate = _findCert,
-                DefaultCertificate = defaultCert,
-                TransportOverride = input.Insecure ? (t => t with { IgnoreServerCertificateErrors = true }) : null
-            };
-            var vars = new RunVariables(() => BuildEnvironmentVariables(state, targetEnv, stripSecrets: false));
+                if (loadedCerts.TryGetValue(thumbprint, out var cached)) return cached;
+                var found = _findCert(thumbprint);
+                loadedCerts[thumbprint] = found;
+                return found;
+            }
 
-            using var chainCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            chainCts.CancelAfter(TimeSpan.FromSeconds(60));
+            ChainRunResult result;
             var sw = Stopwatch.StartNew();
-            var result = await ChainRunner.RunAsync(steps, ctx, vars, progress: null, chainCts.Token).ConfigureAwait(false);
+            try
+            {
+                var ctx = new RequestRunContext
+                {
+                    State = state,
+                    Client = _client,
+                    Predicates = new TrustPredicates(state),
+                    FindCertificate = FindAndTrackCert,
+                    DefaultCertificate = defaultCert,
+                    TransportOverride = input.Insecure ? (t => t with { IgnoreServerCertificateErrors = true }) : null
+                };
+                var vars = new RunVariables(() => BuildEnvironmentVariables(state, targetEnv ?? state.ActiveEnvironmentId, stripSecrets: false));
+
+                using var chainCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                chainCts.CancelAfter(TimeSpan.FromSeconds(60));
+                result = await ChainRunner.RunAsync(steps, ctx, vars, progress: null, chainCts.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                foreach (var c in loadedCerts.Values) c?.Dispose();
+            }
             sw.Stop();
 
             var stepOutputs = new List<UiChainStepOutcome>(result.Steps.Count);
             var reportRows = new List<RunReportRow>(result.Steps.Count);
             foreach (var o in result.Steps)
             {
+                string redactedLabel = CassetteArchive.RedactUrlOrRelative(o.Label);
                 string redactedUrl = MarkdownSecrets.RedactUrl(o.Url);
                 string? redactedErr = o.Response.Error is null ? null : HtmlReportBuilder.RedactFreeText(o.Response.Error.Message);
                 string? preview = null;
@@ -1752,7 +1807,7 @@ public sealed class LocalUiServer : IAsyncDisposable
 
                 stepOutputs.Add(new UiChainStepOutcome
                 {
-                    Label = o.Label,
+                    Label = redactedLabel,
                     Method = o.Request.Method,
                     Url = redactedUrl,
                     StatusCode = o.Response.StatusCode,
@@ -1765,7 +1820,7 @@ public sealed class LocalUiServer : IAsyncDisposable
                 });
 
                 reportRows.Add(new RunReportRow(
-                    o.Label, o.Request.Method, redactedUrl, o.Response.StatusCode,
+                    redactedLabel, o.Request.Method, redactedUrl, o.Response.StatusCode,
                     o.Response.Elapsed, o.Response.BodyLength, o.Passed,
                     o.Assertions ?? Array.Empty<AssertionResult>(), redactedErr, o.Captures));
             }
@@ -1904,7 +1959,7 @@ public sealed class LocalUiServer : IAsyncDisposable
                 Items = report.Items.Select(i => new UiCertHealthItem
                 {
                     Source = i.Source,
-                    Name = i.Name,
+                    Name = i.Source == "remote" ? MarkdownSecrets.RedactUrl(i.Name) : i.Name,
                     Status = i.Status,
                     Subject = i.Subject,
                     Issuer = i.Issuer,
@@ -1914,7 +1969,7 @@ public sealed class LocalUiServer : IAsyncDisposable
                     Trusted = i.Trusted,
                     Revoked = i.Revoked,
                     Protocol = i.Protocol,
-                    Detail = i.Detail
+                    Detail = HtmlReportBuilder.RedactFreeText(i.Detail ?? "")
                 }).ToList()
             };
             byte[] payload = JsonSerializer.SerializeToUtf8Bytes(resp, UiJsonContext.Default.UiCertHealthResponse);
@@ -2120,12 +2175,10 @@ public sealed class LocalUiServer : IAsyncDisposable
             string? leftEnvName = string.IsNullOrWhiteSpace(input.LeftEnv) ? null : input.LeftEnv.Trim();
             string? rightEnvName = string.IsNullOrWhiteSpace(input.RightEnv) ? null : input.RightEnv.Trim();
 
-            Dictionary<string, string> leftVars = (state is not null && leftEnvName is not null && pathList.Count == 0)
-                ? BuildEnvironmentVariables(state, leftEnvName, stripSecrets: leftUrl is not null)
-                : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            Dictionary<string, string> rightVars = (state is not null && rightEnvName is not null && pathList.Count == 0)
-                ? BuildEnvironmentVariables(state, rightEnvName, stripSecrets: rightUrl is not null)
-                : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            Dictionary<string, string> leftVars = new(StringComparer.OrdinalIgnoreCase);
+            Dictionary<string, string> rightVars = new(StringComparer.OrdinalIgnoreCase);
+            bool anyLeftCrossOrigin = false;
+            bool anyRightCrossOrigin = false;
 
             List<DriftOperation> ops;
             if (pathList.Count > 0)
@@ -2136,8 +2189,21 @@ public sealed class LocalUiServer : IAsyncDisposable
             }
             else
             {
+                if (leftUrl is null && leftEnvName is null)
+                    throw new ArgumentException("Specify the Left baseline side using leftBaseUrl and/or leftEnv.");
+                if (rightUrl is null && rightEnvName is null)
+                    throw new ArgumentException("Specify the Right candidate side using rightBaseUrl and/or rightEnv.");
                 if (state is null)
                     throw new ArgumentException("No paths provided and no workspace exists yet.");
+                if (leftEnvName is not null && !state.Environments.Any(e =>
+                        e.Name.Equals(leftEnvName, StringComparison.OrdinalIgnoreCase) ||
+                        e.Id.Equals(leftEnvName, StringComparison.OrdinalIgnoreCase)))
+                    throw new KeyNotFoundException($"Left environment '{leftEnvName}' was not found in workspace.");
+                if (rightEnvName is not null && !state.Environments.Any(e =>
+                        e.Name.Equals(rightEnvName, StringComparison.OrdinalIgnoreCase) ||
+                        e.Id.Equals(rightEnvName, StringComparison.OrdinalIgnoreCase)))
+                    throw new KeyNotFoundException($"Right environment '{rightEnvName}' was not found in workspace.");
+
                 var rawOps = EnvironmentDriftRunner.FromWorkspace(state, input.Collection);
                 if (rawOps.Count == 0)
                     throw new ArgumentException("No saved requests found in workspace matching the filter.");
@@ -2152,18 +2218,30 @@ public sealed class LocalUiServer : IAsyncDisposable
                 var baselineVars = activeEnvName is not null
                     ? BuildEnvironmentVariables(state, activeEnvName, stripSecrets: false)
                     : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                var fullLeftVars = leftEnvName is not null
+                    ? BuildEnvironmentVariables(state, leftEnvName, stripSecrets: false)
+                    : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                var fullRightVars = rightEnvName is not null
+                    ? BuildEnvironmentVariables(state, rightEnvName, stripSecrets: false)
+                    : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
                 ops = new List<DriftOperation>(rawOps.Count);
                 foreach (var op in rawOps)
                 {
                     string? baseOrig = ResolveDriftBaselineUrl(op, baselineVars);
-                    string? leftOrig = (leftEnvName is not null ? ResolveDriftBaselineUrl(op, leftVars) : null) ?? baseOrig;
-                    string? rightOrig = (rightEnvName is not null ? ResolveDriftBaselineUrl(op, rightVars) : null) ?? baseOrig;
-                    bool crossOrigin =
-                        (leftUrl is not null && (leftOrig is null || RequestGuards.OriginChanged(leftOrig, leftUrl) is not null)) ||
-                        (rightUrl is not null && (rightOrig is null || RequestGuards.OriginChanged(rightOrig, rightUrl) is not null));
-                    ops.Add(crossOrigin ? StripCrossOriginSecrets(op) : op);
+                    string? leftOrig = (leftEnvName is not null ? ResolveDriftBaselineUrl(op, fullLeftVars) : null) ?? baseOrig;
+                    string? rightOrig = (rightEnvName is not null ? ResolveDriftBaselineUrl(op, fullRightVars) : null) ?? baseOrig;
+                    bool leftCross = leftUrl is not null && (leftOrig is null || RequestGuards.OriginChanged(leftOrig, leftUrl) is not null);
+                    bool rightCross = rightUrl is not null && (rightOrig is null || RequestGuards.OriginChanged(rightOrig, rightUrl) is not null);
+                    if (leftCross) anyLeftCrossOrigin = true;
+                    if (rightCross) anyRightCrossOrigin = true;
+                    ops.Add((leftCross || rightCross) ? StripCrossOriginSecrets(op) : op);
                 }
+
+                if (leftEnvName is not null)
+                    leftVars = BuildEnvironmentVariables(state, leftEnvName, stripSecrets: anyLeftCrossOrigin);
+                if (rightEnvName is not null)
+                    rightVars = BuildEnvironmentVariables(state, rightEnvName, stripSecrets: anyRightCrossOrigin);
             }
 
             using X509Certificate2? cert = !string.IsNullOrWhiteSpace(input.CertThumbprint)
@@ -2197,6 +2275,7 @@ public sealed class LocalUiServer : IAsyncDisposable
                 TrustForHost = predicates is null ? null : host => predicates.For(host)
             };
 
+            bool blockHostEnvLookup = pathList.Count > 0 || anyLeftCrossOrigin || anyRightCrossOrigin;
             var runOpts = new DriftRunOptions
             {
                 IncludeMutations = input.IncludeMutations,
@@ -2205,6 +2284,7 @@ public sealed class LocalUiServer : IAsyncDisposable
                 Samples = samples,
                 Concurrency = concurrency,
                 Timeout = TimeSpan.FromSeconds(15),
+                EnvironmentLookup = blockHostEnvLookup ? (_ => null) : null,
                 IgnorePaths = (input.IgnorePaths ?? new List<string>()).Where(s => !string.IsNullOrWhiteSpace(s)).Take(32).ToList(),
                 IgnoreHeaders = (input.IgnoreHeaders ?? new List<string>()).Where(s => !string.IsNullOrWhiteSpace(s)).Take(32).ToList()
             };
@@ -2347,16 +2427,35 @@ public sealed class LocalUiServer : IAsyncDisposable
 
     private static string? ResolveDriftBaselineUrl(DriftOperation op, IReadOnlyDictionary<string, string> vars)
     {
-        string rawBase = op.BaseUrlTemplate is null ? "" : VariableResolver.Resolve(op.BaseUrlTemplate, vars).Result;
-        string rawPath = VariableResolver.Resolve(op.UrlTemplate, vars).Result;
+        string rawBase = op.BaseUrlTemplate is null ? "" : VariableResolver.Resolve(op.BaseUrlTemplate, vars, _ => null).Result;
+        string rawPath = VariableResolver.Resolve(op.UrlTemplate, vars, _ => null).Result;
         string combined = UrlHelper.Combine(rawBase, rawPath);
         if (Uri.TryCreate(combined, UriKind.Absolute, out var uri) && uri.Scheme is ("http" or "https"))
             return uri.AbsoluteUri;
         return null;
     }
 
-    private static bool IsSecretQueryParamName(string name) =>
-        MarkdownSecrets.IsSecretParameter(name) || SecretHeaders.IsSecret(name);
+    private static bool IsSecretQueryParamName(string rawName)
+    {
+        if (string.IsNullOrWhiteSpace(rawName)) return false;
+        string candidate = rawName.Trim();
+        if (MarkdownSecrets.IsSecretParameter(candidate) || SecretHeaders.IsSecret(candidate))
+            return true;
+        // Decode percent-encoded names (e.g. api%5Fkey or double-encoded api%255Fkey) so encoding
+        // cannot bypass cross-origin stripping before .NET Uri canonicalizes them back.
+        for (int pass = 0; pass < 2; pass++)
+        {
+            string normalized = candidate.Replace('+', ' ');
+            string decoded;
+            try { decoded = Uri.UnescapeDataString(normalized).Trim(); }
+            catch (UriFormatException) { break; }
+            if (string.Equals(decoded, candidate, StringComparison.Ordinal)) break;
+            candidate = decoded;
+            if (MarkdownSecrets.IsSecretParameter(candidate) || SecretHeaders.IsSecret(candidate))
+                return true;
+        }
+        return false;
+    }
 
     private static DriftOperation StripCrossOriginSecrets(DriftOperation op) => new()
     {
