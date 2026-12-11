@@ -18,8 +18,10 @@ public static class McpCommand
         Runs a Model Context Protocol server on stdio so an AI agent can make mutual-TLS calls
         with a pinned Windows-store client certificate. Tools: send_request, run_saved, run_chain,
         list_saved, list_environments, list_certificates, grpc_list, grpc_call, ws_exchange,
-        sse_read, cors_check, self_test, doctor, inspect_cert, inspect_token, diff_known_good. Saved
-        requests, environments, and chains are also published as read-only MCP resources.
+        sse_read, cors_check, self_test, doctor, inspect_cert, inspect_token, diff_known_good,
+        inspect_auth, cert_health, diff_env, graphql_introspect, graphql_query, export_sdk,
+        cassette_inspect, query_response. Saved requests, environments, and chains are also
+        published as read-only MCP resources.
         Configure your MCP host to launch this command.
 
           --cert <thumb|subject>  Certificate the tools use (pinned; the agent can't change it). A saved
@@ -42,6 +44,22 @@ public static class McpCommand
                                   URL comes from an earlier capture is still checked.
           --allow-any             Allow every host, on purpose: the start-up warning becomes a note.
                                   Cannot be combined with --allow
+          --read-only             Enforce read-only mode across all MCP tools: permits GET/HEAD/OPTIONS
+                                  and read-only GraphQL queries; blocks mutating HTTP, GraphQL mutations,
+                                  grpc_call, ws_exchange outbound writes, mutating cors_check, and
+                                  diff_env mutations (also enabled automatically under --safe-mode)
+          --allow-path <glob>     Allow only canonical URL paths matching this glob (repeatable; e.g. /v1/**)
+          --deny-path <glob>      Deny canonical URL paths matching this glob (repeatable; deny wins;
+                                  e.g. /admin/**). Encoded slashes (%2f/%5c) and '..' segments are rejected
+          --redact-pii            Apply pre-LLM DLP redaction across all MCP tool outputs and resources
+                                  (Authorization, Cookie, Set-Cookie, JWTs, SSNs, Luhn-valid cards, emails)
+          --redact-regex <regex>  Additional pre-LLM redaction regex compiled with NonBacktracking
+                                  (repeatable; validated at startup — lookarounds/backrefs exit 2)
+          --summarize-above <sz>  Distill valid non-truncated JSON bodies larger than this size (e.g. 16k)
+                                  into a bounded per-session LRU handle queryable via query_response
+          --cassette <file>       Pin a .certsnap cassette at launch for cassette_inspect / export_sdk
+                                  (agents cannot pass arbitrary host file paths)
+          --openapi <file>        Pin an OpenAPI JSON spec at launch for export_sdk (max 16 MiB)
           --insecure              Ignore upstream server-certificate errors (internal CAs)
           --timeout <seconds>     send_request and gRPC call deadline (default 100; a saved
                                   request keeps its own saved timeout)
@@ -104,6 +122,14 @@ public static class McpCommand
         bool noAutoToken = args.Flag("--no-auto-token");
         string? maxBodyRaw = args.Value("--max-body");
         string? protosetPath = args.Value("--protoset");
+        string? cassettePath = args.Value("--cassette");
+        string? openApiPath = args.Value("--openapi");
+        bool readOnly = args.Flag("--read-only") || services.SafeMode;
+        var allowPaths = args.Values("--allow-path");
+        var denyPaths = args.Values("--deny-path");
+        bool redactPii = args.Flag("--redact-pii");
+        var redactRegexes = args.Values("--redact-regex");
+        string? summarizeAboveRaw = args.Value("--summarize-above");
         bool allowAny = args.Flag("--allow-any");
         string? printConfig = args.Value("--print-config");
         var overrides = TransportFlags.Parse(args, out _, environment: null, services.Profile);
@@ -116,11 +142,75 @@ public static class McpCommand
         if (timeoutRaw is not null && (!int.TryParse(timeoutRaw, out timeout) || timeout <= 0))
             throw new CliUsageException($"--timeout expects a positive number of seconds, got '{timeoutRaw}'.");
 
+        long? summarizeAbove = null;
+        if (summarizeAboveRaw is not null)
+        {
+            if (ServeCommand.ParseSize(summarizeAboveRaw) is not { } parsedSum || parsedSum <= 0)
+                throw new CliUsageException($"--summarize-above expects a positive size such as 16k or 64k, got '{summarizeAboveRaw}'.");
+            summarizeAbove = parsedSum;
+        }
+
+        McpDlpPolicy dlpPolicy;
+        try
+        {
+            dlpPolicy = McpDlpPolicy.Create(new McpDlpOptions
+            {
+                ReadOnly = readOnly,
+                AllowPaths = allowPaths,
+                DenyPaths = denyPaths,
+                RedactPii = redactPii,
+                RedactRegexPatterns = redactRegexes,
+                SummarizeAboveBytes = summarizeAbove
+            });
+        }
+        catch (FormatException ex)
+        {
+            throw new CliUsageException(ex.Message);
+        }
+
         GrpcDescriptorSet? protoset = null;
         if (protosetPath is not null)
         {
             try { protoset = GrpcDescriptorSet.Load(protosetPath); }
             catch (GrpcDescriptorSetException ex) { throw new CliDataException(ex.Message); }
+        }
+
+        CassetteDocument? pinnedCassette = null;
+        if (cassettePath is not null)
+        {
+            try
+            {
+                if (!File.Exists(cassettePath))
+                    throw new CliDataException($"Cassette file not found: {cassettePath}");
+                var loaded = CassetteArchive.Load(cassettePath);
+                pinnedCassette = loaded.SecretsIncluded ? CassetteArchive.RedactDocument(loaded) : loaded;
+            }
+            catch (CliDataException) { throw; }
+            catch (Exception ex) when (ex is FormatException or InvalidDataException or IOException or UnauthorizedAccessException)
+            {
+                throw new CliDataException($"Could not load --cassette '{cassettePath}': {ex.Message}");
+            }
+        }
+
+        string? pinnedOpenApiJson = null;
+        if (openApiPath is not null)
+        {
+            try
+            {
+                if (!File.Exists(openApiPath))
+                    throw new CliDataException($"OpenAPI file not found: {openApiPath}");
+                var fi = new FileInfo(openApiPath);
+                if (fi.Length > 16L * 1024 * 1024)
+                    throw new CliDataException($"--openapi file '{openApiPath}' exceeds the 16 MiB limit.");
+                pinnedOpenApiJson = File.ReadAllText(openApiPath);
+                // Validate parseable OpenAPI JSON eagerly at launch
+                _ = SdkSchemaModel.FromOpenApi(pinnedOpenApiJson);
+            }
+            catch (CliDataException) { throw; }
+            catch (Exception ex) when (ex is FormatException or JsonException or IOException or UnauthorizedAccessException)
+            {
+                throw new CliDataException($"Could not load --openapi '{openApiPath}': {ex.Message}");
+            }
         }
 
         long maxBody = DefaultMaxBody;
@@ -155,8 +245,10 @@ public static class McpCommand
 
         var notifier = new McpNotifier();
         var (tools, resources) = Build(cert, allow, insecure, timeout, localMachine, workspace,
-            noAutoToken, services, stderr, overrides, protoset, notifier, maxBody);
-        var server = new McpServer(tools, Version(), resources, notifier);
+            noAutoToken, services, stderr, overrides, protoset, notifier, maxBody,
+            dlpPolicy, pinnedCassette, pinnedOpenApiJson);
+        var server = new McpServer(tools, Version(), resources, notifier,
+            outputTransform: dlpPolicy.HasRedaction ? dlpPolicy.RedactOutput : null);
         server.Run(input, stdout, stderr, services.Cancel);
         return ExitCodes.Ok;
     }
@@ -202,8 +294,12 @@ public static class McpCommand
         X509Certificate2? cert, HostAllowlist allow, bool insecure, int timeout,
         bool includeLocalMachine, string? workspace, bool noAutoToken, CliServices services,
         TextWriter? stderr, TransportOverrides overrides, GrpcDescriptorSet? protoset,
-        McpNotifier? notifier, long maxBody = DefaultMaxBody)
+        McpNotifier? notifier, long maxBody = DefaultMaxBody,
+        McpDlpPolicy? dlpPolicy = null, CassetteDocument? pinnedCassette = null, string? pinnedOpenApiJson = null)
     {
+        var dlp = dlpPolicy ?? (services.SafeMode ? McpDlpPolicy.Create(new McpDlpOptions { ReadOnly = true }) : McpDlpPolicy.None);
+        var responseCache = new McpResponseCache();
+
         // The session's one workspace view, read once at launch: definitions, trust pins, and the
         // home for everything the session captures — tokens, cookies, {{variables}} — which is
         // what lets a login by one tool call serve the calls after it. Never written back to disk.
@@ -220,8 +316,23 @@ public static class McpCommand
             return options;
         }
 
-        // Names the host only: the resolved URL can carry a secret variable in its path or query.
-        string? Gate(string url) => allow.IsAllowed(url) ? null : $"host '{RequestGuards.DescribeHost(url)}' is not allowed";
+        // Names the host only for host allowlist; also enforces canonicalized --allow-path / --deny-path globs.
+        string? Gate(string url)
+        {
+            if (!allow.IsAllowed(url))
+                return $"host '{RequestGuards.DescribeHost(url)}' is not allowed";
+            return dlp.CheckPath(url);
+        }
+
+        ToolResult MaybeSummarize(ToolResult tr)
+        {
+            if (tr.IsError || dlp.SummarizeAboveBytes is not { } threshold || threshold <= 0)
+                return tr;
+            // Apply DLP redaction BEFORE caching or distilling samples so cached handles never leak PII/secrets.
+            string scrubbed = dlp.HasRedaction ? dlp.RedactOutput(tr.Json) : tr.Json;
+            string? summarized = responseCache.TrySummarizeEnvelope(scrubbed, threshold);
+            return summarized is not null ? new ToolResult(summarized, IsError: false) : tr;
+        }
 
         // The request now being served can be cancelled (notifications/cancelled, end of input);
         // outside the server loop, Ctrl+C is all there is.
@@ -246,10 +357,13 @@ public static class McpCommand
         };
 
         ToolResult SendUrl(string method, string url, IEnumerable<KeyValuePair<string, string>> headers,
-            string? body, string? contentType)
+            string? body, string? contentType, string? graphQlDocument = null, string? graphQlOperationName = null,
+            bool allowSummarize = true)
         {
-            if (services.SafeMode && SafeModePolicy.DescribeHttpBlock(method) is { } safeBlock)
+            if (services.SafeMode && SafeModePolicy.DescribeHttpBlock(method, graphQlDocument, graphQlOperationName) is { } safeBlock)
                 return Err(safeBlock);
+            if (dlp.CheckHttpMethod(method, graphQlDocument, graphQlOperationName) is { } roBlock)
+                return Err(roBlock);
             if (Gate(url) is { } refused)
                 return new ToolResult(CliJson.Error(refused), true);
 
@@ -295,7 +409,8 @@ public static class McpCommand
                 notes.Add($"captured bearer token for {TokenService.HostOf(url)} ({captured.Source})");
             foreach (var n in notes) notifier?.Info(n);
 
-            return new ToolResult(SendCommand.BuildEnvelope(response, includeBody: true, notes), IsError: response.Error is not null);
+            var tr = new ToolResult(SendCommand.BuildEnvelope(response, includeBody: true, notes), IsError: response.Error is not null);
+            return allowSummarize ? MaybeSummarize(tr) : tr;
         }
 
         // ---- send_request ----
@@ -441,6 +556,9 @@ public static class McpCommand
                 if (services.SafeMode && leaves[0].Node.Request is { } savedReq &&
                     SafeModePolicy.DescribeHttpBlock(savedReq.Method) is { } safeBlock)
                     return Err(safeBlock);
+                if (leaves[0].Node.Request is { } savedReq2 &&
+                    dlp.CheckHttpMethod(savedReq2.Method) is { } roBlock)
+                    return Err(roBlock);
 
                 var notes = new List<string>();
                 string? env = Str(a, "env");
@@ -455,7 +573,7 @@ public static class McpCommand
                 var outcome = RequestRunner
                     .RunAsync(leaves[0].Path, leaves[0].Node, MakeContext(notes, baseline), vars, CallCt())
                     .GetAwaiter().GetResult();
-                return OutcomeResult(outcome, notes);
+                return MaybeSummarize(OutcomeResult(outcome, notes));
             })
         { Annotations = new ToolAnnotations(ReadOnlyHint: false, DestructiveHint: true, IdempotentHint: false, OpenWorldHint: true) };
 
@@ -480,11 +598,16 @@ public static class McpCommand
                     steps = ChainRunner.Resolve(state, chain);
                 }
                 catch (ChainRunException ex) { return Err(ex.Message); }
-                if (services.SafeMode)
+                if (services.SafeMode || dlp.ReadOnly)
                 {
                     foreach (var step in steps)
-                        if (step.Node.Request is { } stepReq && SafeModePolicy.DescribeHttpBlock(stepReq.Method) is { } safeBlock)
+                    {
+                        if (step.Node.Request is not { } stepReq) continue;
+                        if (services.SafeMode && SafeModePolicy.DescribeHttpBlock(stepReq.Method) is { } safeBlock)
                             return Err($"{step.Label}: {safeBlock}");
+                        if (dlp.CheckHttpMethod(stepReq.Method) is { } roBlock)
+                            return Err($"{step.Label}: {roBlock}");
+                    }
                 }
 
                 string? envName = Str(a, "env") ?? ChainRunner.PrepareCaptureEnvironment(state, chain);
@@ -605,7 +728,9 @@ public static class McpCommand
                 """)!,
             a => services.SafeMode
                 ? Err(SafeModePolicy.DescribeBlockedAction("grpc_call"))
-                : GrpcCallTool(a, cert, protoset, predicates, Gate, McpTransport, CallCt(), timeout))
+                : dlp.CheckAction("grpc_call") is { } roBlock
+                    ? Err(roBlock)
+                    : GrpcCallTool(a, cert, protoset, predicates, Gate, McpTransport, CallCt(), timeout))
         { Annotations = new ToolAnnotations(ReadOnlyHint: false, DestructiveHint: true, IdempotentHint: false, OpenWorldHint: true) };
 
         // ---- ws_exchange / sse_read ----
@@ -625,14 +750,18 @@ public static class McpCommand
                 """)!,
             a =>
             {
-                if (services.SafeMode)
+                if (services.SafeMode || dlp.ReadOnly)
                 {
                     if (a.TryGetProperty("messages", out var msgEl) &&
                         msgEl.ValueKind == JsonValueKind.Array && msgEl.GetArrayLength() > 0)
-                        return Err(SafeModePolicy.DescribeBlockedAction("ws_exchange outbound messages"));
+                        return Err(services.SafeMode
+                            ? SafeModePolicy.DescribeBlockedAction("ws_exchange outbound messages")
+                            : dlp.CheckAction("ws_exchange outbound messages")!);
                     if (a.TryGetProperty("maxMessages", out var maxEl) &&
                         maxEl.ValueKind == JsonValueKind.Number && maxEl.TryGetInt32(out int mm) && mm == 0)
-                        return Err(SafeModePolicy.DescribeBlockedAction("ws_exchange send-only mode (maxMessages=0)"));
+                        return Err(services.SafeMode
+                            ? SafeModePolicy.DescribeBlockedAction("ws_exchange send-only mode (maxMessages=0)")
+                            : dlp.CheckAction("ws_exchange send-only mode (maxMessages=0)")!);
                 }
                 return McpStreamTools.WebSocket(a, cert, StreamGate, McpTransport(new TransportOptions()), predicates, state,
                                            noAutoToken, timeout, maxBody, CallCt());
@@ -741,11 +870,15 @@ public static class McpCommand
                 bool sendActual = a.TryGetProperty("sendActual", out var sa) && sa.ValueKind == JsonValueKind.True;
                 bool preflightOnly = a.TryGetProperty("preflightOnly", out var po) && po.ValueKind == JsonValueKind.True;
                 if (sendActual && preflightOnly) return Err("sendActual and preflightOnly contradict each other");
-                if (services.SafeMode && sendActual)
+                if ((services.SafeMode || dlp.ReadOnly) && sendActual)
                 {
                     foreach (var m in methods)
-                        if (SafeModePolicy.DescribeHttpBlock(m) is { } safeBlock)
+                    {
+                        if (services.SafeMode && SafeModePolicy.DescribeHttpBlock(m) is { } safeBlock)
                             return Err(safeBlock);
+                        if (dlp.CheckHttpMethod(m) is { } roBlock)
+                            return Err(roBlock);
+                    }
                 }
                 bool preflightWithoutCert = a.TryGetProperty("preflightWithoutCert", out var pwc) && pwc.ValueKind == JsonValueKind.True;
                 bool privateNetwork = a.TryGetProperty("privateNetwork", out var pn) && pn.ValueKind == JsonValueKind.True;
@@ -980,6 +1113,8 @@ public static class McpCommand
                     if (services.SafeMode && node.Request is { } kgReq &&
                         SafeModePolicy.DescribeHttpBlock(kgReq.Method) is { } safeBlock)
                         return Err(safeBlock);
+                    if (node.Request is { } kgReq2 && dlp.CheckHttpMethod(kgReq2.Method) is { } roBlock)
+                        return Err(roBlock);
                     var envName = Str(a, "env");
                     var vars = new RunVariables(() => CliWorkspace.BuildVars(state, envName, Array.Empty<string>()));
                     string resolvedUrl = node.Request!.EffectiveUrl(s => VariableResolver.Resolve(s, vars.Current).Result);
@@ -1011,11 +1146,381 @@ public static class McpCommand
             })
         { Annotations = new ToolAnnotations(ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: true) };
 
+        // ---- inspect_auth ----
+        var inspectAuth = new ToolDef("inspect_auth",
+            "Decode an authentication token or PKI artifact completely offline (JWT, SAML 2.0 XML/Base64/Deflate, ASN.1 BER/DER/PEM X.509/CRL/OCSP, SPNEGO/NTLM with NTLMv2 hashes redacted, or OIDC discovery JSON). Accepts inline text only; never reads host files.",
+            JsonNode.Parse("""
+                {"type":"object","additionalProperties":false,"required":["value"],"properties":{
+                  "value":{"type":"string","description":"Inline token, Base64, PEM, XML, or OIDC JSON string"},
+                  "type":{"type":"string","description":"auto (default), jwt, saml, asn1, x509, crl, ocsp, spnego, ntlm, or oidc"}}}
+                """)!,
+            a =>
+            {
+                string? value = Str(a, "value");
+                if (string.IsNullOrWhiteSpace(value)) return Err("value is required");
+                if (value!.Length > 2 * 1024 * 1024) return Err("value exceeds the 2 MiB inline inspection limit");
+                string type = Str(a, "type") ?? "auto";
+                try
+                {
+                    var res = AuthTokenInspector.InspectText(value, type);
+                    return new ToolResult(AuthTokenInspector.SerializeJson(res), false);
+                }
+                catch (Exception ex) when (ex is FormatException or ArgumentException or InvalidDataException or System.Security.Cryptography.CryptographicException)
+                {
+                    return Err(ex.Message);
+                }
+            })
+        { Annotations = new ToolAnnotations(ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: false) };
+
+        // ---- cert_health ----
+        var certHealth = new ToolDef("cert_health",
+            "Audit local store client certificates and optional allowed https:// target endpoints for expiry windows, trust/pin validation, and optional revocation. Targets must be inline https:// URLs on allowed hosts (max 50; file references are not permitted).",
+            JsonNode.Parse("""
+                {"type":"object","additionalProperties":false,"properties":{
+                  "targets":{"type":"array","items":{"type":"string"},"description":"Optional https:// URLs on allowed hosts (max 50)"},
+                  "warnDays":{"type":"integer","description":"Warning threshold in days (default 30)"},
+                  "failDays":{"type":"integer","description":"Failure threshold in days (default 14)"},
+                  "checkRevocation":{"type":"boolean","description":"Run online OCSP/CRL revocation check (default false)"}}}
+                """)!,
+            a =>
+            {
+                var targets = new List<string>();
+                if (a.TryGetProperty("targets", out var tEl) && tEl.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var item in tEl.EnumerateArray())
+                    {
+                        if (item.ValueKind != JsonValueKind.String) continue;
+                        string raw = (item.GetString() ?? "").Trim();
+                        if (raw.Length == 0) continue;
+                        if (raw.StartsWith('@')) return Err("cert_health targets cannot reference host files (@file)");
+                        if (!Uri.TryCreate(raw, UriKind.Absolute, out var u) || !u.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase))
+                            return Err($"cert_health target '{raw}' must be an absolute https:// URL");
+                        if (Gate(raw) is { } refused) return Err(refused);
+                        targets.Add(raw);
+                    }
+                }
+                if (targets.Count > 50) return Err("cert_health accepts at most 50 target URLs per call");
+                int warnDays = a.TryGetProperty("warnDays", out var wd) && wd.TryGetInt32(out int wdv) && wdv >= 0 ? wdv : 30;
+                int failDays = a.TryGetProperty("failDays", out var fd) && fd.TryGetInt32(out int fdv) && fdv >= 0 ? fdv : 14;
+                bool checkRev = a.TryGetProperty("checkRevocation", out var cr) && cr.ValueKind == JsonValueKind.True;
+
+                var storeCerts = services.ListCertificates(includeLocalMachine);
+                var opts = McpTransport(new TransportOptions { IgnoreServerCertificateErrors = insecure });
+                var report = CertHealthRadar.RunAsync(
+                    storeCerts, targets, opts, predicates, cert, checkRev,
+                    warnDays, failDays, concurrency: 8, timeout: TimeSpan.FromSeconds(timeout), ct: CallCt())
+                    .GetAwaiter().GetResult();
+                return new ToolResult(CertHealthRadar.SerializeJson(report), IsError: false);
+            })
+        { Annotations = new ToolAnnotations(ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: true) };
+
+        // ---- diff_env ----
+        var diffEnv = new ToolDef("diff_env",
+            "Compare two environments (workspace collections or explicit URL paths) across Left and Right base URLs or workspace environments for status, schema, JSON field, CORS, TLS, and latency regressions. Safe methods only by default; every resolved URL is checked against host and path policies.",
+            JsonNode.Parse("""
+                {"type":"object","additionalProperties":false,"properties":{
+                  "leftUrl":{"type":"string","description":"Left environment base URL on an allowed host"},
+                  "rightUrl":{"type":"string","description":"Right environment base URL on an allowed host"},
+                  "leftEnv":{"type":"string","description":"Left workspace environment name"},
+                  "rightEnv":{"type":"string","description":"Right workspace environment name"},
+                  "paths":{"type":"array","items":{"type":"string"},"description":"Optional relative paths (e.g. ['/v1/health']) instead of workspace collections (max 50)"},
+                  "includeMutations":{"type":"boolean","description":"Include POST/PUT/PATCH/DELETE (blocked under --read-only / --safe-mode; default false)"},
+                  "origin":{"type":"string","description":"Optional Origin header for CORS drift checks"},
+                  "samples":{"type":"integer","description":"Samples per operation (1..10, default 1)"},
+                  "ignorePaths":{"type":"array","items":{"type":"string"}},
+                  "ignoreHeaders":{"type":"array","items":{"type":"string"}}}}
+                """)!,
+            a =>
+            {
+                string? leftUrl = Str(a, "leftUrl");
+                string? rightUrl = Str(a, "rightUrl");
+                string? leftEnvName = Str(a, "leftEnv");
+                string? rightEnvName = Str(a, "rightEnv");
+                bool includeMutations = a.TryGetProperty("includeMutations", out var im) && im.ValueKind == JsonValueKind.True;
+                if (includeMutations)
+                {
+                    if (services.SafeMode) return Err(SafeModePolicy.DescribeBlockedAction("diff_env includeMutations"));
+                    if (dlp.CheckAction("diff_env includeMutations") is { } roBlock) return Err(roBlock);
+                }
+                if (leftUrl is not null && Gate(leftUrl) is { } lRef) return Err(lRef);
+                if (rightUrl is not null && Gate(rightUrl) is { } rRef) return Err(rRef);
+
+                int samples = a.TryGetProperty("samples", out var sEl) && sEl.TryGetInt32(out int sv) ? sv : 1;
+                if (samples is < 1 or > 10) return Err("samples must be between 1 and 10");
+
+                var pathList = new List<string>();
+                if (a.TryGetProperty("paths", out var pEl) && pEl.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var item in pEl.EnumerateArray())
+                        if (item.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(item.GetString()))
+                            pathList.Add(item.GetString()!.Trim());
+                }
+                if (pathList.Count > 50) return Err("diff_env accepts at most 50 paths per call");
+
+                List<DriftOperation> ops;
+                if (pathList.Count > 0)
+                {
+                    if (string.IsNullOrWhiteSpace(leftUrl) || string.IsNullOrWhiteSpace(rightUrl))
+                        return Err("paths requires both leftUrl and rightUrl");
+                    ops = EnvironmentDriftRunner.FromPaths(pathList);
+                }
+                else
+                {
+                    ops = EnvironmentDriftRunner.FromWorkspace(state);
+                    if (ops.Count == 0)
+                        return Err("No saved requests in workspace and no paths provided");
+                }
+
+                Dictionary<string, string> BuildSideVars(string? envName) =>
+                    string.IsNullOrWhiteSpace(envName)
+                        ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                        : CliWorkspace.BuildVars(state, envName, Array.Empty<string>());
+
+                var transport = McpTransport(new TransportOptions { IgnoreServerCertificateErrors = insecure });
+                var leftSide = new DriftSideConfig
+                {
+                    Name = leftEnvName ?? CassetteArchive.RedactUrlOrRelative(leftUrl ?? "left"),
+                    BaseUrl = leftUrl,
+                    Variables = BuildSideVars(leftEnvName),
+                    ClientCertificate = cert,
+                    Transport = transport,
+                    TrustForHost = host => predicates.For(host)
+                };
+                var rightSide = new DriftSideConfig
+                {
+                    Name = rightEnvName ?? CassetteArchive.RedactUrlOrRelative(rightUrl ?? "right"),
+                    BaseUrl = rightUrl,
+                    Variables = BuildSideVars(rightEnvName),
+                    ClientCertificate = cert,
+                    Transport = transport,
+                    TrustForHost = host => predicates.For(host)
+                };
+
+                var ignorePaths = new List<string>();
+                if (a.TryGetProperty("ignorePaths", out var ipEl) && ipEl.ValueKind == JsonValueKind.Array)
+                    foreach (var x in ipEl.EnumerateArray())
+                        if (x.ValueKind == JsonValueKind.String && x.GetString() is { } s) ignorePaths.Add(s);
+                var ignoreHeaders = new List<string>();
+                if (a.TryGetProperty("ignoreHeaders", out var ihEl) && ihEl.ValueKind == JsonValueKind.Array)
+                    foreach (var x in ihEl.EnumerateArray())
+                        if (x.ValueKind == JsonValueKind.String && x.GetString() is { } s) ignoreHeaders.Add(s);
+
+                var runOpts = new DriftRunOptions
+                {
+                    IncludeMutations = includeMutations,
+                    SafeMode = services.SafeMode || dlp.ReadOnly,
+                    Origin = Str(a, "origin"),
+                    Samples = samples,
+                    Concurrency = 4,
+                    Timeout = TimeSpan.FromSeconds(timeout),
+                    IgnorePaths = ignorePaths,
+                    IgnoreHeaders = ignoreHeaders,
+                    AllowUrl = Gate
+                };
+                var report = EnvironmentDriftRunner.RunAsync(services.Client, ops, leftSide, rightSide, runOpts, CallCt())
+                    .GetAwaiter().GetResult();
+                return new ToolResult(EnvironmentDriftRunner.SerializeJson(report), IsError: false);
+            })
+        { Annotations = new ToolAnnotations(ReadOnlyHint: false, DestructiveHint: false, IdempotentHint: true, OpenWorldHint: true) };
+
+        // ---- graphql_introspect ----
+        var graphqlIntrospect = new ToolDef("graphql_introspect",
+            "Run standard GraphQL __schema introspection against an allowed endpoint over mTLS. Permitted under --read-only / --safe-mode.",
+            JsonNode.Parse("""
+                {"type":"object","additionalProperties":false,"required":["url"],"properties":{
+                  "url":{"type":"string","description":"Absolute http(s):// GraphQL endpoint URL on an allowed host"},
+                  "headers":{"type":"object","additionalProperties":{"type":"string"}},
+                  "sdl":{"type":"boolean","description":"Render schema as GraphQL SDL text (default false)"}}}
+                """)!,
+            a =>
+            {
+                string? url = Str(a, "url");
+                if (string.IsNullOrWhiteSpace(url)) return Err("url is required");
+                bool sdl = a.TryGetProperty("sdl", out var sdlEl) && sdlEl.ValueKind == JsonValueKind.True;
+                string body = GraphQL.BuildBody(GraphQL.IntrospectionQuery, null, "IntrospectionQuery");
+                var res = SendUrl("POST", url!, ObjPairs(a, "headers"), body, "application/json",
+                    graphQlDocument: GraphQL.IntrospectionQuery, graphQlOperationName: "IntrospectionQuery",
+                    allowSummarize: false);
+                if (res.IsError) return res;
+                try
+                {
+                    var env = JsonNode.Parse(res.Json) as JsonObject;
+                    string? respBody = env?["body"]?.GetValue<string>();
+                    if (string.IsNullOrWhiteSpace(respBody)) return res;
+                    var outObj = new JsonObject
+                    {
+                        ["url"] = MarkdownSecrets.RedactUrl(url!),
+                        ["status"] = env?["status"]?.DeepClone(),
+                        ["summary"] = GraphQL.FormatIntrospectionSummary(respBody)
+                    };
+                    if (sdl) outObj["sdl"] = GraphQL.RenderSdl(respBody);
+                    else outObj["schema"] = JsonNode.Parse(respBody);
+                    return new ToolResult(outObj.ToJsonString(), IsError: false);
+                }
+                catch (Exception ex) when (ex is FormatException or JsonException)
+                {
+                    return res;
+                }
+            })
+        { Annotations = new ToolAnnotations(ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: true) };
+
+        // ---- graphql_query ----
+        var graphqlQuery = new ToolDef("graphql_query",
+            "Execute a GraphQL query (or mutation when not in --read-only / --safe-mode) against an allowed endpoint with the pinned client certificate. Supports variables, operationName, and --summarize-above distillation.",
+            JsonNode.Parse("""
+                {"type":"object","additionalProperties":false,"required":["url","query"],"properties":{
+                  "url":{"type":"string","description":"Absolute http(s):// GraphQL endpoint URL on an allowed host"},
+                  "query":{"type":"string","description":"GraphQL query or mutation document"},
+                  "variables":{"description":"Optional JSON object of GraphQL variables (object or JSON string)"},
+                  "operationName":{"type":"string","description":"Optional explicit GraphQL operation name"},
+                  "headers":{"type":"object","additionalProperties":{"type":"string"}}}}
+                """)!,
+            a =>
+            {
+                string? url = Str(a, "url");
+                string? query = Str(a, "query");
+                if (string.IsNullOrWhiteSpace(url)) return Err("url is required");
+                if (string.IsNullOrWhiteSpace(query)) return Err("query is required");
+                string? opName = Str(a, "operationName");
+                string? varsJson = null;
+                if (a.TryGetProperty("variables", out var vEl) && vEl.ValueKind != JsonValueKind.Null)
+                {
+                    if (vEl.ValueKind == JsonValueKind.Object) varsJson = vEl.GetRawText();
+                    else if (vEl.ValueKind == JsonValueKind.String) varsJson = vEl.GetString();
+                    else return Err("variables must be a JSON object or JSON object string");
+                }
+                string body;
+                try { body = GraphQL.BuildBody(query!, varsJson, opName); }
+                catch (JsonException ex) { return Err(ex.Message); }
+                return SendUrl("POST", url!, ObjPairs(a, "headers"), body, "application/json",
+                    graphQlDocument: query, graphQlOperationName: opName);
+            })
+        { Annotations = new ToolAnnotations(ReadOnlyHint: false, DestructiveHint: true, IdempotentHint: false, OpenWorldHint: true) };
+
+        // ---- export_sdk ----
+        var exportSdk = new ToolDef("export_sdk",
+            "Generate a typed mTLS-ready client SDK (csharp, typescript, or python) from the launch-pinned --openapi / --cassette source or inline OpenAPI JSON / inline .proto text. Never reads host files on behalf of the agent.",
+            JsonNode.Parse("""
+                {"type":"object","additionalProperties":false,"required":["language","source"],"properties":{
+                  "language":{"type":"string","description":"csharp, typescript, or python"},
+                  "source":{"type":"string","description":"pinned_openapi, pinned_cassette, inline_openapi, or inline_proto"},
+                  "content":{"type":"string","description":"Inline OpenAPI JSON or .proto source text (required for inline_* sources; max 2 MiB)"}}}
+                """)!,
+            a =>
+            {
+                string? lang = Str(a, "language");
+                string? src = Str(a, "source");
+                string? content = Str(a, "content");
+                if (string.IsNullOrWhiteSpace(lang)) return Err("language is required");
+                if (string.IsNullOrWhiteSpace(src)) return Err("source is required");
+                string normLang;
+                try { normLang = SdkGenerator.NormalizeLanguage(lang!); }
+                catch (ArgumentException ex) { return Err(ex.Message); }
+
+                SdkSchema schema;
+                try
+                {
+                    switch (src!.Trim().ToLowerInvariant())
+                    {
+                        case "pinned_openapi":
+                            if (pinnedOpenApiJson is null)
+                                return Err("No OpenAPI spec was pinned at launch (pass --openapi <file> when starting certapi mcp).");
+                            schema = SdkSchemaModel.FromOpenApi(pinnedOpenApiJson);
+                            break;
+                        case "pinned_cassette":
+                            if (pinnedCassette is null)
+                                return Err("No cassette was pinned at launch (pass --cassette <file> when starting certapi mcp).");
+                            schema = SdkSchemaModel.FromCassette(pinnedCassette);
+                            break;
+                        case "inline_openapi":
+                            if (string.IsNullOrWhiteSpace(content)) return Err("content is required for inline_openapi");
+                            if (content!.Length > 2 * 1024 * 1024) return Err("inline content exceeds 2 MiB limit");
+                            schema = SdkSchemaModel.FromOpenApi(content);
+                            break;
+                        case "inline_proto":
+                            if (string.IsNullOrWhiteSpace(content)) return Err("content is required for inline_proto");
+                            if (content!.Length > 2 * 1024 * 1024) return Err("inline content exceeds 2 MiB limit");
+                            // Strictly in-memory CompileSource (Well-Known Types only, ZERO host disk reads!)
+                            schema = ProtoSdkAdapter.FromProtoSource(content, "inline.proto");
+                            break;
+                        default:
+                            return Err("source must be pinned_openapi, pinned_cassette, inline_openapi, or inline_proto");
+                    }
+                }
+                catch (Exception ex) when (ex is FormatException or JsonException or GrpcDescriptorSetException)
+                {
+                    return Err(ex.Message);
+                }
+
+                string code = SdkGenerator.Generate(normLang, schema);
+                var payload = new JsonObject
+                {
+                    ["language"] = normLang,
+                    ["types"] = schema.Types.Count,
+                    ["operations"] = schema.Operations.Count,
+                    ["code"] = code
+                };
+                return new ToolResult(payload.ToJsonString(), IsError: false);
+            })
+        { Annotations = new ToolAnnotations(ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: false) };
+
+        // ---- cassette_inspect ----
+        var cassetteInspect = new ToolDef("cassette_inspect",
+            "Inspect the launch-pinned .certsnap cassette (--cassette <file>) with secrets redacted. Agents cannot pass arbitrary host file paths.",
+            JsonNode.Parse("""
+                {"type":"object","additionalProperties":false,"properties":{
+                  "entry":{"type":"integer","description":"Optional zero-based entry index to inspect in detail"}}}
+                """)!,
+            a =>
+            {
+                if (pinnedCassette is null)
+                    return Err("No cassette was pinned at launch (pass --cassette <file> when starting certapi mcp).");
+                if (a.TryGetProperty("entry", out var eEl) && eEl.ValueKind != JsonValueKind.Null)
+                {
+                    if (!eEl.TryGetInt32(out int idx) || idx < 0 || idx >= pinnedCassette.Entries.Count)
+                        return Err($"entry index out of range (cassette has {pinnedCassette.Entries.Count} entry(ies))");
+                    var single = new CassetteDocument
+                    {
+                        SchemaVersion = pinnedCassette.SchemaVersion,
+                        CreatedUtc = pinnedCassette.CreatedUtc,
+                        SecretsIncluded = false,
+                        Entries = [pinnedCassette.Entries[idx]]
+                    };
+                    return new ToolResult(CassetteArchive.SerializeJson(single), IsError: false);
+                }
+                return new ToolResult(CassetteArchive.SerializeJson(pinnedCassette), IsError: false);
+            })
+        { Annotations = new ToolAnnotations(ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: false) };
+
+        // ---- query_response ----
+        var queryResponse = new ToolDef("query_response",
+            "Query a paginated slice of a previously summarized large JSON response handle returned when --summarize-above is active.",
+            JsonNode.Parse("""
+                {"type":"object","additionalProperties":false,"required":["handle"],"properties":{
+                  "handle":{"type":"string","description":"Handle returned in a summarized response (e.g. resp_1)"},
+                  "select":{"type":"string","description":"Optional dot/bracket path into the JSON payload (e.g. 'items' or 'data.users[0]')"},
+                  "offset":{"type":"integer","description":"Zero-based slice offset (default 0)"},
+                  "limit":{"type":"integer","description":"Maximum items/keys to return (1..100, default 20)"}}}
+                """)!,
+            a =>
+            {
+                string? handle = Str(a, "handle");
+                if (string.IsNullOrWhiteSpace(handle)) return Err("handle is required");
+                string? select = Str(a, "select");
+                int offset = a.TryGetProperty("offset", out var offEl) && offEl.TryGetInt32(out int ov) ? ov : 0;
+                int limit = a.TryGetProperty("limit", out var limEl) && limEl.TryGetInt32(out int lv) ? lv : 20;
+                var (found, json) = responseCache.Query(handle!, select, offset, limit);
+                return found ? new ToolResult(json, IsError: false) : Err(json);
+            })
+        { Annotations = new ToolAnnotations(ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: false) };
+
         var tools = new[]
         {
             sendRequest, runSaved, runChain, listSaved, listEnvironments, listCerts,
             grpcList, grpcCall, wsExchange, sseRead, corsCheck, selfTest,
-            doctorTool, inspectCert, inspectToken, diffKnownGood
+            doctorTool, inspectCert, inspectToken, diffKnownGood,
+            inspectAuth, certHealth, diffEnv, graphqlIntrospect, graphqlQuery,
+            exportSdk, cassetteInspect, queryResponse
         };
         return (tools, BuildResources(state));
     }

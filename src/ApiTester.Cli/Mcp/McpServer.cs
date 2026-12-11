@@ -152,6 +152,7 @@ public sealed class McpServer
     private readonly IReadOnlyList<ResourceDef> _resourceOrder;
     private readonly McpNotifier? _notifier;
     private readonly string _version;
+    private readonly Func<string, string>? _outputTransform;
 
     /// <summary>How long a shut-down server waits for the call in flight to stop after it was
     /// cancelled, before giving up on it.</summary>
@@ -161,7 +162,8 @@ public sealed class McpServer
     internal TimeSpan DrainGrace { get; init; } = TimeSpan.FromSeconds(2);
 
     public McpServer(IReadOnlyList<ToolDef> tools, string version,
-                     IReadOnlyList<ResourceDef>? resources = null, McpNotifier? notifier = null)
+                     IReadOnlyList<ResourceDef>? resources = null, McpNotifier? notifier = null,
+                     Func<string, string>? outputTransform = null)
     {
         _order = tools;
         _tools = tools.ToDictionary(t => t.Name, StringComparer.Ordinal);
@@ -169,6 +171,7 @@ public sealed class McpServer
         _resources = _resourceOrder.ToDictionary(r => r.Uri, StringComparer.Ordinal);
         _notifier = notifier;
         _version = version;
+        _outputTransform = outputTransform;
     }
 
     // ------------------------------------------------------------------ the loop
@@ -590,14 +593,15 @@ public sealed class McpServer
             catch (Exception ex) { tr = new ToolResult(CliJson.Error(ex.Message), IsError: true); }
         }
 
+        string outJson = _outputTransform is not null ? _outputTransform(tr.Json) : tr.Json;
         var result = new JsonObject
         {
-            ["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = tr.Json }),
+            ["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = outJson }),
             ["isError"] = tr.IsError
         };
         // Every tool here returns a JSON object as its text, so the structured form is the same
         // bytes parsed — a host on an older revision simply ignores the extra field.
-        if (ParseObject(tr.Json) is { } structured) result["structuredContent"] = structured;
+        if (ParseObject(outJson) is { } structured) result["structuredContent"] = structured;
         return Result(id, modern ? Modern(result) : result);
     }
 
@@ -641,13 +645,14 @@ public sealed class McpServer
         try { text = resource.Read(); }
         catch (Exception ex) { return Error(id, InternalError, ex.Message); }
 
+        string outText = _outputTransform is not null ? _outputTransform(text) : text;
         var result = new JsonObject
         {
             ["contents"] = new JsonArray(new JsonObject
             {
                 ["uri"] = resource.Uri,
                 ["mimeType"] = resource.MimeType,
-                ["text"] = text
+                ["text"] = outText
             })
         };
         // Captures change what a resource says, so a read is stale at once.

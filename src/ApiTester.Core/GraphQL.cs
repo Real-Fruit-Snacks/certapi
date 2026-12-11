@@ -272,4 +272,232 @@ public static class GraphQL
         while (i < s.Length && IsNameContinue(s[i])) i++;
         return s[start..i];
     }
+
+    /// <summary>Standard GraphQL <c>__schema</c> introspection query.</summary>
+    public const string IntrospectionQuery = """
+        query IntrospectionQuery {
+          __schema {
+            queryType { name }
+            mutationType { name }
+            subscriptionType { name }
+            types {
+              kind
+              name
+              description
+              fields(includeDeprecated: true) {
+                name
+                description
+                args {
+                  name
+                  type { ...TypeRef }
+                  defaultValue
+                }
+                type { ...TypeRef }
+              }
+              inputFields {
+                name
+                type { ...TypeRef }
+                defaultValue
+              }
+              interfaces { name }
+              enumValues(includeDeprecated: true) { name }
+              possibleTypes { name }
+            }
+          }
+        }
+        fragment TypeRef on __Type {
+          kind
+          name
+          ofType {
+            kind
+            name
+            ofType {
+              kind
+              name
+              ofType {
+                kind
+                name
+                ofType {
+                  kind
+                  name
+                }
+              }
+            }
+          }
+        }
+        """;
+
+    /// <summary>Renders a GraphQL <c>__schema</c> introspection JSON response as clean GraphQL SDL.</summary>
+    public static string RenderSdl(string introspectionJson)
+    {
+        using var doc = JsonDocument.Parse(introspectionJson);
+        var schema = LocateSchema(doc.RootElement)
+            ?? throw new FormatException("Response does not contain a GraphQL data.__schema object.");
+
+        var sb = new StringBuilder();
+        string? queryName = ReadNestedString(schema, "queryType", "name");
+        string? mutationName = ReadNestedString(schema, "mutationType", "name");
+        string? subName = ReadNestedString(schema, "subscriptionType", "name");
+
+        if (queryName is not null || mutationName is not null || subName is not null)
+        {
+            sb.AppendLine("schema {");
+            if (queryName is not null) sb.AppendLine($"  query: {queryName}");
+            if (mutationName is not null) sb.AppendLine($"  mutation: {mutationName}");
+            if (subName is not null) sb.AppendLine($"  subscription: {subName}");
+            sb.AppendLine("}");
+            sb.AppendLine();
+        }
+
+        if (schema.TryGetProperty("types", out var types) && types.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var t in types.EnumerateArray())
+            {
+                if (t.ValueKind != JsonValueKind.Object) continue;
+                string? name = ReadString(t, "name");
+                string? kind = ReadString(t, "kind");
+                if (string.IsNullOrEmpty(name) || name.StartsWith("__", StringComparison.Ordinal))
+                    continue;
+                if (kind == "SCALAR" && name is "String" or "Int" or "Float" or "Boolean" or "ID")
+                    continue;
+
+                switch (kind)
+                {
+                    case "SCALAR":
+                        sb.AppendLine($"scalar {name}");
+                        sb.AppendLine();
+                        break;
+                    case "ENUM":
+                        sb.AppendLine($"enum {name} {{");
+                        if (t.TryGetProperty("enumValues", out var evs) && evs.ValueKind == JsonValueKind.Array)
+                            foreach (var ev in evs.EnumerateArray())
+                                if (ReadString(ev, "name") is { } en) sb.AppendLine($"  {en}");
+                        sb.AppendLine("}");
+                        sb.AppendLine();
+                        break;
+                    case "UNION":
+                        var members = new List<string>();
+                        if (t.TryGetProperty("possibleTypes", out var pts) && pts.ValueKind == JsonValueKind.Array)
+                            foreach (var pt in pts.EnumerateArray())
+                                if (ReadString(pt, "name") is { } pn) members.Add(pn);
+                        sb.AppendLine($"union {name} = {(members.Count > 0 ? string.Join(" | ", members) : "String")}");
+                        sb.AppendLine();
+                        break;
+                    case "INPUT_OBJECT":
+                        sb.AppendLine($"input {name} {{");
+                        if (t.TryGetProperty("inputFields", out var inFields) && inFields.ValueKind == JsonValueKind.Array)
+                            foreach (var f in inFields.EnumerateArray())
+                            {
+                                string? fn = ReadString(f, "name");
+                                if (fn is null) continue;
+                                string ft = f.TryGetProperty("type", out var fte) ? FormatTypeRef(fte) : "String";
+                                sb.AppendLine($"  {fn}: {ft}");
+                            }
+                        sb.AppendLine("}");
+                        sb.AppendLine();
+                        break;
+                    case "OBJECT":
+                    case "INTERFACE":
+                        string kw = kind == "INTERFACE" ? "interface" : "type";
+                        var ifaces = new List<string>();
+                        if (kind == "OBJECT" && t.TryGetProperty("interfaces", out var ifs) && ifs.ValueKind == JsonValueKind.Array)
+                            foreach (var i in ifs.EnumerateArray())
+                                if (ReadString(i, "name") is { } iname) ifaces.Add(iname);
+                        string impl = ifaces.Count > 0 ? " implements " + string.Join(" & ", ifaces) : "";
+                        sb.AppendLine($"{kw} {name}{impl} {{");
+                        if (t.TryGetProperty("fields", out var fields) && fields.ValueKind == JsonValueKind.Array)
+                        {
+                            foreach (var f in fields.EnumerateArray())
+                            {
+                                string? fn = ReadString(f, "name");
+                                if (fn is null) continue;
+                                var argParts = new List<string>();
+                                if (f.TryGetProperty("args", out var argsEl) && argsEl.ValueKind == JsonValueKind.Array)
+                                {
+                                    foreach (var arg in argsEl.EnumerateArray())
+                                    {
+                                        string? an = ReadString(arg, "name");
+                                        if (an is null) continue;
+                                        string at = arg.TryGetProperty("type", out var ate) ? FormatTypeRef(ate) : "String";
+                                        argParts.Add($"{an}: {at}");
+                                    }
+                                }
+                                string argStr = argParts.Count > 0 ? $"({string.Join(", ", argParts)})" : "";
+                                string ft = f.TryGetProperty("type", out var fte) ? FormatTypeRef(fte) : "String";
+                                sb.AppendLine($"  {fn}{argStr}: {ft}");
+                            }
+                        }
+                        sb.AppendLine("}");
+                        sb.AppendLine();
+                        break;
+                }
+            }
+        }
+        return sb.ToString().TrimEnd();
+    }
+
+    /// <summary>Summarizes a GraphQL <c>__schema</c> introspection JSON response as plain text.</summary>
+    public static string FormatIntrospectionSummary(string introspectionJson)
+    {
+        using var doc = JsonDocument.Parse(introspectionJson);
+        var schema = LocateSchema(doc.RootElement)
+            ?? throw new FormatException("Response does not contain a GraphQL data.__schema object.");
+
+        string? q = ReadNestedString(schema, "queryType", "name");
+        string? m = ReadNestedString(schema, "mutationType", "name");
+        string? s = ReadNestedString(schema, "subscriptionType", "name");
+        var userTypes = new List<(string Kind, string Name, int FieldCount)>();
+        if (schema.TryGetProperty("types", out var types) && types.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var t in types.EnumerateArray())
+            {
+                string? name = ReadString(t, "name");
+                string? kind = ReadString(t, "kind");
+                if (string.IsNullOrEmpty(name) || name.StartsWith("__", StringComparison.Ordinal)) continue;
+                if (kind == "SCALAR" && name is "String" or "Int" or "Float" or "Boolean" or "ID") continue;
+                int count = 0;
+                if (t.TryGetProperty("fields", out var f) && f.ValueKind == JsonValueKind.Array) count = f.GetArrayLength();
+                else if (t.TryGetProperty("inputFields", out var inf) && inf.ValueKind == JsonValueKind.Array) count = inf.GetArrayLength();
+                else if (t.TryGetProperty("enumValues", out var ev) && ev.ValueKind == JsonValueKind.Array) count = ev.GetArrayLength();
+                userTypes.Add((kind ?? "TYPE", name, count));
+            }
+        }
+
+        var sb = new StringBuilder();
+        sb.AppendLine($"[ok] GraphQL schema: query={q ?? "(none)"}, mutation={m ?? "(none)"}, subscription={s ?? "(none)"}, types={userTypes.Count}");
+        foreach (var (kind, name, count) in userTypes.OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase))
+            sb.AppendLine($"  {kind,-13} {name} ({count})");
+        return sb.ToString().TrimEnd();
+    }
+
+    private static JsonElement? LocateSchema(JsonElement root)
+    {
+        if (root.ValueKind != JsonValueKind.Object) return null;
+        if (root.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Object &&
+            data.TryGetProperty("__schema", out var sch) && sch.ValueKind == JsonValueKind.Object)
+            return sch;
+        if (root.TryGetProperty("__schema", out var direct) && direct.ValueKind == JsonValueKind.Object)
+            return direct;
+        return null;
+    }
+
+    private static string FormatTypeRef(JsonElement t, int depth = 0)
+    {
+        if (depth > 10 || t.ValueKind != JsonValueKind.Object) return "Any";
+        string? kind = ReadString(t, "kind");
+        string? name = ReadString(t, "name");
+        if (kind == "NON_NULL" && t.TryGetProperty("ofType", out var inner))
+            return FormatTypeRef(inner, depth + 1) + "!";
+        if (kind == "LIST" && t.TryGetProperty("ofType", out var item))
+            return "[" + FormatTypeRef(item, depth + 1) + "]";
+        return name ?? "Any";
+    }
+
+    private static string? ReadString(JsonElement el, string prop) =>
+        el.ValueKind == JsonValueKind.Object && el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.String
+            ? v.GetString() : null;
+
+    private static string? ReadNestedString(JsonElement el, string prop, string child) =>
+        el.ValueKind == JsonValueKind.Object && el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.Object
+            ? ReadString(v, child) : null;
 }
