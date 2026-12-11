@@ -115,6 +115,12 @@ public sealed class DriftSideConfig
     public TransportOptions Transport { get; init; } = new();
     public Func<string, Func<X509Certificate2?, bool>?>? TrustForHost { get; init; }
     public IReadOnlyList<KeyValuePair<string, string>> ExtraHeaders { get; init; } = Array.Empty<KeyValuePair<string, string>>();
+    /// <summary>Optional per-side transform applied to each <see cref="DriftOperation"/> before resolving
+    /// its URL, headers, and auth for this side (for example, cross-origin secret stripping on one side only).</summary>
+    public Func<DriftOperation, DriftOperation>? PrepareOperation { get; init; }
+    /// <summary>Optional per-side override for <c>{{env:NAME}}</c> lookup; when set, supersedes
+    /// <see cref="DriftRunOptions.EnvironmentLookup"/> for this side.</summary>
+    public Func<string, string?>? EnvironmentLookup { get; init; }
 }
 
 public sealed class DriftRunOptions
@@ -416,8 +422,13 @@ public static class EnvironmentDriftRunner
         int samples,
         CancellationToken ct)
     {
-        string leftUrl = ResolveOperationUrl(op, left, options.EnvironmentLookup);
-        string rightUrl = ResolveOperationUrl(op, right, options.EnvironmentLookup);
+        var leftOp = left.PrepareOperation is { } prepLeft ? prepLeft(op) : op;
+        var rightOp = right.PrepareOperation is { } prepRight ? prepRight(op) : op;
+        var leftEnvLookup = left.EnvironmentLookup ?? options.EnvironmentLookup;
+        var rightEnvLookup = right.EnvironmentLookup ?? options.EnvironmentLookup;
+
+        string leftUrl = ResolveOperationUrl(leftOp, left, leftEnvLookup);
+        string rightUrl = ResolveOperationUrl(rightOp, right, rightEnvLookup);
         string safeLeftUrl = HarWriter.RecordedUrl(leftUrl, includeSecrets: false);
         string safeRightUrl = HarWriter.RecordedUrl(rightUrl, includeSecrets: false);
         string safeOpName = CassetteArchive.RedactUrlOrRelative(op.Name);
@@ -450,11 +461,11 @@ public static class EnvironmentDriftRunner
         }
 
         ApiRequest leftReq;
-        try { leftReq = BuildRequest(op, leftUrl, left, options); }
+        try { leftReq = BuildRequest(leftOp, leftUrl, left, options); }
         catch (InvalidOperationException ex) { return TransportFailureResult(op, safeLeftUrl, safeRightUrl, ex.Message, null); }
 
         ApiRequest rightReq;
-        try { rightReq = BuildRequest(op, rightUrl, right, options); }
+        try { rightReq = BuildRequest(rightOp, rightUrl, right, options); }
         catch (InvalidOperationException ex) { return TransportFailureResult(op, safeLeftUrl, safeRightUrl, null, ex.Message); }
 
         var leftHist = new HdrHistogram();
@@ -987,7 +998,8 @@ public static class EnvironmentDriftRunner
 
     private static ApiRequest BuildRequest(DriftOperation op, string resolvedUrl, DriftSideConfig side, DriftRunOptions options)
     {
-        string Resolve(string s) => VariableResolver.Resolve(s, side.Variables, options.EnvironmentLookup).Result;
+        var envLookup = side.EnvironmentLookup ?? options.EnvironmentLookup;
+        string Resolve(string s) => VariableResolver.Resolve(s, side.Variables, envLookup).Result;
 
         var headers = new List<KeyValuePair<string, string>>();
         foreach (var h in op.Headers)

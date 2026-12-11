@@ -1098,7 +1098,7 @@ public sealed class LocalUiServer : IAsyncDisposable
                 ChainCount = state.Chains.Count,
                 SafeMode = _options.SafeMode,
                 EnvironmentNames = state.Environments.Select(e => e.Name).Where(n => !string.IsNullOrWhiteSpace(n)).ToList(),
-                CollectionNames = state.Collections.Select(c => c.Name).Where(n => !string.IsNullOrWhiteSpace(n)).ToList(),
+                CollectionNames = state.Collections.Select(c => RedactDisplayText(c.Name)).Where(n => !string.IsNullOrWhiteSpace(n)).ToList(),
                 History = merged
             };
         }
@@ -1653,7 +1653,7 @@ public sealed class LocalUiServer : IAsyncDisposable
                         {
                             Number = i + 1,
                             RequestId = step.RequestId,
-                            Name = node is null ? "(missing request)" : CassetteArchive.RedactUrlOrRelative(node.Name),
+                            Name = node is null ? "(missing request)" : RedactDisplayText(node.Name),
                             Method = node?.Request?.Method ?? "",
                             Url = MarkdownSecrets.RedactUrl(rawUrl),
                             StopOnFailure = step.StopOnFailure,
@@ -1711,7 +1711,7 @@ public sealed class LocalUiServer : IAsyncDisposable
                     string m = st.Node.Request?.Method ?? "GET";
                     if (SafeModePolicy.DescribeHttpBlock(m) is { } block)
                     {
-                        await WriteJsonErrorAsync(stream, 403, $"{st.Label}: {block}", ct).ConfigureAwait(false);
+                        await WriteJsonErrorAsync(stream, 403, $"{RedactDisplayText(st.Label)}: {block}", ct).ConfigureAwait(false);
                         return;
                     }
                 }
@@ -1776,7 +1776,7 @@ public sealed class LocalUiServer : IAsyncDisposable
             var reportRows = new List<RunReportRow>(result.Steps.Count);
             foreach (var o in result.Steps)
             {
-                string redactedLabel = CassetteArchive.RedactUrlOrRelative(o.Label);
+                string redactedLabel = RedactDisplayText(o.Label);
                 string redactedUrl = MarkdownSecrets.RedactUrl(o.Url);
                 string? redactedErr = o.Response.Error is null ? null : HtmlReportBuilder.RedactFreeText(o.Response.Error.Message);
                 string? preview = null;
@@ -1825,7 +1825,8 @@ public sealed class LocalUiServer : IAsyncDisposable
                     o.Assertions ?? Array.Empty<AssertionResult>(), redactedErr, o.Captures));
             }
 
-            var runReport = new RunReport(chain.Name, reportRows, result.SkippedLabels, sw.Elapsed);
+            var redactedSkipped = result.SkippedLabels.Select(RedactDisplayText).ToList();
+            var runReport = new RunReport(chain.Name, reportRows, redactedSkipped, sw.Elapsed);
             string reportId = CacheReport("chain", "certapi-chain-report.html", () => HtmlReportBuilder.RenderRun(runReport));
 
             var resp = new UiChainRunResponse
@@ -1836,7 +1837,7 @@ public sealed class LocalUiServer : IAsyncDisposable
                 ElapsedMs = sw.ElapsedMilliseconds,
                 ReportId = reportId,
                 Steps = stepOutputs,
-                Skipped = result.SkippedLabels.ToList()
+                Skipped = redactedSkipped
             };
             byte[] payload = JsonSerializer.SerializeToUtf8Bytes(resp, UiJsonContext.Default.UiChainRunResponse);
             await WriteJsonAsync(stream, 200, payload, null, ct).ConfigureAwait(false);
@@ -2179,6 +2180,8 @@ public sealed class LocalUiServer : IAsyncDisposable
             Dictionary<string, string> rightVars = new(StringComparer.OrdinalIgnoreCase);
             bool anyLeftCrossOrigin = false;
             bool anyRightCrossOrigin = false;
+            var leftCrossOps = new HashSet<DriftOperation>(ReferenceEqualityComparer.Instance);
+            var rightCrossOps = new HashSet<DriftOperation>(ReferenceEqualityComparer.Instance);
 
             List<DriftOperation> ops;
             if (pathList.Count > 0)
@@ -2225,7 +2228,7 @@ public sealed class LocalUiServer : IAsyncDisposable
                     ? BuildEnvironmentVariables(state, rightEnvName, stripSecrets: false)
                     : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
-                ops = new List<DriftOperation>(rawOps.Count);
+                ops = rawOps;
                 foreach (var op in rawOps)
                 {
                     string? baseOrig = ResolveDriftBaselineUrl(op, baselineVars);
@@ -2233,9 +2236,16 @@ public sealed class LocalUiServer : IAsyncDisposable
                     string? rightOrig = (rightEnvName is not null ? ResolveDriftBaselineUrl(op, fullRightVars) : null) ?? baseOrig;
                     bool leftCross = leftUrl is not null && (leftOrig is null || RequestGuards.OriginChanged(leftOrig, leftUrl) is not null);
                     bool rightCross = rightUrl is not null && (rightOrig is null || RequestGuards.OriginChanged(rightOrig, rightUrl) is not null);
-                    if (leftCross) anyLeftCrossOrigin = true;
-                    if (rightCross) anyRightCrossOrigin = true;
-                    ops.Add((leftCross || rightCross) ? StripCrossOriginSecrets(op) : op);
+                    if (leftCross)
+                    {
+                        anyLeftCrossOrigin = true;
+                        leftCrossOps.Add(op);
+                    }
+                    if (rightCross)
+                    {
+                        anyRightCrossOrigin = true;
+                        rightCrossOps.Add(op);
+                    }
                 }
 
                 if (leftEnvName is not null)
@@ -2263,7 +2273,9 @@ public sealed class LocalUiServer : IAsyncDisposable
                 Variables = leftVars,
                 ClientCertificate = cert,
                 Transport = transport,
-                TrustForHost = predicates is null ? null : host => predicates.For(host)
+                TrustForHost = predicates is null ? null : host => predicates.For(host),
+                PrepareOperation = leftCrossOps.Count > 0 ? (o => leftCrossOps.Contains(o) ? StripCrossOriginSecrets(o) : o) : null,
+                EnvironmentLookup = (pathList.Count > 0 || anyLeftCrossOrigin) ? (_ => null) : null
             };
             var rightSide = new DriftSideConfig
             {
@@ -2272,10 +2284,11 @@ public sealed class LocalUiServer : IAsyncDisposable
                 Variables = rightVars,
                 ClientCertificate = cert,
                 Transport = transport,
-                TrustForHost = predicates is null ? null : host => predicates.For(host)
+                TrustForHost = predicates is null ? null : host => predicates.For(host),
+                PrepareOperation = rightCrossOps.Count > 0 ? (o => rightCrossOps.Contains(o) ? StripCrossOriginSecrets(o) : o) : null,
+                EnvironmentLookup = (pathList.Count > 0 || anyRightCrossOrigin) ? (_ => null) : null
             };
 
-            bool blockHostEnvLookup = pathList.Count > 0 || anyLeftCrossOrigin || anyRightCrossOrigin;
             var runOpts = new DriftRunOptions
             {
                 IncludeMutations = input.IncludeMutations,
@@ -2284,7 +2297,7 @@ public sealed class LocalUiServer : IAsyncDisposable
                 Samples = samples,
                 Concurrency = concurrency,
                 Timeout = TimeSpan.FromSeconds(15),
-                EnvironmentLookup = blockHostEnvLookup ? (_ => null) : null,
+                EnvironmentLookup = pathList.Count > 0 ? (_ => null) : null,
                 IgnorePaths = (input.IgnorePaths ?? new List<string>()).Where(s => !string.IsNullOrWhiteSpace(s)).Take(32).ToList(),
                 IgnoreHeaders = (input.IgnoreHeaders ?? new List<string>()).Where(s => !string.IsNullOrWhiteSpace(s)).Take(32).ToList()
             };
@@ -2309,7 +2322,7 @@ public sealed class LocalUiServer : IAsyncDisposable
                 ReportId = reportId,
                 Operations = report.Operations.Select(o => new UiDiffOperationItem
                 {
-                    Name = o.Name,
+                    Name = RedactDisplayText(o.Name),
                     Method = o.Method,
                     LeftUrl = o.LeftUrl,
                     RightUrl = o.RightUrl,
@@ -2424,6 +2437,9 @@ public sealed class LocalUiServer : IAsyncDisposable
         }
         return map;
     }
+
+    private static string RedactDisplayText(string text) =>
+        string.IsNullOrWhiteSpace(text) ? text : HtmlReportBuilder.RedactFreeText(CassetteArchive.RedactUrlOrRelative(text));
 
     private static string? ResolveDriftBaselineUrl(DriftOperation op, IReadOnlyDictionary<string, string> vars)
     {
