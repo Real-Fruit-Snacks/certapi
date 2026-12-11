@@ -525,10 +525,37 @@ public class MoonshotPhaseTwentyOneTests
             routes = new object[]
             {
                 new { match = new { method = "GET", path = "/v1/stream" }, respond = new { status = 302, headers = new Dictionary<string, string> { ["Location"] = "/admin/secret-stream" }, body = "" } },
+                new { match = new { method = "GET", path = "/v1/dot-redir" }, respond = new { status = 302, headers = new Dictionary<string, string> { ["Location"] = "/v1/a/../events" }, body = "" } },
+                new { match = new { method = "GET", path = "/v1/events" }, respond = new { status = 200, headers = new Dictionary<string, string> { ["Content-Type"] = "text/event-stream" }, body = "data: ALLOWED_EVENT\n\n" } },
                 new { match = new { method = "GET", path = "/admin/secret-stream" }, respond = new { status = 200, headers = new Dictionary<string, string> { ["Content-Type"] = "text/event-stream" }, body = "data: ADMIN_ROUTE_LEAK\n\n" } }
             }
         }));
         await using var srv = MockServer.Start(0, MockTlsMode.Http, scenario: scenario);
+        // Also test scheme-relative same-origin redirect `Location: //127.0.0.1:<port>/v1/events`
+        using var schemeRelListener = new TcpListener(IPAddress.Loopback, 0);
+        schemeRelListener.Start();
+        int srPort = ((IPEndPoint)schemeRelListener.LocalEndpoint).Port;
+        using var srCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var srTask = Task.Run(async () =>
+        {
+            for (int i = 0; i < 2 && !srCts.IsCancellationRequested; i++)
+            {
+                TcpClient c;
+                try { c = await schemeRelListener.AcceptTcpClientAsync(srCts.Token); } catch { break; }
+                using (c)
+                using (var s = c.GetStream())
+                {
+                    byte[] buf = new byte[2048];
+                    int n = await s.ReadAsync(buf, srCts.Token);
+                    string reqHead = Encoding.ASCII.GetString(buf, 0, n);
+                    string resp = reqHead.StartsWith("GET /v1/start ", StringComparison.Ordinal)
+                        ? $"HTTP/1.1 302 Found\r\nLocation: //127.0.0.1:{srPort}/v1/events\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        : "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 21\r\nConnection: close\r\n\r\ndata: SCHEME_REL_OK\n\n";
+                    await s.WriteAsync(Encoding.ASCII.GetBytes(resp), srCts.Token);
+                }
+            }
+        });
+
         string dir = NewTempDir();
         try
         {
@@ -545,17 +572,47 @@ public class MoonshotPhaseTwentyOneTests
             var server = new McpServer(tools, "3.0.0", resources, null,
                 outputTransform: dlp.HasRedaction ? dlp.RedactOutput : null);
 
+            // 1. Redirect to denied /admin/secret-stream blocked
             string req = JsonSerializer.Serialize(new
             {
                 jsonrpc = "2.0", id = 1, method = "tools/call",
                 @params = new { name = "sse_read", arguments = new { url = srv.BaseUrl + "v1/stream", maxEvents = 1, seconds = 2 } }
             });
             string raw = server.HandleLine(req)!;
-            using var doc = JsonDocument.Parse(raw);
-            Assert.True(doc.RootElement.GetProperty("result").GetProperty("isError").GetBoolean());
+            using (var doc = JsonDocument.Parse(raw))
+                Assert.True(doc.RootElement.GetProperty("result").GetProperty("isError").GetBoolean());
             Assert.DoesNotContain("ADMIN_ROUTE_LEAK", raw);
+
+            // 2. Dot-segment redirect Location: /v1/a/../events blocked by rawTarget check BEFORE normalization
+            string dotReq = JsonSerializer.Serialize(new
+            {
+                jsonrpc = "2.0", id = 2, method = "tools/call",
+                @params = new { name = "sse_read", arguments = new { url = srv.BaseUrl + "v1/dot-redir", maxEvents = 1, seconds = 2 } }
+            });
+            string dotRaw = server.HandleLine(dotReq)!;
+            using (var doc = JsonDocument.Parse(dotRaw))
+                Assert.True(doc.RootElement.GetProperty("result").GetProperty("isError").GetBoolean());
+            Assert.Contains("dot-segment", dotRaw);
+            Assert.DoesNotContain("ALLOWED_EVENT", dotRaw);
+
+            // 3. Valid same-origin scheme-relative redirect Location: //127.0.0.1:<port>/v1/events succeeds
+            string srReq = JsonSerializer.Serialize(new
+            {
+                jsonrpc = "2.0", id = 3, method = "tools/call",
+                @params = new { name = "sse_read", arguments = new { url = $"http://127.0.0.1:{srPort}/v1/start", maxEvents = 1, seconds = 2 } }
+            });
+            string srRaw = server.HandleLine(srReq)!;
+            using (var doc = JsonDocument.Parse(srRaw))
+                Assert.False(doc.RootElement.GetProperty("result").GetProperty("isError").GetBoolean(), srRaw);
+            Assert.Contains("SCHEME_REL_OK", srRaw);
         }
-        finally { try { Directory.Delete(dir, true); } catch { } }
+        finally
+        {
+            srCts.Cancel();
+            schemeRelListener.Stop();
+            try { await srTask; } catch { }
+            try { Directory.Delete(dir, true); } catch { }
+        }
     }
 
     [Fact]
@@ -604,9 +661,11 @@ public class MoonshotPhaseTwentyOneTests
                 services: CreateServices(dir), stderr: new StringWriter(), overrides: new TransportOverrides(),
                 protoset: null, notifier: notifier, dlpPolicy: dlp);
 
-            // Include a resource with PII in description to verify resources/list redaction too
+            // Include a resource with PII in description AND a throwing resource whose exception contains PII
             var resList = resources.ToList();
             resList.Add(new ResourceDef("certapi://test/pii", "Owner alice@corp.internal", "Token CORP-998877 for 123-45-6789", "text/plain", () => "ok"));
+            resList.Add(new ResourceDef("certapi://test/fail", "Failing", "Fails with PII", "text/plain",
+                () => throw new InvalidOperationException("Failed reading CORP-998877 for 123-45-6789")));
             var server = new McpServer(tools, "3.0.0", resList, notifier, outputTransform: dlp.RedactOutput);
 
             string rpcInput = string.Join("\n", new[]
@@ -614,7 +673,8 @@ public class MoonshotPhaseTwentyOneTests
                 """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}""",
                 """{"jsonrpc":"2.0","id":2,"method":"logging/setLevel","params":{"level":"info"}}""",
                 """{"jsonrpc":"2.0","id":3,"method":"resources/list","params":{}}""",
-                """{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"run_saved","arguments":{"path":"Col/Me"}}}"""
+                """{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"run_saved","arguments":{"path":"Col/Me"}}}""",
+                """{"jsonrpc":"2.0","id":5,"method":"resources/read","params":{"uri":"certapi://test/fail"}}"""
             }) + "\n";
 
             var stdout = new StringWriter();
@@ -636,7 +696,7 @@ public class MoonshotPhaseTwentyOneTests
     {
         var dlp = McpDlpPolicy.Create(new McpDlpOptions
         {
-            AllowPaths = ["/**/a/**/a/**/a/**/a/**/z"],
+            AllowPaths = ["/**"],
             RedactPii = true,
             RedactRegexPatterns = ["CORP-[0-9]{6}"]
         });
@@ -644,8 +704,14 @@ public class MoonshotPhaseTwentyOneTests
         string payload = """
             {
               "authorization": "{{Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.sig 123-45-6789 a@b.com CORP-123456",
+              "jwt_wrapped": "{{eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c}}",
+              "token": "{{eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c}}",
+              "secret": "{{123-45-6789}}",
+              "password": "{{CORP-998877}}",
               "api_key": "{{valid_var}}",
-              "api_keys": ["RAW_SECRET_1", {"token": "NESTED_TOK_9", "email": "nested@corp.internal"}],
+              "otp": ["987654", {"code": "NESTED_OTP_3"}],
+              "api_keys": ["RAW_SECRET_1", ["RAW_2D_SECRET_1"], {"token": "NESTED_TOK_9", "email": "nested@corp.internal"}],
+              "client_secret": {"id": "k1", "value": "RAW_NESTED_OBJ_SECRET"},
               "alice@corp.internal": {"role": "admin"},
               "CORP-998877": "active"
             }
@@ -656,40 +722,61 @@ public class MoonshotPhaseTwentyOneTests
         Assert.DoesNotContain("123-45-6789", redacted);
         Assert.DoesNotContain("a@b.com", redacted);
         Assert.DoesNotContain("CORP-123456", redacted);
+        Assert.DoesNotContain("CORP-998877", redacted);
+        Assert.DoesNotContain("987654", redacted);
+        Assert.DoesNotContain("NESTED_OTP_3", redacted);
         Assert.DoesNotContain("RAW_SECRET_1", redacted);
+        Assert.DoesNotContain("RAW_2D_SECRET_1", redacted);
+        Assert.DoesNotContain("RAW_NESTED_OBJ_SECRET", redacted);
         Assert.DoesNotContain("NESTED_TOK_9", redacted);
         Assert.DoesNotContain("nested@corp.internal", redacted);
         Assert.DoesNotContain("alice@corp.internal", redacted);
-        Assert.DoesNotContain("CORP-998877", redacted);
-        // Exact single {{var}} placeholder on a secret key stays intact
+        // Exact clean {{var}} placeholder on a secret key stays intact
         Assert.Contains("{{valid_var}}", redacted);
         // Must remain valid JSON
         using var parsed = JsonDocument.Parse(redacted);
         Assert.Equal(JsonValueKind.Object, parsed.RootElement.ValueKind);
 
-        // Memoized glob matching finishes well under 100ms on pathological repeated-wildcard inputs
+        // Iterative bottom-up DP handles pathological wildcards AND long 14 KiB paths without stack overflow
         var sw = Stopwatch.StartNew();
         Assert.False(McpDlpPolicy.GlobMatches("/**/a/**/a/**/a/**/a/**/z", "/" + new string('a', 120)));
         Assert.False(McpDlpPolicy.GlobMatches("/v1/*a*a*a*a*b", "/v1/" + new string('a', 120)));
+        Assert.True(McpDlpPolicy.GlobMatches("/v1/*/items", "/v1/" + new string('a', 14_000) + "/items"));
+        Assert.True(McpDlpPolicy.GlobMatches("/v1/**/items", "/v1/" + new string('a', 14_000) + "/items"));
+        Assert.False(McpDlpPolicy.GlobMatches("/v1/**/items", "/v1/xitems"));
         sw.Stop();
         Assert.True(sw.ElapsedMilliseconds < 250, $"GlobMatches took {sw.ElapsedMilliseconds}ms");
 
-        // ASCII control chars (raw and percent-encoded) rejected
-        Assert.NotNull(dlp.CheckPath("http://127.0.0.1:8080/ad\tmin"));
-        Assert.NotNull(dlp.CheckPath("http://127.0.0.1:8080/ad%09min"));
-        Assert.NotNull(dlp.CheckPath("http://127.0.0.1:8080/ad%7fmin"));
+        // 14 KiB URL under 16 KiB cap passes without stack overflow; >16 KiB URL rejected by cap
+        var longDlp = McpDlpPolicy.Create(new McpDlpOptions { AllowPaths = ["/v1/*/items"] });
+        Assert.Null(longDlp.CheckPath("http://127.0.0.1:8080/v1/" + new string('a', 14_000) + "/items"));
+        string? tooLongErr = dlp.CheckPath("http://127.0.0.1:8080/v1/" + new string('a', 16_500));
+        Assert.NotNull(tooLongErr);
+        Assert.Contains("16 KiB", tooLongErr);
+
+        // ASCII control chars (raw and percent-encoded) rejected specifically by control-char check (AllowPaths=["/**"])
+        string? rawCtrl = dlp.CheckPath("http://127.0.0.1:8080/ad\tmin");
+        string? encCtrl = dlp.CheckPath("http://127.0.0.1:8080/ad%09min");
+        string? delCtrl = dlp.CheckPath("http://127.0.0.1:8080/ad%7fmin");
+        Assert.NotNull(rawCtrl);
+        Assert.Contains("control", rawCtrl, StringComparison.OrdinalIgnoreCase);
+        Assert.NotNull(encCtrl);
+        Assert.Contains("control", encCtrl, StringComparison.OrdinalIgnoreCase);
+        Assert.NotNull(delCtrl);
+        Assert.Contains("control", delCtrl, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
-    public void Mcp_grpc_and_ws_enforce_path_policy_without_uri_collapse_or_non_root_bypass()
+    public async Task Mcp_grpc_and_ws_enforce_path_policy_without_uri_collapse_or_non_root_bypass()
     {
+        await using var grpcSrv = await ApiTester.Tests.Grpc.GrpcTestServer.StartAsync(reflection: true);
         string dir = NewTempDir();
         try
         {
             var dlp = McpDlpPolicy.Create(new McpDlpOptions
             {
                 AllowPaths = ["/v1/**", "/public.ReadService/**"],
-                DenyPaths = ["/admin.AdminService/**", "/grpc.reflection.*/**"]
+                DenyPaths = ["/admin.AdminService/**", "/grpc.reflection.v1alpha.ServerReflection/**"]
             });
             var (tools, _) = McpCommand.Build(
                 cert: null, allow: new HostAllowlist(["127.0.0.1"]), insecure: false, timeout: 5,
@@ -701,21 +788,54 @@ public class MoonshotPhaseTwentyOneTests
             var wsExchange = tools.First(t => t.Name == "ws_exchange");
 
             // 1. grpc_call with non-root path in address (/v1/allowed) trying to call denied service MUST fail
-            var badAddr = grpcCall.Handler(JsonDocument.Parse("""{"address":"http://127.0.0.1:1/v1/allowed","method":"admin.AdminService/WipeAll"}""").RootElement);
+            var badAddr = grpcCall.Handler(JsonDocument.Parse(JsonSerializer.Serialize(new { address = grpcSrv.Address + "/v1/allowed", method = "admin.AdminService/WipeAll" })).RootElement);
             Assert.True(badAddr.IsError);
             Assert.Contains("without a path", badAddr.Json);
 
             // 2. grpc_call with bare origin trying to call denied service MUST fail BEFORE reflection/connect
-            var deniedSvc = grpcCall.Handler(JsonDocument.Parse("""{"address":"http://127.0.0.1:1","method":"admin.AdminService/WipeAll"}""").RootElement);
+            var deniedSvc = grpcCall.Handler(JsonDocument.Parse(JsonSerializer.Serialize(new { address = grpcSrv.Address, method = "admin.AdminService/WipeAll" })).RootElement);
             Assert.True(deniedSvc.IsError);
             Assert.Contains("blocked by --deny-path", deniedSvc.Json);
 
-            // 3. grpc_list with denied reflection path MUST fail BEFORE connect
-            var deniedList = grpcList.Handler(JsonDocument.Parse("""{"address":"http://127.0.0.1:1"}""").RootElement);
+            // 3. grpc_list with --deny-path /grpc.reflection.v1alpha.ServerReflection/** MUST fail BEFORE connecting to live Kestrel
+            var deniedList = grpcList.Handler(JsonDocument.Parse(JsonSerializer.Serialize(new { address = grpcSrv.Address })).RootElement);
             Assert.True(deniedList.IsError);
             Assert.Contains("blocked by --deny-path", deniedList.Json);
 
-            // 4. ws_exchange with dot-segment traversal MUST fail BEFORE UriBuilder collapses '..'
+            // 4. grpc_list with --allow-path /grpc.reflection.v1alpha.ServerReflection/** MUST succeed against live Kestrel
+            var allowReflDlp = McpDlpPolicy.Create(new McpDlpOptions
+            {
+                AllowPaths = ["/grpc.reflection.v1alpha.ServerReflection/**"]
+            });
+            var (allowReflTools, _) = McpCommand.Build(
+                cert: null, allow: new HostAllowlist(["127.0.0.1"]), insecure: false, timeout: 5,
+                includeLocalMachine: false, workspace: null, noAutoToken: true,
+                services: CreateServices(dir), stderr: new StringWriter(), overrides: new TransportOverrides(),
+                protoset: null, notifier: null, dlpPolicy: allowReflDlp);
+            var allowedList = allowReflTools.First(t => t.Name == "grpc_list")
+                .Handler(JsonDocument.Parse(JsonSerializer.Serialize(new { address = grpcSrv.Address })).RootElement);
+            Assert.False(allowedList.IsError, allowedList.Json);
+            Assert.Contains("certapi.test.Echo", allowedList.Json);
+
+            // 5. grpc_call with unqualified short service name "Echo/__probe__" against denied service MUST be blocked
+            //    by post-resolution gate BEFORE enumerating available methods!
+            var denyEchoDlp = McpDlpPolicy.Create(new McpDlpOptions
+            {
+                AllowPaths = ["/v1/**"],
+                DenyPaths = ["/certapi.test.Echo/**"]
+            });
+            var (denyEchoTools, _) = McpCommand.Build(
+                cert: null, allow: new HostAllowlist(["127.0.0.1"]), insecure: false, timeout: 5,
+                includeLocalMachine: false, workspace: null, noAutoToken: true,
+                services: CreateServices(dir), stderr: new StringWriter(), overrides: new TransportOverrides(),
+                protoset: null, notifier: null, dlpPolicy: denyEchoDlp);
+            var probeRes = denyEchoTools.First(t => t.Name == "grpc_call")
+                .Handler(JsonDocument.Parse(JsonSerializer.Serialize(new { address = grpcSrv.Address, method = "Echo/__probe__" })).RootElement);
+            Assert.True(probeRes.IsError);
+            Assert.Contains("blocked by --deny-path", probeRes.Json);
+            Assert.DoesNotContain("Unary", probeRes.Json);
+
+            // 6. ws_exchange with dot-segment traversal MUST fail BEFORE UriBuilder collapses '..'
             var wsDot = wsExchange.Handler(JsonDocument.Parse("""{"url":"ws://127.0.0.1:1/v1/public/../public"}""").RootElement);
             Assert.True(wsDot.IsError);
             Assert.Contains("dot-segment", wsDot.Json);
@@ -758,9 +878,12 @@ public class MoonshotPhaseTwentyOneTests
         {
             string ws = Path.Combine(dir, "ws.json");
             var state = new AppState();
-            var env = new ApiEnvironment { Id = "prod", Name = "prod" };
+            var env = new ApiEnvironment { Id = Guid.NewGuid().ToString("N"), Name = "prod" };
             env.Variables.Add(new Variable { Key = "env_secret", Value = "SAVED_ENV_SECRET_777", Secret = true });
+            env.Variables.Add(new Variable { Key = " env_trim_sec ", Value = "TRIM_SECRET_444", Secret = true });
             state.Environments.Add(env);
+            // Realistic GUI/CLI workspace sets ActiveEnvironmentId to the environment's GUID (Id != Name)!
+            state.ActiveEnvironmentId = env.Id;
             var col = new CollectionNode { Name = "Vault", IsFolder = true };
             col.Children.Add(new CollectionNode
             {
@@ -769,13 +892,15 @@ public class MoonshotPhaseTwentyOneTests
                 {
                     Method = "GET",
                     BaseUrl = "https://vault.corp.example",
-                    Path = "/v1/orders",
+                    Path = "/v1/orders?api_key=SAVED_QUERY_KEY_555&page=1",
                     AuthType = "Bearer",
                     AuthSecret = "SAVED_PROD_BEARER_999",
+                    QueryParams = { new ParamRow { Enabled = true, Key = "access_token", Value = "SAVED_QP_TOKEN_666" } },
                     Headers =
                     {
                         new HeaderRow { Enabled = true, Name = "X-Api-Key", Value = "SAVED_API_KEY_888" },
-                        new HeaderRow { Enabled = true, Name = "X-Env-Test", Value = "{{env_secret}}" }
+                        new HeaderRow { Enabled = true, Name = "X-Env-Test", Value = "{{env_secret}}" },
+                        new HeaderRow { Enabled = true, Name = "X-Trim-Test", Value = "{{env_trim_sec}}" }
                     }
                 }
             });
@@ -805,7 +930,8 @@ public class MoonshotPhaseTwentyOneTests
             })).RootElement);
             Assert.True(badOrigin.IsError);
 
-            // 3. Cross-origin rewrite of workspace saved request onto plaintext http://127.0.0.1 MUST NOT leak saved secrets
+            // 3. Workspace mode with GUID ActiveEnvironmentId MUST NOT throw CliDataException, and cross-origin
+            //    rewrite onto plaintext http://127.0.0.1 MUST strip auth, headers, query secrets, AND padded secret env vars
             var wsRes = diffEnv.Handler(JsonDocument.Parse(JsonSerializer.Serialize(new
             {
                 leftUrl = baseUrl, rightUrl = baseUrl, leftEnv = "prod", rightEnv = "prod"
@@ -815,6 +941,9 @@ public class MoonshotPhaseTwentyOneTests
             Assert.DoesNotContain("SAVED_PROD_BEARER_999", allWire);
             Assert.DoesNotContain("SAVED_API_KEY_888", allWire);
             Assert.DoesNotContain("SAVED_ENV_SECRET_777", allWire);
+            Assert.DoesNotContain("TRIM_SECRET_444", allWire);
+            Assert.DoesNotContain("SAVED_QUERY_KEY_555", allWire);
+            Assert.DoesNotContain("SAVED_QP_TOKEN_666", allWire);
         }
         finally
         {
@@ -916,5 +1045,44 @@ public class MoonshotPhaseTwentyOneTests
         string protoPy = SdkGenerator.Generate("python", protoSchema);
         Assert.Contains("items: Optional[list[OrderItem]] = None", protoPy);
         Assert.Contains("labels: Optional[dict[str, int]] = None", protoPy);
+
+        // 3. C# title="HTTP" must NOT shadow System.Net.Http.HttpClient; Python param "json" must NOT shadow stdlib json
+        string httpOa = """
+            {
+              "openapi": "3.0.3",
+              "info": { "title": "HTTP", "version": "1.0" },
+              "paths": {
+                "/ping": {
+                  "get": {
+                    "operationId": "ping",
+                    "parameters": [ { "name": "json", "in": "query", "schema": { "type": "boolean" } } ],
+                    "responses": { "200": { "description": "ok", "content": { "application/json": { "schema": { "type": "object" } } } } }
+                  }
+                }
+              }
+            }
+            """;
+        var httpSchema = SdkSchemaModel.FromOpenApi(httpOa);
+        string httpCs = SdkGenerator.Generate("csharp", httpSchema);
+        Assert.Contains("public sealed class GeneratedHttpClient : IDisposable", httpCs);
+        Assert.DoesNotContain("public sealed class HttpClient :", httpCs);
+        string httpPy = SdkGenerator.Generate("python", httpSchema);
+        Assert.Contains("def ping(self, json_2: Optional[bool] = None)", httpPy);
+
+        // 4. ProtoSdkAdapter colliding flattened names (top-level Order_Item + nested Order.Item) must keep BOTH types!
+        string collideProto = """
+            syntax = "proto3";
+            package acme.v1;
+            message Order_Item { string legacy_only = 1; }
+            message Order {
+              message Item { string sku = 1; }
+              Item item = 1;
+              Order_Item legacy = 2;
+            }
+            """;
+        var collideSchema = ProtoSdkAdapter.FromProtoSource(collideProto);
+        Assert.Equal(3, collideSchema.Types.Count);
+        Assert.Contains(collideSchema.Types, t => t.Fields.Any(f => f.Name == "legacy_only"));
+        Assert.Contains(collideSchema.Types, t => t.Fields.Any(f => f.Name == "sku"));
     }
 }

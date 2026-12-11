@@ -72,8 +72,7 @@ public static class SdkGenerator
     private static string GenerateCSharp(SdkSchema schema)
     {
         var sb = new StringBuilder();
-        string clientName = SanitizeTypeName(schema.Title, "csharp", "GeneratedApiClient");
-        if (!clientName.EndsWith("Client", StringComparison.Ordinal)) clientName += "Client";
+        string clientName = SanitizeClientName(schema.Title, "csharp");
         string safeTitle = EscapeComment(schema.Title);
         string safeVersion = EscapeComment(schema.Version);
         string defaultBase = EscapeString(schema.BaseUrl ?? "https://api.example.com", "csharp");
@@ -271,8 +270,7 @@ public static class SdkGenerator
     private static string GenerateTypeScript(SdkSchema schema)
     {
         var sb = new StringBuilder();
-        string clientName = SanitizeTypeName(schema.Title, "typescript", "GeneratedApiClient");
-        if (!clientName.EndsWith("Client", StringComparison.Ordinal)) clientName += "Client";
+        string clientName = SanitizeClientName(schema.Title, "typescript");
         string defaultBase = EscapeString(schema.BaseUrl ?? "https://api.example.com", "typescript");
         var typeNameMap = BuildTypeNameMap(schema.Types, "typescript", clientName);
 
@@ -402,8 +400,7 @@ public static class SdkGenerator
     private static string GeneratePython(SdkSchema schema)
     {
         var sb = new StringBuilder();
-        string clientName = SanitizeTypeName(schema.Title, "python", "GeneratedApiClient");
-        if (!clientName.EndsWith("Client", StringComparison.Ordinal)) clientName += "Client";
+        string clientName = SanitizeClientName(schema.Title, "python");
         string defaultBase = EscapeString(schema.BaseUrl ?? "https://api.example.com", "python");
         var typeNameMap = BuildTypeNameMap(schema.Types, "python", clientName);
 
@@ -481,7 +478,11 @@ public static class SdkGenerator
         {
             string methodName = MakeUnique(SanitizeSnakeCase(op.Name, "python", fallback: "invoke"), usedMethods);
             var sigParams = new List<string> { "self" };
-            var usedParams = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "self", "body", "path", "qs_pairs", "url", "req_headers", "payload", "req", "resp", "raw" };
+            var usedParams = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "self", "body", "path", "qs_pairs", "url", "req_headers", "payload", "req", "resp", "raw",
+                "json", "urllib", "ssl", "asdict", "dataclass", "Enum", "Any", "Optional"
+            };
             var pathParams = new List<(string Wire, string Param)>();
             foreach (var p in op.PathParams)
             {
@@ -543,6 +544,24 @@ public static class SdkGenerator
 
     // ---- Strict Sanitization & Type Mapping Helpers --------------------------------------------
 
+    private static string[] LanguageBuiltins(string lang) => lang switch
+    {
+        "csharp" => ["HttpClient", "HttpClientHandler", "HttpRequestMessage", "HttpMethod", "Task", "List", "Dictionary", "JsonElement", "JsonSerializer", "JsonSerializerOptions", "JsonPropertyName", "CancellationToken", "X509Certificate2", "X509Store", "StoreName", "StoreLocation", "TimeSpan", "IDisposable", "Uri", "Convert", "String", "Object", "Exception"],
+        "typescript" => ["Record", "Promise", "Error", "AbortSignal", "URLSearchParams", "Headers", "RequestInit", "Response", "Date", "Array", "Map", "Set", "Object", "String", "Number", "Boolean"],
+        "python" => ["Enum", "Optional", "Any", "dict", "list", "str", "int", "float", "bool", "bytes", "json", "ssl", "urllib", "dataclass", "asdict"],
+        _ => Array.Empty<string>()
+    };
+
+    private static string SanitizeClientName(string? title, string lang)
+    {
+        string clientName = SanitizeTypeName(title, lang, "GeneratedApiClient");
+        if (!clientName.EndsWith("Client", StringComparison.Ordinal)) clientName += "Client";
+        var builtins = new HashSet<string>(LanguageBuiltins(lang), StringComparer.OrdinalIgnoreCase);
+        if (builtins.Contains(clientName) || builtins.Contains(clientName + "Options"))
+            clientName = "Generated" + clientName;
+        return clientName;
+    }
+
     private static Dictionary<string, string> BuildTypeNameMap(List<SdkType> types, string lang, string clientName)
     {
         var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -551,14 +570,7 @@ public static class SdkGenerator
             clientName,
             clientName + "Options"
         };
-        string[] builtins = lang switch
-        {
-            "csharp" => ["HttpClient", "HttpClientHandler", "HttpRequestMessage", "HttpMethod", "Task", "List", "Dictionary", "JsonElement", "JsonSerializer", "JsonSerializerOptions", "JsonPropertyName", "CancellationToken", "X509Certificate2", "X509Store", "StoreName", "StoreLocation", "TimeSpan", "IDisposable", "Uri", "Convert", "String", "Object", "Exception"],
-            "typescript" => ["Record", "Promise", "Error", "AbortSignal", "URLSearchParams", "Headers", "RequestInit", "Response", "Date", "Array", "Map", "Set", "Object", "String", "Number", "Boolean"],
-            "python" => ["Enum", "Optional", "Any", "dict", "list", "str", "int", "float", "bool", "bytes", "json", "ssl", "urllib", "dataclass", "asdict"],
-            _ => Array.Empty<string>()
-        };
-        foreach (string b in builtins) used.Add(b);
+        foreach (string b in LanguageBuiltins(lang)) used.Add(b);
 
         foreach (var t in types)
         {

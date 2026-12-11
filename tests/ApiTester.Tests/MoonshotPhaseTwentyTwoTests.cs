@@ -512,8 +512,19 @@ public sealed class MoonshotPhaseTwentyTwoTests
     [Fact]
     public async Task Graphql_introspect_json_errors_and_validation_guards_behave_consistently()
     {
-        using var server = await StartLoopbackHttpAsync((_, _) =>
-            Task.FromResult((200, "application/json", """{"data":null,"errors":[{"message":"Introspection is disabled"}]}""")));
+        string? seenStandingHeader = null;
+        bool sawSecondCtrlCQuits = false;
+        using var server = await StartLoopbackHttpAsync((req, _) =>
+        {
+            if (req.Headers.TryGetValue("x-standing", out var v))
+            {
+                seenStandingHeader = v;
+                sawSecondCtrlCQuits = CliApp.SecondCtrlCQuits;
+            }
+            if (req.Path.Contains("partial-err", StringComparison.Ordinal))
+                return Task.FromResult((200, "application/json", SampleIntrospectionJson.TrimEnd().TrimEnd('}') + ",\"errors\":[{\"message\":\"Partial introspection error\"}]}"));
+            return Task.FromResult((200, "application/json", """{"data":null,"errors":[{"message":"Introspection is disabled"}]}"""));
+        });
 
         string url = server.Url + "graphql";
 
@@ -521,6 +532,28 @@ public sealed class MoonshotPhaseTwentyTwoTests
         var errJson = RunCli(null, "graphql", "introspect", url, "--json");
         Assert.Equal(1, errJson.Code);
         Assert.Contains("Introspection is disabled", errJson.Out);
+
+        // introspect default summary & --sdl ALSO exit 1 when errors[] is present alongside __schema
+        var errSummary = RunCli(null, "graphql", "introspect", server.Url + "partial-err");
+        Assert.Equal(1, errSummary.Code);
+        var errSdl = RunCli(null, "graphql", "introspect", server.Url + "partial-err", "--sdl");
+        Assert.Equal(1, errSdl.Code);
+
+        // Standing profile headers reach the GraphQL endpoint + SecondCtrlCQuits armed for graphql @-
+        string cfgFile = Path.Combine(Path.GetTempPath(), $"certapi-gql-cfg-{Guid.NewGuid():N}.json");
+        try
+        {
+            File.WriteAllText(cfgFile, """{"defaultProfile":"default","profiles":{"default":{"headers":{"X-Standing":"from-profile"}}}}""");
+            var so = new StringWriter();
+            var se = new StringWriter();
+            using var sr = new StringReader("query { ok }");
+            var profServices = new CliServices { IsGuiRunning = () => false, UserConfigPath = null };
+            int profCode = CliApp.Run(["--config", cfgFile, "graphql", "query", url, "@-"], sr, so, se, services: profServices);
+            Assert.Equal(1, profCode); // server returned GraphQL errors
+            Assert.Equal("from-profile", seenStandingHeader);
+            Assert.True(sawSecondCtrlCQuits);
+        }
+        finally { if (File.Exists(cfgFile)) File.Delete(cfgFile); }
 
         // Inapplicable subcommand flags return exit 2
         var badFlag = RunCli(null, "graphql", "query", url, "query { ok }", "--sdl");
@@ -534,6 +567,35 @@ public sealed class MoonshotPhaseTwentyTwoTests
         string missingWs = Path.Combine(Path.GetTempPath(), $"certapi-missing-{Guid.NewGuid():N}.json");
         var badWs = RunCli(null, "graphql", "query", url, "query { ok }", "--workspace", missingWs);
         Assert.Equal(3, badWs.Code);
+
+        // GraphQL-over-SSE: error event prints [!] and exits 1; mid-stream TCP reset exits 1 with [x] stderr
+        using var sseErrServer = await StartLoopbackHttpAsync((_, _) =>
+            Task.FromResult((200, "text/event-stream", "event: next\ndata: {\"data\":null,\"errors\":[{\"message\":\"SSE boom\"}]}\n\nevent: complete\n\n")));
+        var sseErr = RunCli(null, "graphql", "subscribe", sseErrServer.Url + "graphql",
+            "subscription { ticks }", "--protocol", "sse");
+        Assert.Equal(1, sseErr.Code);
+        Assert.Contains("[!] next #1:", sseErr.Out);
+
+        int dropPort = FreePort();
+        using var dropListener = new TcpListener(IPAddress.Loopback, dropPort);
+        dropListener.Start();
+        using var dropCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var dropTask = Task.Run(async () =>
+        {
+            using var c = await dropListener.AcceptTcpClientAsync(dropCts.Token);
+            using var s = c.GetStream();
+            _ = await ReadHttpHeadersAsync(s, dropCts.Token);
+            // Advertise chunked SSE stream, send half a chunk, then force TCP RST (IOException on client ReadLineAsync)
+            string head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n50\r\ndata: partial";
+            await s.WriteAsync(Encoding.ASCII.GetBytes(head), dropCts.Token);
+            await s.FlushAsync(dropCts.Token);
+            c.Client.LingerState = new LingerOption(true, 0);
+        }, dropCts.Token);
+        var sseDrop = RunCli(null, "graphql", "subscribe", $"http://127.0.0.1:{dropPort}/graphql",
+            "subscription { ticks }", "--protocol", "sse", "--timeout", "5");
+        await dropTask;
+        Assert.Equal(1, sseDrop.Code);
+        Assert.Contains("[x] graphql SSE stream interrupted", sseDrop.Err);
     }
 
     [Fact]

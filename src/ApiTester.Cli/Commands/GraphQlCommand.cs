@@ -149,17 +149,14 @@ public static class GraphQlCommand
 
         string rawJson = Encoding.UTF8.GetString(resp.Body ?? Array.Empty<byte>());
         bool hasGraphQlErrors = false;
-        if (json)
+        try
         {
-            try
-            {
-                if (JsonNode.Parse(rawJson) is JsonObject obj && obj["errors"] is JsonArray errs && errs.Count > 0)
-                    hasGraphQlErrors = true;
-            }
-            catch (JsonException ex)
-            {
-                throw new CliDataException($"Could not parse GraphQL introspection response: {ex.Message}");
-            }
+            if (JsonNode.Parse(rawJson) is JsonObject obj && obj["errors"] is JsonArray errs && errs.Count > 0)
+                hasGraphQlErrors = true;
+        }
+        catch (JsonException ex)
+        {
+            throw new CliDataException($"Could not parse GraphQL introspection response: {ex.Message}");
         }
 
         string output;

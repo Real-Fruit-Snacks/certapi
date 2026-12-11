@@ -134,10 +134,10 @@ public static class ProtoSdkAdapter
         EnumDescriptorProto e, string flatPrefix, string fqnPrefix,
         Dictionary<string, SdkType> typeMap, Dictionary<string, string> fqnToTypeName)
     {
-        string flatName = flatPrefix + e.Name;
         string fqn = fqnPrefix + e.Name;
+        if (fqnToTypeName.ContainsKey(fqn)) return;
+        string flatName = MakeUniqueFlatName(flatPrefix + e.Name, typeMap);
         fqnToTypeName[fqn] = flatName;
-        if (typeMap.ContainsKey(flatName)) return;
         var st = new SdkType { Name = flatName, IsEnum = true };
         foreach (var v in e.Value)
             st.EnumValues.Add(v.Name);
@@ -158,20 +158,26 @@ public static class ProtoSdkAdapter
                 mapEntryValues[fqn] = valField;
             return;
         }
+        if (fqnToTypeName.ContainsKey(fqn)) return;
 
-        string flatName = flatPrefix + msg.Name;
+        string flatName = MakeUniqueFlatName(flatPrefix + msg.Name, typeMap);
         fqnToTypeName[fqn] = flatName;
-        if (!typeMap.ContainsKey(flatName))
-        {
-            typeMap[flatName] = new SdkType { Name = flatName };
-            pendingMessages.Add((msg, flatName, fqn + "."));
-        }
+        typeMap[flatName] = new SdkType { Name = flatName };
+        pendingMessages.Add((msg, flatName, fqn + "."));
 
         foreach (var nestedEnum in msg.EnumType)
             RegisterEnum(nestedEnum, flatName + "_", fqn + ".", typeMap, fqnToTypeName);
 
         foreach (var nestedMsg in msg.NestedType)
             RegisterMessage(nestedMsg, flatName + "_", fqn + ".", typeMap, fqnToTypeName, mapEntryValues, pendingMessages);
+    }
+
+    private static string MakeUniqueFlatName(string candidate, Dictionary<string, SdkType> typeMap)
+    {
+        if (!typeMap.ContainsKey(candidate)) return candidate;
+        int n = 2;
+        while (typeMap.ContainsKey($"{candidate}_{n}")) n++;
+        return $"{candidate}_{n}";
     }
 
     private static string MapProtoFieldType(FieldDescriptorProto f, Dictionary<string, string> fqnToTypeName, string scopeFqn) => f.Type switch
