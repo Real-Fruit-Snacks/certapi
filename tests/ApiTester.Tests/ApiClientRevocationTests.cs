@@ -13,6 +13,7 @@ namespace ApiTester.Tests;
 public class ApiClientRevocationTests
 {
     [Fact]
+    [Trait("Category", "WindowsOnly")]
     public async Task Online_revocation_against_an_unreachable_crl_reports_unknown_while_none_reports_not_checked()
     {
         using var ca = SelfSignedCertificateFactory.CreateCertificateAuthority("CA");

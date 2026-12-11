@@ -374,19 +374,20 @@ public class MoonshotPhaseSevenTests
     public void Pkcs11_path_safety_and_cli_schannel_refusals_work_cleanly()
     {
         // Reject relative and UNC paths before NativeLibrary.Load
+        string missingAbs = Path.Combine(Path.GetTempPath(), "definitely-missing-p11.dll");
         Assert.Throws<ArgumentException>(() => new NativePkcs11Api("./relative.dll"));
         Assert.Throws<ArgumentException>(() => new NativePkcs11Api(@"\\attacker\share\evil.dll"));
-        Assert.Throws<FileNotFoundException>(() => new NativePkcs11Api(@"C:\nonexistent\definitely-missing-p11.dll"));
+        Assert.Throws<FileNotFoundException>(() => new NativePkcs11Api(missingAbs));
 
         // SChannel mTLS commands must clearly refuse --pkcs11-module with CNG KSP guidance
-        var rSend = RunCli(null, "send", "https://api.corp", "--pkcs11-module", @"C:\fake\p11.dll");
+        var rSend = RunCli(null, "send", "https://api.corp", "--pkcs11-module", missingAbs);
         Assert.Equal(ExitCodes.Usage, rSend.Code);
         Assert.Contains("SChannel", rSend.Err);
         Assert.Contains("CNG", rSend.Err);
 
         // token --client-auth tls_client_auth refuses --pkcs11-module
         var rTok = RunCli(null, "token", "--token-url", "https://auth.corp/token", "--client-id", "app",
-            "--client-auth", "tls_client_auth", "--pkcs11-module", @"C:\fake\p11.dll");
+            "--client-auth", "tls_client_auth", "--pkcs11-module", missingAbs);
         Assert.Equal(ExitCodes.Usage, rTok.Code);
         Assert.Contains("private_key_jwt", rTok.Err);
 
@@ -397,16 +398,16 @@ public class MoonshotPhaseSevenTests
             Profile = new ConfigProfile { Cert = "CN=ProfileDefaultCert" }
         };
         var rTokProfile = RunCli(profileSvc, "token", "--token-url", "https://auth.corp/token", "--client-id", "app",
-            "--client-auth", "private_key_jwt", "--pkcs11-module", @"C:\nonexistent\missing.dll");
+            "--client-auth", "private_key_jwt", "--pkcs11-module", missingAbs);
         Assert.Equal(ExitCodes.Data, rTokProfile.Code); // Passed CLI validation and reached PKCS#11 open!
         Assert.Contains("PKCS#11 signer error", rTokProfile.Err);
 
         // token inspect and pki init reject --pkcs11-module
-        Assert.Equal(ExitCodes.Usage, RunCli(null, "token", "inspect", "eyJ.eyJ.sig", "--pkcs11-module", @"C:\fake.dll").Code);
-        Assert.Equal(ExitCodes.Usage, RunCli(null, "pki", "init", "--pkcs11-module", @"C:\fake.dll").Code);
+        Assert.Equal(ExitCodes.Usage, RunCli(null, "token", "inspect", "eyJ.eyJ.sig", "--pkcs11-module", missingAbs).Code);
+        Assert.Equal(ExitCodes.Usage, RunCli(null, "pki", "init", "--pkcs11-module", missingAbs).Code);
 
         // certs --providers --pkcs11-module reports cleanly in JSON
-        var rProv = RunCli(null, "certs", "--providers", "--pkcs11-module", @"C:\nonexistent\missing.dll", "--json");
+        var rProv = RunCli(null, "certs", "--providers", "--pkcs11-module", missingAbs, "--json");
         Assert.Equal(ExitCodes.Ok, rProv.Code);
         Assert.Contains("\"id\": \"pkcs11\"", rProv.Out);
     }

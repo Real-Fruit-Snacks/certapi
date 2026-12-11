@@ -114,7 +114,7 @@ public sealed class HarReplaySource
     {
         url ??= "";
         string path, rawQuery;
-        if (Uri.TryCreate(url, UriKind.Absolute, out var uri))
+        if (Uri.TryCreate(url, UriKind.Absolute, out var uri) && !uri.IsFile)
         {
             path = uri.AbsolutePath;
             rawQuery = uri.Query.StartsWith('?') ? uri.Query[1..] : uri.Query;
