@@ -180,6 +180,27 @@ public sealed partial class McpDlpPolicy
         return null;
     }
 
+    /// <summary>Validates raw URL path syntax (rejecting dot segments, encoded slashes/backslashes,
+    /// control chars, and excessive decoding/length) without enforcing <c>--allow-path</c> or
+    /// <c>--deny-path</c> globs. Useful for validating base URLs before paths are appended.</summary>
+    public static string? ValidateUrlPathSyntax(string url) =>
+        TryExtractAndCanonicalizePath(url, out _, out string? error) ? null : error;
+
+    /// <summary>Checks ONLY <c>--deny-path</c> patterns against <paramref name="url"/> (ignoring
+    /// <c>--allow-path</c>).</summary>
+    public string? CheckDenyOnly(string url)
+    {
+        if (DenyPaths.Count == 0) return null;
+        if (!TryExtractAndCanonicalizePath(url, out string canonicalPath, out string? error))
+            return error;
+        foreach (string deny in DenyPaths)
+        {
+            if (GlobMatches(deny, canonicalPath))
+                return $"Path '{canonicalPath}' is blocked by --deny-path '{deny}'.";
+        }
+        return null;
+    }
+
     /// <summary>Extracts the raw path from an absolute URL before .NET <see cref="Uri"/> dot-segment
     /// normalization so traversal tricks like <c>/v1/../admin</c> or <c>/%61dmin</c> or
     /// <c>/%2e%2e/admin</c> or <c>/a%2fb</c> are caught deterministically.</summary>
@@ -190,6 +211,11 @@ public sealed partial class McpDlpPolicy
         if (string.IsNullOrWhiteSpace(url))
         {
             error = "URL is empty.";
+            return false;
+        }
+        if (url.Length > 16_384)
+        {
+            error = "URL rejected: exceeds maximum path inspection length (16 KiB).";
             return false;
         }
         string trimmed = url.Trim();
@@ -274,14 +300,15 @@ public sealed partial class McpDlpPolicy
     private static bool ContainsForbiddenPathChars(string path, out string? error)
     {
         error = null;
-        if (path.Contains('\\', StringComparison.Ordinal) || path.Contains('\0', StringComparison.Ordinal))
-        {
-            error = "URL path rejected: backslash or NUL character is not allowed.";
-            return true;
-        }
         for (int i = 0; i < path.Length; i++)
         {
-            if (path[i] == '%')
+            char c = path[i];
+            if (c == '\\' || c < 0x20 || c == 0x7F)
+            {
+                error = "URL path rejected: backslash or ASCII control character is not allowed.";
+                return true;
+            }
+            if (c == '%')
             {
                 if (i + 2 >= path.Length || !Uri.IsHexDigit(path[i + 1]) || !Uri.IsHexDigit(path[i + 2]))
                 {
@@ -289,9 +316,9 @@ public sealed partial class McpDlpPolicy
                     return true;
                 }
                 int b = (HexVal(path[i + 1]) << 4) | HexVal(path[i + 2]);
-                if (b == '/' || b == '\\' || b == 0)
+                if (b == '/' || b == '\\' || b < 0x20 || b == 0x7F)
                 {
-                    error = "URL path rejected: encoded slash (%2f), backslash (%5c), or NUL (%00) is not allowed.";
+                    error = "URL path rejected: encoded slash (%2f), backslash (%5c), or control byte is not allowed.";
                     return true;
                 }
                 i += 2;
@@ -353,56 +380,59 @@ public sealed partial class McpDlpPolicy
                 s.Equals(prefix + "/", StringComparison.OrdinalIgnoreCase))
                 return true;
         }
-        return MatchRecursive(p.AsSpan(), s.AsSpan());
+        // O(|p| * |s|) DP / memoized glob matching prevents exponential backtracking on crafted URLs.
+        var memo = new byte[(p.Length + 1) * (s.Length + 1)];
+        return MatchMemo(p.AsSpan(), s.AsSpan(), 0, 0, s.Length + 1, memo);
     }
 
-    private static bool MatchRecursive(ReadOnlySpan<char> pat, ReadOnlySpan<char> str)
+    private static bool MatchMemo(ReadOnlySpan<char> pat, ReadOnlySpan<char> str, int pi, int si, int stride, byte[] memo)
     {
-        int pi = 0, si = 0;
-        while (pi < pat.Length)
+        int idx = pi * stride + si;
+        byte cached = memo[idx];
+        if (cached != 0) return cached == 2;
+
+        bool matched = MatchCore(pat, str, pi, si, stride, memo);
+        memo[idx] = matched ? (byte)2 : (byte)1;
+        return matched;
+    }
+
+    private static bool MatchCore(ReadOnlySpan<char> pat, ReadOnlySpan<char> str, int pi, int si, int stride, byte[] memo)
+    {
+        if (pi == pat.Length) return si == str.Length;
+
+        if (pi + 1 < pat.Length && pat[pi] == '*' && pat[pi + 1] == '*')
         {
-            if (pi + 1 < pat.Length && pat[pi] == '*' && pat[pi + 1] == '*')
-            {
-                // Collapse consecutive '*'
-                while (pi < pat.Length && pat[pi] == '*') pi++;
-                // Optional slash after '**' when '**/' matches zero segments (e.g. /a/**/b matching /a/b)
-                if (pi < pat.Length && pat[pi] == '/')
-                {
-                    if (MatchRecursive(pat[(pi + 1)..], str[si..])) return true;
-                }
-                if (pi == pat.Length) return true;
-                for (int k = si; k <= str.Length; k++)
-                {
-                    if (MatchRecursive(pat[pi..], str[k..]))
-                        return true;
-                }
-                return false;
-            }
-            if (pat[pi] == '*')
-            {
-                pi++;
-                for (int k = si; k <= str.Length; k++)
-                {
-                    if (k > si && str[k - 1] == '/') break;
-                    if (MatchRecursive(pat[pi..], str[k..]))
-                        return true;
-                }
-                return false;
-            }
-            if (si >= str.Length) return false;
-            if (pat[pi] == '?')
-            {
-                if (str[si] == '/') return false;
-                pi++;
-                si++;
-                continue;
-            }
-            if (char.ToUpperInvariant(pat[pi]) != char.ToUpperInvariant(str[si]))
-                return false;
-            pi++;
-            si++;
+            int nextPi = pi;
+            while (nextPi < pat.Length && pat[nextPi] == '*') nextPi++;
+            // Optional slash after '**' when '**/' matches zero segments (e.g. /a/**/b matching /a/b)
+            if (nextPi < pat.Length && pat[nextPi] == '/' &&
+                MatchMemo(pat, str, nextPi + 1, si, stride, memo))
+                return true;
+            if (nextPi == pat.Length) return true;
+            // Zero-char match of '**' OR consume one char of str while staying on '**'
+            if (MatchMemo(pat, str, nextPi, si, stride, memo)) return true;
+            if (si < str.Length && MatchMemo(pat, str, pi, si + 1, stride, memo)) return true;
+            return false;
         }
-        return si == str.Length;
+
+        if (pat[pi] == '*')
+        {
+            // Zero-char match of '*' OR consume one non-slash char while staying on '*'
+            if (MatchMemo(pat, str, pi + 1, si, stride, memo)) return true;
+            if (si < str.Length && str[si] != '/' && MatchMemo(pat, str, pi, si + 1, stride, memo)) return true;
+            return false;
+        }
+
+        if (si >= str.Length) return false;
+        if (pat[pi] == '?')
+        {
+            if (str[si] == '/') return false;
+            return MatchMemo(pat, str, pi + 1, si + 1, stride, memo);
+        }
+
+        if (char.ToUpperInvariant(pat[pi]) != char.ToUpperInvariant(str[si]))
+            return false;
+        return MatchMemo(pat, str, pi + 1, si + 1, stride, memo);
     }
 
     /// <summary>Central pre-LLM DLP redaction applied to ALL MCP tool outputs and resources
@@ -455,10 +485,26 @@ public sealed partial class McpDlpPolicy
                 foreach (string key in obj.Select(p => p.Key).ToList())
                 {
                     var child = obj[key];
+                    bool isSecretKey = SecretHeaders.IsSecret(key) || CassetteArchive.IsSecretJsonKey(key);
+
+                    // Scrub PII / custom regex matches in JSON object property names too.
+                    string activeKey = key;
+                    string scrubbedKey = ScrubText(key);
+                    if (!string.Equals(scrubbedKey, key, StringComparison.Ordinal))
+                    {
+                        string targetKey = scrubbedKey;
+                        int suffix = 2;
+                        while (obj.ContainsKey(targetKey)) targetKey = $"{scrubbedKey}_{suffix++}";
+                        obj.Remove(key);
+                        obj[targetKey] = child;
+                        activeKey = targetKey;
+                        changed = true;
+                    }
+
                     if (child is null) continue;
 
                     // Header-map style { "Authorization": "...", "Set-Cookie": ["..."] } or secret JSON key
-                    if (SecretHeaders.IsSecret(key) || CassetteArchive.IsSecretJsonKey(key))
+                    if (isSecretKey)
                     {
                         if (child is JsonValue v)
                         {
@@ -466,27 +512,45 @@ public sealed partial class McpDlpPolicy
                             if (kind == JsonValueKind.String)
                             {
                                 string s = v.GetValue<string>();
-                                if (s.Length > 0 && s != "[REDACTED]" && s != "(redacted)" && !s.StartsWith("{{", StringComparison.Ordinal))
+                                if (s.Length > 0 && s != "[REDACTED]" && s != "(redacted)" && !IsExactVariablePlaceholder(s))
                                 {
-                                    obj[key] = "[REDACTED]";
+                                    obj[activeKey] = "[REDACTED]";
                                     changed = true;
                                 }
                             }
                             else if (kind == JsonValueKind.Number)
                             {
-                                obj[key] = "[REDACTED]";
+                                obj[activeKey] = "[REDACTED]";
                                 changed = true;
                             }
                         }
-                        else if (child is JsonArray secretArr && SecretHeaders.IsSecret(key))
+                        else if (child is JsonArray secretArr)
                         {
                             for (int i = 0; i < secretArr.Count; i++)
                             {
-                                if (secretArr[i] is JsonValue sv && sv.GetValueKind() == JsonValueKind.String &&
-                                    sv.GetValue<string>() != "[REDACTED]")
+                                var elem = secretArr[i];
+                                if (elem is null) continue;
+                                if (elem is JsonValue sv)
                                 {
-                                    secretArr[i] = "[REDACTED]";
-                                    changed = true;
+                                    var sk = sv.GetValueKind();
+                                    if (sk == JsonValueKind.String)
+                                    {
+                                        string s = sv.GetValue<string>();
+                                        if (s.Length > 0 && s != "[REDACTED]" && s != "(redacted)" && !IsExactVariablePlaceholder(s))
+                                        {
+                                            secretArr[i] = "[REDACTED]";
+                                            changed = true;
+                                        }
+                                    }
+                                    else if (sk == JsonValueKind.Number)
+                                    {
+                                        secretArr[i] = "[REDACTED]";
+                                        changed = true;
+                                    }
+                                }
+                                else
+                                {
+                                    changed |= ScrubJsonNode(elem);
                                 }
                             }
                         }
@@ -503,7 +567,7 @@ public sealed partial class McpDlpPolicy
                         string scrubbed = ScrubStringOrNestedJson(raw);
                         if (!string.Equals(scrubbed, raw, StringComparison.Ordinal))
                         {
-                            obj[key] = scrubbed;
+                            obj[activeKey] = scrubbed;
                             changed = true;
                         }
                     }
@@ -543,6 +607,19 @@ public sealed partial class McpDlpPolicy
     /// (e.g. <c>"body": "{\"email\":\"a@b.com\",\"ssn\":\"123-45-6789\"}"</c>). Parse nested JSON
     /// strings structurally too so secret fields inside response bodies are scrubbed cleanly without
     /// breaking JSON syntax.</summary>
+    private static bool IsExactVariablePlaceholder(string value)
+    {
+        if (value.Length < 5 || !value.StartsWith("{{", StringComparison.Ordinal) || !value.EndsWith("}}", StringComparison.Ordinal))
+            return false;
+        for (int i = 2; i < value.Length - 2; i++)
+        {
+            char c = value[i];
+            if (!(char.IsAsciiLetterOrDigit(c) || c is '_' or '.' or '-'))
+                return false;
+        }
+        return true;
+    }
+
     private string ScrubStringOrNestedJson(string raw)
     {
         if (string.IsNullOrEmpty(raw)) return raw;

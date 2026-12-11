@@ -495,6 +495,7 @@ public class MoonshotPhaseSevenTests
     }
 
     [Fact]
+    [Trait("Category", "WindowsOnly")]
     public void TraceCommand_live_capture_exits_cleanly_or_reports_privilege_guidance()
     {
         // On elevated / Performance Log Users hosts, finishes after 0.2 s with ExitCodes.Ok;

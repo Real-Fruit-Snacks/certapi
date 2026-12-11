@@ -77,7 +77,8 @@ public sealed class WorkspaceWal
     internal static string WalLockMutexName(string walPath)
     {
         string fullPath = Path.GetFullPath(walPath);
-        byte[] pathHash = SHA256.HashData(Encoding.UTF8.GetBytes(fullPath.ToLowerInvariant()));
+        string canonical = OperatingSystem.IsWindows() ? fullPath.ToLowerInvariant() : fullPath;
+        byte[] pathHash = SHA256.HashData(Encoding.UTF8.GetBytes(canonical));
         string hex = Convert.ToHexString(pathHash.AsSpan(0, 8));
         return OperatingSystem.IsWindows()
             ? @"Local\CertApiTester.WalLock." + hex

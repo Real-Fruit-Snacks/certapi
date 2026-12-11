@@ -153,7 +153,7 @@ internal static class McpStreamTools
             try
             {
                 await foreach (var ev in SseClient.StreamAsync(url!, cert, headers, ignoreServerCertificateErrors: false,
-                                   transport, predicates.For(uri.Host), limit.Token))
+                                   transport, predicates.For(uri.Host), limit.Token, allowRedirect: gate))
                 {
                     var entry = new JsonObject();
                     if (ev.Event is not null) entry["event"] = ev.Event;

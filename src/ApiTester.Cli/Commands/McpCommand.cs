@@ -317,6 +317,14 @@ public static class McpCommand
         }
 
         // Names the host only for host allowlist; also enforces canonicalized --allow-path / --deny-path globs.
+        string? HostGate(string url)
+        {
+            if (!allow.IsAllowed(url))
+                return $"host '{RequestGuards.DescribeHost(url)}' is not allowed";
+            if ((dlp.AllowPaths.Count > 0 || dlp.DenyPaths.Count > 0) && McpDlpPolicy.ValidateUrlPathSyntax(url) is { } pathErr)
+                return pathErr;
+            return null;
+        }
         string? Gate(string url)
         {
             if (!allow.IsAllowed(url))
@@ -667,9 +675,15 @@ public static class McpCommand
                     {
                         if (string.IsNullOrWhiteSpace(address))
                             return Err("address is required (no descriptor set was pinned at launch)");
-                        if (Gate(address!) is { } refused) return Err(refused);
-                        var caller = new GrpcCaller(new Uri(address!), cert, McpTransport(new TransportOptions()),
-                            predicates.For(new Uri(address!).Host), protoset);
+                        if (!Uri.TryCreate(address, UriKind.Absolute, out var addrUri) || addrUri.Scheme is not ("http" or "https"))
+                            return Err("address must be an absolute http:// or https:// URL");
+                        if ((addrUri.AbsolutePath is not ("" or "/")) || !string.IsNullOrEmpty(addrUri.Query) || !string.IsNullOrEmpty(addrUri.Fragment))
+                            return Err("gRPC address must be an origin URL without a path, query, or fragment");
+                        if (HostGate(address!) is { } refused) return Err(refused);
+                        string reflUrl = addrUri.GetLeftPart(UriPartial.Authority) + "/grpc.reflection.v1.ServerReflection/ServerReflectionInfo";
+                        if (Gate(reflUrl) is { } reflRefused) return Err(reflRefused);
+                        var caller = new GrpcCaller(addrUri, cert, McpTransport(new TransportOptions()),
+                            predicates.For(addrUri.Host), protoset);
                         var callCt = CallCt();
                         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(callCt);
                         deadline.CancelAfter(TimeSpan.FromSeconds(timeout));
@@ -730,14 +744,21 @@ public static class McpCommand
                 ? Err(SafeModePolicy.DescribeBlockedAction("grpc_call"))
                 : dlp.CheckAction("grpc_call") is { } roBlock
                     ? Err(roBlock)
-                    : GrpcCallTool(a, cert, protoset, predicates, Gate, McpTransport, CallCt(), timeout))
+                    : GrpcCallTool(a, cert, protoset, predicates, HostGate, Gate, dlp, McpTransport, CallCt(), timeout))
         { Annotations = new ToolAnnotations(ReadOnlyHint: false, DestructiveHint: true, IdempotentHint: false, OpenWorldHint: true) };
 
         // ---- ws_exchange / sse_read ----
         // A stream is bounded twice — by a count and by a time — so a tool call always returns,
         // and its total text by --max-body, so a chatty socket cannot flood the agent's context.
-        // The allowlist judges the stream's http(s) form: ws:// is not a scheme it would pass.
-        string? StreamGate(string url) => Gate(McpStreamTools.HttpForm(url));
+        // The allowlist judges the stream's http(s) form (ws:// is not a scheme HostAllowlist passes),
+        // while dlp.CheckPath inspects the RAW url BEFORE UriBuilder can collapse dot-segments (`..`).
+        string? StreamGate(string url)
+        {
+            string httpForm = McpStreamTools.HttpForm(url);
+            if (!allow.IsAllowed(httpForm))
+                return $"host '{RequestGuards.DescribeHost(httpForm)}' is not allowed";
+            return dlp.CheckPath(url);
+        }
         var wsExchange = new ToolDef("ws_exchange",
             "Open a WebSocket to an allowed host with the pinned client certificate, send the given text messages, and return what the server sends back until `maxMessages` arrive, `seconds` pass, or it closes.",
             JsonNode.Parse("""
@@ -1242,8 +1263,11 @@ public static class McpCommand
                     if (services.SafeMode) return Err(SafeModePolicy.DescribeBlockedAction("diff_env includeMutations"));
                     if (dlp.CheckAction("diff_env includeMutations") is { } roBlock) return Err(roBlock);
                 }
-                if (leftUrl is not null && Gate(leftUrl) is { } lRef) return Err(lRef);
-                if (rightUrl is not null && Gate(rightUrl) is { } rRef) return Err(rRef);
+                string? origin = Str(a, "origin");
+                if (origin is not null && HeaderValues.Problem("Origin", origin) is { } originProb)
+                    return Err(originProb);
+                if (leftUrl is not null && HostGate(leftUrl) is { } lRef) return Err(lRef);
+                if (rightUrl is not null && HostGate(rightUrl) is { } rRef) return Err(rRef);
 
                 int samples = a.TryGetProperty("samples", out var sEl) && sEl.TryGetInt32(out int sv) ? sv : 1;
                 if (samples is < 1 or > 10) return Err("samples must be between 1 and 10");
@@ -1266,22 +1290,71 @@ public static class McpCommand
                 }
                 else
                 {
-                    ops = EnvironmentDriftRunner.FromWorkspace(state);
-                    if (ops.Count == 0)
+                    var rawOps = EnvironmentDriftRunner.FromWorkspace(state);
+                    if (rawOps.Count == 0)
                         return Err("No saved requests in workspace and no paths provided");
+                    var baselineVars = CliWorkspace.BuildVars(state, state.ActiveEnvironmentId, Array.Empty<string>());
+                    ops = new List<DriftOperation>(rawOps.Count);
+                    foreach (var op in rawOps)
+                    {
+                        string? origUrl = ResolveBaselineUrl(op, baselineVars);
+                        bool crossOrigin =
+                            (leftUrl is not null && (origUrl is null || RequestGuards.OriginChanged(origUrl, leftUrl) is not null)) ||
+                            (rightUrl is not null && (origUrl is null || RequestGuards.OriginChanged(origUrl, rightUrl) is not null));
+                        if (crossOrigin)
+                        {
+                            // Prevent cross-origin / scheme-downgrade exfiltration of saved workspace credentials.
+                            ops.Add(new DriftOperation
+                            {
+                                Name = op.Name,
+                                Method = op.Method,
+                                UrlTemplate = op.UrlTemplate,
+                                BaseUrlTemplate = op.BaseUrlTemplate,
+                                QueryParams = op.QueryParams,
+                                DefaultPathParams = op.DefaultPathParams,
+                                Headers = op.Headers.Where(h => !SecretHeaders.IsSecret(h.Key)).ToList(),
+                                AuthType = "None",
+                                AuthUserTemplate = null,
+                                AuthSecretTemplate = null,
+                                AuthScope = null,
+                                BodyTemplate = op.BodyTemplate,
+                                ContentType = op.ContentType,
+                                DeclaredResponseStatuses = op.DeclaredResponseStatuses,
+                                ResponseSchemas = op.ResponseSchemas,
+                                SchemaRoot = op.SchemaRoot
+                            });
+                        }
+                        else
+                        {
+                            ops.Add(op);
+                        }
+                    }
                 }
 
-                Dictionary<string, string> BuildSideVars(string? envName) =>
-                    string.IsNullOrWhiteSpace(envName)
-                        ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-                        : CliWorkspace.BuildVars(state, envName, Array.Empty<string>());
+                Dictionary<string, string> BuildSideVars(string? envName, string? overrideBaseUrl)
+                {
+                    if (string.IsNullOrWhiteSpace(envName))
+                        return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    var vars = CliWorkspace.BuildVars(state, envName, Array.Empty<string>());
+                    if (overrideBaseUrl is not null)
+                    {
+                        // Strip secret environment variables when the agent overrides the target base URL.
+                        var env = state.Environments.FirstOrDefault(e =>
+                            e.Id.Equals(envName, StringComparison.OrdinalIgnoreCase) ||
+                            e.Name.Equals(envName, StringComparison.OrdinalIgnoreCase));
+                        if (env is not null)
+                            foreach (var v in env.Variables)
+                                if (v.Secret) vars.Remove(v.Key);
+                    }
+                    return vars;
+                }
 
                 var transport = McpTransport(new TransportOptions { IgnoreServerCertificateErrors = insecure });
                 var leftSide = new DriftSideConfig
                 {
                     Name = leftEnvName ?? CassetteArchive.RedactUrlOrRelative(leftUrl ?? "left"),
                     BaseUrl = leftUrl,
-                    Variables = BuildSideVars(leftEnvName),
+                    Variables = BuildSideVars(leftEnvName, leftUrl),
                     ClientCertificate = cert,
                     Transport = transport,
                     TrustForHost = host => predicates.For(host)
@@ -1290,7 +1363,7 @@ public static class McpCommand
                 {
                     Name = rightEnvName ?? CassetteArchive.RedactUrlOrRelative(rightUrl ?? "right"),
                     BaseUrl = rightUrl,
-                    Variables = BuildSideVars(rightEnvName),
+                    Variables = BuildSideVars(rightEnvName, rightUrl),
                     ClientCertificate = cert,
                     Transport = transport,
                     TrustForHost = host => predicates.For(host)
@@ -1309,7 +1382,7 @@ public static class McpCommand
                 {
                     IncludeMutations = includeMutations,
                     SafeMode = services.SafeMode || dlp.ReadOnly,
-                    Origin = Str(a, "origin"),
+                    Origin = origin,
                     Samples = samples,
                     Concurrency = 4,
                     Timeout = TimeSpan.FromSeconds(timeout),
@@ -1549,20 +1622,54 @@ public static class McpCommand
         return new ToolResult(envelope.ToJsonString(), IsError: outcome.Response.Error is not null);
     }
 
+    private static string? ResolveBaselineUrl(DriftOperation op, IReadOnlyDictionary<string, string> vars)
+    {
+        string url = VariableResolver.Resolve(op.UrlTemplate ?? "", vars, null).Result;
+        if (Uri.TryCreate(url, UriKind.Absolute, out var abs) && abs.Scheme is "http" or "https")
+            return abs.AbsoluteUri;
+        if (!string.IsNullOrWhiteSpace(op.BaseUrlTemplate))
+        {
+            string b = VariableResolver.Resolve(op.BaseUrlTemplate, vars, null).Result;
+            if (Uri.TryCreate(b, UriKind.Absolute, out var bAbs) && bAbs.Scheme is "http" or "https")
+                return bAbs.AbsoluteUri;
+        }
+        return null;
+    }
+
     private static ToolResult GrpcCallTool(
         JsonElement a, X509Certificate2? cert, GrpcDescriptorSet? protoset, TrustPredicates predicates,
-        Func<string, string?> gate, Func<TransportOptions, TransportOptions> transport, CancellationToken callCt, int timeout)
+        Func<string, string?> hostGate, Func<string, string?> gate, McpDlpPolicy dlp,
+        Func<TransportOptions, TransportOptions> transport, CancellationToken callCt, int timeout)
     {
         string? address = Str(a, "address");
         string? methodSpec = Str(a, "method");
         if (string.IsNullOrWhiteSpace(address)) return Err("address is required");
         if (string.IsNullOrWhiteSpace(methodSpec)) return Err("method is required (Service/Method)");
-        if (gate(address!) is { } refused) return Err(refused);
+        if (!Uri.TryCreate(address, UriKind.Absolute, out var addrUri) || addrUri.Scheme is not ("http" or "https"))
+            return Err("address must be an absolute http:// or https:// URL");
+        if ((addrUri.AbsolutePath is not ("" or "/")) || !string.IsNullOrEmpty(addrUri.Query) || !string.IsNullOrEmpty(addrUri.Fragment))
+            return Err("gRPC address must be an origin URL without a path, query, or fragment");
+        if (hostGate(address!) is { } refused) return Err(refused);
 
         int slash = methodSpec!.LastIndexOf('/');
         if (slash <= 0 || slash == methodSpec.Length - 1)
             return Err($"method expects Service/Method, got '{methodSpec}'");
         string servicePart = methodSpec[..slash], methodPart = methodSpec[(slash + 1)..];
+        if (servicePart.Contains('/') || methodPart.Contains('/'))
+            return Err($"method expects Service/Method without extra slashes, got '{methodSpec}'");
+
+        string origin = addrUri.GetLeftPart(UriPartial.Authority);
+        // When service is already qualified (contains '.'), enforce --allow-path/--deny-path BEFORE any network reflection.
+        if (servicePart.Contains('.'))
+        {
+            if (gate($"{origin}/{servicePart}/{methodPart}") is { } preRefused) return Err(preRefused);
+        }
+        else if (dlp.CheckDenyOnly($"{origin}/{servicePart}/{methodPart}") is { } preDeny)
+        {
+            return Err(preDeny);
+        }
+        if (protoset is null && dlp.CheckDenyOnly($"{origin}/grpc.reflection.v1.ServerReflection/ServerReflectionInfo") is { } reflDeny)
+            return Err(reflDeny);
 
         var messages = new List<string>();
         if (a.ValueKind == JsonValueKind.Object && a.TryGetProperty("data", out var data))
@@ -1615,6 +1722,10 @@ public static class McpCommand
                 if (methodInfo is null)
                     return Err($"Method '{methodPart}' was not found on {service}. Methods: " +
                                (svc.Methods.Count == 0 ? "(none)" : string.Join(", ", svc.Methods.Select(m => m.Name))) + ".");
+
+                // Enforce --allow-path / --deny-path on the resolved HTTP/2 :path /{service}/{method} BEFORE invocation.
+                if (gate($"{origin}/{service}/{methodPart}") is { } resolvedRefused)
+                    return Err(resolvedRefused);
 
                 if (!methodInfo.ClientStreaming && messages.Count > 1)
                     return Err($"{service}/{methodPart} is {GrpcCommand.KindName(false, methodInfo.ServerStreaming)} — it takes a single request message, but data carried {messages.Count}.");

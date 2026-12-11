@@ -289,8 +289,8 @@ public static class CliApp
                 // turn off certificate checks or add a proxy for an agent's traffic.
                 if (g.SafeMode) services.SafeMode = true;
                 services.Profile = ResolveProfile(g.Config, g.Profile, g.NoConfig, services, log, walkUp: cmd != "mcp");
-                // mcp reads stdin line by line; fuzz with "-w -" and inspect read stdin to the end; batch sets SecondCtrlCQuits itself when reading stdin.
-                SecondCtrlCQuits = cmd == "mcp" || cmd == "inspect" || (cmd == "fuzz" && g.Remaining.Contains("-"));
+                // mcp reads stdin line by line; fuzz with "-w -", inspect, and graphql with "@-" read stdin to the end; batch sets SecondCtrlCQuits itself when reading stdin.
+                SecondCtrlCQuits = cmd == "mcp" || cmd == "inspect" || (cmd == "fuzz" && g.Remaining.Contains("-")) || (cmd == "graphql" && g.Remaining.Contains("@-"));
                 return cmd switch
                 {
                     "mcp"  => Commands.McpCommand.Run(new Args(g.Remaining, cmd), input, stdout, err, services),
