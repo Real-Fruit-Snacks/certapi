@@ -26,16 +26,18 @@ public static class McpHostConfig
             ["codex"] = new("mcp_servers", false, true, "~/.codex/config.toml"),
         };
 
-    /// <summary>Options whose value is a secret: written into a configuration file it would sit
-    /// there in the clear, and usually in a synced folder.</summary>
-    private static readonly string[] Secrets = ["--cert-password", "--cert-pin", "--proxy-user", "-U", "--http-token"];
-
-    /// <summary>Options whose value is a file. An MCP host chooses the working directory, so a
-    /// relative path that works here would not work there.</summary>
-    private static readonly HashSet<string> PathOptions = new(StringComparer.Ordinal)
+    /// <summary>Long options whose value is a secret: matched case-insensitively to mirror <see cref="Args"/>.</summary>
+    private static readonly HashSet<string> SecretLongOptions = new(StringComparer.OrdinalIgnoreCase)
     {
-        "--workspace", "--cert-file", "--key-file", "--protoset", "--ca-file", "--config",
-        "--cassette", "--openapi", "--audit-log", "--record-cassette"
+        "--cert-password", "--cert-pin", "--proxy-user", "--http-token"
+    };
+
+    /// <summary>Options whose value is a file (matched case-insensitively, including curl aliases).
+    /// An MCP host chooses the working directory, so a relative path that works here would not work there.</summary>
+    private static readonly HashSet<string> PathOptions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "--workspace", "--cert-file", "--key-file", "--key", "--protoset", "--ca-file", "--cacert",
+        "--config", "--cassette", "--openapi", "--audit-log", "--record-cassette"
     };
 
     public static string Render(string host, IReadOnlyList<string> tokens, string? processPath, string? workingDirectory = null)
@@ -44,36 +46,72 @@ public static class McpHostConfig
             throw new CliUsageException($"--print-config '{host}': give claude, vscode, cursor, windsurf, zed, antigravity, or codex.");
         workingDirectory ??= Environment.CurrentDirectory;
 
+        // Expand short bundles (-Ualice:pass, -Ecert.pfx:pass, -kU...) and --name=value pairs using the
+        // exact same token rules that Args / McpCommand apply at runtime.
+        var expanded = new Args(tokens, "mcp").ExpandedTokens;
         var args = new List<string> { "mcp" };
         string? httpPort = null;
 
-        for (int i = 0; i < tokens.Count; i++)
+        for (int i = 0; i < expanded.Count; i++)
         {
-            string t = tokens[i];
-            string name = t.StartsWith("--", StringComparison.Ordinal) && t.IndexOf('=') is var eq and > 2 ? t[..eq] : t;
-            bool attached = name.Length != t.Length;
-            if (name == "--print-config")
+            string t = expanded[i];
+            if (t == "--")
             {
-                if (!attached) i++;
+                for (int j = i; j < expanded.Count; j++) args.Add(expanded[j]);
+                break;
+            }
+            if (t.Equals("--print-config", StringComparison.OrdinalIgnoreCase))
+            {
+                if (i + 1 < expanded.Count) i++;
                 continue;
             }
-            if (Secrets.Contains(name, StringComparer.Ordinal))
-                throw new CliUsageException(name switch
+            if (t == "-U" || SecretLongOptions.Contains(t))
+            {
+                throw new CliUsageException(t.ToLowerInvariant() switch
                 {
                     "--cert-pin" => "--print-config will not write --cert-pin into a configuration file: set CERTAPI_CERT_PIN in the host's \"env\" block instead.",
                     "--cert-password" => "--print-config will not write --cert-password into a configuration file: import the certificate into the Windows store and pin it with --cert.",
                     "--http-token" => "--print-config will not write --http-token into a configuration file: set CERTAPI_MCP_TOKEN in your environment instead.",
                     _ => "--print-config will not write --proxy-user into a configuration file: the signed-in Windows user is used for an authenticating proxy without it."
                 });
-            if (name == "--http")
+            }
+            if (t == "-E")
             {
-                httpPort = attached ? t[(name.Length + 1)..] : (i + 1 < tokens.Count ? tokens[++i] : null);
+                string? val = i + 1 < expanded.Count ? expanded[++i] : null;
+                if (val is not null)
+                {
+                    var (_, file, password, _) = CliCert.FromCurlCert(val);
+                    if (password is not null)
+                        throw new CliUsageException("--print-config will not write a certificate password from -E into a configuration file: import the certificate into the Windows store and pin it with --cert, or pass --cert-file without an inline password.");
+                    args.Add("-E");
+                    args.Add(file is not null
+                        ? (Path.IsPathRooted(file) ? file : Path.GetFullPath(file, workingDirectory))
+                        : val);
+                }
+                else
+                {
+                    args.Add("-E");
+                }
                 continue;
             }
-            if (PathOptions.Contains(name))
+            if (t == "-x" || t.Equals("--proxy", StringComparison.OrdinalIgnoreCase))
             {
-                string? value = attached ? t[(name.Length + 1)..] : i + 1 < tokens.Count ? tokens[++i] : null;
-                args.Add(name);
+                string? val = i + 1 < expanded.Count ? expanded[++i] : null;
+                if (val is not null && HasProxyCredentials(val))
+                    throw new CliUsageException("--print-config will not write proxy credentials in --proxy into a configuration file: omit user:pass from the proxy URL and let Windows Negotiate authenticate.");
+                args.Add(t);
+                if (val is not null) args.Add(val);
+                continue;
+            }
+            if (t.Equals("--http", StringComparison.OrdinalIgnoreCase))
+            {
+                httpPort = i + 1 < expanded.Count ? expanded[++i] : null;
+                continue;
+            }
+            if (PathOptions.Contains(t))
+            {
+                string? value = i + 1 < expanded.Count ? expanded[++i] : null;
+                args.Add(t);
                 if (value is not null) args.Add(Path.IsPathRooted(value) ? value : Path.GetFullPath(value, workingDirectory));
                 continue;
             }
@@ -131,6 +169,20 @@ public static class McpHostConfig
         server["args"] = new JsonArray(args.Select(a => (JsonNode)JsonValue.Create(a)!).ToArray());
         var root = new JsonObject { [shape.Key] = new JsonObject { ["certapi"] = server } };
         return FormatJson(root);
+    }
+
+    private static bool HasProxyCredentials(string raw)
+    {
+        string trimmed = raw.Trim();
+        if (trimmed.Length == 0) return false;
+        string candidate = trimmed.Contains("://", StringComparison.Ordinal) ? trimmed : "http://" + trimmed;
+        if (Uri.TryCreate(candidate, UriKind.Absolute, out var uri) && !string.IsNullOrEmpty(uri.UserInfo))
+            return true;
+        int schemeIdx = trimmed.IndexOf("://", StringComparison.Ordinal);
+        string authority = schemeIdx >= 0 ? trimmed[(schemeIdx + 3)..] : trimmed;
+        int slash = authority.IndexOfAny(['/', '?', '#']);
+        if (slash >= 0) authority = authority[..slash];
+        return authority.Contains('@', StringComparison.Ordinal);
     }
 
     private static string TomlString(string value)

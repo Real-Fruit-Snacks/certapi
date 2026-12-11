@@ -472,4 +472,397 @@ public sealed class McpMoonshotTests
         Assert.Contains("[ok] rpc-prompts:", report);
         Assert.Contains("[ok] rpc-wiki-search:", report);
     }
+
+    [Fact]
+    public async Task Dry_run_opens_zero_sockets_and_enforces_policies_across_grpc_revocation_diff_env_and_chains()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+
+        using var selfCert = SelfSignedCertificateFactory.CreateCertificateAuthority("dry-run-cert");
+        var certInfo = new CertificateInfo
+        {
+            Subject = selfCert.Subject,
+            Issuer = selfCert.Issuer,
+            Thumbprint = selfCert.Thumbprint!,
+            NotBefore = selfCert.NotBefore,
+            NotAfter = selfCert.NotAfter,
+            HasClientAuthEku = true,
+            Certificate = selfCert
+        };
+        var services = new CliServices
+        {
+            ListCertificates = _ => new[] { certInfo },
+            FindCertificate = _ => selfCert,
+            LiveStatePath = Path.Combine(Path.GetTempPath(), $"certapi-mcp-dry-{Guid.NewGuid():N}.json"),
+            UserConfigPath = null,
+            Environment = _ => null
+        };
+
+        var state = new AppState();
+        var env = new ApiEnvironment { Id = "dev", Name = "dev" };
+        env.Variables.Add(new Variable { Key = "base", Value = "https://api.corp" });
+        state.Environments.Add(env);
+        var blockedEnv = new ApiEnvironment { Id = "evil", Name = "evil" };
+        blockedEnv.Variables.Add(new Variable { Key = "base", Value = "https://evil.invalid" });
+        state.Environments.Add(blockedEnv);
+        state.ActiveEnvironmentId = "dev";
+        var col = new CollectionNode { Name = "Api", IsFolder = true };
+        var reqNode = new CollectionNode
+        {
+            Id = "req-health",
+            Name = "Health",
+            IsFolder = false,
+            Request = new RequestModel { Method = "GET", BaseUrl = "{{base}}", Path = "/health" }
+        };
+        col.Children.Add(reqNode);
+        state.Collections.Add(col);
+        state.Chains.Add(new RequestChain { Name = "Smoke", Steps = new List<ChainStep> { new() { RequestId = "req-health" } } });
+
+        string wsPath = Path.Combine(Path.GetTempPath(), $"certapi-mcp-dry-ws-{Guid.NewGuid():N}.json");
+        try
+        {
+            state.SaveTo(wsPath);
+
+            var dlp = McpDlpPolicy.Create(new McpDlpOptions { DenyPaths = new[] { "/admin/**" } });
+            var built = McpCommand.BuildFull(
+                cert: selfCert,
+                allow: new HostAllowlist(new[] { "127.0.0.1", "api.corp" }),
+                insecure: true,
+                timeout: 5,
+                includeLocalMachine: false,
+                workspace: wsPath,
+                noAutoToken: true,
+                services: services,
+                stderr: TextWriter.Null,
+                overrides: new TransportOverrides(),
+                protoset: null,
+                notifier: null,
+                maxBody: McpCommand.DefaultMaxBody,
+                dlpPolicy: dlp,
+                budgetOptions: new McpBudgetOptions { DryRun = true });
+            var server = new McpServer(built.Tools, "3.0.0-test", built.Resources,
+                prompts: built.Prompts, resourceTemplates: built.ResourceTemplates);
+
+            // 1. grpc_list must NOT open a TCP socket under --dry-run
+            var grpcList = JsonNode.Parse(server.HandleLine(
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{" +
+                "\"name\":\"grpc_list\",\"arguments\":{\"address\":\"http://127.0.0.1:" + port + "\"}}}")!)!;
+            Assert.False(grpcList["result"]!["isError"]!.GetValue<bool>());
+            Assert.Contains("\"dryRun\":true", grpcList["result"]!["content"]![0]!["text"]!.GetValue<string>());
+            Assert.False(listener.Pending());
+
+            // 2. self_test returns dry-run without opening loopback sockets
+            var selfTest = JsonNode.Parse(server.HandleLine(
+                "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"self_test\",\"arguments\":{}}}")!)!;
+            Assert.False(selfTest["result"]!["isError"]!.GetValue<bool>());
+            Assert.Contains("\"dryRun\":true", selfTest["result"]!["content"]![0]!["text"]!.GetValue<string>());
+
+            // 3. inspect_cert(checkRevocation:true) and cert_health(targets:[], checkRevocation:true) short-circuit online OCSP/CRL
+            var inspRev = JsonNode.Parse(server.HandleLine(
+                "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{" +
+                "\"name\":\"inspect_cert\",\"arguments\":{\"query\":\"" + selfCert.Thumbprint + "\",\"checkRevocation\":true}}}")!)!;
+            Assert.False(inspRev["result"]!["isError"]!.GetValue<bool>());
+            Assert.Contains("\"dryRun\":true", inspRev["result"]!["content"]![0]!["text"]!.GetValue<string>());
+
+            var chRev = JsonNode.Parse(server.HandleLine(
+                "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{" +
+                "\"name\":\"cert_health\",\"arguments\":{\"targets\":[],\"checkRevocation\":true}}}")!)!;
+            Assert.False(chRev["result"]!["isError"]!.GetValue<bool>());
+            Assert.Contains("\"dryRun\":true", chRev["result"]!["content"]![0]!["text"]!.GetValue<string>());
+
+            // 4. diff_env under --dry-run still enforces --deny-path on explicit paths AND --allow on workspace-only envs
+            var diffDenied = JsonNode.Parse(server.HandleLine(
+                "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{" +
+                "\"name\":\"diff_env\",\"arguments\":{\"leftUrl\":\"https://api.corp\",\"rightUrl\":\"https://api.corp\",\"paths\":[\"/admin/secret\"]}}}")!)!;
+            Assert.True(diffDenied["result"]!["isError"]!.GetValue<bool>());
+            Assert.Contains("--deny-path", diffDenied["result"]!["content"]![0]!["text"]!.GetValue<string>(), StringComparison.OrdinalIgnoreCase);
+
+            var diffDisallowedHost = JsonNode.Parse(server.HandleLine(
+                "{\"jsonrpc\":\"2.0\",\"id\":51,\"method\":\"tools/call\",\"params\":{" +
+                "\"name\":\"diff_env\",\"arguments\":{\"leftEnv\":\"dev\",\"rightEnv\":\"evil\"}}}")!)!;
+            Assert.True(diffDisallowedHost["result"]!["isError"]!.GetValue<bool>());
+            Assert.Contains("not allowed", diffDisallowedHost["result"]!["content"]![0]!["text"]!.GetValue<string>(), StringComparison.OrdinalIgnoreCase);
+
+            // 5. diff_env under --dry-run allows permitted paths and returns dryRun preview
+            var diffAllowed = JsonNode.Parse(server.HandleLine(
+                "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{" +
+                "\"name\":\"diff_env\",\"arguments\":{\"leftUrl\":\"https://api.corp\",\"rightUrl\":\"https://api.corp\",\"paths\":[\"/health\"]}}}")!)!;
+            Assert.False(diffAllowed["result"]!["isError"]!.GetValue<bool>());
+            Assert.Contains("\"dryRun\":true", diffAllowed["result"]!["content"]![0]!["text"]!.GetValue<string>());
+
+            // 6. run_chain under --dry-run rejects vars overrides that shift saved step origin
+            var chainOrigin = JsonNode.Parse(server.HandleLine(
+                "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{" +
+                "\"name\":\"run_chain\",\"arguments\":{\"name\":\"Smoke\",\"env\":\"dev\",\"vars\":{\"base\":\"https://127.0.0.1:" + port + "\"}}}}")!)!;
+            Assert.True(chainOrigin["result"]!["isError"]!.GetValue<bool>());
+            Assert.Contains("vars may not", chainOrigin["result"]!["content"]![0]!["text"]!.GetValue<string>(), StringComparison.OrdinalIgnoreCase);
+            Assert.False(listener.Pending());
+        }
+        finally
+        {
+            listener.Stop();
+            if (File.Exists(wsPath)) File.Delete(wsPath);
+        }
+        await Task.CompletedTask;
+    }
+
+    [Fact]
+    public async Task Policy_blocks_summarized_redaction_and_cassette_dlp_redaction_are_enforced()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        using var cts = new CancellationTokenSource();
+
+        var loop = Task.Run(async () =>
+        {
+            while (!cts.IsCancellationRequested)
+            {
+                try
+                {
+                    using var client = await listener.AcceptTcpClientAsync(cts.Token);
+                    using var stream = client.GetStream();
+                    byte[] buf = new byte[4096];
+                    _ = await stream.ReadAsync(buf, cts.Token);
+                    var items = new JsonArray();
+                    for (int i = 0; i < 6; i++)
+                    {
+                        items.Add((JsonNode)new JsonObject
+                        {
+                            ["email"] = $"alice{i}@corp.example",
+                            ["ssn"] = "123-45-6789",
+                            ["emp"] = "EMP-987654",
+                            ["note"] = new string('x', 80)
+                        });
+                    }
+                    string body = new JsonObject { ["items"] = items }.ToJsonString();
+                    string resp = $"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {Encoding.UTF8.GetByteCount(body)}\r\nConnection: close\r\n\r\n{body}";
+                    await stream.WriteAsync(Encoding.UTF8.GetBytes(resp), cts.Token);
+                }
+                catch { break; }
+            }
+        });
+
+        string auditPath = Path.Combine(Path.GetTempPath(), $"certapi-mcp-pol-{Guid.NewGuid():N}.jsonl");
+        string cassettePath = Path.Combine(Path.GetTempPath(), $"certapi-mcp-dlp-{Guid.NewGuid():N}.certsnap");
+        try
+        {
+            var dlp = McpDlpPolicy.Create(new McpDlpOptions
+            {
+                ReadOnly = true,
+                DenyPaths = new[] { "/admin/**" },
+                RedactPii = true,
+                RedactRegexPatterns = new[] { @"EMP-\d{6}" },
+                SummarizeAboveBytes = 100
+            });
+            var auditLog = McpAuditLog.Open(auditPath);
+            var server = CreateServer(
+                allow: new HostAllowlist(new[] { "127.0.0.1" }),
+                dlp: dlp,
+                auditLog: auditLog,
+                recordCassettePath: cassettePath);
+
+            // 1. Policy denials: --read-only, --allow, --deny-path
+            var b1 = JsonNode.Parse(server.HandleLine(
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"send_request\",\"arguments\":{\"method\":\"DELETE\",\"url\":\"http://127.0.0.1:" + port + "/x\"}}}")!)!;
+            var b2 = JsonNode.Parse(server.HandleLine(
+                "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"send_request\",\"arguments\":{\"url\":\"https://evil.invalid/x\"}}}")!)!;
+            var b3 = JsonNode.Parse(server.HandleLine(
+                "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"send_request\",\"arguments\":{\"url\":\"http://127.0.0.1:" + port + "/admin/secret\"}}}")!)!;
+            Assert.True(b1["result"]!["isError"]!.GetValue<bool>());
+            Assert.True(b2["result"]!["isError"]!.GetValue<bool>());
+            Assert.True(b3["result"]!["isError"]!.GetValue<bool>());
+
+            // 2. Allowed GET triggering BOTH --redact-pii/--redact-regex, --summarize-above, and --record-cassette
+            var ok = JsonNode.Parse(server.HandleLine(
+                "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"send_request\",\"arguments\":{\"url\":\"http://127.0.0.1:" + port + "/records\"}}}")!)!;
+            Assert.False(ok["result"]!["isError"]!.GetValue<bool>());
+            string okText = ok["result"]!["content"]![0]!["text"]!.GetValue<string>();
+            Assert.DoesNotContain("123-45-6789", okText);
+            Assert.DoesNotContain("EMP-987654", okText);
+
+            // Cassette on disk must NOT contain raw PII or custom regex matches
+            Assert.True(File.Exists(cassettePath));
+            var doc = CassetteArchive.Load(cassettePath);
+            string cassetteJson = CassetteArchive.SerializeJson(doc);
+            Assert.DoesNotContain("123-45-6789", cassetteJson);
+            Assert.DoesNotContain("alice0@corp.example", cassetteJson);
+            Assert.DoesNotContain("EMP-987654", cassetteJson);
+
+            // 3. session_summary must report blockedCalls == 3, recentBlocks.Count == 3, redactedOutputs >= 1
+            var statsCall = JsonNode.Parse(server.HandleLine(
+                "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"session_summary\",\"arguments\":{}}}")!)!;
+            var stats = JsonNode.Parse(statsCall["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
+            Assert.Equal(3, stats["blockedCalls"]!.GetValue<int>());
+            Assert.Equal(3, stats["recentBlocks"]!.AsArray().Count);
+            Assert.True(stats["redactedOutputs"]!.GetValue<int>() >= 1);
+
+            // 4. Audit log must record allowed:false on lines 1-3 and allowed:true, redacted:true on line 4
+            var verify = McpAuditLog.VerifyFile(auditPath);
+            Assert.True(verify.Valid, verify.Error);
+            string[] lines = File.ReadAllLines(auditPath);
+            Assert.True(lines.Length >= 5);
+            for (int i = 0; i < 3; i++)
+                Assert.False(JsonNode.Parse(lines[i])!["allowed"]!.GetValue<bool>());
+            var line4 = JsonNode.Parse(lines[3])!;
+            Assert.True(line4["allowed"]!.GetValue<bool>());
+            Assert.True(line4["redacted"]!.GetValue<bool>());
+        }
+        finally
+        {
+            cts.Cancel();
+            listener.Stop();
+            await loop;
+            if (File.Exists(auditPath)) File.Delete(auditPath);
+            if (File.Exists(cassettePath)) File.Delete(cassettePath);
+        }
+    }
+
+    [Fact]
+    public void PrintConfig_refuses_case_insensitive_bundled_E_and_proxy_secrets_and_expands_aliases()
+    {
+        string work = Path.GetTempPath();
+
+        // Case-insensitive secret flags must be refused
+        Assert.Throws<CliUsageException>(() => McpHostConfig.Render("claude", ["--allow", "api.corp", "--Cert-Pin", "1234"], "/opt/certapi", work));
+        Assert.Throws<CliUsageException>(() => McpHostConfig.Render("claude", ["--allow", "api.corp", "--Cert-Password", "pw"], "/opt/certapi", work));
+        Assert.Throws<CliUsageException>(() => McpHostConfig.Render("claude", ["--allow", "api.corp", "--Proxy-User", "u:p"], "/opt/certapi", work));
+        Assert.Throws<CliUsageException>(() => McpHostConfig.Render("claude", ["--allow", "api.corp", "--HTTP", "8833", "--HTTP-TOKEN", "tok"], "/opt/certapi", work));
+
+        // Short bundled -U and -E with inline password must be refused
+        Assert.Throws<CliUsageException>(() => McpHostConfig.Render("claude", ["--allow", "api.corp", "-Ualice:secret"], "/opt/certapi", work));
+        Assert.Throws<CliUsageException>(() => McpHostConfig.Render("claude", ["--allow", "api.corp", "-kUalice:secret"], "/opt/certapi", work));
+        Assert.Throws<CliUsageException>(() => McpHostConfig.Render("claude", ["--allow", "api.corp", "-E", "client.pfx:MyPass123"], "/opt/certapi", work));
+        Assert.Throws<CliUsageException>(() => McpHostConfig.Render("claude", ["--allow", "api.corp", "-Eclient.pfx:MyPass123"], "/opt/certapi", work));
+
+        // Proxy URL with userinfo must be refused
+        Assert.Throws<CliUsageException>(() => McpHostConfig.Render("claude", ["--allow", "api.corp", "--proxy", "http://alice:secret@127.0.0.1:8080"], "/opt/certapi", work));
+        Assert.Throws<CliUsageException>(() => McpHostConfig.Render("claude", ["--allow", "api.corp", "-xhttp://alice:secret@127.0.0.1:8080"], "/opt/certapi", work));
+
+        // Mixed-case --HTTP and --PRINT-CONFIG work cleanly without leaking flags
+        string httpCfg = McpHostConfig.Render("claude", ["--allow", "api.corp", "--HTTP", "8833", "--PRINT-CONFIG", "claude"], "/opt/certapi", work);
+        Assert.Contains("http://127.0.0.1:8833/mcp", httpCfg);
+        Assert.DoesNotContain("--PRINT-CONFIG", httpCfg);
+
+        // Relative -E (without password), --cacert, and --key expand to absolute paths
+        string expanded = McpHostConfig.Render("claude",
+            ["--allow", "api.corp", "-E", "client.pfx", "--cacert", "ca.pem", "--key", "client.key", "--PRINT-CONFIG", "claude"],
+            "/opt/certapi", work);
+        using var doc = JsonDocument.Parse(expanded);
+        var argList = doc.RootElement.GetProperty("mcpServers").GetProperty("certapi").GetProperty("args")
+            .EnumerateArray().Select(e => e.GetString()!).ToList();
+        Assert.Contains(Path.GetFullPath("client.pfx", work), argList);
+        Assert.Contains(Path.GetFullPath("ca.pem", work), argList);
+        Assert.Contains(Path.GetFullPath("client.key", work), argList);
+        Assert.DoesNotContain("--PRINT-CONFIG", argList);
+    }
+
+    [Fact]
+    public async Task Streamable_HTTP_enforces_delete_session_termination_chunked_encoding_and_header_limits()
+    {
+        var server = CreateServer();
+        string token = "http-edge-token-778899";
+        await using var httpServer = new McpHttpServer(server, port: 0, bearerToken: token);
+        httpServer.Start();
+
+        using var client = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{httpServer.Port}") };
+        string initialSid = httpServer.SessionId;
+
+        // 1. Wrong Content-Type -> 415
+        using (var ctReq = new HttpRequestMessage(HttpMethod.Post, "/mcp")
+        {
+            Content = new StringContent("""{"jsonrpc":"2.0","id":1,"method":"tools/list"}""", Encoding.UTF8, "text/plain")
+        })
+        {
+            ctReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            var ctResp = await client.SendAsync(ctReq);
+            Assert.Equal(HttpStatusCode.UnsupportedMediaType, ctResp.StatusCode);
+        }
+
+        // 2. Chunked Transfer-Encoding -> 200
+        using (var tcp = new TcpClient())
+        {
+            await tcp.ConnectAsync(IPAddress.Loopback, httpServer.Port);
+            using var s = tcp.GetStream();
+            string payload = """{"jsonrpc":"2.0","id":11,"method":"tools/list"}""";
+            string chunkHex = Encoding.UTF8.GetByteCount(payload).ToString("x");
+            string raw = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:" + httpServer.Port + "\r\nAuthorization: Bearer " + token +
+                         "\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n" +
+                         chunkHex + "\r\n" + payload + "\r\n0\r\n\r\n";
+            await s.WriteAsync(Encoding.ASCII.GetBytes(raw));
+            using var reader = new StreamReader(s, Encoding.UTF8);
+            string resp = await reader.ReadToEndAsync();
+            Assert.StartsWith("HTTP/1.1 200 OK", resp);
+            Assert.Contains("security_audit", resp);
+        }
+
+        // 3. Coalesced ~30 KiB headers + 6 KiB body (total > 32 KiB, headers < 32 KiB) must NOT false-431
+        using (var tcp = new TcpClient())
+        {
+            await tcp.ConnectAsync(IPAddress.Loopback, httpServer.Port);
+            using var s = tcp.GetStream();
+            string padVal = new string('a', 1000);
+            var hdrSb = new StringBuilder();
+            hdrSb.Append("POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:").Append(httpServer.Port).Append("\r\n");
+            hdrSb.Append("Authorization: Bearer ").Append(token).Append("\r\n");
+            hdrSb.Append("Content-Type: application/json\r\n");
+            for (int i = 0; i < 29; i++) hdrSb.Append("X-Pad-").Append(i).Append(": ").Append(padVal).Append("\r\n");
+            string padQuery = new string('q', 6000);
+            string body = "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"tools/call\",\"params\":{\"name\":\"wiki_search\",\"arguments\":{\"query\":\"" + padQuery + "\",\"limit\":1}}}";
+            byte[] bodyBytes = Encoding.UTF8.GetBytes(body);
+            hdrSb.Append("Content-Length: ").Append(bodyBytes.Length).Append("\r\nConnection: close\r\n\r\n");
+            byte[] full = Encoding.ASCII.GetBytes(hdrSb.ToString()).Concat(bodyBytes).ToArray();
+            await s.WriteAsync(full);
+            using var reader = new StreamReader(s, Encoding.UTF8);
+            string? statusLine = await reader.ReadLineAsync();
+            Assert.NotNull(statusLine);
+            Assert.StartsWith("HTTP/1.1 200 OK", statusLine);
+        }
+
+        // 4. Oversized headers (> 32 KiB) -> 431
+        using (var tcp = new TcpClient())
+        {
+            await tcp.ConnectAsync(IPAddress.Loopback, httpServer.Port);
+            using var s = tcp.GetStream();
+            string huge = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:" + httpServer.Port + "\r\nX-Big: " + new string('z', 34_000) + "\r\n\r\n";
+            await s.WriteAsync(Encoding.ASCII.GetBytes(huge));
+            using var reader = new StreamReader(s, Encoding.ASCII);
+            string? statusLine = await reader.ReadLineAsync();
+            Assert.NotNull(statusLine);
+            Assert.Contains("431", statusLine);
+        }
+
+        // 5. DELETE /mcp with wrong Mcp-Session-Id -> 404 (and session stays active)
+        using (var badDel = new HttpRequestMessage(HttpMethod.Delete, "/mcp"))
+        {
+            badDel.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            badDel.Headers.Add("Mcp-Session-Id", "bogus-session-id");
+            var badDelResp = await client.SendAsync(badDel);
+            Assert.Equal(HttpStatusCode.NotFound, badDelResp.StatusCode);
+            Assert.False(badDelResp.Headers.Contains("Mcp-Session-Id"));
+        }
+
+        // 6. DELETE /mcp with valid Mcp-Session-Id -> 204, and old session ID now returns 404 on POST /mcp
+        using (var okDel = new HttpRequestMessage(HttpMethod.Delete, "/mcp"))
+        {
+            okDel.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            okDel.Headers.Add("Mcp-Session-Id", initialSid);
+            var okDelResp = await client.SendAsync(okDel);
+            Assert.Equal(HttpStatusCode.NoContent, okDelResp.StatusCode);
+            Assert.NotEqual(initialSid, httpServer.SessionId);
+        }
+
+        using (var stalePost = new HttpRequestMessage(HttpMethod.Post, "/mcp")
+        {
+            Content = new StringContent("""{"jsonrpc":"2.0","id":13,"method":"tools/list"}""", Encoding.UTF8, "application/json")
+        })
+        {
+            stalePost.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            stalePost.Headers.Add("Mcp-Session-Id", initialSid);
+            var staleResp = await client.SendAsync(stalePost);
+            Assert.Equal(HttpStatusCode.NotFound, staleResp.StatusCode);
+        }
+    }
 }

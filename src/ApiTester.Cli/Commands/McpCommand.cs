@@ -550,6 +550,17 @@ public static class McpCommand
             return options;
         }
 
+        var callTelemetry = new AsyncLocal<CallTelemetry?>();
+        void MarkPolicyBlock(string reason)
+        {
+            if (callTelemetry.Value is { } t) t.PolicyBlock ??= reason;
+        }
+        ToolResult PolicyErr(string reason)
+        {
+            MarkPolicyBlock(reason);
+            return Err(reason);
+        }
+
         // Names the host only for host allowlist; also enforces canonicalized --allow-path / --deny-path globs.
         string? HostGate(string url)
         {
@@ -565,6 +576,18 @@ public static class McpCommand
                 return $"host '{RequestGuards.DescribeHost(url)}' is not allowed";
             return dlp.CheckPath(url);
         }
+        string? TrackedHostGate(string url)
+        {
+            var r = HostGate(url);
+            if (r is not null) MarkPolicyBlock(r);
+            return r;
+        }
+        string? TrackedGate(string url)
+        {
+            var r = Gate(url);
+            if (r is not null) MarkPolicyBlock(r);
+            return r;
+        }
 
         ToolResult MaybeSummarize(ToolResult tr)
         {
@@ -572,6 +595,8 @@ public static class McpCommand
                 return tr;
             // Apply DLP redaction BEFORE caching or distilling samples so cached handles never leak PII/secrets.
             string scrubbed = dlp.HasRedaction ? dlp.RedactOutput(tr.Json) : tr.Json;
+            if (!string.Equals(scrubbed, tr.Json, StringComparison.Ordinal) && callTelemetry.Value is { } t)
+                t.Redacted = true;
             string? summarized = responseCache.TrySummarizeEnvelope(scrubbed, threshold);
             return summarized is not null ? new ToolResult(summarized, IsError: false) : tr;
         }
@@ -589,7 +614,7 @@ public static class McpCommand
             Predicates = predicates,
             FindCertificate = thumbprint => services.FindCertificate(thumbprint),
             DefaultCertificate = cert,
-            AllowUrl = Gate,
+            AllowUrl = TrackedGate,
             NoAutoToken = noAutoToken,
             StrictVars = true,
             Record = false,
@@ -603,11 +628,11 @@ public static class McpCommand
             bool allowSummarize = true)
         {
             if (services.SafeMode && SafeModePolicy.DescribeHttpBlock(method, graphQlDocument, graphQlOperationName) is { } safeBlock)
-                return Err(safeBlock);
+                return PolicyErr(safeBlock);
             if (dlp.CheckHttpMethod(method, graphQlDocument, graphQlOperationName) is { } roBlock)
-                return Err(roBlock);
+                return PolicyErr(roBlock);
             if (Gate(url) is { } refused)
-                return new ToolResult(CliJson.Error(refused), true);
+                return PolicyErr(refused);
 
             var headerList = headers.ToList();
             if (RequestGuards.HostHeaderMismatch(url, headerList) is { } hostProblem) return Err(hostProblem);
@@ -653,7 +678,7 @@ public static class McpCommand
                 TokenService.Capture(state, response.FinalUrl(url), response.Body, response.ContentType, response.Headers) is { } captured)
                 notes.Add($"captured bearer token for {TokenService.HostOf(url)} ({captured.Source})");
             if (recordCassettePath is not null && response.Error is null)
-                TryRecordCassette(recordCassettePath, request, response, tracker, stderr);
+                TryRecordCassette(recordCassettePath, request, response, dlp, tracker, stderr);
             foreach (var n in notes) notifier?.Info(n);
 
             var tr = new ToolResult(SendCommand.BuildEnvelope(response, includeBody: true, notes), IsError: response.Error is not null);
@@ -802,10 +827,10 @@ public static class McpCommand
                 if (leaves.Count != 1) return Err($"'{path}' resolves to {leaves.Count} requests; name a single request");
                 if (services.SafeMode && leaves[0].Node.Request is { } savedReq &&
                     SafeModePolicy.DescribeHttpBlock(savedReq.Method) is { } safeBlock)
-                    return Err(safeBlock);
+                    return PolicyErr(safeBlock);
                 if (leaves[0].Node.Request is { } savedReq2 &&
                     dlp.CheckHttpMethod(savedReq2.Method) is { } roBlock)
-                    return Err(roBlock);
+                    return PolicyErr(roBlock);
 
                 var notes = new List<string>();
                 string? env = Str(a, "env");
@@ -823,9 +848,9 @@ public static class McpCommand
                     if (baseline is not null)
                     {
                         var baseUrl = VariableResolver.Resolve(dryModel.EffectiveUrl(), baseline(), null).Result;
-                        if (RequestGuards.OriginChanged(baseUrl, resolved) is { } moved) return Err(moved);
+                        if (RequestGuards.OriginChanged(baseUrl, resolved) is { } moved) return PolicyErr(moved);
                     }
-                    if (Gate(resolved) is { } refused) return Err(refused);
+                    if (Gate(resolved) is { } refused) return PolicyErr(refused);
                     var safeHeaders = dryModel.Headers.Where(h => h.Enabled).Select(h => new KeyValuePair<string, string>(h.Name, h.Value));
                     return DryRunResult("run_saved", dryModel.Method, resolved, safeHeaders, dryModel.Body, cert);
                 }
@@ -843,7 +868,7 @@ public static class McpCommand
                         Body = recModel.Body,
                         ContentType = recModel.ContentType
                     };
-                    TryRecordCassette(recordCassettePath, recReq, outcome.Response, tracker, stderr);
+                    TryRecordCassette(recordCassettePath, recReq, outcome.Response, dlp, tracker, stderr);
                 }
                 return MaybeSummarize(OutcomeResult(outcome, notes));
             })
@@ -876,9 +901,9 @@ public static class McpCommand
                     {
                         if (step.Node.Request is not { } stepReq) continue;
                         if (services.SafeMode && SafeModePolicy.DescribeHttpBlock(stepReq.Method) is { } safeBlock)
-                            return Err($"{step.Label}: {safeBlock}");
+                            return PolicyErr($"{step.Label}: {safeBlock}");
                         if (dlp.CheckHttpMethod(stepReq.Method) is { } roBlock)
-                            return Err($"{step.Label}: {roBlock}");
+                            return PolicyErr($"{step.Label}: {roBlock}");
                     }
                 }
 
@@ -892,12 +917,19 @@ public static class McpCommand
                     ? null : () => CliWorkspace.BuildVars(state, envName, Array.Empty<string>());
                 if (budget.DryRun)
                 {
+                    var baseVars = baseline is not null ? baseline() : null;
                     var plannedSteps = new JsonArray();
                     foreach (var st in steps)
                     {
                         if (st.Node.Request is not { } sm) continue;
                         string rUrl = VariableResolver.Resolve(sm.EffectiveUrl(), vars.Current, null).Result;
-                        if (Gate(rUrl) is { } refused) return Err($"{st.Label}: {refused}");
+                        if (baseVars is not null)
+                        {
+                            string baseUrl = VariableResolver.Resolve(sm.EffectiveUrl(), baseVars, null).Result;
+                            if (RequestGuards.OriginChanged(baseUrl, rUrl) is { } moved)
+                                return PolicyErr($"{st.Label}: {moved}");
+                        }
+                        if (Gate(rUrl) is { } refused) return PolicyErr($"{st.Label}: {refused}");
                         plannedSteps.Add((JsonNode)new JsonObject
                         {
                             ["label"] = st.Label,
@@ -971,12 +1003,11 @@ public static class McpCommand
                             return Err("address must be an absolute http:// or https:// URL");
                         if ((addrUri.AbsolutePath is not ("" or "/")) || !string.IsNullOrEmpty(addrUri.Query) || !string.IsNullOrEmpty(addrUri.Fragment))
                             return Err("gRPC address must be an origin URL without a path, query, or fragment");
-                        if (HostGate(address!) is { } refused) return Err(refused);
-                        if (protoset is null)
-                        {
-                            string reflUrl = addrUri.GetLeftPart(UriPartial.Authority) + "/grpc.reflection.v1alpha.ServerReflection/ServerReflectionInfo";
-                            if (Gate(reflUrl) is { } reflRefused) return Err(reflRefused);
-                        }
+                        if (HostGate(address!) is { } refused) return PolicyErr(refused);
+                        string reflUrl = addrUri.GetLeftPart(UriPartial.Authority) + "/grpc.reflection.v1alpha.ServerReflection/ServerReflectionInfo";
+                        if (protoset is null && Gate(reflUrl) is { } reflRefused) return PolicyErr(reflRefused);
+                        if (budget.DryRun)
+                            return DryRunResult("grpc_list", "POST", reflUrl, null, null, cert);
                         var caller = new GrpcCaller(addrUri, cert, McpTransport(new TransportOptions()),
                             predicates.For(addrUri.Host), protoset);
                         var callCt = CallCt();
@@ -1036,12 +1067,12 @@ public static class McpCommand
                   "maxMessages":{"type":"integer","description":"Stop a streaming response after this many messages (default 100)"}}}
                 """)!,
             a => services.SafeMode
-                ? Err(SafeModePolicy.DescribeBlockedAction("grpc_call"))
+                ? PolicyErr(SafeModePolicy.DescribeBlockedAction("grpc_call"))
                 : dlp.CheckAction("grpc_call") is { } roBlock
-                    ? Err(roBlock)
+                    ? PolicyErr(roBlock)
                     : budget.DryRun
-                        ? DryRunGrpc(a, HostGate, Gate, cert)
-                        : GrpcCallTool(a, cert, protoset, predicates, HostGate, Gate, dlp, McpTransport, CallCt(), timeout))
+                        ? DryRunGrpc(a, TrackedHostGate, TrackedGate, cert)
+                        : GrpcCallTool(a, cert, protoset, predicates, HostGate, Gate, dlp, McpTransport, CallCt(), timeout, MarkPolicyBlock))
         { Annotations = new ToolAnnotations(ReadOnlyHint: false, DestructiveHint: true, IdempotentHint: false, OpenWorldHint: true) };
 
         // ---- ws_exchange / sse_read ----
@@ -1055,6 +1086,12 @@ public static class McpCommand
             if (!allow.IsAllowed(httpForm))
                 return $"host '{RequestGuards.DescribeHost(httpForm)}' is not allowed";
             return dlp.CheckPath(url);
+        }
+        string? TrackedStreamGate(string url)
+        {
+            var r = StreamGate(url);
+            if (r is not null) MarkPolicyBlock(r);
+            return r;
         }
         var wsExchange = new ToolDef("ws_exchange",
             "Open a WebSocket to an allowed host with the pinned client certificate, send the given text messages, and return what the server sends back until `maxMessages` arrive, `seconds` pass, or it closes.",
@@ -1072,12 +1109,12 @@ public static class McpCommand
                 {
                     if (a.TryGetProperty("messages", out var msgEl) &&
                         msgEl.ValueKind == JsonValueKind.Array && msgEl.GetArrayLength() > 0)
-                        return Err(services.SafeMode
+                        return PolicyErr(services.SafeMode
                             ? SafeModePolicy.DescribeBlockedAction("ws_exchange outbound messages")
                             : dlp.CheckAction("ws_exchange outbound messages")!);
                     if (a.TryGetProperty("maxMessages", out var maxEl) &&
                         maxEl.ValueKind == JsonValueKind.Number && maxEl.TryGetInt32(out int mm) && mm == 0)
-                        return Err(services.SafeMode
+                        return PolicyErr(services.SafeMode
                             ? SafeModePolicy.DescribeBlockedAction("ws_exchange send-only mode (maxMessages=0)")
                             : dlp.CheckAction("ws_exchange send-only mode (maxMessages=0)")!);
                 }
@@ -1085,11 +1122,11 @@ public static class McpCommand
                 {
                     string? wsUrl = Str(a, "url");
                     if (string.IsNullOrWhiteSpace(wsUrl)) return Err("url is required");
-                    if (StreamGate(wsUrl!) is { } refused) return Err(refused);
+                    if (StreamGate(wsUrl!) is { } refused) return PolicyErr(refused);
                     return DryRunResult("ws_exchange", "WEBSOCKET", wsUrl!, ObjPairs(a, "headers"), null, cert);
                 }
                 notifier?.Progress(0, 1, "Connecting WebSocket");
-                var wsRes = McpStreamTools.WebSocket(a, cert, StreamGate, McpTransport(new TransportOptions()), predicates, state,
+                var wsRes = McpStreamTools.WebSocket(a, cert, TrackedStreamGate, McpTransport(new TransportOptions()), predicates, state,
                                            noAutoToken, timeout, maxBody, CallCt());
                 notifier?.Progress(1, 1, "WebSocket exchange complete");
                 return wsRes;
@@ -1112,11 +1149,11 @@ public static class McpCommand
                 {
                     string? sseUrl = Str(a, "url");
                     if (string.IsNullOrWhiteSpace(sseUrl)) return Err("url is required");
-                    if (StreamGate(sseUrl!) is { } refused) return Err(refused);
+                    if (StreamGate(sseUrl!) is { } refused) return PolicyErr(refused);
                     return DryRunResult("sse_read", "GET", sseUrl!, ObjPairs(a, "headers"), null, cert);
                 }
                 notifier?.Progress(0, 1, "Subscribing to SSE stream");
-                var sseRes = McpStreamTools.EventStream(a, cert, StreamGate, McpTransport(new TransportOptions()), predicates, state,
+                var sseRes = McpStreamTools.EventStream(a, cert, TrackedStreamGate, McpTransport(new TransportOptions()), predicates, state,
                                          noAutoToken, timeout, maxBody, CallCt());
                 notifier?.Progress(1, 1, "SSE read complete");
                 return sseRes;
@@ -1153,7 +1190,7 @@ public static class McpCommand
                 if (!Uri.TryCreate(url, UriKind.Absolute, out var target) || target.Scheme is not ("http" or "https" or "ws" or "wss"))
                     return Err("url must be an absolute http://, https://, ws:// or wss:// URL");
                 bool webSocket = target.Scheme is "ws" or "wss";
-                if ((webSocket ? StreamGate(url!) : Gate(url!)) is { } refused) return Err(refused);
+                if ((webSocket ? StreamGate(url!) : Gate(url!)) is { } refused) return PolicyErr(refused);
 
                 var origins = new List<string>();
                 if (Str(a, "origin") is { } singleOrigin && !string.IsNullOrWhiteSpace(singleOrigin))
@@ -1216,9 +1253,9 @@ public static class McpCommand
                     foreach (var m in methods)
                     {
                         if (services.SafeMode && SafeModePolicy.DescribeHttpBlock(m) is { } safeBlock)
-                            return Err(safeBlock);
+                            return PolicyErr(safeBlock);
                         if (dlp.CheckHttpMethod(m) is { } roBlock)
-                            return Err(roBlock);
+                            return PolicyErr(roBlock);
                     }
                 }
                 bool preflightWithoutCert = a.TryGetProperty("preflightWithoutCert", out var pwc) && pwc.ValueKind == JsonValueKind.True;
@@ -1243,7 +1280,7 @@ public static class McpCommand
                     if (webSocket || audit) return Err("diffUrl only applies to standard http(s) CORS checks");
                     if (!Uri.TryCreate(diffUrl, UriKind.Absolute, out var diffTarget) || diffTarget.Scheme is not ("http" or "https"))
                         return Err("diffUrl must be an absolute http:// or https:// URL");
-                    if (Gate(diffUrl) is { } diffRefused) return Err(diffRefused);
+                    if (Gate(diffUrl) is { } diffRefused) return PolicyErr(diffRefused);
                 }
 
                 var transport = McpTransport(new TransportOptions()) with { FollowRedirects = false };
@@ -1346,6 +1383,8 @@ public static class McpCommand
             JsonNode.Parse("""{"type":"object","additionalProperties":false,"properties":{}}""")!,
             _ =>
             {
+                if (budget.DryRun)
+                    return DryRunResult("self_test", "TLS", "https://127.0.0.1/", null, null, cert);
                 var result = new SelfTestRunner().RunAsync().GetAwaiter().GetResult();
                 return new ToolResult(JsonSerializer.Serialize(new CliPassedDto(result.Passed, result.Detail), CliJsonContext.Default.CliPassedDto), false);
             })
@@ -1368,7 +1407,7 @@ public static class McpCommand
             {
                 string? url = Str(a, "url");
                 if (string.IsNullOrWhiteSpace(url)) return Err("url is required");
-                if (Gate(url!) is { } refused) return Err(refused);
+                if (Gate(url!) is { } refused) return PolicyErr(refused);
                 if (budget.DryRun)
                     return DryRunResult("doctor", "GET", url!, null, null, cert);
                 notifier?.Progress(0, 3, "Validating target and local store");
@@ -1405,6 +1444,8 @@ public static class McpCommand
                 {
                     var picked = CertPicker.Resolve(services.ListCertificates(includeLocalMachine), query!, TextWriter.Null);
                     bool checkRev = a.TryGetProperty("checkRevocation", out var revEl) && revEl.ValueKind == JsonValueKind.True;
+                    if (budget.DryRun && checkRev)
+                        return DryRunResult("inspect_cert", "OCSP/CRL", $"revocation://{picked.Certificate.Thumbprint}", null, null, picked.Certificate);
                     var details = CertificateInspector.Inspect(picked.Certificate, checkRev);
                     return new ToolResult(JsonSerializer.Serialize(details, CliJsonContext.Default.CertificateDetails), false);
                 }
@@ -1460,13 +1501,13 @@ public static class McpCommand
                     if (node.KnownGood is null) return Err($"'{label}' has no stored known-good baseline.");
                     if (services.SafeMode && node.Request is { } kgReq &&
                         SafeModePolicy.DescribeHttpBlock(kgReq.Method) is { } safeBlock)
-                        return Err(safeBlock);
+                        return PolicyErr(safeBlock);
                     if (node.Request is { } kgReq2 && dlp.CheckHttpMethod(kgReq2.Method) is { } roBlock)
-                        return Err(roBlock);
+                        return PolicyErr(roBlock);
                     var envName = Str(a, "env");
                     var vars = new RunVariables(() => CliWorkspace.BuildVars(state, envName, Array.Empty<string>()));
                     string resolvedUrl = node.Request!.EffectiveUrl(s => VariableResolver.Resolve(s, vars.Current).Result);
-                    if (Gate(resolvedUrl) is { } refused) return Err(refused);
+                    if (Gate(resolvedUrl) is { } refused) return PolicyErr(refused);
                     if (budget.DryRun)
                     {
                         var safeHeaders = node.Request.Headers.Where(h => h.Enabled).Select(h => new KeyValuePair<string, string>(h.Name, h.Value));
@@ -1475,7 +1516,7 @@ public static class McpCommand
                     var ctx = new RequestRunContext
                     {
                         State = state, Client = services.Client, Predicates = predicates,
-                        FindCertificate = services.FindCertificate, DefaultCertificate = cert, AllowUrl = Gate,
+                        FindCertificate = services.FindCertificate, DefaultCertificate = cert, AllowUrl = TrackedGate,
                         NoAutoToken = noAutoToken, StrictVars = false,
                         Record = false, ShowRedirects = false, TransportOverride = McpTransport
                     };
@@ -1548,7 +1589,7 @@ public static class McpCommand
                         if (raw.StartsWith('@')) return Err("cert_health targets cannot reference host files (@file)");
                         if (!Uri.TryCreate(raw, UriKind.Absolute, out var u) || !u.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase))
                             return Err($"cert_health target '{raw}' must be an absolute https:// URL");
-                        if (Gate(raw) is { } refused) return Err(refused);
+                        if (Gate(raw) is { } refused) return PolicyErr(refused);
                         targets.Add(raw);
                     }
                 }
@@ -1556,8 +1597,8 @@ public static class McpCommand
                 int warnDays = a.TryGetProperty("warnDays", out var wd) && wd.TryGetInt32(out int wdv) && wdv >= 0 ? wdv : 30;
                 int failDays = a.TryGetProperty("failDays", out var fd) && fd.TryGetInt32(out int fdv) && fdv >= 0 ? fdv : 14;
                 bool checkRev = a.TryGetProperty("checkRevocation", out var cr) && cr.ValueKind == JsonValueKind.True;
-                if (budget.DryRun && targets.Count > 0)
-                    return DryRunResult("cert_health", "TLS", targets[0], null, null, cert);
+                if (budget.DryRun && (targets.Count > 0 || checkRev))
+                    return DryRunResult("cert_health", targets.Count > 0 ? "TLS" : "OCSP/CRL", targets.Count > 0 ? targets[0] : "revocation://local-store", null, null, cert);
 
                 var storeCerts = services.ListCertificates(includeLocalMachine);
                 var opts = McpTransport(new TransportOptions { IgnoreServerCertificateErrors = insecure });
@@ -1594,14 +1635,14 @@ public static class McpCommand
                 bool includeMutations = a.TryGetProperty("includeMutations", out var im) && im.ValueKind == JsonValueKind.True;
                 if (includeMutations)
                 {
-                    if (services.SafeMode) return Err(SafeModePolicy.DescribeBlockedAction("diff_env includeMutations"));
-                    if (dlp.CheckAction("diff_env includeMutations") is { } roBlock) return Err(roBlock);
+                    if (services.SafeMode) return PolicyErr(SafeModePolicy.DescribeBlockedAction("diff_env includeMutations"));
+                    if (dlp.CheckAction("diff_env includeMutations") is { } roBlock) return PolicyErr(roBlock);
                 }
                 string? origin = Str(a, "origin");
                 if (origin is not null && HeaderValues.Problem("Origin", origin) is { } originProb)
                     return Err(originProb);
-                if (leftUrl is not null && HostGate(leftUrl) is { } lRef) return Err(lRef);
-                if (rightUrl is not null && HostGate(rightUrl) is { } rRef) return Err(rRef);
+                if (leftUrl is not null && HostGate(leftUrl) is { } lRef) return PolicyErr(lRef);
+                if (rightUrl is not null && HostGate(rightUrl) is { } rRef) return PolicyErr(rRef);
 
                 int samples = a.TryGetProperty("samples", out var sEl) && sEl.TryGetInt32(out int sv) ? sv : 1;
                 if (samples is < 1 or > 10) return Err("samples must be between 1 and 10");
@@ -1735,10 +1776,48 @@ public static class McpCommand
                     Timeout = TimeSpan.FromSeconds(timeout),
                     IgnorePaths = ignorePaths,
                     IgnoreHeaders = ignoreHeaders,
-                    AllowUrl = Gate
+                    AllowUrl = TrackedGate
                 };
                 if (budget.DryRun)
-                    return DryRunResult("diff_env", "GET", leftUrl ?? rightUrl ?? "workspace", null, null, cert);
+                {
+                    var plannedOps = new JsonArray();
+                    string? firstLeft = null;
+                    foreach (var op in ops)
+                    {
+                        if (!EnvironmentDriftRunner.IsSafeMethod(op.Method) && !runOpts.IncludeMutations)
+                            continue;
+                        string lResolved = EnvironmentDriftRunner.ResolveOperationUrl(op, leftSide, null);
+                        string rResolved = EnvironmentDriftRunner.ResolveOperationUrl(op, rightSide, null);
+                        if (!Uri.TryCreate(lResolved, UriKind.Absolute, out var lUri) || lUri.Scheme is not ("http" or "https"))
+                            return Err($"Left URL is invalid: '{CassetteArchive.RedactUrlOrRelative(lResolved)}'");
+                        if (!Uri.TryCreate(rResolved, UriKind.Absolute, out var rUri) || rUri.Scheme is not ("http" or "https"))
+                            return Err($"Right URL is invalid: '{CassetteArchive.RedactUrlOrRelative(rResolved)}'");
+                        if (Gate(lResolved) is { } lBlock) return PolicyErr($"{op.Name} (left): {lBlock}");
+                        if (Gate(rResolved) is { } rBlock) return PolicyErr($"{op.Name} (right): {rBlock}");
+                        firstLeft ??= lResolved;
+                        plannedOps.Add((JsonNode)new JsonObject
+                        {
+                            ["name"] = CassetteArchive.RedactUrlOrRelative(op.Name),
+                            ["method"] = op.Method,
+                            ["leftUrl"] = MarkdownSecrets.RedactUrl(lResolved),
+                            ["rightUrl"] = MarkdownSecrets.RedactUrl(rResolved)
+                        });
+                    }
+                    var dryPayload = new JsonObject
+                    {
+                        ["dryRun"] = true,
+                        ["action"] = "diff_env",
+                        ["operations"] = plannedOps,
+                        ["wouldSend"] = new JsonObject
+                        {
+                            ["method"] = "GET",
+                            ["url"] = MarkdownSecrets.RedactUrl(firstLeft ?? leftUrl ?? rightUrl ?? "workspace"),
+                            ["operationCount"] = plannedOps.Count,
+                            ["certThumbprint"] = cert?.Thumbprint
+                        }
+                    };
+                    return new ToolResult(dryPayload.ToJsonString(), IsError: false);
+                }
                 notifier?.Progress(0, 2, $"Comparing {ops.Count} operation(s) across environments");
                 var report = EnvironmentDriftRunner.RunAsync(services.Client, ops, leftSide, rightSide, runOpts, CallCt())
                     .GetAwaiter().GetResult();
@@ -1957,19 +2036,19 @@ public static class McpCommand
                 if (string.IsNullOrWhiteSpace(url)) return Err("url is required");
                 if (!Uri.TryCreate(url, UriKind.Absolute, out var target) || target.Scheme is not ("http" or "https"))
                     return Err("url must be an absolute http:// or https:// URL");
-                if (Gate(url!) is { } refused) return Err(refused);
+                if (Gate(url!) is { } refused) return PolicyErr(refused);
 
                 string method = (Str(a, "method") ?? "GET").Trim().ToUpperInvariant();
                 if (services.SafeMode && SafeModePolicy.DescribeHttpBlock(method) is { } safeBlock)
-                    return Err(safeBlock);
+                    return PolicyErr(safeBlock);
                 if (dlp.CheckHttpMethod(method) is { } roBlock)
-                    return Err(roBlock);
+                    return PolicyErr(roBlock);
 
                 bool probePq = a.TryGetProperty("probePq", out var pqEl) && pqEl.ValueKind == JsonValueKind.True;
                 if (probePq)
                 {
-                    if (services.SafeMode) return Err(SafeModePolicy.DescribeBlockedAction("security_audit probePq"));
-                    if (dlp.CheckAction("security_audit probePq") is { } pqBlock) return Err(pqBlock);
+                    if (services.SafeMode) return PolicyErr(SafeModePolicy.DescribeBlockedAction("security_audit probePq"));
+                    if (dlp.CheckAction("security_audit probePq") is { } pqBlock) return PolicyErr(pqBlock);
                 }
 
                 bool skipLegacy = a.TryGetProperty("skipLegacyTlsProbe", out var slEl) && slEl.ValueKind == JsonValueKind.True;
@@ -2085,24 +2164,35 @@ public static class McpCommand
                     return blocked;
                 }
 
-                ToolResult tr = raw.Handler(a);
+                var telemetry = new CallTelemetry();
+                callTelemetry.Value = telemetry;
+                ToolResult tr;
+                try
+                {
+                    tr = raw.Handler(a);
+                }
+                finally
+                {
+                    callTelemetry.Value = null;
+                }
                 sw.Stop();
 
                 string finalJson = dlp.HasRedaction ? dlp.RedactOutput(tr.Json) : tr.Json;
-                bool redacted = !string.Equals(finalJson, tr.Json, StringComparison.Ordinal);
+                bool redacted = telemetry.Redacted || !string.Equals(finalJson, tr.Json, StringComparison.Ordinal);
                 long outBytes = Encoding.UTF8.GetByteCount(finalJson);
                 bool wasDryRun = budget.DryRun && finalJson.Contains("\"dryRun\":true", StringComparison.Ordinal);
+                bool allowedByPolicy = telemetry.PolicyBlock is null;
 
-                tracker.RecordCompletion(raw.Name, tr.IsError, wasDryRun, outBytes, redacted);
+                tracker.RecordCompletion(raw.Name, tr.IsError, wasDryRun, outBytes, redacted, telemetry.PolicyBlock);
                 if (auditLog is not null)
                 {
-                    var (seq, hash) = auditLog.Append(raw.Name, argsRaw, allowed: true, isError: tr.IsError,
+                    var (seq, hash) = auditLog.Append(raw.Name, argsRaw, allowed: allowedByPolicy, isError: tr.IsError,
                         dryRun: wasDryRun, elapsedMs: (int)sw.ElapsedMilliseconds,
                         outputBytes: outBytes, redacted: redacted, certThumbprint: certThumbprint);
                     tracker.RecordAuditEntry(seq, hash);
                 }
 
-                return redacted ? new ToolResult(finalJson, tr.IsError) : tr;
+                return !string.Equals(finalJson, tr.Json, StringComparison.Ordinal) ? new ToolResult(finalJson, tr.IsError) : tr;
             }
         };
 
@@ -2239,8 +2329,14 @@ public static class McpCommand
     private static ToolResult GrpcCallTool(
         JsonElement a, X509Certificate2? cert, GrpcDescriptorSet? protoset, TrustPredicates predicates,
         Func<string, string?> hostGate, Func<string, string?> gate, McpDlpPolicy dlp,
-        Func<TransportOptions, TransportOptions> transport, CancellationToken callCt, int timeout)
+        Func<TransportOptions, TransportOptions> transport, CancellationToken callCt, int timeout,
+        Action<string>? onPolicyBlock = null)
     {
+        ToolResult BlockErr(string reason)
+        {
+            onPolicyBlock?.Invoke(reason);
+            return Err(reason);
+        }
         string? address = Str(a, "address");
         string? methodSpec = Str(a, "method");
         if (string.IsNullOrWhiteSpace(address)) return Err("address is required");
@@ -2249,7 +2345,7 @@ public static class McpCommand
             return Err("address must be an absolute http:// or https:// URL");
         if ((addrUri.AbsolutePath is not ("" or "/")) || !string.IsNullOrEmpty(addrUri.Query) || !string.IsNullOrEmpty(addrUri.Fragment))
             return Err("gRPC address must be an origin URL without a path, query, or fragment");
-        if (hostGate(address!) is { } refused) return Err(refused);
+        if (hostGate(address!) is { } refused) return BlockErr(refused);
 
         int slash = methodSpec!.LastIndexOf('/');
         if (slash <= 0 || slash == methodSpec.Length - 1)
@@ -2262,14 +2358,14 @@ public static class McpCommand
         // When service is already qualified (contains '.'), enforce --allow-path/--deny-path BEFORE any network reflection.
         if (servicePart.Contains('.'))
         {
-            if (gate($"{origin}/{servicePart}/{methodPart}") is { } preRefused) return Err(preRefused);
+            if (gate($"{origin}/{servicePart}/{methodPart}") is { } preRefused) return BlockErr(preRefused);
         }
         else if (dlp.CheckDenyOnly($"{origin}/{servicePart}/{methodPart}") is { } preDeny)
         {
-            return Err(preDeny);
+            return BlockErr(preDeny);
         }
         if (protoset is null && dlp.CheckDenyOnly($"{origin}/grpc.reflection.v1alpha.ServerReflection/ServerReflectionInfo") is { } reflDeny)
-            return Err(reflDeny);
+            return BlockErr(reflDeny);
 
         var messages = new List<string>();
         if (a.ValueKind == JsonValueKind.Object && a.TryGetProperty("data", out var data))
@@ -2321,16 +2417,16 @@ public static class McpCommand
                     s.Name.Equals(servicePart, StringComparison.Ordinal) ||
                     s.Name.EndsWith("." + servicePart, StringComparison.Ordinal)).ToList();
                 if (directMatches.Count == 1 && gate($"{origin}/{directMatches[0].Name}/{methodPart}") is { } singleRefused)
-                    return Err(singleRefused);
+                    return BlockErr(singleRefused);
                 var permittedServices = discovered.Where(s => gate($"{origin}/{s.Name}/{methodPart}") is null).ToList();
                 if (directMatches.Count > 1 && permittedServices.Count == 0 &&
                     gate($"{origin}/{directMatches[0].Name}/{methodPart}") is { } multiRefused)
-                    return Err(multiRefused);
+                    return BlockErr(multiRefused);
                 string service = GrpcCommand.ResolveServiceName(permittedServices, servicePart, sourceLabel);
                 // Enforce --allow-path / --deny-path on the resolved HTTP/2 :path /{service}/{method} BEFORE
                 // revealing available methods or invoking the RPC.
                 if (gate($"{origin}/{service}/{methodPart}") is { } resolvedRefused)
-                    return Err(resolvedRefused);
+                    return BlockErr(resolvedRefused);
 
                 var svc = permittedServices.First(s => s.Name == service);
                 var methodInfo = svc.Methods.FirstOrDefault(m => m.Name == methodPart);
@@ -2794,11 +2890,29 @@ public static class McpCommand
         return DryRunResult("grpc_call", "POST", fullUrl, ObjPairs(a, "metadata"), null, cert);
     }
 
-    private static void TryRecordCassette(string path, ApiRequest request, ApiResponse response, McpSessionTracker tracker, TextWriter? stderr)
+    private sealed class CallTelemetry
+    {
+        public bool Redacted;
+        public string? PolicyBlock;
+    }
+
+    private static void TryRecordCassette(string path, ApiRequest request, ApiResponse response, McpDlpPolicy dlp, McpSessionTracker tracker, TextWriter? stderr)
     {
         try
         {
             var entry = CassetteArchive.FromExchange(0, request, response, includeSecrets: false);
+            if (dlp.HasRedaction)
+            {
+                entry.Url = dlp.RedactOutput(entry.Url);
+                if (entry.RequestBody is not null && entry.RequestBodyEncoding is null)
+                    entry.RequestBody = dlp.RedactOutput(entry.RequestBody);
+                if (entry.ResponseBody is not null && entry.ResponseBodyEncoding is null)
+                    entry.ResponseBody = dlp.RedactOutput(entry.ResponseBody);
+                for (int i = 0; i < entry.RequestHeaders.Count; i++)
+                    entry.RequestHeaders[i] = entry.RequestHeaders[i] with { Value = dlp.RedactOutput(entry.RequestHeaders[i].Value) };
+                for (int i = 0; i < entry.ResponseHeaders.Count; i++)
+                    entry.ResponseHeaders[i] = entry.ResponseHeaders[i] with { Value = dlp.RedactOutput(entry.ResponseHeaders[i].Value) };
+            }
             CassetteArchive.AppendEntry(path, entry, compress: true, includeSecrets: false, toolVersion: Version());
             tracker.RecordCassetteEntry();
         }

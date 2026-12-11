@@ -618,5 +618,69 @@ public sealed class WikiExecutableDocsTests
         Assert.Equal(ExitCodes.Ok, code);
         Assert.Contains("[ok] embedded-wiki:", stdout.ToString());
         Assert.Contains("[ok] rpc-wiki-search:", stdout.ToString());
+
+        // Chapter summaries must capture real prose paragraphs, not bullet continuations
+        var install = chapters.Single(c => c.Slug == "02-Installation");
+        Assert.DoesNotContain("Windows 11 and up-to-date", install.Summary);
+        Assert.Contains("Releases", install.Summary, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Interactive_wiki_js_triage_and_builder_commands_and_generated_html_invariants_hold()
+    {
+        if (Root() is not { } root) return;
+
+        var validOptionsByCommand = BuildCommandOptionMap(root);
+        string wikiJsPath = Path.Combine(root, "tools", "wiki_assets", "wiki.js");
+        string js = File.ReadAllText(wikiJsPath);
+
+        // 1. Validate every Triage Tree `cmd: 'certapi ...'` entry in wiki.js against live CLI parser
+        var failures = new List<string>();
+        int checkedCount = 0;
+        var lines = js.Replace("\r\n", "\n").Split('\n');
+        for (int i = 0; i < lines.Length; i++)
+        {
+            var m = Regex.Match(lines[i], @"cmd:\s*'((?:\\'|[^'])+)'");
+            if (!m.Success) continue;
+            string cmd = m.Groups[1].Value.Replace("\\'", "'").Replace("\\\\", "\\");
+            var tokens = TokenizeShellCommand(cmd);
+            if (tokens.Count == 0 || !IsCertapiExecutable(tokens[0])) continue;
+            ValidateInvocation("tools/wiki_assets/wiki.js", i + 1, cmd, tokens.Skip(1).ToList(), validOptionsByCommand, failures, ref checkedCount);
+        }
+        Assert.True(checkedCount >= 18, $"Expected at least 18 Triage commands in wiki.js, found {checkedCount}.");
+        Assert.Empty(failures);
+
+        // Ensure stale nonexistent --pac flag is not present anywhere in wiki.js
+        Assert.DoesNotContain("--pac ", js);
+
+        // 2. Validate representative commands for every CLI Builder task (including audit with combined PEM)
+        string[] builderSamples =
+        [
+            "certapi send https://api.corp/v1/orders --cert 'CN=My Client' --cert-file .\\client.pem --key-file .\\client.key --http3 --pretty",
+            "certapi doctor https://api.corp/health --cert 'CN=My Client' --ja4 --http3 --html-report doctor-report.html",
+            "certapi audit https://api.corp/v1/orders --cert-file .\\client.pem --probe-pq --sarif audit.sarif --fail-on high",
+            "certapi inspect .\\client.pem --json",
+            "certapi certs --health --target https://api.corp --prometheus",
+            "certapi diff-env --paths /health,/v1/orders --left-url https://staging.corp --right-url https://prod.corp --fail-on breaking --junit drift.xml",
+            "certapi graphql query https://api.corp/graphql 'query { me { id name } }' --cert-file .\\client.pem --key-file .\\client.key --json",
+            "certapi mcp --allow api.corp --preset safe --dry-run --http 8833 --print-config codex",
+            "certapi batch urls.txt -c 16 --stats --cert-file .\\client.pem --key-file .\\client.key --ndjson",
+            "certapi bench https://api.corp/health -n 1000 -c 20 --warmup 2 --html-report bench-report.html",
+            "certapi cassette record smoke.certsnap --url https://api.corp/health --cert-file .\\client.pem --key-file .\\client.key --json",
+            "certapi workspace export-dir .\\api-workspace --json",
+            "certapi --safe-mode workspace status .\\api-workspace --json"
+        ];
+        foreach (string sample in builderSamples)
+        {
+            var tokens = TokenizeShellCommand(sample);
+            ValidateInvocation("builder-matrix", 1, sample, tokens.Skip(1).ToList(), validOptionsByCommand, failures, ref checkedCount);
+        }
+        Assert.Empty(failures);
+
+        // 3. Verify generated HTML structural invariants (ordered list continuation & paragraph summaries)
+        string ch34Html = File.ReadAllText(Path.Combine(root, "docs", "wiki", "34-Local-PKI-and-Hardware-Keys.html"));
+        Assert.Contains("<ol start=\"2\">", ch34Html);
+        string llmsTxt = File.ReadAllText(Path.Combine(root, "docs", "llms.txt"));
+        Assert.DoesNotContain("Windows 11 and up-to-date", llmsTxt);
     }
 }

@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>30. Security Audit &amp; HTML Reports — certapi Handbook</title>
-<meta name="description" content="certapi includes a built-in defensive security posture scanner (certapi audit), passive TLS">
+<meta name="description" content="certapi includes a built-in defensive security posture scanner (certapi audit), passive TLS fingerprinting with Post-Quantum probing (doctor --ja4)...">
 <link rel="canonical" href="https://real-fruit-snacks.github.io/certapi/wiki/30-Security-Audit-and-HTML-Reports.html">
 <link rel="icon" href="../favicon.ico" sizes="32x32">
 <link rel="icon" href="../icon.svg" type="image/svg+xml">
@@ -86,7 +86,7 @@
 <span class="rfs-tok-fn">certapi</span> doctor <span class="rfs-tok-str">https://api.corp/health</span> <span class="rfs-tok-kw">--http3</span> <span class="rfs-tok-kw">--json</span>
 <span class="rfs-tok-fn">certapi</span> doctor <span class="rfs-tok-str">https://api.corp/health</span> <span class="rfs-tok-kw">--cert</span> <span class="rfs-tok-str">&quot;CN=My Client&quot;</span> <span class="rfs-tok-kw">--ja4</span> <span class="rfs-tok-kw">--html-report</span> doctor-report.html</code></pre></div>
 <h2 id="self-contained-html-reports---html-report">Self-contained HTML reports (<code>--html-report</code>)</h2>
-<p>Five diagnostic and comparison commands emit standalone, offline Cyclorama Dawn HTML5 reports:</p>
+<p>Six diagnostic and comparison commands emit standalone, offline Cyclorama Dawn HTML5 reports:</p>
 <div class="wiki-table-wrap"><table><thead><tr><th>Command</th><th>What <code>--html-report &lt;file&gt;</code> includes</th></tr></thead><tbody><tr><td><code>certapi doctor</code></td><td>Stage-by-stage timings, live concentric SVG seal (dark &amp; light theme toggle), server chain, accepted client CAs, JA4/PQ details</td></tr><tr><td><code>certapi audit</code></td><td>Severity summary strip, rule findings, remediation guidance, TLS and header posture</td></tr><tr><td><code>certapi certs --health</code></td><td>Local store + remote endpoint certificate expiry table, status counts, days remaining</td></tr><tr><td><code>certapi bench</code></td><td>Percentile latency breakdown (<code>p50</code>/<code>p90</code>/<code>p99</code>/<code>max</code>), RPS, error summary, histogram chart</td></tr><tr><td><code>certapi diff-env</code></td><td>Breaking/warning/info drift classification, status/schema/header/CORS/TLS diffs</td></tr><tr><td><code>certapi cassette diff</code></td><td>Side-by-side golden-master response comparison</td></tr></tbody></table></div>
 <p>Every generated HTML report is:</p>
 <ul><li><strong>100% offline:</strong> Zero external fonts, scripts, stylesheets, or telemetry calls.</li><li><strong>Hash-locked CSP:</strong> Embedded style and script blocks are pinned by exact SHA-256 hashes in the document&#x27;s <code>Content-Security-Policy</code> meta tag (<code>default-src &#x27;none&#x27;</code>).</li><li><strong>Redacted by default:</strong> <code>Authorization</code>, <code>Cookie</code>, <code>Set-Cookie</code>, JWTs, query secrets, and sensitive fields are scrubbed before rendering.</li></ul>

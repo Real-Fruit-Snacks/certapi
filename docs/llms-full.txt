@@ -6487,7 +6487,7 @@ certapi doctor https://api.corp/health --cert "CN=My Client" --ja4 --html-report
 
 ## Self-contained HTML reports (`--html-report`)
 
-Five diagnostic and comparison commands emit standalone, offline Cyclorama Dawn HTML5 reports:
+Six diagnostic and comparison commands emit standalone, offline Cyclorama Dawn HTML5 reports:
 
 | Command | What `--html-report <file>` includes |
 |---|---|

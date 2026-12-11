@@ -15,14 +15,18 @@ public sealed class McpHttpServer : IAsyncDisposable
 {
     public const int MaxHeaderBytes = 32 * 1024;
     public const int MaxBodyBytes = 2 * 1024 * 1024;
+    public const int MaxConcurrentConnections = 32;
+    private static readonly TimeSpan WriteTimeout = TimeSpan.FromSeconds(15);
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
 
     private readonly McpServer _server;
     private readonly byte[] _expectedTokenHash;
-    private readonly string _sessionId;
+    private readonly object _sessionLock = new();
+    private volatile string _sessionId;
     private readonly TcpListener _listener;
     private readonly SemaphoreSlim _dispatchGate = new(1, 1);
+    private readonly SemaphoreSlim _connectionSlots = new(MaxConcurrentConnections, MaxConcurrentConnections);
     private readonly TextWriter _log;
     private readonly CancellationTokenSource _cts = new();
     private Task? _acceptLoop;
@@ -75,21 +79,36 @@ public sealed class McpHttpServer : IAsyncDisposable
     {
         while (!ct.IsCancellationRequested)
         {
+            try
+            {
+                await _connectionSlots.WaitAsync(ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) { break; }
+            catch (ObjectDisposedException) { break; }
+
             TcpClient client;
             try
             {
                 client = await _listener.AcceptTcpClientAsync(ct).ConfigureAwait(false);
             }
-            catch (OperationCanceledException) { break; }
-            catch (SocketException) when (ct.IsCancellationRequested) { break; }
-            catch (ObjectDisposedException) { break; }
+            catch (OperationCanceledException) { _connectionSlots.Release(); break; }
+            catch (SocketException) when (ct.IsCancellationRequested) { _connectionSlots.Release(); break; }
+            catch (ObjectDisposedException) { _connectionSlots.Release(); break; }
             catch (Exception ex)
             {
+                _connectionSlots.Release();
                 WriteLog($"mcp http accept error: {ex.Message}");
                 continue;
             }
 
-            _ = Task.Run(() => HandleClientAsync(client, ct), CancellationToken.None);
+            _ = Task.Run(async () =>
+            {
+                try { await HandleClientAsync(client, ct).ConfigureAwait(false); }
+                finally
+                {
+                    try { _connectionSlots.Release(); } catch (ObjectDisposedException) { }
+                }
+            }, CancellationToken.None);
         }
     }
 
@@ -160,8 +179,20 @@ public sealed class McpHttpServer : IAsyncDisposable
 
                 if (req.Method.Equals("DELETE", StringComparison.OrdinalIgnoreCase))
                 {
-                    await WriteResponseAsync(stream, 204, "No Content", null, null,
-                        new[] { $"Mcp-Session-Id: {_sessionId}" }, ct).ConfigureAwait(false);
+                    string activeSid = _sessionId;
+                    if (!req.Headers.TryGetValue("mcp-session-id", out string? delSid) ||
+                        string.IsNullOrWhiteSpace(delSid) ||
+                        !CryptographicOperations.FixedTimeEquals(Utf8NoBom.GetBytes(delSid.Trim()), Utf8NoBom.GetBytes(activeSid)))
+                    {
+                        await WriteJsonErrorAsync(stream, 404, "Not Found", "Unknown or missing Mcp-Session-Id.", ct).ConfigureAwait(false);
+                        return;
+                    }
+                    lock (_sessionLock)
+                    {
+                        if (string.Equals(_sessionId, activeSid, StringComparison.Ordinal))
+                            _sessionId = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
+                    }
+                    await WriteResponseAsync(stream, 204, "No Content", null, null, null, ct).ConfigureAwait(false);
                     return;
                 }
 
@@ -180,9 +211,10 @@ public sealed class McpHttpServer : IAsyncDisposable
                     return;
                 }
 
+                string currentSid = _sessionId;
                 if (req.Headers.TryGetValue("mcp-session-id", out string? clientSid) &&
                     !string.IsNullOrWhiteSpace(clientSid) &&
-                    !CryptographicOperations.FixedTimeEquals(Utf8NoBom.GetBytes(clientSid.Trim()), Utf8NoBom.GetBytes(_sessionId)))
+                    !CryptographicOperations.FixedTimeEquals(Utf8NoBom.GetBytes(clientSid.Trim()), Utf8NoBom.GetBytes(currentSid)))
                 {
                     await WriteJsonErrorAsync(stream, 404, "Not Found", "Unknown Mcp-Session-Id.", ct).ConfigureAwait(false);
                     return;
@@ -217,7 +249,7 @@ public sealed class McpHttpServer : IAsyncDisposable
                     _dispatchGate.Release();
                 }
 
-                var sessionHeaders = new[] { $"Mcp-Session-Id: {_sessionId}" };
+                var sessionHeaders = new[] { $"Mcp-Session-Id: {currentSid}" };
 
                 // JSON-RPC notifications return 202 Accepted with no body
                 if (response is null && notifications.Count == 0)
@@ -318,10 +350,9 @@ public sealed class McpHttpServer : IAsyncDisposable
             int n = await stream.ReadAsync(chunk, ct).ConfigureAwait(false);
             if (n == 0) return buffer.Length == 0 ? null : new ParsedHttpRequest { ErrorStatus = 400, ErrorReason = "Bad Request", ErrorBody = "Incomplete HTTP request." };
             buffer.Write(chunk, 0, n);
-            if (buffer.Length > MaxHeaderBytes)
-                return new ParsedHttpRequest { ErrorStatus = 431, ErrorReason = "Request Header Fields Too Large", ErrorBody = "HTTP headers exceed 32 KiB limit." };
-
             headerEnd = FindHeaderTerminator(buffer.GetBuffer(), (int)buffer.Length);
+            if (headerEnd > MaxHeaderBytes || (headerEnd < 0 && buffer.Length > MaxHeaderBytes))
+                return new ParsedHttpRequest { ErrorStatus = 431, ErrorReason = "Request Header Fields Too Large", ErrorBody = "HTTP headers exceed 32 KiB limit." };
         }
 
         byte[] raw = buffer.GetBuffer();
@@ -500,10 +531,12 @@ public sealed class McpHttpServer : IAsyncDisposable
         sb.Append("\r\n");
 
         byte[] headerBytes = Encoding.ASCII.GetBytes(sb.ToString());
-        await stream.WriteAsync(headerBytes, ct).ConfigureAwait(false);
+        using var writeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        writeCts.CancelAfter(WriteTimeout);
+        await stream.WriteAsync(headerBytes, writeCts.Token).ConfigureAwait(false);
         if (payload.Length > 0)
-            await stream.WriteAsync(payload, ct).ConfigureAwait(false);
-        await stream.FlushAsync(ct).ConfigureAwait(false);
+            await stream.WriteAsync(payload, writeCts.Token).ConfigureAwait(false);
+        await stream.FlushAsync(writeCts.Token).ConfigureAwait(false);
     }
 
     private static string EscapeJson(string s) =>
@@ -528,5 +561,6 @@ public sealed class McpHttpServer : IAsyncDisposable
         }
         _cts.Dispose();
         _dispatchGate.Dispose();
+        _connectionSlots.Dispose();
     }
 }
