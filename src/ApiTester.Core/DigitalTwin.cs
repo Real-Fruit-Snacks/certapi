@@ -98,7 +98,7 @@ public sealed class DigitalTwinEngine : IDisposable
             foreach (var opProp in pathProp.Value.EnumerateObject())
             {
                 string method = opProp.Name.ToUpperInvariant();
-                if (method is not ("GET" or "POST" or "PUT" or "PATCH" or "DELETE")) continue;
+                if (method is not ("GET" or "POST" or "PUT" or "PATCH" or "DELETE" or "HEAD" or "OPTIONS")) continue;
                 int successStatus = method == "POST" ? 201 : method == "DELETE" ? 204 : 200;
                 JsonElement? schema = null;
                 if (opProp.Value.TryGetProperty("responses", out var responses) && responses.ValueKind == JsonValueKind.Object)
@@ -213,30 +213,40 @@ public sealed class DigitalTwinEngine : IDisposable
             byte[] body = CassetteArchive.DecodeResponseBodyBytes(e, includeSecrets: true);
             int timeMs = Math.Clamp((int)Math.Round(e.ElapsedMs), 0, 10_000);
             var headers = e.ResponseHeaders
-                .Where(h => !IsHopByHopHeader(h.Name) && !h.Name.Equals("Content-Type", StringComparison.OrdinalIgnoreCase))
+                .Where(h => !IsHopByHopHeader(h.Name) &&
+                    !h.Name.Equals("Content-Type", StringComparison.OrdinalIgnoreCase) &&
+                    !h.Name.Equals("Content-Encoding", StringComparison.OrdinalIgnoreCase) &&
+                    !h.Name.Equals("Content-MD5", StringComparison.OrdinalIgnoreCase))
                 .Select(h => new KeyValuePair<string, string>(h.Name, h.Value))
                 .ToList();
             _cassetteHttp.Add(new CassetteHttpData(method, path, pathAndQuery, e.StatusCode > 0 ? e.StatusCode : 200, ct, body, timeMs, headers));
         }
     }
 
-    public CassetteEntry? MatchSse(string pathAndQuery) => MatchStream(_cassetteSse, pathAndQuery);
+    public CassetteEntry? MatchSse(string pathAndQuery) => MatchStream(_cassetteSse, null, pathAndQuery);
 
-    public CassetteEntry? MatchWebSocket(string pathAndQuery) => MatchStream(_cassetteWs, pathAndQuery);
+    public CassetteEntry? MatchSse(string method, string pathAndQuery) => MatchStream(_cassetteSse, method, pathAndQuery);
+
+    public CassetteEntry? MatchWebSocket(string pathAndQuery) => MatchStream(_cassetteWs, null, pathAndQuery);
 
     private static CassetteEntry? MatchStream(
         List<(string Path, string PathAndQuery, CassetteEntry Entry)> entries,
+        string? method,
         string rawPathAndQuery)
     {
         if (entries.Count == 0) return null;
         string normPq = NormalizePathAndQuery(rawPathAndQuery);
+        bool MethodMatches(CassetteEntry e) =>
+            method is null || string.IsNullOrWhiteSpace(e.Method) ||
+            e.Method.Equals(method, StringComparison.OrdinalIgnoreCase);
+
         foreach (var item in entries)
-            if (item.PathAndQuery.Equals(normPq, StringComparison.OrdinalIgnoreCase))
+            if (MethodMatches(item.Entry) && item.PathAndQuery.Equals(normPq, StringComparison.OrdinalIgnoreCase))
                 return item.Entry;
         int q = normPq.IndexOf('?');
         string normPath = NormalizePath(q >= 0 ? normPq[..q] : normPq);
         foreach (var item in entries)
-            if (item.Path.Equals(normPath, StringComparison.OrdinalIgnoreCase))
+            if (MethodMatches(item.Entry) && item.Path.Equals(normPath, StringComparison.OrdinalIgnoreCase))
                 return item.Entry;
         return null;
     }
@@ -290,19 +300,19 @@ public sealed class DigitalTwinEngine : IDisposable
         var segs = SplitSegments(path);
         var exactStaticRoute = _routes.FirstOrDefault(r => r.Method == m && !r.Segments.Any(IsParam) &&
             r.Template.Equals(path, StringComparison.OrdinalIgnoreCase));
-        var cassetteMatch = MatchCassetteHttp(m, path, pathAndQuery);
         var harExact = _harEntries.FirstOrDefault(h => h.Method == m && h.Path.Equals(path, StringComparison.OrdinalIgnoreCase));
 
         // 2. Stateful CRUD collection routes (exact /collection or /collection/{id}).
+        // Only consume sequential cassette cursors when a fallback actually serves the response.
         lock (_storeSync)
         {
             if (_collections.TryGetValue(path, out var items))
             {
                 if (m == "GET")
                 {
-                    if (items.Count == 0 && cassetteMatch is not null)
-                        return new TwinResponse(cassetteMatch.Status, cassetteMatch.ContentType, cassetteMatch.Body,
-                            _options.ReplayLatency ? cassetteMatch.TimeMs : 0, cassetteMatch.Headers);
+                    if (items.Count == 0 && MatchCassetteHttp(m, path, pathAndQuery) is { } cmEmpty)
+                        return new TwinResponse(cmEmpty.Status, cmEmpty.ContentType, cmEmpty.Body,
+                            _options.ReplayLatency ? cmEmpty.TimeMs : 0, cmEmpty.Headers);
                     if (items.Count == 0 && harExact is not null)
                         return new TwinResponse(harExact.Status, harExact.ContentType, harExact.Body, _options.ReplayLatency ? harExact.TimeMs : 0);
                     var arr = new JsonArray();
@@ -330,9 +340,9 @@ public sealed class DigitalTwinEngine : IDisposable
                     {
                         if (parentItems.TryGetValue(id, out var found))
                             return JsonResp(200, found.ToJsonString());
-                        if (cassetteMatch is not null)
-                            return new TwinResponse(cassetteMatch.Status, cassetteMatch.ContentType, cassetteMatch.Body,
-                                _options.ReplayLatency ? cassetteMatch.TimeMs : 0, cassetteMatch.Headers);
+                        if (MatchCassetteHttp(m, path, pathAndQuery) is { } cmItem)
+                            return new TwinResponse(cmItem.Status, cmItem.ContentType, cmItem.Body,
+                                _options.ReplayLatency ? cmItem.TimeMs : 0, cmItem.Headers);
                         if (harExact is not null)
                             return new TwinResponse(harExact.Status, harExact.ContentType, harExact.Body, _options.ReplayLatency ? harExact.TimeMs : 0);
                         return JsonResp(404, $"{{\"error\":\"not found\",\"id\":{JsonValue.Create(id)!.ToJsonString()}}}");
@@ -363,7 +373,7 @@ public sealed class DigitalTwinEngine : IDisposable
         }
 
         // 3. Cassette match (method + path[+query]) then HAR exact match.
-        if (cassetteMatch is not null)
+        if (MatchCassetteHttp(m, path, pathAndQuery) is { } cassetteMatch)
             return new TwinResponse(cassetteMatch.Status, cassetteMatch.ContentType, cassetteMatch.Body,
                 _options.ReplayLatency ? cassetteMatch.TimeMs : 0, cassetteMatch.Headers);
         if (harExact is not null)
@@ -532,6 +542,7 @@ public sealed class DigitalTwinServer : IAsyncDisposable
 
     public int Port { get; private set; }
     public string BaseUrl => $"http://127.0.0.1:{Port}";
+    public TimeSpan RequestReadTimeout { get; set; } = TimeSpan.FromSeconds(30);
 
     public DigitalTwinServer(DigitalTwinEngine engine, int port = 0, TrafficShadowEngine? shadowDiff = null)
     {
@@ -569,29 +580,35 @@ public sealed class DigitalTwinServer : IAsyncDisposable
         {
             client.NoDelay = true;
             using NetworkStream stream = client.GetStream();
+            bool headersWritten = false;
             try
             {
-                var parsed = await ReadHttpRequestAsync(stream, ct).ConfigureAwait(false);
+                using var readCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                readCts.CancelAfter(RequestReadTimeout);
+                var parsed = await ReadHttpRequestAsync(stream, readCts.Token).ConfigureAwait(false);
                 if (parsed is null) return;
                 if (parsed.ErrorStatus > 0)
                 {
+                    headersWritten = true;
                     await WriteSimpleResponseAsync(stream, parsed.ErrorStatus, "application/json",
-                        Encoding.UTF8.GetBytes($"{{\"error\":\"{parsed.ErrorMessage}\"}}"), null, ct).ConfigureAwait(false);
+                        Encoding.UTF8.GetBytes($"{{\"error\":\"{parsed.ErrorMessage}\"}}"), null, false, ct).ConfigureAwait(false);
                     return;
                 }
 
-                // 1. RFC 6455 WebSocket cassette playback
-                if (IsWebSocketUpgrade(parsed.Headers, out string? wsKey) &&
+                // 1. RFC 6455 WebSocket cassette playback (RFC 6455 §4.1 requires GET)
+                if (parsed.Method.Equals("GET", StringComparison.OrdinalIgnoreCase) &&
+                    IsWebSocketUpgrade(parsed.Headers, out string? wsKey) &&
                     _engine.MatchWebSocket(parsed.RawUrl) is { } wsEntry)
                 {
+                    headersWritten = true;
                     await ServeWebSocketCassetteAsync(stream, wsKey!, wsEntry, ct).ConfigureAwait(false);
                     return;
                 }
 
-                // 2. Flushed SSE cassette playback
-                if (parsed.Method.Equals("GET", StringComparison.OrdinalIgnoreCase) &&
-                    _engine.MatchSse(parsed.RawUrl) is { } sseEntry)
+                // 2. Flushed SSE cassette playback (supports GET, POST, etc.)
+                if (_engine.MatchSse(parsed.Method, parsed.RawUrl) is { } sseEntry)
                 {
+                    headersWritten = true;
                     await ServeSseCassetteAsync(stream, sseEntry, ct).ConfigureAwait(false);
                     return;
                 }
@@ -603,7 +620,10 @@ public sealed class DigitalTwinServer : IAsyncDisposable
                     await Task.Delay(resp.DelayMs, ct).ConfigureAwait(false);
                 sw.Stop();
 
-                await WriteSimpleResponseAsync(stream, resp.StatusCode, resp.ContentType, resp.Body, resp.Headers, ct)
+                bool suppressBody = parsed.Method.Equals("HEAD", StringComparison.OrdinalIgnoreCase) ||
+                    resp.StatusCode is 204 or 304;
+                headersWritten = true;
+                await WriteSimpleResponseAsync(stream, resp.StatusCode, resp.ContentType, resp.Body, resp.Headers, suppressBody, ct)
                     .ConfigureAwait(false);
 
                 if (_shadowDiff is not null && _shadowDiff.ShouldShadow(parsed.Headers, parsed.Body.Length))
@@ -627,13 +647,16 @@ public sealed class DigitalTwinServer : IAsyncDisposable
             catch (OperationCanceledException) { }
             catch
             {
-                try
+                if (!headersWritten)
                 {
-                    await WriteSimpleResponseAsync(stream, 500, "application/json",
-                        Encoding.UTF8.GetBytes("{\"error\":\"internal twin error\"}"), null, CancellationToken.None)
-                        .ConfigureAwait(false);
+                    try
+                    {
+                        await WriteSimpleResponseAsync(stream, 500, "application/json",
+                            Encoding.UTF8.GetBytes("{\"error\":\"internal twin error\"}"), null, false, CancellationToken.None)
+                            .ConfigureAwait(false);
+                    }
+                    catch { }
                 }
-                catch { }
             }
             finally
             {
@@ -648,6 +671,19 @@ public sealed class DigitalTwinServer : IAsyncDisposable
         head.Append("HTTP/1.1 200 OK\r\n");
         head.Append("Content-Type: text/event-stream; charset=utf-8\r\n");
         head.Append("Cache-Control: no-cache\r\n");
+        if (entry.ResponseHeaders is { Count: > 0 })
+        {
+            foreach (var h in entry.ResponseHeaders)
+            {
+                if (DigitalTwinEngine.IsHopByHopHeader(h.Name) ||
+                    h.Name.Equals("Content-Type", StringComparison.OrdinalIgnoreCase) ||
+                    h.Name.Equals("Cache-Control", StringComparison.OrdinalIgnoreCase) ||
+                    h.Name.Equals("Content-Encoding", StringComparison.OrdinalIgnoreCase) ||
+                    h.Name.Equals("Content-MD5", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                head.Append(SanitizeHeaderValue(h.Name)).Append(": ").Append(SanitizeHeaderValue(h.Value)).Append("\r\n");
+            }
+        }
         head.Append("Connection: close\r\n");
         head.Append("\r\n");
         await stream.WriteAsync(Encoding.ASCII.GetBytes(head.ToString()), ct).ConfigureAwait(false);
@@ -658,6 +694,10 @@ public sealed class DigitalTwinServer : IAsyncDisposable
         {
             foreach (var f in entry.Frames)
             {
+                if (!string.IsNullOrEmpty(f.Direction) &&
+                    !string.Equals(f.Direction, "recv", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
                 if (_engine.ReplayLatency && f.OffsetMs > lastOffset)
                 {
                     int delta = (int)Math.Clamp(f.OffsetMs - lastOffset, 0, MaxStreamFrameDelayMs);
@@ -670,7 +710,7 @@ public sealed class DigitalTwinServer : IAsyncDisposable
                     ev.Append("id: ").Append(SanitizeHeaderValue(f.Id)).Append('\n');
                 if (!string.IsNullOrEmpty(f.Event))
                     ev.Append("event: ").Append(SanitizeHeaderValue(f.Event)).Append('\n');
-                string payload = (f.Payload ?? "").Replace("\r\n", "\n");
+                string payload = (f.Payload ?? "").Replace("\r\n", "\n").Replace('\r', '\n');
                 foreach (string line in payload.Split('\n'))
                     ev.Append("data: ").Append(line).Append('\n');
                 ev.Append('\n');
@@ -681,9 +721,14 @@ public sealed class DigitalTwinServer : IAsyncDisposable
         }
         else if (!string.IsNullOrEmpty(entry.ResponseBody))
         {
-            byte[] raw = CassetteArchive.DecodeResponseBodyBytes(entry, includeSecrets: true);
-            await stream.WriteAsync(raw, ct).ConfigureAwait(false);
-            await stream.FlushAsync(ct).ConfigureAwait(false);
+            byte[] raw;
+            try { raw = CassetteArchive.DecodeResponseBodyBytes(entry, includeSecrets: true); }
+            catch (FormatException) { raw = Array.Empty<byte>(); }
+            if (raw.Length > 0)
+            {
+                await stream.WriteAsync(raw, ct).ConfigureAwait(false);
+                await stream.FlushAsync(ct).ConfigureAwait(false);
+            }
         }
     }
 
@@ -725,9 +770,16 @@ public sealed class DigitalTwinServer : IAsyncDisposable
                     if (string.Equals(f.Opcode, "close", StringComparison.OrdinalIgnoreCase))
                         break;
 
-                    byte[] payload = isBin
-                        ? Convert.FromBase64String(f.Payload ?? "")
-                        : Encoding.UTF8.GetBytes(f.Payload ?? "");
+                    byte[] payload;
+                    if (isBin)
+                    {
+                        try { payload = Convert.FromBase64String(f.Payload ?? ""); }
+                        catch (FormatException) { continue; }
+                    }
+                    else
+                    {
+                        payload = Encoding.UTF8.GetBytes(f.Payload ?? "");
+                    }
                     await WriteServerWsFrameAsync(stream, isBin ? (byte)0x82 : (byte)0x81, payload, ct).ConfigureAwait(false);
                 }
             }
@@ -873,6 +925,7 @@ public sealed class DigitalTwinServer : IAsyncDisposable
         long contentLength = 0;
         bool hasContentLength = false;
         bool isChunked = false;
+        bool expectContinue = false;
 
         for (int i = 1; i < lines.Length; i++)
         {
@@ -893,10 +946,21 @@ public sealed class DigitalTwinServer : IAsyncDisposable
             {
                 isChunked = true;
             }
+            else if (name.Equals("Expect", StringComparison.OrdinalIgnoreCase) &&
+                     val.Equals("100-continue", StringComparison.OrdinalIgnoreCase))
+            {
+                expectContinue = true;
+            }
         }
 
         int bodyStart = headerEnd + 4;
         int bufferedBodyLen = totalLen - bodyStart;
+
+        if (expectContinue && bufferedBodyLen == 0 && (isChunked || (hasContentLength && contentLength > 0 && contentLength <= MaxBodyBytes)))
+        {
+            await stream.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 100 Continue\r\n\r\n"), ct).ConfigureAwait(false);
+            await stream.FlushAsync(ct).ConfigureAwait(false);
+        }
 
         if (isChunked)
         {
@@ -913,23 +977,29 @@ public sealed class DigitalTwinServer : IAsyncDisposable
                     return new ParsedTwinRequest { ErrorStatus = 400, ErrorMessage = "invalid chunk size" };
                 if (chunkSize == 0)
                 {
-                    // Consume trailing CRLF (and optional trailer headers) until empty line
+                    // Consume optional trailer headers up to MaxHeaderBytes until the terminating empty line.
+                    int trailerBytes = 0;
                     while (true)
                     {
                         string? trailer = await reader.ReadLineAsync(ct).ConfigureAwait(false);
-                        if (string.IsNullOrEmpty(trailer)) break;
+                        if (trailer is null)
+                            return new ParsedTwinRequest { ErrorStatus = 400, ErrorMessage = "truncated chunked trailers" };
+                        if (trailer.Length == 0) break;
+                        trailerBytes += trailer.Length + 2;
+                        if (trailerBytes > MaxHeaderBytes)
+                            return new ParsedTwinRequest { ErrorStatus = 431, ErrorMessage = "chunked trailers too large" };
                     }
                     break;
                 }
-                if (bodyOut.Length + chunkSize > MaxBodyBytes)
+                if (chunkSize > MaxBodyBytes || bodyOut.Length > MaxBodyBytes - chunkSize)
                     return new ParsedTwinRequest { ErrorStatus = 413, ErrorMessage = "request body too large" };
                 byte[] chunk = new byte[chunkSize];
                 if (!await reader.ReadExactAsync(chunk, (int)chunkSize, ct).ConfigureAwait(false))
                     return new ParsedTwinRequest { ErrorStatus = 400, ErrorMessage = "truncated chunk data" };
                 bodyOut.Write(chunk, 0, chunk.Length);
                 string? crlf = await reader.ReadLineAsync(ct).ConfigureAwait(false);
-                if (crlf is null)
-                    return new ParsedTwinRequest { ErrorStatus = 400, ErrorMessage = "missing chunk terminator" };
+                if (crlf is null || crlf.Length != 0)
+                    return new ParsedTwinRequest { ErrorStatus = 400, ErrorMessage = "malformed chunk terminator" };
             }
             return new ParsedTwinRequest { Method = method, RawUrl = rawUrl, Headers = headers, Body = bodyOut.ToArray() };
         }
@@ -976,6 +1046,7 @@ public sealed class DigitalTwinServer : IAsyncDisposable
         string contentType,
         byte[] body,
         IReadOnlyList<KeyValuePair<string, string>>? extraHeaders,
+        bool suppressBody,
         CancellationToken ct)
     {
         var sb = new StringBuilder();
@@ -986,14 +1057,17 @@ public sealed class DigitalTwinServer : IAsyncDisposable
         {
             foreach (var h in extraHeaders)
             {
-                if (DigitalTwinEngine.IsHopByHopHeader(h.Key) || h.Key.Equals("Content-Type", StringComparison.OrdinalIgnoreCase))
+                if (DigitalTwinEngine.IsHopByHopHeader(h.Key) ||
+                    h.Key.Equals("Content-Type", StringComparison.OrdinalIgnoreCase) ||
+                    h.Key.Equals("Content-Encoding", StringComparison.OrdinalIgnoreCase) ||
+                    h.Key.Equals("Content-MD5", StringComparison.OrdinalIgnoreCase))
                     continue;
                 sb.Append(SanitizeHeaderValue(h.Key)).Append(": ").Append(SanitizeHeaderValue(h.Value)).Append("\r\n");
             }
         }
         sb.Append("Connection: close\r\n\r\n");
         await stream.WriteAsync(Encoding.ASCII.GetBytes(sb.ToString()), ct).ConfigureAwait(false);
-        if (body.Length > 0)
+        if (!suppressBody && body.Length > 0)
             await stream.WriteAsync(body, ct).ConfigureAwait(false);
         await stream.FlushAsync(ct).ConfigureAwait(false);
     }
@@ -1067,7 +1141,8 @@ public sealed class DigitalTwinServer : IAsyncDisposable
                 {
                     _pos = 0;
                     _len = await _stream.ReadAsync(_buf, ct).ConfigureAwait(false);
-                    if (_len <= 0) return sb.Length > 0 ? sb.ToString() : null;
+                    // Premature EOF without a newline terminator is always an incomplete line.
+                    if (_len <= 0) return null;
                 }
                 byte b = _buf[_pos++];
                 if (b == '\n')

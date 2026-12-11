@@ -47,15 +47,15 @@ public static class JsonSchemaCheck
         if (s.ValueKind == JsonValueKind.False) return $"at {at}: no value is allowed here";
         if (s.ValueKind != JsonValueKind.Object) return null;
 
+        bool nullable = s.TryGetProperty("nullable", out var n) && n.ValueKind == JsonValueKind.True;
+        if (nullable && v.ValueKind == JsonValueKind.Null) return null;
+
         if (s.TryGetProperty("$ref", out var reference) && reference.ValueKind == JsonValueKind.String)
         {
             if (Resolve(root, reference.GetString()!) is not { } target)
                 return $"at {at}: $ref '{reference.GetString()}' does not point into this schema";
             if (Check(target, v, at, root, depth + 1) is { } refError) return refError;
         }
-
-        bool nullable = s.TryGetProperty("nullable", out var n) && n.ValueKind == JsonValueKind.True;
-        if (nullable && v.ValueKind == JsonValueKind.Null) return null;
 
         if (s.TryGetProperty("type", out var type))
         {

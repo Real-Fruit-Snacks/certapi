@@ -1257,9 +1257,16 @@ public static class SendCommand
         }
         if (cassettePath is not null && response.Error is null)
         {
-            var entry = CassetteArchive.FromExchange(0, request, response, includeSecrets: harIncludeSecrets);
-            CassetteArchive.AppendEntry(cassettePath, entry, compress: true, includeSecrets: harIncludeSecrets, toolVersion: CliApp.ProductVersion);
-            if (!quiet) stderr.WriteLine($"appended entry to cassette {cassettePath}");
+            try
+            {
+                var entry = CassetteArchive.FromExchange(0, request, response, includeSecrets: false);
+                CassetteArchive.AppendEntry(cassettePath, entry, compress: true, includeSecrets: false, toolVersion: CliApp.ProductVersion);
+                if (!quiet) stderr.WriteLine($"appended entry to cassette {cassettePath}");
+            }
+            catch (Exception ex) when (ex is FormatException or InvalidDataException or IOException or UnauthorizedAccessException)
+            {
+                throw new CliDataException($"Could not update cassette '{cassettePath}': {ex.Message}");
+            }
         }
 
         if (writeOutTemplate is not null)

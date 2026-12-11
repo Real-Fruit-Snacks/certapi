@@ -90,7 +90,7 @@ public static class CassetteCommand
         {
             "record" => RunRecord(positionals, fromHar, urls, method, headerLines, data, contentType,
                 includeSecrets, noCompress, timeoutRaw, workspace, insecure, json, transportOverrides, cert, stdout, stderr, services),
-            "inspect" => RunInspect(positionals, entryRaw, json, stdout),
+            "inspect" => RunInspect(positionals, entryRaw, includeSecrets, json, stdout),
             "replay" => RunReplay(positionals, entryRaw, baseUrl, diff, failOnDiff, headerLines, timeoutRaw,
                 workspace, insecure, json, transportOverrides, cert, stdout, stderr, services),
             "diff" => RunDiff(positionals, htmlReport, json, stdout, stderr),
@@ -212,7 +212,7 @@ public static class CassetteCommand
         return ExitCodes.Ok;
     }
 
-    private static int RunInspect(IReadOnlyList<string> positionals, string? entryRaw, bool json, TextWriter stdout)
+    private static int RunInspect(IReadOnlyList<string> positionals, string? entryRaw, bool includeSecrets, bool json, TextWriter stdout)
     {
         if (positionals.Count != 2)
             throw new CliUsageException("Usage: certapi cassette inspect <file.certsnap> [--entry <n>] [--json]");
@@ -222,6 +222,9 @@ public static class CassetteCommand
 
         if (entryIdx is { } i && (i < 0 || i >= doc.Entries.Count))
             throw new CliDataException($"Entry index {i} out of range (cassette has {doc.Entries.Count} entry(ies)).");
+
+        if (!includeSecrets && doc.SecretsIncluded)
+            doc = CassetteArchive.RedactDocument(doc);
 
         if (json)
         {
@@ -245,7 +248,7 @@ public static class CassetteCommand
         }
         else
         {
-            stdout.WriteLine(CassetteArchive.FormatInspectText(doc, entryIdx));
+            stdout.WriteLine(CassetteArchive.FormatInspectText(doc, entryIdx, includeSecrets));
         }
         return ExitCodes.Ok;
     }
@@ -288,7 +291,10 @@ public static class CassetteCommand
         {
             if (idx < 0 || idx >= doc.Entries.Count)
                 throw new CliDataException($"Entry index {idx} out of range (cassette has {doc.Entries.Count} entry(ies)).");
-            selected = [doc.Entries[idx]];
+            var chosen = doc.Entries[idx];
+            if (chosen.Protocol is "ws" or "sse")
+                throw new CliDataException($"Entry #{idx} is a {chosen.Protocol} stream entry; replay it deterministically with 'certapi twin --cassette {positionals[1]}' instead of HTTP replay.");
+            selected = [chosen];
         }
         else
         {
@@ -315,7 +321,7 @@ public static class CassetteCommand
         var diffReport = new CassetteDiffReport
         {
             LeftSource = positionals[1],
-            RightSource = baseUrl ?? "live",
+            RightSource = baseUrl is null ? "live" : HarWriter.RecordedUrl(baseUrl, includeSecrets: false),
             TotalCompared = selected.Count
         };
         int failures = 0;
@@ -480,14 +486,8 @@ public static class CassetteCommand
         }
     }
 
-    private static string RewriteUrl(string recordedUrl, Uri? baseUri)
-    {
-        if (baseUri is null) return recordedUrl;
-        if (Uri.TryCreate(recordedUrl, UriKind.Absolute, out var orig))
-            return baseUri.GetLeftPart(UriPartial.Authority).TrimEnd('/') + orig.PathAndQuery;
-        string rel = recordedUrl.StartsWith('/') ? recordedUrl : "/" + recordedUrl;
-        return baseUri.GetLeftPart(UriPartial.Authority).TrimEnd('/') + rel;
-    }
+    private static string RewriteUrl(string recordedUrl, Uri? baseUri) =>
+        baseUri is null ? recordedUrl : EnvironmentDriftRunner.RewriteUrlOntoBase(recordedUrl, baseUri.AbsoluteUri);
 
     private static int ParseTimeout(string? raw, CliServices services)
     {

@@ -190,7 +190,24 @@ public static class BatchCommand
                     options,
                     onResult: r =>
                     {
-                        stdout.WriteLine(ndjson ? BatchRunner.SerializeResultLine(r) : BatchRunner.FormatResultText(r));
+                        var emitted = maxBody == 0 && r.BodyPreview is not null
+                            ? new BatchResult
+                            {
+                                Index = r.Index,
+                                Id = r.Id,
+                                Method = r.Method,
+                                Url = r.Url,
+                                StatusCode = r.StatusCode,
+                                ReasonPhrase = r.ReasonPhrase,
+                                ElapsedMs = r.ElapsedMs,
+                                BodyBytes = r.BodyBytes,
+                                BodyTruncated = false,
+                                BodyPreview = null,
+                                Ok = r.Ok,
+                                Error = r.Error
+                            }
+                            : r;
+                        stdout.WriteLine(ndjson ? BatchRunner.SerializeResultLine(emitted) : BatchRunner.FormatResultText(emitted));
                         if (recordedBatch is not null)
                             lock (recordedBatch) recordedBatch.Add(r);
                     },

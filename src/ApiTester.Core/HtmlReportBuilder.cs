@@ -180,10 +180,13 @@ public static partial class HtmlReportBuilder
     [GeneratedRegex(@"(?im)^(\s*)([A-Za-z0-9\-_]+)(\s*:\s*)(.+)$", RegexOptions.CultureInvariant)]
     private static partial Regex HeaderLineRegex();
 
-    [GeneratedRegex(@"(?i)(""[^""]*(?:password|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client_secret)[^""]*""\s*:\s*"")([^""]*)("")", RegexOptions.CultureInvariant)]
-    private static partial Regex JsonSecretFieldRegex();
+    [GeneratedRegex(@"(?i)(""[^""]*(?:password|passwd|pwd|secret|token|api[_-]?key|private[_-]?key|passphrase|credential|session(?:[_-]?id)?|sig(?:nature)?|auth(?:orization)?|cookie|subscription[_-]?key|x-amz-signature)[^""]*""\s*:\s*"")(?:\\.|[^""\\])*(?:""|$)", RegexOptions.CultureInvariant)]
+    private static partial Regex JsonSecretStringRegex();
 
-    [GeneratedRegex(@"(?i)\b((?:password|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|client_secret|token)\s*=\s*)([^\s&;""'<>]+)", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"(?i)(""[^""]*(?:password|passwd|pwd|secret|token|api[_-]?key|private[_-]?key|passphrase|credential|session(?:[_-]?id)?|sig(?:nature)?|auth(?:orization)?|cookie|subscription[_-]?key|x-amz-signature)[^""]*""\s*:\s*)(-?\d+(?:\.\d+)?)", RegexOptions.CultureInvariant)]
+    private static partial Regex JsonSecretNumberRegex();
+
+    [GeneratedRegex(@"(?i)(?<![A-Za-z0-9_\-])((?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|private[_-]?key|passphrase|credential|session(?:[_-]?id)?|subscription[_-]?key|x-amz-signature|x-amz-security-token|x-amz-credential|signature|sig|token|auth|key|code)\s*=\s*)([^\s&;""'<>]+)", RegexOptions.CultureInvariant)]
     private static partial Regex KvSecretFieldRegex();
 
     /// <summary>Renders a ticket-ready HTML diagnostic report for <c>certapi doctor</c>, including
@@ -496,8 +499,9 @@ public static partial class HtmlReportBuilder
         if (s.Contains("://", StringComparison.Ordinal))
             s = EmbeddedUrlRegex().Replace(s, m => MarkdownSecrets.RedactUrl(m.Value));
 
-        // 5. JSON & key=value secret fields inside diffs / payloads
-        s = JsonSecretFieldRegex().Replace(s, "$1[REDACTED]$3");
+        // 5. JSON & key=value secret fields inside diffs / payloads (including escaped quotes, truncated values, and numeric secrets)
+        s = JsonSecretStringRegex().Replace(s, "$1[REDACTED]\"");
+        s = JsonSecretNumberRegex().Replace(s, "$1\"[REDACTED]\"");
         s = KvSecretFieldRegex().Replace(s, "$1REDACTED");
 
         return s;

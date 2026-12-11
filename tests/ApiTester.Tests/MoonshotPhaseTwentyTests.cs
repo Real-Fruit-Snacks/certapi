@@ -336,4 +336,212 @@ public class MoonshotPhaseTwentyTests
         }
         finally { try { Directory.Delete(dir, true); } catch { } }
     }
+
+    [Fact]
+    public async Task DiffEnv_hardening_all_format_redaction_204_default_nullable_ref_cors_narrow_samples_and_basic_auth()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            // 1. Secret redaction across ALL 5 formats (nested JSON object type-change, relative Location,
+            //    --left-url/--right-url userinfo, and --paths secret query params like sig/subscription-key).
+            var leftSec = MockScenario.Parse("""
+                {
+                  "routes": [
+                    {
+                      "match": { "method": "GET", "path": "/v1/orders" },
+                      "respond": {
+                        "status": 200,
+                        "headers": { "Content-Type": "application/json", "Location": "/cb?code=REL_CODE_555", "Access-Control-Allow-Origin": "*" },
+                        "body": "{\"profile\":{\"token\":\"NESTED_TOK_111\",\"private_key\":\"NESTED_PK_222\"}}"
+                      }
+                    },
+                    {
+                      "match": { "method": "GET", "path": "/v1/empty" },
+                      "respond": { "status": 204 }
+                    },
+                    {
+                      "match": { "method": "GET", "path": "/v1/nullable" },
+                      "respond": { "status": 200, "headers": { "Content-Type": "application/json" }, "body": "{\"customer\":null}" }
+                    }
+                  ]
+                }
+                """);
+            var rightSec = MockScenario.Parse("""
+                {
+                  "routes": [
+                    {
+                      "match": { "method": "GET", "path": "/v1/orders" },
+                      "respond": {
+                        "status": 200,
+                        "headers": { "Content-Type": "application/json", "Location": "/cb?code=REL_CODE_666", "Access-Control-Allow-Origin": "https://narrow.corp" },
+                        "body": "{\"profile\":null}"
+                      }
+                    },
+                    {
+                      "match": { "method": "GET", "path": "/v1/empty" },
+                      "respond": { "status": 204 }
+                    },
+                    {
+                      "match": { "method": "GET", "path": "/v1/nullable" },
+                      "respond": { "status": 200, "headers": { "Content-Type": "application/json" }, "body": "{\"customer\":null}" }
+                    }
+                  ]
+                }
+                """);
+            await using var lSrv = MockServer.Start(0, MockTlsMode.Http, scenario: leftSec);
+            await using var rSrv = MockServer.Start(0, MockTlsMode.Http, scenario: rightSec);
+
+            string leftUrlWithCreds = $"http://svc:LEFTPASS99@127.0.0.1:{lSrv.Port}";
+            string rightUrlWithCreds = $"http://svc:RIGHTPASS88@127.0.0.1:{rSrv.Port}";
+            string junitPath = Path.Combine(dir, "sec.junit.xml");
+            string htmlPath = Path.Combine(dir, "sec.html");
+
+            var jsonOut = new StringWriter();
+            var ghOut = new StringWriter();
+            var textOut = new StringWriter();
+
+            int rcJson = CliApp.Run(
+                ["diff-env", "--paths", "/v1/orders?api_key=PATHKEY77&subscription-key=AZUREKEY66&sig=SIGKEY55", "--left-url", leftUrlWithCreds, "--right-url", rightUrlWithCreds, "--junit", junitPath, "--html-report", htmlPath, "--json"],
+                jsonOut, new StringWriter(), services: CreateServices(dir));
+            Assert.Equal(ExitCodes.Failure, rcJson);
+
+            CliApp.Run(
+                ["diff-env", "--paths", "/v1/orders?api_key=PATHKEY77&subscription-key=AZUREKEY66&sig=SIGKEY55", "--left-url", leftUrlWithCreds, "--right-url", rightUrlWithCreds, "--github-annotations"],
+                ghOut, textOut, services: CreateServices(dir));
+
+            string[] outputs = [jsonOut.ToString(), ghOut.ToString(), textOut.ToString(), File.ReadAllText(junitPath), File.ReadAllText(htmlPath)];
+            string[] sentinels = ["LEFTPASS99", "RIGHTPASS88", "PATHKEY77", "AZUREKEY66", "SIGKEY55", "NESTED_TOK_111", "NESTED_PK_222", "REL_CODE_555", "REL_CODE_666"];
+            foreach (string outText in outputs)
+                foreach (string secret in sentinels)
+                    Assert.DoesNotContain(secret, outText, StringComparison.Ordinal);
+
+            // CORS narrowing without --origin (* -> https://narrow.corp) MUST be flagged as Breaking!
+            Assert.Contains("cors", jsonOut.ToString());
+
+            // 2. OpenAPI 204 + default error schema AND nullable: true + $ref -> 0 false-positive Breaking!
+            string oaPath = Path.Combine(dir, "oa204.json");
+            File.WriteAllText(oaPath, """
+                {
+                  "openapi": "3.0.3",
+                  "components": {
+                    "schemas": {
+                      "Error": { "type": "object", "required": ["code"], "properties": { "code": { "type": "string" } } },
+                      "Customer": { "type": "object", "properties": { "name": { "type": "string" } } }
+                    }
+                  },
+                  "paths": {
+                    "/v1/empty": {
+                      "get": {
+                        "responses": {
+                          "204": { "description": "No Content" },
+                          "default": { "description": "Error", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+                        }
+                      }
+                    },
+                    "/v1/nullable": {
+                      "get": {
+                        "responses": {
+                          "200": {
+                            "description": "ok",
+                            "content": {
+                              "application/json": {
+                                "schema": {
+                                  "type": "object",
+                                  "properties": { "customer": { "$ref": "#/components/schemas/Customer", "nullable": true } }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+                """);
+            var oaOut = new StringWriter();
+            Assert.Equal(ExitCodes.Ok, CliApp.Run(
+                ["diff-env", "--openapi", oaPath, "--left-url", lSrv.BaseUrl, "--right-url", rSrv.BaseUrl, "--json"],
+                oaOut, new StringWriter(), services: CreateServices(dir)));
+
+            // 3. Multi-sample stability: 200 once then 500 three times MUST NOT report parity!
+            var stableSc = MockScenario.Parse("""
+                { "routes": [ { "match": { "method": "GET", "path": "/flaky" }, "respond": { "status": 200, "body": "{\"ok\":true}", "headers": { "Content-Type": "application/json" } } } ] }
+                """);
+            var flakySc = MockScenario.Parse("""
+                {
+                  "routes": [
+                    {
+                      "match": { "method": "GET", "path": "/flaky" },
+                      "respondSequence": [
+                        { "status": 200, "body": "{\"ok\":true}", "headers": { "Content-Type": "application/json" } },
+                        { "status": 500, "body": "{\"err\":1}", "headers": { "Content-Type": "application/json" } }
+                      ]
+                    }
+                  ]
+                }
+                """);
+            await using var stableSrv = MockServer.Start(0, MockTlsMode.Http, scenario: stableSc);
+            await using var flakySrv = MockServer.Start(0, MockTlsMode.Http, scenario: flakySc);
+            var flakyOut = new StringWriter();
+            Assert.Equal(ExitCodes.Failure, CliApp.Run(
+                ["diff-env", "--paths", "/flaky", "--left-url", stableSrv.BaseUrl, "--right-url", flakySrv.BaseUrl, "--samples", "4", "--json"],
+                flakyOut, new StringWriter(), services: CreateServices(dir)));
+            Assert.Contains("stability", flakyOut.ToString());
+
+            // 4. Workspace Basic auth expands {{user}}/{{pass}} per side BEFORE Base64 encoding + inline query preserved & redacted
+            string expectedLeftBasic = "Basic " + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("alice:passL"));
+            string expectedRightBasic = "Basic " + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("bob:passR"));
+            var authLeftSc = MockScenario.Parse($$"""
+                {
+                  "routes": [
+                    {
+                      "match": { "method": "GET", "path": "/me", "query": { "api_key": "INLINE_Q_999" }, "headers": { "Authorization": "{{expectedLeftBasic}}" } },
+                      "respond": { "status": 200, "headers": { "Content-Type": "application/json" }, "body": "{\"ok\":true}" }
+                    }
+                  ]
+                }
+                """);
+            var authRightSc = MockScenario.Parse($$"""
+                {
+                  "routes": [
+                    {
+                      "match": { "method": "GET", "path": "/me", "query": { "api_key": "INLINE_Q_999" }, "headers": { "Authorization": "{{expectedRightBasic}}" } },
+                      "respond": { "status": 200, "headers": { "Content-Type": "application/json" }, "body": "{\"ok\":true}" }
+                    }
+                  ]
+                }
+                """);
+            await using var authLeft = MockServer.Start(0, MockTlsMode.Http, scenario: authLeftSc);
+            await using var authRight = MockServer.Start(0, MockTlsMode.Http, scenario: authRightSc);
+            var wsState = new AppState();
+            var eL = new ApiEnvironment { Name = "L" };
+            eL.Variables.Add(new Variable { Key = "base", Value = authLeft.BaseUrl.TrimEnd('/') });
+            eL.Variables.Add(new Variable { Key = "u", Value = "alice" });
+            eL.Variables.Add(new Variable { Key = "p", Value = "passL" });
+            var eR = new ApiEnvironment { Name = "R" };
+            eR.Variables.Add(new Variable { Key = "base", Value = authRight.BaseUrl.TrimEnd('/') });
+            eR.Variables.Add(new Variable { Key = "u", Value = "bob" });
+            eR.Variables.Add(new Variable { Key = "p", Value = "passR" });
+            wsState.Environments.Add(eL);
+            wsState.Environments.Add(eR);
+            wsState.Collections.Add(new CollectionNode
+            {
+                Name = "AuthCheck",
+                Request = new RequestModel { Method = "GET", BaseUrl = "{{base}}", Path = "/me?api_key=INLINE_Q_999", AuthType = "Basic", AuthUser = "{{u}}", AuthSecret = "{{p}}" }
+            });
+            string authWs = Path.Combine(dir, "auth-ws.json");
+            wsState.SaveTo(authWs);
+            var authOut = new StringWriter();
+            Assert.Equal(ExitCodes.Ok, CliApp.Run(["diff-env", "--workspace", authWs, "--left", "L", "--right", "R", "--json"], authOut, new StringWriter(), services: CreateServices(dir)));
+            Assert.DoesNotContain("INLINE_Q_999", authOut.ToString());
+            using (var adoc = JsonDocument.Parse(authOut.ToString()))
+                Assert.Equal(1, adoc.RootElement.GetProperty("parityCount").GetInt32());
+
+            // 5. RewriteUrlOntoBase does NOT duplicate /api on /api?a=1 and merges query strings cleanly
+            Assert.Equal("http://new.host/api?a=1", EnvironmentDriftRunner.RewriteUrlOntoBase("http://old.host/api?a=1", "http://new.host/api"));
+            Assert.Equal("http://new.host/v2/health?env=1", EnvironmentDriftRunner.RewriteUrlOntoBase("/health", "http://new.host/v2?env=1"));
+        }
+        finally { try { Directory.Delete(dir, true); } catch { } }
+    }
 }

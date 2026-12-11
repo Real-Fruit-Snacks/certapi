@@ -133,7 +133,7 @@ public static class DiffEnvCommand
 
         string store = args.Value("--store") ?? services.Profile?.Store ?? "CurrentUser";
         bool sharedInsecure = args.Switch("--insecure", services.Profile?.Insecure);
-        var transportOverrides = TransportFlags.Parse(args, out _, environment: null, services.Profile);
+        var transportOverrides = TransportFlags.Parse(args, out _, environment: services.Environment, services.Profile);
         var sharedCert = CliCert.Resolve(args, store, services, stderr);
 
         var positionals = args.Positionals();
@@ -276,7 +276,7 @@ public static class DiffEnvCommand
 
         var leftSide = new DriftSideConfig
         {
-            Name = leftEnvName ?? leftUrl ?? "left",
+            Name = CassetteArchive.RedactUrlOrRelative(leftEnvName ?? leftUrl ?? "left"),
             BaseUrl = leftUrl,
             Variables = leftVars,
             ClientCertificate = leftCert,
@@ -286,7 +286,7 @@ public static class DiffEnvCommand
         };
         var rightSide = new DriftSideConfig
         {
-            Name = rightEnvName ?? rightUrl ?? "right",
+            Name = CassetteArchive.RedactUrlOrRelative(rightEnvName ?? rightUrl ?? "right"),
             BaseUrl = rightUrl,
             Variables = rightVars,
             ClientCertificate = rightCert,

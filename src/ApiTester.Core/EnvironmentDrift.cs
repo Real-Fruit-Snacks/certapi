@@ -5,7 +5,6 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using System.Text.RegularExpressions;
 using System.Xml.Linq;
 
 namespace ApiTester.Core;
@@ -86,11 +85,20 @@ public sealed class DriftOperation
 {
     public required string Name { get; init; }
     public required string Method { get; init; }
-    /// <summary>URL or relative path template (may contain <c>{{variables}}</c>).</summary>
+    /// <summary>URL or relative path template (may contain <c>{{variables}}</c> or OpenAPI <c>{param}</c>).</summary>
     public required string UrlTemplate { get; init; }
+    public string? BaseUrlTemplate { get; init; }
+    public IReadOnlyList<KeyValuePair<string, string>> QueryParams { get; init; } = Array.Empty<KeyValuePair<string, string>>();
+    public IReadOnlyDictionary<string, string>? DefaultPathParams { get; init; }
     public IReadOnlyList<KeyValuePair<string, string>> Headers { get; init; } = Array.Empty<KeyValuePair<string, string>>();
+    public string? AuthType { get; init; }
+    public string? AuthUserTemplate { get; init; }
+    public string? AuthSecretTemplate { get; init; }
+    public string? AuthScope { get; init; }
     public string? BodyTemplate { get; init; }
     public string? ContentType { get; init; }
+    /// <summary>All status keys explicitly declared under OpenAPI <c>responses</c> (including bodyless codes like <c>204</c>).</summary>
+    public IReadOnlySet<string>? DeclaredResponseStatuses { get; init; }
     /// <summary>Optional OpenAPI response schemas keyed by status code ("200", "2XX", "default").</summary>
     public IReadOnlyDictionary<string, JsonElement>? ResponseSchemas { get; init; }
     /// <summary>Root OpenAPI document element for resolving <c>$ref</c> pointers inside <see cref="ResponseSchemas"/>.</summary>
@@ -137,7 +145,7 @@ internal sealed partial class EnvironmentDriftJsonContext : JsonSerializerContex
 /// Compares two environments (e.g., staging vs production or blue vs green) across a workspace
 /// collection, OpenAPI 3.x spec, or explicit path list, classifying status/schema/field/CORS/TLS/
 /// latency regressions with strict default secret redaction.</summary>
-public static partial class EnvironmentDriftRunner
+public static class EnvironmentDriftRunner
 {
     public const int MaxConcurrency = 32;
     public const int MaxSamples = 50;
@@ -151,9 +159,6 @@ public static partial class EnvironmentDriftRunner
     {
         "get", "post", "put", "patch", "delete", "head", "options"
     };
-
-    [GeneratedRegex(@"\{([A-Za-z0-9_.-]+)\}", RegexOptions.CultureInvariant)]
-    private static partial Regex PathParamRegex();
 
     public static bool IsSafeMethod(string? method) =>
         !string.IsNullOrWhiteSpace(method) && SafeMethods.Contains(method.Trim());
@@ -186,28 +191,21 @@ public static partial class EnvironmentDriftRunner
 
                 if (node.Request is not { } req) continue;
                 var reqHeaders = MergeHeaders(Array.Empty<KeyValuePair<string, string>>(), req.Headers);
-                if (!string.IsNullOrWhiteSpace(req.AuthType))
-                {
-                    if (req.AuthType.Equals("Bearer", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(req.AuthSecret))
-                        reqHeaders = MergeHeaders(reqHeaders, [new KeyValuePair<string, string>("Authorization", "Bearer " + req.AuthSecret)]);
-                    else if (req.AuthType.Equals("Basic", StringComparison.OrdinalIgnoreCase) && (!string.IsNullOrEmpty(req.AuthUser) || !string.IsNullOrEmpty(req.AuthSecret)))
-                    {
-                        string basic = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{req.AuthUser ?? ""}:{req.AuthSecret ?? ""}"));
-                        reqHeaders = MergeHeaders(reqHeaders, [new KeyValuePair<string, string>("Authorization", "Basic " + basic)]);
-                    }
-                    else if (req.AuthType.Equals("ApiKey", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(req.AuthUser) && !string.IsNullOrEmpty(req.AuthSecret))
-                        reqHeaders = MergeHeaders(reqHeaders, [new KeyValuePair<string, string>(req.AuthUser, req.AuthSecret)]);
-                }
-
                 string baseToUse = !string.IsNullOrWhiteSpace(req.BaseUrl) ? req.BaseUrl! : (effBase ?? "");
-                string urlTemplate = RequestUrl.EffectiveTemplate(baseToUse, req.Path ?? "", req.EnabledParams());
+                var enabledParams = req.EnabledParams().ToList();
 
                 ops.Add(new DriftOperation
                 {
-                    Name = label,
+                    Name = CassetteArchive.RedactUrlOrRelative(label),
                     Method = string.IsNullOrWhiteSpace(req.Method) ? "GET" : req.Method.Trim().ToUpperInvariant(),
-                    UrlTemplate = urlTemplate,
+                    BaseUrlTemplate = string.IsNullOrWhiteSpace(baseToUse) ? null : baseToUse,
+                    UrlTemplate = req.Path ?? "",
+                    QueryParams = enabledParams,
                     Headers = reqHeaders,
+                    AuthType = SavedAuth.Normalize(req.AuthType),
+                    AuthUserTemplate = req.AuthUser,
+                    AuthSecretTemplate = req.AuthSecret,
+                    AuthScope = req.AuthScope,
                     BodyTemplate = string.IsNullOrEmpty(req.Body) ? null : req.Body,
                     ContentType = string.IsNullOrWhiteSpace(req.ContentType) ? null : req.ContentType
                 });
@@ -232,6 +230,7 @@ public static partial class EnvironmentDriftRunner
         using var doc = JsonDocument.Parse(openApiJson, new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
         JsonElement root = doc.RootElement.Clone();
         var ops = new List<DriftOperation>();
+        string specBasePath = ExtractOpenApiBasePath(root);
 
         if (!root.TryGetProperty("paths", out var paths) || paths.ValueKind != JsonValueKind.Object)
             return ops;
@@ -258,22 +257,21 @@ public static partial class EnvironmentDriftRunner
                 var opDefaults = new Dictionary<string, string>(pathDefaults, StringComparer.OrdinalIgnoreCase);
                 foreach (var kv in ExtractParamExamples(opEl, root))
                     opDefaults[kv.Key] = kv.Value;
-
-                string filledPath = PathParamRegex().Replace(rawPath, m =>
+                if (pathParamVars is not null)
                 {
-                    string key = m.Groups[1].Value;
-                    if (pathParamVars is not null && pathParamVars.TryGetValue(key, out string? supplied) && !string.IsNullOrEmpty(supplied))
-                        return Uri.EscapeDataString(supplied);
-                    if (opDefaults.TryGetValue(key, out string? ex) && !string.IsNullOrEmpty(ex))
-                        return Uri.EscapeDataString(ex);
-                    return "1";
-                });
+                    foreach (var kv in pathParamVars)
+                        if (!string.IsNullOrEmpty(kv.Value)) opDefaults[kv.Key] = kv.Value;
+                }
 
+                string fullTemplate = CombinePathPrefix(specBasePath, rawPath);
+
+                var declaredStatuses = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var schemas = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
                 if (opEl.TryGetProperty("responses", out var responses) && responses.ValueKind == JsonValueKind.Object)
                 {
                     foreach (var r in responses.EnumerateObject())
                     {
+                        declaredStatuses.Add(r.Name);
                         JsonElement respObj = DerefLocal(r.Value, root);
                         if (ExtractJsonSchema(respObj) is { } s)
                             schemas[r.Name] = s.Clone();
@@ -282,9 +280,11 @@ public static partial class EnvironmentDriftRunner
 
                 ops.Add(new DriftOperation
                 {
-                    Name = opName,
+                    Name = CassetteArchive.RedactUrlOrRelative(opName),
                     Method = method,
-                    UrlTemplate = filledPath,
+                    UrlTemplate = fullTemplate,
+                    DefaultPathParams = opDefaults.Count > 0 ? opDefaults : null,
+                    DeclaredResponseStatuses = declaredStatuses.Count > 0 ? declaredStatuses : null,
                     ResponseSchemas = schemas.Count > 0 ? schemas : null,
                     SchemaRoot = schemas.Count > 0 ? root : null
                 });
@@ -317,7 +317,7 @@ public static partial class EnvironmentDriftRunner
             if (string.IsNullOrWhiteSpace(target)) continue;
             ops.Add(new DriftOperation
             {
-                Name = $"{method} {target}",
+                Name = $"{method} {CassetteArchive.RedactUrlOrRelative(target)}",
                 Method = method,
                 UrlTemplate = target
             });
@@ -374,8 +374,8 @@ public static partial class EnvironmentDriftRunner
 
         var report = new DriftReport
         {
-            LeftName = left.Name,
-            RightName = right.Name,
+            LeftName = CassetteArchive.RedactUrlOrRelative(left.Name),
+            RightName = CassetteArchive.RedactUrlOrRelative(right.Name),
             GeneratedUtc = DateTimeOffset.UtcNow,
             TotalOperations = operations.Count,
             ElapsedMs = Math.Round(sw.Elapsed.TotalMilliseconds, 2)
@@ -411,16 +411,17 @@ public static partial class EnvironmentDriftRunner
         int samples,
         CancellationToken ct)
     {
-        string leftUrl = ResolveSideUrl(op.UrlTemplate, left, options.EnvironmentLookup);
-        string rightUrl = ResolveSideUrl(op.UrlTemplate, right, options.EnvironmentLookup);
+        string leftUrl = ResolveOperationUrl(op, left, options.EnvironmentLookup);
+        string rightUrl = ResolveOperationUrl(op, right, options.EnvironmentLookup);
         string safeLeftUrl = HarWriter.RecordedUrl(leftUrl, includeSecrets: false);
         string safeRightUrl = HarWriter.RecordedUrl(rightUrl, includeSecrets: false);
+        string safeOpName = CassetteArchive.RedactUrlOrRelative(op.Name);
 
         if (!IsSafeMethod(op.Method) && !options.IncludeMutations)
         {
             return new DriftOperationResult
             {
-                Name = op.Name,
+                Name = safeOpName,
                 Method = op.Method,
                 LeftUrl = safeLeftUrl,
                 RightUrl = safeRightUrl,
@@ -430,18 +431,26 @@ public static partial class EnvironmentDriftRunner
             };
         }
 
-        var leftReq = BuildRequest(op, leftUrl, left, options);
-        var rightReq = BuildRequest(op, rightUrl, right, options);
-
         if (!Uri.TryCreate(leftUrl, UriKind.Absolute, out var leftUri) || leftUri.Scheme is not ("http" or "https"))
             return TransportFailureResult(op, safeLeftUrl, safeRightUrl, $"Left URL is invalid: '{safeLeftUrl}'", null);
         if (!Uri.TryCreate(rightUrl, UriKind.Absolute, out var rightUri) || rightUri.Scheme is not ("http" or "https"))
             return TransportFailureResult(op, safeLeftUrl, safeRightUrl, null, $"Right URL is invalid: '{safeRightUrl}'");
 
+        var leftReq = BuildRequest(op, leftUrl, left, options);
+        var rightReq = BuildRequest(op, rightUrl, right, options);
+
         var leftHist = new HdrHistogram();
         var rightHist = new HdrHistogram();
         ApiResponse? leftResp = null;
         ApiResponse? rightResp = null;
+        int leftLaterErrors = 0;
+        int rightLaterErrors = 0;
+        int leftLaterStatusClassChanges = 0;
+        int rightLaterStatusClassChanges = 0;
+        int? leftBaseStatusClass = null;
+        int? rightBaseStatusClass = null;
+        string? rightLaterFailureSample = null;
+        string? leftLaterFailureSample = null;
 
         for (int s = 0; s < samples; s++)
         {
@@ -459,16 +468,74 @@ public static partial class EnvironmentDriftRunner
             var lr = await tLeft.ConfigureAwait(false);
             var rr = await tRight.ConfigureAwait(false);
 
-            leftHist.RecordMs(lr.Elapsed.TotalMilliseconds);
-            rightHist.RecordMs(rr.Elapsed.TotalMilliseconds);
+            if (lr.Error is null) leftHist.RecordMs(lr.Elapsed.TotalMilliseconds);
+            if (rr.Error is null) rightHist.RecordMs(rr.Elapsed.TotalMilliseconds);
 
-            leftResp ??= lr;
-            rightResp ??= rr;
+            if (s == 0)
+            {
+                leftResp = lr;
+                rightResp = rr;
+                leftBaseStatusClass = lr.StatusCode is { } lc ? lc / 100 : null;
+                rightBaseStatusClass = rr.StatusCode is { } rc ? rc / 100 : null;
+            }
+            else
+            {
+                if (lr.Error is not null)
+                {
+                    leftLaterErrors++;
+                    leftLaterFailureSample ??= lr.Error.Message;
+                }
+                else if (leftBaseStatusClass is { } lbc && lr.StatusCode is { } lc && lc / 100 != lbc)
+                {
+                    leftLaterStatusClassChanges++;
+                    leftLaterFailureSample ??= $"HTTP {lc}";
+                }
+
+                if (rr.Error is not null)
+                {
+                    rightLaterErrors++;
+                    rightLaterFailureSample ??= rr.Error.Message;
+                }
+                else if (rightBaseStatusClass is { } rbc && rr.StatusCode is { } rc && rc / 100 != rbc)
+                {
+                    rightLaterStatusClassChanges++;
+                    rightLaterFailureSample ??= $"HTTP {rc}";
+                }
+            }
         }
 
-        return CompareResponses(
+        // Fallback histogram entries if all samples errored on one side
+        if (leftHist.TotalCount == 0 && leftResp is not null) leftHist.RecordMs(leftResp.Elapsed.TotalMilliseconds);
+        if (rightHist.TotalCount == 0 && rightResp is not null) rightHist.RecordMs(rightResp.Elapsed.TotalMilliseconds);
+
+        var res = CompareResponses(
             op, leftUri, rightUri, safeLeftUrl, safeRightUrl,
             leftResp!, rightResp!, leftHist, rightHist, samples, options);
+
+        if (rightLaterErrors > 0 || rightLaterStatusClassChanges > 0)
+        {
+            int count = rightLaterErrors + rightLaterStatusClassChanges;
+            res.Findings.Add(new DriftFinding
+            {
+                Severity = "breaking",
+                Category = "stability",
+                Message = Redact($"Right had {count} unstable/failing sample(s) out of {samples} (e.g., {rightLaterFailureSample}).")
+            });
+            res.HighestSeverity = "breaking";
+        }
+        if (leftLaterErrors > 0 || leftLaterStatusClassChanges > 0)
+        {
+            int count = leftLaterErrors + leftLaterStatusClassChanges;
+            res.Findings.Add(new DriftFinding
+            {
+                Severity = "breaking",
+                Category = "stability",
+                Message = Redact($"Left had {count} unstable/failing sample(s) out of {samples} (e.g., {leftLaterFailureSample}).")
+            });
+            res.HighestSeverity = "breaking";
+        }
+
+        return res;
     }
 
     /// <summary>Pure comparison between Left and Right <see cref="ApiResponse"/>s (plus HDR latency
@@ -488,7 +555,7 @@ public static partial class EnvironmentDriftRunner
     {
         var result = new DriftOperationResult
         {
-            Name = op.Name,
+            Name = CassetteArchive.RedactUrlOrRelative(op.Name),
             Method = op.Method,
             LeftUrl = safeLeftUrl,
             RightUrl = safeRightUrl,
@@ -590,13 +657,27 @@ public static partial class EnvironmentDriftRunner
                     rv: rightAcao ?? "(none)");
             }
         }
-        else if (!string.IsNullOrEmpty(leftAcao) && string.IsNullOrEmpty(rightAcao))
+        else if (!string.IsNullOrEmpty(leftAcao))
         {
-            AddFinding(DriftSeverity.Breaking, "cors",
-                "CORS Access-Control-Allow-Origin header was present on Left and dropped on Right.",
-                path: "header:Access-Control-Allow-Origin",
-                lv: leftAcao,
-                rv: "(none)");
+            if (string.IsNullOrEmpty(rightAcao))
+            {
+                AddFinding(DriftSeverity.Breaking, "cors",
+                    "CORS Access-Control-Allow-Origin header was present on Left and dropped on Right.",
+                    path: "header:Access-Control-Allow-Origin",
+                    lv: leftAcao,
+                    rv: "(none)");
+            }
+            else if (!string.Equals(leftAcao.Trim(), rightAcao.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                bool widenedToWildcard = rightAcao.Trim() == "*" && leftAcao.Trim() != "*";
+                AddFinding(widenedToWildcard ? DriftSeverity.Warning : DriftSeverity.Breaking, "cors",
+                    widenedToWildcard
+                        ? $"CORS Access-Control-Allow-Origin widened from '{leftAcao}' to '{rightAcao}'."
+                        : $"CORS Access-Control-Allow-Origin narrowed/changed from '{leftAcao}' to '{rightAcao}'.",
+                    path: "header:Access-Control-Allow-Origin",
+                    lv: leftAcao,
+                    rv: rightAcao);
+            }
         }
 
         // 5. Structural Diff via ResponseDiff (headers + JSON/text body)
@@ -663,7 +744,7 @@ public static partial class EnvironmentDriftRunner
         // 6. OpenAPI JSON Schema validation with full root $ref resolution
         if (op.ResponseSchemas is { Count: > 0 } && op.SchemaRoot is { } schemaRoot && rs > 0)
         {
-            if (FindOpenApiSchema(op.ResponseSchemas, rs) is { } expectedSchema)
+            if (FindOpenApiSchema(op.ResponseSchemas, op.DeclaredResponseStatuses, rs) is { } expectedSchema)
             {
                 if (right.Body is { Length: > 0 })
                 {
@@ -673,7 +754,7 @@ public static partial class EnvironmentDriftRunner
                         if (JsonSchemaCheck.FirstError(expectedSchema, bodyDoc.RootElement, schemaRoot) is { } err)
                         {
                             AddFinding(DriftSeverity.Breaking, "openapi-schema",
-                                $"Right response violates OpenAPI schema for HTTP {rs}: {err}");
+                                $"Right response violates OpenAPI schema for HTTP {rs}: {RedactSchemaError(err)}");
                         }
                     }
                     catch (JsonException ex)
@@ -757,7 +838,7 @@ public static partial class EnvironmentDriftRunner
         {
             var tc = new XElement("testcase",
                 new XAttribute("name", CleanXml($"{op.Method} {Redact(op.Name)}")),
-                new XAttribute("classname", CleanXml($"certapi.diff_env.{SanitizeClass(report.RightName)}")),
+                new XAttribute("classname", CleanXml($"certapi.diff_env.{SanitizeClass(Redact(report.RightName))}")),
                 new XAttribute("time", (op.RightP50Ms / 1000.0).ToString("0.###", CultureInfo.InvariantCulture)));
 
             if (op.Skipped)
@@ -888,17 +969,67 @@ public static partial class EnvironmentDriftRunner
 
     private static ApiRequest BuildRequest(DriftOperation op, string resolvedUrl, DriftSideConfig side, DriftRunOptions options)
     {
+        string Resolve(string s) => VariableResolver.Resolve(s, side.Variables, options.EnvironmentLookup).Result;
+
         var headers = new List<KeyValuePair<string, string>>();
         foreach (var h in op.Headers)
+            headers.Add(new KeyValuePair<string, string>(h.Key, Resolve(h.Value)));
+
+        WindowsAuthOptions? winAuth = null;
+        AwsSigV4Options? awsAuth = null;
+        HmacOptions? hmacAuth = null;
+
+        if (!string.IsNullOrWhiteSpace(op.AuthType))
         {
-            string val = VariableResolver.Resolve(h.Value, side.Variables, options.EnvironmentLookup).Result;
-            headers.Add(new KeyValuePair<string, string>(h.Key, val));
+            if (op.AuthType.Equals("Bearer", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(op.AuthSecretTemplate))
+            {
+                string tok = Resolve(op.AuthSecretTemplate);
+                if (!string.IsNullOrEmpty(tok))
+                {
+                    headers.RemoveAll(x => x.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase));
+                    headers.Add(new KeyValuePair<string, string>("Authorization", "Bearer " + tok));
+                }
+            }
+            else if (op.AuthType.Equals("Basic", StringComparison.OrdinalIgnoreCase) &&
+                     (!string.IsNullOrEmpty(op.AuthUserTemplate) || !string.IsNullOrEmpty(op.AuthSecretTemplate)))
+            {
+                string u = Resolve(op.AuthUserTemplate ?? "");
+                string p = Resolve(op.AuthSecretTemplate ?? "");
+                string basic = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{u}:{p}"));
+                headers.RemoveAll(x => x.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase));
+                headers.Add(new KeyValuePair<string, string>("Authorization", "Basic " + basic));
+            }
+            else if (op.AuthType.Equals("ApiKey", StringComparison.OrdinalIgnoreCase) &&
+                     !string.IsNullOrEmpty(op.AuthUserTemplate) && !string.IsNullOrEmpty(op.AuthSecretTemplate))
+            {
+                string hName = Resolve(op.AuthUserTemplate).Trim();
+                string hVal = Resolve(op.AuthSecretTemplate);
+                if (hName.Length > 0)
+                {
+                    headers.RemoveAll(x => x.Key.Equals(hName, StringComparison.OrdinalIgnoreCase));
+                    headers.Add(new KeyValuePair<string, string>(hName, hVal));
+                }
+            }
+            else if (op.AuthType is "Windows" or "Digest" or "AwsSigV4" or "Hmac")
+            {
+                var stub = new RequestModel
+                {
+                    AuthType = op.AuthType,
+                    AuthUser = op.AuthUserTemplate,
+                    AuthSecret = op.AuthSecretTemplate,
+                    AuthScope = op.AuthScope
+                };
+                var parts = SavedAuth.For(stub, Resolve, resolvedUrl, out _);
+                winAuth = parts.Windows;
+                awsAuth = parts.Aws;
+                hmacAuth = parts.Hmac;
+            }
         }
+
         foreach (var eh in side.ExtraHeaders)
         {
             headers.RemoveAll(x => x.Key.Equals(eh.Key, StringComparison.OrdinalIgnoreCase));
-            string val = VariableResolver.Resolve(eh.Value, side.Variables, options.EnvironmentLookup).Result;
-            headers.Add(new KeyValuePair<string, string>(eh.Key, val));
+            headers.Add(new KeyValuePair<string, string>(eh.Key, Resolve(eh.Value)));
         }
         if (!string.IsNullOrWhiteSpace(options.Origin))
         {
@@ -906,9 +1037,7 @@ public static partial class EnvironmentDriftRunner
             headers.Add(new KeyValuePair<string, string>("Origin", options.Origin.Trim()));
         }
 
-        string? body = op.BodyTemplate is null
-            ? null
-            : VariableResolver.Resolve(op.BodyTemplate, side.Variables, options.EnvironmentLookup).Result;
+        string? body = op.BodyTemplate is null ? null : Resolve(op.BodyTemplate);
 
         return new ApiRequest
         {
@@ -917,41 +1046,167 @@ public static partial class EnvironmentDriftRunner
             Headers = headers,
             Body = body,
             ContentType = op.ContentType,
+            WindowsAuth = winAuth,
+            AwsSigV4 = awsAuth,
+            Hmac = hmacAuth,
             Timeout = options.Timeout
         };
     }
 
-    private static string ResolveSideUrl(string urlTemplate, DriftSideConfig side, Func<string, string?>? envLookup)
+    private static string ResolveOperationUrl(DriftOperation op, DriftSideConfig side, Func<string, string?>? envLookup)
     {
-        string expanded = VariableResolver.Resolve(urlTemplate, side.Variables, envLookup).Result.Trim();
-        if (string.IsNullOrWhiteSpace(side.BaseUrl))
-            return expanded;
+        string Resolve(string s) => VariableResolver.Resolve(s, side.Variables, envLookup).Result;
 
-        string baseClean = side.BaseUrl.Trim().TrimEnd('/');
-        if (Uri.TryCreate(expanded, UriKind.Absolute, out var abs))
+        string pathOrUrl = op.UrlTemplate;
+        if (op.DefaultPathParams is not null || pathOrUrl.Contains('{', StringComparison.Ordinal))
         {
-            // When an explicit --left-url/--right-url is provided for a workspace request that
-            // already has a host, rewrite scheme + authority onto side.BaseUrl while keeping path + query.
-            if (Uri.TryCreate(baseClean, UriKind.Absolute, out var baseUri))
+            // Expand single-brace OpenAPI {param} placeholders using side variables first (per-side env overrides!),
+            // then op defaults (--var / OpenAPI example), then "1". Avoid touching double-brace {{var}} tokens.
+            pathOrUrl = ReplaceSingleBracePathParams(pathOrUrl, key =>
             {
-                string basePath = baseUri.AbsolutePath.TrimEnd('/');
-                string reqPath = abs.PathAndQuery;
-                if (!string.IsNullOrEmpty(basePath) && !reqPath.StartsWith(basePath + "/", StringComparison.OrdinalIgnoreCase) && !reqPath.Equals(basePath, StringComparison.OrdinalIgnoreCase))
-                    return baseUri.GetLeftPart(UriPartial.Authority).TrimEnd('/') + basePath + reqPath;
-                return baseUri.GetLeftPart(UriPartial.Authority).TrimEnd('/') + reqPath;
-            }
-            return expanded;
+                if (side.Variables.TryGetValue(key, out string? sideVal) && !string.IsNullOrEmpty(sideVal))
+                    return Uri.EscapeDataString(sideVal);
+                if (op.DefaultPathParams is not null && op.DefaultPathParams.TryGetValue(key, out string? defVal) && !string.IsNullOrEmpty(defVal))
+                    return Uri.EscapeDataString(defVal);
+                return "1";
+            });
         }
 
-        string rel = expanded.StartsWith('/') ? expanded : "/" + expanded;
-        return baseClean + rel;
+        string expandedPath = Resolve(pathOrUrl).Trim();
+        string combined;
+        if (!string.IsNullOrWhiteSpace(op.BaseUrlTemplate))
+        {
+            string expandedBase = Resolve(op.BaseUrlTemplate).Trim();
+            if (expandedPath.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                expandedPath.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            {
+                combined = expandedPath;
+            }
+            else if (string.IsNullOrEmpty(expandedBase))
+            {
+                combined = expandedPath;
+            }
+            else if (string.IsNullOrEmpty(expandedPath))
+            {
+                combined = expandedBase;
+            }
+            else
+            {
+                combined = expandedBase.TrimEnd('/') + "/" + expandedPath.TrimStart('/');
+            }
+        }
+        else
+        {
+            combined = expandedPath;
+        }
+
+        // Preserve any inline query parameters on req.Path when op.QueryParams is empty;
+        // when op.QueryParams is populated, expand variables first and percent-encode cleanly.
+        if (op.QueryParams.Count > 0)
+        {
+            var resolvedParams = op.QueryParams
+                .Select(p => new KeyValuePair<string, string>(Resolve(p.Key).Trim(), Resolve(p.Value)))
+                .Where(p => p.Key.Length > 0);
+            combined = RequestUrl.AppendQuery(combined, resolvedParams);
+        }
+
+        return ResolveSideUrl(combined, side);
+    }
+
+    private static string ReplaceSingleBracePathParams(string template, Func<string, string> lookup)
+    {
+        if (!template.Contains('{', StringComparison.Ordinal)) return template;
+        var sb = new StringBuilder(template.Length);
+        int i = 0;
+        while (i < template.Length)
+        {
+            if (template[i] == '{')
+            {
+                // Preserve double-brace {{variable}} tokens verbatim for VariableResolver
+                if (i + 1 < template.Length && template[i + 1] == '{')
+                {
+                    int close = template.IndexOf("}}", i + 2, StringComparison.Ordinal);
+                    if (close >= 0)
+                    {
+                        sb.Append(template, i, close + 2 - i);
+                        i = close + 2;
+                        continue;
+                    }
+                }
+                int end = template.IndexOf('}', i + 1);
+                if (end > i + 1)
+                {
+                    string key = template[(i + 1)..end];
+                    if (key.All(c => char.IsLetterOrDigit(c) || c is '_' or '.' or '-'))
+                    {
+                        sb.Append(lookup(key));
+                        i = end + 1;
+                        continue;
+                    }
+                }
+            }
+            sb.Append(template[i++]);
+        }
+        return sb.ToString();
+    }
+
+    public static string RewriteUrlOntoBase(string expandedUrl, string? baseUrl)
+    {
+        if (string.IsNullOrWhiteSpace(baseUrl))
+            return expandedUrl;
+
+        string baseClean = baseUrl.Trim();
+        if (!Uri.TryCreate(baseClean, UriKind.Absolute, out var baseUri))
+            return expandedUrl;
+
+        string baseAuthority = baseUri.GetLeftPart(UriPartial.Authority).TrimEnd('/');
+        string basePath = baseUri.AbsolutePath.TrimEnd('/');
+        string baseQuery = baseUri.Query;
+
+        if (Uri.TryCreate(expandedUrl, UriKind.Absolute, out var abs))
+        {
+            string reqAbsPath = abs.AbsolutePath;
+            string reqQuery = abs.Query;
+            string finalPath = CombineBaseAndRequestPath(basePath, reqAbsPath);
+            string finalQuery = MergeQueries(baseQuery, reqQuery);
+            return baseAuthority + finalPath + finalQuery;
+        }
+
+        int qi = expandedUrl.IndexOf('?');
+        string relPath = qi >= 0 ? expandedUrl[..qi] : expandedUrl;
+        string relQuery = qi >= 0 ? expandedUrl[qi..] : "";
+        if (!relPath.StartsWith('/')) relPath = "/" + relPath;
+        string joinedPath = CombineBaseAndRequestPath(basePath, relPath);
+        string mergedQuery = MergeQueries(baseQuery, relQuery);
+        return baseAuthority + joinedPath + mergedQuery;
+    }
+
+    private static string ResolveSideUrl(string expanded, DriftSideConfig side) =>
+        RewriteUrlOntoBase(expanded, side.BaseUrl);
+
+    private static string CombineBaseAndRequestPath(string basePath, string reqPath)
+    {
+        if (string.IsNullOrEmpty(basePath) || basePath == "/") return reqPath;
+        if (reqPath.Equals(basePath, StringComparison.OrdinalIgnoreCase) ||
+            reqPath.StartsWith(basePath + "/", StringComparison.OrdinalIgnoreCase))
+            return reqPath;
+        return basePath + (reqPath.StartsWith('/') ? reqPath : "/" + reqPath);
+    }
+
+    private static string MergeQueries(string baseQuery, string reqQuery)
+    {
+        string b = baseQuery.TrimStart('?');
+        string r = reqQuery.TrimStart('?');
+        if (b.Length == 0) return r.Length == 0 ? "" : "?" + r;
+        if (r.Length == 0) return "?" + b;
+        return "?" + b + "&" + r;
     }
 
     private static DriftOperationResult TransportFailureResult(DriftOperation op, string leftUrl, string rightUrl, string? leftErr, string? rightErr)
     {
         var res = new DriftOperationResult
         {
-            Name = op.Name,
+            Name = CassetteArchive.RedactUrlOrRelative(op.Name),
             Method = op.Method,
             LeftUrl = leftUrl,
             RightUrl = rightUrl,
@@ -973,10 +1228,28 @@ public static partial class EnvironmentDriftRunner
         var headers = new List<KeyValuePair<string, string>>(resp.Headers.Count);
         foreach (var h in resp.Headers)
         {
-            string val = SecretHeaders.IsSecret(h.Key) ? "[REDACTED]" : h.Value;
+            string val = CassetteArchive.RedactHeaderValue(h.Key, h.Value);
             headers.Add(new KeyValuePair<string, string>(h.Key, val));
         }
-        return new ResponseSnapshot(resp.StatusCode ?? 0, headers, resp.Body ?? Array.Empty<byte>(), resp.ContentType);
+
+        byte[] body = resp.Body ?? Array.Empty<byte>();
+        if (body.Length > 0)
+        {
+            try
+            {
+                var strictUtf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+                string text = strictUtf8.GetString(body);
+                string redacted = CassetteArchive.RedactTextPayload(text, resp.ContentType);
+                if (!string.Equals(redacted, text, StringComparison.Ordinal))
+                    body = Encoding.UTF8.GetBytes(redacted);
+            }
+            catch (DecoderFallbackException)
+            {
+                // Binary response body: keep bytes as-is
+            }
+        }
+
+        return new ResponseSnapshot(resp.StatusCode ?? 0, headers, body, resp.ContentType);
     }
 
     private static string? FindHeader(IReadOnlyList<KeyValuePair<string, string>> headers, string name)
@@ -1007,13 +1280,77 @@ public static partial class EnvironmentDriftRunner
         return false;
     }
 
-    private static JsonElement? FindOpenApiSchema(IReadOnlyDictionary<string, JsonElement> schemas, int statusCode)
+    private static JsonElement? FindOpenApiSchema(
+        IReadOnlyDictionary<string, JsonElement> schemas,
+        IReadOnlySet<string>? declaredStatuses,
+        int statusCode)
     {
         string code = statusCode.ToString(CultureInfo.InvariantCulture);
-        foreach (string key in new[] { code, code[0] + "XX", code[0] + "xx", "default" })
-            if (schemas.TryGetValue(key, out var schema))
-                return schema;
-        return null;
+        string classUpper = code[0] + "XX";
+        string classLower = code[0] + "xx";
+
+        if (schemas.TryGetValue(code, out var exact)) return exact;
+        if (declaredStatuses is not null && declaredStatuses.Contains(code)) return null;
+
+        if (schemas.TryGetValue(classUpper, out var clsU)) return clsU;
+        if (schemas.TryGetValue(classLower, out var clsL)) return clsL;
+        if (declaredStatuses is not null && (declaredStatuses.Contains(classUpper) || declaredStatuses.Contains(classLower)))
+            return null;
+
+        return schemas.TryGetValue("default", out var def) ? def : null;
+    }
+
+    private static string ExtractOpenApiBasePath(JsonElement root)
+    {
+        // OpenAPI 3.x: servers[0].url path component
+        if (root.TryGetProperty("servers", out var servers) && servers.ValueKind == JsonValueKind.Array &&
+            servers.GetArrayLength() > 0 && servers[0].TryGetProperty("url", out var urlEl) &&
+            urlEl.ValueKind == JsonValueKind.String)
+        {
+            string raw = (urlEl.GetString() ?? "").Trim();
+            if (Uri.TryCreate(raw, UriKind.Absolute, out var u))
+                return u.AbsolutePath.TrimEnd('/');
+            if (raw.StartsWith('/'))
+            {
+                int qi = raw.IndexOf('?');
+                return (qi >= 0 ? raw[..qi] : raw).TrimEnd('/');
+            }
+        }
+        // Swagger 2.0: basePath
+        if (root.TryGetProperty("basePath", out var bp) && bp.ValueKind == JsonValueKind.String)
+        {
+            string raw = (bp.GetString() ?? "").Trim().TrimEnd('/');
+            if (raw.Length > 0 && raw != "/")
+                return raw.StartsWith('/') ? raw : "/" + raw;
+        }
+        return "";
+    }
+
+    private static string CombinePathPrefix(string prefix, string path)
+    {
+        if (string.IsNullOrEmpty(prefix) || prefix == "/") return path;
+        if (path.Equals(prefix, StringComparison.OrdinalIgnoreCase) ||
+            path.StartsWith(prefix + "/", StringComparison.OrdinalIgnoreCase))
+            return path;
+        return prefix + (path.StartsWith('/') ? path : "/" + path);
+    }
+
+    private static string RedactSchemaError(string err)
+    {
+        if (string.IsNullOrEmpty(err)) return err;
+        // JsonSchemaCheck formats errors as "at $.path: reason" — if the failing path is a secret field,
+        // scrub the value portion so enum/const mismatches never leak raw secret values.
+        if (err.StartsWith("at ", StringComparison.Ordinal))
+        {
+            int colon = err.IndexOf(':', 3);
+            if (colon > 3)
+            {
+                string path = err[3..colon].Trim();
+                if (IsSecretJsonPath(path))
+                    return $"at {path}: value violates schema (details redacted)";
+            }
+        }
+        return Redact(err);
     }
 
     private static JsonElement? ExtractJsonSchema(JsonElement responseObj)
@@ -1144,7 +1481,12 @@ public static partial class EnvironmentDriftRunner
                 s.Contains("privatekey", StringComparison.Ordinal) ||
                 s.Contains("passphrase", StringComparison.Ordinal) ||
                 s.Contains("credential", StringComparison.Ordinal) ||
-                s is "authorization" or "cookie" or "set-cookie" or "pwd")
+                s.Contains("session", StringComparison.Ordinal) ||
+                s.Contains("signature", StringComparison.Ordinal) ||
+                s.Contains("subscription-key", StringComparison.Ordinal) ||
+                s.Contains("subscription_key", StringComparison.Ordinal) ||
+                s.Contains("x-amz-signature", StringComparison.Ordinal) ||
+                s is "authorization" or "auth" or "cookie" or "set-cookie" or "pwd" or "sig" or "code" or "key")
                 return true;
         }
         return false;
