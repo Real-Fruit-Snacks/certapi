@@ -61,11 +61,14 @@ public static class SseClient
                     "the request's headers and client certificate would go with it. Connect to that URL directly if it is the right one.");
             if (allowRedirect is not null)
             {
+                string orig = location.OriginalString;
                 string rawTarget = location.IsAbsoluteUri
-                    ? location.OriginalString
-                    : (location.OriginalString.StartsWith('/')
-                        ? current.GetLeftPart(UriPartial.Authority) + location.OriginalString
-                        : next.AbsoluteUri);
+                    ? orig
+                    : orig.StartsWith("//", StringComparison.Ordinal)
+                        ? current.Scheme + ":" + orig
+                        : orig.StartsWith('/')
+                            ? current.GetLeftPart(UriPartial.Authority) + orig
+                            : next.AbsoluteUri;
                 if (allowRedirect(rawTarget) is { } rawBlocked)
                     throw new HttpRequestException($"The stream redirected to a blocked URL: {rawBlocked}");
                 if (allowRedirect(next.AbsoluteUri) is { } nextBlocked)

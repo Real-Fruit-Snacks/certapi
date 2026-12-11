@@ -680,8 +680,11 @@ public static class McpCommand
                         if ((addrUri.AbsolutePath is not ("" or "/")) || !string.IsNullOrEmpty(addrUri.Query) || !string.IsNullOrEmpty(addrUri.Fragment))
                             return Err("gRPC address must be an origin URL without a path, query, or fragment");
                         if (HostGate(address!) is { } refused) return Err(refused);
-                        string reflUrl = addrUri.GetLeftPart(UriPartial.Authority) + "/grpc.reflection.v1.ServerReflection/ServerReflectionInfo";
-                        if (Gate(reflUrl) is { } reflRefused) return Err(reflRefused);
+                        if (protoset is null)
+                        {
+                            string reflUrl = addrUri.GetLeftPart(UriPartial.Authority) + "/grpc.reflection.v1alpha.ServerReflection/ServerReflectionInfo";
+                            if (Gate(reflUrl) is { } reflRefused) return Err(reflRefused);
+                        }
                         var caller = new GrpcCaller(addrUri, cert, McpTransport(new TransportOptions()),
                             predicates.For(addrUri.Host), protoset);
                         var callCt = CallCt();
@@ -1281,56 +1284,6 @@ public static class McpCommand
                 }
                 if (pathList.Count > 50) return Err("diff_env accepts at most 50 paths per call");
 
-                List<DriftOperation> ops;
-                if (pathList.Count > 0)
-                {
-                    if (string.IsNullOrWhiteSpace(leftUrl) || string.IsNullOrWhiteSpace(rightUrl))
-                        return Err("paths requires both leftUrl and rightUrl");
-                    ops = EnvironmentDriftRunner.FromPaths(pathList);
-                }
-                else
-                {
-                    var rawOps = EnvironmentDriftRunner.FromWorkspace(state);
-                    if (rawOps.Count == 0)
-                        return Err("No saved requests in workspace and no paths provided");
-                    var baselineVars = CliWorkspace.BuildVars(state, state.ActiveEnvironmentId, Array.Empty<string>());
-                    ops = new List<DriftOperation>(rawOps.Count);
-                    foreach (var op in rawOps)
-                    {
-                        string? origUrl = ResolveBaselineUrl(op, baselineVars);
-                        bool crossOrigin =
-                            (leftUrl is not null && (origUrl is null || RequestGuards.OriginChanged(origUrl, leftUrl) is not null)) ||
-                            (rightUrl is not null && (origUrl is null || RequestGuards.OriginChanged(origUrl, rightUrl) is not null));
-                        if (crossOrigin)
-                        {
-                            // Prevent cross-origin / scheme-downgrade exfiltration of saved workspace credentials.
-                            ops.Add(new DriftOperation
-                            {
-                                Name = op.Name,
-                                Method = op.Method,
-                                UrlTemplate = op.UrlTemplate,
-                                BaseUrlTemplate = op.BaseUrlTemplate,
-                                QueryParams = op.QueryParams,
-                                DefaultPathParams = op.DefaultPathParams,
-                                Headers = op.Headers.Where(h => !SecretHeaders.IsSecret(h.Key)).ToList(),
-                                AuthType = "None",
-                                AuthUserTemplate = null,
-                                AuthSecretTemplate = null,
-                                AuthScope = null,
-                                BodyTemplate = op.BodyTemplate,
-                                ContentType = op.ContentType,
-                                DeclaredResponseStatuses = op.DeclaredResponseStatuses,
-                                ResponseSchemas = op.ResponseSchemas,
-                                SchemaRoot = op.SchemaRoot
-                            });
-                        }
-                        else
-                        {
-                            ops.Add(op);
-                        }
-                    }
-                }
-
                 Dictionary<string, string> BuildSideVars(string? envName, string? overrideBaseUrl)
                 {
                     if (string.IsNullOrWhiteSpace(envName))
@@ -1344,9 +1297,72 @@ public static class McpCommand
                             e.Name.Equals(envName, StringComparison.OrdinalIgnoreCase));
                         if (env is not null)
                             foreach (var v in env.Variables)
-                                if (v.Secret) vars.Remove(v.Key);
+                                if (v.Secret) vars.Remove(v.Key.Trim());
                     }
                     return vars;
+                }
+
+                var leftVars = BuildSideVars(leftEnvName, leftUrl);
+                var rightVars = BuildSideVars(rightEnvName, rightUrl);
+
+                List<DriftOperation> ops;
+                if (pathList.Count > 0)
+                {
+                    if (string.IsNullOrWhiteSpace(leftUrl) || string.IsNullOrWhiteSpace(rightUrl))
+                        return Err("paths requires both leftUrl and rightUrl");
+                    ops = EnvironmentDriftRunner.FromPaths(pathList);
+                }
+                else
+                {
+                    var rawOps = EnvironmentDriftRunner.FromWorkspace(state);
+                    if (rawOps.Count == 0)
+                        return Err("No saved requests in workspace and no paths provided");
+                    string? activeEnvName = string.IsNullOrWhiteSpace(state.ActiveEnvironmentId)
+                        ? null
+                        : state.Environments.FirstOrDefault(e =>
+                            e.Id.Equals(state.ActiveEnvironmentId, StringComparison.OrdinalIgnoreCase) ||
+                            e.Name.Equals(state.ActiveEnvironmentId, StringComparison.OrdinalIgnoreCase))?.Name;
+                    var baselineVars = activeEnvName is not null
+                        ? CliWorkspace.BuildVars(state, activeEnvName, Array.Empty<string>())
+                        : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    ops = new List<DriftOperation>(rawOps.Count);
+                    foreach (var op in rawOps)
+                    {
+                        string? baseOrig = ResolveBaselineUrl(op, baselineVars);
+                        string? leftOrig = baseOrig ?? (activeEnvName is null && leftEnvName is not null ? ResolveBaselineUrl(op, leftVars) : null);
+                        string? rightOrig = baseOrig ?? (activeEnvName is null && rightEnvName is not null ? ResolveBaselineUrl(op, rightVars) : null);
+                        bool crossOrigin =
+                            (leftUrl is not null && (leftOrig is null || RequestGuards.OriginChanged(leftOrig, leftUrl) is not null)) ||
+                            (rightUrl is not null && (rightOrig is null || RequestGuards.OriginChanged(rightOrig, rightUrl) is not null));
+                        if (crossOrigin)
+                        {
+                            // Prevent cross-origin / scheme-downgrade exfiltration of saved workspace credentials,
+                            // secret headers, secret query parameters, and saved request bodies.
+                            ops.Add(new DriftOperation
+                            {
+                                Name = op.Name,
+                                Method = op.Method,
+                                UrlTemplate = StripSecretQueryParams(op.UrlTemplate),
+                                BaseUrlTemplate = op.BaseUrlTemplate,
+                                QueryParams = op.QueryParams.Where(q => !IsSecretQueryName(q.Key)).ToList(),
+                                DefaultPathParams = op.DefaultPathParams,
+                                Headers = op.Headers.Where(h => !SecretHeaders.IsSecret(h.Key)).ToList(),
+                                AuthType = "None",
+                                AuthUserTemplate = null,
+                                AuthSecretTemplate = null,
+                                AuthScope = null,
+                                BodyTemplate = null,
+                                ContentType = op.ContentType,
+                                DeclaredResponseStatuses = op.DeclaredResponseStatuses,
+                                ResponseSchemas = op.ResponseSchemas,
+                                SchemaRoot = op.SchemaRoot
+                            });
+                        }
+                        else
+                        {
+                            ops.Add(op);
+                        }
+                    }
                 }
 
                 var transport = McpTransport(new TransportOptions { IgnoreServerCertificateErrors = insecure });
@@ -1354,7 +1370,7 @@ public static class McpCommand
                 {
                     Name = leftEnvName ?? CassetteArchive.RedactUrlOrRelative(leftUrl ?? "left"),
                     BaseUrl = leftUrl,
-                    Variables = BuildSideVars(leftEnvName, leftUrl),
+                    Variables = leftVars,
                     ClientCertificate = cert,
                     Transport = transport,
                     TrustForHost = host => predicates.For(host)
@@ -1363,7 +1379,7 @@ public static class McpCommand
                 {
                     Name = rightEnvName ?? CassetteArchive.RedactUrlOrRelative(rightUrl ?? "right"),
                     BaseUrl = rightUrl,
-                    Variables = BuildSideVars(rightEnvName, rightUrl),
+                    Variables = rightVars,
                     ClientCertificate = cert,
                     Transport = transport,
                     TrustForHost = host => predicates.For(host)
@@ -1622,6 +1638,30 @@ public static class McpCommand
         return new ToolResult(envelope.ToJsonString(), IsError: outcome.Response.Error is not null);
     }
 
+    private static bool IsSecretQueryName(string key) =>
+        SecretHeaders.IsSecret(key) || CassetteArchive.IsSecretJsonKey(key);
+
+    private static string StripSecretQueryParams(string urlTemplate)
+    {
+        int q = urlTemplate.IndexOf('?');
+        if (q < 0) return urlTemplate;
+        int hash = urlTemplate.IndexOf('#', q);
+        string prefix = urlTemplate[..q];
+        string query = hash >= 0 ? urlTemplate[(q + 1)..hash] : urlTemplate[(q + 1)..];
+        string frag = hash >= 0 ? urlTemplate[hash..] : "";
+        var kept = new List<string>();
+        foreach (string part in query.Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            int eq = part.IndexOf('=');
+            string rawKey = eq >= 0 ? part[..eq] : part;
+            string decodedKey;
+            try { decodedKey = Uri.UnescapeDataString(rawKey); } catch { decodedKey = rawKey; }
+            if (!IsSecretQueryName(decodedKey))
+                kept.Add(part);
+        }
+        return kept.Count > 0 ? prefix + "?" + string.Join('&', kept) + frag : prefix + frag;
+    }
+
     private static string? ResolveBaselineUrl(DriftOperation op, IReadOnlyDictionary<string, string> vars)
     {
         string url = VariableResolver.Resolve(op.UrlTemplate ?? "", vars, null).Result;
@@ -1668,7 +1708,7 @@ public static class McpCommand
         {
             return Err(preDeny);
         }
-        if (protoset is null && dlp.CheckDenyOnly($"{origin}/grpc.reflection.v1.ServerReflection/ServerReflectionInfo") is { } reflDeny)
+        if (protoset is null && dlp.CheckDenyOnly($"{origin}/grpc.reflection.v1alpha.ServerReflection/ServerReflectionInfo") is { } reflDeny)
             return Err(reflDeny);
 
         var messages = new List<string>();
@@ -1717,15 +1757,16 @@ public static class McpCommand
                 var discovered = caller.DiscoverAsync(deadline.Token).GetAwaiter().GetResult();
                 string sourceLabel = protoset is not null ? "the descriptor set declares" : "the server advertises";
                 string service = GrpcCommand.ResolveServiceName(discovered, servicePart, sourceLabel);
+                // Enforce --allow-path / --deny-path on the resolved HTTP/2 :path /{service}/{method} BEFORE
+                // revealing available methods or invoking the RPC.
+                if (gate($"{origin}/{service}/{methodPart}") is { } resolvedRefused)
+                    return Err(resolvedRefused);
+
                 var svc = discovered.First(s => s.Name == service);
                 var methodInfo = svc.Methods.FirstOrDefault(m => m.Name == methodPart);
                 if (methodInfo is null)
                     return Err($"Method '{methodPart}' was not found on {service}. Methods: " +
                                (svc.Methods.Count == 0 ? "(none)" : string.Join(", ", svc.Methods.Select(m => m.Name))) + ".");
-
-                // Enforce --allow-path / --deny-path on the resolved HTTP/2 :path /{service}/{method} BEFORE invocation.
-                if (gate($"{origin}/{service}/{methodPart}") is { } resolvedRefused)
-                    return Err(resolvedRefused);
 
                 if (!methodInfo.ClientStreaming && messages.Count > 1)
                     return Err($"{service}/{methodPart} is {GrpcCommand.KindName(false, methodInfo.ServerStreaming)} — it takes a single request message, but data carried {messages.Count}.");

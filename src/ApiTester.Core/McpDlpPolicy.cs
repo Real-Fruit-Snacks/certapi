@@ -365,8 +365,13 @@ public sealed partial class McpDlpPolicy
         return sb.ToString();
     }
 
+    private enum GlobAtomKind { DoubleStarSlash, DoubleStar, Star, Question, Literal }
+    private readonly record struct GlobAtom(GlobAtomKind Kind, char Ch = '\0');
+
     /// <summary>Matches a path glob supporting <c>**</c> (across segments, including optional trailing
-    /// <c>/**</c> matching the prefix itself), <c>*</c> (within one segment), and <c>?</c> (one non-slash char).</summary>
+    /// <c>/**</c> matching the prefix itself), <c>*</c> (within one segment), and <c>?</c> (one non-slash char).
+    /// Implemented via iterative bottom-up DP (<c>O(|p| * |s|)</c> time, <c>O(|s|)</c> memory, <c>O(1)</c> stack)
+    /// so neither exponential backtracking nor stack overflow is possible on crafted URLs.</summary>
     public static bool GlobMatches(string pattern, string path)
     {
         string p = pattern.Trim();
@@ -380,59 +385,103 @@ public sealed partial class McpDlpPolicy
                 s.Equals(prefix + "/", StringComparison.OrdinalIgnoreCase))
                 return true;
         }
-        // O(|p| * |s|) DP / memoized glob matching prevents exponential backtracking on crafted URLs.
-        var memo = new byte[(p.Length + 1) * (s.Length + 1)];
-        return MatchMemo(p.AsSpan(), s.AsSpan(), 0, 0, s.Length + 1, memo);
-    }
 
-    private static bool MatchMemo(ReadOnlySpan<char> pat, ReadOnlySpan<char> str, int pi, int si, int stride, byte[] memo)
-    {
-        int idx = pi * stride + si;
-        byte cached = memo[idx];
-        if (cached != 0) return cached == 2;
-
-        bool matched = MatchCore(pat, str, pi, si, stride, memo);
-        memo[idx] = matched ? (byte)2 : (byte)1;
-        return matched;
-    }
-
-    private static bool MatchCore(ReadOnlySpan<char> pat, ReadOnlySpan<char> str, int pi, int si, int stride, byte[] memo)
-    {
-        if (pi == pat.Length) return si == str.Length;
-
-        if (pi + 1 < pat.Length && pat[pi] == '*' && pat[pi + 1] == '*')
+        // Tokenize pattern into glob atoms
+        var atoms = new List<GlobAtom>(p.Length);
+        for (int i = 0; i < p.Length;)
         {
-            int nextPi = pi;
-            while (nextPi < pat.Length && pat[nextPi] == '*') nextPi++;
-            // Optional slash after '**' when '**/' matches zero segments (e.g. /a/**/b matching /a/b)
-            if (nextPi < pat.Length && pat[nextPi] == '/' &&
-                MatchMemo(pat, str, nextPi + 1, si, stride, memo))
-                return true;
-            if (nextPi == pat.Length) return true;
-            // Zero-char match of '**' OR consume one char of str while staying on '**'
-            if (MatchMemo(pat, str, nextPi, si, stride, memo)) return true;
-            if (si < str.Length && MatchMemo(pat, str, pi, si + 1, stride, memo)) return true;
-            return false;
+            if (p[i] == '*')
+            {
+                int start = i;
+                while (i < p.Length && p[i] == '*') i++;
+                if (i - start >= 2)
+                {
+                    if (i < p.Length && p[i] == '/')
+                    {
+                        atoms.Add(new GlobAtom(GlobAtomKind.DoubleStarSlash));
+                        i++;
+                    }
+                    else
+                    {
+                        atoms.Add(new GlobAtom(GlobAtomKind.DoubleStar));
+                    }
+                }
+                else
+                {
+                    atoms.Add(new GlobAtom(GlobAtomKind.Star));
+                }
+            }
+            else if (p[i] == '?')
+            {
+                atoms.Add(new GlobAtom(GlobAtomKind.Question));
+                i++;
+            }
+            else
+            {
+                atoms.Add(new GlobAtom(GlobAtomKind.Literal, char.ToUpperInvariant(p[i])));
+                i++;
+            }
         }
 
-        if (pat[pi] == '*')
+        int n = s.Length;
+        bool[] prev = new bool[n + 1];
+        bool[] curr = new bool[n + 1];
+        prev[0] = true;
+
+        foreach (var atom in atoms)
         {
-            // Zero-char match of '*' OR consume one non-slash char while staying on '*'
-            if (MatchMemo(pat, str, pi + 1, si, stride, memo)) return true;
-            if (si < str.Length && str[si] != '/' && MatchMemo(pat, str, pi, si + 1, stride, memo)) return true;
-            return false;
+            Array.Clear(curr);
+            switch (atom.Kind)
+            {
+                case GlobAtomKind.DoubleStarSlash:
+                {
+                    // Matches zero segments (empty) OR any characters ending with '/'.
+                    bool anyPrev = false;
+                    for (int j = 0; j <= n; j++)
+                    {
+                        curr[j] = prev[j] || (j > 0 && s[j - 1] == '/' && anyPrev);
+                        if (prev[j]) anyPrev = true;
+                    }
+                    break;
+                }
+                case GlobAtomKind.DoubleStar:
+                {
+                    bool anyPrev = false;
+                    for (int j = 0; j <= n; j++)
+                    {
+                        if (prev[j]) anyPrev = true;
+                        curr[j] = anyPrev;
+                    }
+                    break;
+                }
+                case GlobAtomKind.Star:
+                {
+                    bool segReach = false;
+                    for (int j = 0; j <= n; j++)
+                    {
+                        if (j > 0 && s[j - 1] == '/') segReach = false;
+                        if (prev[j]) segReach = true;
+                        curr[j] = segReach;
+                    }
+                    break;
+                }
+                case GlobAtomKind.Question:
+                {
+                    for (int j = 1; j <= n; j++)
+                        if (prev[j - 1] && s[j - 1] != '/') curr[j] = true;
+                    break;
+                }
+                case GlobAtomKind.Literal:
+                {
+                    for (int j = 1; j <= n; j++)
+                        if (prev[j - 1] && char.ToUpperInvariant(s[j - 1]) == atom.Ch) curr[j] = true;
+                    break;
+                }
+            }
+            (prev, curr) = (curr, prev);
         }
 
-        if (si >= str.Length) return false;
-        if (pat[pi] == '?')
-        {
-            if (str[si] == '/') return false;
-            return MatchMemo(pat, str, pi + 1, si + 1, stride, memo);
-        }
-
-        if (char.ToUpperInvariant(pat[pi]) != char.ToUpperInvariant(str[si]))
-            return false;
-        return MatchMemo(pat, str, pi + 1, si + 1, stride, memo);
+        return prev[n];
     }
 
     /// <summary>Central pre-LLM DLP redaction applied to ALL MCP tool outputs and resources
@@ -464,7 +513,7 @@ public sealed partial class McpDlpPolicy
         return ScrubText(payload);
     }
 
-    private bool ScrubJsonNode(JsonNode node)
+    private bool ScrubJsonNode(JsonNode node, bool inSecretContext = false)
     {
         bool changed = false;
         switch (node)
@@ -485,7 +534,7 @@ public sealed partial class McpDlpPolicy
                 foreach (string key in obj.Select(p => p.Key).ToList())
                 {
                     var child = obj[key];
-                    bool isSecretKey = SecretHeaders.IsSecret(key) || CassetteArchive.IsSecretJsonKey(key);
+                    bool isSecretKey = inSecretContext || SecretHeaders.IsSecret(key) || CassetteArchive.IsSecretJsonKey(key);
 
                     // Scrub PII / custom regex matches in JSON object property names too.
                     string activeKey = key;
@@ -503,60 +552,21 @@ public sealed partial class McpDlpPolicy
 
                     if (child is null) continue;
 
-                    // Header-map style { "Authorization": "...", "Set-Cookie": ["..."] } or secret JSON key
+                    // Header-map style { "Authorization": "...", "Set-Cookie": ["..."] } or secret JSON key / nested secret context
                     if (isSecretKey)
                     {
                         if (child is JsonValue v)
                         {
-                            var kind = v.GetValueKind();
-                            if (kind == JsonValueKind.String)
+                            if (ShouldRedactSecretValue(v, out string? replacement))
                             {
-                                string s = v.GetValue<string>();
-                                if (s.Length > 0 && s != "[REDACTED]" && s != "(redacted)" && !IsExactVariablePlaceholder(s))
-                                {
-                                    obj[activeKey] = "[REDACTED]";
-                                    changed = true;
-                                }
-                            }
-                            else if (kind == JsonValueKind.Number)
-                            {
-                                obj[activeKey] = "[REDACTED]";
+                                obj[activeKey] = replacement;
                                 changed = true;
-                            }
-                        }
-                        else if (child is JsonArray secretArr)
-                        {
-                            for (int i = 0; i < secretArr.Count; i++)
-                            {
-                                var elem = secretArr[i];
-                                if (elem is null) continue;
-                                if (elem is JsonValue sv)
-                                {
-                                    var sk = sv.GetValueKind();
-                                    if (sk == JsonValueKind.String)
-                                    {
-                                        string s = sv.GetValue<string>();
-                                        if (s.Length > 0 && s != "[REDACTED]" && s != "(redacted)" && !IsExactVariablePlaceholder(s))
-                                        {
-                                            secretArr[i] = "[REDACTED]";
-                                            changed = true;
-                                        }
-                                    }
-                                    else if (sk == JsonValueKind.Number)
-                                    {
-                                        secretArr[i] = "[REDACTED]";
-                                        changed = true;
-                                    }
-                                }
-                                else
-                                {
-                                    changed |= ScrubJsonNode(elem);
-                                }
                             }
                         }
                         else
                         {
-                            changed |= ScrubJsonNode(child);
+                            // Propagate secret context recursively through nested arrays and objects
+                            changed |= ScrubJsonNode(child, inSecretContext: true);
                         }
                         continue;
                     }
@@ -573,7 +583,7 @@ public sealed partial class McpDlpPolicy
                     }
                     else
                     {
-                        changed |= ScrubJsonNode(child);
+                        changed |= ScrubJsonNode(child, inSecretContext: false);
                     }
                 }
                 break;
@@ -583,9 +593,25 @@ public sealed partial class McpDlpPolicy
                 {
                     var item = arr[i];
                     if (item is null) continue;
-                    if (item is JsonValue sv && sv.GetValueKind() == JsonValueKind.String)
+                    if (inSecretContext)
                     {
-                        string raw = sv.GetValue<string>();
+                        if (item is JsonValue sv)
+                        {
+                            if (ShouldRedactSecretValue(sv, out string? replacement))
+                            {
+                                arr[i] = replacement;
+                                changed = true;
+                            }
+                        }
+                        else
+                        {
+                            changed |= ScrubJsonNode(item, inSecretContext: true);
+                        }
+                        continue;
+                    }
+                    if (item is JsonValue strItem && strItem.GetValueKind() == JsonValueKind.String)
+                    {
+                        string raw = strItem.GetValue<string>();
                         string scrubbed = ScrubStringOrNestedJson(raw);
                         if (!string.Equals(scrubbed, raw, StringComparison.Ordinal))
                         {
@@ -595,12 +621,39 @@ public sealed partial class McpDlpPolicy
                     }
                     else
                     {
-                        changed |= ScrubJsonNode(item);
+                        changed |= ScrubJsonNode(item, inSecretContext: false);
                     }
                 }
                 break;
         }
         return changed;
+    }
+
+    private bool ShouldRedactSecretValue(JsonValue v, out string? replacement)
+    {
+        replacement = null;
+        var kind = v.GetValueKind();
+        if (kind == JsonValueKind.Number)
+        {
+            replacement = "[REDACTED]";
+            return true;
+        }
+        if (kind != JsonValueKind.String) return false;
+        string s = v.GetValue<string>();
+        if (s.Length == 0 || s == "[REDACTED]" || s == "(redacted)") return false;
+        if (IsExactVariablePlaceholder(s))
+        {
+            // Never allow {{<JWT>}}, {{<SSN>}}, {{<card>}}, or {{<custom-regex>}} to bypass redaction!
+            string scrubbed = ScrubText(s);
+            if (!string.Equals(scrubbed, s, StringComparison.Ordinal))
+            {
+                replacement = "[REDACTED]";
+                return true;
+            }
+            return false;
+        }
+        replacement = "[REDACTED]";
+        return true;
     }
 
     /// <summary>MCP tool envelopes frequently carry an HTTP response body as a JSON-encoded string

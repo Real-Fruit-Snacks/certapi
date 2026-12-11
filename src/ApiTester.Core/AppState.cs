@@ -206,9 +206,14 @@ public sealed class AppState
 
     private static T RunWithFileLock<T>(string path, string mutexName, Func<T> action, TimeSpan wait, string lockKind)
     {
-        string userTag = SanitizeLockSegment(Environment.UserName);
-        string lockDir = Path.Combine(Path.GetTempPath(), "certapi-locks-" + userTag);
-        Directory.CreateDirectory(lockDir);
+        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        string lockDir = !string.IsNullOrWhiteSpace(localAppData)
+            ? Path.Combine(localAppData, "certapi", "locks")
+            : Path.Combine(Path.GetTempPath(), "certapi-locks-" + SanitizeLockSegment(Environment.UserName));
+        if (!OperatingSystem.IsWindows())
+            Directory.CreateDirectory(lockDir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        else
+            Directory.CreateDirectory(lockDir);
         string lockFile = Path.Combine(lockDir, SanitizeLockSegment(mutexName) + ".lock");
 
         // Re-entrant on the same thread (matching Mutex semantics) to avoid self-deadlock.
