@@ -132,6 +132,17 @@ try {
         if (Test-Path $wikiZip) { Remove-Item -Force $wikiZip }
         Compress-Archive -Path $wikiStage -DestinationPath $wikiZip
         $releaseAssets += $wikiZip
+
+        $buildWikiPy = Join-Path $repoRoot "tools\build-wiki.py"
+        if (Test-Path -LiteralPath $buildWikiPy) {
+            $handbookHtml = Join-Path $absOut "certapi-$Version-handbook.html"
+            $pyCmd = if (Get-Command python -ErrorAction SilentlyContinue) { "python" } elseif (Get-Command python3 -ErrorAction SilentlyContinue) { "python3" } else { $null }
+            if ($pyCmd) {
+                & $pyCmd $buildWikiPy --version $Version --single-file $handbookHtml
+                if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $handbookHtml)) { throw "build-wiki.py --single-file failed." }
+                $releaseAssets += $handbookHtml
+            }
+        }
     }
 
     # Build Scoop manifest (matching release.yml layout with checkver + autoupdate + shortcuts).

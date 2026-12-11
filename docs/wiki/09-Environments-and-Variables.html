@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>9. Environments &amp; Variables — certapi Handbook</title>
+<meta name="description" content="Reuse one set of requests against many targets — dev, staging, prod — by swapping a named set of">
+<link rel="canonical" href="https://real-fruit-snacks.github.io/certapi/wiki/09-Environments-and-Variables.html">
+<link rel="icon" href="../favicon.ico" sizes="32x32">
+<link rel="icon" href="../icon.svg" type="image/svg+xml">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#050507">
+<link rel="stylesheet" href="../rfs.css">
+<link rel="stylesheet" href="../rfs-components.css">
+<link rel="stylesheet" href="wiki.css">
+</head>
+<body class="rfs-shell">
+<a class="rfs-skip" href="#wiki-main">Skip to content</a>
+
+<header class="rfs-shell-header wiki-top">
+  <div class="wiki-top-inner">
+    <button class="wiki-menu-btn" type="button" id="wiki-menu-btn" aria-controls="wiki-sidebar" aria-expanded="false" aria-label="Toggle chapter list">[=]</button>
+    <a class="wiki-brand" href="../" aria-label="certapi home">
+      <img class="wiki-brand-tile" src="../icon.svg" alt="" width="28" height="28">
+      <span class="wiki-brand-text">CERTAPI</span>
+      <span class="wiki-brand-sub">HANDBOOK</span>
+    </a>
+    <nav class="wiki-nav" aria-label="Handbook navigation">
+      <a href="index.html">Handbook</a>
+      <a class="hide-sm" href="builder.html">Builder</a>
+      <a class="hide-sm" href="triage.html">Triage</a>
+      <a class="hide-md" href="../llms.txt">llms.txt</a>
+      <a class="hide-md" href="https://github.com/Real-Fruit-Snacks/certapi">GitHub</a>
+    </nav>
+    <button class="wiki-search-btn" type="button" id="search-open-btn" aria-label="Search handbook">
+      <span class="search-lbl">Search</span>
+      <span class="wiki-search-kbd">Ctrl+K</span>
+    </button>
+    <button class="theme-btn" type="button" id="theme-toggle" data-theme-toggle aria-label="Switch to Alabaster Day light mode">
+      <span class="theme-dot" aria-hidden="true"></span>
+      <span class="t-dark">LX 263 DARK</span>
+      <span class="t-light">LX 512 LIGHT</span>
+    </button>
+  </div>
+</header>
+
+<div class="rfs-scroll-region wiki-shell-scroll" id="wiki-scroll">
+  <div class="wiki-layout">
+    <nav class="wiki-sidebar" id="wiki-sidebar" aria-label="Handbook chapters">
+      <div class="wiki-side-group"><div class="wiki-side-label">Handbook &amp; tools</div><ul class="wiki-side-list"><li><a href="index.html"><span class="num">00</span><span>Overview</span></a></li><li><a href="builder.html"><span class="num">CLI</span><span>Command Builder</span></a></li><li><a href="triage.html"><span class="num">TLS</span><span>mTLS Triage Tree</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Getting started</div><ul class="wiki-side-list"><li><a href="00-Table-of-Contents.html"><span class="num">00</span><span>Table of Contents</span></a></li><li><a href="01-Introduction.html"><span class="num">01</span><span>Introduction</span></a></li><li><a href="02-Installation.html"><span class="num">02</span><span>Installation</span></a></li><li><a href="03-Quick-Start.html"><span class="num">03</span><span>Quick Start</span></a></li><li><a href="04-Concepts.html"><span class="num">04</span><span>Core Concepts</span></a></li><li><a href="05-The-Interface.html"><span class="num">05</span><span>The Interface</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Sending requests</div><ul class="wiki-side-list"><li><a href="06-Certificates-and-mTLS.html"><span class="num">06</span><span>Certificates &amp; mTLS</span></a></li><li><a href="07-Building-Requests.html"><span class="num">07</span><span>Building Requests</span></a></li><li><a href="08-Authentication.html"><span class="num">08</span><span>Authentication</span></a></li><li><a href="09-Environments-and-Variables.html" aria-current="page"><span class="num">09</span><span>Environments &amp; Variables</span></a></li><li><a href="10-Collections-and-History.html"><span class="num">10</span><span>Collections &amp; History</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Beyond a single call</div><ul class="wiki-side-list"><li><a href="11-Testing-and-Assertions.html"><span class="num">11</span><span>Testing &amp; Assertions</span></a></li><li><a href="12-Capturing-Values.html"><span class="num">12</span><span>Capturing Values</span></a></li><li><a href="13-Data-Driven-Runs.html"><span class="num">13</span><span>Data-Driven Runs</span></a></li><li><a href="14-Endpoint-Discovery.html"><span class="num">14</span><span>Endpoint Discovery (Fuzzing)</span></a></li><li><a href="15-Live-Streaming.html"><span class="num">15</span><span>Live Streaming (WebSocket, SSE, SignalR &amp; MQTT)</span></a></li><li><a href="16-Response-Views.html"><span class="num">16</span><span>Response Views</span></a></li><li><a href="26-Session-Capture.html"><span class="num">26</span><span>Session Capture</span></a></li><li><a href="27-Configuration.html"><span class="num">27</span><span>Configuration files &amp; profiles</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Tooling &amp; automation</div><ul class="wiki-side-list"><li><a href="17-Import-and-Export.html"><span class="num">17</span><span>Import &amp; Export</span></a></li><li><a href="18-Mock-Server.html"><span class="num">18</span><span>Mock Server</span></a></li><li><a href="19-Local-Gateway.html"><span class="num">19</span><span>Local Gateway (serve)</span></a></li><li><a href="20-MCP-Server.html"><span class="num">20</span><span>MCP Server (for AI agents)</span></a></li><li><a href="21-CLI-Reference.html"><span class="num">21</span><span>CLI Reference (certapi)</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Enterprise &amp; v3 power tools</div><ul class="wiki-side-list"><li><a href="29-Certapi-Studio.html"><span class="num">29</span><span>Certapi Studio</span></a></li><li><a href="30-Security-Audit-and-HTML-Reports.html"><span class="num">30</span><span>Security Audit &amp; HTML Reports</span></a></li><li><a href="31-Offline-Auth-Inspector-and-Cert-Health.html"><span class="num">31</span><span>Offline Auth Inspector &amp; Cert Health</span></a></li><li><a href="32-Git-Workspaces-and-Cassettes.html"><span class="num">32</span><span>Git Workspaces &amp; Cassettes</span></a></li><li><a href="33-Contract-Drift-and-GraphQL.html"><span class="num">33</span><span>Contract Drift &amp; GraphQL</span></a></li><li><a href="34-Local-PKI-and-Hardware-Keys.html"><span class="num">34</span><span>Local PKI &amp; Hardware Keys</span></a></li><li><a href="35-High-Throughput-Batch-Bench-and-SDKs.html"><span class="num">35</span><span>High-Throughput Batch, Bench &amp; SDKs</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Reference</div><ul class="wiki-side-list"><li><a href="28-Settings-and-Toggles.html"><span class="num">28</span><span>Settings &amp; Toggles Reference</span></a></li><li><a href="22-Keyboard-Shortcuts.html"><span class="num">22</span><span>Keyboard Shortcuts</span></a></li><li><a href="23-Troubleshooting.html"><span class="num">23</span><span>Troubleshooting</span></a></li><li><a href="24-FAQ.html"><span class="num">24</span><span>FAQ</span></a></li><li><a href="25-Building-from-Source.html"><span class="num">25</span><span>Building from Source</span></a></li></ul></div>
+    </nav>
+    <main class="wiki-main" id="wiki-main">
+      <article class="wiki-article"><div class="wiki-kicker"><span class="rfs-badge b-steel"><span class="k">[chapter 09]</span> 09-Environments-and-Variables.md</span><a class="rfs-badge b-beacon wiki-badge-link" href="https://github.com/Real-Fruit-Snacks/certapi/blob/main/wiki/09-Environments-and-Variables.md"><span class="k">[md]</span> View Markdown</a></div><h1 id="9-environments--variables">9. Environments &amp; Variables</h1>
+<div class="wiki-horizon-rule" aria-hidden="true"></div>
+<p>Reuse one set of requests against many targets — dev, staging, prod — by swapping a named set of variables instead of editing every URL (Uniform Resource Locator).</p>
+<h2 id="the-idea">The idea</h2>
+<p>An <strong>environment</strong> is a named collection of <code>{{variable}}</code> values. Anywhere you write <code>{{name}}</code> — in a URL, a header, or a body — it&#x27;s replaced with the active environment&#x27;s value when you send. Switch the active environment and the whole workspace retargets.</p>
+<p>Example: an environment <strong>Staging</strong> with</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[text]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code>host = staging-api.corp
+apiKey = abc123</code></pre></div>
+<p>lets a request to <code>https://{{host}}/v1/things</code> with header <code>X-Api-Key: {{apiKey}}</code> hit staging, and a <strong>Prod</strong> environment retargets it without touching the request.</p>
+<h2 id="managing-environments-app">Managing environments (app)</h2>
+<ul><li>The <strong>ENV</strong> picker in the title bar selects the active environment.</li><li><strong>Edit</strong> opens the environments manager: add/rename environments, and edit each one&#x27;s variables as a key/value grid.</li></ul>
+<h2 id="using-variables-cli">Using variables (CLI)</h2>
+<p>Pick an environment and override individual variables per run:</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-fn">certapi</span> send <span class="rfs-tok-str">&quot;https://{{host}}/v1/things&quot;</span> <span class="rfs-tok-kw">--env</span> Staging
+<span class="rfs-tok-fn">certapi</span> send <span class="rfs-tok-str">&quot;https://{{host}}/v1/things&quot;</span> <span class="rfs-tok-kw">--env</span> Staging <span class="rfs-tok-kw">--var</span> host=localhost:8080</code></pre></div>
+<p><code>--var k=v</code> is repeatable and takes precedence over the environment&#x27;s value.</p>
+<h2 id="unresolved-variables">Unresolved variables</h2>
+<p>If a <code>{{token}}</code> has no value:</p>
+<ul><li>By default you get a <strong>warning</strong> and the literal <code>{{token}}</code> is sent as-is.</li><li>Add <code>--strict-vars</code> (CLI — command-line interface) to make an unresolved variable a <strong>hard error</strong> instead — useful in CI (continuous integration) so a typo fails the run rather than sending a malformed request. In a <a href="13-Data-Driven-Runs.html">data-driven run</a>, this is how a request that needs a per-row value fails cleanly when the dataset doesn&#x27;t supply it.</li></ul>
+<h2 id="where-variables-come-from">Where variables come from</h2>
+<p>At send time the variable map is built from:</p>
+<ol><li>The <strong>active environment</strong>&#x27;s variables, plus</li><li>any <code>--var</code> <strong>overrides</strong>, plus</li><li>values <strong>captured</strong> from earlier responses (see <a href="12-Capturing-Values.html">Capturing Values</a>) — a login can save <code>{{token}}</code> that later requests use, plus</li><li>the <strong>environment of the process itself</strong>, through the <code>env:</code> namespace — see below.</li></ol>
+<h2 id="secrets-that-are-never-stored-envname">Secrets that are never stored: <code>{{env:NAME}}</code></h2>
+<p>A token written <code>{{env:NAME}}</code> is read from an <strong>environment variable</strong> at send time:</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code>$env:API_TOKEN = <span class="rfs-tok-str">&quot;…&quot;</span>
+<span class="rfs-tok-fn">certapi</span> send <span class="rfs-tok-str">https://api.internal/orders</span> <span class="rfs-tok-kw">-H</span> <span class="rfs-tok-str">&quot;Authorization: Bearer {{env:API_TOKEN}}&quot;</span></code></pre></div>
+<p>Nothing about the value is stored — not in the workspace, not in an exported file, not in source control. That makes it the right way to hold a credential in a continuous-integration job or a shared repository: the request text says <em>which</em> secret it needs, and the secret itself lives wherever your pipeline keeps secrets.</p>
+<p>It works anywhere <code>{{variables}}</code> do — the app, <code>send</code>, <code>run</code>, chains, and the MCP server — because they all resolve through the same seam.</p>
+<p>Three rules worth knowing:</p>
+<ul><li><strong>A saved variable of the same name wins.</strong> If your workspace genuinely has a variable called <code>env:TOKEN</code>, that value is used, and the namespace does not overrule it.</li><li><strong>A missing variable is reported, never blanked.</strong> <code>{{env:NOT_SET}}</code> is left in the text and listed as unresolved, exactly like any other unknown token — it never silently becomes an empty credential. <code>{{env:}}</code> with no name is treated the same way.</li><li><strong>The <code>env:</code> prefix is case-insensitive; the variable name is not</strong> — the name is passed to the operating system as written, so <code>NAME</code> and <code>name</code> differ wherever the platform says they do.</li></ul>
+<h2 id="marking-a-variable-secret">Marking a variable secret</h2>
+<p>Tick <strong>secret</strong> next to a variable in the environments manager when its value is a credential — an API key, a password, a token you pasted in by hand. A secret variable is encrypted in the workspace file with the Windows Data Protection API (DPAPI), scoped to the Windows user who saved it, instead of sitting in plain text like an ordinary value; a value written by <a href="12-Capturing-Values.html">capture</a> gets the flag automatically, since that&#x27;s exactly the path that lands a token in an environment. Everything else about the variable — its key, and where <code>{{name}}</code> is used — works the same either way.</p>
+<h2 id="workspaces-vs-environments">Workspaces vs. environments</h2>
+<p>An environment lives inside a <strong>workspace</strong> (<code>state.json</code> or a <code>--workspace</code> file). Export a workspace to share both the requests and the environments; <code>certapi export workspace</code> strips a secret variable&#x27;s value by default (its key and its <strong>secret</strong> flag still travel), so a shared workspace doesn&#x27;t hand out credentials by accident — <code>--include-secrets</code> keeps it, encrypted for whoever exported it. The app&#x27;s own <strong>Export workspace…</strong> always keeps secrets, encrypted for your Windows user, so a variable you marked secret only travels to someone who can decrypt it. See <a href="17-Import-and-Export.html">Import &amp; Export</a>.</p>
+<p>Next: <a href="10-Collections-and-History.html">Collections &amp; History</a>.</p></article>
+      <nav class="wiki-pager" aria-label="Chapter pagination"><a class="prev" href="08-Authentication.html"><span class="dir">Previous chapter</span><span class="title">8. Authentication</span></a><a class="next" href="10-Collections-and-History.html"><span class="dir">Next chapter</span><span class="title">10. Collections &amp; History</span></a></nav>
+    </main>
+    <aside class="wiki-toc" aria-label="On this page"><div class="wiki-toc-title">On this page</div><ul><li class="lvl-2"><a href="#the-idea">The idea</a></li><li class="lvl-2"><a href="#managing-environments-app">Managing environments (app)</a></li><li class="lvl-2"><a href="#using-variables-cli">Using variables (CLI)</a></li><li class="lvl-2"><a href="#unresolved-variables">Unresolved variables</a></li><li class="lvl-2"><a href="#where-variables-come-from">Where variables come from</a></li><li class="lvl-2"><a href="#secrets-that-are-never-stored-envname">Secrets that are never stored: {{env:NAME}}</a></li><li class="lvl-2"><a href="#marking-a-variable-secret">Marking a variable secret</a></li><li class="lvl-2"><a href="#workspaces-vs-environments">Workspaces vs. environments</a></li></ul></aside>
+  </div>
+</div>
+
+
+<dialog class="rfs-dialog wiki-search-dialog" id="search-dialog" aria-labelledby="search-title">
+  <div class="wiki-search-head">
+    <span id="search-title" class="rfs-badge b-steel"><span class="k">[search]</span> Handbook</span>
+    <input id="search-input" class="wiki-search-input" type="search" placeholder="Search commands, flags, errors (e.g. diff-env, --html-report, 407)..." autocomplete="off" aria-label="Search handbook">
+    <button class="rfs-btn rfs-btn-outline rfs-btn-sm" type="button" id="search-close-btn">Esc</button>
+  </div>
+  <div class="wiki-search-results" id="search-results" role="region" aria-label="Search results"></div>
+  <div class="wiki-search-foot">
+    <span id="search-count">0 matches</span>
+    <span>Arrows to move · Enter to open · Esc to close</span>
+  </div>
+</dialog>
+<div id="toast-region" class="rfs-toast-region" popover="manual" role="region" aria-label="Notifications"></div>
+<div id="toast-sr" class="rfs-sr-only" aria-live="polite"></div>
+
+<script src="search-data.js"></script>
+<script src="wiki.js"></script>
+</body>
+</html>

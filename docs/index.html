@@ -83,7 +83,7 @@
       <a href="#headless">CLI</a>
       <a href="#tools">Power tools</a>
       <a href="#screens">Desktop</a>
-      <a href="https://github.com/Real-Fruit-Snacks/certapi/blob/main/wiki/README.md">Handbook</a>
+      <a href="wiki/">Handbook</a>
       <a href="https://github.com/Real-Fruit-Snacks/certapi">GitHub</a>
     </nav>
     <button class="theme-btn" type="button" id="theme" data-theme-toggle aria-label="Switch to Alabaster Day light mode">
@@ -271,10 +271,10 @@ GET    /badssl/  -&gt; <b class="ok">200</b>  4787 ms
   <div class="wrap">
     <span class="rfs-badge b-beacon"><span class="k">[toolkit]</span> 46 commands · single binary</span>
     <h2 id="tools-h">POWER TOOLS &amp; ENGINE ARCHITECTURE</h2>
-    <p class="lede">Beyond single requests, <code>certapi</code> packages an entire mTLS lab and 10-panel <strong>Certapi Studio</strong> into one self-contained executable — or a 22.2 MiB Native AOT binary (<code>-p:CertapiAot=true</code>) with 21 <code>certapi-*.cmd</code> shims, plus a portable Linux <code>net10.0</code> build (<code>-p:CertapiPortable=true</code>).</p>
+    <p class="lede">Beyond single requests, <code>certapi</code> packages an entire mTLS lab and 10-panel <strong>Certapi Studio</strong> into one self-contained executable — or a 22.9 MiB Native AOT binary (<code>-p:CertapiAot=true</code>) with 21 <code>certapi-*.cmd</code> shims, plus a portable Linux <code>net10.0</code> build (<code>-p:CertapiPortable=true</code>).</p>
     <div class="metrics-strip">
       <div class="metric-card">
-        <span class="metric-val">22.2 MiB</span>
+        <span class="metric-val">22.9 MiB</span>
         <span class="metric-lbl">Native AOT CLI (45 cmds incl. Studio &amp; <code>batch</code>; 46 in R2R with <code>browse</code>)</span>
       </div>
       <div class="metric-card">
@@ -317,9 +317,9 @@ GET    /badssl/  -&gt; <b class="ok">200</b>  4787 ms
         <p><code>diff-env</code> compares staging vs prod across status, OpenAPI <code>$ref</code> schemas, CORS, TLS, and latency. <code>certapi graphql</code> runs <code>introspect --sdl</code>, <code>query</code>, and <code>graphql-transport-ws</code> / SSE subscriptions.</p>
       </article>
       <article class="tool-card">
-        <span class="rfs-badge b-steel"><span class="k">[mcp]</span> DLP &amp; Codegen</span>
-        <h3>DLP MCP V2 &amp; SDK EXPORT</h3>
-        <p><code>mcp</code> enforces <code>--read-only</code>, path globs, PII/regex redaction, and <code>--summarize-above</code> caching. <code>export sdk</code> emits typed C#/TS/Python clients; <code>export proto</code> infers <code>proto3</code> from wire traffic.</p>
+        <span class="rfs-badge b-steel"><span class="k">[mcp]</span> 27 tools · DLP &amp; HTTP</span>
+        <h3>DLP MCP &amp; SDK EXPORT</h3>
+        <p><code>mcp</code> ships 27 tools, 6 prompt runbooks, <code>--preset safe</code>, loopback <code>--http</code>, hash-chained <code>--audit-log</code>, and offline <code>certapi://wiki/*</code> docs. <code>export sdk</code> / <code>export proto</code> emit typed clients and <code>proto3</code>.</p>
       </article>
       <article class="tool-card">
         <span class="rfs-badge b-beacon"><span class="k">[perf]</span> Batch &amp; Pipeline</span>
@@ -426,7 +426,7 @@ GET    /badssl/  -&gt; <b class="ok">200</b>  4787 ms
 
 <footer>
   <div class="wrap footer-inner">
-    <nav class="foot-links" aria-label="Footer"><a href="https://github.com/Real-Fruit-Snacks/certapi">Source</a><a href="https://github.com/Real-Fruit-Snacks/certapi/blob/main/docs/USAGE.md">Usage</a><a href="https://github.com/Real-Fruit-Snacks/certapi/blob/main/wiki/README.md">Handbook</a><a href="https://github.com/Real-Fruit-Snacks/certapi/blob/main/CHANGELOG.md">Changelog</a><a href="https://github.com/Real-Fruit-Snacks/certapi/blob/main/SECURITY.md">Security</a><a href="https://real-fruit-snacks.github.io/rfs-brand/">rfs-brand</a><span>MIT</span></nav>
+    <nav class="foot-links" aria-label="Footer"><a href="https://github.com/Real-Fruit-Snacks/certapi">Source</a><a href="https://github.com/Real-Fruit-Snacks/certapi/blob/main/docs/USAGE.md">Usage</a><a href="wiki/">Handbook</a><a href="wiki/builder.html">CLI Builder</a><a href="wiki/triage.html">Triage</a><a href="llms.txt">llms.txt</a><a href="https://github.com/Real-Fruit-Snacks/certapi/blob/main/CHANGELOG.md">Changelog</a><a href="https://github.com/Real-Fruit-Snacks/certapi/blob/main/SECURITY.md">Security</a><a href="https://real-fruit-snacks.github.io/rfs-brand/">rfs-brand</a><span>MIT</span></nav>
     <p>A <a href="https://real-fruit-snacks.github.io/">Real-Fruit-Snacks</a> tool · Set in Big Shoulders Stencil, Albert Sans, and Azeret Mono.</p>
   </div>
 </footer>

@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>35. High-Throughput Batch, Bench &amp; SDKs — certapi Handbook</title>
+<meta name="description" content="When moving from single diagnostic calls to high-volume automation, load testing, or code generation,">
+<link rel="canonical" href="https://real-fruit-snacks.github.io/certapi/wiki/35-High-Throughput-Batch-Bench-and-SDKs.html">
+<link rel="icon" href="../favicon.ico" sizes="32x32">
+<link rel="icon" href="../icon.svg" type="image/svg+xml">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#050507">
+<link rel="stylesheet" href="../rfs.css">
+<link rel="stylesheet" href="../rfs-components.css">
+<link rel="stylesheet" href="wiki.css">
+</head>
+<body class="rfs-shell">
+<a class="rfs-skip" href="#wiki-main">Skip to content</a>
+
+<header class="rfs-shell-header wiki-top">
+  <div class="wiki-top-inner">
+    <button class="wiki-menu-btn" type="button" id="wiki-menu-btn" aria-controls="wiki-sidebar" aria-expanded="false" aria-label="Toggle chapter list">[=]</button>
+    <a class="wiki-brand" href="../" aria-label="certapi home">
+      <img class="wiki-brand-tile" src="../icon.svg" alt="" width="28" height="28">
+      <span class="wiki-brand-text">CERTAPI</span>
+      <span class="wiki-brand-sub">HANDBOOK</span>
+    </a>
+    <nav class="wiki-nav" aria-label="Handbook navigation">
+      <a href="index.html">Handbook</a>
+      <a class="hide-sm" href="builder.html">Builder</a>
+      <a class="hide-sm" href="triage.html">Triage</a>
+      <a class="hide-md" href="../llms.txt">llms.txt</a>
+      <a class="hide-md" href="https://github.com/Real-Fruit-Snacks/certapi">GitHub</a>
+    </nav>
+    <button class="wiki-search-btn" type="button" id="search-open-btn" aria-label="Search handbook">
+      <span class="search-lbl">Search</span>
+      <span class="wiki-search-kbd">Ctrl+K</span>
+    </button>
+    <button class="theme-btn" type="button" id="theme-toggle" data-theme-toggle aria-label="Switch to Alabaster Day light mode">
+      <span class="theme-dot" aria-hidden="true"></span>
+      <span class="t-dark">LX 263 DARK</span>
+      <span class="t-light">LX 512 LIGHT</span>
+    </button>
+  </div>
+</header>
+
+<div class="rfs-scroll-region wiki-shell-scroll" id="wiki-scroll">
+  <div class="wiki-layout">
+    <nav class="wiki-sidebar" id="wiki-sidebar" aria-label="Handbook chapters">
+      <div class="wiki-side-group"><div class="wiki-side-label">Handbook &amp; tools</div><ul class="wiki-side-list"><li><a href="index.html"><span class="num">00</span><span>Overview</span></a></li><li><a href="builder.html"><span class="num">CLI</span><span>Command Builder</span></a></li><li><a href="triage.html"><span class="num">TLS</span><span>mTLS Triage Tree</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Getting started</div><ul class="wiki-side-list"><li><a href="00-Table-of-Contents.html"><span class="num">00</span><span>Table of Contents</span></a></li><li><a href="01-Introduction.html"><span class="num">01</span><span>Introduction</span></a></li><li><a href="02-Installation.html"><span class="num">02</span><span>Installation</span></a></li><li><a href="03-Quick-Start.html"><span class="num">03</span><span>Quick Start</span></a></li><li><a href="04-Concepts.html"><span class="num">04</span><span>Core Concepts</span></a></li><li><a href="05-The-Interface.html"><span class="num">05</span><span>The Interface</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Sending requests</div><ul class="wiki-side-list"><li><a href="06-Certificates-and-mTLS.html"><span class="num">06</span><span>Certificates &amp; mTLS</span></a></li><li><a href="07-Building-Requests.html"><span class="num">07</span><span>Building Requests</span></a></li><li><a href="08-Authentication.html"><span class="num">08</span><span>Authentication</span></a></li><li><a href="09-Environments-and-Variables.html"><span class="num">09</span><span>Environments &amp; Variables</span></a></li><li><a href="10-Collections-and-History.html"><span class="num">10</span><span>Collections &amp; History</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Beyond a single call</div><ul class="wiki-side-list"><li><a href="11-Testing-and-Assertions.html"><span class="num">11</span><span>Testing &amp; Assertions</span></a></li><li><a href="12-Capturing-Values.html"><span class="num">12</span><span>Capturing Values</span></a></li><li><a href="13-Data-Driven-Runs.html"><span class="num">13</span><span>Data-Driven Runs</span></a></li><li><a href="14-Endpoint-Discovery.html"><span class="num">14</span><span>Endpoint Discovery (Fuzzing)</span></a></li><li><a href="15-Live-Streaming.html"><span class="num">15</span><span>Live Streaming (WebSocket, SSE, SignalR &amp; MQTT)</span></a></li><li><a href="16-Response-Views.html"><span class="num">16</span><span>Response Views</span></a></li><li><a href="26-Session-Capture.html"><span class="num">26</span><span>Session Capture</span></a></li><li><a href="27-Configuration.html"><span class="num">27</span><span>Configuration files &amp; profiles</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Tooling &amp; automation</div><ul class="wiki-side-list"><li><a href="17-Import-and-Export.html"><span class="num">17</span><span>Import &amp; Export</span></a></li><li><a href="18-Mock-Server.html"><span class="num">18</span><span>Mock Server</span></a></li><li><a href="19-Local-Gateway.html"><span class="num">19</span><span>Local Gateway (serve)</span></a></li><li><a href="20-MCP-Server.html"><span class="num">20</span><span>MCP Server (for AI agents)</span></a></li><li><a href="21-CLI-Reference.html"><span class="num">21</span><span>CLI Reference (certapi)</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Enterprise &amp; v3 power tools</div><ul class="wiki-side-list"><li><a href="29-Certapi-Studio.html"><span class="num">29</span><span>Certapi Studio</span></a></li><li><a href="30-Security-Audit-and-HTML-Reports.html"><span class="num">30</span><span>Security Audit &amp; HTML Reports</span></a></li><li><a href="31-Offline-Auth-Inspector-and-Cert-Health.html"><span class="num">31</span><span>Offline Auth Inspector &amp; Cert Health</span></a></li><li><a href="32-Git-Workspaces-and-Cassettes.html"><span class="num">32</span><span>Git Workspaces &amp; Cassettes</span></a></li><li><a href="33-Contract-Drift-and-GraphQL.html"><span class="num">33</span><span>Contract Drift &amp; GraphQL</span></a></li><li><a href="34-Local-PKI-and-Hardware-Keys.html"><span class="num">34</span><span>Local PKI &amp; Hardware Keys</span></a></li><li><a href="35-High-Throughput-Batch-Bench-and-SDKs.html" aria-current="page"><span class="num">35</span><span>High-Throughput Batch, Bench &amp; SDKs</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Reference</div><ul class="wiki-side-list"><li><a href="28-Settings-and-Toggles.html"><span class="num">28</span><span>Settings &amp; Toggles Reference</span></a></li><li><a href="22-Keyboard-Shortcuts.html"><span class="num">22</span><span>Keyboard Shortcuts</span></a></li><li><a href="23-Troubleshooting.html"><span class="num">23</span><span>Troubleshooting</span></a></li><li><a href="24-FAQ.html"><span class="num">24</span><span>FAQ</span></a></li><li><a href="25-Building-from-Source.html"><span class="num">25</span><span>Building from Source</span></a></li></ul></div>
+    </nav>
+    <main class="wiki-main" id="wiki-main">
+      <article class="wiki-article"><div class="wiki-kicker"><span class="rfs-badge b-steel"><span class="k">[chapter 35]</span> 35-High-Throughput-Batch-Bench-and-SDKs.md</span><a class="rfs-badge b-beacon wiki-badge-link" href="https://github.com/Real-Fruit-Snacks/certapi/blob/main/wiki/35-High-Throughput-Batch-Bench-and-SDKs.md"><span class="k">[md]</span> View Markdown</a></div><h1 id="35-high-throughput-batch-bench--sdks">35. High-Throughput Batch, Bench &amp; SDKs</h1>
+<div class="wiki-horizon-rule" aria-hidden="true"></div>
+<p>When moving from single diagnostic calls to high-volume automation, load testing, or code generation, <code>certapi</code> eliminates per-process startup overhead with streaming <code>batch</code>, raw-socket pipelined/HTTP/2 <code>bench</code>, zero-allocation <code>mock --fast</code>, typed mTLS <code>export sdk</code>, schemaless <code>export proto</code>, and a portable Linux <code>net10.0</code> CLI build.</p>
+<h2 id="streaming-batch-execution-certapi-batch">Streaming batch execution (<code>certapi batch</code>)</h2>
+<p>Spawning <code>certapi send</code> in a PowerShell <code>ForEach-Object</code> loop pays a fresh process start, certificate store lookup, and TLS handshake on every item. <code>certapi batch</code> keeps <strong>one warm process</strong>, one certificate handle, and a shared HTTP/1.1 + HTTP/2 connection pool across hundreds or thousands of requests:</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-cm"># Stream a file of URLs or &quot;METHOD URL&quot; lines with 16 parallel workers and latency stats</span>
+<span class="rfs-tok-fn">certapi</span> batch urls.txt <span class="rfs-tok-kw">-c</span> 16 <span class="rfs-tok-kw">--cert</span> <span class="rfs-tok-str">&quot;CN=My Client&quot;</span> <span class="rfs-tok-kw">--stats</span>
+
+<span class="rfs-tok-cm"># Pipe NDJSON request objects from stdin, emit NDJSON in original input order</span>
+<span class="rfs-tok-fn">Get-Content</span> requests.ndjson | certapi batch <span class="rfs-tok-kw">-</span> <span class="rfs-tok-kw">-c</span> 32 <span class="rfs-tok-kw">--ndjson</span> <span class="rfs-tok-kw">--ordered</span> <span class="rfs-tok-kw">--cert</span> <span class="rfs-tok-str">&quot;CN=My Client&quot;</span>
+
+<span class="rfs-tok-cm"># Record every batch exchange into a redacted .certsnap cassette and stop on first failure</span>
+<span class="rfs-tok-fn">certapi</span> batch urls.txt <span class="rfs-tok-kw">-c</span> 8 <span class="rfs-tok-kw">--fail-fast</span> <span class="rfs-tok-kw">--max-body</span> 4096 <span class="rfs-tok-kw">--cassette</span> batch.certsnap</code></pre></div>
+<p>Input lines accept plain URLs, <code>METHOD URL</code> pairs, or NDJSON objects (<code>{&quot;id&quot;:&quot;...&quot;,&quot;method&quot;:&quot;POST&quot;,&quot;url&quot;:&quot;...&quot;,&quot;headers&quot;:{...},&quot;body&quot;:&quot;...&quot;}</code>). Blank lines and <code>#</code> comments are ignored. By default <code>--max-body</code> is <code>0</code> (zero-allocation body drain).</p>
+<h2 id="raw-socket-pipelined--http2-load-testing-certapi-bench--mock---fast">Raw-socket pipelined &amp; HTTP/2 load testing (<code>certapi bench</code> + <code>mock --fast</code>)</h2>
+<p><code>certapi bench</code> computes exact latency percentiles (<code>min</code>, <code>p50</code>, <code>p90</code>, <code>p99</code>, <code>max</code>) in a fixed <code>152 KB</code> <code>HdrHistogram</code> regardless of request count:</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-cm"># Standard pooled mTLS benchmark with SLO thresholds and offline HTML report</span>
+<span class="rfs-tok-fn">certapi</span> bench <span class="rfs-tok-str">https://api.corp/health</span> <span class="rfs-tok-kw">--cert</span> <span class="rfs-tok-str">&quot;CN=Load Client&quot;</span> <span class="rfs-tok-kw">-n</span> 2000 <span class="rfs-tok-kw">-c</span> 20 <span class="rfs-tok-kw">--warmup</span> 2 `
+  <span class="rfs-tok-kw">--threshold</span> <span class="rfs-tok-str">&quot;p99 &lt; 250ms&quot;</span> <span class="rfs-tok-kw">--threshold</span> <span class="rfs-tok-str">&quot;error-rate &lt;= 1%&quot;</span> <span class="rfs-tok-kw">--histogram</span> <span class="rfs-tok-kw">--html-report</span> bench.html
+
+<span class="rfs-tok-cm"># Multiplexed HTTP/2 load over raw Socket/SslStream (16 concurrent streams per connection)</span>
+<span class="rfs-tok-fn">certapi</span> bench <span class="rfs-tok-str">https://api.corp/health</span> <span class="rfs-tok-kw">--cert</span> <span class="rfs-tok-str">&quot;CN=Load Client&quot;</span> <span class="rfs-tok-kw">--http2</span> <span class="rfs-tok-kw">--streams</span> 16 <span class="rfs-tok-kw">-c</span> 4 <span class="rfs-tok-kw">-n</span> 10000
+
+<span class="rfs-tok-cm"># Maximum-throughput HTTP/1.1 pipelined benchmark (16 requests per write batch)</span>
+<span class="rfs-tok-fn">certapi</span> mock <span class="rfs-tok-kw">--port</span> 8770 <span class="rfs-tok-kw">--fast</span>
+<span class="rfs-tok-fn">certapi</span> bench <span class="rfs-tok-str">http://127.0.0.1:8770/ok</span> <span class="rfs-tok-kw">--pipeline</span> 16 <span class="rfs-tok-kw">-c</span> 16 <span class="rfs-tok-kw">--duration</span> 5 <span class="rfs-tok-kw">--histogram</span></code></pre></div>
+<p><code>mock --fast</code> serves a zero-allocation pipelined fast-path on <code>GET /ok</code> and <code>GET /ping</code> for testing load-generator saturation without mock-server serialization bottlenecks.</p>
+<h2 id="generating-typed-mtls-sdks-certapi-export-sdk">Generating typed mTLS SDKs (<code>certapi export sdk</code>)</h2>
+<p>Generate self-contained, strongly-typed mTLS client code in <strong>C#</strong>, <strong>TypeScript</strong>, or <strong>Python</strong> from an OpenAPI 3.x / Swagger 2.0 JSON spec, <code>.proto</code> file/directory, HAR archive, or <code>.certsnap</code> cassette:</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-cm"># C# mTLS client from an OpenAPI spec</span>
+<span class="rfs-tok-fn">certapi</span> export sdk csharp <span class="rfs-tok-kw">--from-openapi</span> .\api.json <span class="rfs-tok-kw">-o</span> ApiClient.cs
+
+<span class="rfs-tok-cm"># TypeScript client from a .proto definition (with import search path)</span>
+<span class="rfs-tok-fn">certapi</span> export sdk typescript <span class="rfs-tok-kw">--from-proto</span> .\orders.proto <span class="rfs-tok-kw">--proto-path</span> .\protos <span class="rfs-tok-kw">-o</span> client.ts
+
+<span class="rfs-tok-cm"># Python mTLS client synthesized from a recorded .certsnap cassette</span>
+<span class="rfs-tok-fn">certapi</span> export sdk python <span class="rfs-tok-kw">--from-cassette</span> .\smoke.certsnap <span class="rfs-tok-kw">-o</span> client.py</code></pre></div>
+<h2 id="schemaless-proto-inference-certapi-export-proto--built-in-proto-compilation">Schemaless <code>.proto</code> inference (<code>certapi export proto</code>) &amp; built-in <code>.proto</code> compilation</h2>
+<p>When you have binary Protocol Buffers or gRPC wire traffic without the original <code>.proto</code> schema, <code>certapi export proto</code> infers a clean, compilable <code>proto3</code> definition directly from a raw <code>.bin</code> payload, HAR archive, or <code>.certsnap</code> cassette:</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-fn">certapi</span> export proto <span class="rfs-tok-kw">--from-bin</span> .\response.bin <span class="rfs-tok-kw">--package</span> acme.v1 <span class="rfs-tok-kw">--message</span> Order <span class="rfs-tok-kw">-o</span> order.proto
+<span class="rfs-tok-fn">certapi</span> export proto <span class="rfs-tok-kw">--from-cassette</span> .\grpc-session.certsnap <span class="rfs-tok-kw">--package</span> acme.v1 <span class="rfs-tok-kw">-o</span> inferred.proto</code></pre></div>
+<p>You can feed any <code>.proto</code> file straight back into <code>certapi grpc --proto .\order.proto</code> without installing <code>protoc</code> — the built-in compiler resolves proto2/proto3 definitions and Well-Known Types in process.</p>
+<h2 id="portable-linux--macos-headless-cli--pcertapiportabletrue">Portable Linux &amp; macOS headless CLI (<code>-p:CertapiPortable=true</code>)</h2>
+<p>While <code>certapi</code> was built first for the Windows certificate store, the full headless CLI engine — 45 commands including <code>batch</code>, <code>bench</code>, <code>doctor</code>, <code>audit</code>, <code>inspect</code>, <code>workspace</code>, <code>cassette</code>, <code>diff-env</code>, <code>graphql</code>, <code>pki</code>, <code>twin</code>, <code>mcp</code>, and embedded <strong>Certapi Studio</strong> (<code>certapi ui</code>) — builds and runs cleanly on Linux and macOS with <code>.pfx</code>/<code>.pem</code> client certificates:</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[bash]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-fn">dotnet</span> build src/ApiTester.Cli/ApiTester.Cli.csproj <span class="rfs-tok-kw">-c</span> Release <span class="rfs-tok-kw">-p:CertapiPortable=true</span> <span class="rfs-tok-kw">-warnaserror</span>
+<span class="rfs-tok-fn">dotnet</span> run <span class="rfs-tok-kw">--project</span> src/ApiTester.Cli/ApiTester.Cli.csproj <span class="rfs-tok-kw">-c</span> Release <span class="rfs-tok-kw">-p:CertapiPortable=true</span> <span class="rfs-tok-kw">--</span> <span class="rfs-tok-kw">--version</span></code></pre></div>
+<p>The portable build omits only Windows-specific WebView2 <code>browse</code>. See <a href="25-Building-from-Source.html">Building from Source</a> for Native AOT (<code>-p:CertapiAot=true</code>) and offline build instructions.</p>
+<p>Back to <a href="00-Table-of-Contents.html">Table of Contents</a>.</p></article>
+      <nav class="wiki-pager" aria-label="Chapter pagination"><a class="prev" href="34-Local-PKI-and-Hardware-Keys.html"><span class="dir">Previous chapter</span><span class="title">34. Local PKI &amp; Hardware Keys</span></a><a class="next" href="28-Settings-and-Toggles.html"><span class="dir">Next chapter</span><span class="title">28. Settings &amp; Toggles Reference</span></a></nav>
+    </main>
+    <aside class="wiki-toc" aria-label="On this page"><div class="wiki-toc-title">On this page</div><ul><li class="lvl-2"><a href="#streaming-batch-execution-certapi-batch">Streaming batch execution (certapi batch)</a></li><li class="lvl-2"><a href="#raw-socket-pipelined--http2-load-testing-certapi-bench--mock---fast">Raw-socket pipelined &amp; HTTP/2 load testing (certapi bench + mock --fast)</a></li><li class="lvl-2"><a href="#generating-typed-mtls-sdks-certapi-export-sdk">Generating typed mTLS SDKs (certapi export sdk)</a></li><li class="lvl-2"><a href="#schemaless-proto-inference-certapi-export-proto--built-in-proto-compilation">Schemaless .proto inference (certapi export proto) &amp; built-in .proto compilation</a></li><li class="lvl-2"><a href="#portable-linux--macos-headless-cli--pcertapiportabletrue">Portable Linux &amp; macOS headless CLI (-p:CertapiPortable=true)</a></li></ul></aside>
+  </div>
+</div>
+
+
+<dialog class="rfs-dialog wiki-search-dialog" id="search-dialog" aria-labelledby="search-title">
+  <div class="wiki-search-head">
+    <span id="search-title" class="rfs-badge b-steel"><span class="k">[search]</span> Handbook</span>
+    <input id="search-input" class="wiki-search-input" type="search" placeholder="Search commands, flags, errors (e.g. diff-env, --html-report, 407)..." autocomplete="off" aria-label="Search handbook">
+    <button class="rfs-btn rfs-btn-outline rfs-btn-sm" type="button" id="search-close-btn">Esc</button>
+  </div>
+  <div class="wiki-search-results" id="search-results" role="region" aria-label="Search results"></div>
+  <div class="wiki-search-foot">
+    <span id="search-count">0 matches</span>
+    <span>Arrows to move · Enter to open · Esc to close</span>
+  </div>
+</dialog>
+<div id="toast-region" class="rfs-toast-region" popover="manual" role="region" aria-label="Notifications"></div>
+<div id="toast-sr" class="rfs-sr-only" aria-live="polite"></div>
+
+<script src="search-data.js"></script>
+<script src="wiki.js"></script>
+</body>
+</html>

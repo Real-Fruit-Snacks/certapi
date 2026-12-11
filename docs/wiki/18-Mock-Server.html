@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>18. Mock Server — certapi Handbook</title>
+<meta name="description" content="A standing local server you can fire requests at — the persistent counterpart to the one-shot">
+<link rel="canonical" href="https://real-fruit-snacks.github.io/certapi/wiki/18-Mock-Server.html">
+<link rel="icon" href="../favicon.ico" sizes="32x32">
+<link rel="icon" href="../icon.svg" type="image/svg+xml">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#050507">
+<link rel="stylesheet" href="../rfs.css">
+<link rel="stylesheet" href="../rfs-components.css">
+<link rel="stylesheet" href="wiki.css">
+</head>
+<body class="rfs-shell">
+<a class="rfs-skip" href="#wiki-main">Skip to content</a>
+
+<header class="rfs-shell-header wiki-top">
+  <div class="wiki-top-inner">
+    <button class="wiki-menu-btn" type="button" id="wiki-menu-btn" aria-controls="wiki-sidebar" aria-expanded="false" aria-label="Toggle chapter list">[=]</button>
+    <a class="wiki-brand" href="../" aria-label="certapi home">
+      <img class="wiki-brand-tile" src="../icon.svg" alt="" width="28" height="28">
+      <span class="wiki-brand-text">CERTAPI</span>
+      <span class="wiki-brand-sub">HANDBOOK</span>
+    </a>
+    <nav class="wiki-nav" aria-label="Handbook navigation">
+      <a href="index.html">Handbook</a>
+      <a class="hide-sm" href="builder.html">Builder</a>
+      <a class="hide-sm" href="triage.html">Triage</a>
+      <a class="hide-md" href="../llms.txt">llms.txt</a>
+      <a class="hide-md" href="https://github.com/Real-Fruit-Snacks/certapi">GitHub</a>
+    </nav>
+    <button class="wiki-search-btn" type="button" id="search-open-btn" aria-label="Search handbook">
+      <span class="search-lbl">Search</span>
+      <span class="wiki-search-kbd">Ctrl+K</span>
+    </button>
+    <button class="theme-btn" type="button" id="theme-toggle" data-theme-toggle aria-label="Switch to Alabaster Day light mode">
+      <span class="theme-dot" aria-hidden="true"></span>
+      <span class="t-dark">LX 263 DARK</span>
+      <span class="t-light">LX 512 LIGHT</span>
+    </button>
+  </div>
+</header>
+
+<div class="rfs-scroll-region wiki-shell-scroll" id="wiki-scroll">
+  <div class="wiki-layout">
+    <nav class="wiki-sidebar" id="wiki-sidebar" aria-label="Handbook chapters">
+      <div class="wiki-side-group"><div class="wiki-side-label">Handbook &amp; tools</div><ul class="wiki-side-list"><li><a href="index.html"><span class="num">00</span><span>Overview</span></a></li><li><a href="builder.html"><span class="num">CLI</span><span>Command Builder</span></a></li><li><a href="triage.html"><span class="num">TLS</span><span>mTLS Triage Tree</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Getting started</div><ul class="wiki-side-list"><li><a href="00-Table-of-Contents.html"><span class="num">00</span><span>Table of Contents</span></a></li><li><a href="01-Introduction.html"><span class="num">01</span><span>Introduction</span></a></li><li><a href="02-Installation.html"><span class="num">02</span><span>Installation</span></a></li><li><a href="03-Quick-Start.html"><span class="num">03</span><span>Quick Start</span></a></li><li><a href="04-Concepts.html"><span class="num">04</span><span>Core Concepts</span></a></li><li><a href="05-The-Interface.html"><span class="num">05</span><span>The Interface</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Sending requests</div><ul class="wiki-side-list"><li><a href="06-Certificates-and-mTLS.html"><span class="num">06</span><span>Certificates &amp; mTLS</span></a></li><li><a href="07-Building-Requests.html"><span class="num">07</span><span>Building Requests</span></a></li><li><a href="08-Authentication.html"><span class="num">08</span><span>Authentication</span></a></li><li><a href="09-Environments-and-Variables.html"><span class="num">09</span><span>Environments &amp; Variables</span></a></li><li><a href="10-Collections-and-History.html"><span class="num">10</span><span>Collections &amp; History</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Beyond a single call</div><ul class="wiki-side-list"><li><a href="11-Testing-and-Assertions.html"><span class="num">11</span><span>Testing &amp; Assertions</span></a></li><li><a href="12-Capturing-Values.html"><span class="num">12</span><span>Capturing Values</span></a></li><li><a href="13-Data-Driven-Runs.html"><span class="num">13</span><span>Data-Driven Runs</span></a></li><li><a href="14-Endpoint-Discovery.html"><span class="num">14</span><span>Endpoint Discovery (Fuzzing)</span></a></li><li><a href="15-Live-Streaming.html"><span class="num">15</span><span>Live Streaming (WebSocket, SSE, SignalR &amp; MQTT)</span></a></li><li><a href="16-Response-Views.html"><span class="num">16</span><span>Response Views</span></a></li><li><a href="26-Session-Capture.html"><span class="num">26</span><span>Session Capture</span></a></li><li><a href="27-Configuration.html"><span class="num">27</span><span>Configuration files &amp; profiles</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Tooling &amp; automation</div><ul class="wiki-side-list"><li><a href="17-Import-and-Export.html"><span class="num">17</span><span>Import &amp; Export</span></a></li><li><a href="18-Mock-Server.html" aria-current="page"><span class="num">18</span><span>Mock Server</span></a></li><li><a href="19-Local-Gateway.html"><span class="num">19</span><span>Local Gateway (serve)</span></a></li><li><a href="20-MCP-Server.html"><span class="num">20</span><span>MCP Server (for AI agents)</span></a></li><li><a href="21-CLI-Reference.html"><span class="num">21</span><span>CLI Reference (certapi)</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Enterprise &amp; v3 power tools</div><ul class="wiki-side-list"><li><a href="29-Certapi-Studio.html"><span class="num">29</span><span>Certapi Studio</span></a></li><li><a href="30-Security-Audit-and-HTML-Reports.html"><span class="num">30</span><span>Security Audit &amp; HTML Reports</span></a></li><li><a href="31-Offline-Auth-Inspector-and-Cert-Health.html"><span class="num">31</span><span>Offline Auth Inspector &amp; Cert Health</span></a></li><li><a href="32-Git-Workspaces-and-Cassettes.html"><span class="num">32</span><span>Git Workspaces &amp; Cassettes</span></a></li><li><a href="33-Contract-Drift-and-GraphQL.html"><span class="num">33</span><span>Contract Drift &amp; GraphQL</span></a></li><li><a href="34-Local-PKI-and-Hardware-Keys.html"><span class="num">34</span><span>Local PKI &amp; Hardware Keys</span></a></li><li><a href="35-High-Throughput-Batch-Bench-and-SDKs.html"><span class="num">35</span><span>High-Throughput Batch, Bench &amp; SDKs</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Reference</div><ul class="wiki-side-list"><li><a href="28-Settings-and-Toggles.html"><span class="num">28</span><span>Settings &amp; Toggles Reference</span></a></li><li><a href="22-Keyboard-Shortcuts.html"><span class="num">22</span><span>Keyboard Shortcuts</span></a></li><li><a href="23-Troubleshooting.html"><span class="num">23</span><span>Troubleshooting</span></a></li><li><a href="24-FAQ.html"><span class="num">24</span><span>FAQ</span></a></li><li><a href="25-Building-from-Source.html"><span class="num">25</span><span>Building from Source</span></a></li></ul></div>
+    </nav>
+    <main class="wiki-main" id="wiki-main">
+      <article class="wiki-article"><div class="wiki-kicker"><span class="rfs-badge b-steel"><span class="k">[chapter 18]</span> 18-Mock-Server.md</span><a class="rfs-badge b-beacon wiki-badge-link" href="https://github.com/Real-Fruit-Snacks/certapi/blob/main/wiki/18-Mock-Server.md"><span class="k">[md]</span> View Markdown</a></div><h1 id="18-mock-server">18. Mock Server</h1>
+<div class="wiki-horizon-rule" aria-hidden="true"></div>
+<p>A standing local server you can fire requests at — the persistent counterpart to the one-shot <a href="23-Troubleshooting.html#self-test">self-test</a>. It echoes each request back as JSON (JavaScript Object Notation) and serves a handful of fixed routes, over plain HTTP (Hypertext Transfer Protocol), HTTPS (HTTP Secure), or <strong>mutual TLS (mTLS — Transport Layer Security)</strong>. Point the app at itself to exercise nearly every feature without a real API (application programming interface).</p>
+<h2 id="start-it">Start it</h2>
+<p><strong>App:</strong> click <strong>Mock server…</strong> in the status bar. Pick a mode (Plain HTTP / HTTPS / Mutual TLS) and a port, press <strong>Start</strong>, and watch a live request log. <strong>Copy URL</strong> drops the address into a request; <strong>Open certs</strong> reveals the generated certificates (TLS modes).</p>
+<p><strong>CLI (command-line interface):</strong></p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-fn">certapi</span> mock                       # plain HTTP on 8770
+<span class="rfs-tok-fn">certapi</span> mock <span class="rfs-tok-kw">--port</span> 9000 <span class="rfs-tok-kw">--tls</span>     # HTTPS with a generated server cert for localhost
+<span class="rfs-tok-fn">certapi</span> mock <span class="rfs-tok-kw">--mtls</span> <span class="rfs-tok-kw">--cert-dir</span> .\c # mutual TLS; writes certs to .\c</code></pre></div>
+<p>It runs until <code>Ctrl+C</code> and logs each request (<code>-q</code> turns the log off). <code>--port 0</code> picks a free port.</p>
+<h2 id="routes">Routes</h2>
+<div class="wiki-table-wrap"><table><thead><tr><th>Route</th><th>Response</th></tr></thead><tbody><tr><td><code>/</code> (any path)</td><td>Echoes the request as JSON: method, path, query, headers, body, and — under mTLS — the client certificate you presented</td></tr><tr><td><code>/status/&lt;code&gt;</code></td><td>Responds with that HTTP status (e.g. <code>/status/404</code>, <code>/status/503</code>)</td></tr><tr><td><code>/sse</code></td><td>A short <code>text/event-stream</code> — try it with <code>certapi sse</code></td></tr><tr><td><code>/token</code></td><td>An OAuth 2.0 token response — try it with <code>certapi token</code></td></tr><tr><td><code>/windows-auth</code></td><td>Challenges with <code>401 WWW-Authenticate: NTLM</code>, then accepts the handshake — try it with <code>--windows-auth</code></td></tr><tr><td><code>/cookie-auth</code></td><td>Sets a session cookie, then reports authenticated once you send it back — try it with <a href="26-Session-Capture.html">Session Capture</a></td></tr><tr><td><em>Upgrade: websocket</em> (any path)</td><td>A WebSocket echo — try it with <code>certapi ws</code></td></tr></tbody></table></div>
+<p>A WebSocket upgrade is echoed on any path, also under <code>--routes</code> and <code>--har</code>, unless the scenario&#x27;s <a href="#requiring-authentication"><code>require</code></a> block refuses it.</p>
+<h2 id="declaring-your-own-routes">Declaring your own routes</h2>
+<p>The built-in routes echo; <code>--routes</code> makes the mock answer like <em>your</em> API, without capturing a session first:</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-fn">certapi</span> mock <span class="rfs-tok-kw">--routes</span> .\orders.json <span class="rfs-tok-kw">--port</span> 8770</code></pre></div>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[jsonc]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code>{
+  &quot;routes&quot;: [
+    {
+      &quot;match&quot;: {
+        &quot;method&quot;: &quot;GET&quot;,
+        &quot;path&quot;: &quot;/api/orders/*&quot;,              // * within a segment, ** across them
+        &quot;query&quot;:   { &quot;status&quot;: &quot;open&quot; },      // every pair listed must be present
+        &quot;headers&quot;: { &quot;Accept&quot;: &quot;application/json&quot; }
+      },
+      &quot;respond&quot;: {
+        &quot;status&quot;: 200,
+        &quot;headers&quot;: { &quot;Content-Type&quot;: &quot;application/json&quot; },
+        &quot;body&quot;: &quot;{\&quot;orders\&quot;:[]}&quot;             // or &quot;bodyFile&quot;: &quot;orders.json&quot;
+      }
+    },
+    { &quot;match&quot;: { &quot;pathRegex&quot;: &quot;^/orders/[0-9]+$&quot; }, &quot;respond&quot;: { &quot;status&quot;: 404 } }
+  ],
+  &quot;fallback&quot;: { &quot;status&quot;: 418, &quot;body&quot;: &quot;nothing declared for this&quot; }
+}</code></pre></div>
+<p>Rules worth knowing:</p>
+<ul><li><strong>Top to bottom, first match wins</strong> — so a narrow route written above a broad one shadows it deliberately.</li><li>**A route says what it <em>requires</em>.** Extra query parameters and headers on the request do not prevent a match.</li><li><strong>How values compare.</strong> Paths match case-insensitively; a header value matches when it contains the declared text, ignoring case; a query value must be exactly the declared value.</li><li><strong><code>bodyFile</code> is resolved against the scenario file&#x27;s own folder</strong>, so a scenario and its bodies move together, and it is served byte for byte. A <code>bodyFile</code> that cannot be read is named in a warning; the route is kept and answers with an empty body.</li><li><strong>With <code>--routes</code> the built-in routes are not served.</strong> A request matching no route gets your <code>fallback</code>, or a 404 with <code>{&quot;scenario&quot;:&quot;no route&quot;}</code>.</li><li><strong>A route that cannot be used is dropped and named</strong> — an uncompilable <code>pathRegex</code>, a missing <code>respond</code>, a status outside 100–599 — rather than silently ignored. Comments and trailing commas are allowed, because these files are written by hand.</li></ul>
+<p>Combine it with <code>--har</code> when you want both: the declared routes cover what you care about, and a request they miss falls through to the recorded session. The <code>fallback</code> is then unused.</p>
+<h2 id="replaying-a-capture">Replaying a capture</h2>
+<p><code>--har &lt;file&gt;</code> answers from a captured HTTP Archive instead of the built-in routes: each request gets the recorded response for its method and path (query included when it disambiguates), in recorded order for a repeated call.</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-fn">certapi</span> mock <span class="rfs-tok-kw">--har</span> session.har <span class="rfs-tok-kw">--port</span> 8770
+<span class="rfs-tok-fn">certapi</span> mock <span class="rfs-tok-kw">--har</span> session.har <span class="rfs-tok-kw">--no-match-status</span> 501</code></pre></div>
+<p><code>--no-match-status &lt;code&gt;</code> (default <code>404</code>, only with <code>--har</code>) is the status for a request that matches nothing in the archive.</p>
+<h2 id="making-it-misbehave">Making it misbehave</h2>
+<p>A test server earns its keep by behaving <em>badly</em> on demand. Any <code>respond</code> block can carry:</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[jsonc]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code>&quot;respond&quot;: {
+  &quot;status&quot;: 200,
+  &quot;delayMs&quot;: 500,           // pause before the first byte — trips a client timeout
+  &quot;jitterMs&quot;: 200,          // random spread on top, so calls aren&#x27;t a metronome
+  &quot;dripBytesPerSec&quot;: 256,   // send the body slowly — trips a read timeout
+  &quot;then&quot;: &quot;abort&quot;           // &quot;abort&quot; closes after the headers; &quot;reset&quot; sends a TCP reset
+}</code></pre></div>
+<p>An unknown <code>then</code> value is named in a warning and ignored.</p>
+<p>And a route can answer <strong>differently on each call</strong>:</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[jsonc]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code>{
+  &quot;match&quot;: { &quot;path&quot;: &quot;/flaky&quot; },
+  &quot;respondSequence&quot;: [
+    { &quot;status&quot;: 503, &quot;headers&quot;: { &quot;Retry-After&quot;: &quot;1&quot; } },
+    { &quot;status&quot;: 503 },
+    { &quot;status&quot;: 200, &quot;body&quot;: &quot;recovered&quot; }
+  ]
+}</code></pre></div>
+<p>The first call gets the first entry; once the list runs out the last entry repeats. That is the shape a <strong>retry policy</strong> has to be tested against:</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-fn">certapi</span> mock <span class="rfs-tok-kw">--routes</span> .\flaky.json <span class="rfs-tok-kw">--port</span> 8770
+<span class="rfs-tok-fn">certapi</span> send <span class="rfs-tok-str">http://127.0.0.1:8770/flaky</span> <span class="rfs-tok-kw">--retry</span> 3 <span class="rfs-tok-kw">--retry-on</span> 503</code></pre></div>
+<p>The send succeeds after two failures — and the mock&#x27;s log shows three real requests arriving, which is the difference between a retry that happened and one you assumed happened.</p>
+<p>With <code>then: &quot;abort&quot;</code> the headers promise a body that never comes, so a client must report a failure rather than hand back a short body as if it were whole; <code>then: &quot;reset&quot;</code> tears the connection down the way a middlebox or a crash does. Declaring both <code>respond</code> and <code>respondSequence</code> on one route is refused by name — it is a contradiction, not a merge.</p>
+<h2 id="requiring-authentication">Requiring authentication</h2>
+<p>A scenario can demand credentials before it routes anything, so a client meets a realistic refusal rather than an echo:</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[jsonc]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code>{
+  &quot;require&quot;: {
+    &quot;clientCert&quot;: { &quot;issuer&quot;: &quot;CN=Corp Issuing CA&quot; },   // or &quot;thumbprint&quot;, or just true for &quot;any&quot;
+    &quot;bearer&quot;: &quot;expected-token&quot;,
+    &quot;onFail&quot;: 401                                        // 401 (default), 403, or 407
+  },
+  &quot;routes&quot;: [ { &quot;match&quot;: { &quot;path&quot;: &quot;/secure&quot; }, &quot;respond&quot;: { &quot;status&quot;: 200, &quot;body&quot;: &quot;admitted&quot; } } ]
+}</code></pre></div>
+<ul><li><strong>Checked before routes, and before a WebSocket upgrade</strong>, so a scenario is both &quot;requires a bearer&quot; <em>and</em> &quot;answers these paths&quot;, a refusal can never leak a route&#x27;s body, and a protected mock refuses an unauthenticated socket.</li><li><strong>The refusal carries a challenge</strong> — <code>WWW-Authenticate</code>, or <code>Proxy-Authenticate</code> for 407 — so the client sees the shape a real endpoint would send, not a bare status.</li><li><strong><code>clientCert: true</code></strong> means a certificate is required but whose does not matter; add <code>issuer</code> or <code>thumbprint</code> to narrow it. The certificate is checked at the <em>application</em> layer, after the handshake, which is how a real service behaves.</li><li>A <code>require</code> block that asks for nothing, or an <code>onFail</code> that is not 401/403/407, is named in a warning rather than silently obeyed.</li></ul>
+<h2 id="serving-a-deliberately-broken-certificate">Serving a deliberately broken certificate</h2>
+<p>Every TLS error this tool reports — expired, wrong host, untrusted — is easy to <em>read about</em> and hard to <em>reproduce</em>. <code>--tls-mode</code> makes each one happen on demand:</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-fn">certapi</span> mock <span class="rfs-tok-kw">--tls</span> <span class="rfs-tok-kw">--tls-mode</span> expired <span class="rfs-tok-kw">--port</span> 8443
+<span class="rfs-tok-fn">certapi</span> send <span class="rfs-tok-str">https://localhost:8443/api/x</span>          # refuses, as it should
+<span class="rfs-tok-fn">certapi</span> doctor <span class="rfs-tok-str">https://localhost:8443/api/x</span>        # and doctor explains why
+<span class="rfs-tok-fn">certapi</span> send <span class="rfs-tok-str">https://localhost:8443/api/x</span> <span class="rfs-tok-kw">--insecure</span>   # the escape hatch still works</code></pre></div>
+<div class="wiki-table-wrap"><table><thead><tr><th>Mode</th><th>The certificate is…</th></tr></thead><tbody><tr><td><code>valid</code> (default)</td><td>fine — issued by the mock&#x27;s own certificate authority, for <code>localhost</code></td></tr><tr><td><code>expired</code></td><td>issued for <code>localhost</code>, but its validity ended an hour ago</td></tr><tr><td><code>wrong-host</code></td><td>perfectly valid, and issued for a <strong>different</strong> host, so the name check fails</td></tr><tr><td><code>self-signed</code></td><td>its own issuer — nothing chains to the mock&#x27;s authority at all</td></tr></tbody></table></div>
+<p>Needs <code>--tls</code> or <code>--mtls</code>; over plain HTTP there is no certificate to spoil, and asking is a usage error rather than a silent no-op. The mock prints a line reminding you that clients are <em>supposed</em> to refuse this one, so a red result reads as success.</p>
+<p>This is what turns the mock into a test bed for the client: <code>doctor</code>&#x27;s TLS stage, <code>send</code>&#x27;s <code>ServerCertificateUntrusted</code>, and the <code>--insecure</code> override can all be exercised without a real broken endpoint to point at.</p>
+<h2 id="behaving-like-a-server-with-a-cors-policy">Behaving like a server with a CORS policy</h2>
+<p>By default the built-in routes answer <code>Access-Control-Allow-Origin: *</code>, which lets any page read them — and hides every CORS problem a front end will meet against the real API. <code>--cors</code> makes the mock behave like a server with a policy: it answers preflights itself and puts the exact origin, <code>Access-Control-Allow-Credentials: true</code>, <code>Vary: Origin</code> and an <code>Access-Control-Expose-Headers</code> list on every response to a page.</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-cm"># any origin allowed, credentials too</span>
+<span class="rfs-tok-fn">certapi</span> mock <span class="rfs-tok-kw">--cors</span>
+
+<span class="rfs-tok-cm"># only the app&#x27;s origin: everything else gets a 403 preflight and no CORS headers</span>
+<span class="rfs-tok-fn">certapi</span> mock <span class="rfs-tok-kw">--cors</span> <span class="rfs-tok-str">http://localhost:3000</span> <span class="rfs-tok-kw">--routes</span> .\api.json</code></pre></div>
+<p>Check what a browser would make of it with <a href="21-CLI-Reference.html#cors"><code>certapi cors</code></a>:</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-fn">certapi</span> cors <span class="rfs-tok-str">http://127.0.0.1:8770/orders</span> <span class="rfs-tok-kw">--origin</span> <span class="rfs-tok-str">http://localhost:3000</span> <span class="rfs-tok-kw">-X</span> PUT <span class="rfs-tok-kw">-H</span> <span class="rfs-tok-str">&quot;X-Api-Key: k&quot;</span> <span class="rfs-tok-kw">--credentials</span>
+<span class="rfs-tok-fn">certapi</span> cors <span class="rfs-tok-str">http://127.0.0.1:8770/orders</span> <span class="rfs-tok-kw">--origin</span> <span class="rfs-tok-str">https://evil.example</span>      # blocked</code></pre></div>
+<h3 id="narrower-policies-and-broken-ones">Narrower policies, and broken ones</h3>
+<p><code>--cors-headers</code>, <code>--cors-methods</code>, <code>--cors-expose</code> and <code>--cors-max-age</code> fix what a preflight grants instead of granting whatever it asks; <code>--cors-star</code> answers <code>*</code> without credentials, which is what a request with a client certificate or a cookie fails against. <code>--cors-fault</code> gets it wrong on purpose — <code>double-origin</code>, <code>preflight-401</code>, <code>preflight-redirect</code>, <code>preflight-only</code>, <code>no-vary</code>, <code>star-with-credentials</code>, <code>null-origin</code>, <code>missing-expose</code>, <code>bad-methods</code>, <code>bad-headers</code>, <code>preflight-no-pna</code> or <code>preflight-require-cert</code> — to see how a client, or a check, copes with a server that is broken in a known way:</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-fn">certapi</span> mock <span class="rfs-tok-kw">--cors</span> <span class="rfs-tok-str">http://localhost:3000</span> <span class="rfs-tok-kw">--cors-headers</span> Content-Type <span class="rfs-tok-kw">--cors-methods</span> GET,POST
+<span class="rfs-tok-fn">certapi</span> mock <span class="rfs-tok-kw">--cors</span> <span class="rfs-tok-kw">--cors-star</span>
+<span class="rfs-tok-fn">certapi</span> mock <span class="rfs-tok-kw">--cors</span> <span class="rfs-tok-kw">--cors-fault</span> preflight-401</code></pre></div>
+<h3 id="a-policy-per-route">A policy per route</h3>
+<p>A route in a <code>--routes</code> file can say <code>&quot;cors&quot;</code> for itself — <code>false</code> for none, <code>true</code> for any origin, or an object with the same settings as the flags. It replaces <code>--cors</code> for that route, so one mock can serve a public endpoint, a locked-down one and one that is broken:</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[json]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code>{
+  <span class="rfs-tok-kw">&quot;routes&quot;</span>: [
+    { <span class="rfs-tok-kw">&quot;match&quot;</span>: { <span class="rfs-tok-kw">&quot;path&quot;</span>: <span class="rfs-tok-str">&quot;/public/**&quot;</span> }, <span class="rfs-tok-kw">&quot;cors&quot;</span>: { <span class="rfs-tok-kw">&quot;star&quot;</span>: <span class="rfs-tok-fn">true</span> }, <span class="rfs-tok-kw">&quot;respond&quot;</span>: { <span class="rfs-tok-kw">&quot;status&quot;</span>: <span class="rfs-tok-num">200</span> } },
+    { <span class="rfs-tok-kw">&quot;match&quot;</span>: { <span class="rfs-tok-kw">&quot;path&quot;</span>: <span class="rfs-tok-str">&quot;/internal/**&quot;</span> }, <span class="rfs-tok-kw">&quot;cors&quot;</span>: <span class="rfs-tok-fn">false</span>, <span class="rfs-tok-kw">&quot;respond&quot;</span>: { <span class="rfs-tok-kw">&quot;status&quot;</span>: <span class="rfs-tok-num">200</span> } },
+    { <span class="rfs-tok-kw">&quot;match&quot;</span>: { <span class="rfs-tok-kw">&quot;method&quot;</span>: <span class="rfs-tok-str">&quot;PUT&quot;</span>, <span class="rfs-tok-kw">&quot;path&quot;</span>: <span class="rfs-tok-str">&quot;/admin&quot;</span> },
+      <span class="rfs-tok-kw">&quot;cors&quot;</span>: { <span class="rfs-tok-kw">&quot;origins&quot;</span>: [<span class="rfs-tok-str">&quot;https://admin.example&quot;</span>], <span class="rfs-tok-kw">&quot;methods&quot;</span>: [<span class="rfs-tok-str">&quot;PUT&quot;</span>], <span class="rfs-tok-kw">&quot;maxAge&quot;</span>: <span class="rfs-tok-num">0</span> },
+      <span class="rfs-tok-kw">&quot;respond&quot;</span>: { <span class="rfs-tok-kw">&quot;status&quot;</span>: <span class="rfs-tok-num">204</span> } },
+    { <span class="rfs-tok-kw">&quot;match&quot;</span>: { <span class="rfs-tok-kw">&quot;path&quot;</span>: <span class="rfs-tok-str">&quot;/legacy&quot;</span> }, <span class="rfs-tok-kw">&quot;cors&quot;</span>: { <span class="rfs-tok-kw">&quot;fault&quot;</span>: <span class="rfs-tok-str">&quot;double-origin&quot;</span> }, <span class="rfs-tok-kw">&quot;respond&quot;</span>: { <span class="rfs-tok-kw">&quot;status&quot;</span>: <span class="rfs-tok-num">200</span> } }
+  ]
+}</code></pre></div>
+<p>A preflight is matched to the route its real request would reach, by the method it asks about.</p>
+<h2 id="connections">Connections</h2>
+<p>The mock keeps a connection open for the next request whenever the response can share it — one framed by its length, not a stream, a WebSocket, a HEAD, a 204/304 or a route&#x27;s deliberate fault — so <code>bench</code> against it measures requests rather than handshakes (over HTTPS, the difference is several times the throughput). A connection idle for 10 seconds is closed. <code>--no-keep-alive</code> answers every response with <code>Connection: close</code>, to see how a client copes with a server that does not keep connections:</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-fn">certapi</span> mock <span class="rfs-tok-kw">--tls</span> <span class="rfs-tok-kw">--no-keep-alive</span>
+<span class="rfs-tok-fn">certapi</span> bench <span class="rfs-tok-str">https://127.0.0.1:8770/</span> <span class="rfs-tok-kw">-n</span> 500 <span class="rfs-tok-kw">--insecure</span>    # the note says every request paid a handshake</code></pre></div>
+<h2 id="fast-benchmark-mode---fast">Fast benchmark mode (<code>--fast</code>)</h2>
+<p>When benchmarking the client itself (for example with <code>certapi bench --pipeline 16</code> or <code>certapi batch</code>), pass <code>--fast</code> to enable a zero-allocation loopback fast path for <code>GET /ok</code> (returning <code>200 OK</code> with body <code>ok</code>) and <code>GET /ping</code> (returning <code>200 OK</code> with body <code>pong</code>) with strict RFC 9110 framing and pipelined keep-alive support. <code>--fast</code> implies <code>--quiet</code> and cannot be combined with <code>--routes</code>, <code>--har</code>, <code>--cors</code>, or <code>--no-keep-alive</code>; other paths under <code>--fast</code>, as well as default runs without <code>--fast</code>, keep the standard JSON echo behavior.</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-fn">certapi</span> mock <span class="rfs-tok-kw">--port</span> 8770 <span class="rfs-tok-kw">--fast</span> <span class="rfs-tok-kw">--quiet</span>
+<span class="rfs-tok-fn">certapi</span> bench <span class="rfs-tok-str">http://127.0.0.1:8770/ok</span> <span class="rfs-tok-kw">-n</span> 100000 <span class="rfs-tok-kw">-c</span> 16 <span class="rfs-tok-kw">--pipeline</span> 16</code></pre></div>
+<h2 id="modes-and-certificates">Modes and certificates</h2>
+<ul><li><strong><code>--http</code></strong> (default) — plain HTTP; hit it with anything (curl, a browser, the app), no certificates.</li><li><strong><code>--tls</code></strong> — HTTPS with a generated server certificate for <code>localhost</code>, issued by the mock&#x27;s own certificate authority (<code>mock-ca.cer</code>), not self-signed. It names <code>127.0.0.1</code> and <code>::1</code> too, and the mock listens on both, so <code>https://localhost:&lt;port&gt;</code> connects at once rather than after the two seconds Windows spends on a refused <code>::1</code> first.</li><li><strong><code>--mtls</code></strong> — HTTPS that <strong>requires</strong> a client certificate (any presented cert is accepted, and its subject is echoed back).</li></ul>
+<p>For the TLS modes the server writes its certificates to <code>--cert-dir</code> (default <code>.\certapi-mock-certs</code>):</p>
+<ul><li><code>mock-server.cer</code>, <code>mock-ca.cer</code> — trust these, or use <code>--insecure</code>.</li><li><code>mock-client.pfx</code> (mTLS only) — a ready-to-use client certificate to present.</li><li><code>mock-ca.key</code>, <code>mock-server.key</code> — the private keys the next start signs and serves with, encrypted to your Windows account (DPAPI). Another account, or another machine, cannot use them.</li></ul>
+<p>The authority is limited to what the mock needs. Its critical name constraint allows only <code>localhost</code> (and names under it), <code>127.0.0.0/8</code> and <code>::1</code>, the mock&#x27;s own three subject names, and e-mail addresses and URIs at <code>localhost</code>; its extended key usage allows only TLS server and client authentication. A certificate signed with its key for another site, another subject, an e-mail address, or signing code fails validation even on a machine that trusts <code>mock-ca.cer</code>, which keeps the kept key from being worth stealing. (The <code>.invalid</code> name the <code>wrong-host</code> mode uses is allowed too, so that mode still fails as a name mismatch.) Trust it for your own account, as above, rather than for the machine.</p>
+<p><strong>The certificates are kept.</strong> The next start in the same <code>--cert-dir</code> uses them again while they are good, so <code>mock-ca.cer</code> stays the same: trust it once (<code>certutil -user -addstore Root mock-ca.cer</code>) and every later start is trusted too; a <code>certapi trust</code> pin of the server certificate and a <code>--cert-file mock-client.pfx</code> in a script keep working as well. Starting is quicker for it, since no keys are made. They are made again — with a new <code>mock-ca.cer</code>, which the start says — when a file is missing or unreadable, when the authority has less than about 400 days left or a certificate less than a day, when the authority is one from 1.100.0 or 1.100.1 (made before it was constrained), and when <code>--new-certs</code> asks for it. Two mocks starting at once in the same <code>--cert-dir</code> take turns, so the second uses the first&#x27;s certificates rather than writing its own over them. A <code>--tls-mode</code> certificate is made new every time and not kept; the next ordinary start serves the kept good one again. Where the keys cannot be encrypted (not Windows), nothing is kept and every start makes new certificates.</p>
+<h2 id="dogfood-the-whole-app">Dogfood the whole app</h2>
+<p>Because the mock speaks the app&#x27;s own protocols, you can drive <code>send</code>, <code>sse</code>, <code>ws</code>, and <code>token</code> against it:</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-fn">certapi</span> mock <span class="rfs-tok-kw">--port</span> 8770
+<span class="rfs-tok-fn">certapi</span> send <span class="rfs-tok-str">http://127.0.0.1:8770/orders</span> <span class="rfs-tok-kw">-X</span> POST <span class="rfs-tok-kw">-d</span> <span class="rfs-tok-str">&#x27;{&quot;hi&quot;:1}&#x27;</span>   # echoed back
+<span class="rfs-tok-fn">certapi</span> send <span class="rfs-tok-str">http://127.0.0.1:8770/status/418</span> <span class="rfs-tok-kw">--include</span>           # 418 I&#x27;m a teapot
+<span class="rfs-tok-fn">certapi</span> token <span class="rfs-tok-kw">--token-url</span> <span class="rfs-tok-str">http://127.0.0.1:8770/token</span> <span class="rfs-tok-kw">--client-id</span> demo
+<span class="rfs-tok-fn">certapi</span> sse <span class="rfs-tok-str">http://127.0.0.1:8770/sse</span> <span class="rfs-tok-kw">--max-events</span> 3
+<span class="rfs-tok-fn">certapi</span> ws  <span class="rfs-tok-str">ws://127.0.0.1:8770/ws</span> <span class="rfs-tok-kw">-m</span> <span class="rfs-tok-str">&quot;hello&quot;</span> <span class="rfs-tok-kw">--expect</span> 1
+
+<span class="rfs-tok-cm"># mutual TLS end to end</span>
+<span class="rfs-tok-fn">certapi</span> mock <span class="rfs-tok-kw">--mtls</span> <span class="rfs-tok-kw">--port</span> 9443 <span class="rfs-tok-kw">--cert-dir</span> .\c
+<span class="rfs-tok-fn">certapi</span> send <span class="rfs-tok-str">https://localhost:9443/orders</span> <span class="rfs-tok-kw">--cert-file</span> .\c\mock-client.pfx <span class="rfs-tok-kw">--insecure</span></code></pre></div>
+<p>Next: <a href="19-Local-Gateway.html">Local Gateway</a>.</p></article>
+      <nav class="wiki-pager" aria-label="Chapter pagination"><a class="prev" href="17-Import-and-Export.html"><span class="dir">Previous chapter</span><span class="title">17. Import &amp; Export</span></a><a class="next" href="19-Local-Gateway.html"><span class="dir">Next chapter</span><span class="title">19. Local Gateway (serve)</span></a></nav>
+    </main>
+    <aside class="wiki-toc" aria-label="On this page"><div class="wiki-toc-title">On this page</div><ul><li class="lvl-2"><a href="#start-it">Start it</a></li><li class="lvl-2"><a href="#routes">Routes</a></li><li class="lvl-2"><a href="#declaring-your-own-routes">Declaring your own routes</a></li><li class="lvl-2"><a href="#replaying-a-capture">Replaying a capture</a></li><li class="lvl-2"><a href="#making-it-misbehave">Making it misbehave</a></li><li class="lvl-2"><a href="#requiring-authentication">Requiring authentication</a></li><li class="lvl-2"><a href="#serving-a-deliberately-broken-certificate">Serving a deliberately broken certificate</a></li><li class="lvl-2"><a href="#behaving-like-a-server-with-a-cors-policy">Behaving like a server with a CORS policy</a></li><li class="lvl-3"><a href="#narrower-policies-and-broken-ones">Narrower policies, and broken ones</a></li><li class="lvl-3"><a href="#a-policy-per-route">A policy per route</a></li><li class="lvl-2"><a href="#connections">Connections</a></li><li class="lvl-2"><a href="#fast-benchmark-mode---fast">Fast benchmark mode (--fast)</a></li><li class="lvl-2"><a href="#modes-and-certificates">Modes and certificates</a></li><li class="lvl-2"><a href="#dogfood-the-whole-app">Dogfood the whole app</a></li></ul></aside>
+  </div>
+</div>
+
+
+<dialog class="rfs-dialog wiki-search-dialog" id="search-dialog" aria-labelledby="search-title">
+  <div class="wiki-search-head">
+    <span id="search-title" class="rfs-badge b-steel"><span class="k">[search]</span> Handbook</span>
+    <input id="search-input" class="wiki-search-input" type="search" placeholder="Search commands, flags, errors (e.g. diff-env, --html-report, 407)..." autocomplete="off" aria-label="Search handbook">
+    <button class="rfs-btn rfs-btn-outline rfs-btn-sm" type="button" id="search-close-btn">Esc</button>
+  </div>
+  <div class="wiki-search-results" id="search-results" role="region" aria-label="Search results"></div>
+  <div class="wiki-search-foot">
+    <span id="search-count">0 matches</span>
+    <span>Arrows to move · Enter to open · Esc to close</span>
+  </div>
+</dialog>
+<div id="toast-region" class="rfs-toast-region" popover="manual" role="region" aria-label="Notifications"></div>
+<div id="toast-sr" class="rfs-sr-only" aria-live="polite"></div>
+
+<script src="search-data.js"></script>
+<script src="wiki.js"></script>
+</body>
+</html>

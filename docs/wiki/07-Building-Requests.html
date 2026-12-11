@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>7. Building Requests — certapi Handbook</title>
+<meta name="description" content="Method, URL (Uniform Resource Locator), query parameters, headers, and the body — plus multipart">
+<link rel="canonical" href="https://real-fruit-snacks.github.io/certapi/wiki/07-Building-Requests.html">
+<link rel="icon" href="../favicon.ico" sizes="32x32">
+<link rel="icon" href="../icon.svg" type="image/svg+xml">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#050507">
+<link rel="stylesheet" href="../rfs.css">
+<link rel="stylesheet" href="../rfs-components.css">
+<link rel="stylesheet" href="wiki.css">
+</head>
+<body class="rfs-shell">
+<a class="rfs-skip" href="#wiki-main">Skip to content</a>
+
+<header class="rfs-shell-header wiki-top">
+  <div class="wiki-top-inner">
+    <button class="wiki-menu-btn" type="button" id="wiki-menu-btn" aria-controls="wiki-sidebar" aria-expanded="false" aria-label="Toggle chapter list">[=]</button>
+    <a class="wiki-brand" href="../" aria-label="certapi home">
+      <img class="wiki-brand-tile" src="../icon.svg" alt="" width="28" height="28">
+      <span class="wiki-brand-text">CERTAPI</span>
+      <span class="wiki-brand-sub">HANDBOOK</span>
+    </a>
+    <nav class="wiki-nav" aria-label="Handbook navigation">
+      <a href="index.html">Handbook</a>
+      <a class="hide-sm" href="builder.html">Builder</a>
+      <a class="hide-sm" href="triage.html">Triage</a>
+      <a class="hide-md" href="../llms.txt">llms.txt</a>
+      <a class="hide-md" href="https://github.com/Real-Fruit-Snacks/certapi">GitHub</a>
+    </nav>
+    <button class="wiki-search-btn" type="button" id="search-open-btn" aria-label="Search handbook">
+      <span class="search-lbl">Search</span>
+      <span class="wiki-search-kbd">Ctrl+K</span>
+    </button>
+    <button class="theme-btn" type="button" id="theme-toggle" data-theme-toggle aria-label="Switch to Alabaster Day light mode">
+      <span class="theme-dot" aria-hidden="true"></span>
+      <span class="t-dark">LX 263 DARK</span>
+      <span class="t-light">LX 512 LIGHT</span>
+    </button>
+  </div>
+</header>
+
+<div class="rfs-scroll-region wiki-shell-scroll" id="wiki-scroll">
+  <div class="wiki-layout">
+    <nav class="wiki-sidebar" id="wiki-sidebar" aria-label="Handbook chapters">
+      <div class="wiki-side-group"><div class="wiki-side-label">Handbook &amp; tools</div><ul class="wiki-side-list"><li><a href="index.html"><span class="num">00</span><span>Overview</span></a></li><li><a href="builder.html"><span class="num">CLI</span><span>Command Builder</span></a></li><li><a href="triage.html"><span class="num">TLS</span><span>mTLS Triage Tree</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Getting started</div><ul class="wiki-side-list"><li><a href="00-Table-of-Contents.html"><span class="num">00</span><span>Table of Contents</span></a></li><li><a href="01-Introduction.html"><span class="num">01</span><span>Introduction</span></a></li><li><a href="02-Installation.html"><span class="num">02</span><span>Installation</span></a></li><li><a href="03-Quick-Start.html"><span class="num">03</span><span>Quick Start</span></a></li><li><a href="04-Concepts.html"><span class="num">04</span><span>Core Concepts</span></a></li><li><a href="05-The-Interface.html"><span class="num">05</span><span>The Interface</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Sending requests</div><ul class="wiki-side-list"><li><a href="06-Certificates-and-mTLS.html"><span class="num">06</span><span>Certificates &amp; mTLS</span></a></li><li><a href="07-Building-Requests.html" aria-current="page"><span class="num">07</span><span>Building Requests</span></a></li><li><a href="08-Authentication.html"><span class="num">08</span><span>Authentication</span></a></li><li><a href="09-Environments-and-Variables.html"><span class="num">09</span><span>Environments &amp; Variables</span></a></li><li><a href="10-Collections-and-History.html"><span class="num">10</span><span>Collections &amp; History</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Beyond a single call</div><ul class="wiki-side-list"><li><a href="11-Testing-and-Assertions.html"><span class="num">11</span><span>Testing &amp; Assertions</span></a></li><li><a href="12-Capturing-Values.html"><span class="num">12</span><span>Capturing Values</span></a></li><li><a href="13-Data-Driven-Runs.html"><span class="num">13</span><span>Data-Driven Runs</span></a></li><li><a href="14-Endpoint-Discovery.html"><span class="num">14</span><span>Endpoint Discovery (Fuzzing)</span></a></li><li><a href="15-Live-Streaming.html"><span class="num">15</span><span>Live Streaming (WebSocket, SSE, SignalR &amp; MQTT)</span></a></li><li><a href="16-Response-Views.html"><span class="num">16</span><span>Response Views</span></a></li><li><a href="26-Session-Capture.html"><span class="num">26</span><span>Session Capture</span></a></li><li><a href="27-Configuration.html"><span class="num">27</span><span>Configuration files &amp; profiles</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Tooling &amp; automation</div><ul class="wiki-side-list"><li><a href="17-Import-and-Export.html"><span class="num">17</span><span>Import &amp; Export</span></a></li><li><a href="18-Mock-Server.html"><span class="num">18</span><span>Mock Server</span></a></li><li><a href="19-Local-Gateway.html"><span class="num">19</span><span>Local Gateway (serve)</span></a></li><li><a href="20-MCP-Server.html"><span class="num">20</span><span>MCP Server (for AI agents)</span></a></li><li><a href="21-CLI-Reference.html"><span class="num">21</span><span>CLI Reference (certapi)</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Enterprise &amp; v3 power tools</div><ul class="wiki-side-list"><li><a href="29-Certapi-Studio.html"><span class="num">29</span><span>Certapi Studio</span></a></li><li><a href="30-Security-Audit-and-HTML-Reports.html"><span class="num">30</span><span>Security Audit &amp; HTML Reports</span></a></li><li><a href="31-Offline-Auth-Inspector-and-Cert-Health.html"><span class="num">31</span><span>Offline Auth Inspector &amp; Cert Health</span></a></li><li><a href="32-Git-Workspaces-and-Cassettes.html"><span class="num">32</span><span>Git Workspaces &amp; Cassettes</span></a></li><li><a href="33-Contract-Drift-and-GraphQL.html"><span class="num">33</span><span>Contract Drift &amp; GraphQL</span></a></li><li><a href="34-Local-PKI-and-Hardware-Keys.html"><span class="num">34</span><span>Local PKI &amp; Hardware Keys</span></a></li><li><a href="35-High-Throughput-Batch-Bench-and-SDKs.html"><span class="num">35</span><span>High-Throughput Batch, Bench &amp; SDKs</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Reference</div><ul class="wiki-side-list"><li><a href="28-Settings-and-Toggles.html"><span class="num">28</span><span>Settings &amp; Toggles Reference</span></a></li><li><a href="22-Keyboard-Shortcuts.html"><span class="num">22</span><span>Keyboard Shortcuts</span></a></li><li><a href="23-Troubleshooting.html"><span class="num">23</span><span>Troubleshooting</span></a></li><li><a href="24-FAQ.html"><span class="num">24</span><span>FAQ</span></a></li><li><a href="25-Building-from-Source.html"><span class="num">25</span><span>Building from Source</span></a></li></ul></div>
+    </nav>
+    <main class="wiki-main" id="wiki-main">
+      <article class="wiki-article"><div class="wiki-kicker"><span class="rfs-badge b-steel"><span class="k">[chapter 07]</span> 07-Building-Requests.md</span><a class="rfs-badge b-beacon wiki-badge-link" href="https://github.com/Real-Fruit-Snacks/certapi/blob/main/wiki/07-Building-Requests.md"><span class="k">[md]</span> View Markdown</a></div><h1 id="7-building-requests">7. Building Requests</h1>
+<div class="wiki-horizon-rule" aria-hidden="true"></div>
+<p>Method, URL (Uniform Resource Locator), query parameters, headers, and the body — plus multipart uploads, GraphQL, and the per-request Transport tab.</p>
+<h2 id="method-and-url">Method and URL</h2>
+<p>Pick a method (GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS) and type the URL. A few conveniences:</p>
+<ul><li>Type a <code>?query=string</code> directly in the URL box and it <strong>splits into the Params grid</strong> when you send, correctly encoded.</li><li>If you&#x27;ve saved a <strong>base website</strong> (see <a href="10-Collections-and-History.html">Collections &amp; History</a>), the URL box holds just the path after it — fire <code>/api/orders</code> without retyping the host.</li><li><code>{{variables}}</code> in the URL are resolved against the active <a href="09-Environments-and-Variables.html">environment</a>.</li></ul>
+<p>On the CLI (command-line interface) the URL is a positional argument:</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-fn">certapi</span> send <span class="rfs-tok-str">&quot;https://api.example.com/search?q=abc&quot;</span> <span class="rfs-tok-kw">-X</span> GET</code></pre></div>
+<h2 id="query-parameters">Query parameters</h2>
+<p>The <strong>Params</strong> tab is a key/value grid. Ticked rows are included and recombined onto the URL, encoded, at send time. On the CLI, just put them in the URL (quote it in PowerShell).</p>
+<h2 id="headers">Headers</h2>
+<p>The <strong>Headers</strong> tab is a key/value grid; tick a row to include it. On the CLI, repeat <code>-H</code>:</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-fn">certapi</span> send <span class="rfs-tok-str">https://api.example.com/x</span> <span class="rfs-tok-kw">-H</span> <span class="rfs-tok-str">&quot;Accept: application/json&quot;</span> <span class="rfs-tok-kw">-H</span> <span class="rfs-tok-str">&quot;X-Trace: 1&quot;</span></code></pre></div>
+<p>Some headers (like <code>Authorization</code>) are managed for you when you use an <a href="08-Authentication.html">auth type</a> — you don&#x27;t have to set them by hand.</p>
+<h2 id="the-body">The body</h2>
+<p>The <strong>Body</strong> tab offers two modes:</p>
+<h3 id="text-body">Text body</h3>
+<p>Free-form text (JSON (JavaScript Object Notation), XML (Extensible Markup Language), plain text, …). Choose the <strong>Content-Type</strong> (default <code>application/json</code>; <code>(none)</code> sends no body/content-type). On the CLI:</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-fn">certapi</span> send <span class="rfs-tok-str">https://api.example.com/users</span> <span class="rfs-tok-kw">-X</span> POST <span class="rfs-tok-kw">-d</span> <span class="rfs-tok-str">&#x27;{&quot;name&quot;:&quot;Ada&quot;}&#x27;</span>
+<span class="rfs-tok-fn">certapi</span> send <span class="rfs-tok-str">https://api.example.com/users</span> <span class="rfs-tok-kw">-X</span> PUT <span class="rfs-tok-kw">--data-file</span> .\payload.json
+<span class="rfs-tok-fn">certapi</span> send <span class="rfs-tok-str">https://api.example.com/x</span> <span class="rfs-tok-kw">-X</span> POST <span class="rfs-tok-kw">-d</span> <span class="rfs-tok-str">&#x27;raw text&#x27;</span> <span class="rfs-tok-kw">--content-type</span> text/plain</code></pre></div>
+<p><code>(Examples use PowerShell quoting; in cmd.exe write JSON as </code>&quot;{\&quot;name\&quot;:\&quot;Ada\&quot;}&quot;<code>.)</code></p>
+<p>On the CLI, <code>-d</code> (or <code>--data-file</code>) implies POST unless <code>-X</code> names another method, as in curl, so the <code>-X POST</code> above is optional. <code>-d @file</code> reads the body from a file. A file that is text — UTF-8, or UTF-16/32 with a byte-order mark — is sent as text, with <code>{{variables}}</code> resolved; any other file is sent byte for byte as <code>application/octet-stream</code> unless <code>--content-type</code> says otherwise. A <code>-H &quot;Content-Type: …&quot;</code> sets the body&#x27;s type too, as in curl (<code>--content-type</code> wins if both are given):</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-fn">certapi</span> send <span class="rfs-tok-str">https://api.example.com/upload</span> <span class="rfs-tok-kw">-d</span> <span class="rfs-tok-str">&quot;@.\logo.png&quot;</span> <span class="rfs-tok-kw">--content-type</span> image/png
+<span class="rfs-tok-fn">certapi</span> send <span class="rfs-tok-str">https://api.example.com/x</span> <span class="rfs-tok-kw">-d</span> <span class="rfs-tok-str">&#x27;&lt;a/&gt;&#x27;</span> <span class="rfs-tok-kw">-H</span> <span class="rfs-tok-str">&quot;Content-Type: application/xml&quot;</span></code></pre></div>
+<h3 id="multipart-form-file-uploads">Multipart form (file uploads)</h3>
+<p>Switch the Body tab to <strong>Form</strong> to build a <code>multipart/form-data</code> body: a grid of parts, each a text field or a file (tick <strong>File</strong> and browse). This implies POST.</p>
+<p>On the CLI use <code>-F</code> (repeatable; <code>name=@path</code> uploads a file, <code>;type=</code> sets its content type):</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-fn">certapi</span> send <span class="rfs-tok-str">https://api.example.com/upload</span> <span class="rfs-tok-kw">-F</span> <span class="rfs-tok-str">&quot;notes=cover page&quot;</span> <span class="rfs-tok-kw">-F</span> <span class="rfs-tok-str">&quot;file=@.\report.pdf&quot;</span>
+<span class="rfs-tok-fn">certapi</span> send <span class="rfs-tok-str">https://api.example.com/upload</span> <span class="rfs-tok-kw">-F</span> <span class="rfs-tok-str">&quot;img=@.\logo.png;type=image/png&quot;</span></code></pre></div>
+<p>Multipart and <code>-d</code>/<code>--data</code> are mutually exclusive.</p>
+<h2 id="graphql">GraphQL</h2>
+<p>Send a correctly-formed GraphQL request (a JSON <code>{ query, variables }</code> POST) with <code>--graphql</code>:</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-fn">certapi</span> send <span class="rfs-tok-str">https://api.example.com/graphql</span> `
+  <span class="rfs-tok-kw">--graphql</span> <span class="rfs-tok-str">&quot;query(`$id:ID!){ user(id:`$id){ name } }&quot;</span> `
+  <span class="rfs-tok-kw">--gql-variables</span> <span class="rfs-tok-str">&#x27;{&quot;id&quot;:1}&#x27;</span></code></pre></div>
+<p><code>--gql-variables</code> must be a JSON object; the query is escaped for you.</p>
+<h2 id="copy-the-request-as-code">Copy the request as code</h2>
+<p>In the response toolbar (next to <strong>Copy body</strong>), <strong>Copy as ▾</strong> turns the current request into a ready-to-run snippet — <strong>cURL</strong>, <strong>PowerShell</strong> (<code>Invoke-RestMethod</code>), <strong>Python</strong> (<code>requests</code>), or <strong>C#</strong> (<code>HttpClient</code>) — with <code>{{variables}}</code> resolved and headers/body included. A token the active environment can&#x27;t resolve stays literal (<code>{{tok}}</code>) instead of arriving percent-escaped, so the snippet is a fillable template rather than a silently broken URL. Handy for sharing a repro or moving a call into code.</p>
+<h2 id="timeout">Timeout</h2>
+<p>Set the per-request timeout (seconds) on the request line, or <code>--timeout &lt;seconds&gt;</code> on the CLI (default 100).</p>
+<h2 id="the-transport-tab">The Transport tab</h2>
+<p>Per-request connection settings live on the request editor&#x27;s <strong>Transport</strong> tab, saved with the request and round-tripped through workspaces: a proxy override or bypass (including a per-host <strong>BYPASS</strong> list), redirect following with your own hop limit, automatic decompression, HTTP version pinning, and a <strong>Retries</strong> group. The matching CLI (command-line interface) flags are shared across <code>send</code>, <code>run</code>, <code>fuzz</code>, <code>bench</code>, and <code>serve</code> — see the <a href="21-CLI-Reference.html">CLI Reference</a>.</p>
+<p><strong>REVOCATION</strong> is a row on that tab: a three-way mode combo box (<strong>None</strong> / <strong>Offline</strong> / <strong>Online</strong>, default <strong>None</strong> — nothing changes unless you pick one) plus a <strong>Fail when the status can&#x27;t be determined</strong> checkbox, the app&#x27;s equivalent of <code>--revocation-strict</code>. See <a href="06-Certificates-and-mTLS.html#checking-for-revocation">Certificates &amp; mTLS</a> for what the modes mean and why an unknown status isn&#x27;t fatal by default.</p>
+<p>Next: <a href="08-Authentication.html">Authentication</a>.</p></article>
+      <nav class="wiki-pager" aria-label="Chapter pagination"><a class="prev" href="06-Certificates-and-mTLS.html"><span class="dir">Previous chapter</span><span class="title">6. Certificates &amp; mTLS</span></a><a class="next" href="08-Authentication.html"><span class="dir">Next chapter</span><span class="title">8. Authentication</span></a></nav>
+    </main>
+    <aside class="wiki-toc" aria-label="On this page"><div class="wiki-toc-title">On this page</div><ul><li class="lvl-2"><a href="#method-and-url">Method and URL</a></li><li class="lvl-2"><a href="#query-parameters">Query parameters</a></li><li class="lvl-2"><a href="#headers">Headers</a></li><li class="lvl-2"><a href="#the-body">The body</a></li><li class="lvl-3"><a href="#text-body">Text body</a></li><li class="lvl-3"><a href="#multipart-form-file-uploads">Multipart form (file uploads)</a></li><li class="lvl-2"><a href="#graphql">GraphQL</a></li><li class="lvl-2"><a href="#copy-the-request-as-code">Copy the request as code</a></li><li class="lvl-2"><a href="#timeout">Timeout</a></li><li class="lvl-2"><a href="#the-transport-tab">The Transport tab</a></li></ul></aside>
+  </div>
+</div>
+
+
+<dialog class="rfs-dialog wiki-search-dialog" id="search-dialog" aria-labelledby="search-title">
+  <div class="wiki-search-head">
+    <span id="search-title" class="rfs-badge b-steel"><span class="k">[search]</span> Handbook</span>
+    <input id="search-input" class="wiki-search-input" type="search" placeholder="Search commands, flags, errors (e.g. diff-env, --html-report, 407)..." autocomplete="off" aria-label="Search handbook">
+    <button class="rfs-btn rfs-btn-outline rfs-btn-sm" type="button" id="search-close-btn">Esc</button>
+  </div>
+  <div class="wiki-search-results" id="search-results" role="region" aria-label="Search results"></div>
+  <div class="wiki-search-foot">
+    <span id="search-count">0 matches</span>
+    <span>Arrows to move · Enter to open · Esc to close</span>
+  </div>
+</dialog>
+<div id="toast-region" class="rfs-toast-region" popover="manual" role="region" aria-label="Notifications"></div>
+<div id="toast-sr" class="rfs-sr-only" aria-live="polite"></div>
+
+<script src="search-data.js"></script>
+<script src="wiki.js"></script>
+</body>
+</html>

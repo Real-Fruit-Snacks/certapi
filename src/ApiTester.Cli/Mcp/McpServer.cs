@@ -30,6 +30,31 @@ public sealed record ToolDef(string Name, string Description, JsonNode InputSche
 /// state says at that moment (captures included), not a snapshot from listing time.</summary>
 public sealed record ResourceDef(string Uri, string Name, string Description, string MimeType, Func<string> Read);
 
+/// <summary>A parameterized MCP resource URI template (e.g. <c>certapi://wiki/{slug}</c>).</summary>
+public sealed record ResourceTemplateDef(
+    string UriTemplate,
+    string Name,
+    string Description,
+    string MimeType,
+    Func<string, (bool Matched, string? Content)> Resolve);
+
+/// <summary>One named argument of an MCP prompt template.</summary>
+public sealed record PromptArg(string Name, string Description, bool Required = false);
+
+/// <summary>One message emitted by <c>prompts/get</c>.</summary>
+public sealed record PromptMessage(string Role, string Text);
+
+/// <summary>One built-in MCP prompt runbook advertised via <c>prompts/list</c> and <c>prompts/get</c>.</summary>
+public sealed record PromptDef(
+    string Name,
+    string Description,
+    IReadOnlyList<PromptArg> Arguments,
+    Func<IReadOnlyDictionary<string, string>, IReadOnlyList<PromptMessage>> Render);
+
+/// <summary>Supplies autocomplete suggestions for <c>completion/complete</c>.</summary>
+public delegate IReadOnlyList<string> McpCompletionProvider(
+    string refType, string refTarget, string argumentName, string currentValue);
+
 /// <summary>The server-to-client log channel. Tools push lines here as they work. While the server
 /// is handling a request, lines go to that request's own sink and are sent, filtered, just before
 /// its response — so one request never receives another's notes, and a request on the 2026-07-28
@@ -43,6 +68,7 @@ public sealed class McpNotifier
 
     private readonly Queue<(string Level, string Message)> _pending = new();
     private readonly AsyncLocal<List<(string Level, string Message)>?> _sink = new();
+    private readonly AsyncLocal<(JsonNode Token, List<(double Progress, double? Total, string? Message)> Sink)?> _progress = new();
     private int _minimum = Array.IndexOf(Ladder, "info");
 
     /// <summary>Where every line is also written; null writes nowhere.</summary>
@@ -69,6 +95,16 @@ public sealed class McpNotifier
     public void Debug(string message) => Push("debug", message);
     public void Warning(string message) => Push("warning", message);
 
+    /// <summary>Emits a <c>notifications/progress</c> update when the active request supplied
+    /// <c>_meta.progressToken</c>. A no-op when no progress token was requested.</summary>
+    public void Progress(double progress, double? total = null, string? message = null)
+    {
+        if (Log is { } log && !string.IsNullOrWhiteSpace(message))
+            lock (log) { log.WriteLine($"mcp [progress] {progress}{(total is { } t ? $"/{t}" : "")}: {message}"); log.Flush(); }
+        if (_progress.Value is { } p)
+            lock (p.Sink) p.Sink.Add((progress, total, message));
+    }
+
     private void Push(string level, string message)
     {
         if (Log is { } log)
@@ -83,6 +119,31 @@ public sealed class McpNotifier
         var previous = _sink.Value;
         _sink.Value = sink;
         return new Restore(() => _sink.Value = previous);
+    }
+
+    /// <summary>Captures progress events for <paramref name="token"/> on this async flow until disposed.</summary>
+    internal IDisposable CaptureProgress(JsonNode? token, List<(double Progress, double? Total, string? Message)> sink)
+    {
+        var previous = _progress.Value;
+        _progress.Value = token is null ? null : (token, sink);
+        return new Restore(() => _progress.Value = previous);
+    }
+
+    internal static string FormatProgress(JsonNode token, double progress, double? total, string? message)
+    {
+        var p = new JsonObject
+        {
+            ["progressToken"] = token.DeepClone(),
+            ["progress"] = progress
+        };
+        if (total is { } t) p["total"] = t;
+        if (!string.IsNullOrEmpty(message)) p["message"] = message;
+        return new JsonObject
+        {
+            ["jsonrpc"] = "2.0",
+            ["method"] = "notifications/progress",
+            ["params"] = p
+        }.ToJsonString();
     }
 
     private sealed class Restore(Action undo) : IDisposable
@@ -150,6 +211,10 @@ public sealed class McpServer
     private readonly IReadOnlyList<ToolDef> _order;
     private readonly Dictionary<string, ResourceDef> _resources;
     private readonly IReadOnlyList<ResourceDef> _resourceOrder;
+    private readonly IReadOnlyList<ResourceTemplateDef> _templateOrder;
+    private readonly Dictionary<string, PromptDef> _prompts;
+    private readonly IReadOnlyList<PromptDef> _promptOrder;
+    private readonly McpCompletionProvider? _completionProvider;
     private readonly McpNotifier? _notifier;
     private readonly string _version;
     private readonly Func<string, string>? _outputTransform;
@@ -163,12 +228,19 @@ public sealed class McpServer
 
     public McpServer(IReadOnlyList<ToolDef> tools, string version,
                      IReadOnlyList<ResourceDef>? resources = null, McpNotifier? notifier = null,
-                     Func<string, string>? outputTransform = null)
+                     Func<string, string>? outputTransform = null,
+                     IReadOnlyList<ResourceTemplateDef>? resourceTemplates = null,
+                     IReadOnlyList<PromptDef>? prompts = null,
+                     McpCompletionProvider? completionProvider = null)
     {
         _order = tools;
         _tools = tools.ToDictionary(t => t.Name, StringComparer.Ordinal);
         _resourceOrder = resources ?? Array.Empty<ResourceDef>();
         _resources = _resourceOrder.ToDictionary(r => r.Uri, StringComparer.Ordinal);
+        _templateOrder = resourceTemplates ?? Array.Empty<ResourceTemplateDef>();
+        _promptOrder = prompts ?? Array.Empty<PromptDef>();
+        _prompts = _promptOrder.ToDictionary(p => p.Name, StringComparer.Ordinal);
+        _completionProvider = completionProvider;
         _notifier = notifier;
         _version = version;
         _outputTransform = outputTransform;
@@ -308,7 +380,7 @@ public sealed class McpServer
         if (root.ValueKind == JsonValueKind.Array) return true;
         if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("id", out _)) return false;
         if (!root.TryGetProperty("method", out var m) || m.ValueKind != JsonValueKind.String) return false;
-        try { return m.GetString() is "tools/call" or "resources/read"; }
+        try { return m.GetString() is "tools/call" or "resources/read" or "prompts/get"; }
         catch (InvalidOperationException) { return false; }
     }
 
@@ -339,6 +411,8 @@ public sealed class McpServer
     private (List<string> Notes, string? Response) HandleWithNotes(JsonElement root, CancellationToken ct)
     {
         var sink = new List<(string Level, string Message)>();
+        var progressSink = new List<(double Progress, double? Total, string? Message)>();
+        JsonNode? progressToken = ExtractProgressToken(root);
         var request = new RequestInfo();
         string? response;
         var previous = CallToken.Value;
@@ -346,11 +420,20 @@ public sealed class McpServer
         try
         {
             using (_notifier?.Capture(sink))
+            using (_notifier?.CaptureProgress(progressToken, progressSink))
                 response = Handle(root, request);
         }
         finally { CallToken.Value = previous; }
 
         var notes = new List<string>();
+        if (progressToken is not null && progressSink.Count > 0)
+        {
+            foreach (var (prog, total, msg) in progressSink)
+            {
+                string? safeMsg = msg is not null && _outputTransform is not null ? _outputTransform(msg) : msg;
+                notes.Add(McpNotifier.FormatProgress(progressToken, prog, total, safeMsg));
+            }
+        }
         if (_notifier is not null && sink.Count > 0)
         {
             // Handshake era: the connection-wide minimum. 2026-07-28: only what this request asked for.
@@ -363,6 +446,58 @@ public sealed class McpServer
                 }
         }
         return (notes, response);
+    }
+
+    private static JsonNode? ExtractProgressToken(JsonElement root)
+    {
+        if (root.ValueKind != JsonValueKind.Object) return null;
+        if (!root.TryGetProperty("params", out var p) || p.ValueKind != JsonValueKind.Object) return null;
+        if (!p.TryGetProperty("_meta", out var meta) || meta.ValueKind != JsonValueKind.Object) return null;
+        if (!meta.TryGetProperty("progressToken", out var tok)) return null;
+        if (tok.ValueKind == JsonValueKind.String && SafeString(tok, out var s)) return JsonValue.Create(s);
+        if (tok.ValueKind == JsonValueKind.Number && tok.TryGetInt64(out long n)) return JsonValue.Create(n);
+        return null;
+    }
+
+    /// <summary>Processes a single JSON-RPC line (or batch) for HTTP transport, separating any
+    /// emitted progress/log notifications from the final JSON-RPC response payload.</summary>
+    internal (IReadOnlyList<string> Notifications, string? Response) ServeSingleLine(string line, CancellationToken ct)
+    {
+        JsonElement root;
+        try
+        {
+            using var doc = JsonDocument.Parse(line.TrimStart('\uFEFF'));
+            root = doc.RootElement.Clone();
+        }
+        catch (JsonException)
+        {
+            return (Array.Empty<string>(), Error(null, ParseError, "Parse error"));
+        }
+
+        try
+        {
+            if (root.ValueKind == JsonValueKind.Array)
+            {
+                if (root.GetArrayLength() == 0)
+                    return (Array.Empty<string>(), Error(null, InvalidRequest, "Invalid request: empty batch"));
+                var notes = new List<string>();
+                var responses = new JsonArray();
+                foreach (var el in root.EnumerateArray())
+                {
+                    if (ct.IsCancellationRequested) break;
+                    var (n, r) = HandleWithNotes(el, ct);
+                    notes.AddRange(n);
+                    if (r is not null) responses.Add(JsonNode.Parse(r));
+                }
+                return (notes, responses.Count > 0 ? responses.ToJsonString() : null);
+            }
+            var (singleNotes, singleResp) = HandleWithNotes(root, ct);
+            return (singleNotes, singleResp);
+        }
+        catch (Exception)
+        {
+            return (Array.Empty<string>(), Error(null, InternalError, "Internal error"));
+        }
     }
 
     // ------------------------------------------------------------------ one message
@@ -476,10 +611,17 @@ public sealed class McpServer
             case "resources/list":
                 return Result(id, modern ? Modern(ResourcesListResult(), ttlMs: 60_000) : ResourcesListResult());
             case "resources/templates/list":
-                var templates = new JsonObject { ["resourceTemplates"] = new JsonArray() };
+                var templates = ResourceTemplatesListResult();
                 return Result(id, modern ? Modern(templates, ttlMs: 300_000) : templates);
             case "resources/read":
                 return ResourcesReadResponse(id, hasParams ? p : default, modern);
+            case "prompts/list":
+                var plist = PromptsListResult();
+                return Result(id, modern ? Modern(plist, ttlMs: 300_000) : plist);
+            case "prompts/get":
+                return PromptsGetResponse(id, hasParams ? p : default, modern);
+            case "completion/complete":
+                return CompletionCompleteResponse(id, hasParams ? p : default, modern);
             default:
                 return Error(id, MethodNotFound, "Method not found");
         }
@@ -497,7 +639,9 @@ public sealed class McpServer
     private JsonObject Capabilities()
     {
         var capabilities = new JsonObject { ["tools"] = new JsonObject() };
-        if (_resourceOrder.Count > 0) capabilities["resources"] = new JsonObject();
+        if (_resourceOrder.Count > 0 || _templateOrder.Count > 0) capabilities["resources"] = new JsonObject();
+        if (_promptOrder.Count > 0) capabilities["prompts"] = new JsonObject();
+        if (_completionProvider is not null) capabilities["completions"] = new JsonObject();
         if (_notifier is not null) capabilities["logging"] = new JsonObject();
         return capabilities;
     }
@@ -633,6 +777,20 @@ public sealed class McpServer
         return new JsonObject { ["resources"] = arr };
     }
 
+    private JsonObject ResourceTemplatesListResult()
+    {
+        var arr = new JsonArray();
+        foreach (var t in _templateOrder)
+            arr.Add((JsonNode)new JsonObject
+            {
+                ["uriTemplate"] = t.UriTemplate,
+                ["name"] = _outputTransform is not null ? _outputTransform(t.Name) : t.Name,
+                ["description"] = _outputTransform is not null ? _outputTransform(t.Description) : t.Description,
+                ["mimeType"] = t.MimeType
+            });
+        return new JsonObject { ["resourceTemplates"] = arr };
+    }
+
     private string ResourcesReadResponse(JsonElement? id, JsonElement p, bool modern)
     {
         string? uri = null;
@@ -640,27 +798,180 @@ public sealed class McpServer
             p.TryGetProperty("uri", out var u) && u.ValueKind == JsonValueKind.String && SafeString(u, out var text0))
             uri = text0;
 
-        if (uri is null || !_resources.TryGetValue(uri, out var resource))
-            return Error(id, modern ? InvalidParams : LegacyResourceNotFound,
-                $"Resource not found: {uri ?? "(no uri given)"}",
-                uri is null ? null : new JsonObject { ["uri"] = uri });
+        if (uri is null)
+            return Error(id, modern ? InvalidParams : LegacyResourceNotFound, "Resource not found: (no uri given)");
 
+        string mimeType;
         string text;
-        try { text = resource.Read(); }
-        catch (Exception ex) { return Error(id, InternalError, _outputTransform is not null ? _outputTransform(ex.Message) : ex.Message); }
+        if (_resources.TryGetValue(uri, out var resource))
+        {
+            mimeType = resource.MimeType;
+            try { text = resource.Read(); }
+            catch (Exception ex) { return Error(id, InternalError, _outputTransform is not null ? _outputTransform(ex.Message) : ex.Message); }
+        }
+        else
+        {
+            string? resolved = null;
+            string? resolvedMime = null;
+            foreach (var tmpl in _templateOrder)
+            {
+                try
+                {
+                    var (matched, content) = tmpl.Resolve(uri);
+                    if (matched && content is not null)
+                    {
+                        resolved = content;
+                        resolvedMime = tmpl.MimeType;
+                        break;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    return Error(id, InternalError, _outputTransform is not null ? _outputTransform(ex.Message) : ex.Message);
+                }
+            }
+            if (resolved is null)
+                return Error(id, modern ? InvalidParams : LegacyResourceNotFound,
+                    $"Resource not found: {uri}",
+                    new JsonObject { ["uri"] = uri });
+            mimeType = resolvedMime!;
+            text = resolved;
+        }
 
         string outText = _outputTransform is not null ? _outputTransform(text) : text;
         var result = new JsonObject
         {
             ["contents"] = new JsonArray(new JsonObject
             {
-                ["uri"] = resource.Uri,
-                ["mimeType"] = resource.MimeType,
+                ["uri"] = uri,
+                ["mimeType"] = mimeType,
                 ["text"] = outText
             })
         };
         // Captures change what a resource says, so a read is stale at once.
         return Result(id, modern ? Modern(result, ttlMs: 0) : result);
+    }
+
+    private JsonObject PromptsListResult()
+    {
+        var arr = new JsonArray();
+        foreach (var pr in _promptOrder)
+        {
+            var argsArr = new JsonArray();
+            foreach (var arg in pr.Arguments)
+                argsArr.Add((JsonNode)new JsonObject
+                {
+                    ["name"] = arg.Name,
+                    ["description"] = arg.Description,
+                    ["required"] = arg.Required
+                });
+            arr.Add((JsonNode)new JsonObject
+            {
+                ["name"] = pr.Name,
+                ["description"] = pr.Description,
+                ["arguments"] = argsArr
+            });
+        }
+        return new JsonObject { ["prompts"] = arr };
+    }
+
+    private string PromptsGetResponse(JsonElement? id, JsonElement p, bool modern)
+    {
+        if (p.ValueKind != JsonValueKind.Object || !p.TryGetProperty("name", out var n) ||
+            n.ValueKind != JsonValueKind.String || !SafeString(n, out var name))
+            return Error(id, InvalidParams, "Invalid params: name is required");
+        if (!_prompts.TryGetValue(name, out var prompt))
+            return Error(id, InvalidParams, $"Unknown prompt: {name}");
+
+        var argMap = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (p.TryGetProperty("arguments", out var argsEl) && argsEl.ValueKind != JsonValueKind.Null)
+        {
+            if (argsEl.ValueKind != JsonValueKind.Object)
+                return Error(id, InvalidParams, "Invalid params: arguments must be an object");
+            foreach (var prop in argsEl.EnumerateObject())
+            {
+                if (prop.Value.ValueKind == JsonValueKind.String && SafeString(prop.Value, out var s))
+                    argMap[prop.Name] = s;
+                else if (prop.Value.ValueKind != JsonValueKind.Null)
+                    argMap[prop.Name] = prop.Value.GetRawText();
+            }
+        }
+
+        foreach (var reqArg in prompt.Arguments)
+        {
+            if (reqArg.Required && (!argMap.TryGetValue(reqArg.Name, out var v) || string.IsNullOrWhiteSpace(v)))
+                return Error(id, InvalidParams, $"Invalid params: required prompt argument '{reqArg.Name}' is missing");
+        }
+
+        IReadOnlyList<PromptMessage> messages;
+        try { messages = prompt.Render(argMap); }
+        catch (Exception ex) { return Error(id, InternalError, _outputTransform is not null ? _outputTransform(ex.Message) : ex.Message); }
+
+        var msgArr = new JsonArray();
+        foreach (var m in messages)
+        {
+            string safeText = _outputTransform is not null ? _outputTransform(m.Text) : m.Text;
+            msgArr.Add((JsonNode)new JsonObject
+            {
+                ["role"] = m.Role,
+                ["content"] = new JsonObject
+                {
+                    ["type"] = "text",
+                    ["text"] = safeText
+                }
+            });
+        }
+
+        var result = new JsonObject
+        {
+            ["description"] = prompt.Description,
+            ["messages"] = msgArr
+        };
+        return Result(id, modern ? Modern(result, ttlMs: 0) : result);
+    }
+
+    private string CompletionCompleteResponse(JsonElement? id, JsonElement p, bool modern)
+    {
+        if (p.ValueKind != JsonValueKind.Object ||
+            !p.TryGetProperty("ref", out var refEl) || refEl.ValueKind != JsonValueKind.Object ||
+            !p.TryGetProperty("argument", out var argEl) || argEl.ValueKind != JsonValueKind.Object)
+            return Error(id, InvalidParams, "Invalid params: ref and argument objects are required");
+
+        if (!refEl.TryGetProperty("type", out var typeEl) || typeEl.ValueKind != JsonValueKind.String || !SafeString(typeEl, out var refType))
+            return Error(id, InvalidParams, "Invalid params: ref.type is required");
+
+        string refTarget = "";
+        if (refType == "ref/prompt" && refEl.TryGetProperty("name", out var pn) && pn.ValueKind == JsonValueKind.String && SafeString(pn, out var pName))
+            refTarget = pName;
+        else if (refType == "ref/resource" && refEl.TryGetProperty("uri", out var ru) && ru.ValueKind == JsonValueKind.String && SafeString(ru, out var rUri))
+            refTarget = rUri;
+        else
+            return Error(id, InvalidParams, "Invalid params: ref must specify name (for ref/prompt) or uri (for ref/resource)");
+
+        if (!argEl.TryGetProperty("name", out var an) || an.ValueKind != JsonValueKind.String || !SafeString(an, out var argName))
+            return Error(id, InvalidParams, "Invalid params: argument.name is required");
+        string argVal = argEl.TryGetProperty("value", out var av) && av.ValueKind == JsonValueKind.String && SafeString(av, out var vStr) ? vStr : "";
+
+        var rawValues = _completionProvider?.Invoke(refType, refTarget, argName, argVal) ?? Array.Empty<string>();
+        bool hasMore = rawValues.Count > 100;
+        var capped = new JsonArray();
+        int count = Math.Min(rawValues.Count, 100);
+        for (int i = 0; i < count; i++)
+        {
+            string val = _outputTransform is not null ? _outputTransform(rawValues[i]) : rawValues[i];
+            capped.Add((JsonNode)val);
+        }
+
+        var result = new JsonObject
+        {
+            ["completion"] = new JsonObject
+            {
+                ["values"] = capped,
+                ["total"] = rawValues.Count,
+                ["hasMore"] = hasMore
+            }
+        };
+        return Result(id, modern ? Modern(result, ttlMs: 30_000) : result);
     }
 
     private string LoggingSetLevelResponse(JsonElement? id, JsonElement p)
