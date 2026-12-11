@@ -798,6 +798,34 @@ public class MoonshotPhaseNineteenTests
             string casJson = CassetteArchive.SerializeJson(recorded);
             Assert.DoesNotContain("SEND_CAS_SECRET_88", casJson);
             Assert.DoesNotContain("SEND_Q_99", casJson);
+
+            // 6. Standalone CassetteArchive.JwtRegex (JSON value with no ':'/'=' so HtmlReportBuilder fallback is skipped),
+            //    protocol-relative URL containing https:// in query, oauth2Token camelCase boundary,
+            //    CompareWithLive on --include-secrets cassette with numeric pin, and cross-mode Diff symmetry.
+            string jsonJwtOnly = CassetteArchive.RedactTextPayload("{\"jwt\":\"eyJhbGciOiJIUzI1NiJ9.eyIxIjoiYWRtaW4ifQ.SIG_JSON_ONLY\",\"oauth2Token\":\"OAUTH_TOK_42\"}", "application/json");
+            Assert.DoesNotContain("SIG_JSON_ONLY", jsonJwtOnly);
+            Assert.DoesNotContain("OAUTH_TOK_42", jsonJwtOnly);
+
+            string protoRelWithEmbeddedScheme = CassetteArchive.RedactUrlOrRelative("//user:SECRET_PW_99@host.corp/cb?next=https://example.com");
+            Assert.DoesNotContain("SECRET_PW_99", protoRelWithEmbeddedScheme);
+
+            var pinSc = MockScenario.Parse("""
+                { "routes": [ { "match": { "method": "GET", "path": "/pin" }, "respond": { "status": 200, "headers": { "Content-Type": "application/json" }, "body": "{\"pin\":98765,\"ok\":true}" } } ] }
+                """);
+            await using var pinSrv = MockServer.Start(0, MockTlsMode.Http, scenario: pinSc);
+            string pinSecPath = Path.Combine(dir, "pin-sec.certsnap");
+            string pinRedPath = Path.Combine(dir, "pin-red.certsnap");
+            Assert.Equal(ExitCodes.Ok, CliApp.Run(["cassette", "record", pinSecPath, "--url", $"{pinSrv.BaseUrl}pin", "--include-secrets"], new StringWriter(), new StringWriter(), services: services));
+            Assert.Equal(ExitCodes.Ok, CliApp.Run(["cassette", "record", pinRedPath, "--url", $"{pinSrv.BaseUrl}pin"], new StringWriter(), new StringWriter(), services: services));
+
+            // Replaying an --include-secrets cassette against the identical server MUST be identical (exit 0)
+            var replaySecOut = new StringWriter();
+            Assert.Equal(ExitCodes.Ok, CliApp.Run(["cassette", "replay", pinSecPath, "--diff", "--fail-on-diff", "--json"], replaySecOut, new StringWriter(), services: services));
+            Assert.DoesNotContain("98765", replaySecOut.ToString());
+
+            // Cross-mode Diff(redacted, secretsIncluded) on identical responses MUST also be identical
+            var crossDiff = CassetteArchive.Diff(CassetteArchive.Load(pinRedPath), CassetteArchive.Load(pinSecPath), "red", "sec");
+            Assert.True(crossDiff.Identical, string.Join("; ", crossDiff.Entries.SelectMany(e => e.Differences)));
         }
         finally { try { Directory.Delete(dir, true); } catch { } }
     }

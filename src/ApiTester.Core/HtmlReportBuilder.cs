@@ -180,13 +180,13 @@ public static partial class HtmlReportBuilder
     [GeneratedRegex(@"(?im)^(\s*)([A-Za-z0-9\-_]+)(\s*:\s*)(.+)$", RegexOptions.CultureInvariant)]
     private static partial Regex HeaderLineRegex();
 
-    [GeneratedRegex(@"(?i)(""((?:[^""]*(?:password|passwd|secret))|(?:[^""]*[_\-])?(?:pwd|token|access[_-]?token|refresh[_-]?token|id[_-]?token|api[_-]?key|private[_-]?key|passphrase|credential|credentials|session[_-]?id|cookie|subscription[_-]?key|x-amz-signature|x-amz-security-token|x-amz-credential|x-goog-signature|x-goog-credential)|auth|authorization|sig|signature|session|key|code|pin|otp|totp)""\s*:\s*"")(?:\\.|[^""\\])*(?:""|$)", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"(?i)(""((?:[^""]*(?:password|passwd|secret)[^""]*)|(?:[^""]*[_\-])?(?:pwd|token|access[_-]?token|refresh[_-]?token|id[_-]?token|api[_-]?key|private[_-]?key|passphrase|credential|credentials|session[_-]?id|cookie|subscription[_-]?key|x-amz-signature|x-amz-security-token|x-amz-credential|x-goog-signature|x-goog-credential)|auth|authorization|sig|signature|session|key|code|pin|otp|totp)""\s*:\s*"")(?:\\.|[^""\\])*(?:""|$)", RegexOptions.CultureInvariant)]
     private static partial Regex JsonSecretStringRegex();
 
-    [GeneratedRegex(@"(?i)(""((?:[^""]*(?:password|passwd|secret))|(?:[^""]*[_\-])?(?:pwd|token|access[_-]?token|refresh[_-]?token|id[_-]?token|api[_-]?key|private[_-]?key|passphrase|credential|credentials|session[_-]?id|cookie|subscription[_-]?key|x-amz-signature|x-amz-security-token|x-amz-credential|x-goog-signature|x-goog-credential)|auth|authorization|sig|signature|session|key|code|pin|otp|totp)""\s*:\s*)(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"(?i)(""((?:[^""]*(?:password|passwd|secret)[^""]*)|(?:[^""]*[_\-])?(?:pwd|token|access[_-]?token|refresh[_-]?token|id[_-]?token|api[_-]?key|private[_-]?key|passphrase|credential|credentials|session[_-]?id|cookie|subscription[_-]?key|x-amz-signature|x-amz-security-token|x-amz-credential|x-goog-signature|x-goog-credential)|auth|authorization|sig|signature|session|key|code|pin|otp|totp)""\s*:\s*)(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)", RegexOptions.CultureInvariant)]
     private static partial Regex JsonSecretNumberRegex();
 
-    [GeneratedRegex(@"(?i)(?<![A-Za-z0-9_\-])((?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|private[_-]?key|passphrase|credential|session(?:[_-]?id)?|subscription[_-]?key|x-amz-signature|x-amz-security-token|x-amz-credential|x-goog-signature|x-goog-credential|authorization|signature|sig|token|auth|key|code)\s*=\s*)([^\s&;""'<>\\]+)", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"(?i)(?<![A-Za-z0-9_\-])((?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|private[_-]?key|passphrase|credential|session(?:[_-]?id)?|subscription[_-]?key|x-amz-signature|x-amz-security-token|x-amz-credential|x-goog-signature|x-goog-credential|authorization|signature|sig|token|auth|key|code)\s*=\s*)((?:\\(?!"")|[^\s&;""'<>\\])+)", RegexOptions.CultureInvariant)]
     private static partial Regex KvSecretFieldRegex();
 
     /// <summary>Renders a ticket-ready HTML diagnostic report for <c>certapi doctor</c>, including

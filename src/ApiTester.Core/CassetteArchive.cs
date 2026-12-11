@@ -602,11 +602,12 @@ public static partial class CassetteArchive
             TotalCompared = max
         };
 
+        bool preserveNumeric = left.SecretsIncluded && right.SecretsIncluded;
         for (int i = 0; i < max; i++)
         {
             var l = i < left.Entries.Count ? left.Entries[i] : null;
             var r = i < right.Entries.Count ? right.Entries[i] : null;
-            var diff = ComparePair(i, l, r);
+            var diff = ComparePair(i, l, r, preserveNumeric);
             report.Entries.Add(diff);
             if (diff.Identical) report.IdenticalCount++;
             else report.DifferentCount++;
@@ -617,7 +618,7 @@ public static partial class CassetteArchive
 
     /// <summary>Compare a recorded golden-master <see cref="CassetteEntry"/> against a live
     /// <see cref="ApiResponse"/>.</summary>
-    public static CassetteEntryDiff CompareWithLive(CassetteEntry expected, ApiResponse actual)
+    public static CassetteEntryDiff CompareWithLive(CassetteEntry expected, ApiResponse actual, bool secretsIncluded = false)
     {
         var syntheticRight = new CassetteEntry
         {
@@ -632,14 +633,16 @@ public static partial class CassetteArchive
         };
         if (actual.Body is { Length: > 0 })
         {
-            EncodeBody(actual.Body, actual.ContentType, includeSecrets: false, out string? body, out string? enc);
+            // Keep raw text momentarily only when expected also carried raw values so ComparePair
+            // redacts both sides symmetrically (preserving JSON numeric types without leaking digits).
+            EncodeBody(actual.Body, actual.ContentType, includeSecrets: secretsIncluded, out string? body, out string? enc);
             syntheticRight.ResponseBody = body;
             syntheticRight.ResponseBodyEncoding = enc;
         }
-        return ComparePair(expected.Index, expected, syntheticRight);
+        return ComparePair(expected.Index, expected, syntheticRight, preserveNumericType: secretsIncluded);
     }
 
-    private static CassetteEntryDiff ComparePair(int index, CassetteEntry? left, CassetteEntry? right)
+    private static CassetteEntryDiff ComparePair(int index, CassetteEntry? left, CassetteEntry? right, bool preserveNumericType)
     {
         var diffs = new List<string>();
         string method = left?.Method ?? right?.Method ?? "";
@@ -678,10 +681,9 @@ public static partial class CassetteArchive
         }
 
         // Compare response bodies (JSON semantic diff when both are JSON, else canonical text/byte diff),
-        // redacting text payloads first so `diff` never leaks secrets from SecretsIncluded cassettes
-        // while preserving JSON numeric types on secret fields so number->string regressions are still caught.
-        string lb = left.ResponseBody is null ? "" : (left.ResponseBodyEncoding is null ? RedactTextPayload(left.ResponseBody, left.ResponseContentType, preserveNumericType: true) : left.ResponseBody);
-        string rb = right.ResponseBody is null ? "" : (right.ResponseBodyEncoding is null ? RedactTextPayload(right.ResponseBody, right.ResponseContentType, preserveNumericType: true) : right.ResponseBody);
+        // redacting both sides symmetrically so `diff` never leaks secrets from SecretsIncluded cassettes.
+        string lb = left.ResponseBody is null ? "" : (left.ResponseBodyEncoding is null ? RedactTextPayload(left.ResponseBody, left.ResponseContentType, preserveNumericType) : left.ResponseBody);
+        string rb = right.ResponseBody is null ? "" : (right.ResponseBodyEncoding is null ? RedactTextPayload(right.ResponseBody, right.ResponseContentType, preserveNumericType) : right.ResponseBody);
         if (!string.Equals(lb, rb, StringComparison.Ordinal) ||
             !string.Equals(left.ResponseBodyEncoding, right.ResponseBodyEncoding, StringComparison.OrdinalIgnoreCase))
         {
@@ -991,17 +993,17 @@ public static partial class CassetteArchive
         string s = raw;
         bool singleToken = !s.Any(char.IsWhiteSpace);
         int firstScheme = s.IndexOf("://", StringComparison.Ordinal);
-        if (singleToken && firstScheme >= 0 && s.IndexOf("://", firstScheme + 3, StringComparison.Ordinal) < 0)
+        // Check protocol-relative //user:pass@host BEFORE checking for embedded :// in query strings.
+        if (singleToken && s.StartsWith("//", StringComparison.Ordinal))
         {
-            s = HarWriter.RecordedUrl(s, includeSecrets: false);
-        }
-        else if (singleToken && s.StartsWith("//", StringComparison.Ordinal))
-        {
-            // Protocol-relative URL (e.g. //user:pass@host/path?code=1): prepend scheme so authority userinfo is redacted.
             string withScheme = HarWriter.RecordedUrl("https:" + s, includeSecrets: false);
             s = withScheme.StartsWith("https:", StringComparison.OrdinalIgnoreCase)
                 ? withScheme["https:".Length..]
                 : withScheme;
+        }
+        else if (singleToken && firstScheme >= 0 && s.IndexOf("://", firstScheme + 3, StringComparison.Ordinal) < 0)
+        {
+            s = HarWriter.RecordedUrl(s, includeSecrets: false);
         }
         else if (singleToken && (s.Contains('?', StringComparison.Ordinal) || s.Contains('#', StringComparison.Ordinal)))
         {
@@ -1065,9 +1067,9 @@ public static partial class CassetteArchive
         int boundaryIdx = key.Length - suffix.Length - 1;
         char prev = key[boundaryIdx];
         if (prev is '_' or '-' or '.' or ' ') return true;
-        // camelCase boundary: lowercase followed by uppercase start of suffix (e.g. accessToken, clientSecret)
+        // camelCase boundary: lowercase or digit followed by uppercase start of suffix (e.g. accessToken, oauth2Token)
         char first = key[boundaryIdx + 1];
-        return char.IsLower(prev) && char.IsUpper(first);
+        return (char.IsLower(prev) || char.IsDigit(prev)) && char.IsUpper(first);
     }
 
     public static string RedactTextPayload(string text, string? contentType, bool preserveNumericType = false)
