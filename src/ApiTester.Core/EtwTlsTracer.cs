@@ -171,7 +171,10 @@ public static class EtwTlsTracer
         string? procName = null;
         if (props.TryGetValue("CallerProcessImageName", out string? img) && !string.IsNullOrWhiteSpace(img))
         {
-            string file = Path.GetFileNameWithoutExtension(img.Trim().Trim('"'));
+            string raw = img.Trim().Trim('"');
+            int sep = raw.LastIndexOfAny(['\\', '/']);
+            string fileName = sep >= 0 ? raw[(sep + 1)..] : raw;
+            string file = Path.GetFileNameWithoutExtension(fileName);
             if (!string.IsNullOrWhiteSpace(file))
                 procName = file;
         }

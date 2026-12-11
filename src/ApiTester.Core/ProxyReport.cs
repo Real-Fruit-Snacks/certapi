@@ -285,10 +285,10 @@ public static class ProxyIntrospection
 
     private static (string? Proxy, string? Error) WinHttpProxyForUrl(string url, ProxySettings settings, bool autoLogonWhenChallenged)
     {
-        if (!OperatingSystem.IsWindows())
-            return (null, "WinHTTP is only available on Windows.");
         if (!settings.AutoDetect && string.IsNullOrWhiteSpace(settings.AutoConfigUrl))
             return (StaticProxyFor(url, settings), null);   // no PAC/WPAD: the manual proxy, if any, or DIRECT
+        if (!OperatingSystem.IsWindows())
+            return (null, "WinHTTP is only available on Windows.");
 
         IntPtr session = IntPtr.Zero;
         try

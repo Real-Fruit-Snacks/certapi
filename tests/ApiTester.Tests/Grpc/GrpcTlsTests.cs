@@ -100,6 +100,7 @@ public class GrpcTlsTests
     }
 
     [Fact]
+    [Trait("Category", "WindowsOnly")]
     public async Task Online_revocation_against_an_unreachable_crl_succeeds_by_default_but_is_fatal_when_strict()
     {
         using var ca = SelfSignedCertificateFactory.CreateCertificateAuthority("CA");
