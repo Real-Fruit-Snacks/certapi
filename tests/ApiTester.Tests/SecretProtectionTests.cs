@@ -2,6 +2,7 @@ using ApiTester.Core;
 
 namespace ApiTester.Tests;
 
+[Trait("Category", "WindowsOnly")]
 public class SecretProtectionTests
 {
     [Fact]

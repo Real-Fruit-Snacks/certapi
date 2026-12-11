@@ -1,5 +1,7 @@
 using System.Reflection;
+#if !CERTAPI_PORTABLE
 using ApiTester.App;
+#endif
 using ApiTester.Core;
 
 namespace ApiTester.Tests.Grpc;
@@ -18,6 +20,7 @@ public class GrpcContainmentTests
         AssertNoGrpcReference(typeof(TransportOptions).Assembly, "ApiTester.Core");
     }
 
+#if !CERTAPI_PORTABLE
     [Fact]
     public void App_assembly_references_no_grpc_or_protobuf_assembly()
     {
@@ -28,6 +31,7 @@ public class GrpcContainmentTests
         // re-testing the wrong assembly.
         AssertNoGrpcReference(typeof(MainWindow).Assembly, "ApiTester.App");
     }
+#endif
 
     private static void AssertNoGrpcReference(Assembly assembly, string expectedName)
     {

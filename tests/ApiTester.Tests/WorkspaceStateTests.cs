@@ -1,6 +1,5 @@
 using System.IO;
 using System.Text.Json;
-using ApiTester.App;
 using ApiTester.Core;
 
 namespace ApiTester.Tests;

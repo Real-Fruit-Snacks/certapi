@@ -442,7 +442,10 @@ public static class MockCertificates
         {
             string full = Path.GetFullPath(certDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
             if (OperatingSystem.IsWindows()) full = full.ToUpperInvariant();
-            string name = @"Local\certapi-mock-certs-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(full)))[..32];
+            string hex = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(full)))[..32];
+            string name = OperatingSystem.IsWindows()
+                ? @"Local\certapi-mock-certs-" + hex
+                : "certapi-mock-certs-" + hex;
             Mutex? mutex = null;
             try
             {

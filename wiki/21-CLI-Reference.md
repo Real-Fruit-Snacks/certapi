@@ -51,6 +51,7 @@ other.
 | [`workspace`](#workspace) | Manage Git-native plain-text folder workspaces (`.http`, `.env`, `.env.local`) |
 | [`cassette`](#cassette) | Record, inspect, replay, diff, and export `.certsnap` session cassettes |
 | [`diff-env`](#diff-env) | Cross-environment contract drift and regression radar (staging vs production) |
+| [`graphql`](#graphql) | First-class GraphQL client: introspect (SDL), query, and WS/SSE subscribe |
 | [`trust`](#trust) | Pin server-certificate thumbprints per host |
 | [`serve <upstream>`](#serve) | Run a local mutual-TLS gateway that forwards to an upstream |
 | [`daemon`](#daemon) | Manage the background warm mTLS connection and certificate daemon |
@@ -1125,19 +1126,23 @@ certapi export workspace -o <file> [--workspace <file>] [--include-secrets]
 certapi export markdown -o <folder> [--workspace <file>] [--into <name>] [--index] [--include-secrets]
 certapi export code <curl|powershell|python|csharp> <Collection/Request> [-o <file>] [--env <name>] [--workspace <file>]
 certapi export sdk <csharp|typescript|python> (--from-openapi <file> | --from-proto <file> | --from-har <file> | --from-cassette <file>) [--proto-path <dir>] [--host <h>] [-o <file>]
+certapi export proto (--from-har <file> | --from-cassette <file> | --from-bin <file>) [--package <pkg>] [--message <name>] [--host <h>] [-o <file.proto>]
 ```
 
 | Option | Applies to | Default | What it does |
 |---|---|---|---|
-| `-o, --output <path>` | all | required (optional for `code`, `sdk`, defaults to stdout) | The file to write — or, for `markdown`, the folder |
+| `-o, --output <path>` | all | required (optional for `code`, `sdk`, `proto`, defaults to stdout) | The file to write — or, for `markdown`, the folder |
 | `--workspace <file>` | `openapi`, `workspace`, `markdown`, `code` | live state | Read from a workspace file instead of the live state |
 | `--env <name>` | `code` | none | Resolve `{{variables}}` from this environment when generating the snippet |
-| `--from-har <file>` | `openapi`, `sdk` | none | Build the document or SDK from a captured HAR archive: repeated calls to one endpoint collapse into a single operation, identifier-looking path segments become `{id}`, responses of 400 and above are skipped, and redacted header values are never written |
+| `--from-har <file>` | `openapi`, `sdk`, `proto` | none | Build the document, SDK, or inferred `.proto` from a captured HAR archive |
 | `--from-openapi <file>` | `sdk` | none | OpenAPI 3.x or Swagger 2.0 JSON specification file |
 | `--from-proto <file>` | `sdk` | none | `.proto` source file or directory (in-process zero-`protoc` compiler) |
-| `--from-cassette <file>` | `sdk` | none | `.certsnap` session cassette file (redacted by default) |
+| `--from-cassette <file>` | `sdk`, `proto` | none | `.certsnap` session cassette file (redacted by default) |
+| `--from-bin <file>` | `proto` | none | Raw binary protobuf or gRPC wire frame file |
 | `--proto-path <dir>` | `sdk --from-proto` | none | Import search directory for `.proto` files (repeatable) |
-| `--host <h>` | `openapi`/`sdk` `--from-har` | all hosts | Keep only entries for this host, case-insensitive |
+| `--package <pkg>` | `proto` | `inferred.v1` | Package name for the inferred `proto3` file |
+| `--message <name>` | `proto` | `InferredMessage` | Root message name for the inferred `proto3` file |
+| `--host <h>` | `openapi`/`sdk`/`proto` `--from-har` | all hosts | Keep only entries for this host, case-insensitive |
 | `--no-template-ids` | `openapi --from-har` | off | Keep identifier-looking path segments literal instead of turning them into `{id}` |
 | `--include-secrets` | `workspace`, `markdown` | off | Keep secrets instead of stripping them |
 | `--into <name>` | `markdown` | `certapi` | The subfolder inside the output folder to write into |
@@ -2451,3 +2456,33 @@ Accepts the [certificate](#certificate-options), [transport](#transport-options)
 | `--github-annotations` | off | Emit redacted GitHub Actions workflow annotations (`::error`, `::warning`, `::notice`) |
 | `--html-report <file>` | none | Write self-contained Cyclorama Dawn HTML5 drift report |
 | `--insecure` | off | Ignore server certificate errors on both sides |
+
+---
+
+## graphql
+
+```
+certapi graphql introspect <url> [--sdl] [--out <file>] [--json] [options]
+certapi graphql query <url> <query|@file|@-> [--variables <json|@file>] [--operation <name>] [--select <path>] [--json] [options]
+certapi graphql subscribe <url> <subscription|@file|@-> [--variables <json|@file>] [--operation <name>] [--protocol ws|sse] [--max-events <n>] [--timeout <s>] [--json] [options]
+```
+
+First-class GraphQL client over mutual TLS. `introspect` runs standard `__schema` introspection and prints a summary or GraphQL SDL; `query` executes queries/mutations with variables, explicit operation names, and `--select` JSON path extraction; `subscribe` streams live subscriptions over RFC `graphql-transport-ws` (`connection_init`, `connection_ack`, `ping`/`pong`, `subscribe`, `next`, `error`, `complete`) or GraphQL-over-SSE. Under `--safe-mode`, `introspect` and read-only `query` operations are permitted while mutations and subscriptions exit `2`.
+
+Accepts the [certificate](#certificate-options), [transport](#transport-options), and [global](#global-options) option blocks.
+
+| Option | Default | What it does |
+|---|---|---|
+| `--sdl` | off | Render introspection schema as GraphQL SDL (`introspect`) |
+| `--out <file>` | stdout | Write introspection SDL or JSON output to file (`introspect`) |
+| `--variables <json\|@file>` | none | JSON object of GraphQL variables (inline or `@file`) |
+| `--operation <name>` | none | Explicit `operationName` when document contains multiple operations |
+| `--select <path>` | full response | Extract a dot/bracket JSON path (e.g. `data.me.name`) from the query response |
+| `--protocol <ws\|sse>` | auto (`ws` for `ws(s)://`, `sse` for `http(s)://`) | Subscription transport protocol |
+| `--max-events <n>` | unlimited | Stop subscription after receiving `N` `next` events |
+| `--timeout <seconds>` | `100` | Request or subscription timeout |
+| `-H`, `--header "k: v"` | none | Custom request header (repeatable) |
+| `--bearer <token>` | none | Shorthand for `-H "Authorization: Bearer <token>"` |
+| `--workspace <file\|dir>` | live state | Read pinned server certificates from a workspace file or folder |
+| `--insecure` | off | Ignore server certificate errors |
+| `--json` | off | Emit raw JSON (`query`/`introspect`) or NDJSON events (`subscribe`) |

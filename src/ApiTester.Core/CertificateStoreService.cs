@@ -11,7 +11,7 @@ public sealed class CertificateStoreService
     {
         var all = new X509Certificate2Collection();
         all.AddRange(ReadStore(StoreLocation.CurrentUser));
-        if (includeLocalMachine)
+        if (includeLocalMachine && OperatingSystem.IsWindows())
         {
             // A certificate imported into both stores is one certificate: listed once, so
             // --cert <thumbprint> --store LocalMachine is not "ambiguous". The CurrentUser copy is
@@ -34,7 +34,7 @@ public sealed class CertificateStoreService
         if (string.IsNullOrWhiteSpace(thumbprint)) return null;
         var found = FindInStore(StoreLocation.CurrentUser, thumbprint);
         if (found is not null) return found;
-        return includeLocalMachine ? FindInStore(StoreLocation.LocalMachine, thumbprint) : null;
+        return includeLocalMachine && OperatingSystem.IsWindows() ? FindInStore(StoreLocation.LocalMachine, thumbprint) : null;
     }
 
     private static X509Certificate2? FindInStore(StoreLocation location, string thumbprint)
@@ -59,7 +59,7 @@ public sealed class CertificateStoreService
             }
             return kept;
         }
-        catch (CryptographicException)
+        catch (Exception ex) when (ex is CryptographicException or PlatformNotSupportedException)
         {
             return null;
         }
@@ -75,9 +75,9 @@ public sealed class CertificateStoreService
             return new X509Certificate2Collection(
                 store.Certificates.Cast<X509Certificate2>().ToArray());
         }
-        catch (CryptographicException)
+        catch (Exception ex) when (ex is CryptographicException or PlatformNotSupportedException)
         {
-            return new X509Certificate2Collection(); // store unavailable (e.g. LocalMachine w/o rights)
+            return new X509Certificate2Collection(); // store unavailable (e.g. LocalMachine w/o rights or non-Windows)
         }
     }
 

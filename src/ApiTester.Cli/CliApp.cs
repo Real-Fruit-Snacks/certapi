@@ -179,6 +179,7 @@ public static class CliApp
           workspace         Manage Git-native plain-text folder workspaces (.http, .env, .env.local)
           cassette          Record, inspect, replay, diff, and export .certsnap session cassettes
           diff-env          Cross-environment contract drift and regression radar (staging vs prod)
+          graphql           First-class GraphQL client (introspect, query, ws/sse subscribe)
           trust             Manage per-site trusted (pinned) server certificates
           serve             Run a local mTLS gateway in front of one site or many
           daemon            Manage the background warm mTLS connection/cert daemon
@@ -301,6 +302,7 @@ public static class CliApp
                     "mqtt" => Commands.MqttCommand.Run(new Args(g.Remaining, cmd), input, stdout, err, services),
                     "signalr" => Commands.SignalRCommand.Run(new Args(g.Remaining, cmd), input, stdout, err, services),
                     "inspect" => Commands.InspectCommand.Run(new Args(g.Remaining, cmd), input, stdout, err, services),
+                    "graphql" => Commands.GraphQlCommand.Run(new Args(g.Remaining, cmd), input, stdout, err, services),
                     _      => throw new CliUsageException($"Unknown command '{cmd}'.\n{Usage}")
                 };
             }
@@ -329,7 +331,7 @@ public static class CliApp
 
     private static readonly HashSet<string> MultiCallSubcommands = new(StringComparer.OrdinalIgnoreCase)
     {
-        "daemon", "serve", "mitm", "pki", "tui", "guard", "twin", "audit", "map", "bench", "mock", "grpc", "trace", "ui", "batch", "inspect", "workspace", "cassette", "diff-env",
+        "daemon", "serve", "mitm", "pki", "tui", "guard", "twin", "audit", "map", "bench", "mock", "grpc", "trace", "ui", "batch", "inspect", "workspace", "cassette", "diff-env", "graphql",
     };
 
     private static readonly HashSet<string> GlobalLeadingFlagsWithValue = new(StringComparer.OrdinalIgnoreCase)
@@ -388,7 +390,9 @@ public static class CliApp
     private static string? ExtractMultiCallSubcommand(string? path)
     {
         if (string.IsNullOrWhiteSpace(path)) return null;
-        string name = Path.GetFileNameWithoutExtension(path);
+        int sep = path.LastIndexOfAny(['/', '\\']);
+        string leaf = sep >= 0 ? path[(sep + 1)..] : path;
+        string name = Path.GetFileNameWithoutExtension(leaf);
         if (!name.StartsWith("certapi-", StringComparison.OrdinalIgnoreCase)) return null;
         string sub = name["certapi-".Length..];
         return MultiCallSubcommands.Contains(sub) ? sub : null;
@@ -403,7 +407,8 @@ public static class CliApp
         arg.Equals("grpc", StringComparison.OrdinalIgnoreCase) ||
         arg.Equals("mqtt", StringComparison.OrdinalIgnoreCase) ||
         arg.Equals("signalr", StringComparison.OrdinalIgnoreCase) ||
-        arg.Equals("inspect", StringComparison.OrdinalIgnoreCase);
+        arg.Equals("inspect", StringComparison.OrdinalIgnoreCase) ||
+        arg.Equals("graphql", StringComparison.OrdinalIgnoreCase);
 
     public static int Run(string[] args, TextWriter stdout, TextWriter stderr,
                           Stream? bodyOut = null, CliServices? services = null)
@@ -505,6 +510,7 @@ public static class CliApp
                 "workspace" => Commands.WorkspaceCommand.Run(new Args(rest, command), stdout, err, services),
                 "cassette" => Commands.CassetteCommand.Run(new Args(rest, command), stdout, err, services),
                 "diff-env" => Commands.DiffEnvCommand.Run(new Args(rest, command), stdout, err, services),
+                "graphql" => Commands.GraphQlCommand.Run(new Args(rest, command), TextReader.Null, stdout, err, services),
                 _ => throw new CliUsageException($"Unknown command '{g.Remaining[0]}'.\n{Usage}")
             };
         }
@@ -676,6 +682,7 @@ public static class CliApp
         "workspace" => Commands.WorkspaceCommand.Help,
         "cassette" => Commands.CassetteCommand.Help,
         "diff-env" => Commands.DiffEnvCommand.Help,
+        "graphql" => Commands.GraphQlCommand.Help,
         _ => null
     };
 

@@ -91,6 +91,7 @@ public class ProxyPasswordSecretTests
     // ---------------------------------------------------------------- encryption at rest
 
     [Fact]
+    [Trait("Category", "WindowsOnly")]
     public void The_proxy_password_is_encrypted_at_rest_like_every_other_credential()
     {
         var state = StateWithProxyPasswordsEverywhere();
@@ -106,6 +107,7 @@ public class ProxyPasswordSecretTests
     }
 
     [Fact]
+    [Trait("Category", "WindowsOnly")]
     public void It_comes_back_intact()
     {
         var state = StateWithProxyPasswordsEverywhere();
@@ -121,6 +123,7 @@ public class ProxyPasswordSecretTests
     }
 
     [Fact]
+    [Trait("Category", "WindowsOnly")]
     public void Protecting_twice_does_not_double_encrypt_it()
     {
         // Every save runs Protect over state that may already be protected.

@@ -17,6 +17,8 @@ public static class ExportCommand
                certapi export sdk <csharp|typescript|python>
                                   (--from-openapi <file> | --from-proto <file> | --from-har <file> | --from-cassette <file>)
                                   [--proto-path <dir>] [--host <h>] [-o <file>]
+               certapi export proto (--from-har <file> | --from-cassette <file> | --from-bin <file>)
+                                    [--package <pkg>] [--message <name>] [--host <h>] [-o <file.proto>]
 
         openapi: writes collections (optionally one root folder) as an OpenAPI 3.0
         document — auth is exported as a security scheme only, never the secrets.
@@ -54,6 +56,12 @@ public static class ExportCommand
           --from-proto <f>    .proto source file or directory (repeatable --proto-path for imports)
           --from-cassette <f> .certsnap session cassette file
           --proto-path <dir>  Import search directory for --from-proto (repeatable)
+        proto: infers a clean, compilable proto3 schema directly from binary Protocol Buffers,
+        gRPC, or gRPC-Web wire frames captured in a raw binary file, HAR archive, or .certsnap
+        cassette — no existing .proto schema required.
+          --from-bin <file>   Raw binary protobuf or gRPC-framed file
+          --package <pkg>     Package name for the inferred proto3 file (default "inferred.v1")
+          --message <name>    Root message name (default "InferredMessage")
 
         Global: --debug (verbose diagnostics) and --log-file <path> work here too.
 
@@ -66,6 +74,8 @@ public static class ExportCommand
           certapi export sdk csharp --from-openapi api.json -o ApiClient.cs
           certapi export sdk typescript --from-proto .\service.proto -o client.ts
           certapi export sdk python --from-cassette session.certsnap -o client.py
+          certapi export proto --from-bin response.bin --package acme.v1 --message Order -o order.proto
+          certapi export proto --from-cassette grpc.certsnap -o inferred.proto
         """;
 
     public static int Run(Args args, TextWriter stdout, TextWriter stderr, CliServices services)
@@ -74,7 +84,10 @@ public static class ExportCommand
         string? fromOpenApi = args.Value("--from-openapi");
         string? fromProto = args.Value("--from-proto");
         string? fromCassette = args.Value("--from-cassette");
+        string? fromBin = args.Value("--from-bin");
         var protoPaths = args.Values("--proto-path");
+        string? protoPackage = args.Value("--package");
+        string? protoMessage = args.Value("--message");
         string? host = args.Value("--host");
         bool noTemplateIds = args.Flag("--no-template-ids");
         bool includeSecrets = args.Flag("--include-secrets");
@@ -90,7 +103,8 @@ public static class ExportCommand
         {
             if (positionals.Count != 3) throw new CliUsageException(Help);
             if (fromHar is not null || fromOpenApi is not null || fromProto is not null || fromCassette is not null ||
-                protoPaths.Count > 0 || host is not null || noTemplateIds || includeSecrets || into is not null || index)
+                fromBin is not null || protoPaths.Count > 0 || protoPackage is not null || protoMessage is not null ||
+                host is not null || noTemplateIds || includeSecrets || into is not null || index)
                 throw new CliUsageException("Those options do not apply to 'export code'.");
             var codeState = CliWorkspace.Load(workspace, services.LiveStatePath, stderr);
             return ExportCode(codeState, positionals[1], positionals[2], envName, outFile, stdout, stderr);
@@ -98,12 +112,22 @@ public static class ExportCommand
         if (kind == "sdk")
         {
             if (positionals.Count != 2) throw new CliUsageException(Help);
-            if (envName is not null || workspace is not null || includeSecrets || into is not null || index || noTemplateIds)
+            if (envName is not null || workspace is not null || includeSecrets || into is not null || index || noTemplateIds ||
+                fromBin is not null || protoPackage is not null || protoMessage is not null)
                 throw new CliUsageException("Those options do not apply to 'export sdk'.");
             return ExportSdk(positionals[1], fromOpenApi, fromProto, fromHar, fromCassette, protoPaths, host, outFile, stdout, stderr);
         }
-        if (fromOpenApi is not null || fromProto is not null || fromCassette is not null || protoPaths.Count > 0)
-            throw new CliUsageException("--from-openapi, --from-proto, --from-cassette, and --proto-path only apply to 'export sdk'.");
+        if (kind == "proto")
+        {
+            if (positionals.Count != 1) throw new CliUsageException(Help);
+            if (envName is not null || workspace is not null || includeSecrets || into is not null || index || noTemplateIds ||
+                fromOpenApi is not null || fromProto is not null || protoPaths.Count > 0)
+                throw new CliUsageException("Those options do not apply to 'export proto'.");
+            return ExportProto(fromHar, fromCassette, fromBin, protoPackage, protoMessage, host, outFile, stdout, stderr);
+        }
+        if (fromOpenApi is not null || fromProto is not null || fromCassette is not null || fromBin is not null ||
+            protoPaths.Count > 0 || protoPackage is not null || protoMessage is not null)
+            throw new CliUsageException("--from-openapi, --from-proto, --from-cassette, --from-bin, --proto-path, --package, and --message only apply to 'export sdk' or 'export proto'.");
         if (envName is not null)
             throw new CliUsageException("--env only applies to 'export code'.");
         if (positionals.Count is < 1 or > 2 || outFile is null) throw new CliUsageException(Help);
@@ -338,6 +362,60 @@ public static class ExportCommand
         else
         {
             stdout.Write(code);
+        }
+        return ExitCodes.Ok;
+    }
+
+    private static int ExportProto(
+        string? fromHar, string? fromCassette, string? fromBin, string? packageName, string? messageName,
+        string? host, string? outFile, TextWriter stdout, TextWriter stderr)
+    {
+        int sources = (fromHar is not null ? 1 : 0) + (fromCassette is not null ? 1 : 0) + (fromBin is not null ? 1 : 0);
+        if (sources != 1)
+            throw new CliUsageException("export proto requires exactly one of --from-har, --from-cassette, or --from-bin.");
+        if (host is not null && fromHar is null)
+            throw new CliUsageException("--host only applies with --from-har.");
+
+        string protoText;
+        try
+        {
+            if (fromHar is not null)
+            {
+                if (!File.Exists(fromHar)) throw new CliDataException($"No such file: {fromHar}");
+                var har = HarReader.ParseFile(fromHar);
+                protoText = ProtoSchemaInferrer.InferFromHar(har, host, packageName, messageName);
+            }
+            else if (fromCassette is not null)
+            {
+                if (!File.Exists(fromCassette)) throw new CliDataException($"No such file: {fromCassette}");
+                var cas = CassetteArchive.Load(fromCassette);
+                protoText = ProtoSchemaInferrer.InferFromCassette(cas, packageName, messageName);
+            }
+            else
+            {
+                if (!File.Exists(fromBin!)) throw new CliDataException($"No such file: {fromBin}");
+                var fi = new FileInfo(fromBin!);
+                if (fi.Length > 16L * 1024 * 1024)
+                    throw new CliDataException($"Binary file '{fromBin}' exceeds the 16 MiB limit.");
+                protoText = ProtoSchemaInferrer.InferFromBinary(File.ReadAllBytes(fromBin!), null, packageName, messageName);
+            }
+        }
+        catch (CliDataException) { throw; }
+        catch (Exception ex) when (ex is FormatException or HarFormatException or InvalidDataException or IOException or UnauthorizedAccessException)
+        {
+            throw new CliDataException($"Could not infer .proto schema: {ex.Message}");
+        }
+
+        if (outFile is not null)
+        {
+            string? parent = Path.GetDirectoryName(Path.GetFullPath(outFile));
+            if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+            File.WriteAllText(outFile, protoText, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            stderr.WriteLine($"[ok] Exported inferred proto3 schema to {outFile}.");
+        }
+        else
+        {
+            stdout.Write(protoText);
         }
         return ExitCodes.Ok;
     }

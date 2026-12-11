@@ -250,7 +250,7 @@ public static class ProtobufWireDecoder
             if (!TryReadVarint(data, ref pos, out ulong tag)) return false;
             ulong fieldNumber = tag >> 3;
             int wireType = (int)(tag & 0x7);
-            if (fieldNumber == 0 || fieldNumber > 536_870_911) return false;
+            if (fieldNumber == 0 || fieldNumber > 536_870_911 || (fieldNumber >= 19_000 && fieldNumber <= 19_999)) return false;
 
             JsonNode? value;
             switch (wireType)
@@ -379,4 +379,136 @@ public static class ProtobufWireDecoder
             throw new FormatException("Wire input must be hex bytes (e.g. '0a03416461' or 'hex:0a 03 41 64 61') or 'base64:<...>'.");
         return Convert.FromHexString(compact);
     }
+
+    // ---- Raw Wire-Tag AST (for zero-schema .proto inference) ------------------------------------
+
+    public sealed record WireField(
+        uint FieldNumber,
+        int WireType,
+        ulong VarintValue,
+        ulong Fixed64Value,
+        uint Fixed32Value,
+        byte[] BytesValue);
+
+    public sealed class WireMessage
+    {
+        public List<WireField> Fields { get; } = new();
+    }
+
+    /// <summary>Parses a single raw Protocol Buffers wire message into a lossless <see cref="WireMessage"/>
+    /// preserving exact field numbers, wire types (0/1/2/5), and raw bytes.</summary>
+    public static bool TryParseWireMessage(ReadOnlySpan<byte> data, out WireMessage? message)
+    {
+        message = null;
+        var msg = new WireMessage();
+        int pos = 0;
+        int fieldCount = 0;
+        while (pos < data.Length)
+        {
+            if (++fieldCount > MaxFieldsPerMessage) return false;
+            if (!TryReadVarint(data, ref pos, out ulong tag)) return false;
+            ulong fieldNumber = tag >> 3;
+            int wireType = (int)(tag & 0x7);
+            if (fieldNumber == 0 || fieldNumber > 536_870_911 || (fieldNumber >= 19_000 && fieldNumber <= 19_999)) return false;
+
+            switch (wireType)
+            {
+                case 0:
+                    if (!TryReadVarint(data, ref pos, out ulong v)) return false;
+                    msg.Fields.Add(new WireField((uint)fieldNumber, 0, v, 0, 0, Array.Empty<byte>()));
+                    break;
+                case 1:
+                    if (data.Length - pos < 8) return false;
+                    ulong u64 = BinaryPrimitives.ReadUInt64LittleEndian(data.Slice(pos, 8));
+                    pos += 8;
+                    msg.Fields.Add(new WireField((uint)fieldNumber, 1, 0, u64, 0, Array.Empty<byte>()));
+                    break;
+                case 2:
+                    if (!TryReadVarint(data, ref pos, out ulong lenU64)) return false;
+                    if (lenU64 > (ulong)(data.Length - pos)) return false;
+                    byte[] slice = data.Slice(pos, (int)lenU64).ToArray();
+                    pos += (int)lenU64;
+                    msg.Fields.Add(new WireField((uint)fieldNumber, 2, 0, 0, 0, slice));
+                    break;
+                case 5:
+                    if (data.Length - pos < 4) return false;
+                    uint u32 = BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(pos, 4));
+                    pos += 4;
+                    msg.Fields.Add(new WireField((uint)fieldNumber, 5, 0, 0, u32, Array.Empty<byte>()));
+                    break;
+                default:
+                    return false;
+            }
+        }
+        message = msg;
+        return true;
+    }
+
+    /// <summary>Extracts 1..N <see cref="WireMessage"/>s from raw protobuf bytes, 5-byte length-prefixed
+    /// gRPC / gRPC-Web frames, or base64-encoded <c>application/grpc-web-text</c> frames.</summary>
+    public static bool TryExtractWireMessages(ReadOnlySpan<byte> payload, string? contentType, out List<WireMessage> messages)
+    {
+        messages = new List<WireMessage>();
+        if (payload.IsEmpty) return false;
+
+        string media = "";
+        if (!string.IsNullOrWhiteSpace(contentType))
+        {
+            int semi = contentType.IndexOf(';');
+            media = (semi >= 0 ? contentType[..semi] : contentType).Trim().ToLowerInvariant();
+        }
+
+        ReadOnlySpan<byte> bytes = payload;
+        if (media.StartsWith("application/grpc-web-text", StringComparison.Ordinal))
+        {
+            if (!TryDecodeChunkedBase64(payload, out byte[] decoded)) return false;
+            bytes = decoded;
+        }
+
+        bool explicitlyFramed = media.StartsWith("application/grpc", StringComparison.Ordinal);
+        bool looksFramed = !explicitlyFramed && bytes.Length >= 5 && (bytes[0] == 0x00 || bytes[0] == 0x80) &&
+            BinaryPrimitives.ReadUInt32BigEndian(bytes.Slice(1, 4)) <= (uint)(bytes.Length - 5);
+
+        if (explicitlyFramed || looksFramed)
+        {
+            int pos = 0;
+            int frames = 0;
+            while (pos < bytes.Length)
+            {
+                if (++frames > MaxGrpcFrames) return false;
+                if (bytes.Length - pos < 5)
+                    return !explicitlyFramed && TryFallbackRaw(bytes, messages);
+                byte flags = bytes[pos];
+                if ((flags & 0x7E) != 0)
+                    return !explicitlyFramed && TryFallbackRaw(bytes, messages);
+                uint len = BinaryPrimitives.ReadUInt32BigEndian(bytes.Slice(pos + 1, 4));
+                pos += 5;
+                if (len > (uint)(bytes.Length - pos))
+                    return !explicitlyFramed && TryFallbackRaw(bytes, messages);
+                var slice = bytes.Slice(pos, (int)len);
+                pos += (int)len;
+                if ((flags & 0x80) != 0 || (flags & 0x01) != 0)
+                    continue; // skip gRPC-Web trailer or compressed frame
+                if (!TryParseWireMessage(slice, out var wm) || wm is null)
+                    return !explicitlyFramed && TryFallbackRaw(bytes, messages);
+                if (wm.Fields.Count > 0) messages.Add(wm);
+            }
+            if (messages.Count > 0) return true;
+            if (explicitlyFramed) return false;
+        }
+
+        return TryFallbackRaw(bytes, messages);
+    }
+
+    private static bool TryFallbackRaw(ReadOnlySpan<byte> bytes, List<WireMessage> messages)
+    {
+        messages.Clear();
+        if (!TryParseWireMessage(bytes, out var single) || single is null || single.Fields.Count == 0)
+            return false;
+        messages.Add(single);
+        return true;
+    }
+
+    internal static bool IsPrintableUtf8(ReadOnlySpan<byte> bytes) =>
+        TryDecodePrintableUtf8(bytes, out _);
 }

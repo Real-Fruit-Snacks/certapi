@@ -3,7 +3,7 @@ using System.Net;
 using System.Net.Http;
 using System.Text.Json;
 using ApiTester.Core;
-#if !CERTAPI_AOT
+#if !CERTAPI_AOT && !CERTAPI_PORTABLE
 using Microsoft.Web.WebView2.Core;
 #endif
 
@@ -104,8 +104,8 @@ public static class BrowseCommand
             stderr.WriteLine("error: certapi browse needs Windows (it renders with Microsoft Edge WebView2).");
             return ExitCodes.Failure;
         }
-#if CERTAPI_AOT
-        stderr.WriteLine("error: certapi browse requires the standard WebView2 build (omitted in the Native AOT build).");
+#if CERTAPI_AOT || CERTAPI_PORTABLE
+        stderr.WriteLine("error: certapi browse requires the Windows WebView2 build (omitted in the Native AOT and portable builds).");
         return ExitCodes.Failure;
     }
 #else

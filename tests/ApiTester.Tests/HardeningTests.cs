@@ -793,6 +793,7 @@ public class HardeningTests
         }
     }
 
+#if !CERTAPI_PORTABLE
     [Fact]
     public void Redirect_rows_in_the_network_view_mask_credential_headers()
     {
@@ -807,6 +808,7 @@ public class HardeningTests
 
         Assert.DoesNotContain(row.RequestHeaders, h => h.Value.Contains("REDIRECT_COOKIE_111"));
     }
+#endif
 
     [Fact]
     public void Wal_gap_scan_finds_a_frame_whose_marker_straddles_two_read_chunks()

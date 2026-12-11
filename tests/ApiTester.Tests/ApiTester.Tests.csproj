@@ -1,13 +1,16 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <!-- net10.0-windows + UseWPF so the tests can reference the WPF app assembly and cover
-         its request-model mapping logic (RequestModel / CollectionNode). -->
-    <TargetFramework>net10.0-windows</TargetFramework>
-    <UseWPF>true</UseWPF>
+    <!-- net10.0-windows + UseWPF on Windows so the tests can reference the WPF app assembly and
+         cover its request-model mapping logic. With -p:CertapiPortable=true (Linux/macOS CI),
+         targets portable net10.0 without WPF or ApiTester.App. -->
+    <TargetFramework Condition="'$(CertapiPortable)' != 'true'">net10.0-windows</TargetFramework>
+    <TargetFramework Condition="'$(CertapiPortable)' == 'true'">net10.0</TargetFramework>
+    <UseWPF Condition="'$(CertapiPortable)' != 'true'">true</UseWPF>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <IsPackable>false</IsPackable>
+    <DefineConstants Condition="'$(CertapiPortable)' == 'true'">$(DefineConstants);CERTAPI_PORTABLE</DefineConstants>
   </PropertyGroup>
 
   <ItemGroup>
@@ -35,9 +38,22 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\ApiTester.Core\ApiTester.Core.csproj" />
-    <ProjectReference Include="..\..\src\ApiTester.App\ApiTester.App.csproj" />
+    <ProjectReference Include="..\..\src\ApiTester.App\ApiTester.App.csproj" Condition="'$(CertapiPortable)' != 'true'" />
     <ProjectReference Include="..\..\src\ApiTester.Cli\ApiTester.Cli.csproj" />
     <ProjectReference Include="..\..\src\ApiTester.Grpc\ApiTester.Grpc.csproj" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(CertapiPortable)' == 'true'">
+    <!-- WPF desktop app tests require net10.0-windows + UseWPF and are covered by Windows CI. -->
+    <Compile Remove="AppModelTests.cs" />
+    <Compile Remove="AppUpdateTests.cs" />
+    <Compile Remove="BoundedTranscriptTests.cs" />
+    <Compile Remove="HarNetworkExportTests.cs" />
+    <Compile Remove="NetworkEntryTests.cs" />
+    <Compile Remove="RequestEditorStateTests.cs" />
+    <Compile Remove="ResponseViewTests.cs" />
+    <Compile Remove="StreamWindowSmokeTests.cs" />
+    <Compile Remove="TransportDiagnosticsTests.cs" />
   </ItemGroup>
 
   <ItemGroup>

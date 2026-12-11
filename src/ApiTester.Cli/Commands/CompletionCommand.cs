@@ -158,7 +158,7 @@ public static class CompletionCommand
     [
         "send", "batch", "curl", "run", "token", "fuzz", "bench", "sse", "ws", "doctor", "proxy", "connections", "config",
         "certs", "selftest", "mock", "import", "export", "trust", "serve", "daemon", "pki", "audit", "tui", "guard", "twin", "mitm", "map", "trace", "ui", "grpc", "mcp", "completion",
-        "update", "call", "tls", "crawl", "browse", "signalr", "mqtt", "cors", "inspect", "workspace", "cassette", "diff-env", "help",
+        "update", "call", "tls", "crawl", "browse", "signalr", "mqtt", "cors", "inspect", "workspace", "cassette", "diff-env", "graphql", "help",
     ];
 
     private static readonly string[] GlobalValueOptions = ["--log-file", "--profile", "--config", "--trace-file", "--trace-filter"];

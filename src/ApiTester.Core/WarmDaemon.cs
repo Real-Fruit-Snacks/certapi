@@ -463,12 +463,18 @@ public static class WarmDaemonClient
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool WaitNamedPipeW(string lpNamedPipeName, uint nTimeOut);
 
-    /// <summary>Fast (&lt;1 ms) check whether a named pipe exists on Windows before paying a
+    /// <summary>Fast (&lt;1 ms) check whether the warm daemon pipe/socket exists before paying a
     /// <see cref="NamedPipeClientStream.ConnectAsync(int, CancellationToken)"/> spin timeout.</summary>
     public static bool PipeExists(string? pipeName = null)
     {
         string name = string.IsNullOrWhiteSpace(pipeName) ? WarmDaemonServer.DefaultPipeName() : pipeName;
-        if (!OperatingSystem.IsWindows()) return true;
+        if (!OperatingSystem.IsWindows())
+        {
+            // .NET NamedPipeServerStream on Linux/macOS binds a Unix domain socket named CoreFxPipe_<name>
+            // inside Path.GetTempPath() (or directly at `name` if an absolute path was supplied).
+            string sockPath = Path.IsPathRooted(name) ? name : Path.Combine(Path.GetTempPath(), "CoreFxPipe_" + name);
+            return File.Exists(sockPath);
+        }
         if (WaitNamedPipeW(@"\\.\pipe\" + name, 1)) return true;
         return Marshal.GetLastWin32Error() != ErrorFileNotFound;
     }
