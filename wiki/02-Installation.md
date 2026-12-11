@@ -24,8 +24,8 @@ Grab the latest release from the repository's **Releases** page. Each release at
 | `certapi.json` | [Scoop](https://scoop.sh) package manifest | Managed install and upgrades (`scoop install` / `scoop update certapi`) |
 | `certapi-<version>.cdx.json` | CycloneDX 1.5 SBOM of shipping NuGet dependencies | Security, InfoSec, and compliance dependency/license scanning |
 | `SHA256SUMS.txt` | SHA-256 digest list for all release files (SLSA-attested) | Manual integrity checks, `certapi update` verification, and provenance checks |
-| `certapi-<version>-handbook.html` | Single-file air-gapped HTML5 handbook with instant `Ctrl+K` search, CLI Command Builder, and mTLS Triage Tree (starting after `v3.0.0`) | Double-click offline docs in any browser on air-gapped or restricted machines with zero network calls |
-| `certapi-<version>-wiki.zip` | Offline Markdown bundle of this entire handbook (`wiki/*.md`, starting after `v3.0.0`) | Searching, grepping, or syncing the raw Markdown chapters in local editors or Obsidian vaults |
+| `certapi-<version>-handbook.html` | Single-file air-gapped HTML5 handbook with instant `Ctrl+K` search, CLI Command Builder, and mTLS Triage Tree (starting in `v3.1.0`) | Double-click offline docs in any browser on air-gapped or restricted machines with zero network calls |
+| `certapi-<version>-wiki.zip` | Offline Markdown bundle of this entire handbook (`wiki/*.md`, starting in `v3.1.0`) | Searching, grepping, or syncing the raw Markdown chapters in local editors or Obsidian vaults |
 | `certapi-<version>-src.tar.gz` | Tagged repository source snapshot (`git archive`) | Auditing release source or building online on Windows, Linux, or macOS |
 | `certapi-<version>-dev-windows-x64.zip` | Complete offline developer kit (source + NuGet + Python/seal bundle) | Building, testing, and publishing inside an air-gapped network with zero internet |
 
@@ -101,12 +101,12 @@ plan to run, deploy, or audit `certapi`:
 
 ### Documentation, source, and offline builds
 
-- **`certapi-<version>-handbook.html`** *(included in releases after `v3.0.0`)* — Pick this when
+- **`certapi-<version>-handbook.html`** *(included in `v3.1.0`+)* — Pick this when
   you want the entire searchable handbook, interactive CLI Command Builder, and mTLS Failure Triage
   Tree in a **single self-contained HTML file** with hash-locked CSP and zero network calls. Open it
   directly via `file://` in Edge, Chrome, or Firefox on any air-gapped workstation or print chapters to
   PDF.
-- **`certapi-<version>-wiki.zip`** *(included in releases after `v3.0.0`)* — Pick this when you
+- **`certapi-<version>-wiki.zip`** *(included in `v3.1.0`+)* — Pick this when you
   want the raw Markdown source of every chapter (`wiki/*.md`, including the full CLI reference and
   troubleshooting chapters) for `rg`/grep searching or importing into a local documentation vault.
 - **`certapi-<version>-src.tar.gz`** — Pick this for source-code security review at the exact
