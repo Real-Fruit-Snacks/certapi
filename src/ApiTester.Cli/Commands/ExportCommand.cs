@@ -1,5 +1,6 @@
 using System.Text.Json;
 using ApiTester.Core;
+using ApiTester.Grpc;
 
 namespace ApiTester.Cli.Commands;
 
@@ -13,6 +14,9 @@ public static class ExportCommand
                                        [--index] [--include-secrets]
                certapi export code <curl|powershell|python|csharp> <Collection/Request>
                                    [-o <file>] [--env <name>] [--workspace <file>]
+               certapi export sdk <csharp|typescript|python>
+                                  (--from-openapi <file> | --from-proto <file> | --from-har <file> | --from-cassette <file>)
+                                  [--proto-path <dir>] [--host <h>] [-o <file>]
 
         openapi: writes collections (optionally one root folder) as an OpenAPI 3.0
         document — auth is exported as a security scheme only, never the secrets.
@@ -22,7 +26,7 @@ public static class ExportCommand
         redacted header values are never written.
           --host <h>          keep only entries for this host (case-insensitive)
           --no-template-ids   keep identifier-looking path segments literal instead of {id}
-        -o (long form --output) names the file to write in every form above.
+        -o (long form --output) names the file to write in every form above (optional for code/sdk).
         workspace: writes the whole workspace as a portable JSON file (window geometry stripped).
         Secrets — captured tokens and cookies, saved auth values, secret environment
         variables, stored response bodies (history and known-good), and credentials typed into
@@ -43,6 +47,13 @@ public static class ExportCommand
           --include-secrets   Keep credential values. Off by default, and the default matters here
                                more than anywhere else: vaults sync (Obsidian Sync, iCloud,
                                OneDrive, git), so a note is likely to leave the machine
+        sdk: generates a strongly-typed, mTLS-ready client in csharp, typescript, or python from
+        an OpenAPI 3.x / Swagger 2.0 JSON spec, .proto file/directory, HAR archive, or .certsnap
+        cassette, with strict identifier and string-literal escaping.
+          --from-openapi <f>  OpenAPI 3.x or Swagger 2.0 JSON specification file
+          --from-proto <f>    .proto source file or directory (repeatable --proto-path for imports)
+          --from-cassette <f> .certsnap session cassette file
+          --proto-path <dir>  Import search directory for --from-proto (repeatable)
 
         Global: --debug (verbose diagnostics) and --log-file <path> work here too.
 
@@ -52,11 +63,18 @@ public static class ExportCommand
           certapi export workspace -o workspace.json
           certapi export workspace -o workspace.json --include-secrets
           certapi export markdown -o C:\Users\me\Vault --index
+          certapi export sdk csharp --from-openapi api.json -o ApiClient.cs
+          certapi export sdk typescript --from-proto .\service.proto -o client.ts
+          certapi export sdk python --from-cassette session.certsnap -o client.py
         """;
 
     public static int Run(Args args, TextWriter stdout, TextWriter stderr, CliServices services)
     {
         string? fromHar = args.Value("--from-har");
+        string? fromOpenApi = args.Value("--from-openapi");
+        string? fromProto = args.Value("--from-proto");
+        string? fromCassette = args.Value("--from-cassette");
+        var protoPaths = args.Values("--proto-path");
         string? host = args.Value("--host");
         bool noTemplateIds = args.Flag("--no-template-ids");
         bool includeSecrets = args.Flag("--include-secrets");
@@ -71,11 +89,21 @@ public static class ExportCommand
         if (kind == "code")
         {
             if (positionals.Count != 3) throw new CliUsageException(Help);
-            if (fromHar is not null || host is not null || noTemplateIds || includeSecrets || into is not null || index)
+            if (fromHar is not null || fromOpenApi is not null || fromProto is not null || fromCassette is not null ||
+                protoPaths.Count > 0 || host is not null || noTemplateIds || includeSecrets || into is not null || index)
                 throw new CliUsageException("Those options do not apply to 'export code'.");
             var codeState = CliWorkspace.Load(workspace, services.LiveStatePath, stderr);
             return ExportCode(codeState, positionals[1], positionals[2], envName, outFile, stdout, stderr);
         }
+        if (kind == "sdk")
+        {
+            if (positionals.Count != 2) throw new CliUsageException(Help);
+            if (envName is not null || workspace is not null || includeSecrets || into is not null || index || noTemplateIds)
+                throw new CliUsageException("Those options do not apply to 'export sdk'.");
+            return ExportSdk(positionals[1], fromOpenApi, fromProto, fromHar, fromCassette, protoPaths, host, outFile, stdout, stderr);
+        }
+        if (fromOpenApi is not null || fromProto is not null || fromCassette is not null || protoPaths.Count > 0)
+            throw new CliUsageException("--from-openapi, --from-proto, --from-cassette, and --proto-path only apply to 'export sdk'.");
         if (envName is not null)
             throw new CliUsageException("--env only applies to 'export code'.");
         if (positionals.Count is < 1 or > 2 || outFile is null) throw new CliUsageException(Help);
@@ -247,6 +275,70 @@ public static class ExportCommand
             stderr.WriteLine($"Exported {language} snippet to {outFile}.");
         }
         else stdout.WriteLine(snippet);
+        return ExitCodes.Ok;
+    }
+
+    private static int ExportSdk(
+        string language, string? fromOpenApi, string? fromProto, string? fromHar, string? fromCassette,
+        IReadOnlyList<string> protoPaths, string? host, string? outFile, TextWriter stdout, TextWriter stderr)
+    {
+        string normLang;
+        try { normLang = SdkGenerator.NormalizeLanguage(language); }
+        catch (ArgumentException ex) { throw new CliUsageException(ex.Message); }
+
+        int sources = (fromOpenApi is not null ? 1 : 0) + (fromProto is not null ? 1 : 0)
+            + (fromHar is not null ? 1 : 0) + (fromCassette is not null ? 1 : 0);
+        if (sources != 1)
+            throw new CliUsageException("export sdk requires exactly one of --from-openapi, --from-proto, --from-har, or --from-cassette.");
+        if (protoPaths.Count > 0 && fromProto is null)
+            throw new CliUsageException("--proto-path only applies with --from-proto.");
+        if (host is not null && fromHar is null)
+            throw new CliUsageException("--host only applies with --from-har.");
+
+        SdkSchema schema;
+        try
+        {
+            if (fromOpenApi is not null)
+            {
+                if (!File.Exists(fromOpenApi)) throw new CliDataException($"No such file: {fromOpenApi}");
+                schema = SdkSchemaModel.FromOpenApi(File.ReadAllText(fromOpenApi));
+            }
+            else if (fromProto is not null)
+            {
+                schema = ProtoSdkAdapter.FromProtoFiles([fromProto], protoPaths);
+            }
+            else if (fromHar is not null)
+            {
+                if (!File.Exists(fromHar)) throw new CliDataException($"No such file: {fromHar}");
+                var har = HarReader.ParseFile(fromHar);
+                schema = SdkSchemaModel.FromHar(har, host);
+            }
+            else
+            {
+                if (!File.Exists(fromCassette!)) throw new CliDataException($"No such file: {fromCassette}");
+                var cas = CassetteArchive.Load(fromCassette!);
+                if (cas.SecretsIncluded) cas = CassetteArchive.RedactDocument(cas);
+                schema = SdkSchemaModel.FromCassette(cas);
+            }
+        }
+        catch (CliDataException) { throw; }
+        catch (Exception ex) when (ex is FormatException or JsonException or HarFormatException or InvalidDataException or GrpcDescriptorSetException or IOException or UnauthorizedAccessException)
+        {
+            throw new CliDataException($"Could not load schema source: {ex.Message}");
+        }
+
+        string code = SdkGenerator.Generate(normLang, schema);
+        if (outFile is not null)
+        {
+            string? parent = Path.GetDirectoryName(Path.GetFullPath(outFile));
+            if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+            File.WriteAllText(outFile, code, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            stderr.WriteLine($"[ok] Exported {normLang} SDK ({schema.Types.Count} type(s), {schema.Operations.Count} operation(s)) to {outFile}.");
+        }
+        else
+        {
+            stdout.Write(code);
+        }
         return ExitCodes.Ok;
     }
 

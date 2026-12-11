@@ -130,6 +130,8 @@ public sealed class DriftRunOptions
     public IReadOnlyList<string> IgnorePaths { get; init; } = Array.Empty<string>();
     public IReadOnlyList<string> IgnoreHeaders { get; init; } = Array.Empty<string>();
     public Func<string, string?>? EnvironmentLookup { get; init; }
+    /// <summary>Optional URL gate (e.g. MCP host allowlist + path policy) checked per side before sending.</summary>
+    public Func<string, string?>? AllowUrl { get; init; }
 }
 
 [JsonSerializable(typeof(DriftReport))]
@@ -438,6 +440,14 @@ public static class EnvironmentDriftRunner
             return TransportFailureResult(op, safeLeftUrl, safeRightUrl, $"Left URL is invalid: '{safeLeftUrl}'", null);
         if (!Uri.TryCreate(rightUrl, UriKind.Absolute, out var rightUri) || rightUri.Scheme is not ("http" or "https"))
             return TransportFailureResult(op, safeLeftUrl, safeRightUrl, null, $"Right URL is invalid: '{safeRightUrl}'");
+
+        if (options.AllowUrl is { } gate)
+        {
+            if (gate(leftUrl) is { } leftRefused)
+                return TransportFailureResult(op, safeLeftUrl, safeRightUrl, leftRefused, null);
+            if (gate(rightUrl) is { } rightRefused)
+                return TransportFailureResult(op, safeLeftUrl, safeRightUrl, null, rightRefused);
+        }
 
         ApiRequest leftReq;
         try { leftReq = BuildRequest(op, leftUrl, left, options); }

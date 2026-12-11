@@ -29,7 +29,8 @@ public static class McpHostConfig
     /// relative path that works here would not work there.</summary>
     private static readonly HashSet<string> PathOptions = new(StringComparer.Ordinal)
     {
-        "--workspace", "--cert-file", "--key-file", "--protoset", "--ca-file", "--config"
+        "--workspace", "--cert-file", "--key-file", "--protoset", "--ca-file", "--config",
+        "--cassette", "--openapi"
     };
 
     public static string Render(string host, IReadOnlyList<string> tokens, string? processPath, string? workingDirectory = null)

@@ -1,0 +1,927 @@
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+
+namespace ApiTester.Core;
+
+/// <summary>Configuration for the enterprise DLP-safe MCP gateway policy.</summary>
+public sealed class McpDlpOptions
+{
+    public bool ReadOnly { get; init; }
+    public IReadOnlyList<string> AllowPaths { get; init; } = Array.Empty<string>();
+    public IReadOnlyList<string> DenyPaths { get; init; } = Array.Empty<string>();
+    public bool RedactPii { get; init; }
+    public IReadOnlyList<string> RedactRegexPatterns { get; init; } = Array.Empty<string>();
+    public long? SummarizeAboveBytes { get; init; }
+}
+
+/// <summary>Enterprise DLP, read-only enforcement, canonicalized path-glob filtering,
+/// pre-LLM PII/secret redaction, and bounded JSON response distillation for <c>certapi mcp</c>.</summary>
+public sealed partial class McpDlpPolicy
+{
+    private const int MaxDecodeRounds = 4;
+
+    private readonly bool _readOnly;
+    private readonly List<string> _allowPaths;
+    private readonly List<string> _denyPaths;
+    private readonly bool _redactPii;
+    private readonly List<Regex> _customRegexes;
+    private readonly long? _summarizeAboveBytes;
+
+    // SSN: reject 000/666/9xx area, 00 group, 0000 serial (SSA allocation rules)
+    [GeneratedRegex(@"(?<![0-9\-])(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}(?![0-9\-])", RegexOptions.CultureInvariant)]
+    private static partial Regex SsnRegex();
+
+    // Candidate payment card numbers (13-19 digits, optional single space or hyphen separators); verified with Luhn mod-10.
+    [GeneratedRegex(@"(?<![0-9A-Za-z])[0-9](?:[ \-]?[0-9]){12,18}(?![0-9A-Za-z])", RegexOptions.CultureInvariant)]
+    private static partial Regex CardCandidateRegex();
+
+    [GeneratedRegex(@"(?<![A-Za-z0-9._%+\-])[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}(?![A-Za-z0-9._%+\-])", RegexOptions.CultureInvariant)]
+    private static partial Regex EmailRegex();
+
+    [GeneratedRegex(@"(?<![A-Za-z0-9_\-])eyJ[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]*(?![A-Za-z0-9_\-\.])", RegexOptions.CultureInvariant)]
+    private static partial Regex JwtRegex();
+
+    [GeneratedRegex(@"(?i)\b(Bearer|Basic|Digest|Negotiate|NTLM|Token|ApiKey|AWS4-HMAC-SHA256)\s+([A-Za-z0-9._~+/=:-]{6,})", RegexOptions.CultureInvariant)]
+    private static partial Regex AuthSchemeRegex();
+
+    [GeneratedRegex(@"(?:https?|wss?)://[^\s""'<>]+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex UrlTokenRegex();
+
+    private McpDlpPolicy(
+        bool readOnly,
+        List<string> allowPaths,
+        List<string> denyPaths,
+        bool redactPii,
+        List<Regex> customRegexes,
+        long? summarizeAboveBytes)
+    {
+        _readOnly = readOnly;
+        _allowPaths = allowPaths;
+        _denyPaths = denyPaths;
+        _redactPii = redactPii;
+        _customRegexes = customRegexes;
+        _summarizeAboveBytes = summarizeAboveBytes;
+    }
+
+    public static McpDlpPolicy None { get; } = new(false, [], [], false, [], null);
+
+    public bool ReadOnly => _readOnly;
+    public bool HasRedaction => _redactPii || _customRegexes.Count > 0;
+    public bool RedactPii => _redactPii;
+    public int CustomRegexCount => _customRegexes.Count;
+    public IReadOnlyList<string> AllowPaths => _allowPaths;
+    public IReadOnlyList<string> DenyPaths => _denyPaths;
+    public long? SummarizeAboveBytes => _summarizeAboveBytes;
+
+    /// <summary>Validates and compiles options at CLI startup. Throws <see cref="FormatException"/>
+    /// if any glob or <c>--redact-regex</c> pattern is invalid or unsupported by
+    /// <see cref="RegexOptions.NonBacktracking"/> (e.g. lookarounds or backreferences).</summary>
+    public static McpDlpPolicy Create(McpDlpOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        if (options.SummarizeAboveBytes is <= 0)
+            throw new FormatException("--summarize-above must be a positive byte size.");
+
+        var allow = new List<string>();
+        foreach (string raw in options.AllowPaths)
+            allow.Add(ValidateGlob("--allow-path", raw));
+
+        var deny = new List<string>();
+        foreach (string raw in options.DenyPaths)
+            deny.Add(ValidateGlob("--deny-path", raw));
+
+        var compiled = new List<Regex>();
+        foreach (string pattern in options.RedactRegexPatterns)
+        {
+            if (string.IsNullOrEmpty(pattern))
+                throw new FormatException("--redact-regex pattern cannot be empty.");
+            try
+            {
+                // NonBacktracking guarantees linear-time matching and refuses lookarounds/backreferences.
+                var rx = new Regex(pattern, RegexOptions.NonBacktracking | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+                // Force full NFA/DFA construction at startup so unsupported constructs fail immediately.
+                _ = rx.IsMatch("");
+                compiled.Add(rx);
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException)
+            {
+                throw new FormatException($"--redact-regex '{pattern}' is invalid or uses features disallowed under NonBacktracking (such as lookarounds or backreferences): {ex.Message}", ex);
+            }
+        }
+
+        return new McpDlpPolicy(options.ReadOnly, allow, deny, options.RedactPii, compiled, options.SummarizeAboveBytes);
+    }
+
+    private static string ValidateGlob(string flag, string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            throw new FormatException($"{flag} requires a non-empty path glob starting with '/'.");
+        string trimmed = raw.Trim();
+        if (!trimmed.StartsWith('/'))
+            throw new FormatException($"{flag} '{raw}' must start with '/'.");
+        if (trimmed.Contains('\r') || trimmed.Contains('\n') || trimmed.Contains('\0'))
+            throw new FormatException($"{flag} '{raw}' contains control characters.");
+        return CollapseSlashes(trimmed);
+    }
+
+    /// <summary>Checks whether <paramref name="method"/> is permitted under <c>--read-only</c>.
+    /// Allows GET/HEAD/OPTIONS and read-only GraphQL <c>query</c> operations.</summary>
+    public string? CheckHttpMethod(string method, string? graphQlDocument = null, string? graphQlOperationName = null)
+    {
+        if (!_readOnly) return null;
+        string m = (method ?? "").Trim().ToUpperInvariant();
+        if (m is "GET" or "HEAD" or "OPTIONS") return null;
+        if (m == "POST" && graphQlDocument is not null && GraphQL.IsReadOnlyQuery(graphQlDocument, graphQlOperationName))
+            return null;
+        return $"Blocked by --read-only policy: HTTP method '{m}' is not permitted.";
+    }
+
+    /// <summary>Checks whether a non-HTTP action (such as <c>grpc_call</c>, <c>ws_exchange</c>
+    /// outbound writes, mutating <c>cors_check</c>, or <c>diff_env --include-mutations</c>) is
+    /// permitted under <c>--read-only</c>.</summary>
+    public string? CheckAction(string actionDescription) =>
+        _readOnly ? $"Blocked by --read-only policy: {actionDescription} is not permitted." : null;
+
+    /// <summary>Canonicalizes the path component of <paramref name="url"/> (rejecting encoded
+    /// slashes, backslashes, NUL bytes, multi-layer encoding tricks, and dot-segment traversals)
+    /// and enforces <c>--deny-path</c> (deny wins) and <c>--allow-path</c> globs.</summary>
+    public string? CheckPath(string url)
+    {
+        if (_allowPaths.Count == 0 && _denyPaths.Count == 0)
+            return null;
+
+        if (!TryExtractAndCanonicalizePath(url, out string canonical, out string? error))
+            return error ?? "URL path rejected by path policy.";
+
+        foreach (string deny in _denyPaths)
+        {
+            if (GlobMatches(deny, canonical))
+                return $"Path '{canonical}' is blocked by --deny-path '{deny}'.";
+        }
+
+        if (_allowPaths.Count > 0)
+        {
+            bool permitted = false;
+            foreach (string allow in _allowPaths)
+            {
+                if (GlobMatches(allow, canonical))
+                {
+                    permitted = true;
+                    break;
+                }
+            }
+            if (!permitted)
+                return $"Path '{canonical}' is not permitted by --allow-path policy.";
+        }
+
+        return null;
+    }
+
+    /// <summary>Extracts the raw path from an absolute URL before .NET <see cref="Uri"/> dot-segment
+    /// normalization so traversal tricks like <c>/v1/../admin</c> or <c>/%61dmin</c> or
+    /// <c>/%2e%2e/admin</c> or <c>/a%2fb</c> are caught deterministically.</summary>
+    public static bool TryExtractAndCanonicalizePath(string url, out string canonicalPath, out string? error)
+    {
+        canonicalPath = "";
+        error = null;
+        if (string.IsNullOrWhiteSpace(url))
+        {
+            error = "URL is empty.";
+            return false;
+        }
+        string trimmed = url.Trim();
+        int schemeEnd = trimmed.IndexOf("://", StringComparison.Ordinal);
+        if (schemeEnd <= 0)
+        {
+            error = "URL must be absolute.";
+            return false;
+        }
+        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var parsed) ||
+            parsed.Scheme is not ("http" or "https" or "ws" or "wss"))
+        {
+            error = "URL must be an absolute http(s) or ws(s) URI.";
+            return false;
+        }
+
+        // Extract raw path directly from the original string BEFORE Uri dot-segment collapsing!
+        int authStart = schemeEnd + 3;
+        int pathStart = trimmed.IndexOfAny(['/', '?', '#'], authStart);
+        string rawPath;
+        if (pathStart < 0 || trimmed[pathStart] is '?' or '#')
+        {
+            rawPath = "/";
+        }
+        else
+        {
+            int end = trimmed.IndexOfAny(['?', '#'], pathStart);
+            rawPath = end >= 0 ? trimmed[pathStart..end] : trimmed[pathStart..];
+        }
+
+        // Check raw + iteratively percent-decoded layers for encoded slashes, backslashes, NUL, and dot segments.
+        string current = rawPath;
+        for (int round = 0; round < MaxDecodeRounds; round++)
+        {
+            if (ContainsForbiddenPathChars(current, out error))
+                return false;
+            if (HasDotSegment(current))
+            {
+                error = "URL path rejected: dot-segment traversal ('.' or '..') is not allowed when path policy is active.";
+                return false;
+            }
+
+            string decoded;
+            try
+            {
+                decoded = Uri.UnescapeDataString(current);
+            }
+            catch (UriFormatException)
+            {
+                error = "URL path rejected: malformed percent-encoding.";
+                return false;
+            }
+
+            if (string.Equals(decoded, current, StringComparison.Ordinal))
+            {
+                canonicalPath = CollapseSlashes(decoded);
+                if (!canonicalPath.StartsWith('/')) canonicalPath = "/" + canonicalPath;
+                return true;
+            }
+            current = decoded;
+        }
+
+        // Final check after last decode round; if still percent-encoded, reject excessive encoding depth.
+        if (ContainsForbiddenPathChars(current, out error))
+            return false;
+        if (HasDotSegment(current))
+        {
+            error = "URL path rejected: dot-segment traversal ('.' or '..') is not allowed when path policy is active.";
+            return false;
+        }
+        if (current.Contains('%', StringComparison.Ordinal))
+        {
+            error = "URL path rejected: excessive nested percent-encoding.";
+            return false;
+        }
+
+        canonicalPath = CollapseSlashes(current);
+        if (!canonicalPath.StartsWith('/')) canonicalPath = "/" + canonicalPath;
+        return true;
+    }
+
+    private static bool ContainsForbiddenPathChars(string path, out string? error)
+    {
+        error = null;
+        if (path.Contains('\\', StringComparison.Ordinal) || path.Contains('\0', StringComparison.Ordinal))
+        {
+            error = "URL path rejected: backslash or NUL character is not allowed.";
+            return true;
+        }
+        for (int i = 0; i < path.Length; i++)
+        {
+            if (path[i] == '%')
+            {
+                if (i + 2 >= path.Length || !Uri.IsHexDigit(path[i + 1]) || !Uri.IsHexDigit(path[i + 2]))
+                {
+                    error = "URL path rejected: malformed percent-encoding.";
+                    return true;
+                }
+                int b = (HexVal(path[i + 1]) << 4) | HexVal(path[i + 2]);
+                if (b == '/' || b == '\\' || b == 0)
+                {
+                    error = "URL path rejected: encoded slash (%2f), backslash (%5c), or NUL (%00) is not allowed.";
+                    return true;
+                }
+                i += 2;
+            }
+        }
+        return false;
+    }
+
+    private static int HexVal(char c) => c switch
+    {
+        >= '0' and <= '9' => c - '0',
+        >= 'a' and <= 'f' => 10 + (c - 'a'),
+        >= 'A' and <= 'F' => 10 + (c - 'A'),
+        _ => 0
+    };
+
+    private static bool HasDotSegment(string path)
+    {
+        foreach (string seg in path.Split('/'))
+        {
+            if (seg is "." or "..") return true;
+        }
+        return false;
+    }
+
+    private static string CollapseSlashes(string path)
+    {
+        if (!path.Contains("//", StringComparison.Ordinal)) return path;
+        var sb = new StringBuilder(path.Length);
+        bool prevSlash = false;
+        foreach (char c in path)
+        {
+            if (c == '/')
+            {
+                if (!prevSlash) sb.Append('/');
+                prevSlash = true;
+            }
+            else
+            {
+                sb.Append(c);
+                prevSlash = false;
+            }
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>Matches a path glob supporting <c>**</c> (across segments, including optional trailing
+    /// <c>/**</c> matching the prefix itself), <c>*</c> (within one segment), and <c>?</c> (one non-slash char).</summary>
+    public static bool GlobMatches(string pattern, string path)
+    {
+        string p = pattern.Trim();
+        string s = path;
+        // Classic policy nuance: `/admin/**` must also match `/admin` and `/admin/`!
+        if (p.EndsWith("/**", StringComparison.Ordinal))
+        {
+            string prefix = p[..^3];
+            if (prefix.Length == 0) return true;
+            if (s.Equals(prefix, StringComparison.OrdinalIgnoreCase) ||
+                s.Equals(prefix + "/", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return MatchRecursive(p.AsSpan(), s.AsSpan());
+    }
+
+    private static bool MatchRecursive(ReadOnlySpan<char> pat, ReadOnlySpan<char> str)
+    {
+        int pi = 0, si = 0;
+        while (pi < pat.Length)
+        {
+            if (pi + 1 < pat.Length && pat[pi] == '*' && pat[pi + 1] == '*')
+            {
+                // Collapse consecutive '*'
+                while (pi < pat.Length && pat[pi] == '*') pi++;
+                // Optional slash after '**' when '**/' matches zero segments (e.g. /a/**/b matching /a/b)
+                if (pi < pat.Length && pat[pi] == '/')
+                {
+                    if (MatchRecursive(pat[(pi + 1)..], str[si..])) return true;
+                }
+                if (pi == pat.Length) return true;
+                for (int k = si; k <= str.Length; k++)
+                {
+                    if (MatchRecursive(pat[pi..], str[k..]))
+                        return true;
+                }
+                return false;
+            }
+            if (pat[pi] == '*')
+            {
+                pi++;
+                for (int k = si; k <= str.Length; k++)
+                {
+                    if (k > si && str[k - 1] == '/') break;
+                    if (MatchRecursive(pat[pi..], str[k..]))
+                        return true;
+                }
+                return false;
+            }
+            if (si >= str.Length) return false;
+            if (pat[pi] == '?')
+            {
+                if (str[si] == '/') return false;
+                pi++;
+                si++;
+                continue;
+            }
+            if (char.ToUpperInvariant(pat[pi]) != char.ToUpperInvariant(str[si]))
+                return false;
+            pi++;
+            si++;
+        }
+        return si == str.Length;
+    }
+
+    /// <summary>Central pre-LLM DLP redaction applied to ALL MCP tool outputs and resources
+    /// BEFORE caching or writing JSON-RPC stdout. Preserves valid JSON structure when the input
+    /// is JSON so <c>structuredContent</c> remains parseable.</summary>
+    public string RedactOutput(string payload)
+    {
+        if (!HasRedaction || string.IsNullOrEmpty(payload))
+            return payload;
+
+        string trimmed = payload.TrimStart();
+        if (trimmed.Length > 0 && trimmed[0] is '{' or '[')
+        {
+            try
+            {
+                var node = JsonNode.Parse(payload);
+                if (node is not null)
+                {
+                    bool changed = ScrubJsonNode(node);
+                    return changed ? node.ToJsonString() : payload;
+                }
+            }
+            catch (Exception ex) when (ex is JsonException or ArgumentException or InvalidOperationException)
+            {
+                // Fall through to text scrubbing
+            }
+        }
+
+        return ScrubText(payload);
+    }
+
+    private bool ScrubJsonNode(JsonNode node)
+    {
+        bool changed = false;
+        switch (node)
+        {
+            case JsonObject obj:
+                // Detect header entry objects like { "name": "Authorization", "value": "Bearer ..." }
+                if (obj.TryGetPropertyValue("name", out var hNameNode) &&
+                    hNameNode is JsonValue hnVal && hnVal.TryGetValue<string>(out var headerName) &&
+                    SecretHeaders.IsSecret(headerName) &&
+                    obj.TryGetPropertyValue("value", out var hValNode) &&
+                    hValNode is JsonValue hv && hv.TryGetValue<string>(out var hvStr) &&
+                    hvStr.Length > 0 && hvStr != "[REDACTED]")
+                {
+                    obj["value"] = "[REDACTED]";
+                    changed = true;
+                }
+
+                foreach (string key in obj.Select(p => p.Key).ToList())
+                {
+                    var child = obj[key];
+                    if (child is null) continue;
+
+                    // Header-map style { "Authorization": "...", "Set-Cookie": ["..."] } or secret JSON key
+                    if (SecretHeaders.IsSecret(key) || CassetteArchive.IsSecretJsonKey(key))
+                    {
+                        if (child is JsonValue v)
+                        {
+                            var kind = v.GetValueKind();
+                            if (kind == JsonValueKind.String)
+                            {
+                                string s = v.GetValue<string>();
+                                if (s.Length > 0 && s != "[REDACTED]" && s != "(redacted)" && !s.StartsWith("{{", StringComparison.Ordinal))
+                                {
+                                    obj[key] = "[REDACTED]";
+                                    changed = true;
+                                }
+                            }
+                            else if (kind == JsonValueKind.Number)
+                            {
+                                obj[key] = "[REDACTED]";
+                                changed = true;
+                            }
+                        }
+                        else if (child is JsonArray secretArr && SecretHeaders.IsSecret(key))
+                        {
+                            for (int i = 0; i < secretArr.Count; i++)
+                            {
+                                if (secretArr[i] is JsonValue sv && sv.GetValueKind() == JsonValueKind.String &&
+                                    sv.GetValue<string>() != "[REDACTED]")
+                                {
+                                    secretArr[i] = "[REDACTED]";
+                                    changed = true;
+                                }
+                            }
+                        }
+                        else
+                        {
+                            changed |= ScrubJsonNode(child);
+                        }
+                        continue;
+                    }
+
+                    if (child is JsonValue strVal && strVal.GetValueKind() == JsonValueKind.String)
+                    {
+                        string raw = strVal.GetValue<string>();
+                        string scrubbed = ScrubStringOrNestedJson(raw);
+                        if (!string.Equals(scrubbed, raw, StringComparison.Ordinal))
+                        {
+                            obj[key] = scrubbed;
+                            changed = true;
+                        }
+                    }
+                    else
+                    {
+                        changed |= ScrubJsonNode(child);
+                    }
+                }
+                break;
+
+            case JsonArray arr:
+                for (int i = 0; i < arr.Count; i++)
+                {
+                    var item = arr[i];
+                    if (item is null) continue;
+                    if (item is JsonValue sv && sv.GetValueKind() == JsonValueKind.String)
+                    {
+                        string raw = sv.GetValue<string>();
+                        string scrubbed = ScrubStringOrNestedJson(raw);
+                        if (!string.Equals(scrubbed, raw, StringComparison.Ordinal))
+                        {
+                            arr[i] = scrubbed;
+                            changed = true;
+                        }
+                    }
+                    else
+                    {
+                        changed |= ScrubJsonNode(item);
+                    }
+                }
+                break;
+        }
+        return changed;
+    }
+
+    /// <summary>MCP tool envelopes frequently carry an HTTP response body as a JSON-encoded string
+    /// (e.g. <c>"body": "{\"email\":\"a@b.com\",\"ssn\":\"123-45-6789\"}"</c>). Parse nested JSON
+    /// strings structurally too so secret fields inside response bodies are scrubbed cleanly without
+    /// breaking JSON syntax.</summary>
+    private string ScrubStringOrNestedJson(string raw)
+    {
+        if (string.IsNullOrEmpty(raw)) return raw;
+        string trimmed = raw.TrimStart();
+        if (trimmed.Length > 0 && trimmed[0] is '{' or '[')
+        {
+            try
+            {
+                var nested = JsonNode.Parse(raw);
+                if (nested is not null)
+                {
+                    bool changed = ScrubJsonNode(nested);
+                    return changed ? nested.ToJsonString() : raw;
+                }
+            }
+            catch (Exception ex) when (ex is JsonException or ArgumentException or InvalidOperationException)
+            {
+                // Not valid JSON; scrub as plain text
+            }
+        }
+        return ScrubText(raw);
+    }
+
+    public string ScrubText(string text)
+    {
+        if (!HasRedaction || string.IsNullOrEmpty(text))
+            return text;
+
+        string s = text;
+        if (_redactPii)
+        {
+            s = JwtRegex().Replace(s, "[REDACTED_JWT]");
+            s = AuthSchemeRegex().Replace(s, "$1 [REDACTED]");
+            if (s.Contains("://", StringComparison.Ordinal))
+                s = UrlTokenRegex().Replace(s, m => MarkdownSecrets.RedactUrl(m.Value));
+            s = HtmlReportBuilder.RedactFreeText(s);
+            s = SsnRegex().Replace(s, "[REDACTED_SSN]");
+            s = CardCandidateRegex().Replace(s, m => PassesLuhn(m.Value) ? "[REDACTED_CC]" : m.Value);
+            s = EmailRegex().Replace(s, "[REDACTED_EMAIL]");
+        }
+
+        foreach (var rx in _customRegexes)
+            s = rx.Replace(s, "[REDACTED_CUSTOM]");
+
+        return s;
+    }
+
+    /// <summary>Standard Luhn mod-10 checksum verification for 13–19 digit payment card numbers.</summary>
+    public static bool PassesLuhn(string candidate)
+    {
+        int digits = 0;
+        int sum = 0;
+        bool alternate = false;
+        for (int i = candidate.Length - 1; i >= 0; i--)
+        {
+            char c = candidate[i];
+            if (c is ' ' or '-') continue;
+            if (c is < '0' or > '9') return false;
+            int d = c - '0';
+            digits++;
+            if (alternate)
+            {
+                d *= 2;
+                if (d > 9) d -= 9;
+            }
+            sum += d;
+            alternate = !alternate;
+        }
+        return digits is >= 13 and <= 19 && (sum % 10) == 0;
+    }
+}
+
+/// <summary>Bounded per-session LRU cache for <c>--summarize-above</c> MCP context distillation
+/// (max 16 entries, max 32 MiB total). Stores ONLY post-DLP-redacted JSON payloads so
+/// <c>query_response</c> can never surface unredacted secrets or PII.</summary>
+public sealed class McpResponseCache
+{
+    public const int MaxEntries = 16;
+    public const long MaxTotalBytes = 32L * 1024 * 1024;
+    private const int DefaultSampleCount = 3;
+    private const int MaxLimit = 100;
+
+    private readonly object _sync = new();
+    private readonly Dictionary<string, LinkedListNode<CacheEntry>> _map = new(StringComparer.Ordinal);
+    private readonly LinkedList<CacheEntry> _lru = new();
+    private long _totalBytes;
+    private int _nextHandle;
+
+    private sealed record CacheEntry(string Handle, string RedactedBodyJson, long ByteCount);
+
+    public int Count { get { lock (_sync) return _map.Count; } }
+    public long TotalBytes { get { lock (_sync) return _totalBytes; } }
+
+    /// <summary>Attempts to distill an MCP HTTP/GraphQL tool envelope whose redacted response body
+    /// is valid, non-truncated JSON exceeding <paramref name="thresholdBytes"/>. Returns the
+    /// distilled envelope JSON if summarized, or <c>null</c> if the payload should be returned as-is.</summary>
+    public string? TrySummarizeEnvelope(string redactedEnvelopeJson, long thresholdBytes)
+    {
+        if (thresholdBytes <= 0 || string.IsNullOrEmpty(redactedEnvelopeJson))
+            return null;
+
+        JsonObject? env;
+        try { env = JsonNode.Parse(redactedEnvelopeJson) as JsonObject; }
+        catch (JsonException) { return null; }
+        if (env is null) return null;
+
+        // Coordinate with --max-body: never attempt to summarize truncated bodies
+        if (env["truncated"] is JsonValue trVal && trVal.TryGetValue<bool>(out bool trunc) && trunc)
+            return null;
+
+        if (env["body"] is not JsonValue bodyVal || !bodyVal.TryGetValue<string>(out string? bodyText) || string.IsNullOrWhiteSpace(bodyText))
+            return null;
+
+        long bodyBytes = Encoding.UTF8.GetByteCount(bodyText);
+        if (bodyBytes <= thresholdBytes)
+            return null;
+
+        // Must be valid JSON (and fit within our 32 MiB cache ceiling)
+        if (bodyBytes > MaxTotalBytes)
+        {
+            env["summarized"] = false;
+            return env.ToJsonString();
+        }
+
+        JsonNode? parsedBody;
+        try { parsedBody = JsonNode.Parse(bodyText); }
+        catch (JsonException)
+        {
+            env["summarized"] = false;
+            return env.ToJsonString();
+        }
+        if (parsedBody is null) return null;
+
+        string handle = Store(bodyText, bodyBytes);
+        var (schema, itemCount, sampleItems) = DistillJson(parsedBody);
+
+        var summary = new JsonObject
+        {
+            ["summarized"] = true,
+            ["handle"] = handle,
+            ["totalBytes"] = bodyBytes,
+            ["inferredSchema"] = schema,
+            ["itemCount"] = itemCount,
+            ["sampleItems"] = sampleItems,
+            ["hint"] = $"Response body exceeded --summarize-above ({thresholdBytes} bytes). Call query_response(handle=\"{handle}\", select=..., offset=0, limit=20) to inspect slices."
+        };
+        if (env["status"] is { } st) summary["status"] = st.DeepClone();
+        if (env["url"] is { } u) summary["url"] = u.DeepClone();
+        if (env["contentType"] is { } ct) summary["contentType"] = ct.DeepClone();
+        if (env["headers"] is { } hdrs) summary["headers"] = hdrs.DeepClone();
+        if (env["elapsedMs"] is { } ms) summary["elapsedMs"] = ms.DeepClone();
+        if (env["passed"] is { } passed) summary["passed"] = passed.DeepClone();
+        if (env["notes"] is { } notes) summary["notes"] = notes.DeepClone();
+        return summary.ToJsonString();
+    }
+
+    public string Store(string redactedJson, long byteCount)
+    {
+        lock (_sync)
+        {
+            string handle = "resp_" + (++_nextHandle).ToString(CultureInfo.InvariantCulture);
+            while ((_lru.Count >= MaxEntries || _totalBytes + byteCount > MaxTotalBytes) && _lru.Last is { } victim)
+            {
+                _map.Remove(victim.Value.Handle);
+                _totalBytes -= victim.Value.ByteCount;
+                _lru.RemoveLast();
+            }
+            var node = _lru.AddFirst(new CacheEntry(handle, redactedJson, byteCount));
+            _map[handle] = node;
+            _totalBytes += byteCount;
+            return handle;
+        }
+    }
+
+    public (bool Found, string JsonResult) Query(string handle, string? select, int offset, int limit)
+    {
+        string? raw;
+        lock (_sync)
+        {
+            if (!_map.TryGetValue(handle, out var node))
+                return (false, $"Response handle '{handle}' was not found or has been evicted from the session LRU cache.");
+            _lru.Remove(node);
+            _lru.AddFirst(node);
+            raw = node.Value.RedactedBodyJson;
+        }
+
+        if (offset < 0) offset = 0;
+        if (limit <= 0) limit = 20;
+        if (limit > MaxLimit) limit = MaxLimit;
+
+        JsonNode? root;
+        try { root = JsonNode.Parse(raw); }
+        catch (JsonException) { return (false, $"Cached payload for '{handle}' is not valid JSON."); }
+        if (root is null) return (false, $"Cached payload for '{handle}' is null.");
+
+        JsonNode? target = ResolveSelect(root, select, out string? selectErr);
+        if (selectErr is not null)
+            return (false, selectErr);
+
+        var outObj = new JsonObject
+        {
+            ["handle"] = handle,
+            ["select"] = string.IsNullOrWhiteSpace(select) ? "$" : select!.Trim()
+        };
+
+        if (target is JsonArray arr)
+        {
+            int total = arr.Count;
+            var slice = new JsonArray();
+            int end = Math.Min(total, offset + limit);
+            for (int i = offset; i < end; i++)
+                slice.Add(arr[i]?.DeepClone());
+            outObj["totalItems"] = total;
+            outObj["offset"] = offset;
+            outObj["limit"] = limit;
+            outObj["returned"] = slice.Count;
+            outObj["hasMore"] = end < total;
+            outObj["items"] = slice;
+        }
+        else if (target is JsonObject obj)
+        {
+            var keys = obj.Select(p => p.Key).ToList();
+            int total = keys.Count;
+            var slice = new JsonObject();
+            int end = Math.Min(total, offset + limit);
+            for (int i = offset; i < end; i++)
+                slice[keys[i]] = obj[keys[i]]?.DeepClone();
+            outObj["totalKeys"] = total;
+            outObj["offset"] = offset;
+            outObj["limit"] = limit;
+            outObj["returned"] = slice.Count;
+            outObj["hasMore"] = end < total;
+            outObj["value"] = slice;
+        }
+        else
+        {
+            outObj["value"] = target?.DeepClone();
+        }
+
+        return (true, outObj.ToJsonString());
+    }
+
+    private static JsonNode? ResolveSelect(JsonNode root, string? select, out string? error)
+    {
+        error = null;
+        if (string.IsNullOrWhiteSpace(select) || select.Trim() == "$")
+            return root;
+
+        string path = select.Trim();
+        if (path.StartsWith("$.", StringComparison.Ordinal)) path = path[2..];
+        else if (path.StartsWith('$')) path = path[1..];
+        if (path.Length == 0) return root;
+
+        JsonNode? cur = root;
+        int i = 0;
+        while (i < path.Length)
+        {
+            if (cur is null)
+            {
+                error = $"Path '{select}' resolved to null before reaching the end.";
+                return null;
+            }
+            if (path[i] == '.')
+            {
+                i++;
+                continue;
+            }
+            if (path[i] == '[')
+            {
+                int close = path.IndexOf(']', i + 1);
+                if (close < 0) { error = $"Unclosed '[' in select path '{select}'."; return null; }
+                string idxStr = path[(i + 1)..close].Trim().Trim('\'', '"');
+                if (cur is JsonArray arr && int.TryParse(idxStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out int idx))
+                {
+                    if (idx < 0 || idx >= arr.Count)
+                    {
+                        error = $"Array index [{idx}] out of range (length {arr.Count}).";
+                        return null;
+                    }
+                    cur = arr[idx];
+                }
+                else if (cur is JsonObject obj)
+                {
+                    if (!obj.TryGetPropertyValue(idxStr, out cur))
+                    {
+                        error = $"Property '{idxStr}' not found.";
+                        return null;
+                    }
+                }
+                else
+                {
+                    error = $"Cannot index into {cur.GetValueKind()} with '[{idxStr}]'.";
+                    return null;
+                }
+                i = close + 1;
+                continue;
+            }
+
+            int next = path.IndexOfAny(['.', '['], i);
+            string prop = next >= 0 ? path[i..next] : path[i..];
+            i = next >= 0 ? next : path.Length;
+            if (cur is JsonObject curObj)
+            {
+                if (!curObj.TryGetPropertyValue(prop, out cur))
+                {
+                    error = $"Property '{prop}' not found.";
+                    return null;
+                }
+            }
+            else
+            {
+                error = $"Cannot access property '{prop}' on {cur.GetValueKind()}.";
+                return null;
+            }
+        }
+        return cur;
+    }
+
+    private static (JsonNode Schema, int ItemCount, JsonArray SampleItems) DistillJson(JsonNode root)
+    {
+        var samples = new JsonArray();
+        if (root is JsonArray arr)
+        {
+            for (int i = 0; i < Math.Min(DefaultSampleCount, arr.Count); i++)
+                samples.Add(arr[i]?.DeepClone());
+            return (InferShape(arr, depth: 0), arr.Count, samples);
+        }
+
+        if (root is JsonObject obj)
+        {
+            // Look for the largest top-level array property (e.g. data / items / results) to summarize
+            JsonArray? primaryArr = null;
+            foreach (var kv in obj)
+            {
+                if (kv.Value is JsonArray a && (primaryArr is null || a.Count > primaryArr.Count))
+                    primaryArr = a;
+            }
+            if (primaryArr is not null)
+            {
+                for (int i = 0; i < Math.Min(DefaultSampleCount, primaryArr.Count); i++)
+                    samples.Add(primaryArr[i]?.DeepClone());
+                return (InferShape(obj, depth: 0), primaryArr.Count, samples);
+            }
+            return (InferShape(obj, depth: 0), obj.Count, samples);
+        }
+
+        return (InferShape(root, depth: 0), 1, samples);
+    }
+
+    private static JsonNode InferShape(JsonNode? node, int depth)
+    {
+        if (node is null) return JsonValue.Create("null")!;
+        if (depth >= 4) return JsonValue.Create(node.GetValueKind().ToString().ToLowerInvariant())!;
+
+        switch (node)
+        {
+            case JsonObject obj:
+                var shape = new JsonObject();
+                int count = 0;
+                foreach (var kv in obj)
+                {
+                    if (++count > 40) { shape["..."] = $"+{obj.Count - 40} more keys"; break; }
+                    shape[kv.Key] = InferShape(kv.Value, depth + 1);
+                }
+                return shape;
+
+            case JsonArray arr:
+                if (arr.Count == 0) return new JsonArray();
+                return new JsonArray(InferShape(arr[0], depth + 1));
+
+            default:
+                return JsonValue.Create(node.GetValueKind() switch
+                {
+                    JsonValueKind.String => "string",
+                    JsonValueKind.Number => "number",
+                    JsonValueKind.True or JsonValueKind.False => "boolean",
+                    JsonValueKind.Null => "null",
+                    _ => "unknown"
+                })!;
+        }
+    }
+}

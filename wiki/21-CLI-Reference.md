@@ -1124,15 +1124,20 @@ certapi export openapi --from-har <file.har> -o <file> [--host <h>] [--no-templa
 certapi export workspace -o <file> [--workspace <file>] [--include-secrets]
 certapi export markdown -o <folder> [--workspace <file>] [--into <name>] [--index] [--include-secrets]
 certapi export code <curl|powershell|python|csharp> <Collection/Request> [-o <file>] [--env <name>] [--workspace <file>]
+certapi export sdk <csharp|typescript|python> (--from-openapi <file> | --from-proto <file> | --from-har <file> | --from-cassette <file>) [--proto-path <dir>] [--host <h>] [-o <file>]
 ```
 
 | Option | Applies to | Default | What it does |
 |---|---|---|---|
-| `-o, --output <path>` | all | required (optional for `code`, defaults to stdout) | The file to write — or, for `markdown`, the folder |
-| `--workspace <file>` | all | live state | Read from a workspace file instead of the live state |
+| `-o, --output <path>` | all | required (optional for `code`, `sdk`, defaults to stdout) | The file to write — or, for `markdown`, the folder |
+| `--workspace <file>` | `openapi`, `workspace`, `markdown`, `code` | live state | Read from a workspace file instead of the live state |
 | `--env <name>` | `code` | none | Resolve `{{variables}}` from this environment when generating the snippet |
-| `--from-har <file>` | `openapi` | none | Build the document from a captured archive instead of saved collections: repeated calls to one endpoint collapse into a single operation, identifier-looking path segments become `{id}`, responses of 400 and above are skipped, and redacted header values are never written |
-| `--host <h>` | `openapi --from-har` | all hosts | Keep only entries for this host, case-insensitive |
+| `--from-har <file>` | `openapi`, `sdk` | none | Build the document or SDK from a captured HAR archive: repeated calls to one endpoint collapse into a single operation, identifier-looking path segments become `{id}`, responses of 400 and above are skipped, and redacted header values are never written |
+| `--from-openapi <file>` | `sdk` | none | OpenAPI 3.x or Swagger 2.0 JSON specification file |
+| `--from-proto <file>` | `sdk` | none | `.proto` source file or directory (in-process zero-`protoc` compiler) |
+| `--from-cassette <file>` | `sdk` | none | `.certsnap` session cassette file (redacted by default) |
+| `--proto-path <dir>` | `sdk --from-proto` | none | Import search directory for `.proto` files (repeatable) |
+| `--host <h>` | `openapi`/`sdk` `--from-har` | all hosts | Keep only entries for this host, case-insensitive |
 | `--no-template-ids` | `openapi --from-har` | off | Keep identifier-looking path segments literal instead of turning them into `{id}` |
 | `--include-secrets` | `workspace`, `markdown` | off | Keep secrets instead of stripping them |
 | `--into <name>` | `markdown` | `certapi` | The subfolder inside the output folder to write into |
@@ -1826,6 +1831,14 @@ Accepts the [certificate](#certificate-options) and [transport](#transport-optio
 | `--cert <thumbprint or subject>` | none | The certificate every tool uses. **Pinned at startup — the agent cannot change it**, which is the security model: the agent chooses requests, you choose the identity |
 | `--allow <host>` | any host, with a warning | An allowed upstream host. **Repeatable, and the allowlist is the boundary**: a URL must match one of these or be a subdomain of it, so an agent cannot be talked into calling somewhere else. Without `--allow` every host is allowed and the startup line says so |
 | `--allow-any` | off | Allow every host on purpose: the start-up warning becomes a plain note. Refused beside `--allow` |
+| `--read-only` | off | Enforce read-only policy across all MCP tools (allows `GET`/`HEAD`/`OPTIONS` and read-only GraphQL `query`; blocks mutating HTTP, GraphQL mutations, `grpc_call`, outbound `ws_exchange`, mutating `cors_check`, and `diff_env` mutations). Also enabled automatically under `--safe-mode` |
+| `--allow-path <glob>` | all paths | Allow only canonical URL paths matching this glob (repeatable, e.g. `/v1/**`). Rejects encoded slashes (`%2f`/`%5c`) and `..` traversals |
+| `--deny-path <glob>` | none | Deny canonical URL paths matching this glob (repeatable; deny wins over allow, e.g. `/admin/**`). Rejects encoded slashes (`%2f`/`%5c`) and `..` traversals |
+| `--redact-pii` | off | Centrally redact `Authorization`, `Cookie`, `Set-Cookie`, signed/unsigned JWTs, SSNs, Luhn-validated payment cards, and emails across all tool outputs and `resources/read` before caching or stdout |
+| `--redact-regex <pattern>` | none | Additional pre-LLM redaction regex compiled with `RegexOptions.NonBacktracking` (repeatable; validated at startup — lookarounds/backreferences exit `2`) |
+| `--summarize-above <size>` | off | Distill valid non-truncated JSON response bodies larger than this size (e.g. `16k`) into a bounded per-session LRU handle (`max 16 entries / 32 MiB`) queryable via `query_response` |
+| `--cassette <file>` | none | Pin a `.certsnap` cassette at launch for `cassette_inspect` and `export_sdk` (agents never pass arbitrary host file paths) |
+| `--openapi <file>` | none | Pin an OpenAPI JSON spec at launch for `export_sdk` (max `16 MiB`; agents never pass arbitrary host file paths) |
 | `--timeout <seconds>` | `100` | Upstream timeout for `send_request`, and the longest `ws_exchange` or `sse_read` listens; a saved request may carry its own |
 | `--max-body <size>` | `1m` | The most of a response body a tool result carries; the rest is not read, and the result says `"truncated": true`. `k`/`m`/`g` suffixes |
 | `--workspace <file>` | live state | Load saved requests, environments and chains from a workspace file, so the agent can run things you prepared |
