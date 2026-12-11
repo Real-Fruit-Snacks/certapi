@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.Http;
@@ -53,15 +54,28 @@ internal sealed class UiCertsResponse
 
 internal sealed class UiHistoryItem
 {
+    public string? TimestampUtc { get; set; }
     public string Method { get; set; } = "GET";
     public string Url { get; set; } = "";
     public int? StatusCode { get; set; }
     public double ElapsedMs { get; set; }
 }
 
+internal sealed class UiHistorySearchResponse
+{
+    public int Total { get; set; }
+    public int Offset { get; set; }
+    public int Limit { get; set; }
+    public List<UiHistoryItem> Items { get; set; } = new();
+}
+
 internal sealed class UiWorkspaceResponse
 {
     public int CollectionCount { get; set; }
+    public int ChainCount { get; set; }
+    public bool SafeMode { get; set; }
+    public List<string> EnvironmentNames { get; set; } = new();
+    public List<string> CollectionNames { get; set; } = new();
     public List<UiHistoryItem> History { get; set; } = new();
 }
 
@@ -105,6 +119,7 @@ internal sealed class UiDoctorRequest
     public bool IncludeJa4 { get; set; }
     public bool Http3 { get; set; }
     public bool Insecure { get; set; }
+    public bool LightTheme { get; set; }
 }
 
 internal sealed class UiDoctorStageItem
@@ -120,6 +135,11 @@ internal sealed class UiDoctorStageItem
 internal sealed class UiDoctorResponse
 {
     public bool Ok { get; set; }
+    public string Url { get; set; } = "";
+    public string SealSvg { get; set; } = "";
+    public string SealSvgDark { get; set; } = "";
+    public string SealSvgLight { get; set; } = "";
+    public string? ReportId { get; set; }
     public List<UiDoctorStageItem> Stages { get; set; } = new();
 }
 
@@ -146,6 +166,7 @@ internal sealed class UiAuditResponse
     public int Score { get; set; } = 100;
     public int? BaselineStatus { get; set; }
     public string? TlsProtocol { get; set; }
+    public string? ReportId { get; set; }
     public List<UiAuditFindingItem> Findings { get; set; } = new();
 }
 
@@ -156,8 +177,22 @@ internal sealed class UiBenchRequest
     public int Count { get; set; } = 50;
     public int Concurrency { get; set; } = 4;
     public int Streams { get; set; } = 1;
+    public int PipelineDepth { get; set; } = 1;
     public bool RawEngine { get; set; }
     public bool Insecure { get; set; }
+}
+
+internal sealed class UiBenchBucketItem
+{
+    public double LowerMs { get; set; }
+    public double UpperMs { get; set; }
+    public long Count { get; set; }
+}
+
+internal sealed class UiBenchCountItem
+{
+    public string Key { get; set; } = "";
+    public int Count { get; set; }
 }
 
 internal sealed class UiBenchResponse
@@ -169,8 +204,15 @@ internal sealed class UiBenchResponse
     public double MinMs { get; set; }
     public double P50Ms { get; set; }
     public double P90Ms { get; set; }
+    public double P95Ms { get; set; }
     public double P99Ms { get; set; }
+    public double P999Ms { get; set; }
     public double MaxMs { get; set; }
+    public int ClosedByServer { get; set; }
+    public string? ReportId { get; set; }
+    public List<UiBenchBucketItem> Buckets { get; set; } = new();
+    public List<UiBenchCountItem> StatusCounts { get; set; } = new();
+    public List<UiBenchCountItem> ErrorCounts { get; set; } = new();
 }
 
 internal sealed class UiPkiInitRequest
@@ -215,11 +257,296 @@ internal sealed class UiOkResponse
     public bool Ok { get; set; } = true;
 }
 
+internal sealed class UiReportHtmlRowInput
+{
+    public string? StatusToken { get; set; }
+    public bool Passed { get; set; }
+    public string? FilterBucket { get; set; }
+    public List<string>? Cells { get; set; }
+    public string? Detail { get; set; }
+}
+
+internal sealed class UiReportHtmlRequest
+{
+    public string? ReportId { get; set; }
+    public string? Kind { get; set; }
+    public string? Title { get; set; }
+    public string? Subtitle { get; set; }
+    public List<string>? Columns { get; set; }
+    public List<UiReportHtmlRowInput>? Rows { get; set; }
+}
+
+internal sealed class UiReportHtmlResponse
+{
+    public string FileName { get; set; } = "certapi-report.html";
+    public string Html { get; set; } = "";
+}
+
+internal sealed class UiChainStepSummary
+{
+    public int Number { get; set; }
+    public string RequestId { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Method { get; set; } = "";
+    public string Url { get; set; } = "";
+    public bool StopOnFailure { get; set; }
+    public bool Missing { get; set; }
+}
+
+internal sealed class UiChainItem
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string? EnvironmentName { get; set; }
+    public List<UiChainStepSummary> Steps { get; set; } = new();
+}
+
+internal sealed class UiChainsListResponse
+{
+    public List<UiChainItem> Chains { get; set; } = new();
+}
+
+internal sealed class UiChainRunRequest
+{
+    public string? Name { get; set; }
+    public string? EnvironmentName { get; set; }
+    public string? CertThumbprint { get; set; }
+    public bool Insecure { get; set; }
+}
+
+internal sealed class UiChainStepAssertion
+{
+    public string Description { get; set; } = "";
+    public bool Passed { get; set; }
+    public string? Actual { get; set; }
+}
+
+internal sealed class UiChainStepCapture
+{
+    public string Variable { get; set; } = "";
+    public bool Ok { get; set; }
+    public string? Error { get; set; }
+}
+
+internal sealed class UiChainStepOutcome
+{
+    public string Label { get; set; } = "";
+    public string Method { get; set; } = "";
+    public string Url { get; set; } = "";
+    public int? StatusCode { get; set; }
+    public long ElapsedMs { get; set; }
+    public bool Passed { get; set; }
+    public string? Error { get; set; }
+    public string? BodyPreview { get; set; }
+    public List<UiChainStepAssertion> Assertions { get; set; } = new();
+    public List<UiChainStepCapture> Captures { get; set; } = new();
+}
+
+internal sealed class UiChainRunResponse
+{
+    public string ChainName { get; set; } = "";
+    public int Passed { get; set; }
+    public int Failed { get; set; }
+    public long ElapsedMs { get; set; }
+    public string? ReportId { get; set; }
+    public List<UiChainStepOutcome> Steps { get; set; } = new();
+    public List<string> Skipped { get; set; } = new();
+}
+
+internal sealed class UiInspectRequest
+{
+    public string? Text { get; set; }
+    public string? Type { get; set; }
+}
+
+internal sealed class UiInspectFieldItem
+{
+    public string Name { get; set; } = "";
+    public string Value { get; set; } = "";
+}
+
+internal sealed class UiAsn1NodeItem
+{
+    public int Depth { get; set; }
+    public string Tag { get; set; } = "";
+    public int Length { get; set; }
+    public string? Value { get; set; }
+}
+
+internal sealed class UiInspectResponse
+{
+    public string Kind { get; set; } = "";
+    public string Summary { get; set; } = "";
+    public bool SignatureVerified { get; set; }
+    public List<UiInspectFieldItem> Fields { get; set; } = new();
+    public List<string> Warnings { get; set; } = new();
+    public List<UiAsn1NodeItem>? Asn1Tree { get; set; }
+    public string? RawJson { get; set; }
+}
+
+internal sealed class UiCertHealthRequest
+{
+    public List<string>? Urls { get; set; }
+    public bool? IncludeStore { get; set; }
+    public string? CertThumbprint { get; set; }
+    public bool CheckRevocation { get; set; }
+    public int? WarnDays { get; set; }
+    public int? FailDays { get; set; }
+    public int? Concurrency { get; set; }
+    public bool Insecure { get; set; }
+}
+
+internal sealed class UiCertHealthItem
+{
+    public string Source { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Status { get; set; } = "";
+    public string? Subject { get; set; }
+    public string? Issuer { get; set; }
+    public string? Thumbprint { get; set; }
+    public string? NotAfterUtc { get; set; }
+    public double? DaysRemaining { get; set; }
+    public bool Trusted { get; set; }
+    public bool Revoked { get; set; }
+    public string? Protocol { get; set; }
+    public string Detail { get; set; } = "";
+}
+
+internal sealed class UiCertHealthResponse
+{
+    public string CheckedUtc { get; set; } = "";
+    public int WarnDays { get; set; }
+    public int FailDays { get; set; }
+    public int OkCount { get; set; }
+    public int WarnCount { get; set; }
+    public int FailCount { get; set; }
+    public bool AllHealthy { get; set; }
+    public string? ReportId { get; set; }
+    public List<UiCertHealthItem> Items { get; set; } = new();
+}
+
+internal sealed class UiGraphQlIntrospectRequest
+{
+    public string? Url { get; set; }
+    public string? CertThumbprint { get; set; }
+    public List<UiHeaderItem>? Headers { get; set; }
+    public bool Insecure { get; set; }
+    public bool NoProxy { get; set; }
+}
+
+internal sealed class UiGraphQlIntrospectResponse
+{
+    public int? StatusCode { get; set; }
+    public long ElapsedMs { get; set; }
+    public string? Summary { get; set; }
+    public string? Sdl { get; set; }
+    public string? RawJson { get; set; }
+    public bool HasGraphQlErrors { get; set; }
+    public string? Error { get; set; }
+}
+
+internal sealed class UiGraphQlQueryRequest
+{
+    public string? Url { get; set; }
+    public string? Query { get; set; }
+    public string? VariablesJson { get; set; }
+    public string? OperationName { get; set; }
+    public string? CertThumbprint { get; set; }
+    public List<UiHeaderItem>? Headers { get; set; }
+    public bool Insecure { get; set; }
+    public bool NoProxy { get; set; }
+}
+
+internal sealed class UiGraphQlQueryResponse
+{
+    public int? StatusCode { get; set; }
+    public string? ReasonPhrase { get; set; }
+    public string? TlsProtocol { get; set; }
+    public long ElapsedMs { get; set; }
+    public string? ContentType { get; set; }
+    public long BodyBytes { get; set; }
+    public bool BodyTruncated { get; set; }
+    public string? Body { get; set; }
+    public bool HasGraphQlErrors { get; set; }
+    public List<UiHeaderItem> Headers { get; set; } = new();
+    public string? Error { get; set; }
+}
+
+internal sealed class UiDiffEnvRequest
+{
+    public string? LeftName { get; set; }
+    public string? LeftBaseUrl { get; set; }
+    public string? LeftEnv { get; set; }
+    public string? RightName { get; set; }
+    public string? RightBaseUrl { get; set; }
+    public string? RightEnv { get; set; }
+    public string? Collection { get; set; }
+    public List<string>? Paths { get; set; }
+    public bool IncludeMutations { get; set; }
+    public string? Origin { get; set; }
+    public int? Samples { get; set; }
+    public int? Concurrency { get; set; }
+    public List<string>? IgnorePaths { get; set; }
+    public List<string>? IgnoreHeaders { get; set; }
+    public string? CertThumbprint { get; set; }
+    public bool Insecure { get; set; }
+}
+
+internal sealed class UiDiffFindingItem
+{
+    public string Severity { get; set; } = "";
+    public string Category { get; set; } = "";
+    public string Message { get; set; } = "";
+    public string? Path { get; set; }
+    public string? LeftValue { get; set; }
+    public string? RightValue { get; set; }
+}
+
+internal sealed class UiDiffOperationItem
+{
+    public string Name { get; set; } = "";
+    public string Method { get; set; } = "";
+    public string LeftUrl { get; set; } = "";
+    public string RightUrl { get; set; } = "";
+    public bool Skipped { get; set; }
+    public string? SkipReason { get; set; }
+    public string HighestSeverity { get; set; } = "none";
+    public int? LeftStatus { get; set; }
+    public int? RightStatus { get; set; }
+    public string? LeftTlsProtocol { get; set; }
+    public string? RightTlsProtocol { get; set; }
+    public string? LeftError { get; set; }
+    public string? RightError { get; set; }
+    public double LeftP50Ms { get; set; }
+    public double LeftP99Ms { get; set; }
+    public double RightP50Ms { get; set; }
+    public double RightP99Ms { get; set; }
+    public int Samples { get; set; }
+    public List<UiDiffFindingItem> Findings { get; set; } = new();
+}
+
+internal sealed class UiDiffEnvResponse
+{
+    public string LeftName { get; set; } = "";
+    public string RightName { get; set; } = "";
+    public int TotalOperations { get; set; }
+    public int ComparedCount { get; set; }
+    public int SkippedCount { get; set; }
+    public int ParityCount { get; set; }
+    public int BreakingCount { get; set; }
+    public int WarningCount { get; set; }
+    public int InfoCount { get; set; }
+    public double ElapsedMs { get; set; }
+    public string? ReportId { get; set; }
+    public List<UiDiffOperationItem> Operations { get; set; } = new();
+}
+
 [JsonSerializable(typeof(UiAuthRequest))]
 [JsonSerializable(typeof(UiAuthResponse))]
 [JsonSerializable(typeof(UiErrorResponse))]
 [JsonSerializable(typeof(UiCertsResponse))]
 [JsonSerializable(typeof(UiWorkspaceResponse))]
+[JsonSerializable(typeof(UiHistorySearchResponse))]
 [JsonSerializable(typeof(UiSendRequest))]
 [JsonSerializable(typeof(UiSendResponse))]
 [JsonSerializable(typeof(UiDoctorRequest))]
@@ -233,6 +560,21 @@ internal sealed class UiOkResponse
 [JsonSerializable(typeof(UiPkiRevokeRequest))]
 [JsonSerializable(typeof(UiPkiListResponse))]
 [JsonSerializable(typeof(UiOkResponse))]
+[JsonSerializable(typeof(UiReportHtmlRequest))]
+[JsonSerializable(typeof(UiReportHtmlResponse))]
+[JsonSerializable(typeof(UiChainsListResponse))]
+[JsonSerializable(typeof(UiChainRunRequest))]
+[JsonSerializable(typeof(UiChainRunResponse))]
+[JsonSerializable(typeof(UiInspectRequest))]
+[JsonSerializable(typeof(UiInspectResponse))]
+[JsonSerializable(typeof(UiCertHealthRequest))]
+[JsonSerializable(typeof(UiCertHealthResponse))]
+[JsonSerializable(typeof(UiGraphQlIntrospectRequest))]
+[JsonSerializable(typeof(UiGraphQlIntrospectResponse))]
+[JsonSerializable(typeof(UiGraphQlQueryRequest))]
+[JsonSerializable(typeof(UiGraphQlQueryResponse))]
+[JsonSerializable(typeof(UiDiffEnvRequest))]
+[JsonSerializable(typeof(UiDiffEnvResponse))]
 [JsonSourceGenerationOptions(
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     PropertyNameCaseInsensitive = true,
@@ -289,8 +631,16 @@ public sealed class LocalUiServer : IAsyncDisposable
     private readonly CancellationTokenSource _cts = new();
     private readonly SemaphoreSlim _concurrency = new(MaxConcurrentConnections, MaxConcurrentConnections);
     private readonly SemaphoreSlim _benchGate = new(1, 1);
+    private readonly SemaphoreSlim _chainGate = new(1, 1);
+    private readonly SemaphoreSlim _radarGate = new(1, 1);
+    private readonly SemaphoreSlim _driftGate = new(1, 1);
     private readonly ConcurrentDictionary<Task, byte> _activeConnections = new();
     private readonly object _workspaceLock = new();
+    private readonly object _reportCacheLock = new();
+    private readonly LinkedList<(string Id, string Kind, string FileName, Func<string> RenderHtml)> _reportRing = new();
+    private readonly Dictionary<string, LinkedListNode<(string Id, string Kind, string FileName, Func<string> RenderHtml)>> _reportById = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _latestReportByKind = new(StringComparer.OrdinalIgnoreCase);
+    private const int MaxCachedReports = 16;
     private readonly WorkspaceWal _wal;
     private readonly Task _acceptLoop;
     private int _bootstrapConsumed;
@@ -558,6 +908,9 @@ public sealed class LocalUiServer : IAsyncDisposable
                 case "/api/workspace" when req.Method.Equals("GET", StringComparison.OrdinalIgnoreCase):
                     await HandleGetWorkspaceAsync(stream, ct).ConfigureAwait(false);
                     return;
+                case "/api/workspace/history" when req.Method.Equals("GET", StringComparison.OrdinalIgnoreCase):
+                    await HandleSearchHistoryAsync(stream, req, ct).ConfigureAwait(false);
+                    return;
                 case "/api/workspace/history" when req.Method.Equals("DELETE", StringComparison.OrdinalIgnoreCase):
                     await HandleClearHistoryAsync(stream, ct).ConfigureAwait(false);
                     return;
@@ -567,11 +920,35 @@ public sealed class LocalUiServer : IAsyncDisposable
                 case "/api/doctor" when req.Method.Equals("POST", StringComparison.OrdinalIgnoreCase):
                     await HandleDoctorAsync(stream, req, ct).ConfigureAwait(false);
                     return;
+                case "/api/report/html" when req.Method.Equals("POST", StringComparison.OrdinalIgnoreCase):
+                    await HandleReportHtmlAsync(stream, req, ct).ConfigureAwait(false);
+                    return;
                 case "/api/audit" when req.Method.Equals("POST", StringComparison.OrdinalIgnoreCase):
                     await HandleAuditAsync(stream, req, ct).ConfigureAwait(false);
                     return;
                 case "/api/bench" when req.Method.Equals("POST", StringComparison.OrdinalIgnoreCase):
                     await HandleBenchAsync(stream, req, ct).ConfigureAwait(false);
+                    return;
+                case "/api/chains" when req.Method.Equals("GET", StringComparison.OrdinalIgnoreCase):
+                    await HandleListChainsAsync(stream, ct).ConfigureAwait(false);
+                    return;
+                case "/api/chains/run" when req.Method.Equals("POST", StringComparison.OrdinalIgnoreCase):
+                    await HandleRunChainAsync(stream, req, ct).ConfigureAwait(false);
+                    return;
+                case "/api/inspect" when req.Method.Equals("POST", StringComparison.OrdinalIgnoreCase):
+                    await HandleInspectAsync(stream, req, ct).ConfigureAwait(false);
+                    return;
+                case "/api/certs/health" when req.Method.Equals("POST", StringComparison.OrdinalIgnoreCase):
+                    await HandleCertHealthAsync(stream, req, ct).ConfigureAwait(false);
+                    return;
+                case "/api/graphql/introspect" when req.Method.Equals("POST", StringComparison.OrdinalIgnoreCase):
+                    await HandleGraphQlIntrospectAsync(stream, req, ct).ConfigureAwait(false);
+                    return;
+                case "/api/graphql/query" when req.Method.Equals("POST", StringComparison.OrdinalIgnoreCase):
+                    await HandleGraphQlQueryAsync(stream, req, ct).ConfigureAwait(false);
+                    return;
+                case "/api/diff-env" when req.Method.Equals("POST", StringComparison.OrdinalIgnoreCase):
+                    await HandleDiffEnvAsync(stream, req, ct).ConfigureAwait(false);
                     return;
                 case "/api/pki/list" when req.Method.Equals("GET", StringComparison.OrdinalIgnoreCase):
                     await HandlePkiListAsync(stream, req, ct).ConfigureAwait(false);
@@ -677,6 +1054,7 @@ public sealed class LocalUiServer : IAsyncDisposable
             {
                 combined.Add((w.TimestampUtc, seq++, new UiHistoryItem
                 {
+                    TimestampUtc = w.TimestampUtc.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture),
                     Method = w.Method ?? "",
                     Url = MarkdownSecrets.RedactUrl(w.Url ?? ""),
                     StatusCode = w.StatusCode,
@@ -685,8 +1063,10 @@ public sealed class LocalUiServer : IAsyncDisposable
             }
             foreach (var h in state.History.Take(50))
             {
-                combined.Add((ToUtc(h.Timestamp), seq++, new UiHistoryItem
+                DateTime utc = ToUtc(h.Timestamp);
+                combined.Add((utc, seq++, new UiHistoryItem
                 {
+                    TimestampUtc = utc.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture),
                     Method = h.Method ?? "",
                     Url = MarkdownSecrets.RedactUrl(h.EffectiveUrl),
                     StatusCode = h.StatusCode,
@@ -712,10 +1092,131 @@ public sealed class LocalUiServer : IAsyncDisposable
             resp = new UiWorkspaceResponse
             {
                 CollectionCount = state.Collections.Count,
+                ChainCount = state.Chains.Count,
+                SafeMode = _options.SafeMode,
+                EnvironmentNames = state.Environments.Select(e => e.Name).Where(n => !string.IsNullOrWhiteSpace(n)).ToList(),
+                CollectionNames = state.Collections.Select(c => c.Name).Where(n => !string.IsNullOrWhiteSpace(n)).ToList(),
                 History = merged
             };
         }
         byte[] payload = JsonSerializer.SerializeToUtf8Bytes(resp, UiJsonContext.Default.UiWorkspaceResponse);
+        await WriteJsonAsync(stream, 200, payload, null, ct).ConfigureAwait(false);
+    }
+
+    private async Task HandleSearchHistoryAsync(Stream stream, ParsedHttpRequest req, CancellationToken ct)
+    {
+        req.Query.TryGetValue("q", out var qRaw);
+        string q = (qRaw ?? "").Trim();
+        int offset = 0;
+        int limit = 50;
+        if (req.Query.TryGetValue("offset", out var offRaw) && !string.IsNullOrWhiteSpace(offRaw))
+        {
+            if (!int.TryParse(offRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out offset) || offset < 0)
+                throw new ArgumentException("Query parameter 'offset' must be a non-negative integer.");
+        }
+        if (req.Query.TryGetValue("limit", out var limRaw) && !string.IsNullOrWhiteSpace(limRaw))
+        {
+            if (!int.TryParse(limRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out limit) || limit < 1)
+                throw new ArgumentException("Query parameter 'limit' must be a positive integer.");
+        }
+        limit = Math.Clamp(limit, 1, 200);
+
+        UiHistorySearchResponse resp;
+        lock (_workspaceLock)
+        {
+            AppState state = WorkspaceStore.Exists(_options.WorkspacePath)
+                ? WorkspaceStore.PeekFrom(_options.WorkspacePath)
+                : new AppState();
+
+            if (state.History.Count == 0)
+            {
+                var (items, total) = _wal.SearchIndex(q, offset, limit);
+                resp = new UiHistorySearchResponse
+                {
+                    Total = total,
+                    Offset = offset,
+                    Limit = limit,
+                    Items = items.Select(w => new UiHistoryItem
+                    {
+                        TimestampUtc = w.TimestampUtc.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture),
+                        Method = w.Method ?? "",
+                        Url = MarkdownSecrets.RedactUrl(w.Url ?? ""),
+                        StatusCode = w.StatusCode,
+                        ElapsedMs = w.ElapsedMs
+                    }).ToList()
+                };
+            }
+            else
+            {
+                bool all = q.Length == 0;
+                static bool Matches(string query, bool matchAll, string method, string url, int? status) =>
+                    matchAll ||
+                    url.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                    method.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                    (status?.ToString(CultureInfo.InvariantCulture).Contains(query, StringComparison.Ordinal) ?? false);
+
+                var walIndex = _wal.ReadIndex();
+                var combined = new List<(DateTime Utc, int Order, UiHistoryItem Item)>(walIndex.Count + state.History.Count);
+                int seq = 0;
+                for (int i = walIndex.Count - 1; i >= 0; i--)
+                {
+                    var w = walIndex[i];
+                    string rUrl = MarkdownSecrets.RedactUrl(w.Url ?? "");
+                    if (!Matches(q, all, w.Method ?? "", rUrl, w.StatusCode)) continue;
+                    combined.Add((w.TimestampUtc, seq++, new UiHistoryItem
+                    {
+                        TimestampUtc = w.TimestampUtc.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture),
+                        Method = w.Method ?? "",
+                        Url = rUrl,
+                        StatusCode = w.StatusCode,
+                        ElapsedMs = w.ElapsedMs
+                    }));
+                }
+                foreach (var h in state.History)
+                {
+                    string rUrl = MarkdownSecrets.RedactUrl(h.EffectiveUrl);
+                    string method = h.Method ?? "";
+                    if (!Matches(q, all, method, rUrl, h.StatusCode)) continue;
+                    DateTime utc = ToUtc(h.Timestamp);
+                    combined.Add((utc, seq++, new UiHistoryItem
+                    {
+                        TimestampUtc = utc.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture),
+                        Method = method,
+                        Url = rUrl,
+                        StatusCode = h.StatusCode,
+                        ElapsedMs = h.Response?.ElapsedMs ?? 0
+                    }));
+                }
+
+                combined.Sort((a, b) =>
+                {
+                    int cmp = b.Utc.CompareTo(a.Utc);
+                    return cmp != 0 ? cmp : a.Order.CompareTo(b.Order);
+                });
+
+                var seen = new HashSet<(long Ticks, string Method, string Url, int? Status)>();
+                var page = new List<UiHistoryItem>(limit);
+                int totalMatched = 0;
+                foreach (var entry in combined)
+                {
+                    if (!seen.Add((entry.Utc.Ticks, entry.Item.Method, entry.Item.Url, entry.Item.StatusCode)))
+                        continue;
+                    if (totalMatched >= offset && page.Count < limit)
+                        page.Add(entry.Item);
+                    totalMatched++;
+                }
+
+                resp = new UiHistorySearchResponse
+                {
+                    Total = totalMatched,
+                    Offset = offset,
+                    Limit = limit,
+                    Items = page
+                };
+            }
+        }
+
+        byte[] payload = JsonSerializer.SerializeToUtf8Bytes(resp, UiJsonContext.Default.UiHistorySearchResponse);
         await WriteJsonAsync(stream, 200, payload, null, ct).ConfigureAwait(false);
     }
 
@@ -768,21 +1269,7 @@ public sealed class LocalUiServer : IAsyncDisposable
             return;
         }
 
-        var headers = new List<KeyValuePair<string, string>>();
-        string? explicitContentType = null;
-        if (input.Headers is not null)
-        {
-            foreach (var h in input.Headers)
-            {
-                if (string.IsNullOrWhiteSpace(h.Name)) continue;
-                string name = h.Name.Trim();
-                string value = h.Value ?? "";
-                if (name.Equals("Content-Type", StringComparison.OrdinalIgnoreCase))
-                    explicitContentType = value;
-                else
-                    headers.Add(new KeyValuePair<string, string>(name, value));
-            }
-        }
+        var headers = ParseValidatedUiHeaders(input.Headers, out string? explicitContentType);
 
         using X509Certificate2? cert = !string.IsNullOrWhiteSpace(input.CertThumbprint)
             ? _findCert(input.CertThumbprint.Trim())
@@ -871,9 +1358,18 @@ public sealed class LocalUiServer : IAsyncDisposable
             foreach (var c in storeCerts) c.Dispose();
         }
 
+        string sealDark = DoctorSealSvg.Render(report, lightTheme: false, size: 320);
+        string sealLight = DoctorSealSvg.Render(report, lightTheme: true, size: 320);
+        string reportId = CacheReport("doctor", "certapi-doctor-report.html", () => HtmlReportBuilder.RenderDoctor(report));
+
         var resp = new UiDoctorResponse
         {
             Ok = report.Ok,
+            Url = MarkdownSecrets.RedactUrl(report.Url),
+            SealSvg = input.LightTheme ? sealLight : sealDark,
+            SealSvgDark = sealDark,
+            SealSvgLight = sealLight,
+            ReportId = reportId,
             Stages = report.Stages.Select(s => new UiDoctorStageItem
             {
                 Name = s.Name,
@@ -885,6 +1381,63 @@ public sealed class LocalUiServer : IAsyncDisposable
             }).ToList()
         };
         byte[] payload = JsonSerializer.SerializeToUtf8Bytes(resp, UiJsonContext.Default.UiDoctorResponse);
+        await WriteJsonAsync(stream, 200, payload, null, ct).ConfigureAwait(false);
+    }
+
+    private async Task HandleReportHtmlAsync(Stream stream, ParsedHttpRequest req, CancellationToken ct)
+    {
+        var input = DeserializeBody(req.Body, UiJsonContext.Default.UiReportHtmlRequest)
+            ?? throw new ArgumentException("HTML report payload is required.");
+
+        string fileName;
+        string html;
+
+        if (!string.IsNullOrWhiteSpace(input.ReportId))
+        {
+            if (!TryGetCachedReport(input.ReportId.Trim(), out fileName, out var render))
+                throw new KeyNotFoundException($"Report '{input.ReportId}' was not found or has expired from the session cache.");
+            html = render();
+        }
+        else if (string.Equals(input.Kind?.Trim(), "custom", StringComparison.OrdinalIgnoreCase))
+        {
+            string title = string.IsNullOrWhiteSpace(input.Title) ? "Certapi Diagnostic Report" : input.Title.Trim();
+            string subtitle = (input.Subtitle ?? "").Trim();
+            var rawCols = input.Columns is { Count: > 0 } ? input.Columns.Take(12).ToList() : new List<string> { "Status", "Item", "Detail" };
+            var rawRows = input.Rows ?? new List<UiReportHtmlRowInput>();
+            if (rawRows.Count > 200)
+                throw new ArgumentException("Custom HTML reports accept at most 200 rows.");
+            var rows = rawRows.Select(r => new HtmlReportRow(
+                StatusToken: string.IsNullOrWhiteSpace(r.StatusToken) ? (r.Passed ? "[ok]" : "[x]") : r.StatusToken.Trim(),
+                Passed: r.Passed,
+                FilterBucket: string.IsNullOrWhiteSpace(r.FilterBucket) ? (r.Passed ? "pass" : "fail") : r.FilterBucket.Trim(),
+                Cells: (r.Cells ?? new List<string>()).Take(12).ToList(),
+                Detail: r.Detail)).ToList();
+            int passCount = rows.Count(r => r.Passed);
+            int failCount = rows.Count - passCount;
+            var cards = new List<(string Label, string Value, string Tone)>
+            {
+                ("Rows", rows.Count.ToString(CultureInfo.InvariantCulture), ""),
+                ("Passed", passCount.ToString(CultureInfo.InvariantCulture), "is-ok"),
+                ("Failed", failCount.ToString(CultureInfo.InvariantCulture), failCount > 0 ? "is-fail" : "is-ok")
+            };
+            fileName = "certapi-custom-report.html";
+            html = HtmlReportBuilder.RenderCustom(title, subtitle, cards, rawCols, rows);
+        }
+        else if (!string.IsNullOrWhiteSpace(input.Kind))
+        {
+            if (!TryGetLatestCachedReport(input.Kind.Trim(), out fileName, out var render))
+                throw new KeyNotFoundException($"No '{input.Kind}' report has been generated in this session yet.");
+            html = render();
+        }
+        else
+        {
+            throw new ArgumentException("Provide either 'reportId' or 'kind' (doctor, audit, bench, certs-health, diff-env, chain, custom).");
+        }
+
+        // Always return JSON so untrusted HTML is never served same-origin under the /api HttpOnly session cookie.
+        byte[] payload = JsonSerializer.SerializeToUtf8Bytes(
+            new UiReportHtmlResponse { FileName = fileName, Html = html },
+            UiJsonContext.Default.UiReportHtmlResponse);
         await WriteJsonAsync(stream, 200, payload, null, ct).ConfigureAwait(false);
     }
 
@@ -944,12 +1497,15 @@ public sealed class LocalUiServer : IAsyncDisposable
             _ => "F"
         };
 
+        string reportId = CacheReport("audit", "certapi-audit-report.html", () => HtmlReportBuilder.RenderAudit(report));
+
         var resp = new UiAuditResponse
         {
             Grade = grade,
             Score = score,
             BaselineStatus = report.BaselineStatus,
             TlsProtocol = report.TlsProtocol,
+            ReportId = reportId,
             Findings = report.Findings.Select(f => new UiAuditFindingItem
             {
                 RuleId = f.RuleId,
@@ -989,19 +1545,33 @@ public sealed class LocalUiServer : IAsyncDisposable
             int count = Math.Clamp(input.Count <= 0 ? 50 : input.Count, 1, 5000);
             int concurrency = Math.Clamp(input.Concurrency <= 0 ? 4 : input.Concurrency, 1, 64);
             int streams = Math.Clamp(input.Streams <= 0 ? 1 : input.Streams, 1, 32);
-            bool useRaw = input.RawEngine || streams > 1;
+            int pipelineDepth = Math.Clamp(input.PipelineDepth <= 0 ? 1 : input.PipelineDepth, 1, 64);
+            if (pipelineDepth > 1 && streams > 1)
+                throw new ArgumentException("Cannot combine pipelineDepth > 1 with HTTP/2 streams > 1.");
+
+            bool useRaw = input.RawEngine || streams > 1 || pipelineDepth > 1;
+            HttpVersionMode version = streams > 1
+                ? HttpVersionMode.Http2
+                : pipelineDepth > 1 ? HttpVersionMode.Http11 : HttpVersionMode.Auto;
 
             var transport = new TransportOptions
             {
                 IgnoreServerCertificateErrors = input.Insecure,
                 Retries = 0,
-                Version = streams > 1 ? HttpVersionMode.Http2 : HttpVersionMode.Auto
+                Version = version
             };
-            var opts = new BenchOptions(count, concurrency, UseRawEngine: useRaw, StreamsPerConnection: streams);
+            var opts = new BenchOptions(count, concurrency, UseRawEngine: useRaw, StreamsPerConnection: streams, PipelineDepth: pipelineDepth);
             using var benchCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             benchCts.CancelAfter(TimeSpan.FromSeconds(60));
             var result = await Bench.RunAsync(new ApiRequest { Method = HttpMethod.Get, Url = url },
                 cert, transport, opts, progress: null, benchCts.Token).ConfigureAwait(false);
+
+            double p95 = result.Histogram is { TotalCount: > 0 } h1 ? h1.PercentileMs(95) : result.P90Ms;
+            double p999 = result.Histogram is { TotalCount: > 0 } h2 ? h2.PercentileMs(99.9) : result.P99Ms;
+            var buckets = result.Histogram is { TotalCount: > 0 } h3
+                ? h3.ToLinearBuckets(12).Select(b => new UiBenchBucketItem { LowerMs = b.LowerMs, UpperMs = b.UpperMs, Count = b.Count }).ToList()
+                : new List<UiBenchBucketItem>();
+            string reportId = CacheReport("bench", "certapi-bench-report.html", () => HtmlReportBuilder.RenderBench(result, "GET", url));
 
             var resp = new UiBenchResponse
             {
@@ -1012,8 +1582,17 @@ public sealed class LocalUiServer : IAsyncDisposable
                 MinMs = result.MinMs,
                 P50Ms = result.P50Ms,
                 P90Ms = result.P90Ms,
+                P95Ms = p95,
                 P99Ms = result.P99Ms,
-                MaxMs = result.MaxMs
+                P999Ms = p999,
+                MaxMs = result.MaxMs,
+                ClosedByServer = result.ClosedByServer,
+                ReportId = reportId,
+                Buckets = buckets,
+                StatusCounts = result.StatusCounts.OrderBy(kv => kv.Key)
+                    .Select(kv => new UiBenchCountItem { Key = kv.Key.ToString(CultureInfo.InvariantCulture), Count = kv.Value }).ToList(),
+                ErrorCounts = result.ErrorCounts.OrderByDescending(kv => kv.Value)
+                    .Select(kv => new UiBenchCountItem { Key = kv.Key, Count = kv.Value }).ToList()
             };
             byte[] payload = JsonSerializer.SerializeToUtf8Bytes(resp, UiJsonContext.Default.UiBenchResponse);
             await WriteJsonAsync(stream, 200, payload, null, ct).ConfigureAwait(false);
@@ -1022,6 +1601,837 @@ public sealed class LocalUiServer : IAsyncDisposable
         {
             try { _benchGate.Release(); } catch (ObjectDisposedException) { }
         }
+    }
+
+    private async Task HandleListChainsAsync(Stream stream, CancellationToken ct)
+    {
+        var resp = new UiChainsListResponse();
+        lock (_workspaceLock)
+        {
+            if (WorkspaceStore.Exists(_options.WorkspacePath))
+            {
+                var state = WorkspaceStore.PeekFrom(_options.WorkspacePath);
+                foreach (var chain in state.Chains)
+                {
+                    var item = new UiChainItem
+                    {
+                        Id = chain.Id,
+                        Name = chain.Name,
+                        EnvironmentName = chain.EnvironmentName
+                    };
+                    for (int i = 0; i < chain.Steps.Count; i++)
+                    {
+                        var step = chain.Steps[i];
+                        var node = FindCollectionRequestById(state.Collections, step.RequestId);
+                        string rawUrl = node?.Request is { } r ? RequestUrl.Effective(r.BaseUrl, r.Path, r.EnabledParams()) : "";
+                        item.Steps.Add(new UiChainStepSummary
+                        {
+                            Number = i + 1,
+                            RequestId = step.RequestId,
+                            Name = node?.Name ?? "(missing request)",
+                            Method = node?.Request?.Method ?? "",
+                            Url = MarkdownSecrets.RedactUrl(rawUrl),
+                            StopOnFailure = step.StopOnFailure,
+                            Missing = node is null
+                        });
+                    }
+                    resp.Chains.Add(item);
+                }
+            }
+        }
+        byte[] payload = JsonSerializer.SerializeToUtf8Bytes(resp, UiJsonContext.Default.UiChainsListResponse);
+        await WriteJsonAsync(stream, 200, payload, null, ct).ConfigureAwait(false);
+    }
+
+    private async Task HandleRunChainAsync(Stream stream, ParsedHttpRequest req, CancellationToken ct)
+    {
+        var input = DeserializeBody(req.Body, UiJsonContext.Default.UiChainRunRequest)
+            ?? throw new ArgumentException("Chain run payload is required.");
+        string name = (input.Name ?? "").Trim();
+        if (string.IsNullOrEmpty(name))
+            throw new ArgumentException("Chain name (name) is required.");
+
+        if (!_chainGate.Wait(0))
+        {
+            await WriteJsonErrorAsync(stream, 429, "A chain run is already in progress. Wait for it to finish.", ct).ConfigureAwait(false);
+            return;
+        }
+
+        try
+        {
+            AppState state;
+            lock (_workspaceLock)
+            {
+                if (!WorkspaceStore.Exists(_options.WorkspacePath))
+                    throw new KeyNotFoundException("Workspace does not exist yet.");
+                state = WorkspaceStore.LoadFrom(_options.WorkspacePath);
+            }
+
+            var chain = state.Chains.FirstOrDefault(c =>
+                c.Name.Equals(name, StringComparison.OrdinalIgnoreCase) ||
+                c.Id.Equals(name, StringComparison.OrdinalIgnoreCase))
+                ?? throw new KeyNotFoundException($"No chain named '{name}' found in workspace.");
+
+            IReadOnlyList<ResolvedChainStep> steps;
+            try { steps = ChainRunner.Resolve(state, chain); }
+            catch (ChainRunException ex) { throw new ArgumentException(ex.Message); }
+
+            if (steps.Count > 50)
+                throw new ArgumentException("Studio chain runner supports at most 50 steps per chain.");
+
+            if (_options.SafeMode)
+            {
+                foreach (var st in steps)
+                {
+                    string m = st.Node.Request?.Method ?? "GET";
+                    if (SafeModePolicy.DescribeHttpBlock(m) is { } block)
+                    {
+                        await WriteJsonErrorAsync(stream, 403, $"{st.Label}: {block}", ct).ConfigureAwait(false);
+                        return;
+                    }
+                }
+            }
+
+            string? targetEnv = !string.IsNullOrWhiteSpace(input.EnvironmentName)
+                ? input.EnvironmentName.Trim()
+                : ChainRunner.PrepareCaptureEnvironment(state, chain);
+
+            using X509Certificate2? defaultCert = !string.IsNullOrWhiteSpace(input.CertThumbprint)
+                ? _findCert(input.CertThumbprint.Trim())
+                  ?? throw new KeyNotFoundException($"Certificate '{input.CertThumbprint}' not found.")
+                : null;
+
+            var ctx = new RequestRunContext
+            {
+                State = state,
+                Client = _client,
+                Predicates = new TrustPredicates(state),
+                FindCertificate = _findCert,
+                DefaultCertificate = defaultCert,
+                TransportOverride = input.Insecure ? (t => t with { IgnoreServerCertificateErrors = true }) : null
+            };
+            var vars = new RunVariables(() => BuildEnvironmentVariables(state, targetEnv, stripSecrets: false));
+
+            using var chainCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            chainCts.CancelAfter(TimeSpan.FromSeconds(60));
+            var sw = Stopwatch.StartNew();
+            var result = await ChainRunner.RunAsync(steps, ctx, vars, progress: null, chainCts.Token).ConfigureAwait(false);
+            sw.Stop();
+
+            var stepOutputs = new List<UiChainStepOutcome>(result.Steps.Count);
+            var reportRows = new List<RunReportRow>(result.Steps.Count);
+            foreach (var o in result.Steps)
+            {
+                string redactedUrl = MarkdownSecrets.RedactUrl(o.Url);
+                string? redactedErr = o.Response.Error is null ? null : HtmlReportBuilder.RedactFreeText(o.Response.Error.Message);
+                string? preview = null;
+                if (o.Response.Body.Length > 0)
+                {
+                    int take = Math.Min(o.Response.Body.Length, 8192);
+                    string rawText = Encoding.UTF8.GetString(o.Response.Body, 0, take);
+                    string payloadRedacted = CassetteArchive.RedactTextPayload(rawText, o.Response.ContentType);
+                    preview = HtmlReportBuilder.RedactFreeText(payloadRedacted);
+                    if (o.Response.Body.Length > take) preview += "\n... (truncated preview)";
+                }
+
+                var assertions = (o.Assertions ?? Array.Empty<AssertionResult>())
+                    .Select(a => new UiChainStepAssertion
+                    {
+                        Description = HtmlReportBuilder.RedactFreeText(a.Description),
+                        Passed = a.Passed,
+                        Actual = a.Actual is null ? null : HtmlReportBuilder.RedactFreeText(a.Actual)
+                    }).ToList();
+
+                // Variable names + ok/error ONLY — never emit captured secret values.
+                var captures = o.Captures.Select(c => new UiChainStepCapture
+                {
+                    Variable = c.Variable,
+                    Ok = c.Ok,
+                    Error = c.Error is null ? null : HtmlReportBuilder.RedactFreeText(c.Error)
+                }).ToList();
+
+                stepOutputs.Add(new UiChainStepOutcome
+                {
+                    Label = o.Label,
+                    Method = o.Request.Method,
+                    Url = redactedUrl,
+                    StatusCode = o.Response.StatusCode,
+                    ElapsedMs = (long)Math.Round(o.Response.Elapsed.TotalMilliseconds),
+                    Passed = o.Passed,
+                    Error = redactedErr,
+                    BodyPreview = preview,
+                    Assertions = assertions,
+                    Captures = captures
+                });
+
+                reportRows.Add(new RunReportRow(
+                    o.Label, o.Request.Method, redactedUrl, o.Response.StatusCode,
+                    o.Response.Elapsed, o.Response.BodyLength, o.Passed,
+                    o.Assertions ?? Array.Empty<AssertionResult>(), redactedErr, o.Captures));
+            }
+
+            var runReport = new RunReport(chain.Name, reportRows, result.SkippedLabels, sw.Elapsed);
+            string reportId = CacheReport("chain", "certapi-chain-report.html", () => HtmlReportBuilder.RenderRun(runReport));
+
+            var resp = new UiChainRunResponse
+            {
+                ChainName = chain.Name,
+                Passed = result.Passed,
+                Failed = result.Failed,
+                ElapsedMs = sw.ElapsedMilliseconds,
+                ReportId = reportId,
+                Steps = stepOutputs,
+                Skipped = result.SkippedLabels.ToList()
+            };
+            byte[] payload = JsonSerializer.SerializeToUtf8Bytes(resp, UiJsonContext.Default.UiChainRunResponse);
+            await WriteJsonAsync(stream, 200, payload, null, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            try { _chainGate.Release(); } catch (ObjectDisposedException) { }
+        }
+    }
+
+    private async Task HandleInspectAsync(Stream stream, ParsedHttpRequest req, CancellationToken ct)
+    {
+        var input = DeserializeBody(req.Body, UiJsonContext.Default.UiInspectRequest)
+            ?? throw new ArgumentException("Inspect payload is required.");
+        string text = input.Text ?? "";
+        if (string.IsNullOrWhiteSpace(text))
+            throw new ArgumentException("Input text (text) is required.");
+        if (text.Length > AuthTokenInspector.MaxCompressedSamlBytes)
+            throw new ArgumentException($"Input text exceeds {AuthTokenInspector.MaxCompressedSamlBytes} character limit.");
+
+        var inspected = AuthTokenInspector.InspectText(text, string.IsNullOrWhiteSpace(input.Type) ? "auto" : input.Type.Trim());
+        var resp = new UiInspectResponse
+        {
+            Kind = inspected.Kind,
+            Summary = inspected.Summary,
+            SignatureVerified = inspected.SignatureVerified,
+            Fields = inspected.Fields.Select(f => new UiInspectFieldItem { Name = f.Name, Value = f.Value }).ToList(),
+            Warnings = inspected.Warnings.ToList(),
+            Asn1Tree = inspected.Asn1Tree?.Select(n => new UiAsn1NodeItem { Depth = n.Depth, Tag = n.Tag, Length = n.Length, Value = n.Value }).ToList(),
+            RawJson = inspected.RawJson
+        };
+        byte[] payload = JsonSerializer.SerializeToUtf8Bytes(resp, UiJsonContext.Default.UiInspectResponse);
+        await WriteJsonAsync(stream, 200, payload, null, ct).ConfigureAwait(false);
+    }
+
+    private async Task HandleCertHealthAsync(Stream stream, ParsedHttpRequest req, CancellationToken ct)
+    {
+        var input = DeserializeBody(req.Body, UiJsonContext.Default.UiCertHealthRequest)
+            ?? throw new ArgumentException("Certificate health payload is required.");
+
+        var urls = new List<string>();
+        if (input.Urls is not null)
+        {
+            foreach (string raw in input.Urls)
+            {
+                if (string.IsNullOrWhiteSpace(raw)) continue;
+                string trimmed = raw.Trim();
+                if (trimmed.StartsWith('@') ||
+                    !Uri.TryCreate(trimmed, UriKind.Absolute, out var uri) ||
+                    uri.Scheme is not ("https" or "http"))
+                    throw new ArgumentException($"Invalid target URL '{trimmed}'. Only absolute https:// or http:// URLs are permitted.");
+                urls.Add(trimmed);
+            }
+        }
+        if (urls.Count > 50)
+            throw new ArgumentException("Fleet certificate health accepts at most 50 target URLs per request.");
+
+        bool includeStore = input.IncludeStore ?? true;
+        int warnDays = Math.Clamp(input.WarnDays ?? 30, 0, 3650);
+        int failDays = Math.Clamp(input.FailDays ?? 14, 0, 3650);
+        int concurrency = Math.Clamp(input.Concurrency ?? 8, 1, 16);
+
+        if (!_radarGate.Wait(0))
+        {
+            await WriteJsonErrorAsync(stream, 429, "A certificate health scan is already in progress. Wait for it to finish.", ct).ConfigureAwait(false);
+            return;
+        }
+
+        IReadOnlyList<CertificateInfo> storeCerts = Array.Empty<CertificateInfo>();
+        try
+        {
+            using X509Certificate2? clientCert = !string.IsNullOrWhiteSpace(input.CertThumbprint)
+                ? _findCert(input.CertThumbprint.Trim())
+                  ?? throw new KeyNotFoundException($"Certificate '{input.CertThumbprint}' not found.")
+                : null;
+
+            if (includeStore)
+                storeCerts = _listCerts(true);
+
+            TrustPredicates? trustPredicates = null;
+            lock (_workspaceLock)
+            {
+                if (WorkspaceStore.Exists(_options.WorkspacePath))
+                {
+                    var state = WorkspaceStore.PeekFrom(_options.WorkspacePath);
+                    if (state.TrustedServerCerts.Count > 0)
+                        trustPredicates = new TrustPredicates(state);
+                }
+            }
+
+            var transport = new TransportOptions
+            {
+                IgnoreServerCertificateErrors = input.Insecure,
+                Retries = 0
+            };
+            using var radarCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            radarCts.CancelAfter(TimeSpan.FromSeconds(45));
+
+            var report = await CertHealthRadar.RunAsync(
+                storeCerts, urls, transport, trustPredicates, clientCert,
+                checkRevocation: input.CheckRevocation,
+                warnDays: warnDays,
+                failDays: failDays,
+                concurrency: concurrency,
+                timeout: TimeSpan.FromSeconds(10),
+                ct: radarCts.Token).ConfigureAwait(false);
+
+            string reportId = CacheReport("certs-health", "certapi-cert-health-report.html", () => CertHealthRadar.RenderHtml(report));
+
+            var resp = new UiCertHealthResponse
+            {
+                CheckedUtc = report.CheckedUtc.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture),
+                WarnDays = report.WarnDays,
+                FailDays = report.FailDays,
+                OkCount = report.OkCount,
+                WarnCount = report.WarnCount,
+                FailCount = report.FailCount,
+                AllHealthy = report.AllHealthy,
+                ReportId = reportId,
+                Items = report.Items.Select(i => new UiCertHealthItem
+                {
+                    Source = i.Source,
+                    Name = i.Name,
+                    Status = i.Status,
+                    Subject = i.Subject,
+                    Issuer = i.Issuer,
+                    Thumbprint = i.Thumbprint,
+                    NotAfterUtc = i.NotAfterUtc?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                    DaysRemaining = i.DaysRemaining,
+                    Trusted = i.Trusted,
+                    Revoked = i.Revoked,
+                    Protocol = i.Protocol,
+                    Detail = i.Detail
+                }).ToList()
+            };
+            byte[] payload = JsonSerializer.SerializeToUtf8Bytes(resp, UiJsonContext.Default.UiCertHealthResponse);
+            await WriteJsonAsync(stream, 200, payload, null, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            foreach (var c in storeCerts) c.Certificate?.Dispose();
+            try { _radarGate.Release(); } catch (ObjectDisposedException) { }
+        }
+    }
+
+    private async Task HandleGraphQlIntrospectAsync(Stream stream, ParsedHttpRequest req, CancellationToken ct)
+    {
+        var input = DeserializeBody(req.Body, UiJsonContext.Default.UiGraphQlIntrospectRequest)
+            ?? throw new ArgumentException("GraphQL introspect payload is required.");
+
+        string url = (input.Url ?? "").Trim();
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var target) ||
+            target.Scheme is not ("http" or "https"))
+            throw new ArgumentException("GraphQL endpoint URL must be an absolute http:// or https:// URL.");
+
+        var headers = ParseValidatedUiHeaders(input.Headers, out _);
+        using X509Certificate2? cert = !string.IsNullOrWhiteSpace(input.CertThumbprint)
+            ? _findCert(input.CertThumbprint.Trim())
+              ?? throw new KeyNotFoundException($"Certificate '{input.CertThumbprint}' not found.")
+            : null;
+
+        var transport = new TransportOptions
+        {
+            IgnoreServerCertificateErrors = input.Insecure,
+            Proxy = input.NoProxy ? ProxyMode.None : ProxyMode.System,
+            MaxResponseBytes = 2 * 1024 * 1024
+        };
+        var apiReq = new ApiRequest
+        {
+            Method = HttpMethod.Post,
+            Url = url,
+            Headers = headers,
+            Body = GraphQL.BuildBody(GraphQL.IntrospectionQuery),
+            ContentType = "application/json"
+        };
+
+        var response = await _client.SendAsync(apiReq, cert, transport, cancellationToken: ct).ConfigureAwait(false);
+        string rawBody = response.Body.Length > 0 ? Encoding.UTF8.GetString(response.Body) : "";
+        bool hasErrors = HasGraphQlErrors(rawBody);
+        string? summary = null;
+        string? sdl = null;
+        string? error = response.Error?.Message;
+
+        if (error is null && !string.IsNullOrWhiteSpace(rawBody))
+        {
+            try
+            {
+                summary = GraphQL.FormatIntrospectionSummary(rawBody);
+                sdl = GraphQL.RenderSdl(rawBody);
+            }
+            catch (Exception ex) when (ex is JsonException or FormatException)
+            {
+                error = hasErrors ? "GraphQL endpoint returned errors during introspection." : ex.Message;
+            }
+        }
+
+        var resp = new UiGraphQlIntrospectResponse
+        {
+            StatusCode = response.StatusCode,
+            ElapsedMs = (long)Math.Round(response.Elapsed.TotalMilliseconds),
+            Summary = summary,
+            Sdl = sdl,
+            RawJson = rawBody.Length > MaxResponsePreviewBytes ? rawBody[..MaxResponsePreviewBytes] + "\n... (truncated preview)" : rawBody,
+            HasGraphQlErrors = hasErrors,
+            Error = error
+        };
+        byte[] payload = JsonSerializer.SerializeToUtf8Bytes(resp, UiJsonContext.Default.UiGraphQlIntrospectResponse);
+        await WriteJsonAsync(stream, 200, payload, null, ct).ConfigureAwait(false);
+    }
+
+    private async Task HandleGraphQlQueryAsync(Stream stream, ParsedHttpRequest req, CancellationToken ct)
+    {
+        var input = DeserializeBody(req.Body, UiJsonContext.Default.UiGraphQlQueryRequest)
+            ?? throw new ArgumentException("GraphQL query payload is required.");
+
+        string url = (input.Url ?? "").Trim();
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var target) ||
+            target.Scheme is not ("http" or "https"))
+            throw new ArgumentException("GraphQL endpoint URL must be an absolute http:// or https:// URL.");
+        if (string.IsNullOrWhiteSpace(input.Query))
+            throw new ArgumentException("GraphQL document (query) is required.");
+
+        if (_options.SafeMode && SafeModePolicy.DescribeHttpBlock("POST", input.Query, input.OperationName) is { } safeBlock)
+        {
+            await WriteJsonErrorAsync(stream, 403, safeBlock, ct).ConfigureAwait(false);
+            return;
+        }
+
+        string body = GraphQL.BuildBody(input.Query, input.VariablesJson, input.OperationName);
+        var headers = ParseValidatedUiHeaders(input.Headers, out _);
+
+        using X509Certificate2? cert = !string.IsNullOrWhiteSpace(input.CertThumbprint)
+            ? _findCert(input.CertThumbprint.Trim())
+              ?? throw new KeyNotFoundException($"Certificate '{input.CertThumbprint}' not found.")
+            : null;
+
+        var transport = new TransportOptions
+        {
+            IgnoreServerCertificateErrors = input.Insecure,
+            Proxy = input.NoProxy ? ProxyMode.None : ProxyMode.System,
+            MaxResponseBytes = MaxResponsePreviewBytes
+        };
+        var apiReq = new ApiRequest
+        {
+            Method = HttpMethod.Post,
+            Url = url,
+            Headers = headers,
+            Body = body,
+            ContentType = "application/json"
+        };
+
+        var response = await _client.SendAsync(apiReq, cert, transport, cancellationToken: ct).ConfigureAwait(false);
+        RecordRedactedHistory("POST", url, response);
+
+        string? bodyText = null;
+        if (response.Body.Length > 0)
+        {
+            int take = Math.Min(response.Body.Length, MaxResponsePreviewBytes);
+            bodyText = Encoding.UTF8.GetString(response.Body, 0, take);
+            if (response.BodyTruncated || response.Body.Length > take)
+                bodyText += "\n... (truncated preview)";
+        }
+
+        var resp = new UiGraphQlQueryResponse
+        {
+            StatusCode = response.StatusCode,
+            ReasonPhrase = response.ReasonPhrase,
+            TlsProtocol = response.Connection?.TlsProtocol,
+            ElapsedMs = (long)Math.Round(response.Elapsed.TotalMilliseconds),
+            ContentType = response.ContentType,
+            BodyBytes = response.BodyLength,
+            BodyTruncated = response.BodyTruncated,
+            Body = bodyText,
+            HasGraphQlErrors = bodyText is not null && HasGraphQlErrors(bodyText),
+            Headers = response.Headers.Select(h => new UiHeaderItem { Name = h.Key, Value = h.Value }).ToList(),
+            Error = response.Error?.Message
+        };
+        byte[] payload = JsonSerializer.SerializeToUtf8Bytes(resp, UiJsonContext.Default.UiGraphQlQueryResponse);
+        await WriteJsonAsync(stream, 200, payload, null, ct).ConfigureAwait(false);
+    }
+
+    private async Task HandleDiffEnvAsync(Stream stream, ParsedHttpRequest req, CancellationToken ct)
+    {
+        var input = DeserializeBody(req.Body, UiJsonContext.Default.UiDiffEnvRequest)
+            ?? throw new ArgumentException("Environment drift payload is required.");
+
+        if (_options.SafeMode && input.IncludeMutations)
+        {
+            await WriteJsonErrorAsync(stream, 403, SafeModePolicy.DescribeBlockedAction("diff-env includeMutations"), ct).ConfigureAwait(false);
+            return;
+        }
+
+        string? leftUrl = string.IsNullOrWhiteSpace(input.LeftBaseUrl) ? null : input.LeftBaseUrl.Trim();
+        string? rightUrl = string.IsNullOrWhiteSpace(input.RightBaseUrl) ? null : input.RightBaseUrl.Trim();
+        if (leftUrl is not null && (!Uri.TryCreate(leftUrl, UriKind.Absolute, out var lu) || lu.Scheme is not ("http" or "https")))
+            throw new ArgumentException("leftBaseUrl must be an absolute http:// or https:// URL.");
+        if (rightUrl is not null && (!Uri.TryCreate(rightUrl, UriKind.Absolute, out var ru) || ru.Scheme is not ("http" or "https")))
+            throw new ArgumentException("rightBaseUrl must be an absolute http:// or https:// URL.");
+
+        string? origin = string.IsNullOrWhiteSpace(input.Origin) ? null : input.Origin.Trim();
+        if (origin is not null)
+        {
+            if (origin.IndexOfAny(['\r', '\n']) >= 0 ||
+                !Uri.TryCreate(origin, UriKind.Absolute, out var ou) ||
+                ou.Scheme is not ("http" or "https"))
+                throw new ArgumentException("origin must be a valid http:// or https:// origin with no CR/LF characters.");
+        }
+
+        int samples = Math.Clamp(input.Samples ?? 1, 1, 10);
+        int concurrency = Math.Clamp(input.Concurrency ?? 4, 1, 8);
+
+        var pathList = new List<string>();
+        if (input.Paths is not null)
+        {
+            foreach (string p in input.Paths)
+                if (!string.IsNullOrWhiteSpace(p)) pathList.Add(p.Trim());
+        }
+        if (pathList.Count > 50)
+            throw new ArgumentException("diff-env accepts at most 50 paths per request.");
+
+        if (!_driftGate.Wait(0))
+        {
+            await WriteJsonErrorAsync(stream, 429, "An environment drift comparison is already in progress. Wait for it to finish.", ct).ConfigureAwait(false);
+            return;
+        }
+
+        try
+        {
+            AppState? state = null;
+            lock (_workspaceLock)
+            {
+                if (WorkspaceStore.Exists(_options.WorkspacePath))
+                    state = WorkspaceStore.LoadFrom(_options.WorkspacePath);
+            }
+
+            string? leftEnvName = string.IsNullOrWhiteSpace(input.LeftEnv) ? null : input.LeftEnv.Trim();
+            string? rightEnvName = string.IsNullOrWhiteSpace(input.RightEnv) ? null : input.RightEnv.Trim();
+
+            Dictionary<string, string> leftVars = (state is not null && leftEnvName is not null && pathList.Count == 0)
+                ? BuildEnvironmentVariables(state, leftEnvName, stripSecrets: leftUrl is not null)
+                : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            Dictionary<string, string> rightVars = (state is not null && rightEnvName is not null && pathList.Count == 0)
+                ? BuildEnvironmentVariables(state, rightEnvName, stripSecrets: rightUrl is not null)
+                : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+            List<DriftOperation> ops;
+            if (pathList.Count > 0)
+            {
+                if (leftUrl is null || rightUrl is null)
+                    throw new ArgumentException("When passing explicit paths, both leftBaseUrl and rightBaseUrl are required.");
+                ops = EnvironmentDriftRunner.FromPaths(pathList);
+            }
+            else
+            {
+                if (state is null)
+                    throw new ArgumentException("No paths provided and no workspace exists yet.");
+                var rawOps = EnvironmentDriftRunner.FromWorkspace(state, input.Collection);
+                if (rawOps.Count == 0)
+                    throw new ArgumentException("No saved requests found in workspace matching the filter.");
+                if (rawOps.Count > 50)
+                    throw new ArgumentException($"Workspace collection contains {rawOps.Count} operations (Studio cap is 50). Narrow 'collection' or pass explicit 'paths'.");
+
+                string? activeEnvName = string.IsNullOrWhiteSpace(state.ActiveEnvironmentId)
+                    ? null
+                    : state.Environments.FirstOrDefault(e =>
+                        e.Id.Equals(state.ActiveEnvironmentId, StringComparison.OrdinalIgnoreCase) ||
+                        e.Name.Equals(state.ActiveEnvironmentId, StringComparison.OrdinalIgnoreCase))?.Name;
+                var baselineVars = activeEnvName is not null
+                    ? BuildEnvironmentVariables(state, activeEnvName, stripSecrets: false)
+                    : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+                ops = new List<DriftOperation>(rawOps.Count);
+                foreach (var op in rawOps)
+                {
+                    string? baseOrig = ResolveDriftBaselineUrl(op, baselineVars);
+                    string? leftOrig = (leftEnvName is not null ? ResolveDriftBaselineUrl(op, leftVars) : null) ?? baseOrig;
+                    string? rightOrig = (rightEnvName is not null ? ResolveDriftBaselineUrl(op, rightVars) : null) ?? baseOrig;
+                    bool crossOrigin =
+                        (leftUrl is not null && (leftOrig is null || RequestGuards.OriginChanged(leftOrig, leftUrl) is not null)) ||
+                        (rightUrl is not null && (rightOrig is null || RequestGuards.OriginChanged(rightOrig, rightUrl) is not null));
+                    ops.Add(crossOrigin ? StripCrossOriginSecrets(op) : op);
+                }
+            }
+
+            using X509Certificate2? cert = !string.IsNullOrWhiteSpace(input.CertThumbprint)
+                ? _findCert(input.CertThumbprint.Trim())
+                  ?? throw new KeyNotFoundException($"Certificate '{input.CertThumbprint}' not found.")
+                : null;
+
+            var predicates = state is not null ? new TrustPredicates(state) : null;
+            var transport = new TransportOptions
+            {
+                IgnoreServerCertificateErrors = input.Insecure,
+                Retries = 0,
+                MaxResponseBytes = MaxResponsePreviewBytes
+            };
+            var leftSide = new DriftSideConfig
+            {
+                Name = !string.IsNullOrWhiteSpace(input.LeftName) ? input.LeftName.Trim() : (leftEnvName ?? CassetteArchive.RedactUrlOrRelative(leftUrl ?? "left")),
+                BaseUrl = leftUrl,
+                Variables = leftVars,
+                ClientCertificate = cert,
+                Transport = transport,
+                TrustForHost = predicates is null ? null : host => predicates.For(host)
+            };
+            var rightSide = new DriftSideConfig
+            {
+                Name = !string.IsNullOrWhiteSpace(input.RightName) ? input.RightName.Trim() : (rightEnvName ?? CassetteArchive.RedactUrlOrRelative(rightUrl ?? "right")),
+                BaseUrl = rightUrl,
+                Variables = rightVars,
+                ClientCertificate = cert,
+                Transport = transport,
+                TrustForHost = predicates is null ? null : host => predicates.For(host)
+            };
+
+            var runOpts = new DriftRunOptions
+            {
+                IncludeMutations = input.IncludeMutations,
+                SafeMode = _options.SafeMode,
+                Origin = origin,
+                Samples = samples,
+                Concurrency = concurrency,
+                Timeout = TimeSpan.FromSeconds(15),
+                IgnorePaths = (input.IgnorePaths ?? new List<string>()).Where(s => !string.IsNullOrWhiteSpace(s)).Take(32).ToList(),
+                IgnoreHeaders = (input.IgnoreHeaders ?? new List<string>()).Where(s => !string.IsNullOrWhiteSpace(s)).Take(32).ToList()
+            };
+
+            using var driftCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            driftCts.CancelAfter(TimeSpan.FromSeconds(60));
+            var report = await EnvironmentDriftRunner.RunAsync(_client, ops, leftSide, rightSide, runOpts, driftCts.Token).ConfigureAwait(false);
+            string reportId = CacheReport("diff-env", "certapi-diff-env-report.html", () => EnvironmentDriftRunner.RenderHtmlReport(report));
+
+            var resp = new UiDiffEnvResponse
+            {
+                LeftName = report.LeftName,
+                RightName = report.RightName,
+                TotalOperations = report.TotalOperations,
+                ComparedCount = report.ComparedCount,
+                SkippedCount = report.SkippedCount,
+                ParityCount = report.ParityCount,
+                BreakingCount = report.BreakingCount,
+                WarningCount = report.WarningCount,
+                InfoCount = report.InfoCount,
+                ElapsedMs = report.ElapsedMs,
+                ReportId = reportId,
+                Operations = report.Operations.Select(o => new UiDiffOperationItem
+                {
+                    Name = o.Name,
+                    Method = o.Method,
+                    LeftUrl = o.LeftUrl,
+                    RightUrl = o.RightUrl,
+                    Skipped = o.Skipped,
+                    SkipReason = o.SkipReason,
+                    HighestSeverity = o.HighestSeverity,
+                    LeftStatus = o.LeftStatus,
+                    RightStatus = o.RightStatus,
+                    LeftTlsProtocol = o.LeftTlsProtocol,
+                    RightTlsProtocol = o.RightTlsProtocol,
+                    LeftError = o.LeftError,
+                    RightError = o.RightError,
+                    LeftP50Ms = o.LeftP50Ms,
+                    LeftP99Ms = o.LeftP99Ms,
+                    RightP50Ms = o.RightP50Ms,
+                    RightP99Ms = o.RightP99Ms,
+                    Samples = o.Samples,
+                    Findings = o.Findings.Select(f => new UiDiffFindingItem
+                    {
+                        Severity = f.Severity,
+                        Category = f.Category,
+                        Message = f.Message,
+                        Path = f.Path,
+                        LeftValue = f.LeftValue,
+                        RightValue = f.RightValue
+                    }).ToList()
+                }).ToList()
+            };
+            byte[] payload = JsonSerializer.SerializeToUtf8Bytes(resp, UiJsonContext.Default.UiDiffEnvResponse);
+            await WriteJsonAsync(stream, 200, payload, null, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            try { _driftGate.Release(); } catch (ObjectDisposedException) { }
+        }
+    }
+
+    private string CacheReport(string kind, string fileName, Func<string> renderHtml)
+    {
+        string id = Guid.NewGuid().ToString("n")[..12];
+        lock (_reportCacheLock)
+        {
+            var node = _reportRing.AddLast((id, kind, fileName, renderHtml));
+            _reportById[id] = node;
+            _latestReportByKind[kind] = id;
+            while (_reportRing.Count > MaxCachedReports && _reportRing.First is { } oldest)
+            {
+                _reportRing.RemoveFirst();
+                _reportById.Remove(oldest.Value.Id);
+            }
+        }
+        return id;
+    }
+
+    private bool TryGetCachedReport(string id, out string fileName, out Func<string> renderHtml)
+    {
+        lock (_reportCacheLock)
+        {
+            if (_reportById.TryGetValue(id, out var node))
+            {
+                fileName = node.Value.FileName;
+                renderHtml = node.Value.RenderHtml;
+                return true;
+            }
+        }
+        fileName = "";
+        renderHtml = () => "";
+        return false;
+    }
+
+    private bool TryGetLatestCachedReport(string kind, out string fileName, out Func<string> renderHtml)
+    {
+        lock (_reportCacheLock)
+        {
+            if (_latestReportByKind.TryGetValue(kind, out var id) && _reportById.TryGetValue(id, out var node))
+            {
+                fileName = node.Value.FileName;
+                renderHtml = node.Value.RenderHtml;
+                return true;
+            }
+        }
+        fileName = "";
+        renderHtml = () => "";
+        return false;
+    }
+
+    private static CollectionNode? FindCollectionRequestById(IEnumerable<CollectionNode> nodes, string id)
+    {
+        foreach (var n in nodes)
+        {
+            if (!n.IsFolder && n.Request is not null && string.Equals(n.Id, id, StringComparison.OrdinalIgnoreCase))
+                return n;
+            if (FindCollectionRequestById(n.Children, id) is { } found)
+                return found;
+        }
+        return null;
+    }
+
+    private static Dictionary<string, string> BuildEnvironmentVariables(AppState state, string? envName, bool stripSecrets)
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (string.IsNullOrWhiteSpace(envName)) return map;
+        var env = state.Environments.FirstOrDefault(e =>
+            e.Name.Equals(envName, StringComparison.OrdinalIgnoreCase) ||
+            e.Id.Equals(envName, StringComparison.OrdinalIgnoreCase));
+        if (env is null) return map;
+        foreach (var v in env.Variables)
+        {
+            if (string.IsNullOrWhiteSpace(v.Key)) continue;
+            if (stripSecrets && v.Secret) continue;
+            map[v.Key.Trim()] = v.Value ?? "";
+        }
+        return map;
+    }
+
+    private static string? ResolveDriftBaselineUrl(DriftOperation op, IReadOnlyDictionary<string, string> vars)
+    {
+        string rawBase = op.BaseUrlTemplate is null ? "" : VariableResolver.Resolve(op.BaseUrlTemplate, vars).Result;
+        string rawPath = VariableResolver.Resolve(op.UrlTemplate, vars).Result;
+        string combined = UrlHelper.Combine(rawBase, rawPath);
+        if (Uri.TryCreate(combined, UriKind.Absolute, out var uri) && uri.Scheme is ("http" or "https"))
+            return uri.AbsoluteUri;
+        return null;
+    }
+
+    private static bool IsSecretQueryParamName(string name) =>
+        MarkdownSecrets.IsSecretParameter(name) || SecretHeaders.IsSecret(name);
+
+    private static DriftOperation StripCrossOriginSecrets(DriftOperation op) => new()
+    {
+        Name = op.Name,
+        Method = op.Method,
+        UrlTemplate = StripSecretQueryFromTemplate(op.UrlTemplate),
+        BaseUrlTemplate = op.BaseUrlTemplate is null ? null : StripSecretQueryFromTemplate(op.BaseUrlTemplate),
+        QueryParams = op.QueryParams.Where(q => !IsSecretQueryParamName(q.Key)).ToList(),
+        DefaultPathParams = op.DefaultPathParams,
+        Headers = op.Headers.Where(h => !SecretHeaders.IsSecret(h.Key)).ToList(),
+        AuthType = "None",
+        AuthUserTemplate = null,
+        AuthSecretTemplate = null,
+        AuthScope = null,
+        BodyTemplate = null,
+        ContentType = op.ContentType,
+        DeclaredResponseStatuses = op.DeclaredResponseStatuses,
+        ResponseSchemas = op.ResponseSchemas,
+        SchemaRoot = op.SchemaRoot
+    };
+
+    private static string StripSecretQueryFromTemplate(string template)
+    {
+        int q = template.IndexOf('?');
+        if (q < 0) return template;
+        string before = template[..q];
+        string rest = template[(q + 1)..];
+        string frag = "";
+        int h = rest.IndexOf('#');
+        if (h >= 0) { frag = rest[h..]; rest = rest[..h]; }
+        var kept = new List<string>();
+        foreach (string part in rest.Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            int eq = part.IndexOf('=');
+            string key = eq >= 0 ? part[..eq] : part;
+            if (!IsSecretQueryParamName(key))
+                kept.Add(part);
+        }
+        return kept.Count > 0 ? before + "?" + string.Join('&', kept) + frag : before + frag;
+    }
+
+    private static List<KeyValuePair<string, string>> ParseValidatedUiHeaders(List<UiHeaderItem>? items, out string? contentType)
+    {
+        contentType = null;
+        var list = new List<KeyValuePair<string, string>>();
+        if (items is null) return list;
+        if (items.Count > 64)
+            throw new ArgumentException("At most 64 custom request headers are permitted.");
+        foreach (var h in items)
+        {
+            if (string.IsNullOrWhiteSpace(h.Name)) continue;
+            string name = h.Name.Trim();
+            string value = h.Value ?? "";
+            if (name.IndexOfAny(['\r', '\n', ':']) >= 0 || value.IndexOfAny(['\r', '\n']) >= 0)
+                throw new ArgumentException($"Invalid header name or value for '{name}'.");
+            if (name.Equals("Content-Type", StringComparison.OrdinalIgnoreCase))
+                contentType = value;
+            else
+                list.Add(new KeyValuePair<string, string>(name, value));
+        }
+        return list;
+    }
+
+    private static bool HasGraphQlErrors(string jsonText)
+    {
+        if (string.IsNullOrWhiteSpace(jsonText)) return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(jsonText);
+            return doc.RootElement.ValueKind == JsonValueKind.Object &&
+                   doc.RootElement.TryGetProperty("errors", out var errs) &&
+                   errs.ValueKind == JsonValueKind.Array &&
+                   errs.GetArrayLength() > 0;
+        }
+        catch (JsonException) { return false; }
     }
 
     private async Task HandlePkiListAsync(Stream stream, ParsedHttpRequest req, CancellationToken ct)
@@ -1411,6 +2821,9 @@ public sealed class LocalUiServer : IAsyncDisposable
 
         if (_ownsClient) _client.Dispose();
         _benchGate.Dispose();
+        _chainGate.Dispose();
+        _radarGate.Dispose();
+        _driftGate.Dispose();
         _concurrency.Dispose();
         _cts.Dispose();
     }

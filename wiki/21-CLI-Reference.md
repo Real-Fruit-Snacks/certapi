@@ -2328,7 +2328,7 @@ Streams Windows ETW kernel `Schannel`, `Microsoft-Windows-Schannel-Events`, and 
 certapi ui [options]
 ```
 
-Launches the embedded Cyclorama Dawn v2.3.2 local web workbench on `127.0.0.1` with strict `Host`/`Origin`/`Sec-Fetch-Site`/CSP isolation and a two-stage bootstrap-token → `HttpOnly` cookie + CSRF token session, sharing your Windows certificate store and workspace file with `certapi` and `ApiTester.App`.
+Launches **Certapi Studio**, the embedded Cyclorama Dawn v2.3.2 local web workbench on `127.0.0.1` with strict `Host`/`Origin`/`Sec-Fetch-Site`/CSP isolation and a two-stage bootstrap-token → `HttpOnly` cookie + CSRF token session. Bundles 10 interactive panels (Request builder + searchable paginated WAL history, Connection Doctor with live diagnostic seal SVG and HTML report export, Security Audit, Pipelined/H2 HDR Bench with live latency histogram SVG, Chains runner, Offline Auth/PKI Inspector, Fleet Certificate Health Radar, GraphQL Explorer, Cross-Environment Contract Drift, and Local PKI Lab) and shares your Windows certificate store and workspace file with `certapi` and `ApiTester.App`. Also launchable via `certapi-studio.cmd` (`certapi ui --webview`).
 
 | Option | Default | What it does |
 |---|---|---|

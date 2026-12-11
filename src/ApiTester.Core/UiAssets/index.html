@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <title>certapi · Local mTLS Workbench</title>
+  <title>Certapi Studio · Local mTLS Workbench</title>
   <link rel="icon" type="image/svg+xml" href="/icon.svg">
   <link rel="stylesheet" href="/rfs.css">
   <link rel="stylesheet" href="/rfs-components.css">
@@ -12,20 +12,31 @@
 </head>
 <body class="rfs-shell">
   <header class="rfs-shell-header wb-header">
-    <div class="wb-brand">
-      <img src="/icon.svg" alt="" width="28" height="28" class="wb-logo">
-      <span class="wb-wordmark">CERTAPI</span>
-      <span class="rfs-badge wb-badge"><span class="k">[ui]</span> loopback · 127.0.0.1</span>
+    <div class="wb-topbar">
+      <div class="wb-brand">
+        <img src="/icon.svg" alt="" width="28" height="28" class="wb-logo">
+        <span class="wb-wordmark">CERTAPI STUDIO</span>
+        <span class="rfs-badge wb-badge"><span class="k">[ui]</span> 127.0.0.1</span>
+        <span class="rfs-badge b-warn wb-safe-badge" id="safe-mode-badge" hidden><span class="k">[!]</span> safe-mode</span>
+      </div>
+
+      <div class="wb-header-actions">
+        <span class="rfs-badge b-steel wb-auth-badge" id="auth-status"><span class="k">[i]</span> authenticating</span>
+        <button type="button" class="rfs-btn wb-theme-btn" id="theme-toggle" aria-pressed="false">
+          <span class="k" id="theme-tag">[LX 263]</span>
+          <span id="theme-label">DARK</span>
+        </button>
+      </div>
     </div>
 
-    <nav class="wb-nav" role="tablist" aria-label="Workbench panels">
+    <nav class="wb-nav" role="tablist" aria-label="Certapi Studio panels">
       <button type="button" class="wb-tab is-active" role="tab" aria-selected="true" data-tab="request">
         <svg class="rfs-icon" aria-hidden="true"><use href="/rfs-icons.svg#rfs-i-arrow-right"></use></svg>
         <span>Request</span>
       </button>
       <button type="button" class="wb-tab" role="tab" aria-selected="false" data-tab="doctor">
         <svg class="rfs-icon" aria-hidden="true"><use href="/rfs-icons.svg#rfs-i-shield-check"></use></svg>
-        <span>Doctor · JA4</span>
+        <span>Doctor</span>
       </button>
       <button type="button" class="wb-tab" role="tab" aria-selected="false" data-tab="audit">
         <svg class="rfs-icon" aria-hidden="true"><use href="/rfs-icons.svg#rfs-i-lock"></use></svg>
@@ -35,25 +46,37 @@
         <svg class="rfs-icon" aria-hidden="true"><use href="/rfs-icons.svg#rfs-i-sliders"></use></svg>
         <span>Bench</span>
       </button>
+      <button type="button" class="wb-tab" role="tab" aria-selected="false" data-tab="chains">
+        <svg class="rfs-icon" aria-hidden="true"><use href="/rfs-icons.svg#rfs-i-git-branch"></use></svg>
+        <span>Chains</span>
+      </button>
+      <button type="button" class="wb-tab" role="tab" aria-selected="false" data-tab="inspect">
+        <svg class="rfs-icon" aria-hidden="true"><use href="/rfs-icons.svg#rfs-i-key"></use></svg>
+        <span>Inspect</span>
+      </button>
+      <button type="button" class="wb-tab" role="tab" aria-selected="false" data-tab="health">
+        <svg class="rfs-icon" aria-hidden="true"><use href="/rfs-icons.svg#rfs-i-shield"></use></svg>
+        <span>Cert Health</span>
+      </button>
+      <button type="button" class="wb-tab" role="tab" aria-selected="false" data-tab="graphql">
+        <svg class="rfs-icon" aria-hidden="true"><use href="/rfs-icons.svg#rfs-i-code"></use></svg>
+        <span>GraphQL</span>
+      </button>
+      <button type="button" class="wb-tab" role="tab" aria-selected="false" data-tab="diff">
+        <svg class="rfs-icon" aria-hidden="true"><use href="/rfs-icons.svg#rfs-i-diff"></use></svg>
+        <span>Diff Env</span>
+      </button>
       <button type="button" class="wb-tab" role="tab" aria-selected="false" data-tab="pki">
         <svg class="rfs-icon" aria-hidden="true"><use href="/rfs-icons.svg#rfs-i-certificate"></use></svg>
         <span>PKI Lab</span>
       </button>
     </nav>
-
-    <div class="wb-header-actions">
-      <span class="rfs-badge b-steel wb-auth-badge" id="auth-status"><span class="k">[i]</span> authenticating</span>
-      <button type="button" class="rfs-btn wb-theme-btn" id="theme-toggle" aria-pressed="false">
-        <span class="k" id="theme-tag">[LX 263]</span>
-        <span id="theme-label">DARK</span>
-      </button>
-    </div>
   </header>
 
   <div class="rfs-scroll-region wb-main" id="wb-scroll">
     <main class="wb-container">
 
-      <!-- PANEL 1: REQUEST BUILDER -->
+      <!-- PANEL 1: REQUEST BUILDER + WAL HISTORY -->
       <section class="wb-panel is-active" id="panel-request" role="tabpanel" aria-label="Request Workbench">
         <div class="wb-panel-head">
           <div>
@@ -148,20 +171,36 @@
             </div>
           </div>
 
-          <aside class="wb-card wb-sidebar" aria-label="Workspace and history">
-            <h2>WORKSPACE &amp; HISTORY</h2>
+          <aside class="wb-card wb-sidebar" aria-label="Workspace and WAL history">
+            <h2>WAL HISTORY</h2>
             <p class="wb-sub" id="ws-meta">Loading workspace summary...</p>
+            <div class="wb-search-row">
+              <label class="sr-only" for="history-search">Search history</label>
+              <input id="history-search" type="search" class="wb-input wb-mono" placeholder="Filter URL, method, or status">
+              <button type="button" class="rfs-btn" id="btn-history-search">Search</button>
+            </div>
             <ul class="wb-list" id="history-list"></ul>
+            <div class="wb-pager" id="history-pager" hidden>
+              <button type="button" class="rfs-btn" id="btn-history-prev">Prev</button>
+              <span class="wb-mono wb-mute" id="history-page-info">0-0 / 0</span>
+              <button type="button" class="rfs-btn" id="btn-history-next">Next</button>
+            </div>
           </aside>
         </div>
       </section>
 
-      <!-- PANEL 2: DOCTOR + JA4/PQ -->
+      <!-- PANEL 2: DOCTOR + LIVE SEAL + HTML REPORT -->
       <section class="wb-panel" id="panel-doctor" role="tabpanel" aria-label="Connection Doctor">
         <div class="wb-panel-head">
           <div>
-            <h1>CONNECTION DOCTOR · JA4 · POST-QUANTUM</h1>
-            <p class="wb-sub">Diagnose URL, proxy, DNS, TCP/QUIC, TLS handshake, passive JA3/JA4/JA4S fingerprints, X25519MLKEM768 readiness, and HTTP response stage by stage.</p>
+            <h1>CONNECTION DOCTOR · LIVE SEAL · JA4</h1>
+            <p class="wb-sub">Diagnose URL, proxy, DNS, TCP/QUIC, TLS handshake, passive JA3/JA4/JA4S fingerprints, Post-Quantum readiness, and HTTP response stage by stage.</p>
+          </div>
+          <div class="wb-panel-actions">
+            <button type="button" class="rfs-btn" id="btn-doctor-export" hidden>
+              <svg class="rfs-icon" aria-hidden="true"><use href="/rfs-icons.svg#rfs-i-download"></use></svg>
+              <span>Export HTML report</span>
+            </button>
           </div>
         </div>
         <div class="wb-card">
@@ -185,7 +224,12 @@
             <progress class="rfs-progress" aria-label="Running connection doctor"></progress>
             <span class="wb-mono wb-mute">[i] probing stages...</span>
           </div>
-          <div id="doc-stages" class="wb-stages"></div>
+          <div class="wb-doctor-layout">
+            <div class="wb-seal-box" id="doc-seal-wrap" hidden>
+              <img id="doc-seal-img" class="wb-seal-img" alt="Live Cyclorama Dawn diagnostic seal">
+            </div>
+            <div id="doc-stages" class="wb-stages wb-flex-grow"></div>
+          </div>
         </div>
       </section>
 
@@ -195,6 +239,12 @@
           <div>
             <h1>MTLS &amp; API SECURITY AUDIT</h1>
             <p class="wb-sub">Check TLS/mTLS enforcement, legacy protocols, certificate expiry, security headers, CORS, TRACE, and optional Post-Quantum X25519MLKEM768 readiness.</p>
+          </div>
+          <div class="wb-panel-actions">
+            <button type="button" class="rfs-btn" id="btn-audit-export" hidden>
+              <svg class="rfs-icon" aria-hidden="true"><use href="/rfs-icons.svg#rfs-i-download"></use></svg>
+              <span>Export HTML report</span>
+            </button>
           </div>
         </div>
         <div class="wb-card">
@@ -221,12 +271,18 @@
         </div>
       </section>
 
-      <!-- PANEL 4: BENCHMARK -->
+      <!-- PANEL 4: BENCHMARK + LIVE HDR HISTOGRAM SVG -->
       <section class="wb-panel" id="panel-bench" role="tabpanel" aria-label="HTTP Benchmark">
         <div class="wb-panel-head">
           <div>
-            <h1>RAW SOCKET &amp; HTTP/2 MULTIPLEX BENCH</h1>
-            <p class="wb-sub">Measure p50, p90, p99 latency and sustained RPS with pooled sockets or multiplexed HTTP/2 streams.</p>
+            <h1>PIPELINED &amp; HTTP/2 HDR BENCHMARK</h1>
+            <p class="wb-sub">Measure p50, p90, p95, p99, p99.9 latency and sustained RPS with pooled sockets, HTTP/1.1 pipelining, or multiplexed HTTP/2 streams.</p>
+          </div>
+          <div class="wb-panel-actions">
+            <button type="button" class="rfs-btn" id="btn-bench-export" hidden>
+              <svg class="rfs-icon" aria-hidden="true"><use href="/rfs-icons.svg#rfs-i-download"></use></svg>
+              <span>Export HTML report</span>
+            </button>
           </div>
         </div>
         <div class="wb-card">
@@ -241,7 +297,7 @@
               <select id="bench-cert" class="wb-input"><option value="">None</option></select>
             </div>
           </div>
-          <div class="wb-form-grid wb-four-col">
+          <div class="wb-form-grid wb-five-col">
             <div class="wb-field">
               <label for="bench-count">Requests (-n)</label>
               <input id="bench-count" type="number" class="wb-input" min="1" max="5000" value="50">
@@ -249,6 +305,10 @@
             <div class="wb-field">
               <label for="bench-conc">Connections (-c)</label>
               <input id="bench-conc" type="number" class="wb-input" min="1" max="64" value="4">
+            </div>
+            <div class="wb-field">
+              <label for="bench-pipeline">H1 Pipeline (--pipeline)</label>
+              <input id="bench-pipeline" type="number" class="wb-input" min="1" max="64" value="1">
             </div>
             <div class="wb-field">
               <label for="bench-streams">H2 Streams (--streams)</label>
@@ -264,10 +324,254 @@
             <span class="wb-mono wb-mute">[i] benchmarking endpoint...</span>
           </div>
           <div id="bench-output" class="wb-stages"></div>
+          <div id="bench-chart" class="wb-chart-box" hidden></div>
         </div>
       </section>
 
-      <!-- PANEL 5: LOCAL PKI LAB -->
+      <!-- PANEL 5: VISUAL CHAINS / DAG RUNNER -->
+      <section class="wb-panel" id="panel-chains" role="tabpanel" aria-label="Request Chains">
+        <div class="wb-panel-head">
+          <div>
+            <h1>REQUEST CHAINS &amp; WORKFLOWS</h1>
+            <p class="wb-sub">Inspect saved workspace chains and run ordered multi-step requests with variable capture and redacted step evidence.</p>
+          </div>
+          <div class="wb-panel-actions">
+            <button type="button" class="rfs-btn" id="btn-chains-refresh">
+              <svg class="rfs-icon" aria-hidden="true"><use href="/rfs-icons.svg#rfs-i-refresh"></use></svg>
+              <span>Reload chains</span>
+            </button>
+            <button type="button" class="rfs-btn" id="btn-chain-export" hidden>
+              <svg class="rfs-icon" aria-hidden="true"><use href="/rfs-icons.svg#rfs-i-download"></use></svg>
+              <span>Export HTML report</span>
+            </button>
+          </div>
+        </div>
+        <div class="wb-card">
+          <div class="wb-form-grid wb-four-col">
+            <div class="wb-field">
+              <label for="chain-select">Saved chain</label>
+              <select id="chain-select" class="wb-input"><option value="">No chains loaded</option></select>
+            </div>
+            <div class="wb-field">
+              <label for="chain-env">Environment override</label>
+              <select id="chain-env" class="wb-input"><option value="">Chain default</option></select>
+            </div>
+            <div class="wb-field">
+              <label for="chain-cert">Default client certificate</label>
+              <select id="chain-cert" class="wb-input"><option value="">Use saved per-request cert</option></select>
+            </div>
+            <div class="wb-field wb-checkbox-row">
+              <label class="wb-check"><input type="checkbox" id="chain-insecure"> Ignore server TLS errors</label>
+              <button type="button" class="rfs-btn rfs-btn-beacon" id="btn-chain-run">Run chain</button>
+            </div>
+          </div>
+          <div id="chain-dag" class="wb-stages"></div>
+          <div class="wb-progress-wrap" id="chain-loading" hidden>
+            <progress class="rfs-progress" aria-label="Running request chain"></progress>
+            <span class="wb-mono wb-mute">[i] executing chain steps...</span>
+          </div>
+          <div id="chain-output" class="wb-stages"></div>
+        </div>
+      </section>
+
+      <!-- PANEL 6: OFFLINE AUTH & PKI INSPECTOR -->
+      <section class="wb-panel" id="panel-inspect" role="tabpanel" aria-label="Offline Auth and PKI Inspector">
+        <div class="wb-panel-head">
+          <div>
+            <h1>OFFLINE AUTH &amp; PKI INSPECTOR</h1>
+            <p class="wb-sub">Decode JWT/JWS, SAML 2.0 XML or Redirect payloads, X.509/CRL/OCSP/ASN.1 PEM or DER, SPNEGO/NTLM, and OIDC metadata locally with zero network calls.</p>
+          </div>
+        </div>
+        <div class="wb-card">
+          <div class="wb-form-grid wb-three-col">
+            <div class="wb-field">
+              <label for="inspect-type">Format</label>
+              <select id="inspect-type" class="wb-input">
+                <option value="auto">Auto-detect</option>
+                <option value="jwt">JWT / JWS</option>
+                <option value="saml">SAML 2.0 (XML / Base64 / Redirect)</option>
+                <option value="x509">X.509 Certificate (PEM / Base64)</option>
+                <option value="crl">CRL (PEM / Base64)</option>
+                <option value="ocsp">OCSP Response (PEM / Base64)</option>
+                <option value="asn1">ASN.1 DER/BER Tree</option>
+                <option value="spnego">SPNEGO / Negotiate</option>
+                <option value="ntlm">NTLM Token</option>
+                <option value="oidc">OIDC Discovery JSON</option>
+              </select>
+            </div>
+            <div class="wb-field wb-align-end">
+              <button type="button" class="rfs-btn rfs-btn-beacon" id="btn-inspect">Decode offline</button>
+            </div>
+          </div>
+          <div class="wb-field">
+            <label for="inspect-text">Token, PEM block, SAML XML, or Negotiate header</label>
+            <textarea id="inspect-text" class="wb-input wb-mono" rows="6" placeholder="Paste eyJhbGciOi..., -----BEGIN CERTIFICATE-----, SAMLResponse=..., or Negotiate ..."></textarea>
+          </div>
+          <div id="inspect-output" class="wb-stages"></div>
+        </div>
+      </section>
+
+      <!-- PANEL 7: FLEET CERTIFICATE HEALTH RADAR -->
+      <section class="wb-panel" id="panel-health" role="tabpanel" aria-label="Fleet Certificate Health Radar">
+        <div class="wb-panel-head">
+          <div>
+            <h1>FLEET CERTIFICATE HEALTH RADAR</h1>
+            <p class="wb-sub">Audit Windows Personal store certificates and up to 50 remote TLS endpoints concurrently for expiry windows, trust chains, and revocation.</p>
+          </div>
+          <div class="wb-panel-actions">
+            <button type="button" class="rfs-btn" id="btn-health-export" hidden>
+              <svg class="rfs-icon" aria-hidden="true"><use href="/rfs-icons.svg#rfs-i-download"></use></svg>
+              <span>Export HTML report</span>
+            </button>
+          </div>
+        </div>
+        <div class="wb-card">
+          <div class="wb-field">
+            <label for="health-urls">Endpoint URLs (one https:// URL per line, max 50)</label>
+            <textarea id="health-urls" class="wb-input wb-mono" rows="4" placeholder="https://api.internal/health&#10;https://auth.internal/.well-known/openid-configuration"></textarea>
+          </div>
+          <div class="wb-form-grid wb-five-col wb-mt">
+            <div class="wb-field">
+              <label for="health-cert">Client certificate</label>
+              <select id="health-cert" class="wb-input"><option value="">None</option></select>
+            </div>
+            <div class="wb-field">
+              <label for="health-warn">Warn days</label>
+              <input id="health-warn" type="number" class="wb-input" min="0" max="3650" value="30">
+            </div>
+            <div class="wb-field">
+              <label for="health-fail">Fail days</label>
+              <input id="health-fail" type="number" class="wb-input" min="0" max="3650" value="14">
+            </div>
+            <div class="wb-field wb-checkbox-row">
+              <label class="wb-check"><input type="checkbox" id="health-store" checked> Include local store certs</label>
+              <label class="wb-check"><input type="checkbox" id="health-revocation"> Check revocation</label>
+              <label class="wb-check"><input type="checkbox" id="health-insecure"> Ignore untrusted server CA</label>
+            </div>
+            <div class="wb-field wb-align-end">
+              <button type="button" class="rfs-btn rfs-btn-beacon" id="btn-health-run">Scan fleet</button>
+            </div>
+          </div>
+          <div class="wb-progress-wrap" id="health-loading" hidden>
+            <progress class="rfs-progress" aria-label="Scanning certificate health"></progress>
+            <span class="wb-mono wb-mute">[i] scanning certificates and TLS endpoints...</span>
+          </div>
+          <div id="health-output" class="wb-stages"></div>
+        </div>
+      </section>
+
+      <!-- PANEL 8: GRAPHQL EXPLORER -->
+      <section class="wb-panel" id="panel-graphql" role="tabpanel" aria-label="GraphQL Explorer">
+        <div class="wb-panel-head">
+          <div>
+            <h1>GRAPHQL EXPLORER</h1>
+            <p class="wb-sub">Introspect __schema into readable SDL and execute queries or mutations over mutual TLS with safe-mode enforcement.</p>
+          </div>
+        </div>
+        <div class="wb-card">
+          <div class="wb-url-row">
+            <label class="sr-only" for="gql-url">GraphQL endpoint URL</label>
+            <input id="gql-url" type="url" class="wb-input wb-url" placeholder="https://api.internal/graphql">
+            <button type="button" class="rfs-btn" id="btn-gql-introspect">Introspect SDL</button>
+            <button type="button" class="rfs-btn rfs-btn-beacon" id="btn-gql-run">Run query</button>
+          </div>
+          <div class="wb-form-grid wb-three-col">
+            <div class="wb-field">
+              <label for="gql-cert">Client certificate</label>
+              <select id="gql-cert" class="wb-input"><option value="">None</option></select>
+            </div>
+            <div class="wb-field">
+              <label for="gql-op">Operation name (optional)</label>
+              <input id="gql-op" type="text" class="wb-input wb-mono" placeholder="GetOrders">
+            </div>
+            <div class="wb-field wb-checkbox-row">
+              <label class="wb-check"><input type="checkbox" id="gql-insecure"> Ignore server TLS errors</label>
+              <label class="wb-check"><input type="checkbox" id="gql-no-proxy" checked> Bypass proxy</label>
+            </div>
+          </div>
+          <div class="wb-form-grid wb-two-col">
+            <div class="wb-field">
+              <label for="gql-query">GraphQL document</label>
+              <textarea id="gql-query" class="wb-input wb-mono" rows="6" placeholder="query { __typename }"></textarea>
+            </div>
+            <div class="wb-field">
+              <label for="gql-vars">Variables JSON object (optional)</label>
+              <textarea id="gql-vars" class="wb-input wb-mono" rows="6" placeholder='{"limit": 10}'></textarea>
+            </div>
+          </div>
+          <div class="wb-progress-wrap" id="gql-loading" hidden>
+            <progress class="rfs-progress" aria-label="Running GraphQL request"></progress>
+            <span class="wb-mono wb-mute">[i] querying GraphQL endpoint...</span>
+          </div>
+          <div id="gql-output" class="wb-stages"></div>
+        </div>
+      </section>
+
+      <!-- PANEL 9: CROSS-ENVIRONMENT CONTRACT DRIFT -->
+      <section class="wb-panel" id="panel-diff" role="tabpanel" aria-label="Cross-Environment Contract Drift">
+        <div class="wb-panel-head">
+          <div>
+            <h1>CROSS-ENVIRONMENT CONTRACT DRIFT</h1>
+            <p class="wb-sub">Compare two environments side by side for status codes, JSON schema/field regressions, TLS downgrade, CORS parity, and latency drift.</p>
+          </div>
+          <div class="wb-panel-actions">
+            <button type="button" class="rfs-btn" id="btn-diff-export" hidden>
+              <svg class="rfs-icon" aria-hidden="true"><use href="/rfs-icons.svg#rfs-i-download"></use></svg>
+              <span>Export HTML report</span>
+            </button>
+          </div>
+        </div>
+        <div class="wb-card">
+          <div class="wb-form-grid wb-two-col">
+            <div class="wb-field">
+              <label for="diff-left-url">Left base URL (baseline)</label>
+              <input id="diff-left-url" type="url" class="wb-input wb-mono" placeholder="https://staging.internal">
+            </div>
+            <div class="wb-field">
+              <label for="diff-right-url">Right base URL (candidate)</label>
+              <input id="diff-right-url" type="url" class="wb-input wb-mono" placeholder="https://prod.internal">
+            </div>
+          </div>
+          <div class="wb-form-grid wb-four-col">
+            <div class="wb-field">
+              <label for="diff-left-env">Left workspace env</label>
+              <select id="diff-left-env" class="wb-input"><option value="">None</option></select>
+            </div>
+            <div class="wb-field">
+              <label for="diff-right-env">Right workspace env</label>
+              <select id="diff-right-env" class="wb-input"><option value="">None</option></select>
+            </div>
+            <div class="wb-field">
+              <label for="diff-cert">Client certificate</label>
+              <select id="diff-cert" class="wb-input"><option value="">None</option></select>
+            </div>
+            <div class="wb-field">
+              <label for="diff-samples">Samples per side (1-10)</label>
+              <input id="diff-samples" type="number" class="wb-input" min="1" max="10" value="1">
+            </div>
+          </div>
+          <div class="wb-field">
+            <label for="diff-paths">Explicit paths (one per line, e.g. <code>GET /v1/health</code>; leave empty to compare workspace collection)</label>
+            <textarea id="diff-paths" class="wb-input wb-mono" rows="4" placeholder="/v1/health&#10;/v1/orders"></textarea>
+          </div>
+          <div class="wb-form-grid wb-two-col wb-mt">
+            <div class="wb-field wb-checkbox-row">
+              <label class="wb-check"><input type="checkbox" id="diff-mutations"> Include mutating methods (--include-mutations)</label>
+              <label class="wb-check"><input type="checkbox" id="diff-insecure"> Ignore server TLS errors</label>
+            </div>
+            <div class="wb-field wb-align-end">
+              <button type="button" class="rfs-btn rfs-btn-beacon" id="btn-diff-run">Compare environments</button>
+            </div>
+          </div>
+          <div class="wb-progress-wrap" id="diff-loading" hidden>
+            <progress class="rfs-progress" aria-label="Comparing environments"></progress>
+            <span class="wb-mono wb-mute">[i] comparing left and right environments...</span>
+          </div>
+          <div id="diff-output" class="wb-stages"></div>
+        </div>
+      </section>
+
+      <!-- PANEL 10: LOCAL PKI LAB -->
       <section class="wb-panel" id="panel-pki" role="tabpanel" aria-label="Local PKI Lab">
         <div class="wb-panel-head">
           <div>

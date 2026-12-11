@@ -6,6 +6,41 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-12-11
+
+### Added
+- **Certapi Studio (`certapi ui` / `certapi-studio.cmd`)**:
+  - Upgraded the embedded Cyclorama Dawn v2.3.2 loopback workbench (bundled directly inside the `< 25 MiB` Native AOT `certapi.exe`) into a 10-panel Studio: **Request** (with searchable, paginated `WorkspaceWal.SearchIndex` history), **Doctor** (live dark/light `DoctorSealSvg` rendered cleanly under strict CSP + one-click HTML report export), **Audit**, **Bench** (supporting `--pipeline` and `--streams` with live HDR latency histogram SVG buckets), **Chains** (visual step viewer + runner with secret redaction), **Inspect** (offline JWT/SAML/X.509/CRL/OCSP/ASN.1/SPNEGO/NTLM/OIDC decoder), **Cert Health** (fleet expiry & trust radar), **GraphQL** (`__schema` SDL browser + query runner), **Diff Env** (side-by-side contract drift viewer with cross-origin workspace secret stripping), and **PKI Lab**.
+  - Added authenticated Studio JSON endpoints (`/api/workspace/history`, `/api/report/html` returning JSON `{ fileName, html }` for client-side Blob download without same-origin HTML under `/api`, `/api/chains`, `/api/chains/run`, `/api/inspect`, `/api/certs/health`, `/api/graphql/introspect`, `/api/graphql/query`, `/api/diff-env`) enforcing Host/Origin/Sec-Fetch-Site/HttpOnly Cookie + CSRF binding, concurrency gates, DoS caps, and `--safe-mode`.
+  - Added dedicated `certapi-studio.cmd` shim (`certapi.exe ui --webview %*`) and 5 new multi-call `.cmd` shims (`inspect`, `workspace`, `cassette`, `diff-env`, `graphql` — 21 shims total) in `scripts/package-release.ps1`.
+- **Corporate Read-Only Safe Mode (`--safe-mode`) & Supply-Chain Trust**:
+  - Added global `--safe-mode` (and `certapi.config.json` `"safeMode": true`, monotonically enforced with no override flag) across CLI commands, `batch`, `mcp`, `diff-env`, `graphql`, and Certapi Studio — permitting read-only `GET`/`HEAD`/`OPTIONS` and verified read-only GraphQL queries while refusing mutating HTTP methods, protocol writes, active security probes, and host trust/proxy/PKI/binary changes with exit code `2` (or HTTP `403` in Studio).
+  - Added CycloneDX 1.5 SBOM generation (`tools/generate-sbom.ps1`, emitting `certapi-<version>.cdx.json`), WinGet 1.9 portable manifest generation (`tools/generate-winget.ps1`), and post-publish GitHub SLSA build provenance attestation workflow (`.github/workflows/attest-release.yml`).
+- **Ticket-Ready Self-Contained HTML Reports (`--html-report`) & Parametric Diagnostic Seal**:
+  - Added pure-C# `DoctorSealSvg` (zero `<style>` / `style=` attributes, strict CSP compatible) and `HtmlReportBuilder` with static SHA-256 hash-locked CSP, automatic secret redaction across every rendered field, dark (`LX 263`) default with opt-in light (`LX 512`) toggle, print styling, and client-side filtering — wired into `doctor`, `run`, `bench`, `audit`, `certs --health`, `cassette diff`, `diff-env`, and Certapi Studio.
+- **Offline Auth & PKI Inspector (`certapi inspect`) & Fleet Certificate Health Radar (`certapi certs --health`)**:
+  - Added 100% offline `certapi inspect` (`AuthTokenInspector`) decoding JWT/JWS, SAML 2.0 (raw XML, HTTP-POST Base64, and bounded-inflation HTTP-Redirect URL+Deflate with DTD-prohibited `XmlReader`), X.509/CRL/OCSP/ASN.1 PEM and DER trees, SPNEGO/NTLM (redacting offline-crackable NTLMv2 responses), and OIDC discovery JSON.
+  - Added `certapi certs --health` (`CertHealthRadar`) auditing local certificate store entries and remote TLS endpoints concurrently for expiry thresholds (`--warn-days`, `--fail-days`), trust chains, and optional revocation with text, JSON, Prometheus (`--prometheus`), and HTML (`--html-report`) output.
+- **Git-Native Plain-Text Folder Workspaces (`certapi workspace`)**:
+  - Added `FolderWorkspace` and `WorkspaceStore` abstraction allowing `--workspace <dir>` across CLI commands and Certapi Studio alongside legacy `state.json`, storing human-readable `.http` requests, `.env` non-secret variables, and `.gitignore`-protected `.env.local` secrets (`certapi workspace init | pack | unpack | status | diff`).
+- **Time-Travel Session Cassettes (`certapi cassette`) & Cross-Platform Digital Twin**:
+  - Added redacted `.certsnap` session cassettes (`CassetteArchive`) supporting `record` (from HAR or live URLs), `inspect`, `replay` (with `--diff` and `--fail-on-diff`), `diff` (`--html-report`), and `export-har`, plus `--cassette` recording on `send` and `batch`.
+  - Migrated `DigitalTwinServer` to cross-platform `TcpListener` (no Windows `HttpListener` URLACL dependencies) and added `--cassette` playback support in `certapi twin`.
+- **Cross-Environment Contract Drift Radar (`certapi diff-env`)**:
+  - Added `EnvironmentDriftRunner` and `certapi diff-env` comparing two environments (base URLs, workspace collections, or OpenAPI 3.x specs with local `$ref` schema validation) across status codes, JSON structure/type changes, CORS parity, TLS downgrade, and latency regressions — safe methods only by default (`--include-mutations` opt-in), with `--json`, `--junit`, `--github-annotations`, and `--html-report` outputs.
+- **DLP-Safe Enterprise MCP Gateway v2 & Typed mTLS SDK Generator**:
+  - Upgraded `certapi mcp` with `McpDlpPolicy`: `--read-only`, iterative-DP canonicalized `--allow-path`/`--deny-path` globs (blocking `%2f`/`%5c`/`..` traversal), central pre-LLM PII & custom non-backtracking regex redaction (`--redact-pii`, `--redact-regex`) across tools, resources, and notifications, `--summarize-above` bounded LRU response caching (`McpResponseCache` + `query_response`), launch-pinned `--cassette`/`--openapi`, and 8 new work-safe tools (`inspect_auth`, `cert_health`, `diff_env`, `graphql_introspect`, `graphql_query`, `export_sdk`, `cassette_inspect`, `query_response`).
+  - Added zero-dependency `SdkSchemaModel`, `SdkGenerator` (`csharp`, `typescript`, `python` with strict identifier sanitization and code-injection escaping), and `ProtoSdkAdapter` wired into `certapi export sdk`.
+- **First-Class GraphQL CLI (`certapi graphql`), Zero-Schema `.proto` Inferrer & Cross-Platform Portable `net10.0` Build**:
+  - Added `certapi graphql` supporting `introspect` (`--sdl`), `query` (`--variables`, `--operation`, `--select`), and `subscribe` over RFC `graphql-transport-ws` (with `ping`/`pong` and clean `complete` teardown) and GraphQL-over-SSE.
+  - Added `ProtoSchemaInferrer` wired into `certapi export proto` inferring valid `proto3` schemas from raw protobuf/gRPC-Web captures (HAR, cassette, or binary) verified to round-trip through `ProtoSourceCompiler`.
+  - Added `-p:CertapiPortable=true` (`net10.0`, 45 CLI commands + Certapi Studio, omitting WebView2 `browse`) with portable non-Windows `WarmDaemonClient` socket probing, isolated cross-process lockfiles, and a `Build & test (Linux)` CI job on `ubuntu-latest`.
+
+### Changed
+- Bumped project versions to `3.0.0` across `ApiTester.Core`, `ApiTester.Grpc`, `ApiTester.Cli`, and `ApiTester.App`.
+- Expanded `WorkspaceWal` with `SearchIndex(query, offset, limit)` and `HdrHistogram` with `ToLinearBuckets(buckets)`.
+- Updated `README.md`, `docs/index.html`, `docs/USAGE.md`, `wiki/README.md`, `wiki/02-Installation.md`, `wiki/21-CLI-Reference.md`, and in-app `HelpWindow` for all 46 R2R / 45 Native AOT & portable Linux commands.
+
 ## [2.1.3] - 2026-12-10
 
 ### Fixed
@@ -3832,7 +3867,8 @@ Initial release.
 - Save any response (including binary) to a file.
 - Self-contained single-file executable — no installer, no admin rights, no runtime dependency.
 
-[Unreleased]: https://github.com/Real-Fruit-Snacks/certapi/compare/v2.1.3...HEAD
+[Unreleased]: https://github.com/Real-Fruit-Snacks/certapi/compare/v3.0.0...HEAD
+[3.0.0]: https://github.com/Real-Fruit-Snacks/certapi/compare/v2.1.3...v3.0.0
 [2.1.3]: https://github.com/Real-Fruit-Snacks/certapi/compare/v2.1.2...v2.1.3
 [2.1.2]: https://github.com/Real-Fruit-Snacks/certapi/compare/v2.1.1...v2.1.2
 [2.1.1]: https://github.com/Real-Fruit-Snacks/certapi/compare/v2.1.0...v2.1.1

@@ -1,21 +1,61 @@
-/* certapi ui — External SPA controller (strict CSP, zero inline JS, zero window.alert/confirm) */
+/* Certapi Studio — External SPA controller (strict CSP, zero inline JS/CSS, zero native browser popups) */
 (() => {
   "use strict";
 
+  const SVG_NS = "http://www.w3.org/2000/svg";
+  const CERT_SELECT_IDS = ["req-cert", "doc-cert", "aud-cert", "bench-cert", "chain-cert", "health-cert", "gql-cert", "diff-cert"];
+  const HISTORY_PAGE_SIZE = 20;
+
   let csrfToken = "";
-  let cachedHistory = [];
   let cachedCerts = [];
+  let cachedChains = [];
+  let historyOffset = 0;
+  let historyQuery = "";
+  let historyTotal = 0;
+  let lastDoctorSeals = null;
+  const reportIds = { doctor: null, audit: null, bench: null, chain: null, health: null, diff: null };
 
   const $ = (id) => document.getElementById(id);
 
   function showToast(kind, text) {
     const region = $("toast-region");
     if (!region) return;
+    while (region.children.length >= 2) region.firstElementChild.remove();
     const el = document.createElement("div");
     el.className = `rfs-toast is-${kind}`;
     el.textContent = text;
     region.appendChild(el);
-    setTimeout(() => el.remove(), 4200);
+    setTimeout(() => el.remove(), 3500);
+  }
+
+  function makeBadge(tone, token, label) {
+    const span = document.createElement("span");
+    span.className = `rfs-badge ${tone}`;
+    const k = document.createElement("span");
+    k.className = "k";
+    k.textContent = token;
+    span.append(k, document.createTextNode(" " + label));
+    return span;
+  }
+
+  function encodeSvgDataUri(svgText) {
+    const bytes = new TextEncoder().encode(svgText || "");
+    let bin = "";
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return "data:image/svg+xml;base64," + btoa(bin);
+  }
+
+  function updateDoctorSealForTheme() {
+    if (!lastDoctorSeals) return;
+    const img = $("doc-seal-img");
+    const wrap = $("doc-seal-wrap");
+    if (!img || !wrap) return;
+    const isLight = document.documentElement.dataset.theme === "light";
+    const svg = isLight ? lastDoctorSeals.light : lastDoctorSeals.dark;
+    if (svg) {
+      img.src = encodeSvgDataUri(svg);
+      wrap.hidden = false;
+    }
   }
 
   function confirmDestructive(title, message) {
@@ -66,16 +106,41 @@
     return data;
   }
 
+  async function exportHtmlReport(slotKey) {
+    const reportId = reportIds[slotKey];
+    if (!reportId) {
+      showToast("warn", "[!] Run the diagnostic first before exporting an HTML report.");
+      return;
+    }
+    try {
+      const res = await apiFetch("/api/report/html", {
+        method: "POST",
+        body: { reportId }
+      });
+      const blob = new Blob([res.html || ""], { type: "text/html;charset=utf-8" });
+      const href = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = href;
+      a.download = res.fileName || "certapi-report.html";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(href), 2000);
+      showToast("ok", `[ok] Downloaded ${res.fileName || "certapi-report.html"}.`);
+    } catch (err) {
+      showToast("fail", `[x] HTML export failed: ${err.message}`);
+    }
+  }
+
   function setAuthBadge(kind, text) {
     const el = $("auth-status");
     if (!el) return;
     el.className = `rfs-badge wb-auth-badge ${kind === "[ok]" ? "b-ok" : kind === "[x]" ? "b-fail" : "b-steel"}`;
-    el.innerHTML = "";
+    el.replaceChildren();
     const k = document.createElement("span");
     k.className = "k";
     k.textContent = kind;
-    el.appendChild(k);
-    el.appendChild(document.createTextNode(" " + text));
+    el.append(k, document.createTextNode(" " + text));
   }
 
   async function bootstrapAuth() {
@@ -93,7 +158,6 @@
       return true;
     }
 
-    // Check if an HttpOnly session cookie is already active (e.g., page reload)
     try {
       const session = await apiFetch("/api/auth/session", { method: "GET" });
       if (session && session.csrfToken) {
@@ -101,9 +165,8 @@
         setAuthBadge("[ok]", "session active");
         return true;
       }
-    } catch {
-      // Not authenticated yet
-    }
+    } catch { }
+
     setAuthBadge("[x]", "token required");
     showToast("fail", "[x] Missing bootstrap token. Open the launch URL printed by 'certapi ui'.");
     return false;
@@ -120,19 +183,22 @@
     if (btn) btn.setAttribute("aria-pressed", isLight ? "true" : "false");
     if (tag) tag.textContent = isLight ? "[LX 512]" : "[LX 263]";
     if (lbl) lbl.textContent = isLight ? "LIGHT" : "DARK";
+    updateDoctorSealForTheme();
     try { localStorage.setItem("certapi-ui-theme", isLight ? "light" : "dark"); } catch { }
   }
 
   function populateCertSelects(certs) {
     cachedCerts = certs || [];
-    for (const id of ["req-cert", "doc-cert", "aud-cert", "bench-cert"]) {
+    for (const id of CERT_SELECT_IDS) {
       const sel = $(id);
       if (!sel) continue;
       const prev = sel.value;
-      sel.innerHTML = "";
+      sel.replaceChildren();
       const none = document.createElement("option");
       none.value = "";
-      none.textContent = id === "req-cert" ? "None (anonymous TLS)" : "None";
+      none.textContent = id === "req-cert"
+        ? "None (anonymous TLS)"
+        : id === "chain-cert" ? "Use saved per-request cert" : "None";
       sel.appendChild(none);
       for (const c of cachedCerts) {
         const opt = document.createElement("option");
@@ -145,31 +211,57 @@
     }
   }
 
+  function populateEnvSelects(envNames) {
+    const names = envNames || [];
+    for (const [id, emptyLabel] of [
+      ["chain-env", "Chain default"],
+      ["diff-left-env", "None"],
+      ["diff-right-env", "None"]
+    ]) {
+      const sel = $(id);
+      if (!sel) continue;
+      const prev = sel.value;
+      sel.replaceChildren();
+      const def = document.createElement("option");
+      def.value = "";
+      def.textContent = emptyLabel;
+      sel.appendChild(def);
+      for (const n of names) {
+        const opt = document.createElement("option");
+        opt.value = n;
+        opt.textContent = n;
+        sel.appendChild(opt);
+      }
+      if (prev) sel.value = prev;
+    }
+  }
+
   async function loadCerts() {
     try {
       const data = await apiFetch("/api/certs");
       populateCertSelects(data.certificates || []);
-      showToast("info", `[i] Loaded ${(data.certificates || []).length} client certificate(s) from Windows store.`);
+      showToast("info", `[i] Loaded ${(data.certificates || []).length} client certificate(s).`);
     } catch (err) {
       showToast("fail", `[x] Failed to load certificates: ${err.message}`);
     }
   }
 
-  function renderHistory(ws) {
-    const meta = $("ws-meta");
+  function renderHistoryList(items, total, offset) {
     const list = $("history-list");
-    if (!meta || !list) return;
-    cachedHistory = (ws && ws.history) || [];
-    meta.textContent = `${(ws && ws.collectionCount) || 0} collection(s) · ${cachedHistory.length} recent request(s) · secrets redacted`;
-    list.innerHTML = "";
-    if (cachedHistory.length === 0) {
+    const pager = $("history-pager");
+    const pageInfo = $("history-page-info");
+    if (!list) return;
+    list.replaceChildren();
+    historyTotal = total || 0;
+    if (!items || items.length === 0) {
       const empty = document.createElement("li");
       empty.className = "wb-mute";
-      empty.textContent = "No history entries recorded yet.";
+      empty.textContent = historyQuery ? "No matching history entries." : "No history entries recorded yet.";
       list.appendChild(empty);
+      if (pager) pager.hidden = true;
       return;
     }
-    for (const item of cachedHistory) {
+    for (const item of items) {
       const li = document.createElement("li");
       li.className = "wb-list-item";
       const top = document.createElement("div");
@@ -190,12 +282,43 @@
       });
       list.appendChild(li);
     }
+    if (pager && pageInfo) {
+      const start = offset + 1;
+      const end = offset + items.length;
+      pageInfo.textContent = `${start}-${end} / ${historyTotal}`;
+      $("btn-history-prev").disabled = offset <= 0;
+      $("btn-history-next").disabled = end >= historyTotal;
+      pager.hidden = historyTotal <= HISTORY_PAGE_SIZE && offset === 0;
+    }
+  }
+
+  async function searchHistory(resetOffset = false) {
+    if (resetOffset) historyOffset = 0;
+    historyQuery = ($("history-search") ? $("history-search").value : "").trim();
+    try {
+      const qs = new URLSearchParams({
+        q: historyQuery,
+        offset: String(historyOffset),
+        limit: String(HISTORY_PAGE_SIZE)
+      });
+      const res = await apiFetch(`/api/workspace/history?${qs.toString()}`);
+      renderHistoryList(res.items || [], res.total || 0, res.offset || 0);
+    } catch (err) {
+      showToast("fail", `[x] History search failed: ${err.message}`);
+    }
   }
 
   async function loadWorkspace() {
     try {
       const ws = await apiFetch("/api/workspace");
-      renderHistory(ws);
+      const meta = $("ws-meta");
+      if (meta) {
+        meta.textContent = `${ws.collectionCount || 0} collection(s) · ${ws.chainCount || 0} chain(s) · secrets redacted`;
+      }
+      const safeBadge = $("safe-mode-badge");
+      if (safeBadge) safeBadge.hidden = !ws.safeMode;
+      populateEnvSelects(ws.environmentNames || []);
+      await searchHistory(false);
     } catch (err) {
       const meta = $("ws-meta");
       if (meta) meta.textContent = `[x] ${err.message}`;
@@ -216,10 +339,7 @@
 
   async function runSend() {
     const url = ($("req-url").value || "").trim();
-    if (!url) {
-      showToast("warn", "[!] Enter a target URL before sending.");
-      return;
-    }
+    if (!url) { showToast("warn", "[!] Enter a target URL before sending."); return; }
     $("req-loading").hidden = false;
     $("btn-send").disabled = true;
     try {
@@ -235,7 +355,7 @@
       };
       const res = await apiFetch("/api/send", { method: "POST", body: payload });
       const badge = $("resp-status-badge");
-      badge.innerHTML = "";
+      badge.replaceChildren();
       const k = document.createElement("span");
       k.className = "k";
       if (res.error) {
@@ -269,7 +389,7 @@
         $("btn-copy-resp").hidden = !pretty;
         showToast(ok ? "ok" : "warn", `${ok ? "[ok]" : "[!]"} ${res.statusCode} in ${res.elapsedMs} ms`);
       }
-      await loadWorkspace();
+      await searchHistory(true);
     } catch (err) {
       showToast("fail", `[x] ${err.message}`);
     } finally {
@@ -284,6 +404,7 @@
     $("doc-loading").hidden = false;
     $("btn-doctor").disabled = true;
     try {
+      const isLight = document.documentElement.dataset.theme === "light";
       const res = await apiFetch("/api/doctor", {
         method: "POST",
         body: {
@@ -291,22 +412,29 @@
           certThumbprint: $("doc-cert").value || null,
           includeJa4: $("doc-ja4").checked,
           http3: $("doc-http3").checked,
-          insecure: $("doc-insecure").checked
+          insecure: $("doc-insecure").checked,
+          lightTheme: isLight
         }
       });
+      reportIds.doctor = res.reportId || null;
+      $("btn-doctor-export").hidden = !reportIds.doctor;
+
+      if (res.sealSvgDark || res.sealSvgLight || res.sealSvg) {
+        lastDoctorSeals = {
+          dark: res.sealSvgDark || res.sealSvg || "",
+          light: res.sealSvgLight || res.sealSvg || ""
+        };
+        updateDoctorSealForTheme();
+      }
+
       const wrap = $("doc-stages");
-      wrap.innerHTML = "";
+      wrap.replaceChildren();
       for (const st of (res.stages || [])) {
         const row = document.createElement("div");
         row.className = "wb-stage-row";
         const head = document.createElement("div");
         head.className = "wb-stage-head";
-        const b = document.createElement("span");
-        b.className = `rfs-badge ${st.passed ? "b-ok" : "b-fail"}`;
-        const k = document.createElement("span");
-        k.className = "k";
-        k.textContent = st.passed ? "[ok]" : "[x]";
-        b.append(k, document.createTextNode(` ${st.name}`));
+        const b = makeBadge(st.passed ? "b-ok" : "b-fail", st.passed ? "[ok]" : "[x]", st.name);
         const ms = document.createElement("span");
         ms.className = "wb-mono wb-mute";
         ms.textContent = `${st.elapsedMs} ms`;
@@ -352,8 +480,11 @@
           insecure: $("aud-insecure").checked
         }
       });
+      reportIds.audit = res.reportId || null;
+      $("btn-audit-export").hidden = !reportIds.audit;
+
       const wrap = $("aud-summary");
-      wrap.innerHTML = "";
+      wrap.replaceChildren();
       const headRow = document.createElement("div");
       headRow.className = "wb-stage-row";
       const baseMeta = [
@@ -370,14 +501,10 @@
         row.className = "wb-stage-row";
         const head = document.createElement("div");
         head.className = "wb-stage-head";
-        const b = document.createElement("span");
         const isHigh = f.severity === "Critical" || f.severity === "High";
-        b.className = `rfs-badge ${isHigh ? "b-fail" : f.severity === "Medium" ? "b-warn" : "b-steel"}`;
-        const k = document.createElement("span");
-        k.className = "k";
-        k.textContent = isHigh ? "[x]" : f.severity === "Medium" ? "[!]" : "[i]";
-        b.append(k, document.createTextNode(` ${f.ruleId} · ${f.severity}`));
-        head.append(b);
+        const tone = isHigh ? "b-fail" : f.severity === "Medium" ? "b-warn" : "b-steel";
+        const tok = isHigh ? "[x]" : f.severity === "Medium" ? "[!]" : "[i]";
+        head.append(makeBadge(tone, tok, `${f.ruleId} · ${f.severity}`));
         const msg = document.createElement("div");
         msg.textContent = `${f.title}: ${f.detail}`;
         row.append(head, msg);
@@ -385,7 +512,7 @@
           const rec = document.createElement("div");
           rec.className = "wb-mute";
           rec.textContent = `Recommendation: ${f.recommendation}`;
-          row.append(rec);
+          row.appendChild(rec);
         }
         wrap.appendChild(row);
       }
@@ -396,6 +523,85 @@
       $("aud-loading").hidden = true;
       $("btn-audit").disabled = false;
     }
+  }
+
+  function renderBenchChart(buckets) {
+    const box = $("bench-chart");
+    if (!box) return;
+    box.replaceChildren();
+    if (!buckets || buckets.length === 0) {
+      box.hidden = true;
+      return;
+    }
+    const title = document.createElement("div");
+    title.className = "wb-chart-title";
+    title.textContent = "[hdr] Latency distribution (ms buckets)";
+    box.appendChild(title);
+
+    const W = 720;
+    const H = 190;
+    const padL = 16;
+    const padR = 16;
+    const padT = 22;
+    const padB = 34;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+    const maxCount = Math.max(1, ...buckets.map((b) => Number(b.count || 0)));
+    const slotW = plotW / buckets.length;
+    const barW = Math.max(8, slotW - 8);
+
+    const svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+    svg.setAttribute("class", "wb-chart-svg");
+    svg.setAttribute("role", "img");
+    svg.setAttribute("aria-label", "HDR latency histogram buckets");
+
+    const axis = document.createElementNS(SVG_NS, "line");
+    axis.setAttribute("x1", String(padL));
+    axis.setAttribute("y1", String(padT + plotH));
+    axis.setAttribute("x2", String(W - padR));
+    axis.setAttribute("y2", String(padT + plotH));
+    axis.setAttribute("class", "wb-chart-axis");
+    svg.appendChild(axis);
+
+    buckets.forEach((b, idx) => {
+      const count = Number(b.count || 0);
+      const barH = count === 0 ? 1 : Math.max(3, Math.round((count / maxCount) * plotH));
+      const x = Math.round(padL + idx * slotW + (slotW - barW) / 2);
+      const y = padT + plotH - barH;
+
+      const rect = document.createElementNS(SVG_NS, "rect");
+      rect.setAttribute("x", String(x));
+      rect.setAttribute("y", String(y));
+      rect.setAttribute("width", String(Math.round(barW)));
+      rect.setAttribute("height", String(barH));
+      rect.setAttribute("rx", "2");
+      rect.setAttribute("class", idx >= Math.floor(buckets.length * 0.75) ? "wb-chart-bar-hi" : "wb-chart-bar");
+      svg.appendChild(rect);
+
+      if (count > 0) {
+        const val = document.createElementNS(SVG_NS, "text");
+        val.setAttribute("x", String(Math.round(x + barW / 2)));
+        val.setAttribute("y", String(Math.max(12, y - 5)));
+        val.setAttribute("text-anchor", "middle");
+        val.setAttribute("class", "wb-chart-val");
+        val.textContent = String(count);
+        svg.appendChild(val);
+      }
+
+      if (idx === 0 || idx === buckets.length - 1 || idx % 2 === 0) {
+        const lbl = document.createElementNS(SVG_NS, "text");
+        lbl.setAttribute("x", String(Math.round(x + barW / 2)));
+        lbl.setAttribute("y", String(H - 10));
+        lbl.setAttribute("text-anchor", "middle");
+        lbl.setAttribute("class", "wb-chart-label");
+        lbl.textContent = `${Number(b.upperMs || 0).toFixed(1)}`;
+        svg.appendChild(lbl);
+      }
+    });
+
+    box.appendChild(svg);
+    box.hidden = false;
   }
 
   async function runBench() {
@@ -411,13 +617,17 @@
           certThumbprint: $("bench-cert") ? ($("bench-cert").value || null) : null,
           count: parseInt($("bench-count").value, 10) || 50,
           concurrency: parseInt($("bench-conc").value, 10) || 4,
+          pipelineDepth: parseInt($("bench-pipeline").value, 10) || 1,
           streams: parseInt($("bench-streams").value, 10) || 1,
           rawEngine: $("bench-raw").checked,
           insecure: $("bench-insecure").checked
         }
       });
+      reportIds.bench = res.reportId || null;
+      $("btn-bench-export").hidden = !reportIds.bench;
+
       const wrap = $("bench-output");
-      wrap.innerHTML = "";
+      wrap.replaceChildren();
       const grid = document.createElement("div");
       grid.className = "wb-metrics-grid";
       const metrics = [
@@ -425,7 +635,9 @@
         ["RPS", `${Number(res.requestsPerSecond || 0).toFixed(1)}`],
         ["p50", `${Number(res.p50Ms || 0).toFixed(2)} ms`],
         ["p90", `${Number(res.p90Ms || 0).toFixed(2)} ms`],
+        ["p95", `${Number(res.p95Ms || 0).toFixed(2)} ms`],
         ["p99", `${Number(res.p99Ms || 0).toFixed(2)} ms`],
+        ["p99.9", `${Number(res.p999Ms || 0).toFixed(2)} ms`],
         ["Max", `${Number(res.maxMs || 0).toFixed(2)} ms`]
       ];
       for (const [label, val] of metrics) {
@@ -441,6 +653,7 @@
         grid.appendChild(card);
       }
       wrap.appendChild(grid);
+      renderBenchChart(res.buckets || []);
       showToast("ok", `[ok] Bench completed: ${res.succeeded}/${res.sent} succeeded at ${Number(res.requestsPerSecond || 0).toFixed(1)} req/s.`);
     } catch (err) {
       showToast("fail", `[x] ${err.message}`);
@@ -450,10 +663,437 @@
     }
   }
 
+  function renderSelectedChainDag() {
+    const wrap = $("chain-dag");
+    const sel = $("chain-select");
+    if (!wrap || !sel) return;
+    wrap.replaceChildren();
+    const chain = cachedChains.find((c) => c.name === sel.value);
+    if (!chain) return;
+    for (const st of (chain.steps || [])) {
+      const row = document.createElement("div");
+      row.className = "wb-stage-row";
+      const head = document.createElement("div");
+      head.className = "wb-stage-head";
+      const badge = makeBadge(st.missing ? "b-fail" : "b-steel", `[${st.number}]`, `${st.method || "REQ"} ${st.name}`);
+      const flags = document.createElement("span");
+      flags.className = "wb-mono wb-mute";
+      flags.textContent = st.stopOnFailure ? "stop-on-fail" : "continue-on-fail";
+      head.append(badge, flags);
+      const url = document.createElement("div");
+      url.className = "wb-mono wb-mute";
+      url.textContent = st.url || "(no url)";
+      row.append(head, url);
+      wrap.appendChild(row);
+    }
+  }
+
+  async function loadChains() {
+    try {
+      const res = await apiFetch("/api/chains");
+      cachedChains = res.chains || [];
+      const sel = $("chain-select");
+      if (!sel) return;
+      sel.replaceChildren();
+      if (cachedChains.length === 0) {
+        const opt = document.createElement("option");
+        opt.value = "";
+        opt.textContent = "No saved chains in workspace";
+        sel.appendChild(opt);
+      } else {
+        for (const c of cachedChains) {
+          const opt = document.createElement("option");
+          opt.value = c.name;
+          opt.textContent = `${c.name} (${(c.steps || []).length} step(s))`;
+          sel.appendChild(opt);
+        }
+      }
+      renderSelectedChainDag();
+    } catch (err) {
+      showToast("fail", `[x] Failed to load chains: ${err.message}`);
+    }
+  }
+
+  async function runChain() {
+    const name = ($("chain-select").value || "").trim();
+    if (!name) { showToast("warn", "[!] Select a saved chain first."); return; }
+    $("chain-loading").hidden = false;
+    $("btn-chain-run").disabled = true;
+    try {
+      const res = await apiFetch("/api/chains/run", {
+        method: "POST",
+        body: {
+          name,
+          environmentName: $("chain-env").value || null,
+          certThumbprint: $("chain-cert").value || null,
+          insecure: $("chain-insecure").checked
+        }
+      });
+      reportIds.chain = res.reportId || null;
+      $("btn-chain-export").hidden = !reportIds.chain;
+
+      const wrap = $("chain-output");
+      wrap.replaceChildren();
+      const summary = document.createElement("div");
+      summary.className = "wb-stage-row";
+      summary.append(makeBadge(res.failed === 0 ? "b-ok" : "b-fail", res.failed === 0 ? "[ok]" : "[x]",
+        `${res.chainName} · ${res.passed} passed · ${res.failed} failed · ${res.elapsedMs} ms`));
+      wrap.appendChild(summary);
+
+      for (const st of (res.steps || [])) {
+        const row = document.createElement("div");
+        row.className = "wb-stage-row";
+        const head = document.createElement("div");
+        head.className = "wb-stage-head";
+        head.append(makeBadge(st.passed ? "b-ok" : "b-fail", st.passed ? "[ok]" : "[x]", `${st.label} · ${st.method} ${st.statusCode || "ERR"}`));
+        const ms = document.createElement("span");
+        ms.className = "wb-mono wb-mute";
+        ms.textContent = `${st.elapsedMs} ms`;
+        head.append(ms);
+        const url = document.createElement("div");
+        url.className = "wb-mono wb-mute";
+        url.textContent = st.url || "";
+        row.append(head, url);
+        if (st.error) {
+          const errDiv = document.createElement("div");
+          errDiv.textContent = `[x] ${st.error}`;
+          row.appendChild(errDiv);
+        }
+        if (st.captures && st.captures.length) {
+          const cap = document.createElement("div");
+          cap.className = "wb-mono wb-mute";
+          cap.textContent = "Captures: " + st.captures.map((c) => `${c.variable} (${c.ok ? "ok" : c.error || "fail"})`).join(", ");
+          row.appendChild(cap);
+        }
+        if (st.bodyPreview) {
+          const pre = document.createElement("pre");
+          pre.className = "wb-pre";
+          pre.textContent = st.bodyPreview;
+          row.appendChild(pre);
+        }
+        wrap.appendChild(row);
+      }
+      for (const sk of (res.skipped || [])) {
+        const row = document.createElement("div");
+        row.className = "wb-stage-row";
+        row.append(makeBadge("b-warn", "[!]", `Skipped: ${sk}`));
+        wrap.appendChild(row);
+      }
+      showToast(res.failed === 0 ? "ok" : "warn", `${res.failed === 0 ? "[ok]" : "[!]"} Chain finished (${res.passed} passed, ${res.failed} failed).`);
+    } catch (err) {
+      showToast("fail", `[x] ${err.message}`);
+    } finally {
+      $("chain-loading").hidden = true;
+      $("btn-chain-run").disabled = false;
+    }
+  }
+
+  async function runInspect() {
+    const text = ($("inspect-text").value || "").trim();
+    if (!text) { showToast("warn", "[!] Paste a token, PEM block, SAML payload, or OIDC JSON to decode."); return; }
+    $("btn-inspect").disabled = true;
+    try {
+      const res = await apiFetch("/api/inspect", {
+        method: "POST",
+        body: { text, type: $("inspect-type").value }
+      });
+      const wrap = $("inspect-output");
+      wrap.replaceChildren();
+      const head = document.createElement("div");
+      head.className = "wb-stage-row";
+      head.append(makeBadge("b-ok", `[${(res.kind || "ok").toLowerCase()}]`, res.summary || "Decoded offline"));
+      wrap.appendChild(head);
+
+      if (res.warnings && res.warnings.length) {
+        const warnRow = document.createElement("div");
+        warnRow.className = "wb-stage-row";
+        for (const w of res.warnings) {
+          const d = document.createElement("div");
+          d.append(makeBadge("b-warn", "[!]", w));
+          warnRow.appendChild(d);
+        }
+        wrap.appendChild(warnRow);
+      }
+
+      if (res.fields && res.fields.length) {
+        const tableWrap = document.createElement("div");
+        tableWrap.className = "wb-table-wrap";
+        const tbl = document.createElement("table");
+        tbl.className = "wb-kv-table";
+        const thead = document.createElement("thead");
+        const htr = document.createElement("tr");
+        const th1 = document.createElement("th"); th1.textContent = "Field";
+        const th2 = document.createElement("th"); th2.textContent = "Value";
+        htr.append(th1, th2);
+        thead.appendChild(htr);
+        const tbody = document.createElement("tbody");
+        for (const f of res.fields) {
+          const tr = document.createElement("tr");
+          const td1 = document.createElement("td"); td1.className = "wb-mono"; td1.textContent = f.name;
+          const td2 = document.createElement("td"); td2.className = "wb-mono"; td2.textContent = f.value;
+          tr.append(td1, td2);
+          tbody.appendChild(tr);
+        }
+        tbl.append(thead, tbody);
+        tableWrap.appendChild(tbl);
+        wrap.appendChild(tableWrap);
+      }
+
+      if (res.asn1Tree && res.asn1Tree.length) {
+        const pre = document.createElement("pre");
+        pre.className = "wb-pre wb-code-card";
+        pre.textContent = res.asn1Tree.map((n) => `${"  ".repeat(n.depth)}${n.tag} (${n.length} B)${n.value ? ": " + n.value : ""}`).join("\n");
+        wrap.appendChild(pre);
+      }
+      showToast("ok", `[ok] Decoded ${(res.kind || "").toUpperCase()} offline.`);
+    } catch (err) {
+      showToast("fail", `[x] ${err.message}`);
+    } finally {
+      $("btn-inspect").disabled = false;
+    }
+  }
+
+  async function runCertHealth() {
+    const urls = ($("health-urls").value || "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    $("health-loading").hidden = false;
+    $("btn-health-run").disabled = true;
+    try {
+      const res = await apiFetch("/api/certs/health", {
+        method: "POST",
+        body: {
+          urls,
+          includeStore: $("health-store").checked,
+          certThumbprint: $("health-cert").value || null,
+          checkRevocation: $("health-revocation").checked,
+          warnDays: parseInt($("health-warn").value, 10) || 30,
+          failDays: parseInt($("health-fail").value, 10) || 14,
+          insecure: $("health-insecure").checked
+        }
+      });
+      reportIds.health = res.reportId || null;
+      $("btn-health-export").hidden = !reportIds.health;
+
+      const wrap = $("health-output");
+      wrap.replaceChildren();
+      const grid = document.createElement("div");
+      grid.className = "wb-metrics-grid";
+      for (const [lbl, val] of [
+        ["Healthy", String(res.okCount || 0)],
+        ["Expiring Soon", String(res.warnCount || 0)],
+        ["Critical / Fail", String(res.failCount || 0)],
+        ["Total Checked", String((res.items || []).length)]
+      ]) {
+        const card = document.createElement("div");
+        card.className = "wb-metric";
+        const l = document.createElement("div"); l.className = "wb-metric-label"; l.textContent = lbl;
+        const v = document.createElement("div"); v.className = "wb-metric-val"; v.textContent = val;
+        card.append(l, v);
+        grid.appendChild(card);
+      }
+      wrap.appendChild(grid);
+
+      const tableWrap = document.createElement("div");
+      tableWrap.className = "wb-table-wrap";
+      const tbl = document.createElement("table");
+      tbl.className = "wb-kv-table";
+      const thead = document.createElement("thead");
+      const htr = document.createElement("tr");
+      for (const h of ["Status", "Source", "Days", "Target / Subject", "Detail"]) {
+        const th = document.createElement("th"); th.textContent = h; htr.appendChild(th);
+      }
+      thead.appendChild(htr);
+      const tbody = document.createElement("tbody");
+      for (const item of (res.items || [])) {
+        const tr = document.createElement("tr");
+        const tdSt = document.createElement("td");
+        const tone = item.status === "ok" ? "b-ok" : item.status === "warn" ? "b-warn" : "b-fail";
+        const tok = item.status === "ok" ? "[ok]" : item.status === "warn" ? "[!]" : "[x]";
+        tdSt.appendChild(makeBadge(tone, tok, item.status));
+        const tdSrc = document.createElement("td"); tdSrc.className = "wb-mono"; tdSrc.textContent = item.source;
+        const tdDays = document.createElement("td"); tdDays.className = "wb-mono";
+        tdDays.textContent = item.daysRemaining !== undefined && item.daysRemaining !== null ? `${item.daysRemaining} d` : "n/a";
+        const tdName = document.createElement("td"); tdName.className = "wb-mono"; tdName.textContent = item.name;
+        const tdDet = document.createElement("td"); tdDet.textContent = item.detail || "";
+        tr.append(tdSt, tdSrc, tdDays, tdName, tdDet);
+        tbody.appendChild(tr);
+      }
+      tbl.append(thead, tbody);
+      tableWrap.appendChild(tbl);
+      wrap.appendChild(tableWrap);
+      showToast(res.allHealthy ? "ok" : "warn", res.allHealthy ? "[ok] Fleet certificate health check passed." : `[!] ${res.failCount} certificate(s) failed health checks.`);
+    } catch (err) {
+      showToast("fail", `[x] ${err.message}`);
+    } finally {
+      $("health-loading").hidden = true;
+      $("btn-health-run").disabled = false;
+    }
+  }
+
+  async function runGraphQl(mode) {
+    const url = ($("gql-url").value || "").trim();
+    if (!url) { showToast("warn", "[!] Enter a GraphQL endpoint URL."); return; }
+    $("gql-loading").hidden = false;
+    $("btn-gql-introspect").disabled = true;
+    $("btn-gql-run").disabled = true;
+    try {
+      const wrap = $("gql-output");
+      wrap.replaceChildren();
+      if (mode === "introspect") {
+        const res = await apiFetch("/api/graphql/introspect", {
+          method: "POST",
+          body: {
+            url,
+            certThumbprint: $("gql-cert").value || null,
+            insecure: $("gql-insecure").checked,
+            noProxy: $("gql-no-proxy").checked
+          }
+        });
+        const row = document.createElement("div");
+        row.className = "wb-stage-row";
+        row.append(makeBadge(res.error || res.hasGraphQlErrors ? "b-warn" : "b-ok", res.error ? "[x]" : "[ok]",
+          `HTTP ${res.statusCode || "ERR"} · ${res.elapsedMs} ms`));
+        if (res.summary) {
+          const preSum = document.createElement("pre");
+          preSum.className = "wb-pre";
+          preSum.textContent = res.summary;
+          row.appendChild(preSum);
+        }
+        if (res.sdl) {
+          const card = document.createElement("div");
+          card.className = "rfs-code-card wb-code-card";
+          const head = document.createElement("div");
+          head.className = "rfs-code-head";
+          head.textContent = "schema.graphql (SDL)";
+          const pre = document.createElement("pre");
+          pre.className = "wb-pre";
+          pre.textContent = res.sdl;
+          card.append(head, pre);
+          row.appendChild(card);
+        } else if (res.error || res.rawJson) {
+          const pre = document.createElement("pre");
+          pre.className = "wb-pre";
+          pre.textContent = res.error ? `${res.error}\n${res.rawJson || ""}` : res.rawJson;
+          row.appendChild(pre);
+        }
+        wrap.appendChild(row);
+        showToast(res.error ? "warn" : "ok", res.error ? `[!] ${res.error}` : "[ok] Introspected GraphQL schema.");
+      } else {
+        const query = ($("gql-query").value || "").trim();
+        if (!query) { showToast("warn", "[!] Enter a GraphQL query document."); return; }
+        const res = await apiFetch("/api/graphql/query", {
+          method: "POST",
+          body: {
+            url,
+            query,
+            variablesJson: ($("gql-vars").value || "").trim() || null,
+            operationName: ($("gql-op").value || "").trim() || null,
+            certThumbprint: $("gql-cert").value || null,
+            insecure: $("gql-insecure").checked,
+            noProxy: $("gql-no-proxy").checked
+          }
+        });
+        const ok = !res.error && !res.hasGraphQlErrors && res.statusCode >= 200 && res.statusCode < 400;
+        const row = document.createElement("div");
+        row.className = "wb-stage-row";
+        row.append(makeBadge(ok ? "b-ok" : "b-warn", ok ? "[ok]" : "[!]",
+          `HTTP ${res.statusCode || "ERR"} · ${res.elapsedMs} ms${res.hasGraphQlErrors ? " · GraphQL errors[]" : ""}`));
+        let pretty = res.body || res.error || "(empty body)";
+        try { pretty = JSON.stringify(JSON.parse(pretty), null, 2); } catch { }
+        const pre = document.createElement("pre");
+        pre.className = "wb-pre";
+        pre.textContent = pretty;
+        row.appendChild(pre);
+        wrap.appendChild(row);
+        showToast(ok ? "ok" : "warn", ok ? "[ok] GraphQL query succeeded." : "[!] GraphQL response reported errors.");
+      }
+    } catch (err) {
+      showToast("fail", `[x] ${err.message}`);
+    } finally {
+      $("gql-loading").hidden = true;
+      $("btn-gql-introspect").disabled = false;
+      $("btn-gql-run").disabled = false;
+    }
+  }
+
+  async function runDiffEnv() {
+    const paths = ($("diff-paths").value || "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    $("diff-loading").hidden = false;
+    $("btn-diff-run").disabled = true;
+    try {
+      const res = await apiFetch("/api/diff-env", {
+        method: "POST",
+        body: {
+          leftBaseUrl: ($("diff-left-url").value || "").trim() || null,
+          rightBaseUrl: ($("diff-right-url").value || "").trim() || null,
+          leftEnv: $("diff-left-env").value || null,
+          rightEnv: $("diff-right-env").value || null,
+          paths: paths.length > 0 ? paths : null,
+          includeMutations: $("diff-mutations").checked,
+          samples: parseInt($("diff-samples").value, 10) || 1,
+          certThumbprint: $("diff-cert").value || null,
+          insecure: $("diff-insecure").checked
+        }
+      });
+      reportIds.diff = res.reportId || null;
+      $("btn-diff-export").hidden = !reportIds.diff;
+
+      const wrap = $("diff-output");
+      wrap.replaceChildren();
+      const grid = document.createElement("div");
+      grid.className = "wb-metrics-grid";
+      for (const [lbl, val] of [
+        ["Compared", String(res.comparedCount || 0)],
+        ["Parity", String(res.parityCount || 0)],
+        ["Breaking", String(res.breakingCount || 0)],
+        ["Warnings", String(res.warningCount || 0)],
+        ["Skipped", String(res.skippedCount || 0)]
+      ]) {
+        const card = document.createElement("div");
+        card.className = "wb-metric";
+        const l = document.createElement("div"); l.className = "wb-metric-label"; l.textContent = lbl;
+        const v = document.createElement("div"); v.className = "wb-metric-val"; v.textContent = val;
+        card.append(l, v);
+        grid.appendChild(card);
+      }
+      wrap.appendChild(grid);
+
+      for (const op of (res.operations || [])) {
+        const row = document.createElement("div");
+        row.className = "wb-stage-row";
+        const head = document.createElement("div");
+        head.className = "wb-stage-head";
+        const tone = op.skipped ? "b-steel" : op.highestSeverity === "breaking" ? "b-fail" : op.highestSeverity === "warning" ? "b-warn" : "b-ok";
+        const tok = op.skipped ? "[i]" : op.highestSeverity === "breaking" ? "[x]" : op.highestSeverity === "warning" ? "[!]" : "[ok]";
+        head.append(makeBadge(tone, tok, `${op.name} · ${op.skipped ? "skipped" : op.highestSeverity}`));
+        const st = document.createElement("span");
+        st.className = "wb-mono wb-mute";
+        st.textContent = op.skipped
+          ? (op.skipReason || "skipped")
+          : `L:${op.leftStatus || "ERR"} (${Math.round(op.leftP50Ms)}ms) vs R:${op.rightStatus || "ERR"} (${Math.round(op.rightP50Ms)}ms)`;
+        head.append(st);
+        row.appendChild(head);
+        for (const f of (op.findings || [])) {
+          const fd = document.createElement("div");
+          fd.className = "wb-mono wb-mute";
+          fd.textContent = `[${f.severity}] ${f.category}${f.path ? " " + f.path : ""}: ${f.message}`;
+          row.appendChild(fd);
+        }
+        wrap.appendChild(row);
+      }
+      showToast(res.breakingCount === 0 ? "ok" : "warn",
+        res.breakingCount === 0 ? "[ok] Environment comparison found zero breaking drift." : `[!] ${res.breakingCount} breaking drift finding(s) detected.`);
+    } catch (err) {
+      showToast("fail", `[x] ${err.message}`);
+    } finally {
+      $("diff-loading").hidden = true;
+      $("btn-diff-run").disabled = false;
+    }
+  }
+
   async function loadPkiLedger() {
     const dir = ($("pki-dir").value || "./pki").trim();
     const wrap = $("pki-list");
-    wrap.innerHTML = "";
+    wrap.replaceChildren();
     try {
       const res = await apiFetch(`/api/pki/list?dir=${encodeURIComponent(dir)}`);
       const head = document.createElement("div");
@@ -465,13 +1105,7 @@
         row.className = "wb-stage-row";
         const top = document.createElement("div");
         top.className = "wb-stage-head";
-        const b = document.createElement("span");
-        b.className = `rfs-badge ${cert.revoked ? "b-fail" : "b-ok"}`;
-        const k = document.createElement("span");
-        k.className = "k";
-        k.textContent = cert.revoked ? "[x]" : "[ok]";
-        b.append(k, document.createTextNode(` CN=${cert.commonName} · ${cert.serialHex}`));
-        top.appendChild(b);
+        top.append(makeBadge(cert.revoked ? "b-fail" : "b-ok", cert.revoked ? "[x]" : "[ok]", `CN=${cert.commonName} · ${cert.serialHex}`));
         if (!cert.revoked) {
           const revBtn = document.createElement("button");
           revBtn.type = "button";
@@ -537,7 +1171,37 @@
     $("btn-doctor").addEventListener("click", runDoctor);
     $("btn-audit").addEventListener("click", runAudit);
     $("btn-bench").addEventListener("click", runBench);
+    $("btn-chains-refresh").addEventListener("click", loadChains);
+    $("chain-select").addEventListener("change", renderSelectedChainDag);
+    $("btn-chain-run").addEventListener("click", runChain);
+    $("btn-inspect").addEventListener("click", runInspect);
+    $("btn-health-run").addEventListener("click", runCertHealth);
+    $("btn-gql-introspect").addEventListener("click", () => runGraphQl("introspect"));
+    $("btn-gql-run").addEventListener("click", () => runGraphQl("query"));
+    $("btn-diff-run").addEventListener("click", runDiffEnv);
     $("btn-pki-list").addEventListener("click", loadPkiLedger);
+
+    $("btn-doctor-export").addEventListener("click", () => exportHtmlReport("doctor"));
+    $("btn-audit-export").addEventListener("click", () => exportHtmlReport("audit"));
+    $("btn-bench-export").addEventListener("click", () => exportHtmlReport("bench"));
+    $("btn-chain-export").addEventListener("click", () => exportHtmlReport("chain"));
+    $("btn-health-export").addEventListener("click", () => exportHtmlReport("health"));
+    $("btn-diff-export").addEventListener("click", () => exportHtmlReport("diff"));
+
+    $("btn-history-search").addEventListener("click", () => searchHistory(true));
+    $("history-search").addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") searchHistory(true);
+    });
+    $("btn-history-prev").addEventListener("click", () => {
+      historyOffset = Math.max(0, historyOffset - HISTORY_PAGE_SIZE);
+      searchHistory(false);
+    });
+    $("btn-history-next").addEventListener("click", () => {
+      if (historyOffset + HISTORY_PAGE_SIZE < historyTotal) {
+        historyOffset += HISTORY_PAGE_SIZE;
+        searchHistory(false);
+      }
+    });
 
     $("btn-pki-init").addEventListener("click", async () => {
       const dir = ($("pki-dir").value || "./pki").trim();
@@ -581,7 +1245,7 @@
       try {
         await apiFetch("/api/workspace/history", { method: "DELETE" });
         showToast("warn", "[!] Cleared workspace request history.");
-        await loadWorkspace();
+        await searchHistory(true);
       } catch (e) {
         showToast("fail", `[x] ${e.message}`);
       }
@@ -598,7 +1262,7 @@
 
     const authed = await bootstrapAuth();
     if (authed) {
-      await Promise.all([loadCerts(), loadWorkspace()]);
+      await Promise.all([loadCerts(), loadWorkspace(), loadChains()]);
     }
   }
 

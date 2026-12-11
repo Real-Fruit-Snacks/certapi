@@ -13,11 +13,17 @@ curl.exe -LO https://github.com/Real-Fruit-Snacks/certapi/releases/latest/downlo
 curl.exe -LO https://github.com/Real-Fruit-Snacks/certapi/releases/latest/download/ApiTester.App.exe
 ```
 
-- **Windows Personal store & hardware mTLS:** Signs mutual-TLS handshakes directly from your Windows Personal certificate store (Current User or Local Machine), smart cards/HSMs (non-exportable keys never leave the store), direct PKCS#11 `C_Sign` (`--pkcs11-module` for OAuth `private_key_jwt` and local PKI), TPM 2.0 providers (`certs --providers`), or `.pfx`/`.pem` files.
-- **41 CLI commands, embedded web UI & WPF desktop over one engine:** Single-binary `certapi.exe` (41 commands in R2R; 40 commands including `certapi batch` and the embedded Cyclorama Dawn `certapi ui` loopback workbench in the `19.9 MiB` Native AOT `-p:CertapiAot=true` build) alongside WPF `ApiTester.App.exe` — zero admin rights required.
-- **High-throughput batch, pipelined bench & raw-socket fuzz:** Single-process streaming `certapi batch` (`--ndjson`, `--ordered`, `--stats`), HTTP/1.1 pipelined (`bench --pipeline 16`, SIMD header scanning) and multiplexed HTTP/2 (`bench --streams`) raw socket load testing with `152 KB` `HdrHistogram`, raw-socket `fuzz --raw-engine`, zero-allocation `mock --fast`, and 15 multi-call `certapi-*.cmd` shims.
-- **Protocol, TLS, gateway & lab diagnostics:** Built-in `.proto` compiler (`grpc --proto`) and schemaless protobuf/gRPC-Web wire decoding, passive JA3/JA4/JA4S fingerprinting (`tls --ja4`, `doctor --ja4`), Post-Quantum `X25519MLKEM768` probes (`audit --probe-pq` SARIF 2.1.0), HTTP/3 QUIC (`--http3`), zero-proxy Windows ETW tracing (`trace`), `serve --h2-listener` / `--shadow`, `daemon`, `pki`, `mitm`, `map`, `guard`, `twin`, and `tui`.
-- **DPAPI-encrypted local state & live O(1) WAL:** Optional `certapi.config.json` profiles; stored secrets stay DPAPI-encrypted per Windows user via cross-process mutex-locked `state.json`, live O(1) `WorkspaceWal` history appends (`.history.wal`/`.history.idx`), and single-pass streaming HAR/XML pipelines.
+Or via Scoop:
+
+```powershell
+scoop install https://github.com/Real-Fruit-Snacks/certapi/releases/latest/download/certapi.json
+```
+
+- **Windows Personal store, hardware mTLS & fleet health:** Signs mutual-TLS handshakes directly from your Windows Personal certificate store (Current User or Local Machine), smart cards/HSMs, direct PKCS#11 `C_Sign` (`--pkcs11-module`), TPM 2.0 providers (`certs --providers`), or `.pfx`/`.pem` files, and audits local + remote expiry windows with `certs --health`.
+- **46 CLI commands, Certapi Studio & WPF desktop over one engine:** Single-binary `certapi.exe` (46 commands in R2R; 45 commands including embedded **Certapi Studio** `certapi ui` / `certapi-studio.cmd` in the `22.2 MiB` Native AOT `-p:CertapiAot=true` and portable Linux `net10.0` `-p:CertapiPortable=true` builds) plus WPF `ApiTester.App.exe` — zero admin rights required.
+- **Corporate safe mode, HTML reports & offline diagnostics:** Read-only `--safe-mode`, self-contained `--html-report` bundles with live Cyclorama Dawn diagnostic seals, offline Auth/PKI decoder (`certapi inspect` for JWT, SAML 2.0, X.509/CRL/OCSP/ASN.1, SPNEGO/NTLM, OIDC), Git-native plain-text `workspace` folders, time-travel `.certsnap` cassettes (`cassette`), and cross-environment contract drift radar (`diff-env`).
+- **DLP-safe MCP Gateway v2, SDK/proto export & GraphQL CLI:** Enterprise `mcp` (`--read-only`, `--allow-path`/`--deny-path`, `--redact-pii`, `--summarize-above`, `query_response`), typed mTLS client generators (`export sdk csharp|typescript|python`), zero-schema `.proto` inference (`export proto`), built-in `.proto` compiler (`grpc --proto`), and `certapi graphql` (`introspect`, `query`, `subscribe` over `graphql-transport-ws` and SSE).
+- **High-throughput batch, pipelined bench & verifiable releases:** Streaming `batch`, HTTP/1.1 pipelined (`bench --pipeline 16`) and HTTP/2 (`bench --streams`) raw socket load testing with `152 KB` `HdrHistogram`, `doctor --ja4` / `--http3`, `audit --probe-pq` SARIF 2.1.0, `trace`, `serve --h2-listener` / `--shadow`, DPAPI-encrypted `state.json` + live `WorkspaceWal`, CycloneDX 1.5 SBOM, WinGet 1.9 manifests, and GitHub SLSA provenance attestations.
 
 ## Documentation
 

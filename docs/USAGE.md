@@ -6,7 +6,7 @@ Install alternatives, sample CLI output, command overview, configuration summary
 
 - **Direct release binaries:** Download `certapi.exe` (CLI) and `ApiTester.App.exe` (WPF desktop app) from the [latest release](https://github.com/Real-Fruit-Snacks/certapi/releases/latest). Both are self-contained with no installer and no admin rights. Add the folder to `PATH` to run `certapi` from any prompt; `certapi update` replaces both after verifying GitHub's published SHA-256.
 - **Scoop:** `scoop install https://github.com/Real-Fruit-Snacks/certapi/releases/latest/download/certapi.json` (then `scoop update certapi`).
-- **Offline:** Copy both executables (plus `msquic.dll` for `--http3`) across — zero network or `.NET` install required. To build offline, use `certapi-<version>-dev-windows-x64.zip` from the release ([Developing offline](../CONTRIBUTING.md#developing-offline)).
+- **Offline & Supply Chain:** Copy both executables (plus `msquic.dll` for `--http3`) across — zero network or `.NET` install required. Every release includes `SHA256SUMS.txt` (attested with GitHub SLSA build provenance), a CycloneDX 1.5 SBOM (`certapi-<version>.cdx.json`), WinGet 1.9 manifest generator (`tools/generate-winget.ps1`), and the offline dev kit `certapi-<version>-dev-windows-x64.zip` ([Developing offline](../CONTRIBUTING.md#developing-offline)).
 
 ## What It Prints
 
@@ -33,7 +33,7 @@ When a server turns you away, `certapi doctor` connects one stage at a time and,
 
 ## Commands Overview
 
-Three front ends over one engine (`ApiTester.Core`). The WPF desktop app (`ApiTester.App.exe`) and embedded web workbench (`certapi ui`) cover interactive workflows; `certapi` ships **41 commands** in the standard self-contained R2R build (including `browse`) and **40 commands** in the Native AOT build (`-p:CertapiAot=true`, `19.9 MiB`, omitting WebView2 `browse`).
+Three front ends over one engine (`ApiTester.Core`). The WPF desktop app (`ApiTester.App.exe`) and embedded **Certapi Studio** web workbench (`certapi ui` / `certapi-studio.cmd`) cover interactive workflows; `certapi` ships **46 commands** in the standard self-contained R2R build (including `browse`) and **45 commands** in both the Native AOT build (`-p:CertapiAot=true`, `22.2 MiB`, omitting WebView2 `browse`) and the cross-platform portable Linux/macOS `net10.0` build (`-p:CertapiPortable=true`). Global `--safe-mode` enforces corporate read-only mode across every command and front end.
 
 | Command | Does |
 |---|---|
@@ -41,8 +41,14 @@ Three front ends over one engine (`ApiTester.Core`). The WPF desktop app (`ApiTe
 | `certapi batch [file\|-]` | Single-process streaming mTLS runner over a shared connection pool; auto-detects plain URLs or NDJSON lines from a file or stdin, emits `--ndjson` / `--json` summaries and `--stats` HDR latency percentiles (`-c`, `--ordered`, `--fail-fast`, `--max-body`, `--include-secrets`, `--timeout`, `--workspace`) |
 | `certapi call <spec> <operationId>` | Calls an OpenAPI operation by name and checks the answer against the spec |
 | `certapi run <name\|path\|.har>` | Runs saved requests, a collection, a chain or a HAR as a pass/fail suite with exit codes |
-| `certapi doctor <url>` | Connects stage by stage and names the stage that broke, with accepted CAs, `--ja4` passive JA3/JA4/JA4S + Post-Quantum probes, and `--http3` QUIC diagnostics |
-| `certapi audit <url>` | Security scanner checking TLS, Post-Quantum (`--probe-pq`), headers, auth, and JWT weaknesses (`--probe-jwt`); emits SARIF 2.1.0 (`--sarif`, `--fail-on`) |
+| `certapi doctor <url>` | Connects stage by stage and names the stage that broke, with accepted CAs, `--ja4` passive JA3/JA4/JA4S + Post-Quantum probes, `--http3` QUIC diagnostics, and `--html-report <file>` with live Cyclorama Dawn SVG seal |
+| `certapi audit <url>` | Security scanner checking TLS, Post-Quantum (`--probe-pq`), headers, auth, and JWT weaknesses (`--probe-jwt`); emits SARIF 2.1.0 (`--sarif`, `--fail-on`) and `--html-report <file>` |
+| `certapi inspect [<val\|file\|->]` | 100% offline Auth & PKI decoder for JWT/JWS, SAML 2.0 (XML/Base64/Redirect), X.509/CRL/OCSP/ASN.1 PEM or DER, SPNEGO/NTLM (redacted), and OIDC metadata |
+| `certapi certs --health` | Fleet certificate health radar auditing local store certificates and remote TLS endpoints concurrently for expiry windows, trust chains, and revocation (`--json`, `--prometheus`, `--html-report`) |
+| `certapi workspace` | Git-native plain-text folder workspaces (`init`, `pack`, `unpack`, `status`, `diff`) using `.http` requests, `.env` variables, and `.gitignore`-protected `.env.local` secrets |
+| `certapi cassette` | Time-travel `.certsnap` session cassettes (`record`, `inspect`, `replay`, `diff`, `export-har`) with automatic secret redaction and `--html-report` diffs |
+| `certapi diff-env` | Cross-environment contract drift and regression radar (staging vs prod) checking status codes, OpenAPI `$ref` schemas, JSON fields, CORS, TLS downgrade, and latency (`--junit`, `--github-annotations`, `--html-report`) |
+| `certapi graphql` | First-class GraphQL client (`introspect --sdl`, `query`, `subscribe` over RFC `graphql-transport-ws` and GraphQL-over-SSE) over mutual TLS |
 | `certapi cors <url> --origin <o>` | Preflight, redirects, cookies, CORP/Timing-Allow-Origin verdict; `--audit`, `--diff`, `--from-har` / `--from-openapi`, `--suggest` |
 | `certapi tls <host[:port]>` | Handshakes with any TLS service (STARTTLS and `--http3` QUIC too), showing the chain, accepted client CAs, and `--ja4` fingerprints + PQ readiness |
 | `certapi serve` | Local mTLS gateway in front of one site or many: named sites, `--vhost`, `--browser` for SSO flows, HTTP/2 + gRPC forwarding (`--h2-listener`), and async canary shadowing (`--shadow`) |
@@ -52,7 +58,7 @@ Three front ends over one engine (`ApiTester.Core`). The WPF desktop app (`ApiTe
 | `certapi guard` | Continuous certificate expiry & endpoint health monitor with Prometheus `/metrics` endpoint and webhook alerts |
 | `certapi twin` | Synthesizes a stateful offline digital twin from `--openapi` and/or `--har` with CRUD inference, latency replay, `--diff <upstream-url>` comparison, and `--chaos-rate` faults |
 | `certapi trace` | Zero-proxy Windows ETW kernel SChannel and .NET `System.Net.Security` TLS handshake tracer with `--replay-events` offline replay |
-| `certapi ui` | Embedded Cyclorama Dawn v2.3.2 loopback web workbench (`--webview` app mode) sharing your Windows certificate store and workspace |
+| `certapi ui` | **Certapi Studio** — embedded Cyclorama Dawn v2.3.2 loopback web workbench (`--webview` / `certapi-studio.cmd`) with 10 panels (Request + WAL search, Doctor + live seal, Audit, Bench HDR chart, Chains, Inspect, Cert Health, GraphQL, Diff Env, PKI Lab) and client-side HTML report export |
 | `certapi tui` | Interactive split-pane terminal workbench for SSH, Windows Terminal, and Server Core |
 | `certapi daemon` | Background warm connection pool (`start \| status \| stop`) used by `certapi send ... --warm` |
 | `certapi mock` | Standing test server over HTTP, HTTPS or mTLS, or HAR replay with optional `--cors` and `--fast` (zero-allocation `/ok` and `/ping` benchmark responder) |
@@ -64,8 +70,8 @@ Three front ends over one engine (`ApiTester.Core`). The WPF desktop app (`ApiTe
 | `certapi crawl <url>` | Walks a site's links with the certificate: broken links or offline mirror |
 | `certapi fuzz <url>` | Probes a wordlist to map an undocumented API, with optional `--raw-engine` pooled HTTP/1.1 raw socket probing |
 | `certapi bench <url>` | Fixed-memory `152 KB` `HdrHistogram` latency stats (`min`/`p50`/`p90`/`p99`/`max`) over pooled connections, `--raw-engine`, HTTP/1.1 `--pipeline <depth>`, or multiplexed HTTP/2 `--streams` |
-| `certapi import` / `certapi export` | cURL, Postman, Insomnia, Bruno, OpenAPI, WSDL, `.http`, HAR, workspaces, code snippets, markdown notes |
-| `certapi mcp` | Model Context Protocol server for an AI agent, behind a host allowlist |
+| `certapi import` / `certapi export` | cURL, Postman, Insomnia, Bruno, OpenAPI, WSDL, `.http`, HAR, workspaces, code snippets, markdown notes, typed mTLS SDKs (`export sdk csharp\|typescript\|python`), and zero-schema `.proto` inference (`export proto`) |
+| `certapi mcp` | DLP-safe Model Context Protocol server for AI agents behind a host allowlist, path globs (`--allow-path`/`--deny-path`), `--read-only`, `--redact-pii`, `--redact-regex`, and `--summarize-above` response caching (`query_response`) |
 
 Also: `certs` (including `--providers` and `--pkcs11-module` for CNG, TPM 2.0 TBS, and PKCS#11), `curl`, `trust`, `proxy`, `connections`, `config`, `selftest`, `update`, and `completion` for PowerShell, Bash and Zsh tab completion. Every flag is in [`wiki/21-CLI-Reference.md`](../wiki/21-CLI-Reference.md).
 
@@ -73,24 +79,30 @@ Also: `certs` (including `--providers` and `--pkcs11-module` for CNG, TPM 2.0 TB
 certapi send https://internal.corp/api/orders --cert "CN=matt"
 certapi send https://internal.corp/auth --capture token=access_token --workspace team.json
 certapi run "internal api" --env Prod --json
-certapi doctor https://internal.corp/api/orders --cert "CN=matt" --ja4
+certapi doctor https://internal.corp/api/orders --cert "CN=matt" --ja4 --html-report doctor.html
 certapi audit https://api.corp/me --cert "CN=matt" --probe-pq --sarif report.sarif --fail-on high
+certapi inspect ./token.jwt
+certapi certs --health --url https://api.corp/health --warn-days 30 --fail-days 14 --html-report certs.html
+certapi workspace init ./api-workspace
+certapi cassette record session.certsnap --url https://api.corp/v1/orders --cert "CN=matt"
+certapi diff-env --left-url https://staging.corp --right-url https://prod.corp --path /v1/health --html-report drift.html
+certapi graphql introspect https://api.corp/graphql --sdl
+certapi export sdk csharp --from-openapi openapi.json -o ApiClient.cs
+certapi export proto --from-har capture.har -o inferred.proto
+certapi mcp --cert "CN=matt" --allow internal.corp --read-only --redact-pii --summarize-above 16384
 certapi grpc call https://api.internal:5001 my.pkg.Greeter/SayHello --proto greeter.proto -d '{"name":"world"}'
 certapi pki init --dir ./pki; certapi pki issue --dir ./pki --cn api.local --san api.local
 certapi serve https://internal.corp --port 8819 --cert "CN=matt" --h2-listener
 certapi serve https://api.corp --port 8819 --cert "CN=matt" --shadow https://canary.corp --shadow-diff diffs.json
 certapi daemon start; certapi send https://internal.corp/api/orders --cert "CN=matt" --warm
 certapi batch urls.txt -c 16 --cert "CN=matt" --ndjson --stats
-certapi bench https://api.internal/health -n 5000 -c 16 --streams 16
+certapi bench https://api.internal/health -n 5000 -c 16 --streams 16 --html-report bench.html
 certapi bench http://127.0.0.1:8770/ok -n 100000 -c 16 --pipeline 16
 certapi fuzz https://api.internal -w endpoints.txt --concurrency 16 --raw-engine
 certapi mock --port 8770 --fast --quiet
 certapi trace --process dotnet --errors-only --out tls-errors.jsonl
 certapi ui --webview
-certapi mitm --port 8888 --ca-dir ./mitm-ca --export-har capture.har
-certapi map https://portal.corp/ --cert "CN=matt" --openapi portal.json
-certapi twin --openapi portal.json --har capture.har --port 8899 --chaos-rate 0.05
-certapi guard https://api.corp/health --cert "CN=matt" --listen-port 9108
+certapi --safe-mode send https://api.corp/health
 certapi certs --providers
 certapi --version
 ```
@@ -110,14 +122,14 @@ Nothing is required. Optional:
 
 ## Tested On
 
-- Windows 11 23H2 · .NET 10 SDK 10.0.404 or later
+- Windows 11 23H2 · .NET 10 SDK 10.0.405
 - Windows Server 2022 · headless `certapi` only
-- GitHub Actions `windows-latest` on every push: build with warnings as errors, then `dotnet test`
-- *Not* tested: Windows 10 before 22H2, ARM64 Windows. Probably works, no promises.
+- GitHub Actions `windows-latest` and `ubuntu-latest` (portable `net10.0` `-p:CertapiPortable=true`) on every push: build with warnings as errors, then `dotnet test`
+- *Not* tested: Windows 10 before 22H2, ARM64 Windows, macOS. Probably works, no promises.
 
 ## Known Issues
 
-- The Rendered view and `certapi browse` need the Edge WebView2 runtime. Windows 10 and 11 ship it; without it that one tab (or command) says so and everything else works. Native AOT CLI builds (`-p:CertapiAot=true`) omit `certapi browse` (40 commands vs 41 in the standard R2R build) to remain WebView2-free while keeping `certapi batch` and the embedded `certapi ui` workbench.
+- The Rendered view and `certapi browse` need the Edge WebView2 runtime. Windows 10 and 11 ship it; without it that one tab (or command) says so and everything else works. Native AOT CLI builds (`-p:CertapiAot=true`) and portable Linux/macOS builds (`-p:CertapiPortable=true`) omit `certapi browse` (45 commands vs 46 in the standard Windows R2R build) to remain WebView2-free while keeping `certapi batch` and embedded Certapi Studio (`certapi ui`).
 - `grpc --grpc-web` carries unary and server-streaming calls only (gRPC-Web cannot stream requests or use bidirectional server reflection); supply `--proto`, `--protoset`, or `--wire` for schemaless protobuf wire decoding.
 - `certapi mqtt` does QoS 0 and 1, not 2; `certapi signalr` speaks the JSON hub protocol over WebSockets only.
 - gRPC proxying in `certapi serve` requires `--h2-listener` (built-in RFC 9113 HTTP/2 listener over `TcpListener`/`SslStream` supporting plaintext `h2c` or TLS ALPN `h2`); `--h2-listener` cannot be combined with `--vhost`, `--listen`, `--tls-trust`, `--record`/`--replay`, or browser/header rewriting flags. The default HTTP/1.1 listener forwards REST, SSE, and WebSockets.
@@ -139,14 +151,18 @@ Nothing is required. Optional:
 dotnet build -c Release -warnaserror
 dotnet test -c Release --no-build --filter "Category!=StoreRoundTrip"
 
-# Standard self-contained R2R CLI (41 commands, includes WebView2 browse)
+# Standard self-contained R2R CLI (46 commands, includes WebView2 browse)
 dotnet publish src/ApiTester.Cli -c Release -r win-x64 --self-contained true -o publish
 
-# Native AOT CLI (40 commands including certapi batch and embedded certapi ui, ~19.9 MiB single binary, omits WebView2 browse)
+# Native AOT CLI (45 commands including certapi batch and embedded Certapi Studio, ~22.2 MiB single binary, omits WebView2 browse)
 dotnet publish src/ApiTester.Cli -c Release -r win-x64 -p:CertapiAot=true -o publish-aot
 
-# Release bundle with multi-call .cmd shims, SHA256SUMS.txt, and Scoop certapi.json
+# Cross-platform portable net10.0 CLI for Linux/macOS (45 commands, omits WebView2 browse)
+dotnet build src/ApiTester.Cli -c Release -p:CertapiPortable=true -warnaserror
+dotnet publish src/ApiTester.Cli -c Release -r linux-x64 -p:CertapiPortable=true --self-contained true -o publish-linux
+
+# Release bundle with 20 multi-call .cmd shims, certapi-studio.cmd, CycloneDX 1.5 SBOM, WinGet 1.9 manifests, SHA256SUMS.txt, and Scoop certapi.json
 .\scripts\package-release.ps1 -OutputDir dist
 ```
 
-Windows only; the desktop app is WPF.
+Windows desktop app (`ApiTester.App.exe`) is WPF on Windows; the CLI and Certapi Studio build cleanly for both Windows (`net10.0-windows`) and portable Linux/macOS (`net10.0` via `-p:CertapiPortable=true`).

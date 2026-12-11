@@ -51,7 +51,7 @@
   "url": "https://real-fruit-snacks.github.io/certapi/",
   "sameAs": "https://github.com/Real-Fruit-Snacks/certapi",
   "applicationCategory": "DeveloperApplication",
-  "operatingSystem": "Windows",
+  "operatingSystem": "Windows, Linux",
   "license": "https://opensource.org/licenses/MIT",
   "isAccessibleForFree": true,
   "offers": {
@@ -215,30 +215,29 @@ All stages passed in 643 ms.</code></pre>
             <span class="rfs-badge b-steel"><span class="k">[powershell]</span> Common commands</span>
             <button class="rfs-btn rfs-btn-outline rfs-btn-sm copy" type="button" data-copy='certapi send https://internal.corp/api/orders --cert "CN=matt"'>Copy</button>
           </div>
-          <pre class="rfs-code-block sheet"><code><span class="rfs-tok-com"># one request, certificate from the store</span>
+          <pre class="rfs-code-block sheet"><code><span class="rfs-tok-com"># one request, certificate from the store (add --safe-mode for read-only)</span>
 <span class="rfs-tok-fn">certapi</span> send https://internal.corp/api/orders <span class="rfs-tok-kw">--cert</span> <span class="rfs-tok-str">"CN=matt"</span>
 <span class="rfs-tok-com"># keep a warm TLS pool alive, or stream a batch in one process</span>
 <span class="rfs-tok-fn">certapi</span> daemon start; <span class="rfs-tok-fn">certapi</span> send https://internal.corp/api/orders <span class="rfs-tok-kw">--cert</span> <span class="rfs-tok-str">"CN=matt"</span> <span class="rfs-tok-kw">--warm</span>
 <span class="rfs-tok-fn">certapi</span> batch urls.txt <span class="rfs-tok-kw">-c</span> 16 <span class="rfs-tok-kw">--cert</span> <span class="rfs-tok-str">"CN=matt"</span> <span class="rfs-tok-kw">--ndjson</span> <span class="rfs-tok-kw">--stats</span>
-<span class="rfs-tok-com"># a collection as a pass/fail suite (exit 1 on any failure)</span>
-<span class="rfs-tok-fn">certapi</span> run <span class="rfs-tok-str">"internal api"</span> <span class="rfs-tok-kw">--env</span> Prod <span class="rfs-tok-kw">--json</span>
-<span class="rfs-tok-com"># gRPC behind mutual TLS (reflection, --protoset, or built-in --proto)</span>
+<span class="rfs-tok-com"># stage-by-stage doctor HTML report with live seal, offline inspect &amp; fleet cert health</span>
+<span class="rfs-tok-fn">certapi</span> doctor https://api.corp/health <span class="rfs-tok-kw">--cert</span> <span class="rfs-tok-str">"CN=matt"</span> <span class="rfs-tok-kw">--ja4</span> <span class="rfs-tok-kw">--html-report</span> doctor.html
+<span class="rfs-tok-fn">certapi</span> inspect ./token.jwt
+<span class="rfs-tok-fn">certapi</span> certs <span class="rfs-tok-kw">--health</span> <span class="rfs-tok-kw">--url</span> https://api.corp/health <span class="rfs-tok-kw">--html-report</span> certs.html
+<span class="rfs-tok-com"># Git workspaces, .certsnap cassettes, env drift &amp; GraphQL CLI</span>
+<span class="rfs-tok-fn">certapi</span> workspace init ./api-workspace
+<span class="rfs-tok-fn">certapi</span> cassette record session.certsnap <span class="rfs-tok-kw">--url</span> https://api.corp/v1/orders <span class="rfs-tok-kw">--cert</span> <span class="rfs-tok-str">"CN=matt"</span>
+<span class="rfs-tok-fn">certapi</span> diff-env <span class="rfs-tok-kw">--left-url</span> https://staging.corp <span class="rfs-tok-kw">--right-url</span> https://prod.corp <span class="rfs-tok-kw">--path</span> /v1/health
+<span class="rfs-tok-fn">certapi</span> graphql introspect https://api.corp/graphql <span class="rfs-tok-kw">--sdl</span>
+<span class="rfs-tok-com"># gRPC (--proto), typed mTLS SDKs, inferred .proto &amp; DLP-safe MCP v2</span>
 <span class="rfs-tok-fn">certapi</span> grpc call https://api.internal:5001 my.pkg.Greeter/SayHello <span class="rfs-tok-kw">--proto</span> greeter.proto <span class="rfs-tok-kw">-d</span> <span class="rfs-tok-str">'{"name":"world"}'</span>
-<span class="rfs-tok-com"># JA3/JA4/JA4S fingerprinting, Post-Quantum X25519MLKEM768 &amp; HTTP/3 probes</span>
-<span class="rfs-tok-fn">certapi</span> doctor https://api.corp/health <span class="rfs-tok-kw">--cert</span> <span class="rfs-tok-str">"CN=matt"</span> <span class="rfs-tok-kw">--ja4</span>
-<span class="rfs-tok-fn">certapi</span> audit https://api.corp/me <span class="rfs-tok-kw">--cert</span> <span class="rfs-tok-str">"CN=matt"</span> <span class="rfs-tok-kw">--probe-pq</span> <span class="rfs-tok-kw">--sarif</span> report.sarif <span class="rfs-tok-kw">--fail-on</span> high
-<span class="rfs-tok-com"># zero-proxy Windows ETW TLS tracer &amp; live canary traffic shadowing</span>
-<span class="rfs-tok-fn">certapi</span> trace <span class="rfs-tok-kw">--process</span> dotnet <span class="rfs-tok-kw">--errors-only</span> <span class="rfs-tok-kw">--out</span> tls-errors.jsonl
-<span class="rfs-tok-fn">certapi</span> serve https://api.corp <span class="rfs-tok-kw">--port</span> 8819 <span class="rfs-tok-kw">--cert</span> <span class="rfs-tok-str">"CN=matt"</span> <span class="rfs-tok-kw">--shadow</span> https://canary.corp <span class="rfs-tok-kw">--shadow-diff</span> diffs.json
-<span class="rfs-tok-com"># pipelined HTTP/1.1 &amp; multiplexed HTTP/2 raw bench, raw fuzz, local PKI &amp; web UI</span>
-<span class="rfs-tok-fn">certapi</span> bench https://api.internal/health <span class="rfs-tok-kw">-n</span> 5000 <span class="rfs-tok-kw">-c</span> 16 <span class="rfs-tok-kw">--streams</span> 16
-<span class="rfs-tok-fn">certapi</span> bench http://127.0.0.1:8770/ok <span class="rfs-tok-kw">-n</span> 100000 <span class="rfs-tok-kw">-c</span> 16 <span class="rfs-tok-kw">--pipeline</span> 16
-<span class="rfs-tok-fn">certapi</span> fuzz https://api.internal <span class="rfs-tok-kw">-w</span> endpoints.txt <span class="rfs-tok-kw">--concurrency</span> 16 <span class="rfs-tok-kw">--raw-engine</span>
-<span class="rfs-tok-fn">certapi</span> pki init <span class="rfs-tok-kw">--dir</span> ./pki; <span class="rfs-tok-fn">certapi</span> pki issue <span class="rfs-tok-kw">--dir</span> ./pki <span class="rfs-tok-kw">--cn</span> api.local <span class="rfs-tok-kw">--san</span> api.local
-<span class="rfs-tok-fn">certapi</span> token <span class="rfs-tok-kw">--token-url</span> https://idp.corp/token <span class="rfs-tok-kw">--client-id</span> svc <span class="rfs-tok-kw">--client-auth</span> private_key_jwt <span class="rfs-tok-kw">--pkcs11-module</span> ykcs11.dll
+<span class="rfs-tok-fn">certapi</span> export sdk csharp <span class="rfs-tok-kw">--from-openapi</span> openapi.json <span class="rfs-tok-kw">-o</span> ApiClient.cs
+<span class="rfs-tok-fn">certapi</span> export proto <span class="rfs-tok-kw">--from-har</span> capture.har <span class="rfs-tok-kw">-o</span> inferred.proto
+<span class="rfs-tok-fn">certapi</span> mcp <span class="rfs-tok-kw">--cert</span> <span class="rfs-tok-str">"CN=matt"</span> <span class="rfs-tok-kw">--allow</span> internal.corp <span class="rfs-tok-kw">--read-only</span> <span class="rfs-tok-kw">--redact-pii</span>
+<span class="rfs-tok-com"># Certapi Studio (embedded 10-panel web workbench), pipelined bench &amp; TUI</span>
 <span class="rfs-tok-fn">certapi</span> ui <span class="rfs-tok-kw">--webview</span>
-<span class="rfs-tok-fn">certapi</span> tui
-<span class="rfs-tok-fn">certapi</span> mcp <span class="rfs-tok-kw">--cert</span> <span class="rfs-tok-str">"CN=matt"</span> <span class="rfs-tok-kw">--allow</span> internal.corp</code></pre>
+<span class="rfs-tok-fn">certapi</span> bench https://api.internal/health <span class="rfs-tok-kw">-n</span> 5000 <span class="rfs-tok-kw">-c</span> 16 <span class="rfs-tok-kw">--streams</span> 16 <span class="rfs-tok-kw">--html-report</span> bench.html
+<span class="rfs-tok-fn">certapi</span> tui</code></pre>
         </div>
         <p class="note">Hosts here are examples. <code>certapi &lt;command&gt; --help</code> lists every flag, curl habits like <code>-k</code>, <code>-i</code>, <code>-b</code>, <code>-w</code>, <code>-C</code>, <code>--connect-to</code> and <code>send -d @file</code> work, and a mistyped flag names the one you meant. The <a href="https://github.com/Real-Fruit-Snacks/certapi/blob/main/wiki/21-CLI-Reference.md">CLI reference</a> has them on one page.</p>
       </div>
@@ -270,21 +269,21 @@ GET    /badssl/  -&gt; <b class="ok">200</b>  4787 ms
 
 <section id="tools" class="tools" aria-labelledby="tools-h">
   <div class="wrap">
-    <span class="rfs-badge b-beacon"><span class="k">[toolkit]</span> 41 commands · single binary</span>
+    <span class="rfs-badge b-beacon"><span class="k">[toolkit]</span> 46 commands · single binary</span>
     <h2 id="tools-h">POWER TOOLS &amp; ENGINE ARCHITECTURE</h2>
-    <p class="lede">Beyond single requests, <code>certapi</code> packages an entire mTLS lab and embedded web workbench into one self-contained executable — or a 19.9 MiB Native AOT binary (<code>-p:CertapiAot=true</code>) with 15 multi-call <code>certapi-*.cmd</code> shims.</p>
+    <p class="lede">Beyond single requests, <code>certapi</code> packages an entire mTLS lab and 10-panel <strong>Certapi Studio</strong> into one self-contained executable — or a 22.2 MiB Native AOT binary (<code>-p:CertapiAot=true</code>) with 21 <code>certapi-*.cmd</code> shims, plus a portable Linux <code>net10.0</code> build (<code>-p:CertapiPortable=true</code>).</p>
     <div class="metrics-strip">
       <div class="metric-card">
-        <span class="metric-val">19.9 MiB</span>
-        <span class="metric-lbl">Native AOT CLI (40 cmds incl. <code>batch</code> &amp; <code>ui</code>; 41 in R2R with <code>browse</code>)</span>
+        <span class="metric-val">22.2 MiB</span>
+        <span class="metric-lbl">Native AOT CLI (45 cmds incl. Studio &amp; <code>batch</code>; 46 in R2R with <code>browse</code>)</span>
       </div>
       <div class="metric-card">
         <span class="metric-val">708K req/s</span>
         <span class="metric-lbl">Loopback <code>bench --pipeline 16</code> vs <code>mock --fast</code> (152 KB <code>HdrHistogram</code>)</span>
       </div>
       <div class="metric-card">
-        <span class="metric-val">110× · 21×</span>
-        <span class="metric-lbl"><code>certapi batch</code> vs spawns · live O(1) <code>WorkspaceWal</code> history</span>
+        <span class="metric-val">SAFE · DLP · SBOM</span>
+        <span class="metric-lbl">Global <code>--safe-mode</code>, DLP-safe <code>mcp</code>, CycloneDX 1.5 &amp; SLSA provenance</span>
       </div>
       <div class="metric-card">
         <span class="metric-val">JA4 · PQ · PKCS#11</span>
@@ -293,49 +292,49 @@ GET    /badssl/  -&gt; <b class="ok">200</b>  4787 ms
     </div>
     <div class="tool-grid">
       <article class="tool-card">
-        <span class="rfs-badge b-beacon"><span class="k">[ui]</span> Web &amp; TUI</span>
-        <h3>EMBEDDED WORKBENCH</h3>
-        <p><code>certapi ui</code> serves a zero-CDN local web workbench on <code>127.0.0.1</code> (<code>--webview</code> app mode, strict CSP/Host/CSRF) alongside <code>certapi tui</code> and WPF <code>ApiTester.App.exe</code>.</p>
+        <span class="rfs-badge b-beacon"><span class="k">[studio]</span> 10-panel Web UI</span>
+        <h3>CERTAPI STUDIO</h3>
+        <p><code>certapi ui</code> (or <code>certapi-studio.cmd</code>) runs a zero-CDN loopback workbench with WAL history search, live Doctor seal SVG, HDR bench charts, chains, inspect, cert health, GraphQL, diff-env, and PKI lab.</p>
       </article>
       <article class="tool-card">
-        <span class="rfs-badge b-steel"><span class="k">[proto]</span> Zero protoc</span>
-        <h3>BUILT-IN .PROTO &amp; WIRE</h3>
-        <p>Compile <code>.proto</code> files directly via <code>grpc --proto</code> and decode schemaless protobuf / gRPC-Web / gRPC-Web-Text frames inline without external tools.</p>
+        <span class="rfs-badge b-steel"><span class="k">[safe]</span> Reports &amp; Trust</span>
+        <h3>SAFE MODE &amp; HTML REPORTS</h3>
+        <p>Global <code>--safe-mode</code> blocks mutations across CLI, MCP, and Studio. <code>--html-report</code> exports hash-locked, redacted HTML diagnostic bundles with embedded dark/light seals.</p>
       </article>
       <article class="tool-card">
-        <span class="rfs-badge b-beacon"><span class="k">[tls]</span> JA4 · PQ · H3</span>
-        <h3>FINGERPRINTS &amp; QUIC</h3>
-        <p>Passive JA3/JA4/JA4S fingerprinting, active Post-Quantum <code>X25519MLKEM768</code> probes (<code>--ja4</code>, <code>audit --probe-pq</code>), and native QUIC/HTTP/3 probes (<code>--http3</code>).</p>
+        <span class="rfs-badge b-beacon"><span class="k">[pki]</span> Offline &amp; Fleet</span>
+        <h3>AUTH INSPECTOR &amp; RADAR</h3>
+        <p><code>certapi inspect</code> decodes JWT, SAML 2.0, X.509/CRL/OCSP/ASN.1, SPNEGO/NTLM, and OIDC offline. <code>certs --health</code> monitors store and remote TLS expiry with Prometheus &amp; HTML export.</p>
       </article>
       <article class="tool-card">
-        <span class="rfs-badge b-steel"><span class="k">[etw]</span> Zero proxy</span>
-        <h3>KERNEL TLS TRACER</h3>
-        <p><code>certapi trace</code> streams Windows ETW SChannel and .NET <code>System.Net.Security</code> handshakes across processes with zero proxy config plus offline <code>--replay-events</code>.</p>
+        <span class="rfs-badge b-steel"><span class="k">[git]</span> Folders &amp; Snapshots</span>
+        <h3>WORKSPACES &amp; CASSETTES</h3>
+        <p><code>certapi workspace</code> stores plain-text <code>.http</code> / <code>.env</code> / <code>.env.local</code> folders for Git PRs. <code>certapi cassette</code> records, diffs, and replays redacted <code>.certsnap</code> session archives.</p>
       </article>
       <article class="tool-card">
-        <span class="rfs-badge b-steel"><span class="k">[h2]</span> Gateway &amp; Shadow</span>
-        <h3>HTTP/2 &amp; CANARY DIFF</h3>
-        <p><code>serve --h2-listener</code> forwards HTTP/2 &amp; gRPC; <code>--shadow</code> mirrors live traffic asynchronously to a canary upstream and writes secret-redacted JSON diffs and runnable test suites.</p>
+        <span class="rfs-badge b-beacon"><span class="k">[drift]</span> Env &amp; GraphQL</span>
+        <h3>CONTRACT DRIFT &amp; GRAPHQL</h3>
+        <p><code>diff-env</code> compares staging vs prod across status, OpenAPI <code>$ref</code> schemas, CORS, TLS, and latency. <code>certapi graphql</code> runs <code>introspect --sdl</code>, <code>query</code>, and <code>graphql-transport-ws</code> / SSE subscriptions.</p>
       </article>
       <article class="tool-card">
-        <span class="rfs-badge b-beacon"><span class="k">[perf]</span> Batch &amp; Bench</span>
-        <h3>STREAMING BATCH &amp; PIPELINE</h3>
-        <p><code>certapi batch</code> streams NDJSON/URLs over one pooled mTLS client (<code>--ndjson</code>, <code>--ordered</code>, <code>--stats</code>); <code>bench --pipeline 16</code> and <code>--streams</code> drive raw HTTP/1.1 and HTTP/2 load; <code>daemon</code> holds warm sessions for <code>send --warm</code>.</p>
+        <span class="rfs-badge b-steel"><span class="k">[mcp]</span> DLP &amp; Codegen</span>
+        <h3>DLP MCP V2 &amp; SDK EXPORT</h3>
+        <p><code>mcp</code> enforces <code>--read-only</code>, path globs, PII/regex redaction, and <code>--summarize-above</code> caching. <code>export sdk</code> emits typed C#/TS/Python clients; <code>export proto</code> infers <code>proto3</code> from wire traffic.</p>
       </article>
       <article class="tool-card">
-        <span class="rfs-badge b-steel"><span class="k">[hw]</span> PKCS#11 &amp; PKI</span>
-        <h3>HARDWARE C_SIGN &amp; CA</h3>
-        <p>Direct Cryptoki <code>C_Sign</code> (<code>--pkcs11-module</code>) for OAuth <code>private_key_jwt</code> and local Root/Intermediate CA, CRL, and RFC 6960 OCSP (<code>certapi pki</code>).</p>
+        <span class="rfs-badge b-beacon"><span class="k">[perf]</span> Batch &amp; Pipeline</span>
+        <h3>STREAMING BATCH &amp; BENCH</h3>
+        <p><code>certapi batch</code> streams NDJSON/URLs over one pooled mTLS client; <code>bench --pipeline 16</code> and <code>--streams</code> drive raw HTTP/1.1 &amp; HTTP/2 load; <code>daemon</code> holds warm sessions for <code>send --warm</code>.</p>
       </article>
       <article class="tool-card">
-        <span class="rfs-badge b-beacon"><span class="k">[audit]</span> SARIF 2.1.0</span>
-        <h3>SECURITY &amp; JWT SCANNER</h3>
-        <p>Probes TLS posture, Post-Quantum readiness, headers, CORS, auth boundaries, and JWT bypasses, emitting SARIF 2.1.0 reports with <code>--fail-on</code> CI gates.</p>
+        <span class="rfs-badge b-steel"><span class="k">[tls]</span> JA4 · PQ · ETW</span>
+        <h3>FINGERPRINTS &amp; KERNEL TRACE</h3>
+        <p>Passive JA3/JA4/JA4S fingerprinting, active Post-Quantum <code>X25519MLKEM768</code> probes (<code>audit --probe-pq</code> SARIF 2.1.0), HTTP/3 QUIC (<code>--http3</code>), and zero-proxy Windows ETW <code>trace</code>.</p>
       </article>
       <article class="tool-card">
-        <span class="rfs-badge b-ok"><span class="k">[ops]</span> MITM · Map · Twin</span>
-        <h3>CAPTURE, GUARD &amp; TWIN</h3>
-        <p><code>mitm</code> captures HAR 1.2; <code>map</code> builds OpenAPI 3.1; <code>guard</code> exposes Prometheus <code>/metrics</code>; <code>twin</code> runs a stateful offline digital twin with chaos faults.</p>
+        <span class="rfs-badge b-ok"><span class="k">[lab]</span> Proto · PKCS#11 · H2</span>
+        <h3>.PROTO, PKI &amp; GATEWAY</h3>
+        <p>Built-in <code>.proto</code> compiler (<code>grpc --proto</code>), direct PKCS#11 <code>C_Sign</code>, local Root/Intermediate CA &amp; OCSP (<code>pki</code>), <code>serve --h2-listener</code> / <code>--shadow</code>, <code>mitm</code>, <code>map</code>, <code>guard</code>, and <code>twin</code>.</p>
       </article>
     </div>
   </div>
@@ -345,14 +344,14 @@ GET    /badssl/  -&gt; <b class="ok">200</b>  4787 ms
   <div class="wrap">
     <span class="rfs-badge b-steel"><span class="k">[engine]</span> Shared core</span>
     <h2 id="contents-h">ONE ENGINE, THREE FRONT ENDS</h2>
-    <p class="lede">The WPF desktop app, embedded web UI (<code>certapi ui</code>), and CLI share one engine, one request model, and one workspace on disk, so a request built visually runs from any script.</p>
+    <p class="lede">The WPF desktop app, embedded <strong>Certapi Studio</strong> (<code>certapi ui</code>), and CLI share one engine, one request model, and one workspace on disk, so a request built visually runs from any script.</p>
     <dl class="fields">
-      <div><dt>Certificates and networks</dt><dd>The Windows Personal certificate store (Current User or Local Machine), direct PKCS#11 <code>C_Sign</code> (<code>--pkcs11-module</code>), hardware providers (TPM 2.0 TBS via <code>certs --providers</code>), smart-card PINs for headless jobs, or <code>.pfx</code>/<code>.pem</code> files. Server pins by leaf, issuer or key; private roots via <code>--ca-file</code>; revocation checking; system proxy, PAC, SOCKS, <code>--offline</code>, <code>--connect-to</code>, <code>--interface</code>, Unix sockets and named pipes.</dd></div>
-      <div><dt>Requests and workspace</dt><dd>Tabs, collections, environments with <code>{{variables}}</code>, response captures, request chains, assertions (JSON Schema and CORS), data-driven CSV/JSON runs, and baseline diffs. Import cURL, Postman, Insomnia, Bruno, OpenAPI, WSDL, <code>.http</code>, and single-pass streaming HAR; export OpenAPI, HAR, code snippets, markdown notes; streaming XML pretty-formatting. Live <code>state.json</code> uses cross-process mutex-locked atomic writes + DPAPI encryption paired with live O(1) <code>WorkspaceWal</code> history appends.</dd></div>
-      <div><dt>Diagnostics, Trace &amp; Audit</dt><dd><code>doctor</code> and <code>tls</code> connect stage by stage with <code>--ja4</code> passive JA3/JA4/JA4S fingerprinting, Post-Quantum <code>X25519MLKEM768</code> readiness, and <code>--http3</code> QUIC probes. <code>trace</code> streams zero-proxy Windows ETW SChannel and .NET TLS events (plus offline <code>--replay-events</code>). <code>audit --probe-pq</code> emits SARIF 2.1.0 reports; <code>cors</code> prints fixes for 14 frameworks.</dd></div>
-      <div><dt>Protocols &amp; Discovery</dt><dd>HTTP/1.1–3, WebSocket, Server-Sent Events, SignalR hubs, MQTT brokers (<code>mqtts://</code>, <code>wss://</code>), gRPC and gRPC-Web with built-in <code>--proto</code> compilation and schemaless protobuf wire decoding. <code>browse</code> renders protected pages in WebView2; <code>crawl</code> verifies links; <code>map</code> builds OpenAPI 3.1 specs; <code>fuzz --raw-engine</code> probes undocumented endpoints over pooled raw sockets.</dd></div>
-      <div><dt>Gateways, Shadowing &amp; PKI</dt><dd><code>serve</code> adds client certificates for apps that can't, including HTTP/2 + gRPC via <code>--h2-listener</code> and async canary traffic mirroring via <code>--shadow</code>. <code>mitm</code> intercepts TLS to HAR 1.2; <code>pki</code> runs a local Root/Intermediate CA with CRL, OCSP, and optional PKCS#11 HSM signing; <code>twin</code> runs a stateful offline digital twin with chaos faults; <code>mock --fast</code> serves zero-allocation loopback benchmarks.</dd></div>
-      <div><dt>Auth, Ops &amp; Automation</dt><dd>Bearer, Basic, Digest, AWS SigV4, HMAC, HTTP Message Signatures, Windows Integrated (Kerberos/NTLM), and OAuth 2.0 including PKCS#11-backed <code>private_key_jwt</code> and <code>tls_client_auth</code>. <code>batch</code> for streaming single-process runs, <code>run</code> for CI suites, <code>bench --pipeline</code> / <code>--streams</code> load testing, <code>daemon</code> warm pools, <code>guard</code> Prometheus metrics, <code>ui</code>, <code>tui</code>, and <code>mcp</code>.</dd></div>
+      <div><dt>Certificates and networks</dt><dd>The Windows Personal certificate store (Current User or Local Machine), direct PKCS#11 <code>C_Sign</code> (<code>--pkcs11-module</code>), hardware providers (TPM 2.0 TBS via <code>certs --providers</code>), smart-card PINs for headless jobs, or <code>.pfx</code>/<code>.pem</code> files. Fleet expiry checks via <code>certs --health</code>; server pins by leaf, issuer or key; private roots via <code>--ca-file</code>; revocation checking; system proxy, PAC, SOCKS, <code>--offline</code>, <code>--connect-to</code>, <code>--interface</code>, Unix sockets and named pipes.</dd></div>
+      <div><dt>Workspaces, cassettes &amp; drift</dt><dd>Tabs, collections, environments with <code>{{variables}}</code>, response captures, request chains, assertions (JSON Schema and CORS), data-driven runs, and baseline diffs. Choose DPAPI-encrypted <code>state.json</code> + live O(1) <code>WorkspaceWal</code> history or Git-native plain-text <code>workspace</code> folders (<code>.http</code>, <code>.env</code>, <code>.env.local</code>). Record &amp; replay redacted <code>.certsnap</code> cassettes, compare environments with <code>diff-env</code>, and export OpenAPI, HAR, typed C#/TS/Python SDKs, or inferred <code>.proto</code> files.</dd></div>
+      <div><dt>Diagnostics, safe mode &amp; reports</dt><dd>Global <code>--safe-mode</code> enforces corporate read-only guardrails across CLI, MCP, and Studio. <code>doctor</code> and <code>tls</code> connect stage by stage with <code>--ja4</code> passive JA3/JA4/JA4S, Post-Quantum <code>X25519MLKEM768</code>, and <code>--http3</code> QUIC probes. <code>inspect</code> decodes JWT, SAML 2.0, X.509/CRL/OCSP/ASN.1, SPNEGO/NTLM, and OIDC offline. <code>--html-report</code> exports self-contained, hash-locked HTML reports; <code>trace</code> streams Windows ETW TLS events; <code>audit --probe-pq</code> emits SARIF 2.1.0.</dd></div>
+      <div><dt>Protocols &amp; discovery</dt><dd>HTTP/1.1–3, first-class <code>graphql</code> (introspect SDL, query, <code>graphql-transport-ws</code> &amp; SSE subscriptions), WebSocket, Server-Sent Events, SignalR hubs, MQTT brokers (<code>mqtts://</code>, <code>wss://</code>), gRPC and gRPC-Web with built-in <code>--proto</code> compilation and schemaless wire decoding. <code>browse</code> renders protected pages in WebView2; <code>crawl</code> verifies links; <code>map</code> builds OpenAPI 3.1 specs; <code>fuzz --raw-engine</code> probes endpoints over pooled raw sockets.</dd></div>
+      <div><dt>Gateways, shadowing &amp; PKI</dt><dd><code>serve</code> adds client certificates for apps that can't, including HTTP/2 + gRPC via <code>--h2-listener</code> and async canary traffic mirroring via <code>--shadow</code>. <code>mitm</code> intercepts TLS to HAR 1.2; <code>pki</code> runs a local Root/Intermediate CA with CRL, OCSP, and optional PKCS#11 HSM signing; <code>twin</code> runs a cross-platform <code>TcpListener</code> offline digital twin from OpenAPI, HAR, or <code>.certsnap</code> cassettes; <code>mock --fast</code> serves zero-allocation loopback benchmarks.</dd></div>
+      <div><dt>Auth, automation &amp; DLP MCP</dt><dd>Bearer, Basic, Digest, AWS SigV4, HMAC, HTTP Message Signatures, Windows Integrated (Kerberos/NTLM), and OAuth 2.0 including PKCS#11-backed <code>private_key_jwt</code> and <code>tls_client_auth</code>. <code>batch</code> for streaming runs, <code>run</code> for CI suites, <code>bench --pipeline</code> / <code>--streams</code> load testing, <code>daemon</code> warm pools, <code>guard</code> Prometheus metrics, <code>ui</code> Studio, <code>tui</code>, and DLP-safe <code>mcp</code> with path globs, PII redaction, and response caching.</dd></div>
     </dl>
   </div>
 </section>
@@ -374,17 +373,17 @@ GET    /badssl/  -&gt; <b class="ok">200</b>  4787 ms
       <span class="rfs-badge b-ok"><span class="k">[ok]</span> Verification</span>
       <h2 id="tested-h">TESTED ON</h2>
       <ul class="plain">
-        <li>Windows 11 23H2 · .NET 10 SDK 10.0.404 or later</li>
+        <li>Windows 11 23H2 · .NET 10 SDK 10.0.405</li>
         <li>Windows Server 2022 · headless <code>certapi</code> only</li>
-        <li>GitHub Actions <code>windows-latest</code> on every push: build with warnings as errors, then the test suite</li>
-        <li><em>Not</em> tested: Windows 10 before 22H2, ARM64 Windows. Probably works, no promises.</li>
+        <li>GitHub Actions <code>windows-latest</code> and <code>ubuntu-latest</code> (portable <code>net10.0</code> via <code>-p:CertapiPortable=true</code>) on every push: build with warnings as errors, then the test suite</li>
+        <li><em>Not</em> tested: Windows 10 before 22H2, ARM64 Windows, macOS. Probably works, no promises.</li>
       </ul>
     </div>
     <div>
       <span class="rfs-badge b-warn"><span class="k">[!]</span> Limits</span>
       <h2>KNOWN ISSUES</h2>
       <ul class="plain">
-        <li>The Rendered view and <code>certapi browse</code> need the Edge WebView2 runtime. Windows 10 and 11 ship it; without it that tab says so and the rest works. Native AOT builds (<code>-p:CertapiAot=true</code>) omit <code>browse</code> (40 commands vs 41 in R2R) while keeping <code>certapi batch</code> and the embedded <code>certapi ui</code> workbench.</li>
+        <li>The Rendered view and <code>certapi browse</code> need the Edge WebView2 runtime. Windows 10 and 11 ship it; without it that tab says so and the rest works. Native AOT (<code>-p:CertapiAot=true</code>) and portable Linux builds (<code>-p:CertapiPortable=true</code>) omit <code>browse</code> (45 commands vs 46 in R2R) while keeping <code>certapi batch</code> and embedded Certapi Studio (<code>certapi ui</code>).</li>
         <li><code>grpc --grpc-web</code> is unary and server-streaming only; <code>mqtt</code> does QoS 0 and 1.</li>
         <li>gRPC proxying in <code>certapi serve</code> requires <code>--h2-listener</code> (built-in RFC 9113 HTTP/2 listener supporting plaintext <code>h2c</code> or TLS ALPN <code>h2</code>); it cannot be combined with <code>--vhost</code>, <code>--listen</code>, <code>--tls-trust</code>, <code>--record</code>/<code>--replay</code>, or browser/header rewriting flags.</li>
         <li>Live ETW capture in <code>certapi trace</code> requires membership in Windows <code>Performance Log Users</code> or an elevated prompt; <code>--replay-events</code> works with no special privileges.</li>
