@@ -62,13 +62,20 @@ public static class SseClient
             if (allowRedirect is not null)
             {
                 string orig = location.OriginalString;
-                string rawTarget = location.IsAbsoluteUri
-                    ? orig
-                    : orig.StartsWith("//", StringComparison.Ordinal)
-                        ? current.Scheme + ":" + orig
-                        : orig.StartsWith('/')
-                            ? current.GetLeftPart(UriPartial.Authority) + orig
-                            : next.AbsoluteUri;
+                string rawTarget;
+                if (location.IsAbsoluteUri)
+                    rawTarget = orig;
+                else if (orig.StartsWith("//", StringComparison.Ordinal))
+                    rawTarget = current.Scheme + ":" + orig;
+                else if (orig.StartsWith('/'))
+                    rawTarget = current.GetLeftPart(UriPartial.Authority) + orig;
+                else
+                {
+                    string curPath = current.AbsolutePath;
+                    int lastSlash = curPath.LastIndexOf('/');
+                    string dirPrefix = lastSlash >= 0 ? curPath[..(lastSlash + 1)] : "/";
+                    rawTarget = current.GetLeftPart(UriPartial.Authority) + dirPrefix + orig;
+                }
                 if (allowRedirect(rawTarget) is { } rawBlocked)
                     throw new HttpRequestException($"The stream redirected to a blocked URL: {rawBlocked}");
                 if (allowRedirect(next.AbsoluteUri) is { } nextBlocked)

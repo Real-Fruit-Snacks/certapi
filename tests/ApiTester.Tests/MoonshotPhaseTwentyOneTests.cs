@@ -526,6 +526,7 @@ public class MoonshotPhaseTwentyOneTests
             {
                 new { match = new { method = "GET", path = "/v1/stream" }, respond = new { status = 302, headers = new Dictionary<string, string> { ["Location"] = "/admin/secret-stream" }, body = "" } },
                 new { match = new { method = "GET", path = "/v1/dot-redir" }, respond = new { status = 302, headers = new Dictionary<string, string> { ["Location"] = "/v1/a/../events" }, body = "" } },
+                new { match = new { method = "GET", path = "/v1/rel-dot" }, respond = new { status = 302, headers = new Dictionary<string, string> { ["Location"] = "a/../events" }, body = "" } },
                 new { match = new { method = "GET", path = "/v1/events" }, respond = new { status = 200, headers = new Dictionary<string, string> { ["Content-Type"] = "text/event-stream" }, body = "data: ALLOWED_EVENT\n\n" } },
                 new { match = new { method = "GET", path = "/admin/secret-stream" }, respond = new { status = 200, headers = new Dictionary<string, string> { ["Content-Type"] = "text/event-stream" }, body = "data: ADMIN_ROUTE_LEAK\n\n" } }
             }
@@ -594,6 +595,18 @@ public class MoonshotPhaseTwentyOneTests
                 Assert.True(doc.RootElement.GetProperty("result").GetProperty("isError").GetBoolean());
             Assert.Contains("dot-segment", dotRaw);
             Assert.DoesNotContain("ALLOWED_EVENT", dotRaw);
+
+            // 2b. Path-relative dot-segment redirect Location: a/../events blocked pre-normalization
+            string relDotReq = JsonSerializer.Serialize(new
+            {
+                jsonrpc = "2.0", id = 22, method = "tools/call",
+                @params = new { name = "sse_read", arguments = new { url = srv.BaseUrl + "v1/rel-dot", maxEvents = 1, seconds = 2 } }
+            });
+            string relDotRaw = server.HandleLine(relDotReq)!;
+            using (var doc = JsonDocument.Parse(relDotRaw))
+                Assert.True(doc.RootElement.GetProperty("result").GetProperty("isError").GetBoolean());
+            Assert.Contains("dot-segment", relDotRaw);
+            Assert.DoesNotContain("ALLOWED_EVENT", relDotRaw);
 
             // 3. Valid same-origin scheme-relative redirect Location: //127.0.0.1:<port>/v1/events succeeds
             string srReq = JsonSerializer.Serialize(new
@@ -744,8 +757,15 @@ public class MoonshotPhaseTwentyOneTests
         Assert.True(McpDlpPolicy.GlobMatches("/v1/*/items", "/v1/" + new string('a', 14_000) + "/items"));
         Assert.True(McpDlpPolicy.GlobMatches("/v1/**/items", "/v1/" + new string('a', 14_000) + "/items"));
         Assert.False(McpDlpPolicy.GlobMatches("/v1/**/items", "/v1/xitems"));
+        Assert.False(McpDlpPolicy.GlobMatches("/v1/pub**/items", "/v1/pubitems"));
         sw.Stop();
         Assert.True(sw.ElapsedMilliseconds < 250, $"GlobMatches took {sw.ElapsedMilliseconds}ms");
+
+        // Anchored ^...$ custom regex must still catch {{CORP-998877}} inside a secret key
+        var anchoredDlp = McpDlpPolicy.Create(new McpDlpOptions { RedactRegexPatterns = ["^CORP-[0-9]{6}$"] });
+        string anchoredRed = anchoredDlp.RedactOutput("""{"password":"{{CORP-998877}}","api_key":"{{safe_var}}"}""");
+        Assert.DoesNotContain("CORP-998877", anchoredRed);
+        Assert.Contains("{{safe_var}}", anchoredRed);
 
         // 14 KiB URL under 16 KiB cap passes without stack overflow; >16 KiB URL rejected by cap
         var longDlp = McpDlpPolicy.Create(new McpDlpOptions { AllowPaths = ["/v1/*/items"] });
@@ -835,6 +855,24 @@ public class MoonshotPhaseTwentyOneTests
             Assert.Contains("blocked by --deny-path", probeRes.Json);
             Assert.DoesNotContain("Unary", probeRes.Json);
 
+            // 5b. grpc_call with unknown unqualified service "NoSuchService/__probe__" MUST NOT leak denied service names
+            var unknownRes = denyEchoTools.First(t => t.Name == "grpc_call")
+                .Handler(JsonDocument.Parse(JsonSerializer.Serialize(new { address = grpcSrv.Address, method = "NoSuchService/__probe__" })).RootElement);
+            Assert.True(unknownRes.IsError);
+            Assert.DoesNotContain("certapi.test.Echo", unknownRes.Json);
+
+            // 5c. grpc_list with pinned protoset AND address MUST succeed even when reflection is denied (no network reflection needed)
+            var pinnedDesc = GrpcDescriptorSet.LoadProtoSource("syntax = \"proto3\"; package p.v1; message Req{} service Ping { rpc Go(Req) returns (Req); }");
+            var (pinnedTools, _) = McpCommand.Build(
+                cert: null, allow: new HostAllowlist(["127.0.0.1"]), insecure: false, timeout: 5,
+                includeLocalMachine: false, workspace: null, noAutoToken: true,
+                services: CreateServices(dir), stderr: new StringWriter(), overrides: new TransportOverrides(),
+                protoset: pinnedDesc, notifier: null, dlpPolicy: dlp);
+            var pinnedList = pinnedTools.First(t => t.Name == "grpc_list")
+                .Handler(JsonDocument.Parse(JsonSerializer.Serialize(new { address = grpcSrv.Address })).RootElement);
+            Assert.False(pinnedList.IsError, pinnedList.Json);
+            Assert.Contains("p.v1.Ping", pinnedList.Json);
+
             // 6. ws_exchange with dot-segment traversal MUST fail BEFORE UriBuilder collapses '..'
             var wsDot = wsExchange.Handler(JsonDocument.Parse("""{"url":"ws://127.0.0.1:1/v1/public/../public"}""").RootElement);
             Assert.True(wsDot.IsError);
@@ -904,6 +942,17 @@ public class MoonshotPhaseTwentyOneTests
                     }
                 }
             });
+            col.Children.Add(new CollectionNode
+            {
+                Name = "BaseUrlSecretOp",
+                Request = new RequestModel
+                {
+                    Method = "POST",
+                    BaseUrl = "https://vault.corp.example/v1/orders?api_key=BASEURL_QUERY_SECRET_111&page=1",
+                    Path = "",
+                    Body = "{\"secret\":\"SAVED_BODY_SECRET_333\"}"
+                }
+            });
             state.Collections.Add(col);
             state.SaveTo(ws);
 
@@ -934,7 +983,7 @@ public class MoonshotPhaseTwentyOneTests
             //    rewrite onto plaintext http://127.0.0.1 MUST strip auth, headers, query secrets, AND padded secret env vars
             var wsRes = diffEnv.Handler(JsonDocument.Parse(JsonSerializer.Serialize(new
             {
-                leftUrl = baseUrl, rightUrl = baseUrl, leftEnv = "prod", rightEnv = "prod"
+                leftUrl = baseUrl, rightUrl = baseUrl, leftEnv = "prod", rightEnv = "prod", includeMutations = true
             })).RootElement);
             Assert.False(wsRes.IsError, wsRes.Json);
             string allWire = string.Join("\n", capturedHeaders);
@@ -944,6 +993,43 @@ public class MoonshotPhaseTwentyOneTests
             Assert.DoesNotContain("TRIM_SECRET_444", allWire);
             Assert.DoesNotContain("SAVED_QUERY_KEY_555", allWire);
             Assert.DoesNotContain("SAVED_QP_TOKEN_666", allWire);
+            Assert.DoesNotContain("BASEURL_QUERY_SECRET_111", allWire);
+            Assert.DoesNotContain("SAVED_BODY_SECRET_333", allWire);
+
+            // 4. Same-origin {{base_url}} resolved via leftEnv/rightEnv MUST preserve saved auth/headers even when ActiveEnvironmentId is a different env!
+            string sameWs = Path.Combine(dir, "same-ws.json");
+            var sameState = new AppState();
+            var defEnv = new ApiEnvironment { Id = Guid.NewGuid().ToString("N"), Name = "default" };
+            var localEnv = new ApiEnvironment { Id = Guid.NewGuid().ToString("N"), Name = "local" };
+            localEnv.Variables.Add(new Variable { Key = "base_url", Value = baseUrl });
+            sameState.Environments.Add(defEnv);
+            sameState.Environments.Add(localEnv);
+            sameState.ActiveEnvironmentId = defEnv.Id;
+            var sameCol = new CollectionNode { Name = "Same", IsFolder = true };
+            sameCol.Children.Add(new CollectionNode
+            {
+                Name = "LocalOp",
+                Request = new RequestModel
+                {
+                    Method = "GET",
+                    BaseUrl = "{{base_url}}",
+                    Path = "/v1/orders",
+                    Headers = { new HeaderRow { Enabled = true, Name = "X-Api-Key", Value = "SAME_ORIGIN_HEADER_222" } }
+                }
+            });
+            sameState.Collections.Add(sameCol);
+            sameState.SaveTo(sameWs);
+            var (sameTools, _) = McpCommand.Build(
+                cert: null, allow: new HostAllowlist(["127.0.0.1"]), insecure: false, timeout: 10,
+                includeLocalMachine: false, workspace: sameWs, noAutoToken: true,
+                services: CreateServices(dir), stderr: new StringWriter(), overrides: new TransportOverrides(),
+                protoset: null, notifier: null, dlpPolicy: dlp);
+            var sameRes = sameTools.First(t => t.Name == "diff_env").Handler(JsonDocument.Parse(JsonSerializer.Serialize(new
+            {
+                leftUrl = baseUrl, rightUrl = baseUrl, leftEnv = "local", rightEnv = "local"
+            })).RootElement);
+            Assert.False(sameRes.IsError, sameRes.Json);
+            Assert.Contains("SAME_ORIGIN_HEADER_222", string.Join("\n", capturedHeaders));
         }
         finally
         {
@@ -1055,7 +1141,11 @@ public class MoonshotPhaseTwentyOneTests
                 "/ping": {
                   "get": {
                     "operationId": "ping",
-                    "parameters": [ { "name": "json", "in": "query", "schema": { "type": "boolean" } } ],
+                    "parameters": [
+                      { "name": "json", "in": "query", "schema": { "type": "boolean" } },
+                      { "name": "str", "in": "query", "schema": { "type": "string" } },
+                      { "name": "hasattr", "in": "query", "schema": { "type": "string" } }
+                    ],
                     "responses": { "200": { "description": "ok", "content": { "application/json": { "schema": { "type": "object" } } } } }
                   }
                 }
@@ -1067,7 +1157,7 @@ public class MoonshotPhaseTwentyOneTests
         Assert.Contains("public sealed class GeneratedHttpClient : IDisposable", httpCs);
         Assert.DoesNotContain("public sealed class HttpClient :", httpCs);
         string httpPy = SdkGenerator.Generate("python", httpSchema);
-        Assert.Contains("def ping(self, json_2: Optional[bool] = None)", httpPy);
+        Assert.Contains("def ping(self, json_2: Optional[bool] = None, str_: Optional[str] = None, hasattr_2: Optional[str] = None)", httpPy);
 
         // 4. ProtoSdkAdapter colliding flattened names (top-level Order_Item + nested Order.Item) must keep BOTH types!
         string collideProto = """

@@ -396,7 +396,7 @@ public sealed partial class McpDlpPolicy
                 while (i < p.Length && p[i] == '*') i++;
                 if (i - start >= 2)
                 {
-                    if (i < p.Length && p[i] == '/')
+                    if (i < p.Length && p[i] == '/' && (start == 0 || p[start - 1] == '/'))
                     {
                         atoms.Add(new GlobAtom(GlobAtomKind.DoubleStarSlash));
                         i++;
@@ -643,9 +643,10 @@ public sealed partial class McpDlpPolicy
         if (s.Length == 0 || s == "[REDACTED]" || s == "(redacted)") return false;
         if (IsExactVariablePlaceholder(s))
         {
-            // Never allow {{<JWT>}}, {{<SSN>}}, {{<card>}}, or {{<custom-regex>}} to bypass redaction!
-            string scrubbed = ScrubText(s);
-            if (!string.Equals(scrubbed, s, StringComparison.Ordinal))
+            // Never allow {{<JWT>}}, {{<SSN>}}, {{<card>}}, or {{<custom-regex>}} (including ^...$ anchored) to bypass redaction!
+            string inner = s[2..^2];
+            if (!string.Equals(ScrubText(s), s, StringComparison.Ordinal) ||
+                !string.Equals(ScrubText(inner), inner, StringComparison.Ordinal))
             {
                 replacement = "[REDACTED]";
                 return true;

@@ -481,7 +481,8 @@ public static class SdkGenerator
             var usedParams = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
             {
                 "self", "body", "path", "qs_pairs", "url", "req_headers", "payload", "req", "resp", "raw",
-                "json", "urllib", "ssl", "asdict", "dataclass", "Enum", "Any", "Optional"
+                "json", "urllib", "ssl", "asdict", "dataclass", "Enum", "Any", "Optional",
+                "str", "hasattr", "dict", "list", "int", "float", "bool", "bytes"
             };
             var pathParams = new List<(string Wire, string Param)>();
             foreach (var p in op.PathParams)

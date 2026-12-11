@@ -1329,21 +1329,21 @@ public static class McpCommand
                     foreach (var op in rawOps)
                     {
                         string? baseOrig = ResolveBaselineUrl(op, baselineVars);
-                        string? leftOrig = baseOrig ?? (activeEnvName is null && leftEnvName is not null ? ResolveBaselineUrl(op, leftVars) : null);
-                        string? rightOrig = baseOrig ?? (activeEnvName is null && rightEnvName is not null ? ResolveBaselineUrl(op, rightVars) : null);
+                        string? leftOrig = (leftEnvName is not null ? ResolveBaselineUrl(op, leftVars) : null) ?? baseOrig;
+                        string? rightOrig = (rightEnvName is not null ? ResolveBaselineUrl(op, rightVars) : null) ?? baseOrig;
                         bool crossOrigin =
                             (leftUrl is not null && (leftOrig is null || RequestGuards.OriginChanged(leftOrig, leftUrl) is not null)) ||
                             (rightUrl is not null && (rightOrig is null || RequestGuards.OriginChanged(rightOrig, rightUrl) is not null));
                         if (crossOrigin)
                         {
                             // Prevent cross-origin / scheme-downgrade exfiltration of saved workspace credentials,
-                            // secret headers, secret query parameters, and saved request bodies.
+                            // secret headers, secret query parameters (on both UrlTemplate and BaseUrlTemplate), and saved request bodies.
                             ops.Add(new DriftOperation
                             {
                                 Name = op.Name,
                                 Method = op.Method,
                                 UrlTemplate = StripSecretQueryParams(op.UrlTemplate),
-                                BaseUrlTemplate = op.BaseUrlTemplate,
+                                BaseUrlTemplate = op.BaseUrlTemplate is null ? null : StripSecretQueryParams(op.BaseUrlTemplate),
                                 QueryParams = op.QueryParams.Where(q => !IsSecretQueryName(q.Key)).ToList(),
                                 DefaultPathParams = op.DefaultPathParams,
                                 Headers = op.Headers.Where(h => !SecretHeaders.IsSecret(h.Key)).ToList(),
@@ -1756,13 +1756,23 @@ public static class McpCommand
             {
                 var discovered = caller.DiscoverAsync(deadline.Token).GetAwaiter().GetResult();
                 string sourceLabel = protoset is not null ? "the descriptor set declares" : "the server advertises";
-                string service = GrpcCommand.ResolveServiceName(discovered, servicePart, sourceLabel);
+                // Never enumerate denied / non-allowlisted services in not-found or ambiguous-match errors!
+                var directMatches = discovered.Where(s =>
+                    s.Name.Equals(servicePart, StringComparison.Ordinal) ||
+                    s.Name.EndsWith("." + servicePart, StringComparison.Ordinal)).ToList();
+                if (directMatches.Count == 1 && gate($"{origin}/{directMatches[0].Name}/{methodPart}") is { } singleRefused)
+                    return Err(singleRefused);
+                var permittedServices = discovered.Where(s => gate($"{origin}/{s.Name}/{methodPart}") is null).ToList();
+                if (directMatches.Count > 1 && permittedServices.Count == 0 &&
+                    gate($"{origin}/{directMatches[0].Name}/{methodPart}") is { } multiRefused)
+                    return Err(multiRefused);
+                string service = GrpcCommand.ResolveServiceName(permittedServices, servicePart, sourceLabel);
                 // Enforce --allow-path / --deny-path on the resolved HTTP/2 :path /{service}/{method} BEFORE
                 // revealing available methods or invoking the RPC.
                 if (gate($"{origin}/{service}/{methodPart}") is { } resolvedRefused)
                     return Err(resolvedRefused);
 
-                var svc = discovered.First(s => s.Name == service);
+                var svc = permittedServices.First(s => s.Name == service);
                 var methodInfo = svc.Methods.FirstOrDefault(m => m.Name == methodPart);
                 if (methodInfo is null)
                     return Err($"Method '{methodPart}' was not found on {service}. Methods: " +
