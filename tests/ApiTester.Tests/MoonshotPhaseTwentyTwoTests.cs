@@ -528,16 +528,26 @@ public sealed class MoonshotPhaseTwentyTwoTests
 
         string url = server.Url + "graphql";
 
-        // introspect --json on HTTP 200 with GraphQL errors exits 1
+        // introspect --json, default summary, AND --sdl on HTTP 200 with data=null + GraphQL errors all exit 1 consistently
         var errJson = RunCli(null, "graphql", "introspect", url, "--json");
         Assert.Equal(1, errJson.Code);
         Assert.Contains("Introspection is disabled", errJson.Out);
 
-        // introspect default summary & --sdl ALSO exit 1 when errors[] is present alongside __schema
+        var errNullSummary = RunCli(null, "graphql", "introspect", url);
+        Assert.Equal(1, errNullSummary.Code);
+        Assert.Contains("Introspection is disabled", errNullSummary.Err);
+
+        var errNullSdl = RunCli(null, "graphql", "introspect", url, "--sdl");
+        Assert.Equal(1, errNullSdl.Code);
+        Assert.Contains("Introspection is disabled", errNullSdl.Err);
+
+        // introspect default summary & --sdl ALSO exit 1 (and warn on stderr) when errors[] is present alongside __schema
         var errSummary = RunCli(null, "graphql", "introspect", server.Url + "partial-err");
         Assert.Equal(1, errSummary.Code);
+        Assert.Contains("Partial introspection error", errSummary.Err);
         var errSdl = RunCli(null, "graphql", "introspect", server.Url + "partial-err", "--sdl");
         Assert.Equal(1, errSdl.Code);
+        Assert.Contains("Partial introspection error", errSdl.Err);
 
         // Standing profile headers reach the GraphQL endpoint + SecondCtrlCQuits armed for graphql @-
         string cfgFile = Path.Combine(Path.GetTempPath(), $"certapi-gql-cfg-{Guid.NewGuid():N}.json");
