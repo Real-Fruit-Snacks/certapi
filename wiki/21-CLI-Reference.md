@@ -2370,7 +2370,7 @@ Accepts the [certificate](#certificate-options), [transport](#transport-options)
 | `-H`, `--header "k: v"` | none | Request header for `record` or `replay` (repeatable) |
 | `-d`, `--data <body>` | none | Request body when recording `--url` targets |
 | `--content-type <ct>` | `application/json` | `Content-Type` header for `-d` bodies |
-| `--include-secrets` | off | Keep credentials unredacted when recording or exporting (warns on stderr) |
+| `--include-secrets` | off | Keep credentials unredacted when recording, inspecting, or exporting (warns on stderr) |
 | `--no-compress` | off | Write plain indented JSON instead of GZip-compressed `.certsnap` |
 | `--entry <n>` | all | Zero-based entry index to `inspect` or `replay` |
 | `--base-url <url>` | recorded | Rewrite recorded URL scheme and authority onto this base URL during `replay` |

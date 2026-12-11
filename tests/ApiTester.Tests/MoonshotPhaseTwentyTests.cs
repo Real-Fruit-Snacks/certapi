@@ -739,8 +739,21 @@ public class MoonshotPhaseTwentyTests
             Assert.Contains("tokenCount", fieldJson);
             Assert.Contains("pin", fieldJson);
             Assert.Contains("author", fieldJson);
+            // Non-secret max_tokens / tokenCount values must NOT be falsely masked as [REDACTED] in findings
+            Assert.Contains("4096", fieldJson);
+            Assert.Contains("not-num", fieldJson);
+            Assert.DoesNotContain("tokenCount: [REDACTED]", fieldJson);
 
-            // 3. RedactSchemaError scrubs secret enum value inside OpenAPI validation error
+            // 3. RedactSchemaError scrubs secret enum values across password, pin, AND otp (IsSecretJsonPath aligned with IsSecretJsonKey)
+            var pinOtpSc = MockScenario.Parse("""
+                {
+                  "routes": [
+                    { "match": { "method": "GET", "path": "/enum" }, "respond": { "status": 200, "headers": { "Content-Type": "application/json" }, "body": "{\"password\":\"BAD_ENUM_SECRET_77\",\"pin\":98765,\"otp\":\"OTP_SECRET_999\"}" } }
+                  ]
+                }
+                """);
+            await using var poL = MockServer.Start(0, MockTlsMode.Http, scenario: pinOtpSc);
+            await using var poR = MockServer.Start(0, MockTlsMode.Http, scenario: pinOtpSc);
             string enumSpec = Path.Combine(dir, "enum-oa.json");
             File.WriteAllText(enumSpec, """
                 {
@@ -755,7 +768,11 @@ public class MoonshotPhaseTwentyTests
                               "application/json": {
                                 "schema": {
                                   "type": "object",
-                                  "properties": { "password": { "type": "string", "enum": ["expected-a", "expected-b"] } }
+                                  "properties": {
+                                    "password": { "type": "string", "enum": ["expected-a"] },
+                                    "pin": { "type": "integer", "enum": [1111, 2222] },
+                                    "otp": { "type": "string", "enum": ["expected-otp"] }
+                                  }
                                 }
                               }
                             }
@@ -768,10 +785,74 @@ public class MoonshotPhaseTwentyTests
                 """);
             var enumOut = new StringWriter();
             Assert.Equal(ExitCodes.Failure, CliApp.Run(
-                ["diff-env", "--openapi", enumSpec, "--left-url", bL.BaseUrl, "--right-url", bR.BaseUrl, "--json"],
+                ["diff-env", "--openapi", enumSpec, "--left-url", poL.BaseUrl, "--right-url", poR.BaseUrl, "--json"],
                 enumOut, new StringWriter(), services: CreateServices(dir)));
             Assert.Contains("schema", enumOut.ToString());
             Assert.DoesNotContain("BAD_ENUM_SECRET_77", enumOut.ToString());
+            // Also verify direct pin & otp schema errors scrub their raw values
+            var pinSpec = Path.Combine(dir, "pin-oa.json");
+            File.WriteAllText(pinSpec, """
+                {
+                  "openapi": "3.0.3",
+                  "paths": {
+                    "/enum": {
+                      "get": {
+                        "responses": {
+                          "200": {
+                            "description": "ok",
+                            "content": {
+                              "application/json": {
+                                "schema": {
+                                  "type": "object",
+                                  "properties": { "pin": { "type": "integer", "enum": [1111, 2222] } }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+                """);
+            var pinOut = new StringWriter();
+            Assert.Equal(ExitCodes.Failure, CliApp.Run(
+                ["diff-env", "--openapi", pinSpec, "--left-url", poL.BaseUrl, "--right-url", poR.BaseUrl, "--json"],
+                pinOut, new StringWriter(), services: CreateServices(dir)));
+            Assert.Contains("schema", pinOut.ToString());
+            Assert.DoesNotContain("98765", pinOut.ToString());
+
+            var otpSpec = Path.Combine(dir, "otp-oa.json");
+            File.WriteAllText(otpSpec, """
+                {
+                  "openapi": "3.0.3",
+                  "paths": {
+                    "/enum": {
+                      "get": {
+                        "responses": {
+                          "200": {
+                            "description": "ok",
+                            "content": {
+                              "application/json": {
+                                "schema": {
+                                  "type": "object",
+                                  "properties": { "otp": { "type": "string", "enum": ["expected-otp"] } }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+                """);
+            var otpOut = new StringWriter();
+            Assert.Equal(ExitCodes.Failure, CliApp.Run(
+                ["diff-env", "--openapi", otpSpec, "--left-url", poL.BaseUrl, "--right-url", poR.BaseUrl, "--json"],
+                otpOut, new StringWriter(), services: CreateServices(dir)));
+            Assert.Contains("schema", otpOut.ToString());
+            Assert.DoesNotContain("OTP_SECRET_999", otpOut.ToString());
 
             // 4. OpenAPI servers[0].url with {param} AND host template https://{tenant}.corp.test/api/v2
             var opsPathTpl = EnvironmentDriftRunner.FromOpenApi("""
@@ -795,12 +876,21 @@ public class MoonshotPhaseTwentyTests
             Assert.Single(opsHostTpl);
             Assert.Equal("/api/v2/orders", opsHostTpl[0].UrlTemplate);
 
-            // 5. HtmlReportBuilder JsonSecretNumberRegex supports scientific notation and leaves non-secret numbers alone
-            string sciRed = HtmlReportBuilder.RedactFreeText("{\"pin\":1e5,\"max_tokens\":1e5,\"x-goog-signature\":\"S\"}");
-            Assert.DoesNotContain("1e5,\"max", sciRed); // pin redacted cleanly as full 1e5, not "[REDACTED]"e5
-            Assert.Contains("\"pin\":\"[REDACTED]\"", sciRed);
-            Assert.Contains("\"max_tokens\":1e5", sciRed);
-            Assert.DoesNotContain("\"S\"", sciRed);
+            // 5. HtmlReportBuilder JsonSecretNumberRegex supports scientific notation (parseable JSON!),
+            //    redacts secret_*/password_* suffixes, and KvSecretFieldRegex redacts backslash passwords without breaking JSON \"
+            string sciRed = HtmlReportBuilder.RedactFreeText("{\"pin\":1e5,\"max_tokens\":1e5,\"x-goog-signature\":\"S\",\"secret_key\":\"SK_1\",\"password_hash\":\"PH_2\",\"secretValue\":\"SV_3\"}");
+            using (var sciDoc = JsonDocument.Parse(sciRed))
+            {
+                Assert.Equal("[REDACTED]", sciDoc.RootElement.GetProperty("pin").GetString());
+                Assert.Equal(1e5, sciDoc.RootElement.GetProperty("max_tokens").GetDouble());
+                Assert.Equal("[REDACTED]", sciDoc.RootElement.GetProperty("x-goog-signature").GetString());
+                Assert.Equal("[REDACTED]", sciDoc.RootElement.GetProperty("secret_key").GetString());
+                Assert.Equal("[REDACTED]", sciDoc.RootElement.GetProperty("password_hash").GetString());
+                Assert.Equal("[REDACTED]", sciDoc.RootElement.GetProperty("secretValue").GetString());
+            }
+            string bsPwd = HtmlReportBuilder.RedactFreeText("password=ab\\cd next=ok");
+            Assert.DoesNotContain("cd", bsPwd);
+            Assert.Contains("next=ok", bsPwd);
 
             // 6. DiffEnvCommand forwards services.Environment (NO_PROXY) to TransportFlags.Parse
             var envServices = new CliServices
@@ -816,6 +906,40 @@ public class MoonshotPhaseTwentyTests
                 ["diff-env", "--paths", "/hmac", "--left-url", lSrv.BaseUrl, "--right-url", rSrv.BaseUrl, "--proxy", "http://127.0.0.1:1", "--json"],
                 noProxyOut, new StringWriter(), services: envServices);
             Assert.Equal(ExitCodes.Ok, envRc);
+
+            // 7. Misconfigured SavedAuth (authProblem != null) records per-side error WITHOUT aborting healthy ops or report output
+            var mixedWs = new AppState();
+            var mL = new ApiEnvironment { Name = "L" };
+            mL.Variables.Add(new Variable { Key = "base", Value = lSrv.BaseUrl.TrimEnd('/') });
+            var mR = new ApiEnvironment { Name = "R" };
+            mR.Variables.Add(new Variable { Key = "base", Value = rSrv.BaseUrl.TrimEnd('/') });
+            mixedWs.Environments.Add(mL);
+            mixedWs.Environments.Add(mR);
+            mixedWs.Collections.Add(new CollectionNode
+            {
+                Name = "HealthyOp",
+                Request = new RequestModel { Method = "GET", BaseUrl = "{{base}}", Path = "/hmac" }
+            });
+            mixedWs.Collections.Add(new CollectionNode
+            {
+                Name = "BadAwsOp",
+                Request = new RequestModel { Method = "GET", BaseUrl = "{{base}}", Path = "/hmac", AuthType = "AwsSigV4", AuthUser = "AKIA_X", AuthSecret = "SEC_X", AuthScope = "" }
+            });
+            string mixedPath = Path.Combine(dir, "mixed-auth.json");
+            mixedWs.SaveTo(mixedPath);
+            string mixedJunit = Path.Combine(dir, "mixed.junit.xml");
+            var mixedOut = new StringWriter();
+            int mixedRc = CliApp.Run(["diff-env", "--workspace", mixedPath, "--left", "L", "--right", "R", "--junit", mixedJunit, "--json"], mixedOut, new StringWriter(), services: CreateServices(dir));
+            Assert.Equal(ExitCodes.Failure, mixedRc);
+            Assert.True(File.Exists(mixedJunit));
+            using (var mdoc = JsonDocument.Parse(mixedOut.ToString()))
+            {
+                var ops = mdoc.RootElement.GetProperty("operations");
+                Assert.Equal(2, ops.GetArrayLength());
+                Assert.Equal(1, mdoc.RootElement.GetProperty("parityCount").GetInt32());
+                Assert.Equal(1, mdoc.RootElement.GetProperty("breakingCount").GetInt32());
+                Assert.Contains("region", mixedOut.ToString(), StringComparison.OrdinalIgnoreCase);
+            }
         }
         finally { try { Directory.Delete(dir, true); } catch { } }
     }

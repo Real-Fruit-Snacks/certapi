@@ -26,7 +26,7 @@ public static class CassetteCommand
           -H, --header "k: v"     Request header for record/replay (repeatable)
           -d, --data <body>       Request body when recording --url targets
           --content-type <ct>     Content-Type for -d bodies (default: application/json)
-          --include-secrets       Keep secrets unredacted when recording or exporting (warns on stderr)
+          --include-secrets       Keep secrets unredacted when recording, inspecting, or exporting (warns on stderr)
           --no-compress           Write plain indented JSON instead of GZip-compressed .certsnap
           --entry <n>             Zero-based entry index to inspect or replay
           --base-url <url>        Rewrite recorded URL scheme/authority onto this base URL on replay
@@ -215,7 +215,7 @@ public static class CassetteCommand
     private static int RunInspect(IReadOnlyList<string> positionals, string? entryRaw, bool includeSecrets, bool json, TextWriter stdout)
     {
         if (positionals.Count != 2)
-            throw new CliUsageException("Usage: certapi cassette inspect <file.certsnap> [--entry <n>] [--json]");
+            throw new CliUsageException("Usage: certapi cassette inspect <file.certsnap> [--entry <n>] [--include-secrets] [--json]");
 
         int? entryIdx = ParseOptionalNonNegative(entryRaw, "--entry");
         var doc = LoadCassetteOrThrow(positionals[1]);
@@ -391,7 +391,7 @@ public static class CassetteCommand
                 continue;
             }
 
-            var entryDiff = CassetteArchive.CompareWithLive(e, resp);
+            var entryDiff = CassetteArchive.CompareWithLive(e, resp, secretsIncluded: doc.SecretsIncluded);
             diffReport.Entries.Add(entryDiff);
             if (entryDiff.Identical) diffReport.IdenticalCount++;
             else diffReport.DifferentCount++;

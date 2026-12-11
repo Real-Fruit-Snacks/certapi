@@ -439,8 +439,13 @@ public static class EnvironmentDriftRunner
         if (!Uri.TryCreate(rightUrl, UriKind.Absolute, out var rightUri) || rightUri.Scheme is not ("http" or "https"))
             return TransportFailureResult(op, safeLeftUrl, safeRightUrl, null, $"Right URL is invalid: '{safeRightUrl}'");
 
-        var leftReq = BuildRequest(op, leftUrl, left, options);
-        var rightReq = BuildRequest(op, rightUrl, right, options);
+        ApiRequest leftReq;
+        try { leftReq = BuildRequest(op, leftUrl, left, options); }
+        catch (InvalidOperationException ex) { return TransportFailureResult(op, safeLeftUrl, safeRightUrl, ex.Message, null); }
+
+        ApiRequest rightReq;
+        try { rightReq = BuildRequest(op, rightUrl, right, options); }
+        catch (InvalidOperationException ex) { return TransportFailureResult(op, safeLeftUrl, safeRightUrl, null, ex.Message); }
 
         var leftHist = new HdrHistogram();
         var rightHist = new HdrHistogram();
@@ -984,7 +989,8 @@ public static class EnvironmentDriftRunner
 
         if (!string.IsNullOrWhiteSpace(op.AuthType))
         {
-            if (op.AuthType.Equals("Bearer", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(op.AuthSecretTemplate))
+            string normAuth = NormalizeDriftAuthType(op.AuthType);
+            if (normAuth.Equals("Bearer", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(op.AuthSecretTemplate))
             {
                 string tok = Resolve(op.AuthSecretTemplate);
                 if (!string.IsNullOrEmpty(tok))
@@ -993,7 +999,7 @@ public static class EnvironmentDriftRunner
                     headers.Add(new KeyValuePair<string, string>("Authorization", "Bearer " + tok));
                 }
             }
-            else if (op.AuthType.Equals("Basic", StringComparison.OrdinalIgnoreCase) &&
+            else if (normAuth.Equals("Basic", StringComparison.OrdinalIgnoreCase) &&
                      (!string.IsNullOrEmpty(op.AuthUserTemplate) || !string.IsNullOrEmpty(op.AuthSecretTemplate)))
             {
                 string u = Resolve(op.AuthUserTemplate ?? "");
@@ -1002,7 +1008,7 @@ public static class EnvironmentDriftRunner
                 headers.RemoveAll(x => x.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase));
                 headers.Add(new KeyValuePair<string, string>("Authorization", "Basic " + basic));
             }
-            else if (op.AuthType.Equals("ApiKey", StringComparison.OrdinalIgnoreCase) &&
+            else if (normAuth.Equals("ApiKey", StringComparison.OrdinalIgnoreCase) &&
                      !string.IsNullOrEmpty(op.AuthUserTemplate) && !string.IsNullOrEmpty(op.AuthSecretTemplate))
             {
                 string hName = Resolve(op.AuthUserTemplate).Trim();
@@ -1013,11 +1019,11 @@ public static class EnvironmentDriftRunner
                     headers.Add(new KeyValuePair<string, string>(hName, hVal));
                 }
             }
-            else if (op.AuthType is "Windows" or "Digest" or "AwsSigV4" or "Hmac")
+            else if (normAuth is "Windows" or "Digest" or "AwsSigV4" or "Hmac")
             {
                 var stub = new RequestModel
                 {
-                    AuthType = op.AuthType,
+                    AuthType = normAuth,
                     AuthUser = op.AuthUserTemplate,
                     AuthSecret = op.AuthSecretTemplate,
                     AuthScope = op.AuthScope
@@ -1542,24 +1548,8 @@ public static class EnvironmentDriftRunner
         foreach (string seg in path.Split('.', '[', ']'))
         {
             if (seg.Length == 0) continue;
-            string s = seg.Trim('\'', '"', '$').ToLowerInvariant();
-            if (s.Contains("password", StringComparison.Ordinal) ||
-                s.Contains("passwd", StringComparison.Ordinal) ||
-                s.Contains("secret", StringComparison.Ordinal) ||
-                s.Contains("token", StringComparison.Ordinal) ||
-                s.Contains("apikey", StringComparison.Ordinal) ||
-                s.Contains("api_key", StringComparison.Ordinal) ||
-                s.Contains("api-key", StringComparison.Ordinal) ||
-                s.Contains("private_key", StringComparison.Ordinal) ||
-                s.Contains("privatekey", StringComparison.Ordinal) ||
-                s.Contains("passphrase", StringComparison.Ordinal) ||
-                s.Contains("credential", StringComparison.Ordinal) ||
-                s.Contains("session", StringComparison.Ordinal) ||
-                s.Contains("signature", StringComparison.Ordinal) ||
-                s.Contains("subscription-key", StringComparison.Ordinal) ||
-                s.Contains("subscription_key", StringComparison.Ordinal) ||
-                s.Contains("x-amz-signature", StringComparison.Ordinal) ||
-                s is "authorization" or "auth" or "cookie" or "set-cookie" or "pwd" or "sig" or "code" or "key")
+            string s = seg.Trim('\'', '"', '$');
+            if (s.Length > 0 && CassetteArchive.IsSecretJsonKey(s))
                 return true;
         }
         return false;
