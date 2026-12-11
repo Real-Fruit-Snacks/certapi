@@ -5,6 +5,7 @@ using ApiTester.Core;
 
 namespace ApiTester.Tests.Cli;
 
+[Trait("Category", "WindowsOnly")]
 public class WindowsAuthCliTests
 {
     private static string TempState() => Path.Combine(Path.GetTempPath(), Path.GetRandomFileName() + ".json");

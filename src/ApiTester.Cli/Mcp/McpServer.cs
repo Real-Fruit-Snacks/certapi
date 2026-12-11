@@ -356,7 +356,11 @@ public sealed class McpServer
             // Handshake era: the connection-wide minimum. 2026-07-28: only what this request asked for.
             int minimum = request.Modern ? request.LogLevel ?? int.MaxValue : _notifier.Minimum;
             foreach (var (level, message) in sink)
-                if (McpNotifier.LevelIndex(level) >= minimum) notes.Add(McpNotifier.Format(level, message));
+                if (McpNotifier.LevelIndex(level) >= minimum)
+                {
+                    string safeMsg = _outputTransform is not null ? _outputTransform(message) : message;
+                    notes.Add(McpNotifier.Format(level, safeMsg));
+                }
         }
         return (notes, response);
     }
@@ -622,8 +626,8 @@ public sealed class McpServer
             arr.Add((JsonNode)new JsonObject
             {
                 ["uri"] = r.Uri,
-                ["name"] = r.Name,
-                ["description"] = r.Description,
+                ["name"] = _outputTransform is not null ? _outputTransform(r.Name) : r.Name,
+                ["description"] = _outputTransform is not null ? _outputTransform(r.Description) : r.Description,
                 ["mimeType"] = r.MimeType
             });
         return new JsonObject { ["resources"] = arr };
@@ -643,7 +647,7 @@ public sealed class McpServer
 
         string text;
         try { text = resource.Read(); }
-        catch (Exception ex) { return Error(id, InternalError, ex.Message); }
+        catch (Exception ex) { return Error(id, InternalError, _outputTransform is not null ? _outputTransform(ex.Message) : ex.Message); }
 
         string outText = _outputTransform is not null ? _outputTransform(text) : text;
         var result = new JsonObject

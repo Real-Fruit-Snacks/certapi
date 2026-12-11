@@ -457,6 +457,7 @@ public class ApiClientCharacterizationTests
     // Freezes: Windows Integrated Auth (NTLM) is answered automatically when WindowsAuth is set on
     // the request — without it the server's challenge stays a 401.
     [Fact]
+    [Trait("Category", "WindowsOnly")]
     public async Task Windows_auth_option_answers_the_ntlm_challenge_the_mock_server_issues()
     {
         await using var srv = MockServer.Start(0, MockTlsMode.Http);

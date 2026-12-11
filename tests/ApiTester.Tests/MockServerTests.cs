@@ -161,6 +161,7 @@ public class MockServerTests
     }
 
     [Fact]
+    [Trait("Category", "WindowsOnly")]
     public async Task Windows_auth_challenge_is_answered_with_default_credentials()
     {
         await using var srv = MockServer.Start(0, MockTlsMode.Http);

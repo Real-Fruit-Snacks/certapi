@@ -81,13 +81,24 @@ public static class GraphQlCommand
         if (positionals.Count == 0) throw new CliUsageException(Help);
 
         string sub = positionals[0].ToLowerInvariant();
+        if (sub is not ("introspect" or "query" or "subscribe"))
+            throw new CliUsageException($"Unknown graphql subcommand '{positionals[0]}'. Use: introspect, query, subscribe.\n\n{Help}");
+        if (sub != "introspect" && (sdl || outFile is not null))
+            throw new CliUsageException($"--sdl and --out are only supported with 'certapi graphql introspect'.");
+        if (sub == "introspect" && (varsArg is not null || operationName is not null || selectPath is not null || protocolArg is not null || maxEventsRaw is not null))
+            throw new CliUsageException("'certapi graphql introspect' does not accept --variables, --operation, --select, --protocol, or --max-events.");
+        if (sub == "query" && (protocolArg is not null || maxEventsRaw is not null))
+            throw new CliUsageException("--protocol and --max-events are only supported with 'certapi graphql subscribe'.");
+        if (sub == "subscribe" && selectPath is not null)
+            throw new CliUsageException("--select is only supported with 'certapi graphql query'.");
+
         int timeoutSec = 100;
         if (timeoutRaw is not null && (!int.TryParse(timeoutRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out timeoutSec) || timeoutSec <= 0))
             throw new CliUsageException($"--timeout expects a positive integer number of seconds, got '{timeoutRaw}'.");
         else if (timeoutRaw is null && services.Profile?.Timeout is { } pt and > 0)
             timeoutSec = pt;
 
-        var headers = BuildHeaders(headerLines, bearer);
+        var headers = BuildHeaders(headerLines, bearer, services.Profile);
         var transport = transportOverrides.ApplyTo(new TransportOptions { IgnoreServerCertificateErrors = insecure });
         var trustState = PeekWorkspacePins(workspace, services, stderr);
         var trustPredicates = trustState.TrustedServerCerts.Count > 0 ? new TrustPredicates(trustState) : null;
@@ -137,6 +148,20 @@ public static class GraphQlCommand
         }
 
         string rawJson = Encoding.UTF8.GetString(resp.Body ?? Array.Empty<byte>());
+        bool hasGraphQlErrors = false;
+        if (json)
+        {
+            try
+            {
+                if (JsonNode.Parse(rawJson) is JsonObject obj && obj["errors"] is JsonArray errs && errs.Count > 0)
+                    hasGraphQlErrors = true;
+            }
+            catch (JsonException ex)
+            {
+                throw new CliDataException($"Could not parse GraphQL introspection response: {ex.Message}");
+            }
+        }
+
         string output;
         try
         {
@@ -160,7 +185,7 @@ public static class GraphQlCommand
         {
             stdout.WriteLine(output);
         }
-        return ExitCodes.Ok;
+        return hasGraphQlErrors ? ExitCodes.Failure : ExitCodes.Ok;
     }
 
     private static int RunQuery(
@@ -319,18 +344,42 @@ public static class GraphQlCommand
             return ExitCodes.Failure;
         }
 
-        // 1. Send connection_init
-        await session.SendTextAsync("{\"type\":\"connection_init\"}", ct).ConfigureAwait(false);
-
         bool acked = false;
         int received = 0;
         bool hadError = false;
         const string subId = "1";
+        using var receiveCts = new CancellationTokenSource();
+        var cancelSignal = Task.Delay(Timeout.Infinite, ct);
 
         try
         {
-            await foreach (var msg in session.ReceiveAllAsync(ct).ConfigureAwait(false))
+            // 1. Send connection_init
+            await session.SendTextAsync("{\"type\":\"connection_init\"}", ct).ConfigureAwait(false);
+
+            await using var enumerator = session.ReceiveAllAsync(receiveCts.Token).GetAsyncEnumerator(receiveCts.Token);
+            while (true)
             {
+                var moveTask = enumerator.MoveNextAsync().AsTask();
+                var finished = await Task.WhenAny(moveTask, cancelSignal).ConfigureAwait(false);
+                if (finished == cancelSignal)
+                {
+                    // Timeout / Ctrl+C fired while socket is still open: send graphql-transport-ws
+                    // `complete` and a clean WebSocket close BEFORE canceling the receive loop
+                    // (canceling ClientWebSocket.ReceiveAsync directly aborts the socket!).
+                    if (acked)
+                        await TeardownWsAsync(session, sendComplete: true, subId).ConfigureAwait(false);
+                    receiveCts.Cancel();
+                    try { await moveTask.ConfigureAwait(false); } catch { }
+                    if (!acked)
+                    {
+                        stderr.WriteLine("[x] graphql-transport-ws timed out before connection_ack.");
+                        return ExitCodes.Failure;
+                    }
+                    return hadError ? ExitCodes.Failure : ExitCodes.Ok;
+                }
+
+                if (!await moveTask.ConfigureAwait(false)) break;
+                var msg = enumerator.Current;
                 if (msg.IsClose) break;
                 if (!msg.IsText || string.IsNullOrWhiteSpace(msg.Text)) continue;
 
@@ -373,38 +422,40 @@ public static class GraphQlCommand
 
                     case "next":
                     {
-                        if (frameId is not null && frameId != subId) break;
+                        if (!acked || !string.Equals(frameId, subId, StringComparison.Ordinal)) break;
                         var evPayload = frame["payload"];
+                        bool eventHasError = evPayload is JsonObject evObj &&
+                            evObj["errors"] is JsonArray evErrs && evErrs.Count > 0;
+                        if (eventHasError) hadError = true;
                         if (json)
                             stdout.WriteLine(evPayload?.ToJsonString() ?? "null");
                         else
-                            stdout.WriteLine($"[ok] event #{received + 1}: {evPayload?.ToJsonString() ?? "null"}");
+                            stdout.WriteLine($"{(eventHasError ? "[!]" : "[ok]")} event #{received + 1}: {evPayload?.ToJsonString() ?? "null"}");
                         stdout.Flush();
                         received++;
                         if (maxEvents is { } limit && received >= limit)
                         {
-                            try { await session.SendTextAsync($"{{\"id\":\"{subId}\",\"type\":\"complete\"}}", CancellationToken.None).ConfigureAwait(false); } catch { }
-                            try { await session.CloseAsync(CancellationToken.None).ConfigureAwait(false); } catch { }
-                            return ExitCodes.Ok;
+                            await TeardownWsAsync(session, sendComplete: true, subId).ConfigureAwait(false);
+                            return hadError ? ExitCodes.Failure : ExitCodes.Ok;
                         }
                         break;
                     }
 
                     case "error":
                     {
-                        if (frameId is not null && frameId != subId) break;
+                        if (!acked || !string.Equals(frameId, subId, StringComparison.Ordinal)) break;
                         hadError = true;
                         string errText = frame["payload"]?.ToJsonString() ?? "GraphQL subscription error";
                         if (json) stdout.WriteLine(frame.ToJsonString());
                         else stderr.WriteLine($"[x] graphql error: {errText}");
-                        try { await session.CloseAsync(CancellationToken.None).ConfigureAwait(false); } catch { }
+                        await TeardownWsAsync(session, sendComplete: false, subId).ConfigureAwait(false);
                         return ExitCodes.Failure;
                     }
 
                     case "complete":
                     {
-                        if (frameId is not null && frameId != subId) break;
-                        try { await session.CloseAsync(CancellationToken.None).ConfigureAwait(false); } catch { }
+                        if (!acked || !string.Equals(frameId, subId, StringComparison.Ordinal)) break;
+                        await TeardownWsAsync(session, sendComplete: false, subId).ConfigureAwait(false);
                         return hadError ? ExitCodes.Failure : ExitCodes.Ok;
                     }
                 }
@@ -414,17 +465,22 @@ public static class GraphQlCommand
         {
             if (acked)
             {
-                try { await session.SendTextAsync($"{{\"id\":\"{subId}\",\"type\":\"complete\"}}", CancellationToken.None).ConfigureAwait(false); } catch { }
-                try { await session.CloseAsync(CancellationToken.None).ConfigureAwait(false); } catch { }
+                await TeardownWsAsync(session, sendComplete: true, subId).ConfigureAwait(false);
+                return hadError ? ExitCodes.Failure : ExitCodes.Ok;
             }
+            stderr.WriteLine("[x] graphql-transport-ws timed out before connection_ack.");
+            return ExitCodes.Failure;
         }
-        catch (WebSocketException ex)
+        catch (Exception ex) when (ex is WebSocketException or IOException or InvalidOperationException)
         {
-            if (received == 0)
-            {
-                stderr.WriteLine($"[x] graphql-transport-ws error: {ex.Message}");
-                return ExitCodes.Failure;
-            }
+            stderr.WriteLine($"[x] graphql-transport-ws error: {ex.Message}");
+            return ExitCodes.Failure;
+        }
+
+        if (session.Fault is { } fault)
+        {
+            stderr.WriteLine($"[x] graphql-transport-ws error: {fault}");
+            return ExitCodes.Failure;
         }
 
         if (!acked)
@@ -433,6 +489,18 @@ public static class GraphQlCommand
             return ExitCodes.Failure;
         }
         return hadError ? ExitCodes.Failure : ExitCodes.Ok;
+    }
+
+    private static async Task TeardownWsAsync(WebSocketSession session, bool sendComplete, string subId)
+    {
+        using var closeCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        if (sendComplete)
+        {
+            try { await session.SendTextAsync($"{{\"id\":\"{subId}\",\"type\":\"complete\"}}", closeCts.Token).ConfigureAwait(false); }
+            catch { }
+        }
+        try { await session.CloseAsync(closeCts.Token).ConfigureAwait(false); }
+        catch { }
     }
 
     /// <summary>Implements GraphQL-over-SSE (<c>POST</c> with <c>Accept: text/event-stream</c>).</summary>
@@ -487,6 +555,11 @@ public static class GraphQlCommand
                     string? line;
                     try { line = await reader.ReadLineAsync(ct).ConfigureAwait(false); }
                     catch (OperationCanceledException) { break; }
+                    catch (Exception ex) when (ex is IOException or HttpRequestException)
+                    {
+                        stderr.WriteLine($"[x] graphql SSE stream interrupted: {ex.Message}");
+                        return ExitCodes.Failure;
+                    }
 
                     if (line is null)
                     {
@@ -529,17 +602,21 @@ public static class GraphQlCommand
         bool json, TextWriter stdout, TextWriter stderr)
     {
         string data = string.Join("\n", dataLines);
+        bool eventHasError = false;
         try
         {
             if (JsonNode.Parse(data) is JsonObject obj && obj["errors"] is JsonArray errs && errs.Count > 0)
+            {
+                eventHasError = true;
                 hadError = true;
+            }
         }
         catch (JsonException) { }
 
         if (json)
             stdout.WriteLine(data);
         else
-            stdout.WriteLine($"[ok] {(string.IsNullOrEmpty(eventName) ? "next" : eventName)} #{received + 1}: {data}");
+            stdout.WriteLine($"{(eventHasError ? "[!]" : "[ok]")} {(string.IsNullOrEmpty(eventName) ? "next" : eventName)} #{received + 1}: {data}");
         stdout.Flush();
         received++;
     }
@@ -562,23 +639,47 @@ public static class GraphQlCommand
         return raw;
     }
 
-    private static List<KeyValuePair<string, string>> BuildHeaders(IReadOnlyList<string> headerLines, string? bearer)
+    private static List<KeyValuePair<string, string>> BuildHeaders(IReadOnlyList<string> headerLines, string? bearer, ConfigProfile? profile)
     {
         var list = new List<KeyValuePair<string, string>>();
         foreach (string line in headerLines)
         {
             int colon = line.IndexOf(':');
             if (colon <= 0) throw new CliUsageException($"Header must be 'Name: Value', got '{line}'.");
-            list.Add(new KeyValuePair<string, string>(line[..colon].Trim(), line[(colon + 1)..].Trim()));
+            string name = line[..colon].Trim();
+            string value = line[(colon + 1)..].Trim();
+            if (HeaderValues.Problem(name, value) is { } problem)
+                throw new CliUsageException(problem);
+            list.Add(new KeyValuePair<string, string>(name, value));
         }
         if (!string.IsNullOrWhiteSpace(bearer))
-            list.Add(new KeyValuePair<string, string>("Authorization", "Bearer " + bearer.Trim()));
+        {
+            string bv = "Bearer " + bearer.Trim();
+            if (HeaderValues.Problem("Authorization", bv) is { } problem)
+                throw new CliUsageException(problem);
+            list.Add(new KeyValuePair<string, string>("Authorization", bv));
+        }
+        if (profile is not null)
+        {
+            var merged = profile.WithStandingHeaders(list);
+            list = merged.ToList();
+        }
         return list;
     }
 
     private static AppState PeekWorkspacePins(string? workspace, CliServices services, TextWriter stderr)
     {
-        string path = workspace ?? services.LiveStatePath;
+        if (workspace is not null)
+        {
+            if (!WorkspaceStore.Exists(workspace))
+                throw new CliDataException($"Workspace not found: {workspace}");
+            try { return WorkspaceStore.PeekFrom(workspace); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or FormatException)
+            {
+                throw new CliDataException($"Could not read workspace '{workspace}': {ex.Message}");
+            }
+        }
+        string path = services.LiveStatePath;
         if (!WorkspaceStore.Exists(path)) return new AppState();
         try { return WorkspaceStore.PeekFrom(path); }
         catch { return new AppState(); }

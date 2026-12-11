@@ -59,7 +59,8 @@ public static class ProtoSchemaInferrer
                 (!Uri.TryCreate(e.Request.Url, UriKind.Absolute, out var u) || !u.Host.Equals(host.Trim(), StringComparison.OrdinalIgnoreCase)))
                 continue;
 
-            TryCollectHarPayload(e.Request.PostData?.Text, e.Request.PostData?.MimeType, base64Encoded: false, msgs);
+            bool reqB64 = string.Equals(e.Request.PostData?.Encoding, "base64", StringComparison.OrdinalIgnoreCase);
+            TryCollectHarPayload(e.Request.PostData?.Text, e.Request.PostData?.MimeType, reqB64, msgs);
             bool respB64 = string.Equals(e.Response.Content.Encoding, "base64", StringComparison.OrdinalIgnoreCase);
             TryCollectHarPayload(e.Response.Content.Text, e.Response.Content.MimeType, respB64, msgs);
         }
@@ -150,6 +151,8 @@ public static class ProtoSchemaInferrer
                     if (kind == LengthDelimitedKind.Message && nestedSamples is { Count: > 0 })
                     {
                         string nestedName = $"Field{fn}Message";
+                        if (string.Equals(nestedName, name, StringComparison.Ordinal))
+                            nestedName = $"Field{fn}NestedMessage";
                         node.NestedMessages[fn] = BuildNode(nestedName, nestedSamples, depth + 1);
                     }
                 }
@@ -198,16 +201,16 @@ public static class ProtoSchemaInferrer
         }
 
         // 3. Try packed repeated varints when every non-empty sample cleanly decodes as >= 2 varints
-        bool allPackedVarints = nonEmpty.All(IsPackedVarintStream);
+        bool allPackedVarints = nonEmpty.All(b => IsPackedVarintStream(b, minCount: 2));
         if (allPackedVarints)
             return LengthDelimitedKind.PackedVarints;
 
         return LengthDelimitedKind.Bytes;
     }
 
-    private static bool IsPackedVarintStream(byte[] bytes)
+    private static bool IsPackedVarintStream(byte[] bytes, int minCount = 2)
     {
-        if (bytes.Length < 2) return false;
+        if (bytes.Length < minCount) return false;
         int pos = 0;
         int count = 0;
         while (pos < bytes.Length)
@@ -216,7 +219,7 @@ public static class ProtoSchemaInferrer
                 return false;
             count++;
         }
-        return count >= 2;
+        return count >= minCount;
     }
 
     private static void EmitMessage(StringBuilder sb, MessageNode node, int indent)
@@ -246,11 +249,11 @@ public static class ProtoSchemaInferrer
         bool repeated = obs.MaxOccurrencesInOneSample > 1;
         if (obs.WireTypes.Count > 1)
         {
-            // Proto3 allows repeated varints to appear as either unpacked wireType 0 or packed wireType 2 across samples.
-            // Never mistake printable UTF-8 strings for packed varints (matching ClassifyLengthDelimited).
+            // Proto3 allows repeated varints to appear as either unpacked wireType 0 or packed wireType 2 across samples
+            // (including a 1-element packed varint). Never mistake printable UTF-8 strings for packed varints.
             if (obs.WireTypes.Count == 2 && obs.WireTypes.Contains(0) && obs.WireTypes.Contains(2) &&
                 obs.BytePayloads.Count > 0 &&
-                obs.BytePayloads.All(p => !ProtobufWireDecoder.IsPrintableUtf8(p) && IsPackedVarintStream(p)))
+                obs.BytePayloads.All(p => !ProtobufWireDecoder.IsPrintableUtf8(p) && IsPackedVarintStream(p, minCount: 1)))
                 return ("int64", true);
             // Conflicting wire types observed for the same tag across samples -> fallback safely to bytes
             return ("bytes", repeated);

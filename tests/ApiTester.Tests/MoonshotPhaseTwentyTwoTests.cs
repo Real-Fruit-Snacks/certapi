@@ -498,6 +498,205 @@ public sealed class MoonshotPhaseTwentyTwoTests
             CliApp.ResolveMultiCallArgs(@"C:\tools\certapi-graphql.exe", new[] { "introspect", "https://a/g" }));
         Assert.Equal(new[] { "graphql", "introspect", "https://a/g" },
             CliApp.ResolveMultiCallArgs("/usr/local/bin/certapi-graphql", new[] { "introspect", "https://a/g" }));
+
+        // Cross-process lock must NEVER swallow or double-execute action() when action throws IOException
+        int calls = 0;
+        Assert.Throws<IOException>(() => AppState.RunWithStateLock(tmp, () =>
+        {
+            calls++;
+            throw new IOException("simulated disk failure");
+        }));
+        Assert.Equal(1, calls);
+    }
+
+    [Fact]
+    public async Task Graphql_introspect_json_errors_and_validation_guards_behave_consistently()
+    {
+        using var server = await StartLoopbackHttpAsync((_, _) =>
+            Task.FromResult((200, "application/json", """{"data":null,"errors":[{"message":"Introspection is disabled"}]}""")));
+
+        string url = server.Url + "graphql";
+
+        // introspect --json on HTTP 200 with GraphQL errors exits 1
+        var errJson = RunCli(null, "graphql", "introspect", url, "--json");
+        Assert.Equal(1, errJson.Code);
+        Assert.Contains("Introspection is disabled", errJson.Out);
+
+        // Inapplicable subcommand flags return exit 2
+        var badFlag = RunCli(null, "graphql", "query", url, "query { ok }", "--sdl");
+        Assert.Equal(2, badFlag.Code);
+
+        // CRLF header injection returns exit 2
+        var badHeader = RunCli(null, "graphql", "query", url, "query { ok }", "-H", "X-Test: a\r\nb");
+        Assert.Equal(2, badHeader.Code);
+
+        // Missing explicit --workspace returns exit 3 (not silently ignored)
+        string missingWs = Path.Combine(Path.GetTempPath(), $"certapi-missing-{Guid.NewGuid():N}.json");
+        var badWs = RunCli(null, "graphql", "query", url, "query { ok }", "--workspace", missingWs);
+        Assert.Equal(3, badWs.Code);
+    }
+
+    [Fact]
+    public async Task Graphql_subscribe_ws_handles_abrupt_drop_timeout_complete_next_errors_and_pre_ack_frames()
+    {
+        // Case 1: abrupt TCP drop immediately after connection_ack (0 events) -> MUST exit 1 with stderr error
+        {
+            int port = FreePort();
+            using var listener = new TcpListener(IPAddress.Loopback, port);
+            listener.Start();
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var t = Task.Run(async () =>
+            {
+                using var client = await listener.AcceptTcpClientAsync(cts.Token);
+                using var stream = client.GetStream();
+                await AcceptWsHandshakeAsync(stream, cts.Token);
+                using var ws = WebSocket.CreateFromStream(stream, isServer: true, subProtocol: "graphql-transport-ws", keepAliveInterval: TimeSpan.FromSeconds(30));
+                _ = await ReceiveWsTextAsync(ws, cts.Token); // connection_init
+                await SendWsTextAsync(ws, """{"type":"connection_ack"}""", cts.Token);
+                _ = await ReceiveWsTextAsync(ws, cts.Token); // subscribe
+                client.Client.LingerState = new LingerOption(true, 0); // force TCP RST
+            }, cts.Token);
+
+            var r = RunCli(null, "graphql", "subscribe", $"ws://127.0.0.1:{port}/graphql",
+                "subscription { ticks }", "--protocol", "ws", "--timeout", "5");
+            await t;
+            Assert.Equal(1, r.Code);
+            Assert.Contains("graphql-transport-ws", r.Err);
+        }
+
+        // Case 2: --timeout fires after connection_ack -> client sends complete frame cleanly
+        {
+            int port = FreePort();
+            bool sawCompleteOnTimeout = false;
+            using var listener = new TcpListener(IPAddress.Loopback, port);
+            listener.Start();
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var t = Task.Run(async () =>
+            {
+                using var client = await listener.AcceptTcpClientAsync(cts.Token);
+                using var stream = client.GetStream();
+                await AcceptWsHandshakeAsync(stream, cts.Token);
+                using var ws = WebSocket.CreateFromStream(stream, isServer: true, subProtocol: "graphql-transport-ws", keepAliveInterval: TimeSpan.FromSeconds(30));
+                _ = await ReceiveWsTextAsync(ws, cts.Token); // connection_init
+                await SendWsTextAsync(ws, """{"type":"connection_ack"}""", cts.Token);
+                _ = await ReceiveWsTextAsync(ws, cts.Token); // subscribe
+                string frame = await ReceiveWsTextAsync(ws, cts.Token);
+                if (!string.IsNullOrEmpty(frame))
+                {
+                    using var doc = JsonDocument.Parse(frame);
+                    sawCompleteOnTimeout = doc.RootElement.GetProperty("type").GetString() == "complete";
+                }
+            }, cts.Token);
+
+            var r = RunCli(null, "graphql", "subscribe", $"ws://127.0.0.1:{port}/graphql",
+                "subscription { ticks }", "--protocol", "ws", "--timeout", "1");
+            await t;
+            Assert.Equal(0, r.Code);
+            Assert.True(sawCompleteOnTimeout);
+        }
+
+        // Case 3: pre-ack next frame ignored, wrong-id frame ignored, payload.errors on next sets exit 1 + [!]
+        {
+            int port = FreePort();
+            using var listener = new TcpListener(IPAddress.Loopback, port);
+            listener.Start();
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var t = Task.Run(async () =>
+            {
+                using var client = await listener.AcceptTcpClientAsync(cts.Token);
+                using var stream = client.GetStream();
+                await AcceptWsHandshakeAsync(stream, cts.Token);
+                using var ws = WebSocket.CreateFromStream(stream, isServer: true, subProtocol: "graphql-transport-ws", keepAliveInterval: TimeSpan.FromSeconds(30));
+                _ = await ReceiveWsTextAsync(ws, cts.Token); // connection_init
+                // Pre-ack spoofed next frame MUST be ignored
+                await SendWsTextAsync(ws, """{"id":"1","type":"next","payload":{"data":{"spoof":true}}}""", cts.Token);
+                await SendWsTextAsync(ws, """{"type":"connection_ack"}""", cts.Token);
+                _ = await ReceiveWsTextAsync(ws, cts.Token); // subscribe
+                // Missing-id frame MUST be ignored
+                await SendWsTextAsync(ws, """{"type":"next","payload":{"data":{"missingId":true}}}""", cts.Token);
+                // Real frame with GraphQL payload errors
+                await SendWsTextAsync(ws, """{"id":"1","type":"next","payload":{"data":null,"errors":[{"message":"Forbidden"}]}}""", cts.Token);
+                await SendWsTextAsync(ws, """{"id":"1","type":"complete"}""", cts.Token);
+            }, cts.Token);
+
+            var r = RunCli(null, "graphql", "subscribe", $"ws://127.0.0.1:{port}/graphql",
+                "subscription { ticks }", "--protocol", "ws", "--timeout", "5");
+            await t;
+            Assert.Equal(1, r.Code);
+            Assert.DoesNotContain("spoof", r.Out);
+            Assert.DoesNotContain("missingId", r.Out);
+            Assert.Contains("[!] event #1:", r.Out);
+            Assert.Contains("Forbidden", r.Out);
+        }
+    }
+
+    [Fact]
+    public void ProtoSchemaInferrer_handles_har_base64_request_postdata_single_packed_varint_and_nested_root_collision()
+    {
+        // 1. HAR with base64-encoded request PostData
+        byte[] reqPayload = Concat(EncodeVarintField(1, 77), EncodeLengthDelimitedField(2, Encoding.UTF8.GetBytes("req-only")));
+        string harJson = JsonSerializer.Serialize(new
+        {
+            log = new
+            {
+                version = "1.2",
+                entries = new object[]
+                {
+                    new
+                    {
+                        request = new
+                        {
+                            method = "POST",
+                            url = "https://grpc.corp/svc/Send",
+                            postData = new
+                            {
+                                mimeType = "application/grpc-web+proto",
+                                encoding = "base64",
+                                text = Convert.ToBase64String(GrpcFrame(reqPayload))
+                            }
+                        },
+                        response = new { status = 200, content = new { mimeType = "text/plain", text = "" } }
+                    }
+                }
+            }
+        });
+        var har = HarReader.Parse(harJson);
+        string fromHarReq = ProtoSchemaInferrer.InferFromHar(har);
+        Assert.Contains("int64 field_1 = 1;", fromHarReq);
+        Assert.Contains("string field_2 = 2;", fromHarReq);
+
+        // 2. Mixed unpacked varint + 1-element non-printable packed varint (150 = [0x96, 0x01]) -> repeated int64
+        byte[] unpacked = EncodeVarintField(1, 5);
+        byte[] singlePacked = EncodeLengthDelimitedField(1, new byte[] { 0x96, 0x01 });
+        Assert.True(ProtobufWireDecoder.TryParseWireMessage(unpacked, out var m1));
+        Assert.True(ProtobufWireDecoder.TryParseWireMessage(singlePacked, out var m2));
+        string merged = ProtoSchemaInferrer.Infer([m1!, m2!]);
+        Assert.Contains("repeated int64 field_1 = 1;", merged);
+
+        // 3. Root message name colliding with default nested name "Field1Message" avoids duplicate scope name & compiles cleanly
+        byte[] inner = Concat(EncodeVarintField(1, 9), EncodeLengthDelimitedField(2, Encoding.UTF8.GetBytes("ok")));
+        byte[] outer = EncodeLengthDelimitedField(1, inner);
+        string noCollide = ProtoSchemaInferrer.InferFromBinary(outer, rootMessageName: "Field1Message");
+        Assert.Contains("message Field1Message {", noCollide);
+        Assert.Contains("message Field1NestedMessage {", noCollide);
+        Assert.Single(ProtoSourceCompiler.CompileSource(noCollide, "nocollide.proto"));
+    }
+
+    private static async Task AcceptWsHandshakeAsync(NetworkStream stream, CancellationToken ct)
+    {
+        var reqText = await ReadHttpHeadersAsync(stream, ct);
+        string? wsKey = null;
+        foreach (string line in reqText.Split("\r\n"))
+            if (line.StartsWith("Sec-WebSocket-Key:", StringComparison.OrdinalIgnoreCase))
+                wsKey = line.Split(':', 2)[1].Trim();
+        string accept = Convert.ToBase64String(SHA1.HashData(Encoding.ASCII.GetBytes(wsKey + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")));
+        string handshake =
+            "HTTP/1.1 101 Switching Protocols\r\n" +
+            "Upgrade: websocket\r\n" +
+            "Connection: Upgrade\r\n" +
+            $"Sec-WebSocket-Accept: {accept}\r\n" +
+            "Sec-WebSocket-Protocol: graphql-transport-ws\r\n\r\n";
+        await stream.WriteAsync(Encoding.ASCII.GetBytes(handshake), ct);
     }
 
     // ------------------------------------------------------------------ Wire & Loopback Helpers

@@ -146,66 +146,110 @@ public sealed class AppState
     internal static string StateLockMutexName(string path)
     {
         string fullPath = Path.GetFullPath(path);
+        string canonical = OperatingSystem.IsWindows() ? fullPath.ToLowerInvariant() : fullPath;
         byte[] pathHash = System.Security.Cryptography.SHA256.HashData(
-            System.Text.Encoding.UTF8.GetBytes(fullPath.ToLowerInvariant()));
+            System.Text.Encoding.UTF8.GetBytes(canonical));
         string hex = Convert.ToHexString(pathHash.AsSpan(0, 8));
         return OperatingSystem.IsWindows()
             ? @"Local\CertApiTester.StateLock." + hex
             : "CertApiTester.StateLock." + hex;
     }
 
+    [ThreadStatic]
+    private static HashSet<string>? t_heldLockFiles;
+
     /// <summary>Cross-process lock helper: uses a named <see cref="Mutex"/> where supported and falls
-    /// back cleanly to an exclusive <see cref="FileStream"/> lockfile on platforms without named mutexes.</summary>
+    /// back cleanly to an exclusive <see cref="FileStream"/> lockfile ONLY when named mutex creation
+    /// or acquisition fails on non-Windows platforms. Never catches or re-executes <paramref name="action"/>.</summary>
     internal static T RunWithCrossProcessLock<T>(string path, string mutexName, Func<T> action, TimeSpan wait, string lockKind)
     {
+        Mutex? mutex = null;
+        bool acquiredMutex = false;
+        bool useFileFallback = false;
+
         try
         {
-            using var mutex = new Mutex(initiallyOwned: false, name: mutexName);
-            bool acquired = false;
-            try
+            mutex = new Mutex(initiallyOwned: false, name: mutexName);
+            try { acquiredMutex = mutex.WaitOne(wait); }
+            catch (AbandonedMutexException) { acquiredMutex = true; }
+            if (!acquiredMutex)
             {
-                try { acquired = mutex.WaitOne(wait); }
-                catch (AbandonedMutexException) { acquired = true; }
-                if (!acquired)
-                    throw new TimeoutException($"Timed out waiting for {lockKind} lock on '{Path.GetFullPath(path)}'.");
-                return action();
-            }
-            finally
-            {
-                if (acquired)
-                {
-                    try { mutex.ReleaseMutex(); } catch { }
-                }
+                mutex.Dispose();
+                throw new TimeoutException($"Timed out waiting for {lockKind} lock on '{Path.GetFullPath(path)}'.");
             }
         }
         catch (Exception ex) when (!OperatingSystem.IsWindows() && ex is PlatformNotSupportedException or UnauthorizedAccessException or IOException)
         {
-            string lockFile = Path.Combine(Path.GetTempPath(), mutexName.Replace('\\', '_').Replace('/', '_') + ".lock");
-            var sw = System.Diagnostics.Stopwatch.StartNew();
-            FileStream? fs = null;
+            mutex?.Dispose();
+            mutex = null;
+            useFileFallback = true;
+        }
+
+        if (!useFileFallback)
+        {
             try
             {
-                while (true)
-                {
-                    try
-                    {
-                        fs = new FileStream(lockFile, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-                        break;
-                    }
-                    catch (IOException)
-                    {
-                        if (sw.Elapsed >= wait)
-                            throw new TimeoutException($"Timed out waiting for {lockKind} lock on '{Path.GetFullPath(path)}'.");
-                        Thread.Sleep(15);
-                    }
-                }
                 return action();
             }
             finally
             {
-                fs?.Dispose();
+                if (acquiredMutex && mutex is not null)
+                {
+                    try { mutex.ReleaseMutex(); } catch { }
+                }
+                mutex?.Dispose();
             }
         }
+
+        return RunWithFileLock(path, mutexName, action, wait, lockKind);
+    }
+
+    private static T RunWithFileLock<T>(string path, string mutexName, Func<T> action, TimeSpan wait, string lockKind)
+    {
+        string userTag = SanitizeLockSegment(Environment.UserName);
+        string lockDir = Path.Combine(Path.GetTempPath(), "certapi-locks-" + userTag);
+        Directory.CreateDirectory(lockDir);
+        string lockFile = Path.Combine(lockDir, SanitizeLockSegment(mutexName) + ".lock");
+
+        // Re-entrant on the same thread (matching Mutex semantics) to avoid self-deadlock.
+        var held = t_heldLockFiles ??= new HashSet<string>(StringComparer.Ordinal);
+        if (!held.Add(lockFile))
+            return action();
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        FileStream? fs = null;
+        try
+        {
+            while (true)
+            {
+                try
+                {
+                    fs = new FileStream(lockFile, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                    break;
+                }
+                catch (IOException)
+                {
+                    if (sw.Elapsed >= wait)
+                        throw new TimeoutException($"Timed out waiting for {lockKind} lock on '{Path.GetFullPath(path)}'.");
+                    Thread.Sleep(15);
+                }
+            }
+            return action();
+        }
+        finally
+        {
+            fs?.Dispose();
+            held.Remove(lockFile);
+        }
+    }
+
+    private static string SanitizeLockSegment(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return "user";
+        var sb = new System.Text.StringBuilder(raw.Length);
+        foreach (char c in raw)
+            sb.Append(char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_' ? c : '_');
+        return sb.Length > 0 ? sb.ToString() : "user";
     }
 
     /// <summary>Executes <paramref name="action"/> while holding the cross-process named mutex for

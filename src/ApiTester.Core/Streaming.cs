@@ -26,7 +26,8 @@ public static class SseClient
         bool ignoreServerCertificateErrors = false,
         TransportOptions? transport = null,
         Func<X509Certificate2?, bool>? trustServerCertificate = null,
-        [EnumeratorCancellation] CancellationToken ct = default)
+        [EnumeratorCancellation] CancellationToken ct = default,
+        Func<string, string?>? allowRedirect = null)
     {
         var options = transport ?? new TransportOptions();
         if (ignoreServerCertificateErrors) options = options with { IgnoreServerCertificateErrors = true };
@@ -58,6 +59,18 @@ public static class SseClient
                 throw new HttpRequestException(
                     $"The stream redirected to another origin ({next.GetLeftPart(UriPartial.Authority)}); it is not followed, because " +
                     "the request's headers and client certificate would go with it. Connect to that URL directly if it is the right one.");
+            if (allowRedirect is not null)
+            {
+                string rawTarget = location.IsAbsoluteUri
+                    ? location.OriginalString
+                    : (location.OriginalString.StartsWith('/')
+                        ? current.GetLeftPart(UriPartial.Authority) + location.OriginalString
+                        : next.AbsoluteUri);
+                if (allowRedirect(rawTarget) is { } rawBlocked)
+                    throw new HttpRequestException($"The stream redirected to a blocked URL: {rawBlocked}");
+                if (allowRedirect(next.AbsoluteUri) is { } nextBlocked)
+                    throw new HttpRequestException($"The stream redirected to a blocked URL: {nextBlocked}");
+            }
             if (hops >= 10) throw new HttpRequestException("The stream redirected more than 10 times.");
             current = next;
         }

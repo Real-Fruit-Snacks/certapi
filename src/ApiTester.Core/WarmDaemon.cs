@@ -472,8 +472,9 @@ public static class WarmDaemonClient
         {
             // .NET NamedPipeServerStream on Linux/macOS binds a Unix domain socket named CoreFxPipe_<name>
             // inside Path.GetTempPath() (or directly at `name` if an absolute path was supplied).
+            // Path.Exists (unlike File.Exists) returns true for Unix domain sockets (S_IFSOCK).
             string sockPath = Path.IsPathRooted(name) ? name : Path.Combine(Path.GetTempPath(), "CoreFxPipe_" + name);
-            return File.Exists(sockPath);
+            return Path.Exists(sockPath);
         }
         if (WaitNamedPipeW(@"\\.\pipe\" + name, 1)) return true;
         return Marshal.GetLastWin32Error() != ErrorFileNotFound;

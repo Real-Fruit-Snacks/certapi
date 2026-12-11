@@ -33,23 +33,73 @@ public static class ProtoSdkAdapter
             SourceKind = sourceKind
         };
         var typeMap = new Dictionary<string, SdkType>(StringComparer.OrdinalIgnoreCase);
+        // Maps normalized proto FQN (without leading '.', e.g. "acme.v1.Order.Item") -> flattened SdkType.Name ("Order_Item")
+        var fqnToTypeName = new Dictionary<string, string>(StringComparer.Ordinal);
+        // Maps MapEntry proto FQN (e.g. "acme.v1.Order.LabelsEntry") -> its value FieldDescriptorProto
+        var mapEntryValues = new Dictionary<string, FieldDescriptorProto>(StringComparer.Ordinal);
+        var pendingMessages = new List<(DescriptorProto Msg, string FlatName, string ScopeFqn)>();
 
+        // Pass 1: register all top-level and nested enums, messages, and map entries with exact FQN bindings.
         foreach (var file in files)
         {
-            // Skip Google Well-Known Type stubs from polluting the primary generated client types unless referenced
             if (file.Name.StartsWith("google/protobuf/", StringComparison.OrdinalIgnoreCase))
                 continue;
 
             if (!string.IsNullOrWhiteSpace(file.Package) && schema.Title == "GrpcApiClient")
                 schema.Title = file.Package;
 
-            string pkgPrefix = string.IsNullOrWhiteSpace(file.Package) ? "" : file.Package + ".";
+            string pkgFqn = string.IsNullOrWhiteSpace(file.Package) ? "" : file.Package.Trim('.') + ".";
 
             foreach (var e in file.EnumType)
-                AddEnum(e, pkgPrefix, typeMap);
+                RegisterEnum(e, flatPrefix: "", fqnPrefix: pkgFqn, typeMap, fqnToTypeName);
 
             foreach (var msg in file.MessageType)
-                AddMessage(msg, pkgPrefix, typeMap);
+                RegisterMessage(msg, flatPrefix: "", fqnPrefix: pkgFqn, typeMap, fqnToTypeName, mapEntryValues, pendingMessages);
+        }
+
+        // Pass 2: populate message fields now that every nested message, enum, and map<K,V> FQN is known.
+        foreach (var (msg, flatName, scopeFqn) in pendingMessages)
+        {
+            var st = typeMap[flatName];
+            foreach (var f in msg.Field)
+            {
+                string wireName = string.IsNullOrWhiteSpace(f.JsonName) ? f.Name : f.JsonName;
+                string normalizedFqn = NormalizeFqn(f.TypeName);
+                if (f.Type == FieldDescriptorProto.Types.Type.Message &&
+                    mapEntryValues.TryGetValue(normalizedFqn, out var valField))
+                {
+                    string valType = MapProtoFieldType(valField, fqnToTypeName, scopeFqn);
+                    st.Fields.Add(new SdkField
+                    {
+                        Name = f.Name,
+                        WireName = wireName,
+                        TypeName = "map:" + valType,
+                        IsArray = false,
+                        IsNullable = false,
+                        IsRequired = false
+                    });
+                    continue;
+                }
+
+                string typeName = MapProtoFieldType(f, fqnToTypeName, scopeFqn);
+                st.Fields.Add(new SdkField
+                {
+                    Name = f.Name,
+                    WireName = wireName,
+                    TypeName = typeName,
+                    IsArray = f.Label == FieldDescriptorProto.Types.Label.Repeated,
+                    IsNullable = f.Proto3Optional || f.Label == FieldDescriptorProto.Types.Label.Optional,
+                    IsRequired = f.Label == FieldDescriptorProto.Types.Label.Required
+                });
+            }
+        }
+
+        // Pass 3: collect gRPC service RPC operations with exact FQN type resolution.
+        foreach (var file in files)
+        {
+            if (file.Name.StartsWith("google/protobuf/", StringComparison.OrdinalIgnoreCase))
+                continue;
+            string pkgPrefix = string.IsNullOrWhiteSpace(file.Package) ? "" : file.Package + ".";
 
             foreach (var svc in file.Service)
             {
@@ -57,8 +107,8 @@ public static class ProtoSdkAdapter
                 if (schema.Title == "GrpcApiClient") schema.Title = svc.Name;
                 foreach (var rpc in svc.Method)
                 {
-                    string inType = ShortTypeName(rpc.InputType);
-                    string outType = ShortTypeName(rpc.OutputType);
+                    string inType = ResolveReference(rpc.InputType, fqnToTypeName, pkgPrefix);
+                    string outType = ResolveReference(rpc.OutputType, fqnToTypeName, pkgPrefix);
                     schema.Operations.Add(new SdkOperation
                     {
                         Name = $"{svc.Name}_{rpc.Name}",
@@ -80,49 +130,51 @@ public static class ProtoSdkAdapter
         return schema;
     }
 
-    private static void AddEnum(EnumDescriptorProto e, string prefix, Dictionary<string, SdkType> typeMap)
+    private static void RegisterEnum(
+        EnumDescriptorProto e, string flatPrefix, string fqnPrefix,
+        Dictionary<string, SdkType> typeMap, Dictionary<string, string> fqnToTypeName)
     {
-        string name = ShortTypeName(prefix + e.Name);
-        if (typeMap.ContainsKey(name)) return;
-        var st = new SdkType { Name = name, IsEnum = true };
+        string flatName = flatPrefix + e.Name;
+        string fqn = fqnPrefix + e.Name;
+        fqnToTypeName[fqn] = flatName;
+        if (typeMap.ContainsKey(flatName)) return;
+        var st = new SdkType { Name = flatName, IsEnum = true };
         foreach (var v in e.Value)
             st.EnumValues.Add(v.Name);
-        typeMap[name] = st;
+        typeMap[flatName] = st;
     }
 
-    private static void AddMessage(DescriptorProto msg, string prefix, Dictionary<string, SdkType> typeMap)
+    private static void RegisterMessage(
+        DescriptorProto msg, string flatPrefix, string fqnPrefix,
+        Dictionary<string, SdkType> typeMap, Dictionary<string, string> fqnToTypeName,
+        Dictionary<string, FieldDescriptorProto> mapEntryValues,
+        List<(DescriptorProto Msg, string FlatName, string ScopeFqn)> pendingMessages)
     {
-        if (msg.Options?.MapEntry == true) return;
-        string fullName = prefix + msg.Name;
-        string name = ShortTypeName(fullName);
-        if (typeMap.ContainsKey(name)) return;
+        string fqn = fqnPrefix + msg.Name;
+        if (msg.Options?.MapEntry == true)
+        {
+            var valField = msg.Field.FirstOrDefault(f => f.Number == 2 || f.Name == "value");
+            if (valField is not null)
+                mapEntryValues[fqn] = valField;
+            return;
+        }
 
-        var st = new SdkType { Name = name };
-        typeMap[name] = st;
+        string flatName = flatPrefix + msg.Name;
+        fqnToTypeName[fqn] = flatName;
+        if (!typeMap.ContainsKey(flatName))
+        {
+            typeMap[flatName] = new SdkType { Name = flatName };
+            pendingMessages.Add((msg, flatName, fqn + "."));
+        }
 
         foreach (var nestedEnum in msg.EnumType)
-            AddEnum(nestedEnum, fullName + "_", typeMap);
+            RegisterEnum(nestedEnum, flatName + "_", fqn + ".", typeMap, fqnToTypeName);
 
         foreach (var nestedMsg in msg.NestedType)
-            AddMessage(nestedMsg, fullName + "_", typeMap);
-
-        foreach (var f in msg.Field)
-        {
-            string wireName = string.IsNullOrWhiteSpace(f.JsonName) ? f.Name : f.JsonName;
-            string typeName = MapProtoFieldType(f);
-            st.Fields.Add(new SdkField
-            {
-                Name = f.Name,
-                WireName = wireName,
-                TypeName = typeName,
-                IsArray = f.Label == FieldDescriptorProto.Types.Label.Repeated,
-                IsNullable = f.Proto3Optional || f.Label == FieldDescriptorProto.Types.Label.Optional,
-                IsRequired = f.Label == FieldDescriptorProto.Types.Label.Required
-            });
-        }
+            RegisterMessage(nestedMsg, flatName + "_", fqn + ".", typeMap, fqnToTypeName, mapEntryValues, pendingMessages);
     }
 
-    private static string MapProtoFieldType(FieldDescriptorProto f) => f.Type switch
+    private static string MapProtoFieldType(FieldDescriptorProto f, Dictionary<string, string> fqnToTypeName, string scopeFqn) => f.Type switch
     {
         FieldDescriptorProto.Types.Type.String => "string",
         FieldDescriptorProto.Types.Type.Bytes => "bytes",
@@ -134,14 +186,37 @@ public static class ProtoSdkAdapter
             FieldDescriptorProto.Types.Type.Sfixed64 or FieldDescriptorProto.Types.Type.Uint64 or
             FieldDescriptorProto.Types.Type.Fixed64 => "int64",
         FieldDescriptorProto.Types.Type.Float or FieldDescriptorProto.Types.Type.Double => "number",
-        FieldDescriptorProto.Types.Type.Message or FieldDescriptorProto.Types.Type.Enum => ShortTypeName(f.TypeName),
+        FieldDescriptorProto.Types.Type.Message or FieldDescriptorProto.Types.Type.Enum => ResolveReference(f.TypeName, fqnToTypeName, scopeFqn),
         _ => "any"
     };
 
+    private static string ResolveReference(string? rawTypeName, Dictionary<string, string> fqnToTypeName, string scopeFqn)
+    {
+        string norm = NormalizeFqn(rawTypeName);
+        if (norm.Length == 0) return "any";
+        if (fqnToTypeName.TryGetValue(norm, out string? exact))
+            return exact;
+        // Relative lookup up the enclosing scope chain (e.g. "Item" inside "acme.v1.Order.")
+        string scope = scopeFqn.TrimEnd('.');
+        while (true)
+        {
+            string candidate = scope.Length > 0 ? scope + "." + norm : norm;
+            if (fqnToTypeName.TryGetValue(candidate, out string? scoped))
+                return scoped;
+            int dot = scope.LastIndexOf('.');
+            if (dot < 0) break;
+            scope = scope[..dot];
+        }
+        return ShortTypeName(rawTypeName);
+    }
+
+    private static string NormalizeFqn(string? raw) =>
+        string.IsNullOrWhiteSpace(raw) ? "" : raw.Trim().TrimStart('.');
+
     private static string ShortTypeName(string? raw)
     {
-        if (string.IsNullOrWhiteSpace(raw)) return "any";
-        string trimmed = raw.Trim().TrimStart('.');
+        string trimmed = NormalizeFqn(raw);
+        if (trimmed.Length == 0) return "any";
         int dot = trimmed.LastIndexOf('.');
         return dot >= 0 ? trimmed[(dot + 1)..] : trimmed;
     }
