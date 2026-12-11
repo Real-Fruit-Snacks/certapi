@@ -471,9 +471,9 @@ public sealed class WorkspaceWal
         {
             var index = ReadIndexLocked();
             var matches = new List<WalIndexEntry>();
-            if (index.Count == 0 || limit <= 0) return (matches, 0);
+            if (index.Count == 0) return (matches, 0);
             int skip = Math.Max(0, offset);
-            int take = Math.Clamp(limit, 1, 500);
+            int take = limit <= 0 ? 0 : Math.Clamp(limit, 1, 500);
             string q = (query ?? "").Trim();
             bool all = q.Length == 0;
             int total = 0;

@@ -84,26 +84,15 @@ public sealed class HdrHistogram
         var result = new List<HdrHistogramBucket>();
         if (_totalCount == 0) return result;
         double min = MinMs, max = MaxMs;
-        buckets = Math.Clamp(buckets, 1, 24);
-        var binCounts = new long[buckets];
         double span = max - min;
         if (span <= 0)
         {
-            binCounts[0] = _totalCount;
+            result.Add(new HdrHistogramBucket(Math.Round(min, 3), Math.Round(max, 3), _totalCount));
+            return result;
         }
-        else
-        {
-            for (int i = 0; i < _counts.Length; i++)
-            {
-                long c = _counts[i];
-                if (c == 0) continue;
-                double v = Math.Clamp(ValueFromIndex(i) / 1000.0, min, max);
-                int idx = (int)Math.Floor((v - min) / span * buckets);
-                if (idx >= buckets) idx = buckets - 1;
-                binCounts[idx] += c;
-            }
-        }
-        double step = span <= 0 ? 0 : span / buckets;
+        buckets = Math.Clamp(buckets, 1, 24);
+        long[] binCounts = BuildLinearBinCounts(min, max, buckets);
+        double step = span / buckets;
         for (int i = 0; i < buckets; i++)
         {
             double lo = min + i * step;
@@ -120,24 +109,8 @@ public sealed class HdrHistogram
         if (_totalCount == 0) return "";
         double min = MinMs, max = MaxMs;
         buckets = Math.Clamp(buckets, 1, 20);
-        var binCounts = new long[buckets];
+        long[] binCounts = BuildLinearBinCounts(min, max, buckets);
         double span = max - min;
-        if (span <= 0)
-        {
-            binCounts[0] = _totalCount;
-        }
-        else
-        {
-            for (int i = 0; i < _counts.Length; i++)
-            {
-                long c = _counts[i];
-                if (c == 0) continue;
-                double v = Math.Clamp(ValueFromIndex(i) / 1000.0, min, max);
-                int idx = (int)Math.Floor((v - min) / span * buckets);
-                if (idx >= buckets) idx = buckets - 1;
-                binCounts[idx] += c;
-            }
-        }
         long peak = 0;
         foreach (var c in binCounts) if (c > peak) peak = c;
         barWidth = Math.Clamp(barWidth, 1, 120);
@@ -153,6 +126,27 @@ public sealed class HdrHistogram
                 lo, hi, new string('#', width).PadRight(barWidth), binCounts[i]);
         }
         return sb.ToString().TrimEnd();
+    }
+
+    private long[] BuildLinearBinCounts(double min, double max, int buckets)
+    {
+        var binCounts = new long[buckets];
+        double span = max - min;
+        if (span <= 0)
+        {
+            binCounts[0] = _totalCount;
+            return binCounts;
+        }
+        for (int i = 0; i < _counts.Length; i++)
+        {
+            long c = _counts[i];
+            if (c == 0) continue;
+            double v = Math.Clamp(ValueFromIndex(i) / 1000.0, min, max);
+            int idx = (int)Math.Floor((v - min) / span * buckets);
+            if (idx >= buckets) idx = buckets - 1;
+            binCounts[idx] += c;
+        }
+        return binCounts;
     }
 
     private static int IndexOf(long value)

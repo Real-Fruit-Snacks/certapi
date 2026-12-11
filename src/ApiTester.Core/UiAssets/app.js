@@ -17,13 +17,20 @@
 
   const $ = (id) => document.getElementById(id);
 
+  function parseIntOr(raw, fallback) {
+    const n = parseInt(String(raw ?? "").trim(), 10);
+    return Number.isNaN(n) ? fallback : n;
+  }
+
   function showToast(kind, text) {
     const region = $("toast-region");
     if (!region) return;
-    while (region.children.length >= 2) region.firstElementChild.remove();
+    while (region.children.length >= 1) region.firstElementChild.remove();
     const el = document.createElement("div");
     el.className = `rfs-toast is-${kind}`;
     el.textContent = text;
+    el.title = "Click to dismiss";
+    el.addEventListener("click", () => el.remove());
     region.appendChild(el);
     setTimeout(() => el.remove(), 3500);
   }
@@ -264,6 +271,9 @@
     for (const item of items) {
       const li = document.createElement("li");
       li.className = "wb-list-item";
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "wb-list-btn";
       const top = document.createElement("div");
       top.className = "wb-list-top";
       const m = document.createElement("span");
@@ -275,11 +285,12 @@
       const u = document.createElement("div");
       u.className = "wb-list-url";
       u.textContent = item.url || "";
-      li.append(top, u);
-      li.addEventListener("click", () => {
+      btn.append(top, u);
+      btn.addEventListener("click", () => {
         $("req-method").value = item.method || "GET";
         $("req-url").value = item.url || "";
       });
+      li.appendChild(btn);
       list.appendChild(li);
     }
     if (pager && pageInfo) {
@@ -317,6 +328,7 @@
       }
       const safeBadge = $("safe-mode-badge");
       if (safeBadge) safeBadge.hidden = !ws.safeMode;
+      if (ws.safeMode && $("aud-pq")) $("aud-pq").checked = false;
       populateEnvSelects(ws.environmentNames || []);
       await searchHistory(false);
     } catch (err) {
@@ -539,16 +551,16 @@
     box.appendChild(title);
 
     const W = 720;
-    const H = 190;
+    const H = 172;
     const padL = 16;
     const padR = 16;
-    const padT = 22;
-    const padB = 34;
+    const padT = 20;
+    const padB = 30;
     const plotW = W - padL - padR;
     const plotH = H - padT - padB;
     const maxCount = Math.max(1, ...buckets.map((b) => Number(b.count || 0)));
     const slotW = plotW / buckets.length;
-    const barW = Math.max(8, slotW - 8);
+    const barW = Math.min(84, Math.max(8, slotW - 8));
 
     const svg = document.createElementNS(SVG_NS, "svg");
     svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
@@ -576,7 +588,7 @@
       rect.setAttribute("width", String(Math.round(barW)));
       rect.setAttribute("height", String(barH));
       rect.setAttribute("rx", "2");
-      rect.setAttribute("class", idx >= Math.floor(buckets.length * 0.75) ? "wb-chart-bar-hi" : "wb-chart-bar");
+      rect.setAttribute("class", buckets.length > 1 && idx >= Math.floor(buckets.length * 0.75) ? "wb-chart-bar-hi" : "wb-chart-bar");
       svg.appendChild(rect);
 
       if (count > 0) {
@@ -589,13 +601,20 @@
         svg.appendChild(val);
       }
 
-      if (idx === 0 || idx === buckets.length - 1 || idx % 2 === 0) {
+      const showLabel =
+        buckets.length <= 6 ||
+        idx === 0 ||
+        idx === buckets.length - 1 ||
+        (idx % 2 === 0 && idx < buckets.length - 2);
+      if (showLabel) {
         const lbl = document.createElementNS(SVG_NS, "text");
         lbl.setAttribute("x", String(Math.round(x + barW / 2)));
-        lbl.setAttribute("y", String(H - 10));
+        lbl.setAttribute("y", String(H - 8));
         lbl.setAttribute("text-anchor", "middle");
         lbl.setAttribute("class", "wb-chart-label");
-        lbl.textContent = `${Number(b.upperMs || 0).toFixed(1)}`;
+        lbl.textContent = buckets.length === 1
+          ? `${Number(b.lowerMs || 0).toFixed(1)} ms`
+          : `${Number(b.upperMs || 0).toFixed(1)}`;
         svg.appendChild(lbl);
       }
     });
@@ -615,10 +634,10 @@
         body: {
           url,
           certThumbprint: $("bench-cert") ? ($("bench-cert").value || null) : null,
-          count: parseInt($("bench-count").value, 10) || 50,
-          concurrency: parseInt($("bench-conc").value, 10) || 4,
-          pipelineDepth: parseInt($("bench-pipeline").value, 10) || 1,
-          streams: parseInt($("bench-streams").value, 10) || 1,
+          count: parseIntOr($("bench-count").value, 50),
+          concurrency: parseIntOr($("bench-conc").value, 4),
+          pipelineDepth: parseIntOr($("bench-pipeline").value, 1),
+          streams: parseIntOr($("bench-streams").value, 1),
           rawEngine: $("bench-raw").checked,
           insecure: $("bench-insecure").checked
         }
@@ -653,8 +672,29 @@
         grid.appendChild(card);
       }
       wrap.appendChild(grid);
+      const statuses = res.statusCounts || [];
+      const errors = res.errorCounts || [];
+      if (statuses.length > 0 || errors.length > 0) {
+        const breakRow = document.createElement("div");
+        breakRow.className = "wb-stage-row";
+        if (statuses.length > 0) {
+          const stLine = document.createElement("div");
+          stLine.className = "wb-mono wb-mute";
+          stLine.textContent = "Status codes: " + statuses.map((s) => `${s.key} (${s.count})`).join(", ");
+          breakRow.appendChild(stLine);
+        }
+        if (errors.length > 0) {
+          const erLine = document.createElement("div");
+          erLine.className = "wb-mono";
+          erLine.textContent = "[x] Errors: " + errors.map((e) => `${e.key} (${e.count})`).join("; ");
+          breakRow.appendChild(erLine);
+        }
+        wrap.appendChild(breakRow);
+      }
       renderBenchChart(res.buckets || []);
-      showToast("ok", `[ok] Bench completed: ${res.succeeded}/${res.sent} succeeded at ${Number(res.requestsPerSecond || 0).toFixed(1)} req/s.`);
+      const hasFailures = Number(res.failed || 0) > 0;
+      showToast(hasFailures ? "warn" : "ok",
+        `${hasFailures ? "[!]" : "[ok]"} Bench completed: ${res.succeeded}/${res.sent} succeeded at ${Number(res.requestsPerSecond || 0).toFixed(1)} req/s.`);
     } catch (err) {
       showToast("fail", `[x] ${err.message}`);
     } finally {
@@ -758,6 +798,14 @@
           const errDiv = document.createElement("div");
           errDiv.textContent = `[x] ${st.error}`;
           row.appendChild(errDiv);
+        }
+        if (st.assertions && st.assertions.length) {
+          for (const a of st.assertions) {
+            const aDiv = document.createElement("div");
+            aDiv.append(makeBadge(a.passed ? "b-ok" : "b-fail", a.passed ? "[ok]" : "[x]",
+              a.actual ? `${a.description} (${a.actual})` : a.description));
+            row.appendChild(aDiv);
+          }
         }
         if (st.captures && st.captures.length) {
           const cap = document.createElement("div");
@@ -865,8 +913,8 @@
           includeStore: $("health-store").checked,
           certThumbprint: $("health-cert").value || null,
           checkRevocation: $("health-revocation").checked,
-          warnDays: parseInt($("health-warn").value, 10) || 30,
-          failDays: parseInt($("health-fail").value, 10) || 14,
+          warnDays: parseIntOr($("health-warn").value, 30),
+          failDays: parseIntOr($("health-fail").value, 14),
           insecure: $("health-insecure").checked
         }
       });
@@ -932,6 +980,12 @@
   async function runGraphQl(mode) {
     const url = ($("gql-url").value || "").trim();
     if (!url) { showToast("warn", "[!] Enter a GraphQL endpoint URL."); return; }
+    const query = ($("gql-query").value || "").trim();
+    if (mode !== "introspect" && !query) {
+      showToast("warn", "[!] Enter a GraphQL query document.");
+      return;
+    }
+    const headers = parseHeaderLines($("gql-headers") ? $("gql-headers").value : "");
     $("gql-loading").hidden = false;
     $("btn-gql-introspect").disabled = true;
     $("btn-gql-run").disabled = true;
@@ -943,6 +997,7 @@
           method: "POST",
           body: {
             url,
+            headers,
             certThumbprint: $("gql-cert").value || null,
             insecure: $("gql-insecure").checked,
             noProxy: $("gql-no-proxy").checked
@@ -978,8 +1033,6 @@
         wrap.appendChild(row);
         showToast(res.error ? "warn" : "ok", res.error ? `[!] ${res.error}` : "[ok] Introspected GraphQL schema.");
       } else {
-        const query = ($("gql-query").value || "").trim();
-        if (!query) { showToast("warn", "[!] Enter a GraphQL query document."); return; }
         const res = await apiFetch("/api/graphql/query", {
           method: "POST",
           body: {
@@ -987,6 +1040,7 @@
             query,
             variablesJson: ($("gql-vars").value || "").trim() || null,
             operationName: ($("gql-op").value || "").trim() || null,
+            headers,
             certThumbprint: $("gql-cert").value || null,
             insecure: $("gql-insecure").checked,
             noProxy: $("gql-no-proxy").checked
@@ -1016,20 +1070,32 @@
   }
 
   async function runDiffEnv() {
+    const leftBaseUrl = ($("diff-left-url").value || "").trim() || null;
+    const rightBaseUrl = ($("diff-right-url").value || "").trim() || null;
+    const leftEnv = $("diff-left-env").value || null;
+    const rightEnv = $("diff-right-env").value || null;
     const paths = ($("diff-paths").value || "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    if (paths.length > 0 && (!leftBaseUrl || !rightBaseUrl)) {
+      showToast("warn", "[!] Enter both Left and Right base URLs when comparing explicit paths.");
+      return;
+    }
+    if (paths.length === 0 && ((!leftBaseUrl && !leftEnv) || (!rightBaseUrl && !rightEnv))) {
+      showToast("warn", "[!] Select or enter both Left and Right environments before comparing.");
+      return;
+    }
     $("diff-loading").hidden = false;
     $("btn-diff-run").disabled = true;
     try {
       const res = await apiFetch("/api/diff-env", {
         method: "POST",
         body: {
-          leftBaseUrl: ($("diff-left-url").value || "").trim() || null,
-          rightBaseUrl: ($("diff-right-url").value || "").trim() || null,
-          leftEnv: $("diff-left-env").value || null,
-          rightEnv: $("diff-right-env").value || null,
+          leftBaseUrl,
+          rightBaseUrl,
+          leftEnv,
+          rightEnv,
           paths: paths.length > 0 ? paths : null,
           includeMutations: $("diff-mutations").checked,
-          samples: parseInt($("diff-samples").value, 10) || 1,
+          samples: parseIntOr($("diff-samples").value, 1),
           certThumbprint: $("diff-cert").value || null,
           insecure: $("diff-insecure").checked
         }
@@ -1139,18 +1205,39 @@
   }
 
   function wireTabs() {
-    const tabs = document.querySelectorAll(".wb-tab");
-    tabs.forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const target = btn.dataset.tab;
-        tabs.forEach((b) => {
-          const active = b.dataset.tab === target;
-          b.classList.toggle("is-active", active);
-          b.setAttribute("aria-selected", active ? "true" : "false");
-        });
-        document.querySelectorAll(".wb-panel").forEach((p) => {
-          p.classList.toggle("is-active", p.id === `panel-${target}`);
-        });
+    const tabs = Array.from(document.querySelectorAll(".wb-tab"));
+    const activate = (btn, shouldFocus) => {
+      const target = btn.dataset.tab;
+      tabs.forEach((b) => {
+        const active = b.dataset.tab === target;
+        b.classList.toggle("is-active", active);
+        b.setAttribute("aria-selected", active ? "true" : "false");
+        b.setAttribute("tabindex", active ? "0" : "-1");
+      });
+      document.querySelectorAll(".wb-panel").forEach((p) => {
+        p.classList.toggle("is-active", p.id === `panel-${target}`);
+      });
+      if (shouldFocus) {
+        btn.focus();
+        btn.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "nearest" });
+      }
+    };
+    tabs.forEach((btn, idx) => {
+      btn.addEventListener("click", () => activate(btn, false));
+      btn.addEventListener("keydown", (ev) => {
+        if (ev.key === "ArrowRight") {
+          ev.preventDefault();
+          activate(tabs[(idx + 1) % tabs.length], true);
+        } else if (ev.key === "ArrowLeft") {
+          ev.preventDefault();
+          activate(tabs[(idx - 1 + tabs.length) % tabs.length], true);
+        } else if (ev.key === "Home") {
+          ev.preventDefault();
+          activate(tabs[0], true);
+        } else if (ev.key === "End") {
+          ev.preventDefault();
+          activate(tabs[tabs.length - 1], true);
+        }
       });
     });
   }
@@ -1169,6 +1256,12 @@
     $("btn-refresh-certs").addEventListener("click", loadCerts);
     $("btn-send").addEventListener("click", runSend);
     $("btn-doctor").addEventListener("click", runDoctor);
+    $("doc-http3").addEventListener("change", () => {
+      if ($("doc-http3").checked && $("doc-ja4")) $("doc-ja4").checked = false;
+    });
+    $("doc-ja4").addEventListener("change", () => {
+      if ($("doc-ja4").checked && $("doc-http3")) $("doc-http3").checked = false;
+    });
     $("btn-audit").addEventListener("click", runAudit);
     $("btn-bench").addEventListener("click", runBench);
     $("btn-chains-refresh").addEventListener("click", loadChains);

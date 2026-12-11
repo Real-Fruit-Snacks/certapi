@@ -148,7 +148,8 @@ public static class ConnectionDoctor
         TransportOptions options,
         Func<string, Task<string?>>? probe = null,
         CancellationToken ct = default,
-        bool includeJa4 = false)
+        bool includeJa4 = false,
+        bool probePostQuantum = true)
     {
         var stages = new List<DoctorStage>();
         var clock = Stopwatch.StartNew();
@@ -436,13 +437,17 @@ public static class ConnectionDoctor
                             if (fp.MiddleboxSuspected)
                                 detail.Add($"middlebox: suspected ({fp.MiddleboxConfidence}) — {string.Join("; ", fp.MiddleboxReasons)}");
                         }
-                        if (proxyUri is null)
+                        if (proxyUri is null && probePostQuantum)
                         {
                             string cleanHost = uri.Host.Trim('[', ']');
                             var pq = await TlsWireFingerprint.ProbePostQuantumAsync(
                                 cleanHost, uri.Port, options.Sni ?? cleanHost, options, TimeSpan.FromSeconds(5), ct).ConfigureAwait(false);
                             string pqStatus = !pq.Probed ? "not probed" : pq.Supported ? "supported" : "not negotiated";
                             detail.Add($"post-quantum (X25519MLKEM768): {pqStatus} — {pq.Detail}");
+                        }
+                        else if (proxyUri is null)
+                        {
+                            detail.Add("post-quantum (X25519MLKEM768): skipped (active probe disabled in safe mode)");
                         }
                     }
                     seenChainNotTimeValid = seenChain?.NotTimeValid == true;

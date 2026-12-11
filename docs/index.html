@@ -223,7 +223,7 @@ All stages passed in 643 ms.</code></pre>
 <span class="rfs-tok-com"># stage-by-stage doctor HTML report with live seal, offline inspect &amp; fleet cert health</span>
 <span class="rfs-tok-fn">certapi</span> doctor https://api.corp/health <span class="rfs-tok-kw">--cert</span> <span class="rfs-tok-str">"CN=matt"</span> <span class="rfs-tok-kw">--ja4</span> <span class="rfs-tok-kw">--html-report</span> doctor.html
 <span class="rfs-tok-fn">certapi</span> inspect ./token.jwt
-<span class="rfs-tok-fn">certapi</span> certs <span class="rfs-tok-kw">--health</span> <span class="rfs-tok-kw">--url</span> https://api.corp/health <span class="rfs-tok-kw">--html-report</span> certs.html
+<span class="rfs-tok-fn">certapi</span> certs <span class="rfs-tok-kw">--health</span> <span class="rfs-tok-kw">--target</span> https://api.corp/health <span class="rfs-tok-kw">--html-report</span> certs.html
 <span class="rfs-tok-com"># Git workspaces, .certsnap cassettes, env drift &amp; GraphQL CLI</span>
 <span class="rfs-tok-fn">certapi</span> workspace init ./api-workspace
 <span class="rfs-tok-fn">certapi</span> cassette record session.certsnap <span class="rfs-tok-kw">--url</span> https://api.corp/v1/orders <span class="rfs-tok-kw">--cert</span> <span class="rfs-tok-str">"CN=matt"</span>
