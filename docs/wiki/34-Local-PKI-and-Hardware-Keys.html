@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>34. Local PKI &amp; Hardware Keys — certapi Handbook</title>
-<meta name="description" content="Testing mTLS rotation, revocation, OCSP stapling, or hardware-backed signing usually requires">
+<meta name="description" content="Testing mTLS rotation, revocation, OCSP stapling, or hardware-backed signing usually requires standing up OpenSSL scripts or borrowing a shared lab CA....">
 <link rel="canonical" href="https://real-fruit-snacks.github.io/certapi/wiki/34-Local-PKI-and-Hardware-Keys.html">
 <link rel="icon" href="../favicon.ico" sizes="32x32">
 <link rel="icon" href="../icon.svg" type="image/svg+xml">
@@ -82,7 +82,7 @@
 <ol><li><strong>Windows Personal Store / CNG KSPs (TLS &amp; mTLS handshakes):</strong> On Windows, SChannel requires a CNG Key Storage Provider (KSP) certificate registered in <code>CurrentUser\My</code> or <code>LocalMachine\My</code> (such as a YubiKey/PIV smart-card minidriver or TPM 2.0 Platform Crypto Provider). Pass <code>--cert</code> plus <code>CERTAPI_CERT_PIN</code> (or <code>--cert-pin</code>) so headless scripts sign without a modal prompt:</li></ol>
 <div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code>   $env:CERTAPI_CERT_PIN = <span class="rfs-tok-str">&quot;123456&quot;</span>
    <span class="rfs-tok-fn">certapi</span> send <span class="rfs-tok-str">https://api.corp/health</span> <span class="rfs-tok-kw">--cert</span> <span class="rfs-tok-str">&quot;CN=SmartCard Client&quot;</span></code></pre></div>
-<ol><li><strong>Direct PKCS#11 <code>C_Sign</code> (<code>--pkcs11-module</code>):</strong> For OAuth 2.0 <code>private_key_jwt</code> client assertions (<code>certapi token</code>), local PKI signing (<code>certapi pki</code>), and hardware token discovery (<code>certapi certs --providers</code>), <code>certapi</code> loads a local PKCS#11 module (such as OpenSC or SoftHSM) directly and invokes <code>C_Sign</code> with zero private-key export:</li></ol>
+<ol start="2"><li><strong>Direct PKCS#11 <code>C_Sign</code> (<code>--pkcs11-module</code>):</strong> For OAuth 2.0 <code>private_key_jwt</code> client assertions (<code>certapi token</code>), local PKI signing (<code>certapi pki</code>), and hardware token discovery (<code>certapi certs --providers</code>), <code>certapi</code> loads a local PKCS#11 module (such as OpenSC or SoftHSM) directly and invokes <code>C_Sign</code> with zero private-key export:</li></ol>
 <div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-cm">   # Discover OS stores, TPM 2.0, and PKCS#11 token slots</span>
    <span class="rfs-tok-fn">certapi</span> certs <span class="rfs-tok-kw">--providers</span> <span class="rfs-tok-kw">--pkcs11-module</span> C:\opensc\opensc-pkcs11.dll
 

@@ -1086,7 +1086,7 @@ public static class EnvironmentDriftRunner
         };
     }
 
-    private static string ResolveOperationUrl(DriftOperation op, DriftSideConfig side, Func<string, string?>? envLookup)
+    public static string ResolveOperationUrl(DriftOperation op, DriftSideConfig side, Func<string, string?>? envLookup)
     {
         string Resolve(string s) => VariableResolver.Resolve(s, side.Variables, envLookup).Result;
 

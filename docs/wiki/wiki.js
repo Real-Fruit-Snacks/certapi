@@ -134,6 +134,42 @@
     }
   }
 
+  function appendShellTokens(parent, cmd) {
+    var parts = String(cmd || '').split(/("[^"]*"|'[^']*'|\s+)/);
+    var seenCmd = false;
+    var seenSub = false;
+    parts.forEach(function (tok) {
+      if (!tok) return;
+      if (/^\s+$/.test(tok)) {
+        parent.appendChild(document.createTextNode(tok));
+        return;
+      }
+      var cls = '';
+      if ((tok.charAt(0) === '"' && tok.charAt(tok.length - 1) === '"') ||
+          (tok.charAt(0) === "'" && tok.charAt(tok.length - 1) === "'")) {
+        cls = 'rfs-tok-str';
+      } else if (!seenCmd && (tok === 'certapi' || tok === 'certapi.exe')) {
+        seenCmd = true;
+        cls = 'rfs-tok-fn';
+      } else if (tok.charAt(0) === '-') {
+        cls = 'rfs-tok-kw';
+      } else if (/^(https?|wss?|mqtts?):\/\//.test(tok)) {
+        cls = 'rfs-tok-str';
+      } else if (seenCmd && !seenSub) {
+        seenSub = true;
+        cls = 'rfs-tok-fn';
+      }
+      if (cls) {
+        var sp = document.createElement('span');
+        sp.className = cls;
+        sp.textContent = tok;
+        parent.appendChild(sp);
+      } else {
+        parent.appendChild(document.createTextNode(tok));
+      }
+    });
+  }
+
   document.querySelectorAll('.wiki-copy-btn').forEach(function (btn) {
     var orig = btn.textContent;
     btn.addEventListener('click', function () {
@@ -161,6 +197,7 @@
     if (anchor) {
       var target = document.getElementById(anchor);
       if (target) target.scrollIntoView({ behavior: 'auto', block: 'start' });
+      else if (scroller) scroller.scrollTop = 0;
     } else if (scroller) {
       scroller.scrollTop = 0;
     }
@@ -439,7 +476,10 @@
     var noteEl = $('b-note');
 
     function quote(v) {
-      return /\s/.test(v) ? '"' + v.replace(/"/g, '\\"') + '"' : v;
+      if (/[\s&;|`$()<>'"@#{}[\],]/.test(v)) {
+        return "'" + v.replace(/'/g, "''") + "'";
+      }
+      return v;
     }
 
     function renderBuilder() {
@@ -451,6 +491,17 @@
       if (certValInput && certValInput.parentElement) certValInput.parentElement.hidden = !t.supportsCert || state.certSource === 'none';
       if (proxySel && proxySel.parentElement) proxySel.parentElement.hidden = !t.supportsProxy;
       if (proxyInput && proxyInput.parentElement) proxyInput.parentElement.hidden = !t.supportsProxy || state.proxyMode !== 'explicit';
+      if (outSel) {
+        if (t.supportsOut.indexOf(state.output) < 0) {
+          state.output = 'default';
+          outSel.value = 'default';
+        }
+        Array.prototype.slice.call(outSel.options).forEach(function (opt) {
+          var ok = t.supportsOut.indexOf(opt.value) >= 0;
+          opt.disabled = !ok;
+          opt.hidden = !ok;
+        });
+      }
 
       var tokens = [{ cls: 'rfs-tok-fn', text: 'certapi' }];
       var explanations = [];
@@ -527,8 +578,15 @@
         } else if (state.certSource === 'pfx') {
           addFlag('--cert-file', cv.indexOf('.') >= 0 ? cv : '.\\client.pfx', 'Load client certificate and private key from a .pfx/.p12 file.');
         } else if (state.certSource === 'pem') {
-          addFlag('--cert-file', '.\\client.pem', 'Load PEM leaf/chain certificate.');
-          addFlag('--key-file', '.\\client.key', 'Load matching separate PEM private key.');
+          var pemFile = cv.indexOf('.') >= 0 ? cv : '.\\client.pem';
+          if (t.id === 'audit') {
+            addFlag('--cert-file', pemFile, 'Load combined PEM (certificate + private key) for security audit.');
+            warningNote = '`certapi audit` takes a combined PEM (cert + key in one file) or `.pfx` via `--cert-file`. Separate `--key-file` is supported by `send`, `doctor`, `diff-env`, `graphql`, `mcp`, `batch`, `bench`, and `cassette`.';
+          } else {
+            var keyFile = /\.(pem|crt|cer)$/i.test(pemFile) ? pemFile.replace(/\.(pem|crt|cer)$/i, '.key') : '.\\client.key';
+            addFlag('--cert-file', pemFile, 'Load PEM leaf/chain certificate.');
+            addFlag('--key-file', keyFile, 'Load matching separate PEM private key.');
+          }
         } else if (state.certSource === 'pkcs11') {
           warningNote = 'Direct --pkcs11-module signing applies to `certapi token --client-auth private_key_jwt`, `certapi pki`, and `certapi certs --providers`. For Windows SChannel mTLS handshakes, install the smart-card/YubiKey CNG minidriver and select Windows Store (--cert + CERTAPI_CERT_PIN).';
           addFlag('--cert', cv, 'Use Windows CNG smart-card/HSM certificate in CurrentUser\\My (set CERTAPI_CERT_PIN for headless runs).');
@@ -727,9 +785,9 @@
         ]
       },
       'proxy-pac': {
-        verdict: 'Pass --pac or pin the resolved proxy in certapi.config.json',
-        detail: 'Supply the PAC script URL directly with `--pac` or pin `--proxy` + `--noproxy` for internal hosts in a named profile.',
-        cmd: 'certapi doctor https://api.corp/health --pac http://wpad.corp/wpad.dat',
+        verdict: 'Pin the resolved proxy with --proxy (or bypass with --no-proxy) in certapi.config.json',
+        detail: 'Run `certapi proxy <url>` to see the exact proxy WinHTTP computed from WPAD/PAC, then pass `--proxy` (or `--no-proxy` for internal hosts) or pin it in a named `certapi.config.json` profile.',
+        cmd: 'certapi doctor https://api.corp/health --proxy http://proxy.corp:8080',
         chapter: '27-Configuration'
       },
       'proxy-auth': {
@@ -879,7 +937,7 @@
         var pre = document.createElement('pre');
         pre.className = 'rfs-code-block';
         var code = document.createElement('code');
-        code.textContent = node.cmd;
+        appendShellTokens(code, node.cmd);
         pre.appendChild(code);
         codeCard.appendChild(head);
         codeCard.appendChild(pre);

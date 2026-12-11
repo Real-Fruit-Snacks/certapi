@@ -544,7 +544,7 @@ pre { margin: 0; }
   gap: 1rem;
 }
 .builder-field { display: grid; gap: 0.38rem; }
-.builder-field label,
+.builder-field > label,
 .builder-legend {
   font: 600 0.75rem/1.2 var(--rfs-font-mono);
   text-transform: uppercase;

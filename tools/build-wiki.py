@@ -73,10 +73,19 @@ def chapter_number(slug: str) -> int:
     return int(m.group(1)) if m else 999
 
 
-def rewrite_href(href: str, single_file: bool) -> tuple[str, dict[str, str]]:
+def rewrite_href(href: str, single_file: bool, current_slug: str = "") -> tuple[str, dict[str, str]]:
     """Rewrite wiki/*.md and repo-relative links to valid HTML or single-file targets."""
     attrs: dict[str, str] = {}
-    if href.startswith(("http://", "https://", "mailto:", "#")):
+    if href.startswith(("http://", "https://", "mailto:")):
+        return href, attrs
+
+    if href.startswith("#"):
+        frag = href[1:]
+        if single_file and current_slug and frag:
+            target_id = f"sf-{current_slug}-{frag}"
+            attrs["data-sf-slug"] = current_slug
+            attrs["data-sf-anchor"] = target_id
+            return f"#{target_id}", attrs
         return href, attrs
 
     if href.startswith("../"):
@@ -94,14 +103,16 @@ def rewrite_href(href: str, single_file: bool) -> tuple[str, dict[str, str]]:
         if single_file:
             attrs["data-sf-slug"] = stem
             if frag:
-                attrs["data-sf-anchor"] = frag
-            return f"#{stem}" + (f"/{frag}" if frag else ""), attrs
+                target_id = f"sf-{stem}-{frag}"
+                attrs["data-sf-anchor"] = target_id
+                return f"#{stem}/{target_id}", attrs
+            return f"#{stem}", attrs
         return f"{stem}.html" + (f"#{frag}" if frag else ""), attrs
 
     return href, attrs
 
 
-def render_inline(text: str, single_file: bool = False) -> str:
+def render_inline(text: str, single_file: bool = False, current_slug: str = "") -> str:
     """Safe Markdown inline renderer (escapes all raw HTML first)."""
     # Protect inline code spans first
     code_slots: list[str] = []
@@ -120,7 +131,7 @@ def render_inline(text: str, single_file: bool = False) -> str:
         idx = len(link_slots)
         label_raw = m.group(1)
         href_raw = m.group(2).strip()
-        href, extra = rewrite_href(href_raw, single_file)
+        href, extra = rewrite_href(href_raw, single_file, current_slug)
         label_html = render_inline_formatting(label_raw, code_slots)
         extra_str = "".join(f' {k}="{html.escape(v, quote=True)}"' for k, v in extra.items())
         link_slots.append(f'<a href="{html.escape(href, quote=True)}"{extra_str}>{label_html}</a>')
@@ -320,7 +331,7 @@ def render_markdown(md: str, slug: str, single_file: bool = False) -> tuple[str,
             elif level == 1:
                 cur_sec_heading = strip_md_inline(raw_heading)
                 cur_sec_anchor = anchor
-            heading_html = render_inline(raw_heading, single_file)
+            heading_html = render_inline(raw_heading, single_file, slug)
             out.append(f'<h{level} id="{html.escape(anchor, quote=True)}">{heading_html}</h{level}>')
             if level == 1:
                 out.append('<div class="wiki-horizon-rule" aria-hidden="true"></div>')
@@ -341,7 +352,7 @@ def render_markdown(md: str, slug: str, single_file: bool = False) -> tuple[str,
                 i += 1
             joined = " ".join(bq_lines)
             cur_sec_lines.append(strip_md_inline(joined))
-            out.append(f"<blockquote><p>{render_inline(joined, single_file)}</p></blockquote>")
+            out.append(f"<blockquote><p>{render_inline(joined, single_file, slug)}</p></blockquote>")
             continue
 
         # Table
@@ -352,14 +363,14 @@ def render_markdown(md: str, slug: str, single_file: bool = False) -> tuple[str,
             while i < n_lines and lines[i].strip() and "|" in lines[i]:
                 rows.append(split_table_row(lines[i]))
                 i += 1
-            thead = "".join(f"<th>{render_inline(h, single_file)}</th>" for h in headers)
+            thead = "".join(f"<th>{render_inline(h, single_file, slug)}</th>" for h in headers)
             tbody_rows: list[str] = []
             for row in rows:
                 for fl in re.findall(r"--[a-z0-9-]+", " ".join(row)):
                     cur_sec_flags.add(fl)
                 cur_sec_lines.append(strip_md_inline(" ".join(row)))
                 padded = row + [""] * max(0, len(headers) - len(row))
-                tds = "".join(f"<td>{render_inline(c, single_file)}</td>" for c in padded[: len(headers)])
+                tds = "".join(f"<td>{render_inline(c, single_file, slug)}</td>" for c in padded[: len(headers)])
                 tbody_rows.append(f"<tr>{tds}</tr>")
             out.append(
                 '<div class="wiki-table-wrap"><table>'
@@ -370,8 +381,10 @@ def render_markdown(md: str, slug: str, single_file: bool = False) -> tuple[str,
             continue
 
         # Unordered or ordered list
-        if re.match(r"^[-*]\s+", stripped) or re.match(r"^\d+\.\s+", stripped):
-            ordered = bool(re.match(r"^\d+\.\s+", stripped))
+        ol_start_m = re.match(r"^(\d+)\.\s+", stripped)
+        if re.match(r"^[-*]\s+", stripped) or ol_start_m:
+            ordered = bool(ol_start_m)
+            start_num = int(ol_start_m.group(1)) if ol_start_m else 1
             tag = "ol" if ordered else "ul"
             items: list[str] = []
             while i < n_lines:
@@ -392,8 +405,9 @@ def render_markdown(md: str, slug: str, single_file: bool = False) -> tuple[str,
                 for fl in re.findall(r"--[a-z0-9-]+", item):
                     cur_sec_flags.add(fl)
                 cur_sec_lines.append(strip_md_inline(item))
-                li_html.append(f"<li>{render_inline(item, single_file)}</li>")
-            out.append(f"<{tag}>{''.join(li_html)}</{tag}>")
+                li_html.append(f"<li>{render_inline(item, single_file, slug)}</li>")
+            open_tag = f'<ol start="{start_num}">' if ordered and start_num != 1 else f"<{tag}>"
+            out.append(f"{open_tag}{''.join(li_html)}</{tag}>")
             continue
 
         # Paragraph
@@ -414,10 +428,58 @@ def render_markdown(md: str, slug: str, single_file: bool = False) -> tuple[str,
         for fl in re.findall(r"--[a-z0-9-]+", para):
             cur_sec_flags.add(fl)
         cur_sec_lines.append(strip_md_inline(para))
-        out.append(f"<p>{render_inline(para, single_file)}</p>")
+        out.append(f"<p>{render_inline(para, single_file, slug)}</p>")
 
     flush_section()
     return "\n".join(out), toc, sections
+
+
+def truncate_word_boundary(text: str, max_len: int = 160) -> str:
+    if len(text) <= max_len:
+        return text
+    cut = text.rfind(" ", 0, max_len - 3)
+    if cut < max_len // 2:
+        cut = max_len - 3
+    return text[:cut].rstrip(",;:- ") + "..."
+
+
+def extract_first_paragraph(md: str) -> str:
+    """Extract the full first prose paragraph, skipping headings, blockquotes, lists (with continuations), tables, and code blocks."""
+    para_lines: list[str] = []
+    in_fence = False
+    in_list = False
+    for raw in md.split("\n"):
+        s = raw.strip()
+        if s.startswith("```"):
+            in_fence = not in_fence
+            if para_lines:
+                break
+            in_list = False
+            continue
+        if in_fence:
+            continue
+        if not s:
+            if para_lines:
+                break
+            in_list = False
+            continue
+        if s.startswith(("#", ">", "|", "---", "***", "!")):
+            if para_lines:
+                break
+            in_list = False
+            continue
+        if re.match(r"^([-*]|\d+\.)\s+", s):
+            if para_lines:
+                break
+            in_list = True
+            continue
+        if in_list and raw.startswith(("  ", "\t")):
+            continue
+        in_list = False
+        para_lines.append(s)
+    if para_lines:
+        return truncate_word_boundary(strip_md_inline(" ".join(para_lines)), 160)
+    return ""
 
 
 def load_chapters() -> list[dict[str, Any]]:
@@ -428,23 +490,17 @@ def load_chapters() -> list[dict[str, Any]]:
             continue
         md = path.read_text(encoding="utf-8").replace("\r\n", "\n")
         title = slug
-        summary = ""
         for line in md.split("\n"):
             s = line.strip()
-            if s.startswith("# ") and title == slug:
+            if s.startswith("# "):
                 title = strip_md_inline(s[2:].strip())
-                continue
-            if not summary and s and not s.startswith(("#", ">", "|", "---", "```", "!", "- ", "* ")):
-                summary = strip_md_inline(s)
-                if len(summary) > 160:
-                    summary = summary[:157] + "..."
+                break
+        summary = extract_first_paragraph(md)
         if not summary:
             for line in md.split("\n"):
                 s = line.strip()
                 if s and not s.startswith(("#", ">", "|", "---", "```", "!")):
-                    summary = strip_md_inline(s.lstrip("-* "))
-                    if len(summary) > 160:
-                        summary = summary[:157] + "..."
+                    summary = truncate_word_boundary(strip_md_inline(s.lstrip("-* ")), 160)
                     break
         num = chapter_number(slug)
         chapters.append({
@@ -837,7 +893,7 @@ def build_site(out_wiki: Path, out_docs: Path, version: str) -> list[dict[str, A
             "anchor": "",
             "href": "triage.html",
             "text": "Interactive step-by-step diagnostic decision tree for 400 No SSL cert sent, TLS inspection proxy, Proxy 407, handshake reset, CORS blocked, and expired certificates.",
-            "flags": "doctor proxy cors tls trace --no-proxy --ca-file --pac --revocation",
+            "flags": "doctor proxy cors tls trace --proxy --no-proxy --ca-file --revocation",
         },
     ]
 
@@ -1025,7 +1081,7 @@ def build_single_file(out_path: Path, version: str) -> None:
             "section": "Interactive tool",
             "anchor": "",
             "text": "Interactive diagnostic tree for 400 No SSL Cert, TLS inspection proxy, Proxy 407, handshake reset, CORS blocked, and expired certificates.",
-            "flags": "doctor proxy cors tls trace --no-proxy --ca-file --pac --revocation",
+            "flags": "doctor proxy cors tls trace --proxy --no-proxy --ca-file --revocation",
         },
     ]
 
@@ -1126,6 +1182,20 @@ def build_single_file(out_path: Path, version: str) -> None:
 </body>
 </html>
 """
+    # Verify zero broken internal anchors in the single-file edition
+    ids = set(re.findall(r'\bid="([^"]+)"', doc))
+    broken_sf = [a for a in re.findall(r'data-sf-anchor="([^"]+)"', doc) if a not in ids]
+    broken_hash = [
+        h for h in re.findall(r'href="#([^"]+)"', doc)
+        if "/" not in h and h not in ("index", "builder", "triage", "wiki-main")
+        and not re.match(r"^\d{2}-", h) and h not in ids
+    ]
+    if broken_sf or broken_hash:
+        raise RuntimeError(
+            f"Single-file handbook has broken internal anchors: "
+            f"data-sf-anchor={broken_sf[:5]}, href={broken_hash[:5]}"
+        )
+
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(doc, encoding="utf-8", newline="\n")
 
@@ -1135,6 +1205,7 @@ def check_sync(version: str) -> int:
         tmp_docs = Path(td) / "docs"
         tmp_wiki = tmp_docs / "wiki"
         build_site(tmp_wiki, tmp_docs, version)
+        build_single_file(Path(td) / "handbook-check.html", version)
 
         diffs: list[str] = []
         for rel in ("llms.txt", "llms-full.txt"):

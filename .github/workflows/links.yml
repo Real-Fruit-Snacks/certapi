@@ -30,6 +30,7 @@ jobs:
             --accept 200,206,429
             --exclude '\.corp\b' --exclude '\.internal\b' --exclude 'example\.com' --exclude 'localhost'
             --exclude '127\.0\.0\.1' --exclude '\{\{' --exclude '^https://client\.badssl\.com'
+            --exclude '^https://real-fruit-snacks\.github\.io/certapi/'
             --exclude '^https://github\.com/Real-Fruit-Snacks/certapi/(issues/new|security/advisories/new)'
             README.md CONTRIBUTING.md SECURITY.md docs/USAGE.md 'wiki/*.md' docs/index.html 'docs/wiki/*.html'
           fail: true

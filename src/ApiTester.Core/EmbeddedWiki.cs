@@ -205,12 +205,19 @@ public static class EmbeddedWiki
         var currentBody = new StringBuilder();
         bool inCodeFence = false;
 
+        var summaryLines = new List<string>();
+        bool collectingSummary = false;
+        bool summaryDone = false;
+        bool inList = false;
+
         foreach (string rawLine in markdown.Split('\n'))
         {
             string trimmed = rawLine.Trim();
             if (trimmed.StartsWith("```", StringComparison.Ordinal))
             {
                 inCodeFence = !inCodeFence;
+                if (collectingSummary) summaryDone = true;
+                inList = false;
                 currentBody.AppendLine(rawLine);
                 continue;
             }
@@ -219,12 +226,15 @@ public static class EmbeddedWiki
             {
                 title = trimmed[2..].Trim();
                 currentHeading = title;
+                inList = false;
                 continue;
             }
 
             if (!inCodeFence && (trimmed.StartsWith("## ", StringComparison.Ordinal) ||
                                  trimmed.StartsWith("### ", StringComparison.Ordinal)))
             {
+                if (collectingSummary) summaryDone = true;
+                inList = false;
                 if (currentHeading.Length > 0 || currentBody.Length > 0)
                     sectionList.Add(new SectionSlice(currentHeading, currentBody.ToString().Trim()));
                 currentHeading = trimmed.TrimStart('#').Trim();
@@ -232,15 +242,43 @@ public static class EmbeddedWiki
                 continue;
             }
 
-            if (summary.Length == 0 && !inCodeFence && trimmed.Length > 0 &&
-                !trimmed.StartsWith('#') && !trimmed.StartsWith('>') &&
-                !trimmed.StartsWith('|') && !trimmed.StartsWith("---") && !trimmed.StartsWith('!'))
+            if (!inCodeFence && !summaryDone)
             {
-                summary = CollapseWhitespace(trimmed);
-                if (summary.Length > 180) summary = summary[..177] + "...";
+                if (trimmed.Length == 0)
+                {
+                    if (collectingSummary) summaryDone = true;
+                    inList = false;
+                }
+                else if (trimmed.StartsWith("- ", StringComparison.Ordinal) ||
+                         trimmed.StartsWith("* ", StringComparison.Ordinal) ||
+                         IsNumberedListItem(trimmed))
+                {
+                    if (collectingSummary) summaryDone = true;
+                    inList = true;
+                }
+                else if (inList && (rawLine.StartsWith("  ", StringComparison.Ordinal) || rawLine.StartsWith('\t')))
+                {
+                    // Skip indented continuation lines of a preceding list item.
+                }
+                else if (!trimmed.StartsWith('#') && !trimmed.StartsWith('>') &&
+                         !trimmed.StartsWith('|') && !trimmed.StartsWith("---") && !trimmed.StartsWith('!'))
+                {
+                    inList = false;
+                    collectingSummary = true;
+                    summaryLines.Add(trimmed);
+                }
+                else if (collectingSummary)
+                {
+                    summaryDone = true;
+                }
             }
 
             currentBody.AppendLine(rawLine);
+        }
+
+        if (summaryLines.Count > 0)
+        {
+            summary = TruncateWordBoundary(StripInlineMarkdown(CollapseWhitespace(string.Join(" ", summaryLines))), 180);
         }
 
         if (currentHeading.Length > 0 || currentBody.Length > 0)
@@ -316,6 +354,30 @@ public static class EmbeddedWiki
         if (start > 0) slice = "..." + slice;
         if (start + len < flat.Length) slice += "...";
         return slice;
+    }
+
+    private static bool IsNumberedListItem(string trimmed)
+    {
+        int i = 0;
+        while (i < trimmed.Length && char.IsDigit(trimmed[i])) i++;
+        return i > 0 && i + 1 < trimmed.Length && trimmed[i] == '.' && char.IsWhiteSpace(trimmed[i + 1]);
+    }
+
+    private static string StripInlineMarkdown(string input)
+    {
+        string s = System.Text.RegularExpressions.Regex.Replace(input, @"`([^`]*)`", "$1");
+        s = System.Text.RegularExpressions.Regex.Replace(s, @"\[([^\]]+)\]\([^)]+\)", "$1");
+        s = s.Replace("**", "", StringComparison.Ordinal).Replace("__", "", StringComparison.Ordinal)
+             .Replace("*", "", StringComparison.Ordinal).Replace("~~", "", StringComparison.Ordinal);
+        return CollapseWhitespace(s);
+    }
+
+    private static string TruncateWordBoundary(string input, int maxLen)
+    {
+        if (input.Length <= maxLen) return input;
+        int cut = input.LastIndexOf(' ', Math.Min(maxLen - 3, input.Length - 1));
+        if (cut < maxLen / 2) cut = maxLen - 3;
+        return input[..cut].TrimEnd(',', ';', ':', '-') + "...";
     }
 
     private static string CollapseWhitespace(string input)

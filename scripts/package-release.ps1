@@ -136,12 +136,13 @@ try {
         $buildWikiPy = Join-Path $repoRoot "tools\build-wiki.py"
         if (Test-Path -LiteralPath $buildWikiPy) {
             $handbookHtml = Join-Path $absOut "certapi-$Version-handbook.html"
-            $pyCmd = if (Get-Command python -ErrorAction SilentlyContinue) { "python" } elseif (Get-Command python3 -ErrorAction SilentlyContinue) { "python3" } else { $null }
-            if ($pyCmd) {
-                & $pyCmd $buildWikiPy --version $Version --single-file $handbookHtml
-                if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $handbookHtml)) { throw "build-wiki.py --single-file failed." }
-                $releaseAssets += $handbookHtml
+            $pyCmd = if (Get-Command python -ErrorAction SilentlyContinue) { "python" } elseif (Get-Command python3 -ErrorAction SilentlyContinue) { "python3" } elseif (Get-Command py -ErrorAction SilentlyContinue) { "py" } else { $null }
+            if (-not $pyCmd) {
+                throw "Python 3 (python, python3, or py) is required to build certapi-$Version-handbook.html."
             }
+            & $pyCmd $buildWikiPy --version $Version --single-file $handbookHtml
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $handbookHtml)) { throw "build-wiki.py --single-file failed." }
+            $releaseAssets += $handbookHtml
         }
     }
 
