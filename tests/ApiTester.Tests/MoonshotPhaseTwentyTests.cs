@@ -536,11 +536,286 @@ public class MoonshotPhaseTwentyTests
             Assert.Equal(ExitCodes.Ok, CliApp.Run(["diff-env", "--workspace", authWs, "--left", "L", "--right", "R", "--json"], authOut, new StringWriter(), services: CreateServices(dir)));
             Assert.DoesNotContain("INLINE_Q_999", authOut.ToString());
             using (var adoc = JsonDocument.Parse(authOut.ToString()))
+            {
                 Assert.Equal(1, adoc.RootElement.GetProperty("parityCount").GetInt32());
+                var op0 = adoc.RootElement.GetProperty("operations")[0];
+                Assert.Equal(200, op0.GetProperty("leftStatus").GetInt32());
+                Assert.Equal(200, op0.GetProperty("rightStatus").GetInt32());
+            }
 
-            // 5. RewriteUrlOntoBase does NOT duplicate /api on /api?a=1 and merges query strings cleanly
+            // 5. RewriteUrlOntoBase handles prefix dedup, query merging, relative paths, and protocol-relative URLs (no %3F)
             Assert.Equal("http://new.host/api?a=1", EnvironmentDriftRunner.RewriteUrlOntoBase("http://old.host/api?a=1", "http://new.host/api"));
             Assert.Equal("http://new.host/v2/health?env=1", EnvironmentDriftRunner.RewriteUrlOntoBase("/health", "http://new.host/v2?env=1"));
+            Assert.Equal("http://new.host/v1/orders?page=2", EnvironmentDriftRunner.RewriteUrlOntoBase("/v1/orders?page=2", "http://new.host"));
+            Assert.Equal("http://new.host/v1/orders?page=2", EnvironmentDriftRunner.RewriteUrlOntoBase("//old.host/v1/orders?page=2", "http://new.host"));
+        }
+        finally { try { Directory.Delete(dir, true); } catch { } }
+    }
+
+    [Fact]
+    public async Task DiffEnv_r2_auth_benign_json_openapi_servers_and_env_proxy_hold()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "certapi-p20-r2-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            // 1. Workspace ApiKey, lowercase "bearer", Hmac (SavedAuth.For), AND non-duplicated inline query when QueryParams populated
+            var leftAuthSc = MockScenario.Parse("""
+                {
+                  "routes": [
+                    {
+                      "match": { "method": "GET", "path": "/apikey", "headers": { "X-Custom-Key": "LKEY" } },
+                      "respond": { "status": 200, "headers": { "Content-Type": "application/json" }, "body": "{\"ok\":\"api\"}" }
+                    },
+                    {
+                      "match": { "method": "GET", "path": "/bearer", "headers": { "Authorization": "Bearer LTOK" } },
+                      "respond": { "status": 200, "headers": { "Content-Type": "application/json" }, "body": "{\"ok\":\"bearer\"}" }
+                    },
+                    {
+                      "match": { "method": "GET", "path": "/qcheck", "query": { "a": "1" } },
+                      "respond": { "status": 200, "headers": { "Content-Type": "application/json" }, "body": "{\"ok\":\"q\"}" }
+                    },
+                    {
+                      "match": { "method": "GET", "path": "/hmac" },
+                      "respond": { "status": 200, "headers": { "Content-Type": "application/json" }, "body": "{\"ok\":\"hmac\"}" }
+                    }
+                  ]
+                }
+                """);
+            var rightAuthSc = MockScenario.Parse("""
+                {
+                  "routes": [
+                    {
+                      "match": { "method": "GET", "path": "/apikey", "headers": { "X-Custom-Key": "RKEY" } },
+                      "respond": { "status": 200, "headers": { "Content-Type": "application/json" }, "body": "{\"ok\":\"api\"}" }
+                    },
+                    {
+                      "match": { "method": "GET", "path": "/bearer", "headers": { "Authorization": "Bearer RTOK" } },
+                      "respond": { "status": 200, "headers": { "Content-Type": "application/json" }, "body": "{\"ok\":\"bearer\"}" }
+                    },
+                    {
+                      "match": { "method": "GET", "path": "/qcheck", "query": { "a": "1" } },
+                      "respond": { "status": 200, "headers": { "Content-Type": "application/json" }, "body": "{\"ok\":\"q\"}" }
+                    },
+                    {
+                      "match": { "method": "GET", "path": "/hmac" },
+                      "respond": { "status": 200, "headers": { "Content-Type": "application/json" }, "body": "{\"ok\":\"hmac\"}" }
+                    }
+                  ]
+                }
+                """);
+            var leftLogs = new System.Collections.Concurrent.ConcurrentBag<MockRequestLog>();
+            await using var lSrv = MockServer.Start(0, MockTlsMode.Http, onRequest: r => leftLogs.Add(r), scenario: leftAuthSc);
+            await using var rSrv = MockServer.Start(0, MockTlsMode.Http, scenario: rightAuthSc);
+
+            // Also spin up a tiny loopback check verifying SavedAuth.For (AwsSigV4) signs the request
+            // AND QueryNoDupOp sends exact /qcheck?a=1 (never duplicated /qcheck?a=1&a=1).
+            var rawLines = new System.Collections.Concurrent.ConcurrentBag<string>();
+            using var sigListener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            sigListener.Start();
+            int sigPort = ((System.Net.IPEndPoint)sigListener.LocalEndpoint).Port;
+            using var sigCts = new CancellationTokenSource();
+            var sigTask = Task.Run(async () =>
+            {
+                while (!sigCts.IsCancellationRequested)
+                {
+                    try
+                    {
+                        using var c = await sigListener.AcceptTcpClientAsync(sigCts.Token);
+                        using var s = c.GetStream();
+                        byte[] buf = new byte[4096];
+                        int n = await s.ReadAsync(buf, sigCts.Token);
+                        string reqTxt = System.Text.Encoding.ASCII.GetString(buf, 0, n);
+                        string firstLine = reqTxt.Split("\r\n", 2)[0];
+                        rawLines.Add(firstLine);
+                        bool ok = firstLine.StartsWith("GET /qcheck?a=1 ", StringComparison.Ordinal) ||
+                            (firstLine.StartsWith("GET /aws ", StringComparison.Ordinal) &&
+                             reqTxt.Contains("AWS4-HMAC-SHA256", StringComparison.OrdinalIgnoreCase));
+                        string resp = ok
+                            ? "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}"
+                            : "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: 12\r\nConnection: close\r\n\r\n{\"ok\":false}";
+                        await s.WriteAsync(System.Text.Encoding.ASCII.GetBytes(resp), sigCts.Token);
+                    }
+                    catch { break; }
+                }
+            });
+
+            var ws = new AppState();
+            var eL = new ApiEnvironment { Name = "L" };
+            eL.Variables.Add(new Variable { Key = "base", Value = lSrv.BaseUrl.TrimEnd('/') });
+            eL.Variables.Add(new Variable { Key = "k", Value = "LKEY" });
+            eL.Variables.Add(new Variable { Key = "t", Value = "LTOK" });
+            var eR = new ApiEnvironment { Name = "R" };
+            eR.Variables.Add(new Variable { Key = "base", Value = rSrv.BaseUrl.TrimEnd('/') });
+            eR.Variables.Add(new Variable { Key = "k", Value = "RKEY" });
+            eR.Variables.Add(new Variable { Key = "t", Value = "RTOK" });
+            ws.Environments.Add(eL);
+            ws.Environments.Add(eR);
+            ws.Collections.Add(new CollectionNode
+            {
+                Name = "ApiKeyOp",
+                Request = new RequestModel { Method = "GET", BaseUrl = "{{base}}", Path = "/apikey", AuthType = "ApiKey", AuthUser = "X-Custom-Key", AuthSecret = "{{k}}" }
+            });
+            ws.Collections.Add(new CollectionNode
+            {
+                Name = "LowerBearerOp",
+                Request = new RequestModel { Method = "GET", BaseUrl = "{{base}}", Path = "/bearer", AuthType = "bearer", AuthSecret = "{{t}}" }
+            });
+            var qReq = new RequestModel { Method = "GET", BaseUrl = $"http://127.0.0.1:{sigPort}", Path = "/qcheck?a=1" };
+            qReq.QueryParams.Add(new ParamRow { Key = "a", Value = "1", Enabled = true });
+            ws.Collections.Add(new CollectionNode { Name = "QueryNoDupOp", Request = qReq });
+            ws.Collections.Add(new CollectionNode
+            {
+                Name = "AwsSigOp",
+                Request = new RequestModel { Method = "GET", BaseUrl = $"http://127.0.0.1:{sigPort}", Path = "/aws", AuthType = "AwsSigV4", AuthUser = "AKIA_TEST", AuthSecret = "AWS_SECRET_KEY", AuthScope = "us-east-1/execute-api" }
+            });
+            string wsPath = Path.Combine(dir, "r2-auth.json");
+            ws.SaveTo(wsPath);
+
+            var authOut = new StringWriter();
+            try
+            {
+                Assert.Equal(ExitCodes.Ok, CliApp.Run(["diff-env", "--workspace", wsPath, "--left", "L", "--right", "R", "--json"], authOut, new StringWriter(), services: CreateServices(dir)));
+                using (var doc = JsonDocument.Parse(authOut.ToString()))
+                {
+                    var ops = doc.RootElement.GetProperty("operations");
+                    Assert.Equal(4, ops.GetArrayLength());
+                    foreach (var op in ops.EnumerateArray())
+                    {
+                        Assert.Equal(200, op.GetProperty("leftStatus").GetInt32());
+                        Assert.Equal(200, op.GetProperty("rightStatus").GetInt32());
+                    }
+                }
+                Assert.Contains(rawLines, line => line.StartsWith("GET /qcheck?a=1 ", StringComparison.Ordinal));
+                Assert.DoesNotContain(rawLines, line => line.Contains("a=1&a=1", StringComparison.Ordinal));
+            }
+            finally
+            {
+                sigCts.Cancel();
+                sigListener.Stop();
+                await sigTask;
+            }
+
+            // 2. Benign JSON fields (author, max_tokens, signal, tokenCount) are NOT masked;
+            //    secret numeric field (pin) catches Breaking number->string type flip without leaking secret digits!
+            var benignL = MockScenario.Parse("""
+                {
+                  "routes": [
+                    {
+                      "match": { "method": "GET", "path": "/fields" },
+                      "respond": { "status": 200, "headers": { "Content-Type": "application/json" }, "body": "{\"author\":\"Alice\",\"max_tokens\":4096,\"tokenCount\":5,\"pin\":98765}" }
+                    },
+                    {
+                      "match": { "method": "GET", "path": "/enum" },
+                      "respond": { "status": 200, "headers": { "Content-Type": "application/json" }, "body": "{\"password\":\"BAD_ENUM_SECRET_77\"}" }
+                    }
+                  ]
+                }
+                """);
+            var benignR = MockScenario.Parse("""
+                {
+                  "routes": [
+                    {
+                      "match": { "method": "GET", "path": "/fields" },
+                      "respond": { "status": 200, "headers": { "Content-Type": "application/json" }, "body": "{\"author\":\"Bob\",\"max_tokens\":\"not-num\",\"tokenCount\":\"5\",\"pin\":\"98765\"}" }
+                    },
+                    {
+                      "match": { "method": "GET", "path": "/enum" },
+                      "respond": { "status": 200, "headers": { "Content-Type": "application/json" }, "body": "{\"password\":\"BAD_ENUM_SECRET_77\"}" }
+                    }
+                  ]
+                }
+                """);
+            await using var bL = MockServer.Start(0, MockTlsMode.Http, scenario: benignL);
+            await using var bR = MockServer.Start(0, MockTlsMode.Http, scenario: benignR);
+
+            var fieldOut = new StringWriter();
+            Assert.Equal(ExitCodes.Failure, CliApp.Run(
+                ["diff-env", "--paths", "/fields", "--left-url", bL.BaseUrl, "--right-url", bR.BaseUrl, "--json"],
+                fieldOut, new StringWriter(), services: CreateServices(dir)));
+            string fieldJson = fieldOut.ToString();
+            Assert.DoesNotContain("98765", fieldJson);
+            Assert.Contains("max_tokens", fieldJson);
+            Assert.Contains("tokenCount", fieldJson);
+            Assert.Contains("pin", fieldJson);
+            Assert.Contains("author", fieldJson);
+
+            // 3. RedactSchemaError scrubs secret enum value inside OpenAPI validation error
+            string enumSpec = Path.Combine(dir, "enum-oa.json");
+            File.WriteAllText(enumSpec, """
+                {
+                  "openapi": "3.0.3",
+                  "paths": {
+                    "/enum": {
+                      "get": {
+                        "responses": {
+                          "200": {
+                            "description": "ok",
+                            "content": {
+                              "application/json": {
+                                "schema": {
+                                  "type": "object",
+                                  "properties": { "password": { "type": "string", "enum": ["expected-a", "expected-b"] } }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+                """);
+            var enumOut = new StringWriter();
+            Assert.Equal(ExitCodes.Failure, CliApp.Run(
+                ["diff-env", "--openapi", enumSpec, "--left-url", bL.BaseUrl, "--right-url", bR.BaseUrl, "--json"],
+                enumOut, new StringWriter(), services: CreateServices(dir)));
+            Assert.Contains("schema", enumOut.ToString());
+            Assert.DoesNotContain("BAD_ENUM_SECRET_77", enumOut.ToString());
+
+            // 4. OpenAPI servers[0].url with {param} AND host template https://{tenant}.corp.test/api/v2
+            var opsPathTpl = EnvironmentDriftRunner.FromOpenApi("""
+                {
+                  "openapi": "3.0.3",
+                  "servers": [ { "url": "https://api.corp.test/api/{version}", "variables": { "version": { "default": "v2" } } } ],
+                  "paths": { "/orders": { "get": { "responses": { "200": { "description": "ok" } } } } }
+                }
+                """);
+            Assert.Single(opsPathTpl);
+            Assert.Equal("/api/{version}/orders", opsPathTpl[0].UrlTemplate);
+            Assert.Equal("v2", opsPathTpl[0].DefaultPathParams!["version"]);
+
+            var opsHostTpl = EnvironmentDriftRunner.FromOpenApi("""
+                {
+                  "openapi": "3.0.3",
+                  "servers": [ { "url": "https://{tenant}.corp.test/api/v2" } ],
+                  "paths": { "/orders": { "get": { "responses": { "200": { "description": "ok" } } } } }
+                }
+                """);
+            Assert.Single(opsHostTpl);
+            Assert.Equal("/api/v2/orders", opsHostTpl[0].UrlTemplate);
+
+            // 5. HtmlReportBuilder JsonSecretNumberRegex supports scientific notation and leaves non-secret numbers alone
+            string sciRed = HtmlReportBuilder.RedactFreeText("{\"pin\":1e5,\"max_tokens\":1e5,\"x-goog-signature\":\"S\"}");
+            Assert.DoesNotContain("1e5,\"max", sciRed); // pin redacted cleanly as full 1e5, not "[REDACTED]"e5
+            Assert.Contains("\"pin\":\"[REDACTED]\"", sciRed);
+            Assert.Contains("\"max_tokens\":1e5", sciRed);
+            Assert.DoesNotContain("\"S\"", sciRed);
+
+            // 6. DiffEnvCommand forwards services.Environment (NO_PROXY) to TransportFlags.Parse
+            var envServices = new CliServices
+            {
+                WorkingDirectory = dir,
+                LiveStatePath = Path.Combine(dir, "env-ws.json"),
+                UserConfigPath = null,
+                IsGuiRunning = () => false,
+                Environment = name => name.Equals("NO_PROXY", StringComparison.OrdinalIgnoreCase) ? "127.0.0.1" : null
+            };
+            var noProxyOut = new StringWriter();
+            int envRc = CliApp.Run(
+                ["diff-env", "--paths", "/hmac", "--left-url", lSrv.BaseUrl, "--right-url", rSrv.BaseUrl, "--proxy", "http://127.0.0.1:1", "--json"],
+                noProxyOut, new StringWriter(), services: envServices);
+            Assert.Equal(ExitCodes.Ok, envRc);
         }
         finally { try { Directory.Delete(dir, true); } catch { } }
     }

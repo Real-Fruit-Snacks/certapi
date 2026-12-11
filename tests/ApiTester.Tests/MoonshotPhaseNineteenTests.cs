@@ -573,5 +573,232 @@ public class MoonshotPhaseNineteenTests
         byte[] probe = new byte[16];
         int n = await idleStream.ReadAsync(probe).AsTask().WaitAsync(TimeSpan.FromSeconds(3));
         Assert.Equal(0, n);
+
+        // 6. HEAD falls back to GET on GET-only cassette route (returns 200 + Content-Length > 0, 0 wire body bytes);
+        //    204 with non-empty recorded body omits Content-Length and sends 0 body bytes.
+        var headEngine = new DigitalTwinEngine();
+        headEngine.LoadCassette(new CassetteDocument
+        {
+            Entries =
+            [
+                new CassetteEntry
+                {
+                    Index = 0, Protocol = "http1", Method = "GET", Url = "http://t.local/only-get",
+                    StatusCode = 200, ResponseContentType = "application/json", ResponseBody = "[1,2,3]"
+                },
+                new CassetteEntry
+                {
+                    Index = 1, Protocol = "http1", Method = "GET", Url = "http://t.local/no-content",
+                    StatusCode = 204, ResponseContentType = "application/json", ResponseBody = "{\"stale\":1}"
+                },
+                new CassetteEntry
+                {
+                    Index = 2, Protocol = "sse", Method = "GET", Url = "http://t.local/bad-b64-sse",
+                    StatusCode = 200, ResponseContentType = "text/event-stream",
+                    Frames = [new CassetteFrame { Direction = "recv", Event = "e", Payload = "!!!not-base64!!!", Encoding = "base64", OffsetMs = 0 }]
+                },
+                new CassetteEntry
+                {
+                    Index = 3, Protocol = "ws", Method = "GET", Url = "http://t.local/ws-get-only",
+                    StatusCode = 101,
+                    Frames = [new CassetteFrame { Direction = "recv", Opcode = "text", Payload = "hi", OffsetMs = 0 }]
+                }
+            ]
+        });
+        await using var headTwin = new DigitalTwinServer(headEngine, port: 0) { RequestReadTimeout = TimeSpan.FromSeconds(2) };
+        headTwin.Start();
+
+        string headGetFallback = await SendRawAsync(headTwin.Port, "HEAD /only-get HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+        Assert.StartsWith("HTTP/1.1 200 OK\r\n", headGetFallback);
+        Assert.Contains("Content-Length: 7\r\n", headGetFallback);
+        int hIdx = headGetFallback.IndexOf("\r\n\r\n", StringComparison.Ordinal);
+        Assert.Equal(0, headGetFallback[(hIdx + 4)..].Length);
+
+        string noContentRaw = await SendRawAsync(headTwin.Port, "GET /no-content HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+        Assert.StartsWith("HTTP/1.1 204 No Content\r\n", noContentRaw);
+        Assert.DoesNotContain("Content-Length:", noContentRaw, StringComparison.OrdinalIgnoreCase);
+        int ncIdx = noContentRaw.IndexOf("\r\n\r\n", StringComparison.Ordinal);
+        Assert.Equal(0, noContentRaw[(ncIdx + 4)..].Length);
+
+        // 7. Expect: 100-continue yields HTTP/1.1 100 Continue when client pauses for interim response before sending body
+        using (var tcp100 = new TcpClient())
+        {
+            await tcp100.ConnectAsync(IPAddress.Loopback, headTwin.Port);
+            using var s100 = tcp100.GetStream();
+            await s100.WriteAsync(Encoding.ASCII.GetBytes("POST /only-get HTTP/1.1\r\nHost: 127.0.0.1\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\n"));
+            await s100.FlushAsync();
+            byte[] interimBuf = new byte[64];
+            int interimN = await s100.ReadAsync(interimBuf).AsTask().WaitAsync(TimeSpan.FromSeconds(2));
+            string interim = Encoding.ASCII.GetString(interimBuf, 0, interimN);
+            Assert.StartsWith("HTTP/1.1 100 Continue\r\n\r\n", interim);
+            await s100.WriteAsync(Encoding.ASCII.GetBytes("{}"));
+            await s100.FlushAsync();
+            tcp100.Client.Shutdown(SocketShutdown.Send);
+            using var restMs = new MemoryStream();
+            await s100.CopyToAsync(restMs);
+            Assert.StartsWith("HTTP/1.1 404 ", Encoding.ASCII.GetString(restMs.ToArray()));
+        }
+
+        // 8. Chunked trailers exceeding MaxHeaderBytes -> 431 Request Header Fields Too Large
+        var bigTrailers = new StringBuilder("POST /only-get HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n");
+        for (int i = 0; i < 900; i++)
+            bigTrailers.Append("X-Trailer-").Append(i).Append(": ").Append('a', 80).Append("\r\n");
+        bigTrailers.Append("\r\n");
+        string trailer431 = await SendRawAsync(headTwin.Port, bigTrailers.ToString());
+        Assert.StartsWith("HTTP/1.1 431 ", trailer431);
+
+        // 9. POST WebSocket upgrade rejected (RFC 6455 requires GET)
+        string postWs = await SendRawAsync(headTwin.Port,
+            "POST /ws-get-only HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n");
+        Assert.DoesNotContain("HTTP/1.1 101 ", postWs);
+
+        // 10. Invalid base64 after SSE 200 headers are written does NOT append HTTP/1.1 500 onto the stream
+        string badB64Sse = await SendRawAsync(headTwin.Port, "GET /bad-b64-sse HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+        Assert.StartsWith("HTTP/1.1 200 OK\r\n", badB64Sse);
+        Assert.DoesNotContain("HTTP/1.1 500", badB64Sse);
+    }
+
+    [Fact]
+    public async Task Cassette_structural_json_sse_framing_jwt_and_send_redaction_hold()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "certapi-p19-r2-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            // 1. Benign JSON fields stay intact with valid JSON syntax and exact numeric types;
+            //    secret JSON keys and inline secrets inside escaped strings are redacted cleanly.
+            string benignAndSecret = """{"author":"Alice","assignedTo":"team-1","design":"v2","max_tokens":4096,"signal":-65,"tokenCount":5,"token_ttl":1e5,"cmd":"curl -d \"code=ESC_CODE_99\"","access_token":"AT_SECRET_11","pin":4321}""";
+            string redactedJson = CassetteArchive.RedactTextPayload(benignAndSecret, "application/json");
+            Assert.DoesNotContain("ESC_CODE_99", redactedJson);
+            Assert.DoesNotContain("AT_SECRET_11", redactedJson);
+            Assert.DoesNotContain("4321", redactedJson);
+            using (var doc = JsonDocument.Parse(redactedJson))
+            {
+                var root = doc.RootElement;
+                Assert.Equal("Alice", root.GetProperty("author").GetString());
+                Assert.Equal("team-1", root.GetProperty("assignedTo").GetString());
+                Assert.Equal("v2", root.GetProperty("design").GetString());
+                Assert.Equal(4096, root.GetProperty("max_tokens").GetInt32());
+                Assert.Equal(-65, root.GetProperty("signal").GetInt32());
+                Assert.Equal(5, root.GetProperty("tokenCount").GetInt32());
+                Assert.Equal(1e5, root.GetProperty("token_ttl").GetDouble());
+                Assert.Equal(JsonValueKind.String, root.GetProperty("cmd").ValueKind);
+                Assert.Equal("[REDACTED]", root.GetProperty("access_token").GetString());
+            }
+
+            // 2. SSE FromExchange redaction preserves single-line valid JSON after data: and replays cleanly via DigitalTwinServer
+            string rawSse = "id: 1\nevent: auth\ndata: {\"access_token\":\"SSE_TOK_555\",\"user\":\"alice\"}\n\n";
+            string redSse = CassetteArchive.RedactTextPayload(rawSse, "text/event-stream");
+            Assert.DoesNotContain("SSE_TOK_555", redSse);
+            string[] sseLines = redSse.Replace("\r\n", "\n").Split('\n');
+            string dataLine = Assert.Single(sseLines, l => l.StartsWith("data:", StringComparison.Ordinal));
+            using (var sseJson = JsonDocument.Parse(dataLine[5..].Trim()))
+            {
+                Assert.Equal("[REDACTED]", sseJson.RootElement.GetProperty("access_token").GetString());
+                Assert.Equal("alice", sseJson.RootElement.GetProperty("user").GetString());
+            }
+
+            // 3. JwtRegex & RedactHeaderValue / RedactUrlOrRelative edge cases:
+            //    signed JWT before '&', in URL path '/', non-eyJ payload ('eyI'), unsigned JWT in Location,
+            //    protocol-relative //user:pass@host, x-goog-signature/credential, multi-URL & Bearer inside names.
+            string jwtQuery = "https://api.corp/cb?state=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.SIG_Q_123&next=/home";
+            string jwtPath = "https://api.corp/verify/eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.SIG_P_456/confirm";
+            string jwtNonEyJ = "payload=eyJhbGciOiJIUzI1NiJ9.eyIxIjoiYWRtaW4ifQ.SIG_N_789";
+            string unsignedJwt = "eyJhbGciOiJub25lIn0.eyJzdWIiOiJhZG1pbiJ9.";
+
+            Assert.DoesNotContain("SIG_Q_123", CassetteArchive.RedactTextPayload(jwtQuery, "text/plain"));
+            Assert.DoesNotContain("SIG_P_456", CassetteArchive.RedactTextPayload(jwtPath, "text/plain"));
+            Assert.DoesNotContain("SIG_N_789", CassetteArchive.RedactTextPayload(jwtNonEyJ, "text/plain"));
+            Assert.DoesNotContain("SIG_Q_123", HtmlReportBuilder.RedactFreeText(jwtQuery));
+            Assert.DoesNotContain("SIG_P_456", HtmlReportBuilder.RedactFreeText(jwtPath));
+            Assert.DoesNotContain("SIG_N_789", HtmlReportBuilder.RedactFreeText(jwtNonEyJ));
+
+            string locAbsJwt = CassetteArchive.RedactHeaderValue("Location", $"https://app.corp/cb?state={unsignedJwt}");
+            string locRelJwt = CassetteArchive.RedactHeaderValue("Location", $"/cb?state={unsignedJwt}");
+            string locProtoRel = CassetteArchive.RedactHeaderValue("Location", "//svc:PASS_REL_99@evil.corp/cb?code=C1");
+            string linkGcs = CassetteArchive.RedactHeaderValue("Link", "</next?x-goog-signature=GCS_SIG_99&x-goog-credential=GCS_CR_99&authorization=AUTH_99>; rel=\"next\"");
+            string multiUrl = CassetteArchive.RedactUrlOrRelative("https://u:PASS1@a.corp/v1 vs https://u:PASS2@b.corp/v1 (Bearer INLINE_TOK_77)");
+
+            Assert.DoesNotContain("eyJhbGciOiJub25lIn0", locAbsJwt);
+            Assert.DoesNotContain("eyJhbGciOiJub25lIn0", locRelJwt);
+            Assert.DoesNotContain("PASS_REL_99", locProtoRel);
+            Assert.DoesNotContain("C1", locProtoRel);
+            Assert.DoesNotContain("GCS_SIG_99", linkGcs);
+            Assert.DoesNotContain("GCS_CR_99", linkGcs);
+            Assert.DoesNotContain("AUTH_99", linkGcs);
+            Assert.DoesNotContain("PASS1", multiUrl);
+            Assert.DoesNotContain("PASS2", multiUrl);
+            Assert.DoesNotContain("INLINE_TOK_77", multiUrl);
+
+            // 4. FormatInspectText (text mode) AND ComparePair (headers + bodies) redact SecretsIncluded cassettes
+            var secretLeft = new CassetteDocument
+            {
+                SecretsIncluded = true,
+                Entries =
+                [
+                    new CassetteEntry
+                    {
+                        Index = 0, Protocol = "http1", Method = "GET", Url = "https://u:TEXTPASS@api.corp/v1?api_key=TEXTKEY",
+                        StatusCode = 200,
+                        ResponseHeaders = [new CassetteHeader("Location", "/cb?code=HDR_LEFT_11")],
+                        ResponseContentType = "application/json",
+                        ResponseBody = "{\"access_token\":\"BODY_LEFT_22\",\"author\":\"Alice\"}"
+                    }
+                ]
+            };
+            var secretRight = new CassetteDocument
+            {
+                SecretsIncluded = true,
+                Entries =
+                [
+                    new CassetteEntry
+                    {
+                        Index = 0, Protocol = "http1", Method = "GET", Url = "https://u:TEXTPASS@api.corp/v1?api_key=TEXTKEY",
+                        StatusCode = 200,
+                        ResponseHeaders = [new CassetteHeader("Location", "/cb?code=HDR_RIGHT_33")],
+                        ResponseContentType = "application/json",
+                        ResponseBody = "{\"access_token\":\"BODY_RIGHT_44\",\"author\":\"Bob\"}"
+                    }
+                ]
+            };
+            string inspectText = CassetteArchive.FormatInspectText(CassetteArchive.RedactDocument(secretLeft), entryIndex: 0);
+            Assert.DoesNotContain("TEXTPASS", inspectText);
+            Assert.DoesNotContain("TEXTKEY", inspectText);
+            Assert.DoesNotContain("HDR_LEFT_11", inspectText);
+            Assert.DoesNotContain("BODY_LEFT_22", inspectText);
+
+            var diffReport = CassetteArchive.Diff(secretLeft, secretRight, "left", "right");
+            string diffText = CassetteArchive.FormatDiffText(diffReport);
+            Assert.DoesNotContain("HDR_LEFT_11", diffText);
+            Assert.DoesNotContain("HDR_RIGHT_33", diffText);
+            Assert.DoesNotContain("BODY_LEFT_22", diffText);
+            Assert.DoesNotContain("BODY_RIGHT_44", diffText);
+            Assert.Contains("author", diffText); // non-secret diff still caught!
+
+            // 5. send --cassette forces includeSecrets=false EVEN WHEN --har-include-secrets is passed
+            var sc = MockScenario.Parse("""
+                {
+                  "routes": [
+                    {
+                      "match": { "method": "GET", "path": "/secret-ep" },
+                      "respond": { "status": 200, "headers": { "Content-Type": "application/json" }, "body": "{\"access_token\":\"SEND_CAS_SECRET_88\"}" }
+                    }
+                  ]
+                }
+                """);
+            await using var srv = MockServer.Start(0, MockTlsMode.Http, scenario: sc);
+            string harOut = Path.Combine(dir, "s.har");
+            string casOut = Path.Combine(dir, "s.certsnap");
+            var services = new CliServices { WorkingDirectory = dir, LiveStatePath = Path.Combine(dir, "ws.json"), UserConfigPath = null, IsGuiRunning = () => false };
+            int rc = CliApp.Run(["send", $"{srv.BaseUrl}secret-ep?api_key=SEND_Q_99", "--har", harOut, "--har-include-secrets", "--cassette", casOut],
+                new StringWriter(), new StringWriter(), services: services);
+            Assert.Equal(ExitCodes.Ok, rc);
+            var recorded = CassetteArchive.Load(casOut);
+            Assert.False(recorded.SecretsIncluded);
+            string casJson = CassetteArchive.SerializeJson(recorded);
+            Assert.DoesNotContain("SEND_CAS_SECRET_88", casJson);
+            Assert.DoesNotContain("SEND_Q_99", casJson);
+        }
+        finally { try { Directory.Delete(dir, true); } catch { } }
     }
 }
