@@ -15,10 +15,10 @@ public static class UiCommand
     public const string Help = """
         Usage: certapi ui [options]
 
-        Starts the embedded local web workbench on 127.0.0.1 with strict Host/Origin/CSP
-        isolation and a one-time session bootstrap token, then opens it in your browser (or an
-        app-mode window with --webview). Shares your Windows certificate store and workspace
-        file with certapi and ApiTester.App. Runs until Ctrl+C.
+        Starts Certapi Studio, the embedded local web workbench on 127.0.0.1, with strict
+        Host/Origin/CSP isolation and a one-time session bootstrap token, then opens it in your
+        browser (or a chromeless app window with --webview / certapi-studio.cmd). Shares your
+        Windows certificate store and workspace with certapi and ApiTester.App. Runs until Ctrl+C.
 
           --port <n>            Loopback TCP port to listen on (default: 8820; 0 picks a free port)
           --workspace <file>    Workspace state.json file to read and save history to

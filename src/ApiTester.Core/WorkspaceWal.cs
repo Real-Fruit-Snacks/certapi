@@ -461,24 +461,36 @@ public sealed class WorkspaceWal
     /// <summary>Fast metadata search across the entire index (newest first), without deserializing
     /// any WAL response bodies.</summary>
     public List<WalIndexEntry> Search(string query, int maxResults = 100) =>
+        SearchIndex(query, offset: 0, limit: maxResults).Items;
+
+    /// <summary>Paginated metadata search across the binary history index (newest first) without
+    /// reading WAL response bodies or invoking LSASS DPAPI. Returns the requested page plus total
+    /// matched count so Studio can paginate cleanly.</summary>
+    public (List<WalIndexEntry> Items, int TotalMatched) SearchIndex(string? query, int offset = 0, int limit = 50) =>
         RunWithWalLock(() =>
         {
             var index = ReadIndexLocked();
             var matches = new List<WalIndexEntry>();
-            if (index.Count == 0 || maxResults <= 0) return matches;
-            bool all = string.IsNullOrWhiteSpace(query);
-            for (int i = index.Count - 1; i >= 0 && matches.Count < maxResults; i--)
+            if (index.Count == 0 || limit <= 0) return (matches, 0);
+            int skip = Math.Max(0, offset);
+            int take = Math.Clamp(limit, 1, 500);
+            string q = (query ?? "").Trim();
+            bool all = q.Length == 0;
+            int total = 0;
+            for (int i = index.Count - 1; i >= 0; i--)
             {
                 var e = index[i];
                 if (all ||
-                    e.Url.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                    e.Method.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                    (e.StatusCode?.ToString().Contains(query, StringComparison.Ordinal) ?? false))
+                    e.Url.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                    e.Method.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                    (e.StatusCode?.ToString(System.Globalization.CultureInfo.InvariantCulture).Contains(q, StringComparison.Ordinal) ?? false))
                 {
-                    matches.Add(e);
+                    if (total >= skip && matches.Count < take)
+                        matches.Add(e);
+                    total++;
                 }
             }
-            return matches;
+            return (matches, total);
         });
 
     /// <summary>Compact the WAL atomically, keeping only the most recent <paramref name="keepLatest"/> entries.</summary>

@@ -27,9 +27,9 @@ The short version:
 
 | | |
 |---|---|
-| **Platform** | Windows 10 / 11 (x64) |
+| **Platform** | Windows 10 / 11 (x64); headless portable `net10.0` CLI build for Linux/macOS (`-p:CertapiPortable=true`) |
 | **Runtime** | .NET 10 (bundled in the self-contained builds — nothing to install) |
-| **Three front ends** | `ApiTester.App.exe` (WPF desktop), `certapi ui` (embedded web workbench), and `certapi.exe` (CLI) — same engine |
+| **Three front ends** | `ApiTester.App.exe` (WPF desktop), `certapi ui` / `certapi-studio.cmd` (embedded Certapi Studio web workbench), and `certapi.exe` (46 CLI commands) — same engine |
 | **Signature feature** | Client-certificate (mTLS) auth from the Windows store or a file |
 | **License** | See `LICENSE` in the repository |
 

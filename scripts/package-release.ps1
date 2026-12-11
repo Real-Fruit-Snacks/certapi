@@ -1,11 +1,11 @@
 <#
 .SYNOPSIS
 Builds unified release artifacts for Windows Cert API Tester:
-  - Native AOT certapi CLI (win-x64, < 20 MiB) + 15 zero-bloat .cmd multi-call shims beside msquic.dll
+  - Native AOT certapi CLI (win-x64, < 25 MiB) + 20 multi-call .cmd shims + certapi-studio.cmd beside msquic.dll
   - Trimmed single-file ReadyToRun certapi CLI (win-x64, standalone certapi.exe + msquic.dll)
   - WPF Desktop App (standalone ApiTester.App.exe, win-x64)
   - Standalone common-api-endpoints.txt wordlist
-  - SHA256SUMS.txt (Unix LF, UTF-8 no-BOM) + Scoop manifest (certapi.json with checkver/autoupdate)
+  - CycloneDX 1.5 SBOM (certapi-<version>.cdx.json), WinGet 1.9 manifests, Scoop manifest, and SHA256SUMS.txt (Unix LF, UTF-8 no-BOM)
 #>
 param(
     [string]$Version = "",
@@ -19,7 +19,7 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 if ([string]::IsNullOrWhiteSpace($Version)) {
     $cliProj = [System.IO.File]::ReadAllText((Join-Path $repoRoot "src\ApiTester.Cli\ApiTester.Cli.csproj"))
     $verMatch = [regex]::Match($cliProj, "<Version>([^<]+)</Version>")
-    $Version = if ($verMatch.Success) { $verMatch.Groups[1].Value.Trim() } else { "2.1.3" }
+    $Version = if ($verMatch.Success) { $verMatch.Groups[1].Value.Trim() } else { "3.0.0" }
 }
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
@@ -34,13 +34,15 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Native AOT publish failed." }
 
     # Emit tiny zero-bloat .cmd shims beside certapi.exe & msquic.dll (ZIP-safe: Compress-Archive
-    # would otherwise dereference NTFS hardlinks and duplicate the binary 15x).
-    $aliases = @("daemon", "serve", "mitm", "pki", "tui", "guard", "twin", "audit", "map", "bench", "mock", "grpc", "trace", "ui", "batch")
+    # would otherwise dereference NTFS hardlinks and duplicate the binary 20x).
+    $aliases = @("daemon", "serve", "mitm", "pki", "tui", "guard", "twin", "audit", "map", "bench", "mock", "grpc", "trace", "ui", "batch", "inspect", "workspace", "cassette", "diff-env", "graphql")
+    $studioShimContent = "@echo off`r`n`"%~dp0certapi.exe`" ui --webview %*`r`n"
     foreach ($cmd in $aliases) {
         $shimPath = Join-Path $aotDir "certapi-$cmd.cmd"
         $shimContent = "@echo off`r`n`"%~dp0certapi.exe`" $cmd %*`r`n"
         [System.IO.File]::WriteAllText($shimPath, $shimContent, [System.Text.Encoding]::ASCII)
     }
+    [System.IO.File]::WriteAllText((Join-Path $aotDir "certapi-studio.cmd"), $studioShimContent, [System.Text.Encoding]::ASCII)
 
     if (-not $SkipR2R) {
         $r2rDir = Join-Path $absOut "certapi-r2r-win-x64"
@@ -71,6 +73,7 @@ try {
             $shimContent = "@echo off`r`n`"%~dp0certapi.exe`" $cmd %*`r`n"
             [System.IO.File]::WriteAllText((Join-Path $r2rDir "certapi-$cmd.cmd"), $shimContent, [System.Text.Encoding]::ASCII)
         }
+        [System.IO.File]::WriteAllText((Join-Path $r2rDir "certapi-studio.cmd"), $studioShimContent, [System.Text.Encoding]::ASCII)
     }
     $releaseAssets = @()
 
@@ -180,6 +183,12 @@ try {
         & $sbomScript -Version $Version -OutputPath $sbomPath
         if (-not (Test-Path -LiteralPath $sbomPath)) { throw "generate-sbom.ps1 did not write $sbomPath." }
         $releaseAssets += $sbomPath
+    }
+
+    $wingetScript = Join-Path $repoRoot "tools\generate-winget.ps1"
+    if (-not $SkipR2R -and (Test-Path -LiteralPath $wingetScript)) {
+        $wingetDir = Join-Path $absOut "winget\manifests\r\Real-Fruit-Snacks\certapi\$Version"
+        & $wingetScript -Version $Version -ZipPath $r2rZip -OutputDir $wingetDir
     }
 
     $sumsFile = Join-Path $absOut "SHA256SUMS.txt"
