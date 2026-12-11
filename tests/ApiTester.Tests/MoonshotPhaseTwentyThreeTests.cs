@@ -578,6 +578,7 @@ public sealed class MoonshotPhaseTwentyThreeTests
         Environment.SetEnvironmentVariable(envProbeName, envProbeVal);
         try
         {
+            string? capturedAuthOnLeft = null;
             string? capturedAuthOnRight = null;
             string? capturedQueryOnRight = null;
             string? capturedTenantOnRight = null;
@@ -586,6 +587,7 @@ public sealed class MoonshotPhaseTwentyThreeTests
             string? capturedExplicitEnvPath = null;
             await using var leftMock = new SimpleLoopbackHttp((m, p, h, b) =>
             {
+                if (h.TryGetValue("Authorization", out var a)) capturedAuthOnLeft = a;
                 if (h.TryGetValue("X-Tenant-Code", out var s)) capturedSameSecretOnLeft = s;
                 return (200, "application/json", "{\"id\":1,\"status\":\"active\",\"extra\":\"ok\"}");
             });
@@ -661,6 +663,7 @@ public sealed class MoonshotPhaseTwentyThreeTests
                 Assert.Equal(HttpStatusCode.OK, wsDiff.StatusCode);
                 using var doc = JsonDocument.Parse(await wsDiff.Content.ReadAsStringAsync());
                 Assert.True(doc.RootElement.GetProperty("breakingCount").GetInt32() > 0);
+                Assert.Equal("Bearer saved-bearer-secret", capturedAuthOnLeft);
                 Assert.Equal("super-secret-env-token", capturedSameSecretOnLeft);
                 Assert.Null(capturedAuthOnRight);
                 Assert.DoesNotContain("inline_secret", capturedQueryOnRight ?? "");
@@ -865,6 +868,37 @@ public sealed class MoonshotPhaseTwentyThreeTests
                 }
             };
 
+            var reqFail = new CollectionNode
+            {
+                Name = "Fail Step",
+                Request = new RequestModel
+                {
+                    Method = "GET",
+                    BaseUrl = mock.BaseUrl,
+                    Path = "/fail-404"
+                }
+            };
+            var reqSkipped = new CollectionNode
+            {
+                Name = "https://api.test/later?api_key=skipped_secret_88",
+                Request = new RequestModel
+                {
+                    Method = "GET",
+                    BaseUrl = mock.BaseUrl,
+                    Path = "/step2/42/dev"
+                }
+            };
+            var reqMutNamed = new CollectionNode
+            {
+                Name = "https://api.test/write?api_key=safemode_secret_99",
+                Request = new RequestModel
+                {
+                    Method = "POST",
+                    BaseUrl = mock.BaseUrl,
+                    Path = "/mutate"
+                }
+            };
+
             var devEnv = new ApiEnvironment { Name = "Dev" };
             devEnv.Variables.Add(new Variable { Key = "envTag", Value = "dev" });
             var stagingEnv = new ApiEnvironment { Name = "Staging" };
@@ -875,6 +909,9 @@ public sealed class MoonshotPhaseTwentyThreeTests
             state.Environments.Add(stagingEnv);
             state.Collections.Add(req1);
             state.Collections.Add(req2);
+            state.Collections.Add(reqFail);
+            state.Collections.Add(reqSkipped);
+            state.Collections.Add(reqMutNamed);
             state.Chains.Add(new RequestChain
             {
                 Name = "PinnedDev",
@@ -886,6 +923,16 @@ public sealed class MoonshotPhaseTwentyThreeTests
                 Name = "Unpinned",
                 EnvironmentName = null,
                 Steps = { new ChainStep { RequestId = req1.Id }, new ChainStep { RequestId = req2.Id } }
+            });
+            state.Chains.Add(new RequestChain
+            {
+                Name = "StopAndSkip",
+                Steps = { new ChainStep { RequestId = reqFail.Id, StopOnFailure = true }, new ChainStep { RequestId = reqSkipped.Id } }
+            });
+            state.Chains.Add(new RequestChain
+            {
+                Name = "MutatingNamed",
+                Steps = { new ChainStep { RequestId = reqMutNamed.Id } }
             });
             WorkspaceStore.SaveTo(state, wsPath);
 
@@ -905,10 +952,28 @@ public sealed class MoonshotPhaseTwentyThreeTests
             var (http, csrf, cookie) = await AuthenticateAsync(server);
             using (http)
             {
-                // 0. Request name with query secret must be redacted in /api/chains
+                // 0a. GET /api/workspace must redact CollectionNames containing query secrets
+                using var wsResp = await http.SendAsync(Authed(HttpMethod.Get, "/api/workspace", csrf, cookie));
+                Assert.Equal(HttpStatusCode.OK, wsResp.StatusCode);
+                string wsJson = await wsResp.Content.ReadAsStringAsync();
+                Assert.DoesNotContain("name_secret_77", wsJson);
+                Assert.DoesNotContain("skipped_secret_88", wsJson);
+                Assert.DoesNotContain("safemode_secret_99", wsJson);
+
+                // 0b. Request name with query secret must be redacted in /api/chains
                 using var listResp = await http.SendAsync(Authed(HttpMethod.Get, "/api/chains", csrf, cookie));
                 string listJson = await listResp.Content.ReadAsStringAsync();
                 Assert.DoesNotContain("name_secret_77", listJson);
+                Assert.DoesNotContain("skipped_secret_88", listJson);
+
+                // 0c. Skipped step labels in /api/chains/run must be redacted
+                using var skipResp = await http.SendAsync(Authed(HttpMethod.Post, "/api/chains/run", csrf, cookie,
+                    new { name = "StopAndSkip" }));
+                Assert.Equal(HttpStatusCode.OK, skipResp.StatusCode);
+                string skipJson = await skipResp.Content.ReadAsStringAsync();
+                Assert.DoesNotContain("skipped_secret_88", skipJson);
+                using (var sDoc = JsonDocument.Parse(skipJson))
+                    Assert.Single(sDoc.RootElement.GetProperty("skipped").EnumerateArray());
 
                 // 1. Environment override (Staging overriding PinnedDev) preserves step 1 capture AND Staging vars
                 using var overrideResp = await http.SendAsync(Authed(HttpMethod.Post, "/api/chains/run", csrf, cookie,
@@ -942,6 +1007,24 @@ public sealed class MoonshotPhaseTwentyThreeTests
                 Assert.NotEmpty(issuedHandles);
                 foreach (var handle in issuedHandles)
                     Assert.ThrowsAny<Exception>(() => _ = handle.Thumbprint);
+            }
+
+            // 5. Safe-mode 403 error on /api/chains/run must redact step labels containing secrets
+            await using var safeServer = new LocalUiServer(new LocalUiServerOptions
+            {
+                Port = 0,
+                WorkspacePath = wsPath,
+                SafeMode = true,
+                ListCertificates = _ => Array.Empty<CertificateInfo>()
+            });
+            var (sHttp, sCsrf, sCookie) = await AuthenticateAsync(safeServer);
+            using (sHttp)
+            {
+                using var blocked = await sHttp.SendAsync(Authed(HttpMethod.Post, "/api/chains/run", sCsrf, sCookie,
+                    new { name = "MutatingNamed" }));
+                Assert.Equal(HttpStatusCode.Forbidden, blocked.StatusCode);
+                string blockedJson = await blocked.Content.ReadAsStringAsync();
+                Assert.DoesNotContain("safemode_secret_99", blockedJson);
             }
         }
         finally { try { Directory.Delete(dir, true); } catch { } }
