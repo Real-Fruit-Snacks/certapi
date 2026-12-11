@@ -1,6 +1,6 @@
 # certapi
 
-> mTLS API client for the Windows certificate store (v3.0.0). Single engine powering WPF desktop (`ApiTester.App.exe`), embedded 10-panel Certapi Studio (`certapi ui`), and a 46-command CLI (`certapi.exe`) with zero admin rights and zero private-key export.
+> mTLS API client for the Windows certificate store (v3.1.0). Single engine powering WPF desktop (`ApiTester.App.exe`), embedded 10-panel Certapi Studio (`certapi ui`), and a 46-command CLI (`certapi.exe`) with zero admin rights and zero private-key export.
 
 ## Core Links
 - [Project Page](https://real-fruit-snacks.github.io/certapi/): Overview, recorded doctor seal, install commands, and architecture

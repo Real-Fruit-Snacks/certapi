@@ -6,6 +6,29 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [3.1.0] - 2026-12-11
+
+### Added
+- **Cyclorama Dawn Web Handbook & Air-Gapped Single-File Edition (`tools/build-wiki.py`)**:
+  - Added a zero-dependency Python stdlib handbook compiler emitting `docs/wiki/` (36 full chapters, instant `Ctrl+K` / `/` full-text search, responsive chapter sidebar, right-rail scrollspy TOC, `.rfs-code-card` syntax highlighting with Copy, and `LX 263` Dark default / `LX 512` Light toggle).
+  - Added an **Interactive Visual CLI Command Builder** (`docs/wiki/builder.html`, covering 12 workflows with task-scoped output formats, PowerShell single-quoting, and inline flag breakdowns) and an **Interactive mTLS Failure Triage Tree** (`docs/wiki/triage.html`, stepping from 400 No SSL Cert, TLS inspection proxies, Proxy 407, handshake resets, CORS failures, and expired certs to exact diagnostic commands).
+  - Added `--single-file` air-gapped HTML5 handbook packaging (`certapi-3.1.0-handbook.html`, strict SHA-256 hash-locked CSP, zero external requests, verified internal section anchors) alongside `certapi-3.1.0-wiki.zip` in `scripts/package-release.ps1` and `.github/workflows/release.yml`, plus CI drift checking (`tools/build-wiki.py --check`).
+  - Generated AI-native documentation indexes (`docs/llms.txt` and `docs/llms-full.txt`) and embedded all 37 `wiki/*.md` chapters into `ApiTester.Core` (`EmbeddedWiki.cs`) for offline querying.
+- **Complete v2/v3 Narrative Handbook Chapters & Executable Docs Verification**:
+  - Added chapters `29-Certapi-Studio.md` through `35-High-Throughput-Batch-Bench-and-SDKs.md` and refreshed `00-Table-of-Contents.md`, `02-Installation.md`, `20-MCP-Server.md`, `21-CLI-Reference.md`, `wiki/README.md`, `README.md`, and `docs/index.html`.
+  - Added `WikiExecutableDocsTests` validating every `certapi ...` command and option across `wiki/*.md`, `docs/USAGE.md`, `docs/index.html`, and `tools/wiki_assets/wiki.js` against the live CLI parser, plus executing canonical offline and loopback handbook examples on both Windows and Linux.
+- **MCP Server Expansion (`certapi mcp`)**:
+  - Added MCP prompt runbooks (`prompts/list`, `prompts/get` — 6 prompts), URI resource templates (`resources/templates/list` — 3 templates), and argument autocomplete (`completion/complete`) across both handshake-era (`2024-11-05..2025-11-25`) and stateless `2026-07-28` protocol revisions.
+  - Added 3 tools (`security_audit`, `wiki_search`, `session_summary` — 27 tools total) and 4 live/offline resources (`certapi://session/policy`, `certapi://session/stats`, `certapi://certs/health`, `certapi://wiki/index`, `certapi://wiki/{slug}`).
+  - Added runaway-agent circuit breakers (`--max-calls`, `--rate-limit`, `--budget-bytes`) and zero-socket `--dry-run` previews across HTTP, gRPC, WebSocket, SSE, CORS, doctor, revocation, drift, chain, and security audit tools.
+  - Added tamper-evident SHA-256 hash-chained JSONL audit logging (`--audit-log`, offline `--verify-audit`, hashed arguments, policy-block `allowed: false` and summarized DLP `redacted: true` tracking) and active-DLP-redacted cassette recording (`--record-cassette`).
+  - Added zero-admin loopback-only Streamable HTTP transport (`--http <port>`, `--http-token` / `CERTAPI_MCP_TOKEN`, `127.0.0.1` `TcpListener`, fixed-time Bearer auth, strict `Host`/`Origin` checks, `Mcp-Session-Id` validation and `DELETE /mcp` rotation, JSON + SSE responses, connection caps, and write timeouts) plus `notifications/progress` for `_meta.progressToken`.
+  - Expanded `--print-config` to 7 MCP hosts (`claude`, `vscode`, `cursor`, `windsurf`, `zed`, `antigravity`, and AOT-safe `codex` TOML, plus HTTP config output and hardened case-insensitive/bundled/`-E`/proxy-userinfo secret refusal), and added `--preset safe` and `--self-check`.
+
+### Changed
+- Bumped project versions to `3.1.0` across `ApiTester.Core`, `ApiTester.Grpc`, `ApiTester.Cli`, and `ApiTester.App`.
+- Updated `.github/workflows/ci.yml` and `.github/workflows/links.yml` to check handbook drift, single-file anchor integrity, and `docs/wiki/*.html` links.
+
 ## [3.0.0] - 2026-12-11
 
 ### Added
@@ -3867,7 +3890,8 @@ Initial release.
 - Save any response (including binary) to a file.
 - Self-contained single-file executable — no installer, no admin rights, no runtime dependency.
 
-[Unreleased]: https://github.com/Real-Fruit-Snacks/certapi/compare/v3.0.0...HEAD
+[Unreleased]: https://github.com/Real-Fruit-Snacks/certapi/compare/v3.1.0...HEAD
+[3.1.0]: https://github.com/Real-Fruit-Snacks/certapi/compare/v3.0.0...v3.1.0
 [3.0.0]: https://github.com/Real-Fruit-Snacks/certapi/compare/v2.1.3...v3.0.0
 [2.1.3]: https://github.com/Real-Fruit-Snacks/certapi/compare/v2.1.2...v2.1.3
 [2.1.2]: https://github.com/Real-Fruit-Snacks/certapi/compare/v2.1.1...v2.1.2
