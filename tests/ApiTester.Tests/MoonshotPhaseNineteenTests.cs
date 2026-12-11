@@ -2,6 +2,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Net;
 using System.Net.Http;
+using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
@@ -343,5 +344,234 @@ public class MoonshotPhaseNineteenTests
             Assert.Equal(WebSocketCloseStatus.NormalClosure, closeMsg.CloseStatus);
         }
         finally { try { Directory.Delete(dir, true); } catch { } }
+    }
+
+    [Fact]
+    public async Task Cassette_hardening_alg_none_jwt_sse_json_link_header_export_har_replay_prefix_and_batch_ndjson()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            // 1. alg=none unsigned JWT (trailing dot), SSE data: JSON, header lines in WS frame, and Link header
+            string unsignedJwt = "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiJ1c2VyOTk5In0.";
+            var req = new ApiRequest
+            {
+                Method = HttpMethod.Get,
+                Url = "https://api.corp.test/stream",
+                Headers = [new KeyValuePair<string, string>("Referer", "https://app.corp/cb?token=REF_TOK_999")]
+            };
+            var resp = new ApiResponse
+            {
+                StatusCode = 200,
+                ReasonPhrase = "OK",
+                ContentType = "text/event-stream",
+                Headers =
+                [
+                    new KeyValuePair<string, string>("Link", "<https://api.corp.test/next?api_key=LINK_KEY_888>; rel=\"next\""),
+                    new KeyValuePair<string, string>("Location", "/redirect?code=REL_CODE_777&sig=REL_SIG_666")
+                ],
+                Body = Encoding.UTF8.GetBytes($"id: 1\nevent: auth\ndata: {{\"access_token\":\"SSE_AT_555\",\"jwt\":\"{unsignedJwt}\"}}\n\n")
+            };
+
+            var entry = CassetteArchive.FromExchange(0, req, resp, includeSecrets: false);
+            var wsEntry = CassetteArchive.FromFrames(
+                1, "ws", "GET", "https://api.corp.test/ws", [], 101, [],
+                [new CassetteFrame { Direction = "recv", Opcode = "text", Payload = $"X-Api-Key: WS_KEY_444\nCookie: sid=WS_SID_333\n{unsignedJwt}" }],
+                includeSecrets: false);
+
+            string redPath = Path.Combine(dir, "hardened.certsnap");
+            CassetteArchive.Save(new CassetteDocument { Entries = [entry, wsEntry] }, redPath, compress: false);
+            string saved = File.ReadAllText(redPath);
+            foreach (string secret in new[] { unsignedJwt, "REF_TOK_999", "LINK_KEY_888", "REL_CODE_777", "REL_SIG_666", "SSE_AT_555", "WS_KEY_444", "WS_SID_333" })
+                Assert.DoesNotContain(secret, saved, StringComparison.Ordinal);
+
+            // 2. Unredacted cassette (SecretsIncluded=true) must still redact on export-har and default inspect
+            var rawEntry = CassetteArchive.FromExchange(0, req, resp, includeSecrets: true);
+            string rawPath = Path.Combine(dir, "raw.certsnap");
+            CassetteArchive.Save(new CassetteDocument { SecretsIncluded = true, Entries = [rawEntry] }, rawPath, compress: false);
+
+            string harOut = Path.Combine(dir, "clean.har");
+            Assert.Equal(ExitCodes.Ok, CliApp.Run(["cassette", "export-har", rawPath, "-o", harOut], new StringWriter(), new StringWriter(), services: CreateServices(dir)));
+            string harText = File.ReadAllText(harOut);
+            foreach (string secret in new[] { "REF_TOK_999", "LINK_KEY_888", "REL_CODE_777", "REL_SIG_666", "SSE_AT_555", unsignedJwt })
+                Assert.DoesNotContain(secret, harText, StringComparison.Ordinal);
+
+            var inspectOut = new StringWriter();
+            Assert.Equal(ExitCodes.Ok, CliApp.Run(["cassette", "inspect", rawPath, "--entry", "0", "--json"], inspectOut, new StringWriter(), services: CreateServices(dir)));
+            foreach (string secret in new[] { "REF_TOK_999", "LINK_KEY_888", "REL_CODE_777", "SSE_AT_555", unsignedJwt })
+                Assert.DoesNotContain(secret, inspectOut.ToString(), StringComparison.Ordinal);
+
+            // 3. replay --entry rejects ws/sse stream entries clearly with exit 3
+            var wsErr = new StringWriter();
+            Assert.Equal(ExitCodes.Data, CliApp.Run(["cassette", "replay", redPath, "--entry", "1"], new StringWriter(), wsErr, services: CreateServices(dir)));
+            Assert.Contains("twin --cassette", wsErr.ToString());
+
+            // 4. replay --base-url preserves path prefix and redacts credentials in RightSource --json
+            var prefixScenario = MockScenario.Parse("""
+                {
+                  "routes": [
+                    { "match": { "method": "GET", "path": "/v2/orders" }, "respond": { "status": 200, "headers": { "Content-Type": "application/json" }, "body": "{\"ok\":true}" } }
+                  ]
+                }
+                """);
+            await using var prefixSrv = MockServer.Start(0, MockTlsMode.Http, scenario: prefixScenario);
+            string ordCas = Path.Combine(dir, "ord.certsnap");
+            CassetteArchive.Save(new CassetteDocument
+            {
+                Entries =
+                [
+                    new CassetteEntry
+                    {
+                        Index = 0, Protocol = "http1", Method = "GET", Url = "http://old.test/orders", StatusCode = 200,
+                        ResponseContentType = "application/json",
+                        ResponseHeaders = [new CassetteHeader("Content-Type", "application/json")],
+                        ResponseBody = "{\"ok\":true}"
+                    }
+                ]
+            }, ordCas);
+            var replayOut = new StringWriter();
+            string baseWithCreds = $"http://svc:REPLAY_PASS_123@127.0.0.1:{prefixSrv.Port}/v2";
+            Assert.Equal(ExitCodes.Ok, CliApp.Run(
+                ["cassette", "replay", ordCas, "--base-url", baseWithCreds, "--diff", "--fail-on-diff", "--json"],
+                replayOut, new StringWriter(), services: CreateServices(dir)));
+            Assert.DoesNotContain("REPLAY_PASS_123", replayOut.ToString(), StringComparison.Ordinal);
+
+            // 5. batch --ndjson --cassette without --max-body does NOT leak bodyPreview on stdout
+            var secretBodyScenario = MockScenario.Parse("""
+                {
+                  "routes": [
+                    { "match": { "method": "GET", "path": "/secret" }, "respond": { "status": 200, "headers": { "Content-Type": "application/json" }, "body": "{\"access_token\":\"BATCH_BODY_SECRET_999\"}" } }
+                  ]
+                }
+                """);
+            await using var batchSrv = MockServer.Start(0, MockTlsMode.Http, scenario: secretBodyScenario);
+            string batchCas = Path.Combine(dir, "batch-clean.certsnap");
+            var batchOut = new StringWriter();
+            using (var input = new StringReader($"{batchSrv.BaseUrl.TrimEnd('/')}/secret\n"))
+            {
+                Assert.Equal(ExitCodes.Ok, CliApp.Run(["batch", "-", "--ndjson", "--cassette", batchCas], input, batchOut, new StringWriter(), services: CreateServices(dir)));
+            }
+            Assert.DoesNotContain("BATCH_BODY_SECRET_999", batchOut.ToString(), StringComparison.Ordinal);
+            Assert.DoesNotContain("bodyPreview", batchOut.ToString(), StringComparison.Ordinal);
+        }
+        finally { try { Directory.Delete(dir, true); } catch { } }
+    }
+
+    [Fact]
+    public async Task DigitalTwinServer_hardening_chunked_overflow_head_content_encoding_post_sse_timeout_and_crud_cursor()
+    {
+        using var engine = new DigitalTwinEngine();
+        engine.LoadOpenApiJson("""
+            {
+              "openapi": "3.0.3",
+              "paths": {
+                "/items": {
+                  "get": { "responses": { "200": { "description": "ok" } } },
+                  "head": { "responses": { "200": { "description": "ok" } } },
+                  "post": { "responses": { "201": { "description": "created" } } }
+                },
+                "/items/{id}": {
+                  "delete": { "responses": { "204": { "description": "deleted" } } }
+                }
+              }
+            }
+            """);
+        engine.LoadCassette(new CassetteDocument
+        {
+            Entries =
+            [
+                new CassetteEntry
+                {
+                    Index = 0, Protocol = "http1", Method = "GET", Url = "http://t.local/items",
+                    StatusCode = 200, ResponseContentType = "application/json",
+                    ResponseHeaders = [new CassetteHeader("Content-Encoding", "gzip"), new CassetteHeader("X-Order", "first")],
+                    ResponseBody = "[\"first\"]"
+                },
+                new CassetteEntry
+                {
+                    Index = 1, Protocol = "http1", Method = "GET", Url = "http://t.local/items",
+                    StatusCode = 200, ResponseContentType = "application/json",
+                    ResponseBody = "[\"second\"]"
+                },
+                new CassetteEntry
+                {
+                    Index = 2, Protocol = "sse", Method = "POST", Url = "http://t.local/chat/stream",
+                    StatusCode = 200, ResponseContentType = "text/event-stream",
+                    ResponseHeaders = [new CassetteHeader("Access-Control-Allow-Origin", "https://ui.corp")],
+                    Frames =
+                    [
+                        new CassetteFrame { Direction = "send", Payload = "ignored-client-frame", OffsetMs = 0 },
+                        new CassetteFrame { Direction = "recv", Event = "msg", Payload = "safe\revent: injected\rdata: pwned", OffsetMs = 0 }
+                    ]
+                }
+            ]
+        });
+
+        await using var twin = new DigitalTwinServer(engine, port: 0) { RequestReadTimeout = TimeSpan.FromMilliseconds(250) };
+        twin.Start();
+
+        // 1. Stateful CRUD does NOT advance sequential cassette cursor; Content-Encoding: gzip stripped!
+        using var handler = new HttpClientHandler { AutomaticDecompression = DecompressionMethods.All };
+        using var http = new HttpClient(handler);
+        Assert.Equal(HttpStatusCode.Created, (await http.PostAsync($"{twin.BaseUrl}/items", new StringContent("{\"id\":\"1\"}", Encoding.UTF8, "application/json"))).StatusCode);
+        string fromCrud = await http.GetStringAsync($"{twin.BaseUrl}/items");
+        Assert.Contains("\"id\":\"1\"", fromCrud);
+        Assert.Equal(HttpStatusCode.NoContent, (await http.DeleteAsync($"{twin.BaseUrl}/items/1")).StatusCode);
+        using (var rFallback = await http.GetAsync($"{twin.BaseUrl}/items"))
+        {
+            Assert.Equal(HttpStatusCode.OK, rFallback.StatusCode);
+            Assert.DoesNotContain("gzip", rFallback.Content.Headers.ContentEncoding);
+            Assert.Equal("[\"first\"]", await rFallback.Content.ReadAsStringAsync());
+        }
+
+        // 2. POST SSE works, preserves CORS header, skips send frames, and normalizes bare \r against event injection
+        using (var sseResp = await http.PostAsync($"{twin.BaseUrl}/chat/stream", new StringContent("{}")))
+        {
+            Assert.Equal(HttpStatusCode.OK, sseResp.StatusCode);
+            Assert.Equal("https://ui.corp", sseResp.Headers.GetValues("Access-Control-Allow-Origin").First());
+            string sseBody = await sseResp.Content.ReadAsStringAsync();
+            Assert.DoesNotContain("ignored-client-frame", sseBody);
+            Assert.Contains("data: safe\ndata: event: injected\ndata: data: pwned\n\n", sseBody);
+        }
+
+        // 3. HEAD suppresses wire body bytes
+        static async Task<string> SendRawAsync(int port, string rawHttp)
+        {
+            using var tcp = new TcpClient();
+            await tcp.ConnectAsync(IPAddress.Loopback, port);
+            using var s = tcp.GetStream();
+            byte[] reqBytes = Encoding.ASCII.GetBytes(rawHttp);
+            await s.WriteAsync(reqBytes);
+            await s.FlushAsync();
+            tcp.Client.Shutdown(SocketShutdown.Send);
+            using var ms = new MemoryStream();
+            await s.CopyToAsync(ms);
+            return Encoding.UTF8.GetString(ms.ToArray());
+        }
+
+        string headRaw = await SendRawAsync(twin.Port, "HEAD /items HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+        Assert.StartsWith("HTTP/1.1 200 OK\r\n", headRaw);
+        int hdrEnd = headRaw.IndexOf("\r\n\r\n", StringComparison.Ordinal);
+        Assert.True(hdrEnd > 0);
+        Assert.Equal(0, headRaw[(hdrEnd + 4)..].Length);
+
+        // 4. Chunked signed-long overflow -> 413 (NOT 500!), bad terminator -> 400, truncated EOF trailer -> 400
+        string overflowResp = await SendRawAsync(twin.Port, "POST /items HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\n7fffffffffffffff\r\n");
+        Assert.StartsWith("HTTP/1.1 413 ", overflowResp);
+
+        string badTermResp = await SendRawAsync(twin.Port, "POST /items HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n1\r\naGARBAGE\r\n0\r\n\r\n");
+        Assert.StartsWith("HTTP/1.1 400 ", badTermResp);
+
+        string truncTrailerResp = await SendRawAsync(twin.Port, "POST /items HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\n0\r\n");
+        Assert.StartsWith("HTTP/1.1 400 ", truncTrailerResp);
+
+        // 5. Idle Slowloris socket closes promptly via RequestReadTimeout
+        using var idle = new TcpClient();
+        await idle.ConnectAsync(IPAddress.Loopback, twin.Port);
+        using var idleStream = idle.GetStream();
+        await idleStream.WriteAsync(Encoding.ASCII.GetBytes("GET /items HTTP/1.1\r\n"));
+        byte[] probe = new byte[16];
+        int n = await idleStream.ReadAsync(probe).AsTask().WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Equal(0, n);
     }
 }

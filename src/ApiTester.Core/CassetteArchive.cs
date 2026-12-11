@@ -108,27 +108,28 @@ public sealed class CassetteDiffReport
 /// GZip-compressed, auto-detected by <c>0x1F 0x8B</c> magic bytes) with a hard 64 MiB streaming
 /// decompression cap, full default secret redaction across URLs, headers, bodies, and SSE/WebSocket
 /// frames, golden-master diffing, and HAR 1.2 export.</summary>
-public static class CassetteArchive
+public static partial class CassetteArchive
 {
     public const int CurrentSchemaVersion = 1;
     public const long MaxCassetteBytes = 64L * 1024 * 1024;
 
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
-    private static readonly Regex JwtRegex = new(
-        @"\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]*\b",
-        RegexOptions.Compiled | RegexOptions.NonBacktracking);
-    private static readonly Regex AuthSchemeRegex = new(
-        @"\b(Bearer|Basic|Digest|Negotiate|NTLM|Token)\s+([A-Za-z0-9._~+/=-]{8,})",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.NonBacktracking);
-    private static readonly Regex UrlTokenRegex = new(
-        @"\b(?:https?|wss?)://[^\s""'<>]+",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.NonBacktracking);
+
+    [GeneratedRegex(@"(?<![A-Za-z0-9_\-])eyJ[A-Za-z0-9_\-]{4,}\.eyJ[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]*(?=$|[\s""'<>,;)\]}])", RegexOptions.CultureInvariant)]
+    private static partial Regex JwtRegex();
+
+    [GeneratedRegex(@"(?i)\b(Bearer|Basic|Digest|Negotiate|NTLM|Token|ApiKey|AWS4-HMAC-SHA256)\s+([A-Za-z0-9._~+/=:-]{6,})", RegexOptions.CultureInvariant)]
+    private static partial Regex AuthSchemeRegex();
+
+    [GeneratedRegex(@"(?:https?|wss?)://[^\s""'<>]+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex UrlTokenRegex();
 
     private static readonly HashSet<string> VolatileHeaders = new(StringComparer.OrdinalIgnoreCase)
     {
         "Date", "Age", "ETag", "Last-Modified", "Expires", "X-Request-Id", "X-Correlation-Id",
-        "X-Trace-Id", "Traceparent", "Server-Timing", "CF-RAY", "X-Amzn-RequestId", "Content-Length"
+        "X-Trace-Id", "Traceparent", "Server-Timing", "CF-RAY", "X-Amzn-RequestId", "Content-Length",
+        "Connection", "Keep-Alive", "Transfer-Encoding"
     };
 
     /// <summary>Write <paramref name="document"/> atomically to <paramref name="path"/> (GZip-compressed
@@ -479,8 +480,10 @@ public static class CassetteArchive
             var (_, rawQuery) = QueryString.Split(recordedUrl);
             var queryString = QueryString.Parse(rawQuery).Select(q => new HarNameValue(q.Key, q.Value)).ToList();
 
-            var reqHeaders = HarWriter.Redact(e.RequestHeaders.Select(h => new HarNameValue(h.Name, h.Value)), includeSecrets);
-            var respHeaders = HarWriter.Redact(e.ResponseHeaders.Select(h => new HarNameValue(h.Name, h.Value)), includeSecrets);
+            var reqHeaders = RedactHeaders(e.RequestHeaders.Select(h => new KeyValuePair<string, string>(h.Name, h.Value)), includeSecrets)
+                .Select(h => new HarNameValue(h.Name, h.Value)).ToList();
+            var respHeaders = RedactHeaders(e.ResponseHeaders.Select(h => new KeyValuePair<string, string>(h.Name, h.Value)), includeSecrets)
+                .Select(h => new HarNameValue(h.Name, h.Value)).ToList();
 
             HarPostData? postData = null;
             if (!string.IsNullOrEmpty(e.RequestBody))
@@ -516,7 +519,7 @@ public static class CassetteArchive
             if (e.StatusCode is >= 300 and < 400)
             {
                 var loc = e.ResponseHeaders.FirstOrDefault(h => h.Name.Equals("Location", StringComparison.OrdinalIgnoreCase));
-                if (loc is not null) redirectUrl = HarWriter.RecordedUrl(loc.Value, includeSecrets);
+                if (loc is not null) redirectUrl = includeSecrets ? loc.Value : RedactUrlOrRelative(loc.Value);
             }
 
             HarCertapi? certapi = e.Tls is { } t
@@ -673,9 +676,10 @@ public static class CassetteArchive
                 diffs.Add($"Response header added: {k}");
         }
 
-        // Compare response bodies (JSON semantic diff when both are JSON, else canonical text/byte diff)
-        string lb = left.ResponseBody ?? "";
-        string rb = right.ResponseBody ?? "";
+        // Compare response bodies (JSON semantic diff when both are JSON, else canonical text/byte diff),
+        // redacting text payloads first so `diff` never leaks secrets from SecretsIncluded cassettes.
+        string lb = left.ResponseBody is null ? "" : (left.ResponseBodyEncoding is null ? RedactTextPayload(left.ResponseBody, left.ResponseContentType) : left.ResponseBody);
+        string rb = right.ResponseBody is null ? "" : (right.ResponseBodyEncoding is null ? RedactTextPayload(right.ResponseBody, right.ResponseContentType) : right.ResponseBody);
         if (!string.Equals(lb, rb, StringComparison.Ordinal) ||
             !string.Equals(left.ResponseBodyEncoding, right.ResponseBodyEncoding, StringComparison.OrdinalIgnoreCase))
         {
@@ -784,8 +788,67 @@ public static class CassetteArchive
         }
     }
 
-    public static string FormatInspectText(CassetteDocument doc, int? entryIndex = null)
+    public static CassetteDocument RedactDocument(CassetteDocument doc)
     {
+        ArgumentNullException.ThrowIfNull(doc);
+        var clean = new CassetteDocument
+        {
+            SchemaVersion = doc.SchemaVersion,
+            Format = doc.Format,
+            ToolVersion = doc.ToolVersion,
+            CreatedUtc = doc.CreatedUtc,
+            SecretsIncluded = false
+        };
+        foreach (var e in doc.Entries)
+        {
+            var ce = new CassetteEntry
+            {
+                Index = e.Index,
+                TimestampUtc = e.TimestampUtc,
+                Protocol = e.Protocol,
+                Method = e.Method,
+                Url = RedactUrlOrRelative(e.Url),
+                RequestHeaders = RedactHeaders(e.RequestHeaders.Select(h => new KeyValuePair<string, string>(h.Name, h.Value)), false),
+                RequestContentType = e.RequestContentType,
+                RequestBody = e.RequestBody is null || string.Equals(e.RequestBodyEncoding, "base64", StringComparison.OrdinalIgnoreCase)
+                    ? e.RequestBody
+                    : RedactTextPayload(e.RequestBody, e.RequestContentType),
+                RequestBodyEncoding = e.RequestBodyEncoding,
+                StatusCode = e.StatusCode,
+                StatusText = e.StatusText,
+                ResponseHeaders = RedactHeaders(e.ResponseHeaders.Select(h => new KeyValuePair<string, string>(h.Name, h.Value)), false),
+                ResponseContentType = e.ResponseContentType,
+                ResponseBody = e.ResponseBody is null || string.Equals(e.ResponseBodyEncoding, "base64", StringComparison.OrdinalIgnoreCase)
+                    ? e.ResponseBody
+                    : RedactTextPayload(e.ResponseBody, e.ResponseContentType),
+                ResponseBodyEncoding = e.ResponseBodyEncoding,
+                ElapsedMs = e.ElapsedMs,
+                Tls = e.Tls
+            };
+            if (e.Frames is { Count: > 0 })
+            {
+                ce.Frames = e.Frames.Select(f => new CassetteFrame
+                {
+                    OffsetMs = f.OffsetMs,
+                    Direction = f.Direction,
+                    Opcode = f.Opcode,
+                    Event = f.Event,
+                    Id = f.Id,
+                    Encoding = f.Encoding,
+                    Payload = string.Equals(f.Encoding, "base64", StringComparison.OrdinalIgnoreCase)
+                        ? f.Payload
+                        : RedactTextPayload(f.Payload, null)
+                }).ToList();
+            }
+            clean.Entries.Add(ce);
+        }
+        return clean;
+    }
+
+    public static string FormatInspectText(CassetteDocument doc, int? entryIndex = null, bool includeSecrets = false)
+    {
+        if (!includeSecrets && doc.SecretsIncluded)
+            doc = RedactDocument(doc);
         var sb = new StringBuilder();
         if (entryIndex is { } idx)
         {
@@ -901,25 +964,84 @@ public static class CassetteArchive
                 list.Add(new CassetteHeader(h.Key, h.Value));
                 continue;
             }
-            if (HarWriter.IsSecretHeader(h.Key))
-                list.Add(new CassetteHeader(h.Key, "[redacted]"));
-            else if (h.Key.Equals("Location", StringComparison.OrdinalIgnoreCase) ||
-                     h.Key.Equals("Referer", StringComparison.OrdinalIgnoreCase))
-                list.Add(new CassetteHeader(h.Key, HarWriter.RecordedUrl(h.Value, includeSecrets: false)));
-            else
-                list.Add(new CassetteHeader(h.Key, h.Value));
+            list.Add(new CassetteHeader(h.Key, RedactHeaderValue(h.Key, h.Value)));
         }
         return list;
+    }
+
+    public static string RedactHeaderValue(string name, string value)
+    {
+        if (HarWriter.IsSecretHeader(name))
+            return "[redacted]";
+        if (name.Equals("Location", StringComparison.OrdinalIgnoreCase) ||
+            name.Equals("Referer", StringComparison.OrdinalIgnoreCase))
+            return RedactUrlOrRelative(value);
+        if (string.IsNullOrEmpty(value)) return value;
+        string s = UrlTokenRegex().Replace(value, m => HarWriter.RecordedUrl(m.Value, includeSecrets: false));
+        s = JwtRegex().Replace(s, "[redacted-jwt]");
+        s = AuthSchemeRegex().Replace(s, "$1 [redacted]");
+        return HtmlReportBuilder.RedactFreeText(s);
+    }
+
+    public static string RedactUrlOrRelative(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return raw;
+        if (raw.Contains("://", StringComparison.Ordinal))
+            return HarWriter.RecordedUrl(raw, includeSecrets: false);
+        if (raw.StartsWith('/') && raw.Contains('?', StringComparison.Ordinal))
+        {
+            const string sentinelOrigin = "https://redaction-placeholder.invalid";
+            string redacted = HarWriter.RecordedUrl(sentinelOrigin + raw, includeSecrets: false);
+            return redacted.StartsWith(sentinelOrigin, StringComparison.OrdinalIgnoreCase)
+                ? redacted[sentinelOrigin.Length..]
+                : HtmlReportBuilder.RedactFreeText(raw);
+        }
+        return HtmlReportBuilder.RedactFreeText(raw);
     }
 
     public static string RedactTextPayload(string text, string? contentType)
     {
         if (string.IsNullOrEmpty(text)) return text;
-        string s = MarkdownSecrets.RedactBody(text, contentType, includeSecrets: false);
-        s = JwtRegex.Replace(s, "[redacted-jwt]");
-        s = AuthSchemeRegex.Replace(s, "$1 [redacted]");
-        s = UrlTokenRegex.Replace(s, m => HarWriter.RecordedUrl(m.Value, includeSecrets: false));
+        string s = text;
+        bool isSse = (contentType is not null && contentType.Contains("text/event-stream", StringComparison.OrdinalIgnoreCase))
+            || s.Contains("\ndata:", StringComparison.OrdinalIgnoreCase)
+            || s.StartsWith("data:", StringComparison.OrdinalIgnoreCase);
+        if (isSse)
+        {
+            s = RedactSseLines(s);
+        }
+        s = MarkdownSecrets.RedactBody(s, contentType, includeSecrets: false);
+        s = JwtRegex().Replace(s, "[redacted-jwt]");
+        s = AuthSchemeRegex().Replace(s, "$1 [redacted]");
+        s = UrlTokenRegex().Replace(s, m => HarWriter.RecordedUrl(m.Value, includeSecrets: false));
+        s = HtmlReportBuilder.RedactFreeText(s);
         return s;
+    }
+
+    private static string RedactSseLines(string text)
+    {
+        string normalized = text.Replace("\r\n", "\n").Replace('\r', '\n');
+        var lines = normalized.Split('\n');
+        bool changed = false;
+        for (int i = 0; i < lines.Length; i++)
+        {
+            string line = lines[i];
+            if (line.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+            {
+                string payload = line[5..].TrimStart();
+                if (payload.Length > 0 && (payload[0] == '{' || payload[0] == '['))
+                {
+                    string red = MarkdownSecrets.RedactBody(payload, "application/json", includeSecrets: false);
+                    if (!string.Equals(red, payload, StringComparison.Ordinal))
+                    {
+                        int prefixLen = line.Length - payload.Length;
+                        lines[i] = line[..prefixLen] + red;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        return changed ? string.Join("\n", lines) : text;
     }
 
     private static void EncodeBody(byte[] raw, string? contentType, bool includeSecrets, out string? body, out string? encoding)
@@ -960,7 +1082,8 @@ public static class CassetteArchive
         foreach (var h in headers)
         {
             if (VolatileHeaders.Contains(h.Name) || HarWriter.IsSecretHeader(h.Name)) continue;
-            map[h.Name] = map.TryGetValue(h.Name, out var prev) ? prev + ", " + h.Value : h.Value;
+            string cleanVal = RedactHeaderValue(h.Name, h.Value);
+            map[h.Name] = map.TryGetValue(h.Name, out var prev) ? prev + ", " + cleanVal : cleanVal;
         }
         return map;
     }
