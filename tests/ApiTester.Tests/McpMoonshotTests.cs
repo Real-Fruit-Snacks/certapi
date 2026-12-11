@@ -436,29 +436,30 @@ public sealed class McpMoonshotTests
     [Fact]
     public void PrintConfig_supports_codex_windsurf_zed_antigravity_http_and_preset_self_check()
     {
-        string codex = McpHostConfig.Render("codex", ["--allow", "api.corp", "--preset", "safe"], @"C:\tools\certapi.exe", @"C:\work");
+        string workDir = Path.GetTempPath();
+        string codex = McpHostConfig.Render("codex", ["--allow", "api.corp", "--preset", "safe"], @"C:\tools\certapi.exe", workDir);
         Assert.Contains("[mcp_servers.certapi]", codex);
         Assert.Contains("command = \"C:\\\\tools\\\\certapi.exe\"", codex);
         Assert.Contains("\"--preset\"", codex);
 
-        string codexHttp = McpHostConfig.Render("codex", ["--http", "8833", "--allow", "api.corp"], @"C:\tools\certapi.exe", @"C:\work");
+        string codexHttp = McpHostConfig.Render("codex", ["--http", "8833", "--allow", "api.corp"], @"C:\tools\certapi.exe", workDir);
         Assert.Contains("url = \"http://127.0.0.1:8833/mcp\"", codexHttp);
         Assert.Contains("bearer_token_env_var = \"CERTAPI_MCP_TOKEN\"", codexHttp);
 
-        string zed = McpHostConfig.Render("zed", ["--allow", "api.corp", "--audit-log", "logs/mcp.jsonl"], @"C:\tools\certapi.exe", @"C:\work");
+        string zed = McpHostConfig.Render("zed", ["--allow", "api.corp", "--audit-log", "logs/mcp.jsonl"], @"C:\tools\certapi.exe", workDir);
         Assert.Contains("\"context_servers\"", zed);
         Assert.Contains("mcp.jsonl", zed);
 
-        string windsurf = McpHostConfig.Render("windsurf", ["--http", "8833", "--allow", "api.corp"], @"C:\tools\certapi.exe", @"C:\work");
+        string windsurf = McpHostConfig.Render("windsurf", ["--http", "8833", "--allow", "api.corp"], @"C:\tools\certapi.exe", workDir);
         Assert.Contains("http://127.0.0.1:8833/mcp", windsurf);
         Assert.Contains("${CERTAPI_MCP_TOKEN}", windsurf);
 
-        string antigravity = McpHostConfig.Render("antigravity", ["--allow", "api.corp"], @"C:\tools\certapi.exe", @"C:\work");
+        string antigravity = McpHostConfig.Render("antigravity", ["--allow", "api.corp"], @"C:\tools\certapi.exe", workDir);
         Assert.Contains("\"mcpServers\"", antigravity);
 
         // --http-token is refused in --print-config
         Assert.Throws<CliUsageException>(() =>
-            McpHostConfig.Render("claude", ["--http", "8833", "--http-token", "secret"], @"C:\tools\certapi.exe", @"C:\work"));
+            McpHostConfig.Render("claude", ["--http", "8833", "--http-token", "secret"], @"C:\tools\certapi.exe", workDir));
 
         // CLI --preset safe --self-check
         var stdout = new StringWriter();
