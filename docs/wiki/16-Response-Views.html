@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>16. Response Views — certapi Handbook</title>
+<meta name="description" content="Every way the app shows you a response, plus copying, saving, and themes.">
+<link rel="canonical" href="https://real-fruit-snacks.github.io/certapi/wiki/16-Response-Views.html">
+<link rel="icon" href="../favicon.ico" sizes="32x32">
+<link rel="icon" href="../icon.svg" type="image/svg+xml">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#050507">
+<link rel="stylesheet" href="../rfs.css">
+<link rel="stylesheet" href="../rfs-components.css">
+<link rel="stylesheet" href="wiki.css">
+</head>
+<body class="rfs-shell">
+<a class="rfs-skip" href="#wiki-main">Skip to content</a>
+
+<header class="rfs-shell-header wiki-top">
+  <div class="wiki-top-inner">
+    <button class="wiki-menu-btn" type="button" id="wiki-menu-btn" aria-controls="wiki-sidebar" aria-expanded="false" aria-label="Toggle chapter list">[=]</button>
+    <a class="wiki-brand" href="../" aria-label="certapi home">
+      <img class="wiki-brand-tile" src="../icon.svg" alt="" width="28" height="28">
+      <span class="wiki-brand-text">CERTAPI</span>
+      <span class="wiki-brand-sub">HANDBOOK</span>
+    </a>
+    <nav class="wiki-nav" aria-label="Handbook navigation">
+      <a href="index.html">Handbook</a>
+      <a class="hide-sm" href="builder.html">Builder</a>
+      <a class="hide-sm" href="triage.html">Triage</a>
+      <a class="hide-md" href="../llms.txt">llms.txt</a>
+      <a class="hide-md" href="https://github.com/Real-Fruit-Snacks/certapi">GitHub</a>
+    </nav>
+    <button class="wiki-search-btn" type="button" id="search-open-btn" aria-label="Search handbook">
+      <span class="search-lbl">Search</span>
+      <span class="wiki-search-kbd">Ctrl+K</span>
+    </button>
+    <button class="theme-btn" type="button" id="theme-toggle" data-theme-toggle aria-label="Switch to Alabaster Day light mode">
+      <span class="theme-dot" aria-hidden="true"></span>
+      <span class="t-dark">LX 263 DARK</span>
+      <span class="t-light">LX 512 LIGHT</span>
+    </button>
+  </div>
+</header>
+
+<div class="rfs-scroll-region wiki-shell-scroll" id="wiki-scroll">
+  <div class="wiki-layout">
+    <nav class="wiki-sidebar" id="wiki-sidebar" aria-label="Handbook chapters">
+      <div class="wiki-side-group"><div class="wiki-side-label">Handbook &amp; tools</div><ul class="wiki-side-list"><li><a href="index.html"><span class="num">00</span><span>Overview</span></a></li><li><a href="builder.html"><span class="num">CLI</span><span>Command Builder</span></a></li><li><a href="triage.html"><span class="num">TLS</span><span>mTLS Triage Tree</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Getting started</div><ul class="wiki-side-list"><li><a href="00-Table-of-Contents.html"><span class="num">00</span><span>Table of Contents</span></a></li><li><a href="01-Introduction.html"><span class="num">01</span><span>Introduction</span></a></li><li><a href="02-Installation.html"><span class="num">02</span><span>Installation</span></a></li><li><a href="03-Quick-Start.html"><span class="num">03</span><span>Quick Start</span></a></li><li><a href="04-Concepts.html"><span class="num">04</span><span>Core Concepts</span></a></li><li><a href="05-The-Interface.html"><span class="num">05</span><span>The Interface</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Sending requests</div><ul class="wiki-side-list"><li><a href="06-Certificates-and-mTLS.html"><span class="num">06</span><span>Certificates &amp; mTLS</span></a></li><li><a href="07-Building-Requests.html"><span class="num">07</span><span>Building Requests</span></a></li><li><a href="08-Authentication.html"><span class="num">08</span><span>Authentication</span></a></li><li><a href="09-Environments-and-Variables.html"><span class="num">09</span><span>Environments &amp; Variables</span></a></li><li><a href="10-Collections-and-History.html"><span class="num">10</span><span>Collections &amp; History</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Beyond a single call</div><ul class="wiki-side-list"><li><a href="11-Testing-and-Assertions.html"><span class="num">11</span><span>Testing &amp; Assertions</span></a></li><li><a href="12-Capturing-Values.html"><span class="num">12</span><span>Capturing Values</span></a></li><li><a href="13-Data-Driven-Runs.html"><span class="num">13</span><span>Data-Driven Runs</span></a></li><li><a href="14-Endpoint-Discovery.html"><span class="num">14</span><span>Endpoint Discovery (Fuzzing)</span></a></li><li><a href="15-Live-Streaming.html"><span class="num">15</span><span>Live Streaming (WebSocket, SSE, SignalR &amp; MQTT)</span></a></li><li><a href="16-Response-Views.html" aria-current="page"><span class="num">16</span><span>Response Views</span></a></li><li><a href="26-Session-Capture.html"><span class="num">26</span><span>Session Capture</span></a></li><li><a href="27-Configuration.html"><span class="num">27</span><span>Configuration files &amp; profiles</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Tooling &amp; automation</div><ul class="wiki-side-list"><li><a href="17-Import-and-Export.html"><span class="num">17</span><span>Import &amp; Export</span></a></li><li><a href="18-Mock-Server.html"><span class="num">18</span><span>Mock Server</span></a></li><li><a href="19-Local-Gateway.html"><span class="num">19</span><span>Local Gateway (serve)</span></a></li><li><a href="20-MCP-Server.html"><span class="num">20</span><span>MCP Server (for AI agents)</span></a></li><li><a href="21-CLI-Reference.html"><span class="num">21</span><span>CLI Reference (certapi)</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Enterprise &amp; v3 power tools</div><ul class="wiki-side-list"><li><a href="29-Certapi-Studio.html"><span class="num">29</span><span>Certapi Studio</span></a></li><li><a href="30-Security-Audit-and-HTML-Reports.html"><span class="num">30</span><span>Security Audit &amp; HTML Reports</span></a></li><li><a href="31-Offline-Auth-Inspector-and-Cert-Health.html"><span class="num">31</span><span>Offline Auth Inspector &amp; Cert Health</span></a></li><li><a href="32-Git-Workspaces-and-Cassettes.html"><span class="num">32</span><span>Git Workspaces &amp; Cassettes</span></a></li><li><a href="33-Contract-Drift-and-GraphQL.html"><span class="num">33</span><span>Contract Drift &amp; GraphQL</span></a></li><li><a href="34-Local-PKI-and-Hardware-Keys.html"><span class="num">34</span><span>Local PKI &amp; Hardware Keys</span></a></li><li><a href="35-High-Throughput-Batch-Bench-and-SDKs.html"><span class="num">35</span><span>High-Throughput Batch, Bench &amp; SDKs</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Reference</div><ul class="wiki-side-list"><li><a href="28-Settings-and-Toggles.html"><span class="num">28</span><span>Settings &amp; Toggles Reference</span></a></li><li><a href="22-Keyboard-Shortcuts.html"><span class="num">22</span><span>Keyboard Shortcuts</span></a></li><li><a href="23-Troubleshooting.html"><span class="num">23</span><span>Troubleshooting</span></a></li><li><a href="24-FAQ.html"><span class="num">24</span><span>FAQ</span></a></li><li><a href="25-Building-from-Source.html"><span class="num">25</span><span>Building from Source</span></a></li></ul></div>
+    </nav>
+    <main class="wiki-main" id="wiki-main">
+      <article class="wiki-article"><div class="wiki-kicker"><span class="rfs-badge b-steel"><span class="k">[chapter 16]</span> 16-Response-Views.md</span><a class="rfs-badge b-beacon wiki-badge-link" href="https://github.com/Real-Fruit-Snacks/certapi/blob/main/wiki/16-Response-Views.md"><span class="k">[md]</span> View Markdown</a></div><h1 id="16-response-views">16. Response Views</h1>
+<div class="wiki-horizon-rule" aria-hidden="true"></div>
+<p>Every way the app shows you a response, plus copying, saving, and themes.</p>
+<h2 id="the-response-tabs">The response tabs</h2>
+<div class="wiki-table-wrap"><table><thead><tr><th>Tab</th><th>Shows</th></tr></thead><tbody><tr><td><strong>Pretty</strong></td><td>JSON (JavaScript Object Notation) and XML (Extensible Markup Language) formatted with syntax highlighting; HTML (Hypertext Markup Language)/text shown as-is; binary hex-dumped. The body type is sniffed even when the <code>Content-Type</code> is missing or lying.</td></tr><tr><td><strong>Raw</strong></td><td>The exact response bytes decoded as text, with a <strong>find</strong> box (Enter for next match, wraps around).</td></tr><tr><td><strong>Headers</strong></td><td>Every response header.</td></tr><tr><td><strong>Diagnostics</strong></td><td>Connection details — TLS (Transport Layer Security) version and cipher, whether your client certificate was presented, and the server&#x27;s certificate and chain. See <a href="06-Certificates-and-mTLS.html">Certificates &amp; mTLS</a>. For a request sent with an <code>Origin</code> header, a <strong>CORS</strong> section says whether a page on that origin could read the response, with and without credentials, and which headers it could see.</td></tr><tr><td><strong>Diff</strong></td><td>What changed since the last known-good response — or since a recorded session (below).</td></tr><tr><td><strong>Rendered</strong></td><td>The request&#x27;s URL (Uniform Resource Locator) opened as a <strong>web page</strong> (below).</td></tr><tr><td><strong>Network</strong></td><td>A browser-style trace of every HTTP (Hypertext Transfer Protocol) call (below).</td></tr></tbody></table></div>
+<p><strong>A large body is shown in part.</strong> Raw shows the first 1 MB and Pretty the first 128 KB, ending with a line that says how much is left out. A JSON body over 4 MB is formatted only as far as Pretty shows it — the rest is not read for that, so not checked either; any other body over 4 MB is shown as received, without formatting. So is an XML body nested so deeply that indenting it would make it many times its size. A binary body&#x27;s hex dump covers its first 64 KB. JSON and XML are coloured up to 64,000 characters and shown in one colour beyond that. <strong>Copy body</strong> and <strong>Save…</strong> always take the whole body. The app lays out every character it shows on the window&#x27;s own thread, so showing all of a large body left the window not responding until it finished.</p>
+<h2 id="checking-cors">Checking CORS</h2>
+<p><strong>CORS…</strong>, beside <strong>Discover…</strong> above the request, checks the current request the way a browser on another origin would, with the request&#x27;s own method, headers, body and certificate:</p>
+<ul><li><strong>Page origin</strong> and <strong>Method</strong> — where the page making the call lives (<code>https://app.example.com</code>) and the method(s) (<code>GET</code> or <code>GET,PUT</code>). Several comma-separated origins or methods are checked as a matrix.</li><li><strong>Headers</strong> — editable <code>Name: Value</code> request headers (pre-filled from the active request) so you can test adding custom headers without leaving the window.</li><li><strong>Check</strong> sends the preflight a browser would send (when one is needed), then the request with the <code>Origin</code> header, follows each redirect as a browser does, and lists every rule that passed or failed, the verdict, and the headers a script could read. Methods other than GET and HEAD are only preflighted unless <strong>Send unsafe methods</strong> is ticked; <strong>Preflight only</strong> skips the actual request.</li><li><strong>Audit</strong> tries the origins attackers use — any origin, <code>null</code>, look-alike domains, port/parser tricks, plain http, dev localhost origins — and grades each one the server lets in.</li><li><strong>From HAR…</strong> loads a browser HAR capture and checks every cross-origin request recorded in it.</li><li><strong>With credentials</strong>, <strong>Private network</strong>, <strong>Preflight only</strong> and <strong>Preflight without cert</strong> match <code>--credentials</code>, <code>--private-network</code>, <code>--preflight-only</code> and <code>--preflight-without-cert</code> on <a href="21-CLI-Reference.html#cors"><code>certapi cors</code></a>. The first is ticked to begin with, because a browser presents a client certificate only on a credentialed request.</li><li><strong>Fix</strong> adds the server configuration that grants what was checked, for ASP.NET Core, nginx, Express, Spring, IIS, AWS API Gateway, Azure APIM, YARP, Cloudflare, Caddy, Traefik, Apache, FastAPI or Go.</li><li><strong>Copy</strong>, <strong>Copy Fix</strong> and <strong>JSON…</strong> copy the report or generated server config to the clipboard, or export the structured JSON result.</li></ul>
+<p>A <code>ws://</code> or <code>wss://</code> URL is checked as a WebSocket: which origins the server accepts a handshake from, and with <strong>Audit</strong>, whether any site could open the socket.</p>
+<h2 id="find-in-a-response">Find in a response</h2>
+<p>Above the response, the <strong>find</strong> box locates and selects the next match in the body — Enter (or <strong>Find next</strong>) jumps to the next occurrence and wraps around. Handy for a value buried in a large payload. Find searches what the Raw view shows; when the term only appears further into the body, it says so, and <strong>Save…</strong> gives you the whole body to search.</p>
+<h2 id="diff">Diff</h2>
+<p>An assertion checks what you thought to check. The <strong>Diff</strong> tab answers the other question: did anything change at all? It compares the response you just got against a baseline and lists the differences — the status, each header, and each value in the body.</p>
+<p>The baseline is the saved request&#x27;s <strong>known-good</strong> response: the last 2xx it returned, recorded automatically (and capped at 1 MiB, so the settings file doesn&#x27;t become a blob store). <strong>Compare with HAR…</strong> points it at a response recorded in an HTTP Archive (HAR) <code>.har</code> file instead, and <strong>Clear</strong> goes back to the known-good one.</p>
+<p>How the body is compared depends on what the body is:</p>
+<div class="wiki-table-wrap"><table><thead><tr><th>Both sides</th><th>Comparison</th></tr></thead><tbody><tr><td>JSON</td><td>Structural — each changed path is named (<code>data.items[0].id</code>) as added, removed, changed, or type-changed, with arrays compared by index.</td></tr><tr><td>Text, not JSON</td><td>A one-line summary: the lines and bytes on each side.</td></tr><tr><td>Binary (either side)</td><td>Size and equality only — it doesn&#x27;t pretend to diff a PDF.</td></tr></tbody></table></div>
+<p>Headers that change on every response are ignored by default, or a real difference would drown in them: <code>Date</code>, <code>Set-Cookie</code>, <code>ETag</code>, <code>Age</code>, <code>X-Request-Id</code>, <code>X-Correlation-Id</code>, and <code>Server-Timing</code>.</p>
+<p>On the command line, <code>certapi send &lt;url&gt; --diff &lt;baseline&gt;</code> does the same against a <code>.har</code> file, a <code>.json</code> response file, or the word <code>known-good</code>, with <code>--diff-fail</code> to fail a build on any difference; and <code>certapi run --diff-har session.har</code> replays a captured session and passes an entry only when its response is identical to the recorded one. See the <a href="21-CLI-Reference.html#send">CLI Reference</a>.</p>
+<h2 id="rendered-website">Rendered website</h2>
+<p>The <strong>Rendered</strong> tab loads the URL as a real web page instead of raw text — useful when the target is a site, not an API (application programming interface). Every resource the page fetches (document, CSS (Cascading Style Sheets), JS (JavaScript), images, XHR (XMLHttpRequest)) is loaded with <strong>your client certificate</strong>, so a certificate-protected site renders fully. It loads on demand (nothing runs until you open the tab); <strong>Reload</strong> fetches again. It uses the Windows WebView2 runtime; if that&#x27;s unavailable the tab says so and the rest of the app is unaffected.</p>
+<p>The command-line counterpart is <code>certapi browse</code>: the same engine, the same certificate on every request, and the result saved — a screenshot (<code>--screenshot</code>, <code>--full-page</code>), a PDF (<code>--pdf</code>), the rendered DOM after scripts ran (<code>--html</code>), or the value of a script (<code>--script</code>). <code>--wait-for &lt;selector&gt;</code> waits for a single-page app to finish drawing:</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-fn">certapi</span> browse <span class="rfs-tok-str">https://portal.corp/dashboard</span> <span class="rfs-tok-kw">--cert</span> <span class="rfs-tok-str">&quot;CN=me&quot;</span> <span class="rfs-tok-kw">--wait-for</span> <span class="rfs-tok-str">&quot;#chart svg&quot;</span> <span class="rfs-tok-kw">--screenshot</span> dash.png <span class="rfs-tok-kw">--full-page</span>
+<span class="rfs-tok-fn">certapi</span> browse <span class="rfs-tok-str">https://portal.corp/report</span> <span class="rfs-tok-kw">--cert</span> <span class="rfs-tok-str">&quot;CN=me&quot;</span> <span class="rfs-tok-kw">--pdf</span> report.pdf</code></pre></div>
+<h2 id="network-trace">Network trace</h2>
+<p>The <strong>Network</strong> tab is like a browser&#x27;s network panel: every HTTP call is logged — the request you sent and every resource the Rendered view fetched — with method, status, type, size, timing, and a <strong>client-certificate marker</strong>. You can:</p>
+<ul><li>filter by text, status class (2xx–5xx / errors), or <strong>cert-only</strong>,</li><li>click a row for a resizable details pane with headers,</li><li>right-click a row to copy its URL or a matching <strong>curl</strong> command.</li></ul>
+<h2 id="pop-out-views">Pop-out views</h2>
+<p>The <strong>pop-out</strong> button (next to Copy body) detaches either the selected view or the whole response panel into its own window — watch the Network trace beside the Pretty body, or give the request editor the full main window. Everything stays live; closing a popped-out window returns its content.</p>
+<h2 id="copying-and-saving">Copying and saving</h2>
+<ul><li><strong>Copy body</strong> — copy the response body to the clipboard.</li><li><strong>Copy as ▾</strong> (in the response toolbar, next to <strong>Copy body</strong>) — the <em>request</em> as cURL / PowerShell / Python / C#.</li><li><strong>Save</strong> (<code>Ctrl+S</code>) — save any response to a file, including binary, with a sensible extension for the content type. On the CLI (command-line interface), <code>certapi send -o file</code> writes the body to a file.</li></ul>
+<h2 id="themes">Themes</h2>
+<p>The app ships two Cyclorama Dawn palettes, <strong>LX 263</strong> (dark) and <strong>LX 512</strong> (light). Toggle with the <strong>☀ / ☾</strong> button in the title bar; your choice is saved and applied to every window (and the native title bar) — the syntax highlighting and status colors adapt too. On the CLI there&#x27;s no theme; output is plain text.</p>
+<p>Next: <a href="17-Import-and-Export.html">Import &amp; Export</a>.</p></article>
+      <nav class="wiki-pager" aria-label="Chapter pagination"><a class="prev" href="15-Live-Streaming.html"><span class="dir">Previous chapter</span><span class="title">15. Live Streaming (WebSocket, SSE, SignalR &amp; MQTT)</span></a><a class="next" href="26-Session-Capture.html"><span class="dir">Next chapter</span><span class="title">26. Session Capture</span></a></nav>
+    </main>
+    <aside class="wiki-toc" aria-label="On this page"><div class="wiki-toc-title">On this page</div><ul><li class="lvl-2"><a href="#the-response-tabs">The response tabs</a></li><li class="lvl-2"><a href="#checking-cors">Checking CORS</a></li><li class="lvl-2"><a href="#find-in-a-response">Find in a response</a></li><li class="lvl-2"><a href="#diff">Diff</a></li><li class="lvl-2"><a href="#rendered-website">Rendered website</a></li><li class="lvl-2"><a href="#network-trace">Network trace</a></li><li class="lvl-2"><a href="#pop-out-views">Pop-out views</a></li><li class="lvl-2"><a href="#copying-and-saving">Copying and saving</a></li><li class="lvl-2"><a href="#themes">Themes</a></li></ul></aside>
+  </div>
+</div>
+
+
+<dialog class="rfs-dialog wiki-search-dialog" id="search-dialog" aria-labelledby="search-title">
+  <div class="wiki-search-head">
+    <span id="search-title" class="rfs-badge b-steel"><span class="k">[search]</span> Handbook</span>
+    <input id="search-input" class="wiki-search-input" type="search" placeholder="Search commands, flags, errors (e.g. diff-env, --html-report, 407)..." autocomplete="off" aria-label="Search handbook">
+    <button class="rfs-btn rfs-btn-outline rfs-btn-sm" type="button" id="search-close-btn">Esc</button>
+  </div>
+  <div class="wiki-search-results" id="search-results" role="region" aria-label="Search results"></div>
+  <div class="wiki-search-foot">
+    <span id="search-count">0 matches</span>
+    <span>Arrows to move · Enter to open · Esc to close</span>
+  </div>
+</dialog>
+<div id="toast-region" class="rfs-toast-region" popover="manual" role="region" aria-label="Notifications"></div>
+<div id="toast-sr" class="rfs-sr-only" aria-live="polite"></div>
+
+<script src="search-data.js"></script>
+<script src="wiki.js"></script>
+</body>
+</html>

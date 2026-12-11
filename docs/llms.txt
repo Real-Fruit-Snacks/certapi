@@ -1,0 +1,52 @@
+# certapi
+
+> mTLS API client for the Windows certificate store (v3.0.0). Single engine powering WPF desktop (`ApiTester.App.exe`), embedded 10-panel Certapi Studio (`certapi ui`), and a 46-command CLI (`certapi.exe`) with zero admin rights and zero private-key export.
+
+## Core Links
+- [Project Page](https://real-fruit-snacks.github.io/certapi/): Overview, recorded doctor seal, install commands, and architecture
+- [Web Handbook](https://real-fruit-snacks.github.io/certapi/wiki/): Searchable Cyclorama Dawn handbook (all 36 chapters)
+- [Visual CLI Command Builder](https://real-fruit-snacks.github.io/certapi/wiki/builder.html): Interactive command generator
+- [mTLS Failure Triage Tree](https://real-fruit-snacks.github.io/certapi/wiki/triage.html): Interactive diagnostic decision tree
+- [Full Plain-Text Corpus](https://real-fruit-snacks.github.io/certapi/llms-full.txt): Complete handbook concatenated for AI context
+- [Quick Usage Guide](https://github.com/Real-Fruit-Snacks/certapi/blob/main/docs/USAGE.md): Quick reference, config, known issues, and build
+
+## Handbook Chapters
+- [0. Table of Contents](https://real-fruit-snacks.github.io/certapi/wiki/00-Table-of-Contents.html): Every page in this handbook, what each one is for, and — below — a way in by task when you
+- [1. Introduction](https://real-fruit-snacks.github.io/certapi/wiki/01-Introduction.html): certapi is a desktop API (application programming interface) client for Windows
+- [2. Installation](https://real-fruit-snacks.github.io/certapi/wiki/02-Installation.html): Windows 11 and up-to-date Windows 10. If it's missing, only that one tab is affected; everything
+- [3. Quick Start](https://real-fruit-snacks.github.io/certapi/wiki/03-Quick-Start.html): Two minutes to your first request, in the app and on the command line.
+- [4. Core Concepts](https://real-fruit-snacks.github.io/certapi/wiki/04-Concepts.html): A short mental model that makes the rest of the handbook click.
+- [5. The Interface](https://real-fruit-snacks.github.io/certapi/wiki/05-The-Interface.html): A guided tour of the desktop app. (CLI (command-line interface) users can skip to the
+- [6. Certificates & mTLS](https://real-fruit-snacks.github.io/certapi/wiki/06-Certificates-and-mTLS.html): The signature feature. This chapter covers picking a certificate, loading one from a file, ignoring
+- [7. Building Requests](https://real-fruit-snacks.github.io/certapi/wiki/07-Building-Requests.html): Method, URL (Uniform Resource Locator), query parameters, headers, and the body — plus multipart
+- [8. Authentication](https://real-fruit-snacks.github.io/certapi/wiki/08-Authentication.html): The app supports the full authentication story for enterprise Windows APIs (application programming
+- [9. Environments & Variables](https://real-fruit-snacks.github.io/certapi/wiki/09-Environments-and-Variables.html): Reuse one set of requests against many targets — dev, staging, prod — by swapping a named set of
+- [10. Collections & History](https://real-fruit-snacks.github.io/certapi/wiki/10-Collections-and-History.html): Your saved library of requests, and a log of everything you've sent.
+- [11. Testing & Assertions](https://real-fruit-snacks.github.io/certapi/wiki/11-Testing-and-Assertions.html): Turn a request into a pass/fail check. Assertions run against the response; a request with any failing
+- [12. Capturing Values](https://real-fruit-snacks.github.io/certapi/wiki/12-Capturing-Values.html): Pull a value out of a response and reuse it in later requests — the classic "log in, then call the
+- [13. Data-Driven Runs](https://real-fruit-snacks.github.io/certapi/wiki/13-Data-Driven-Runs.html): Run the same request(s) once per row of a dataset, injecting each row's values as {{variables}}.
+- [14. Endpoint Discovery (Fuzzing)](https://real-fruit-snacks.github.io/certapi/wiki/14-Endpoint-Discovery.html): When an API (application programming interface) has no documentation, discovery probes a list of
+- [15. Live Streaming (WebSocket, SSE, SignalR & MQTT)](https://real-fruit-snacks.github.io/certapi/wiki/15-Live-Streaming.html): Beyond request/response: connect to a WebSocket and exchange messages, or watch a Server-Sent
+- [16. Response Views](https://real-fruit-snacks.github.io/certapi/wiki/16-Response-Views.html): Every way the app shows you a response, plus copying, saving, and themes.
+- [26. Session Capture](https://real-fruit-snacks.github.io/certapi/wiki/26-Session-Capture.html): Some sites don't hand you a token from a simple API (application programming interface) call — you
+- [27. Configuration files & profiles](https://real-fruit-snacks.github.io/certapi/wiki/27-Configuration.html): A real command in a corporate environment carries the same tedious half every time:
+- [17. Import & Export](https://real-fruit-snacks.github.io/certapi/wiki/17-Import-and-Export.html): Move requests in and out — from a cURL command, an OpenAPI/Swagger document, a HAR capture, and
+- [18. Mock Server](https://real-fruit-snacks.github.io/certapi/wiki/18-Mock-Server.html): A standing local server you can fire requests at — the persistent counterpart to the one-shot
+- [19. Local Gateway (serve)](https://real-fruit-snacks.github.io/certapi/wiki/19-Local-Gateway.html): Some apps and tools can't present a client certificate — a browser tab, a quick script, a legacy
+- [20. MCP Server (for AI agents)](https://real-fruit-snacks.github.io/certapi/wiki/20-MCP-Server.html): certapi mcp runs a Model Context Protocol (MCP) server so an AI
+- [21. CLI Reference (certapi)](https://real-fruit-snacks.github.io/certapi/wiki/21-CLI-Reference.html): Every command, every option, every default.
+- [29. Certapi Studio](https://real-fruit-snacks.github.io/certapi/wiki/29-Certapi-Studio.html): Certapi Studio (certapi ui) is a self-contained, 10-panel local web workbench built straight into
+- [30. Security Audit & HTML Reports](https://real-fruit-snacks.github.io/certapi/wiki/30-Security-Audit-and-HTML-Reports.html): certapi includes a built-in defensive security posture scanner (certapi audit), passive TLS
+- [31. Offline Auth Inspector & Cert Health](https://real-fruit-snacks.github.io/certapi/wiki/31-Offline-Auth-Inspector-and-Cert-Health.html): Corporate workstations often restrict pasting production tokens or certificates into public web
+- [32. Git Workspaces & Cassettes](https://real-fruit-snacks.github.io/certapi/wiki/32-Git-Workspaces-and-Cassettes.html): certapi supports two workflows designed for team collaboration and deterministic debugging:
+- [33. Contract Drift & GraphQL](https://real-fruit-snacks.github.io/certapi/wiki/33-Contract-Drift-and-GraphQL.html): Modern enterprise APIs rarely break all at once — fields disappear between staging and production,
+- [34. Local PKI & Hardware Keys](https://real-fruit-snacks.github.io/certapi/wiki/34-Local-PKI-and-Hardware-Keys.html): Testing mTLS rotation, revocation, OCSP stapling, or hardware-backed signing usually requires
+- [35. High-Throughput Batch, Bench & SDKs](https://real-fruit-snacks.github.io/certapi/wiki/35-High-Throughput-Batch-Bench-and-SDKs.html): When moving from single diagnostic calls to high-volume automation, load testing, or code generation,
+- [28. Settings & Toggles Reference](https://real-fruit-snacks.github.io/certapi/wiki/28-Settings-and-Toggles.html): Every control in the desktop application: what it does, what it defaults to, and whether it is
+- [22. Keyboard Shortcuts](https://real-fruit-snacks.github.io/certapi/wiki/22-Keyboard-Shortcuts.html): Shortcuts in the desktop app.
+- [23. Troubleshooting](https://real-fruit-snacks.github.io/certapi/wiki/23-Troubleshooting.html): Common problems and how to diagnose them.
+- [24. FAQ](https://real-fruit-snacks.github.io/certapi/wiki/24-FAQ.html): Frequently asked questions (FAQ), short answers.
+- [25. Building from Source](https://real-fruit-snacks.github.io/certapi/wiki/25-Building-from-Source.html): Prefer to compile it yourself, or want to contribute? Here's the layout and the commands.
+
+## Offline MCP Access
+- Run `certapi mcp --preset safe --allow <host>` to read any chapter offline via `certapi://wiki/index`, `certapi://wiki/{slug}`, or tool `wiki_search`.

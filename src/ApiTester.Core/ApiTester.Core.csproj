@@ -29,6 +29,8 @@
     <EmbeddedResource Include="UiAssets\index.html" LogicalName="ApiTester.Core.Ui.index.html" />
     <EmbeddedResource Include="UiAssets\app.css" LogicalName="ApiTester.Core.Ui.app.css" />
     <EmbeddedResource Include="UiAssets\app.js" LogicalName="ApiTester.Core.Ui.app.js" />
+    <!-- Embedded offline handbook chapters for `certapi://wiki/*` MCP resources and `wiki_search`. -->
+    <EmbeddedResource Include="..\..\wiki\*.md" LogicalName="ApiTester.Core.Wiki.%(Filename)%(Extension)" Condition="Exists('..\..\wiki\README.md')" />
   </ItemGroup>
 
 </Project>

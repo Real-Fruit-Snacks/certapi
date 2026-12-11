@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>5. The Interface — certapi Handbook</title>
+<meta name="description" content="A guided tour of the desktop app. (CLI (command-line interface) users can skip to the">
+<link rel="canonical" href="https://real-fruit-snacks.github.io/certapi/wiki/05-The-Interface.html">
+<link rel="icon" href="../favicon.ico" sizes="32x32">
+<link rel="icon" href="../icon.svg" type="image/svg+xml">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#050507">
+<link rel="stylesheet" href="../rfs.css">
+<link rel="stylesheet" href="../rfs-components.css">
+<link rel="stylesheet" href="wiki.css">
+</head>
+<body class="rfs-shell">
+<a class="rfs-skip" href="#wiki-main">Skip to content</a>
+
+<header class="rfs-shell-header wiki-top">
+  <div class="wiki-top-inner">
+    <button class="wiki-menu-btn" type="button" id="wiki-menu-btn" aria-controls="wiki-sidebar" aria-expanded="false" aria-label="Toggle chapter list">[=]</button>
+    <a class="wiki-brand" href="../" aria-label="certapi home">
+      <img class="wiki-brand-tile" src="../icon.svg" alt="" width="28" height="28">
+      <span class="wiki-brand-text">CERTAPI</span>
+      <span class="wiki-brand-sub">HANDBOOK</span>
+    </a>
+    <nav class="wiki-nav" aria-label="Handbook navigation">
+      <a href="index.html">Handbook</a>
+      <a class="hide-sm" href="builder.html">Builder</a>
+      <a class="hide-sm" href="triage.html">Triage</a>
+      <a class="hide-md" href="../llms.txt">llms.txt</a>
+      <a class="hide-md" href="https://github.com/Real-Fruit-Snacks/certapi">GitHub</a>
+    </nav>
+    <button class="wiki-search-btn" type="button" id="search-open-btn" aria-label="Search handbook">
+      <span class="search-lbl">Search</span>
+      <span class="wiki-search-kbd">Ctrl+K</span>
+    </button>
+    <button class="theme-btn" type="button" id="theme-toggle" data-theme-toggle aria-label="Switch to Alabaster Day light mode">
+      <span class="theme-dot" aria-hidden="true"></span>
+      <span class="t-dark">LX 263 DARK</span>
+      <span class="t-light">LX 512 LIGHT</span>
+    </button>
+  </div>
+</header>
+
+<div class="rfs-scroll-region wiki-shell-scroll" id="wiki-scroll">
+  <div class="wiki-layout">
+    <nav class="wiki-sidebar" id="wiki-sidebar" aria-label="Handbook chapters">
+      <div class="wiki-side-group"><div class="wiki-side-label">Handbook &amp; tools</div><ul class="wiki-side-list"><li><a href="index.html"><span class="num">00</span><span>Overview</span></a></li><li><a href="builder.html"><span class="num">CLI</span><span>Command Builder</span></a></li><li><a href="triage.html"><span class="num">TLS</span><span>mTLS Triage Tree</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Getting started</div><ul class="wiki-side-list"><li><a href="00-Table-of-Contents.html"><span class="num">00</span><span>Table of Contents</span></a></li><li><a href="01-Introduction.html"><span class="num">01</span><span>Introduction</span></a></li><li><a href="02-Installation.html"><span class="num">02</span><span>Installation</span></a></li><li><a href="03-Quick-Start.html"><span class="num">03</span><span>Quick Start</span></a></li><li><a href="04-Concepts.html"><span class="num">04</span><span>Core Concepts</span></a></li><li><a href="05-The-Interface.html" aria-current="page"><span class="num">05</span><span>The Interface</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Sending requests</div><ul class="wiki-side-list"><li><a href="06-Certificates-and-mTLS.html"><span class="num">06</span><span>Certificates &amp; mTLS</span></a></li><li><a href="07-Building-Requests.html"><span class="num">07</span><span>Building Requests</span></a></li><li><a href="08-Authentication.html"><span class="num">08</span><span>Authentication</span></a></li><li><a href="09-Environments-and-Variables.html"><span class="num">09</span><span>Environments &amp; Variables</span></a></li><li><a href="10-Collections-and-History.html"><span class="num">10</span><span>Collections &amp; History</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Beyond a single call</div><ul class="wiki-side-list"><li><a href="11-Testing-and-Assertions.html"><span class="num">11</span><span>Testing &amp; Assertions</span></a></li><li><a href="12-Capturing-Values.html"><span class="num">12</span><span>Capturing Values</span></a></li><li><a href="13-Data-Driven-Runs.html"><span class="num">13</span><span>Data-Driven Runs</span></a></li><li><a href="14-Endpoint-Discovery.html"><span class="num">14</span><span>Endpoint Discovery (Fuzzing)</span></a></li><li><a href="15-Live-Streaming.html"><span class="num">15</span><span>Live Streaming (WebSocket, SSE, SignalR &amp; MQTT)</span></a></li><li><a href="16-Response-Views.html"><span class="num">16</span><span>Response Views</span></a></li><li><a href="26-Session-Capture.html"><span class="num">26</span><span>Session Capture</span></a></li><li><a href="27-Configuration.html"><span class="num">27</span><span>Configuration files &amp; profiles</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Tooling &amp; automation</div><ul class="wiki-side-list"><li><a href="17-Import-and-Export.html"><span class="num">17</span><span>Import &amp; Export</span></a></li><li><a href="18-Mock-Server.html"><span class="num">18</span><span>Mock Server</span></a></li><li><a href="19-Local-Gateway.html"><span class="num">19</span><span>Local Gateway (serve)</span></a></li><li><a href="20-MCP-Server.html"><span class="num">20</span><span>MCP Server (for AI agents)</span></a></li><li><a href="21-CLI-Reference.html"><span class="num">21</span><span>CLI Reference (certapi)</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Enterprise &amp; v3 power tools</div><ul class="wiki-side-list"><li><a href="29-Certapi-Studio.html"><span class="num">29</span><span>Certapi Studio</span></a></li><li><a href="30-Security-Audit-and-HTML-Reports.html"><span class="num">30</span><span>Security Audit &amp; HTML Reports</span></a></li><li><a href="31-Offline-Auth-Inspector-and-Cert-Health.html"><span class="num">31</span><span>Offline Auth Inspector &amp; Cert Health</span></a></li><li><a href="32-Git-Workspaces-and-Cassettes.html"><span class="num">32</span><span>Git Workspaces &amp; Cassettes</span></a></li><li><a href="33-Contract-Drift-and-GraphQL.html"><span class="num">33</span><span>Contract Drift &amp; GraphQL</span></a></li><li><a href="34-Local-PKI-and-Hardware-Keys.html"><span class="num">34</span><span>Local PKI &amp; Hardware Keys</span></a></li><li><a href="35-High-Throughput-Batch-Bench-and-SDKs.html"><span class="num">35</span><span>High-Throughput Batch, Bench &amp; SDKs</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Reference</div><ul class="wiki-side-list"><li><a href="28-Settings-and-Toggles.html"><span class="num">28</span><span>Settings &amp; Toggles Reference</span></a></li><li><a href="22-Keyboard-Shortcuts.html"><span class="num">22</span><span>Keyboard Shortcuts</span></a></li><li><a href="23-Troubleshooting.html"><span class="num">23</span><span>Troubleshooting</span></a></li><li><a href="24-FAQ.html"><span class="num">24</span><span>FAQ</span></a></li><li><a href="25-Building-from-Source.html"><span class="num">25</span><span>Building from Source</span></a></li></ul></div>
+    </nav>
+    <main class="wiki-main" id="wiki-main">
+      <article class="wiki-article"><div class="wiki-kicker"><span class="rfs-badge b-steel"><span class="k">[chapter 05]</span> 05-The-Interface.md</span><a class="rfs-badge b-beacon wiki-badge-link" href="https://github.com/Real-Fruit-Snacks/certapi/blob/main/wiki/05-The-Interface.md"><span class="k">[md]</span> View Markdown</a></div><h1 id="5-the-interface">5. The Interface</h1>
+<div class="wiki-horizon-rule" aria-hidden="true"></div>
+<p>A guided tour of the desktop app. (CLI (command-line interface) users can skip to the <a href="21-CLI-Reference.html">CLI Reference</a>.)</p>
+<h2 id="the-title-bar">The title bar</h2>
+<p>Along the top, from left to right:</p>
+<ul><li><strong>☰ history toggle</strong> (<code>Ctrl+H</code>) — show/hide the request-history sidebar.</li><li><strong>certapi</strong> — the app title.</li><li><strong>ENV</strong> — the active <a href="09-Environments-and-Variables.html">environment</a> picker, plus <strong>Edit</strong> to manage environments and variables.</li><li><strong>☀ / ☾ theme toggle</strong> — switch between <a href="16-Response-Views.html#themes">light and dark</a>. Your choice is remembered.</li><li><strong>? Help</strong> (<code>F1</code>) — the built-in Help &amp; Reference window.</li><li>The window minimize / maximize / close controls.</li></ul>
+<h2 id="the-request-line">The request line</h2>
+<p>The heart of the app:</p>
+<ul><li><strong>CERTIFICATE</strong> — pick the client certificate to present (or <em>— no certificate —</em>).</li><li><strong>Method</strong> — GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS.</li><li><strong>URL</strong> (Uniform Resource Locator) — the address. If you&#x27;ve saved a website as a base URL, the box becomes just the path after it. Type a <code>?query</code> and it splits into the Params grid.</li><li><strong>Stream</strong> — open the <a href="15-Live-Streaming.html">WebSocket / SSE (Server-Sent Events) console</a> for this URL.</li><li><strong>Cancel</strong> — abort an in-flight request (<code>Esc</code>).</li><li><strong>Send</strong> (<code>Ctrl+Enter</code>) — go.</li><li><strong>TIMEOUT</strong> — per-request timeout in seconds.</li></ul>
+<h2 id="the-request-tabs">The request tabs</h2>
+<p>Beneath the request line:</p>
+<div class="wiki-table-wrap"><table><thead><tr><th>Tab</th><th>Purpose</th></tr></thead><tbody><tr><td><strong>Params</strong></td><td>Query-string key/value grid</td></tr><tr><td><strong>Headers</strong></td><td>Request-header key/value grid (tick to include)</td></tr><tr><td><strong>Body</strong></td><td>Text body or a <code>multipart/form-data</code> form; see <a href="07-Building-Requests.html">Building Requests</a></td></tr><tr><td><strong>Auth</strong></td><td>Auth type: Auto, None, Bearer, Basic, Windows Integrated — plus <strong>Get OAuth 2.0 token…</strong></td></tr><tr><td><strong>Capture</strong></td><td>Rules that save response values into <code>{{variables}}</code>; see <a href="12-Capturing-Values.html">Capturing Values</a></td></tr><tr><td><strong>Transport</strong></td><td>Proxy, revocation, redirects, decompression, HTTP version and retries for this request; see <a href="28-Settings-and-Toggles.html#transport">Settings &amp; Toggles</a></td></tr><tr><td><strong>Tests</strong></td><td>Assertions that pass/fail the response; see <a href="11-Testing-and-Assertions.html">Testing &amp; Assertions</a></td></tr></tbody></table></div>
+<h2 id="the-response-panel">The response panel</h2>
+<p>After you send, the lower panel fills in:</p>
+<div class="wiki-table-wrap"><table><thead><tr><th>Tab</th><th>Shows</th></tr></thead><tbody><tr><td><strong>Pretty</strong></td><td>Syntax-highlighted JSON/XML (JavaScript Object Notation / Extensible Markup Language); hex for binary</td></tr><tr><td><strong>Raw</strong></td><td>The exact response bytes as text, with a <strong>find</strong> box</td></tr><tr><td><strong>Headers</strong></td><td>Response headers</td></tr><tr><td><strong>Diagnostics</strong></td><td>TLS (Transport Layer Security) version, cipher, whether your client cert was presented, the server chain</td></tr><tr><td><strong>Diff</strong></td><td>This response compared against a baseline: the saved request&#x27;s known-good response, or a HAR file</td></tr><tr><td><strong>Rendered</strong></td><td>The URL loaded as a web page (with your certificate)</td></tr><tr><td><strong>Network</strong></td><td>A browser-style trace of every HTTP (Hypertext Transfer Protocol) call, including resources the Rendered view fetched</td></tr></tbody></table></div>
+<p>The response toolbar has <strong>Copy body</strong>, and next to it <strong>Copy as ▾</strong> (turn the request into a cURL / PowerShell / Python / C# snippet), plus <strong>Save…</strong>. Use the <strong>pop-out</strong> button to detach a view — or the whole panel — into its own window. See <a href="16-Response-Views.html">Response Views</a>.</p>
+<h2 id="tabs-and-the-sidebar">Tabs and the sidebar</h2>
+<ul><li><strong>Request tabs</strong> across the top let you keep several requests open at once (<code>Ctrl+T</code> new, <code>Ctrl+W</code> close). At the right of the tab strip sit <strong>CORS…</strong> (<a href="16-Response-Views.html#checking-cors">checking CORS</a>), <strong>Discover…</strong> (<a href="14-Endpoint-Discovery.html">endpoint discovery</a>), <strong>Tools ▾</strong> (<strong>Connection Doctor…</strong>, <strong>Benchmark current request…</strong>, <strong>gRPC Client…</strong>, <strong>Inspect selected certificate…</strong>, <strong>Unlock smart-card PIN…</strong>, and <strong>Quick Jump</strong> <code>Ctrl+K</code>), and <strong>Import ▾</strong> (cURL, OpenAPI, HAR, <code>.http</code>, Postman, Insomnia v4, WSDL, workspace import/export, and <strong>Trusted certificates…</strong>).</li><li>The <strong>sidebar</strong> (<code>Ctrl+H</code>) holds <strong>Collections</strong> (your saved library), <strong>History</strong> (recent requests) and <strong>Chains</strong> (saved request sequences). See <a href="10-Collections-and-History.html">Collections &amp; History</a>.</li></ul>
+<h2 id="the-status-bar">The status bar</h2>
+<p>At the bottom: the status/result line, the <strong>token chip</strong> (appears when a bearer token is active for the current website — click it to inspect or clear), <strong>Capture session…</strong> (log in to a site in a browser and <a href="26-Session-Capture.html">capture its session</a>), <strong>Mock server…</strong> (open the <a href="18-Mock-Server.html">mock server console</a>), and <strong>Run Self-Test</strong>.</p>
+<p>Next: <a href="06-Certificates-and-mTLS.html">Certificates &amp; mTLS</a>.</p></article>
+      <nav class="wiki-pager" aria-label="Chapter pagination"><a class="prev" href="04-Concepts.html"><span class="dir">Previous chapter</span><span class="title">4. Core Concepts</span></a><a class="next" href="06-Certificates-and-mTLS.html"><span class="dir">Next chapter</span><span class="title">6. Certificates &amp; mTLS</span></a></nav>
+    </main>
+    <aside class="wiki-toc" aria-label="On this page"><div class="wiki-toc-title">On this page</div><ul><li class="lvl-2"><a href="#the-title-bar">The title bar</a></li><li class="lvl-2"><a href="#the-request-line">The request line</a></li><li class="lvl-2"><a href="#the-request-tabs">The request tabs</a></li><li class="lvl-2"><a href="#the-response-panel">The response panel</a></li><li class="lvl-2"><a href="#tabs-and-the-sidebar">Tabs and the sidebar</a></li><li class="lvl-2"><a href="#the-status-bar">The status bar</a></li></ul></aside>
+  </div>
+</div>
+
+
+<dialog class="rfs-dialog wiki-search-dialog" id="search-dialog" aria-labelledby="search-title">
+  <div class="wiki-search-head">
+    <span id="search-title" class="rfs-badge b-steel"><span class="k">[search]</span> Handbook</span>
+    <input id="search-input" class="wiki-search-input" type="search" placeholder="Search commands, flags, errors (e.g. diff-env, --html-report, 407)..." autocomplete="off" aria-label="Search handbook">
+    <button class="rfs-btn rfs-btn-outline rfs-btn-sm" type="button" id="search-close-btn">Esc</button>
+  </div>
+  <div class="wiki-search-results" id="search-results" role="region" aria-label="Search results"></div>
+  <div class="wiki-search-foot">
+    <span id="search-count">0 matches</span>
+    <span>Arrows to move · Enter to open · Esc to close</span>
+  </div>
+</dialog>
+<div id="toast-region" class="rfs-toast-region" popover="manual" role="region" aria-label="Notifications"></div>
+<div id="toast-sr" class="rfs-sr-only" aria-live="polite"></div>
+
+<script src="search-data.js"></script>
+<script src="wiki.js"></script>
+</body>
+</html>

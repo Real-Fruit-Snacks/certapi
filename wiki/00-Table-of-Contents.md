@@ -48,8 +48,20 @@ know what you want to do but not what it is called.
 | 17 | [Import & Export](17-Import-and-Export.md) | cURL, OpenAPI, Postman, Insomnia, WSDL, HAR — and markdown notes for a vault |
 | 18 | [Mock Server](18-Mock-Server.md) | A local endpoint to fire requests at, including one that misbehaves on purpose |
 | 19 | [Local Gateway](19-Local-Gateway.md) | `serve` — an mTLS front door, for one site or many, for apps that can't do client certificates |
-| 20 | [MCP Server](20-MCP-Server.md) | Letting AI agents make mutual-TLS calls through this tool |
+| 20 | [MCP Server](20-MCP-Server.md) | DLP-safe MCP server (27 tools, prompts, Streamable HTTP, audit logs, offline wiki) for AI agents |
 | 21 | [CLI Reference](21-CLI-Reference.md) | Every `certapi` command and option |
+
+## Enterprise, diagnostics & automation
+
+| # | Page | What's on it |
+|---|---|---|
+| 29 | [Certapi Studio](29-Certapi-Studio.md) | Embedded 10-panel Cyclorama Dawn web workbench (`certapi ui` / `certapi-studio.cmd`), WAL search, and security model |
+| 30 | [Security Audit & HTML Reports](30-Security-Audit-and-HTML-Reports.md) | `audit` (SARIF 2.1.0), `doctor --ja4` / PQ `X25519MLKEM768`, `--html-report`, and corporate `--safe-mode` |
+| 31 | [Offline Auth Inspector & Cert Health](31-Offline-Auth-Inspector-and-Cert-Health.md) | Offline JWT/SAML/X.509/CRL/OCSP/ASN.1/SPNEGO/NTLM/OIDC decoder (`inspect`) and fleet expiry radar (`certs --health`) |
+| 32 | [Git Workspaces & Cassettes](32-Git-Workspaces-and-Cassettes.md) | Plain-text Git folder workspaces (`workspace`) and time-travel `.certsnap` cassettes (`cassette`, `twin --cassette`) |
+| 33 | [Contract Drift & GraphQL](33-Contract-Drift-and-GraphQL.md) | Staging-vs-production regression radar (`diff-env`) and first-class mTLS GraphQL client (`graphql`) |
+| 34 | [Local PKI & Hardware Keys](34-Local-PKI-and-Hardware-Keys.md) | Local Root/Intermediate CA + OCSP/CRL (`pki`), direct PKCS#11 `C_Sign`, smart cards/TPM 2.0, and ETW `trace` |
+| 35 | [High-Throughput Batch, Bench & SDKs](35-High-Throughput-Batch-Bench-and-SDKs.md) | Streaming `batch`, pipelined/H2 `bench`, `mock --fast`, typed `export sdk`, `export proto`, and portable Linux builds |
 
 ## Reference
 
@@ -132,7 +144,29 @@ brokers; [`grpc`](21-CLI-Reference.md#grpc) does gRPC, gRPC-Web included.
 
 **"I need something to test against."**
 [Mock Server](18-Mock-Server.md) — including expired certificates, wrong hostnames, slow responses
-and failures on demand.
+and failures on demand — or [Local PKI & Hardware Keys](34-Local-PKI-and-Hardware-Keys.md) for a
+full local Root/Intermediate CA with live OCSP and CRL responders.
+
+**"I want a visual workbench without installing the desktop app."**
+[Certapi Studio](29-Certapi-Studio.md) (`certapi ui` / `certapi-studio.cmd`) runs a 10-panel
+local web workbench right out of `certapi.exe` with zero external dependencies.
+
+**"I need to inspect a JWT, SAML assertion, or certificate without pasting it online."**
+[Offline Auth Inspector & Cert Health](31-Offline-Auth-Inspector-and-Cert-Health.md) covers
+`certapi inspect` (100% offline) and `certapi certs --health` (local + remote expiry radar).
+
+**"I need to review API collections in Git or share a redacted bug capture."**
+[Git Workspaces & Cassettes](32-Git-Workspaces-and-Cassettes.md) covers `.http`/`.env` Git folder
+workspaces (`certapi workspace`) and redacted `.certsnap` time-travel archives (`certapi cassette`).
+
+**"I want to compare staging vs production or query a GraphQL API over mTLS."**
+[Contract Drift & GraphQL](33-Contract-Drift-and-GraphQL.md) covers `certapi diff-env` and
+`certapi graphql` (introspection, queries, WebSocket and SSE subscriptions).
+
+**"I want an AI agent to diagnose an mTLS API safely without leaking secrets or mutating prod."**
+[MCP Server](20-MCP-Server.md) covers `certapi mcp --preset safe`, DLP redaction, path globs,
+circuit breakers, tamper-evident audit logs, loopback Streamable HTTP, and offline `certapi://wiki/*`
+handbook resources.
 
 ---
 

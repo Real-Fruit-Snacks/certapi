@@ -16,7 +16,7 @@ Grab the latest release from the repository's **Releases** page. Each release at
 |---|---|---|
 | `ApiTester.App.exe` | Standalone WPF desktop app (self-contained, x64) | Interactive Windows desktop client with zero extraction or install |
 | `certapi.exe` | Standalone ReadyToRun CLI (self-contained, x64, all 46 commands) | Drop-in scripting/CI binary when you need every command including `browse` |
-| `certapi-<version>-win-x64-aot.zip` | Native AOT CLI (~22.2 MiB exe, 45 commands, no `browse`) + `msquic.dll` + 21 `.cmd` shims | Smallest footprint, fastest startup, and `certapi-studio.cmd` on locked-down machines |
+| `certapi-<version>-win-x64-aot.zip` | Native AOT CLI (~22.9 MiB exe, 45 commands, no `browse`) + `msquic.dll` + 21 `.cmd` shims | Smallest footprint, fastest startup, and `certapi-studio.cmd` on locked-down machines |
 | `certapi-<version>-win-x64-r2r.zip` | ReadyToRun CLI (all 46 commands) + `msquic.dll` + 21 `.cmd` shims | Full CLI + HTTP/3 + shortcut shims in one `PATH`-ready archive (also WinGet target) |
 | `certapi-<version>-win-x64-app.zip` | Zipped publish folder for `ApiTester.App.exe` | Internal software catalogs or proxies that prefer `.zip` archives over raw `.exe` files |
 | `msquic.dll` | Microsoft QUIC native library | Pair beside standalone `certapi.exe` or `ApiTester.App.exe` to enable `--http3` |
@@ -24,7 +24,8 @@ Grab the latest release from the repository's **Releases** page. Each release at
 | `certapi.json` | [Scoop](https://scoop.sh) package manifest | Managed install and upgrades (`scoop install` / `scoop update certapi`) |
 | `certapi-<version>.cdx.json` | CycloneDX 1.5 SBOM of shipping NuGet dependencies | Security, InfoSec, and compliance dependency/license scanning |
 | `SHA256SUMS.txt` | SHA-256 digest list for all release files (SLSA-attested) | Manual integrity checks, `certapi update` verification, and provenance checks |
-| `certapi-<version>-wiki.zip` | Offline Markdown bundle of this entire handbook (`wiki/*.md`, starting after `v3.0.0`) | Reading or searching the complete handbook on air-gapped or restricted machines |
+| `certapi-<version>-handbook.html` | Single-file air-gapped HTML5 handbook with instant `Ctrl+K` search, CLI Command Builder, and mTLS Triage Tree (starting after `v3.0.0`) | Double-click offline docs in any browser on air-gapped or restricted machines with zero network calls |
+| `certapi-<version>-wiki.zip` | Offline Markdown bundle of this entire handbook (`wiki/*.md`, starting after `v3.0.0`) | Searching, grepping, or syncing the raw Markdown chapters in local editors or Obsidian vaults |
 | `certapi-<version>-src.tar.gz` | Tagged repository source snapshot (`git archive`) | Auditing release source or building online on Windows, Linux, or macOS |
 | `certapi-<version>-dev-windows-x64.zip` | Complete offline developer kit (source + NuGet + Python/seal bundle) | Building, testing, and publishing inside an air-gapped network with zero internet |
 
@@ -53,7 +54,7 @@ plan to run, deploy, or audit `certapi`:
   `PATH` is simplest.
 - **`certapi-<version>-win-x64-aot.zip`** — Pick this when binary size and cold-start speed matter
   most (locked-down corporate laptops, jump boxes, USB drives, high-frequency shell calls, or tight
-  CI caches). It contains the ~22.2 MiB Native AOT `certapi.exe` (45 commands — everything except
+  CI caches). It contains the ~22.9 MiB Native AOT `certapi.exe` (45 commands — everything except
   WebView2 `browse`, including `batch` and the 10-panel Certapi Studio), `msquic.dll` for HTTP/3,
   `certapi-studio.cmd` (double-click to open Certapi Studio in app mode), and 20 `certapi-*.cmd`
   multi-call shims (`certapi-doctor`, `certapi-bench`, `certapi-inspect`, `certapi-graphql`,
@@ -100,10 +101,14 @@ plan to run, deploy, or audit `certapi`:
 
 ### Documentation, source, and offline builds
 
+- **`certapi-<version>-handbook.html`** *(included in releases after `v3.0.0`)* — Pick this when
+  you want the entire searchable handbook, interactive CLI Command Builder, and mTLS Failure Triage
+  Tree in a **single self-contained HTML file** with hash-locked CSP and zero network calls. Open it
+  directly via `file://` in Edge, Chrome, or Firefox on any air-gapped workstation or print chapters to
+  PDF.
 - **`certapi-<version>-wiki.zip`** *(included in releases after `v3.0.0`)* — Pick this when you
-  want a lightweight, offline copy of this entire handbook (`wiki/*.md`, including the full CLI
-  reference and troubleshooting chapters) to keep alongside `certapi.exe` on an air-gapped jump box
-  or restricted corporate workstation with no GitHub access.
+  want the raw Markdown source of every chapter (`wiki/*.md`, including the full CLI reference and
+  troubleshooting chapters) for `rg`/grep searching or importing into a local documentation vault.
 - **`certapi-<version>-src.tar.gz`** — Pick this for source-code security review at the exact
   release tag, for compiling your own internally signed Windows binaries on an online build machine,
   or for building the portable `net10.0` headless CLI on Linux or macOS (`-p:CertapiPortable=true`;

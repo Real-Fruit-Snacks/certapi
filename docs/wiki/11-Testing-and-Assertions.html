@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>11. Testing &amp; Assertions — certapi Handbook</title>
+<meta name="description" content="Turn a request into a pass/fail check. Assertions run against the response; a request with any failing">
+<link rel="canonical" href="https://real-fruit-snacks.github.io/certapi/wiki/11-Testing-and-Assertions.html">
+<link rel="icon" href="../favicon.ico" sizes="32x32">
+<link rel="icon" href="../icon.svg" type="image/svg+xml">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#050507">
+<link rel="stylesheet" href="../rfs.css">
+<link rel="stylesheet" href="../rfs-components.css">
+<link rel="stylesheet" href="wiki.css">
+</head>
+<body class="rfs-shell">
+<a class="rfs-skip" href="#wiki-main">Skip to content</a>
+
+<header class="rfs-shell-header wiki-top">
+  <div class="wiki-top-inner">
+    <button class="wiki-menu-btn" type="button" id="wiki-menu-btn" aria-controls="wiki-sidebar" aria-expanded="false" aria-label="Toggle chapter list">[=]</button>
+    <a class="wiki-brand" href="../" aria-label="certapi home">
+      <img class="wiki-brand-tile" src="../icon.svg" alt="" width="28" height="28">
+      <span class="wiki-brand-text">CERTAPI</span>
+      <span class="wiki-brand-sub">HANDBOOK</span>
+    </a>
+    <nav class="wiki-nav" aria-label="Handbook navigation">
+      <a href="index.html">Handbook</a>
+      <a class="hide-sm" href="builder.html">Builder</a>
+      <a class="hide-sm" href="triage.html">Triage</a>
+      <a class="hide-md" href="../llms.txt">llms.txt</a>
+      <a class="hide-md" href="https://github.com/Real-Fruit-Snacks/certapi">GitHub</a>
+    </nav>
+    <button class="wiki-search-btn" type="button" id="search-open-btn" aria-label="Search handbook">
+      <span class="search-lbl">Search</span>
+      <span class="wiki-search-kbd">Ctrl+K</span>
+    </button>
+    <button class="theme-btn" type="button" id="theme-toggle" data-theme-toggle aria-label="Switch to Alabaster Day light mode">
+      <span class="theme-dot" aria-hidden="true"></span>
+      <span class="t-dark">LX 263 DARK</span>
+      <span class="t-light">LX 512 LIGHT</span>
+    </button>
+  </div>
+</header>
+
+<div class="rfs-scroll-region wiki-shell-scroll" id="wiki-scroll">
+  <div class="wiki-layout">
+    <nav class="wiki-sidebar" id="wiki-sidebar" aria-label="Handbook chapters">
+      <div class="wiki-side-group"><div class="wiki-side-label">Handbook &amp; tools</div><ul class="wiki-side-list"><li><a href="index.html"><span class="num">00</span><span>Overview</span></a></li><li><a href="builder.html"><span class="num">CLI</span><span>Command Builder</span></a></li><li><a href="triage.html"><span class="num">TLS</span><span>mTLS Triage Tree</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Getting started</div><ul class="wiki-side-list"><li><a href="00-Table-of-Contents.html"><span class="num">00</span><span>Table of Contents</span></a></li><li><a href="01-Introduction.html"><span class="num">01</span><span>Introduction</span></a></li><li><a href="02-Installation.html"><span class="num">02</span><span>Installation</span></a></li><li><a href="03-Quick-Start.html"><span class="num">03</span><span>Quick Start</span></a></li><li><a href="04-Concepts.html"><span class="num">04</span><span>Core Concepts</span></a></li><li><a href="05-The-Interface.html"><span class="num">05</span><span>The Interface</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Sending requests</div><ul class="wiki-side-list"><li><a href="06-Certificates-and-mTLS.html"><span class="num">06</span><span>Certificates &amp; mTLS</span></a></li><li><a href="07-Building-Requests.html"><span class="num">07</span><span>Building Requests</span></a></li><li><a href="08-Authentication.html"><span class="num">08</span><span>Authentication</span></a></li><li><a href="09-Environments-and-Variables.html"><span class="num">09</span><span>Environments &amp; Variables</span></a></li><li><a href="10-Collections-and-History.html"><span class="num">10</span><span>Collections &amp; History</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Beyond a single call</div><ul class="wiki-side-list"><li><a href="11-Testing-and-Assertions.html" aria-current="page"><span class="num">11</span><span>Testing &amp; Assertions</span></a></li><li><a href="12-Capturing-Values.html"><span class="num">12</span><span>Capturing Values</span></a></li><li><a href="13-Data-Driven-Runs.html"><span class="num">13</span><span>Data-Driven Runs</span></a></li><li><a href="14-Endpoint-Discovery.html"><span class="num">14</span><span>Endpoint Discovery (Fuzzing)</span></a></li><li><a href="15-Live-Streaming.html"><span class="num">15</span><span>Live Streaming (WebSocket, SSE, SignalR &amp; MQTT)</span></a></li><li><a href="16-Response-Views.html"><span class="num">16</span><span>Response Views</span></a></li><li><a href="26-Session-Capture.html"><span class="num">26</span><span>Session Capture</span></a></li><li><a href="27-Configuration.html"><span class="num">27</span><span>Configuration files &amp; profiles</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Tooling &amp; automation</div><ul class="wiki-side-list"><li><a href="17-Import-and-Export.html"><span class="num">17</span><span>Import &amp; Export</span></a></li><li><a href="18-Mock-Server.html"><span class="num">18</span><span>Mock Server</span></a></li><li><a href="19-Local-Gateway.html"><span class="num">19</span><span>Local Gateway (serve)</span></a></li><li><a href="20-MCP-Server.html"><span class="num">20</span><span>MCP Server (for AI agents)</span></a></li><li><a href="21-CLI-Reference.html"><span class="num">21</span><span>CLI Reference (certapi)</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Enterprise &amp; v3 power tools</div><ul class="wiki-side-list"><li><a href="29-Certapi-Studio.html"><span class="num">29</span><span>Certapi Studio</span></a></li><li><a href="30-Security-Audit-and-HTML-Reports.html"><span class="num">30</span><span>Security Audit &amp; HTML Reports</span></a></li><li><a href="31-Offline-Auth-Inspector-and-Cert-Health.html"><span class="num">31</span><span>Offline Auth Inspector &amp; Cert Health</span></a></li><li><a href="32-Git-Workspaces-and-Cassettes.html"><span class="num">32</span><span>Git Workspaces &amp; Cassettes</span></a></li><li><a href="33-Contract-Drift-and-GraphQL.html"><span class="num">33</span><span>Contract Drift &amp; GraphQL</span></a></li><li><a href="34-Local-PKI-and-Hardware-Keys.html"><span class="num">34</span><span>Local PKI &amp; Hardware Keys</span></a></li><li><a href="35-High-Throughput-Batch-Bench-and-SDKs.html"><span class="num">35</span><span>High-Throughput Batch, Bench &amp; SDKs</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Reference</div><ul class="wiki-side-list"><li><a href="28-Settings-and-Toggles.html"><span class="num">28</span><span>Settings &amp; Toggles Reference</span></a></li><li><a href="22-Keyboard-Shortcuts.html"><span class="num">22</span><span>Keyboard Shortcuts</span></a></li><li><a href="23-Troubleshooting.html"><span class="num">23</span><span>Troubleshooting</span></a></li><li><a href="24-FAQ.html"><span class="num">24</span><span>FAQ</span></a></li><li><a href="25-Building-from-Source.html"><span class="num">25</span><span>Building from Source</span></a></li></ul></div>
+    </nav>
+    <main class="wiki-main" id="wiki-main">
+      <article class="wiki-article"><div class="wiki-kicker"><span class="rfs-badge b-steel"><span class="k">[chapter 11]</span> 11-Testing-and-Assertions.md</span><a class="rfs-badge b-beacon wiki-badge-link" href="https://github.com/Real-Fruit-Snacks/certapi/blob/main/wiki/11-Testing-and-Assertions.md"><span class="k">[md]</span> View Markdown</a></div><h1 id="11-testing--assertions">11. Testing &amp; Assertions</h1>
+<div class="wiki-horizon-rule" aria-hidden="true"></div>
+<p>Turn a request into a pass/fail check. Assertions run against the response; a request with any failing assertion <strong>fails</strong>, which drives exit codes and known-good markers.</p>
+<h2 id="adding-assertions-app">Adding assertions (app)</h2>
+<p>On the <strong>Tests</strong> tab, add one or more assertion rows. Each has:</p>
+<ul><li><strong>Target</strong> — what to check:</li><li><strong>Status</strong> — the HTTP (Hypertext Transfer Protocol) status code</li><li><strong>Time</strong> — the elapsed time in milliseconds</li><li><strong>Header</strong> — a response header (name in <strong>Path</strong>)</li><li><strong>Body</strong> — a value in the JSON (JavaScript Object Notation) body at a <strong>Path</strong> (e.g. <code>data.id</code>)</li><li><strong>Body-text</strong> — the raw body as text</li><li><strong>CORS</strong> — how a browser page on the origin in <strong>Path</strong> would take the response: Value <code>allowed</code>, <code>credentials</code> (also with cookies or the client certificate), <code>blocked</code>, or <code>exposes &lt;Header-Name&gt;</code> (and <code>!exposes &lt;Header-Name&gt;</code> on the CLI) to assert whether a response header is readable by scripts, with <code>Equals</code> or <code>NotEquals</code>. The request is sent with that <code>Origin</code> header unless it already has one, multiple distinct CORS origins on a <code>GET</code>/<code>HEAD</code> request are probed individually so reflecting servers are caught, and the Diagnostics view shows the CORS verdict for any request that carries an <code>Origin</code></li><li><strong>Operator</strong> — <code>Equals</code>, <code>NotEquals</code>, <code>Contains</code>, <code>Matches</code> (regex), <code>Exists</code>, <code>NotExists</code>, <code>LessThan</code>, <code>GreaterThan</code>, and <code>schema</code> (the JSON at the Path matches a JSON Schema — see below)</li><li><strong>Value</strong> — the expected value (not needed for <code>Exists</code>/<code>NotExists</code>)</li><li><strong>Enabled</strong> — tick to include the rule</li></ul>
+<p>After a send, the Tests tab shows each rule&#x27;s pass/fail and the actual value.</p>
+<h2 id="examples">Examples</h2>
+<div class="wiki-table-wrap"><table><thead><tr><th>Target</th><th>Op</th><th>Path</th><th>Value</th><th>Checks</th></tr></thead><tbody><tr><td>Status</td><td>Equals</td><td></td><td><code>200</code></td><td>the call returned 200</td></tr><tr><td>Status</td><td>LessThan</td><td></td><td><code>300</code></td><td>any 2xx</td></tr><tr><td>Time</td><td>LessThan</td><td></td><td><code>500</code></td><td>responded within 500 ms</td></tr><tr><td>Header</td><td>Contains</td><td><code>Content-Type</code></td><td><code>json</code></td><td>JSON response</td></tr><tr><td>Body</td><td>Equals</td><td><code>data.ok</code></td><td><code>true</code></td><td>a JSON field&#x27;s value</td></tr><tr><td>Body-text</td><td>Matches</td><td></td><td><code>&quot;id&quot;:\s*\d+</code></td><td>a regex over the whole body</td></tr><tr><td>CORS</td><td>Equals</td><td><code>https://app.example.com</code></td><td><code>credentials</code></td><td>a page there can read it, with credentials</td></tr><tr><td>CORS</td><td>Equals</td><td><code>https://app.example.com</code></td><td><code>exposes X-Correlation-Id</code></td><td>a script there can read <code>X-Correlation-Id</code></td></tr></tbody></table></div>
+<h2 id="json-schema-assertions">JSON Schema assertions</h2>
+<p>A <strong>Body</strong> rule with the <code>schema</code> operator checks the JSON at its Path (<code>$</code> for the whole body) against a JSON Schema given as the Value. One rule catches what a dozen field checks would: a missing required field, a number where a string belongs, an extra property, an empty array.</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-fn">certapi</span> send <span class="rfs-tok-str">https://api.example.com/orders/7</span> <span class="rfs-tok-kw">--assert</span> <span class="rfs-tok-str">&#x27;body $ schema {&quot;type&quot;:&quot;object&quot;,&quot;required&quot;:[&quot;id&quot;,&quot;total&quot;],&quot;properties&quot;:{&quot;id&quot;:{&quot;type&quot;:&quot;integer&quot;},&quot;total&quot;:{&quot;type&quot;:&quot;number&quot;,&quot;minimum&quot;:0}}}&#x27;</span>
+<span class="rfs-tok-fn">certapi</span> send <span class="rfs-tok-str">https://api.example.com/orders</span> <span class="rfs-tok-kw">--assert</span> <span class="rfs-tok-str">&quot;body data.items schema @order-list.schema.json&quot;</span></code></pre></div>
+<p><code>@file</code> reads the schema from a file. A failure names where and why — <code>at $.items[2].total: expected number, got string</code> — as the assertion&#x27;s actual value, in the table, <code>--md</code> and <code>--junit</code>.</p>
+<p>The checker is built in and works offline. It covers the keywords APIs actually use: <code>type</code>, <code>enum</code>, <code>const</code>, <code>properties</code>, <code>required</code>, <code>additionalProperties</code>, <code>patternProperties</code>, <code>min/maxProperties</code>, <code>items</code> and <code>prefixItems</code>, <code>min/maxItems</code>, <code>uniqueItems</code>, <code>contains</code>, <code>min/maxLength</code>, <code>pattern</code>, <code>minimum</code>, <code>maximum</code>, <code>exclusiveMinimum/Maximum</code> (number and boolean forms), <code>multipleOf</code>, <code>allOf</code>, <code>anyOf</code>, <code>oneOf</code>, <code>not</code>, <code>if</code>/<code>then</code>/<code>else</code>, boolean schemas, local <code>$ref</code> (<code>#/…</code>, <code>$defs</code> and <code>definitions</code>), and OpenAPI 3.0&#x27;s <code>nullable</code>. <code>format</code> is informational and not checked, and a <code>$ref</code> to another file is not followed.</p>
+<p><a href="17-Import-and-Export.html#import-openapi--swagger">Importing an OpenAPI document</a> writes a status and a schema assertion for each operation, so an imported collection is a contract test as soon as it runs.</p>
+<h2 id="the-rules-never-throw">The rules never throw</h2>
+<p>Assertions are designed to <strong>fail cleanly</strong>, never crash the run:</p>
+<ul><li>A malformed regex simply doesn&#x27;t match (fails a <code>Matches</code>).</li><li>A non-JSON body fails any Body-path check rather than erroring.</li><li>A regex is <strong>time-bounded</strong> (2 seconds) so a catastrophic-backtracking pattern fails the assertion instead of hanging the run.</li></ul>
+<h2 id="running-assertions-headless">Running assertions headless</h2>
+<p><code>certapi run</code> evaluates a saved request&#x27;s assertions:</p>
+<ul><li>A request <strong>passes</strong> when all its assertions pass.</li><li>A request with <strong>no</strong> assertions passes on any <strong>2xx</strong> response (a sensible default health check).</li><li>Failed assertions are listed on <strong>stderr</strong>; the suite exits <strong>1</strong> if any request fails.</li></ul>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-fn">certapi</span> run <span class="rfs-tok-str">&quot;petstore/Get pet by id&quot;</span>     # pass/fail table, exit 1 if anything fails
+<span class="rfs-tok-fn">certapi</span> run <span class="rfs-tok-kw">--all</span> <span class="rfs-tok-kw">--json</span>                 # machine-readable results</code></pre></div>
+<p>See <a href="13-Data-Driven-Runs.html">Data-Driven Runs</a> for running assertions across many rows, and the <a href="21-CLI-Reference.html#run">CLI Reference</a> for all <code>run</code> options.</p>
+<h2 id="in-ci-continuous-integration">In CI (continuous integration)</h2>
+<p>Because a failing assertion exits non-zero, a saved suite is a ready-made smoke test:</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-fn">certapi</span> run <span class="rfs-tok-kw">--all</span> <span class="rfs-tok-kw">--workspace</span> .\suite.json <span class="rfs-tok-kw">--no-record</span> <span class="rfs-tok-kw">--json</span>
+if ($LASTEXITCODE <span class="rfs-tok-kw">-ne</span> 0) { throw <span class="rfs-tok-str">&quot;API smoke tests failed&quot;</span> }</code></pre></div>
+<h2 id="junit-xml-for-ci-test-reports">JUnit XML for CI test reports</h2>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-fn">certapi</span> run <span class="rfs-tok-kw">--all</span> <span class="rfs-tok-kw">--workspace</span> .\suite.json <span class="rfs-tok-kw">--no-record</span> <span class="rfs-tok-kw">--junit</span> results.xml</code></pre></div>
+<p><code>--junit</code> writes the run as JUnit XML, which Azure DevOps (<code>PublishTestResults</code>), GitLab (<code>artifacts:reports:junit</code>), Jenkins and the GitHub test-report actions show as a test tab: one test case per request, named by its path and grouped by its folder, each failed assertion with what arrived instead, a request that got no answer as an error, and skipped chain steps as skipped. URLs are redacted as in <code>--md</code>. Like every report, a file that cannot be written warns and never changes the exit code.</p>
+<h2 id="keeping-a-run---md">Keeping a run: <code>--md</code></h2>
+<p>A run tells you what passed today. A folder of run notes tells you whether a suite is getting better or worse — which is the thing a single terminal run can never show:</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-fn">certapi</span> run <span class="rfs-tok-kw">--all</span> <span class="rfs-tok-kw">--md</span> report.md
+<span class="rfs-tok-fn">certapi</span> run <span class="rfs-tok-kw">--chain</span> <span class="rfs-tok-str">&quot;Login then fetch&quot;</span> <span class="rfs-tok-kw">--md-vault</span> C:\Users\me\Vault</code></pre></div>
+<p>The note&#x27;s frontmatter carries <code>total</code>, <code>passed</code>, <code>failed</code> and the run timestamp, so a vault of them can be charted over time. The body carries what a failure investigation actually needs: a pass/fail table with per-request timings, and for each failure the assertion that broke <strong>and what arrived instead</strong>.</p>
+<p>A chain&#x27;s report is numbered in step order, shows steps skipped after a failure rather than dropping them, and links each step back to its request note from <code>certapi export markdown</code> — so a chain report lands <em>in</em> the catalogue rather than beside it.</p>
+<p>Captured variables are listed <strong>by name only</strong>, never by value: a captured value is usually the credential the next step authenticates with, and these notes go into folders that sync. Credential-looking query values are redacted too; <code>--md-include-secrets</code> keeps them.</p>
+<p><code>--md-vault</code> files reports as <code>certapi/runs/&lt;name&gt;-&lt;timestamp&gt;.md</code>, one note per run — the history a trend needs is never overwritten. A second run in the same second gets <code>-2</code>, <code>-3</code>, … on its name. If the report cannot be written the command says so and still exits on the run&#x27;s own verdict: a build must not turn green or red because of a folder permission.</p>
+<p>Next: <a href="12-Capturing-Values.html">Capturing Values</a>.</p></article>
+      <nav class="wiki-pager" aria-label="Chapter pagination"><a class="prev" href="10-Collections-and-History.html"><span class="dir">Previous chapter</span><span class="title">10. Collections &amp; History</span></a><a class="next" href="12-Capturing-Values.html"><span class="dir">Next chapter</span><span class="title">12. Capturing Values</span></a></nav>
+    </main>
+    <aside class="wiki-toc" aria-label="On this page"><div class="wiki-toc-title">On this page</div><ul><li class="lvl-2"><a href="#adding-assertions-app">Adding assertions (app)</a></li><li class="lvl-2"><a href="#examples">Examples</a></li><li class="lvl-2"><a href="#json-schema-assertions">JSON Schema assertions</a></li><li class="lvl-2"><a href="#the-rules-never-throw">The rules never throw</a></li><li class="lvl-2"><a href="#running-assertions-headless">Running assertions headless</a></li><li class="lvl-2"><a href="#in-ci-continuous-integration">In CI (continuous integration)</a></li><li class="lvl-2"><a href="#junit-xml-for-ci-test-reports">JUnit XML for CI test reports</a></li><li class="lvl-2"><a href="#keeping-a-run---md">Keeping a run: --md</a></li></ul></aside>
+  </div>
+</div>
+
+
+<dialog class="rfs-dialog wiki-search-dialog" id="search-dialog" aria-labelledby="search-title">
+  <div class="wiki-search-head">
+    <span id="search-title" class="rfs-badge b-steel"><span class="k">[search]</span> Handbook</span>
+    <input id="search-input" class="wiki-search-input" type="search" placeholder="Search commands, flags, errors (e.g. diff-env, --html-report, 407)..." autocomplete="off" aria-label="Search handbook">
+    <button class="rfs-btn rfs-btn-outline rfs-btn-sm" type="button" id="search-close-btn">Esc</button>
+  </div>
+  <div class="wiki-search-results" id="search-results" role="region" aria-label="Search results"></div>
+  <div class="wiki-search-foot">
+    <span id="search-count">0 matches</span>
+    <span>Arrows to move · Enter to open · Esc to close</span>
+  </div>
+</dialog>
+<div id="toast-region" class="rfs-toast-region" popover="manual" role="region" aria-label="Notifications"></div>
+<div id="toast-sr" class="rfs-sr-only" aria-live="polite"></div>
+
+<script src="search-data.js"></script>
+<script src="wiki.js"></script>
+</body>
+</html>

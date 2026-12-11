@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>27. Configuration files &amp; profiles — certapi Handbook</title>
+<meta name="description" content="A real command in a corporate environment carries the same tedious half every time:">
+<link rel="canonical" href="https://real-fruit-snacks.github.io/certapi/wiki/27-Configuration.html">
+<link rel="icon" href="../favicon.ico" sizes="32x32">
+<link rel="icon" href="../icon.svg" type="image/svg+xml">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#050507">
+<link rel="stylesheet" href="../rfs.css">
+<link rel="stylesheet" href="../rfs-components.css">
+<link rel="stylesheet" href="wiki.css">
+</head>
+<body class="rfs-shell">
+<a class="rfs-skip" href="#wiki-main">Skip to content</a>
+
+<header class="rfs-shell-header wiki-top">
+  <div class="wiki-top-inner">
+    <button class="wiki-menu-btn" type="button" id="wiki-menu-btn" aria-controls="wiki-sidebar" aria-expanded="false" aria-label="Toggle chapter list">[=]</button>
+    <a class="wiki-brand" href="../" aria-label="certapi home">
+      <img class="wiki-brand-tile" src="../icon.svg" alt="" width="28" height="28">
+      <span class="wiki-brand-text">CERTAPI</span>
+      <span class="wiki-brand-sub">HANDBOOK</span>
+    </a>
+    <nav class="wiki-nav" aria-label="Handbook navigation">
+      <a href="index.html">Handbook</a>
+      <a class="hide-sm" href="builder.html">Builder</a>
+      <a class="hide-sm" href="triage.html">Triage</a>
+      <a class="hide-md" href="../llms.txt">llms.txt</a>
+      <a class="hide-md" href="https://github.com/Real-Fruit-Snacks/certapi">GitHub</a>
+    </nav>
+    <button class="wiki-search-btn" type="button" id="search-open-btn" aria-label="Search handbook">
+      <span class="search-lbl">Search</span>
+      <span class="wiki-search-kbd">Ctrl+K</span>
+    </button>
+    <button class="theme-btn" type="button" id="theme-toggle" data-theme-toggle aria-label="Switch to Alabaster Day light mode">
+      <span class="theme-dot" aria-hidden="true"></span>
+      <span class="t-dark">LX 263 DARK</span>
+      <span class="t-light">LX 512 LIGHT</span>
+    </button>
+  </div>
+</header>
+
+<div class="rfs-scroll-region wiki-shell-scroll" id="wiki-scroll">
+  <div class="wiki-layout">
+    <nav class="wiki-sidebar" id="wiki-sidebar" aria-label="Handbook chapters">
+      <div class="wiki-side-group"><div class="wiki-side-label">Handbook &amp; tools</div><ul class="wiki-side-list"><li><a href="index.html"><span class="num">00</span><span>Overview</span></a></li><li><a href="builder.html"><span class="num">CLI</span><span>Command Builder</span></a></li><li><a href="triage.html"><span class="num">TLS</span><span>mTLS Triage Tree</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Getting started</div><ul class="wiki-side-list"><li><a href="00-Table-of-Contents.html"><span class="num">00</span><span>Table of Contents</span></a></li><li><a href="01-Introduction.html"><span class="num">01</span><span>Introduction</span></a></li><li><a href="02-Installation.html"><span class="num">02</span><span>Installation</span></a></li><li><a href="03-Quick-Start.html"><span class="num">03</span><span>Quick Start</span></a></li><li><a href="04-Concepts.html"><span class="num">04</span><span>Core Concepts</span></a></li><li><a href="05-The-Interface.html"><span class="num">05</span><span>The Interface</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Sending requests</div><ul class="wiki-side-list"><li><a href="06-Certificates-and-mTLS.html"><span class="num">06</span><span>Certificates &amp; mTLS</span></a></li><li><a href="07-Building-Requests.html"><span class="num">07</span><span>Building Requests</span></a></li><li><a href="08-Authentication.html"><span class="num">08</span><span>Authentication</span></a></li><li><a href="09-Environments-and-Variables.html"><span class="num">09</span><span>Environments &amp; Variables</span></a></li><li><a href="10-Collections-and-History.html"><span class="num">10</span><span>Collections &amp; History</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Beyond a single call</div><ul class="wiki-side-list"><li><a href="11-Testing-and-Assertions.html"><span class="num">11</span><span>Testing &amp; Assertions</span></a></li><li><a href="12-Capturing-Values.html"><span class="num">12</span><span>Capturing Values</span></a></li><li><a href="13-Data-Driven-Runs.html"><span class="num">13</span><span>Data-Driven Runs</span></a></li><li><a href="14-Endpoint-Discovery.html"><span class="num">14</span><span>Endpoint Discovery (Fuzzing)</span></a></li><li><a href="15-Live-Streaming.html"><span class="num">15</span><span>Live Streaming (WebSocket, SSE, SignalR &amp; MQTT)</span></a></li><li><a href="16-Response-Views.html"><span class="num">16</span><span>Response Views</span></a></li><li><a href="26-Session-Capture.html"><span class="num">26</span><span>Session Capture</span></a></li><li><a href="27-Configuration.html" aria-current="page"><span class="num">27</span><span>Configuration files &amp; profiles</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Tooling &amp; automation</div><ul class="wiki-side-list"><li><a href="17-Import-and-Export.html"><span class="num">17</span><span>Import &amp; Export</span></a></li><li><a href="18-Mock-Server.html"><span class="num">18</span><span>Mock Server</span></a></li><li><a href="19-Local-Gateway.html"><span class="num">19</span><span>Local Gateway (serve)</span></a></li><li><a href="20-MCP-Server.html"><span class="num">20</span><span>MCP Server (for AI agents)</span></a></li><li><a href="21-CLI-Reference.html"><span class="num">21</span><span>CLI Reference (certapi)</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Enterprise &amp; v3 power tools</div><ul class="wiki-side-list"><li><a href="29-Certapi-Studio.html"><span class="num">29</span><span>Certapi Studio</span></a></li><li><a href="30-Security-Audit-and-HTML-Reports.html"><span class="num">30</span><span>Security Audit &amp; HTML Reports</span></a></li><li><a href="31-Offline-Auth-Inspector-and-Cert-Health.html"><span class="num">31</span><span>Offline Auth Inspector &amp; Cert Health</span></a></li><li><a href="32-Git-Workspaces-and-Cassettes.html"><span class="num">32</span><span>Git Workspaces &amp; Cassettes</span></a></li><li><a href="33-Contract-Drift-and-GraphQL.html"><span class="num">33</span><span>Contract Drift &amp; GraphQL</span></a></li><li><a href="34-Local-PKI-and-Hardware-Keys.html"><span class="num">34</span><span>Local PKI &amp; Hardware Keys</span></a></li><li><a href="35-High-Throughput-Batch-Bench-and-SDKs.html"><span class="num">35</span><span>High-Throughput Batch, Bench &amp; SDKs</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Reference</div><ul class="wiki-side-list"><li><a href="28-Settings-and-Toggles.html"><span class="num">28</span><span>Settings &amp; Toggles Reference</span></a></li><li><a href="22-Keyboard-Shortcuts.html"><span class="num">22</span><span>Keyboard Shortcuts</span></a></li><li><a href="23-Troubleshooting.html"><span class="num">23</span><span>Troubleshooting</span></a></li><li><a href="24-FAQ.html"><span class="num">24</span><span>FAQ</span></a></li><li><a href="25-Building-from-Source.html"><span class="num">25</span><span>Building from Source</span></a></li></ul></div>
+    </nav>
+    <main class="wiki-main" id="wiki-main">
+      <article class="wiki-article"><div class="wiki-kicker"><span class="rfs-badge b-steel"><span class="k">[chapter 27]</span> 27-Configuration.md</span><a class="rfs-badge b-beacon wiki-badge-link" href="https://github.com/Real-Fruit-Snacks/certapi/blob/main/wiki/27-Configuration.md"><span class="k">[md]</span> View Markdown</a></div><h1 id="27-configuration-files--profiles">27. Configuration files &amp; profiles</h1>
+<div class="wiki-horizon-rule" aria-hidden="true"></div>
+<p>A real command in a corporate environment carries the same tedious half every time:</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-fn">certapi</span> send <span class="rfs-tok-str">https://api.internal/orders</span> <span class="rfs-tok-kw">--cert</span> <span class="rfs-tok-str">&quot;CN=My Client&quot;</span> <span class="rfs-tok-kw">--proxy</span> socks5://127.0.0.1:1080 `
+  <span class="rfs-tok-kw">--revocation</span> online <span class="rfs-tok-kw">--timeout</span> 60 <span class="rfs-tok-kw">--workspace</span> .\suite.json</code></pre></div>
+<p>A <strong>profile</strong> puts that half in a file, so the command becomes:</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-fn">certapi</span> send <span class="rfs-tok-str">https://api.internal/orders</span> <span class="rfs-tok-kw">--profile</span> corp</code></pre></div>
+<h2 id="the-file">The file</h2>
+<p>The quickest start is <code>certapi config init</code>, which writes your per-user file with one profile and the common fields present but commented out (<code>keyFile</code>, <code>noProxy</code>, <code>revocationStrict</code>, <code>insecure</code> and <code>workspace</code> are left out). <code>--local</code> writes <code>certapi.config.json</code> in the current directory instead, and <code>--path &lt;file&gt;</code> (or the global <code>--config &lt;file&gt;</code>) writes anywhere. <code>--name</code> names the profile (default <code>default</code>), which is written as <code>defaultProfile</code>; <code>--cert</code> and <code>--proxy</code> fill those two in. It never overwrites an existing file without <code>--force</code>.</p>
+<p><code>certapi.config.json</code> — JSON, with <code>//</code> comments and trailing commas allowed, because people edit these by hand:</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[jsonc]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code>{
+  // Used when --profile is not given. Omit for &quot;no default&quot;.
+  &quot;defaultProfile&quot;: &quot;corp&quot;,
+  &quot;profiles&quot;: {
+    &quot;corp&quot;: {
+      &quot;cert&quot;: &quot;CN=My Client&quot;,
+      &quot;store&quot;: &quot;CurrentUser&quot;,
+      &quot;proxy&quot;: &quot;socks5://127.0.0.1:1080&quot;,
+      &quot;noProxyList&quot;: &quot;internal.corp,.test&quot;,
+      &quot;revocation&quot;: &quot;online&quot;,
+      &quot;revocationStrict&quot;: false,
+      &quot;retry&quot;: 3,
+      &quot;timeout&quot;: 60,
+      &quot;insecure&quot;: false,
+      &quot;caFile&quot;: &quot;corp-root.pem&quot;,
+      &quot;tlsMin&quot;: &quot;1.2&quot;,
+      &quot;connectTimeout&quot;: 10,
+      &quot;workspace&quot;: &quot;C:/work/suite.json&quot;,
+      &quot;headers&quot;: { &quot;X-Env&quot;: &quot;staging&quot; }
+    },
+    &quot;local&quot;: { &quot;insecure&quot;: true }
+  }
+}</code></pre></div>
+<p>Every field is optional, and each command reads only the fields it understands — a profile with a proxy in it never breaks <code>certapi certs</code>. Profiles are read when they are used, so a mistake (or an unset <code>${env:…}</code>) in one profile never stops another from working. Profile names are case-insensitive.</p>
+<p>A field&#x27;s JSON type matters. At a profile&#x27;s top level, numbers (<code>retry</code>, <code>timeout</code>, <code>connectTimeout</code>) must be JSON numbers and switches must be <code>true</code> or <code>false</code>; a quoted <code>&quot;60&quot;</code> or <code>&quot;true&quot;</code> is an error naming the field. Inside <code>serve</code>, a value of the wrong type is ignored, so check a gateway profile with <code>certapi config show</code>.</p>
+<div class="wiki-table-wrap"><table><thead><tr><th>Field</th><th>The flag it stands for</th></tr></thead><tbody><tr><td><code>cert</code>, <code>store</code></td><td><code>--cert</code>, <code>--store</code></td></tr><tr><td><code>certFile</code>, <code>certPassword</code>, <code>keyFile</code></td><td><code>--cert-file</code>, <code>--cert-password</code>, <code>--key-file</code></td></tr><tr><td><code>proxy</code>, <code>proxyUser</code></td><td><code>--proxy</code>, <code>--proxy-user</code></td></tr><tr><td><code>noProxy</code></td><td><code>--no-proxy</code> (<code>true</code>)</td></tr><tr><td><code>noProxyList</code></td><td><code>--noproxy</code></td></tr><tr><td><code>caFile</code></td><td><code>--ca-file</code> — a path or a list, relative to this file</td></tr><tr><td><code>tlsMin</code></td><td><code>--tls-min</code> (<code>&quot;1.2&quot;</code> or <code>&quot;1.3&quot;</code>)</td></tr><tr><td><code>connectTimeout</code></td><td><code>--connect-timeout</code>, in seconds</td></tr><tr><td><code>revocation</code>, <code>revocationStrict</code></td><td><code>--revocation</code>, <code>--revocation-strict</code></td></tr><tr><td><code>retry</code></td><td><code>--retry</code></td></tr><tr><td><code>timeout</code></td><td><code>--timeout</code>, in seconds. Read only by <code>send</code> (<code>serve</code> takes <code>serve.timeout</code>)</td></tr><tr><td><code>insecure</code></td><td><code>--insecure</code></td></tr><tr><td><code>workspace</code></td><td><code>--workspace</code>. Read only by <code>send</code> and <code>run</code></td></tr><tr><td><code>safeMode</code></td><td><code>--safe-mode</code> (<code>true</code>) — enforces corporate read-only mode (also accepted at the top level of <code>certapi.config.json</code>, where it applies across every profile and cannot be turned off by a profile)</td></tr><tr><td><code>headers</code></td><td>Standing headers added to every request <code>send</code> and <code>run</code> make (collections and HAR replay), unless the command line or the saved request sets the same name. Read only by <code>send</code> and <code>run</code></td></tr><tr><td><code>serve</code></td><td>A whole gateway for <code>certapi serve</code> — <a href="#a-gateway-in-a-profile">below</a></td></tr></tbody></table></div>
+<h2 id="where-it-is-found">Where it is found</h2>
+<p>First match wins:</p>
+<ol><li><strong><code>--config &lt;path&gt;</code></strong> — named explicitly. A path that does not exist is an error, not a fall-through to some other file.</li><li><strong><code>CERTAPI_CONFIG</code></strong> — an environment variable naming a file. A file it names that does not exist is an error too.</li><li><strong><code>certapi.config.json</code></strong> — found by walking <strong>up</strong> from the working directory, so a per-repository configuration works from anywhere inside it.</li><li><strong><code>%APPDATA%\certapi\config.json</code></strong> — your personal default.</li></ol>
+<p><code>--no-config</code> ignores all four. That is how a run is made reproducible regardless of what happens to sit in a parent directory — worth using in continuous integration. <code>--profile &lt;name&gt;</code> when no configuration file is found is an error, not a run without the profile you asked for.</p>
+<h2 id="precedence">Precedence</h2>
+<p><strong>An explicitly typed flag always wins. The profile fills in what you did not type. The built-in default stands when neither said anything.</strong></p>
+<p>Naming one of a mutually exclusive pair counts as choosing it: <code>--cert-file</code> on the command line suppresses a profile&#x27;s <code>cert</code>, and <code>--no-proxy</code> suppresses a profile&#x27;s <code>proxy</code>, rather than colliding with it.</p>
+<p>A typed list (<code>--ca-file</code>, and on <code>serve</code> <code>--allow</code> and <code>--cors &lt;origins&gt;</code>) replaces the profile&#x27;s list rather than adding to it. A switch a profile turns on is turned off for one run with its <code>--no-</code> form: <code>--no-insecure</code>, <code>--no-revocation-strict</code>, and on <code>serve</code> <code>--no-browser</code>, <code>--no-vhost</code>, <code>--no-tls</code>, <code>--no-rewrite-body</code>, <code>--no-forwarded</code>, <code>--no-auto-token</code>, <code>--no-windows-auth</code>, <code>--no-cors</code> and <code>--no-cookie-jar</code>. Typing a switch and its <code>--no-</code> form together is a usage error. A profile&#x27;s <code>noProxy</code> is undone by naming a proxy with <code>--proxy &lt;url&gt;</code>.</p>
+<p>Unknown fields inside <code>serve</code> and its sites are errors that name the field. Unknown fields at a profile&#x27;s top level are ignored — so check a new profile with <code>certapi config show</code>.</p>
+<h2 id="a-gateway-in-a-profile">A gateway in a profile</h2>
+<p>A profile&#x27;s <code>serve</code> section describes a whole <a href="19-Local-Gateway.html">local gateway</a>, so a gateway you start every day is one word long:</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[jsonc]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code>{
+  &quot;profiles&quot;: {
+    &quot;corp&quot;: {
+      &quot;cert&quot;: &quot;CN=My Client&quot;,
+      &quot;caFile&quot;: &quot;corp-root.pem&quot;,
+      &quot;serve&quot;: {
+        &quot;port&quot;: 8819,
+        &quot;vhost&quot;: true,                       // or a suffix: &quot;gw.test&quot;
+        &quot;browser&quot;: true,
+        &quot;token&quot;: &quot;${env:GW_TOKEN}&quot;,
+        &quot;allow&quot;: [&quot;*.corp&quot;],                 // a host or a list
+        &quot;cookieJar&quot;: &quot;gateway-session.bin&quot;,  // or true for memory only
+        &quot;sites&quot;: [
+          { &quot;name&quot;: &quot;api&quot;,  &quot;upstream&quot;: &quot;https://api.corp&quot; },
+          { &quot;name&quot;: &quot;auth&quot;, &quot;upstream&quot;: &quot;https://login.corp&quot; },
+          { &quot;name&quot;: &quot;hr&quot;,   &quot;upstream&quot;: &quot;https://hr.corp:8443&quot;, &quot;cert&quot;: &quot;CN=svc-hr&quot;, &quot;windowsAuth&quot;: true },
+          { &quot;name&quot;: &quot;lab&quot;,  &quot;upstream&quot;: &quot;https://lab.corp&quot;, &quot;insecure&quot;: false, &quot;caFile&quot;: &quot;lab-root.pem&quot; }
+        ]
+      }
+    }
+  }
+}</code></pre></div>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-fn">certapi</span> serve <span class="rfs-tok-kw">--profile</span> corp <span class="rfs-tok-kw">--check</span>    # validate it and print the table of sites
+<span class="rfs-tok-fn">certapi</span> serve <span class="rfs-tok-kw">--profile</span> corp            # start it</code></pre></div>
+<p>The <code>serve</code> fields are <code>port</code>, <code>vhost</code>, <code>browser</code>, <code>cors</code> (<code>true</code>, an origin, or a list), <code>corsHeaders</code>, <code>corsExpose</code>, <code>corsMethods</code> (a name or a list), <code>corsMaxAge</code>, <code>corsCredentials</code>, <code>token</code>, <code>allow</code>, <code>listen</code>, <code>cookieJar</code>, <code>autoToken</code>, <code>windowsAuth</code>, <code>windowsUser</code>, <code>windowsPassword</code>, <code>forwarded</code>, <code>maxBody</code>, <code>timeout</code>, <code>maxConnections</code>, <code>maxRequests</code>, <code>connectionLifetime</code> (seconds), <code>retry</code> (the gateway&#x27;s own; the top-level <code>retry</code> is for <code>send</code>), <code>tls</code>, <code>rewriteBody</code> and <code>sites</code>. <code>sites</code> is exactly the <a href="19-Local-Gateway.html#sites-with-their-own-certificate-and-settings---routes"><code>--routes</code> file format</a>: each site has a <code>name</code> (or <code>prefix</code>) and an <code>upstream</code>, and may set its own <code>cert</code>, <code>insecure</code>, <code>caFile</code>, <code>revocation</code>, <code>windowsAuth</code>, <code>headers</code> and <code>sni</code>. An unknown field is an error naming it.</p>
+<p>The certificate, proxy, CA files and revocation for the gateway as a whole come from the profile&#x27;s own top-level fields, as they do for every command. A flag typed on the command line wins; sites typed on the command line (<code>--upstream</code>, <code>--routes</code>, or a positional upstream) replace the profile&#x27;s list whole, and the gateway says so.</p>
+<h2 id="secrets-stay-out-of-the-file">Secrets stay out of the file</h2>
+<p>Any string value may contain <code>${env:NAME}</code>, read from the environment when the profile is used:</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[jsonc]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code>{ &quot;profiles&quot;: { &quot;corp&quot;: { &quot;proxyUser&quot;: &quot;svc:${env:PROXY_PASSWORD}&quot; } } }</code></pre></div>
+<p>So the file names <em>which</em> secret it needs, and the secret itself lives wherever your machine or pipeline keeps secrets — the file stays safe to commit. A reference to a variable that is not set is an error naming the profile, the field, and the variable, rather than a silently empty credential. (The same idea inside a request is <a href="09-Environments-and-Variables.html"><code>{{env:NAME}}</code></a>.)</p>
+<h2 id="seeing-what-is-in-effect">Seeing what is in effect</h2>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-fn">certapi</span> config path                    # which file, and by which rule
+<span class="rfs-tok-fn">certapi</span> config profiles                # the names defined, marking the default
+<span class="rfs-tok-fn">certapi</span> config show <span class="rfs-tok-kw">--profile</span> corp     # the resolved profile, as a command sees it</code></pre></div>
+<p><code>show</code> prints <code>(set)</code> for a password, a token, a proxy credential, or a header whose value came from <code>${env:…}</code> or whose name looks like a credential, rather than the value — a diagnostic should never be the thing that leaks a secret. Other fields print as resolved, including ones written as <code>${env:…}</code>, so keep secrets in the fields meant for them. A <code>serve</code> section is shown as its settings and one line per site (<code>serve.site  hr -&gt; https://hr.corp:8443  (cert CN=svc-hr, windows-auth)</code>), with header values hidden.</p>
+<p>Next: <a href="21-CLI-Reference.html">CLI Reference</a>.</p></article>
+      <nav class="wiki-pager" aria-label="Chapter pagination"><a class="prev" href="26-Session-Capture.html"><span class="dir">Previous chapter</span><span class="title">26. Session Capture</span></a><a class="next" href="17-Import-and-Export.html"><span class="dir">Next chapter</span><span class="title">17. Import &amp; Export</span></a></nav>
+    </main>
+    <aside class="wiki-toc" aria-label="On this page"><div class="wiki-toc-title">On this page</div><ul><li class="lvl-2"><a href="#the-file">The file</a></li><li class="lvl-2"><a href="#where-it-is-found">Where it is found</a></li><li class="lvl-2"><a href="#precedence">Precedence</a></li><li class="lvl-2"><a href="#a-gateway-in-a-profile">A gateway in a profile</a></li><li class="lvl-2"><a href="#secrets-stay-out-of-the-file">Secrets stay out of the file</a></li><li class="lvl-2"><a href="#seeing-what-is-in-effect">Seeing what is in effect</a></li></ul></aside>
+  </div>
+</div>
+
+
+<dialog class="rfs-dialog wiki-search-dialog" id="search-dialog" aria-labelledby="search-title">
+  <div class="wiki-search-head">
+    <span id="search-title" class="rfs-badge b-steel"><span class="k">[search]</span> Handbook</span>
+    <input id="search-input" class="wiki-search-input" type="search" placeholder="Search commands, flags, errors (e.g. diff-env, --html-report, 407)..." autocomplete="off" aria-label="Search handbook">
+    <button class="rfs-btn rfs-btn-outline rfs-btn-sm" type="button" id="search-close-btn">Esc</button>
+  </div>
+  <div class="wiki-search-results" id="search-results" role="region" aria-label="Search results"></div>
+  <div class="wiki-search-foot">
+    <span id="search-count">0 matches</span>
+    <span>Arrows to move · Enter to open · Esc to close</span>
+  </div>
+</dialog>
+<div id="toast-region" class="rfs-toast-region" popover="manual" role="region" aria-label="Notifications"></div>
+<div id="toast-sr" class="rfs-sr-only" aria-live="polite"></div>
+
+<script src="search-data.js"></script>
+<script src="wiki.js"></script>
+</body>
+</html>

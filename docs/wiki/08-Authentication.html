@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>8. Authentication — certapi Handbook</title>
+<meta name="description" content="The app supports the full authentication story for enterprise Windows APIs (application programming">
+<link rel="canonical" href="https://real-fruit-snacks.github.io/certapi/wiki/08-Authentication.html">
+<link rel="icon" href="../favicon.ico" sizes="32x32">
+<link rel="icon" href="../icon.svg" type="image/svg+xml">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#050507">
+<link rel="stylesheet" href="../rfs.css">
+<link rel="stylesheet" href="../rfs-components.css">
+<link rel="stylesheet" href="wiki.css">
+</head>
+<body class="rfs-shell">
+<a class="rfs-skip" href="#wiki-main">Skip to content</a>
+
+<header class="rfs-shell-header wiki-top">
+  <div class="wiki-top-inner">
+    <button class="wiki-menu-btn" type="button" id="wiki-menu-btn" aria-controls="wiki-sidebar" aria-expanded="false" aria-label="Toggle chapter list">[=]</button>
+    <a class="wiki-brand" href="../" aria-label="certapi home">
+      <img class="wiki-brand-tile" src="../icon.svg" alt="" width="28" height="28">
+      <span class="wiki-brand-text">CERTAPI</span>
+      <span class="wiki-brand-sub">HANDBOOK</span>
+    </a>
+    <nav class="wiki-nav" aria-label="Handbook navigation">
+      <a href="index.html">Handbook</a>
+      <a class="hide-sm" href="builder.html">Builder</a>
+      <a class="hide-sm" href="triage.html">Triage</a>
+      <a class="hide-md" href="../llms.txt">llms.txt</a>
+      <a class="hide-md" href="https://github.com/Real-Fruit-Snacks/certapi">GitHub</a>
+    </nav>
+    <button class="wiki-search-btn" type="button" id="search-open-btn" aria-label="Search handbook">
+      <span class="search-lbl">Search</span>
+      <span class="wiki-search-kbd">Ctrl+K</span>
+    </button>
+    <button class="theme-btn" type="button" id="theme-toggle" data-theme-toggle aria-label="Switch to Alabaster Day light mode">
+      <span class="theme-dot" aria-hidden="true"></span>
+      <span class="t-dark">LX 263 DARK</span>
+      <span class="t-light">LX 512 LIGHT</span>
+    </button>
+  </div>
+</header>
+
+<div class="rfs-scroll-region wiki-shell-scroll" id="wiki-scroll">
+  <div class="wiki-layout">
+    <nav class="wiki-sidebar" id="wiki-sidebar" aria-label="Handbook chapters">
+      <div class="wiki-side-group"><div class="wiki-side-label">Handbook &amp; tools</div><ul class="wiki-side-list"><li><a href="index.html"><span class="num">00</span><span>Overview</span></a></li><li><a href="builder.html"><span class="num">CLI</span><span>Command Builder</span></a></li><li><a href="triage.html"><span class="num">TLS</span><span>mTLS Triage Tree</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Getting started</div><ul class="wiki-side-list"><li><a href="00-Table-of-Contents.html"><span class="num">00</span><span>Table of Contents</span></a></li><li><a href="01-Introduction.html"><span class="num">01</span><span>Introduction</span></a></li><li><a href="02-Installation.html"><span class="num">02</span><span>Installation</span></a></li><li><a href="03-Quick-Start.html"><span class="num">03</span><span>Quick Start</span></a></li><li><a href="04-Concepts.html"><span class="num">04</span><span>Core Concepts</span></a></li><li><a href="05-The-Interface.html"><span class="num">05</span><span>The Interface</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Sending requests</div><ul class="wiki-side-list"><li><a href="06-Certificates-and-mTLS.html"><span class="num">06</span><span>Certificates &amp; mTLS</span></a></li><li><a href="07-Building-Requests.html"><span class="num">07</span><span>Building Requests</span></a></li><li><a href="08-Authentication.html" aria-current="page"><span class="num">08</span><span>Authentication</span></a></li><li><a href="09-Environments-and-Variables.html"><span class="num">09</span><span>Environments &amp; Variables</span></a></li><li><a href="10-Collections-and-History.html"><span class="num">10</span><span>Collections &amp; History</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Beyond a single call</div><ul class="wiki-side-list"><li><a href="11-Testing-and-Assertions.html"><span class="num">11</span><span>Testing &amp; Assertions</span></a></li><li><a href="12-Capturing-Values.html"><span class="num">12</span><span>Capturing Values</span></a></li><li><a href="13-Data-Driven-Runs.html"><span class="num">13</span><span>Data-Driven Runs</span></a></li><li><a href="14-Endpoint-Discovery.html"><span class="num">14</span><span>Endpoint Discovery (Fuzzing)</span></a></li><li><a href="15-Live-Streaming.html"><span class="num">15</span><span>Live Streaming (WebSocket, SSE, SignalR &amp; MQTT)</span></a></li><li><a href="16-Response-Views.html"><span class="num">16</span><span>Response Views</span></a></li><li><a href="26-Session-Capture.html"><span class="num">26</span><span>Session Capture</span></a></li><li><a href="27-Configuration.html"><span class="num">27</span><span>Configuration files &amp; profiles</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Tooling &amp; automation</div><ul class="wiki-side-list"><li><a href="17-Import-and-Export.html"><span class="num">17</span><span>Import &amp; Export</span></a></li><li><a href="18-Mock-Server.html"><span class="num">18</span><span>Mock Server</span></a></li><li><a href="19-Local-Gateway.html"><span class="num">19</span><span>Local Gateway (serve)</span></a></li><li><a href="20-MCP-Server.html"><span class="num">20</span><span>MCP Server (for AI agents)</span></a></li><li><a href="21-CLI-Reference.html"><span class="num">21</span><span>CLI Reference (certapi)</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Enterprise &amp; v3 power tools</div><ul class="wiki-side-list"><li><a href="29-Certapi-Studio.html"><span class="num">29</span><span>Certapi Studio</span></a></li><li><a href="30-Security-Audit-and-HTML-Reports.html"><span class="num">30</span><span>Security Audit &amp; HTML Reports</span></a></li><li><a href="31-Offline-Auth-Inspector-and-Cert-Health.html"><span class="num">31</span><span>Offline Auth Inspector &amp; Cert Health</span></a></li><li><a href="32-Git-Workspaces-and-Cassettes.html"><span class="num">32</span><span>Git Workspaces &amp; Cassettes</span></a></li><li><a href="33-Contract-Drift-and-GraphQL.html"><span class="num">33</span><span>Contract Drift &amp; GraphQL</span></a></li><li><a href="34-Local-PKI-and-Hardware-Keys.html"><span class="num">34</span><span>Local PKI &amp; Hardware Keys</span></a></li><li><a href="35-High-Throughput-Batch-Bench-and-SDKs.html"><span class="num">35</span><span>High-Throughput Batch, Bench &amp; SDKs</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Reference</div><ul class="wiki-side-list"><li><a href="28-Settings-and-Toggles.html"><span class="num">28</span><span>Settings &amp; Toggles Reference</span></a></li><li><a href="22-Keyboard-Shortcuts.html"><span class="num">22</span><span>Keyboard Shortcuts</span></a></li><li><a href="23-Troubleshooting.html"><span class="num">23</span><span>Troubleshooting</span></a></li><li><a href="24-FAQ.html"><span class="num">24</span><span>FAQ</span></a></li><li><a href="25-Building-from-Source.html"><span class="num">25</span><span>Building from Source</span></a></li></ul></div>
+    </nav>
+    <main class="wiki-main" id="wiki-main">
+      <article class="wiki-article"><div class="wiki-kicker"><span class="rfs-badge b-steel"><span class="k">[chapter 08]</span> 08-Authentication.md</span><a class="rfs-badge b-beacon wiki-badge-link" href="https://github.com/Real-Fruit-Snacks/certapi/blob/main/wiki/08-Authentication.md"><span class="k">[md]</span> View Markdown</a></div><h1 id="8-authentication">8. Authentication</h1>
+<div class="wiki-horizon-rule" aria-hidden="true"></div>
+<p>The app supports the full authentication story for enterprise Windows APIs (application programming interfaces). This chapter covers every type. (Client-certificate / mTLS — mutual Transport Layer Security — is separate — see <a href="06-Certificates-and-mTLS.html">Certificates &amp; mTLS</a> — and composes with everything here.)</p>
+<p>Pick the type on the <strong>Auth</strong> tab. On the CLI (command-line interface), <code>certapi send</code> has one-off flags; saved requests carry their auth through <code>certapi run</code>.</p>
+<h2 id="auto-captured-token--the-default">Auto (captured token) — the default</h2>
+<p>Call a login endpoint and the app spots the bearer token in the response — <code>access_token</code>, <code>id_token</code>, <code>token</code>, <code>accessToken</code>, or <code>jwt</code> in the JSON (JavaScript Object Notation) body (top level or under <code>data</code>/<code>result</code>), or an <code>X-Auth-Token</code> / <code>X-Access-Token</code> header. It <strong>captures</strong> the token, scopes it to that exact website (scheme + host + port), and attaches it automatically to later requests there. No copy-paste.</p>
+<p>A <strong>chip</strong> in the status bar shows the active website&#x27;s token and expiry — click it to inspect, clear, or turn automatic tokens off. Pick <strong>None</strong> on a request to opt out.</p>
+<p>Headless, the same thing happens: <code>certapi send</code> and <code>certapi run</code> print a note when they capture or use a token; <code>--no-auto-token</code> disables it. See <a href="12-Capturing-Values.html">Capturing Values</a>.</p>
+<h2 id="none">None</h2>
+<p>Never send auth for this request, even if a token exists for the site.</p>
+<h2 id="bearer-token">Bearer token</h2>
+<p>Send <code>Authorization: Bearer &lt;token&gt;</code>. Paste a token into the field, or reference a captured one with <code>{{token}}</code>. CLI:</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-fn">certapi</span> send <span class="rfs-tok-str">https://api.example.com/x</span> <span class="rfs-tok-kw">--bearer</span> <span class="rfs-tok-str">&quot;eyJhbGci...&quot;</span></code></pre></div>
+<h2 id="basic">Basic</h2>
+<p>Send <code>Authorization: Basic &lt;base64(user:pass)&gt;</code>. CLI:</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-fn">certapi</span> send <span class="rfs-tok-str">https://api.example.com/x</span> <span class="rfs-tok-kw">--basic</span> <span class="rfs-tok-str">&quot;alice:secret&quot;</span></code></pre></div>
+<h2 id="windows-integrated-auth-negotiate--ntlm">Windows Integrated Auth (Negotiate / NTLM)</h2>
+<p>For internal sites that authenticate with your <strong>Windows identity</strong> (IIS (Internet Information Services)-hosted APIs, SharePoint, intranet services). Pick <strong>Windows (integrated)</strong>:</p>
+<ul><li><strong>Use my signed-in Windows account</strong> (default) — single sign-on with your logged-in credentials, no password typed.</li><li>Untick it to supply an explicit <code>DOMAIN\user</code> + password.</li></ul>
+<p>The handler negotiates <strong>Kerberos</strong> (if the target has an SPN — service principal name — and you&#x27;re domain-joined) or falls back to <strong>NTLM</strong> (NT LAN Manager) automatically. These credentials answer only a Negotiate or NTLM challenge, never Basic or Digest. CLI:</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-cm"># single sign-on with your account</span>
+<span class="rfs-tok-fn">certapi</span> send <span class="rfs-tok-str">https://intranet.corp/api/me</span> <span class="rfs-tok-kw">--windows-auth</span>      # aliases: <span class="rfs-tok-kw">--ntlm,</span> <span class="rfs-tok-kw">--negotiate</span>
+
+<span class="rfs-tok-cm"># explicit credentials</span>
+<span class="rfs-tok-fn">certapi</span> send <span class="rfs-tok-str">https://intranet.corp/api/me</span> <span class="rfs-tok-kw">--windows-user</span> <span class="rfs-tok-str">&quot;CORP\me&quot;</span> <span class="rfs-tok-kw">--windows-password</span> <span class="rfs-tok-str">&quot;...&quot;</span></code></pre></div>
+<p>Saved requests carry Windows auth through <code>certapi run</code>. You can try your setup against the mock server&#x27;s <a href="18-Mock-Server.html"><code>/windows-auth</code> route</a>.</p>
+<h2 id="digest">Digest</h2>
+<p>For a server that challenges with <code>WWW-Authenticate: Digest</code> (RFC 7616 — MD5 or SHA-256, <code>qop=auth</code>). Pick <strong>Digest</strong> and give the user name and password: the app answers the challenge, so the password itself never travels. Only the request&#x27;s own scheme, host and port are answered, and a Basic challenge is never answered with these credentials. CLI, in curl&#x27;s spelling:</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-fn">certapi</span> send <span class="rfs-tok-str">https://camera.local/api/status</span> <span class="rfs-tok-kw">--digest</span> <span class="rfs-tok-kw">-u</span> <span class="rfs-tok-str">&quot;admin:secret&quot;</span></code></pre></div>
+<h2 id="aws-signature-v4">AWS Signature v4</h2>
+<p>Signs each send with <strong>AWS Signature Version 4</strong> — API Gateway with IAM auth, Lambda function URLs, OpenSearch, S3 or any AWS API. Pick <strong>AWS Signature v4</strong> and give the access key id and secret; the <strong>scope</strong> is <code>region/service</code> (<code>eu-west-1/execute-api</code>), and left blank it is read from an <code>*.amazonaws.com</code> host. For temporary credentials (STS, an assumed role, SSO) add the session token as an <code>X-Amz-Security-Token</code> header: it is signed with the rest. The signature covers the method, path, query, <code>Host</code>, <code>Content-Type</code>, every <code>X-Amz-*</code> header and the body exactly as sent, and only the origin you named is signed — a redirect elsewhere goes unsigned. CLI, in curl&#x27;s spelling:</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-cm"># the key from the command line</span>
+<span class="rfs-tok-fn">certapi</span> send <span class="rfs-tok-str">https://abc123.execute-api.eu-west-1.amazonaws.com/prod/items</span> <span class="rfs-tok-kw">--aws-sigv4</span> <span class="rfs-tok-str">&quot;aws:amz&quot;</span> <span class="rfs-tok-kw">-u</span> <span class="rfs-tok-str">&quot;AKIA…:secret&quot;</span>
+
+<span class="rfs-tok-cm"># from AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY / AWS_SESSION_TOKEN, with the scope spelled out</span>
+<span class="rfs-tok-fn">certapi</span> send <span class="rfs-tok-str">https://api.internal.example/items</span> <span class="rfs-tok-kw">--aws-sigv4</span> <span class="rfs-tok-str">&quot;aws:amz:us-east-1:execute-api&quot;</span></code></pre></div>
+<h2 id="hmac-signature">HMAC signature</h2>
+<p>For APIs that sign each request with a shared secret. Pick <strong>HMAC signature</strong> and a scheme:</p>
+<ul><li><strong>Template</strong> — you describe what is signed, for the in-house and vendor schemes that each do it their own way. <strong>SIGN</strong> is the string to sign, built from placeholders — <code>{method}</code>, <code>{path}</code>, <code>{sortedQuery}</code>, <code>{timestamp}</code>, <code>{nonce}</code>, <code>{bodySha256}</code>, <code>{header:Name}</code> and more (the panel lists them all); <strong>HEADER</strong> is where the signature goes (<code>Authorization: HMAC {keyId}:{signature}</code>); <strong>AS</strong> is <code>hex</code>, <code>base64</code> or <code>base64url</code>; <strong>ALSO</strong> sends more headers, one per line, filled before signing so the template can sign them (<code>X-Timestamp: {timestamp}</code>); <strong>ALG</strong> is <code>sha256</code> (or <code>sha384</code>, <code>sha512</code>, <code>sha1</code>). One clock and one nonce serve the whole send, so a timestamp header and the signed timestamp always agree.</li><li><strong>HTTP Message Signatures (RFC 9421)</strong> — the IETF standard with <code>hmac-sha256</code>: <code>Signature-Input</code> and <code>Signature</code> headers, and a <code>Content-Digest</code> when there is a body. <strong>COVERS</strong> lists the components (<code>@method @authority @path content-digest</code>); blank uses a sensible default.</li><li><strong>HTTP Signatures (draft-cavage)</strong> — the <code>Signature: keyId=…,algorithm=…,headers=…,signature=…</code> header many APIs adopted before the RFC, with <code>Date</code> and <code>Digest</code> added when covered.</li></ul>
+<p>Every send is signed afresh, retries and same-origin redirects included; a redirect to another origin goes unsigned. An unknown placeholder or a covered header the request lacks stops the send with the reason, before anything goes out. CLI:</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-cm"># a template: method, path, timestamp and body hash, base64, in Authorization</span>
+<span class="rfs-tok-fn">certapi</span> send <span class="rfs-tok-str">https://api.example.com/orders</span> <span class="rfs-tok-kw">-d</span> <span class="rfs-tok-str">&#x27;{&quot;id&quot;:1}&#x27;</span> <span class="rfs-tok-kw">--hmac</span> <span class="rfs-tok-str">&quot;{{hmacSecret}}&quot;</span> <span class="rfs-tok-kw">--hmac-key-id</span> client-7 `
+  <span class="rfs-tok-kw">--hmac-sign</span> <span class="rfs-tok-str">&quot;{method}\n{path}\n{header:X-Timestamp}\n{bodySha256}&quot;</span> <span class="rfs-tok-kw">--hmac-set</span> <span class="rfs-tok-str">&quot;X-Timestamp: {timestamp}&quot;</span> `
+  <span class="rfs-tok-kw">--hmac-header</span> <span class="rfs-tok-str">&quot;Authorization: HMAC {keyId}:{signature}&quot;</span> <span class="rfs-tok-kw">--hmac-encoding</span> base64
+
+<span class="rfs-tok-cm"># RFC 9421</span>
+<span class="rfs-tok-fn">certapi</span> send <span class="rfs-tok-str">https://api.example.com/orders</span> <span class="rfs-tok-kw">-d</span> <span class="rfs-tok-str">&#x27;{&quot;id&quot;:1}&#x27;</span> <span class="rfs-tok-kw">--hmac</span> <span class="rfs-tok-str">&quot;{{hmacSecret}}&quot;</span> <span class="rfs-tok-kw">--hmac-key-id</span> key-1 <span class="rfs-tok-kw">--http-signature</span> rfc9421</code></pre></div>
+<p>Postman&#x27;s <code>awsv4</code> and <code>digest</code> auth, Insomnia&#x27;s <code>iam</code> and <code>digest</code>, and Bruno&#x27;s <code>awsv4</code>, <code>digest</code> and <code>ntlm</code> import as these types.</p>
+<h2 id="oauth-20">OAuth 2.0</h2>
+<p>Fetch a real OAuth token without leaving the app. On the <strong>Auth</strong> tab, click <strong>Get OAuth 2.0 token…</strong>. Supported grants:</p>
+<div class="wiki-table-wrap"><table><thead><tr><th>Grant</th><th>Use</th></tr></thead><tbody><tr><td><strong>Client credentials</strong></td><td>Machine-to-machine (client id + secret)</td></tr><tr><td><strong>Password</strong></td><td>Resource-owner password (username + password)</td></tr><tr><td><strong>Refresh token</strong></td><td>Exchange a refresh token for a new access token</td></tr><tr><td><strong>Authorization code</strong></td><td>Interactive — opens your browser, catches the redirect on a loopback port, with <strong>PKCE</strong> (Proof Key for Code Exchange)</td></tr><tr><td><strong>Certificate client</strong></td><td><code>private_key_jwt</code> or <code>tls_client_auth</code> — the client certificate instead of a secret (command line: <code>certapi token --client-auth</code>)</td></tr></tbody></table></div>
+<p>The dialog sends client credentials in the body (<code>client_secret_post</code>) or as a Basic header (<code>client_secret_basic</code>), supports scopes and extra parameters, and the <strong>token endpoint itself can require mTLS</strong>. On success the token is stored for the API&#x27;s host (so <strong>Auto</strong> auth attaches it) and dropped into the Bearer field.</p>
+<p>Headless, use <code>certapi token</code>:</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-cm"># client credentials, print the token</span>
+<span class="rfs-tok-fn">certapi</span> token <span class="rfs-tok-kw">--token-url</span> <span class="rfs-tok-str">https://auth.example.com/token</span> <span class="rfs-tok-kw">--client-id</span> app <span class="rfs-tok-kw">--client-secret</span> s3cret <span class="rfs-tok-kw">--scope</span> <span class="rfs-tok-str">&quot;api.read&quot;</span>
+
+<span class="rfs-tok-cm"># fetch and store it, then send — the token attaches automatically</span>
+<span class="rfs-tok-fn">certapi</span> token <span class="rfs-tok-kw">--token-url</span> <span class="rfs-tok-str">https://auth.example.com/token</span> <span class="rfs-tok-kw">--client-id</span> app <span class="rfs-tok-kw">--client-secret</span> s3cret `
+  <span class="rfs-tok-kw">--save</span> <span class="rfs-tok-kw">--for</span> <span class="rfs-tok-str">https://api.example.com</span>
+<span class="rfs-tok-fn">certapi</span> send <span class="rfs-tok-str">https://api.example.com/orders</span></code></pre></div>
+<p><code>--grant password|refresh</code>, <code>--client-auth basic</code>, <code>--param k=v</code>, and <code>--json</code> are all supported.</p>
+<p><strong>The certificate as the client credential.</strong> Many identity providers let a confidential client prove itself with its certificate instead of a shared secret, and <code>certapi token</code> does both forms:</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-cm"># private_key_jwt (RFC 7523): a JWT signed by the certificate&#x27;s key — Entra ID &quot;certificate credentials&quot;</span>
+<span class="rfs-tok-fn">certapi</span> token <span class="rfs-tok-kw">--token-url</span> <span class="rfs-tok-str">https://login.microsoftonline.com/&lt;tenant&gt;/oauth2/v2.0/token</span> `
+  <span class="rfs-tok-kw">--client-id</span> &lt;app-id&gt; <span class="rfs-tok-kw">--client-auth</span> private_key_jwt <span class="rfs-tok-kw">--cert</span> <span class="rfs-tok-str">&quot;CN=svc-orders&quot;</span> <span class="rfs-tok-kw">--scope</span> <span class="rfs-tok-str">&quot;api://orders/.default&quot;</span>
+
+<span class="rfs-tok-cm"># tls_client_auth (RFC 8705): the mutual-TLS handshake is the authentication</span>
+<span class="rfs-tok-fn">certapi</span> token <span class="rfs-tok-kw">--token-url</span> <span class="rfs-tok-str">https://idp.corp/oauth2/token</span> <span class="rfs-tok-kw">--client-id</span> orders-svc <span class="rfs-tok-kw">--client-auth</span> tls_client_auth <span class="rfs-tok-kw">--cert</span> <span class="rfs-tok-str">&quot;CN=svc-orders&quot;</span></code></pre></div>
+<p>There is no <code>--client-secret</code> with either, and none to leak. A token the server binds to the certificate (RFC 8705, a <code>cnf.x5t#S256</code> claim in a JWT access token) is reported as bound or not, so you know it will only be accepted over a connection presenting the same certificate.</p>
+<p><strong>Browser sign-in from the command line.</strong> <code>--grant code</code> runs the authorization-code grant with PKCE: it opens your browser at the sign-in page, catches the redirect on a loopback port, and exchanges the code — the same flow as the app&#x27;s dialog.</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-fn">certapi</span> token <span class="rfs-tok-kw">--grant</span> code <span class="rfs-tok-kw">--authorize-url</span> <span class="rfs-tok-str">https://idp.example.com/authorize</span> <span class="rfs-tok-kw">--token-url</span> <span class="rfs-tok-str">https://idp.example.com/token</span> `
+  <span class="rfs-tok-kw">--client-id</span> cli-app <span class="rfs-tok-kw">--scope</span> <span class="rfs-tok-str">&quot;openid api.read&quot;</span> <span class="rfs-tok-kw">--save</span> <span class="rfs-tok-kw">--for</span> <span class="rfs-tok-str">https://api.example.com</span></code></pre></div>
+<p><code>--no-browser</code> prints the URL instead (open it on the same machine, which must receive the redirect), and <code>--redirect-port</code> fixes the port for a provider that needs the exact redirect URI registered. For a machine with no browser at all, use the <strong>device-code flow</strong> (RFC 8628), which was designed for exactly that machine:</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-fn">certapi</span> token <span class="rfs-tok-kw">--grant</span> device <span class="rfs-tok-kw">--device-url</span> <span class="rfs-tok-str">https://auth.example.com/device</span> <span class="rfs-tok-kw">--token-url</span> <span class="rfs-tok-str">https://auth.example.com/token</span> `
+  <span class="rfs-tok-kw">--client-id</span> app <span class="rfs-tok-kw">--scope</span> <span class="rfs-tok-str">&quot;api.read&quot;</span> <span class="rfs-tok-kw">--save</span> <span class="rfs-tok-kw">--for</span> <span class="rfs-tok-str">https://api.example.com</span></code></pre></div>
+<p>It prints a verification URL and a short code, then polls until you approve the sign-in from a browser anywhere — your phone included. <code>Ctrl+C</code> abandons it; the server&#x27;s polling interval and expiry are honored, including the <code>slow_down</code> back-off. See the <a href="21-CLI-Reference.html#token">CLI Reference</a>.</p>
+<h2 id="capturing-a-browser-login">Capturing a browser login</h2>
+<p>When a site authenticates through a web page rather than an API call — the session ends up in cookies or a token minted by JavaScript — use <strong>Capture session…</strong> to log in once in a browser and reuse the result automatically. See <a href="26-Session-Capture.html">Session Capture</a>.</p>
+<h2 id="how-they-compose">How they compose</h2>
+<ul><li><strong>Client certificate (mTLS)</strong> is orthogonal — it authenticates the TLS connection and works alongside any of the above.</li><li>An <strong>explicit</strong> <code>Authorization</code> (Bearer/Basic, or one you set as a header) suppresses the automatic captured-token attach for that request.</li></ul>
+<p>Next: <a href="09-Environments-and-Variables.html">Environments &amp; Variables</a>.</p></article>
+      <nav class="wiki-pager" aria-label="Chapter pagination"><a class="prev" href="07-Building-Requests.html"><span class="dir">Previous chapter</span><span class="title">7. Building Requests</span></a><a class="next" href="09-Environments-and-Variables.html"><span class="dir">Next chapter</span><span class="title">9. Environments &amp; Variables</span></a></nav>
+    </main>
+    <aside class="wiki-toc" aria-label="On this page"><div class="wiki-toc-title">On this page</div><ul><li class="lvl-2"><a href="#auto-captured-token--the-default">Auto (captured token) — the default</a></li><li class="lvl-2"><a href="#none">None</a></li><li class="lvl-2"><a href="#bearer-token">Bearer token</a></li><li class="lvl-2"><a href="#basic">Basic</a></li><li class="lvl-2"><a href="#windows-integrated-auth-negotiate--ntlm">Windows Integrated Auth (Negotiate / NTLM)</a></li><li class="lvl-2"><a href="#digest">Digest</a></li><li class="lvl-2"><a href="#aws-signature-v4">AWS Signature v4</a></li><li class="lvl-2"><a href="#hmac-signature">HMAC signature</a></li><li class="lvl-2"><a href="#oauth-20">OAuth 2.0</a></li><li class="lvl-2"><a href="#capturing-a-browser-login">Capturing a browser login</a></li><li class="lvl-2"><a href="#how-they-compose">How they compose</a></li></ul></aside>
+  </div>
+</div>
+
+
+<dialog class="rfs-dialog wiki-search-dialog" id="search-dialog" aria-labelledby="search-title">
+  <div class="wiki-search-head">
+    <span id="search-title" class="rfs-badge b-steel"><span class="k">[search]</span> Handbook</span>
+    <input id="search-input" class="wiki-search-input" type="search" placeholder="Search commands, flags, errors (e.g. diff-env, --html-report, 407)..." autocomplete="off" aria-label="Search handbook">
+    <button class="rfs-btn rfs-btn-outline rfs-btn-sm" type="button" id="search-close-btn">Esc</button>
+  </div>
+  <div class="wiki-search-results" id="search-results" role="region" aria-label="Search results"></div>
+  <div class="wiki-search-foot">
+    <span id="search-count">0 matches</span>
+    <span>Arrows to move · Enter to open · Esc to close</span>
+  </div>
+</dialog>
+<div id="toast-region" class="rfs-toast-region" popover="manual" role="region" aria-label="Notifications"></div>
+<div id="toast-sr" class="rfs-sr-only" aria-live="polite"></div>
+
+<script src="search-data.js"></script>
+<script src="wiki.js"></script>
+</body>
+</html>

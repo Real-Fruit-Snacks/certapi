@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>17. Import &amp; Export — certapi Handbook</title>
+<meta name="description" content="Move requests in and out — from a cURL command, an OpenAPI/Swagger document, a HAR capture, and">
+<link rel="canonical" href="https://real-fruit-snacks.github.io/certapi/wiki/17-Import-and-Export.html">
+<link rel="icon" href="../favicon.ico" sizes="32x32">
+<link rel="icon" href="../icon.svg" type="image/svg+xml">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#050507">
+<link rel="stylesheet" href="../rfs.css">
+<link rel="stylesheet" href="../rfs-components.css">
+<link rel="stylesheet" href="wiki.css">
+</head>
+<body class="rfs-shell">
+<a class="rfs-skip" href="#wiki-main">Skip to content</a>
+
+<header class="rfs-shell-header wiki-top">
+  <div class="wiki-top-inner">
+    <button class="wiki-menu-btn" type="button" id="wiki-menu-btn" aria-controls="wiki-sidebar" aria-expanded="false" aria-label="Toggle chapter list">[=]</button>
+    <a class="wiki-brand" href="../" aria-label="certapi home">
+      <img class="wiki-brand-tile" src="../icon.svg" alt="" width="28" height="28">
+      <span class="wiki-brand-text">CERTAPI</span>
+      <span class="wiki-brand-sub">HANDBOOK</span>
+    </a>
+    <nav class="wiki-nav" aria-label="Handbook navigation">
+      <a href="index.html">Handbook</a>
+      <a class="hide-sm" href="builder.html">Builder</a>
+      <a class="hide-sm" href="triage.html">Triage</a>
+      <a class="hide-md" href="../llms.txt">llms.txt</a>
+      <a class="hide-md" href="https://github.com/Real-Fruit-Snacks/certapi">GitHub</a>
+    </nav>
+    <button class="wiki-search-btn" type="button" id="search-open-btn" aria-label="Search handbook">
+      <span class="search-lbl">Search</span>
+      <span class="wiki-search-kbd">Ctrl+K</span>
+    </button>
+    <button class="theme-btn" type="button" id="theme-toggle" data-theme-toggle aria-label="Switch to Alabaster Day light mode">
+      <span class="theme-dot" aria-hidden="true"></span>
+      <span class="t-dark">LX 263 DARK</span>
+      <span class="t-light">LX 512 LIGHT</span>
+    </button>
+  </div>
+</header>
+
+<div class="rfs-scroll-region wiki-shell-scroll" id="wiki-scroll">
+  <div class="wiki-layout">
+    <nav class="wiki-sidebar" id="wiki-sidebar" aria-label="Handbook chapters">
+      <div class="wiki-side-group"><div class="wiki-side-label">Handbook &amp; tools</div><ul class="wiki-side-list"><li><a href="index.html"><span class="num">00</span><span>Overview</span></a></li><li><a href="builder.html"><span class="num">CLI</span><span>Command Builder</span></a></li><li><a href="triage.html"><span class="num">TLS</span><span>mTLS Triage Tree</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Getting started</div><ul class="wiki-side-list"><li><a href="00-Table-of-Contents.html"><span class="num">00</span><span>Table of Contents</span></a></li><li><a href="01-Introduction.html"><span class="num">01</span><span>Introduction</span></a></li><li><a href="02-Installation.html"><span class="num">02</span><span>Installation</span></a></li><li><a href="03-Quick-Start.html"><span class="num">03</span><span>Quick Start</span></a></li><li><a href="04-Concepts.html"><span class="num">04</span><span>Core Concepts</span></a></li><li><a href="05-The-Interface.html"><span class="num">05</span><span>The Interface</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Sending requests</div><ul class="wiki-side-list"><li><a href="06-Certificates-and-mTLS.html"><span class="num">06</span><span>Certificates &amp; mTLS</span></a></li><li><a href="07-Building-Requests.html"><span class="num">07</span><span>Building Requests</span></a></li><li><a href="08-Authentication.html"><span class="num">08</span><span>Authentication</span></a></li><li><a href="09-Environments-and-Variables.html"><span class="num">09</span><span>Environments &amp; Variables</span></a></li><li><a href="10-Collections-and-History.html"><span class="num">10</span><span>Collections &amp; History</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Beyond a single call</div><ul class="wiki-side-list"><li><a href="11-Testing-and-Assertions.html"><span class="num">11</span><span>Testing &amp; Assertions</span></a></li><li><a href="12-Capturing-Values.html"><span class="num">12</span><span>Capturing Values</span></a></li><li><a href="13-Data-Driven-Runs.html"><span class="num">13</span><span>Data-Driven Runs</span></a></li><li><a href="14-Endpoint-Discovery.html"><span class="num">14</span><span>Endpoint Discovery (Fuzzing)</span></a></li><li><a href="15-Live-Streaming.html"><span class="num">15</span><span>Live Streaming (WebSocket, SSE, SignalR &amp; MQTT)</span></a></li><li><a href="16-Response-Views.html"><span class="num">16</span><span>Response Views</span></a></li><li><a href="26-Session-Capture.html"><span class="num">26</span><span>Session Capture</span></a></li><li><a href="27-Configuration.html"><span class="num">27</span><span>Configuration files &amp; profiles</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Tooling &amp; automation</div><ul class="wiki-side-list"><li><a href="17-Import-and-Export.html" aria-current="page"><span class="num">17</span><span>Import &amp; Export</span></a></li><li><a href="18-Mock-Server.html"><span class="num">18</span><span>Mock Server</span></a></li><li><a href="19-Local-Gateway.html"><span class="num">19</span><span>Local Gateway (serve)</span></a></li><li><a href="20-MCP-Server.html"><span class="num">20</span><span>MCP Server (for AI agents)</span></a></li><li><a href="21-CLI-Reference.html"><span class="num">21</span><span>CLI Reference (certapi)</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Enterprise &amp; v3 power tools</div><ul class="wiki-side-list"><li><a href="29-Certapi-Studio.html"><span class="num">29</span><span>Certapi Studio</span></a></li><li><a href="30-Security-Audit-and-HTML-Reports.html"><span class="num">30</span><span>Security Audit &amp; HTML Reports</span></a></li><li><a href="31-Offline-Auth-Inspector-and-Cert-Health.html"><span class="num">31</span><span>Offline Auth Inspector &amp; Cert Health</span></a></li><li><a href="32-Git-Workspaces-and-Cassettes.html"><span class="num">32</span><span>Git Workspaces &amp; Cassettes</span></a></li><li><a href="33-Contract-Drift-and-GraphQL.html"><span class="num">33</span><span>Contract Drift &amp; GraphQL</span></a></li><li><a href="34-Local-PKI-and-Hardware-Keys.html"><span class="num">34</span><span>Local PKI &amp; Hardware Keys</span></a></li><li><a href="35-High-Throughput-Batch-Bench-and-SDKs.html"><span class="num">35</span><span>High-Throughput Batch, Bench &amp; SDKs</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Reference</div><ul class="wiki-side-list"><li><a href="28-Settings-and-Toggles.html"><span class="num">28</span><span>Settings &amp; Toggles Reference</span></a></li><li><a href="22-Keyboard-Shortcuts.html"><span class="num">22</span><span>Keyboard Shortcuts</span></a></li><li><a href="23-Troubleshooting.html"><span class="num">23</span><span>Troubleshooting</span></a></li><li><a href="24-FAQ.html"><span class="num">24</span><span>FAQ</span></a></li><li><a href="25-Building-from-Source.html"><span class="num">25</span><span>Building from Source</span></a></li></ul></div>
+    </nav>
+    <main class="wiki-main" id="wiki-main">
+      <article class="wiki-article"><div class="wiki-kicker"><span class="rfs-badge b-steel"><span class="k">[chapter 17]</span> 17-Import-and-Export.md</span><a class="rfs-badge b-beacon wiki-badge-link" href="https://github.com/Real-Fruit-Snacks/certapi/blob/main/wiki/17-Import-and-Export.md"><span class="k">[md]</span> View Markdown</a></div><h1 id="17-import--export">17. Import &amp; Export</h1>
+<div class="wiki-horizon-rule" aria-hidden="true"></div>
+<p>Move requests in and out — from a cURL command, an OpenAPI/Swagger document, a HAR capture, and whole workspaces.</p>
+<h2 id="import-a-curl-command">Import a cURL command</h2>
+<p>Paste a <code>curl</code> command and get a request. Great for turning a &quot;copy as cURL&quot; from browser dev-tools or a colleague&#x27;s snippet into an editable, saved request.</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-fn">certapi</span> import curl <span class="rfs-tok-str">&quot;curl -X POST https://api.example.com/login -H &#x27;Content-Type: application/json&#x27; -d &#x27;{}&#x27;&quot;</span>
+<span class="rfs-tok-fn">certapi</span> import curl <span class="rfs-tok-str">&quot;curl ...&quot;</span> <span class="rfs-tok-kw">--into</span> <span class="rfs-tok-str">&quot;auth&quot;</span>          # into a folder
+<span class="rfs-tok-fn">certapi</span> import curl <span class="rfs-tok-str">&quot;curl ...&quot;</span> <span class="rfs-tok-kw">--workspace</span> suite.json # into a workspace file</code></pre></div>
+<p>The parser understands the common flags — method, headers, data, and more.</p>
+<h2 id="import-openapi--swagger">Import OpenAPI / Swagger</h2>
+<p>Turn an OpenAPI (or Swagger) document into a collection of ready-to-send requests:</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-fn">certapi</span> import openapi .\petstore.json
+<span class="rfs-tok-fn">certapi</span> import openapi .\petstore.json <span class="rfs-tok-kw">--into</span> <span class="rfs-tok-str">&quot;petstore&quot;</span>
+<span class="rfs-tok-fn">certapi</span> import openapi .\petstore.json <span class="rfs-tok-kw">--workspace</span> .\suite.json</code></pre></div>
+<p>Paths, methods, base servers, and operation names come across so you can start sending immediately. Each operation also gets the checks its documented answer implies: a <strong>status assertion</strong> for its first 2xx response and, when that response has a JSON schema, a <strong>schema assertion</strong> (<code>body $ schema …</code>) carrying the schema with only the <code>components.schemas</code> (or Swagger 2 <code>definitions</code>) it reaches. A <code>certapi run</code> of the imported collection is a contract test from the first run; edit or delete either assertion like any other.</p>
+<p><strong>Calling an operation without importing anything.</strong> <code>certapi call</code> reads the document directly and calls one operation by its <code>operationId</code>, with each <code>--param</code> placed where the document says — path, query, header or cookie — then checks the response&#x27;s status and body against it:</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-fn">certapi</span> call .\petstore.json getPetById <span class="rfs-tok-kw">--param</span> petId=7 <span class="rfs-tok-kw">--cert</span> <span class="rfs-tok-str">&quot;CN=svc&quot;</span>
+<span class="rfs-tok-fn">certapi</span> call .\petstore.json addPet <span class="rfs-tok-kw">-d</span> <span class="rfs-tok-str">&#x27;@pet.json&#x27;</span> <span class="rfs-tok-kw">--server</span> <span class="rfs-tok-str">https://staging.example.com/v1</span>
+<span class="rfs-tok-fn">certapi</span> call .\petstore.json <span class="rfs-tok-kw">--list</span></code></pre></div>
+<p>A required parameter that is missing stops the call before anything is sent. Every <code>send</code> option works too. See the <a href="21-CLI-Reference.html#call">CLI Reference</a>.</p>
+<h2 id="import-a-har-file">Import a HAR file</h2>
+<p>Turn a captured session — a browser&#x27;s DevTools export, or a <code>--har</code> capture from <code>certapi</code> — into saved requests:</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-fn">certapi</span> import har .\session.har
+<span class="rfs-tok-fn">certapi</span> import har .\session.har <span class="rfs-tok-kw">--into</span> <span class="rfs-tok-str">&quot;captured&quot;</span> <span class="rfs-tok-kw">--workspace</span> .\suite.json</code></pre></div>
+<p>In the app: <strong>Import ▾ › Import HAR file…</strong> on the request-tab strip.</p>
+<p>A HAR file may be UTF-8 or UTF-16 with a byte-order mark, which is what Windows PowerShell 5.1&#x27;s <code>&gt;</code> and <code>Out-File</code> write.</p>
+<p>Each entry in the archive becomes one saved request, in order, in a collection named after the file; each is named after its method and path. Headers come across except HTTP/2 pseudo-headers (<code>:authority</code>, …) and <code>Host</code>. A text request body comes across with its content type; a binary body has no text form for a saved request and is left empty. A value the capture redacted stays redacted, so put the real credential back before sending. To replay the archive as it was recorded instead, use <a href="21-CLI-Reference.html#run"><code>certapi run &lt;file.har&gt;</code></a>.</p>
+<h2 id="import-a-postman-collection">Import a Postman collection</h2>
+<p>The format most teams already have in hand. Point at a Collection v2.0/v2.1 export:</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-fn">certapi</span> import postman .\orders.postman_collection.json
+<span class="rfs-tok-fn">certapi</span> import postman .\orders.postman_collection.json <span class="rfs-tok-kw">--into</span> <span class="rfs-tok-str">&quot;orders&quot;</span> <span class="rfs-tok-kw">--workspace</span> .\suite.json</code></pre></div>
+<p>Folders, methods, both of Postman&#x27;s URL forms, query rows, and headers come across, with disabled rows staying disabled. Bodies map by mode — raw (with the language deciding the content type), urlencoded, and formdata — and auth maps for bearer, basic, digest, awsv4 and apikey, with request-level auth beating folder- and collection-level, exactly as Postman resolves it. <code>{{variables}}</code> share their syntax between the two products, so request text imports unchanged, and collection-level variables become an environment named after the collection — a variable Postman marked <code>secret</code> is stored encrypted here, the same as any other secret at rest. Two deliberate cautions: a <strong>file</strong> form part imports disabled (its path came from someone else&#x27;s machine — point it somewhere real before sending), and anything that cannot carry across faithfully is a <strong>named warning</strong> on stderr, never a silent drop.</p>
+<h2 id="import-an-insomnia-export">Import an Insomnia export</h2>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-fn">certapi</span> import insomnia .\Insomnia_2026-07-28.json
+<span class="rfs-tok-fn">certapi</span> import insomnia .\export.json <span class="rfs-tok-kw">--into</span> <span class="rfs-tok-str">&quot;orders&quot;</span> <span class="rfs-tok-kw">--workspace</span> .\suite.json</code></pre></div>
+<p>Use Insomnia&#x27;s <strong>Export Data → Insomnia v4 (JSON)</strong>. Folders, methods, URLs, query and header rows come across with disabled rows staying disabled; text and form bodies map by their media type; and bearer, basic, digest and IAM (AWS Signature v4) authentication map directly (a block Insomnia has switched off is ignored rather than applied). Insomnia&#x27;s environments become environments here.</p>
+<p>Two things about templates are worth knowing, because the two products spell variables differently:</p>
+<ul><li><strong><code>{{ _.name }}</code> is translated to <code>{{name}}</code></strong> — Insomnia&#x27;s variable syntax becomes this product&#x27;s, everywhere it appears: URL, query, headers, body, and auth.</li><li><strong>A tag template — <code>{% uuid &#x27;v4&#x27; %}</code>, <code>{% response … %}</code> — is a small program, not a value</strong>, and has no equivalent here. It is left in the text exactly as written and named in a warning at import time, which is more useful than dropping it silently and discovering the gap at send time.</li></ul>
+<h2 id="import-a-bruno-collection">Import a Bruno collection</h2>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-fn">certapi</span> import bruno .\people-api                 # the collection folder Bruno keeps on disk
+<span class="rfs-tok-fn">certapi</span> import bruno .\people-api\users\get-user.bru
+<span class="rfs-tok-fn">certapi</span> import bruno .\people-api.json <span class="rfs-tok-kw">--into</span> <span class="rfs-tok-str">&quot;people&quot;</span> <span class="rfs-tok-kw">--workspace</span> .\suite.json   # Export Collection JSON</code></pre></div>
+<p>Bruno keeps a collection as a folder of <code>.bru</code> files, so point at the folder (the one with <code>bruno.json</code>). Folders come across with their names from <code>folder.bru</code>, requests in their <code>seq</code> order, and query rows, path parameters, headers (disabled rows stay disabled) and bodies — JSON, text, XML, GraphQL (rebuilt as the <code>{&quot;query&quot;, &quot;variables&quot;}</code> it sends), form and multipart. Auth maps for bearer, basic, digest, NTLM (as Windows auth), AWS Signature v4 and API key, and <strong><code>inherit</code></strong> is resolved the way Bruno resolves it: the nearest <code>folder.bru</code>, then <code>collection.bru</code>. <code>{{variables}}</code> share their syntax and import unchanged; <code>environments/*.bru</code> become environments.</p>
+<p>Two of Bruno&#x27;s blocks have a counterpart here and come across as one: an <strong><code>assert</code></strong> line such as <code>res.status: eq 200</code> or <code>res.body.id: isDefined</code> becomes an assertion, and a <strong><code>vars:post-response</code></strong> entry that reads a body path or header (<code>token: res.body.access_token</code>) becomes a capture. Scripts and tests are JavaScript and are named in a warning, as is an assert operator with no equivalent (<code>length</code>, <code>isJson</code>, …). Bruno keeps <strong>secret</strong> environment values out of its files, so they arrive empty — the warning says how many to fill in.</p>
+<h2 id="import-a-wsdl-soap">Import a WSDL (SOAP)</h2>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-fn">certapi</span> import wsdl .\OrdersService.wsdl
+<span class="rfs-tok-fn">certapi</span> import wsdl .\OrdersService.wsdl <span class="rfs-tok-kw">--into</span> <span class="rfs-tok-str">&quot;soap&quot;</span> <span class="rfs-tok-kw">--workspace</span> .\suite.json</code></pre></div>
+<p>Reads a WSDL 1.1 document (and the SOAP 1.2 binding variant) and turns each operation into a saved <strong>POST</strong> at the port&#x27;s address, with:</p>
+<ul><li>the right content type — <code>text/xml</code> plus a <code>SOAPAction</code> header for SOAP 1.1, or <code>application/soap+xml;…;action=&quot;…&quot;</code> for SOAP 1.2, where the action travels in the content type instead;</li><li>an <strong>envelope skeleton</strong> in the correct envelope namespace. For a document/literal operation (its message parts name elements), the body holds each part&#x27;s element itself, in that element&#x27;s own schema namespace. For an RPC operation (its parts name types), the body is an operation element in the service&#x27;s target namespace, wrapping one placeholder per part.</li></ul>
+<p><strong>Deliberately minimal, and worth understanding before you use it.</strong> Types are <em>not</em> expanded from the schema: each part becomes a commented placeholder naming its element or type (<code>&lt;!-- body: element GetOrder — fill in from the schema --&gt;</code>). Generating a full instance document from XML Schema — with imports, restrictions, choices, and substitution groups — is a different product, and a fabricated body would look authoritative while being wrong. This gets a working SOAP request about ninety percent written; you fill in the payload.</p>
+<p>An imported document or schema (<code>wsdl:import</code>, <code>xsd:import</code>, <code>xsd:include</code>) is <strong>named in a warning, never fetched</strong> — this reads only the file you name and touches no network. If operations seem missing, import the file the warning names as well.</p>
+<h2 id="import-a-http-file-vs-code--jetbrains">Import a <code>.http</code> file (VS Code / JetBrains)</h2>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-fn">certapi</span> import http .\api.http
+<span class="rfs-tok-fn">certapi</span> import http .\api.http <span class="rfs-tok-kw">--into</span> <span class="rfs-tok-str">&quot;orders&quot;</span> <span class="rfs-tok-kw">--workspace</span> .\suite.json</code></pre></div>
+<p>In the app: <strong>Import ▾ › Import .http file…</strong> (Postman, Insomnia v4, and WSDL imports are also available directly under <strong>Import ▾</strong>).</p>
+<p>Reads standard <code>###</code> request blocks, <code>@variable = value</code> declarations (converting <code>{{var}}</code> references into an environment), methods, URLs, headers, and bodies.</p>
+<h2 id="export-as-code-snippets">Export as code snippets</h2>
+<p>Generate a ready-to-run client snippet from any saved request on the command line:</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-fn">certapi</span> export code curl <span class="rfs-tok-str">&quot;Orders/Create order&quot;</span> <span class="rfs-tok-kw">--env</span> Staging
+<span class="rfs-tok-fn">certapi</span> export code powershell <span class="rfs-tok-str">&quot;Orders/Create order&quot;</span> <span class="rfs-tok-kw">-o</span> call.ps1
+<span class="rfs-tok-fn">certapi</span> export code python <span class="rfs-tok-str">&quot;Orders/Create order&quot;</span>
+<span class="rfs-tok-fn">certapi</span> export code csharp <span class="rfs-tok-str">&quot;Orders/Create order&quot;</span></code></pre></div>
+<h2 id="export-as-openapi">Export as OpenAPI</h2>
+<p>Export your collections (or a folder) as an OpenAPI document — useful for sharing the shape of an API (application programming interface) or seeding another tool:</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-fn">certapi</span> export openapi <span class="rfs-tok-kw">-o</span> api.json                 # everything
+<span class="rfs-tok-fn">certapi</span> export openapi <span class="rfs-tok-str">&quot;petstore&quot;</span> <span class="rfs-tok-kw">-o</span> petstore.json # one folder</code></pre></div>
+<p>Auth is exported as a <strong>security scheme</strong> description only — <strong>never the secrets</strong>.</p>
+<h2 id="export-a-whole-workspace">Export a whole workspace</h2>
+<p>Bundle your requests, collections, environments, and history into a portable file:</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-fn">certapi</span> export workspace <span class="rfs-tok-kw">-o</span> team-setup.json</code></pre></div>
+<p>Hand it to a teammate (or check it into source control) and they import it, or point their tools at it with <code>--workspace team-setup.json</code>.</p>
+<p>Secrets — captured tokens and cookies, a saved request&#x27;s auth secret, <strong>a saved proxy password</strong>, any variable marked <strong>secret</strong>, history response bodies, credential response headers in history, and known-good snapshots — are <strong>stripped by default</strong>, since an exported workspace is a file people end up emailing to each other. So are credentials typed straight into a request, in its tabs, history and collections: the value of a credential header (<code>Authorization</code>, <code>Cookie</code>, <code>X-Api-Key</code>, …), of a credential query parameter (<code>api_key=</code>, <code>access_token=</code>, …) in the address or the query rows, of a password or secret field in a JSON, form or multipart body, and a <code>user:password@</code> in a request, proxy or saved base address. The name stays and the value goes. A value that only refers to a variable (<code>Bearer {{token}}</code>, <code>api_key={{apiKey}}</code>) is kept, since the variable is where the secret lives. The rest of the export is unaffected: a secret variable keeps its key and its flag, just not its value, and a history entry keeps its method, URL, status and header names. Add <code>--include-secrets</code> to keep them instead:</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-fn">certapi</span> export workspace <span class="rfs-tok-kw">-o</span> team-setup.json <span class="rfs-tok-kw">--include-secrets</span></code></pre></div>
+<p>Kept secrets are written encrypted for the current Windows user (the same protection the live workspace uses), so even <code>--include-secrets</code> never puts a credential on disk in the clear — a recipient on another machine or signed in as someone else still can&#x27;t read them. <code>certapi</code> reports on stderr what was stripped (or kept).</p>
+<h2 id="export-to-markdown-notes-obsidian-logseq-a-docs-repo">Export to markdown notes (Obsidian, Logseq, a docs repo)</h2>
+<p>Turn the workspace into a folder of linked markdown notes — one per saved request, plus environments and chains:</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-fn">certapi</span> export markdown <span class="rfs-tok-kw">-o</span> C:\Users\me\Vault <span class="rfs-tok-kw">--index</span></code></pre></div>
+<p><strong>An Obsidian vault is just a folder of markdown files.</strong> There is no plugin to install and no service to authenticate against, so <code>-o</code> can point straight at a vault — and the same output works just as well in Logseq, Foam, a git-backed documentation repository, or a plain wiki.</p>
+<p>Each request note carries YAML (YAML Ain&#x27;t Markup Language) frontmatter (<code>method</code>, <code>host</code>, <code>url</code>, <code>auth</code>, <code>lastStatus</code>, <code>lastChecked</code>) that Obsidian&#x27;s properties view and Dataview both read, then the request itself: headers, body, assertions and captures. Notes link to each other with <code>[[wikilinks]]</code> — a request links to its collection and to any chain that uses it, and a chain links to each of its steps — so the export is a browsable graph rather than a pile of files.</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[text]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code>Vault/
+  certapi/                    &lt;- --into, default &quot;certapi&quot;
+    index.md                  &lt;- --index
+    Orders/
+      Get orders.md
+    environments/
+      Staging.md
+    chains/
+      Login then fetch.md</code></pre></div>
+<p><strong>Secrets are redacted by default, and the default matters more here than anywhere else.</strong> Vaults sync — Obsidian Sync, iCloud, OneDrive, git — so a note written into one is more likely to leave your machine than any other file this tool writes. Credential header values, saved auth secrets and variables marked secret are all replaced with <em>(redacted)</em>; the header <em>name</em> stays, because &quot;this request sends a bearer token&quot; is exactly what a catalogue should record. <code>--include-secrets</code> overrides it, and says so on stderr.</p>
+<p><strong>Re-exporting overwrites the same notes in place</strong> — filenames are derived from names, so you get <code>Get orders.md</code> again rather than <code>Get orders 2.md</code>. That also means a generated note you edited by hand is overwritten, which is why the tree lives in its own subfolder; change it with <code>--into &lt;name&gt;</code> if <code>certapi</code> clashes with something in your vault.</p>
+<h2 id="round-tripping-with-the-app">Round-tripping with the app</h2>
+<p>Imports land in the live workspace (or a <code>--workspace</code> file) that the app reads, so anything you import on the CLI (command-line interface) shows up in the app, and vice versa. See <a href="10-Collections-and-History.html">Collections &amp; History</a>.</p>
+<p>Next: <a href="18-Mock-Server.html">Mock Server</a>.</p></article>
+      <nav class="wiki-pager" aria-label="Chapter pagination"><a class="prev" href="27-Configuration.html"><span class="dir">Previous chapter</span><span class="title">27. Configuration files &amp; profiles</span></a><a class="next" href="18-Mock-Server.html"><span class="dir">Next chapter</span><span class="title">18. Mock Server</span></a></nav>
+    </main>
+    <aside class="wiki-toc" aria-label="On this page"><div class="wiki-toc-title">On this page</div><ul><li class="lvl-2"><a href="#import-a-curl-command">Import a cURL command</a></li><li class="lvl-2"><a href="#import-openapi--swagger">Import OpenAPI / Swagger</a></li><li class="lvl-2"><a href="#import-a-har-file">Import a HAR file</a></li><li class="lvl-2"><a href="#import-a-postman-collection">Import a Postman collection</a></li><li class="lvl-2"><a href="#import-an-insomnia-export">Import an Insomnia export</a></li><li class="lvl-2"><a href="#import-a-bruno-collection">Import a Bruno collection</a></li><li class="lvl-2"><a href="#import-a-wsdl-soap">Import a WSDL (SOAP)</a></li><li class="lvl-2"><a href="#import-a-http-file-vs-code--jetbrains">Import a .http file (VS Code / JetBrains)</a></li><li class="lvl-2"><a href="#export-as-code-snippets">Export as code snippets</a></li><li class="lvl-2"><a href="#export-as-openapi">Export as OpenAPI</a></li><li class="lvl-2"><a href="#export-a-whole-workspace">Export a whole workspace</a></li><li class="lvl-2"><a href="#export-to-markdown-notes-obsidian-logseq-a-docs-repo">Export to markdown notes (Obsidian, Logseq, a docs repo)</a></li><li class="lvl-2"><a href="#round-tripping-with-the-app">Round-tripping with the app</a></li></ul></aside>
+  </div>
+</div>
+
+
+<dialog class="rfs-dialog wiki-search-dialog" id="search-dialog" aria-labelledby="search-title">
+  <div class="wiki-search-head">
+    <span id="search-title" class="rfs-badge b-steel"><span class="k">[search]</span> Handbook</span>
+    <input id="search-input" class="wiki-search-input" type="search" placeholder="Search commands, flags, errors (e.g. diff-env, --html-report, 407)..." autocomplete="off" aria-label="Search handbook">
+    <button class="rfs-btn rfs-btn-outline rfs-btn-sm" type="button" id="search-close-btn">Esc</button>
+  </div>
+  <div class="wiki-search-results" id="search-results" role="region" aria-label="Search results"></div>
+  <div class="wiki-search-foot">
+    <span id="search-count">0 matches</span>
+    <span>Arrows to move · Enter to open · Esc to close</span>
+  </div>
+</dialog>
+<div id="toast-region" class="rfs-toast-region" popover="manual" role="region" aria-label="Notifications"></div>
+<div id="toast-sr" class="rfs-sr-only" aria-live="polite"></div>
+
+<script src="search-data.js"></script>
+<script src="wiki.js"></script>
+</body>
+</html>

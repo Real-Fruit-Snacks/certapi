@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>1. Introduction — certapi Handbook</title>
+<meta name="description" content="certapi is a desktop API (application programming interface) client for Windows">
+<link rel="canonical" href="https://real-fruit-snacks.github.io/certapi/wiki/01-Introduction.html">
+<link rel="icon" href="../favicon.ico" sizes="32x32">
+<link rel="icon" href="../icon.svg" type="image/svg+xml">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#050507">
+<link rel="stylesheet" href="../rfs.css">
+<link rel="stylesheet" href="../rfs-components.css">
+<link rel="stylesheet" href="wiki.css">
+</head>
+<body class="rfs-shell">
+<a class="rfs-skip" href="#wiki-main">Skip to content</a>
+
+<header class="rfs-shell-header wiki-top">
+  <div class="wiki-top-inner">
+    <button class="wiki-menu-btn" type="button" id="wiki-menu-btn" aria-controls="wiki-sidebar" aria-expanded="false" aria-label="Toggle chapter list">[=]</button>
+    <a class="wiki-brand" href="../" aria-label="certapi home">
+      <img class="wiki-brand-tile" src="../icon.svg" alt="" width="28" height="28">
+      <span class="wiki-brand-text">CERTAPI</span>
+      <span class="wiki-brand-sub">HANDBOOK</span>
+    </a>
+    <nav class="wiki-nav" aria-label="Handbook navigation">
+      <a href="index.html">Handbook</a>
+      <a class="hide-sm" href="builder.html">Builder</a>
+      <a class="hide-sm" href="triage.html">Triage</a>
+      <a class="hide-md" href="../llms.txt">llms.txt</a>
+      <a class="hide-md" href="https://github.com/Real-Fruit-Snacks/certapi">GitHub</a>
+    </nav>
+    <button class="wiki-search-btn" type="button" id="search-open-btn" aria-label="Search handbook">
+      <span class="search-lbl">Search</span>
+      <span class="wiki-search-kbd">Ctrl+K</span>
+    </button>
+    <button class="theme-btn" type="button" id="theme-toggle" data-theme-toggle aria-label="Switch to Alabaster Day light mode">
+      <span class="theme-dot" aria-hidden="true"></span>
+      <span class="t-dark">LX 263 DARK</span>
+      <span class="t-light">LX 512 LIGHT</span>
+    </button>
+  </div>
+</header>
+
+<div class="rfs-scroll-region wiki-shell-scroll" id="wiki-scroll">
+  <div class="wiki-layout">
+    <nav class="wiki-sidebar" id="wiki-sidebar" aria-label="Handbook chapters">
+      <div class="wiki-side-group"><div class="wiki-side-label">Handbook &amp; tools</div><ul class="wiki-side-list"><li><a href="index.html"><span class="num">00</span><span>Overview</span></a></li><li><a href="builder.html"><span class="num">CLI</span><span>Command Builder</span></a></li><li><a href="triage.html"><span class="num">TLS</span><span>mTLS Triage Tree</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Getting started</div><ul class="wiki-side-list"><li><a href="00-Table-of-Contents.html"><span class="num">00</span><span>Table of Contents</span></a></li><li><a href="01-Introduction.html" aria-current="page"><span class="num">01</span><span>Introduction</span></a></li><li><a href="02-Installation.html"><span class="num">02</span><span>Installation</span></a></li><li><a href="03-Quick-Start.html"><span class="num">03</span><span>Quick Start</span></a></li><li><a href="04-Concepts.html"><span class="num">04</span><span>Core Concepts</span></a></li><li><a href="05-The-Interface.html"><span class="num">05</span><span>The Interface</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Sending requests</div><ul class="wiki-side-list"><li><a href="06-Certificates-and-mTLS.html"><span class="num">06</span><span>Certificates &amp; mTLS</span></a></li><li><a href="07-Building-Requests.html"><span class="num">07</span><span>Building Requests</span></a></li><li><a href="08-Authentication.html"><span class="num">08</span><span>Authentication</span></a></li><li><a href="09-Environments-and-Variables.html"><span class="num">09</span><span>Environments &amp; Variables</span></a></li><li><a href="10-Collections-and-History.html"><span class="num">10</span><span>Collections &amp; History</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Beyond a single call</div><ul class="wiki-side-list"><li><a href="11-Testing-and-Assertions.html"><span class="num">11</span><span>Testing &amp; Assertions</span></a></li><li><a href="12-Capturing-Values.html"><span class="num">12</span><span>Capturing Values</span></a></li><li><a href="13-Data-Driven-Runs.html"><span class="num">13</span><span>Data-Driven Runs</span></a></li><li><a href="14-Endpoint-Discovery.html"><span class="num">14</span><span>Endpoint Discovery (Fuzzing)</span></a></li><li><a href="15-Live-Streaming.html"><span class="num">15</span><span>Live Streaming (WebSocket, SSE, SignalR &amp; MQTT)</span></a></li><li><a href="16-Response-Views.html"><span class="num">16</span><span>Response Views</span></a></li><li><a href="26-Session-Capture.html"><span class="num">26</span><span>Session Capture</span></a></li><li><a href="27-Configuration.html"><span class="num">27</span><span>Configuration files &amp; profiles</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Tooling &amp; automation</div><ul class="wiki-side-list"><li><a href="17-Import-and-Export.html"><span class="num">17</span><span>Import &amp; Export</span></a></li><li><a href="18-Mock-Server.html"><span class="num">18</span><span>Mock Server</span></a></li><li><a href="19-Local-Gateway.html"><span class="num">19</span><span>Local Gateway (serve)</span></a></li><li><a href="20-MCP-Server.html"><span class="num">20</span><span>MCP Server (for AI agents)</span></a></li><li><a href="21-CLI-Reference.html"><span class="num">21</span><span>CLI Reference (certapi)</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Enterprise &amp; v3 power tools</div><ul class="wiki-side-list"><li><a href="29-Certapi-Studio.html"><span class="num">29</span><span>Certapi Studio</span></a></li><li><a href="30-Security-Audit-and-HTML-Reports.html"><span class="num">30</span><span>Security Audit &amp; HTML Reports</span></a></li><li><a href="31-Offline-Auth-Inspector-and-Cert-Health.html"><span class="num">31</span><span>Offline Auth Inspector &amp; Cert Health</span></a></li><li><a href="32-Git-Workspaces-and-Cassettes.html"><span class="num">32</span><span>Git Workspaces &amp; Cassettes</span></a></li><li><a href="33-Contract-Drift-and-GraphQL.html"><span class="num">33</span><span>Contract Drift &amp; GraphQL</span></a></li><li><a href="34-Local-PKI-and-Hardware-Keys.html"><span class="num">34</span><span>Local PKI &amp; Hardware Keys</span></a></li><li><a href="35-High-Throughput-Batch-Bench-and-SDKs.html"><span class="num">35</span><span>High-Throughput Batch, Bench &amp; SDKs</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Reference</div><ul class="wiki-side-list"><li><a href="28-Settings-and-Toggles.html"><span class="num">28</span><span>Settings &amp; Toggles Reference</span></a></li><li><a href="22-Keyboard-Shortcuts.html"><span class="num">22</span><span>Keyboard Shortcuts</span></a></li><li><a href="23-Troubleshooting.html"><span class="num">23</span><span>Troubleshooting</span></a></li><li><a href="24-FAQ.html"><span class="num">24</span><span>FAQ</span></a></li><li><a href="25-Building-from-Source.html"><span class="num">25</span><span>Building from Source</span></a></li></ul></div>
+    </nav>
+    <main class="wiki-main" id="wiki-main">
+      <article class="wiki-article"><div class="wiki-kicker"><span class="rfs-badge b-steel"><span class="k">[chapter 01]</span> 01-Introduction.md</span><a class="rfs-badge b-beacon wiki-badge-link" href="https://github.com/Real-Fruit-Snacks/certapi/blob/main/wiki/01-Introduction.md"><span class="k">[md]</span> View Markdown</a></div><h1 id="1-introduction">1. Introduction</h1>
+<div class="wiki-horizon-rule" aria-hidden="true"></div>
+<p><strong>certapi</strong> is a desktop API (application programming interface) client for Windows whose reason to exist is one thing the mainstream tools handle poorly: <strong>mutual TLS (Transport Layer Security, or mTLS)</strong>. It authenticates HTTP (Hypertext Transfer Protocol) requests with a client certificate — either straight from the Windows certificate store or from a <code>.pfx</code>/<code>.pem</code> file — and does it everywhere, in the GUI (graphical user interface) and the command line, without you writing a line of code.</p>
+<p>If you&#x27;ve ever needed to call an internal, certificate-protected API and found yourself fighting with <code>curl</code> flags, PowerShell <code>Invoke-WebRequest</code> incantations, or a general-purpose client that treats client certs as an afterthought — this is built for you.</p>
+<h2 id="what-it-is">What it is</h2>
+<p>Two front ends over one engine:</p>
+<ul><li><strong><code>ApiTester.App.exe</code></strong> — a WPF (Windows Presentation Foundation) desktop app: a full request builder, collections, environments, response views, assertions, discovery, streaming, and more.</li><li><strong><code>certapi.exe</code></strong> — a command-line client with the same capabilities, built for scripts, CI (continuous integration), and automation. Script-friendly exit codes; body to stdout, diagnostics to stderr.</li></ul>
+<p>They share the same request model and the same on-disk workspace, so you can build a request in the app and run it headless — or vice versa.</p>
+<h2 id="who-its-for">Who it&#x27;s for</h2>
+<ul><li><strong>Engineers testing internal / enterprise APIs</strong> protected by client certificates, private CAs (certificate authorities), or Windows Integrated Auth.</li><li><strong>Security and platform teams</strong> who need to prove an mTLS path works end to end, discover undocumented endpoints, or reach a cert-protected service from a tool that can&#x27;t do mTLS.</li><li><strong>CI pipelines</strong> that need a saved suite of requests to pass/fail against real endpoints.</li><li><strong>AI (artificial intelligence) agents</strong> — via the built-in <a href="20-MCP-Server.html">MCP (Model Context Protocol) server</a>, an agent can make mTLS calls with a certificate you pin, bounded by an allowlist.</li></ul>
+<h2 id="why-not-just-use-curl--postman--insomnia">Why not just use <code>curl</code> / Postman / Insomnia?</h2>
+<p>You can, and for public APIs they&#x27;re fine. Where this app pulls ahead:</p>
+<ul><li><strong>Windows certificate store, first-class</strong> — pick a cert by subject or thumbprint; no exporting keys to disk.</li><li><strong>mTLS everywhere</strong> — every feature (send, run, fuzz, stream, OAuth, gateway, mock) can present a client certificate.</li><li><strong>Windows-native auth</strong> — honors your machine proxy (WPAD/PAC — Web Proxy Auto-Discovery / proxy auto-configuration) with your Windows credentials, narrowed per host with a <code>--noproxy</code> bypass list when only part of your traffic should skip it, and supports <a href="08-Authentication.html">Windows Integrated Auth</a> (Negotiate/NTLM — NT LAN Manager).</li><li><strong>Connection diagnostics</strong> — see the negotiated TLS version, cipher, whether your cert was actually presented, and the server&#x27;s chain.</li><li><strong>Self-contained</strong> — a single <code>.exe</code> with the .NET runtime bundled. Nothing to install, portable on a locked-down machine.</li></ul>
+<h2 id="whats-inside-the-short-list">What&#x27;s inside (the short list)</h2>
+<p>Request builder · collections &amp; history · environments &amp; <code>{{variables}}</code> · response assertions · value capture &amp; automatic bearer tokens · <strong>OAuth 2.0</strong> (client-credentials, password, refresh, authorization-code + PKCE — Proof Key for Code Exchange — and device code on the CLI) · <strong>Windows Integrated Auth</strong> · multipart uploads · GraphQL · endpoint discovery (fuzzing) · <strong>WebSocket &amp; SSE (Server-Sent Events)</strong> streaming · a local <strong>mock server</strong> · a local <strong>mTLS gateway</strong> · an <strong>MCP server</strong> · cURL / OpenAPI import &amp; export · rendered-website view · network trace · light &amp; dark themes.</p>
+<p>Each has its own chapter. Next: <a href="02-Installation.html">Installation</a>.</p></article>
+      <nav class="wiki-pager" aria-label="Chapter pagination"><a class="prev" href="00-Table-of-Contents.html"><span class="dir">Previous chapter</span><span class="title">0. Table of Contents</span></a><a class="next" href="02-Installation.html"><span class="dir">Next chapter</span><span class="title">2. Installation</span></a></nav>
+    </main>
+    <aside class="wiki-toc" aria-label="On this page"><div class="wiki-toc-title">On this page</div><ul><li class="lvl-2"><a href="#what-it-is">What it is</a></li><li class="lvl-2"><a href="#who-its-for">Who it&#x27;s for</a></li><li class="lvl-2"><a href="#why-not-just-use-curl--postman--insomnia">Why not just use curl / Postman / Insomnia?</a></li><li class="lvl-2"><a href="#whats-inside-the-short-list">What&#x27;s inside (the short list)</a></li></ul></aside>
+  </div>
+</div>
+
+
+<dialog class="rfs-dialog wiki-search-dialog" id="search-dialog" aria-labelledby="search-title">
+  <div class="wiki-search-head">
+    <span id="search-title" class="rfs-badge b-steel"><span class="k">[search]</span> Handbook</span>
+    <input id="search-input" class="wiki-search-input" type="search" placeholder="Search commands, flags, errors (e.g. diff-env, --html-report, 407)..." autocomplete="off" aria-label="Search handbook">
+    <button class="rfs-btn rfs-btn-outline rfs-btn-sm" type="button" id="search-close-btn">Esc</button>
+  </div>
+  <div class="wiki-search-results" id="search-results" role="region" aria-label="Search results"></div>
+  <div class="wiki-search-foot">
+    <span id="search-count">0 matches</span>
+    <span>Arrows to move · Enter to open · Esc to close</span>
+  </div>
+</dialog>
+<div id="toast-region" class="rfs-toast-region" popover="manual" role="region" aria-label="Notifications"></div>
+<div id="toast-sr" class="rfs-sr-only" aria-live="polite"></div>
+
+<script src="search-data.js"></script>
+<script src="wiki.js"></script>
+</body>
+</html>

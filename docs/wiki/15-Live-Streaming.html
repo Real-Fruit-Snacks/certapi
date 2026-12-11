@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>15. Live Streaming (WebSocket, SSE, SignalR &amp; MQTT) — certapi Handbook</title>
+<meta name="description" content="Beyond request/response: connect to a WebSocket and exchange messages, or watch a Server-Sent">
+<link rel="canonical" href="https://real-fruit-snacks.github.io/certapi/wiki/15-Live-Streaming.html">
+<link rel="icon" href="../favicon.ico" sizes="32x32">
+<link rel="icon" href="../icon.svg" type="image/svg+xml">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#050507">
+<link rel="stylesheet" href="../rfs.css">
+<link rel="stylesheet" href="../rfs-components.css">
+<link rel="stylesheet" href="wiki.css">
+</head>
+<body class="rfs-shell">
+<a class="rfs-skip" href="#wiki-main">Skip to content</a>
+
+<header class="rfs-shell-header wiki-top">
+  <div class="wiki-top-inner">
+    <button class="wiki-menu-btn" type="button" id="wiki-menu-btn" aria-controls="wiki-sidebar" aria-expanded="false" aria-label="Toggle chapter list">[=]</button>
+    <a class="wiki-brand" href="../" aria-label="certapi home">
+      <img class="wiki-brand-tile" src="../icon.svg" alt="" width="28" height="28">
+      <span class="wiki-brand-text">CERTAPI</span>
+      <span class="wiki-brand-sub">HANDBOOK</span>
+    </a>
+    <nav class="wiki-nav" aria-label="Handbook navigation">
+      <a href="index.html">Handbook</a>
+      <a class="hide-sm" href="builder.html">Builder</a>
+      <a class="hide-sm" href="triage.html">Triage</a>
+      <a class="hide-md" href="../llms.txt">llms.txt</a>
+      <a class="hide-md" href="https://github.com/Real-Fruit-Snacks/certapi">GitHub</a>
+    </nav>
+    <button class="wiki-search-btn" type="button" id="search-open-btn" aria-label="Search handbook">
+      <span class="search-lbl">Search</span>
+      <span class="wiki-search-kbd">Ctrl+K</span>
+    </button>
+    <button class="theme-btn" type="button" id="theme-toggle" data-theme-toggle aria-label="Switch to Alabaster Day light mode">
+      <span class="theme-dot" aria-hidden="true"></span>
+      <span class="t-dark">LX 263 DARK</span>
+      <span class="t-light">LX 512 LIGHT</span>
+    </button>
+  </div>
+</header>
+
+<div class="rfs-scroll-region wiki-shell-scroll" id="wiki-scroll">
+  <div class="wiki-layout">
+    <nav class="wiki-sidebar" id="wiki-sidebar" aria-label="Handbook chapters">
+      <div class="wiki-side-group"><div class="wiki-side-label">Handbook &amp; tools</div><ul class="wiki-side-list"><li><a href="index.html"><span class="num">00</span><span>Overview</span></a></li><li><a href="builder.html"><span class="num">CLI</span><span>Command Builder</span></a></li><li><a href="triage.html"><span class="num">TLS</span><span>mTLS Triage Tree</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Getting started</div><ul class="wiki-side-list"><li><a href="00-Table-of-Contents.html"><span class="num">00</span><span>Table of Contents</span></a></li><li><a href="01-Introduction.html"><span class="num">01</span><span>Introduction</span></a></li><li><a href="02-Installation.html"><span class="num">02</span><span>Installation</span></a></li><li><a href="03-Quick-Start.html"><span class="num">03</span><span>Quick Start</span></a></li><li><a href="04-Concepts.html"><span class="num">04</span><span>Core Concepts</span></a></li><li><a href="05-The-Interface.html"><span class="num">05</span><span>The Interface</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Sending requests</div><ul class="wiki-side-list"><li><a href="06-Certificates-and-mTLS.html"><span class="num">06</span><span>Certificates &amp; mTLS</span></a></li><li><a href="07-Building-Requests.html"><span class="num">07</span><span>Building Requests</span></a></li><li><a href="08-Authentication.html"><span class="num">08</span><span>Authentication</span></a></li><li><a href="09-Environments-and-Variables.html"><span class="num">09</span><span>Environments &amp; Variables</span></a></li><li><a href="10-Collections-and-History.html"><span class="num">10</span><span>Collections &amp; History</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Beyond a single call</div><ul class="wiki-side-list"><li><a href="11-Testing-and-Assertions.html"><span class="num">11</span><span>Testing &amp; Assertions</span></a></li><li><a href="12-Capturing-Values.html"><span class="num">12</span><span>Capturing Values</span></a></li><li><a href="13-Data-Driven-Runs.html"><span class="num">13</span><span>Data-Driven Runs</span></a></li><li><a href="14-Endpoint-Discovery.html"><span class="num">14</span><span>Endpoint Discovery (Fuzzing)</span></a></li><li><a href="15-Live-Streaming.html" aria-current="page"><span class="num">15</span><span>Live Streaming (WebSocket, SSE, SignalR &amp; MQTT)</span></a></li><li><a href="16-Response-Views.html"><span class="num">16</span><span>Response Views</span></a></li><li><a href="26-Session-Capture.html"><span class="num">26</span><span>Session Capture</span></a></li><li><a href="27-Configuration.html"><span class="num">27</span><span>Configuration files &amp; profiles</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Tooling &amp; automation</div><ul class="wiki-side-list"><li><a href="17-Import-and-Export.html"><span class="num">17</span><span>Import &amp; Export</span></a></li><li><a href="18-Mock-Server.html"><span class="num">18</span><span>Mock Server</span></a></li><li><a href="19-Local-Gateway.html"><span class="num">19</span><span>Local Gateway (serve)</span></a></li><li><a href="20-MCP-Server.html"><span class="num">20</span><span>MCP Server (for AI agents)</span></a></li><li><a href="21-CLI-Reference.html"><span class="num">21</span><span>CLI Reference (certapi)</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Enterprise &amp; v3 power tools</div><ul class="wiki-side-list"><li><a href="29-Certapi-Studio.html"><span class="num">29</span><span>Certapi Studio</span></a></li><li><a href="30-Security-Audit-and-HTML-Reports.html"><span class="num">30</span><span>Security Audit &amp; HTML Reports</span></a></li><li><a href="31-Offline-Auth-Inspector-and-Cert-Health.html"><span class="num">31</span><span>Offline Auth Inspector &amp; Cert Health</span></a></li><li><a href="32-Git-Workspaces-and-Cassettes.html"><span class="num">32</span><span>Git Workspaces &amp; Cassettes</span></a></li><li><a href="33-Contract-Drift-and-GraphQL.html"><span class="num">33</span><span>Contract Drift &amp; GraphQL</span></a></li><li><a href="34-Local-PKI-and-Hardware-Keys.html"><span class="num">34</span><span>Local PKI &amp; Hardware Keys</span></a></li><li><a href="35-High-Throughput-Batch-Bench-and-SDKs.html"><span class="num">35</span><span>High-Throughput Batch, Bench &amp; SDKs</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Reference</div><ul class="wiki-side-list"><li><a href="28-Settings-and-Toggles.html"><span class="num">28</span><span>Settings &amp; Toggles Reference</span></a></li><li><a href="22-Keyboard-Shortcuts.html"><span class="num">22</span><span>Keyboard Shortcuts</span></a></li><li><a href="23-Troubleshooting.html"><span class="num">23</span><span>Troubleshooting</span></a></li><li><a href="24-FAQ.html"><span class="num">24</span><span>FAQ</span></a></li><li><a href="25-Building-from-Source.html"><span class="num">25</span><span>Building from Source</span></a></li></ul></div>
+    </nav>
+    <main class="wiki-main" id="wiki-main">
+      <article class="wiki-article"><div class="wiki-kicker"><span class="rfs-badge b-steel"><span class="k">[chapter 15]</span> 15-Live-Streaming.md</span><a class="rfs-badge b-beacon wiki-badge-link" href="https://github.com/Real-Fruit-Snacks/certapi/blob/main/wiki/15-Live-Streaming.md"><span class="k">[md]</span> View Markdown</a></div><h1 id="15-live-streaming-websocket-sse-signalr--mqtt">15. Live Streaming (WebSocket, SSE, SignalR &amp; MQTT)</h1>
+<div class="wiki-horizon-rule" aria-hidden="true"></div>
+<p>Beyond request/response: connect to a <strong>WebSocket</strong> and exchange messages, or watch a <strong>Server-Sent Events (SSE)</strong> stream arrive — and, on the command line, talk to a <strong>SignalR</strong> hub or an <strong>MQTT</strong> broker the same way. Both reuse your selected client certificate and the insecure toggle, so they work against mTLS (mutual Transport Layer Security) endpoints.</p>
+<h2 id="in-the-app">In the app</h2>
+<p>The <strong>Stream</strong> button on the request line opens a live console. It picks the protocol from the URL (Uniform Resource Locator) scheme:</p>
+<ul><li><code>ws://</code> or <code>wss://</code> → <strong>WebSocket</strong> — type a message and press Enter (or <strong>Send</strong>); every message the server sends back appears in the transcript, tagged with time and direction.</li><li><code>http://</code> or <code>https://</code> → <strong>Server-Sent Events</strong> — each event is appended as it arrives, with its event name (if any) and data.</li></ul>
+<p><strong>Connect</strong> / <strong>Disconnect</strong> control the session; <strong>Clear</strong> empties the transcript. Closing the window disconnects. A live indicator shows which mode the current URL will use.</p>
+<h2 id="websocket-on-the-cli-command-line-interface">WebSocket on the CLI (command-line interface)</h2>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-cm"># Send messages and wait for a set number of replies (good for scripts)</span>
+<span class="rfs-tok-fn">certapi</span> ws <span class="rfs-tok-str">wss://api.example.com/socket</span> <span class="rfs-tok-kw">--cert</span> <span class="rfs-tok-str">&quot;CN=My Client&quot;</span> <span class="rfs-tok-kw">-m</span> <span class="rfs-tok-str">&#x27;{&quot;sub&quot;:&quot;prices&quot;}&#x27;</span> <span class="rfs-tok-kw">--expect</span> 3
+
+<span class="rfs-tok-cm"># Pipe messages in on stdin</span>
+<span class="rfs-tok-fn">echo</span> <span class="rfs-tok-str">&#x27;{&quot;ping&quot;:1}&#x27;</span> | certapi ws <span class="rfs-tok-str">wss://api.example.com/socket</span> <span class="rfs-tok-kw">--expect</span> 1</code></pre></div>
+<ul><li><strong><code>-m, --message &lt;text&gt;</code></strong> — send this after connecting (repeatable). Lines piped on <strong>stdin</strong> are sent after the <code>-m</code> values; at a terminal, each line you type is sent as you enter it.</li><li><strong><code>--expect &lt;n&gt;</code></strong> — stop after receiving <code>n</code> messages (deterministic for scripts). <code>--expect 0</code> means send only. With no <code>--expect</code>, the client listens until the server closes or <code>Ctrl+C</code>.</li><li><strong><code>-q, --quiet</code></strong> — no connect/send/close notices on stderr.</li><li><strong><code>--workspace &lt;file&gt;</code></strong> — read trust pins and captured tokens from a workspace file instead of the live state.</li><li><strong><code>-H</code></strong> handshake headers, and the usual <code>--cert</code> / <code>--cert-file</code> / <code>--insecure</code>.</li><li>The full transport story applies here too: a host pinned with <code>certapi trust add</code> needs no <code>--insecure</code>, a captured bearer token attaches to the handshake automatically (<code>--no-auto-token</code> turns that off), and the same <code>--proxy</code> / <code>--noproxy</code> / <code>--revocation</code> flags as <code>send</code> work unchanged.</li></ul>
+<p>Received messages go to <strong>stdout</strong>, a binary frame as <code>[binary N bytes]</code>; notices go to <strong>stderr</strong>. Exit 0 on a clean close; exit 1 when the connection fails or breaks, including under <code>--expect</code>.</p>
+<h2 id="server-sent-events-on-the-cli">Server-Sent Events on the CLI</h2>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-fn">certapi</span> sse <span class="rfs-tok-str">https://api.example.com/events</span> <span class="rfs-tok-kw">--cert</span> <span class="rfs-tok-str">&quot;CN=My Client&quot;</span>
+<span class="rfs-tok-fn">certapi</span> sse <span class="rfs-tok-str">https://api.example.com/stream</span> <span class="rfs-tok-kw">--max-events</span> 5 <span class="rfs-tok-kw">--json</span></code></pre></div>
+<ul><li><strong><code>--max-events &lt;n&gt;</code></strong> — stop after <code>n</code> events. Only an event with data counts: a block with only <code>id:</code>, <code>retry:</code> or comment lines is not an event.</li><li><strong><code>--json</code></strong> — print one JSON (JavaScript Object Notation) object per event (<code>{event,data,id,retry}</code>), i.e. ndjson (newline-delimited JSON).</li><li><strong><code>-H</code></strong> request headers, plus the usual cert/insecure flags.</li><li><strong><code>-q, --quiet</code></strong> — no connecting/ended notices on stderr.</li><li><strong><code>--workspace &lt;file&gt;</code></strong> — read trust pins and captured tokens from a workspace file.</li><li>Pins, automatic tokens, proxy control, and revocation checking work exactly as on <code>ws</code> above.</li></ul>
+<p>Events go to stdout; the connecting/ended notices to stderr. Exit 0 when the stream ends, 1 on a transport error.</p>
+<p><code>sse</code> follows a redirect on the same origin (scheme, host and port), or from http to https on the same host, and refuses one to another origin, because the request&#x27;s headers and client certificate would go with it — connect to that URL directly if it is the right one. <code>ws</code> does not follow redirects: a handshake answered with one fails. Neither has redirect options.</p>
+<h2 id="signalr-hubs-on-the-cli">SignalR hubs on the CLI</h2>
+<p><code>certapi signalr</code> speaks ASP.NET Core SignalR&#x27;s JSON hub protocol over a WebSocket, with your client certificate: it negotiates (following an Azure SignalR Service redirect), does the handshake, keeps the connection alive, calls hub methods and prints the events the hub sends.</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-cm"># call a method and print its result</span>
+<span class="rfs-tok-fn">certapi</span> signalr <span class="rfs-tok-str">https://api.example.com/hubs/orders</span> <span class="rfs-tok-kw">--cert</span> <span class="rfs-tok-str">&quot;CN=My Client&quot;</span> <span class="rfs-tok-kw">--invoke</span> <span class="rfs-tok-str">&#x27;GetOrder [42]&#x27;</span>
+
+<span class="rfs-tok-cm"># send a message, then wait for the event it causes</span>
+<span class="rfs-tok-fn">certapi</span> signalr <span class="rfs-tok-str">https://api.example.com/hubs/chat</span> <span class="rfs-tok-kw">--cert</span> <span class="rfs-tok-str">&quot;CN=My Client&quot;</span> `
+  <span class="rfs-tok-kw">--send</span> <span class="rfs-tok-str">&#x27;SendMessage [&quot;ann&quot;, &quot;hello&quot;]&#x27;</span> <span class="rfs-tok-kw">--on</span> ReceiveMessage <span class="rfs-tok-kw">--count</span> 1
+
+<span class="rfs-tok-cm"># watch a hub for a minute; consume a streaming method</span>
+<span class="rfs-tok-fn">certapi</span> signalr <span class="rfs-tok-str">https://api.example.com/hubs/prices</span> <span class="rfs-tok-kw">--on</span> PriceChanged <span class="rfs-tok-kw">--seconds</span> 60
+<span class="rfs-tok-fn">certapi</span> signalr <span class="rfs-tok-str">https://api.example.com/hubs/feed</span> <span class="rfs-tok-kw">--stream</span> <span class="rfs-tok-str">&#x27;Counter [10, 500]&#x27;</span></code></pre></div>
+<ul><li><strong><code>--invoke</code></strong> waits for each method&#x27;s result (printed as JSON); <strong><code>--send</code></strong> does not; <strong><code>--stream</code></strong> prints each item of a streaming method. Arguments are a JSON array, or one JSON value for a single argument.</li><li>Events print as <code>Event arg1 arg2</code>; <strong><code>--on</code></strong> filters them, <strong><code>--count</code></strong> and <strong><code>--seconds</code></strong> end the wait. <strong><code>--json</code></strong> prints the raw hub records instead.</li><li><strong><code>--access-token</code></strong> is the bearer token a JavaScript client&#x27;s <code>accessTokenFactory</code> would return; a token captured for the host is used otherwise.</li><li>A <code>HubException</code> from a method is printed and makes the exit code 1.</li></ul>
+<h2 id="mqtt-brokers-on-the-cli">MQTT brokers on the CLI</h2>
+<p>IoT brokers usually authenticate a device by its client certificate. <code>certapi mqtt</code> is a small MQTT 3.1.1 / 5.0 client that presents it, over TLS (<code>mqtts://</code>, port 8883) or a secure WebSocket (<code>wss://…/mqtt</code>):</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-cm"># subscribe and print five messages</span>
+<span class="rfs-tok-fn">certapi</span> mqtt <span class="rfs-tok-str">mqtts://a1b2c3-ats.iot.eu-west-1.amazonaws.com</span> <span class="rfs-tok-kw">--cert-file</span> sensor-7.pfx <span class="rfs-tok-kw">--client-id</span> sensor-7 <span class="rfs-tok-kw">-t</span> <span class="rfs-tok-str">&#x27;sensors/#&#x27;</span> <span class="rfs-tok-kw">--count</span> 5
+
+<span class="rfs-tok-cm"># publish, waiting for the broker&#x27;s acknowledgement</span>
+<span class="rfs-tok-fn">certapi</span> mqtt <span class="rfs-tok-str">mqtts://broker.example.com</span> <span class="rfs-tok-kw">--cert</span> <span class="rfs-tok-str">&quot;CN=Device 7&quot;</span> <span class="rfs-tok-kw">--publish</span> sensors/7/temp <span class="rfs-tok-kw">-m</span> <span class="rfs-tok-str">&#x27;{&quot;c&quot;:21.5}&#x27;</span> <span class="rfs-tok-kw">--qos</span> 1
+
+<span class="rfs-tok-cm"># over a WebSocket, as JSON lines</span>
+<span class="rfs-tok-fn">certapi</span> mqtt <span class="rfs-tok-str">wss://broker.example.com/mqtt</span> <span class="rfs-tok-kw">--cert-file</span> device.pfx <span class="rfs-tok-kw">-t</span> alerts <span class="rfs-tok-kw">--seconds</span> 60 <span class="rfs-tok-kw">--json</span></code></pre></div>
+<p>Messages print as <code>topic payload</code>. A broker that refuses the connection or a subscription says why — a bad user name or password, not authorized, a client identifier the policy does not allow — which is most of what goes wrong with a new device certificate. AWS IoT on port 443 needs <code>--alpn x-amzn-mqtt-ca</code>; Azure IoT Hub wants <code>--username {hub}.azure-devices.net/{device}/?api-version=2021-04-12</code>. See the <a href="21-CLI-Reference.html#mqtt">CLI Reference</a> for every option.</p>
+<h2 id="try-it-locally">Try it locally</h2>
+<p>The <a href="18-Mock-Server.html">mock server</a> serves both: <code>/sse</code> streams a few events, and a WebSocket echo runs on any path. So you can exercise both clients without a real service:</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-fn">certapi</span> mock <span class="rfs-tok-kw">--port</span> 8770
+<span class="rfs-tok-fn">certapi</span> sse <span class="rfs-tok-str">http://127.0.0.1:8770/sse</span> <span class="rfs-tok-kw">--max-events</span> 3
+<span class="rfs-tok-fn">certapi</span> ws  <span class="rfs-tok-str">ws://127.0.0.1:8770/ws</span> <span class="rfs-tok-kw">-m</span> <span class="rfs-tok-str">&quot;hello&quot;</span> <span class="rfs-tok-kw">--expect</span> 1</code></pre></div>
+<p>Next: <a href="16-Response-Views.html">Response Views</a>.</p></article>
+      <nav class="wiki-pager" aria-label="Chapter pagination"><a class="prev" href="14-Endpoint-Discovery.html"><span class="dir">Previous chapter</span><span class="title">14. Endpoint Discovery (Fuzzing)</span></a><a class="next" href="16-Response-Views.html"><span class="dir">Next chapter</span><span class="title">16. Response Views</span></a></nav>
+    </main>
+    <aside class="wiki-toc" aria-label="On this page"><div class="wiki-toc-title">On this page</div><ul><li class="lvl-2"><a href="#in-the-app">In the app</a></li><li class="lvl-2"><a href="#websocket-on-the-cli-command-line-interface">WebSocket on the CLI (command-line interface)</a></li><li class="lvl-2"><a href="#server-sent-events-on-the-cli">Server-Sent Events on the CLI</a></li><li class="lvl-2"><a href="#signalr-hubs-on-the-cli">SignalR hubs on the CLI</a></li><li class="lvl-2"><a href="#mqtt-brokers-on-the-cli">MQTT brokers on the CLI</a></li><li class="lvl-2"><a href="#try-it-locally">Try it locally</a></li></ul></aside>
+  </div>
+</div>
+
+
+<dialog class="rfs-dialog wiki-search-dialog" id="search-dialog" aria-labelledby="search-title">
+  <div class="wiki-search-head">
+    <span id="search-title" class="rfs-badge b-steel"><span class="k">[search]</span> Handbook</span>
+    <input id="search-input" class="wiki-search-input" type="search" placeholder="Search commands, flags, errors (e.g. diff-env, --html-report, 407)..." autocomplete="off" aria-label="Search handbook">
+    <button class="rfs-btn rfs-btn-outline rfs-btn-sm" type="button" id="search-close-btn">Esc</button>
+  </div>
+  <div class="wiki-search-results" id="search-results" role="region" aria-label="Search results"></div>
+  <div class="wiki-search-foot">
+    <span id="search-count">0 matches</span>
+    <span>Arrows to move · Enter to open · Esc to close</span>
+  </div>
+</dialog>
+<div id="toast-region" class="rfs-toast-region" popover="manual" role="region" aria-label="Notifications"></div>
+<div id="toast-sr" class="rfs-sr-only" aria-live="polite"></div>
+
+<script src="search-data.js"></script>
+<script src="wiki.js"></script>
+</body>
+</html>

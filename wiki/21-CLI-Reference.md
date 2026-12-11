@@ -1842,6 +1842,17 @@ Accepts the [certificate](#certificate-options) and [transport](#transport-optio
 | `--redact-pii` | off | Centrally redact `Authorization`, `Cookie`, `Set-Cookie`, signed/unsigned JWTs, SSNs, Luhn-validated payment cards, and emails across all tool outputs and `resources/read` before caching or stdout |
 | `--redact-regex <pattern>` | none | Additional pre-LLM redaction regex compiled with `RegexOptions.NonBacktracking` (repeatable; validated at startup — lookarounds/backreferences exit `2`) |
 | `--summarize-above <size>` | off | Distill valid non-truncated JSON response bodies larger than this size (e.g. `16k`) into a bounded per-session LRU handle (`max 16 entries / 32 MiB`) queryable via `query_response` |
+| `--preset <name>` | none | Apply a guardrail preset: `safe` turns on `--read-only`, `--redact-pii`, `--summarize-above 16k` (if unset), and `--max-calls 100` (if unset) |
+| `--max-calls <n>` | unlimited | Hard cap on tool calls for this session (`session_summary` remains readable when the breaker trips) |
+| `--rate-limit <n>` | unlimited | Maximum tool calls permitted per sliding 60-second window |
+| `--budget-bytes <size>` | unlimited | Cumulative response output byte ceiling across the session (e.g. `512k`, `2m`) |
+| `--dry-run` | off | Enforce host, path, read-only, cert, and variable policies and return a redacted request preview without opening a network socket |
+| `--audit-log <file>` | none | Operator-pinned append-only SHA-256 hash-chained JSONL audit log (arguments are SHA-256 hashed; raw secrets are never written) |
+| `--verify-audit <file>` | none | Verify an audit JSONL file offline and exit (`0` intact, `1` tampered, `3` missing/unreadable) |
+| `--record-cassette <file>` | none | Operator-pinned `.certsnap` replay cassette capturing redacted HTTP exchanges from this session |
+| `--http <port>` | stdio | Serve loopback-only Streamable HTTP (`http://127.0.0.1:<port>/mcp`) with constant-time Bearer auth and strict Host/Origin checks instead of stdio; zero admin rights |
+| `--http-token <tok>` | `CERTAPI_MCP_TOKEN` or random | Bearer token for `--http` (prefer `CERTAPI_MCP_TOKEN`; auto-generated if omitted; refused by `--print-config`) |
+| `--self-check` | off | Verify pinned cert, allowlist, DLP policy, embedded handbook, and run an in-memory JSON-RPC round-trip (`initialize`, tools, prompts, templates, policy, `wiki_search`), then exit (`0` ok, `1` failed) |
 | `--cassette <file>` | none | Pin a `.certsnap` cassette at launch for `cassette_inspect` and `export_sdk` (agents never pass arbitrary host file paths) |
 | `--openapi <file>` | none | Pin an OpenAPI JSON spec at launch for `export_sdk` (max `16 MiB`; agents never pass arbitrary host file paths) |
 | `--timeout <seconds>` | `100` | Upstream timeout for `send_request`, and the longest `ws_exchange` or `sse_read` listens; a saved request may carry its own |
@@ -1850,7 +1861,7 @@ Accepts the [certificate](#certificate-options) and [transport](#transport-optio
 | `--no-auto-token` | off | Do not capture or reuse bearer tokens across the session's calls |
 | `--protoset <file>` | reflection | Compiled descriptor set for `grpc_list`/`grpc_call` against a service without reflection |
 | `--insecure` | off | Ignore upstream certificate errors (internal certificate authorities) |
-| `--print-config <host>` | none | Print the block that launches this server, with the other options given, for `claude` (Claude Desktop's `claude_desktop_config.json`, Claude Code's `.mcp.json`), `vscode` (`.vscode/mcp.json`) or `cursor` (`.cursor/mcp.json`), then exit without starting. File paths are made absolute, since the host picks the working directory. `--cert-password`, `--cert-pin` and `--proxy-user` are refused rather than written into a file in the clear |
+| `--print-config <host>` | none | Print the host configuration block (stdio, or Streamable HTTP when `--http` is set) for `claude` (`claude-desktop`, `claude-code`), `vscode` (`code`), `cursor`, `windsurf`, `zed`, `antigravity`, or `codex` (TOML), then exit without starting. File paths are made absolute; secrets (`--cert-password`, `--cert-pin`, `--proxy-user`, `--http-token`) are refused |
 
 The retry options `--retry`, `--retry-on` and `--retry-delay` work here with the same rules as
 [`send`](#send).

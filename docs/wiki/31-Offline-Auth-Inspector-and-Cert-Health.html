@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>31. Offline Auth Inspector &amp; Cert Health — certapi Handbook</title>
+<meta name="description" content="Corporate workstations often restrict pasting production tokens or certificates into public web">
+<link rel="canonical" href="https://real-fruit-snacks.github.io/certapi/wiki/31-Offline-Auth-Inspector-and-Cert-Health.html">
+<link rel="icon" href="../favicon.ico" sizes="32x32">
+<link rel="icon" href="../icon.svg" type="image/svg+xml">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#050507">
+<link rel="stylesheet" href="../rfs.css">
+<link rel="stylesheet" href="../rfs-components.css">
+<link rel="stylesheet" href="wiki.css">
+</head>
+<body class="rfs-shell">
+<a class="rfs-skip" href="#wiki-main">Skip to content</a>
+
+<header class="rfs-shell-header wiki-top">
+  <div class="wiki-top-inner">
+    <button class="wiki-menu-btn" type="button" id="wiki-menu-btn" aria-controls="wiki-sidebar" aria-expanded="false" aria-label="Toggle chapter list">[=]</button>
+    <a class="wiki-brand" href="../" aria-label="certapi home">
+      <img class="wiki-brand-tile" src="../icon.svg" alt="" width="28" height="28">
+      <span class="wiki-brand-text">CERTAPI</span>
+      <span class="wiki-brand-sub">HANDBOOK</span>
+    </a>
+    <nav class="wiki-nav" aria-label="Handbook navigation">
+      <a href="index.html">Handbook</a>
+      <a class="hide-sm" href="builder.html">Builder</a>
+      <a class="hide-sm" href="triage.html">Triage</a>
+      <a class="hide-md" href="../llms.txt">llms.txt</a>
+      <a class="hide-md" href="https://github.com/Real-Fruit-Snacks/certapi">GitHub</a>
+    </nav>
+    <button class="wiki-search-btn" type="button" id="search-open-btn" aria-label="Search handbook">
+      <span class="search-lbl">Search</span>
+      <span class="wiki-search-kbd">Ctrl+K</span>
+    </button>
+    <button class="theme-btn" type="button" id="theme-toggle" data-theme-toggle aria-label="Switch to Alabaster Day light mode">
+      <span class="theme-dot" aria-hidden="true"></span>
+      <span class="t-dark">LX 263 DARK</span>
+      <span class="t-light">LX 512 LIGHT</span>
+    </button>
+  </div>
+</header>
+
+<div class="rfs-scroll-region wiki-shell-scroll" id="wiki-scroll">
+  <div class="wiki-layout">
+    <nav class="wiki-sidebar" id="wiki-sidebar" aria-label="Handbook chapters">
+      <div class="wiki-side-group"><div class="wiki-side-label">Handbook &amp; tools</div><ul class="wiki-side-list"><li><a href="index.html"><span class="num">00</span><span>Overview</span></a></li><li><a href="builder.html"><span class="num">CLI</span><span>Command Builder</span></a></li><li><a href="triage.html"><span class="num">TLS</span><span>mTLS Triage Tree</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Getting started</div><ul class="wiki-side-list"><li><a href="00-Table-of-Contents.html"><span class="num">00</span><span>Table of Contents</span></a></li><li><a href="01-Introduction.html"><span class="num">01</span><span>Introduction</span></a></li><li><a href="02-Installation.html"><span class="num">02</span><span>Installation</span></a></li><li><a href="03-Quick-Start.html"><span class="num">03</span><span>Quick Start</span></a></li><li><a href="04-Concepts.html"><span class="num">04</span><span>Core Concepts</span></a></li><li><a href="05-The-Interface.html"><span class="num">05</span><span>The Interface</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Sending requests</div><ul class="wiki-side-list"><li><a href="06-Certificates-and-mTLS.html"><span class="num">06</span><span>Certificates &amp; mTLS</span></a></li><li><a href="07-Building-Requests.html"><span class="num">07</span><span>Building Requests</span></a></li><li><a href="08-Authentication.html"><span class="num">08</span><span>Authentication</span></a></li><li><a href="09-Environments-and-Variables.html"><span class="num">09</span><span>Environments &amp; Variables</span></a></li><li><a href="10-Collections-and-History.html"><span class="num">10</span><span>Collections &amp; History</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Beyond a single call</div><ul class="wiki-side-list"><li><a href="11-Testing-and-Assertions.html"><span class="num">11</span><span>Testing &amp; Assertions</span></a></li><li><a href="12-Capturing-Values.html"><span class="num">12</span><span>Capturing Values</span></a></li><li><a href="13-Data-Driven-Runs.html"><span class="num">13</span><span>Data-Driven Runs</span></a></li><li><a href="14-Endpoint-Discovery.html"><span class="num">14</span><span>Endpoint Discovery (Fuzzing)</span></a></li><li><a href="15-Live-Streaming.html"><span class="num">15</span><span>Live Streaming (WebSocket, SSE, SignalR &amp; MQTT)</span></a></li><li><a href="16-Response-Views.html"><span class="num">16</span><span>Response Views</span></a></li><li><a href="26-Session-Capture.html"><span class="num">26</span><span>Session Capture</span></a></li><li><a href="27-Configuration.html"><span class="num">27</span><span>Configuration files &amp; profiles</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Tooling &amp; automation</div><ul class="wiki-side-list"><li><a href="17-Import-and-Export.html"><span class="num">17</span><span>Import &amp; Export</span></a></li><li><a href="18-Mock-Server.html"><span class="num">18</span><span>Mock Server</span></a></li><li><a href="19-Local-Gateway.html"><span class="num">19</span><span>Local Gateway (serve)</span></a></li><li><a href="20-MCP-Server.html"><span class="num">20</span><span>MCP Server (for AI agents)</span></a></li><li><a href="21-CLI-Reference.html"><span class="num">21</span><span>CLI Reference (certapi)</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Enterprise &amp; v3 power tools</div><ul class="wiki-side-list"><li><a href="29-Certapi-Studio.html"><span class="num">29</span><span>Certapi Studio</span></a></li><li><a href="30-Security-Audit-and-HTML-Reports.html"><span class="num">30</span><span>Security Audit &amp; HTML Reports</span></a></li><li><a href="31-Offline-Auth-Inspector-and-Cert-Health.html" aria-current="page"><span class="num">31</span><span>Offline Auth Inspector &amp; Cert Health</span></a></li><li><a href="32-Git-Workspaces-and-Cassettes.html"><span class="num">32</span><span>Git Workspaces &amp; Cassettes</span></a></li><li><a href="33-Contract-Drift-and-GraphQL.html"><span class="num">33</span><span>Contract Drift &amp; GraphQL</span></a></li><li><a href="34-Local-PKI-and-Hardware-Keys.html"><span class="num">34</span><span>Local PKI &amp; Hardware Keys</span></a></li><li><a href="35-High-Throughput-Batch-Bench-and-SDKs.html"><span class="num">35</span><span>High-Throughput Batch, Bench &amp; SDKs</span></a></li></ul></div>
+<div class="wiki-side-group"><div class="wiki-side-label">Reference</div><ul class="wiki-side-list"><li><a href="28-Settings-and-Toggles.html"><span class="num">28</span><span>Settings &amp; Toggles Reference</span></a></li><li><a href="22-Keyboard-Shortcuts.html"><span class="num">22</span><span>Keyboard Shortcuts</span></a></li><li><a href="23-Troubleshooting.html"><span class="num">23</span><span>Troubleshooting</span></a></li><li><a href="24-FAQ.html"><span class="num">24</span><span>FAQ</span></a></li><li><a href="25-Building-from-Source.html"><span class="num">25</span><span>Building from Source</span></a></li></ul></div>
+    </nav>
+    <main class="wiki-main" id="wiki-main">
+      <article class="wiki-article"><div class="wiki-kicker"><span class="rfs-badge b-steel"><span class="k">[chapter 31]</span> 31-Offline-Auth-Inspector-and-Cert-Health.md</span><a class="rfs-badge b-beacon wiki-badge-link" href="https://github.com/Real-Fruit-Snacks/certapi/blob/main/wiki/31-Offline-Auth-Inspector-and-Cert-Health.md"><span class="k">[md]</span> View Markdown</a></div><h1 id="31-offline-auth-inspector--cert-health">31. Offline Auth Inspector &amp; Cert Health</h1>
+<div class="wiki-horizon-rule" aria-hidden="true"></div>
+<p>Corporate workstations often restrict pasting production tokens or certificates into public web decoders. <code>certapi inspect</code> decodes enterprise authentication and PKI artifacts <strong>100% offline</strong> in your terminal with zero network calls, and <code>certapi certs --health</code> monitors expiry windows across both your Windows certificate store and remote TLS endpoints.</p>
+<h2 id="decoding-tokens-and-pki-artifacts-certapi-inspect">Decoding tokens and PKI artifacts (<code>certapi inspect</code>)</h2>
+<p>Pass a raw string, a local file path (<code>.pem</code>, <code>.der</code>, <code>.cer</code>, <code>.crl</code>, <code>.xml</code>, <code>.json</code>), or <code>-</code> (stdin):</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-cm"># Auto-detect and decode a JWT (header, claims, scopes, roles, expiry skew)</span>
+<span class="rfs-tok-fn">certapi</span> inspect <span class="rfs-tok-str">&quot;$JWT&quot;</span>
+
+<span class="rfs-tok-cm"># Decode a SAML 2.0 assertion from an XML file or Base64/Deflate HTTP-POST/Redirect payload</span>
+<span class="rfs-tok-fn">certapi</span> inspect .\assertion.xml <span class="rfs-tok-kw">--type</span> saml
+
+<span class="rfs-tok-cm"># Decode X.509 certificates, CRLs, OCSP responses, or raw ASN.1 DER/BER/PEM structures</span>
+<span class="rfs-tok-fn">certapi</span> inspect .\client.pem <span class="rfs-tok-kw">--type</span> x509 <span class="rfs-tok-kw">--json</span>
+<span class="rfs-tok-fn">certapi</span> inspect .\ca.crl <span class="rfs-tok-kw">--type</span> crl
+<span class="rfs-tok-fn">certapi</span> inspect .\response.ocsp <span class="rfs-tok-kw">--type</span> ocsp
+<span class="rfs-tok-fn">certapi</span> inspect .\blob.der <span class="rfs-tok-kw">--type</span> asn1
+
+<span class="rfs-tok-cm"># Inspect SPNEGO / Negotiate / NTLM challenge headers from stdin (NTLMv2 hashes auto-redacted)</span>
+<span class="rfs-tok-fn">echo</span> <span class="rfs-tok-str">&quot;Negotiate TlRMTVNTUAABAAAAB4IIogAAAAAAAAAAAAAAAAAAAAAGAbEdAAAADw==&quot;</span> | certapi inspect <span class="rfs-tok-kw">-</span>
+
+<span class="rfs-tok-cm"># Summarize an OpenID Connect discovery document offline</span>
+<span class="rfs-tok-fn">certapi</span> inspect .\openid-configuration.json <span class="rfs-tok-kw">--type</span> oidc</code></pre></div>
+<h3 id="supported---type-values">Supported <code>--type</code> values</h3>
+<div class="wiki-table-wrap"><table><thead><tr><th>Type</th><th>Input formats</th><th>Safety guarantees</th></tr></thead><tbody><tr><td><code>auto</code></td><td>Detects JWT, SAML 2.0, PEM/DER X.509/CRL/OCSP/ASN.1, SPNEGO/NTLM, or OIDC JSON</td><td>Zero network calls</td></tr><tr><td><code>jwt</code></td><td>Raw JWT or <code>Bearer &lt;jwt&gt;</code></td><td>Decodes header/claims/exp/nbf without calling JWKS endpoints</td></tr><tr><td><code>saml</code></td><td>Raw XML, Base64 HTTP-POST, URL-encoded Deflate HTTP-Redirect</td><td>XXE-safe XML parsing; explicitly marks XML signatures unverified</td></tr><tr><td><code>x509</code> / <code>crl</code> / <code>ocsp</code> / <code>asn1</code></td><td>PEM or raw DER/BER files or Base64</td><td>Pure managed ASN.1 decoder; no <code>openssl</code> binary required</td></tr><tr><td><code>spnego</code> / <code>ntlm</code></td><td><code>Negotiate ...</code> / <code>NTLM ...</code> headers or raw Base64</td><td>Automatically redacts offline-crackable NTLMv2 challenge responses</td></tr><tr><td><code>oidc</code></td><td><code>.well-known/openid-configuration</code> JSON</td><td>Highlights issuer, mTLS endpoint aliases, token auth methods, and JWKS URI</td></tr></tbody></table></div>
+<h2 id="fleet-certificate-health-radar-certapi-certs---health">Fleet Certificate Health Radar (<code>certapi certs --health</code>)</h2>
+<p><code>certapi certs --health</code> audits client certificates in your Windows Personal store alongside any number of remote <code>https://</code> endpoints in parallel, classifying each certificate as <code>ok</code>, <code>warn</code>, <code>critical</code>, or <code>expired</code>:</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-cm"># Audit the local Windows store (warn within 30 days, fail within 14 days)</span>
+<span class="rfs-tok-fn">certapi</span> certs <span class="rfs-tok-kw">--health</span> <span class="rfs-tok-kw">--warn-days</span> 30 <span class="rfs-tok-kw">--fail-days</span> 14
+
+<span class="rfs-tok-cm"># Audit store certs plus live remote TLS endpoints and write an offline HTML report</span>
+<span class="rfs-tok-fn">certapi</span> certs <span class="rfs-tok-kw">--health</span> <span class="rfs-tok-kw">--target</span> <span class="rfs-tok-str">https://api.corp</span> <span class="rfs-tok-kw">--target</span> <span class="rfs-tok-str">https://auth.corp</span> <span class="rfs-tok-kw">--html-report</span> cert-health.html
+
+<span class="rfs-tok-cm"># Read target URLs from a file (one per line) and emit Prometheus metrics</span>
+<span class="rfs-tok-fn">certapi</span> certs <span class="rfs-tok-kw">--health</span> <span class="rfs-tok-kw">--target</span> @endpoints.txt <span class="rfs-tok-kw">--concurrency</span> 8 <span class="rfs-tok-kw">--prometheus</span>
+
+<span class="rfs-tok-cm"># Include online OCSP/CRL revocation checks and emit machine-readable JSON for CI</span>
+<span class="rfs-tok-fn">certapi</span> certs <span class="rfs-tok-kw">--health</span> <span class="rfs-tok-kw">--target</span> <span class="rfs-tok-str">https://api.corp</span> <span class="rfs-tok-kw">--check-revocation</span> <span class="rfs-tok-kw">--json</span></code></pre></div>
+<h3 id="checking-hardware-and-os-certificate-providers-certs---providers">Checking hardware and OS certificate providers (<code>certs --providers</code>)</h3>
+<p>Use <code>--providers</code> to see which certificate stores and hardware providers are available on the machine (Windows Personal store, CNG/KSP smart-card providers, TPM 2.0 TBS, or an explicit PKCS#11 library):</p>
+<div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-fn">certapi</span> certs <span class="rfs-tok-kw">--providers</span>
+<span class="rfs-tok-fn">certapi</span> certs <span class="rfs-tok-kw">--providers</span> <span class="rfs-tok-kw">--pkcs11-module</span> C:\opensc\opensc-pkcs11.dll <span class="rfs-tok-kw">--json</span></code></pre></div>
+<h3 id="exit-codes-for-certs---health">Exit codes for <code>certs --health</code></h3>
+<ul><li><code>0</code>: Every checked certificate is outside <code>--fail-days</code> and trusted.</li><li><code>1</code>: One or more certificates are expired, within <code>--fail-days</code>, revoked, or failed TLS validation.</li><li><code>2</code>: Invalid CLI flags.</li><li><code>3</code>: Unreadable <code>@file</code> target list or certificate file.</li></ul>
+<p>Next: <a href="32-Git-Workspaces-and-Cassettes.html">Git Workspaces &amp; Cassettes</a>.</p></article>
+      <nav class="wiki-pager" aria-label="Chapter pagination"><a class="prev" href="30-Security-Audit-and-HTML-Reports.html"><span class="dir">Previous chapter</span><span class="title">30. Security Audit &amp; HTML Reports</span></a><a class="next" href="32-Git-Workspaces-and-Cassettes.html"><span class="dir">Next chapter</span><span class="title">32. Git Workspaces &amp; Cassettes</span></a></nav>
+    </main>
+    <aside class="wiki-toc" aria-label="On this page"><div class="wiki-toc-title">On this page</div><ul><li class="lvl-2"><a href="#decoding-tokens-and-pki-artifacts-certapi-inspect">Decoding tokens and PKI artifacts (certapi inspect)</a></li><li class="lvl-3"><a href="#supported---type-values">Supported --type values</a></li><li class="lvl-2"><a href="#fleet-certificate-health-radar-certapi-certs---health">Fleet Certificate Health Radar (certapi certs --health)</a></li><li class="lvl-3"><a href="#checking-hardware-and-os-certificate-providers-certs---providers">Checking hardware and OS certificate providers (certs --providers)</a></li><li class="lvl-3"><a href="#exit-codes-for-certs---health">Exit codes for certs --health</a></li></ul></aside>
+  </div>
+</div>
+
+
+<dialog class="rfs-dialog wiki-search-dialog" id="search-dialog" aria-labelledby="search-title">
+  <div class="wiki-search-head">
+    <span id="search-title" class="rfs-badge b-steel"><span class="k">[search]</span> Handbook</span>
+    <input id="search-input" class="wiki-search-input" type="search" placeholder="Search commands, flags, errors (e.g. diff-env, --html-report, 407)..." autocomplete="off" aria-label="Search handbook">
+    <button class="rfs-btn rfs-btn-outline rfs-btn-sm" type="button" id="search-close-btn">Esc</button>
+  </div>
+  <div class="wiki-search-results" id="search-results" role="region" aria-label="Search results"></div>
+  <div class="wiki-search-foot">
+    <span id="search-count">0 matches</span>
+    <span>Arrows to move · Enter to open · Esc to close</span>
+  </div>
+</dialog>
+<div id="toast-region" class="rfs-toast-region" popover="manual" role="region" aria-label="Notifications"></div>
+<div id="toast-sr" class="rfs-sr-only" aria-live="polite"></div>
+
+<script src="search-data.js"></script>
+<script src="wiki.js"></script>
+</body>
+</html>

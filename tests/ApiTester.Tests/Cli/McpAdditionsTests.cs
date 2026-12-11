@@ -160,7 +160,7 @@ public class McpLaunchOptionTests
         Assert.Contains("any host", err);
         var (code, _, unknown) = Run("mcp", "--print-config", "emacs");
         Assert.Equal(2, code);
-        Assert.Contains("claude, vscode or cursor", unknown);
+        Assert.Contains("claude, vscode, cursor", unknown);
     }
 
     [Fact]

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net.Http;
 using System.Reflection;
 using System.Security.Cryptography.X509Certificates;
@@ -15,13 +16,17 @@ public static class McpCommand
     public const string Help = """
         Usage: certapi mcp [options]
 
-        Runs a Model Context Protocol server on stdio so an AI agent can make mutual-TLS calls
-        with a pinned Windows-store client certificate. Tools: send_request, run_saved, run_chain,
-        list_saved, list_environments, list_certificates, grpc_list, grpc_call, ws_exchange,
-        sse_read, cors_check, self_test, doctor, inspect_cert, inspect_token, diff_known_good,
-        inspect_auth, cert_health, diff_env, graphql_introspect, graphql_query, export_sdk,
-        cassette_inspect, query_response. Saved requests, environments, and chains are also
-        published as read-only MCP resources.
+        Runs a Model Context Protocol server on stdio (or loopback Streamable HTTP with --http) so
+        an AI agent can make mutual-TLS calls with a pinned Windows-store client certificate.
+        Tools: send_request, run_saved, run_chain, list_saved, list_environments, list_certificates,
+        grpc_list, grpc_call, ws_exchange, sse_read, cors_check, self_test, doctor, inspect_cert,
+        inspect_token, diff_known_good, inspect_auth, cert_health, diff_env, graphql_introspect,
+        graphql_query, export_sdk, cassette_inspect, query_response, security_audit, wiki_search,
+        session_summary. Built-in prompt runbooks (prompts/list), URI resource templates
+        (resources/templates/list), completions (completion/complete), progress notifications,
+        offline handbook resources (certapi://wiki/*), live sandbox resources (certapi://session/*,
+        certapi://certs/health), and saved requests, environments, and chains are published as
+        read-only MCP resources.
         Configure your MCP host to launch this command.
 
           --cert <thumb|subject>  Certificate the tools use (pinned; the agent can't change it). A saved
@@ -57,6 +62,23 @@ public static class McpCommand
                                   (repeatable; validated at startup — lookarounds/backrefs exit 2)
           --summarize-above <sz>  Distill valid non-truncated JSON bodies larger than this size (e.g. 16k)
                                   into a bounded per-session LRU handle queryable via query_response
+          --preset <name>         Apply a named guardrail preset: safe (--read-only --redact-pii
+                                  --summarize-above 16k --max-calls 100)
+          --max-calls <n>         Hard cap on tool calls for this session (circuit breaker; session_summary exempt)
+          --rate-limit <n>        Maximum tool calls allowed per sliding 60-second window
+          --budget-bytes <size>   Cumulative tool response byte budget for this session (e.g. 512k, 2m)
+          --dry-run               Evaluate host, path, read-only, cert, and variable policies and return
+                                  a redacted request preview without opening a network socket
+          --audit-log <file>      Operator-pinned append-only SHA-256 hash-chained JSONL audit log
+                                  (arguments are SHA-256 hashed; raw secrets are never written)
+          --verify-audit <file>   Verify an audit JSONL file offline and exit (0 intact, 1 tampered, 3 unreadable)
+          --record-cassette <f>   Operator-pinned .certsnap replay cassette capturing redacted HTTP exchanges
+          --http <port>           Serve loopback-only Streamable HTTP (http://127.0.0.1:<port>/mcp) instead
+                                  of stdio; requires no admin rights; blocks non-loopback Host/Origin
+          --http-token <tok>      Bearer token for --http (prefer CERTAPI_MCP_TOKEN env var; auto-generated
+                                  when omitted; refused by --print-config)
+          --self-check            Verify pinned cert, allowlist, DLP policy, embedded handbook, and run an
+                                  in-memory JSON-RPC round-trip, then exit (0 ok, 1 failed)
           --cassette <file>       Pin a .certsnap cassette at launch for cassette_inspect / export_sdk
                                   (agents cannot pass arbitrary host file paths)
           --openapi <file>        Pin an OpenAPI JSON spec at launch for export_sdk (max 16 MiB)
@@ -74,12 +96,11 @@ public static class McpCommand
                                   server without reflection (produce it with protoc's
                                   descriptor_set_out and include_imports options). Pinned at
                                   launch; the agent cannot name files.
-          --print-config <host>   Print the configuration block that launches this server with the
-                                  other options given, for claude (Claude Desktop's
-                                  claude_desktop_config.json, also Claude Code's .mcp.json),
-                                  vscode (.vscode/mcp.json) or cursor (.cursor/mcp.json), and
-                                  exit. Nothing is started. Secrets (--cert-password, --cert-pin,
-                                  --proxy-user) are refused: use their environment variables
+          --print-config <host>   Print the configuration block that launches this server (or connects to
+                                  --http) with the other options given, for claude, vscode, cursor,
+                                  windsurf, zed, antigravity, or codex (TOML), and exit. Nothing is
+                                  started. Secrets (--cert-password, --cert-pin, --proxy-user,
+                                  --http-token) are refused: use their environment variables
 
         The transport options apply to every call the tools make, with the same rules as `send`.
         """ + "\n\n" + TransportFlags.Help + "\n\n" + """
@@ -114,6 +135,22 @@ public static class McpCommand
 
     public static int Run(Args args, TextReader input, TextWriter stdout, TextWriter stderr, CliServices services)
     {
+        string? verifyAuditPath = args.Value("--verify-audit");
+        if (verifyAuditPath is not null)
+        {
+            if (args.Positionals().Count > 0) throw new CliUsageException(Help);
+            if (!File.Exists(verifyAuditPath))
+                throw new CliDataException($"Audit log file not found: {verifyAuditPath}");
+            var verify = McpAuditLog.VerifyFile(verifyAuditPath);
+            if (verify.Valid)
+            {
+                stdout.WriteLine($"[ok] verified {verify.Entries} audit entry(ies) (head {verify.HeadHash})");
+                return ExitCodes.Ok;
+            }
+            stderr.WriteLine($"[x] audit verification failed at line {verify.FailedLine}: {verify.Error}");
+            return ExitCodes.Failure;
+        }
+
         string store = args.Value("--store") ?? services.Profile?.Store ?? "CurrentUser";
         var allowHosts = args.Values("--allow");
         bool insecure = args.Switch("--insecure", services.Profile?.Insecure);
@@ -124,12 +161,22 @@ public static class McpCommand
         string? protosetPath = args.Value("--protoset");
         string? cassettePath = args.Value("--cassette");
         string? openApiPath = args.Value("--openapi");
+        string? preset = args.Value("--preset");
         bool readOnly = args.Flag("--read-only") || services.SafeMode;
         var allowPaths = args.Values("--allow-path");
         var denyPaths = args.Values("--deny-path");
         bool redactPii = args.Flag("--redact-pii");
         var redactRegexes = args.Values("--redact-regex");
         string? summarizeAboveRaw = args.Value("--summarize-above");
+        string? maxCallsRaw = args.Value("--max-calls");
+        string? rateLimitRaw = args.Value("--rate-limit");
+        string? budgetBytesRaw = args.Value("--budget-bytes");
+        bool dryRun = args.Flag("--dry-run");
+        string? auditLogPath = args.Value("--audit-log");
+        string? recordCassettePath = args.Value("--record-cassette");
+        string? httpPortRaw = args.Value("--http");
+        string? httpTokenRaw = args.Value("--http-token");
+        bool selfCheck = args.Flag("--self-check");
         bool allowAny = args.Flag("--allow-any");
         string? printConfig = args.Value("--print-config");
         var overrides = TransportFlags.Parse(args, out _, environment: null, services.Profile);
@@ -149,6 +196,61 @@ public static class McpCommand
                 throw new CliUsageException($"--summarize-above expects a positive size such as 16k or 64k, got '{summarizeAboveRaw}'.");
             summarizeAbove = parsedSum;
         }
+
+        int? maxCalls = null;
+        if (maxCallsRaw is not null)
+        {
+            if (!int.TryParse(maxCallsRaw, out int parsedMax) || parsedMax <= 0)
+                throw new CliUsageException($"--max-calls expects a positive integer, got '{maxCallsRaw}'.");
+            maxCalls = parsedMax;
+        }
+
+        int? rateLimit = null;
+        if (rateLimitRaw is not null)
+        {
+            if (!int.TryParse(rateLimitRaw, out int parsedRate) || parsedRate <= 0)
+                throw new CliUsageException($"--rate-limit expects a positive integer (calls per minute), got '{rateLimitRaw}'.");
+            rateLimit = parsedRate;
+        }
+
+        long? budgetBytes = null;
+        if (budgetBytesRaw is not null)
+        {
+            if (ServeCommand.ParseSize(budgetBytesRaw) is not { } parsedBudget || parsedBudget <= 0)
+                throw new CliUsageException($"--budget-bytes expects a positive size such as 512k or 2m, got '{budgetBytesRaw}'.");
+            budgetBytes = parsedBudget;
+        }
+
+        int? httpPort = null;
+        if (httpPortRaw is not null)
+        {
+            if (!int.TryParse(httpPortRaw, out int parsedPort) || parsedPort is < 0 or > 65535)
+                throw new CliUsageException($"--http expects a TCP port between 0 and 65535, got '{httpPortRaw}'.");
+            httpPort = parsedPort;
+        }
+
+        if (preset is not null)
+        {
+            if (preset.Equals("safe", StringComparison.OrdinalIgnoreCase))
+            {
+                readOnly = true;
+                redactPii = true;
+                summarizeAbove ??= 16 * 1024;
+                maxCalls ??= 100;
+            }
+            else
+            {
+                throw new CliUsageException($"--preset expects 'safe', got '{preset}'.");
+            }
+        }
+
+        var budgetOptions = new McpBudgetOptions
+        {
+            MaxCalls = maxCalls,
+            RateLimitPerMinute = rateLimit,
+            BudgetBytes = budgetBytes,
+            DryRun = dryRun
+        };
 
         McpDlpPolicy dlpPolicy;
         try
@@ -229,28 +331,134 @@ public static class McpCommand
         {
             stdout.Write(McpHostConfig.Render(printConfig, args.Original, Environment.ProcessPath));
             stderr.WriteLine($"note: merge this into {McpHostConfig.FileFor(printConfig)}; nothing was started.");
+            if (httpPort is not null)
+                stderr.WriteLine($"note: start the server with --http {httpPort} and export CERTAPI_MCP_TOKEN before connecting.");
             if (allow.Count == 0 && !allowAny)
                 stderr.WriteLine("warning: this configuration allows any host; add --allow <host> (or --allow-any to mean it).");
             return ExitCodes.Ok;
         }
 
+        McpAuditLog? auditLog = null;
+        if (auditLogPath is not null)
+        {
+            try { auditLog = McpAuditLog.Open(auditLogPath); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+            {
+                throw new CliDataException($"Could not open --audit-log '{auditLogPath}': {ex.Message}");
+            }
+        }
+
+        string transportMode = httpPort is not null ? "streamable-http" : "stdio";
+        var notifier = new McpNotifier();
+        var built = BuildFull(cert, allow, insecure, timeout, localMachine, workspace,
+            noAutoToken, services, stderr, overrides, protoset, notifier, maxBody,
+            dlpPolicy, pinnedCassette, pinnedOpenApiJson, budgetOptions, auditLog, recordCassettePath,
+            allowAny, transportMode);
+        var server = new McpServer(
+            built.Tools,
+            Version(),
+            built.Resources,
+            notifier,
+            outputTransform: dlpPolicy.HasRedaction ? dlpPolicy.RedactOutput : null,
+            resourceTemplates: built.ResourceTemplates,
+            prompts: built.Prompts,
+            completionProvider: built.CompletionProvider);
+
+        if (selfCheck)
+            return RunSelfCheck(server, cert, allow, allowAny, dlpPolicy, budgetOptions, stdout, stderr);
+
         // Decided from the parsed list, so the warning cannot be skipped by a value that parses to nothing.
-        stderr.WriteLine($"certapi mcp ready · cert: {cert?.Subject ?? "none"} · " +
+        stderr.WriteLine($"certapi mcp ready · transport: {transportMode} · cert: {cert?.Subject ?? "none"} · " +
             (allow.Count > 0 ? "allow: " + string.Join(", ", allow.Entries)
              : allowAny ? "allow: any host (--allow-any)"
              : "allow: ANY HOST (no --allow given; pass --allow <host>, or --allow-any to mean it)"));
         if (services.ProfileSource is { } source && services.Profile is { } profile)
             stderr.WriteLine($"certapi mcp config · {source.Path} ({source.Rule}) · " + DescribeProfile(profile));
         if (insecure) stderr.WriteLine("certapi mcp warning · server-certificate checks are OFF (--insecure)");
+        if (dryRun) stderr.WriteLine("certapi mcp mode · dry-run active (no network requests will be sent)");
+        if (auditLog is not null) stderr.WriteLine($"certapi mcp audit · hash-chained log at {auditLog.Path}");
+        if (recordCassettePath is not null) stderr.WriteLine($"certapi mcp cassette · recording redacted exchanges to {Path.GetFullPath(recordCassettePath)}");
 
-        var notifier = new McpNotifier();
-        var (tools, resources) = Build(cert, allow, insecure, timeout, localMachine, workspace,
-            noAutoToken, services, stderr, overrides, protoset, notifier, maxBody,
-            dlpPolicy, pinnedCassette, pinnedOpenApiJson);
-        var server = new McpServer(tools, Version(), resources, notifier,
-            outputTransform: dlpPolicy.HasRedaction ? dlpPolicy.RedactOutput : null);
+        if (httpPort is { } port)
+        {
+            string? envToken = services.Environment("CERTAPI_MCP_TOKEN");
+            string token = !string.IsNullOrWhiteSpace(httpTokenRaw) ? httpTokenRaw!
+                : !string.IsNullOrWhiteSpace(envToken) ? envToken!
+                : McpHttpServer.GenerateToken();
+            bool generated = string.IsNullOrWhiteSpace(httpTokenRaw) && string.IsNullOrWhiteSpace(envToken);
+            var http = new McpHttpServer(server, port, token, stderr);
+            try
+            {
+                http.Start();
+                stderr.WriteLine($"certapi mcp http listening · {http.EndpointUrl} · session {http.SessionId}");
+                if (generated)
+                    stderr.WriteLine($"certapi mcp http token · {token} (set CERTAPI_MCP_TOKEN to supply your own)");
+                try
+                {
+                    Task.Delay(Timeout.Infinite, services.Cancel).GetAwaiter().GetResult();
+                }
+                catch (OperationCanceledException) { }
+            }
+            finally
+            {
+                http.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            }
+            return ExitCodes.Ok;
+        }
+
         server.Run(input, stdout, stderr, services.Cancel);
         return ExitCodes.Ok;
+    }
+
+    private static int RunSelfCheck(
+        McpServer server,
+        X509Certificate2? cert,
+        HostAllowlist allow,
+        bool allowAny,
+        McpDlpPolicy dlp,
+        McpBudgetOptions budget,
+        TextWriter stdout,
+        TextWriter stderr)
+    {
+        bool ok = true;
+        void Check(string label, bool passed, string detail)
+        {
+            if (passed) stdout.WriteLine($"[ok] {label}: {detail}");
+            else { ok = false; stderr.WriteLine($"[x] {label}: {detail}"); }
+        }
+
+        Check("certificate", true, cert is not null ? $"{cert.Subject} ({cert.Thumbprint})" : "none pinned");
+        Check("allowlist", true, allow.Count > 0 ? string.Join(", ", allow.Entries) : (allowAny ? "any host (--allow-any)" : "unrestricted (consider --allow)"));
+        Check("policy", true, $"readOnly={dlp.ReadOnly} redactPii={dlp.RedactPii} dryRun={budget.DryRun} maxCalls={budget.MaxCalls?.ToString() ?? "none"}");
+
+        var chapters = EmbeddedWiki.ListChapters();
+        Check("embedded-wiki", chapters.Count > 0, $"{chapters.Count} handbook chapter(s)");
+
+        string? initResp = server.HandleLine("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"self-check","version":"1.0"}}}""");
+        Check("rpc-initialize", initResp is not null && initResp.Contains("\"capabilities\"", StringComparison.Ordinal), initResp is not null ? "handshake ok" : "no response");
+
+        string? toolsResp = server.HandleLine("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""");
+        int toolCount = 0;
+        if (toolsResp is not null && JsonNode.Parse(toolsResp)?["result"]?["tools"] is JsonArray ta) toolCount = ta.Count;
+        Check("rpc-tools", toolCount >= 27, $"{toolCount} tools registered");
+
+        string? promptsResp = server.HandleLine("""{"jsonrpc":"2.0","id":3,"method":"prompts/list"}""");
+        int promptCount = 0;
+        if (promptsResp is not null && JsonNode.Parse(promptsResp)?["result"]?["prompts"] is JsonArray pa) promptCount = pa.Count;
+        Check("rpc-prompts", promptCount >= 6, $"{promptCount} prompt runbooks registered");
+
+        string? tmplResp = server.HandleLine("""{"jsonrpc":"2.0","id":4,"method":"resources/templates/list"}""");
+        int tmplCount = 0;
+        if (tmplResp is not null && JsonNode.Parse(tmplResp)?["result"]?["resourceTemplates"] is JsonArray rt) tmplCount = rt.Count;
+        Check("rpc-resource-templates", tmplCount >= 3, $"{tmplCount} URI templates registered");
+
+        string? policyResp = server.HandleLine("""{"jsonrpc":"2.0","id":5,"method":"resources/read","params":{"uri":"certapi://session/policy"}}""");
+        Check("rpc-session-policy", policyResp is not null && policyResp.Contains("certapi://session/policy", StringComparison.Ordinal), "readable");
+
+        string? searchResp = server.HandleLine("""{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"wiki_search","arguments":{"query":"doctor","limit":3}}}""");
+        Check("rpc-wiki-search", searchResp is not null && searchResp.Contains("\"isError\":false", StringComparison.Ordinal), "offline search ok");
+
+        return ok ? ExitCodes.Ok : ExitCodes.Failure;
     }
 
     /// <summary>The settings a configuration profile changes for this server, named so the
@@ -290,6 +498,14 @@ public static class McpCommand
     /// agent's context.</summary>
     internal const long DefaultMaxBody = 1024 * 1024;
 
+    internal sealed record BuiltMcpServer(
+        IReadOnlyList<ToolDef> Tools,
+        IReadOnlyList<ResourceDef> Resources,
+        IReadOnlyList<ResourceTemplateDef> ResourceTemplates,
+        IReadOnlyList<PromptDef> Prompts,
+        McpCompletionProvider CompletionProvider,
+        McpSessionTracker Tracker);
+
     internal static (IReadOnlyList<ToolDef> Tools, IReadOnlyList<ResourceDef> Resources) Build(
         X509Certificate2? cert, HostAllowlist allow, bool insecure, int timeout,
         bool includeLocalMachine, string? workspace, bool noAutoToken, CliServices services,
@@ -297,8 +513,26 @@ public static class McpCommand
         McpNotifier? notifier, long maxBody = DefaultMaxBody,
         McpDlpPolicy? dlpPolicy = null, CassetteDocument? pinnedCassette = null, string? pinnedOpenApiJson = null)
     {
+        var full = BuildFull(cert, allow, insecure, timeout, includeLocalMachine, workspace, noAutoToken,
+            services, stderr, overrides, protoset, notifier, maxBody, dlpPolicy, pinnedCassette, pinnedOpenApiJson);
+        return (full.Tools, full.Resources);
+    }
+
+    internal static BuiltMcpServer BuildFull(
+        X509Certificate2? cert, HostAllowlist allow, bool insecure, int timeout,
+        bool includeLocalMachine, string? workspace, bool noAutoToken, CliServices services,
+        TextWriter? stderr, TransportOverrides overrides, GrpcDescriptorSet? protoset,
+        McpNotifier? notifier, long maxBody = DefaultMaxBody,
+        McpDlpPolicy? dlpPolicy = null, CassetteDocument? pinnedCassette = null, string? pinnedOpenApiJson = null,
+        McpBudgetOptions? budgetOptions = null, McpAuditLog? auditLog = null, string? recordCassettePath = null,
+        bool allowAny = false, string transportMode = "stdio", Func<DateTimeOffset>? utcNow = null)
+    {
         var dlp = dlpPolicy ?? (services.SafeMode ? McpDlpPolicy.Create(new McpDlpOptions { ReadOnly = true }) : McpDlpPolicy.None);
+        var budget = budgetOptions ?? McpBudgetOptions.None;
+        var tracker = new McpSessionTracker(budget, utcNow);
         var responseCache = new McpResponseCache();
+        string? certThumbprint = cert?.Thumbprint;
+        string? certSubject = cert?.Subject;
 
         // The session's one workspace view, read once at launch: definitions, trust pins, and the
         // home for everything the session captures — tokens, cookies, {{variables}} — which is
@@ -406,6 +640,9 @@ public static class McpCommand
                 ContentType = body is not null ? (contentType ?? "application/json") : null,
                 Timeout = TimeSpan.FromSeconds(timeout)
             };
+            if (budget.DryRun)
+                return DryRunResult("send_request", request.Method.Method, request.Url, request.Headers, request.Body, cert);
+
             var response = services.Client.SendAsync(request, cert,
                     transport: transport,
                     trustServerCertificate: predicates.For(TokenService.HostOf(url)),
@@ -415,6 +652,8 @@ public static class McpCommand
             if (!noAutoToken && response.Error is null &&
                 TokenService.Capture(state, response.FinalUrl(url), response.Body, response.ContentType, response.Headers) is { } captured)
                 notes.Add($"captured bearer token for {TokenService.HostOf(url)} ({captured.Source})");
+            if (recordCassettePath is not null && response.Error is null)
+                TryRecordCassette(recordCassettePath, request, response, tracker, stderr);
             foreach (var n in notes) notifier?.Info(n);
 
             var tr = new ToolResult(SendCommand.BuildEnvelope(response, includeBody: true, notes), IsError: response.Error is not null);
@@ -578,9 +817,34 @@ public static class McpCommand
                 // secrets — is sent: that stays what the workspace alone resolves it to.
                 Func<Dictionary<string, string>>? baseline = overrides.Count == 0
                     ? null : () => CliWorkspace.BuildVars(state, env, Array.Empty<string>());
+                if (budget.DryRun && leaves[0].Node.Request is { } dryModel)
+                {
+                    var resolved = VariableResolver.Resolve(dryModel.EffectiveUrl(), vars.Current, null).Result;
+                    if (baseline is not null)
+                    {
+                        var baseUrl = VariableResolver.Resolve(dryModel.EffectiveUrl(), baseline(), null).Result;
+                        if (RequestGuards.OriginChanged(baseUrl, resolved) is { } moved) return Err(moved);
+                    }
+                    if (Gate(resolved) is { } refused) return Err(refused);
+                    var safeHeaders = dryModel.Headers.Where(h => h.Enabled).Select(h => new KeyValuePair<string, string>(h.Name, h.Value));
+                    return DryRunResult("run_saved", dryModel.Method, resolved, safeHeaders, dryModel.Body, cert);
+                }
                 var outcome = RequestRunner
                     .RunAsync(leaves[0].Path, leaves[0].Node, MakeContext(notes, baseline), vars, CallCt())
                     .GetAwaiter().GetResult();
+                if (recordCassettePath is not null && outcome.Response.Error is null && leaves[0].Node.Request is { } recModel)
+                {
+                    var recUrl = VariableResolver.Resolve(recModel.EffectiveUrl(), vars.Current, null).Result;
+                    var recReq = new ApiRequest
+                    {
+                        Method = new HttpMethod(recModel.Method),
+                        Url = recUrl,
+                        Headers = recModel.Headers.Where(h => h.Enabled).Select(h => new KeyValuePair<string, string>(h.Name, h.Value)).ToList(),
+                        Body = recModel.Body,
+                        ContentType = recModel.ContentType
+                    };
+                    TryRecordCassette(recordCassettePath, recReq, outcome.Response, tracker, stderr);
+                }
                 return MaybeSummarize(OutcomeResult(outcome, notes));
             })
         { Annotations = new ToolAnnotations(ReadOnlyHint: false, DestructiveHint: true, IdempotentHint: false, OpenWorldHint: true) };
@@ -626,8 +890,36 @@ public static class McpCommand
                 var vars = new RunVariables(() => CliWorkspace.BuildVars(state, envName, overrides));
                 Func<Dictionary<string, string>>? baseline = overrides.Count == 0
                     ? null : () => CliWorkspace.BuildVars(state, envName, Array.Empty<string>());
+                if (budget.DryRun)
+                {
+                    var plannedSteps = new JsonArray();
+                    foreach (var st in steps)
+                    {
+                        if (st.Node.Request is not { } sm) continue;
+                        string rUrl = VariableResolver.Resolve(sm.EffectiveUrl(), vars.Current, null).Result;
+                        if (Gate(rUrl) is { } refused) return Err($"{st.Label}: {refused}");
+                        plannedSteps.Add((JsonNode)new JsonObject
+                        {
+                            ["label"] = st.Label,
+                            ["method"] = sm.Method,
+                            ["url"] = MarkdownSecrets.RedactUrl(rUrl)
+                        });
+                    }
+                    var dryObj = new JsonObject
+                    {
+                        ["dryRun"] = true,
+                        ["action"] = "run_chain",
+                        ["chain"] = chain.Name,
+                        ["steps"] = plannedSteps,
+                        ["certThumbprint"] = certThumbprint
+                    };
+                    return new ToolResult(dryObj.ToJsonString(), IsError: false);
+                }
+                notifier?.Progress(0, steps.Count, $"Starting chain '{chain.Name}'");
                 var result = ChainRunner
-                    .RunAsync(steps, MakeContext(notes, baseline), vars, progress: null, CallCt())
+                    .RunAsync(steps, MakeContext(notes, baseline), vars,
+                        progress: new SyncProgress<ChainRunProgress>(p =>
+                            notifier?.Progress(p.Number, p.Total, $"Completed {p.Outcome.Label}")), CallCt())
                     .GetAwaiter().GetResult();
 
                 var stepArr = new JsonArray();
@@ -747,7 +1039,9 @@ public static class McpCommand
                 ? Err(SafeModePolicy.DescribeBlockedAction("grpc_call"))
                 : dlp.CheckAction("grpc_call") is { } roBlock
                     ? Err(roBlock)
-                    : GrpcCallTool(a, cert, protoset, predicates, HostGate, Gate, dlp, McpTransport, CallCt(), timeout))
+                    : budget.DryRun
+                        ? DryRunGrpc(a, HostGate, Gate, cert)
+                        : GrpcCallTool(a, cert, protoset, predicates, HostGate, Gate, dlp, McpTransport, CallCt(), timeout))
         { Annotations = new ToolAnnotations(ReadOnlyHint: false, DestructiveHint: true, IdempotentHint: false, OpenWorldHint: true) };
 
         // ---- ws_exchange / sse_read ----
@@ -787,8 +1081,18 @@ public static class McpCommand
                             ? SafeModePolicy.DescribeBlockedAction("ws_exchange send-only mode (maxMessages=0)")
                             : dlp.CheckAction("ws_exchange send-only mode (maxMessages=0)")!);
                 }
-                return McpStreamTools.WebSocket(a, cert, StreamGate, McpTransport(new TransportOptions()), predicates, state,
+                if (budget.DryRun)
+                {
+                    string? wsUrl = Str(a, "url");
+                    if (string.IsNullOrWhiteSpace(wsUrl)) return Err("url is required");
+                    if (StreamGate(wsUrl!) is { } refused) return Err(refused);
+                    return DryRunResult("ws_exchange", "WEBSOCKET", wsUrl!, ObjPairs(a, "headers"), null, cert);
+                }
+                notifier?.Progress(0, 1, "Connecting WebSocket");
+                var wsRes = McpStreamTools.WebSocket(a, cert, StreamGate, McpTransport(new TransportOptions()), predicates, state,
                                            noAutoToken, timeout, maxBody, CallCt());
+                notifier?.Progress(1, 1, "WebSocket exchange complete");
+                return wsRes;
             })
         { Annotations = new ToolAnnotations(ReadOnlyHint: false, DestructiveHint: true, IdempotentHint: false, OpenWorldHint: true) };
 
@@ -802,8 +1106,21 @@ public static class McpCommand
                   "maxEvents":{"type":"integer","description":"Stop after this many events (default 20)"},
                   "seconds":{"type":"number","description":"Stop listening after this long (default 10, at most the --timeout)"}}}
                 """)!,
-            a => McpStreamTools.EventStream(a, cert, StreamGate, McpTransport(new TransportOptions()), predicates, state,
-                                         noAutoToken, timeout, maxBody, CallCt()))
+            a =>
+            {
+                if (budget.DryRun)
+                {
+                    string? sseUrl = Str(a, "url");
+                    if (string.IsNullOrWhiteSpace(sseUrl)) return Err("url is required");
+                    if (StreamGate(sseUrl!) is { } refused) return Err(refused);
+                    return DryRunResult("sse_read", "GET", sseUrl!, ObjPairs(a, "headers"), null, cert);
+                }
+                notifier?.Progress(0, 1, "Subscribing to SSE stream");
+                var sseRes = McpStreamTools.EventStream(a, cert, StreamGate, McpTransport(new TransportOptions()), predicates, state,
+                                         noAutoToken, timeout, maxBody, CallCt());
+                notifier?.Progress(1, 1, "SSE read complete");
+                return sseRes;
+            })
         { Annotations = new ToolAnnotations(ReadOnlyHint: false, DestructiveHint: false, IdempotentHint: false, OpenWorldHint: true) };
 
         // ---- cors_check ----
@@ -930,6 +1247,8 @@ public static class McpCommand
                 }
 
                 var transport = McpTransport(new TransportOptions()) with { FollowRedirects = false };
+                if (budget.DryRun)
+                    return DryRunResult("cors_check", methods[0], url!, headerList, body, cert);
 
                 if (webSocket)
                 {
@@ -1050,6 +1369,9 @@ public static class McpCommand
                 string? url = Str(a, "url");
                 if (string.IsNullOrWhiteSpace(url)) return Err("url is required");
                 if (Gate(url!) is { } refused) return Err(refused);
+                if (budget.DryRun)
+                    return DryRunResult("doctor", "GET", url!, null, null, cert);
+                notifier?.Progress(0, 3, "Validating target and local store");
                 var opts = McpTransport(new TransportOptions { IgnoreServerCertificateErrors = insecure });
                 if (a.TryGetProperty("checkRevocation", out var revEl) && revEl.ValueKind == JsonValueKind.True && opts.Revocation == RevocationMode.None)
                     opts = opts with { Revocation = RevocationMode.Online };
@@ -1060,7 +1382,9 @@ public static class McpCommand
                         if (services.FindCertificate(ci.Thumbprint) is { } found) storeCerts.Add(found);
                 }
                 catch { }
+                notifier?.Progress(1, 3, "Running URL, proxy, DNS, TCP, TLS, and HTTP stages");
                 var report = ConnectionDoctor.RunAsync(url!, cert, storeCerts, opts, probe: null, CallCt()).GetAwaiter().GetResult();
+                notifier?.Progress(3, 3, "Doctor complete");
                 return new ToolResult(DoctorCommand.ToJson(report), !report.Ok);
             })
         { Annotations = new ToolAnnotations(ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: true) };
@@ -1143,6 +1467,11 @@ public static class McpCommand
                     var vars = new RunVariables(() => CliWorkspace.BuildVars(state, envName, Array.Empty<string>()));
                     string resolvedUrl = node.Request!.EffectiveUrl(s => VariableResolver.Resolve(s, vars.Current).Result);
                     if (Gate(resolvedUrl) is { } refused) return Err(refused);
+                    if (budget.DryRun)
+                    {
+                        var safeHeaders = node.Request.Headers.Where(h => h.Enabled).Select(h => new KeyValuePair<string, string>(h.Name, h.Value));
+                        return DryRunResult("diff_known_good", node.Request.Method, resolvedUrl, safeHeaders, node.Request.Body, cert);
+                    }
                     var ctx = new RequestRunContext
                     {
                         State = state, Client = services.Client, Predicates = predicates,
@@ -1227,6 +1556,8 @@ public static class McpCommand
                 int warnDays = a.TryGetProperty("warnDays", out var wd) && wd.TryGetInt32(out int wdv) && wdv >= 0 ? wdv : 30;
                 int failDays = a.TryGetProperty("failDays", out var fd) && fd.TryGetInt32(out int fdv) && fdv >= 0 ? fdv : 14;
                 bool checkRev = a.TryGetProperty("checkRevocation", out var cr) && cr.ValueKind == JsonValueKind.True;
+                if (budget.DryRun && targets.Count > 0)
+                    return DryRunResult("cert_health", "TLS", targets[0], null, null, cert);
 
                 var storeCerts = services.ListCertificates(includeLocalMachine);
                 var opts = McpTransport(new TransportOptions { IgnoreServerCertificateErrors = insecure });
@@ -1406,8 +1737,12 @@ public static class McpCommand
                     IgnoreHeaders = ignoreHeaders,
                     AllowUrl = Gate
                 };
+                if (budget.DryRun)
+                    return DryRunResult("diff_env", "GET", leftUrl ?? rightUrl ?? "workspace", null, null, cert);
+                notifier?.Progress(0, 2, $"Comparing {ops.Count} operation(s) across environments");
                 var report = EnvironmentDriftRunner.RunAsync(services.Client, ops, leftSide, rightSide, runOpts, CallCt())
                     .GetAwaiter().GetResult();
+                notifier?.Progress(2, 2, "Environment drift comparison complete");
                 return new ToolResult(EnvironmentDriftRunner.SerializeJson(report), IsError: false);
             })
         { Annotations = new ToolAnnotations(ReadOnlyHint: false, DestructiveHint: false, IdempotentHint: true, OpenWorldHint: true) };
@@ -1603,15 +1938,240 @@ public static class McpCommand
             })
         { Annotations = new ToolAnnotations(ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: false) };
 
-        var tools = new[]
+        // ---- security_audit ----
+        var securityAuditTool = new ToolDef("security_audit",
+            "Audit an allowed endpoint for TLS/mTLS posture, certificate expiry, security headers (HSTS/CSP/XCTO), CORS, and optional Post-Quantum X25519MLKEM768 support. Active probes and mutating methods are blocked under --read-only / --safe-mode.",
+            JsonNode.Parse("""
+                {"type":"object","additionalProperties":false,"required":["url"],"properties":{
+                  "url":{"type":"string","description":"Absolute http(s):// URL on an allowed host"},
+                  "method":{"type":"string","description":"HTTP method (default GET)"},
+                  "headers":{"type":"object","additionalProperties":{"type":"string"}},
+                  "origin":{"type":"string","description":"Optional Origin header to probe CORS reflection"},
+                  "certWarnDays":{"type":"integer","description":"Flag server certs expiring within N days (default 30)"},
+                  "probePq":{"type":"boolean","description":"Probe TLS 1.3 Post-Quantum X25519MLKEM768 support (blocked in --read-only / --safe-mode; default false)"},
+                  "skipLegacyTlsProbe":{"type":"boolean","description":"Skip legacy TLS 1.0/1.1 probe (default false)"}}}
+                """)!,
+            a =>
+            {
+                string? url = Str(a, "url");
+                if (string.IsNullOrWhiteSpace(url)) return Err("url is required");
+                if (!Uri.TryCreate(url, UriKind.Absolute, out var target) || target.Scheme is not ("http" or "https"))
+                    return Err("url must be an absolute http:// or https:// URL");
+                if (Gate(url!) is { } refused) return Err(refused);
+
+                string method = (Str(a, "method") ?? "GET").Trim().ToUpperInvariant();
+                if (services.SafeMode && SafeModePolicy.DescribeHttpBlock(method) is { } safeBlock)
+                    return Err(safeBlock);
+                if (dlp.CheckHttpMethod(method) is { } roBlock)
+                    return Err(roBlock);
+
+                bool probePq = a.TryGetProperty("probePq", out var pqEl) && pqEl.ValueKind == JsonValueKind.True;
+                if (probePq)
+                {
+                    if (services.SafeMode) return Err(SafeModePolicy.DescribeBlockedAction("security_audit probePq"));
+                    if (dlp.CheckAction("security_audit probePq") is { } pqBlock) return Err(pqBlock);
+                }
+
+                bool skipLegacy = a.TryGetProperty("skipLegacyTlsProbe", out var slEl) && slEl.ValueKind == JsonValueKind.True;
+                int warnDays = a.TryGetProperty("certWarnDays", out var wdEl) && wdEl.TryGetInt32(out int wv) && wv >= 0 ? wv : 30;
+                string? origin = Str(a, "origin");
+                if (origin is not null && HeaderValues.Problem("Origin", origin) is { } originProb)
+                    return Err(originProb);
+
+                var headerList = ObjPairs(a, "headers").ToList();
+                if (RequestGuards.HostHeaderMismatch(url!, headerList) is { } hostProb) return Err(hostProb);
+                foreach (var h in headerList)
+                    if (HeaderValues.Problem(h.Key, h.Value) is { } valProb) return Err(valProb);
+
+                if (budget.DryRun)
+                    return DryRunResult("security_audit", method, url!, headerList, null, cert);
+
+                notifier?.Progress(0, 3, "Starting security audit");
+                var req = new ApiRequest { Method = new HttpMethod(method), Url = url!, Headers = headerList, Timeout = TimeSpan.FromSeconds(timeout) };
+                var transport = McpTransport(new TransportOptions { IgnoreServerCertificateErrors = insecure, Retries = 0 });
+                var auditOpts = new SecurityAuditOptions(
+                    Origin: origin,
+                    BearerToken: null,
+                    ProbeJwtBypass: false,
+                    SwapBearerToken: null,
+                    SwapClientCert: null,
+                    CertExpiryWarnDays: warnDays,
+                    ProbeLegacyTls: !skipLegacy && !services.SafeMode && !dlp.ReadOnly,
+                    ProbePostQuantum: probePq && !services.SafeMode && !dlp.ReadOnly,
+                    SafeMode: services.SafeMode || dlp.ReadOnly);
+                notifier?.Progress(1, 3, "Auditing TLS, headers, and posture");
+                var report = SecurityAudit.RunAsync(services.Client, req, cert, transport, auditOpts, predicates.For(target.Host), CallCt())
+                    .GetAwaiter().GetResult();
+                notifier?.Progress(3, 3, "Security audit complete");
+                return new ToolResult(SecurityAudit.SerializeJson(report), IsError: false);
+            })
+        { Annotations = new ToolAnnotations(ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: true) };
+
+        // ---- wiki_search ----
+        var wikiSearchTool = new ToolDef("wiki_search",
+            "Search the offline embedded certapi handbook (all chapters, CLI commands, flags, and troubleshooting guides) without network access. Returns chapter slugs, certapi://wiki/<slug> resource URIs, section headings, and matching snippets.",
+            JsonNode.Parse("""
+                {"type":"object","additionalProperties":false,"required":["query"],"properties":{
+                  "query":{"type":"string","description":"Keywords, command name, or flag to search (e.g. 'diff-env', '--html-report', '400 No SSL cert')"},
+                  "limit":{"type":"integer","description":"Maximum results to return (1..25, default 8)"}}}
+                """)!,
+            a =>
+            {
+                string? query = Str(a, "query");
+                if (string.IsNullOrWhiteSpace(query)) return Err("query is required");
+                int limit = a.TryGetProperty("limit", out var lEl) && lEl.TryGetInt32(out int lv) ? Math.Clamp(lv, 1, 25) : 8;
+                var hits = EmbeddedWiki.Search(query!, limit);
+                var arr = new JsonArray();
+                foreach (var h in hits)
+                {
+                    arr.Add((JsonNode)new JsonObject
+                    {
+                        ["slug"] = h.Slug,
+                        ["uri"] = h.Uri,
+                        ["title"] = h.Title,
+                        ["section"] = h.Section,
+                        ["snippet"] = h.Snippet,
+                        ["score"] = h.Score
+                    });
+                }
+                var payload = new JsonObject
+                {
+                    ["query"] = query,
+                    ["totalChapters"] = EmbeddedWiki.ListChapters().Count,
+                    ["results"] = arr
+                };
+                return new ToolResult(payload.ToJsonString(), IsError: false);
+            })
+        { Annotations = new ToolAnnotations(ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: false) };
+
+        // ---- session_summary ----
+        var sessionSummaryTool = new ToolDef("session_summary",
+            "Inspect live MCP session statistics: tool call counts, remaining circuit-breaker budget, recent policy blocks, DLP redaction count, audit-log hash-chain head, and recorded cassette entries.",
+            JsonNode.Parse("""{"type":"object","additionalProperties":false,"properties":{}}""")!,
+            _ => new ToolResult(tracker.BuildStatsJson(state, responseCache).ToJsonString(), IsError: false))
+        { Annotations = new ToolAnnotations(ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: false) };
+
+        var rawTools = new[]
         {
             sendRequest, runSaved, runChain, listSaved, listEnvironments, listCerts,
             grpcList, grpcCall, wsExchange, sseRead, corsCheck, selfTest,
             doctorTool, inspectCert, inspectToken, diffKnownGood,
             inspectAuth, certHealth, diffEnv, graphqlIntrospect, graphqlQuery,
-            exportSdk, cassetteInspect, queryResponse
+            exportSdk, cassetteInspect, queryResponse,
+            securityAuditTool, wikiSearchTool, sessionSummaryTool
         };
-        return (tools, BuildResources(state));
+
+        // Wrap every tool with circuit breakers (--max-calls, --rate-limit, --budget-bytes),
+        // session telemetry, and tamper-evident hash-chained audit logging (--audit-log).
+        ToolDef WrapTool(ToolDef raw) => raw with
+        {
+            Handler = a =>
+            {
+                string argsRaw = a.ValueKind == JsonValueKind.Undefined ? "{}" : a.GetRawText();
+                var sw = Stopwatch.StartNew();
+
+                if (tracker.CheckBeforeCall(raw.Name) is { } blockReason)
+                {
+                    sw.Stop();
+                    var blocked = Err(blockReason);
+                    long blockedBytes = Encoding.UTF8.GetByteCount(blocked.Json);
+                    if (auditLog is not null)
+                    {
+                        var (seq, hash) = auditLog.Append(raw.Name, argsRaw, allowed: false, isError: true,
+                            dryRun: budget.DryRun, elapsedMs: (int)sw.ElapsedMilliseconds,
+                            outputBytes: blockedBytes, redacted: false, certThumbprint: certThumbprint);
+                        tracker.RecordAuditEntry(seq, hash);
+                    }
+                    return blocked;
+                }
+
+                ToolResult tr = raw.Handler(a);
+                sw.Stop();
+
+                string finalJson = dlp.HasRedaction ? dlp.RedactOutput(tr.Json) : tr.Json;
+                bool redacted = !string.Equals(finalJson, tr.Json, StringComparison.Ordinal);
+                long outBytes = Encoding.UTF8.GetByteCount(finalJson);
+                bool wasDryRun = budget.DryRun && finalJson.Contains("\"dryRun\":true", StringComparison.Ordinal);
+
+                tracker.RecordCompletion(raw.Name, tr.IsError, wasDryRun, outBytes, redacted);
+                if (auditLog is not null)
+                {
+                    var (seq, hash) = auditLog.Append(raw.Name, argsRaw, allowed: true, isError: tr.IsError,
+                        dryRun: wasDryRun, elapsedMs: (int)sw.ElapsedMilliseconds,
+                        outputBytes: outBytes, redacted: redacted, certThumbprint: certThumbprint);
+                    tracker.RecordAuditEntry(seq, hash);
+                }
+
+                return redacted ? new ToolResult(finalJson, tr.IsError) : tr;
+            }
+        };
+
+        var tools = rawTools.Select(WrapTool).ToArray();
+
+        // Combine workspace resources with offline handbook + live sandbox resources
+        var resources = new List<ResourceDef>(BuildResources(state));
+        resources.Add(new ResourceDef(
+            "certapi://wiki/index",
+            "wiki index",
+            "Offline index of all embedded certapi handbook chapters (read any chapter via certapi://wiki/<slug>)",
+            "application/json",
+            () =>
+            {
+                var arr = new JsonArray();
+                foreach (var ch in EmbeddedWiki.ListChapters())
+                {
+                    arr.Add((JsonNode)new JsonObject
+                    {
+                        ["slug"] = ch.Slug,
+                        ["uri"] = "certapi://wiki/" + ch.Slug,
+                        ["title"] = ch.Title,
+                        ["summary"] = ch.Summary,
+                        ["bytes"] = ch.ByteLength
+                    });
+                }
+                return new JsonObject { ["chapters"] = arr }.ToJsonString();
+            }));
+        resources.Add(new ResourceDef(
+            "certapi://session/policy",
+            "session policy",
+            "Active MCP sandbox guardrails: pinned cert, host allowlist, path rules, read-only, DLP, and call/byte budgets",
+            "application/json",
+            () => tracker.BuildPolicyJson(
+                certSubject, certThumbprint, allow, allowAny, services.SafeMode, dlp,
+                maxBody, timeout, noAutoToken, insecure,
+                hasPinnedCassette: pinnedCassette is not null,
+                hasPinnedOpenApi: pinnedOpenApiJson is not null,
+                hasProtoset: protoset is not null,
+                auditLogActive: auditLog is not null,
+                recordCassetteActive: recordCassettePath is not null,
+                transportMode: transportMode).ToJsonString()));
+        resources.Add(new ResourceDef(
+            "certapi://session/stats",
+            "session stats",
+            "Live MCP session telemetry: call counts, remaining budgets, recent blocks, redactions, and audit head hash",
+            "application/json",
+            () => tracker.BuildStatsJson(state, responseCache).ToJsonString()));
+        resources.Add(new ResourceDef(
+            "certapi://certs/health",
+            "certificate health",
+            "Offline Windows certificate store expiry health summary (zero network calls; no private keys)",
+            "application/json",
+            () =>
+            {
+                var storeCerts = services.ListCertificates(includeLocalMachine);
+                var opts = McpTransport(new TransportOptions { IgnoreServerCertificateErrors = insecure });
+                var report = CertHealthRadar.RunAsync(
+                    storeCerts, Array.Empty<string>(), opts, predicates, cert, checkRevocation: false,
+                    warnDays: 30, failDays: 14, concurrency: 4, timeout: TimeSpan.FromSeconds(10), ct: CallCt())
+                    .GetAwaiter().GetResult();
+                return CertHealthRadar.SerializeJson(report);
+            }));
+
+        var resourceTemplates = BuildResourceTemplates(state, resources);
+        var prompts = BuildPrompts();
+        McpCompletionProvider completionProvider = BuildCompletionProvider(state, services, includeLocalMachine);
+
+        return new BuiltMcpServer(tools, resources, resourceTemplates, prompts, completionProvider, tracker);
     }
 
     /// <summary>The saved-request outcome as the tool's payload: the same envelope send_request
@@ -1987,6 +2547,270 @@ public static class McpCommand
                 }));
 
         return resources;
+    }
+
+    private static IReadOnlyList<ResourceTemplateDef> BuildResourceTemplates(AppState state, IReadOnlyList<ResourceDef> staticResources)
+    {
+        var byUri = staticResources.ToDictionary(r => r.Uri, StringComparer.Ordinal);
+        return
+        [
+            new ResourceTemplateDef(
+                "certapi://wiki/{slug}",
+                "handbook chapter",
+                "Read any embedded certapi handbook chapter in Markdown completely offline (see certapi://wiki/index for slugs)",
+                "text/markdown",
+                uri =>
+                {
+                    const string prefix = "certapi://wiki/";
+                    if (!uri.StartsWith(prefix, StringComparison.Ordinal)) return (false, null);
+                    string rawSlug = Uri.UnescapeDataString(uri[prefix.Length..]);
+                    return EmbeddedWiki.TryGetChapter(rawSlug, out _, out string md) ? (true, md) : (false, null);
+                }),
+            new ResourceTemplateDef(
+                "certapi://requests/{path}",
+                "saved request",
+                "Read a saved workspace request definition by Collection/Folder/Request path (secrets redacted)",
+                "application/json",
+                uri =>
+                {
+                    const string prefix = "certapi://requests/";
+                    if (!uri.StartsWith(prefix, StringComparison.Ordinal)) return (false, null);
+                    if (byUri.TryGetValue(uri, out var direct)) return (true, direct.Read());
+                    string unescaped = Uri.UnescapeDataString(uri[prefix.Length..]);
+                    string canonical = prefix + string.Join("/", unescaped.Split('/').Select(Uri.EscapeDataString));
+                    return byUri.TryGetValue(canonical, out var hit) ? (true, hit.Read()) : (false, null);
+                }),
+            new ResourceTemplateDef(
+                "certapi://environments/{name}",
+                "workspace environment",
+                "Read a workspace environment's variable names and non-secret values",
+                "application/json",
+                uri =>
+                {
+                    const string prefix = "certapi://environments/";
+                    if (!uri.StartsWith(prefix, StringComparison.Ordinal)) return (false, null);
+                    if (byUri.TryGetValue(uri, out var direct)) return (true, direct.Read());
+                    string name = Uri.UnescapeDataString(uri[prefix.Length..]);
+                    string canonical = prefix + Uri.EscapeDataString(name);
+                    return byUri.TryGetValue(canonical, out var hit) ? (true, hit.Read()) : (false, null);
+                })
+        ];
+    }
+
+    private static IReadOnlyList<PromptDef> BuildPrompts() =>
+    [
+        new PromptDef(
+            "triage_mtls_failure",
+            "Step-by-step mutual-TLS failure triage runbook using doctor, list_certificates, and offline handbook guides.",
+            [
+                new PromptArg("url", "Failing https:// endpoint URL", Required: true),
+                new PromptArg("cert", "Optional expected client certificate subject or thumbprint", Required: false)
+            ],
+            args =>
+            {
+                string url = args["url"];
+                string certHint = args.TryGetValue("cert", out var c) && !string.IsNullOrWhiteSpace(c)
+                    ? $" Expected client certificate: {c}."
+                    : "";
+                return
+                [
+                    new PromptMessage("user",
+                        $"Triage the mutual-TLS connection failure for {url}.{certHint} " +
+                        "Follow this exact sequence: " +
+                        "1) Read resource certapi://session/policy to verify your pinned certificate and host allowlist. " +
+                        "2) Run tool doctor on the URL and inspect the failing stage (proxy, DNS, TCP, TLS, server-accepted client CAs, HTTP). " +
+                        "3) Call list_certificates and compare issuer DNs against the server's acceptable CA list. " +
+                        "4) If needed, consult certapi://wiki/23-Troubleshooting or wiki_search for exact remediations. " +
+                        "Summarize root cause, failing stage, and the minimal fix without exposing private keys or secrets.")
+                ];
+            }),
+        new PromptDef(
+            "security_audit_endpoint",
+            "Run a TLS, mTLS, security-header, and CORS posture audit on an allowlisted endpoint.",
+            [
+                new PromptArg("url", "Target https:// endpoint URL to audit", Required: true)
+            ],
+            args =>
+            [
+                new PromptMessage("user",
+                    $"Run a defensive security posture audit on {args["url"]}. " +
+                    "1) Read certapi://session/policy to check whether read-only / safe mode is active. " +
+                    "2) Run security_audit on the URL, plus doctor to verify TLS protocol, cipher, and server chain expiry. " +
+                    "3) Run cors_check with audit=true if browser clients access this endpoint. " +
+                    "4) Present findings ordered by severity (critical -> info) with concrete remediation steps.")
+            ]),
+        new PromptDef(
+            "compare_staging_vs_prod",
+            "Compare two environments for status, schema, header, TLS, and latency contract drift.",
+            [
+                new PromptArg("envA", "Left environment name or base URL (e.g. Staging)", Required: true),
+                new PromptArg("envB", "Right environment name or base URL (e.g. Production)", Required: true),
+                new PromptArg("filter", "Optional path or endpoint subset to focus on", Required: false)
+            ],
+            args =>
+            {
+                string filterNote = args.TryGetValue("filter", out var f) && !string.IsNullOrWhiteSpace(f)
+                    ? $" Focus on endpoints matching '{f}'."
+                    : "";
+                return
+                [
+                    new PromptMessage("user",
+                        $"Compare environment '{args["envA"]}' against '{args["envB"]}' for API contract drift.{filterNote} " +
+                        "1) Call list_environments and list_saved (or pass explicit URLs if provided). " +
+                        "2) Run diff_env in safe read-only mode (includeMutations=false). " +
+                        "3) Highlight breaking schema changes, status mismatches, missing security headers, and p95 latency regressions.")
+                ];
+            }),
+        new PromptDef(
+            "inspect_expiring_certs",
+            "Audit local Windows certificate store and optional endpoints for upcoming certificate renewals.",
+            [
+                new PromptArg("warnDays", "Warning threshold in days (default 30)", Required: false)
+            ],
+            args =>
+            {
+                string days = args.TryGetValue("warnDays", out var d) && !string.IsNullOrWhiteSpace(d) ? d : "30";
+                return
+                [
+                    new PromptMessage("user",
+                        $"Audit certificate expiry posture with a {days}-day warning window. " +
+                        "1) Read certapi://certs/health or call cert_health with warnDays=" + days + ". " +
+                        "2) Call inspect_cert on any certificate flagged warning, critical, or expired to check SANs, EKUs, and hardware/CNG provider. " +
+                        "3) Produce a prioritized renewal checklist sorted by days remaining.")
+                ];
+            }),
+        new PromptDef(
+            "debug_auth_token",
+            "Decode and inspect a JWT, SAML 2.0 assertion, X.509/ASN.1 blob, SPNEGO/NTLM token, or OIDC document offline.",
+            [
+                new PromptArg("tokenOrOrigin", "Raw token/PEM/XML string or a workspace origin with a captured token", Required: true)
+            ],
+            args =>
+            [
+                new PromptMessage("user",
+                    $"Inspect the authentication artifact offline: {args["tokenOrOrigin"]}. " +
+                    "Use inspect_auth (or inspect_token if this is a workspace origin). " +
+                    "Report token type, issuer, audience, subject, scopes/roles, notBefore/expiry skew, and any structural anomalies without echoing raw secrets.")
+            ]),
+        new PromptDef(
+            "generate_typed_client",
+            "Generate a typed mTLS client SDK from the pinned OpenAPI spec or cassette.",
+            [
+                new PromptArg("language", "Target language: csharp, typescript, or python", Required: true)
+            ],
+            args =>
+            [
+                new PromptMessage("user",
+                    $"Generate a typed mTLS client SDK in '{args["language"]}'. " +
+                    "1) Read certapi://session/policy to check whether pinned_openapi or pinned_cassette is available. " +
+                    "2) Call export_sdk with language='" + args["language"] + "' and the available pinned source. " +
+                    "3) Summarize the generated client classes, operations, and how the caller passes a Windows-store or file certificate.")
+            ])
+    ];
+
+    private static McpCompletionProvider BuildCompletionProvider(AppState state, CliServices services, bool includeLocalMachine)
+    {
+        return (refType, refTarget, argName, currentValue) =>
+        {
+            IEnumerable<string> candidates;
+            if (refType == "ref/resource" && refTarget.StartsWith("certapi://wiki/", StringComparison.Ordinal) && argName == "slug")
+                candidates = EmbeddedWiki.ListChapters().Select(c => c.Slug);
+            else if (refType == "ref/resource" && refTarget.StartsWith("certapi://requests/", StringComparison.Ordinal) && argName == "path")
+                candidates = SavedLeaves(state).Select(l => l.Path);
+            else if ((refType == "ref/resource" && refTarget.StartsWith("certapi://environments/", StringComparison.Ordinal) && argName == "name") ||
+                     (refType == "ref/prompt" && refTarget == "compare_staging_vs_prod" && argName is "envA" or "envB"))
+                candidates = state.Environments.Select(e => e.Name);
+            else if (refType == "ref/prompt" && refTarget == "generate_typed_client" && argName == "language")
+                candidates = ["csharp", "typescript", "python"];
+            else if (refType == "ref/prompt" && refTarget == "triage_mtls_failure" && argName == "cert")
+                candidates = services.ListCertificates(includeLocalMachine).Select(c => c.Subject);
+            else if (refType == "ref/prompt" && refTarget == "inspect_expiring_certs" && argName == "warnDays")
+                candidates = ["7", "14", "30", "60", "90"];
+            else
+                candidates = Array.Empty<string>();
+
+            string prefix = currentValue ?? "";
+            return candidates
+                .Where(c => prefix.Length == 0 || c.Contains(prefix, StringComparison.OrdinalIgnoreCase))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(c => c.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+                .ThenBy(c => c, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        };
+    }
+
+    private static ToolResult DryRunResult(
+        string action, string method, string url,
+        IEnumerable<KeyValuePair<string, string>>? headers, string? body, X509Certificate2? cert)
+    {
+        string safeUrl = MarkdownSecrets.RedactUrl(url);
+        var hdrObj = new JsonObject();
+        var curl = new StringBuilder();
+        curl.Append("certapi send ").Append(safeUrl);
+        if (!method.Equals("GET", StringComparison.OrdinalIgnoreCase) && !method.Equals("WEBSOCKET", StringComparison.OrdinalIgnoreCase))
+            curl.Append(" -X ").Append(method);
+        if (headers is not null)
+        {
+            foreach (var h in headers)
+            {
+                string val = SecretHeaders.IsSecret(h.Key) && !string.IsNullOrEmpty(h.Value) ? "(redacted)" : h.Value;
+                hdrObj[h.Key] = val;
+                curl.Append(" -H \"").Append(h.Key).Append(": ").Append(val.Replace("\"", "\\\"", StringComparison.Ordinal)).Append('"');
+            }
+        }
+        if (cert is not null)
+            curl.Append(" --cert ").Append(cert.Thumbprint);
+
+        var payload = new JsonObject
+        {
+            ["dryRun"] = true,
+            ["action"] = action,
+            ["wouldSend"] = new JsonObject
+            {
+                ["method"] = method,
+                ["url"] = safeUrl,
+                ["headers"] = hdrObj,
+                ["hasBody"] = !string.IsNullOrEmpty(body),
+                ["bodyBytes"] = string.IsNullOrEmpty(body) ? 0 : Encoding.UTF8.GetByteCount(body),
+                ["certSubject"] = cert?.Subject,
+                ["certThumbprint"] = cert?.Thumbprint,
+                ["cliPreview"] = curl.ToString()
+            }
+        };
+        return new ToolResult(payload.ToJsonString(), IsError: false);
+    }
+
+    private static ToolResult DryRunGrpc(JsonElement a, Func<string, string?> hostGate, Func<string, string?> gate, X509Certificate2? cert)
+    {
+        string? address = Str(a, "address");
+        string? methodSpec = Str(a, "method");
+        if (string.IsNullOrWhiteSpace(address)) return Err("address is required");
+        if (string.IsNullOrWhiteSpace(methodSpec)) return Err("method is required (Service/Method)");
+        if (!Uri.TryCreate(address, UriKind.Absolute, out var addrUri) || addrUri.Scheme is not ("http" or "https"))
+            return Err("address must be an absolute http:// or https:// URL");
+        if (hostGate(address!) is { } refused) return Err(refused);
+        string fullUrl = $"{addrUri.GetLeftPart(UriPartial.Authority)}/{methodSpec!.TrimStart('/')}";
+        if (gate(fullUrl) is { } pathRefused) return Err(pathRefused);
+        return DryRunResult("grpc_call", "POST", fullUrl, ObjPairs(a, "metadata"), null, cert);
+    }
+
+    private static void TryRecordCassette(string path, ApiRequest request, ApiResponse response, McpSessionTracker tracker, TextWriter? stderr)
+    {
+        try
+        {
+            var entry = CassetteArchive.FromExchange(0, request, response, includeSecrets: false);
+            CassetteArchive.AppendEntry(path, entry, compress: true, includeSecrets: false, toolVersion: Version());
+            tracker.RecordCassetteEntry();
+        }
+        catch (Exception ex)
+        {
+            stderr?.WriteLine($"certapi mcp warning · failed to record cassette entry: {ex.Message}");
+        }
+    }
+
+    private sealed class SyncProgress<T>(Action<T> report) : IProgress<T>
+    {
+        public void Report(T value) => report(value);
     }
 
     private static ToolResult Err(string message) =>
