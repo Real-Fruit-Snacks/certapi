@@ -26,6 +26,8 @@
     <UseWPF>true</UseWPF>
     <Version>3.2.0</Version>
     <Product>CertAPI</Product>
+    <AssemblyTitle>CertAPI</AssemblyTitle>
+    <Company>Real-Fruit-Snacks</Company>
     <Description>mTLS API client for the Windows certificate store</Description>
     <Authors>RFS</Authors>
     <Copyright>MIT</Copyright>

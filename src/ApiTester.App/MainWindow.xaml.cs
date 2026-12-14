@@ -517,6 +517,24 @@ public partial class MainWindow : Window
             UpdateTokenChip();
         }
         finally { _switching = false; }
+        TabStrip.ScrollIntoView(newTab);
+    }
+
+    // Keep the active tab and its close button together when a title grows or the
+    // window narrows. A user scrolling to inspect other tabs keeps their position.
+    private void TabStrip_ScrollChanged(object sender, ScrollChangedEventArgs e)
+    {
+        if (e.ExtentWidthChange == 0 && e.ViewportWidthChange == 0) return;
+
+        // Allow two adjacent requests to fit at the minimum window width. Reserve
+        // 50 px for padding, border, close button and the gap between requests.
+        double available = e.ViewportWidth / Math.Clamp(TabStrip.Items.Count, 1, 2);
+        double limit = Math.Clamp(Math.Floor(available) - 50, 80, 190);
+        if (TabStrip.Resources["RequestTabTitleWidth"] is not double previous || previous != limit)
+            TabStrip.Resources["RequestTabTitleWidth"] = limit;
+
+        if (e.ExtentWidth > e.ViewportWidth && TabStrip.SelectedItem is RequestTab active)
+            TabStrip.ScrollIntoView(active);
     }
 
     private void NewTabButton_Click(object sender, RoutedEventArgs e) => AddNewTab();
