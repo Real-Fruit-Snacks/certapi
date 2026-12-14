@@ -31,6 +31,8 @@
     <RootNamespace>ApiTester.Cli</RootNamespace>
     <Version>3.2.0</Version>
     <Product>CertAPI</Product>
+    <AssemblyTitle>CertAPI CLI</AssemblyTitle>
+    <Company>Real-Fruit-Snacks</Company>
     <ApplicationIcon>..\ApiTester.App\icon.ico</ApplicationIcon>
     <Description>mTLS API client for the Windows certificate store</Description>
     <Authors>RFS</Authors>

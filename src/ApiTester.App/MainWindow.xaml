@@ -241,14 +241,14 @@
             <!-- request tab strip -->
             <DockPanel Grid.Row="0" Margin="0,0,0,12">
                 <Button x:Name="NewTabButton" Height="34" Padding="0" AutomationProperties.Name="New request tab" DockPanel.Dock="Right" Width="34"
-                        VerticalAlignment="Bottom" Margin="4,0,0,0" Click="NewTabButton_Click"
+                        VerticalAlignment="Top" Margin="4,1,0,0" Click="NewTabButton_Click"
                         ToolTip="New request tab (Ctrl+T)">
                     <Path Data="M7,0.5 V13.5 M0.5,7 H13.5" Stroke="{DynamicResource Text.Normal}" StrokeThickness="1.6"
                           StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
                 </Button>
                 <Button x:Name="ImportButton" Height="34" DockPanel.Dock="Right" Content="Import &#x25BE;" Width="92"
-                        VerticalAlignment="Bottom" Margin="4,0,0,0" Click="ImportButton_Click"
+                        VerticalAlignment="Top" Margin="4,1,0,0" Click="ImportButton_Click"
                         ToolTip="Import a request from a cURL command or an OpenAPI file, or save/load the whole workspace">
                     <Button.ContextMenu>
                         <ContextMenu>
@@ -269,7 +269,7 @@
                     </Button.ContextMenu>
                 </Button>
                 <Button x:Name="ToolsButton" Height="34" DockPanel.Dock="Right" Content="Tools &#x25BE;" Width="86"
-                        VerticalAlignment="Bottom" Margin="4,0,0,0" Click="ToolsButton_Click"
+                        VerticalAlignment="Top" Margin="4,1,0,0" Click="ToolsButton_Click"
                         ToolTip="Diagnostics, benchmark, gRPC client, certificate inspector, and Quick Jump (Ctrl+K)">
                     <Button.ContextMenu>
                         <ContextMenu>
@@ -285,29 +285,33 @@
                     </Button.ContextMenu>
                 </Button>
                 <Button x:Name="CorsButton" Height="34" DockPanel.Dock="Right" Content="CORS…" Width="72"
-                        VerticalAlignment="Bottom" Margin="4,0,0,0" Click="CorsButton_Click"
+                        VerticalAlignment="Top" Margin="4,1,0,0" Click="CorsButton_Click"
                         ToolTip="Check this request the way a browser on another origin would: the preflight, redirects, an audit of risky origins, and the server configuration that fixes it"/>
                 <Button x:Name="DiscoverButton" Height="34" DockPanel.Dock="Right" Content="Discover…" Width="92"
-                        VerticalAlignment="Bottom" Margin="4,0,0,0" Click="DiscoverButton_Click"
+                        VerticalAlignment="Top" Margin="4,1,0,0" Click="DiscoverButton_Click"
                         ToolTip="Probe a wordlist of endpoints against this website to see which ones exist"/>
-                <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
-                    <ListBox x:Name="TabStrip" Style="{StaticResource TabStripList}" VerticalAlignment="Bottom"
-                             SelectionChanged="TabStrip_SelectionChanged"
-                             PreviewMouseUp="TabStrip_PreviewMouseUp"
-                             ItemContainerStyle="{StaticResource TabStripItem}">
-                        <ListBox.ItemTemplate>
-                            <DataTemplate>
-                                <StackPanel Orientation="Horizontal" Margin="12,6,7,6">
-                                    <TextBlock Text="{Binding Title}" ToolTip="{Binding Title}" VerticalAlignment="Center" MaxWidth="190"
-                                               TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Text.Soft}"/>
-                                    <Button Content="&#x2715;" AutomationProperties.Name="Close tab" Tag="{Binding}" Click="CloseTab_Click"
-                                            Style="{StaticResource MiniButton}" Width="20" Height="20" Margin="9,0,0,0"
-                                            FontSize="11" ToolTip="Close tab (Ctrl+W)"/>
-                                </StackPanel>
-                            </DataTemplate>
-                        </ListBox.ItemTemplate>
-                    </ListBox>
-                </ScrollViewer>
+                <ListBox x:Name="TabStrip" Style="{StaticResource TabStripList}" VerticalAlignment="Top"
+                         AutomationProperties.Name="Open requests"
+                         ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                         ScrollViewer.VerticalScrollBarVisibility="Disabled"
+                         ScrollViewer.CanContentScroll="False"
+                         ScrollViewer.ScrollChanged="TabStrip_ScrollChanged"
+                         SelectionChanged="TabStrip_SelectionChanged"
+                         PreviewMouseUp="TabStrip_PreviewMouseUp"
+                         ItemContainerStyle="{StaticResource TabStripItem}">
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <StackPanel Orientation="Horizontal" Margin="10,6,5,6">
+                                <TextBlock Text="{Binding Title}" ToolTip="{Binding Title}" VerticalAlignment="Center"
+                                           MaxWidth="{DynamicResource RequestTabTitleWidth}"
+                                           TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Text.Soft}"/>
+                                <Button Content="&#x2715;" AutomationProperties.Name="Close tab" Tag="{Binding}" Click="CloseTab_Click"
+                                        Style="{StaticResource MiniButton}" Width="20" Height="20" Margin="9,0,0,0"
+                                        FontSize="11" ToolTip="Close tab (Ctrl+W)"/>
+                            </StackPanel>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
             </DockPanel>
 
             <!-- website (base URL) row -->

@@ -18,6 +18,7 @@ All notable changes to this project are documented here. The format follows
 ### Fixed
 
 - Destructive confirmation dialogs start on Cancel and identify the affected item.
+- The active request tab stays in view when you resize the window or enter a long path.
 - The handbook fits narrow screens and supports keyboard navigation between chapters.
 
 ## [3.1.0] - 2026-12-11
