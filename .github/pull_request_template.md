@@ -1,10 +1,11 @@
-## Summary
+## What changed?
 
-- Plain summary of what changed and why.
+Describe the problem, the change and which parts of CertAPI it affects.
 
-## Verification
+## How did you check it?
 
-- [ ] Tested locally on target OS/runtime (note OS & version below)
-- [ ] CLI honors `NO_COLOR`, non-TTY stdout, and exit codes `0` / `1` / `2` (if applicable)
-- [ ] Web UI uses `rfs.css` + `rfs-components.css`, below-header scrollbars, and zero native `alert()`/`confirm()`/`prompt()` (if applicable)
-- [ ] Updated README / `cover.toml` if commands or screenshots changed
+- [ ] Recorded the platform, commands and test results, including any skipped checks.
+- [ ] Used synthetic examples and removed private data from screenshots, traces and reports.
+- [ ] For interface changes, checked the keyboard, both themes and a small window.
+- [ ] For CLI changes, checked redirected output, `NO_COLOR`, help and exit codes.
+- [ ] Updated relevant handbook pages, regenerated the site and added a changelog entry.

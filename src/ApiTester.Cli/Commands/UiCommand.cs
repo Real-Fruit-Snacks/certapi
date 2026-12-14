@@ -15,7 +15,7 @@ public static class UiCommand
     public const string Help = """
         Usage: certapi ui [options]
 
-        Starts Certapi Studio, the embedded local web workbench on 127.0.0.1, with strict
+        Starts CertAPI Studio, the embedded local web workbench on 127.0.0.1, with strict
         Host/Origin/CSP isolation and a one-time session bootstrap token, then opens it in your
         browser (or a chromeless app window with --webview / certapi-studio.cmd). Shares your
         Windows certificate store and workspace with certapi and ApiTester.App. Runs until Ctrl+C.

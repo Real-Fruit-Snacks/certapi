@@ -1,4 +1,4 @@
-/* Certapi Studio — External SPA controller (strict CSP, zero inline JS/CSS, zero native browser popups) */
+/* CertAPI Studio — External SPA controller (strict CSP, zero inline JS/CSS, zero native browser popups) */
 (() => {
   "use strict";
 
