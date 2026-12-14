@@ -813,6 +813,26 @@ pre { margin: 0; }
 .wiki-article pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .wiki-article :is(input, select, textarea, button) { max-width: 100%; }
 .wiki-article button { min-height: 44px; }
+/* Show the chapter label above the heading when following a search result. */
+.wiki-article h1, .wiki-hero-h { scroll-margin-top: 5rem; }
+@media screen {
+  /* Move a short key or value to the next line as a unit. Long values can still wrap. */
+  .wiki-article :not(pre) > code {
+    display: inline-block;
+    vertical-align: middle;
+    max-width: 100%;
+    line-height: 1.45;
+  }
+  .wiki-article tr:has(td:nth-child(2):last-child) td:first-child { min-width: min(10.75rem, 36vw); }
+  .wiki-article tr:has(td:nth-child(3):last-child) td:first-child { min-width: min(11rem, 36vw); }
+}
+@media screen and (max-width: 620px) {
+  .wiki-article tr:has(> :nth-child(3)) > :is(th, td) { padding-inline: .4rem; }
+  .wiki-article tr:has(> :nth-child(3)) > th { font-size: .7rem; letter-spacing: .01em; }
+}
+@media screen and (max-width: 480px) {
+  .wiki-article td, .wiki-article th { padding-inline: .6rem; }
+}
 .wiki-shell-scroll .wiki-menu-btn:focus-visible, .wiki-top :focus-visible { outline: 2px solid var(--rfs-focus); outline-offset: 3px; }
 @media (max-width: 1020px) {
   .wiki-nav a.hide-md { display: none; }
