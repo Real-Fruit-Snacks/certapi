@@ -1018,12 +1018,12 @@ def build_site(out_wiki: Path, out_docs: Path, version: str) -> list[dict[str, A
 
 def write_llms_files(out_docs: Path, chapters: list[dict[str, Any]], version: str) -> None:
     lines = [
-        "# certapi",
+        "# CertAPI",
         "",
-        f"> mTLS API client for the Windows certificate store (v{version}). Single engine powering WPF desktop (`ApiTester.App.exe`), embedded 10-panel Certapi Studio (`certapi ui`), and a 46-command CLI (`certapi.exe`) with zero admin rights and zero private-key export.",
+        f"> mTLS API client for the Windows certificate store (v{version}). Use the desktop app (`ApiTester.App.exe`), CertAPI Studio (`certapi ui`) or the command line (`certapi.exe`).",
         "",
         "## Core Links",
-        f"- [Project Page]({SITE_BASE}/): Overview, recorded doctor seal, install commands, and architecture",
+        f"- [Project Page]({SITE_BASE}/): Desktop screenshots, shortcuts, recorded connection examples and downloads",
         f"- [Web Handbook]({SITE_BASE}/wiki/): Searchable Cyclorama Dawn handbook (all {len(chapters)} chapters)",
         f"- [Visual CLI Command Builder]({SITE_BASE}/wiki/builder.html): Interactive command generator",
         f"- [mTLS Failure Triage Tree]({SITE_BASE}/wiki/triage.html): Interactive diagnostic decision tree",

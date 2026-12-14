@@ -78,16 +78,13 @@ commands above. [Developing offline](../CONTRIBUTING.md#developing-offline) has 
 
 ## Releases
 
-Releases are cut by pushing a `v*` tag; CI (continuous integration) builds the self-contained
-executables, attaches the starter
-wordlist, and bundles a **full source zip** of the repository at that tag and the **offline dev
-kit**, once a build, the tests and a publish from the kit alone have passed with no package
-source but the kit. See `.github/workflows/`.
+The maintainer runs the Windows and Linux checks, link checks and **Stage release** workflow
+on one commit. All four projects share the same version. The workflow also builds and tests
+the developer kit offline and checks the packaged .NET runtime.
 
-Before tagging, set `<Version>` in `src/ApiTester.App/ApiTester.App.csproj` and
-`src/ApiTester.Cli/ApiTester.Cli.csproj` to the tag's version (`v1.95.0` → `1.95.0`); the workflow
-refuses a tag that does not match. A manual run of the release workflow builds the tag you type,
-not the branch it was started from.
+The workflow saves the verified files for review. The maintainer publishes the release from
+that commit after checking the executables, handbook and checksums. Each release includes
+a source archive (`.tar.gz`) and the offline developer kit (`.zip`).
 
 ## Contributing
 

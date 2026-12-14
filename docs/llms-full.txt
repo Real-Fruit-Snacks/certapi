@@ -6183,7 +6183,7 @@ Streams Windows ETW kernel `Schannel`, `Microsoft-Windows-Schannel-Events`, and 
 certapi ui [options]
 ```
 
-Launches **CertAPI Studio**, the embedded Cyclorama Dawn v2.3.2 local web workbench on `127.0.0.1` with strict `Host`/`Origin`/`Sec-Fetch-Site`/CSP isolation and a two-stage bootstrap-token → `HttpOnly` cookie + CSRF token session. Bundles 10 interactive panels (Request builder + searchable paginated WAL history, Connection Doctor with live diagnostic seal SVG and HTML report export, Security Audit, Pipelined/H2 HDR Bench with live latency histogram SVG, Chains runner, Offline Auth/PKI Inspector, Fleet Certificate Health Radar, GraphQL Explorer, Cross-Environment Contract Drift, and Local PKI Lab) and shares your Windows certificate store and workspace file with `certapi` and `ApiTester.App`. Also launchable via `certapi-studio.cmd` (`certapi ui --webview`).
+Launches **CertAPI Studio**, the local web workbench on `127.0.0.1` with strict `Host`/`Origin`/`Sec-Fetch-Site`/CSP isolation and a two-stage bootstrap-token → `HttpOnly` cookie + CSRF token session. Bundles 10 interactive panels (Request builder + searchable paginated WAL history, Connection Doctor with live diagnostic seal SVG and HTML report export, Security Audit, Pipelined/H2 HDR Bench with live latency histogram SVG, Chains runner, Offline Auth/PKI Inspector, Fleet Certificate Health Radar, GraphQL Explorer, Cross-Environment Contract Drift, and Local PKI Lab) and shares your Windows certificate store and workspace file with `certapi` and `ApiTester.App`. Also launchable via `certapi-studio.cmd` (`certapi ui --webview`).
 
 | Option | Default | What it does |
 |---|---|---|
@@ -8220,16 +8220,13 @@ commands above. [Developing offline](../CONTRIBUTING.md#developing-offline) has 
 
 ## Releases
 
-Releases are cut by pushing a `v*` tag; CI (continuous integration) builds the self-contained
-executables, attaches the starter
-wordlist, and bundles a **full source zip** of the repository at that tag and the **offline dev
-kit**, once a build, the tests and a publish from the kit alone have passed with no package
-source but the kit. See `.github/workflows/`.
+The maintainer runs the Windows and Linux checks, link checks and **Stage release** workflow
+on one commit. All four projects share the same version. The workflow also builds and tests
+the developer kit offline and checks the packaged .NET runtime.
 
-Before tagging, set `<Version>` in `src/ApiTester.App/ApiTester.App.csproj` and
-`src/ApiTester.Cli/ApiTester.Cli.csproj` to the tag's version (`v1.95.0` → `1.95.0`); the workflow
-refuses a tag that does not match. A manual run of the release workflow builds the tag you type,
-not the branch it was started from.
+The workflow saves the verified files for review. The maintainer publishes the release from
+that commit after checking the executables, handbook and checksums. Each release includes
+a source archive (`.tar.gz`) and the offline developer kit (`.zip`).
 
 ## Contributing
 

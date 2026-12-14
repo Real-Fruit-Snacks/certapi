@@ -1,34 +1,47 @@
 name: Bug report
-description: Report a reproducible defect or platform issue
+description: Report a problem in the desktop app, Studio, command line or handbook
 labels: ["bug"]
 body:
-  - type: textarea
-    id: summary
+  - type: markdown
     attributes:
-      label: What happened
-      description: Plain description of the input, command or action, and actual output.
+      value: |
+        This report is public. Use a small example with fictional data. Leave out real URLs, certificates, keys, tokens and account names.
+        For a security concern, follow the [private reporting instructions](https://github.com/Real-Fruit-Snacks/certapi/blob/main/SECURITY.md).
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Where did you see the problem?
+      options:
+        - Windows desktop app
+        - CertAPI Studio
+        - Command line
+        - Handbook or project page
+        - Installation or update
+        - Other
     validations:
       required: true
   - type: textarea
-    id: expected
+    id: summary
     attributes:
-      label: Expected behavior
-      description: What you expected to happen instead.
+      label: What happened?
+      description: Include the result you expected and what you saw instead.
     validations:
       required: true
   - type: textarea
     id: repro
     attributes:
-      label: Reproduction steps
+      label: Steps to reproduce
       placeholder: |
-        1. Run `tool --version`
-        2. Run `tool ...`
+        1. Open the desktop app at its smallest window size.
+        2. Select Body, then Form data.
+        3. Choose Add field.
     validations:
       required: true
   - type: input
     id: env
     attributes:
-      label: OS and version
-      placeholder: "Windows 11 24H2 / Rust 1.84 / tool v1.0.0"
+      label: CertAPI version and operating system
+      description: Check Help in the app or run `certapi --version`. For a browser issue, include its name and version.
+      placeholder: Windows 11, CertAPI 3.2.0
     validations:
       required: true

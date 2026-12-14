@@ -1,14 +1,14 @@
-# Security Policy
+# Reporting a security concern
 
-## Scope
+Keep security reports private. Leave credentials, certificates, private keys, captured requests and identifying details out of public issues.
 
-Real-Fruit-Snacks tools run locally on your machine with no hosted backend, no user accounts, and no telemetry. Security reports apply to local privilege handling, credential or certificate storage, command execution, file parsing, and release integrity.
+## Contact the maintainer
 
-## Reporting a vulnerability
+Choose **Report a vulnerability** under **Security** if it is available.
+Otherwise, [request a private contact in the RFS community repository](https://github.com/Real-Fruit-Snacks/.github/issues).
+That request is public. A single line asking how to reach the maintainer privately is enough.
 
-Please do **not** open a public GitHub issue for an undisclosed vulnerability.
+Once you have a private channel, include the CertAPI version, operating system, expected behavior, observed behavior and impact. Use fictional examples.
+You can find the version in Help or with `certapi --version`.
 
-1. Use **GitHub Private Vulnerability Reporting** under this repository's **Security** tab (`Security -> Advisories -> Report a vulnerability`).
-2. Include the affected version (`certapi --version`), OS/platform, reproduction steps, and expected vs. actual behavior.
-
-You will receive an acknowledgement within 7 days and a plain-language fix or mitigation plan once reproduced.
+I acknowledge reports within seven days and share a fix or mitigation plan once I can reproduce the issue.

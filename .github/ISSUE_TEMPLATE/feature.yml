@@ -1,18 +1,21 @@
 name: Feature request
-description: Propose a concrete local-first capability or improvement
+description: Suggest an improvement to CertAPI
 labels: ["enhancement"]
 body:
+  - type: markdown
+    attributes:
+      value: Use fictional examples. Leave out customer data, certificates, credentials and internal addresses.
   - type: textarea
     id: problem
     attributes:
-      label: Problem to solve
-      description: Describe the workflow gap and real inputs/outputs involved.
+      label: What are you trying to do?
+      description: Tell us which part of CertAPI you use and where your workflow breaks down.
     validations:
       required: true
   - type: textarea
     id: proposal
     attributes:
-      label: Proposed behavior
-      description: Concrete CLI flags, UI controls, or file format you have in mind.
+      label: What would help?
+      description: Describe the result you need. Include an example of the control, command or output if useful.
     validations:
       required: true

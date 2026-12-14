@@ -40,7 +40,7 @@ publish-exe:
   script:
     - dotnet publish src/ApiTester.App -c Release -r win-x64 --self-contained -o publish
   artifacts:
-    name: "cert-api-tester-$CI_COMMIT_SHORT_SHA"
+    name: "certapi-$CI_COMMIT_SHORT_SHA"
     paths:
       - publish/ApiTester.App.exe
     expire_in: 30 days
