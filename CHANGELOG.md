@@ -18,7 +18,9 @@ All notable changes to this project are documented here. The format follows
 ### Fixed
 
 - Destructive confirmation dialogs start on Cancel and identify the affected item.
+- Text and form options stay readable in the dark theme. The body editor has room for an editable line at the minimum window size.
 - The active request tab stays in view when you resize the window or enter a long path.
+- Test rows and network details fit in shorter windows. Existing status labels update with the theme.
 - The handbook fits narrow screens and supports keyboard navigation between chapters.
 
 ## [3.1.0] - 2026-12-11

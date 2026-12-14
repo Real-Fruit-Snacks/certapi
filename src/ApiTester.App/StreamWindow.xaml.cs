@@ -78,7 +78,13 @@ public partial class StreamWindow : Window
         if (e.Key == Key.Enter && SendButton.IsEnabled) { e.Handled = true; Send_Click(sender, e); }
     }
 
-    private void Clear_Click(object sender, RoutedEventArgs e) => Log.Clear();
+    private void Clear_Click(object sender, RoutedEventArgs e)
+    {
+        if (Transcript.Text.Length > 0 && ChoiceDialog.Confirm(this, "Clear stream log?",
+                "Remove the messages shown in this window? This leaves any active connection open.",
+                "Clear log", destructive: true))
+            Log.Clear();
+    }
 
     private async void Connect_Click(object sender, RoutedEventArgs e)
     {

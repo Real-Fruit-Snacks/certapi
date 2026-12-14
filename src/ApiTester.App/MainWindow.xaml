@@ -18,7 +18,27 @@
     </WindowChrome.WindowChrome>
 
     <Window.Resources>
-        <local:StatusToBrushConverter x:Key="StatusBrush"/>
+        <!-- Dynamic brushes follow the active theme, including rows kept across a theme switch. -->
+        <Style x:Key="NetworkStatus" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource Text.Muted}"/>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding StatusClass}" Value="2xx">
+                    <Setter Property="Foreground" Value="{DynamicResource Signal}"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding StatusClass}" Value="3xx">
+                    <Setter Property="Foreground" Value="{DynamicResource Warm}"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding StatusClass}" Value="4xx">
+                    <Setter Property="Foreground" Value="{DynamicResource Red}"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding StatusClass}" Value="5xx">
+                    <Setter Property="Foreground" Value="{DynamicResource Red}"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding StatusClass}" Value="ERR">
+                    <Setter Property="Foreground" Value="{DynamicResource Red}"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
         <BooleanToVisibilityConverter x:Key="BoolToVis"/>
         <local:CaptureSourceConverter x:Key="CaptureSourceConverter"/>
         <local:AssertTargetConverter x:Key="AssertTargetConverter"/>
@@ -455,37 +475,42 @@
                     </DockPanel>
                 </TabItem>
                 <TabItem Header="Body">
-                    <DockPanel Margin="10">
-                        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,8">
+                    <DockPanel Margin="10,8">
+                        <DockPanel DockPanel.Dock="Top" LastChildFill="False" Margin="0,0,0,6">
                             <RadioButton x:Name="BodyModeText" Content="Text" GroupName="BodyMode" IsChecked="True"
-                                         VerticalAlignment="Center" Margin="0,0,14,0" Checked="BodyMode_Changed"/>
-                            <RadioButton x:Name="BodyModeForm" Content="Form data (multipart)" GroupName="BodyMode"
+                                         VerticalAlignment="Center" Margin="0,0,16,0" Checked="BodyMode_Changed"/>
+                            <RadioButton x:Name="BodyModeForm" Content="Form data" GroupName="BodyMode"
+                                         ToolTip="Send text fields and files as multipart form data"
                                          VerticalAlignment="Center" Checked="BodyMode_Changed"/>
-                        </StackPanel>
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal"
+                                        Visibility="{Binding Visibility, ElementName=TextBodyPanel}">
+                                <TextBlock Text="Content type" Style="{StaticResource Caption}" VerticalAlignment="Center"/>
+                                <ComboBox x:Name="ContentTypeCombo" Width="270" Margin="8,0,0,0" SelectedIndex="0"
+                                          AutomationProperties.Name="Content type">
+                                    <ComboBoxItem>application/json</ComboBoxItem>
+                                    <ComboBoxItem>application/xml</ComboBoxItem>
+                                    <ComboBoxItem>text/plain</ComboBoxItem>
+                                    <ComboBoxItem>application/x-www-form-urlencoded</ComboBoxItem>
+                                    <ComboBoxItem>(none)</ComboBoxItem>
+                                </ComboBox>
+                            </StackPanel>
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal"
+                                        Visibility="{Binding Visibility, ElementName=FormBodyPanel}">
+                                <TextBlock FontSize="12" Foreground="{DynamicResource Text.Muted}" VerticalAlignment="Center"
+                                           Text="Select File to attach a file instead of text."/>
+                                <Button x:Name="AddFormPartButton" Content="+ Add field" Margin="12,0,0,0"
+                                        ToolTip="CertAPI sets the multipart content type and boundary."
+                                        Click="AddFormPart_Click"/>
+                            </StackPanel>
+                        </DockPanel>
                         <Grid>
-                            <!-- text body -->
                             <DockPanel x:Name="TextBodyPanel">
-                                <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,8">
-                                    <TextBlock Text="CONTENT-TYPE" Style="{StaticResource Caption}" VerticalAlignment="Center"/>
-                                    <ComboBox x:Name="ContentTypeCombo" Width="260" Margin="8,0,0,0" SelectedIndex="0">
-                                        <ComboBoxItem>application/json</ComboBoxItem>
-                                        <ComboBoxItem>application/xml</ComboBoxItem>
-                                        <ComboBoxItem>text/plain</ComboBoxItem>
-                                        <ComboBoxItem>application/x-www-form-urlencoded</ComboBoxItem>
-                                        <ComboBoxItem>(none)</ComboBoxItem>
-                                    </ComboBox>
-                                </StackPanel>
-                                <TextBox x:Name="BodyBox" AcceptsReturn="True" AcceptsTab="True" TextWrapping="NoWrap"
+                                <TextBox x:Name="BodyBox" AutomationProperties.Name="Request body" AcceptsReturn="True" AcceptsTab="True" TextWrapping="NoWrap"
                                          Tag="{}{ &quot;example&quot;: &quot;request body&quot; }"
                                          VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" FontFamily="{StaticResource Mono}"/>
                             </DockPanel>
                             <!-- multipart form body -->
                             <DockPanel x:Name="FormBodyPanel" Visibility="Collapsed">
-                                <TextBlock DockPanel.Dock="Top" Margin="0,0,0,4" Foreground="{DynamicResource Text.Faint}"
-                                           FontSize="11" TextWrapping="Wrap"
-                                           Text="multipart/form-data — tick “File” and use “…” to upload a file; leave it unticked for a text field. The Content-Type and boundary are set for you."/>
-                                <Button DockPanel.Dock="Bottom" x:Name="AddFormPartButton" Content="+ Add field" Width="120"
-                                        HorizontalAlignment="Left" Margin="0,8,0,0" Click="AddFormPart_Click"/>
                                 <ScrollViewer VerticalScrollBarVisibility="Auto">
                                     <ItemsControl x:Name="FormItems">
                                         <ItemsControl.ItemTemplate>
@@ -499,17 +524,17 @@
                                                         <ColumnDefinition Width="Auto"/>
                                                         <ColumnDefinition Width="Auto"/>
                                                     </Grid.ColumnDefinitions>
-                                                    <CheckBox Grid.Column="0" IsChecked="{Binding Enabled}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                                    <CheckBox Grid.Column="0" AutomationProperties.Name="Include field" IsChecked="{Binding Enabled}" VerticalAlignment="Center" Margin="0,0,8,0"/>
                                                     <TextBox Grid.Column="1" Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}"
-                                                             Tag="field name" VerticalContentAlignment="Center"/>
+                                                             Tag="field name" AutomationProperties.Name="Field name" VerticalContentAlignment="Center"/>
                                                     <CheckBox Grid.Column="2" Content="File" IsChecked="{Binding IsFile}" Margin="8,0,0,0"
                                                               VerticalAlignment="Center" ToolTip="Upload the value as a file"/>
                                                     <TextBox Grid.Column="3" Text="{Binding Value, UpdateSourceTrigger=PropertyChanged}"
-                                                             Tag="value or file path" Margin="6,0,0,0" VerticalContentAlignment="Center"/>
+                                                             Tag="value or file path" AutomationProperties.Name="Value or file path" Margin="6,0,0,0" VerticalContentAlignment="Center"/>
                                                     <Button Grid.Column="4" Style="{StaticResource MiniButton}" Margin="6,0,0,0" Content="…"
-                                                            Tag="{Binding}" Click="BrowseFormFile_Click" ToolTip="Choose a file to upload"/>
+                                                            Tag="{Binding}" AutomationProperties.Name="Choose a file" Click="BrowseFormFile_Click" ToolTip="Choose a file to upload"/>
                                                     <Button Grid.Column="5" Style="{StaticResource MiniButton}" Margin="6,0,0,0"
-                                                            Content="&#x2715;" Tag="{Binding}" Click="RemoveFormPart_Click" ToolTip="Remove"/>
+                                                            Content="&#x2715;" Tag="{Binding}" AutomationProperties.Name="Remove field" Click="RemoveFormPart_Click" ToolTip="Remove field"/>
                                                 </Grid>
                                             </DataTemplate>
                                         </ItemsControl.ItemTemplate>
@@ -811,14 +836,16 @@
                     </ScrollViewer>
                 </TabItem>
                 <TabItem Header="Tests">
-                    <DockPanel Margin="2">
-                        <TextBlock DockPanel.Dock="Top" Margin="8,8,8,4" Foreground="{DynamicResource Text.Faint}"
-                                   FontSize="11" TextWrapping="Wrap"
-                                   Text="Assert on the response so 'certapi run' and the suite can pass/fail — e.g. Status == 200, Body data.id exists, Time &lt; 500, Header Content-Type contains json. A request with no tests passes on any 2xx."/>
-                        <Button DockPanel.Dock="Bottom" x:Name="AddAssertionButton" Content="+ Add test" Width="120"
-                                HorizontalAlignment="Left" Margin="8" Click="AddAssertionButton_Click"/>
+                    <DockPanel Margin="10,8">
+                        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,6">
+                            <Button DockPanel.Dock="Right" x:Name="AddAssertionButton" Content="+ Add test"
+                                    Margin="10,0,0,0" Click="AddAssertionButton_Click"/>
+                            <TextBlock VerticalAlignment="Center" Foreground="{DynamicResource Text.Muted}"
+                                       FontSize="12" TextWrapping="Wrap"
+                                       Text="Add a condition such as Status == 200. With no tests, any 2xx response passes."/>
+                        </DockPanel>
                         <ScrollViewer VerticalScrollBarVisibility="Auto">
-                            <ItemsControl x:Name="AssertItems" Margin="8,8,8,0">
+                            <ItemsControl x:Name="AssertItems">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
                                         <Grid Margin="0,0,0,6">
@@ -830,8 +857,8 @@
                                                 <ColumnDefinition Width="1.2*"/>
                                                 <ColumnDefinition Width="Auto"/>
                                             </Grid.ColumnDefinitions>
-                                            <CheckBox Grid.Column="0" IsChecked="{Binding Enabled}" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                                            <ComboBox Grid.Column="1" Width="96" VerticalContentAlignment="Center"
+                                            <CheckBox Grid.Column="0" AutomationProperties.Name="Enable test" IsChecked="{Binding Enabled}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                            <ComboBox Grid.Column="1" AutomationProperties.Name="Test target" Width="116" VerticalContentAlignment="Center"
                                                       SelectedIndex="{Binding Target, Converter={StaticResource AssertTargetConverter}}"
                                                       ToolTip="What to check">
                                                 <ComboBoxItem Content="Status"/>
@@ -841,10 +868,10 @@
                                                 <ComboBoxItem Content="Body text"/>
                                                 <ComboBoxItem Content="CORS"/>
                                             </ComboBox>
-                                            <TextBox Grid.Column="2" Text="{Binding Path, UpdateSourceTrigger=PropertyChanged}"
-                                                     Tag="header name / JSON path / origin" Margin="6,0,0,0" VerticalContentAlignment="Center"
+                                            <TextBox Grid.Column="2" AutomationProperties.Name="Header or JSON path" Text="{Binding Path, UpdateSourceTrigger=PropertyChanged}"
+                                                     Tag="Header, path or origin" Margin="6,0,0,0" VerticalContentAlignment="Center"
                                                      ToolTip="Header: the header name. Body: dotted JSON path (data.id). CORS: the page's origin (https://app.example.com), with == allowed, credentials or blocked as the value; the request is sent with that Origin. Ignored for Status / Time / Body text."/>
-                                            <ComboBox Grid.Column="3" Width="94" Margin="6,0,0,0" VerticalContentAlignment="Center"
+                                            <ComboBox Grid.Column="3" AutomationProperties.Name="Comparison" Width="94" Margin="6,0,0,0" VerticalContentAlignment="Center"
                                                       SelectedIndex="{Binding Op, Converter={StaticResource AssertOpConverter}}"
                                                       ToolTip="Comparison">
                                                 <ComboBoxItem Content="=="/>
@@ -857,11 +884,11 @@
                                                 <ComboBoxItem Content="&gt;"/>
                                                 <ComboBoxItem Content="schema" ToolTip="The value is a JSON Schema; the JSON at the path ($ for the whole body) must match it"/>
                                             </ComboBox>
-                                            <TextBox Grid.Column="4" Text="{Binding Value, UpdateSourceTrigger=PropertyChanged}"
+                                            <TextBox Grid.Column="4" AutomationProperties.Name="Expected value" Text="{Binding Value, UpdateSourceTrigger=PropertyChanged}"
                                                      Tag="expected value" Margin="6,0,0,0" VerticalContentAlignment="Center"
                                                      ToolTip="Expected value (ignored for exists / absent)."/>
                                             <Button Grid.Column="5" Style="{StaticResource MiniButton}" Margin="6,0,0,0"
-                                                    Content="&#x2715;" Tag="{Binding}" Click="RemoveAssertionButton_Click" ToolTip="Remove"/>
+                                                    Content="&#x2715;" Tag="{Binding}" AutomationProperties.Name="Remove test" Click="RemoveAssertionButton_Click" ToolTip="Remove test"/>
                                         </Grid>
                                     </DataTemplate>
                                 </ItemsControl.ItemTemplate>
@@ -871,7 +898,9 @@
                 </TabItem>
             </TabControl>
 
-            <GridSplitter x:Name="ResponseSplitter" Grid.Row="5" Height="6" HorizontalAlignment="Stretch" Background="Transparent"
+            <GridSplitter x:Name="ResponseSplitter" Grid.Row="5" Height="6" HorizontalAlignment="Stretch"
+                          AutomationProperties.Name="Resize request and response" ToolTip="Drag to resize the request and response"
+                          Background="Transparent"
                           VerticalAlignment="Center"/>
 
             <!-- indeterminate "sending…" bar, overlaid on the top edge of the response area -->
@@ -955,7 +984,7 @@
                                     <Button x:Name="DiffChooseHarButton" DockPanel.Dock="Right" Content="Compare with HAR…"
                                             Height="26" FontSize="11" Padding="10,0" Click="DiffChooseHarButton_Click"
                                             ToolTip="Compare this response against one recorded in an HTTP Archive (.har) file"/>
-                                    <Button x:Name="DiffClearBaselineButton" DockPanel.Dock="Right" Content="Clear"
+                                    <Button x:Name="DiffClearBaselineButton" DockPanel.Dock="Right" Content="Use saved"
                                             Height="26" FontSize="11" Padding="10,0" Margin="0,0,6,0" Click="DiffClearBaseline_Click"
                                             ToolTip="Go back to comparing against the saved request's known-good response"/>
                                     <TextBlock x:Name="DiffBaselineText" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
@@ -964,7 +993,7 @@
                                 </DockPanel>
                             </Border>
                             <TextBox x:Name="DiffBox" IsReadOnly="True" AcceptsReturn="True" BorderThickness="0"
-                                     Tag="Send a request to compare it against its known-good response, or choose an HTTP Archive (.har) baseline above."
+                                     Tag="Send a request to compare responses or choose a HAR file above."
                                      VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
                                      FontFamily="{StaticResource Mono}" Padding="10"/>
                         </DockPanel>
@@ -991,40 +1020,42 @@
                         </DockPanel>
                     </TabItem>
                     <TabItem Header="Network">
-                        <Grid>
+                        <Grid x:Name="NetworkGrid" SizeChanged="NetworkGrid_SizeChanged">
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="Auto"/>
-                                <RowDefinition Height="*" MinHeight="56"/>
+                                <RowDefinition x:Name="NetworkListRow" Height="*"/>
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition x:Name="NetworkDetailRow" Height="Auto"/>
                             </Grid.RowDefinitions>
-                            <Border Grid.Row="0" Height="38" Background="{DynamicResource Bg.Window}" Padding="10,0">
+                            <Border x:Name="NetworkToolbar" Grid.Row="0" Height="34" Background="{DynamicResource Bg.Window}" Padding="10,0">
                                 <DockPanel LastChildFill="False">
-                                    <TextBox x:Name="NetworkSearchBox" DockPanel.Dock="Left" Width="170" Height="26" Padding="7,0"
+                                    <TextBox x:Name="NetworkSearchBox" AutomationProperties.Name="Filter requests" DockPanel.Dock="Left" Width="148" Height="26" Padding="7,0"
                                              VerticalContentAlignment="Center" VerticalAlignment="Center" FontSize="11"
-                                             Tag="filter…" TextChanged="NetworkSearch_TextChanged"
+                                             Tag="Filter requests" TextChanged="NetworkSearch_TextChanged"
                                              ToolTip="Filter by URL, method, status, or content type"/>
                                     <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Margin="12,0,0,0" VerticalAlignment="Center">
-                                        <Button x:Name="NetClassAll" Content="All" Style="{StaticResource SideTab}" Tag="active" Margin="0,0,8,0" Click="NetworkClass_Click"/>
-                                        <Button x:Name="NetClass2xx" Content="2xx" Style="{StaticResource SideTab}" Margin="0,0,8,0" Click="NetworkClass_Click"/>
-                                        <Button x:Name="NetClass3xx" Content="3xx" Style="{StaticResource SideTab}" Margin="0,0,8,0" Click="NetworkClass_Click"/>
-                                        <Button x:Name="NetClass4xx" Content="4xx" Style="{StaticResource SideTab}" Margin="0,0,8,0" Click="NetworkClass_Click"/>
-                                        <Button x:Name="NetClass5xx" Content="5xx" Style="{StaticResource SideTab}" Margin="0,0,8,0" Click="NetworkClass_Click"/>
-                                        <Button x:Name="NetClassErr" Content="ERR" Style="{StaticResource SideTab}" Click="NetworkClass_Click"/>
+                                        <Button x:Name="NetClassAll" Content="All" Style="{StaticResource SideTab}" Tag="active" Margin="0,0,5,0" Click="NetworkClass_Click"/>
+                                        <Button x:Name="NetClass2xx" Content="2xx" Style="{StaticResource SideTab}" Margin="0,0,5,0" Click="NetworkClass_Click"/>
+                                        <Button x:Name="NetClass3xx" Content="3xx" Style="{StaticResource SideTab}" Margin="0,0,5,0" Click="NetworkClass_Click"/>
+                                        <Button x:Name="NetClass4xx" Content="4xx" Style="{StaticResource SideTab}" Margin="0,0,5,0" Click="NetworkClass_Click"/>
+                                        <Button x:Name="NetClass5xx" Content="5xx" Style="{StaticResource SideTab}" Margin="0,0,5,0" Click="NetworkClass_Click"/>
+                                        <Button x:Name="NetClassErr" Content="Error" Style="{StaticResource SideTab}" Click="NetworkClass_Click"/>
                                     </StackPanel>
-                                    <CheckBox x:Name="NetworkCertOnly" DockPanel.Dock="Left" Content="cert only" VerticalAlignment="Center"
+                                    <CheckBox x:Name="NetworkCertOnly" DockPanel.Dock="Left" Content="With cert" VerticalAlignment="Center"
                                               Margin="12,0,0,0" FontSize="11" Foreground="{DynamicResource Text.Muted}"
                                               Click="NetworkFilter_Changed"
                                               ToolTip="Show only calls made with your client certificate"/>
                                     <Button x:Name="ClearNetworkButton" DockPanel.Dock="Right" Content="Clear" VerticalAlignment="Center"
                                             Height="24" FontSize="11" Padding="10,0" Click="ClearNetworkButton_Click"/>
-                                    <TextBlock x:Name="NetworkCountText" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="0,0,12,0"
-                                               Foreground="{DynamicResource Text.Muted}" FontSize="11" Text="No requests yet."/>
+                                    <TextBlock x:Name="NetworkCountText" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="10,0,10,0"
+                                               Foreground="{DynamicResource Text.Muted}" TextTrimming="CharacterEllipsis"
+                                               ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
+                                               FontSize="11" Text="No requests yet"/>
                                 </DockPanel>
                             </Border>
-                            <Border Grid.Row="1" Background="{DynamicResource Bg.Panel}" BorderBrush="{DynamicResource Border}"
-                                    BorderThickness="0,1,0,1" Padding="10,5,10,5">
+                            <Border x:Name="NetworkHeader" Grid.Row="1" Background="{DynamicResource Bg.Panel}" BorderBrush="{DynamicResource Border}"
+                                    BorderThickness="0,1,0,1" Padding="10,3">
                                 <Grid>
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="24"/>
@@ -1035,12 +1066,12 @@
                                         <ColumnDefinition Width="62"/>
                                         <ColumnDefinition Width="*"/>
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Grid.Column="1" Text="METHOD" Style="{StaticResource Caption}" FontSize="10"/>
-                                    <TextBlock Grid.Column="2" Text="STAT" Style="{StaticResource Caption}" FontSize="10"/>
-                                    <TextBlock Grid.Column="3" Text="TYPE" Style="{StaticResource Caption}" FontSize="10"/>
-                                    <TextBlock Grid.Column="4" Text="SIZE" Style="{StaticResource Caption}" FontSize="10"/>
-                                    <TextBlock Grid.Column="5" Text="TIME" Style="{StaticResource Caption}" FontSize="10"/>
-                                    <TextBlock Grid.Column="6" Text="URL" Style="{StaticResource Caption}" FontSize="10"/>
+                                    <TextBlock Grid.Column="1" Text="Method" Style="{StaticResource Caption}" FontSize="11"/>
+                                    <TextBlock Grid.Column="2" Text="Status" Style="{StaticResource Caption}" FontSize="11"/>
+                                    <TextBlock Grid.Column="3" Text="Type" Style="{StaticResource Caption}" FontSize="11"/>
+                                    <TextBlock Grid.Column="4" Text="Size" Style="{StaticResource Caption}" FontSize="11"/>
+                                    <TextBlock Grid.Column="5" Text="Time" Style="{StaticResource Caption}" FontSize="11"/>
+                                    <TextBlock Grid.Column="6" Text="URL" Style="{StaticResource Caption}" FontSize="11"/>
                                 </Grid>
                             </Border>
                             <GridSplitter x:Name="NetworkSplitter" Grid.Row="3" Height="4" HorizontalAlignment="Stretch"
@@ -1053,7 +1084,7 @@
                                         <DockPanel>
                                             <Button x:Name="NetworkDetailClose" DockPanel.Dock="Right" Style="{StaticResource MiniButton}"
                                                     Width="22" Height="22" FontFamily="Segoe MDL2 Assets" FontSize="10" Content="&#xE8BB;"
-                                                    ToolTip="Close details" Click="NetworkDetailClose_Click"/>
+                                                    AutomationProperties.Name="Close request details" ToolTip="Close details" Click="NetworkDetailClose_Click"/>
                                             <Button x:Name="NetworkDetailCopy" DockPanel.Dock="Right" Content="Copy" Height="22" FontSize="11"
                                                     Padding="10,0" Margin="0,0,8,0" Click="NetworkDetailCopy_Click"
                                                     ToolTip="Copy these details to the clipboard"/>
@@ -1066,7 +1097,7 @@
                                     </ScrollViewer>
                                 </DockPanel>
                             </Border>
-                            <ListBox x:Name="NetworkList" Grid.Row="2" SelectionChanged="NetworkList_SelectionChanged"
+                            <ListBox x:Name="NetworkList" AutomationProperties.Name="Request trace" Grid.Row="2" SelectionChanged="NetworkList_SelectionChanged"
                                      PreviewMouseRightButtonDown="NetworkList_PreviewMouseRightButtonDown"
                                      VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
                                      ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto">
@@ -1093,13 +1124,15 @@
                                                 <ColumnDefinition Width="62"/>
                                                 <ColumnDefinition Width="*"/>
                                             </Grid.ColumnDefinitions>
-                                            <TextBlock Grid.Column="0" Text="&#x25CF;" FontSize="8" VerticalAlignment="Center" HorizontalAlignment="Center"
-                                                       Foreground="{DynamicResource Accent}" ToolTip="Fetched with your client certificate"
-                                                       Visibility="{Binding UsedClientCert, Converter={StaticResource BoolToVis}}"/>
+                                            <Path Grid.Column="0" Data="M1,2 L7,0 L13,2 L13,7 L7,12 L1,7 Z M4,5 L6,7 L10,3"
+                                                  VerticalAlignment="Center" HorizontalAlignment="Center" StrokeThickness="1.3"
+                                                  Stroke="{DynamicResource Accent.Alt}" ToolTip="Fetched with your client certificate"
+                                                  AutomationProperties.Name="Client certificate used"
+                                                  Visibility="{Binding UsedClientCert, Converter={StaticResource BoolToVis}}"/>
                                             <TextBlock Grid.Column="1" Text="{Binding Method}" FontWeight="Bold" FontSize="10.5"
-                                                       Foreground="{DynamicResource Accent}" VerticalAlignment="Center"/>
+                                                       Foreground="{DynamicResource Focus}" VerticalAlignment="Center"/>
                                             <TextBlock Grid.Column="2" Text="{Binding StatusLabel}" FontSize="11" VerticalAlignment="Center"
-                                                       Foreground="{Binding Converter={StaticResource StatusBrush}}"/>
+                                                       Style="{StaticResource NetworkStatus}"/>
                                             <TextBlock Grid.Column="3" Text="{Binding ShortType}" FontSize="11" VerticalAlignment="Center"
                                                        Foreground="{DynamicResource Text.Muted}" TextTrimming="CharacterEllipsis" Margin="0,0,6,0"/>
                                             <TextBlock Grid.Column="4" Text="{Binding SizeLabel}" FontSize="11" VerticalAlignment="Center"

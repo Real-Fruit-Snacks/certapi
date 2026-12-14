@@ -64,6 +64,14 @@ public partial class CollectionDefaultsDialog : Window
         }
     }
 
-    private void Clear_Click(object sender, RoutedEventArgs e) { _ok = true; _cleared = true; Close(); }
+    private void Clear_Click(object sender, RoutedEventArgs e)
+    {
+        if (!ChoiceDialog.Confirm(this, "Clear folder defaults?",
+                "Remove the default base URL and certificate from this folder? Its saved requests will stay in place.",
+                "Clear defaults", destructive: true)) return;
+        _ok = true;
+        _cleared = true;
+        Close();
+    }
     private void Save_Click(object sender, RoutedEventArgs e) { _ok = true; Close(); }
 }

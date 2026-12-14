@@ -63,7 +63,6 @@ public partial class MainWindow : Window
     private string? _lastRawText;
     private bool _lastRawTruncated;
     private CancellationTokenSource? _cts;
-    private static readonly StatusToBrushConverter SharedStatusBrushConverter = new();
 
     /// <summary>A HAR baseline the user chose for the Diff view, and the file it came from. Null means
     /// compare against the saved request's own known-good response instead. Per window rather than per
@@ -1987,7 +1986,7 @@ public partial class MainWindow : Window
     private void NetworkClass_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button clicked) return;
-        _networkClass = clicked.Content?.ToString() ?? "All";
+        _networkClass = ReferenceEquals(clicked, NetClassErr) ? "ERR" : clicked.Content?.ToString() ?? "All";
         foreach (var chip in new[] { NetClassAll, NetClass2xx, NetClass3xx, NetClass4xx, NetClass5xx, NetClassErr })
             chip.Tag = ReferenceEquals(chip, clicked) ? "active" : null;
         RefreshNetworkFilter();
@@ -2007,9 +2006,10 @@ public partial class MainWindow : Window
     {
         if (NetworkCountText is null) return;
         int total = ActiveTab?.Network.Count ?? 0;
+        ClearNetworkButton.IsEnabled = total > 0;
         if (total == 0)
         {
-            NetworkCountText.Text = "No requests yet — send a request or open the Rendered tab.";
+            NetworkCountText.Text = "No requests yet";
             return;
         }
         int shownCount = 0;
@@ -2030,7 +2030,11 @@ public partial class MainWindow : Window
 
     private void ClearNetworkButton_Click(object sender, RoutedEventArgs e)
     {
-        ActiveTab?.Network.Clear();
+        if (ActiveTab is not { } tab || tab.Network.Count == 0 ||
+            !ChoiceDialog.Confirm(this, "Clear network log?",
+                "Remove the network entries for this tab? Request history and other tabs will stay in place.",
+                "Clear log", destructive: true)) return;
+        tab.Network.Clear();
         CloseNetworkDetail();
         UpdateNetworkCount();
     }
@@ -2045,22 +2049,45 @@ public partial class MainWindow : Window
         _networkDetailEntry = entry;
         NetworkDetailTitle.Text = $"{entry.Method}  {entry.StatusLabel}  ·  {entry.Url}";
         BuildNetworkDetailPane(entry);
-        if (NetworkDetailPane.Visibility != Visibility.Visible)
-        {
-            NetworkDetailRow.MinHeight = 90;
-            NetworkDetailRow.Height = new GridLength(190);
-        }
-        NetworkSplitter.Visibility = Visibility.Visible;
         NetworkDetailPane.Visibility = Visibility.Visible;
+        ArrangeNetworkTrace();
+    }
+
+    private void NetworkGrid_SizeChanged(object sender, SizeChangedEventArgs e) => ArrangeNetworkTrace();
+
+    // In the shortest split pane, let the details use the whole tab. The close
+    // button restores the list with its current filters and scroll position.
+    private void ArrangeNetworkTrace()
+    {
+        bool open = NetworkDetailPane.Visibility == Visibility.Visible;
+        bool compact = open && NetworkGrid.ActualHeight < 220;
+        NetworkToolbar.Visibility = NetworkHeader.Visibility = NetworkList.Visibility =
+            compact ? Visibility.Collapsed : Visibility.Visible;
+        NetworkSplitter.Visibility = open && !compact ? Visibility.Visible : Visibility.Collapsed;
+        NetworkListRow.MinHeight = open && !compact ? 42 : 0;
+        NetworkDetailRow.MinHeight = open && !compact ? 90 : 0;
+        if (compact)
+        {
+            NetworkListRow.Height = GridLength.Auto;
+            NetworkDetailRow.Height = new GridLength(1, GridUnitType.Star);
+        }
+        else if (!open)
+        {
+            NetworkListRow.Height = new GridLength(1, GridUnitType.Star);
+            NetworkDetailRow.Height = GridLength.Auto;
+        }
+        else if (NetworkListRow.Height.IsAuto || NetworkDetailRow.Height.IsAuto)
+        {
+            NetworkListRow.Height = new GridLength(1, GridUnitType.Star);
+            NetworkDetailRow.Height = new GridLength(1.5, GridUnitType.Star);
+        }
     }
 
     private void CloseNetworkDetail()
     {
         _networkDetailEntry = null;
         NetworkDetailPane.Visibility = Visibility.Collapsed;
-        NetworkSplitter.Visibility = Visibility.Collapsed;
-        NetworkDetailRow.MinHeight = 0;
-        NetworkDetailRow.Height = GridLength.Auto;
+        ArrangeNetworkTrace();
         NetworkDetailHost.Children.Clear();
     }
 
@@ -2097,14 +2124,11 @@ public partial class MainWindow : Window
         var host = NetworkDetailHost;
         host.Children.Clear();
 
-        var statusBrush = (System.Windows.Media.Brush)SharedStatusBrushConverter.Convert(
-            entry, typeof(System.Windows.Media.Brush), null!, System.Globalization.CultureInfo.CurrentCulture);
-
         host.Children.Add(DetailCaption("GENERAL", first: true));
         host.Children.Add(DetailRow("URL", entry.Url));
         host.Children.Add(DetailRow("Status",
             entry.Error is not null ? "ERROR — " + entry.Error : $"{entry.StatusCode} {entry.ReasonPhrase}".Trim(),
-            statusBrush));
+            entry));
         host.Children.Add(DetailRow("Type", string.IsNullOrEmpty(entry.ContentType) ? "—" : entry.ContentType));
         if (entry.Error is null)
         {
@@ -2144,7 +2168,7 @@ public partial class MainWindow : Window
         Margin = new Thickness(0, first ? 0 : 12, 0, 4)
     };
 
-    private FrameworkElement DetailRow(string label, string value, System.Windows.Media.Brush? valueBrush = null)
+    private FrameworkElement DetailRow(string label, string value, NetworkEntry? status = null)
     {
         var grid = new Grid { Margin = new Thickness(0, 1, 0, 1) };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(150) });
@@ -2163,7 +2187,11 @@ public partial class MainWindow : Window
             FontSize = 11.5,
             TextWrapping = TextWrapping.Wrap
         };
-        if (valueBrush is not null) val.Foreground = valueBrush;
+        if (status is not null)
+        {
+            val.DataContext = status;
+            val.Style = (Style)FindResource("NetworkStatus");
+        }
         else val.SetResourceReference(TextBlock.ForegroundProperty, "Text.Soft");
         Grid.SetColumn(val, 1);
         grid.Children.Add(key);
