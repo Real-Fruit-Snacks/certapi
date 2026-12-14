@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="528" height="448" viewBox="0 0 528 448">
+<title>A steel certificate shield with an orange check floating above the lake</title>
+<defs>
+  <linearGradient id="ca-edge" x1="0" y1="0" x2=".8" y2="1">
+    <stop stop-color="#90C7EB"/><stop offset=".48" stop-color="#2F628D"/><stop offset="1" stop-color="#0C2746"/>
+  </linearGradient>
+  <linearGradient id="ca-snow" x2=".9" y2=".34">
+    <stop stop-color="#BCE2FA"/><stop offset=".42" stop-color="#FFFFFF"/><stop offset=".79" stop-color="#FFECBD"/><stop offset="1" stop-color="#F59D56"/>
+  </linearGradient>
+  <linearGradient id="ca-ice" x2=".4" y2=".7">
+    <stop stop-color="#E0F2FF"/><stop offset="1" stop-color="#71ADD5"/>
+  </linearGradient>
+  <linearGradient id="ca-blue" x1="0" y1="0" x2=".25" y2="1">
+    <stop stop-color="#1D4469"/><stop offset=".8" stop-color="#091B33"/><stop offset="1" stop-color="#07203E"/>
+  </linearGradient>
+  <linearGradient id="ca-glint" x1="0" y1="0" x2="1" y2="1">
+    <stop stop-color="#B5DEFE"/><stop offset="1" stop-color="#3270A2"/>
+  </linearGradient>
+  <linearGradient id="ca-orange" x2=".4" y2="1">
+    <stop stop-color="#FFD181"/><stop offset=".64" stop-color="#FF8535"/><stop offset="1" stop-color="#F05B12"/>
+  </linearGradient>
+  <radialGradient id="ca-shadow">
+    <stop stop-color="#030E22" stop-opacity=".94"/><stop offset="1" stop-color="#030E22" stop-opacity="0"/>
+  </radialGradient>
+  <linearGradient id="ca-ring">
+    <stop stop-color="#73BCE9" stop-opacity=".25"/><stop offset=".33" stop-color="#FFE0AF"/><stop offset=".66" stop-color="#FFBC66"/><stop offset="1" stop-color="#F06E2B" stop-opacity=".16"/>
+  </linearGradient>
+</defs>
+<g transform="translate(0 7)">
+  <ellipse cx="267" cy="370" rx="128" ry="23" fill="url(#ca-shadow)"/>
+  <g stroke="url(#ca-ring)" fill="none">
+    <ellipse cx="265" cy="369" rx="110" ry="17" stroke-width="1.3" opacity=".48"/>
+    <ellipse cx="265" cy="369" rx="76" ry="11" stroke-width="2" opacity=".75"/>
+    <ellipse cx="265" cy="369" rx="44" ry="6" stroke-width="1.5"/>
+  </g>
+  <path fill="url(#ca-edge)" d="M252 123 270 123 369 159 369 244 337 303 270 343 252 344 182 302 151 244 151 159Z"/>
+  <path fill="#A9D5EE" d="M151 159 252 123H270L168 159Z"/>
+  <path fill="#6098BE" d="M151 159H168V244H151Z"/>
+  <path fill="#316287" d="M151 244H168L199 302H182Z"/>
+  <path fill="#183858" d="M182 302H199L270 343 252 344Z"/>
+  <path fill="url(#ca-snow)" d="M270 123 371 159V244L339 303 270 344 199 303 168 244V159Z"/>
+  <path fill="#C6DEF0" d="M270 140 352 169V238L324 289 270 324 214 289 186 238V169Z"/>
+  <path fill="#456E91" d="M270 140 352 169V238L324 289 270 324V140Z"/>
+  <path fill="#F4FAFF" d="M168 159 270 123 371 159 352 169 270 141 186 169Z"/>
+  <path fill="url(#ca-snow)" d="M270 123 371 159 352 169 270 141Z"/>
+  <path fill="url(#ca-ice)" d="M168 159 186 169V238L168 244Z"/>
+  <path fill="#82BDE6" d="M168 244 186 238 214 289 199 303Z"/>
+  <path fill="url(#ca-glint)" d="M199 303 214 289 270 324V344Z"/>
+  <path fill="#FCE0BA" d="M270 324 324 289 339 303 270 344Z"/>
+  <path fill="#FFF7E8" d="M324 289 352 238 371 244 339 303Z"/>
+  <path fill="url(#ca-blue)" d="M266 148 345 175V237L319 285 266 317 215 286 189 238V175Z"/>
+  <path fill="#619FD0" opacity=".19" d="M266 148V317L215 286 189 238V175Z"/>
+  <path fill="#98D3F6" opacity=".10" d="M189 175 266 148 319 166 199 256 189 238Z"/>
+  <path fill="none" stroke="#89C3EA" opacity=".52" stroke-width="1.5" d="M266 159 336 182V236L312 278 266 306 222 279 198 235V182Z"/>
+  <path fill="#071626" d="M208 240 228 220 250 242 305 183 326 204 250 286Z"/>
+  <path fill="#A73E0F" d="M208 222 227 203 250 226 306 169 326 189 326 203 250 281 208 236Z"/>
+  <path fill="#D84D0C" d="M208 222 250 267 250 281 208 236Z"/>
+  <path fill="url(#ca-orange)" d="M208 222 227 203 250 226 306 169 326 189 250 267Z"/>
+  <path fill="#FFD495" d="M208 222 227 203 250 226 306 169 326 189 306 175 250 232 227 209Z"/>
+  <path fill="#FFAB50" d="M250 232 306 175 326 189 250 267Z" opacity=".45"/>
+  <path fill="#FFF9D7" d="M338 137 341 147 352 149 341 151 338 162 336 151 325 149 336 147Z"/>
+</g>
+</svg>

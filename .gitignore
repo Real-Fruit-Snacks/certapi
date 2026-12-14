@@ -35,3 +35,16 @@ Thumbs.db
 # AI planning artifacts (specs, plans, design docs) — never published to the repo
 docs/superpowers/
 StrykerOutput/
+
+# Local instructions and working files
+AGENTS.md
+AGENTS.override.md
+.codex/
+
+# Local artwork renders
+/docs/assets/cover-light.png
+/docs/assets/cover-dark.png
+/docs/assets/social.png
+/docs/assets/social-light.png
+/docs/assets/landscape-dark.svg
+/docs/assets/landscape-light.svg

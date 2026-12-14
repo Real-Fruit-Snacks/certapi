@@ -1,6 +1,6 @@
-# 29. Certapi Studio
+# 29. CertAPI Studio
 
-**Certapi Studio** (`certapi ui`) is a self-contained, 10-panel local web workbench built straight into
+**CertAPI Studio** (`certapi ui`) is a self-contained, 10-panel local web workbench built straight into
 `certapi.exe` — including the ~22.9 MiB Native AOT build and the portable Linux `net10.0` build. It
 serves its HTML, CSS, JavaScript, and self-hosted Cyclorama Dawn fonts directly from embedded
 resources over `127.0.0.1` with zero external CDN calls, zero Node.js runtime, and zero administrator

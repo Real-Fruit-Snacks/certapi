@@ -4,7 +4,7 @@
         Title="Connection Doctor" Height="560" Width="760" MinHeight="420" MinWidth="600"
         WindowStyle="None" ResizeMode="CanResizeWithGrip" WindowStartupLocation="CenterOwner"
         Background="{DynamicResource Bg.Window}" Foreground="{DynamicResource Text.Soft}"
-        FontFamily="{StaticResource Mono}" FontSize="12.5"
+        FontFamily="{StaticResource Interface}" FontSize="13"
         TextOptions.TextFormattingMode="Ideal" UseLayoutRounding="True">
     <WindowChrome.WindowChrome>
         <WindowChrome CaptionHeight="0" ResizeBorderThickness="6" CornerRadius="0"
@@ -16,11 +16,11 @@
                     BorderBrush="{DynamicResource Border}" BorderThickness="0,0,0,1" MouseLeftButtonDown="Header_Drag">
                 <Grid>
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="14,0,0,0">
-                        <TextBlock Text="&#x276F;" FontWeight="Bold" FontSize="13" Foreground="{DynamicResource Accent}" VerticalAlignment="Center"/>
-                        <TextBlock Text="CONNECTION DOCTOR" FontWeight="Bold" FontSize="12" Margin="9,0,0,0"
+                        <Image Style="{StaticResource WindowMark}"/>
+                        <TextBlock Text="Connection doctor" FontWeight="Bold" FontSize="14" Margin="9,0,0,0"
                                    Foreground="{DynamicResource Text.Normal}" VerticalAlignment="Center"/>
                     </StackPanel>
-                    <Button Content="&#xE8BB;" HorizontalAlignment="Right" Style="{StaticResource CaptionClose}" Height="40" Click="Close_Click"/>
+                    <Button AutomationProperties.Name="Close" Content="&#xE8BB;" HorizontalAlignment="Right" Style="{StaticResource CaptionClose}" Height="40" Click="Close_Click"/>
                 </Grid>
             </Border>
 
@@ -46,7 +46,7 @@
                 <Border BorderBrush="{DynamicResource Border}" BorderThickness="1" CornerRadius="6">
                     <TextBox x:Name="ReportBox" IsReadOnly="True" AcceptsReturn="True" BorderThickness="0"
                              VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
-                             FontFamily="Consolas" FontSize="12" Padding="10"/>
+                             FontFamily="{StaticResource Mono}" FontSize="12" Padding="10"/>
                 </Border>
             </DockPanel>
         </DockPanel>

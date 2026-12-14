@@ -6,6 +6,20 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [3.2.0] - 2026-12-13
+
+### Changed
+
+- The Windows app and Studio share the shield icon, clearer controls and matching dark and light themes. The desktop header keeps the certificate picker and status visible in smaller windows.
+- The project page shows the desktop shortcuts and compares two recorded requests with and without a client certificate.
+- The handbook, Studio and HTML reports carry their own fonts and artwork. The single-file handbook works offline.
+- The release workflow now stages verified downloads for the maintainer to publish.
+
+### Fixed
+
+- Destructive confirmation dialogs start on Cancel and identify the affected item.
+- The handbook fits narrow screens and supports keyboard navigation between chapters.
+
 ## [3.1.0] - 2026-12-11
 
 ### Added
@@ -3890,7 +3904,8 @@ Initial release.
 - Save any response (including binary) to a file.
 - Self-contained single-file executable — no installer, no admin rights, no runtime dependency.
 
-[Unreleased]: https://github.com/Real-Fruit-Snacks/certapi/compare/v3.1.0...HEAD
+[Unreleased]: https://github.com/Real-Fruit-Snacks/certapi/compare/v3.2.0...HEAD
+[3.2.0]: https://github.com/Real-Fruit-Snacks/certapi/compare/v3.1.0...v3.2.0
 [3.1.0]: https://github.com/Real-Fruit-Snacks/certapi/compare/v3.0.0...v3.1.0
 [3.0.0]: https://github.com/Real-Fruit-Snacks/certapi/compare/v2.1.3...v3.0.0
 [2.1.3]: https://github.com/Real-Fruit-Snacks/certapi/compare/v2.1.2...v2.1.3

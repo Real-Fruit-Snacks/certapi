@@ -4,7 +4,7 @@
         Title="Live stream" Width="760" Height="560" MinWidth="520" MinHeight="360"
         WindowStyle="None" ResizeMode="CanResizeWithGrip" WindowStartupLocation="CenterOwner"
         Background="{DynamicResource Bg.Window}" Foreground="{DynamicResource Text.Soft}"
-        FontFamily="{StaticResource Mono}" FontSize="12.5"
+        FontFamily="{StaticResource Interface}" FontSize="13"
         TextOptions.TextFormattingMode="Ideal" UseLayoutRounding="True">
     <WindowChrome.WindowChrome>
         <WindowChrome CaptionHeight="0" ResizeBorderThickness="6" CornerRadius="0"
@@ -25,15 +25,14 @@
                     MouseLeftButtonDown="Header_Drag">
                 <Grid>
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="14,0,0,0">
-                        <TextBlock Text="&#x276F;" Foreground="{DynamicResource Accent}" FontWeight="Bold"
-                                   FontSize="14" VerticalAlignment="Center"/>
-                        <TextBlock Text="LIVE STREAM" Margin="9,0,0,0" FontWeight="Bold" FontSize="13"
+                        <Image Style="{StaticResource WindowMark}"/>
+                        <TextBlock Text="Live stream" Margin="9,0,0,0" FontWeight="Bold" FontSize="13"
                                    Foreground="{DynamicResource Text.Normal}" VerticalAlignment="Center"/>
                         <TextBlock x:Name="ModeText" Margin="12,0,0,0" FontSize="11"
                                    Foreground="{DynamicResource Text.Muted}" VerticalAlignment="Center"
                                    Text="WebSocket (ws/wss) or Server-Sent Events (http/https)"/>
                     </StackPanel>
-                    <Button Content="&#xE8BB;" HorizontalAlignment="Right" Style="{StaticResource CaptionClose}"
+                    <Button AutomationProperties.Name="Close" Content="&#xE8BB;" HorizontalAlignment="Right" Style="{StaticResource CaptionClose}"
                             Height="40" Click="Close_Click" ToolTip="Close"/>
                 </Grid>
             </Border>
@@ -54,7 +53,7 @@
 
             <!-- Transcript -->
             <TextBox x:Name="Transcript" Grid.Row="2" Margin="14,6,14,6" IsReadOnly="True"
-                     AcceptsReturn="True" TextWrapping="Wrap" FontFamily="Consolas" FontSize="12"
+                     AcceptsReturn="True" TextWrapping="Wrap" FontFamily="{StaticResource Mono}" FontSize="12"
                      VerticalScrollBarVisibility="Auto" Background="{DynamicResource Bg.Input}"
                      Foreground="{DynamicResource Text.Soft}" BorderBrush="{DynamicResource Border}"
                      BorderThickness="1" Padding="10"/>

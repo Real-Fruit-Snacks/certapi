@@ -82,7 +82,7 @@ in process.
 
 While `certapi` was built first for the Windows certificate store, the full headless CLI engine —
 45 commands including `batch`, `bench`, `doctor`, `audit`, `inspect`, `workspace`, `cassette`,
-`diff-env`, `graphql`, `pki`, `twin`, `mcp`, and embedded **Certapi Studio** (`certapi ui`) — builds
+`diff-env`, `graphql`, `pki`, `twin`, `mcp`, and embedded **CertAPI Studio** (`certapi ui`) — builds
 and runs cleanly on Linux and macOS with `.pfx`/`.pem` client certificates:
 
 ```bash

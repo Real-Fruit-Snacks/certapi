@@ -571,7 +571,7 @@ def build_builder_markup() -> str:
     <span class="rfs-badge b-beacon"><span class="k">[builder]</span> Interactive CLI generator</span>
     <span class="rfs-badge b-steel"><span class="k">[offline]</span> 12 workflows · zero network</span>
   </div>
-  <h1 id="builder-h" class="wiki-hero-h">VISUAL CLI COMMAND BUILDER</h1>
+  <h1 id="builder-h" class="wiki-hero-h">Command builder</h1>
   <div class="wiki-horizon-rule" aria-hidden="true"></div>
   <p>Pick a task, client certificate source, proxy setting, guardrail mode, and output format to assemble a verified <code>certapi</code> command with per-flag explanations.</p>
 
@@ -682,7 +682,7 @@ def build_triage_markup() -> str:
     <span class="rfs-badge b-fail"><span class="k">[triage]</span> Interactive decision tree</span>
     <span class="rfs-badge b-steel"><span class="k">[mtls]</span> 6 common failure paths</span>
   </div>
-  <h1 id="triage-h" class="wiki-hero-h">MTLS FAILURE TRIAGE TREE</h1>
+  <h1 id="triage-h" class="wiki-hero-h">Connection troubleshooting</h1>
   <div class="wiki-horizon-rule" aria-hidden="true"></div>
   <p>Select the symptom you are seeing. Step through what <code>certapi doctor</code>, <code>certapi proxy</code>, or <code>certapi cors</code> reports to reach the exact diagnostic command and remediation chapter.</p>
 
@@ -709,7 +709,7 @@ def build_overview_markup(chapters: list[dict[str, Any]], version: str, single_f
                 continue
             cards.append(
                 f'<a class="wiki-chapter-card" {link_attrs(c["slug"])}>'
-                f'<span class="ch-num">CHAPTER {c["num"]:02d}</span>'
+                f'<span class="ch-num">Chapter {c["num"]:02d}</span>'
                 f'<span class="ch-title">{html.escape(c["short_title"])}</span>'
                 f'<span class="ch-desc">{html.escape(c["summary"])}</span>'
                 "</a>"
@@ -722,34 +722,35 @@ def build_overview_markup(chapters: list[dict[str, Any]], version: str, single_f
 
     return f"""
 <article class="wiki-article">
-  <div class="wiki-kicker">
-    <span class="rfs-badge b-steel"><span class="k">[handbook]</span> certapi v{html.escape(version)}</span>
-    <span class="rfs-badge b-beacon"><span class="k">[{len(chapters)} chapters]</span> 46 commands · offline-ready</span>
+  <div class="wiki-cover">
+    <div>
+      <div class="wiki-label">CertAPI v{html.escape(version)} · {len(chapters)} chapters</div>
+      <h1>Handbook</h1>
+      <p>Start with the desktop app, open Studio in your browser or work from the command line.</p>
+      <a class="rfs-btn rfs-btn-beacon" {link_attrs("03-Quick-Start")}>Send your first request</a>
+    </div>
   </div>
-  <h1 class="wiki-hero-h">CERTAPI COMPLETE HANDBOOK</h1>
-  <div class="wiki-horizon-rule" aria-hidden="true"></div>
-  <p>Complete reference for <code>ApiTester.App.exe</code> (WPF desktop), embedded <strong>Certapi Studio</strong> (<code>certapi ui</code>), and the 46-command <code>certapi.exe</code> CLI. Press <kbd>Ctrl</kbd>+<kbd>K</kbd> or <kbd>/</kbd> anywhere to search every chapter, command, and flag instantly.</p>
 
   <div class="wiki-feature-grid">
+    <a class="wiki-feature-card" {link_attrs("02-Installation")}>
+      <span class="wiki-label">Setup</span>
+      <strong>Install CertAPI</strong>
+      <span>Choose a portable download or set up the offline kit.</span>
+    </a>
+    <a class="wiki-feature-card" {link_attrs("06-Certificates-and-mTLS")}>
+      <span class="wiki-label">Windows</span>
+      <strong>Client certificates</strong>
+      <span>Find a certificate in the Windows Personal store.</span>
+    </a>
     <a class="wiki-feature-card" {link_attrs("builder")}>
-      <span class="rfs-badge b-beacon"><span class="k">[builder]</span> Interactive</span>
-      <h3>CLI COMMAND BUILDER</h3>
-      <p>Assemble verified mTLS, Studio, diff-env, audit, and DLP-safe MCP commands with inline flag explanations.</p>
+      <span class="wiki-label">Command line</span>
+      <strong>Command builder</strong>
+      <span>Review a command and its options before copying.</span>
     </a>
     <a class="wiki-feature-card" {link_attrs("triage")}>
-      <span class="rfs-badge b-fail"><span class="k">[triage]</span> Diagnostic tree</span>
-      <h3>MTLS FAILURE TRIAGE</h3>
-      <p>Step from 400 No SSL Cert, TLS inspection proxies, 407 proxy auth, or CORS errors straight to the fix.</p>
-    </a>
-    <a class="wiki-feature-card" {link_attrs("20-MCP-Server")}>
-      <span class="rfs-badge b-steel"><span class="k">[mcp]</span> 27 tools · DLP v2</span>
-      <h3>MCP SERVER FOR AI AGENTS</h3>
-      <p>Pinned certs, --preset safe, prompt runbooks, loopback Streamable HTTP, hash-chained audit logs, and offline wiki resources.</p>
-    </a>
-    <a class="wiki-feature-card" {link_attrs("21-CLI-Reference")}>
-      <span class="rfs-badge b-ok"><span class="k">[cli]</span> Parser-verified</span>
-      <h3>CLI REFERENCE</h3>
-      <p>Every command, option, default, and exit code — verified automatically against the live argument parser in CI.</p>
+      <span class="wiki-label">Troubleshooting</span>
+      <strong>Connection problems</strong>
+      <span>Look up common errors in a mutual TLS connection.</span>
     </a>
   </div>
 
@@ -805,11 +806,12 @@ def render_page_shell(
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>{html.escape(title)} — certapi Handbook</title>
+<title>{html.escape(title)} — CertAPI Handbook</title>
 <meta name="description" content="{html.escape(desc_trimmed, quote=True)}">
 <link rel="canonical" href="{SITE_BASE}/wiki/{html.escape(canonical_file, quote=True)}">
-<link rel="icon" href="../favicon.ico" sizes="32x32">
+<link rel="icon" href="../favicon.ico" sizes="16x16 32x32 48x48">
 <link rel="icon" href="../icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="../apple-touch-icon.png">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#050507">
 <link rel="stylesheet" href="../rfs.css">
@@ -821,12 +823,13 @@ def render_page_shell(
 
 <header class="rfs-shell-header wiki-top">
   <div class="wiki-top-inner">
-    <button class="wiki-menu-btn" type="button" id="wiki-menu-btn" aria-controls="wiki-sidebar" aria-expanded="false" aria-label="Toggle chapter list">[=]</button>
-    <a class="wiki-brand" href="../" aria-label="certapi home">
-      <img class="wiki-brand-tile" src="../icon.svg" alt="" width="28" height="28">
-      <span class="wiki-brand-text">CERTAPI</span>
-      <span class="wiki-brand-sub">HANDBOOK</span>
-    </a>
+    <button class="wiki-menu-btn" type="button" id="wiki-menu-btn" aria-controls="wiki-sidebar" aria-expanded="false" aria-label="Toggle chapter list">
+      <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M3 5h18M3 12h18M3 19h18"/></svg>
+    </button>
+    <a class="wiki-brand" href="../" aria-label="CertAPI home">
+      <img class="wiki-brand-tile" src="../icon.svg" alt="" width="34" height="34">
+      <span class="wiki-brand-text">CertAPI</span>
+        </a>
     <nav class="wiki-nav" aria-label="Handbook navigation">
       <a href="index.html"{' aria-current="page"' if active_slug == 'index' else ''}>Handbook</a>
       <a class="hide-sm" href="builder.html"{' aria-current="page"' if active_slug == 'builder' else ''}>Builder</a>
@@ -834,14 +837,16 @@ def render_page_shell(
       <a class="hide-md" href="../llms.txt">llms.txt</a>
       <a class="hide-md" href="https://github.com/Real-Fruit-Snacks/certapi">GitHub</a>
     </nav>
-    <button class="wiki-search-btn" type="button" id="search-open-btn" aria-label="Search handbook">
+    <button class="wiki-search-btn" type="button" id="search-open-btn" aria-label="Search Ctrl+K" aria-keyshortcuts="Control+k /">
+      <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
       <span class="search-lbl">Search</span>
       <span class="wiki-search-kbd">Ctrl+K</span>
     </button>
-    <button class="theme-btn" type="button" id="theme-toggle" data-theme-toggle aria-label="Switch to Alabaster Day light mode">
-      <span class="theme-dot" aria-hidden="true"></span>
-      <span class="t-dark">LX 263 DARK</span>
-      <span class="t-light">LX 512 LIGHT</span>
+    <button class="theme-btn" type="button" id="theme-toggle" data-theme-toggle aria-label="Use light theme">
+      <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
+        <g class="t-dark"><circle cx="12" cy="12" r="4"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M5 19l2-2M17 7l2-2"/></g>
+        <path class="t-light" d="M20 14A9 9 0 0 1 10 3a9 9 0 1 0 10 11Z"/>
+      </svg>
     </button>
   </div>
 </header>
@@ -851,7 +856,7 @@ def render_page_shell(
     <nav class="wiki-sidebar" id="wiki-sidebar" aria-label="Handbook chapters">
       {sidebar_html}
     </nav>
-    <main class="wiki-main" id="wiki-main">
+    <main class="wiki-main" id="wiki-main" tabindex="-1">
       {main_html}
       {pager_html}
     </main>
@@ -939,8 +944,8 @@ def build_site(out_wiki: Path, out_docs: Path, version: str) -> list[dict[str, A
 
         kicker = (
             '<div class="wiki-kicker">'
-            f'<span class="rfs-badge b-steel"><span class="k">[chapter {ch["num"]:02d}]</span> {html.escape(ch["file"])}</span>'
-            f'<a class="rfs-badge b-beacon wiki-badge-link" href="{REPO_BLOB_BASE}/wiki/{html.escape(ch["file"])}"><span class="k">[md]</span> View Markdown</a>'
+            f'<span class="wiki-label">Chapter {ch["num"]:02d}</span>'
+            f'<a class="rfs-badge b-beacon wiki-badge-link" href="{REPO_BLOB_BASE}/wiki/{html.escape(ch["file"])}">View Markdown</a>'
             "</div>"
         )
         article_html = f'<article class="wiki-article">{kicker}{body_html}</article>'
@@ -960,7 +965,7 @@ def build_site(out_wiki: Path, out_docs: Path, version: str) -> list[dict[str, A
     # Overview index.html
     index_html = render_page_shell(
         title="Overview",
-        description="Complete searchable handbook, interactive CLI Command Builder, and mTLS Failure Triage Tree for certapi.",
+        description="Browse the CertAPI desktop, Studio and command-line reference. Search by topic or jump to a chapter.",
         canonical_file="index.html",
         active_slug="index",
         sidebar_html=build_sidebar_html(chapters, "index", single_file=False),
@@ -1053,11 +1058,17 @@ def build_single_file(out_path: Path, version: str) -> None:
     """Emit a standalone, air-gapped, hash-locked-CSP single-file HTML5 handbook."""
     chapters = ordered_chapters(load_chapters())
 
-    # Assemble standalone CSS (rfs.css + rfs-components.css + wiki.css without @font-face external urls)
+    # Keep the offline handbook self-contained. Embed exactly the fonts and images used by wiki.css.
     rfs_css = (DOCS_DIR / "rfs.css").read_text(encoding="utf-8").replace("\r\n", "\n")
     comp_css = (DOCS_DIR / "rfs-components.css").read_text(encoding="utf-8").replace("\r\n", "\n")
     wiki_css = (ASSETS_DIR / "wiki.css").read_text(encoding="utf-8").replace("\r\n", "\n")
-    wiki_css = re.sub(r"@font-face\s*\{[^}]*\}", "", wiki_css)
+    def embed_asset(match: re.Match[str]) -> str:
+        name = match.group(1)
+        mime = {".woff2": "font/woff2", ".png": "image/png", ".svg": "image/svg+xml"}[Path(name).suffix]
+        data = base64.b64encode((DOCS_DIR / name).read_bytes()).decode("ascii")
+        return f'url("data:{mime};base64,{data}")'
+
+    wiki_css = re.sub(r'url\("\.\./((?:fonts|assets)/[\w.-]+)"\)', embed_asset, wiki_css)
     combined_css = (rfs_css + "\n" + comp_css + "\n" + wiki_css).strip()
 
     wiki_js = (ASSETS_DIR / "wiki.js").read_text(encoding="utf-8").replace("\r\n", "\n").strip()
@@ -1104,8 +1115,8 @@ def build_single_file(out_path: Path, version: str) -> None:
             })
         kicker = (
             '<div class="wiki-kicker">'
-            f'<span class="rfs-badge b-steel"><span class="k">[chapter {ch["num"]:02d}]</span> {html.escape(ch["file"])}</span>'
-            '<span class="rfs-badge b-ok"><span class="k">[offline]</span> Air-gapped single-file edition</span>'
+            f'<span class="wiki-label">Chapter {ch["num"]:02d}</span>'
+            '<span class="rfs-badge b-steel"><span class="k">[local]</span> Offline edition</span>'
             "</div>"
         )
         panels.append(
@@ -1119,7 +1130,7 @@ def build_single_file(out_path: Path, version: str) -> None:
     style_hash = sha256_csp(combined_css)
     script_hash = sha256_csp(wiki_js)
     csp = (
-        f"default-src 'none'; img-src data:; style-src {style_hash}; "
+        f"default-src 'none'; img-src data:; font-src data:; style-src {style_hash}; "
         f"script-src {script_hash}; base-uri 'none'; form-action 'none';"
     )
 
@@ -1130,8 +1141,8 @@ def build_single_file(out_path: Path, version: str) -> None:
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta http-equiv="Content-Security-Policy" content="{csp}">
-<title>certapi v{html.escape(version)} — Offline Air-Gapped Handbook</title>
-<meta name="description" content="Self-contained offline Cyclorama Dawn handbook, CLI Command Builder, and mTLS Triage Tree for certapi v{html.escape(version)}.">
+<title>CertAPI Handbook · Offline v{html.escape(version)}</title>
+<meta name="description" content="Search the CertAPI v{html.escape(version)} reference and examples offline.">
 <link rel="icon" href="{icon_data_uri}" type="image/svg+xml">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#050507">
@@ -1142,25 +1153,29 @@ def build_single_file(out_path: Path, version: str) -> None:
 
 <header class="rfs-shell-header wiki-top">
   <div class="wiki-top-inner">
-    <button class="wiki-menu-btn" type="button" id="wiki-menu-btn" aria-controls="wiki-sidebar" aria-expanded="false" aria-label="Toggle chapter list">[=]</button>
-    <a class="wiki-brand" href="#index" data-sf-slug="index" aria-label="certapi offline handbook">
-      <img class="wiki-brand-tile" src="{icon_data_uri}" alt="" width="28" height="28">
-      <span class="wiki-brand-text">CERTAPI</span>
-      <span class="wiki-brand-sub">OFFLINE v{html.escape(version)}</span>
+    <button class="wiki-menu-btn" type="button" id="wiki-menu-btn" aria-controls="wiki-sidebar" aria-expanded="false" aria-label="Toggle chapter list">
+      <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M3 5h18M3 12h18M3 19h18"/></svg>
+    </button>
+    <a class="wiki-brand" href="#index" data-sf-slug="index" aria-label="CertAPI Offline handbook">
+      <img class="wiki-brand-tile" src="{icon_data_uri}" alt="" width="34" height="34">
+      <span class="wiki-brand-text">CertAPI</span>
+      <span class="wiki-brand-sub">Offline</span>
     </a>
     <nav class="wiki-nav" aria-label="Handbook navigation">
       <a href="#index" data-sf-slug="index">Handbook</a>
       <a class="hide-sm" href="#builder" data-sf-slug="builder">Builder</a>
       <a class="hide-sm" href="#triage" data-sf-slug="triage">Triage</a>
     </nav>
-    <button class="wiki-search-btn" type="button" id="search-open-btn" aria-label="Search handbook">
+    <button class="wiki-search-btn" type="button" id="search-open-btn" aria-label="Search Ctrl+K" aria-keyshortcuts="Control+k /">
+      <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
       <span class="search-lbl">Search</span>
       <span class="wiki-search-kbd">Ctrl+K</span>
     </button>
-    <button class="theme-btn" type="button" id="theme-toggle" data-theme-toggle aria-label="Switch to Alabaster Day light mode">
-      <span class="theme-dot" aria-hidden="true"></span>
-      <span class="t-dark">LX 263 DARK</span>
-      <span class="t-light">LX 512 LIGHT</span>
+    <button class="theme-btn" type="button" id="theme-toggle" data-theme-toggle aria-label="Use light theme">
+      <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
+        <g class="t-dark"><circle cx="12" cy="12" r="4"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M5 19l2-2M17 7l2-2"/></g>
+        <path class="t-light" d="M20 14A9 9 0 0 1 10 3a9 9 0 1 0 10 11Z"/>
+      </svg>
     </button>
   </div>
 </header>
@@ -1170,7 +1185,7 @@ def build_single_file(out_path: Path, version: str) -> None:
     <nav class="wiki-sidebar" id="wiki-sidebar" aria-label="Handbook chapters">
       {sidebar_html}
     </nav>
-    <main class="wiki-main" id="wiki-main">
+    <main class="wiki-main" id="wiki-main" tabindex="-1">
       {"".join(panels)}
     </main>
   </div>

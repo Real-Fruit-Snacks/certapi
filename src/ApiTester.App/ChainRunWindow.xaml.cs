@@ -50,7 +50,7 @@ public partial class ChainRunWindow : Window
         _chain = chain;
         _findCertificate = findCertificate;
 
-        HeaderText.Text = string.IsNullOrWhiteSpace(chain.Name) ? "RUN CHAIN" : chain.Name.ToUpperInvariant();
+        HeaderText.Text = string.IsNullOrWhiteSpace(chain.Name) ? "Run chain" : chain.Name;
         EnvironmentText.Text = string.IsNullOrWhiteSpace(chain.EnvironmentName) ? "(no environment)" : chain.EnvironmentName;
 
         var byId = IndexRequests(state.Collections);

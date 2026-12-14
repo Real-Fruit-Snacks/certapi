@@ -5,7 +5,7 @@ using Real-Fruit-Snacks/rfs-brand tools/make-app-icon.py ([dwg] rfs-06).
 usage: python3 docs/tools/make-assets.py [path/to/rfs-brand]
 
 Writes:
-  docs/{favicon.ico, icon-192.png, icon-512.png, icon-maskable-512.png, apple-touch-icon.png}
+  docs/{favicon.ico, favicon-{16,32,48}.png, icon-192.png, icon-512.png, icon-maskable-512.png, apple-touch-icon.png}
   src/ApiTester.App/icon.ico   (multi-size 16..256px Windows WPF executable & window icon)
 
 Requires: resvg-py, pillow.
@@ -26,7 +26,7 @@ def main():
     svg = os.path.join(DOCS, "icon.svg")
     app_ico = os.path.join(ROOT, "src", "ApiTester.App", "icon.ico")
     subprocess.run(
-        [sys.executable, cli, "--svg", svg, "--out", DOCS, "--desktop-ico", app_ico],
+        [sys.executable, cli, "--svg", svg, "--out", DOCS, "--favicon-pngs", "--desktop-ico", app_ico],
         check=True,
     )
 

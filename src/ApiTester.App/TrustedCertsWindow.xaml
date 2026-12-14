@@ -4,7 +4,7 @@
         Title="Trusted certificates" Height="440" Width="640"
         WindowStyle="None" ResizeMode="CanResizeWithGrip" WindowStartupLocation="CenterOwner"
         Background="{DynamicResource Bg.Window}" Foreground="{DynamicResource Text.Soft}"
-        FontFamily="{StaticResource Mono}" FontSize="12.5"
+        FontFamily="{StaticResource Interface}" FontSize="13"
         TextOptions.TextFormattingMode="Ideal" UseLayoutRounding="True">
     <WindowChrome.WindowChrome>
         <WindowChrome CaptionHeight="0" ResizeBorderThickness="6" CornerRadius="0"
@@ -16,12 +16,11 @@
                     BorderBrush="{DynamicResource Border}" BorderThickness="0,0,0,1" MouseLeftButtonDown="Header_Drag">
                 <Grid>
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="14,0,0,0">
-                        <TextBlock Text="&#x276F;" FontWeight="Bold" FontSize="13" Foreground="{DynamicResource Accent}"
-                                   VerticalAlignment="Center"/>
-                        <TextBlock Text="TRUSTED CERTIFICATES" FontWeight="Bold" FontSize="12" Margin="9,0,0,0"
+                        <Image Style="{StaticResource WindowMark}"/>
+                        <TextBlock Text="Trusted certificates" FontWeight="Bold" FontSize="14" Margin="9,0,0,0"
                                    Foreground="{DynamicResource Text.Normal}" VerticalAlignment="Center"/>
                     </StackPanel>
-                    <Button Content="&#xE8BB;" HorizontalAlignment="Right" Style="{StaticResource CaptionClose}"
+                    <Button AutomationProperties.Name="Close" Content="&#xE8BB;" HorizontalAlignment="Right" Style="{StaticResource CaptionClose}"
                             Height="40" Click="Close_Click"/>
                 </Grid>
             </Border>

@@ -4,7 +4,7 @@
         Title="Quick Jump" Height="420" Width="560"
         WindowStyle="None" ResizeMode="NoResize" WindowStartupLocation="CenterOwner"
         Background="{DynamicResource Bg.Window}" Foreground="{DynamicResource Text.Soft}"
-        FontFamily="{StaticResource Mono}" FontSize="12.5"
+        FontFamily="{StaticResource Interface}" FontSize="13"
         TextOptions.TextFormattingMode="Ideal" UseLayoutRounding="True"
         PreviewKeyDown="Window_PreviewKeyDown">
     <WindowChrome.WindowChrome>

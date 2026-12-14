@@ -1,6 +1,6 @@
 # certapi Quick Reference, Configuration & Known Issues
 
-Install alternatives, sample CLI output, command overview, configuration summary, tested environments, known issues, and build commands for `certapi`. For the complete 28-chapter handbook and every CLI option see [`wiki/README.md`](../wiki/README.md) and [`wiki/21-CLI-Reference.md`](../wiki/21-CLI-Reference.md).
+Install alternatives, sample CLI output, command overview, configuration summary, tested environments, known issues, and build commands for `certapi`. For the complete 36-chapter handbook and every CLI option see [`wiki/README.md`](../wiki/README.md) and [`wiki/21-CLI-Reference.md`](../wiki/21-CLI-Reference.md).
 
 ## Install Options
 
@@ -33,7 +33,7 @@ When a server turns you away, `certapi doctor` connects one stage at a time and,
 
 ## Commands Overview
 
-Three front ends over one engine (`ApiTester.Core`). The WPF desktop app (`ApiTester.App.exe`) and embedded **Certapi Studio** web workbench (`certapi ui` / `certapi-studio.cmd`) cover interactive workflows; `certapi` ships **46 commands** in the standard self-contained R2R build (including `browse`) and **45 commands** in both the Native AOT build (`-p:CertapiAot=true`, `22.2 MiB`, omitting WebView2 `browse`) and the cross-platform portable Linux/macOS `net10.0` build (`-p:CertapiPortable=true`). Global `--safe-mode` enforces corporate read-only mode across every command and front end.
+Three front ends over one engine (`ApiTester.Core`). The WPF desktop app (`ApiTester.App.exe`) and embedded **CertAPI Studio** web workbench (`certapi ui` / `certapi-studio.cmd`) cover interactive workflows; `certapi` ships **46 commands** in the standard self-contained R2R build (including `browse`) and **45 commands** in both the Native AOT build (`-p:CertapiAot=true`, `22.2 MiB`, omitting WebView2 `browse`) and the cross-platform portable Linux/macOS `net10.0` build (`-p:CertapiPortable=true`). Global `--safe-mode` enforces corporate read-only mode across every command and front end.
 
 | Command | Does |
 |---|---|
@@ -58,7 +58,7 @@ Three front ends over one engine (`ApiTester.Core`). The WPF desktop app (`ApiTe
 | `certapi guard` | Continuous certificate expiry & endpoint health monitor with Prometheus `/metrics` endpoint and webhook alerts |
 | `certapi twin` | Synthesizes a stateful offline digital twin from `--openapi` and/or `--har` with CRUD inference, latency replay, `--diff <upstream-url>` comparison, and `--chaos-rate` faults |
 | `certapi trace` | Zero-proxy Windows ETW kernel SChannel and .NET `System.Net.Security` TLS handshake tracer with `--replay-events` offline replay |
-| `certapi ui` | **Certapi Studio** — embedded Cyclorama Dawn v2.3.2 loopback web workbench (`--webview` / `certapi-studio.cmd`) with 10 panels (Request + WAL search, Doctor + live seal, Audit, Bench HDR chart, Chains, Inspect, Cert Health, GraphQL, Diff Env, PKI Lab) and client-side HTML report export |
+| `certapi ui` | **CertAPI Studio** — local browser workbench (`--webview` / `certapi-studio.cmd`) with 10 panels (Request + WAL search, Doctor + live seal, Audit, Bench HDR chart, Chains, Inspect, Cert Health, GraphQL, Diff Env, PKI Lab) and client-side HTML report export |
 | `certapi tui` | Interactive split-pane terminal workbench for SSH, Windows Terminal, and Server Core |
 | `certapi daemon` | Background warm connection pool (`start \| status \| stop`) used by `certapi send ... --warm` |
 | `certapi mock` | Standing test server over HTTP, HTTPS or mTLS, or HAR replay with optional `--cors` and `--fast` (zero-allocation `/ok` and `/ping` benchmark responder) |
@@ -129,7 +129,7 @@ Nothing is required. Optional:
 
 ## Known Issues
 
-- The Rendered view and `certapi browse` need the Edge WebView2 runtime. Windows 10 and 11 ship it; without it that one tab (or command) says so and everything else works. Native AOT CLI builds (`-p:CertapiAot=true`) and portable Linux/macOS builds (`-p:CertapiPortable=true`) omit `certapi browse` (45 commands vs 46 in the standard Windows R2R build) to remain WebView2-free while keeping `certapi batch` and embedded Certapi Studio (`certapi ui`).
+- The Rendered view and `certapi browse` need the Edge WebView2 runtime. Windows 10 and 11 ship it; without it that one tab (or command) says so and everything else works. Native AOT CLI builds (`-p:CertapiAot=true`) and portable Linux/macOS builds (`-p:CertapiPortable=true`) omit `certapi browse` (45 commands vs 46 in the standard Windows R2R build) to remain WebView2-free while keeping `certapi batch` and embedded CertAPI Studio (`certapi ui`).
 - `grpc --grpc-web` carries unary and server-streaming calls only (gRPC-Web cannot stream requests or use bidirectional server reflection); supply `--proto`, `--protoset`, or `--wire` for schemaless protobuf wire decoding.
 - `certapi mqtt` does QoS 0 and 1, not 2; `certapi signalr` speaks the JSON hub protocol over WebSockets only.
 - gRPC proxying in `certapi serve` requires `--h2-listener` (built-in RFC 9113 HTTP/2 listener over `TcpListener`/`SslStream` supporting plaintext `h2c` or TLS ALPN `h2`); `--h2-listener` cannot be combined with `--vhost`, `--listen`, `--tls-trust`, `--record`/`--replay`, or browser/header rewriting flags. The default HTTP/1.1 listener forwards REST, SSE, and WebSockets.
@@ -154,7 +154,7 @@ dotnet test -c Release --no-build --filter "Category!=StoreRoundTrip"
 # Standard self-contained R2R CLI (46 commands, includes WebView2 browse)
 dotnet publish src/ApiTester.Cli -c Release -r win-x64 --self-contained true -o publish
 
-# Native AOT CLI (45 commands including certapi batch and embedded Certapi Studio, ~22.2 MiB single binary, omits WebView2 browse)
+# Native AOT CLI (45 commands including certapi batch and embedded CertAPI Studio, ~22.2 MiB single binary, omits WebView2 browse)
 dotnet publish src/ApiTester.Cli -c Release -r win-x64 -p:CertapiAot=true -o publish-aot
 
 # Cross-platform portable net10.0 CLI for Linux/macOS (45 commands, omits WebView2 browse)
@@ -165,4 +165,4 @@ dotnet publish src/ApiTester.Cli -c Release -r linux-x64 -p:CertapiPortable=true
 .\scripts\package-release.ps1 -OutputDir dist
 ```
 
-Windows desktop app (`ApiTester.App.exe`) is WPF on Windows; the CLI and Certapi Studio build cleanly for both Windows (`net10.0-windows`) and portable Linux/macOS (`net10.0` via `-p:CertapiPortable=true`).
+Windows desktop app (`ApiTester.App.exe`) is WPF on Windows; the CLI and CertAPI Studio build cleanly for both Windows (`net10.0-windows`) and portable Linux/macOS (`net10.0` via `-p:CertapiPortable=true`).

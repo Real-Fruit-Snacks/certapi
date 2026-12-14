@@ -32,7 +32,7 @@ public partial class ChainEditorWindow : Window
         InitializeComponent();
         _chain = chain;
 
-        HeaderText.Text = string.IsNullOrWhiteSpace(chain.Name) ? "EDIT CHAIN" : chain.Name.ToUpperInvariant();
+        HeaderText.Text = string.IsNullOrWhiteSpace(chain.Name) ? "Edit chain" : chain.Name;
 
         Flatten(state.Collections);
         AvailableList.ItemsSource = _available;

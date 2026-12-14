@@ -22,7 +22,7 @@ public partial class InputDialog : Window
             Input.Height = 170;
             Input.VerticalContentAlignment = VerticalAlignment.Top;
             Input.VerticalScrollBarVisibility = System.Windows.Controls.ScrollBarVisibility.Auto;
-            Input.FontFamily = new System.Windows.Media.FontFamily("Consolas");
+            Input.FontFamily = (System.Windows.Media.FontFamily)FindResource("Mono");
         }
         Loaded += (_, _) => { Input.Focus(); Input.SelectAll(); };
     }

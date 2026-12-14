@@ -109,11 +109,11 @@ Publisher: Real-Fruit-Snacks
 PublisherUrl: https://github.com/Real-Fruit-Snacks
 PublisherSupportUrl: https://github.com/Real-Fruit-Snacks/certapi/issues
 Author: Real-Fruit-Snacks
-PackageName: certapi
+PackageName: CertAPI
 PackageUrl: https://real-fruit-snacks.github.io/certapi/
 License: MIT
 LicenseUrl: https://github.com/Real-Fruit-Snacks/certapi/blob/main/LICENSE
-ShortDescription: Windows certificate-store mTLS API client, diagnostic CLI, and local workbench
+ShortDescription: mTLS API client for the Windows certificate store
 Description: Send mTLS HTTP, gRPC, GraphQL, WebSocket, SSE, MQTT, and SignalR requests directly with client certificates in the Windows certificate store without exporting private keys.
 Moniker: certapi
 Tags:

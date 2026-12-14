@@ -7,20 +7,21 @@ A guided tour of the desktop app. (CLI (command-line interface) users can skip t
 
 Along the top, from left to right:
 
-- **☰ history toggle** (`Ctrl+H`) — show/hide the request-history sidebar.
-- **certapi** — the app title.
-- **ENV** — the active [environment](09-Environments-and-Variables.md) picker, plus **Edit** to
+- **Toggle sidebar** (`Ctrl+H`) — show/hide the request-history sidebar.
+- **CertAPI** — the app title.
+- **Environment** — the active [environment](09-Environments-and-Variables.md) picker, plus **Edit** to
   manage environments and variables.
-- **☀ / ☾ theme toggle** — switch between [light and dark](16-Response-Views.md#themes). Your choice
+- **Switch theme** — switch between [light and dark](16-Response-Views.md#themes). Your choice
   is remembered.
 - **? Help** (`F1`) — the built-in Help & Reference window.
 - The window minimize / maximize / close controls.
 
 ## The request line
 
-The heart of the app:
+Use the first three rows to set up a request.
 
-- **CERTIFICATE** — pick the client certificate to present (or *— no certificate —*).
+- **Base URL** — enter an optional base address. Use the trash button to forget a saved address.
+- **Client cert** — choose a certificate to present or keep *No certificate*.
 - **Method** — GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS.
 - **URL** (Uniform Resource Locator) — the address. If you've saved a website as a base URL, the box
   becomes just the path after

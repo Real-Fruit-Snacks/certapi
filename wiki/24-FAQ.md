@@ -22,7 +22,7 @@ temporary per-user key container) so the handshake works, then discards it; noth
 to the file or imported into the store.
 
 **Can I use it without any certificates?**
-Yes. Leave the certificate on *— no certificate —* and it's an ordinary API (application programming
+Yes. Leave the certificate on *No certificate* and it's an ordinary API (application programming
 interface) client. mTLS (mutual Transport Layer Security) is there when
 you need it.
 

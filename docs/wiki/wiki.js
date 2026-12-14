@@ -18,7 +18,10 @@
     var tc = document.querySelector('meta[name="theme-color"]');
     if (tc) tc.content = isDark ? '#050507' : '#F5F7F9';
     var btn = $('theme-toggle');
-    if (btn) btn.setAttribute('aria-label', isDark ? 'Switch to Alabaster Day light mode' : 'Switch to Beacon Horizon dark mode');
+    if (btn) {
+      btn.title = isDark ? 'Use light theme' : 'Use dark theme';
+      btn.setAttribute('aria-label', btn.title);
+    }
   }
   var themeBtn = $('theme-toggle');
   if (themeBtn) {
@@ -66,6 +69,18 @@
     menuBtn.addEventListener('click', function () {
       var open = sidebar.classList.toggle('is-open');
       menuBtn.setAttribute('aria-expanded', String(open));
+      if (open) {
+        var scroller = $('wiki-scroll');
+        scroller.scrollTo({ top: 0, behavior: 'instant' });
+        var current = sidebar.querySelector('[aria-current="page"], .is-active, a, button');
+        if (current) current.focus({ preventScroll: true });
+      }
+    });
+    document.addEventListener('keydown', function (event) {
+      if (event.key !== 'Escape' || !sidebar.classList.contains('is-open') || document.querySelector('dialog[open]')) return;
+      sidebar.classList.remove('is-open');
+      menuBtn.setAttribute('aria-expanded', 'false');
+      menuBtn.focus();
     });
   }
 
@@ -202,6 +217,7 @@
       scroller.scrollTop = 0;
     }
     if (sidebar) sidebar.classList.remove('is-open');
+    if (menuBtn) menuBtn.setAttribute('aria-expanded', 'false');
     try { history.replaceState(null, '', '#' + encodeURIComponent(slug) + (anchor ? '/' + encodeURIComponent(anchor) : '')); } catch (e) {}
   }
 
@@ -903,7 +919,7 @@
       }
       card.appendChild(trailBar);
 
-      var heading = document.createElement('h3');
+      var heading = document.createElement('h2');
       heading.className = 'triage-heading';
       appendBacktickText(heading, node.verdict || node.question);
       card.appendChild(heading);

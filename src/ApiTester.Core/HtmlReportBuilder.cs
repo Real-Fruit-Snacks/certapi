@@ -15,19 +15,38 @@ public sealed record HtmlReportRow(
     IReadOnlyList<string> Cells,
     string? Detail = null);
 
-/// <summary>Self-contained, zero-CDN Cyclorama Dawn v2.3.2 HTML5 diagnostic report builder.
+/// <summary>Self-contained, zero-CDN Cyclorama Dawn HTML5 diagnostic report builder.
 /// Enforces strict static SHA-256 CSP isolation (zero inline styles, zero inline event handlers,
 /// zero script JSON islands, <c>http(s)</c>-only hrefs), central secret redaction across every
 /// rendered field, dark mode (<c>LX 263</c>) default with opt-in light (<c>LX 512</c>) toggle,
 /// print-ready styles, and client-side row search/filtering.</summary>
 public static partial class HtmlReportBuilder
 {
-    private static readonly string StaticCss = RawStaticCss.Replace("\r\n", "\n").Replace('\r', '\n');
+    // Reuse the Studio resources so reports also work without an installed font or a web server.
+    private static string InlineAsset(string name, string mediaType)
+    {
+        using var stream = typeof(HtmlReportBuilder).Assembly.GetManifestResourceStream("ApiTester.Core.Ui." + name)
+            ?? throw new InvalidOperationException($"Missing report asset {name}");
+        using var memory = new MemoryStream();
+        stream.CopyTo(memory);
+        return $"data:{mediaType};base64,{Convert.ToBase64String(memory.ToArray())}";
+    }
+
+    private static string ReportFont(string family, string name, string weight) =>
+        $"@font-face{{font-family:'{family}';font-weight:{weight};font-display:swap;" +
+        $"src:url('{InlineAsset("fonts." + name + "-latin.woff2", "font/woff2")}') format('woff2')}}\n";
+
+    private static readonly string IconUri = InlineAsset("icon.svg", "image/svg+xml");
+    private static readonly string StaticCss =
+        ReportFont("Albert Sans", "albert-sans", "100 900") +
+        ReportFont("Big Shoulders Stencil", "big-shoulders-stencil", "700 900") +
+        ReportFont("Azeret Mono", "azeret-mono", "400 600") +
+        RawStaticCss.Replace("\r\n", "\n").Replace('\r', '\n');
     private static readonly string StaticJs = RawStaticJs.Replace("\r\n", "\n").Replace('\r', '\n');
     private static readonly string CssSha256 = ComputeBase64Sha256(StaticCss);
     private static readonly string JsSha256 = ComputeBase64Sha256(StaticJs);
 
-    // Exact Cyclorama Dawn v2.3.2 neutral matte tokens from docs/rfs.css
+    // The report carries only the color and layout rules it uses.
     private const string RawStaticCss = """
         :root {
           color-scheme: dark;
@@ -39,7 +58,7 @@ public static partial class HtmlReportBuilder
           --muted: #B3B5C0;
           --steel: #1F547A;
           --steel-hi: #74B8E8;
-          --beacon: #F06E2B;
+          --beacon: #FF9254;
           --ok: #3DDC97;
           --warn: #FFC247;
           --fail: #FF5C6C;
@@ -72,10 +91,10 @@ public static partial class HtmlReportBuilder
         .rfs-header { flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 24px; background: var(--surface); border-bottom: 1px solid var(--border); }
         .rfs-scroll { flex: 1 1 auto; overflow-y: auto; overflow-x: hidden; }
         .rfs-brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
-        .rfs-title { margin: 0; font-family: var(--font-display); font-size: 32px; letter-spacing: 1px; text-transform: uppercase; line-height: 1.05; }
+        .rfs-title { margin: 0; font-family: var(--font-display); font-size: clamp(1.52rem, 2.7vw, 2.25rem); font-weight: 820; letter-spacing: .02em; text-transform: uppercase; line-height: 1.1; overflow-wrap: anywhere; }
         .rfs-sub { margin: 2px 0 0; font-family: var(--font-mono); font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
         .rfs-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-        .rfs-btn { font-family: var(--font-mono); font-size: 12px; padding: 7px 12px; border-radius: 4px; border: 1px solid var(--border); background: var(--surface-2); color: var(--ink); cursor: pointer; }
+        .rfs-btn { font: 680 .9rem/1.25 var(--font-sans); min-height: 44px; padding: 8px 14px; border-radius: 4px; border: 1px solid var(--border); background: var(--surface-2); color: var(--ink); cursor: pointer; }
         .rfs-btn:hover { border-color: var(--beacon); }
         .rfs-btn.is-active { border-color: var(--beacon); color: var(--beacon); }
         .rfs-main { max-width: 1180px; margin: 0 auto; padding: 24px; }
@@ -83,7 +102,7 @@ public static partial class HtmlReportBuilder
         .rfs-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
         .rfs-card { background: var(--surface); border: 1px solid var(--border); border-radius: 4px; padding: 14px 16px; }
         .rfs-card-label { font-family: var(--font-mono); font-size: 11px; text-transform: uppercase; letter-spacing: 0.6px; color: var(--muted); }
-        .rfs-card-val { font-family: var(--font-display); font-size: 30px; letter-spacing: 0.6px; margin-top: 4px; }
+        .rfs-card-val { font-family: var(--font-sans); font-weight: 720; overflow-wrap: anywhere; font-size: 26px; letter-spacing: 0.6px; margin-top: 4px; }
         .rfs-card-val.is-ok { color: var(--ok); }
         .rfs-card-val.is-fail { color: var(--fail); }
         .rfs-card-val.is-warn { color: var(--warn); }
@@ -112,6 +131,17 @@ public static partial class HtmlReportBuilder
         a { color: var(--steel-hi); text-decoration: none; }
         a:hover { text-decoration: underline; }
         .rfs-footer { margin-top: 24px; padding-top: 12px; border-top: 1px solid var(--border); font-family: var(--font-mono); font-size: 11px; color: var(--muted); display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; }
+        .rfs-brand img { flex: none; }
+        .rfs-brand > div { min-width: 0; }
+        .rfs-brand { flex: 1 1 320px; }
+        .rfs-search { min-width: 0; min-height: 44px; max-width: min(100%, 420px); }
+        .rfs-search::placeholder { color: var(--muted); opacity: 1; }
+        .rfs-btn, .rfs-search { border-color: var(--muted); }
+        .rfs-filters { min-width: 0; }
+        .rfs-toolbar [data-filter-bucket] { padding-inline: 10px; }
+        .rfs-card { min-width: 0; border-radius: 8px; }
+        .rfs-scroll { min-height: 0; }
+        :focus-visible { outline: 2px solid var(--beacon); outline-offset: 3px; }
         @media (max-width: 760px) { .rfs-hero { grid-template-columns: 1fr; } .rfs-main { padding: 14px; } .rfs-header { padding: 12px 14px; } }
         @media print { html, body { overflow: visible; height: auto; background: #fff; color: #000; } .rfs-shell { position: static; overflow: visible; display: block; } .rfs-scroll { overflow: visible; } .rfs-actions, .rfs-toolbar { display: none !important; } .rfs-card, .rfs-table-wrap { border-color: #bbb; } }
         """;
@@ -124,7 +154,7 @@ public static partial class HtmlReportBuilder
           function updateThemeUi() {
             var isLight = root.getAttribute('data-theme') === 'light';
             if (colorMeta) colorMeta.setAttribute('content', isLight ? 'light' : 'dark');
-            if (themeBtn) themeBtn.textContent = isLight ? 'LX 512 LIGHT' : 'LX 263 DARK';
+            if (themeBtn) themeBtn.textContent = isLight ? 'Dark theme' : 'Light theme';
           }
           if (themeBtn) {
             themeBtn.addEventListener('click', function () {
@@ -156,7 +186,10 @@ public static partial class HtmlReportBuilder
           filterBtns.forEach(function (btn) {
             btn.addEventListener('click', function () {
               activeBucket = btn.getAttribute('data-filter-bucket') || 'all';
-              filterBtns.forEach(function (b) { b.classList.toggle('is-active', b === btn); });
+              filterBtns.forEach(function (b) {
+                b.classList.toggle('is-active', b === btn);
+                b.setAttribute('aria-pressed', String(b === btn));
+              });
               applyFilters();
             });
           });
@@ -165,7 +198,7 @@ public static partial class HtmlReportBuilder
 
     /// <summary>The exact static hash-locked Content-Security-Policy embedded in every generated report.</summary>
     public static string ContentSecurityPolicy =>
-        $"default-src 'none'; img-src 'self' data:; style-src 'sha256-{CssSha256}'; script-src 'sha256-{JsSha256}'; base-uri 'none'; form-action 'none'";
+        $"default-src 'none'; img-src 'self' data:; font-src data:; style-src 'sha256-{CssSha256}'; script-src 'sha256-{JsSha256}'; base-uri 'none'; form-action 'none'";
 
     [GeneratedRegex(@"(?i)\b(Bearer|Basic|Token|Digest|ApiKey|AWS4-HMAC-SHA256)\s+[A-Za-z0-9\-._~+/=,:=]+", RegexOptions.CultureInvariant)]
     private static partial Regex AuthSchemeTokenRegex();
@@ -550,7 +583,8 @@ public static partial class HtmlReportBuilder
         sb.Append("  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
         sb.Append("  <meta name=\"color-scheme\" content=\"dark\">\n");
         sb.Append("  <meta http-equiv=\"Content-Security-Policy\" content=\"").Append(Esc(ContentSecurityPolicy)).Append("\">\n");
-        sb.Append("  <title>certapi — ").Append(Esc(RedactFreeText(title))).Append("</title>\n");
+        sb.Append("  <link rel=\"icon\" type=\"image/svg+xml\" href=\"").Append(IconUri).Append("\">\n");
+        sb.Append("  <title>CertAPI — ").Append(Esc(RedactFreeText(title))).Append("</title>\n");
         sb.Append("  <style>").Append(StaticCss).Append("</style>\n");
         sb.Append("</head>\n");
         sb.Append("<body>\n");
@@ -558,6 +592,7 @@ public static partial class HtmlReportBuilder
         sb.Append("  <div class=\"rfs-bar\"></div>\n");
         sb.Append("  <header class=\"rfs-header\">\n");
         sb.Append("    <div class=\"rfs-brand\">\n");
+        sb.Append("      <img alt=\"CertAPI\" width=\"40\" height=\"40\" src=\"").Append(IconUri).Append("\">\n");
         sb.Append("      <div>\n");
         sb.Append("        <h1 class=\"rfs-title\">").Append(Esc(RedactFreeText(title))).Append("</h1>\n");
         if (IsSafeHttpHref(safeHref))
@@ -567,7 +602,7 @@ public static partial class HtmlReportBuilder
         sb.Append("      </div>\n");
         sb.Append("    </div>\n");
         sb.Append("    <div class=\"rfs-actions\">\n");
-        sb.Append("      <button type=\"button\" class=\"rfs-btn\" data-action=\"toggle-theme\">LX 263 DARK</button>\n");
+        sb.Append("      <button type=\"button\" class=\"rfs-btn\" data-action=\"toggle-theme\">Light theme</button>\n");
         sb.Append("      <button type=\"button\" class=\"rfs-btn\" data-action=\"print\">Print / PDF</button>\n");
         sb.Append("    </div>\n");
         sb.Append("  </header>\n");
@@ -597,11 +632,11 @@ public static partial class HtmlReportBuilder
         }
 
         sb.Append("    <div class=\"rfs-toolbar\">\n");
-        sb.Append("      <input id=\"report-filter\" class=\"rfs-search\" type=\"search\" placeholder=\"Filter rows (stage, rule, status, text)...\" aria-label=\"Filter report rows\">\n");
+        sb.Append("      <input id=\"report-filter\" class=\"rfs-search\" type=\"search\" placeholder=\"Filter report rows\" aria-label=\"Filter report rows\">\n");
         sb.Append("      <div class=\"rfs-filters\">\n");
-        sb.Append("        <button type=\"button\" class=\"rfs-btn is-active\" data-filter-bucket=\"all\">All</button>\n");
-        sb.Append("        <button type=\"button\" class=\"rfs-btn\" data-filter-bucket=\"fail\">Issues / Fail</button>\n");
-        sb.Append("        <button type=\"button\" class=\"rfs-btn\" data-filter-bucket=\"pass\">Pass / Info</button>\n");
+        sb.Append("        <button type=\"button\" class=\"rfs-btn is-active\" data-filter-bucket=\"all\" aria-pressed=\"true\">All</button>\n");
+        sb.Append("        <button type=\"button\" class=\"rfs-btn\" data-filter-bucket=\"fail\" aria-pressed=\"false\">Issues / Fail</button>\n");
+        sb.Append("        <button type=\"button\" class=\"rfs-btn\" data-filter-bucket=\"pass\" aria-pressed=\"false\">Pass / Info</button>\n");
         sb.Append("      </div>\n");
         sb.Append("    </div>\n");
 
@@ -639,7 +674,7 @@ public static partial class HtmlReportBuilder
         sb.Append("    </div>\n");
 
         sb.Append("    <footer class=\"rfs-footer\">\n");
-        sb.Append("      <span>Generated by certapi").Append(string.IsNullOrWhiteSpace(version) ? "" : " " + Esc(version)).Append(" · ").Append(when.ToString("yyyy-MM-dd HH:mm:ss 'UTC'", CultureInfo.InvariantCulture)).Append("</span>\n");
+        sb.Append("      <span>Generated by CertAPI").Append(string.IsNullOrWhiteSpace(version) ? "" : " " + Esc(version)).Append(" · ").Append(when.ToString("yyyy-MM-dd HH:mm:ss 'UTC'", CultureInfo.InvariantCulture)).Append("</span>\n");
         sb.Append("      <span>Offline self-contained report · secrets redacted by default</span>\n");
         sb.Append("    </footer>\n");
         sb.Append("  </main>\n");

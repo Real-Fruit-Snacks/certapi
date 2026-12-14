@@ -4,7 +4,7 @@
         Width="960" Height="640" MinWidth="420" MinHeight="300"
         WindowStyle="None" ResizeMode="CanResize" WindowStartupLocation="CenterOwner"
         Background="{DynamicResource Bg.Window}" Foreground="{DynamicResource Text.Soft}"
-        FontFamily="{StaticResource Mono}" FontSize="12.5" ShowInTaskbar="True"
+        FontFamily="{StaticResource Interface}" FontSize="13" ShowInTaskbar="True"
         TextOptions.TextFormattingMode="Ideal" UseLayoutRounding="True">
     <WindowChrome.WindowChrome>
         <WindowChrome CaptionHeight="0" ResizeBorderThickness="6" CornerRadius="0"
@@ -25,9 +25,8 @@
                                 Click="Close_Click" ToolTip="Close and return this view to the main window"/>
                     </StackPanel>
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="14,0,0,0">
-                        <TextBlock Text="&#x276F;" FontWeight="Bold" FontSize="13" Foreground="{DynamicResource Accent}"
-                                   VerticalAlignment="Center"/>
-                        <TextBlock x:Name="TitleText" FontWeight="Bold" FontSize="12" Margin="9,0,0,0"
+                        <Image Style="{StaticResource WindowMark}"/>
+                        <TextBlock x:Name="TitleText" FontWeight="Bold" FontSize="14" Margin="9,0,0,0"
                                    Foreground="{DynamicResource Text.Normal}" VerticalAlignment="Center"/>
                     </StackPanel>
                 </DockPanel>

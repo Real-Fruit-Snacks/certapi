@@ -55,7 +55,7 @@ know what you want to do but not what it is called.
 
 | # | Page | What's on it |
 |---|---|---|
-| 29 | [Certapi Studio](29-Certapi-Studio.md) | Embedded 10-panel Cyclorama Dawn web workbench (`certapi ui` / `certapi-studio.cmd`), WAL search, and security model |
+| 29 | [CertAPI Studio](29-Certapi-Studio.md) | Embedded 10-panel Cyclorama Dawn web workbench (`certapi ui` / `certapi-studio.cmd`), WAL search, and security model |
 | 30 | [Security Audit & HTML Reports](30-Security-Audit-and-HTML-Reports.md) | `audit` (SARIF 2.1.0), `doctor --ja4` / PQ `X25519MLKEM768`, `--html-report`, and corporate `--safe-mode` |
 | 31 | [Offline Auth Inspector & Cert Health](31-Offline-Auth-Inspector-and-Cert-Health.md) | Offline JWT/SAML/X.509/CRL/OCSP/ASN.1/SPNEGO/NTLM/OIDC decoder (`inspect`) and fleet expiry radar (`certs --health`) |
 | 32 | [Git Workspaces & Cassettes](32-Git-Workspaces-and-Cassettes.md) | Plain-text Git folder workspaces (`workspace`) and time-travel `.certsnap` cassettes (`cassette`, `twin --cassette`) |
@@ -148,7 +148,7 @@ and failures on demand — or [Local PKI & Hardware Keys](34-Local-PKI-and-Hardw
 full local Root/Intermediate CA with live OCSP and CRL responders.
 
 **"I want a visual workbench without installing the desktop app."**
-[Certapi Studio](29-Certapi-Studio.md) (`certapi ui` / `certapi-studio.cmd`) runs a 10-panel
+[CertAPI Studio](29-Certapi-Studio.md) (`certapi ui` / `certapi-studio.cmd`) runs a 10-panel
 local web workbench right out of `certapi.exe` with zero external dependencies.
 
 **"I need to inspect a JWT, SAML assertion, or certificate without pasting it online."**

@@ -4,7 +4,7 @@
         Title="Environments" Height="440" Width="640"
         WindowStyle="None" ResizeMode="CanResizeWithGrip" WindowStartupLocation="CenterOwner"
         Background="{DynamicResource Bg.Window}" Foreground="{DynamicResource Text.Soft}"
-        FontFamily="{StaticResource Mono}" FontSize="12.5"
+        FontFamily="{StaticResource Interface}" FontSize="13"
         TextOptions.TextFormattingMode="Ideal" UseLayoutRounding="True">
     <WindowChrome.WindowChrome>
         <WindowChrome CaptionHeight="0" ResizeBorderThickness="6" CornerRadius="0"
@@ -16,12 +16,11 @@
                     BorderBrush="{DynamicResource Border}" BorderThickness="0,0,0,1" MouseLeftButtonDown="Header_Drag">
                 <Grid>
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="14,0,0,0">
-                        <TextBlock Text="&#x276F;" FontWeight="Bold" FontSize="13" Foreground="{DynamicResource Accent}"
-                                   VerticalAlignment="Center"/>
-                        <TextBlock Text="ENVIRONMENTS &amp; VARIABLES" FontWeight="Bold" FontSize="12" Margin="9,0,0,0"
+                        <Image Style="{StaticResource WindowMark}"/>
+                        <TextBlock Text="Environments &amp; variables" FontWeight="Bold" FontSize="14" Margin="9,0,0,0"
                                    Foreground="{DynamicResource Text.Normal}" VerticalAlignment="Center"/>
                     </StackPanel>
-                    <Button Content="&#xE8BB;" HorizontalAlignment="Right" Style="{StaticResource CaptionClose}"
+                    <Button AutomationProperties.Name="Close" Content="&#xE8BB;" HorizontalAlignment="Right" Style="{StaticResource CaptionClose}"
                             Height="40" Click="Close_Click"/>
                 </Grid>
             </Border>
@@ -34,11 +33,11 @@
 
                 <!-- environments list -->
                 <DockPanel Grid.Column="0" Margin="0,0,12,0">
-                    <TextBlock DockPanel.Dock="Top" Text="ENVIRONMENTS" Style="{StaticResource Caption}" Margin="0,0,0,6"/>
+                    <TextBlock DockPanel.Dock="Top" Text="Environments" Style="{StaticResource Caption}" Margin="0,0,0,6"/>
                     <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Margin="0,8,0,0">
-                        <Button Content="+ New" Height="26" FontSize="11" Padding="9,0" Click="NewEnv_Click"/>
-                        <Button Content="Rename" Height="26" FontSize="11" Padding="9,0" Margin="6,0,0,0" Click="RenameEnv_Click"/>
-                        <Button Content="Delete" Height="26" FontSize="11" Padding="9,0" Margin="6,0,0,0" Click="DeleteEnv_Click"/>
+                        <Button Content="+ New" Height="30" FontSize="12" Padding="7,0" Click="NewEnv_Click"/>
+                        <Button Content="Rename" Style="{StaticResource SelectedEnvironmentAction}" Height="30" FontSize="12" Padding="7,0" Margin="6,0,0,0" Click="RenameEnv_Click"/>
+                        <Button Content="Delete" Style="{StaticResource SelectedEnvironmentAction}" Height="30" FontSize="12" Padding="7,0" Margin="6,0,0,0" Click="DeleteEnv_Click"/>
                     </StackPanel>
                     <Border BorderBrush="{DynamicResource Border}" BorderThickness="1" CornerRadius="6">
                         <ListBox x:Name="EnvList" DisplayMemberPath="Name" Margin="2"
@@ -48,11 +47,11 @@
 
                 <!-- variables for the selected environment -->
                 <DockPanel Grid.Column="1">
-                    <TextBlock DockPanel.Dock="Top" Text="VARIABLES" Style="{StaticResource Caption}" Margin="0,0,0,6"/>
+                    <TextBlock DockPanel.Dock="Top" Text="Variables" Style="{StaticResource Caption}" Margin="0,0,0,6"/>
                     <Button DockPanel.Dock="Bottom" x:Name="AddVarButton" Content="+ Add variable" Width="130"
                             HorizontalAlignment="Left" Margin="0,8,0,0" Click="AddVar_Click"/>
                     <TextBlock x:Name="NoEnvHint" DockPanel.Dock="Top" Foreground="{DynamicResource Text.Faint}"
-                               FontSize="11" TextWrapping="Wrap" Margin="0,20,0,0"
+                               FontSize="13" TextWrapping="Wrap" LineHeight="19" Margin="0,8,0,12"
                                Text="Select or create an environment, then add key/value variables. Use them anywhere as {{key}} — they are substituted when you send."/>
                     <Border BorderBrush="{DynamicResource Border}" BorderThickness="1" CornerRadius="6">
                         <ScrollViewer VerticalScrollBarVisibility="Auto">

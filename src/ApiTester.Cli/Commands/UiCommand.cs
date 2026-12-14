@@ -5,7 +5,7 @@ using ApiTester.Core;
 
 namespace ApiTester.Cli.Commands;
 
-/// <summary><c>certapi ui</c>: launches the ultra-light embedded Cyclorama Dawn v2.3.2 local
+/// <summary><c>certapi ui</c>: launches the ultra-light embedded Cyclorama Dawn local
 /// workbench on loopback with per-session token auth, strict Host/Origin/CSP defenses, and zero
 /// external CDN or runtime dependencies.</summary>
 public static class UiCommand

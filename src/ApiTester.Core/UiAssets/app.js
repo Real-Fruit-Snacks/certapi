@@ -185,11 +185,12 @@
     const meta = document.querySelector('meta[name="color-scheme"]');
     if (meta) meta.setAttribute("content", isLight ? "light" : "dark");
     const btn = $("theme-toggle");
-    const tag = $("theme-tag");
     const lbl = $("theme-label");
-    if (btn) btn.setAttribute("aria-pressed", isLight ? "true" : "false");
-    if (tag) tag.textContent = isLight ? "[LX 512]" : "[LX 263]";
-    if (lbl) lbl.textContent = isLight ? "LIGHT" : "DARK";
+    if (lbl) lbl.textContent = isLight ? "Dark" : "Light";
+    if (btn) {
+      btn.title = isLight ? "Use dark theme" : "Use light theme";
+      btn.setAttribute("aria-label", btn.title);
+    }
     updateDoctorSealForTheme();
     try { localStorage.setItem("certapi-ui-theme", isLight ? "light" : "dark"); } catch { }
   }
@@ -204,7 +205,7 @@
       const none = document.createElement("option");
       none.value = "";
       none.textContent = id === "req-cert"
-        ? "None (anonymous TLS)"
+        ? "No certificate"
         : id === "chain-cert" ? "Use saved per-request cert" : "None";
       sel.appendChild(none);
       for (const c of cachedCerts) {
@@ -243,11 +244,14 @@
     }
   }
 
-  async function loadCerts() {
+  async function loadCerts(event) {
     try {
       const data = await apiFetch("/api/certs");
       populateCertSelects(data.certificates || []);
-      showToast("info", `[i] Loaded ${(data.certificates || []).length} client certificate(s).`);
+      if (event) {
+        const count = cachedCerts.length;
+        showToast("info", count === 1 ? "[i] 1 client certificate available." : `[i] ${count} client certificates available.`);
+      }
     } catch (err) {
       showToast("fail", `[x] Failed to load certificates: ${err.message}`);
     }
@@ -260,10 +264,11 @@
     if (!list) return;
     list.replaceChildren();
     historyTotal = total || 0;
+    $("btn-clear-history").hidden = !historyTotal && !historyQuery;
     if (!items || items.length === 0) {
       const empty = document.createElement("li");
       empty.className = "wb-mute";
-      empty.textContent = historyQuery ? "No matching history entries." : "No history entries recorded yet.";
+      empty.textContent = historyQuery ? "No matches. Try a different URL or method." : "Recent requests will appear here. Select one to reuse its method and URL.";
       list.appendChild(empty);
       if (pager) pager.hidden = true;
       return;
@@ -324,7 +329,9 @@
       const ws = await apiFetch("/api/workspace");
       const meta = $("ws-meta");
       if (meta) {
-        meta.textContent = `${ws.collectionCount || 0} collection(s) · ${ws.chainCount || 0} chain(s) · secrets redacted`;
+        const collections = ws.collectionCount || 0;
+        const chains = ws.chainCount || 0;
+        meta.textContent = `${collections} collection${collections === 1 ? "" : "s"} · ${chains} chain${chains === 1 ? "" : "s"}`;
       }
       const safeBadge = $("safe-mode-badge");
       if (safeBadge) safeBadge.hidden = !ws.safeMode;
@@ -1218,8 +1225,9 @@
         p.classList.toggle("is-active", p.id === `panel-${target}`);
       });
       if (shouldFocus) {
-        btn.focus();
-        btn.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "nearest" });
+        btn.focus({ preventScroll: true });
+        const behavior = matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth";
+        btn.scrollIntoView({ behavior, block: "nearest", inline: "nearest" });
       }
     };
     tabs.forEach((btn, idx) => {
@@ -1249,7 +1257,11 @@
 
     $("theme-toggle").addEventListener("click", () => {
       const next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
-      applyTheme(next);
+      if (!document.startViewTransition || matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        applyTheme(next);
+      } else {
+        document.startViewTransition(() => applyTheme(next));
+      }
     });
 
     wireTabs();
