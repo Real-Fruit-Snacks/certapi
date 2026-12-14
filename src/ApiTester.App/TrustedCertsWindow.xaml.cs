@@ -43,6 +43,9 @@ public partial class TrustedCertsWindow : Window
     private void Remove_Click(object sender, RoutedEventArgs e)
     {
         if (CertsList.SelectedItem is not TrustedServerCert sel) return;
+        if (!ChoiceDialog.Confirm(this, "Remove saved certificate?",
+                $"Stop trusting this saved certificate for “{sel.Host}” in CertAPI? The Windows certificate store will stay unchanged.",
+                "Remove", destructive: true)) return;
         TrustService.Untrust(_state, sel.Host, sel.Thumbprint);
         _certs.Remove(sel);
         _dirty = true;

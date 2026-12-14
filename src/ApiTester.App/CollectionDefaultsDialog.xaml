@@ -4,7 +4,7 @@
         Title="Set website &amp; certificate" SizeToContent="Height" Width="560"
         WindowStyle="None" ResizeMode="NoResize" WindowStartupLocation="CenterOwner"
         Background="{DynamicResource Bg.Window}" Foreground="{DynamicResource Text.Soft}"
-        FontFamily="{StaticResource Mono}" FontSize="12.5"
+        FontFamily="{StaticResource Interface}" FontSize="13"
         TextOptions.TextFormattingMode="Ideal" UseLayoutRounding="True">
     <WindowChrome.WindowChrome>
         <WindowChrome CaptionHeight="0" ResizeBorderThickness="0" CornerRadius="0"

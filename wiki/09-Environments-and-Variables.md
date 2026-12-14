@@ -21,7 +21,7 @@ lets a request to `https://{{host}}/v1/things` with header `X-Api-Key: {{apiKey}
 
 ## Managing environments (app)
 
-- The **ENV** picker in the title bar selects the active environment.
+- The **Environment** picker in the title bar selects the active environment.
 - **Edit** opens the environments manager: add/rename environments, and edit each one's variables as a
   key/value grid.
 

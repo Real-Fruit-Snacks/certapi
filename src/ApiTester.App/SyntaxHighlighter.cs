@@ -13,7 +13,7 @@ namespace ApiTester.App;
 /// light theme — and the active one is chosen per render from <see cref="App.CurrentTheme"/>.</summary>
 internal static class SyntaxHighlighter
 {
-    private static readonly FontFamily MonoFont = new("Consolas");
+    private static readonly FontFamily MonoFont = new("pack://application:,,,/ApiTester.App;component/Fonts/#Azeret Mono, Cascadia Mono, Consolas");
 
     private static SolidColorBrush B(string hex)
     {
@@ -28,11 +28,11 @@ internal static class SyntaxHighlighter
 
     private static readonly Palette Dark = new(
         Key: B("#74B8E8"), String: B("#3DDC97"), Number: B("#FFC247"), Literal: B("#FF9254"),
-        Punct: B("#676B78"), Default: B("#D6D8E0"), Tag: B("#74B8E8"), Attr: B("#FF9254"));
+        Punct: B("#979DAC"), Default: B("#D6D8E0"), Tag: B("#74B8E8"), Attr: B("#FF9254"));
 
     private static readonly Palette Light = new(
         Key: B("#164669"), String: B("#127247"), Number: B("#885800"), Literal: B("#AD3D0A"),
-        Punct: B("#6E7784"), Default: B("#252A34"), Tag: B("#164669"), Attr: B("#AD3D0A"));
+        Punct: B("#596371"), Default: B("#252A34"), Tag: B("#164669"), Attr: B("#AD3D0A"));
 
     private static Palette Current =>
         string.Equals((Application.Current as App)?.CurrentTheme, "Light", StringComparison.OrdinalIgnoreCase)
@@ -62,7 +62,8 @@ internal static class SyntaxHighlighter
         {
             PagePadding = new Thickness(0),
             FontFamily = MonoFont,
-            FontSize = 12.5
+            FontSize = 13,
+            LineHeight = 19
         };
         return doc;
     }

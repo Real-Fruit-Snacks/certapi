@@ -582,7 +582,7 @@ internal sealed class UiDiffEnvResponse
 internal sealed partial class UiJsonContext : JsonSerializerContext { }
 
 /// <summary>Hardened loopback-only embedded workbench server for <c>certapi ui</c>. Serves the
-/// self-hosted Cyclorama Dawn v2.3.2 SPA and local JSON API with strict Host/Origin/Sec-Fetch-Site
+/// self-hosted Cyclorama Dawn SPA and local JSON API with strict Host/Origin/Sec-Fetch-Site
 /// checks, zero CORS/PNA headers, strict CSP, and two-stage one-time bootstrap-token → HttpOnly
 /// cookie + CSRF token session binding.</summary>
 public sealed class LocalUiServer : IAsyncDisposable

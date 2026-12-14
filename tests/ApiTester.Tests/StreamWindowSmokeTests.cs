@@ -218,4 +218,59 @@ public class StreamWindowSmokeTests
 
         Assert.True(error is null, error?.ToString());
     }
+
+    [Fact]
+    public void Workbench_resources_include_dpi_artwork_type_and_readable_action_states()
+    {
+        Exception? error = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                _ = Application.Current ?? new Application();
+                var theme = new ResourceDictionary();
+                foreach (string file in new[] { "TerminalWorkbench", "Palette.Light" })
+                {
+                    theme.MergedDictionaries.Add(new ResourceDictionary
+                    {
+                        Source = new Uri($"pack://application:,,,/ApiTester.App;component/Themes/{file}.xaml")
+                    });
+                    var art = Assert.IsType<System.Windows.Media.Imaging.BitmapImage>(theme["HistoryArt"]);
+                    Assert.True(art.PixelWidth >= 440 && art.PixelHeight > 0);
+                    Assert.IsType<Style>(theme["DestructiveButton"]);
+                    foreach (string key in new[] { "Interface", "Mono" })
+                    {
+                        var face = Assert.IsType<System.Windows.Media.FontFamily>(theme[key]);
+                        var normal = new System.Windows.Media.Typeface(face, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
+                        Assert.True(normal.TryGetGlyphTypeface(out var type));
+                        Assert.Contains("ApiTester.App;component/Fonts/", type!.FontUri.ToString(), StringComparison.OrdinalIgnoreCase);
+                    }
+
+                    double Luminance(string key)
+                    {
+                        var c = Assert.IsType<System.Windows.Media.SolidColorBrush>(theme[key]).Color;
+                        return 0.2126 * c.ScR + 0.7152 * c.ScG + 0.0722 * c.ScB;
+                    }
+
+                    void Readable(string ink, string surface)
+                    {
+                        double a = Luminance(ink), b = Luminance(surface);
+                        Assert.True((Math.Max(a, b) + .05) / (Math.Min(a, b) + .05) >= 4.5, $"{file} {ink} on {surface}");
+                    }
+
+                    foreach (string state in new[] { "Accent", "Accent.Hover", "Accent.Pressed", "Warm" })
+                        Readable("Text.OnAccent", state);
+                    foreach (string ink in new[] { "Text.Normal", "Text.Soft", "Text.Muted", "Text.Faint", "Red" })
+                        Readable(ink, "Bg.Panel");
+                    Readable("Red", "Control.Hover");
+                    Readable("Focus", "Accent.Tint");
+                }
+            }
+            catch (Exception ex) { error = ex; }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+        Assert.True(error is null, error?.ToString());
+    }
 }

@@ -3,8 +3,8 @@ name: Dev kit
 # Builds certapi-<version>-dev-windows-x64.zip, the offline dev kit (tools/build-dev-kit.ps1), and
 # proves it: unzipped into a fresh folder, with the internet and the package registries cut off,
 # its setup.ps1, the build, the tests, the self-contained publish and the seal check all run from
-# the kit alone. CI runs this on every push; the release runs it on the tag and publishes the kit
-# only when it passes.
+# the kit alone. The release workflow stages the kit for the selected commit
+# only after the offline check passes.
 #
 # The cut-off: HTTP_PROXY, HTTPS_PROXY and ALL_PROXY point at a closed port (NO_PROXY keeps the
 # tests' loopback servers reachable), setup.ps1's nuget.config has no source but the kit,

@@ -19,7 +19,7 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 if ([string]::IsNullOrWhiteSpace($Version)) {
     $cliProj = [System.IO.File]::ReadAllText((Join-Path $repoRoot "src\ApiTester.Cli\ApiTester.Cli.csproj"))
     $verMatch = [regex]::Match($cliProj, "<Version>([^<]+)</Version>")
-    $Version = if ($verMatch.Success) { $verMatch.Groups[1].Value.Trim() } else { "3.1.0" }
+    $Version = if ($verMatch.Success) { $verMatch.Groups[1].Value.Trim() } else { throw "Missing CLI version in ApiTester.Cli.csproj" }
 }
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
@@ -171,7 +171,7 @@ try {
 
     $scoopObj = [ordered]@{
         version      = $Version
-        description  = "mTLS API client for the Windows certificate store (CLI, embedded web UI, and WPF desktop)"
+        description  = "mTLS API client for the Windows certificate store"
         homepage     = "https://github.com/Real-Fruit-Snacks/certapi"
         license      = "MIT"
         architecture = [ordered]@{
@@ -194,7 +194,7 @@ try {
         }
     }
     if (-not $SkipDesktop) {
-        $scoopObj["shortcuts"] = @(, @("ApiTester.App.exe", "certapi"))
+        $scoopObj["shortcuts"] = @(, @("ApiTester.App.exe", "CertAPI"))
     }
     $scoopPath = Join-Path $absOut "certapi.json"
     $scoopJson = (($scoopObj | ConvertTo-Json -Depth 8) -replace "`r`n", "`n") + "`n"

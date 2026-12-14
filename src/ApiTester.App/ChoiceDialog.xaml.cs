@@ -18,7 +18,7 @@ public partial class ChoiceDialog : Window
         MessageText.Text = message;
         PrimaryButton.Content = primaryLabel;
         SecondaryButton.Content = secondaryLabel;
-        Loaded += (_, _) => PrimaryButton.Focus();
+        Loaded += (_, _) => CancelButton.Focus();
     }
 
     protected override void OnSourceInitialized(System.EventArgs e)
@@ -29,9 +29,10 @@ public partial class ChoiceDialog : Window
 
     /// <summary>Show the dialog modally and return which option was chosen.</summary>
     public static DialogChoice Show(Window owner, string title, string message,
-                                    string primaryLabel, string secondaryLabel)
+                                    string primaryLabel, string secondaryLabel, bool destructiveSecondary = false)
     {
         var dlg = new ChoiceDialog(title, message, primaryLabel, secondaryLabel) { Owner = owner };
+        if (destructiveSecondary) dlg.SecondaryButton.Style = (Style)dlg.FindResource("DestructiveButton");
         dlg.ShowDialog();
         return dlg._choice;
     }
@@ -40,10 +41,11 @@ public partial class ChoiceDialog : Window
     /// action does not have to reach for an unthemed Win32 message box — this dialog already carries the
     /// app's palette and title-bar treatment, and a confirmation is the last place a user should be
     /// surprised by a different visual language.</summary>
-    public static bool Confirm(Window owner, string title, string message, string confirmLabel)
+    public static bool Confirm(Window owner, string title, string message, string confirmLabel, bool destructive = false)
     {
         var dlg = new ChoiceDialog(title, message, confirmLabel, "") { Owner = owner };
         dlg.SecondaryButton.Visibility = Visibility.Collapsed;
+        if (destructive) dlg.PrimaryButton.Style = (Style)dlg.FindResource("DestructiveButton");
         dlg.ShowDialog();
         return dlg._choice == DialogChoice.Primary;
     }

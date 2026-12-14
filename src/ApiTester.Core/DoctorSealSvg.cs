@@ -26,7 +26,7 @@ public static partial class DoctorSealSvg
         ArgumentNullException.ThrowIfNull(report);
         int clampedSize = Math.Clamp(size, 180, 1024);
 
-        // Exact Cyclorama Dawn v2.3.2 matte tokens from docs/rfs.css
+        // Exact Cyclorama Dawn matte tokens from docs/rfs.css
         string bg = lightTheme ? "#F5F7F9" : "#050507";
         string ringBg = lightTheme ? "#E3E8EE" : "#14141A";
         string border = lightTheme ? "#C7CFD9" : "#26262E";

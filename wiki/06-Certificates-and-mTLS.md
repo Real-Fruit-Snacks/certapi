@@ -5,7 +5,7 @@ server-cert errors, checking for revocation, and reading the connection diagnost
 
 ## Picking a certificate from the Windows store
 
-In the app, the **CERTIFICATE** dropdown on the request line lists the client-auth certificates in
+In the app, the **Client cert** dropdown on the request line lists the client-auth certificates in
 your store. Only certificates whose Extended Key Usage allows *Client Authentication* (and that have
 a usable private key) are offered. Pick one and it's presented on every send until you change it.
 

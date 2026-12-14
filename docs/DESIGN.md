@@ -1,19 +1,42 @@
-# Design: certapi (`docs/`, README seal, and WPF desktop palette)
+# CertAPI design
 
-## Concept
+The shield and check identify CertAPI on the desktop, in browser tabs and in exported reports.
+The orange check belongs to the product mark. A request result always includes text and a status code.
 
-`certapi` validates mutual-TLS handshakes stage-by-stage (`url`, `proxy`, `dns`, `tcp`, `tls`, `http`). The project page and README seal render those six stages as concentric guilloche rings around the final HTTP status (`200 OK` vs `400 BAD REQUEST`).
+The [RFS manual](https://real-fruit-snacks.github.io/rfs-brand/) defines the type, colors and controls.
+Dark is the initial theme. The light theme keeps the same layout, keyboard order and command labels.
+Use Albert Sans for instructions, Azeret Mono for requests and values, and Big Shoulders Stencil for display headings.
 
-## Brand System
+## Update artwork
 
-Built on **Cyclorama Dawn `v2.3.2`** (`Real-Fruit-Snacks/rfs-brand`):
-- **Default mode:** Beacon Horizon Dark (`LX 263`, matte `#050507`) with opt-in Alabaster Day Light (`LX 512`, `#F5F7F9`) toggle synced across tabs via `localStorage['rfs-theme']`.
-- **Two chromatic poles:** Glacial Steel (`#1F547A` / `#74B8E8` / `#164669`) and Maritime Beacon Orange (`#F06E2B` / `#FF9254` / `#AD3D0A`), strictly `in oklab`.
-- **Semantic signals:** Mint (`#3DDC97` / `#127247`) for `200 OK`, Amber (`#FFC247` / `#885800`) for TLS client certificate details, and **Signal Crimson** (`#FF5C6C` / `#B91C2E`) for `400 Bad Request` and error states.
-- **Typography:** Self-hosted variable WOFF2 — `Big Shoulders Stencil` (display headings & status stamps), `Albert Sans` (UI and prose), and `Azeret Mono` (microprint, doctor traces, and commands).
-- **WPF Desktop App:** `TerminalWorkbench.xaml`, `Palette.Light.xaml`, `NativeTheme.cs` (DWM `#050507` titlebar), `SyntaxHighlighter.cs`, and `icon.ico` share the identical Cyclorama Dawn `v2.3.2` tokens.
-- **Shell & scrollbars:** Uses `.rfs-shell` + `.rfs-shell-header` + `.rfs-scroll-region` so the vertical scrollbar starts strictly below the top header bar.
+Use a sibling checkout of [rfs-brand](https://github.com/Real-Fruit-Snacks/rfs-brand) at v3.1.2.
+Install the dependencies for its icon and cover tools. From the CertAPI repository root, run the following in PowerShell.
 
-## Generated Art & CI Verification
+```powershell
+python docs/tools/make-assets.py ../rfs-brand
+python tools/cover.py
+python ../rfs-brand/tools/make-cover.py docs/assets/cover.toml --out docs/assets
+```
 
-`docs/art/make-seal.py` generates `docs/assets/seal-{dark,light}.svg`, `docs/art/seal-still-dark.svg`, and the inline `<!-- seal -->` markup in `docs/index.html`. `.github/workflows/ci.yml` (`art` job) regenerates and enforces zero diff. `docs/assets/cover-*` and `social-*` are generated via `rfs-brand/tools/make-cover.py`.
+- `docs/icon.svg` supplies the browser, install and Windows icons. Check the 16 px tab, the taskbar and the title bar.
+- `docs/assets/shield.svg` supplies the foreground for both landscape covers. Commit the two cover SVGs and `social-dark.png`. Keep rendering intermediates local.
+- For the two desktop screenshots, use the same example workspace and 1220 × 800 window in both themes. Use synthetic requests, no credentials and no private certificate names.
+
+## Update the connection example
+
+The two recordings under `docs/art` describe one endpoint with and without its public test certificate.
+The illustration, six timing rows and HTTP status must agree for each recording.
+Regenerate the inline diagram and downloadable SVGs together.
+
+```powershell
+python -m pip install -r docs/art/requirements.txt
+python docs/art/make-seal.py
+```
+
+## Check the interfaces
+
+- Open the desktop window at its minimum size and at 150% scaling. Check focus, toolbar overflow, the request editor and the response tabs.
+- In Studio, compare all ten panels with a long URL and an empty workspace. Confirm that Escape cancels destructive actions.
+- Inspect the site at 320 px and desktop widths. Switch themes and confirm that the full-size screenshot matches the thumbnail. With reduced motion enabled, both example results should appear immediately.
+- Change handbook content in `wiki/` or `tools/wiki_assets/`. Run `python tools/build-wiki.py` to refresh the site and `python tools/build-wiki.py --check` to check the output.
+- Open a single-file handbook and exported report with the network disconnected. Check search, filters, printing and both themes. The files include their own fonts and artwork.

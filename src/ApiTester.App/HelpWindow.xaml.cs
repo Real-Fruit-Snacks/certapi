@@ -16,7 +16,7 @@ public partial class HelpWindow : Window
 
     private readonly List<(string Title, Func<UIElement> Build)> _sections;
     private readonly UIElement?[] _sectionCache;
-    private static readonly FontFamily Code = new("Consolas");
+    private static readonly FontFamily Code = new("pack://application:,,,/ApiTester.App;component/Fonts/#Azeret Mono, Cascadia Mono, Consolas");
 
     public HelpWindow()
     {
@@ -167,15 +167,15 @@ public partial class HelpWindow : Window
     // ---------- sections ----------
 
     private UIElement GettingStarted() => Section("Getting started",
-        P("certapi sends HTTP requests and can authenticate them with a client certificate from your Windows certificate store (mutual TLS). The certificate is optional, so it also works as a general-purpose API client."),
+        P("Use CertAPI to send a request with or without a client certificate. For mutual TLS, choose a certificate from your Windows Personal store."),
         Sub("SEND YOUR FIRST REQUEST"),
         Bullets(
-            "Pick a certificate in the CERTIFICATE row — or leave it on “— no certificate —” for a plain request.",
+            "Choose a certificate under Client cert or leave No certificate selected.",
             "Choose a method and type a URL on the request line.",
             "Press Send (or Ctrl+Enter). The response appears in the panel below."),
         Sub("READING THE RESPONSE"),
         P("Pretty formats JSON and XML with syntax highlighting; Raw shows the exact bytes (of a large body, the first megabyte; Copy body and Save… take all of it); Headers lists the response headers; Diagnostics shows the TLS and certificate details; Rendered opens the URL as a web page; Network traces every HTTP call — the request you sent and every resource the Rendered view fetched."),
-        P("Use the “find in response…” box above the response to locate text in the body — Enter (or Find next) jumps to the next match and wraps around."),
+        P("Use Find in response above the response to locate text in the body — Enter (or Find next) jumps to the next match and wraps around."),
         P("The pop-out button above the response (next to Copy body) opens either the selected view or the whole response panel — tabs and all — in its own window. Detach the entire panel to give the request editor the full main window, or pop a single view to watch, say, the Network trace beside the Pretty body. Everything stays live, and closing a popped-out window puts its content back in place."),
         P("“Copy as ▾” turns the current request into a ready-to-run snippet — cURL, PowerShell (Invoke-RestMethod), Python (requests), or C# (HttpClient) — with {{variables}} resolved and headers and body included."),
         P("The title bar carries the environment picker, a sun/moon button that toggles between the light and dark themes (your choice is remembered and applies to every window), the ? Help button (F1), and the window controls."),
@@ -255,8 +255,8 @@ public partial class HelpWindow : Window
             "Keep several requests open at once — each tab has its own website, certificate, and response.",
             "New tab: the + button or Ctrl+T. Close: the tab's ✕, middle-click, or Ctrl+W.",
             "Your open tabs are restored the next time you launch."),
-        Sub("WEBSITE (BASE URL)"),
-        P("Set a WEBSITE and the URL box becomes just the path after it — fire off /api/thing without retyping the host. Save frequently-used websites from the dropdown and pick them again later."));
+        Sub("BASE URL"),
+        P("Enter a base URL once, then use a path like /v1/status in the request field. Choose a recent address from Saved websites. The trash button removes the address from that list."));
 
     private UIElement Certificates() => Section("Certificates & mTLS",
         P("When a site asks for a client certificate, the app presents the one you picked and lets Windows sign the TLS handshake — the private key never leaves the store, so non-exportable and smart-card certificates work."),
@@ -284,7 +284,7 @@ public partial class HelpWindow : Window
           "certificate is what let the connection through."));
 
     private UIElement Collections() => Section("Collections & history",
-        P("The sidebar has three modes, switched from HISTORY / COLLECTIONS / CHAINS at the top."),
+        P("Choose History, Collections or Chains at the top of the sidebar."),
         Sub("COLLECTIONS"),
         Bullets(
             "“Save current request…” stores the active request under a name.",
@@ -381,8 +381,8 @@ public partial class HelpWindow : Window
     private UIElement Environments() => Section("Environments & variables",
         P("Define values once and reuse them anywhere with {{name}} placeholders — ideal for switching between Dev, Staging, and Prod without editing every request."),
         Bullets(
-            "Click Edit next to the ENV selector (top bar) to manage environments and their key/value variables.",
-            "Pick the active environment from the ENV dropdown.",
+            "Click Edit next to Environment in the title bar to manage environments and their key/value variables.",
+            "Pick the active environment from the Environment menu.",
             "Use {{variable}} in the URL, query, headers, body, or auth. It is substituted when you send; saved requests keep the raw {{tokens}}.",
             "A token with no value is left untouched and reported in the status line, so nothing is sent silently wrong."),
         Sub("EXAMPLE"),
@@ -616,7 +616,7 @@ public partial class HelpWindow : Window
         links.Children.Add(LinkButton("Documentation", DocsUrl));
 
         return Section("About",
-            P($"certapi  •  version {AppVersion()}"),
+            P($"CertAPI · version {AppVersion()}"),
             P("A Windows desktop API tester that authenticates to endpoints with a client certificate from the Windows certificate store (mutual TLS), and renders whatever they return — even a full web page."),
             Sub("LINKS"),
             links,
@@ -657,7 +657,7 @@ public partial class HelpWindow : Window
         };
         var startup = new CheckBox
         {
-            Content = "Check for a new release when certapi starts (at most once a day)",
+            Content = "Check for a new release when CertAPI starts (at most once a day)",
             IsChecked = main?.CheckForUpdatesOnStart ?? false, IsEnabled = main is not null,
             Foreground = B("Text.Soft"), Margin = new Thickness(0, 12, 0, 0)
         };

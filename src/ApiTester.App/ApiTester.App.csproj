@@ -7,6 +7,11 @@
 
   <ItemGroup>
     <Resource Include="icon.ico" />
+    <Resource Include="..\..\docs\icon-192.png" Link="Artwork\mark.png" />
+    <Resource Include="Fonts\*.ttf" />
+    <Resource Include="..\..\docs\fonts\OFL.txt" Link="Fonts\OFL.txt" />
+    <Resource Include="..\..\docs\assets\afterglow-dark-static.png" Link="Artwork\afterglow-dark.png" />
+    <Resource Include="..\..\docs\assets\afterglow-light-static.png" Link="Artwork\afterglow-light.png" />
   </ItemGroup>
 
   <ItemGroup>
@@ -19,8 +24,8 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
-    <Version>3.1.0</Version>
-    <Product>certapi</Product>
+    <Version>3.2.0</Version>
+    <Product>CertAPI</Product>
     <Description>mTLS API client for the Windows certificate store</Description>
     <Authors>RFS</Authors>
     <Copyright>MIT</Copyright>

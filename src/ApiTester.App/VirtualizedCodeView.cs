@@ -15,7 +15,7 @@ namespace ApiTester.App;
 /// keeping multi-megabyte responses smooth with minimal RAM.</summary>
 public sealed class VirtualizedCodeView : FrameworkElement, IScrollInfo
 {
-    private static readonly Typeface Mono = new(new FontFamily("Consolas"), FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
+    private static readonly Typeface Mono = new(new FontFamily("pack://application:,,,/ApiTester.App;component/Fonts/#Azeret Mono, Cascadia Mono, Consolas"), FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
     private const double FontSizePx = 12.5;
     private const double LineHeight = 18.0;
     private const double GutterWidth = 54.0;
@@ -235,19 +235,19 @@ public sealed class VirtualizedCodeView : FrameworkElement, IScrollInfo
         return b;
     }
 
-    private static readonly SolidColorBrush DarkKey = Freeze("#5CB8FF");
+    private static readonly SolidColorBrush DarkKey = Freeze("#74B8E8");
     private static readonly SolidColorBrush DarkStr = Freeze("#3DDC97");
     private static readonly SolidColorBrush DarkNum = Freeze("#FFC247");
-    private static readonly SolidColorBrush DarkLit = Freeze("#B78CFF");
-    private static readonly SolidColorBrush DarkPunct = Freeze("#5E636D");
-    private static readonly SolidColorBrush DarkDefault = Freeze("#C4C3BE");
+    private static readonly SolidColorBrush DarkLit = Freeze("#FF9254");
+    private static readonly SolidColorBrush DarkPunct = Freeze("#979DAC");
+    private static readonly SolidColorBrush DarkDefault = Freeze("#D6D8E0");
 
-    private static readonly SolidColorBrush LightKey = Freeze("#0B5FA5");
-    private static readonly SolidColorBrush LightStr = Freeze("#167A4E");
-    private static readonly SolidColorBrush LightNum = Freeze("#9A6700");
-    private static readonly SolidColorBrush LightLit = Freeze("#6D3BD1");
-    private static readonly SolidColorBrush LightPunct = Freeze("#8E929B");
-    private static readonly SolidColorBrush LightDefault = Freeze("#3A3C42");
+    private static readonly SolidColorBrush LightKey = Freeze("#164669");
+    private static readonly SolidColorBrush LightStr = Freeze("#127247");
+    private static readonly SolidColorBrush LightNum = Freeze("#885800");
+    private static readonly SolidColorBrush LightLit = Freeze("#AD3D0A");
+    private static readonly SolidColorBrush LightPunct = Freeze("#596371");
+    private static readonly SolidColorBrush LightDefault = Freeze("#252A34");
 
     private static (bool InString, bool FirstCharEscaped) GetJsonStringStateAt(string s, int offset)
     {

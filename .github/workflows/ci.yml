@@ -107,8 +107,7 @@ jobs:
           if ($bytes -gt 26214400) { throw "Native AOT certapi.exe exceeded 25 MiB budget ($mib MiB / $bytes bytes)" }
 
   art:
-    # The README seal (docs/assets/seal-*.svg), the page's seal in docs/index.html and the social
-    # card's seal are generated from the transcripts in docs/art; fail if they no longer match.
+    # Check the downloadable artwork and interactive seal against the example transcripts.
     name: Seal is up to date
     runs-on: ubuntu-24.04
     steps:
@@ -131,7 +130,7 @@ jobs:
           python tools/build-wiki.py --check
           python tools/build-wiki.py --single-file /tmp/certapi-handbook-check.html
 
-      # The brand rules AGENTS.md names: dark default, no native popups or CDN fonts, README size,
+      # Check dark default, local fonts, native popups, README size,
       # cover and icon. Exit 1 on a broken rule.
       - name: Brand check
         run: python scripts/verify-brand.py --repo .

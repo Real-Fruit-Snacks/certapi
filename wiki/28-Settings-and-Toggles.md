@@ -16,8 +16,8 @@ layout rather than an exhaustive list, read [The Interface](05-The-Interface.md)
 
 | Control | Default | What it does |
 |---|---|---|
-| **ENV** selector | none | The active environment. Its `{{variables}}` are substituted into the URL, query, headers, body and auth when you send. Application-wide, and remembered |
-| **Edit** (beside ENV) | — | Opens [Environments](#environments-window) |
+| **Environment** selector | none | The active environment. Its `{{variables}}` are substituted into the URL, query, headers, body and auth when you send. Application-wide, and remembered |
+| **Edit** (beside Environment) | — | Opens [Environments](#environments-window) |
 | **Theme toggle** | dark | Switches between the dark and light themes. Application-wide, and remembered |
 | **Update to x.y.z** | hidden | Appears when a newer release is found (Help › About › Check for updates, or the startup check). Refuses while a request is running, and asks you to confirm. Installs it after checking each file's SHA-256, then restarts the app; if a chain-run or Discover window is open, it installs and the app reopens as the new version when you close it |
 | **Help** | — | Opens the built-in handbook. **About** has **Check for updates** and **Check for a new release when certapi starts** (off by default; at most once a day; remembered) |
@@ -33,7 +33,7 @@ layout rather than an exhaustive list, read [The Interface](05-The-Interface.md)
 | **URL** | empty | The address. Paste one containing a `?query` and it splits into the Params grid automatically |
 | **Saved websites** | none | Base URLs you have kept, so a host is chosen rather than retyped. **Forget** removes the selected one |
 | **TIMEOUT** | `100` s | How long to wait for this request, in seconds. Per request |
-| **Certificate** | — no certificate — | The client certificate this request presents. **The default is no certificate**, which is a valid choice: the app is a general API client that happens to be very good at mutual TLS |
+| **Certificate** | No certificate | The client certificate this request presents. **The default is no certificate**, which is a valid choice: the app is a general API client that happens to be very good at mutual TLS |
 | Certificate filter box | empty | Narrows the certificate list to entries containing the text you type |
 | **Refresh** | — | Re-read the Windows certificate store, for a certificate installed while the app was open |
 | **From file…** | — | Load a certificate from a `.pfx`/`.p12` or `.pem`/`.crt` instead of the store, for one handed to you but never imported |
@@ -300,7 +300,7 @@ Almost everything here has a flag. The mapping is deliberately one-to-one:
 | Transport tab | [Transport options](21-CLI-Reference.md#transport-options) |
 | Tests tab | [`--assert`](21-CLI-Reference.md#send), or `certapi run` for a saved request |
 | Capture tab | [`--capture`](21-CLI-Reference.md#send) |
-| ENV selector | [`--env`](21-CLI-Reference.md#variable-options) |
+| Environment selector | [`--env`](21-CLI-Reference.md#variable-options) |
 | Run chain | [`run --chain`](21-CLI-Reference.md#run) |
 | Trusted certificates | [`trust`](21-CLI-Reference.md#trust) |
 | Mock server | [`mock`](21-CLI-Reference.md#mock) |

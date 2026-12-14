@@ -49,14 +49,14 @@ plan to run, deploy, or audit `certapi`:
   `certapi.exe` in the same folder if you want the in-app updater (or `certapi update`) to keep
   both front ends in sync.
 - **`certapi.exe`** — Pick this if you want a single standalone CLI binary with all **46 commands**,
-  including headless WebView2 `certapi browse` and embedded **Certapi Studio** (`certapi ui`).
+  including headless WebView2 `certapi browse` and embedded **CertAPI Studio** (`certapi ui`).
   Best for PowerShell scripts, CI runners, and Windows Server hosts where copying one file onto
   `PATH` is simplest.
 - **`certapi-<version>-win-x64-aot.zip`** — Pick this when binary size and cold-start speed matter
   most (locked-down corporate laptops, jump boxes, USB drives, high-frequency shell calls, or tight
   CI caches). It contains the ~22.9 MiB Native AOT `certapi.exe` (45 commands — everything except
-  WebView2 `browse`, including `batch` and the 10-panel Certapi Studio), `msquic.dll` for HTTP/3,
-  `certapi-studio.cmd` (double-click to open Certapi Studio in app mode), and 20 `certapi-*.cmd`
+  WebView2 `browse`, including `batch` and the 10-panel CertAPI Studio), `msquic.dll` for HTTP/3,
+  `certapi-studio.cmd` (double-click to open CertAPI Studio in app mode), and 20 `certapi-*.cmd`
   multi-call shims (`certapi-doctor`, `certapi-bench`, `certapi-inspect`, `certapi-graphql`,
   `certapi-diff-env`, and more).
 - **`certapi-<version>-win-x64-r2r.zip`** — Pick this when you want a single zip archive with the
@@ -123,7 +123,7 @@ plan to run, deploy, or audit `certapi`:
 
 1. Double-click `ApiTester.App.exe`. The main window opens on your last workspace (empty the first
    time).
-2. If you have client certificates in your Windows store, they appear in the **CERTIFICATE** dropdown
+2. If you have client certificates in your Windows store, they appear in the **Client cert** dropdown
    on the request line. No certs? That's fine — you can still test any endpoint that doesn't require
    one.
 3. Prove the whole certificate path works without a real server: click **Run Self-Test** at the

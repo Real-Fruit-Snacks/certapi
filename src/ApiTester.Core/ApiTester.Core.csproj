@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
-    <Version>3.1.0</Version>
+    <Version>3.2.0</Version>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <IsAotCompatible>true</IsAotCompatible>
@@ -15,7 +15,7 @@
     <EmbeddedResource Include="..\..\wordlists\common-api-endpoints.txt">
       <LogicalName>ApiTester.Core.common-api-endpoints.txt</LogicalName>
     </EmbeddedResource>
-    <!-- Embedded Cyclorama Dawn v2.3.2 brand assets & SPA for `certapi ui` (~340 KB total). -->
+    <!-- Shared Studio assets, served locally by certapi ui. -->
     <EmbeddedResource Include="..\..\docs\rfs.css" LogicalName="ApiTester.Core.Ui.rfs.css" />
     <EmbeddedResource Include="..\..\docs\rfs-components.css" LogicalName="ApiTester.Core.Ui.rfs-components.css" />
     <EmbeddedResource Include="..\..\docs\rfs-icons.svg" LogicalName="ApiTester.Core.Ui.rfs-icons.svg" />

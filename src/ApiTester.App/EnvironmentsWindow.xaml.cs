@@ -60,7 +60,9 @@ public partial class EnvironmentsWindow : Window
 
     private void DeleteEnv_Click(object sender, RoutedEventArgs e)
     {
-        if (Selected is { } env) _envs.Remove(env);
+        if (Selected is not { } env || !ChoiceDialog.Confirm(this, "Delete environment?",
+                $"Delete “{env.Name}” and its variables?", "Delete", destructive: true)) return;
+        _envs.Remove(env);
         UpdateVarsVisibility();
     }
 

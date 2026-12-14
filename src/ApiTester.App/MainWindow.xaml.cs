@@ -93,7 +93,7 @@ public partial class MainWindow : Window
             WindowStartupLocation = WindowStartupLocation.Manual;
         }
 
-        _allOptions = new List<CertOption> { new("— no certificate —", null, null) };
+        _allOptions = new List<CertOption> { new("No certificate", null, null) };
         ApplyCertFilter();
         RefreshSavedBases();
         RefreshHistoryList();
@@ -809,6 +809,11 @@ public partial class MainWindow : Window
     private void DeleteNodeButton_Click(object sender, RoutedEventArgs e)
     {
         if (CollectionsTree.SelectedItem is not CollectionNode sel) { StatusText.Text = "Select a collection item to delete."; return; }
+        var message = sel.IsFolder
+            ? $"Delete “{sel.Name}” and all its saved requests and subfolders?"
+            : $"Delete the saved request “{sel.Name}”?";
+        if (!ChoiceDialog.Confirm(this, sel.IsFolder ? "Delete folder?" : "Delete request?",
+                message, "Delete", destructive: true)) return;
         (FindParent(sel) ?? _collections).Remove(sel);
         UpdateCollectionsHint();
     }
@@ -863,7 +868,7 @@ public partial class MainWindow : Window
         if (ChainsList.SelectedItem is not RequestChain chain) { StatusText.Text = "Select a chain to delete."; return; }
         if (!ChoiceDialog.Confirm(this, "Delete chain",
                 $"Delete the chain “{chain.Name}”? The saved requests it runs are not affected.",
-                "Delete")) return;
+                "Delete", destructive: true)) return;
 
         _chains.Remove(chain);
         UpdateChainsHint();
@@ -1030,7 +1035,7 @@ public partial class MainWindow : Window
             _panelPopOut = null;
             if (window.DetachContent() is { } returned) ResponseHost.Content = returned;
             ResponseSplitter.Visibility = Visibility.Visible;
-            ResponseRow.MinHeight = 190;
+            ResponseRow.MinHeight = 136;
             ResponseRow.Height = new GridLength(1.5, GridUnitType.Star);
             StatusText.Text = "The response panel is back in the main window.";
         };
@@ -1177,7 +1182,7 @@ public partial class MainWindow : Window
             $"{ws.Environments.Count} environment(s), {ws.Chains.Count} chain(s), and {ws.History.Count} history " +
             $"{(ws.History.Count == 1 ? "entry" : "entries")}.\n\n" +
             "Merge adds them to what you have. Replace discards your current tabs, collections, environments, chains, and history first.",
-            "Merge", "Replace");
+            "Merge", "Replace", destructiveSecondary: true);
         if (choice == DialogChoice.Cancel) return;
 
         ApplyWorkspace(ws, merge: choice == DialogChoice.Primary);
@@ -1224,7 +1229,12 @@ public partial class MainWindow : Window
         // loses every chain silently.
         foreach (var chain in plan.ChainsToAdd) _chains.Add(chain);
 
+        if (_state.History.Count == 0 || !ChoiceDialog.Confirm(this, "Clear request history?",
+                "Remove all recent requests and their responses? Saved collections and open tabs will stay in place.",
+                "Clear history", destructive: true)) return;
+
         _state.History.Clear();
+        StatusText.Text = "Request history cleared.";
         _state.History.AddRange(plan.History);
         _state.SavedBaseUrls.Clear();
         _state.SavedBaseUrls.AddRange(plan.SavedBaseUrls);
@@ -1320,7 +1330,7 @@ public partial class MainWindow : Window
     private void RefreshEnvCombo()
     {
         _envLoading = true;
-        var items = new List<string> { "— no environment —" };
+        var items = new List<string> { "No environment" };
         items.AddRange(_environments.Select(env => string.IsNullOrWhiteSpace(env.Name) ? "(unnamed)" : env.Name));
         EnvCombo.ItemsSource = items;
 
@@ -2189,7 +2199,7 @@ public partial class MainWindow : Window
         IReadOnlyList<CertOption>? preserveFileOptions = null)
     {
         _certs = certs;
-        _allOptions = new List<CertOption> { new("— no certificate —", null, null) };
+        _allOptions = new List<CertOption> { new("No certificate", null, null) };
         foreach (var c in _certs)
         {
             // Expired is the loud badge it always was; expiring soon gets its own, so the row that
@@ -2210,9 +2220,12 @@ public partial class MainWindow : Window
         if (selectThumbprint is not null) SelectCertByThumbprint(selectThumbprint);
         if (updateStatus)
         {
-            StatusText.Text = _certs.Count == 0
-                ? "No client certificates found — you can still test APIs that don't require one."
-                : $"{_certs.Count} certificate(s) available — pick one for mutual-TLS, or keep “no certificate”.";
+            StatusText.Text = _certs.Count switch
+            {
+                0 => "No client certificates found. You can still send requests without one.",
+                1 => "1 client certificate available.",
+                _ => $"{_certs.Count} client certificates available."
+            };
         }
     }
 
@@ -2416,11 +2429,15 @@ public partial class MainWindow : Window
 
     private void RefreshSavedBases()
     {
-        var items = new List<string> { "— saved websites —" };
+        var items = new List<string> { "Saved websites" };
         items.AddRange(_state.SavedBaseUrls);
         SavedBasesCombo.ItemsSource = items;
         SavedBasesCombo.SelectedIndex = 0;
+        UpdateForgetButton();
     }
+
+    private void UpdateForgetButton() =>
+        ForgetBaseButton.IsEnabled = _state.SavedBaseUrls.Contains(BaseUrlBox.Text.Trim(), StringComparer.OrdinalIgnoreCase);
 
     private void SavedBasesCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -2434,11 +2451,13 @@ public partial class MainWindow : Window
     private void ForgetBaseButton_Click(object sender, RoutedEventArgs e)
     {
         var b = BaseUrlBox.Text.Trim();
-        if (!string.IsNullOrEmpty(b) && _state.SavedBaseUrls.Remove(b))
-        {
-            RefreshSavedBases();
-            StatusText.Text = $"Forgot website {b}.";
-        }
+        if (string.IsNullOrEmpty(b) || !_state.SavedBaseUrls.Contains(b, StringComparer.OrdinalIgnoreCase)) return;
+        if (!ChoiceDialog.Confirm(this, "Forget website?",
+                $"Remove “{b}” from saved websites? The current request will stay open.", "Forget", destructive: true)) return;
+
+        _state.SavedBaseUrls.RemoveAll(url => url.Equals(b, StringComparison.OrdinalIgnoreCase));
+        RefreshSavedBases();
+        StatusText.Text = "Removed the address from saved websites.";
     }
 
     private void SaveBaseUrl()
@@ -2455,6 +2474,7 @@ public partial class MainWindow : Window
     private void BaseUrlBox_TextChanged(object sender, TextChangedEventArgs e)
     {
         if (TokenChip is null) return; // during init
+        UpdateForgetButton();
         UpdateTokenChip();
     }
 
@@ -2932,10 +2952,11 @@ public partial class MainWindow : Window
         RawBox.Text = rawDisplay;
         ResponseHeadersBox.Text = string.Join("\n", response.Headers.Select(h => $"{h.Key}: {h.Value}"));
 
-        var tls = response.Connection?.TlsProtocol is { } p ? $"  •  {p}" : "";
+        var tls = response.Connection?.TlsProtocol is { } p ? $"  ·  {p}" : "";
         StatusText.Text =
-            $"{response.StatusCode} {response.ReasonPhrase}  •  {response.Body.Length} bytes  •  " +
-            $"{response.Elapsed.TotalMilliseconds:F0} ms  •  {formatted.Kind}{tls}";
+            $"{(response.IsSuccess ? "[ok]" : "[!]")} {response.StatusCode} {response.ReasonPhrase}  ·  " +
+            $"{response.Body.Length} bytes  ·  {response.Elapsed.TotalMilliseconds:F0} ms  ·  " +
+            $"{formatted.Kind.ToString().ToUpperInvariant()}{tls}";
     }
 
     private string FullRawText() =>
@@ -3166,7 +3187,12 @@ public partial class MainWindow : Window
 
     private void ClearHistoryButton_Click(object sender, RoutedEventArgs e)
     {
+        if (_state.History.Count == 0 || !ChoiceDialog.Confirm(this, "Clear request history?",
+                "Remove all recent requests and their responses? Saved collections and open tabs will stay in place.",
+                "Clear history", destructive: true)) return;
+
         _state.History.Clear();
+        StatusText.Text = "Request history cleared.";
         RefreshHistoryList();
         SaveStateAndClearWal();
     }
@@ -3263,7 +3289,7 @@ public partial class MainWindow : Window
 
     private void ShowPrettyHint()
     {
-        var run = new System.Windows.Documents.Run("The formatted response appears here after you send a request.");
+        var run = new System.Windows.Documents.Run("Send a request to see the response here.");
         run.SetResourceReference(System.Windows.Documents.TextElement.ForegroundProperty, "Text.Faint");
         _lastPretty = null;   // nothing for a theme change to repaint
         PrettyVirtualScroll.Visibility = Visibility.Collapsed;
@@ -3271,8 +3297,8 @@ public partial class MainWindow : Window
         PrettyRich.Visibility = Visibility.Visible;
         PrettyRich.Document = new System.Windows.Documents.FlowDocument(new System.Windows.Documents.Paragraph(run))
         {
-            FontFamily = new System.Windows.Media.FontFamily("Consolas"),
-            FontSize = 12.5
+            FontFamily = (System.Windows.Media.FontFamily)FindResource("Interface"),
+            FontSize = 13
         };
     }
 
@@ -3288,7 +3314,7 @@ public partial class MainWindow : Window
         PrettyRich.Visibility = Visibility.Visible;
         PrettyRich.Document = new System.Windows.Documents.FlowDocument(new System.Windows.Documents.Paragraph(run))
         {
-            FontFamily = new System.Windows.Media.FontFamily("Consolas"),
+            FontFamily = (System.Windows.Media.FontFamily)FindResource("Mono"),
             FontSize = 12.5
         };
         RawBox.Text = "Waiting for response…";
@@ -3557,7 +3583,7 @@ public partial class MainWindow : Window
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Background = (System.Windows.Media.Brush)FindResource("Bg.Window"),
             Foreground = (System.Windows.Media.Brush)FindResource("Text.Soft"),
-            FontFamily = new System.Windows.Media.FontFamily("Consolas"),
+            FontFamily = (System.Windows.Media.FontFamily)FindResource("Mono"),
             FontSize = 12
         };
         var dock = new DockPanel { Margin = new Thickness(12) };
@@ -3578,7 +3604,7 @@ public partial class MainWindow : Window
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
             Padding = new Thickness(10),
-            FontFamily = new System.Windows.Media.FontFamily("Consolas"),
+            FontFamily = (System.Windows.Media.FontFamily)FindResource("Mono"),
             FontSize = 12
         });
         dlg.Content = dock;

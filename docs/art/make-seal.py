@@ -9,13 +9,13 @@ printed them:
     doctor-without-cert.txt  certapi doctor https://client.badssl.com/
 
 Writes:
-    docs/assets/seal-dark.svg, seal-light.svg   the README picture: the run with the certificate (200 OK),
+    docs/assets/seal-dark.svg, seal-light.svg   the downloadable artwork: the run with the certificate (200 OK),
                                                 then the same URL without one (400), in an 18 s loop.
                                                 Text is turned into paths from docs/fonts, because an
                                                 SVG shown through <img> can't load fonts. The base
                                                 styles are the finished first run, which is what a
                                                 viewer that skips the animation shows.
-    docs/art/seal-still-dark.svg                the finished seal alone, for docs/card.html (the social card).
+    docs/art/seal-still-dark.svg                the finished seal alone, for the still SVG download.
     docs/index.html                             the seal on the project page, between the
                                                 <!-- seal --> markers; the page's CSS colours and
                                                 animates it, and its text uses the page's fonts.
@@ -261,7 +261,7 @@ def cap_height(face, size):
 
 
 # --------------------------------------------------------------------------------------------
-# Layout shared by the README and the page
+# Layout shared by the SVG download and the page
 # --------------------------------------------------------------------------------------------
 
 PAD = 9.0   # space either side of a legend, in units
@@ -321,7 +321,7 @@ def legend_radius(stage, bottom=False):
 
 
 # --------------------------------------------------------------------------------------------
-# The README picture
+# The downloadable artwork
 # --------------------------------------------------------------------------------------------
 
 W, H = 1000, 600
@@ -339,7 +339,7 @@ def pct(t):
 
 
 def readme(theme, still=False):
-    """The README picture; still=True gives just the finished seal, unanimated, for the social card."""
+    """The downloadable artwork; still=True gives just the finished seal, unanimated, for the still download."""
     c = THEMES[theme]
     g = Glyphs()
     css = []
@@ -515,6 +515,6 @@ if __name__ == "__main__":
     out = os.path.join(HERE, "seal-still-dark.svg")
     with open(out, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(readme("dark", still=True) + "\n")
-    print(f"wrote {os.path.relpath(out)} (for card.html)")
+    print(f"wrote {os.path.relpath(out)}")
     if "--readme-only" not in sys.argv:
         write_page()

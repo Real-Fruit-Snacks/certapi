@@ -1,4 +1,4 @@
-# certapi v3.1.0 — Complete Handbook Corpus
+# certapi v3.2.0 — Complete Handbook Corpus
 
 Source: https://real-fruit-snacks.github.io/certapi/wiki/
 
@@ -63,7 +63,7 @@ know what you want to do but not what it is called.
 
 | # | Page | What's on it |
 |---|---|---|
-| 29 | [Certapi Studio](29-Certapi-Studio.md) | Embedded 10-panel Cyclorama Dawn web workbench (`certapi ui` / `certapi-studio.cmd`), WAL search, and security model |
+| 29 | [CertAPI Studio](29-Certapi-Studio.md) | Embedded 10-panel Cyclorama Dawn web workbench (`certapi ui` / `certapi-studio.cmd`), WAL search, and security model |
 | 30 | [Security Audit & HTML Reports](30-Security-Audit-and-HTML-Reports.md) | `audit` (SARIF 2.1.0), `doctor --ja4` / PQ `X25519MLKEM768`, `--html-report`, and corporate `--safe-mode` |
 | 31 | [Offline Auth Inspector & Cert Health](31-Offline-Auth-Inspector-and-Cert-Health.md) | Offline JWT/SAML/X.509/CRL/OCSP/ASN.1/SPNEGO/NTLM/OIDC decoder (`inspect`) and fleet expiry radar (`certs --health`) |
 | 32 | [Git Workspaces & Cassettes](32-Git-Workspaces-and-Cassettes.md) | Plain-text Git folder workspaces (`workspace`) and time-travel `.certsnap` cassettes (`cassette`, `twin --cassette`) |
@@ -156,7 +156,7 @@ and failures on demand — or [Local PKI & Hardware Keys](34-Local-PKI-and-Hardw
 full local Root/Intermediate CA with live OCSP and CRL responders.
 
 **"I want a visual workbench without installing the desktop app."**
-[Certapi Studio](29-Certapi-Studio.md) (`certapi ui` / `certapi-studio.cmd`) runs a 10-panel
+[CertAPI Studio](29-Certapi-Studio.md) (`certapi ui` / `certapi-studio.cmd`) runs a 10-panel
 local web workbench right out of `certapi.exe` with zero external dependencies.
 
 **"I need to inspect a JWT, SAML assertion, or certificate without pasting it online."**
@@ -305,14 +305,14 @@ plan to run, deploy, or audit `certapi`:
   `certapi.exe` in the same folder if you want the in-app updater (or `certapi update`) to keep
   both front ends in sync.
 - **`certapi.exe`** — Pick this if you want a single standalone CLI binary with all **46 commands**,
-  including headless WebView2 `certapi browse` and embedded **Certapi Studio** (`certapi ui`).
+  including headless WebView2 `certapi browse` and embedded **CertAPI Studio** (`certapi ui`).
   Best for PowerShell scripts, CI runners, and Windows Server hosts where copying one file onto
   `PATH` is simplest.
 - **`certapi-<version>-win-x64-aot.zip`** — Pick this when binary size and cold-start speed matter
   most (locked-down corporate laptops, jump boxes, USB drives, high-frequency shell calls, or tight
   CI caches). It contains the ~22.9 MiB Native AOT `certapi.exe` (45 commands — everything except
-  WebView2 `browse`, including `batch` and the 10-panel Certapi Studio), `msquic.dll` for HTTP/3,
-  `certapi-studio.cmd` (double-click to open Certapi Studio in app mode), and 20 `certapi-*.cmd`
+  WebView2 `browse`, including `batch` and the 10-panel CertAPI Studio), `msquic.dll` for HTTP/3,
+  `certapi-studio.cmd` (double-click to open CertAPI Studio in app mode), and 20 `certapi-*.cmd`
   multi-call shims (`certapi-doctor`, `certapi-bench`, `certapi-inspect`, `certapi-graphql`,
   `certapi-diff-env`, and more).
 - **`certapi-<version>-win-x64-r2r.zip`** — Pick this when you want a single zip archive with the
@@ -379,7 +379,7 @@ plan to run, deploy, or audit `certapi`:
 
 1. Double-click `ApiTester.App.exe`. The main window opens on your last workspace (empty the first
    time).
-2. If you have client certificates in your Windows store, they appear in the **CERTIFICATE** dropdown
+2. If you have client certificates in your Windows store, they appear in the **Client cert** dropdown
    on the request line. No certs? That's fine — you can still test any endpoint that doesn't require
    one.
 3. Prove the whole certificate path works without a real server: click **Run Self-Test** at the
@@ -432,7 +432,7 @@ Two minutes to your first request, in the app and on the command line.
 ## In the app
 
 1. **Open** `ApiTester.App.exe`.
-2. On the request line, leave the certificate on *— no certificate —* (or pick one if your endpoint
+2. On the request line, leave the certificate on *No certificate* (or pick one if your endpoint
    needs mTLS — mutual Transport Layer Security).
 3. Choose a method (**GET**) and type a URL (Uniform Resource Locator), e.g.
    `https://api.github.com/zen`.
@@ -441,7 +441,7 @@ Two minutes to your first request, in the app and on the command line.
    Extensible Markup Language); **Raw** shows the exact bytes;
    **Headers**, **Diagnostics**, and **Network** show the rest.
 
-That's it. To send with a client certificate, pick it from the **CERTIFICATE** dropdown first — see
+That's it. To send with a client certificate, pick it from the **Client cert** dropdown first — see
 [Certificates & mTLS](06-Certificates-and-mTLS.md).
 
 ## On the command line
@@ -586,20 +586,21 @@ A guided tour of the desktop app. (CLI (command-line interface) users can skip t
 
 Along the top, from left to right:
 
-- **☰ history toggle** (`Ctrl+H`) — show/hide the request-history sidebar.
-- **certapi** — the app title.
-- **ENV** — the active [environment](09-Environments-and-Variables.md) picker, plus **Edit** to
+- **Toggle sidebar** (`Ctrl+H`) — show/hide the request-history sidebar.
+- **CertAPI** — the app title.
+- **Environment** — the active [environment](09-Environments-and-Variables.md) picker, plus **Edit** to
   manage environments and variables.
-- **☀ / ☾ theme toggle** — switch between [light and dark](16-Response-Views.md#themes). Your choice
+- **Switch theme** — switch between [light and dark](16-Response-Views.md#themes). Your choice
   is remembered.
 - **? Help** (`F1`) — the built-in Help & Reference window.
 - The window minimize / maximize / close controls.
 
 ## The request line
 
-The heart of the app:
+Use the first three rows to set up a request.
 
-- **CERTIFICATE** — pick the client certificate to present (or *— no certificate —*).
+- **Base URL** — enter an optional base address. Use the trash button to forget a saved address.
+- **Client cert** — choose a certificate to present or keep *No certificate*.
 - **Method** — GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS.
 - **URL** (Uniform Resource Locator) — the address. If you've saved a website as a base URL, the box
   becomes just the path after
@@ -674,7 +675,7 @@ server-cert errors, checking for revocation, and reading the connection diagnost
 
 ## Picking a certificate from the Windows store
 
-In the app, the **CERTIFICATE** dropdown on the request line lists the client-auth certificates in
+In the app, the **Client cert** dropdown on the request line lists the client-auth certificates in
 your store. Only certificates whose Extended Key Usage allows *Client Authentication* (and that have
 a usable private key) are offered. Pick one and it's presented on every send until you change it.
 
@@ -1207,7 +1208,7 @@ lets a request to `https://{{host}}/v1/things` with header `X-Api-Key: {{apiKey}
 
 ## Managing environments (app)
 
-- The **ENV** picker in the title bar selects the active environment.
+- The **Environment** picker in the title bar selects the active environment.
 - **Edit** opens the environments manager: add/rename environments, and edit each one's variables as a
   key/value grid.
 
@@ -6182,7 +6183,7 @@ Streams Windows ETW kernel `Schannel`, `Microsoft-Windows-Schannel-Events`, and 
 certapi ui [options]
 ```
 
-Launches **Certapi Studio**, the embedded Cyclorama Dawn v2.3.2 local web workbench on `127.0.0.1` with strict `Host`/`Origin`/`Sec-Fetch-Site`/CSP isolation and a two-stage bootstrap-token → `HttpOnly` cookie + CSRF token session. Bundles 10 interactive panels (Request builder + searchable paginated WAL history, Connection Doctor with live diagnostic seal SVG and HTML report export, Security Audit, Pipelined/H2 HDR Bench with live latency histogram SVG, Chains runner, Offline Auth/PKI Inspector, Fleet Certificate Health Radar, GraphQL Explorer, Cross-Environment Contract Drift, and Local PKI Lab) and shares your Windows certificate store and workspace file with `certapi` and `ApiTester.App`. Also launchable via `certapi-studio.cmd` (`certapi ui --webview`).
+Launches **CertAPI Studio**, the embedded Cyclorama Dawn v2.3.2 local web workbench on `127.0.0.1` with strict `Host`/`Origin`/`Sec-Fetch-Site`/CSP isolation and a two-stage bootstrap-token → `HttpOnly` cookie + CSRF token session. Bundles 10 interactive panels (Request builder + searchable paginated WAL history, Connection Doctor with live diagnostic seal SVG and HTML report export, Security Audit, Pipelined/H2 HDR Bench with live latency histogram SVG, Chains runner, Offline Auth/PKI Inspector, Fleet Certificate Health Radar, GraphQL Explorer, Cross-Environment Contract Drift, and Local PKI Lab) and shares your Windows certificate store and workspace file with `certapi` and `ApiTester.App`. Also launchable via `certapi-studio.cmd` (`certapi ui --webview`).
 
 | Option | Default | What it does |
 |---|---|---|
@@ -6345,9 +6346,9 @@ Accepts the [certificate](#certificate-options), [transport](#transport-options)
 ---
 <!-- chapter: 29-Certapi-Studio | uri: certapi://wiki/29-Certapi-Studio -->
 
-# 29. Certapi Studio
+# 29. CertAPI Studio
 
-**Certapi Studio** (`certapi ui`) is a self-contained, 10-panel local web workbench built straight into
+**CertAPI Studio** (`certapi ui`) is a self-contained, 10-panel local web workbench built straight into
 `certapi.exe` — including the ~22.9 MiB Native AOT build and the portable Linux `net10.0` build. It
 serves its HTML, CSS, JavaScript, and self-hosted Cyclorama Dawn fonts directly from embedded
 resources over `127.0.0.1` with zero external CDN calls, zero Node.js runtime, and zero administrator
@@ -7006,7 +7007,7 @@ in process.
 
 While `certapi` was built first for the Windows certificate store, the full headless CLI engine —
 45 commands including `batch`, `bench`, `doctor`, `audit`, `inspect`, `workspace`, `cassette`,
-`diff-env`, `graphql`, `pki`, `twin`, `mcp`, and embedded **Certapi Studio** (`certapi ui`) — builds
+`diff-env`, `graphql`, `pki`, `twin`, `mcp`, and embedded **CertAPI Studio** (`certapi ui`) — builds
 and runs cleanly on Linux and macOS with `.pfx`/`.pem` client certificates:
 
 ```bash
@@ -7040,8 +7041,8 @@ layout rather than an exhaustive list, read [The Interface](05-The-Interface.md)
 
 | Control | Default | What it does |
 |---|---|---|
-| **ENV** selector | none | The active environment. Its `{{variables}}` are substituted into the URL, query, headers, body and auth when you send. Application-wide, and remembered |
-| **Edit** (beside ENV) | — | Opens [Environments](#environments-window) |
+| **Environment** selector | none | The active environment. Its `{{variables}}` are substituted into the URL, query, headers, body and auth when you send. Application-wide, and remembered |
+| **Edit** (beside Environment) | — | Opens [Environments](#environments-window) |
 | **Theme toggle** | dark | Switches between the dark and light themes. Application-wide, and remembered |
 | **Update to x.y.z** | hidden | Appears when a newer release is found (Help › About › Check for updates, or the startup check). Refuses while a request is running, and asks you to confirm. Installs it after checking each file's SHA-256, then restarts the app; if a chain-run or Discover window is open, it installs and the app reopens as the new version when you close it |
 | **Help** | — | Opens the built-in handbook. **About** has **Check for updates** and **Check for a new release when certapi starts** (off by default; at most once a day; remembered) |
@@ -7057,7 +7058,7 @@ layout rather than an exhaustive list, read [The Interface](05-The-Interface.md)
 | **URL** | empty | The address. Paste one containing a `?query` and it splits into the Params grid automatically |
 | **Saved websites** | none | Base URLs you have kept, so a host is chosen rather than retyped. **Forget** removes the selected one |
 | **TIMEOUT** | `100` s | How long to wait for this request, in seconds. Per request |
-| **Certificate** | — no certificate — | The client certificate this request presents. **The default is no certificate**, which is a valid choice: the app is a general API client that happens to be very good at mutual TLS |
+| **Certificate** | No certificate | The client certificate this request presents. **The default is no certificate**, which is a valid choice: the app is a general API client that happens to be very good at mutual TLS |
 | Certificate filter box | empty | Narrows the certificate list to entries containing the text you type |
 | **Refresh** | — | Re-read the Windows certificate store, for a certificate installed while the app was open |
 | **From file…** | — | Load a certificate from a `.pfx`/`.p12` or `.pem`/`.crt` instead of the store, for one handed to you but never imported |
@@ -7324,7 +7325,7 @@ Almost everything here has a flag. The mapping is deliberately one-to-one:
 | Transport tab | [Transport options](21-CLI-Reference.md#transport-options) |
 | Tests tab | [`--assert`](21-CLI-Reference.md#send), or `certapi run` for a saved request |
 | Capture tab | [`--capture`](21-CLI-Reference.md#send) |
-| ENV selector | [`--env`](21-CLI-Reference.md#variable-options) |
+| Environment selector | [`--env`](21-CLI-Reference.md#variable-options) |
 | Run chain | [`run --chain`](21-CLI-Reference.md#run) |
 | Trusted certificates | [`trust`](21-CLI-Reference.md#trust) |
 | Mock server | [`mock`](21-CLI-Reference.md#mock) |
@@ -8050,7 +8051,7 @@ temporary per-user key container) so the handshake works, then discards it; noth
 to the file or imported into the store.
 
 **Can I use it without any certificates?**
-Yes. Leave the certificate on *— no certificate —* and it's an ordinary API (application programming
+Yes. Leave the certificate on *No certificate* and it's an ordinary API (application programming
 interface) client. mTLS (mutual Transport Layer Security) is there when
 you need it.
 

@@ -4,32 +4,34 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <title>Certapi Studio · Local mTLS Workbench</title>
+  <title>CertAPI Studio · Local mTLS workbench</title>
   <link rel="icon" type="image/svg+xml" href="/icon.svg">
   <link rel="stylesheet" href="/rfs.css">
   <link rel="stylesheet" href="/rfs-components.css">
   <link rel="stylesheet" href="/app.css">
 </head>
 <body class="rfs-shell">
+  <a class="wb-skip" href="#wb-scroll">Skip to workspace</a>
   <header class="rfs-shell-header wb-header">
     <div class="wb-topbar">
       <div class="wb-brand">
-        <img src="/icon.svg" alt="" width="28" height="28" class="wb-logo">
-        <span class="wb-wordmark">CERTAPI STUDIO</span>
+        <img src="/icon.svg" alt="" width="34" height="34" class="wb-logo" decoding="sync">
+        <span class="wb-wordmark">CertAPI Studio</span>
         <span class="rfs-badge wb-badge"><span class="k">[ui]</span> 127.0.0.1</span>
         <span class="rfs-badge b-warn wb-safe-badge" id="safe-mode-badge" hidden><span class="k">[!]</span> safe-mode</span>
       </div>
 
       <div class="wb-header-actions">
-        <span class="rfs-badge b-steel wb-auth-badge" id="auth-status"><span class="k">[i]</span> authenticating</span>
-        <button type="button" class="rfs-btn wb-theme-btn" id="theme-toggle" aria-pressed="false">
-          <span class="k" id="theme-tag">[LX 263]</span>
-          <span id="theme-label">DARK</span>
+        <span class="rfs-badge b-steel wb-auth-badge" id="auth-status" role="status"><span class="k">[i]</span> authenticating</span>
+        <button type="button" class="rfs-btn wb-theme-btn" id="theme-toggle" aria-label="Use light theme">
+          <svg class="rfs-icon wb-sun" aria-hidden="true"><use href="/rfs-icons.svg#rfs-i-sun"></use></svg>
+          <svg class="rfs-icon wb-moon" aria-hidden="true"><use href="/rfs-icons.svg#rfs-i-moon"></use></svg>
+          <span id="theme-label">Light</span>
         </button>
       </div>
     </div>
 
-    <nav class="wb-nav" role="tablist" aria-label="Certapi Studio panels">
+    <nav class="wb-nav" role="tablist" aria-label="CertAPI Studio panels">
       <button type="button" class="wb-tab is-active" id="tab-request" role="tab" aria-selected="true" aria-controls="panel-request" tabindex="0" data-tab="request">
         <svg class="rfs-icon" aria-hidden="true"><use href="/rfs-icons.svg#rfs-i-arrow-right"></use></svg>
         <span>Request</span>
@@ -73,24 +75,20 @@
     </nav>
   </header>
 
-  <div class="rfs-scroll-region wb-main" id="wb-scroll">
+  <div class="rfs-scroll-region wb-main" id="wb-scroll" tabindex="-1">
     <main class="wb-container">
 
       <!-- PANEL 1: REQUEST BUILDER + WAL HISTORY -->
       <section class="wb-panel is-active" id="panel-request" role="tabpanel" aria-labelledby="tab-request">
         <div class="wb-panel-head">
           <div>
-            <h1>MTLS REQUEST WORKBENCH</h1>
-            <p class="wb-sub">Send HTTP/1.1, HTTP/2, or HTTP/3 requests directly from your machine with a client certificate from the Windows Personal store.</p>
+            <h1>Send a request</h1>
+            <p class="wb-sub">If the API requires mutual TLS, choose a certificate from your Windows Personal store.</p>
           </div>
           <div class="wb-panel-actions">
             <button type="button" class="rfs-btn" id="btn-refresh-certs">
               <svg class="rfs-icon" aria-hidden="true"><use href="/rfs-icons.svg#rfs-i-refresh"></use></svg>
-              <span>Reload certs</span>
-            </button>
-            <button type="button" class="rfs-btn rfs-btn-fault" id="btn-clear-history">
-              <svg class="rfs-icon" aria-hidden="true"><use href="/rfs-icons.svg#rfs-i-trash"></use></svg>
-              <span>Clear history</span>
+              <span>Refresh certificates</span>
             </button>
           </div>
         </div>
@@ -109,15 +107,15 @@
                 <option>OPTIONS</option>
               </select>
               <label class="sr-only" for="req-url">Request URL</label>
-              <input id="req-url" type="url" class="wb-input wb-url" placeholder="https://api.internal/v1/health" value="">
+              <input id="req-url" type="url" class="wb-input wb-url" placeholder="https://api.example.test" value="">
               <button type="button" class="rfs-btn rfs-btn-beacon" id="btn-send">Send</button>
             </div>
 
             <div class="wb-form-grid">
               <div class="wb-field">
-                <label for="req-cert">Client certificate (Windows Personal store)</label>
+                <label for="req-cert">Client certificate</label>
                 <select id="req-cert" class="wb-input">
-                  <option value="">None (anonymous TLS)</option>
+                  <option value="">No certificate</option>
                 </select>
               </div>
               <div class="wb-field">
@@ -171,12 +169,12 @@
             </div>
           </div>
 
-          <aside class="wb-card wb-sidebar" aria-label="Workspace and WAL history">
-            <h2>WAL HISTORY</h2>
-            <p class="wb-sub" id="ws-meta">Loading workspace summary...</p>
+          <aside class="wb-card wb-sidebar" aria-label="Workspace history">
+            <h2>Request history</h2>
+            <p class="wb-sub" id="ws-meta">Loading your workspace…</p>
             <div class="wb-search-row">
               <label class="sr-only" for="history-search">Search history</label>
-              <input id="history-search" type="search" class="wb-input wb-mono" placeholder="Filter URL, method, or status">
+              <input id="history-search" aria-label="Filter request history" type="search" class="wb-input" placeholder="URL or method">
               <button type="button" class="rfs-btn" id="btn-history-search">Search</button>
             </div>
             <ul class="wb-list" id="history-list"></ul>
@@ -185,6 +183,10 @@
               <span class="wb-mono wb-mute" id="history-page-info">0-0 / 0</span>
               <button type="button" class="rfs-btn" id="btn-history-next">Next</button>
             </div>
+            <button type="button" class="rfs-btn wb-clear" id="btn-clear-history" hidden>
+              <svg class="rfs-icon" aria-hidden="true"><use href="/rfs-icons.svg#rfs-i-trash"></use></svg>
+              <span>Clear history</span>
+            </button>
           </aside>
         </div>
       </section>
@@ -193,7 +195,7 @@
       <section class="wb-panel" id="panel-doctor" role="tabpanel" aria-labelledby="tab-doctor">
         <div class="wb-panel-head">
           <div>
-            <h1>CONNECTION DOCTOR · LIVE SEAL · JA4</h1>
+            <h1>Connection Doctor</h1>
             <p class="wb-sub">Diagnose URL, proxy, DNS, TCP/QUIC, TLS handshake, passive JA3/JA4/JA4S fingerprints, Post-Quantum readiness, and HTTP response stage by stage.</p>
           </div>
           <div class="wb-panel-actions">
@@ -275,7 +277,7 @@
       <section class="wb-panel" id="panel-bench" role="tabpanel" aria-labelledby="tab-bench">
         <div class="wb-panel-head">
           <div>
-            <h1>PIPELINED &amp; HTTP/2 HDR BENCHMARK</h1>
+            <h1>Request timing</h1>
             <p class="wb-sub">Measure p50, p90, p95, p99, p99.9 latency and sustained RPS with pooled sockets, HTTP/1.1 pipelining, or multiplexed HTTP/2 streams.</p>
           </div>
           <div class="wb-panel-actions">
@@ -332,7 +334,7 @@
       <section class="wb-panel" id="panel-chains" role="tabpanel" aria-labelledby="tab-chains">
         <div class="wb-panel-head">
           <div>
-            <h1>REQUEST CHAINS &amp; WORKFLOWS</h1>
+            <h1>Request chains</h1>
             <p class="wb-sub">Inspect saved workspace chains and run ordered multi-step requests with variable capture and redacted step evidence.</p>
           </div>
           <div class="wb-panel-actions">
@@ -378,7 +380,7 @@
       <section class="wb-panel" id="panel-inspect" role="tabpanel" aria-labelledby="tab-inspect">
         <div class="wb-panel-head">
           <div>
-            <h1>OFFLINE AUTH &amp; PKI INSPECTOR</h1>
+            <h1>Certificate inspector</h1>
             <p class="wb-sub">Decode JWT/JWS, SAML 2.0 XML or Redirect payloads, X.509/CRL/OCSP/ASN.1 PEM or DER, SPNEGO/NTLM, and OIDC metadata locally with zero network calls.</p>
           </div>
         </div>
@@ -415,7 +417,7 @@
       <section class="wb-panel" id="panel-health" role="tabpanel" aria-labelledby="tab-health">
         <div class="wb-panel-head">
           <div>
-            <h1>FLEET CERTIFICATE HEALTH RADAR</h1>
+            <h1>Certificate health</h1>
             <p class="wb-sub">Audit Windows Personal store certificates and up to 50 remote TLS endpoints concurrently for expiry windows, trust chains, and revocation.</p>
           </div>
           <div class="wb-panel-actions">
@@ -464,7 +466,7 @@
       <section class="wb-panel" id="panel-graphql" role="tabpanel" aria-labelledby="tab-graphql">
         <div class="wb-panel-head">
           <div>
-            <h1>GRAPHQL EXPLORER</h1>
+            <h1>GraphQL explorer</h1>
             <p class="wb-sub">Introspect __schema into readable SDL and execute queries or mutations over mutual TLS with safe-mode enforcement.</p>
           </div>
         </div>
@@ -515,7 +517,7 @@
       <section class="wb-panel" id="panel-diff" role="tabpanel" aria-labelledby="tab-diff">
         <div class="wb-panel-head">
           <div>
-            <h1>CROSS-ENVIRONMENT CONTRACT DRIFT</h1>
+            <h1>Compare responses</h1>
             <p class="wb-sub">Compare two environments side by side for status codes, JSON schema/field regressions, TLS downgrade, CORS parity, and latency drift.</p>
           </div>
           <div class="wb-panel-actions">
@@ -579,7 +581,7 @@
       <section class="wb-panel" id="panel-pki" role="tabpanel" aria-labelledby="tab-pki">
         <div class="wb-panel-head">
           <div>
-            <h1>LOCAL ENTERPRISE PKI LAB</h1>
+            <h1>Local PKI lab</h1>
             <p class="wb-sub">Initialize a local Root and Intermediate CA, issue leaf certificates, and revoke serials into a live RFC 5280 CRL.</p>
           </div>
         </div>
@@ -617,8 +619,8 @@
   <dialog id="confirm-dialog" class="rfs-dialog is-destructive" aria-labelledby="confirm-title">
     <div class="rfs-dialog-bar"></div>
     <div class="rfs-dialog-body">
-      <span class="rfs-badge b-fail"><span class="k">[!]</span> destructive</span>
-      <h2 id="confirm-title" class="rfs-dialog-title">Confirm destructive action</h2>
+      <span class="rfs-badge b-fail"><span class="k">[!]</span> Check before continuing</span>
+      <h2 id="confirm-title" class="rfs-dialog-title">Confirm change</h2>
       <p id="confirm-message" class="rfs-dialog-copy">This action cannot be undone.</p>
       <div class="rfs-dialog-actions">
         <button type="button" class="rfs-btn" id="confirm-cancel" autofocus>Cancel</button>
