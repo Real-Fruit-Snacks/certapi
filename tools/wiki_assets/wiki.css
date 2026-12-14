@@ -876,10 +876,32 @@ pre { margin: 0; }
 
 /* ---------- Print / PDF ---------- */
 @media print {
+  :root, :root[data-theme] {
+    color-scheme: light;
+    --rfs-bg: #fff;
+    --rfs-surface: #fff;
+    --rfs-raised: #fff;
+    --rfs-text: var(--rfs-text-light);
+    --rfs-mute: var(--rfs-mute-light);
+    --rfs-steel-ink: var(--rfs-steel-ink-light);
+    --rfs-beacon-ink: var(--rfs-beacon-ink-light);
+    --rfs-line: var(--rfs-line-light);
+    --rfs-code-bg: var(--rfs-code-bg-light);
+  }
   html, body { height: auto; overflow: visible; background: #fff; color: #000; }
-  .wiki-top, .wiki-sidebar, .wiki-toc, .wiki-pager, .wiki-search-dialog, #toast-region { display: none !important; }
+  .rfs-skip, .wiki-top, .wiki-sidebar, .wiki-toc, .wiki-pager, .wiki-copy-btn, .wiki-search-dialog,
+  .wiki-label::before, .wiki-cover::before, .wiki-cover .rfs-btn, #toast-region { display: none !important; }
   .wiki-layout, .wiki-layout.is-wide { display: block; width: 100%; padding: 0; }
-  .rfs-shell { position: static; overflow: visible; }
-  .rfs-scroll-region { overflow: visible; height: auto; }
+  .rfs-shell { display: block; position: static; overflow: visible; }
+  .rfs-scroll-region, .wiki-table-wrap { overflow: visible; height: auto; }
+  .wiki-cover { padding: 0 0 1rem; border: none; border-bottom: 2px solid var(--rfs-steel); border-radius: 0; }
+  .wiki-cover > div { width: 100%; }
+  .wiki-cover p { margin: 0; }
+  .wiki-article .wiki-feature-grid, .wiki-cat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; }
+  .wiki-article a.wiki-feature-card, .wiki-article a.wiki-chapter-card { padding: .75rem; break-inside: avoid; }
+  .wiki-article :is(h1,h2,h3,h4) { break-after: avoid; }
+  .wiki-article tr { break-inside: avoid; }
+  .wiki-article :is(th,td) { padding: .4rem; overflow-wrap: anywhere; }
+  .rfs-code-card * { color: var(--rfs-text); }
   .rfs-code-card { break-inside: avoid; border: 1px solid #999; }
 }
