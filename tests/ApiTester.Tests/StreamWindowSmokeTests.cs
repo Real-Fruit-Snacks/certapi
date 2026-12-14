@@ -238,6 +238,7 @@ public class StreamWindowSmokeTests
                     var art = Assert.IsType<System.Windows.Media.Imaging.BitmapImage>(theme["HistoryArt"]);
                     Assert.True(art.PixelWidth >= 440 && art.PixelHeight > 0);
                     Assert.IsType<Style>(theme["DestructiveButton"]);
+                    Assert.IsType<Style>(theme[typeof(System.Windows.Controls.RadioButton)]);
                     foreach (string key in new[] { "Interface", "Mono" })
                     {
                         var face = Assert.IsType<System.Windows.Media.FontFamily>(theme[key]);
@@ -260,10 +261,11 @@ public class StreamWindowSmokeTests
 
                     foreach (string state in new[] { "Accent", "Accent.Hover", "Accent.Pressed", "Warm" })
                         Readable("Text.OnAccent", state);
-                    foreach (string ink in new[] { "Text.Normal", "Text.Soft", "Text.Muted", "Text.Faint", "Red" })
+                    foreach (string ink in new[] { "Text.Normal", "Text.Soft", "Text.Muted", "Text.Faint", "Red", "Signal", "Warm" })
                         Readable(ink, "Bg.Panel");
                     Readable("Red", "Control.Hover");
                     Readable("Focus", "Accent.Tint");
+                    Readable("Focus", "Bg.Panel");
                 }
             }
             catch (Exception ex) { error = ex; }
