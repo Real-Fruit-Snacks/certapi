@@ -26,7 +26,7 @@ Grab the latest release from the repository's **Releases** page. Each release at
 | `SHA256SUMS.txt` | SHA-256 digest list for all release files (SLSA-attested) | Manual integrity checks, `certapi update` verification, and provenance checks |
 | `certapi-<version>-handbook.html` | Single-file air-gapped HTML5 handbook with instant `Ctrl+K` search, CLI Command Builder, and mTLS Triage Tree (starting in `v3.1.0`) | Double-click offline docs in any browser on air-gapped or restricted machines with zero network calls |
 | `certapi-<version>-wiki.zip` | Offline Markdown bundle of this entire handbook (`wiki/*.md`, starting in `v3.1.0`) | Searching, grepping, or syncing the raw Markdown chapters in local editors or Obsidian vaults |
-| `certapi-<version>-obsidian-plugin.zip` | Desktop-only Cyclorama Dawn Obsidian plugin (`certapi/{manifest.json,main.js,styles.css,README.md}`, starting in `v3.2.0`) | Unzip into `<vault>/.obsidian/plugins/` for live mTLS Markdown runbooks, Doctor seals, offline auth decoding, and MCP control |
+| `certapi-<version>-obsidian-plugin.zip` | Desktop-only Cyclorama Dawn Obsidian plugin (`certapi/{manifest.json,main.js,styles.css,README.md}`, starting in `v3.3.0`) | Unzip into `<vault>/.obsidian/plugins/` for live mTLS Markdown runbooks, Doctor seals, offline auth decoding, and MCP control |
 | `certapi-<version>-src.tar.gz` | Tagged repository source snapshot (`git archive`) | Auditing release source or building online on Windows, Linux, or macOS |
 | `certapi-<version>-dev-windows-x64.zip` | Complete offline developer kit (source + NuGet + Python/seal bundle) | Building, testing, and publishing inside an air-gapped network with zero internet |
 
@@ -110,7 +110,7 @@ plan to run, deploy, or audit `certapi`:
 - **`certapi-<version>-wiki.zip`** *(included in `v3.1.0`+)* — Pick this when you
   want the raw Markdown source of every chapter (`wiki/*.md`, including the full CLI reference and
   troubleshooting chapters) for `rg`/grep searching or importing into a local documentation vault.
-- **`certapi-<version>-obsidian-plugin.zip`** *(included in `v3.2.0`+)* — Pick this when you want
+- **`certapi-<version>-obsidian-plugin.zip`** *(included in `v3.3.0`+)* — Pick this when you want
   to run Windows Certificate Store mTLS requests, live concentric Doctor seals, fleet certificate
   expiry radars, offline JWT/SAML/X.509/SPNEGO decoding, live triage trees, and vault-scoped MCP
   control directly inside Obsidian Desktop. Extract into `<your-vault>/.obsidian/plugins/` and
