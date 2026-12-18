@@ -53,8 +53,11 @@ const SECRET_JSON_KEY_RE =
 const JWT_RE = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{6,}\b/g;
 // Matches Bearer/Basic/Negotiate/NTLM/ApiKey including Base64 '=' padding (no trailing \b)
 const AUTH_SCHEME_RE = /\b(Bearer|Basic|Negotiate|NTLM|ApiKey)\s+[A-Za-z0-9._~+/=-]{4,}(?=$|[\s"'`,;)\]}])/gi;
-// Matches HTTP Digest challenge/credential headers with key=value parameters (avoids English "Digest summary")
-const DIGEST_RE = /\bDigest\s+(?:[a-z0-9_-]+\s*=\s*(?:"[^"]*"|[^,\s]+)(?:,\s*)?)+/gi;
+// Matches HTTP Digest challenge/credential headers with comma-separated key=value params
+// (handles raw quotes, escaped quotes, JSON-escaped \"...\", and stops before JSON closing delimiters; avoids English "Digest summary")
+const DIGEST_PARAM_SRC =
+  `[a-z0-9_-]+\\s*=\\s*(?:\\\\"(?:\\\\[^"]|[^"\\\\])*\\\\"|"(?:\\\\.|[^"\\\\])*"|[^,\\s"'\`)\\]}]+)`;
+const DIGEST_RE = new RegExp(`\\bDigest\\s+${DIGEST_PARAM_SRC}(?:\\s*,\\s*${DIGEST_PARAM_SRC})*`, "gi");
 // Matches application/x-www-form-urlencoded secret fields (password=, client_secret=, access_token=, etc.)
 const FORM_SECRET_RE =
   /(^|[&\s])((?:access_token|accessToken|refresh_token|refreshToken|id_token|idToken|client_secret|clientSecret|password|passwd|pwd|secret|api_secret|apiSecret|api_key|apiKey|private_key|privateKey|session_token|sessionToken|session_id|csrf_token|bearer_token|auth_token|token|auth|authorization)=)([^&\s"'<>#]+)/gi;

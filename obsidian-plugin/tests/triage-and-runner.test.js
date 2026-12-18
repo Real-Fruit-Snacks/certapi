@@ -307,9 +307,20 @@ test("runActiveNoteRunbook confirms session-captured GraphQL mutations, confirms
             return { ok: true, exitCode: 0, json: { status: 200, elapsedMs: 5, body: '{"kw":"mutation"}' } };
           }
           if (spec.graphql) {
-            return { ok: true, exitCode: 0, json: { errors: [{ message: "Forbidden" }] } };
+            // Match real GraphQlCommand.cs: exits 1 (ok: false) with errorMessage containing binary path when errors[] is non-empty
+            return {
+              ok: false,
+              exitCode: 1,
+              errorMessage: "Command failed: C:\\Users\\secretuser\\certapi.exe --safe-mode graphql query",
+              json: { errors: [{ message: "Forbidden" }] },
+            };
           }
-          return { ok: true, exitCode: 0, json: { status: 200, elapsedMs: 5, body: "{}" } };
+          return {
+            ok: false,
+            exitCode: 1,
+            errorMessage: "Command failed: C:\\Users\\secretuser\\certapi.exe send",
+            json: { error: { kind: "TlsHandshake", message: "Untrusted root" } },
+          };
         },
       },
     };
@@ -327,8 +338,10 @@ test("runActiveNoteRunbook confirms session-captured GraphQL mutations, confirms
       assert.equal(executedSpecs.some((s) => s.graphql), false, "Declined captured GraphQL mutation must not execute");
       assert.equal(run1.results.length, 3);
       assert.equal(run1.results[1].skipped, true);
+      assert.equal(run1.results[2].summary, "TlsHandshake: Untrusted root");
+      assert.ok(!run1.callout.includes("secretuser"), "Must not leak local binary path into verification callout");
 
-      // Now allow dynamic confirmation and verify GraphQL HTTP 200 { errors } summary
+      // Now allow dynamic confirmation and verify GraphQL HTTP 200 { errors } summary even when CLI exits 1
       modalPrompts.length = 0;
       ConfirmMutationModal.ask = async (_app, title, detail) => {
         modalPrompts.push({ title, detail });
@@ -337,6 +350,7 @@ test("runActiveNoteRunbook confirms session-captured GraphQL mutations, confirms
       const run2 = await runActiveNoteRunbook(mockPlugin, { stampCallout: false });
       assert.equal(run2.results[1].passed, false);
       assert.match(run2.results[1].summary, /200 · 1 GraphQL error\(s\)/);
+      assert.ok(!run2.callout.includes("secretuser"), "Must not leak local binary path on GraphQL error");
     } finally {
       ConfirmMutationModal.ask = origAsk;
     }

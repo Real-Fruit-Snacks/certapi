@@ -314,7 +314,8 @@ function formatRedactedCurl(spec) {
   const parts = ["curl", "-X", spec.method || "GET", JSON.stringify(redactUrl(spec.url || ""))];
   if (spec.http === "2") parts.push("--http2");
   else if (spec.http === "3") parts.push("--http3");
-  if (spec.cert) parts.push("--cert", JSON.stringify(spec.cert));
+  if (spec.certFile) parts.push("--cert-file", JSON.stringify(spec.certFile));
+  else if (spec.cert) parts.push("--cert", JSON.stringify(spec.cert));
   if (spec.proxy) parts.push("-x", JSON.stringify(redactUrl(spec.proxy)));
   for (const h of spec.headers || []) {
     const val = isSecretHeaderName(h.name) ? "[REDACTED]" : redactText(h.value, { redactPii: false });

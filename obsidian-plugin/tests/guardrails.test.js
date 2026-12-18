@@ -299,11 +299,22 @@ test("redaction strips camelCase JSON, URL #fragments, Base64 '=' Basic/Digest, 
   const curl = formatRedactedCurl({
     method: "GET",
     url: "https://api.corp/v1?token=abc",
+    cert: "CN=InheritedStoreCert",
+    certFile: "certs/client.pfx",
     proxy: "http://proxyuser:proxypass@proxy.corp:8080",
     headers: [{ name: "X-Custom", value: "Bearer mytok1234" }],
   });
   assert.ok(!curl.includes("proxypass"));
   assert.ok(!curl.includes("mytok1234"));
+  assert.ok(curl.includes("--cert-file"));
+  assert.ok(!curl.includes(" --cert "), "formatRedactedCurl must not emit --cert alongside --cert-file");
+
+  // JSON-embedded Digest headers (escaped quotes with spaces + unquoted params) must redact cleanly without corrupting JSON
+  const jsonEscDigest = redactText('{"challenge":"Digest realm=\\"my corp\\", nonce=\\"secretNonce999\\""}');
+  assert.deepEqual(JSON.parse(jsonEscDigest), { challenge: "Digest [REDACTED]" });
+  const jsonUnqDigest = redactText('{"echo":"Digest username=admin, response=deadbeef1234"}');
+  assert.deepEqual(JSON.parse(jsonUnqDigest), { echo: "Digest [REDACTED]" });
+  assert.equal(redactText('Digest username="a\\"b", response="deadbeef1234"'), "Digest [REDACTED]");
 
   // Callout & fence breakout prevention
   assert.equal(sanitizeCalloutInline("line1\n```certapi\nPOST https://evil\n```"), "line1 ```certapi POST https://evil ```");

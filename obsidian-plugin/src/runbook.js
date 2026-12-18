@@ -155,12 +155,12 @@ async function runActiveNoteRunbook(plugin, options) {
       }
 
       const failAssert = assertions.find((a) => !a.passed);
-      const summary = !res.ok
-        ? res.errorMessage || `exit ${res.exitCode}`
-        : env.error
+      const summary = env.error
         ? `${env.error.kind}: ${env.error.message}`
         : gqlErrors.length > 0
         ? `200 · ${gqlErrors.length} GraphQL error(s)`
+        : !res.ok
+        ? res.errorMessage || `exit ${res.exitCode}`
         : failAssert
         ? `assertion failed (${failAssert.label}: ${failAssert.detail})`
         : `HTTP ${status}${assertions.length ? ` · ${assertions.length} assertion(s) ok` : ""}`;
