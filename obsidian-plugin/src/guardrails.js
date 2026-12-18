@@ -371,8 +371,14 @@ function globToRegExp(glob) {
   for (let i = 0; i < glob.length; i++) {
     const c = glob[i];
     if (c === "*" && glob[i + 1] === "*") {
-      re += ".*";
-      i++;
+      if (glob[i + 2] === "/") {
+        // Gitignore `**/` matches zero or more directories (e.g. `ws/**/demo.key` matches `ws/demo.key`)
+        re += "(?:.*/)?";
+        i += 2;
+      } else {
+        re += ".*";
+        i++;
+      }
     } else if (c === "*") {
       re += "[^/]*";
     } else if (c === "?") {

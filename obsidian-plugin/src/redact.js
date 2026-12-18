@@ -74,6 +74,26 @@ const SSN_RE = /\b\d{3}-\d{2}-\d{4}\b/g;
 const CREDIT_CARD_RE = /\b(?:\d[ -]*?){13,19}\b/g;
 const IPV4_RE = /\b(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\b/g;
 
+const UNAMBIGUOUS_SECRET_SUBSTRINGS = [
+  "token",
+  "secret",
+  "password",
+  "passwd",
+  "passphrase",
+  "passcode",
+  "credential",
+  "signature",
+  "bearer",
+  "cookie",
+  "jwt",
+  "apikey",
+  "accesskey",
+  "privatekey",
+  "secretkey",
+  "signingkey",
+  "sessionid",
+];
+
 const SECRET_KEY_SEGMENTS = new Set([
   "token",
   "tokens",
@@ -110,14 +130,21 @@ function isSecretKeyName(key) {
   if (!raw) return false;
   const lower = raw.toLowerCase();
   if (SECRET_QUERY_KEYS.has(lower)) return true;
-  // Tokenize on punctuation and camelCase boundaries so `apiKey`/`api_keys`/`jwt` match while `monkey`/`compass` do not
+  // Unambiguous stems match even in run-together lowercase names like `accesstoken`, `clientsecret`, `privatekey`
+  if (UNAMBIGUOUS_SECRET_SUBSTRINGS.some((stem) => lower.includes(stem))) return true;
+  // Tokenize on punctuation and camelCase boundaries (stripping numeric suffixes like `token2`/`key1`)
+  // so short/ambiguous stems like `key`/`pass`/`auth` never false-positive on `monkey`, `compass`, `author`
   const segments = raw
     .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
     .replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2")
     .toLowerCase()
     .split(/[^a-z0-9]+/)
     .filter(Boolean);
-  return segments.some((seg) => SECRET_KEY_SEGMENTS.has(seg));
+  return segments.some((seg) => {
+    if (SECRET_KEY_SEGMENTS.has(seg)) return true;
+    const stripped = seg.replace(/\d+$/, "");
+    return Boolean(stripped) && SECRET_KEY_SEGMENTS.has(stripped);
+  });
 }
 
 function isSecretHeaderName(name) {
@@ -218,7 +245,39 @@ function passesLuhn(digits) {
   return sum % 10 === 0;
 }
 
-function redactText(input, options) {
+/**
+ * Recursively redacts sensitive keys (regardless of JSON value type: strings, numbers, arrays, objects)
+ * and runs string-level redaction on remaining leaf strings. Shared across snapshot writeback and cURL import.
+ */
+function redactJsonValue(value, options, counter) {
+  if (Array.isArray(value)) {
+    return value.map((item) => redactJsonValue(item, options, counter));
+  }
+  if (value && typeof value === "object") {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (isSecretKeyName(k) || isSecretHeaderName(k)) {
+        if (v !== null && v !== undefined && v !== "[REDACTED]") {
+          if (counter) counter.count++;
+          out[k] = "[REDACTED]";
+        } else {
+          out[k] = v;
+        }
+      } else {
+        out[k] = redactJsonValue(v, options, counter);
+      }
+    }
+    return out;
+  }
+  if (typeof value === "string") {
+    const masked = redactPlainText(value, options);
+    if (masked !== value && counter) counter.count++;
+    return masked;
+  }
+  return value;
+}
+
+function redactPlainText(input, options) {
   if (input === null || input === undefined) return "";
   const opts = options || {};
   let text = String(input);
@@ -238,13 +297,13 @@ function redactText(input, options) {
     "$1[REDACTED]"
   );
 
-  // Mask inline CLI `-H` / `--header` secret header arguments anywhere on a line (spaced, attached, or `=` forms)
+  // Mask inline CLI `-H` / `--header` secret header arguments anywhere on a line (spaced, attached, or `=` forms; honors escaped quotes)
   text = text.replace(
-    new RegExp(`((?:-H|--header)(?:\\s*=\\s*|\\s*)")(${secretHeaderPattern}\\s*:\\s*)([^"]*)(")`, "gi"),
+    new RegExp(`((?:-H|--header)(?:\\s*=\\s*|\\s*)")(${secretHeaderPattern}\\s*:\\s*)((?:\\\\.|[^"\\\\])*)(")`, "gi"),
     "$1$2[REDACTED]$4"
   );
   text = text.replace(
-    new RegExp(`((?:-H|--header)(?:\\s*=\\s*|\\s*)')(${secretHeaderPattern}\\s*:\\s*)([^']*)(')`, "gi"),
+    new RegExp(`((?:-H|--header)(?:\\s*=\\s*|\\s*)')(${secretHeaderPattern}\\s*:\\s*)((?:\\\\.|[^'\\\\])*)(')`, "gi"),
     "$1$2[REDACTED]$4"
   );
   text = text.replace(
@@ -252,15 +311,16 @@ function redactText(input, options) {
     "$1$2[REDACTED]"
   );
 
-  // Redact free-text schemeless proxy credentials (`user:pass@host:port`) without matching emails
+  // Redact free-text schemeless proxy credentials (`user:pass@host:port`, including Markdown backticks,
+  // sentence-ending periods, and `@` inside passwords) without matching email addresses.
   text = text.replace(
-    /(^|[\s"'=(])([^/@\s:"'<>()]+):([^/@\s"'<>()]+)@([a-zA-Z0-9.-]+:\d{1,5})(?=$|[\s"'<>)/,;\]}])/g,
+    /(^|[\s"'=(`])([^/@\s:"'<>()`]+):([^/\s"'<>()`]+)@([a-zA-Z0-9.-]+:\d{1,5})(?=$|[\s"'<>`/,;\]}]|\.(?:$|\s|["'`),;\]]))/g,
     "$1REDACTED:REDACTED@$4"
   );
 
   // Redact inline URLs carrying secret query/fragment params or credentials.
   // Keep internal `)` inside URL values (e.g. `?token=abc)def`), peeling only unmatched trailing delimiters.
-  text = text.replace(/https?:\/\/[^\s"'<>]+/gi, (match) => {
+  text = text.replace(/https?:\/\/[^\s"'<>`]+/gi, (match) => {
     let urlPart = match;
     let suffix = "";
     while (urlPart.length > 0) {
@@ -301,6 +361,30 @@ function redactText(input, options) {
   }
 
   return text;
+}
+
+function redactText(input, options) {
+  if (input === null || input === undefined) return "";
+  const opts = options || {};
+  const text = String(input);
+  const trimmed = text.trim();
+  // When the payload is valid JSON, apply structural redaction so numeric/array/unicode-escaped secret
+  // fields (e.g. {"password":123456,"api_keys":["a","b"]}) are masked consistently across snapshots & cURL import.
+  if (
+    (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
+    (trimmed.startsWith("[") && trimmed.endsWith("]"))
+  ) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === "object") {
+        const cleaned = redactJsonValue(parsed, opts, null);
+        return JSON.stringify(cleaned, null, text.includes("\n") ? 2 : 0);
+      }
+    } catch {
+      // fall through to text-level redaction
+    }
+  }
+  return redactPlainText(text, opts);
 }
 
 /**
@@ -363,6 +447,7 @@ module.exports = {
   isSecretHeaderName,
   redactUrl,
   redactHeaders,
+  redactJsonValue,
   redactText,
   sanitizeCalloutInline,
   sanitizeTableCell,

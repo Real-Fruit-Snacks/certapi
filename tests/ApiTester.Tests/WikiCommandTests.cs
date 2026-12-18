@@ -453,4 +453,65 @@ public class WikiCommandTests
             if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
         }
     }
+
+    [Fact]
+    public void Export_markdown_breaks_hard_links_instead_of_clobbering_outside_files()
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"certapi-md-hardlink-{Guid.NewGuid():N}");
+        string vault = Path.Combine(root, "vault");
+        string envDir = Path.Combine(vault, "certapi-collections", "environments");
+        string outsideFile = Path.Combine(root, "outside-sentinel.txt");
+        string hardLink = Path.Combine(envDir, "Staging.md");
+        string wsFile = Path.Combine(root, "workspace.json");
+        Directory.CreateDirectory(envDir);
+        File.WriteAllText(outsideFile, "OUTSIDE_MD_SENTINEL");
+
+        var state = new AppState();
+        state.Environments.Add(new ApiEnvironment { Name = "Staging" });
+        state.SaveTo(wsFile);
+
+        try
+        {
+            bool linked = false;
+            if (OperatingSystem.IsWindows())
+            {
+                using var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = "cmd.exe",
+                    Arguments = $"/c mklink /H \"{hardLink}\" \"{outsideFile}\"",
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                });
+                proc!.WaitForExit(5000);
+                linked = proc.ExitCode == 0;
+            }
+            else
+            {
+                using var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = "ln",
+                    Arguments = $"\"{outsideFile}\" \"{hardLink}\"",
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                });
+                proc!.WaitForExit(5000);
+                linked = proc.ExitCode == 0;
+            }
+            Assert.True(linked, "Expected test hard-link creation to succeed.");
+
+            var (code, _, _) = Run("--no-config", "export", "markdown", "-o", vault, "--into", "certapi-collections", "--workspace", wsFile);
+            Assert.Equal(ExitCodes.Ok, code);
+            Assert.Equal("OUTSIDE_MD_SENTINEL", File.ReadAllText(outsideFile));
+            Assert.Contains("Staging", File.ReadAllText(hardLink));
+            Assert.Empty(Directory.GetFiles(envDir, ".certapi-md-*.tmp"));
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
 }

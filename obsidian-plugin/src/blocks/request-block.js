@@ -6,6 +6,7 @@ const {
   parseRequestBlock,
   evaluateAssertions,
   extractCaptures,
+  inspectGraphQlResponse,
 } = require("../parser");
 const { evaluateRequestPolicy } = require("../guardrails");
 const {
@@ -206,35 +207,21 @@ function renderRequestBlock(plugin, source, el, ctx) {
 
     const envelope = res.json || {};
     const isGql = Boolean(freshSpec.graphql);
-    const hasGqlEnvelope =
-      !isGql ||
-      Boolean(
-        res.json &&
-          typeof res.json === "object" &&
-          !Array.isArray(res.json) &&
-          (Object.prototype.hasOwnProperty.call(res.json, "data") ||
-            Object.prototype.hasOwnProperty.call(res.json, "errors"))
-      );
-    const gqlErrors = isGql && Array.isArray(envelope.errors) ? envelope.errors : [];
+    const gqlCheck = isGql ? inspectGraphQlResponse(res) : null;
+    const hasGqlEnvelope = !isGql || gqlCheck.valid;
+    const gqlErrors = isGql ? gqlCheck.errors : [];
     const safeElapsedMs =
       !isGql && typeof envelope.elapsedMs === "number" && Number.isFinite(envelope.elapsedMs)
         ? Math.max(0, Math.round(envelope.elapsedMs))
         : Math.max(0, Math.round(Number(res.elapsedMs) || 0));
     const resolvedStatus = isGql
-      ? res.ok && hasGqlEnvelope
-        ? 200
-        : null
+      ? null
       : typeof envelope.status === "number"
       ? envelope.status
       : null;
-    const reqOk =
-      res.ok &&
-      hasGqlEnvelope &&
-      !envelope.error &&
-      gqlErrors.length === 0 &&
-      resolvedStatus !== null &&
-      resolvedStatus >= 200 &&
-      resolvedStatus < 400;
+    const reqOk = isGql
+      ? res.ok && hasGqlEnvelope && !envelope.error && gqlErrors.length === 0
+      : res.ok && !envelope.error && resolvedStatus !== null && resolvedStatus >= 200 && resolvedStatus < 400;
 
     plugin.recordHistory({
       kind: isGql ? "graphql" : "request",
@@ -249,7 +236,7 @@ function renderRequestBlock(plugin, source, el, ctx) {
 
     const assertions = evaluateAssertions(
       freshSpec,
-      isGql ? { status: resolvedStatus, elapsedMs: safeElapsedMs, parsedJson: envelope } : envelope
+      isGql ? { status: null, elapsedMs: safeElapsedMs, parsedJson: res.json } : envelope
     );
     const assertionsOk = assertions.every((a) => a.passed);
 
@@ -275,20 +262,11 @@ function renderRequestBlock(plugin, source, el, ctx) {
 
     const env = res.json || {};
     const isGql = activeSpec.graphql;
-    const hasGqlEnvelope =
-      !isGql ||
-      Boolean(
-        res.json &&
-          typeof res.json === "object" &&
-          !Array.isArray(res.json) &&
-          (Object.prototype.hasOwnProperty.call(res.json, "data") ||
-            Object.prototype.hasOwnProperty.call(res.json, "errors"))
-      );
-    const gqlErrors = isGql && Array.isArray(env.errors) ? env.errors : [];
+    const gqlCheck = isGql ? inspectGraphQlResponse(res) : null;
+    const hasGqlEnvelope = !isGql || gqlCheck.valid;
+    const gqlErrors = isGql ? gqlCheck.errors : [];
     const status = isGql
-      ? res.ok && hasGqlEnvelope
-        ? 200
-        : null
+      ? null
       : typeof env.status === "number"
       ? env.status
       : null;
@@ -296,8 +274,8 @@ function renderRequestBlock(plugin, source, el, ctx) {
       !isGql && typeof env.elapsedMs === "number" && Number.isFinite(env.elapsedMs)
         ? Math.max(0, Math.round(env.elapsedMs))
         : Math.max(0, Math.round(Number(res.elapsedMs) || 0));
-    const hasErr = Boolean(env.error) || gqlErrors.length > 0 || !res.ok || !hasGqlEnvelope || status === null;
-    const statusOk = !hasErr && status >= 200 && status < 400;
+    const hasErr = Boolean(env.error) || gqlErrors.length > 0 || !res.ok || !hasGqlEnvelope || (!isGql && status === null);
+    const statusOk = isGql ? !hasErr : !hasErr && status >= 200 && status < 400;
 
     // Telemetry strip
     const bar = outputSlot.createDiv({ cls: "certapi-meta-strip" });
@@ -364,15 +342,17 @@ function renderRequestBlock(plugin, source, el, ctx) {
       createBanner(outputSlot, "is-fail", `[x] ${redactText(errText, { redactPii: false })}`);
     }
     if (gqlErrors.length > 0) {
-      const summary = redactText(gqlErrors.map((e) => e.message || JSON.stringify(e)).join("; "), {
+      const summary = redactText(gqlCheck.errorSummary, {
         redactPii: false,
       });
       createBanner(outputSlot, "is-fail", `[x] GraphQL error: ${summary}`);
+    } else if (isGql && !hasGqlEnvelope && res.ok) {
+      createBanner(outputSlot, "is-fail", `[x] ${gqlCheck.invalidReason}`);
     }
 
     const assertions = evaluateAssertions(
       activeSpec,
-      isGql ? { status, elapsedMs, parsedJson: env } : env
+      isGql ? { status: null, elapsedMs, parsedJson: res.json } : env
     );
 
     // Tabbed result viewer with ARIA tablist roles
@@ -398,15 +378,16 @@ function renderRequestBlock(plugin, source, el, ctx) {
       panel.empty();
 
       if (id === "body") {
-        const rawBody = isGql
-          ? JSON.stringify(env, null, 2)
-          : env.body !== undefined
-          ? env.body
-          : env.bodyBase64
-          ? `[binary response: ${formatBytes(env.sizeBytes)}]`
-          : res.stdout;
+        const rawBody =
+          isGql && res.json !== null
+            ? JSON.stringify(res.json, null, 2)
+            : env.body !== undefined
+            ? env.body
+            : env.bodyBase64
+            ? `[binary response: ${formatBytes(env.sizeBytes)}]`
+            : res.stdout;
         const lang =
-          isGql ||
+          (isGql && res.json !== null) ||
           String(env.contentType || "").toLowerCase().includes("json") ||
           String(rawBody || "").trim().startsWith("{") ||
           String(rawBody || "").trim().startsWith("[")
@@ -495,8 +476,9 @@ function renderRequestBlock(plugin, source, el, ctx) {
 function buildSnapshotCallout(activeSpec, res, env, opts) {
   const o = opts || {};
   const isGql = Boolean(activeSpec && activeSpec.graphql);
-  const rawBody = isGql
-    ? JSON.stringify(env, null, 2)
+  const hasGqlJson = isGql && Boolean(res && res.json !== null && res.json !== undefined);
+  const rawBody = hasGqlJson
+    ? JSON.stringify(res.json, null, 2)
     : env && env.body !== undefined
     ? env.body
     : env && env.bodyBase64
@@ -506,7 +488,7 @@ function buildSnapshotCallout(activeSpec, res, env, opts) {
   const redactedBody = redactText(String(rawBody || ""), { redactPii: o.redactPii === true });
   const clipped = redactedBody.length > 4000 ? redactedBody.slice(0, 4000) + "\n... [truncated]" : redactedBody;
   const bodyLang =
-    isGql ||
+    hasGqlJson ||
     String((env && env.contentType) || "").toLowerCase().includes("json") ||
     clipped.trim().startsWith("{") ||
     clipped.trim().startsWith("[")

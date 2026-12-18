@@ -7,6 +7,7 @@ const {
   parseKeyValueBlock,
   evaluateAssertions,
   extractCaptures,
+  inspectGraphQlResponse,
 } = require("./parser");
 const { evaluateRequestPolicy } = require("./guardrails");
 const { redactUrl, redactText, sanitizeCalloutInline } = require("./redact");
@@ -39,16 +40,6 @@ function requestApprovalSignature(spec) {
     Boolean(spec.graphql),
     Boolean(spec.insecure),
   ]);
-}
-
-function isValidGraphQlEnvelope(json) {
-  return Boolean(
-    json &&
-      typeof json === "object" &&
-      !Array.isArray(json) &&
-      (Object.prototype.hasOwnProperty.call(json, "data") ||
-        Object.prototype.hasOwnProperty.call(json, "errors"))
-  );
 }
 
 function formatErrorObject(err) {
@@ -190,12 +181,12 @@ async function runActiveNoteRunbook(plugin, options) {
         safeMode: policy.enforceCliSafeMode,
       });
       const env = res.json || {};
-      const hasGqlEnvelope = !spec.graphql || isValidGraphQlEnvelope(res.json);
-      const gqlErrors = spec.graphql && Array.isArray(env.errors) ? env.errors : [];
+      const gqlCheck = spec.graphql ? inspectGraphQlResponse(res) : null;
+      const hasGqlEnvelope = !spec.graphql || gqlCheck.valid;
+      const gqlErrors = spec.graphql ? gqlCheck.errors : [];
+      // GraphQL CLI outputs raw GraphQL JSON without an HTTP status code; keep status null rather than fabricating 200.
       const status = spec.graphql
-        ? res.ok && hasGqlEnvelope
-          ? 200
-          : null
+        ? null
         : typeof env.status === "number"
         ? env.status
         : null;
@@ -203,19 +194,17 @@ async function runActiveNoteRunbook(plugin, options) {
         !spec.graphql && typeof env.elapsedMs === "number" && Number.isFinite(env.elapsedMs)
           ? Math.max(0, Math.round(env.elapsedMs))
           : Math.max(0, Date.now() - started);
-      const assertions = evaluateAssertions(spec, spec.graphql ? { status, elapsedMs, parsedJson: env } : env);
+      const assertions = evaluateAssertions(
+        spec,
+        spec.graphql ? { status: null, elapsedMs, parsedJson: res.json } : env
+      );
       const assertionsOk = assertions.every((a) => a.passed);
-      const httpOk =
-        res.ok &&
-        hasGqlEnvelope &&
-        !env.error &&
-        gqlErrors.length === 0 &&
-        status !== null &&
-        status >= 200 &&
-        status < 400;
+      const httpOk = spec.graphql
+        ? res.ok && hasGqlEnvelope && !env.error && gqlErrors.length === 0
+        : res.ok && !env.error && status !== null && status >= 200 && status < 400;
       const passed = httpOk && assertionsOk;
 
-      // Only propagate captures when the step actually passed (never from failed assertions or error bodies)
+      // Only propagate captures when the step actually passed (never from failed assertions or malformed/error bodies)
       if (passed) {
         const caps = extractCaptures(spec, spec.graphql ? { parsedJson: env } : env);
         Object.assign(runCaptures, caps);
@@ -230,7 +219,7 @@ async function runActiveNoteRunbook(plugin, options) {
         : !res.ok
         ? res.errorMessage || `exit ${res.exitCode}`
         : !hasGqlEnvelope
-        ? "invalid GraphQL response (missing data/errors)"
+        ? gqlCheck.invalidReason || "invalid GraphQL response (missing data/errors)"
         : failAssert
         ? `assertion failed (${failAssert.label}: ${failAssert.detail})`
         : spec.graphql

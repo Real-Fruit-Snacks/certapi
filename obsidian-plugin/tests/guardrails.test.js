@@ -272,14 +272,16 @@ test("scanWorkspaceSyncSafety catches combined >512B cert+key PEMs, trailing-sla
     assert.equal(nestedUnignored.ok, false);
     assert.ok(nestedUnignored.warnings.some((w) => w.file === "sub/abc.key"));
 
-    // Intermediate ancestor `team/.gitignore` (`!demo.key`) between vault root (`*.key`) and workspace `team/ws`
+    // Intermediate ancestor `team/.gitignore` (`!demo.key` and zero-dir `!ws/**/deep.key`) between vault root (`*.key`) and workspace `team/ws`
     const teamWs = path.join(tmp, "team", "ws");
     fs.mkdirSync(teamWs, { recursive: true });
-    fs.writeFileSync(path.join(tmp, "team", ".gitignore"), "!demo.key\n", "utf8");
+    fs.writeFileSync(path.join(tmp, "team", ".gitignore"), "!demo.key\n!ws/**/deep.key\n", "utf8");
     fs.writeFileSync(path.join(teamWs, "demo.key"), "fake-team-key", "utf8");
+    fs.writeFileSync(path.join(teamWs, "deep.key"), "fake-deep-key", "utf8");
     const ancestorUnignored = scanWorkspaceSyncSafety(teamWs, tmp);
     assert.equal(ancestorUnignored.ok, false, "Intermediate team/.gitignore negation must be respected for team/ws");
     assert.ok(ancestorUnignored.warnings.some((w) => w.file === "demo.key"));
+    assert.ok(ancestorUnignored.warnings.some((w) => w.file === "deep.key"), "Zero-directory `**/` in `!ws/**/deep.key` must match `team/ws/deep.key`");
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -387,9 +389,10 @@ test("redaction strips camelCase JSON, URL #fragments, Base64 '=' Basic/Digest, 
       "X-Client-Secret: HeaderSecret42",
       "Private-Token: PrivateTok42",
       '{"sessionId":"SessionSecret42","X-Client-Secret":"JsonHeaderSecret42","Private-Token":"JsonPrivTok42"}',
-      '--header="Private-Token: EqTok1" -H"Private-Token: AttTok2" --header=X-Api-Key:EqKey3',
+      '--header="Private-Token: EqTok1" -H"Private-Token: AttTok2" --header=X-Api-Key:EqKey3 -H"Cookie: a=\\"1\\"; sid=EscCookie99"',
       "proxy user:s3cr3tJ@proxy.corp:8080 contact alice@example.com",
-      "See https://example.test/?token=abc)def and [docs](https://example.test/?token=mdSecret99).",
+      "markdown `user:btSecret88@proxy.local:8080` and proxy: user:dotSecret77@10.0.0.1:3128. and user:p@ssSecret66@proxy.local:8080",
+      "See https://example.test/?token=abc)def&accesstoken=At1&clientsecret=Cs2&privatekey=Pk3&token2=Tk4&monkey=ok and [docs](https://example.test/?token=mdSecret99).",
     ].join("\n")
   );
   assert.ok(!extSecrets.includes("HeaderSecret42"));
@@ -400,7 +403,13 @@ test("redaction strips camelCase JSON, URL #fragments, Base64 '=' Basic/Digest, 
   assert.ok(!extSecrets.includes("EqTok1"), "--header= quoted secret must be redacted");
   assert.ok(!extSecrets.includes("AttTok2"), "-H attached quoted secret must be redacted");
   assert.ok(!extSecrets.includes("EqKey3"), "--header= unquoted secret must be redacted");
+  assert.ok(!extSecrets.includes("EscCookie99"), "Escaped quotes inside attached Cookie header must not expose remaining cookies");
   assert.ok(!extSecrets.includes("s3cr3tJ"), "Free-text schemeless proxy password must be redacted");
+  assert.ok(!extSecrets.includes("btSecret88"), "Backtick-enclosed proxy password must be redacted");
+  assert.ok(!extSecrets.includes("dotSecret77"), "Sentence-period-terminated proxy password must be redacted");
+  assert.ok(!extSecrets.includes("p@ssSecret66"), "Password containing '@' before proxy host:port must be redacted");
+  assert.ok(!extSecrets.includes("At1") && !extSecrets.includes("Cs2") && !extSecrets.includes("Pk3") && !extSecrets.includes("Tk4"), "Run-together lowercase secret query keys and numeric suffixes must be redacted");
+  assert.ok(extSecrets.includes("monkey=ok"), "Ordinary non-secret query param 'monkey' must be preserved");
   assert.ok(extSecrets.includes("alice@example.com"), "Email address must not be mangled when redactPii is false");
   assert.ok(!extSecrets.includes(")def"), "Internal ')' inside URL secret query value must not survive");
   assert.ok(!extSecrets.includes("mdSecret99"));
