@@ -26,7 +26,7 @@ STYLES_PATH = PLUGIN_ROOT / "styles.css"
 README_PATH = PLUGIN_ROOT / "README.md"
 CLI_CSPROJ = REPO_ROOT / "src" / "ApiTester.Cli" / "ApiTester.Cli.csproj"
 
-REQUIRE_RE = re.compile(r"""require\(\s*(['"])([^'"]+)\1\s*\)""")
+REQUIRE_RE = re.compile(r"""\brequire\s*\(\s*(['"])([^'"]+)\1\s*\)""")
 FIXED_ZIP_TIME = (2026, 1, 1, 0, 0, 0)
 
 
@@ -172,6 +172,62 @@ def strip_js_comments_preserving_strings(code: str) -> str:
     return "".join(out)
 
 
+def extract_require_specifiers(code: str) -> list[str]:
+    """Extracts static require("...") specifiers strictly from executable JS code,
+    ignoring comments, regex literals, and quoted strings like \"require('./missing')\"."""
+    stripped = strip_js_comments_preserving_strings(code)
+    specs: list[str] = []
+    n = len(stripped)
+    i = 0
+    while i < n:
+        ch = stripped[i]
+        # Skip string / template literals completely so quoted "require('./missing')" is ignored
+        if ch in ("'", '"', "`"):
+            quote = ch
+            i += 1
+            while i < n:
+                c = stripped[i]
+                if c == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if c == quote or (c == "\n" and quote != "`"):
+                    i += 1
+                    break
+                i += 1
+            continue
+        # Skip regex literals
+        if ch == "/" and _can_start_regex(list(stripped[max(0, i - 32) : i])):
+            i += 1
+            in_class = False
+            while i < n:
+                c = stripped[i]
+                if c == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if c == "[":
+                    in_class = True
+                elif c == "]":
+                    in_class = False
+                elif (c == "/" and not in_class) or c == "\n":
+                    i += 1
+                    break
+                i += 1
+            continue
+        # Match identifier `require` followed by optional whitespace and `('spec')`
+        if stripped.startswith("require", i):
+            prev_ok = i == 0 or not (stripped[i - 1].isalnum() or stripped[i - 1] in ("_", "$", "."))
+            after = i + 7
+            next_ok = after < n and not (stripped[after].isalnum() or stripped[after] in ("_", "$"))
+            if prev_ok and next_ok:
+                m = REQUIRE_RE.match(stripped, i)
+                if m:
+                    specs.append(m.group(2))
+                    i = m.end()
+                    continue
+        i += 1
+    return specs
+
+
 def collect_modules() -> list[tuple[str, str]]:
     if not SRC_DIR.is_dir():
         raise RuntimeError(f"Missing plugin source directory: {SRC_DIR}")
@@ -191,9 +247,7 @@ def collect_modules() -> list[tuple[str, str]]:
 
     unresolved: list[str] = []
     for mod_id, code in modules:
-        stripped = strip_js_comments_preserving_strings(code)
-        for m in REQUIRE_RE.finditer(stripped):
-            spec = m.group(2)
+        for spec in extract_require_specifiers(code):
             if spec.startswith("./") or spec.startswith("../"):
                 if resolve_relative_module(mod_id, spec, known_ids) is None:
                     unresolved.append(f"{mod_id}: unresolved require({spec!r})")

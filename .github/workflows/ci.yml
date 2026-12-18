@@ -101,6 +101,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "certapi --version exited $LASTEXITCODE" }
           ./aot-out/certapi.exe batch --help | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "certapi batch --help exited $LASTEXITCODE" }
+          ./aot-out/certapi.exe wiki list --json | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "certapi wiki list --json exited $LASTEXITCODE" }
           $bytes = (Get-Item ./aot-out/certapi.exe).Length
           $mib = [math]::Round($bytes / 1MB, 2)
           Write-Host "Native AOT certapi.exe size: $mib MiB ($bytes bytes)"
@@ -136,8 +138,12 @@ jobs:
         run: python scripts/verify-brand.py --repo .
 
   obsidian-plugin:
-    name: Obsidian plugin build & test
-    runs-on: ubuntu-24.04
+    name: Obsidian plugin (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -157,15 +163,27 @@ jobs:
         with:
           node-version: "24"
 
-      - name: Build portable certapi CLI for live plugin integration tests
+      - name: Build certapi CLI for live plugin integration tests (Linux)
+        if: runner.os == 'Linux'
         run: dotnet build src/ApiTester.Cli/ApiTester.Cli.csproj -c Release -p:CertapiPortable=true -warnaserror
+
+      - name: Build certapi CLI for live plugin integration tests (Windows)
+        if: runner.os == 'Windows'
+        run: dotnet build src/ApiTester.Cli/ApiTester.Cli.csproj -c Release -warnaserror
 
       - name: Check zero-dependency plugin bundle and manifest parity
         run: python tools/build-obsidian-plugin.py --check
 
-      - name: Run Obsidian plugin unit and live CLI integration tests
+      - name: Run Obsidian plugin unit and live CLI integration tests (Linux)
+        if: runner.os == 'Linux'
         env:
           CERTAPI_BIN: src/ApiTester.Cli/bin/Release/net10.0/certapi
+        run: node --test obsidian-plugin/tests/*.test.js
+
+      - name: Run Obsidian plugin unit and live CLI integration tests (Windows)
+        if: runner.os == 'Windows'
+        env:
+          CERTAPI_BIN: src\ApiTester.Cli\bin\Release\net10.0-windows\certapi.exe
         run: node --test obsidian-plugin/tests/*.test.js
 
   dev-kit:

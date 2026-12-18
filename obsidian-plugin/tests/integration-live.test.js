@@ -60,6 +60,11 @@ test("live integration against compiled certapi binary (GET, POST body, cassette
         res.end(JSON.stringify({ data: { ping: "pong" } }));
         return;
       }
+      if (req.url === "/graphql-500" && req.method === "POST") {
+        res.writeHead(500, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ message: "internal boom" }));
+        return;
+      }
       if (req.url === "/echo" && req.method === "POST") {
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ ok: true, echoed: rawBody }));
@@ -132,6 +137,46 @@ test("live integration against compiled certapi binary (GET, POST body, cassette
     const gqlRes = await runner.runRequest(gqlSpec, { safeMode: true });
     assert.equal(gqlRes.ok, true, `graphql query failed: ${gqlRes.errorMessage}`);
     assert.equal(gqlRes.json.data.ping, "pong");
+
+    // 2d-ii. Multi-operation GraphQL document with explicit read-only operation succeeds under --safe-mode
+    const multiOpSpec = parseRequestBlock(
+      [
+        "graphql: true",
+        `url: ${baseUrl}/graphql`,
+        "operation: Read",
+        "",
+        "query Read { ping }\nmutation Drop { wipe }",
+      ].join("\n")
+    );
+    const multiOpRes = await runner.runRequest(multiOpSpec, { safeMode: true });
+    assert.equal(multiOpRes.ok, true, `named read-only multi-op GraphQL query must pass --safe-mode: ${multiOpRes.errorMessage}`);
+    assert.equal(multiOpRes.json.data.ping, "pong");
+
+    // 2e. GraphQL HTTP 500 JSON (no errors[] array, empty stderr) MUST fail without leaking -H secrets/argv
+    const gqlErrSpec = parseRequestBlock(
+      [
+        "graphql: true",
+        `url: ${baseUrl}/graphql-500`,
+        "header: X-Api-Key: LIVE_SECRET_KEY_42",
+        "header: Cookie: sid=LIVE_COOKIE_99",
+        "",
+        "query { ping }",
+      ].join("\n")
+    );
+    const gqlErrRes = await runner.runRequest(gqlErrSpec, { safeMode: true });
+    assert.equal(gqlErrRes.ok, false, "GraphQL HTTP 500 must return ok: false");
+    assert.ok(!gqlErrRes.errorMessage.includes("LIVE_SECRET_KEY_42"), "errorMessage must never leak -H X-Api-Key");
+    assert.ok(!gqlErrRes.errorMessage.includes("LIVE_COOKIE_99"), "errorMessage must never leak -H Cookie");
+    assert.ok(!gqlErrRes.errorMessage.includes("Command failed:"), "errorMessage must never expose raw Node execFile argv");
+
+    // 2f. Large (~2 MB) stdin write to fast-failing CLI invocation must not crash with unhandled EOF/EPIPE
+    const bigQuery = "query { " + "a".repeat(2 * 1024 * 1024) + " }";
+    const bigFailRes = await runner.exec(["graphql", "query", `${baseUrl}/graphql`, "@-", "--json", "--store", "BogusStoreName"], {
+      stdin: bigQuery,
+      parseJson: true,
+      safeMode: true,
+    });
+    assert.equal(bigFailRes.ok, false);
 
     // 3. Doctor JSON probe
     const docRes = await runner.runDoctor({ url: healthUrl });

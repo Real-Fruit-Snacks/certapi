@@ -257,6 +257,14 @@ body.certapi-blend-theme .certapi-triage {
   to { background-position: 145% 0; }
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .certapi-progress:indeterminate {
+    animation: none;
+    background-position: 0 0;
+    background-size: 100% 100%;
+  }
+}
+
 .certapi-progress::-webkit-progress-bar {
   background: transparent;
 }
@@ -568,6 +576,10 @@ body.certapi-blend-theme .certapi-triage {
 }
 
 /* Modal footer */
+.certapi-modal .certapi-muted {
+  white-space: pre-wrap;
+}
+
 .certapi-modal-footer {
   display: flex;
   justify-content: flex-end;

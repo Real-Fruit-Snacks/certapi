@@ -123,7 +123,7 @@ function renderAuditBlock(plugin, source, el, ctx) {
     stampBtn.addEventListener("click", async () => {
       const lines = [
         `> [!${severe > 0 ? "failure" : counts.Medium > 0 ? "warning" : "success"}] Certapi Security Audit — ${sanitizeCalloutInline(redactUrl(report.targetUrl || cfg.url))}`,
-        `> Baseline: \`${report.baselineStatus ?? "n/a"}\` · TLS: \`${sanitizeCalloutInline(report.tlsProtocol || "n/a")}\` · Findings: \`${findings.length}\``,
+        `> Baseline: \`${sanitizeCalloutInline(report.baselineStatus ?? "n/a")}\` · TLS: \`${sanitizeCalloutInline(report.tlsProtocol || "n/a")}\` · Findings: \`${findings.length}\``,
         ...findings.map(
           (f) =>
             `> - **${sanitizeCalloutInline(f.severity)}** \`${sanitizeCalloutInline(f.ruleId)}\` — ${sanitizeCalloutInline(f.title)}: ${sanitizeCalloutInline(f.detail)} (Fix: ${sanitizeCalloutInline(f.recommendation)})`

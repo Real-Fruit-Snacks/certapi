@@ -20,6 +20,31 @@ const { ConfirmMutationModal } = require("./views/modals");
  * evaluates assertions, and can stamp a redacted verification callout back into the note.
  */
 
+function requestApprovalSignature(spec) {
+  return JSON.stringify([
+    String(spec.method || ""),
+    String(spec.url || ""),
+    String(spec.body || ""),
+    String(spec.operation || ""),
+    String(spec.variables || ""),
+    String(spec.proxy || ""),
+    String(spec.sni || ""),
+    Array.isArray(spec.headers) ? spec.headers.map((h) => [String(h.name || ""), String(h.value || "")]) : [],
+    Boolean(spec.graphql),
+    Boolean(spec.insecure),
+  ]);
+}
+
+function formatErrorObject(err) {
+  if (!err) return "";
+  if (typeof err === "object") {
+    const kind = err.kind || "Error";
+    const msg = err.message || "";
+    return msg ? `${kind}: ${msg}` : String(kind);
+  }
+  return String(err);
+}
+
 function formatVerificationCallout(noteName, results, version) {
   const passed = results.filter((r) => r.passed).length;
   const total = results.length;
@@ -31,8 +56,9 @@ function formatVerificationCallout(noteName, results, version) {
   for (let i = 0; i < results.length; i++) {
     const r = results[i];
     const token = r.passed ? "[ok]" : r.skipped ? "[!]" : "[x]";
+    const safeMs = Math.max(0, Math.round(Number(r.elapsedMs) || 0));
     lines.push(
-      `> - \`${token}\` **#${i + 1} ${sanitizeCalloutInline(r.label)}** (${r.elapsedMs} ms) — ${sanitizeCalloutInline(r.summary)}`
+      `> - \`${token}\` **#${i + 1} ${sanitizeCalloutInline(r.label)}** (${safeMs} ms) — ${sanitizeCalloutInline(r.summary)}`
     );
   }
   return lines.join("\n");
@@ -57,24 +83,31 @@ async function runActiveNoteRunbook(plugin, options) {
 
   const frontmatter = getFrontmatterForContext(plugin.app, file.path);
   const envVars = loadWorkspaceEnvVars(plugin, frontmatter);
-  const runCaptures = Object.assign(Object.create(null), plugin.sessionCaptures || {});
+  const noteCapturesBucket =
+    typeof plugin.getNoteCaptures === "function"
+      ? plugin.getNoteCaptures(file.path)
+      : plugin.sessionCaptures || Object.create(null);
+  const runCaptures = Object.assign(Object.create(null), noteCapturesBucket);
 
-  // Pre-check if any static block is mutating or disables TLS verification
+  // Pre-check if any static block is mutating or disables TLS verification; bind approval to exact resolved signature
   const mutatingSpecs = [];
-  const preConfirmedMutationIndices = new Set();
-  const preConfirmedInsecureIndices = new Set();
+  const preConfirmedMutationSigs = new Map();
+  const preConfirmedInsecureSigs = new Map();
   for (let i = 0; i < blocks.length; i++) {
     const b = blocks[i];
     if (b.lang !== "certapi") continue;
     const spec = parseRequestBlock(b.source, { frontmatter, envVars, sessionCaptures: runCaptures });
+    // Never pre-confirm steps with unresolved {{placeholders}} — defer confirmation to runtime once resolved
+    if (spec.unresolvedVars && spec.unresolvedVars.length > 0) continue;
     const policy = evaluateRequestPolicy(spec, plugin.settings, spec.frontmatterSafeMode);
+    const sig = requestApprovalSignature(spec);
     if (policy.allowed && policy.requiresConfirmation) {
       mutatingSpecs.push(`${spec.method} ${redactUrl(spec.url)}`);
-      preConfirmedMutationIndices.add(i);
+      preConfirmedMutationSigs.set(i, sig);
     }
     if (policy.allowed && spec.insecure) {
       mutatingSpecs.push(`[!] INSECURE TLS: ${spec.method} ${redactUrl(spec.url)}`);
-      preConfirmedInsecureIndices.add(i);
+      preConfirmedInsecureSigs.set(i, sig);
     }
   }
   if (mutatingSpecs.length > 0 && opts.skipConfirm !== true) {
@@ -108,13 +141,14 @@ async function runActiveNoteRunbook(plugin, options) {
         continue;
       }
 
-      // Dynamic runtime re-check after session captures are interpolated (blocks captured GraphQL mutations
-      // or dynamically resolved insecure: true that appeared benign in the static pre-pass)
-      if (policy.requiresConfirmation && !preConfirmedMutationIndices.has(i) && opts.skipConfirm !== true) {
+      // Dynamic runtime re-check bound to the exact resolved request signature (re-confirms if a capture
+      // turned a read-only block into a mutation OR changed the resolved URL/method/body of an approved mutation)
+      const resolvedSig = requestApprovalSignature(spec);
+      if (policy.requiresConfirmation && preConfirmedMutationSigs.get(i) !== resolvedSig && opts.skipConfirm !== true) {
         const ok = await ConfirmMutationModal.ask(
           plugin.app,
           `${spec.method} ${redactUrl(spec.url)}`,
-          "Session capture resolved this step into a mutating operation. Confirm to send, or cancel to skip."
+          "Session capture changed or resolved this step into a mutating operation. Confirm to send, or cancel to skip."
         );
         if (!ok) {
           results.push({ label, passed: false, skipped: true, elapsedMs: 0, summary: "cancelled by user" });
@@ -122,7 +156,7 @@ async function runActiveNoteRunbook(plugin, options) {
           continue;
         }
       }
-      if (spec.insecure && !preConfirmedInsecureIndices.has(i) && opts.skipConfirm !== true) {
+      if (spec.insecure && preConfirmedInsecureSigs.get(i) !== resolvedSig && opts.skipConfirm !== true) {
         const ok = await ConfirmMutationModal.ask(
           plugin.app,
           `Disable TLS verification for ${redactUrl(spec.url)}`,
@@ -141,22 +175,32 @@ async function runActiveNoteRunbook(plugin, options) {
       });
       const env = res.json || {};
       const gqlErrors = spec.graphql && Array.isArray(env.errors) ? env.errors : [];
-      const status = spec.graphql ? (res.json ? 200 : res.exitCode) : env.status;
-      const elapsedMs = env.elapsedMs ?? (Date.now() - started);
+      const status = spec.graphql
+        ? res.ok
+          ? 200
+          : null
+        : typeof env.status === "number"
+        ? env.status
+        : null;
+      const elapsedMs =
+        !spec.graphql && typeof env.elapsedMs === "number" && Number.isFinite(env.elapsedMs)
+          ? Math.max(0, Math.round(env.elapsedMs))
+          : Math.max(0, Date.now() - started);
       const assertions = evaluateAssertions(spec, spec.graphql ? { status, elapsedMs, parsedJson: env } : env);
       const assertionsOk = assertions.every((a) => a.passed);
-      const httpOk = res.ok && !env.error && gqlErrors.length === 0 && status >= 200 && status < 400;
+      const httpOk = res.ok && !env.error && gqlErrors.length === 0 && status !== null && status >= 200 && status < 400;
       const passed = httpOk && assertionsOk;
 
-      if (passed || res.json) {
+      // Only propagate captures when the step actually passed (never from failed assertions or error bodies)
+      if (passed) {
         const caps = extractCaptures(spec, spec.graphql ? { parsedJson: env } : env);
         Object.assign(runCaptures, caps);
-        Object.assign(plugin.sessionCaptures, caps);
+        Object.assign(noteCapturesBucket, caps);
       }
 
       const failAssert = assertions.find((a) => !a.passed);
       const summary = env.error
-        ? `${env.error.kind}: ${env.error.message}`
+        ? formatErrorObject(env.error)
         : gqlErrors.length > 0
         ? `200 · ${gqlErrors.length} GraphQL error(s)`
         : !res.ok
@@ -272,13 +316,30 @@ async function runActiveNoteRunbook(plugin, options) {
         failOn: kv.fail_on,
       });
       const breaking = res.json ? Number(res.json.breakingCount || 0) : 1;
-      const ok = Boolean(res.json) && breaking === 0;
+      const warnings = res.json ? Number(res.json.warningCount || 0) : 0;
+      const skippedCount = res.json ? Number(res.json.skippedCount || 0) : 0;
+      const comparedCount = res.json
+        ? Number(
+            res.json.comparedCount ??
+              (Array.isArray(res.json.operations)
+                ? res.json.operations.filter((o) => !o.skipped).length
+                : 0)
+          )
+        : 0;
+      const ok = Boolean(res.ok && res.json) && breaking === 0 && comparedCount > 0;
+      const diffSummary = !res.json
+        ? res.errorMessage || "diff failed"
+        : comparedCount === 0
+        ? `0 compared (${skippedCount} skipped)`
+        : !res.ok
+        ? `${breaking} breaking, ${warnings} warning (exit ${res.exitCode})`
+        : `${breaking} breaking, ${warnings} warning`;
       results.push({
         label: `diff-env ${redactUrl(kv.left_url || kv.left || "")}`,
         passed: ok,
         skipped: false,
         elapsedMs: Date.now() - started,
-        summary: res.json ? `${breaking} breaking, ${res.json.warningCount ?? 0} warning` : res.errorMessage || "diff failed",
+        summary: diffSummary,
       });
       if (!ok && opts.stopOnFail) break;
     }

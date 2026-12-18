@@ -210,9 +210,11 @@ certapi_vars:
 ---
 ```
 
-Variable resolution precedence is: volatile session captures (`capture: key=$.path`) > block `var:`
-> bound workspace `.env` / `.env.local` > note `certapi_vars`. Session captures stay strictly in
-memory and are cleared on vault close or via **Certapi: Clear Volatile Session Captures**.
+Variable resolution precedence is: block `var:` > bound workspace `.env` / `.env.local` >
+note-scoped volatile session captures (`capture: key=$.path`) > note `certapi_vars`. Workspace
+`.env` files win over response captures so untrusted server responses cannot hijack workspace
+endpoints or credentials, and captures stay isolated per note in memory until cleared on vault close
+or via **Certapi: Clear Volatile Session Captures**.
 
 Run **Certapi: Run All Certapi Blocks in Active Note (Runbook Runner)** from the Command Palette to
 execute every block top-to-bottom, propagate captures across steps, check assertions, and stamp a

@@ -16,103 +16,178 @@ const ALLOWED_URI_ACTIONS = new Set(["doctor", "audit", "inspect", "triage"]);
 const SENSITIVE_KEY_EXTENSIONS = new Set([".pfx", ".p12", ".key", ".p8", ".jks", ".kdbx"]);
 
 /**
- * Full-document GraphQL read-only scanner.
- * Strips # comments, """block strings""", and "strings", tracks brace depth, and rejects
- * ANY top-level `mutation` or `subscription` operation (even after fragments or multiple ops).
- * Fails closed (returns false) on unbalanced quotes/braces.
+ * Full-document GraphQL read-only classifier matching ApiTester.Core.GraphQL.ClassifyOperation.
+ * Supports explicit `operationName` on multi-operation documents (e.g. `query Read { ... } mutation Drop { ... }`
+ * with `operation: Read`), strips # comments, """block strings""", and "strings", and fails closed on
+ * duplicate operation names, unknown/missing operationName, mutations/subscriptions, or malformed syntax.
  */
-function isReadOnlyGraphQl(queryText) {
-  if (!queryText || typeof queryText !== "string") return true;
-  const n = queryText.length;
+function classifyGraphQlOperation(queryText, operationName) {
+  if (!queryText || typeof queryText !== "string" || !queryText.trim()) return "unknown";
+  const s = queryText;
+  const n = s.length;
   let i = 0;
-  let depth = 0;
 
-  while (i < n) {
-    const ch = queryText[i];
+  const isNameStart = (ch) => (ch >= "A" && ch <= "Z") || (ch >= "a" && ch <= "z") || ch === "_";
+  const isNameChar = (ch) => isNameStart(ch) || (ch >= "0" && ch <= "9");
 
-    // Whitespace or comma
-    if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n" || ch === ",") {
-      i++;
-      continue;
+  function skipIgnored() {
+    while (i < n) {
+      const ch = s[i];
+      if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n" || ch === ",") {
+        i++;
+        continue;
+      }
+      if (ch === "#") {
+        while (i < n && s[i] !== "\n" && s[i] !== "\r") i++;
+        continue;
+      }
+      break;
     }
+  }
 
-    // Comment to EOL
-    if (ch === "#") {
-      // GraphQL LineTerminator is LF (\n), CR (\r), or CRLF (\r\n)
-      while (i < n && queryText[i] !== "\n" && queryText[i] !== "\r") i++;
-      continue;
-    }
-
-    // Block string """..."""
-    if (ch === '"' && queryText.slice(i, i + 3) === '"""') {
+  function skipString() {
+    if (s.slice(i, i + 3) === '"""') {
       i += 3;
-      let closed = false;
       while (i < n) {
-        if (queryText[i] === "\\" && queryText.slice(i, i + 4) === '\\"""') {
+        if (s[i] === "\\" && s.slice(i, i + 4) === '\\"""') {
           i += 4;
           continue;
         }
-        if (queryText.slice(i, i + 3) === '"""') {
+        if (s.slice(i, i + 3) === '"""') {
           i += 3;
-          closed = true;
-          break;
+          return true;
         }
         i++;
       }
-      if (!closed) return false;
-      continue;
+      return false;
     }
-
-    // Regular string "..."
-    if (ch === '"') {
-      i++;
-      let closed = false;
-      while (i < n) {
-        if (queryText[i] === "\\" && i + 1 < n) {
-          i += 2;
-          continue;
-        }
-        if (queryText[i] === "\n" || queryText[i] === "\r") return false;
-        if (queryText[i] === '"') {
-          i++;
-          closed = true;
-          break;
-        }
+    i++; // opening '"'
+    while (i < n) {
+      if (s[i] === "\\" && i + 1 < n) {
+        i += 2;
+        continue;
+      }
+      if (s[i] === "\n" || s[i] === "\r") return false;
+      if (s[i] === '"') {
         i++;
+        return true;
       }
-      if (!closed) return false;
-      continue;
-    }
-
-    if (ch === "{") {
-      depth++;
       i++;
-      continue;
     }
-    if (ch === "}") {
-      depth--;
-      if (depth < 0) return false;
-      i++;
-      continue;
-    }
-
-    // Identifier
-    if (/[A-Za-z_]/.test(ch)) {
-      const start = i;
-      while (i < n && /[A-Za-z0-9_]/.test(queryText[i])) i++;
-      if (depth === 0) {
-        const word = queryText.slice(start, i).toLowerCase();
-        if (word === "mutation" || word === "subscription") {
-          return false;
-        }
-      }
-      continue;
-    }
-
-    i++;
+    return false;
   }
 
-  return depth === 0;
+  function readName() {
+    const start = i;
+    while (i < n && isNameChar(s[i])) i++;
+    return s.slice(start, i);
+  }
+
+  function skipBalancedSelectionSet() {
+    if (i >= n || s[i] !== "{") return false;
+    let depth = 0;
+    while (i < n) {
+      skipIgnored();
+      if (i >= n) return false;
+      const ch = s[i];
+      if (ch === '"') {
+        if (!skipString()) return false;
+        continue;
+      }
+      if (ch === "{") {
+        depth++;
+        i++;
+        continue;
+      }
+      if (ch === "}") {
+        depth--;
+        i++;
+        if (depth === 0) return true;
+        if (depth < 0) return false;
+        continue;
+      }
+      i++;
+    }
+    return false;
+  }
+
+  function skipHeaderAndSelectionSet() {
+    let parenDepth = 0;
+    let bracketDepth = 0;
+    while (i < n) {
+      skipIgnored();
+      if (i >= n) return false;
+      const ch = s[i];
+      if (ch === '"') {
+        if (!skipString()) return false;
+        continue;
+      }
+      if (ch === "(") { parenDepth++; i++; continue; }
+      if (ch === ")") { if (--parenDepth < 0) return false; i++; continue; }
+      if (ch === "[") { bracketDepth++; i++; continue; }
+      if (ch === "]") { if (--bracketDepth < 0) return false; i++; continue; }
+      if (ch === "{") {
+        if (parenDepth === 0 && bracketDepth === 0) return skipBalancedSelectionSet();
+        if (!skipBalancedSelectionSet()) return false;
+        continue;
+      }
+      i++;
+    }
+    return false;
+  }
+
+  const ops = [];
+  while (i < n) {
+    skipIgnored();
+    if (i >= n) break;
+    const ch = s[i];
+    if (ch === "{") {
+      ops.push({ kind: "query", name: null });
+      if (!skipBalancedSelectionSet()) return "unknown";
+      continue;
+    }
+    if (isNameStart(ch)) {
+      const kw = readName();
+      if (kw === "query" || kw === "mutation" || kw === "subscription") {
+        skipIgnored();
+        const name = i < n && isNameStart(s[i]) ? readName() : null;
+        ops.push({ kind: kw, name });
+        if (!skipHeaderAndSelectionSet()) return "unknown";
+        continue;
+      }
+      if (kw === "fragment") {
+        if (!skipHeaderAndSelectionSet()) return "unknown";
+        continue;
+      }
+      return "unknown";
+    }
+    return "unknown";
+  }
+
+  if (ops.length === 0) return "unknown";
+
+  if (operationName && String(operationName).trim()) {
+    const wanted = String(operationName).trim();
+    let matchedKind = null;
+    for (const op of ops) {
+      if (op.name === wanted) {
+        if (matchedKind !== null) return "unknown"; // duplicate op names -> fail closed
+        matchedKind = op.kind;
+      }
+    }
+    return matchedKind || "unknown";
+  }
+
+  if (ops.length === 1) return ops[0].kind;
+  if (ops.some((o) => o.kind === "mutation")) return "mutation";
+  if (ops.some((o) => o.kind === "subscription")) return "subscription";
+  return "query";
+}
+
+function isReadOnlyGraphQl(queryText, operationName) {
+  if (!queryText || typeof queryText !== "string") return true;
+  if (!queryText.trim()) return !operationName;
+  return classifyGraphQlOperation(queryText, operationName) === "query";
 }
 
 /**
@@ -186,7 +261,7 @@ function evaluateRequestPolicy(block, settings, frontmatterSafeMode) {
   const method = String(block.method || (block.graphql ? "POST" : "GET")).toUpperCase();
   const isGraphQl = Boolean(block.graphql);
   const isMutating = isGraphQl
-    ? !isReadOnlyGraphQl(block.body || block.query || "")
+    ? !isReadOnlyGraphQl(block.body || block.query || "", block.operation)
     : !READ_ONLY_HTTP_METHODS.has(method);
 
   const safeLocked = frontmatterSafeMode === true || block.safeMode === true;
@@ -378,7 +453,7 @@ function scanWorkspaceSyncSafety(workspaceDir, vaultRootDir) {
 
   let checkedFiles = 0;
 
-  function walk(dir, depth) {
+  function walk(dir, depth, inheritedRules) {
     if (depth > 3 || checkedFiles > 500) return;
     let entries;
     try {
@@ -386,6 +461,17 @@ function scanWorkspaceSyncSafety(workspaceDir, vaultRootDir) {
     } catch {
       return;
     }
+
+    // Inherit outer rules and append this directory's own .gitignore / .obsidianignore (supports nested !negations)
+    let dirRules = inheritedRules;
+    if (depth > 0) {
+      const localGit = parseIgnoreRules(path.join(dir, ".gitignore"), dir);
+      const localObs = parseIgnoreRules(path.join(dir, ".obsidianignore"), dir);
+      if (localGit.length > 0 || localObs.length > 0) {
+        dirRules = inheritedRules.concat(localGit, localObs);
+      }
+    }
+
     for (const entry of entries) {
       if (entry.name === ".git" || entry.name === ".obsidian" || entry.name === "node_modules") {
         continue;
@@ -393,7 +479,7 @@ function scanWorkspaceSyncSafety(workspaceDir, vaultRootDir) {
       const fullPath = path.join(dir, entry.name);
       const relPosix = path.relative(absWs, fullPath).split(path.sep).join("/");
       if (entry.isDirectory()) {
-        walk(fullPath, depth + 1);
+        walk(fullPath, depth + 1, dirRules);
         continue;
       }
       if (!entry.isFile()) continue;
@@ -402,7 +488,7 @@ function scanWorkspaceSyncSafety(workspaceDir, vaultRootDir) {
       const lower = entry.name.toLowerCase();
       const ext = path.extname(lower);
       if (lower === ".env.local" || lower.endsWith(".env.local")) {
-        if (!isFileIgnoredByRules(fullPath, rules)) {
+        if (!isFileIgnoredByRules(fullPath, dirRules)) {
           warnings.push({
             severity: "high",
             file: relPosix,
@@ -410,7 +496,7 @@ function scanWorkspaceSyncSafety(workspaceDir, vaultRootDir) {
           });
         }
       } else if (SENSITIVE_KEY_EXTENSIONS.has(ext)) {
-        if (!isFileIgnoredByRules(fullPath, rules)) {
+        if (!isFileIgnoredByRules(fullPath, dirRules)) {
           warnings.push({
             severity: "high",
             file: relPosix,
@@ -429,7 +515,7 @@ function scanWorkspaceSyncSafety(workspaceDir, vaultRootDir) {
           } finally {
             fs.closeSync(fd);
           }
-          if (/BEGIN [A-Z0-9 ]*PRIVATE KEY/i.test(head) && !isFileIgnoredByRules(fullPath, rules)) {
+          if (/BEGIN [A-Z0-9 ]*PRIVATE KEY/i.test(head) && !isFileIgnoredByRules(fullPath, dirRules)) {
             warnings.push({
               severity: "high",
               file: relPosix,
@@ -443,7 +529,7 @@ function scanWorkspaceSyncSafety(workspaceDir, vaultRootDir) {
     }
   }
 
-  walk(absWs, 0);
+  walk(absWs, 0, rules);
   return { ok: warnings.length === 0, warnings, checkedFiles };
 }
 

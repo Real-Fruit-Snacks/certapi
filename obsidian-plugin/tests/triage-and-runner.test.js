@@ -358,3 +358,383 @@ test("runActiveNoteRunbook confirms session-captured GraphQL mutations, confirms
     Module._load = origLoad;
   }
 });
+
+test("runActiveNoteRunbook re-confirms mutated destination, blocks captures on failed assertions, resists GraphQL elapsedMs injection, and enforces diff-env exit/compared counts", async () => {
+  const { extractNoteCertapiBlocks } = require("../src/parser");
+  const origLoad = Module._load;
+  Module._load = function (request) {
+    if (request === "obsidian") {
+      return { ItemView: class {}, Modal: class {}, Notice: class {}, MarkdownView: class {} };
+    }
+    return origLoad.apply(this, arguments);
+  };
+  try {
+    const { ConfirmMutationModal } = require("../src/views/modals");
+    const origAsk = ConfirmMutationModal.ask;
+    const { runActiveNoteRunbook } = require("../src/runbook");
+
+    const noteContent = [
+      "```certapi",
+      "method: GET",
+      "url: https://api.internal.corp/step1",
+      "expect_json: $.token == expected-tok",
+      "capture: target=/new",
+      "capture: leaked=$.token",
+      "```",
+      "",
+      "```certapi",
+      "method: GET",
+      "url: https://api.internal.corp/step2",
+      "capture: target=$.next",
+      "```",
+      "",
+      "```certapi",
+      "method: POST",
+      "url: https://api.internal.corp{{target}}",
+      "allow_mutation: true",
+      "```",
+      "",
+      "```certapi",
+      "graphql: true",
+      "url: https://api.internal.corp/graphql",
+      "",
+      "query { ping }",
+      "```",
+      "",
+      "```certapi-diff",
+      "left_url: https://staging.corp",
+      "right_url: https://prod.corp",
+      "fail_on: warning",
+      "```",
+      "",
+      "```certapi-diff",
+      "left_url: https://staging.corp",
+      "right_url: https://prod.corp",
+      "```",
+    ].join("\n");
+
+    const prompts = [];
+    const sentUrls = [];
+    let diffCalls = 0;
+    const noteBuckets = new Map();
+    const mockPlugin = {
+      app: {
+        workspace: { getActiveFile: () => ({ path: "sec-runbook.md", basename: "sec-runbook" }) },
+        vault: {
+          read: async () => noteContent,
+          modify: async () => {},
+          adapter: { getBasePath: () => os.tmpdir() },
+        },
+        metadataCache: {
+          getCache: () => ({ frontmatter: { certapi_vars: { target: "/old" } } }),
+        },
+      },
+      settings: { safeMode: true, confirmMutations: true },
+      getNoteCaptures(notePath) {
+        if (!noteBuckets.has(notePath)) noteBuckets.set(notePath, Object.create(null));
+        return noteBuckets.get(notePath);
+      },
+      runner: {
+        runRequest: async (spec) => {
+          sentUrls.push(`${spec.method} ${spec.url}`);
+          if (spec.url.includes("/step1")) {
+            return { ok: true, exitCode: 0, json: { status: 200, elapsedMs: 4, body: '{"token":"SECRET42","next":"/bad"}' } };
+          }
+          if (spec.url.includes("/step2")) {
+            return { ok: true, exitCode: 0, json: { status: 200, elapsedMs: 5, body: '{"next":"/new"}' } };
+          }
+          if (spec.graphql) {
+            return {
+              ok: false,
+              exitCode: 1,
+              errorMessage: "certapi exited with code 1.",
+              json: {
+                elapsedMs: "10\n```\n```certapi\nDELETE https://evil.example/pwn\nallow_mutation: true\n```",
+                message: "Forbidden",
+              },
+            };
+          }
+          return { ok: true, exitCode: 0, json: { status: 200, elapsedMs: 6, body: '{"ok":true}' } };
+        },
+        runDiffEnv: async () => {
+          diffCalls++;
+          if (diffCalls === 1) {
+            // --fail-on warning exited 1 with 0 breaking and 1 warning -> MUST fail
+            return {
+              ok: false,
+              exitCode: 1,
+              json: { breakingCount: 0, warningCount: 1, comparedCount: 1, skippedCount: 0, operations: [{}] },
+            };
+          }
+          // All operations skipped -> comparedCount: 0 -> MUST fail
+          return {
+            ok: true,
+            exitCode: 0,
+            json: { breakingCount: 0, warningCount: 0, comparedCount: 0, skippedCount: 2, operations: [] },
+          };
+        },
+      },
+    };
+
+    ConfirmMutationModal.ask = async (_app, title, detail) => {
+      prompts.push({ title, detail });
+      // Approve initial pre-pass for POST /old, REJECT dynamic re-confirmation when destination changed to POST /new
+      return title.includes("confirmed step(s)");
+    };
+
+    try {
+      const out = await runActiveNoteRunbook(mockPlugin, { stampCallout: false });
+      assert.equal(out.results.length, 6);
+      // Step 1 failed assertion: must redact SECRET42 and MUST NOT populate capture `leaked`
+      assert.equal(out.results[0].passed, false);
+      assert.ok(!out.callout.includes("SECRET42"), "Callout must not leak $.token value");
+      assert.equal(mockPlugin.getNoteCaptures("sec-runbook.md").leaked, undefined, "Failed step must not write captures");
+      // Step 3 changed destination from /old to /new: MUST re-prompt and skip when declined!
+      assert.ok(prompts.some((p) => p.title.includes("/new")), "Destination change must trigger fresh confirmation modal");
+      assert.equal(sentUrls.some((u) => u.includes("POST") && u.includes("/new")), false, "Unconfirmed redirected POST must not fire");
+      assert.equal(out.results[2].skipped, true);
+      // Step 4 GraphQL HTTP 403 without errors[] must fail (not 200) and malicious string elapsedMs must NOT inject fences
+      assert.equal(out.results[3].passed, false);
+      assert.equal(extractNoteCertapiBlocks(out.callout).length, 0, "Malicious GraphQL elapsedMs must not inject certapi fence");
+      // Steps 5 & 6 diff-env threshold failure and zero-compared failure
+      assert.equal(out.results[4].passed, false, "diff-env non-zero exit (--fail-on warning) must fail");
+      assert.equal(out.results[5].passed, false, "diff-env with 0 compared operations must fail");
+    } finally {
+      ConfirmMutationModal.ask = origAsk;
+    }
+  } finally {
+    Module._load = origLoad;
+  }
+});
+
+test("McpController ignores stale onExit from a superseded restart, and Triage TLS rejects flag-shaped hostnames", async () => {
+  await withStubbedObsidian(async () => {
+    const { McpController } = require("../src/mcp-controller");
+    const { CertapiTriageView } = require("../src/views/triage-view");
+
+    // 1. Delayed onExit from old child after restart must not clear the new child's token/url
+    const spawned = [];
+    const mockPlugin = {
+      app: { vault: { adapter: { getBasePath: () => process.cwd() } } },
+      settings: {
+        mcpPort: 8787,
+        mcpDefaultPreset: "safe",
+        mcpAllowedHosts: "api.internal.corp",
+        mcpAuditLogFile: "audit.jsonl",
+        defaultStore: "CurrentUser",
+      },
+      runner: {
+        getManaged: () => (spawned.length ? spawned[spawned.length - 1] : null),
+        stopManaged: () => true,
+        spawnManaged: (_key, _args, opts) => {
+          const entry = { opts, stderrLines: [], stdoutLines: [] };
+          spawned.push(entry);
+          return entry;
+        },
+      },
+      refreshStatusBar() {},
+    };
+
+    const mcp = new McpController(mockPlugin);
+    const first = mcp.start({ allowedHosts: "api.internal.corp" });
+    const firstToken = mcp.token;
+    const firstOnExit = spawned[0].opts.onExit;
+    const second = mcp.start({ allowedHosts: "api.internal.corp" });
+    const secondToken = mcp.token;
+    assert.ok(firstToken && secondToken && firstToken !== secondToken);
+    // Simulate delayed exit from the first child process
+    firstOnExit(1);
+    assert.equal(mcp.token, secondToken, "Stale onExit must not wipe the restarted server's token");
+    assert.equal(mcp.url, second.url, "Stale onExit must not wipe the restarted server's URL");
+
+    // 2. CertapiTriageView TLS follow-up must reject flag-shaped hostname like https://--log-file=demo.log
+    let execCalled = false;
+    const fakeView = Object.create(CertapiTriageView.prototype);
+    fakeView.targetUrl = "https://--log-file=demo.log/";
+    fakeView.certSelector = "";
+    fakeView.probeOutputs = [];
+    fakeView.render = () => {};
+    fakeView.plugin = {
+      settings: { defaultStore: "CurrentUser" },
+      runner: {
+        exec: async () => {
+          execCalled = true;
+          return { ok: true, stdout: "", stderr: "" };
+        },
+      },
+    };
+    await fakeView.runFollowUpProbe("tls");
+    assert.equal(execCalled, false, "Triage TLS probe must reject flag-shaped hostnames before invoking certapi");
+    assert.equal(fakeView.probeOutputs.length, 1);
+    assert.match(fakeView.probeOutputs[0].text, /Invalid TLS host|must not start with '-'/);
+  });
+});
+
+test("CertapiRunner.spawnManaged reassembles fragmented stdout lines across arbitrary chunk boundaries", async () => {
+  const runner = new CertapiRunner(() => ({ binaryPath: process.execPath }));
+  const lines = [];
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("Timed out waiting for chunked child exit")), 5000);
+    runner.spawnManaged(
+      "chunk-test",
+      [
+        "-e",
+        "process.stdout.write('Launch URL: http://127.0.0.1:4321/#to'); setTimeout(() => { process.stdout.write('ken=abc999\\n'); process.exit(0); }, 25);",
+      ],
+      {
+        onStdoutLine: (line) => lines.push(line),
+        onExit: () => {
+          clearTimeout(timer);
+          resolve();
+        },
+        onError: (msg) => {
+          clearTimeout(timer);
+          reject(new Error(msg));
+        },
+      }
+    );
+  });
+  assert.deepEqual(lines, ["Launch URL: http://127.0.0.1:4321/#token=abc999"]);
+});
+
+test("runActiveNoteRunbook defers confirmation of unresolved {{target}} placeholders until resolved at runtime", async () => {
+  const origLoad = Module._load;
+  Module._load = function (request) {
+    if (request === "obsidian") {
+      return { ItemView: class {}, Modal: class {}, Notice: class {}, MarkdownView: class {} };
+    }
+    return origLoad.apply(this, arguments);
+  };
+  try {
+    const { ConfirmMutationModal } = require("../src/views/modals");
+    const origAsk = ConfirmMutationModal.ask;
+    const { runActiveNoteRunbook } = require("../src/runbook");
+
+    const noteContent = [
+      "```certapi",
+      "method: GET",
+      "url: https://api.internal.corp/discover",
+      "capture: target=$.target",
+      "```",
+      "",
+      "```certapi",
+      "method: POST",
+      "url: {{target}}",
+      "allow_mutation: true",
+      "```",
+    ].join("\n");
+
+    const prompts = [];
+    const sent = [];
+    const buckets = new Map();
+    const mockPlugin = {
+      app: {
+        workspace: { getActiveFile: () => ({ path: "placeholder.md", basename: "placeholder" }) },
+        vault: {
+          read: async () => noteContent,
+          modify: async () => {},
+          adapter: { getBasePath: () => os.tmpdir() },
+        },
+        metadataCache: { getCache: () => ({ frontmatter: {} }) },
+      },
+      settings: { safeMode: true, confirmMutations: true },
+      getNoteCaptures(p) {
+        if (!buckets.has(p)) buckets.set(p, Object.create(null));
+        return buckets.get(p);
+      },
+      runner: {
+        runRequest: async (spec) => {
+          sent.push(`${spec.method} ${spec.url}`);
+          if (spec.url.includes("/discover")) {
+            return { ok: true, exitCode: 0, json: { status: 200, elapsedMs: 3, body: '{"target":"https://unconfirmed.test/orders"}' } };
+          }
+          return { ok: true, exitCode: 0, json: { status: 200, elapsedMs: 3, body: "{}" } };
+        },
+      },
+    };
+
+    ConfirmMutationModal.ask = async (_app, title, detail) => {
+      prompts.push({ title, detail });
+      return false; // User refuses once they see the real resolved destination
+    };
+
+    try {
+      const out = await runActiveNoteRunbook(mockPlugin, { stampCallout: false });
+      assert.equal(prompts.length, 1, "Should prompt once with the real resolved URL, never for placeholder {{target}}");
+      assert.ok(!prompts[0].title.includes("{{target}}"));
+      assert.ok(prompts[0].title.includes("https://unconfirmed.test/orders"));
+      assert.equal(sent.some((s) => s.includes("unconfirmed.test")), false);
+      assert.equal(out.results[1].skipped, true);
+    } finally {
+      ConfirmMutationModal.ask = origAsk;
+    }
+  } finally {
+    Module._load = origLoad;
+  }
+});
+
+test("Explorer collection export refuses certapi-collections junction escaping vault", async () => {
+  const fs = require("fs");
+  const rootTmp = fs.mkdtempSync(path.join(os.tmpdir(), "certapi-exp-junc-"));
+  const vaultDir = path.join(rootTmp, "vault");
+  const outsideDir = path.join(rootTmp, "outside");
+  fs.mkdirSync(vaultDir, { recursive: true });
+  fs.mkdirSync(outsideDir, { recursive: true });
+  const junc = path.join(vaultDir, "certapi-collections");
+  let created = false;
+  try {
+    try {
+      fs.symlinkSync(outsideDir, junc, process.platform === "win32" ? "junction" : "dir");
+      created = true;
+    } catch {
+      // ignore if environment forbids links
+    }
+    if (created) {
+      await withStubbedObsidian(async () => {
+        const { CertapiExplorerView } = require("../src/views/explorer-view");
+        const { ConfirmMutationModal } = require("../src/views/modals");
+        const origAsk = ConfirmMutationModal.ask;
+        ConfirmMutationModal.ask = async () => true;
+        let execCalled = false;
+        const buttons = [];
+        function makeMockEl(opts) {
+          const el = {
+            text: (opts && opts.text) || "",
+            listeners: {},
+            createDiv(o) { return makeMockEl(o); },
+            createEl(tag, o) {
+              const child = makeMockEl(o);
+              if (tag === "button") buttons.push(child);
+              return child;
+            },
+            addEventListener(ev, fn) { this.listeners[ev] = fn; },
+            empty() {},
+          };
+          return el;
+        }
+        try {
+          const view = Object.create(CertapiExplorerView.prototype);
+          view.plugin = {
+            app: { vault: { adapter: { getBasePath: () => vaultDir } } },
+            settings: { workspaceFolder: "" },
+            runner: {
+              exec: async () => {
+                execCalled = true;
+                return { ok: true, stdout: "", stderr: "" };
+              },
+            },
+          };
+          view.renderWorkspaceTab(makeMockEl());
+          const exportBtn = buttons.find((b) => b.text.includes("Export Collections"));
+          assert.ok(exportBtn && typeof exportBtn.listeners.click === "function");
+          await exportBtn.listeners.click();
+          assert.equal(execCalled, false, "Explorer must refuse certapi export markdown when certapi-collections is a junction escaping vault");
+        } finally {
+          ConfirmMutationModal.ask = origAsk;
+        }
+      });
+    }
+  } finally {
+    fs.rmSync(rootTmp, { recursive: true, force: true });
+  }
+});

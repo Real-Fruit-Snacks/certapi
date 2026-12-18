@@ -149,15 +149,28 @@ function renderDiffBlock(plugin, source, el, ctx) {
     const ops = Array.isArray(report.operations) ? report.operations : [];
     const breaking = Number(report.breakingCount || 0);
     const warnings = Number(report.warningCount || 0);
+    const skippedCount = Number(report.skippedCount || 0);
+    const comparedCount = Number.isFinite(Number(report.comparedCount))
+      ? Number(report.comparedCount)
+      : ops.filter((o) => !o.skipped).length;
+    const failed = !res.ok || breaking > 0 || comparedCount === 0;
+    const statusPrefix = failed ? "[x]" : warnings > 0 ? "[!]" : "[ok]";
+    const statusLabel =
+      breaking > 0
+        ? `${breaking} breaking`
+        : comparedCount === 0
+        ? `0 compared${skippedCount > 0 ? ` (${skippedCount} skipped)` : ""}`
+        : !res.ok
+        ? `${warnings > 0 ? `${warnings} warning` : "drift threshold failed"} (exit ${res.exitCode})`
+        : warnings > 0
+        ? `${warnings} warning`
+        : "zero drift";
+    const statusTone = failed ? "is-fail" : warnings > 0 ? "is-warn" : "is-ok";
+    const calloutKind = failed ? "failure" : warnings > 0 ? "warning" : "success";
 
     const bar = slot.createDiv({ cls: "certapi-meta-strip" });
-    createToken(
-      bar,
-      breaking > 0 ? "[x]" : warnings > 0 ? "[!]" : "[ok]",
-      breaking > 0 ? `${breaking} breaking` : warnings > 0 ? `${warnings} warning` : "zero drift",
-      breaking > 0 ? "is-fail" : warnings > 0 ? "is-warn" : "is-ok"
-    );
-    createToken(bar, "[ops]", `${ops.length} compared`);
+    createToken(bar, statusPrefix, statusLabel, statusTone);
+    createToken(bar, "[ops]", `${comparedCount} compared${skippedCount > 0 ? ` · ${skippedCount} skipped` : ""}`);
 
     const stampBtn = bar.createEl("button", {
       cls: "certapi-btn certapi-btn-sm",
@@ -166,11 +179,11 @@ function renderDiffBlock(plugin, source, el, ctx) {
     });
     stampBtn.addEventListener("click", async () => {
       const lines = [
-        `> [!${breaking > 0 ? "failure" : warnings > 0 ? "warning" : "success"}] Environment Drift — ${sanitizeCalloutInline(report.leftName || "left")} vs ${sanitizeCalloutInline(report.rightName || "right")}`,
-        `> Breaking: \`${breaking}\` · Warning: \`${warnings}\` · Operations: \`${ops.length}\``,
+        `> [!${calloutKind}] Environment Drift — ${sanitizeCalloutInline(report.leftName || "left")} vs ${sanitizeCalloutInline(report.rightName || "right")}`,
+        `> Breaking: \`${breaking}\` · Warning: \`${warnings}\` · Compared: \`${comparedCount}\`${skippedCount > 0 ? ` · Skipped: \`${skippedCount}\`` : ""}`,
         ...ops.map(
           (o) =>
-            `> - \`${sanitizeCalloutInline(o.highestSeverity || "none")}\` **${sanitizeCalloutInline(o.method)} ${sanitizeCalloutInline(o.name)}**: ${o.leftStatus ?? "-"} -> ${o.rightStatus ?? "-"} (p50 ${Math.round(o.leftP50Ms || 0)} ms -> ${Math.round(o.rightP50Ms || 0)} ms)`
+            `> - \`${sanitizeCalloutInline(o.highestSeverity || "none")}\` **${sanitizeCalloutInline(o.method)} ${sanitizeCalloutInline(o.name)}**: ${sanitizeCalloutInline(o.leftStatus ?? "-")} -> ${sanitizeCalloutInline(o.rightStatus ?? "-")} (p50 ${Math.round(o.leftP50Ms || 0)} ms -> ${Math.round(o.rightP50Ms || 0)} ms)`
         ),
       ];
       await insertTextAfterBlock(plugin, ctx, el, lines.join("\n"));

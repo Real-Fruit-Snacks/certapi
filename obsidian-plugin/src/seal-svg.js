@@ -115,7 +115,7 @@ function buildDoctorSealSvg(doc, report, options) {
     viewBox: "0 0 280 280",
     width: size,
     height: size,
-    role: "img",
+    role: "group",
     "aria-label": `Certapi Doctor concentric seal: ${report && report.ok ? "ok" : "fault"}`,
     class: "certapi-seal-svg",
   });
@@ -235,12 +235,12 @@ function buildDoctorSealSvg(doc, report, options) {
 
   const subText = svgEl(doc, "text", {
     x: cx,
-    y: cy + 18,
+    y: cy + 19,
     "text-anchor": "middle",
     fill: palette.muted,
-    "font-size": "7.5",
+    "font-size": "9",
     "font-weight": "700",
-    "letter-spacing": "0.06em",
+    "letter-spacing": "0.05em",
     "font-family": "monospace",
   });
   subText.textContent = verdict.label.slice(0, 10);

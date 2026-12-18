@@ -66,17 +66,23 @@ test("buildDoctorSealSvg builds pure SVG DOM with zero style attributes and clic
 
   assert.equal(svg.tagName, "svg");
   assert.equal(svg.attrs.viewBox, "0 0 280 280");
+  assert.equal(svg.attrs.role, "group", "Interactive seal SVG must use role='group' so nested ring buttons stay accessible");
 
   const ringGroups = [];
+  let subTextNode = null;
   walk(svg, (node) => {
     assert.notEqual(node.tagName, "style", "Seal SVG must never inject <style> tags");
     assert.equal(node.attrs.style, undefined, "Seal SVG must never set inline style attributes");
     if (node.tagName === "g" && node.attrs.class === "certapi-seal-ring") {
       ringGroups.push(node);
     }
+    if (node.tagName === "text" && node.textContent === "ALL OK") {
+      subTextNode = node;
+    }
   });
 
   assert.equal(ringGroups.length, 6);
+  assert.ok(subTextNode && Number(subTextNode.attrs["font-size"]) >= 9, "Seal subtitle text must be at least 9px");
   ringGroups[4].trigger("click");
   assert.deepEqual(clicked, { name: "TLS", idx: 4 });
 

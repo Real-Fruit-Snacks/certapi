@@ -42,13 +42,17 @@ const SECRET_QUERY_KEYS = new Set([
   "auth",
   "code",
   "session",
+  "session_id",
+  "sessionid",
   "sas",
   "x-amz-signature",
   "x-amz-credential",
+  "x-goog-signature",
+  "x-goog-credential",
 ]);
 
 const SECRET_JSON_KEY_RE =
-  /("(?:access_token|accessToken|refresh_token|refreshToken|id_token|idToken|client_secret|clientSecret|password|passwd|secret|api_secret|apiSecret|api_key|apiKey|private_key|privateKey|session_token|sessionToken|bearer_token|bearerToken|auth_token|authToken|authorization|cookie|set_cookie|setCookie|token|jwt)"\s*:\s*")([^"\\]*(?:\\.[^"\\]*)*)(")/gi;
+  /("(?:access_token|accessToken|refresh_token|refreshToken|id_token|idToken|client_secret|clientSecret|x_client_secret|xClientSecret|password|passwd|secret|api_secret|apiSecret|api_key|apiKey|private_key|privateKey|private_token|privateToken|session_token|sessionToken|session_id|sessionId|bearer_token|bearerToken|auth_token|authToken|authorization|cookie|set_cookie|setCookie|token|jwt|signature|credential|credentials|x_goog_signature|x_goog_credential)"\s*:\s*")([^"\\]*(?:\\.[^"\\]*)*)(")/gi;
 
 const JWT_RE = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{6,}\b/g;
 // Matches Bearer/Basic/Negotiate/NTLM/ApiKey including Base64 '=' padding (no trailing \b)
@@ -77,7 +81,10 @@ function isSecretKeyName(key) {
     lower.includes("token") ||
     lower.includes("secret") ||
     lower.includes("key") ||
-    lower.includes("pass")
+    lower.includes("pass") ||
+    lower.includes("signature") ||
+    lower.includes("credential") ||
+    lower.includes("session")
   );
 }
 
@@ -97,6 +104,17 @@ function isSecretHeaderName(name) {
 
 function redactUrl(rawUrl) {
   if (!rawUrl || typeof rawUrl !== "string") return "";
+  // Schemeless host/proxy credentials like `user:pass@proxy.corp:8080` must NOT be passed
+  // to `new URL()`, which misparses `user:` as a URL scheme and leaves the password untouched.
+  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(rawUrl)) {
+    return rawUrl
+      .replace(/^([^/@\s:]+):([^/@\s]+)@/, "REDACTED:REDACTED@")
+      .replace(/^([^/@\s:]+)@/, "REDACTED@")
+      .replace(
+        /([?&#](?:token|access_token|id_token|refresh_token|api_key|apikey|key|secret|password|sig|signature|auth|session|session_id|sessionid|credential|x-amz-signature|x-amz-credential|x-goog-signature|x-goog-credential)=)[^&#\s]+/gi,
+        "$1[REDACTED]"
+      );
+  }
   try {
     const parsed = new URL(rawUrl);
     let changed = false;
@@ -130,7 +148,11 @@ function redactUrl(rawUrl) {
   } catch {
     return rawUrl
       .replace(/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/@\s:]+):([^/@\s]+)@/g, "$1REDACTED:REDACTED@")
-      .replace(/([?&#](?:token|access_token|id_token|refresh_token|api_key|apikey|key|secret|password|sig|auth)=)[^&#\s]+/gi, "$1[REDACTED]");
+      .replace(/^([^/@\s:]+):([^/@\s]+)@/, "REDACTED:REDACTED@")
+      .replace(
+        /([?&#](?:token|access_token|id_token|refresh_token|api_key|apikey|key|secret|password|sig|signature|auth|session|session_id|sessionid|credential|x-amz-signature|x-amz-credential|x-goog-signature|x-goog-credential)=)[^&#\s]+/gi,
+        "$1[REDACTED]"
+      );
   }
 }
 
@@ -176,14 +198,53 @@ function redactText(input, options) {
   text = text.replace(SECRET_JSON_KEY_RE, "$1[REDACTED]$3");
   text = text.replace(FORM_SECRET_RE, "$1$2[REDACTED]");
 
-  // Mask raw header lines like "Authorization: ..." or "Cookie: ..."
+  // Mask raw header lines like "Authorization: ...", "X-Client-Secret: ...", "Private-Token: ..."
+  const secretHeaderPattern =
+    "(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|api-key|x-auth-token|x-access-token|x-csrf-token|x-xsrf-token|x-session-token|x-client-secret|x-amz-security-token|ocp-apim-subscription-key|private-token|[a-z0-9-]*(?:token|secret|password|api-?key|cookie)[a-z0-9-]*)";
   text = text.replace(
-    /^([ \t]*(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|api-key|x-auth-token|x-access-token)[ \t]*:[ \t]*)(.+)$/gim,
+    new RegExp(`^([ \\t]*${secretHeaderPattern}[ \\t]*:[ \\t]*)(.+)$`, "gim"),
     "$1[REDACTED]"
   );
 
-  // Redact inline URLs carrying secret query/fragment params or credentials
-  text = text.replace(/https?:\/\/[^\s"'<>)]+/gi, (match) => redactUrl(match));
+  // Mask inline CLI `-H` / `--header` secret header arguments anywhere on a line (including blockquote callouts)
+  text = text.replace(
+    new RegExp(`((?:-H|--header)\\s+")(${secretHeaderPattern}\\s*:\\s*)([^"]*)(")`, "gi"),
+    "$1$2[REDACTED]$4"
+  );
+  text = text.replace(
+    new RegExp(`((?:-H|--header)\\s+')(${secretHeaderPattern}\\s*:\\s*)([^']*)(')`, "gi"),
+    "$1$2[REDACTED]$4"
+  );
+  text = text.replace(
+    new RegExp(`((?:-H|--header)\\s+)(${secretHeaderPattern}\\s*:\\s*)([^\\s"'\\x60]+(?:;\\s*[^\\s"'\\x60]+)*)`, "gi"),
+    "$1$2[REDACTED]"
+  );
+
+  // Redact inline URLs carrying secret query/fragment params or credentials.
+  // Keep internal `)` inside URL values (e.g. `?token=abc)def`), peeling only unmatched trailing delimiters.
+  text = text.replace(/https?:\/\/[^\s"'<>]+/gi, (match) => {
+    let urlPart = match;
+    let suffix = "";
+    while (urlPart.length > 0) {
+      const last = urlPart[urlPart.length - 1];
+      if (last === "." || last === "," || last === ";") {
+        suffix = last + suffix;
+        urlPart = urlPart.slice(0, -1);
+      } else if (last === ")") {
+        const opens = (urlPart.match(/\(/g) || []).length;
+        const closes = (urlPart.match(/\)/g) || []).length;
+        if (closes > opens) {
+          suffix = last + suffix;
+          urlPart = urlPart.slice(0, -1);
+        } else {
+          break;
+        }
+      } else {
+        break;
+      }
+    }
+    return redactUrl(urlPart) + suffix;
+  });
 
   if (opts.redactPii) {
     text = text.replace(EMAIL_RE, "[REDACTED EMAIL]");
@@ -242,12 +303,31 @@ function formatSafeCalloutCodeFence(lang, text) {
   ].join("\n");
 }
 
+/**
+ * Wraps multiline text in a standalone fenced code block using a backtick fence
+ * strictly longer than any backtick run in `text`, preventing fence breakout.
+ */
+function formatSafeCodeFence(lang, text) {
+  const normalized = String(text ?? "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  let maxTicks = 0;
+  const re = /`+/g;
+  let m;
+  while ((m = re.exec(normalized)) !== null) {
+    if (m[0].length > maxTicks) maxTicks = m[0].length;
+  }
+  const fence = "`".repeat(Math.max(3, maxTicks + 1));
+  const safeLang = String(lang || "text").replace(/[^a-zA-Z0-9_-]/g, "");
+  return `${fence}${safeLang}\n${normalized}\n${fence}`;
+}
+
 module.exports = {
+  isSecretKeyName,
   isSecretHeaderName,
   redactUrl,
   redactHeaders,
   redactText,
   sanitizeCalloutInline,
   sanitizeTableCell,
+  formatSafeCodeFence,
   formatSafeCalloutCodeFence,
 };

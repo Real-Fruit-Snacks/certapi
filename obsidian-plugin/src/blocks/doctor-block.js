@@ -22,10 +22,14 @@ function renderDoctorBlock(plugin, source, el, ctx) {
   const root = el.createDiv({ cls: "certapi-root" });
   const frontmatter = getFrontmatterForContext(plugin.app, ctx && ctx.sourcePath);
   const envVars = loadWorkspaceEnvVars(plugin, frontmatter);
+  const noteCaps =
+    typeof plugin.getNoteCaptures === "function"
+      ? plugin.getNoteCaptures(ctx && ctx.sourcePath)
+      : plugin.sessionCaptures;
   const parsed = parseKeyValueBlock(source, {
     frontmatter,
     envVars,
-    sessionCaptures: plugin.sessionCaptures,
+    sessionCaptures: noteCaps,
   });
   const cfg = parsed.values;
 
@@ -164,7 +168,7 @@ function renderDoctorBlock(plugin, source, el, ctx) {
         `> [!${report.ok ? "success" : "failure"}] Certapi Doctor — ${sanitizeCalloutInline(redactUrl(report.url || cfg.url))} (${new Date().toISOString()})`,
         ...stages.map(
           (s) =>
-            `> - \`${s.ok ? "[ok]" : "[x]"}\` **${sanitizeCalloutInline(s.name)}** (${s.elapsedMs ?? 0} ms): ${sanitizeCalloutInline(s.summary || "")}`
+            `> - \`${s.ok ? "[ok]" : "[x]"}\` **${sanitizeCalloutInline(s.name)}** (${Math.max(0, Math.round(Number(s.elapsedMs) || 0))} ms): ${sanitizeCalloutInline(s.summary || "")}`
         ),
       ];
       if (htmlTarget) lines.push(`> - Offline Report: [[${sanitizeCalloutInline(htmlTarget.vaultPath)}]]`);

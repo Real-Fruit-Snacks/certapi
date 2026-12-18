@@ -98,6 +98,8 @@ class McpController {
 
   start(opts) {
     this.lastError = "";
+    this._gen = (this._gen || 0) + 1;
+    const gen = this._gen;
     const { args, port, auditPath } = this.buildArgs(opts);
     const token = crypto.randomBytes(32).toString("hex");
     this.token = token;
@@ -108,12 +110,14 @@ class McpController {
     this.plugin.runner.spawnManaged("mcp", args, {
       env: { CERTAPI_MCP_TOKEN: token },
       onError: (msg) => {
+        if (gen !== this._gen) return;
         this.lastError = msg;
         this.token = "";
         this.url = "";
         if (this.plugin.refreshStatusBar) this.plugin.refreshStatusBar();
       },
       onExit: () => {
+        if (gen !== this._gen) return;
         this.token = "";
         this.url = "";
         if (this.plugin.refreshStatusBar) this.plugin.refreshStatusBar();
@@ -124,6 +128,7 @@ class McpController {
   }
 
   stop() {
+    this._gen = (this._gen || 0) + 1;
     const stopped = this.plugin.runner.stopManaged("mcp");
     this.token = "";
     this.url = "";

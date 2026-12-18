@@ -36,6 +36,7 @@ class CertapiPlugin extends Plugin {
       (p) => resolveInsideVault(this.app, p)
     );
     this.mcpController = new McpController(this);
+    this.sessionCapturesByNote = new Map();
     this.sessionCaptures = Object.create(null);
     this.history = [];
     this.expiringCertCount = null;
@@ -221,6 +222,18 @@ class CertapiPlugin extends Plugin {
     this.probeStartupTelemetry();
   }
 
+  getNoteCaptures(notePath) {
+    const key = String(notePath || "");
+    if (!key) return this.sessionCaptures || Object.create(null);
+    if (!this.sessionCapturesByNote) this.sessionCapturesByNote = new Map();
+    let bucket = this.sessionCapturesByNote.get(key);
+    if (!bucket) {
+      bucket = Object.create(null);
+      this.sessionCapturesByNote.set(key, bucket);
+    }
+    return bucket;
+  }
+
   onunload() {
     if (typeof document !== "undefined" && document.body) {
       document.body.classList.remove("certapi-blend-theme");
@@ -230,6 +243,9 @@ class CertapiPlugin extends Plugin {
     }
     if (this.runner) {
       this.runner.disposeAll();
+    }
+    if (this.sessionCapturesByNote) {
+      this.sessionCapturesByNote.clear();
     }
     this.sessionCaptures = Object.create(null);
   }

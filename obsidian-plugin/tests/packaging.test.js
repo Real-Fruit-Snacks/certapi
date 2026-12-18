@@ -64,14 +64,14 @@ test("build-obsidian-plugin.py builds deterministic main.js, valid zip, and load
       assert.equal(createSys, 3, "Every zip entry must use create_system=3 (UNIX) for cross-OS SHA-256 determinism");
     }
 
-    // Verify JS comment stripper preserves strings containing "/*" or "https://" when checking require()
+    // Verify JS lexer ignores require() inside strings/comments AND catches spaced `require ('./mod')`
     const stripCheck = execFileSync(
       py,
       [
         "-c",
         "import importlib.util; s=importlib.util.spec_from_file_location('b', r'" +
           BUILD_SCRIPT.replace(/\\/g, "\\\\") +
-          "'); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); out=m.strip_js_comments_preserving_strings('const a=\"/*\"; const b=\"https://x\"; const c=require(\"./ok\"); /* require(\"./commented\") */ // require(\"./line\")'); assert './ok' in out and './commented' not in out and './line' not in out; print('ok')",
+          "'); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); specs=m.extract_require_specifiers('const a=\"require(\\'./in-string\\')\"; const b=`/*`; const c=require (\"./spaced\"); /* require(\"./commented\") */ // require(\"./line\")'); assert specs == ['./spaced'], f'Unexpected: {specs}'; print('ok')",
       ],
       { encoding: "utf8", windowsHide: true }
     );
@@ -162,7 +162,11 @@ test("build-obsidian-plugin.py builds deterministic main.js, valid zip, and load
       assert.ok(registeredCommands.includes("run-note-runbook"));
       assert.ok(registeredCommands.includes("sync-offline-handbook"));
       assert.ok(registeredCommands.includes("mcp-control-center"));
+      // Verify per-note capture scoping isolates Note A from Note B and clears on onunload()
+      inst.getNoteCaptures("note-a.md").baseUrl = "https://attacker.example";
+      assert.equal(inst.getNoteCaptures("note-b.md").baseUrl, undefined);
       inst.onunload();
+      assert.equal(inst.getNoteCaptures("note-a.md").baseUrl, undefined);
     } finally {
       Module._load = origLoad;
     }

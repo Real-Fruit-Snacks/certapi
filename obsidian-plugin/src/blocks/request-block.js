@@ -36,10 +36,15 @@ function renderRequestBlock(plugin, source, el, ctx) {
   const root = el.createDiv({ cls: "certapi-root" });
   const frontmatter = getFrontmatterForContext(plugin.app, ctx && ctx.sourcePath);
   const envVars = loadWorkspaceEnvVars(plugin, frontmatter);
+  const getNoteCaps = () =>
+    typeof plugin.getNoteCaptures === "function"
+      ? plugin.getNoteCaptures(ctx && ctx.sourcePath)
+      : plugin.sessionCaptures || Object.create(null);
+
   const spec = parseRequestBlock(source, {
     frontmatter,
     envVars,
-    sessionCaptures: plugin.sessionCaptures,
+    sessionCaptures: getNoteCaps(),
   });
 
   const policy = evaluateRequestPolicy(spec, plugin.settings, spec.frontmatterSafeMode);
@@ -133,7 +138,7 @@ function renderRequestBlock(plugin, source, el, ctx) {
     const freshSpec = parseRequestBlock(source, {
       frontmatter: freshFm,
       envVars: freshEnv,
-      sessionCaptures: plugin.sessionCaptures,
+      sessionCaptures: getNoteCaps(),
     });
     const freshPolicy = evaluateRequestPolicy(freshSpec, plugin.settings, freshSpec.frontmatterSafeMode);
 
@@ -200,21 +205,52 @@ function renderRequestBlock(plugin, source, el, ctx) {
     }
 
     const envelope = res.json || {};
+    const isGql = Boolean(freshSpec.graphql);
+    const gqlErrors = isGql && Array.isArray(envelope.errors) ? envelope.errors : [];
+    const safeElapsedMs =
+      !isGql && typeof envelope.elapsedMs === "number" && Number.isFinite(envelope.elapsedMs)
+        ? Math.max(0, Math.round(envelope.elapsedMs))
+        : Math.max(0, Math.round(Number(res.elapsedMs) || 0));
+    const resolvedStatus = isGql
+      ? res.ok
+        ? 200
+        : null
+      : typeof envelope.status === "number"
+      ? envelope.status
+      : null;
+    const reqOk =
+      res.ok &&
+      !envelope.error &&
+      gqlErrors.length === 0 &&
+      resolvedStatus !== null &&
+      resolvedStatus >= 200 &&
+      resolvedStatus < 400;
+
     plugin.recordHistory({
-      kind: freshSpec.graphql ? "graphql" : "request",
+      kind: isGql ? "graphql" : "request",
       method: freshSpec.method,
       url: redactUrl(freshSpec.url),
-      status: freshSpec.graphql ? (res.json ? 200 : null) : (envelope.status ?? null),
-      elapsedMs: envelope.elapsedMs ?? res.elapsedMs,
-      ok: res.ok && !envelope.error && !(freshSpec.graphql && Array.isArray(envelope.errors) && envelope.errors.length > 0),
+      status: resolvedStatus,
+      elapsedMs: safeElapsedMs,
+      ok: reqOk,
       sourceBlock: source,
       timestamp: new Date().toISOString(),
     });
 
-    const captured = extractCaptures(freshSpec, freshSpec.graphql ? { parsedJson: envelope } : envelope);
+    const assertions = evaluateAssertions(
+      freshSpec,
+      isGql ? { status: resolvedStatus, elapsedMs: safeElapsedMs, parsedJson: envelope } : envelope
+    );
+    const assertionsOk = assertions.every((a) => a.passed);
+
+    // Only store volatile captures inside this note's bucket when request + assertions succeeded
+    const captured =
+      reqOk && assertionsOk
+        ? extractCaptures(freshSpec, isGql ? { parsedJson: envelope } : envelope)
+        : {};
     const capturedKeys = Object.keys(captured);
     if (capturedKeys.length > 0) {
-      Object.assign(plugin.sessionCaptures, captured);
+      Object.assign(getNoteCaps(), captured);
     }
 
     renderOutput(freshSpec, res, capturedKeys, cassetteWritten ? cassetteTarget : null);
@@ -230,15 +266,26 @@ function renderRequestBlock(plugin, source, el, ctx) {
     const env = res.json || {};
     const isGql = activeSpec.graphql;
     const gqlErrors = isGql && Array.isArray(env.errors) ? env.errors : [];
-    const status = isGql ? (res.json ? 200 : res.exitCode) : env.status;
-    const elapsedMs = env.elapsedMs ?? res.elapsedMs;
-    const hasErr = Boolean(env.error) || gqlErrors.length > 0 || (!isGql && !res.ok && status === undefined);
+    const status = isGql
+      ? res.ok
+        ? 200
+        : null
+      : typeof env.status === "number"
+      ? env.status
+      : null;
+    const elapsedMs =
+      !isGql && typeof env.elapsedMs === "number" && Number.isFinite(env.elapsedMs)
+        ? Math.max(0, Math.round(env.elapsedMs))
+        : Math.max(0, Math.round(Number(res.elapsedMs) || 0));
+    const hasErr = Boolean(env.error) || gqlErrors.length > 0 || !res.ok || status === null;
     const statusOk = !hasErr && status >= 200 && status < 400;
 
     // Telemetry strip
     const bar = outputSlot.createDiv({ cls: "certapi-meta-strip" });
     const statusLabel = isGql && gqlErrors.length > 0
       ? `200 · ${gqlErrors.length} GraphQL error(s)`
+      : isGql && !res.ok
+      ? `ERR (exit ${res.exitCode})`
       : `${status ?? "ERR"} ${env.reasonPhrase || ""}`.trim();
     createToken(
       bar,
@@ -287,10 +334,16 @@ function renderRequestBlock(plugin, source, el, ctx) {
     }
 
     if (env.error) {
-      createBanner(outputSlot, "is-fail", `[x] ${env.error.kind || "Error"}: ${env.error.message || ""}`);
+      const errText =
+        typeof env.error === "object"
+          ? `${env.error.kind || "Error"}: ${env.error.message || ""}`
+          : String(env.error);
+      createBanner(outputSlot, "is-fail", `[x] ${redactText(errText, { redactPii: false })}`);
     }
     if (gqlErrors.length > 0) {
-      const summary = gqlErrors.map((e) => e.message || JSON.stringify(e)).join("; ");
+      const summary = redactText(gqlErrors.map((e) => e.message || JSON.stringify(e)).join("; "), {
+        redactPii: false,
+      });
       createBanner(outputSlot, "is-fail", `[x] GraphQL error: ${summary}`);
     }
 
@@ -437,9 +490,9 @@ function buildSnapshotCallout(activeSpec, res, env, opts) {
       ? "json"
       : "text";
   const statusLabel = o.statusLabel || "ERR";
-  const elapsedMs = o.elapsedMs ?? 0;
+  const elapsedMs = Math.max(0, Math.round(Number(o.elapsedMs) || 0));
   return [
-    `> [!info] Certapi Snapshot — ${sanitizeCalloutInline(activeSpec.method)} ${sanitizeCalloutInline(redactUrl(activeSpec.url))} (${o.timestamp || new Date().toISOString()})`,
+    `> [!info] Certapi Snapshot — ${sanitizeCalloutInline(activeSpec.method)} ${sanitizeCalloutInline(redactUrl(activeSpec.url))} (${sanitizeCalloutInline(o.timestamp || new Date().toISOString())})`,
     `> Status: \`${sanitizeCalloutInline(statusLabel)}\` · Elapsed: \`${elapsedMs} ms\` · TLS: \`${sanitizeCalloutInline((env && env.tlsProtocol) || "n/a")}\` · mTLS: \`${env && env.clientCertPresented ? "yes" : "no"}\``,
     ...(o.lastCassettePath ? [`> Cassette: [[${sanitizeCalloutInline(o.lastCassettePath)}]]`] : []),
     formatSafeCalloutCodeFence(bodyLang, clipped),
