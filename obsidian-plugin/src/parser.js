@@ -5,7 +5,13 @@
  * assertion evaluator, cURL-to-certapi converter, and whole-note block scanner.
  */
 
-const { isSecretHeaderName, redactUrl, redactText } = require("./redact");
+const {
+  isSecretKeyName,
+  isSecretHeaderName,
+  redactUrl,
+  redactText,
+  formatSafeCodeFence,
+} = require("./redact");
 
 const RAW_HTTP_LINE_RE =
   /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(\S+)(?:\s+HTTP\/(\d(?:\.\d)?))?\s*$/i;
@@ -371,13 +377,14 @@ function parseRequestBlock(source, context) {
     spec.method = spec.graphql ? "POST" : "GET";
   }
 
-  // Merge variables: sessionCaptures > blockVars > envVars > frontmatterVars
+  // Precedence: frontmatter < note captures < workspace .env < block-local vars
+  // Workspace .env wins over response captures so untrusted responses cannot hijack BASE_URL/env endpoints.
   const mergedVars = Object.assign(
     Object.create(null),
     fm.vars || {},
+    ctx.sessionCaptures || {},
     ctx.envVars || {},
-    spec.blockVars || {},
-    ctx.sessionCaptures || {}
+    spec.blockVars || {}
   );
 
   const unresolved = new Set();
@@ -407,8 +414,8 @@ function parseKeyValueBlock(source, context) {
   const mergedVars = Object.assign(
     Object.create(null),
     fm.vars || {},
-    ctx.envVars || {},
-    ctx.sessionCaptures || {}
+    ctx.sessionCaptures || {},
+    ctx.envVars || {}
   );
 
   const result = {
@@ -450,7 +457,8 @@ function parseKeyValueBlock(source, context) {
     }
 
     activeListKey = null;
-    if (valRaw.startsWith("[") && valRaw.endsWith("]")) {
+    // Preserve Obsidian wikilinks like `file: [[demo.certsnap]]` as scalars, not inline YAML arrays
+    if (valRaw.startsWith("[") && valRaw.endsWith("]") && !(valRaw.startsWith("[[") && valRaw.endsWith("]]"))) {
       const items = valRaw
         .slice(1, -1)
         .split(",")
@@ -580,33 +588,59 @@ function evaluateAssertions(spec, envelope) {
         continue;
       }
       const m = rule.match(/^(.+?)\s*(==|!=|>=|<=|>|<|contains)\s*(.+)$/);
+      const isSensitivePath = (expr) =>
+        String(expr || "")
+          .split(/[^A-Za-z0-9_-]+/)
+          .some((seg) => seg && (isSecretKeyName(seg) || isSecretHeaderName(seg)));
+      const formatActual = (expr, val) => {
+        if (val === undefined) return "undefined";
+        if (isSensitivePath(expr)) return "[REDACTED]";
+        return redactText(JSON.stringify(val), { redactPii: false });
+      };
       if (!m) {
         const val = extractJsonPath(parsedBody, rule);
         const passed = val !== undefined && val !== null && val !== "";
         results.push({
           label: `${rule} exists`,
           passed,
-          detail: passed ? `value: ${JSON.stringify(val)}` : "missing or empty",
+          detail: passed ? `value: ${formatActual(rule, val)}` : "missing or empty",
         });
         continue;
       }
 
-      const actual = extractJsonPath(parsedBody, m[1].trim());
+      const lhsExpr = m[1].trim();
+      const actual = extractJsonPath(parsedBody, lhsExpr);
       const op = m[2];
       const expected = parseAssertionLiteral(m[3]);
+      const actualNum =
+        actual === null || actual === undefined || actual === "" || typeof actual === "boolean"
+          ? NaN
+          : Number(actual);
+      const expectedNum =
+        expected === null || expected === undefined || expected === "" || typeof expected === "boolean"
+          ? NaN
+          : Number(expected);
       let passed = false;
-      if (op === "==") passed = actual === expected || String(actual) === String(expected);
-      else if (op === "!=") passed = actual !== expected && String(actual) !== String(expected);
-      else if (op === ">=") passed = Number(actual) >= Number(expected);
-      else if (op === "<=") passed = Number(actual) <= Number(expected);
-      else if (op === ">") passed = Number(actual) > Number(expected);
-      else if (op === "<") passed = Number(actual) < Number(expected);
-      else if (op === "contains") passed = String(actual ?? "").includes(String(expected));
+      if (op === "==") {
+        passed = actual === undefined ? expected === undefined : actual === expected || String(actual) === String(expected);
+      } else if (op === "!=") {
+        passed = actual === undefined ? expected !== undefined : actual !== expected && String(actual) !== String(expected);
+      } else if (op === ">=") {
+        passed = Number.isFinite(actualNum) && Number.isFinite(expectedNum) && actualNum >= expectedNum;
+      } else if (op === "<=") {
+        passed = Number.isFinite(actualNum) && Number.isFinite(expectedNum) && actualNum <= expectedNum;
+      } else if (op === ">") {
+        passed = Number.isFinite(actualNum) && Number.isFinite(expectedNum) && actualNum > expectedNum;
+      } else if (op === "<") {
+        passed = Number.isFinite(actualNum) && Number.isFinite(expectedNum) && actualNum < expectedNum;
+      } else if (op === "contains") {
+        passed = actual !== undefined && actual !== null && String(actual).includes(String(expected));
+      }
 
       results.push({
         label: rule,
         passed,
-        detail: `actual=${JSON.stringify(actual)}`,
+        detail: `actual=${formatActual(lhsExpr, actual)}`,
       });
     }
   }
@@ -640,12 +674,11 @@ function extractCaptures(spec, envelope) {
 
 /**
  * Tokenizes a shell/PowerShell cURL command string safely without invoking any shell.
+ * Only strips backslash-newline / backtick-newline line continuations outside quotes so
+ * quoted multiline bodies with trailing backticks are preserved verbatim.
  */
 function tokenizeShellArgs(input) {
-  const normalized = String(input || "")
-    .replace(/\\\r?\n/g, " ")
-    .replace(/`\r?\n/g, " ")
-    .trim();
+  const normalized = String(input || "").trim();
   const tokens = [];
   let cur = "";
   let quote = null;
@@ -659,6 +692,13 @@ function tokenizeShellArgs(input) {
       } else {
         cur += ch;
       }
+    } else if ((ch === "\\" || ch === "`") && (normalized[i + 1] === "\n" || (normalized[i + 1] === "\r" && normalized[i + 2] === "\n"))) {
+      // Unquoted bash/PowerShell line continuation
+      if (cur.length > 0) {
+        tokens.push(cur);
+        cur = "";
+      }
+      i += normalized[i + 1] === "\r" ? 2 : 1;
     } else if (ch === "'" || ch === '"') {
       quote = ch;
     } else if (/\s/.test(ch)) {
@@ -678,24 +718,65 @@ function tokenizeShellArgs(input) {
 
 function stripCertPasswordPreservingDrive(rawCert) {
   const s = String(rawCert || "").trim();
-  // On Windows, preserve drive letter prefix like C:\certs\client.pfx:password
-  const lastColon = s.lastIndexOf(":");
-  if (lastColon > 1 && !s.slice(lastColon + 1).includes("\\") && !s.slice(lastColon + 1).includes("/")) {
-    return { path: s.slice(0, lastColon), hadPassword: true };
+  // Preserve Windows drive letter prefix like C:\certs\client.pfx:pass/with/slash
+  const searchFrom = /^[A-Za-z]:[\\/]/.test(s) ? 2 : 0;
+  const colonIdx = s.indexOf(":", searchFrom);
+  if (colonIdx > 0) {
+    return { path: s.slice(0, colonIdx), hadPassword: true };
   }
   return { path: s, hadPassword: false };
+}
+
+function redactParsedJsonSecrets(value, counter) {
+  if (Array.isArray(value)) {
+    return value.map((item) => redactParsedJsonSecrets(item, counter));
+  }
+  if (value && typeof value === "object") {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (isSecretKeyName(k) || isSecretHeaderName(k)) {
+        if (typeof v === "string" && v !== "[REDACTED]") {
+          counter.count++;
+          out[k] = "[REDACTED]";
+        } else {
+          out[k] = redactParsedJsonSecrets(v, counter);
+        }
+      } else {
+        out[k] = redactParsedJsonSecrets(v, counter);
+      }
+    }
+    return out;
+  }
+  if (typeof value === "string") {
+    const masked = redactText(value, { redactPii: false });
+    if (masked !== value) counter.count++;
+    return masked;
+  }
+  return value;
 }
 
 /**
  * Converts a pasted `curl ...` command into an executable ```certapi``` Markdown block,
  * automatically scrubbing inline secret headers, URL/proxy credentials, cookies, bearer
- * tokens, and JSON body secrets so synced vaults never store raw credentials.
+ * tokens, and JSON/form body secrets so synced vaults never store raw credentials.
  */
 function convertCurlToCertapiBlock(curlText) {
-  const tokens = tokenizeShellArgs(curlText);
-  if (tokens.length === 0) return null;
-  const first = tokens[0].toLowerCase();
+  const rawTokens = tokenizeShellArgs(curlText);
+  if (rawTokens.length === 0) return null;
+  const first = rawTokens[0].toLowerCase();
   if (first !== "curl" && first !== "curl.exe") return null;
+
+  // Expand attached short options like `-XDELETE`, `-HAuthorization: ...`, `-d{...}`, `-Eclient.pfx:pw`, `-xuser:pw@proxy:8080`
+  const tokens = [rawTokens[0]];
+  for (let i = 1; i < rawTokens.length; i++) {
+    const t = rawTokens[i];
+    const attached = t.match(/^(-[XHdExub])(.+)$/);
+    if (attached) {
+      tokens.push(attached[1], attached[2]);
+    } else {
+      tokens.push(t);
+    }
+  }
 
   let method = "";
   let url = "";
@@ -782,34 +863,39 @@ function convertCurlToCertapiBlock(curlText) {
 
   if (!method) method = "GET";
 
-  const out = ["```certapi"];
-  out.push(`method: ${method}`);
-  out.push(`url: ${url}`);
-  if (cert) out.push(`${certIsFile ? "cert_file" : "cert"}: ${cert}`);
-  if (http) out.push(`http: ${http}`);
-  if (proxy) out.push(`proxy: ${proxy}`);
-  if (insecure) out.push("insecure: true");
+  const inner = [];
+  inner.push(`method: ${method}`);
+  inner.push(`url: ${url}`);
+  if (cert) inner.push(`${certIsFile ? "cert_file" : "cert"}: ${cert}`);
+  if (http) inner.push(`http: ${http}`);
+  if (proxy) inner.push(`proxy: ${proxy}`);
+  if (insecure) inner.push("insecure: true");
   if (!["GET", "HEAD", "OPTIONS"].includes(method)) {
-    out.push("allow_mutation: true");
+    inner.push("allow_mutation: true");
   }
   for (const h of headers) {
-    out.push(`header: ${h.name}: ${h.value}`);
+    inner.push(`header: ${h.name}: ${h.value}`);
   }
   if (dataParts.length > 0) {
-    out.push("");
+    inner.push("");
     const rawBody = dataParts.join("&");
-    const safeBody = redactText(rawBody, { redactPii: false });
-    if (safeBody !== rawBody) scrubbedSecrets++;
+    let formattedBody = "";
     try {
-      out.push(JSON.stringify(JSON.parse(safeBody), null, 2));
+      const parsedObj = JSON.parse(rawBody);
+      const counter = { count: 0 };
+      const cleanedObj = redactParsedJsonSecrets(parsedObj, counter);
+      scrubbedSecrets += counter.count;
+      formattedBody = JSON.stringify(cleanedObj, null, 2);
     } catch {
-      out.push(safeBody);
+      const safeBody = redactText(rawBody, { redactPii: false });
+      if (safeBody !== rawBody) scrubbedSecrets++;
+      formattedBody = safeBody;
     }
+    inner.push(formattedBody);
   }
-  out.push("```");
 
   return {
-    markdown: out.join("\n"),
+    markdown: formatSafeCodeFence("certapi", inner.join("\n")),
     scrubbedSecrets,
     method,
     url,

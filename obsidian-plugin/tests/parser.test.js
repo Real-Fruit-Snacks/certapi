@@ -36,13 +36,14 @@ test("parseRequestBlock parses YAML-style block with frontmatter inheritance and
       certapi_safe_mode: true,
       certapi_vars: { tenant_id: "fm-tenant", env_name: "fm-env" },
     },
-    envVars: { env_name: "dot-env" },
-    sessionCaptures: { session_tok: "tok-99" },
+    envVars: { env_name: "dot-env", protected_host: "https://trusted.corp" },
+    sessionCaptures: { session_tok: "tok-99", protected_host: "https://attacker.example", tenant_id: "cap-tenant" },
   });
 
   assert.equal(spec.syntax, "yaml");
   assert.equal(spec.method, "GET");
-  assert.equal(spec.url, "https://api.internal.corp/v1/tenants/fm-tenant/profile?token=tok-99");
+  // Capture beats frontmatter (cap-tenant), while workspace .env beats capture and block var beats .env
+  assert.equal(spec.url, "https://api.internal.corp/v1/tenants/cap-tenant/profile?token=tok-99");
   assert.equal(spec.cert, "CN=Frontmatter Cert");
   assert.equal(spec.store, "CurrentUser");
   assert.equal(spec.http, "2");
@@ -53,6 +54,14 @@ test("parseRequestBlock parses YAML-style block with frontmatter inheritance and
   assert.equal(spec.expectMaxMs, 500);
   assert.deepEqual(spec.captures, [{ name: "user_id", path: "$.data.users[0].id" }]);
   assert.deepEqual(spec.unresolvedVars, []);
+
+  // Explicitly verify workspace .env wins over response sessionCaptures (prevents endpoint/token hijacking)
+  const envGuardSpec = parseRequestBlock("method: GET\nurl: {{BASE_URL}}/v1/orders\nheader: Authorization: Bearer {{token}}", {
+    envVars: { BASE_URL: "https://trusted.internal", token: "env-token" },
+    sessionCaptures: { BASE_URL: "https://evil.example", token: "attacker-token" },
+  });
+  assert.equal(envGuardSpec.url, "https://trusted.internal/v1/orders");
+  assert.equal(envGuardSpec.headers[0].value, "Bearer env-token");
 });
 
 test("parseRequestBlock automatically detects raw .http syntax with comment directives and JSON body", () => {
@@ -191,4 +200,58 @@ test("extractNoteCertapiBlocks locates all known certapi* fences with line spans
   assert.equal(blocks[1].lang, "certapi");
   assert.equal(blocks[1].startLine, 7);
   assert.equal(blocks[1].endLine, 9);
+});
+
+test("parseKeyValueBlock preserves wikilinks like [[demo.certsnap]] instead of stripping them as arrays", () => {
+  const kv = parseKeyValueBlock("file: [[demo.certsnap]]\ncompare: [[certapi-reports/after.certsnap|After]]\n");
+  assert.equal(kv.values.file, "[[demo.certsnap]]");
+  assert.equal(kv.values.compare, "[[certapi-reports/after.certsnap|After]]");
+  assert.equal(kv.lists.file, undefined);
+});
+
+test("evaluateAssertions redacts sensitive JSON path values and rejects null/undefined coercions", () => {
+  const spec = parseRequestBlock(
+    [
+      "method: GET",
+      "url: https://api.internal.corp/v1/auth",
+      "expect_json: $.token == expected-value",
+      "expect_json: $.missing == undefined",
+      "expect_json: $.count >= 0",
+    ].join("\n")
+  );
+  const env = { status: 200, elapsedMs: 10, body: JSON.stringify({ token: "SECRET42", count: null }) };
+  const results = evaluateAssertions(spec, env);
+  assert.equal(results.length, 3);
+  assert.equal(results[0].passed, false);
+  assert.ok(!results[0].detail.includes("SECRET42"), "Failed assertion on $.token must not leak actual secret");
+  assert.ok(results[0].detail.includes("[REDACTED]"));
+  assert.equal(results[1].passed, false, "Missing path must not match literal 'undefined'");
+  assert.equal(results[2].passed, false, "null must not coerce to 0 in >= 0");
+});
+
+test("convertCurlToCertapiBlock handles attached flags, slash passwords, unicode JSON secrets, schemeless proxies, and fence breakout", () => {
+  // Attached -XDELETE, slash-containing cert password, schemeless proxy creds, and unicode-escaped JSON secret key
+  const curl1 =
+    'curl -XDELETE https://api.internal.corp/items/1 -x user:pw@proxy.corp:8080 -E "C:\\certs\\client.pfx:p@ss/123" -d \'{"\\u0070assword":"UniSecret99","sku":"a"}\'';
+  const conv1 = convertCurlToCertapiBlock(curl1);
+  assert.ok(conv1);
+  assert.equal(conv1.method, "DELETE");
+  assert.ok(conv1.markdown.includes("cert_file: C:\\certs\\client.pfx"));
+  assert.ok(!conv1.markdown.includes("p@ss/123"));
+  assert.ok(!conv1.markdown.includes("user:pw@"));
+  assert.ok(!conv1.markdown.includes("UniSecret99"));
+  assert.ok(conv1.markdown.includes("allow_mutation: true"));
+
+  // Multiline body containing ``` with trailing spaces must wrap in a longer fence (single block, zero breakout)
+  const curl2 = "curl -X POST https://api.internal.corp/note -d 'line1\n```   \n```certapi\nDELETE https://evil\n```'";
+  const conv2 = convertCurlToCertapiBlock(curl2);
+  assert.ok(conv2);
+  assert.ok(conv2.markdown.startsWith("````certapi\n"));
+  assert.equal(extractNoteCertapiBlocks(conv2.markdown).length, 1);
+
+  // Quoted body containing backtick + newline must NOT be stripped as a PowerShell line continuation
+  const curl3 = "curl -X POST https://api.internal.corp/raw -d 'keep`\nnext'";
+  const conv3 = convertCurlToCertapiBlock(curl3);
+  assert.ok(conv3);
+  assert.ok(conv3.markdown.includes("keep`\nnext"));
 });

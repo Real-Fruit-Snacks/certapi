@@ -9,6 +9,7 @@ const {
   assertHttpUrl,
   assertInlineJsonVariables,
 } = require("./guardrails");
+const { redactText } = require("./redact");
 
 /**
  * Thin process orchestration layer around the local `certapi` binary.
@@ -223,7 +224,7 @@ class CertapiRunner {
                   ? `certapi binary not found at '${binary}'. Set its path in Settings -> Certapi.`
                   : error.killed
                   ? `certapi timed out or was cancelled after ${elapsedMs} ms.`
-                  : errText.trim() || error.message
+                  : redactText(errText.trim(), { redactPii: false }) || `certapi exited with code ${exitCode}.`
                 : "",
             });
           }
@@ -251,18 +252,22 @@ class CertapiRunner {
         else opts.signal.addEventListener("abort", onAbort, { once: true });
       }
 
-      if (opts.stdin !== undefined && opts.stdin !== null && child.stdin) {
-        try {
-          child.stdin.write(String(opts.stdin), "utf8");
-          child.stdin.end();
-        } catch {
-          // ignore broken pipe on fast failure
-        }
-      } else if (child.stdin) {
-        try {
-          child.stdin.end();
-        } catch {
-          // ignore
+      if (child.stdin) {
+        // Attach async error listener so early CLI exit during large stdin writes never emits unhandled EPIPE/EOF
+        child.stdin.on("error", () => {});
+        if (opts.stdin !== undefined && opts.stdin !== null) {
+          try {
+            child.stdin.write(String(opts.stdin), "utf8");
+            child.stdin.end();
+          } catch {
+            // ignore broken pipe on fast failure
+          }
+        } else {
+          try {
+            child.stdin.end();
+          } catch {
+            // ignore
+          }
         }
       }
     });
@@ -298,39 +303,51 @@ class CertapiRunner {
     };
     this.managedDaemons.set(key, entry);
 
-    const captureLine = (bucket, chunk, cb) => {
-      const text = chunk.toString("utf8");
-      for (const line of text.split(/\r?\n/)) {
-        if (!line) continue;
+    const attachLineReader = (stream, bucket, cb) => {
+      if (!stream) return;
+      let remainder = "";
+      const emitLine = (rawLine) => {
+        const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+        if (!line) return;
         bucket.push(line);
         if (bucket.length > 200) bucket.shift();
         if (cb) cb(line, entry);
-      }
+      };
+      stream.on("data", (chunk) => {
+        remainder += chunk.toString("utf8");
+        const parts = remainder.split("\n");
+        remainder = parts.pop() || "";
+        for (const part of parts) emitLine(part);
+      });
+      stream.on("end", () => {
+        if (remainder) {
+          emitLine(remainder);
+          remainder = "";
+        }
+      });
     };
 
-    if (child.stdout) {
-      child.stdout.on("data", (chunk) => captureLine(entry.stdoutLines, chunk, opts.onStdoutLine));
-    }
-    if (child.stderr) {
-      child.stderr.on("data", (chunk) => captureLine(entry.stderrLines, chunk, opts.onStderrLine));
-    }
+    attachLineReader(child.stdout, entry.stdoutLines, opts.onStdoutLine);
+    attachLineReader(child.stderr, entry.stderrLines, opts.onStderrLine);
     child.on("error", (err) => {
       const msg =
         err && err.code === "ENOENT"
           ? `certapi binary not found at '${binary}'. Set its path in Settings -> Certapi.`
-          : (err && err.message) || "Failed to start certapi process.";
+          : redactText((err && err.message) || "Failed to start certapi process.", { redactPii: false });
       entry.stderrLines.push(msg);
-      if (this.managedDaemons.get(key) === entry) {
+      const isCurrent = this.managedDaemons.get(key) === entry;
+      if (isCurrent) {
         this.managedDaemons.delete(key);
+        if (opts.onError) opts.onError(msg, entry);
+        else if (opts.onExit) opts.onExit(1, entry);
       }
-      if (opts.onError) opts.onError(msg, entry);
-      else if (opts.onExit) opts.onExit(1, entry);
     });
     child.on("exit", (code) => {
-      if (this.managedDaemons.get(key) === entry) {
+      const isCurrent = this.managedDaemons.get(key) === entry;
+      if (isCurrent) {
         this.managedDaemons.delete(key);
+        if (opts.onExit) opts.onExit(code, entry);
       }
-      if (opts.onExit) opts.onExit(code, entry);
     });
 
     return entry;

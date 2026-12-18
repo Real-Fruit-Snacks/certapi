@@ -145,9 +145,7 @@ certapi_safe_mode: true
 certapi_vars:
   tenant_id: corp-east
 ---</code></pre></div>
-<p>Variable resolution precedence is: volatile session captures (<code>capture: key=$.path</code>) &gt; block <code>var:</code></p>
-<blockquote><p>bound workspace <code>.env</code> / <code>.env.local</code> &gt; note <code>certapi_vars</code>. Session captures stay strictly in</p></blockquote>
-<p>memory and are cleared on vault close or via <strong>Certapi: Clear Volatile Session Captures</strong>.</p>
+<p>Variable resolution precedence is: block <code>var:</code> &gt; bound workspace <code>.env</code> / <code>.env.local</code> &gt; note-scoped volatile session captures (<code>capture: key=$.path</code>) &gt; note <code>certapi_vars</code>. Workspace <code>.env</code> files win over response captures so untrusted server responses cannot hijack workspace endpoints or credentials, and captures stay isolated per note in memory until cleared on vault close or via <strong>Certapi: Clear Volatile Session Captures</strong>.</p>
 <p>Run <strong>Certapi: Run All Certapi Blocks in Active Note (Runbook Runner)</strong> from the Command Palette to execute every block top-to-bottom, propagate captures across steps, check assertions, and stamp a redacted verification callout (<code>&gt; [!success]</code> / <code>&gt; [!failure]</code>) at the bottom of the note.</p>
 <hr>
 <h2 id="explorer-sidebar-live-triage-and-studio-bridge">Explorer sidebar, Live Triage, and Studio bridge</h2>

@@ -4,6 +4,7 @@ const fs = require("fs");
 const path = require("path");
 const { ItemView, Notice } = require("obsidian");
 const { scanWorkspaceSyncSafety } = require("../guardrails");
+const { formatSafeCodeFence } = require("../redact");
 const {
   createToken,
   createBanner,
@@ -249,6 +250,14 @@ class CertapiExplorerView extends ItemView {
         "Export"
       );
       if (!confirmed) return;
+      // Validate certapi-collections inside the vault root (blocks junction/symlink redirects outside vault)
+      try {
+        const exportTarget = resolveInsideVault(this.plugin.app, "certapi-collections");
+        if (!exportTarget) throw new Error("Unable to resolve certapi-collections inside vault.");
+      } catch (err) {
+        new Notice(`[x] ${err.message}`);
+        return;
+      }
       const args = ["export", "markdown", "-o", base, "--into", "certapi-collections", "--index"];
       if (resolved && fs.existsSync(resolved.fullPath)) {
         const st = fs.statSync(resolved.fullPath);
@@ -297,7 +306,7 @@ class CertapiExplorerView extends ItemView {
       btn.addEventListener("click", () => {
         try {
           const text = fs.readFileSync(fullFile, "utf8").trim();
-          this.plugin.insertMarkdownIntoActiveEditor(`\`\`\`certapi\n${text}\n\`\`\`\n`);
+          this.plugin.insertMarkdownIntoActiveEditor(`${formatSafeCodeFence("certapi", text)}\n`);
         } catch (err) {
           new Notice(`[x] Could not read ${relPath}: ${err.message}`);
         }
@@ -345,7 +354,7 @@ class CertapiExplorerView extends ItemView {
           attr: { type: "button" },
         });
         insBtn.addEventListener("click", () => {
-          this.plugin.insertMarkdownIntoActiveEditor(`\`\`\`certapi\n${entry.sourceBlock}\n\`\`\`\n`);
+          this.plugin.insertMarkdownIntoActiveEditor(`${formatSafeCodeFence("certapi", entry.sourceBlock)}\n`);
         });
       }
     }

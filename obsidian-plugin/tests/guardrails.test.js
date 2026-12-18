@@ -47,9 +47,29 @@ test("isReadOnlyGraphQl blocks leading-fragment, multi-op, subscription, and mal
   assert.equal(isReadOnlyGraphQl("# comment\rmutation { deleteAll }"), false);
   assert.equal(isReadOnlyGraphQl("fragment F on Item { id }\nmutation Drop { deleteAll { ...F } }"), false);
   assert.equal(isReadOnlyGraphQl("query Q { id }\nmutation M { drop }"), false);
+  // Multi-operation document with explicit read-only operationName must match CLI --safe-mode
+  assert.equal(isReadOnlyGraphQl("query Read { id }\nmutation Drop { wipe }", "Read"), true);
+  assert.equal(isReadOnlyGraphQl("query Read { id }\nmutation Drop { wipe }", "Drop"), false);
+  assert.equal(isReadOnlyGraphQl("query Read { id }\nmutation Read { wipe }", "Read"), false);
+  assert.equal(isReadOnlyGraphQl("query Read { id }", "Missing"), false);
   assert.equal(isReadOnlyGraphQl("subscription { events { id } }"), false);
   assert.equal(isReadOnlyGraphQl('query { unclosed("abc'), false);
   assert.equal(isReadOnlyGraphQl("query { unclosed"), false);
+
+  // evaluateRequestPolicy respects spec.operation on multi-op GraphQL documents
+  const mixedDoc = "query Read { ping }\nmutation Drop { wipe }";
+  assert.equal(
+    evaluateRequestPolicy({ graphql: true, operation: "Read", body: mixedDoc }, { safeMode: true }, undefined).allowed,
+    true
+  );
+  assert.equal(
+    evaluateRequestPolicy({ graphql: true, operation: "Drop", body: mixedDoc }, { safeMode: true }, undefined).allowed,
+    false
+  );
+  assert.equal(
+    evaluateRequestPolicy({ graphql: true, body: mixedDoc }, { safeMode: true }, undefined).allowed,
+    false
+  );
 });
 
 test("evaluateRequestPolicy enforces default --safe-mode, frontmatter lock, and enforceCliSafeMode", () => {
@@ -242,6 +262,15 @@ test("scanWorkspaceSyncSafety catches combined >512B cert+key PEMs, trailing-sla
     const safe = scanWorkspaceSyncSafety(tmp, tmp);
     assert.equal(safe.ok, true);
     assert.equal(safe.warnings.length, 0);
+
+    // Nested subdirectory .gitignore `!abc.key` un-ignores root `*.key` rule just like Git
+    fs.mkdirSync(path.join(tmp, "sub"), { recursive: true });
+    fs.writeFileSync(path.join(tmp, ".gitignore"), ".env.local\ncerts/\n*.pfx\nbundle.pem\n*.key\n", "utf8");
+    fs.writeFileSync(path.join(tmp, "sub", ".gitignore"), "!abc.key\n", "utf8");
+    fs.writeFileSync(path.join(tmp, "sub", "abc.key"), "fake-private-key", "utf8");
+    const nestedUnignored = scanWorkspaceSyncSafety(tmp, tmp);
+    assert.equal(nestedUnignored.ok, false);
+    assert.ok(nestedUnignored.warnings.some((w) => w.file === "sub/abc.key"));
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -316,10 +345,46 @@ test("redaction strips camelCase JSON, URL #fragments, Base64 '=' Basic/Digest, 
   assert.deepEqual(JSON.parse(jsonUnqDigest), { echo: "Digest [REDACTED]" });
   assert.equal(redactText('Digest username="a\\"b", response="deadbeef1234"'), "Digest [REDACTED]");
 
-  // Callout & fence breakout prevention
+  // Callout & fence breakout prevention + inline -H redaction + schemeless proxy URL redaction
+  const { formatSafeCodeFence } = require("../src/redact");
   assert.equal(sanitizeCalloutInline("line1\n```certapi\nPOST https://evil\n```"), "line1 ```certapi POST https://evil ```");
   assert.equal(sanitizeTableCell("a | b\nc"), "a \\| b c");
   const fenced = formatSafeCalloutCodeFence("json", "hello\n```\nbreakout");
   assert.ok(fenced.startsWith("> ````json\n"));
   assert.ok(fenced.endsWith("\n> ````"));
+  const standalone = formatSafeCodeFence("certapi", "body\n````\nbreakout");
+  assert.ok(standalone.startsWith("`````certapi\n"));
+  assert.ok(standalone.endsWith("\n`````"));
+
+  assert.equal(redactUrl("puser:ppass@proxy.corp:8080"), "REDACTED:REDACTED@proxy.corp:8080");
+  const inlineCmd =
+    '> - `[x]` failed: graphql query http://127.0.0.1/gql -H X-Api-Key: s3cr3t-api-key-123 -H "Cookie: sid=cookiesecret999; csrf=tok88"';
+  const redactedInline = redactText(inlineCmd);
+  assert.ok(!redactedInline.includes("s3cr3t-api-key-123"), "Inline -H X-Api-Key in callout must be redacted");
+  assert.ok(!redactedInline.includes("cookiesecret999"), "Inline -H Cookie in callout must be redacted");
+  assert.ok(!redactedInline.includes("tok88"), "Multi-cookie value inside quoted -H Cookie must be redacted");
+
+  // GCS signed URLs, session_id/sessionId, extended raw secret headers, and delimiter-containing URL values
+  const gcsUrl = redactUrl(
+    "https://storage.googleapis.com/bucket/obj?X-Goog-Signature=GcsSignature42&X-Goog-Credential=GcsCredential42&session_id=Session42&page=1"
+  );
+  assert.ok(!gcsUrl.includes("GcsSignature42"));
+  assert.ok(!gcsUrl.includes("GcsCredential42"));
+  assert.ok(!gcsUrl.includes("Session42"));
+  assert.ok(gcsUrl.includes("page=1"));
+
+  const extSecrets = redactText(
+    [
+      "X-Client-Secret: HeaderSecret42",
+      "Private-Token: PrivateTok42",
+      '{"sessionId":"SessionSecret42"}',
+      "See https://example.test/?token=abc)def and [docs](https://example.test/?token=mdSecret99).",
+    ].join("\n")
+  );
+  assert.ok(!extSecrets.includes("HeaderSecret42"));
+  assert.ok(!extSecrets.includes("PrivateTok42"));
+  assert.ok(!extSecrets.includes("SessionSecret42"));
+  assert.ok(!extSecrets.includes(")def"), "Internal ')' inside URL secret query value must not survive");
+  assert.ok(!extSecrets.includes("mdSecret99"));
+  assert.ok(extSecrets.includes("[docs](https://example.test/?token=%5BREDACTED%5D)."), "Markdown link closing ')' must be preserved");
 });

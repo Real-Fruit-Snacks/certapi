@@ -2,7 +2,7 @@
 
 const { ItemView, Notice } = require("obsidian");
 const { redactUrl, redactText, sanitizeCalloutInline } = require("../redact");
-const { assertHttpUrl } = require("../guardrails");
+const { assertHttpUrl, assertSafeOptionValue } = require("../guardrails");
 const { buildDoctorSealSvg } = require("../seal-svg");
 const { isLightTheme, createToken, createCodeCard, createBanner } = require("../ui-helpers");
 
@@ -145,7 +145,10 @@ class CertapiTriageView extends ItemView {
         res = await this.plugin.runner.exec(["proxy", assertHttpUrl("url", rawUrl)], { safeMode: true });
       } else if (cmd === "tls") {
         const u = new URL(assertHttpUrl("url", rawUrl));
-        const host = u.port ? `${u.hostname}:${u.port}` : u.hostname;
+        if (!u.hostname || u.hostname.startsWith("-") || u.hostname.includes("=")) {
+          throw new Error(`Invalid TLS host '${u.hostname || rawUrl}'.`);
+        }
+        const host = assertSafeOptionValue("host", u.port ? `${u.hostname}:${u.port}` : u.hostname);
         res = await this.plugin.runner.exec(["tls", host], { safeMode: true });
       } else if (cmd === "cors") {
         res = await this.plugin.runner.exec(["cors", assertHttpUrl("url", rawUrl), "--origin", "https://localhost"], { safeMode: true });

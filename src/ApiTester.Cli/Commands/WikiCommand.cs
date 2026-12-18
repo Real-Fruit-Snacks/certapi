@@ -219,16 +219,21 @@ public static partial class WikiCommand
 
         var chapters = EmbeddedWiki.ListChapters();
         var knownSlugs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var ch in chapters)
-            knownSlugs[ch.FileName] = ch.Slug;
-
-        var planned = new List<(string FileName, string Content)>(chapters.Count + 1);
+        var chapterBodies = new List<(WikiChapterInfo Info, string Markdown)>(chapters.Count);
         foreach (var ch in chapters)
         {
-            if (!EmbeddedWiki.TryGetChapter(ch.Slug, out _, out var md))
-                continue;
+            knownSlugs[ch.FileName] = ch.Slug;
+            if (EmbeddedWiki.TryGetChapter(ch.Slug, out _, out var md))
+                chapterBodies.Add((ch, md));
+        }
+
+        var headingMap = obsidian ? BuildHeadingAnchorMap(chapterBodies) : null;
+
+        var planned = new List<(string FileName, string Content)>(chapterBodies.Count + 1);
+        foreach (var (ch, md) in chapterBodies)
+        {
             string body = obsidian
-                ? FormatForObsidian(ch, md, CliApp.ProductVersion, knownSlugs)
+                ? FormatForObsidian(ch, md, CliApp.ProductVersion, knownSlugs, headingMap)
                 : NormalizeLf(md);
             planned.Add((ch.FileName, body));
         }
@@ -270,7 +275,19 @@ public static partial class WikiCommand
         foreach (var (fileName, content) in planned)
         {
             string fullPath = Path.GetFullPath(Path.Combine(targetDir, fileName));
-            File.WriteAllText(fullPath, content, Utf8NoBom);
+            // Write to a sibling temp file and atomically replace via File.Move so pre-existing
+            // hard links to outside files are unlinked rather than overwritten in place.
+            string tmpPath = Path.Combine(targetDir, $".certapi-wiki-{Guid.NewGuid():N}.tmp");
+            try
+            {
+                File.WriteAllText(tmpPath, content, Utf8NoBom);
+                File.Move(tmpPath, fullPath, overwrite: true);
+            }
+            catch
+            {
+                try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
+                throw;
+            }
             written.Add(fileName);
         }
 
@@ -296,7 +313,11 @@ public static partial class WikiCommand
     }
 
     internal static string FormatForObsidian(
-        WikiChapterInfo info, string markdown, string version, IReadOnlyDictionary<string, string> knownSlugs)
+        WikiChapterInfo info,
+        string markdown,
+        string version,
+        IReadOnlyDictionary<string, string> knownSlugs,
+        IReadOnlyDictionary<string, Dictionary<string, string>>? headingMap = null)
     {
         var sb = new StringBuilder(markdown.Length + 256);
         sb.Append("---\n");
@@ -314,6 +335,14 @@ public static partial class WikiCommand
         char fenceChar = '\0';
         int fenceLen = 0;
 
+        var proseBuf = new StringBuilder();
+        void FlushProse()
+        {
+            if (proseBuf.Length == 0) return;
+            sb.Append(RewriteProseLinks(proseBuf.ToString(), knownSlugs, headingMap));
+            proseBuf.Clear();
+        }
+
         for (int i = 0; i < lines.Length; i++)
         {
             string line = lines[i];
@@ -322,24 +351,28 @@ public static partial class WikiCommand
             {
                 if (TryParseFenceStart(trimmed, out char fc, out int fl))
                 {
+                    FlushProse();
                     inFence = true;
                     fenceChar = fc;
                     fenceLen = fl;
                     sb.Append(line);
+                    if (i < lines.Length - 1) sb.Append('\n');
                 }
                 else
                 {
-                    sb.Append(RewriteLineLinks(line, knownSlugs));
+                    proseBuf.Append(line);
+                    if (i < lines.Length - 1) proseBuf.Append('\n');
                 }
             }
             else
             {
                 sb.Append(line);
+                if (i < lines.Length - 1) sb.Append('\n');
                 if (IsFenceEnd(trimmed, fenceChar, fenceLen))
                     inFence = false;
             }
-            if (i < lines.Length - 1) sb.Append('\n');
         }
+        FlushProse();
 
         string result = sb.ToString();
         return result.EndsWith('\n') ? result : result + "\n";
@@ -372,67 +405,178 @@ public static partial class WikiCommand
         return sb.ToString();
     }
 
-    private static string RewriteLineLinks(string line, IReadOnlyDictionary<string, string> knownSlugs)
+    internal static Dictionary<string, Dictionary<string, string>> BuildHeadingAnchorMap(
+        IEnumerable<(WikiChapterInfo Info, string Markdown)> chapters)
     {
-        if (!line.Contains(".md", StringComparison.OrdinalIgnoreCase)) return line;
-        bool inTableRow = line.TrimStart().StartsWith('|');
-
-        // Preserve inline code spans (`...`) verbatim while rewriting links outside them.
-        var sb = new StringBuilder(line.Length);
-        int i = 0;
-        while (i < line.Length)
+        var map = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (info, md) in chapters)
         {
-            if (line[i] == '`')
+            var chapterAnchors = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var seenCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            string[] lines = NormalizeLf(md).Split('\n');
+            bool inFence = false;
+            char fenceChar = '\0';
+            int fenceLen = 0;
+
+            foreach (string line in lines)
             {
-                int tickCount = 0;
-                int start = i;
-                while (i < line.Length && line[i] == '`') { tickCount++; i++; }
-                string delim = new string('`', tickCount);
-                int close = line.IndexOf(delim, i, StringComparison.Ordinal);
-                if (close >= 0)
+                string trimmed = line.TrimStart();
+                if (!inFence)
                 {
-                    sb.Append(line, start, (close + tickCount) - start);
-                    i = close + tickCount;
+                    if (TryParseFenceStart(trimmed, out char fc, out int fl))
+                    {
+                        inFence = true;
+                        fenceChar = fc;
+                        fenceLen = fl;
+                        continue;
+                    }
+                    if (trimmed.StartsWith('#'))
+                    {
+                        int hashes = 0;
+                        while (hashes < trimmed.Length && trimmed[hashes] == '#') hashes++;
+                        if (hashes is >= 1 and <= 6 && hashes < trimmed.Length && trimmed[hashes] == ' ')
+                        {
+                            string rawHeading = trimmed[(hashes + 1)..].Trim().TrimEnd('#').Trim();
+                            string obsidianHeading = CleanHeadingForObsidian(rawHeading);
+                            string gfmSlug = SlugifyHeading(rawHeading);
+                            if (!string.IsNullOrEmpty(gfmSlug) && !string.IsNullOrEmpty(obsidianHeading))
+                            {
+                                string uniqueSlug = gfmSlug;
+                                if (seenCounts.TryGetValue(gfmSlug, out int count))
+                                {
+                                    seenCounts[gfmSlug] = count + 1;
+                                    uniqueSlug = $"{gfmSlug}-{count}";
+                                }
+                                else
+                                {
+                                    seenCounts[gfmSlug] = 1;
+                                }
+                                chapterAnchors.TryAdd(uniqueSlug, obsidianHeading);
+                                string collapsed = CollapseHyphensRegex().Replace(uniqueSlug, "-");
+                                chapterAnchors.TryAdd(collapsed, obsidianHeading);
+                            }
+                        }
+                    }
                 }
-                else
+                else if (IsFenceEnd(trimmed, fenceChar, fenceLen))
                 {
-                    sb.Append(line, start, line.Length - start);
-                    break;
+                    inFence = false;
                 }
-                continue;
             }
 
-            int nextTick = line.IndexOf('`', i);
-            string segment = nextTick >= 0 ? line[i..nextTick] : line[i..];
-            sb.Append(RewriteMarkdownLinks(segment, knownSlugs, inTableRow));
-            if (nextTick < 0) break;
-            i = nextTick;
+            map[info.Slug] = chapterAnchors;
+        }
+        return map;
+    }
+
+    private static string CleanHeadingForObsidian(string rawHeading)
+    {
+        // Strip inline markdown formatting that Obsidian removes when matching heading links
+        string s = rawHeading
+            .Replace("`", "", StringComparison.Ordinal)
+            .Replace("**", "", StringComparison.Ordinal)
+            .Replace("__", "", StringComparison.Ordinal)
+            .Replace("|", " ", StringComparison.Ordinal)
+            .Replace("[", "", StringComparison.Ordinal)
+            .Replace("]", "", StringComparison.Ordinal)
+            .Replace("#", "", StringComparison.Ordinal)
+            .Trim();
+        return MultiSpaceRegex().Replace(s, " ");
+    }
+
+    private static string SlugifyHeading(string rawHeading)
+    {
+        var sb = new StringBuilder(rawHeading.Length);
+        foreach (char c in rawHeading.ToLowerInvariant())
+        {
+            if (char.IsLetterOrDigit(c) || c == '-' || c == '_')
+                sb.Append(c);
+            else if (c == ' ')
+                sb.Append('-');
         }
         return sb.ToString();
     }
 
-    private static string RewriteMarkdownLinks(
-        string segment, IReadOnlyDictionary<string, string> knownSlugs, bool inTableRow)
+    private static string RewriteProseLinks(
+        string text,
+        IReadOnlyDictionary<string, string> knownSlugs,
+        IReadOnlyDictionary<string, Dictionary<string, string>>? headingMap = null)
     {
-        return MarkdownChapterLinkRegex().Replace(segment, match =>
-        {
-            string label = match.Groups[1].Value;
-            string file = match.Groups[2].Value;
-            string anchor = match.Groups[3].Value; // includes leading '#' or empty
-            if (!knownSlugs.TryGetValue(file, out string? slug))
-                return match.Value;
+        if (!text.Contains(".md", StringComparison.OrdinalIgnoreCase)) return text;
 
-            string target = string.IsNullOrEmpty(anchor) ? slug : slug + anchor;
-            string escapedLabel = label.Replace("|", "\\|", StringComparison.Ordinal);
-            string sep = inTableRow ? "\\|" : "|";
-            return $"[[{target}{sep}{escapedLabel}]]";
-        });
+        // Single-pass scanner across non-fenced prose: skips standalone inline code spans (`...`)
+        // verbatim while rewriting single-line, multiline, and inline-code-labeled chapter links.
+        var sb = new StringBuilder(text.Length);
+        int i = 0;
+        while (i < text.Length)
+        {
+            if (text[i] == '`')
+            {
+                int tickCount = 0;
+                int start = i;
+                while (i < text.Length && text[i] == '`') { tickCount++; i++; }
+                string delim = new string('`', tickCount);
+                int paraEnd = text.IndexOf("\n\n", i, StringComparison.Ordinal);
+                int searchLimit = paraEnd >= 0 ? paraEnd : text.Length;
+                int close = text.IndexOf(delim, i, searchLimit - i, StringComparison.Ordinal);
+                if (close >= 0)
+                {
+                    sb.Append(text, start, (close + tickCount) - start);
+                    i = close + tickCount;
+                }
+                else
+                {
+                    sb.Append(text, start, tickCount);
+                }
+                continue;
+            }
+
+            if (text[i] == '[' && (i == 0 || text[i - 1] != '!'))
+            {
+                var match = MarkdownChapterLinkAtRegex().Match(text, i);
+                if (match.Success && match.Index == i && knownSlugs.TryGetValue(match.Groups[2].Value, out string? slug))
+                {
+                    string rawLabel = match.Groups[1].Value;
+                    string label = rawLabel.Contains('\n', StringComparison.Ordinal)
+                        ? MultiSpaceRegex().Replace(rawLabel.Replace('\n', ' '), " ").Trim()
+                        : rawLabel;
+                    string anchor = match.Groups[3].Value; // includes leading '#' or empty
+                    string target = slug;
+                    if (!string.IsNullOrEmpty(anchor))
+                    {
+                        string anchorSlug = anchor[1..];
+                        if (headingMap is not null
+                            && headingMap.TryGetValue(slug, out var anchors)
+                            && (anchors.TryGetValue(anchorSlug, out var realHeading)
+                                || anchors.TryGetValue(CollapseHyphensRegex().Replace(anchorSlug, "-"), out realHeading)))
+                        {
+                            target = $"{slug}#{realHeading}";
+                        }
+                        else
+                        {
+                            target = slug + anchor;
+                        }
+                    }
+                    int lineStart = text.LastIndexOf('\n', Math.Max(0, i - 1));
+                    int p = lineStart + 1;
+                    while (p < text.Length && (text[p] == ' ' || text[p] == '\t')) p++;
+                    bool inTableRow = p < text.Length && text[p] == '|';
+                    string escapedLabel = label.Replace("|", "\\|", StringComparison.Ordinal);
+                    string sep = inTableRow ? "\\|" : "|";
+                    sb.Append($"[[{target}{sep}{escapedLabel}]]");
+                    i += match.Length;
+                    continue;
+                }
+            }
+
+            sb.Append(text[i]);
+            i++;
+        }
+        return sb.ToString();
     }
 
     private static void AssertNoReparsePointAncestors(string targetDir)
     {
-        string normalizedTemp = Path.GetFullPath(Path.GetTempPath())
-            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         var cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         string? cur = Path.GetFullPath(targetDir)
             .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
@@ -440,11 +584,12 @@ public static partial class WikiCommand
 
         while (!string.IsNullOrEmpty(cur) && !string.Equals(cur, root, cmp))
         {
-            // Do not reject OS-level system temp root symlinks (e.g. macOS /var -> /private/var),
-            // while still checking every subdirectory inside temp and every vault directory.
-            bool isTempPrefix = string.Equals(cur, normalizedTemp, cmp)
-                || normalizedTemp.StartsWith(cur + Path.DirectorySeparatorChar, cmp);
-            if (!isTempPrefix && IsReparsePointOrLink(cur))
+            // On macOS/Unix, only exempt immutable OS-root symlinks (/var, /tmp, /private) — never a Windows TEMP junction.
+            bool isOsRootSymlink = !OperatingSystem.IsWindows()
+                && (string.Equals(cur, "/var", StringComparison.Ordinal)
+                    || string.Equals(cur, "/tmp", StringComparison.Ordinal)
+                    || string.Equals(cur, "/private", StringComparison.Ordinal));
+            if (!isOsRootSymlink && IsReparsePointOrLink(cur))
             {
                 throw new CliDataException($"Refusing to export into symlink or junction directory '{cur}'.");
             }
@@ -514,6 +659,12 @@ public static partial class WikiCommand
         return "\"" + escaped + "\"";
     }
 
-    [GeneratedRegex(@"(?<!!)\[([^\]]+)\]\(([A-Za-z0-9_.-]+\.md)(#[A-Za-z0-9_-]+)?\)")]
-    private static partial Regex MarkdownChapterLinkRegex();
+    [GeneratedRegex(@"\G\[([^\]]+)\]\(([A-Za-z0-9_.-]+\.md)(#[A-Za-z0-9_-]+)?\)")]
+    private static partial Regex MarkdownChapterLinkAtRegex();
+
+    [GeneratedRegex(@"-{2,}")]
+    private static partial Regex CollapseHyphensRegex();
+
+    [GeneratedRegex(@"\s{2,}")]
+    private static partial Regex MultiSpaceRegex();
 }

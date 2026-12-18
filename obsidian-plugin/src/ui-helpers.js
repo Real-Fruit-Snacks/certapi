@@ -243,7 +243,16 @@ function loadWorkspaceEnvVars(plugin, frontmatter) {
   }
   if (!wsDir || !fs.existsSync(wsDir)) return vars;
 
-  readSimpleEnvFileInto(path.join(wsDir, ".env"), vars);
+  const tryLoadVaultEnv = (relPath) => {
+    try {
+      const target = resolveInsideVault(plugin.app, relPath);
+      if (target) readSimpleEnvFileInto(target.fullPath, vars);
+    } catch {
+      // ignore invalid or escaping env file symlink/junction
+    }
+  };
+
+  tryLoadVaultEnv(wsVaultPath ? path.join(wsVaultPath, ".env") : ".env");
 
   // Load Git folder workspace environment file (`environments/<certapi_env>.env`) when selected
   if (fm.env) {
@@ -251,15 +260,14 @@ function loadWorkspaceEnvVars(plugin, frontmatter) {
       const safeEnv = assertSafeOptionValue("certapi_env", fm.env).replace(/[\\/]/g, "");
       if (safeEnv) {
         const envRel = wsVaultPath ? path.join(wsVaultPath, "environments", `${safeEnv}.env`) : path.join("environments", `${safeEnv}.env`);
-        const envFile = resolveInsideVault(plugin.app, envRel);
-        if (envFile) readSimpleEnvFileInto(envFile.fullPath, vars);
+        tryLoadVaultEnv(envRel);
       }
     } catch {
       // ignore invalid env name
     }
   }
 
-  readSimpleEnvFileInto(path.join(wsDir, ".env.local"), vars);
+  tryLoadVaultEnv(wsVaultPath ? path.join(wsVaultPath, ".env.local") : ".env.local");
   return vars;
 }
 
