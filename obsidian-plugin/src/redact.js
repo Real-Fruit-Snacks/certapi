@@ -190,6 +190,10 @@ function redactQueryLikePairs(text) {
         // keep raw key
       }
       if (isSecretKeyName(decodedKey)) {
+        // RFC 3986 §3.4 allows `?` inside query values; consume the entire secret value through `&`, `#`, or whitespace.
+        while (end < n && text[end] !== "&" && text[end] !== "#" && !/\s/.test(text[end])) {
+          end++;
+        }
         out += text.slice(cursor, eqPos + 1) + "[REDACTED]";
         cursor = end;
       }
@@ -200,8 +204,23 @@ function redactQueryLikePairs(text) {
   return out + text.slice(cursor);
 }
 
-const VALID_AUTHORITY_HOST_RE = /^(?:\[[^\]]+\]|[^\s@#?=/:]+)(?::(?:\d{1,5}|\{\{[^}]+\}\}))?$/;
-const PORT_SUFFIX_RE = /:(?:\d{1,5}|\{\{[^}]+\}\})$/;
+const VALID_AUTHORITY_HOST_RE = /^(?:\[[^\]]+\]|[^\s@#?=/:]+)(?::(?:\d{1,5}|\{\{[^{}]+\}\}))?$/;
+const PORT_VALUE_RE = /^(?:\d{1,5}|\{\{[^{}]+\}\})$/;
+
+/**
+ * O(1) non-backtracking port suffix check (numeric `1..5` digits or `{{template}}`).
+ */
+function getPortColonIndex(host) {
+  if (!host) return -1;
+  const bracketClose = host.startsWith("[") ? host.indexOf("]") : -1;
+  const c = host.lastIndexOf(":");
+  if (c <= 0 || (bracketClose >= 0 && c <= bracketClose)) return -1;
+  return PORT_VALUE_RE.test(host.slice(c + 1)) ? c : -1;
+}
+
+function hasPortSuffix(host) {
+  return getPortColonIndex(host) >= 0;
+}
 
 function looksLikeHostLabel(host) {
   if (!host) return false;
@@ -216,41 +235,56 @@ function looksLikeHostLabel(host) {
 }
 
 /**
- * Linear O(n) check for an ambiguous `@host[:port]` segment inside a single `?search` or `#hash` part.
- * Uses a single cached `firstEq` and a monotonic `delimPos` so every candidate `@` is inspected with
- * pairwise-disjoint host slices (never quadratic, never skips interior `@` positions).
+ * Single-pass O(n) per-segment check for an ambiguous `@host[:port]` inside a `?search` or `#hash` part.
+ * Tracks `segEq` independently per `[?#&]` segment so an earlier `k=v` never masks a later keyless `&secret@host`,
+ * and strips any `:port` / `:{{port}}` suffix before evaluating single-label / `localhost` / dotted host rules.
  */
 function hasAmbiguousAtHost(part, opts) {
   if (!part || part.length < 2) return false;
-  const firstEq = part.indexOf("=", 1);
   const n = part.length;
-  let delimPos = 0;
-  let atPos = part.indexOf("@", 1);
-  while (atPos > 0) {
-    const nextAt = part.indexOf("@", atPos + 1);
-    if (delimPos <= atPos) {
-      delimPos = atPos + 1;
-      while (delimPos < n) {
-        const ch = part[delimPos];
-        if (ch === "/" || ch === "?" || ch === "#" || ch === "&") break;
-        delimPos++;
-      }
+  let segStart = 1;
+  while (segStart < n) {
+    let segEnd = segStart;
+    let segEq = -1;
+    const segAts = [];
+    while (segEnd < n) {
+      const ch = part[segEnd];
+      if (ch === "&" || ch === "?" || ch === "#") break;
+      if (ch === "=" && segEq < 0) segEq = segEnd;
+      else if (ch === "@") segAts.push(segEnd);
+      segEnd++;
     }
-    if (nextAt < 0 || nextAt >= delimPos) {
-      const afterAtHost = part.slice(atPos + 1, delimPos);
-      if (afterAtHost) {
-        const hasEqBeforeAt = firstEq >= 0 && firstEq < atPos;
-        const afterAtHasPort = PORT_SUFFIX_RE.test(afterAtHost);
+    if (segAts.length > 0) {
+      let slashPos = segStart;
+      for (let j = 0; j < segAts.length; j++) {
+        const atPos = segAts[j];
+        if (slashPos <= atPos) {
+          slashPos = atPos + 1;
+          while (slashPos < segEnd && part[slashPos] !== "/") slashPos++;
+        }
+        // If another `@` occurs before `/` or `segEnd`, wait for that rightmost `@` within this host span
+        if (j + 1 < segAts.length && segAts[j + 1] < slashPos) continue;
+        const afterAtHost = part.slice(atPos + 1, slashPos);
+        if (!afterAtHost) continue;
+
+        const hasEqBeforeAt = segEq >= 0 && segEq < atPos;
+        const portColon = getPortColonIndex(afterAtHost);
+        const afterAtHasPort = portColon >= 0;
+        const afterAtValidWithPort = afterAtHasPort && VALID_AUTHORITY_HOST_RE.test(afterAtHost);
+        const afterAtBase = afterAtHasPort ? afterAtHost.slice(0, portColon) : afterAtHost;
         const afterAtHasDotOrLocal =
-          afterAtHost.includes(".") ||
-          afterAtHost.toLowerCase() === "localhost" ||
-          afterAtHost.startsWith("[");
-        const afterAtSingleLabel = /^[a-zA-Z0-9._\u00A0-\uFFFF-]{2,}$/.test(afterAtHost);
+          afterAtBase.includes(".") ||
+          afterAtBase.toLowerCase() === "localhost" ||
+          afterAtBase.startsWith("[") ||
+          afterAtBase.includes("{{");
+        const afterAtSingleLabel =
+          /^[a-zA-Z0-9._\u00A0-\uFFFF-]{2,}$/.test(afterAtBase) ||
+          /^\{\{[^{}]+\}\}$/.test(afterAtBase);
 
         if (!opts.hostIsMultiLabelOrLocal) {
           if (
-            (afterAtHasPort || afterAtHasDotOrLocal) &&
-            (!hasEqBeforeAt || afterAtHasPort)
+            (afterAtValidWithPort || afterAtHasDotOrLocal) &&
+            (!hasEqBeforeAt || afterAtValidWithPort)
           ) {
             return true;
           }
@@ -258,7 +292,7 @@ function hasAmbiguousAtHost(part, opts) {
             return true;
           }
         } else if (!hasEqBeforeAt) {
-          if (afterAtHasPort && (afterAtHasDotOrLocal || afterAtSingleLabel)) {
+          if (afterAtValidWithPort) {
             return true;
           }
           if (opts.hadCredentials && afterAtHasDotOrLocal) {
@@ -267,15 +301,15 @@ function hasAmbiguousAtHost(part, opts) {
         }
       }
     }
-    atPos = nextAt;
+    segStart = segEnd + 1;
   }
   return false;
 }
 
 /**
  * Splits a pre-path `?search#hash` tail into search and hash components and scrubs any ambiguous
- * `@host[:port]` component while preserving keyed `?k=v` queries when only `#hash` is ambiguous.
- * Returns the scrubbed tail string, or `null` if no ambiguous `@host` was found.
+ * `@host[:port]` component while preserving keyed `?k=v` segments and scrubbing keyless `?` segments
+ * individually when only `#hash` is ambiguous. Returns `null` if no ambiguous `@host` was found.
  */
 function scrubPrePathTail(rawTail, opts) {
   if (!rawTail || !rawTail.includes("@")) return null;
@@ -303,7 +337,15 @@ function scrubPrePathTail(rawTail, opts) {
       return "#[REDACTED]";
     }
     if (!rawSearch) return "#[REDACTED]";
-    return rawSearch.includes("=") ? `${searchOut}#[REDACTED]` : "?[REDACTED]#[REDACTED]";
+    const rawSegs = rawSearch.slice(1).split("&");
+    const hasKeyless = rawSegs.some((seg) => seg.length > 0 && !seg.includes("="));
+    if (!hasKeyless) return `${searchOut}#[REDACTED]`;
+    const safeSegs = rawSegs.map((seg) => {
+      if (!seg) return seg;
+      if (!seg.includes("=")) return "[REDACTED]";
+      return redactQueryLikePairs("?" + seg).slice(1);
+    });
+    return `?${safeSegs.join("&")}#[REDACTED]`;
   }
   return null;
 }
@@ -317,18 +359,37 @@ function redactAuthorityCredentials(str, hasScheme) {
   }
   const slashIdx = str.indexOf("/", start);
   const prePath = slashIdx >= 0 ? str.slice(start, slashIdx) : str.slice(start);
+  const pathTail = slashIdx >= 0 ? str.slice(slashIdx) : "";
   const atIndices = [];
   for (let pos = prePath.indexOf("@"); pos >= 0; pos = prePath.indexOf("@", pos + 1)) {
     atIndices.push(pos);
   }
-  if (atIndices.length === 0) return str;
+  if (atIndices.length === 0) {
+    // Handle `/` inside a `?query`/`#hash` before `@` (e.g. `https://evil.test:{{port}}?path=/api#x@trusted.corp:443`)
+    if (pathTail.includes("@")) {
+      const firstQH = prePath.search(/[?#]/);
+      if (firstQH > 0) {
+        const hostBeforeQH = prePath.slice(0, firstQH);
+        if (looksLikeHostLabel(hostBeforeQH) && VALID_AUTHORITY_HOST_RE.test(hostBeforeQH)) {
+          const scrubbed = scrubPrePathTail(prePath.slice(firstQH) + pathTail, {
+            hostIsMultiLabelOrLocal: true,
+            hadCredentials: false,
+          });
+          if (scrubbed !== null) {
+            return str.slice(0, start) + hostBeforeQH + (hasScheme ? "/" : "") + scrubbed;
+          }
+        }
+      }
+    }
+    return str;
+  }
 
   // Check once whether the rightmost `@` suffix ends in `:port` (O(1) tail slice)
   const lastAtIdx = atIndices[atIndices.length - 1];
   const lastAfter = prePath.slice(lastAtIdx + 1);
   const lastPostQ = lastAfter.search(/[?#]/);
   const lastHostCandidate = lastPostQ >= 0 ? lastAfter.slice(0, lastPostQ) : lastAfter;
-  const lastCandidateHasPort = PORT_SUFFIX_RE.test(lastHostCandidate);
+  const lastCandidateHasPort = hasPortSuffix(lastHostCandidate);
 
   // Single O(n) monotonic forward scan over `@` candidates:
   // `qPos` advances strictly forward and `firstColonIdx` is cached once before the loop.
@@ -351,18 +412,14 @@ function redactAuthorityCredentials(str, hasScheme) {
     if (!hostSeg || !VALID_AUTHORITY_HOST_RE.test(hostSeg)) continue;
 
     chosenAt = atIdx;
-    // Stop at the first valid authority host followed by a query/fragment (keyed `?k=v`,
-    // non-port trailing `@`, or explicit `host:port`/`host:{{port}}` before `#frag@other:port`)
-    // so trailing query/fragment `@`s never override or spoof the real host.
+    // Stop at the first valid authority host followed by a query/fragment (any host-shaped label
+    // such as dotted domain, `localhost`, IPv6, `:port`, or `{{template}}`, or a single-label host
+    // before a keyed query) so trailing query/fragment `@`s never override or spoof the real host.
     if (qPos < prePath.length && j + 1 < atIndices.length) {
       const nextAt = atIndices[j + 1];
       const betweenQAndNextAt = prePath.slice(qPos + 1, nextAt);
-      const hostHasPort = PORT_SUFFIX_RE.test(hostSeg);
       const segLooksLikeHost = looksLikeHostLabel(hostSeg);
-      if (
-        (betweenQAndNextAt.includes("=") && (segLooksLikeHost || !lastCandidateHasPort)) ||
-        (segLooksLikeHost && (!lastCandidateHasPort || hostHasPort))
-      ) {
+      if (segLooksLikeHost || (betweenQAndNextAt.includes("=") && !lastCandidateHasPort)) {
         break;
       }
     }
@@ -375,7 +432,6 @@ function redactAuthorityCredentials(str, hasScheme) {
   const postHostIdx = afterAt.search(/[?#]/);
   const hostPart = postHostIdx >= 0 ? afterAt.slice(0, postHostIdx) : afterAt;
   const prePathTail = postHostIdx >= 0 ? afterAt.slice(postHostIdx) : "";
-  const pathTail = slashIdx >= 0 ? str.slice(slashIdx) : "";
 
   // Host must be non-empty and not contain path/query/whitespace delimiters (supports Unicode, _, {{var}}, [::1])
   if (!hostPart || !VALID_AUTHORITY_HOST_RE.test(hostPart)) return str;
@@ -385,22 +441,23 @@ function redactAuthorityCredentials(str, hasScheme) {
   if (qIdx >= 0) {
     const beforeQ = userInfo.slice(0, qIdx);
     const afterQ = userInfo.slice(qIdx + 1);
-    const hostHasPort = PORT_SUFFIX_RE.test(hostPart);
+    const hostHasPort = hasPortSuffix(hostPart);
     // Preserve IPv6 hosts and normal `host[:port]?email=a@b` / `host[:port]#x@host:port` URLs
     // without ever promoting the post-`@` host as the destination.
     if (beforeQ.startsWith("[")) return str;
-    const rawPrePathTail = prePath.slice(qIdx);
+    // Because `?`/`#` occurs before `slashIdx`, `pathTail` is part of the query/fragment, not a URL path.
+    const fullQueryHashTail = prePath.slice(qIdx) + pathTail;
     if (colonIdx < 0 || colonIdx > qIdx) {
       const beforeQLooksLikeHost =
         !beforeQ.includes("@") &&
         (beforeQ.includes(".") || beforeQ.toLowerCase() === "localhost" || beforeQ.includes("{{"));
       if (beforeQLooksLikeHost) {
-        const scrubbed = scrubPrePathTail(rawPrePathTail, {
+        const scrubbed = scrubPrePathTail(fullQueryHashTail, {
           hostIsMultiLabelOrLocal: true,
           hadCredentials: false,
         });
         if (scrubbed !== null) {
-          return str.slice(0, start) + beforeQ + (hasScheme ? "/" : "") + scrubbed + pathTail;
+          return str.slice(0, start) + beforeQ + (hasScheme ? "/" : "") + scrubbed;
         }
         return str;
       }
@@ -411,17 +468,17 @@ function redactAuthorityCredentials(str, hasScheme) {
       const lhsLooksLikeHost =
         !lhs.includes("@") &&
         (lhs.includes(".") || lhs.toLowerCase() === "localhost" || lhs.includes("{{"));
-      if (lhsLooksLikeHost && /^(?:\d{1,5}|\{\{[^}]+\}\})$/.test(portCandidate)) {
-        const scrubbed = scrubPrePathTail(rawPrePathTail, {
+      if (lhsLooksLikeHost && PORT_VALUE_RE.test(portCandidate)) {
+        const scrubbed = scrubPrePathTail(fullQueryHashTail, {
           hostIsMultiLabelOrLocal: true,
           hadCredentials: false,
         });
         if (scrubbed !== null) {
-          return str.slice(0, start) + beforeQ + (hasScheme ? "/" : "") + scrubbed + pathTail;
+          return str.slice(0, start) + beforeQ + (hasScheme ? "/" : "") + scrubbed;
         }
         return str;
       }
-      if (afterQ.includes("=") && !hostHasPort && /^(?:\d{1,5}|\{\{[^}]+\}\})$/.test(portCandidate)) {
+      if (afterQ.includes("=") && !hostHasPort && PORT_VALUE_RE.test(portCandidate)) {
         return str;
       }
     }
@@ -438,18 +495,18 @@ function redactAuthorityCredentials(str, hasScheme) {
   }
 
   // Scrub any ambiguous `@host[:port]` inside the post-host `?search#hash` tail while preserving the real authority host.
-  let outPrePathTail = prePathTail;
-  if (prePathTail) {
-    const scrubbed = scrubPrePathTail(prePathTail, {
+  if (postHostIdx >= 0) {
+    const fullPostHostTail = prePathTail + pathTail;
+    const scrubbed = scrubPrePathTail(fullPostHostTail, {
       hostIsMultiLabelOrLocal: true,
       hadCredentials: true,
     });
     if (scrubbed !== null) {
-      outPrePathTail = scrubbed;
+      return str.slice(0, start) + maskedUserInfo + "@" + hostPart + scrubbed;
     }
   }
 
-  return str.slice(0, start) + maskedUserInfo + "@" + hostPart + outPrePathTail + pathTail;
+  return str.slice(0, start) + maskedUserInfo + "@" + hostPart + prePathTail + pathTail;
 }
 
 function redactUrl(rawUrl) {
@@ -828,13 +885,14 @@ function redactFreeTextProxyCredentials(text) {
   let out = "";
   let cursor = 0;
   let scanFloor = 0;
+  let noAmbigTailUntil = 0;
   let m;
   while ((m = FREE_TEXT_PROXY_HOST_RE.exec(text)) !== null) {
     const atPos = m.index;
     const matchEnd = atPos + m[0].length;
-    // Walk left from `@` across valid password characters, bounded by `scanFloor` for strict O(n) runtime.
+    // Walk left from `@` across valid password characters, stopping at `&` and delimiters (`scanFloor` keeps O(n)).
     let p = atPos - 1;
-    while (p >= scanFloor && !/[/\s"'<>()`]/.test(text[p])) {
+    while (p >= scanFloor && !/[/\s"'<>()`&]/.test(text[p])) {
       p--;
     }
     const spanStart = p + 1;
@@ -842,7 +900,7 @@ function redactFreeTextProxyCredentials(text) {
     let credStart = -1;
     let pos = spanStart;
     while (pos < atPos) {
-      if (pos > 0 && !/[\s"'=(`\[{;,]/.test(text[pos - 1])) {
+      if (pos > 0 && !/[\s"'=(`\[{;,?&#\]}]/.test(text[pos - 1])) {
         pos++;
         continue;
       }
@@ -854,7 +912,7 @@ function redactFreeTextProxyCredentials(text) {
           colonPos = q;
           break;
         }
-        if (/[@\s"'<>()`\[\]{}=/,;]/.test(ch)) {
+        if (/[@\s"'<>()`\[\]{}=/,;?&#]/.test(ch)) {
           break;
         }
         q++;
@@ -873,6 +931,32 @@ function redactFreeTextProxyCredentials(text) {
       if (!insideSchemeAuthority) {
         out += text.slice(cursor, credStart) + "REDACTED:REDACTED" + m[0];
         cursor = matchEnd;
+        // If `?` or `#` immediately follows the matched proxy host (e.g. `proxy=u:ab@host:123?Demo42@real.test:8080`),
+        // scrub any ambiguous `@host` tail before advancing the scan boundary (`noAmbigTailUntil` keeps O(n)).
+        if ((text[matchEnd] === "?" || text[matchEnd] === "#") && matchEnd >= noAmbigTailUntil) {
+          let tailEnd = matchEnd + 1;
+          while (tailEnd < text.length && !/[\s"'<>`),;\]]/.test(text[tailEnd])) {
+            tailEnd++;
+          }
+          while (
+            tailEnd > matchEnd + 1 &&
+            (text[tailEnd - 1] === "." || (text[tailEnd - 1] === "}" && text[tailEnd - 2] !== "}"))
+          ) {
+            tailEnd--;
+          }
+          const scrubbedTail = scrubPrePathTail(text.slice(matchEnd, tailEnd), {
+            hostIsMultiLabelOrLocal: true,
+            hadCredentials: true,
+          });
+          if (scrubbedTail !== null) {
+            out += scrubbedTail;
+            cursor = tailEnd;
+            scanFloor = tailEnd;
+            FREE_TEXT_PROXY_HOST_RE.lastIndex = tailEnd;
+            continue;
+          }
+          noAmbigTailUntil = tailEnd;
+        }
       }
     }
     scanFloor = matchEnd;
@@ -921,10 +1005,54 @@ function redactPlainText(input, options) {
   text = redactFreeTextProxyCredentials(text);
 
   // Redact inline URLs carrying secret query/fragment params or credentials.
-  // Keep internal `)` inside URL values (e.g. `?token=abc)def`), peeling only unmatched trailing delimiters.
+  // Keep internal `)` inside URL values (e.g. `?token=abc)def`), peeling only unmatched trailing delimiters
+  // and pre-path host separators (e.g. `https://api.corp;...`, `https://api.corp[...]`, `{url=https://api.corp}{...}`).
   text = text.replace(/(?:https?|socks[45]h?):\/\/[^\s"'<>`]+/gi, (match) => {
     let urlPart = match;
     let suffix = "";
+    const schemeEnd = urlPart.indexOf("://") + 3;
+    let k = schemeEnd;
+    let sawAt = false;
+    while (k < urlPart.length) {
+      const ch = urlPart[k];
+      if (ch === "/" || ch === "?" || ch === "#") break;
+      if (ch === "@") {
+        sawAt = true;
+        k++;
+        continue;
+      }
+      if (ch === "{" && urlPart[k + 1] === "{") {
+        const close = urlPart.indexOf("}}", k + 2);
+        if (close >= 0) {
+          k = close + 2;
+          continue;
+        }
+      }
+      if (ch === "[" && (k === schemeEnd || urlPart[k - 1] === "@")) {
+        const close = urlPart.indexOf("]", k + 1);
+        if (close >= 0) {
+          k = close + 1;
+          continue;
+        }
+      }
+      if (ch === "," || ch === ";" || ch === "[" || ch === "]" || ch === "{" || ch === "}") {
+        const hostStart = sawAt ? urlPart.lastIndexOf("@", k - 1) + 1 : schemeEnd;
+        const candidate = urlPart.slice(hostStart, k);
+        const portColon = getPortColonIndex(candidate);
+        const base = portColon >= 0 ? candidate.slice(0, portColon) : candidate;
+        const baseLooksLikeHost =
+          base.includes(".") ||
+          base.toLowerCase() === "localhost" ||
+          base.startsWith("[") ||
+          base.includes("{{");
+        if (candidate && baseLooksLikeHost && VALID_AUTHORITY_HOST_RE.test(candidate)) {
+          suffix = urlPart.slice(k) + suffix;
+          urlPart = urlPart.slice(0, k);
+        }
+        break;
+      }
+      k++;
+    }
     while (urlPart.length > 0) {
       const last = urlPart[urlPart.length - 1];
       if (last === "." || last === "," || last === ";") {
