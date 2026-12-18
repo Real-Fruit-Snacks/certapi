@@ -260,4 +260,11 @@ test("convertCurlToCertapiBlock handles attached flags, slash passwords, unicode
   const conv3 = convertCurlToCertapiBlock(curl3);
   assert.ok(conv3);
   assert.ok(conv3.markdown.includes("keep`\nnext"));
+
+  // Scalar JSON string body with unicode-escaped Bearer token must be redacted and counted
+  const curl4 = 'curl https://api.internal.corp/tok --json \'"\\u0042earer Demo42"\'';
+  const conv4 = convertCurlToCertapiBlock(curl4);
+  assert.ok(conv4);
+  assert.ok(conv4.scrubbedSecrets >= 1);
+  assert.ok(!conv4.markdown.includes("Demo42"), "Scalar JSON string body with unicode-escaped Bearer must be redacted");
 });

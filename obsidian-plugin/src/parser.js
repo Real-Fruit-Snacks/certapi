@@ -943,16 +943,10 @@ function convertCurlToCertapiBlock(curlText) {
     const rawBody = dataParts.join("&");
     let formattedBody = "";
     try {
-      const parsedObj = JSON.parse(rawBody);
-      if (parsedObj && typeof parsedObj === "object") {
-        const counter = { count: 0 };
-        formattedBody = redactParsedJsonSecrets(rawBody, counter);
-        scrubbedSecrets += counter.count;
-      } else {
-        const safeBody = redactText(rawBody, { redactPii: false });
-        if (safeBody !== rawBody) scrubbedSecrets++;
-        formattedBody = safeBody;
-      }
+      JSON.parse(rawBody);
+      const counter = { count: 0 };
+      formattedBody = redactParsedJsonSecrets(rawBody, counter);
+      scrubbedSecrets += counter.count;
     } catch {
       const safeBody = redactText(rawBody, { redactPii: false });
       if (safeBody !== rawBody) scrubbedSecrets++;
