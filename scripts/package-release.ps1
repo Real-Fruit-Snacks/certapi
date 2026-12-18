@@ -146,6 +146,21 @@ try {
         }
     }
 
+    $buildObsidianPy = Join-Path $repoRoot "tools\build-obsidian-plugin.py"
+    if (Test-Path -LiteralPath $buildObsidianPy) {
+        $obsidianStage = Join-Path $absOut "obsidian-plugin-stage"
+        $obsidianZip = Join-Path $absOut "certapi-$Version-obsidian-plugin.zip"
+        $pyCmd = if (Get-Command python -ErrorAction SilentlyContinue) { "python" } elseif (Get-Command python3 -ErrorAction SilentlyContinue) { "python3" } elseif (Get-Command py -ErrorAction SilentlyContinue) { "py" } else { $null }
+        if (-not $pyCmd) {
+            throw "Python 3 (python, python3, or py) is required to build certapi-$Version-obsidian-plugin.zip."
+        }
+        if (Test-Path $obsidianStage) { Remove-Item -Recurse -Force $obsidianStage }
+        if (Test-Path $obsidianZip) { Remove-Item -Force $obsidianZip }
+        & $pyCmd $buildObsidianPy --version $Version --out-dir $obsidianStage --out-zip $obsidianZip
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $obsidianZip)) { throw "build-obsidian-plugin.py failed." }
+        $releaseAssets += $obsidianZip
+    }
+
     # Build Scoop manifest (matching release.yml layout with checkver + autoupdate + shortcuts).
     $baseUrl = "https://github.com/Real-Fruit-Snacks/certapi/releases/download/v$Version"
     $scoopUrls = @()

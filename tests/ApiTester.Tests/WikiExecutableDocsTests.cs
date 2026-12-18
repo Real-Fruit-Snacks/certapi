@@ -48,7 +48,7 @@ public sealed class WikiExecutableDocsTests
         ["GuardCommand.cs"] = "guard", ["TwinCommand.cs"] = "twin",
         ["MitmCommand.cs"] = "mitm", ["MapCommand.cs"] = "map", ["TraceCommand.cs"] = "trace", ["UiCommand.cs"] = "ui",
         ["BatchCommand.cs"] = "batch", ["InspectCommand.cs"] = "inspect", ["WorkspaceCommand.cs"] = "workspace",
-        ["CassetteCommand.cs"] = "cassette", ["DiffEnvCommand.cs"] = "diff-env", ["GraphQlCommand.cs"] = "graphql",
+        ["CassetteCommand.cs"] = "cassette", ["DiffEnvCommand.cs"] = "diff-env", ["GraphQlCommand.cs"] = "graphql", ["WikiCommand.cs"] = "wiki",
     };
 
     private static string? Root()

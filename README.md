@@ -34,6 +34,7 @@ scoop install https://github.com/Real-Fruit-Snacks/certapi/releases/latest/downl
 - Save requests in collections and switch environments without retyping the URL.
 - See which stage of a connection took the longest or failed.
 - Open CertAPI Studio in your browser and save reports you can read offline.
+- Run executable mTLS blocks, live Doctor seals, and offline auth inspection inside [Obsidian](wiki/36-Obsidian-Plugin.md).
 
 ## Documentation
 

@@ -2497,3 +2497,23 @@ Accepts the [certificate](#certificate-options), [transport](#transport-options)
 | `--workspace <file\|dir>` | live state | Read pinned server certificates from a workspace file or folder |
 | `--insecure` | off | Ignore server certificate errors |
 | `--json` | off | Emit raw JSON (`query`/`introspect`) or NDJSON events (`subscribe`) |
+
+---
+
+## wiki
+
+```
+certapi wiki list [--json]
+certapi wiki read <slug> [--json]
+certapi wiki search <query> [--limit <n>] [--json]
+certapi wiki export <dir> [--obsidian] [--overwrite] [--json]
+```
+
+Browse, search, and export the offline handbook chapters embedded inside `certapi` with zero network access. `list` shows every embedded chapter; `read <slug>` accepts a full slug (`20-MCP-Server`), filename, `index`, or leading chapter number (`20`); `search` runs offline full-text ranking; and `export <dir>` writes UTF-8 Markdown files cleanly (refusing to overwrite existing files unless `--overwrite` is given). See [Obsidian Plugin](36-Obsidian-Plugin.md).
+
+| Option | Default | What it does |
+|---|---|---|
+| `--limit <n>` | `10` | Maximum search hits to return (`1`..`25`, for `search`) |
+| `--obsidian` | off | Format exported chapters for Obsidian vaults with YAML frontmatter, `[[wikilink]]` cross-links, and `00-MOC-Certapi-Handbook.md` (for `export`) |
+| `--overwrite` | off | Allow `export` to replace existing chapter files in `<dir>` |
+| `--json` | off | Emit structured JSON output |
