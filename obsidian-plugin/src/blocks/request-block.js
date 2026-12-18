@@ -255,7 +255,8 @@ function renderRequestBlock(plugin, source, el, ctx) {
 
   function renderOutput(activeSpec, res, capturedKeys, cassetteTarget) {
     outputSlot.empty();
-    if (!res.ok && !res.json) {
+    const hasGqlRawStdout = Boolean(activeSpec.graphql && res.stdout && String(res.stdout).trim());
+    if (!res.ok && res.json == null && !hasGqlRawStdout) {
       createBanner(outputSlot, "is-fail", `[x] ${res.errorMessage || res.stderr || "Request failed"}`);
       return;
     }
@@ -346,6 +347,8 @@ function renderRequestBlock(plugin, source, el, ctx) {
         redactPii: false,
       });
       createBanner(outputSlot, "is-fail", `[x] GraphQL error: ${summary}`);
+    } else if (isGql && !res.ok && res.json == null) {
+      createBanner(outputSlot, "is-fail", `[x] ${res.errorMessage || res.stderr || `exit ${res.exitCode}`}`);
     } else if (isGql && !hasGqlEnvelope && res.ok) {
       createBanner(outputSlot, "is-fail", `[x] ${gqlCheck.invalidReason}`);
     }
@@ -378,16 +381,16 @@ function renderRequestBlock(plugin, source, el, ctx) {
       panel.empty();
 
       if (id === "body") {
-        const rawBody =
-          isGql && res.json !== null
-            ? JSON.stringify(res.json, null, 2)
-            : env.body !== undefined
-            ? env.body
-            : env.bodyBase64
-            ? `[binary response: ${formatBytes(env.sizeBytes)}]`
-            : res.stdout;
+        const hasGqlJson = isGql && res.json != null;
+        const rawBody = hasGqlJson
+          ? JSON.stringify(res.json, null, 2)
+          : env.body !== undefined
+          ? env.body
+          : env.bodyBase64
+          ? `[binary response: ${formatBytes(env.sizeBytes)}]`
+          : res.stdout;
         const lang =
-          (isGql && res.json !== null) ||
+          hasGqlJson ||
           String(env.contentType || "").toLowerCase().includes("json") ||
           String(rawBody || "").trim().startsWith("{") ||
           String(rawBody || "").trim().startsWith("[")

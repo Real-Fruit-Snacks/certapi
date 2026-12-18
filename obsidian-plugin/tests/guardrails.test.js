@@ -282,6 +282,15 @@ test("scanWorkspaceSyncSafety catches combined >512B cert+key PEMs, trailing-sla
     assert.equal(ancestorUnignored.ok, false, "Intermediate team/.gitignore negation must be respected for team/ws");
     assert.ok(ancestorUnignored.warnings.some((w) => w.file === "demo.key"));
     assert.ok(ancestorUnignored.warnings.some((w) => w.file === "deep.key"), "Zero-directory `**/` in `!ws/**/deep.key` must match `team/ws/deep.key`");
+
+    // Embedded `prod**/demo.key` MUST NOT collapse `**/` to zero dirs and falsely ignore `proddemo.key`
+    const embDir = path.join(tmp, "emb");
+    fs.mkdirSync(embDir, { recursive: true });
+    fs.writeFileSync(path.join(embDir, ".gitignore"), "prod**/demo.key\n", "utf8");
+    fs.writeFileSync(path.join(embDir, "proddemo.key"), "fake-emb-key", "utf8");
+    const embScan = scanWorkspaceSyncSafety(embDir, embDir);
+    assert.equal(embScan.ok, false, "Embedded `prod**/demo.key` must not match `proddemo.key`");
+    assert.ok(embScan.warnings.some((w) => w.file === "proddemo.key"));
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -391,8 +400,9 @@ test("redaction strips camelCase JSON, URL #fragments, Base64 '=' Basic/Digest, 
       '{"sessionId":"SessionSecret42","X-Client-Secret":"JsonHeaderSecret42","Private-Token":"JsonPrivTok42"}',
       '--header="Private-Token: EqTok1" -H"Private-Token: AttTok2" --header=X-Api-Key:EqKey3 -H"Cookie: a=\\"1\\"; sid=EscCookie99"',
       "proxy user:s3cr3tJ@proxy.corp:8080 contact alice@example.com",
+      "parens (user:parenSecret55@proxy.local:8080) and [user:brkSecret44@proxy.local:8080]",
       "markdown `user:btSecret88@proxy.local:8080` and proxy: user:dotSecret77@10.0.0.1:3128. and user:p@ssSecret66@proxy.local:8080",
-      "See https://example.test/?token=abc)def&accesstoken=At1&clientsecret=Cs2&privatekey=Pk3&token2=Tk4&monkey=ok and [docs](https://example.test/?token=mdSecret99).",
+      "See https://example.test/?token=abc)def&accesstoken=At1&clientsecret=Cs2&privatekey=Pk3&token2=Tk4&key1=K1&auth12=A12&monkey=ok&compass=north&author=jane and [docs](https://example.test/?token=mdSecret99).",
     ].join("\n")
   );
   assert.ok(!extSecrets.includes("HeaderSecret42"));
@@ -405,13 +415,34 @@ test("redaction strips camelCase JSON, URL #fragments, Base64 '=' Basic/Digest, 
   assert.ok(!extSecrets.includes("EqKey3"), "--header= unquoted secret must be redacted");
   assert.ok(!extSecrets.includes("EscCookie99"), "Escaped quotes inside attached Cookie header must not expose remaining cookies");
   assert.ok(!extSecrets.includes("s3cr3tJ"), "Free-text schemeless proxy password must be redacted");
+  assert.ok(!extSecrets.includes("parenSecret55"), "Parenthesized proxy password must be redacted");
+  assert.ok(extSecrets.includes("(REDACTED:REDACTED@proxy.local:8080)"), "Parentheses around proxy must remain intact");
+  assert.ok(!extSecrets.includes("brkSecret44") && extSecrets.includes("[REDACTED:REDACTED@proxy.local:8080]"));
   assert.ok(!extSecrets.includes("btSecret88"), "Backtick-enclosed proxy password must be redacted");
   assert.ok(!extSecrets.includes("dotSecret77"), "Sentence-period-terminated proxy password must be redacted");
   assert.ok(!extSecrets.includes("p@ssSecret66"), "Password containing '@' before proxy host:port must be redacted");
-  assert.ok(!extSecrets.includes("At1") && !extSecrets.includes("Cs2") && !extSecrets.includes("Pk3") && !extSecrets.includes("Tk4"), "Run-together lowercase secret query keys and numeric suffixes must be redacted");
-  assert.ok(extSecrets.includes("monkey=ok"), "Ordinary non-secret query param 'monkey' must be preserved");
+  assert.ok(!extSecrets.includes("At1") && !extSecrets.includes("Cs2") && !extSecrets.includes("Pk3") && !extSecrets.includes("Tk4"));
+  assert.ok(!extSecrets.includes("K1") && !extSecrets.includes("A12"), "Numeric-suffix secret keys key1 and auth12 must be redacted");
+  assert.ok(extSecrets.includes("monkey=ok") && extSecrets.includes("compass=north") && extSecrets.includes("author=jane"));
   assert.ok(extSecrets.includes("alice@example.com"), "Email address must not be mangled when redactPii is false");
   assert.ok(!extSecrets.includes(")def"), "Internal ')' inside URL secret query value must not survive");
   assert.ok(!extSecrets.includes("mdSecret99"));
   assert.ok(extSecrets.includes("[docs](https://example.test/?token=%5BREDACTED%5D)."), "Markdown link closing ')' must be preserved");
+
+  // Relative URL query redaction uses isSecretKeyName and schemeless proxy honors '@' in password
+  const relUrl = redactUrl("/v1/items?accesstoken=AtRel1&key1=KeyRel2&monkey=ok");
+  assert.ok(!relUrl.includes("AtRel1") && !relUrl.includes("KeyRel2") && relUrl.includes("monkey=ok"));
+  assert.equal(redactUrl("user:abc@foo@proxy.test:3128"), "REDACTED:REDACTED@proxy.test:3128");
+
+  // Structural JSON PII redaction masks numeric cards & property names while preserving valid JSON and untouched precision
+  const piiJson = redactText(
+    JSON.stringify({ card: 4111111111111111, "alice@example.com": "ok", "https://h/?token=FAKE": "x" }),
+    { redactPii: true }
+  );
+  assert.ok(!piiJson.includes("4111111111111111"), "Numeric Luhn card must be redacted when redactPii is true");
+  assert.ok(!piiJson.includes("alice@example.com"), "Email property name must be redacted when redactPii is true");
+  assert.ok(!piiJson.includes("FAKE"), "URL token inside property name must be redacted");
+  assert.doesNotThrow(() => JSON.parse(piiJson), "Redacted JSON must remain valid JSON");
+  const bigIdJson = '{"id":12345678901234567890,"v":1.0}';
+  assert.equal(redactText(bigIdJson, { redactPii: false }), bigIdJson, "Clean JSON must not lose large integer precision");
 });

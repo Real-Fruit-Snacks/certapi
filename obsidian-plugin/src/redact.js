@@ -161,18 +161,30 @@ function isSecretHeaderName(name) {
   );
 }
 
+function redactQueryLikePairs(text) {
+  return text.replace(/([?&#])([^=&#\s]+)=([^&#\s]*)/g, (full, sep, rawKey, val) => {
+    let decodedKey = rawKey;
+    try {
+      decodedKey = decodeURIComponent(rawKey);
+    } catch {
+      // keep raw key
+    }
+    if (isSecretKeyName(decodedKey)) {
+      return `${sep}${rawKey}=[REDACTED]`;
+    }
+    return full;
+  });
+}
+
 function redactUrl(rawUrl) {
   if (!rawUrl || typeof rawUrl !== "string") return "";
-  // Schemeless host/proxy credentials like `user:pass@proxy.corp:8080` must NOT be passed
-  // to `new URL()`, which misparses `user:` as a URL scheme and leaves the password untouched.
+  // Schemeless host/proxy credentials like `user:pass@proxy.corp:8080` (including `@` inside passwords)
+  // must NOT be passed to `new URL()`, which misparses `user:` as a URL scheme.
   if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(rawUrl)) {
-    return rawUrl
-      .replace(/^([^/@\s:]+):([^/@\s]+)@/, "REDACTED:REDACTED@")
-      .replace(/^([^/@\s:]+)@/, "REDACTED@")
-      .replace(
-        /([?&#](?:token|access_token|id_token|refresh_token|api_key|apikey|key|secret|password|sig|signature|auth|session|session_id|sessionid|credential|x-amz-signature|x-amz-credential|x-goog-signature|x-goog-credential)=)[^&#\s]+/gi,
-        "$1[REDACTED]"
-      );
+    const maskedCreds = rawUrl
+      .replace(/^([^/?#@\s:]+):([^/?#\s]+)@(?=[a-zA-Z0-9[.-])/, "REDACTED:REDACTED@")
+      .replace(/^([^/?#@\s:]+)@(?=[a-zA-Z0-9[.-])/, "REDACTED@");
+    return redactQueryLikePairs(maskedCreds);
   }
   try {
     const parsed = new URL(rawUrl);
@@ -205,13 +217,10 @@ function redactUrl(rawUrl) {
     }
     return changed ? parsed.toString() : rawUrl;
   } catch {
-    return rawUrl
-      .replace(/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/@\s:]+):([^/@\s]+)@/g, "$1REDACTED:REDACTED@")
-      .replace(/^([^/@\s:]+):([^/@\s]+)@/, "REDACTED:REDACTED@")
-      .replace(
-        /([?&#](?:token|access_token|id_token|refresh_token|api_key|apikey|key|secret|password|sig|signature|auth|session|session_id|sessionid|credential|x-amz-signature|x-amz-credential|x-goog-signature|x-goog-credential)=)[^&#\s]+/gi,
-        "$1[REDACTED]"
-      );
+    const maskedCreds = rawUrl
+      .replace(/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/?#@\s:]+):([^/?#\s]+)@(?=[a-zA-Z0-9[.-])/g, "$1REDACTED:REDACTED@")
+      .replace(/^([^/?#@\s:]+):([^/?#\s]+)@(?=[a-zA-Z0-9[.-])/, "REDACTED:REDACTED@");
+    return redactQueryLikePairs(maskedCreds);
   }
 }
 
@@ -250,29 +259,39 @@ function passesLuhn(digits) {
  * and runs string-level redaction on remaining leaf strings. Shared across snapshot writeback and cURL import.
  */
 function redactJsonValue(value, options, counter) {
+  const opts = options || {};
   if (Array.isArray(value)) {
-    return value.map((item) => redactJsonValue(item, options, counter));
+    return value.map((item) => redactJsonValue(item, opts, counter));
   }
   if (value && typeof value === "object") {
-    const out = {};
+    const out = Object.create(null);
     for (const [k, v] of Object.entries(value)) {
+      const safeKey = redactPlainText(k, opts);
+      if (safeKey !== k && counter) counter.count++;
       if (isSecretKeyName(k) || isSecretHeaderName(k)) {
         if (v !== null && v !== undefined && v !== "[REDACTED]") {
           if (counter) counter.count++;
-          out[k] = "[REDACTED]";
+          out[safeKey] = "[REDACTED]";
         } else {
-          out[k] = v;
+          out[safeKey] = v;
         }
       } else {
-        out[k] = redactJsonValue(v, options, counter);
+        out[safeKey] = redactJsonValue(v, opts, counter);
       }
     }
     return out;
   }
   if (typeof value === "string") {
-    const masked = redactPlainText(value, options);
+    const masked = redactPlainText(value, opts);
     if (masked !== value && counter) counter.count++;
     return masked;
+  }
+  if (typeof value === "number" && opts.redactPii === true && Number.isFinite(value)) {
+    const digits = String(Math.trunc(Math.abs(value)));
+    if (digits.length >= 13 && digits.length <= 19 && passesLuhn(digits)) {
+      if (counter) counter.count++;
+      return "[REDACTED CARD]";
+    }
   }
   return value;
 }
@@ -312,9 +331,9 @@ function redactPlainText(input, options) {
   );
 
   // Redact free-text schemeless proxy credentials (`user:pass@host:port`, including Markdown backticks,
-  // sentence-ending periods, and `@` inside passwords) without matching email addresses.
+  // parentheses/brackets, sentence-ending periods, and `@` inside passwords) without matching email addresses.
   text = text.replace(
-    /(^|[\s"'=(`])([^/@\s:"'<>()`]+):([^/\s"'<>()`]+)@([a-zA-Z0-9.-]+:\d{1,5})(?=$|[\s"'<>`/,;\]}]|\.(?:$|\s|["'`),;\]]))/g,
+    /(^|[\s"'=(`\[{])([^/@\s:"'<>()`\[\]{}]+):([^/\s"'<>()`\[\]{}]+)@([a-zA-Z0-9.-]+:\d{1,5})(?=$|[\s"'<>`)/,;\]}]|\.(?:$|\s|["'`),;\]}]))/g,
     "$1REDACTED:REDACTED@$4"
   );
 
@@ -369,7 +388,8 @@ function redactText(input, options) {
   const text = String(input);
   const trimmed = text.trim();
   // When the payload is valid JSON, apply structural redaction so numeric/array/unicode-escaped secret
-  // fields (e.g. {"password":123456,"api_keys":["a","b"]}) are masked consistently across snapshots & cURL import.
+  // fields, property-name secrets/PII, and numeric card PII are masked while preserving valid JSON.
+  // If nothing changed, return original text untouched to preserve large integer precision and formatting.
   if (
     (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
     (trimmed.startsWith("[") && trimmed.endsWith("]"))
@@ -377,8 +397,12 @@ function redactText(input, options) {
     try {
       const parsed = JSON.parse(trimmed);
       if (parsed && typeof parsed === "object") {
-        const cleaned = redactJsonValue(parsed, opts, null);
-        return JSON.stringify(cleaned, null, text.includes("\n") ? 2 : 0);
+        const counter = { count: 0 };
+        const cleaned = redactJsonValue(parsed, opts, counter);
+        if (counter.count > 0) {
+          return JSON.stringify(cleaned, null, text.includes("\n") ? 2 : 0);
+        }
+        return text;
       }
     } catch {
       // fall through to text-level redaction

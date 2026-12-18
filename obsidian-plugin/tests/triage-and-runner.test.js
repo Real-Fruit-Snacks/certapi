@@ -698,6 +698,13 @@ test("runActiveNoteRunbook re-confirms when capture changes client cert and fail
       "",
       "query { ping }",
       "```",
+      "",
+      "```certapi",
+      "graphql: true",
+      "url: https://api.internal.corp/graphql-null-data",
+      "",
+      "query { ping }",
+      "```",
     ].join("\n");
 
     const prompts = [];
@@ -744,6 +751,9 @@ test("runActiveNoteRunbook re-confirms when capture changes client cert and fail
           if (spec.url.includes("/graphql-202")) {
             return { ok: true, exitCode: 0, json: { data: { ping: "pong" } } };
           }
+          if (spec.url.includes("/graphql-null-data")) {
+            return { ok: true, exitCode: 0, json: { data: null } };
+          }
           return { ok: true, exitCode: 0, json: { status: 200, elapsedMs: 3, body: "{}" } };
         },
       },
@@ -769,6 +779,7 @@ test("runActiveNoteRunbook re-confirms when capture changes client cert and fail
       assert.equal(out.results[6].passed, false, '{"errors":[null]} must fail cleanly without throwing');
       assert.equal(out.results[7].passed, false, "GraphQL expect_status: 200 must not fabricate 200 when CLI omits HTTP status");
       assert.match(out.results[7].summary, /HTTP status unavailable/i);
+      assert.equal(out.results[8].passed, false, '{"data":null} without errors must fail GraphQL verification');
     } finally {
       ConfirmMutationModal.ask = origAsk;
     }
@@ -958,6 +969,8 @@ test("renderRequestBlock renders GraphQL errors:[null] without throwing TypeErro
         runRequest: async (spec) =>
           spec.url.includes("/null-err")
             ? { ok: false, exitCode: 1, json: { errors: [null] }, elapsedMs: 4 }
+            : spec.url.includes("/html-401")
+            ? { ok: false, exitCode: 1, json: null, stdout: "<html>401 Gateway Denied</html>", errorMessage: "certapi exited with code 1.", elapsedMs: 6 }
             : { ok: true, exitCode: 0, json: null, stdout: "<html>Login</html>", elapsedMs: 5 },
       },
     };
@@ -973,5 +986,13 @@ test("renderRequestBlock renders GraphQL errors:[null] without throwing TypeErro
     const runBtn2 = buttons.find((b) => b.text === "Run");
     await runBtn2.listeners.click();
     assert.ok(renderedTexts.some((t) => t.includes("<html>Login</html>")), "Non-JSON GraphQL response body must show raw stdout");
+
+    buttons.length = 0;
+    renderedTexts.length = 0;
+    renderRequestBlock(mockPlugin, "graphql: true\nurl: https://api.corp/html-401\n\nquery { ping }", makeEl(), { sourcePath: "a.md" });
+    const runBtn3 = buttons.find((b) => b.text === "Run");
+    await runBtn3.listeners.click();
+    assert.ok(renderedTexts.some((t) => t.includes("<html>401 Gateway Denied</html>")), "Failed non-JSON GraphQL HTTP 401/502 with stdout must still show redacted body");
+    assert.ok(renderedTexts.some((t) => t.includes("ERR (exit 1)")), "Failed non-JSON GraphQL HTTP 401/502 must retain failure badge");
   });
 });
