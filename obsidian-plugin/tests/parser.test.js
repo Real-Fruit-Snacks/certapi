@@ -278,4 +278,9 @@ test("convertCurlToCertapiBlock handles attached flags, slash passwords, unicode
   assert.ok(conv6);
   assert.ok(!conv6.markdown.includes("ghp_tok") && !conv6.markdown.includes("Demo42"));
   assert.equal(conv6.scrubbedSecrets, 1);
+
+  const conv7 = convertCurlToCertapiBlock("curl -x 'http://u:1#Demo42@proxy.corp:8080?access_token=abc' https://api.test");
+  assert.ok(conv7);
+  assert.ok(!conv7.markdown.includes("Demo42") && !conv7.markdown.includes("abc"));
+  assert.equal(conv7.scrubbedSecrets, 1);
 });
