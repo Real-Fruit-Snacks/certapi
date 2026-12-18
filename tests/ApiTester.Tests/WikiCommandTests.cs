@@ -151,4 +151,61 @@ public class WikiCommandTests
         Assert.Equal(ExitCodes.Usage, Run("--no-config", "wiki", "search", "tls", "--obsidian").Code);
         Assert.Equal(ExitCodes.Usage, Run("--no-config", "wiki", "export", "out", "--limit", "5").Code);
     }
+
+    [Fact]
+    public void Wiki_export_refuses_direct_and_ancestor_reparse_point_directories()
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"certapi-wiki-link-{Guid.NewGuid():N}");
+        string vault = Path.Combine(root, "vault");
+        string outside = Path.Combine(root, "outside");
+        string junc = Path.Combine(vault, "linked-dir");
+        Directory.CreateDirectory(vault);
+        Directory.CreateDirectory(outside);
+
+        try
+        {
+            bool created = false;
+            if (OperatingSystem.IsWindows())
+            {
+                using var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = "cmd.exe",
+                    Arguments = $"/c mklink /J \"{junc}\" \"{outside}\"",
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                });
+                proc!.WaitForExit(5000);
+                created = proc.ExitCode == 0;
+            }
+            else
+            {
+                Directory.CreateSymbolicLink(junc, outside);
+                created = true;
+            }
+
+            Assert.True(created, "Expected test junction/symlink creation to succeed.");
+
+            // Direct junction/symlink export target must be refused
+            var direct = Run("--no-config", "wiki", "export", junc, "--obsidian", "--json");
+            Assert.Equal(ExitCodes.Data, direct.Code);
+            Assert.Empty(Directory.GetFiles(outside));
+
+            // Non-existent subdirectory beneath a junction/symlink ancestor must also be refused
+            string nested = Path.Combine(junc, "handbook");
+            var ancestor = Run("--no-config", "wiki", "export", nested, "--obsidian", "--json");
+            Assert.Equal(ExitCodes.Data, ancestor.Code);
+            Assert.False(Directory.Exists(Path.Combine(outside, "handbook")));
+        }
+        finally
+        {
+            try
+            {
+                if (Directory.Exists(junc)) Directory.Delete(junc);
+                if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+            }
+            catch { }
+        }
+    }
 }

@@ -2,6 +2,8 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const os = require("os");
+const path = require("path");
 const Module = require("module");
 const { CertapiRunner } = require("../src/cli");
 const { parseRequestBlock } = require("../src/parser");
@@ -188,4 +190,157 @@ test("mapDoctorReportToNode and formatVerificationCallout handle every stage and
       assert.ok(line.startsWith("> "), `Line broke out of callout: ${line}`);
     }
   });
+});
+
+test("buildRequestArgs suppresses defaultCert when cert_file is set, and runCertHealth rejects @file/flag targets", async () => {
+  const runner = new CertapiRunner(
+    () => ({
+      binaryPath: "certapi",
+      defaultCert: "CN=DefaultStoreCert",
+      defaultStore: "CurrentUser",
+    }),
+    (rel) => ({ fullPath: path.resolve("/vault", rel), vaultPath: rel })
+  );
+
+  // --cert and --cert-file are mutually exclusive in CliCert.Resolve
+  const built = runner.buildRequestArgs({
+    method: "GET",
+    url: "https://api.internal.corp/health",
+    cert: "CN=InheritedFrontmatterCert",
+    certFile: "certs/client.pfx",
+    headers: [],
+  });
+  assert.ok(built.args.includes("--cert-file"));
+  assert.ok(!built.args.includes("--cert"), "Must not pass both --cert and --cert-file");
+  assert.ok(!built.args.includes("--store"), "Must not pass --store alongside --cert-file");
+
+  // runCertHealth must validate targets against @file and flag injection
+  const badFile = await runner.runCertHealth({ targets: ["@/etc/passwd"] });
+  assert.equal(badFile.ok, false);
+  assert.match(badFile.errorMessage, /@file|not allowed/i);
+
+  const badFlag = await runner.runCertHealth({ targets: ["--log-file=pwn.log"] });
+  assert.equal(badFlag.ok, false);
+  assert.match(badFlag.errorMessage, /flag-shaped|must not start with '-'|http\(s\):\/\//i);
+});
+
+test("buildSnapshotCallout redacts secrets split across byte 4000 before truncating and prevents fence breakout", () => {
+  withStubbedObsidian(() => {
+    const { buildSnapshotCallout } = require("../src/blocks/request-block");
+    const pad = "a".repeat(3970);
+    // PEM secret starts at byte 3970 and ends past byte 4030; truncating before redacting would leak it!
+    const pemSplit = `${pad}-----BEGIN RSA PRIVATE KEY-----\nSUPERSECRETKEYBODY\n-----END RSA PRIVATE KEY-----\n\`\`\`\n> breakout`;
+    const callout = buildSnapshotCallout(
+      { method: "GET", url: "https://api.corp/secret?token=urlTok" },
+      { stdout: "" },
+      { body: pemSplit, contentType: "text/plain", tlsProtocol: "TLS 1.3", clientCertPresented: true },
+      { statusLabel: "200 OK", elapsedMs: 12, timestamp: "2026-12-18T00:00:00Z" }
+    );
+    assert.ok(!callout.includes("SUPERSECRETKEYBODY"));
+    assert.ok(!callout.includes("BEGIN RSA PRIVATE KEY"));
+    assert.ok(!callout.includes("urlTok"));
+    assert.ok(callout.includes("[REDACTED PRIVATE KEY]"));
+    for (const line of callout.split("\n")) {
+      assert.ok(line.startsWith("> "), `Snapshot line escaped callout: ${line}`);
+    }
+  });
+});
+
+test("runActiveNoteRunbook confirms session-captured GraphQL mutations, confirms insecure TLS, and formats GraphQL errors", async () => {
+  const modalPrompts = [];
+  const origLoad = Module._load;
+  Module._load = function (request) {
+    if (request === "obsidian") {
+      return {
+        ItemView: class {},
+        Modal: class {},
+        Notice: class {},
+        MarkdownView: class {},
+      };
+    }
+    return origLoad.apply(this, arguments);
+  };
+  try {
+    const { ConfirmMutationModal } = require("../src/views/modals");
+    const origAsk = ConfirmMutationModal.ask;
+    const { runActiveNoteRunbook } = require("../src/runbook");
+
+    const noteContent = [
+      "```certapi",
+      "method: GET",
+      "url: https://api.internal.corp/step1",
+      "capture: gql_kw=$.kw",
+      "```",
+      "",
+      "```certapi",
+      "graphql: true",
+      "url: https://api.internal.corp/graphql",
+      "allow_mutation: true",
+      "",
+      "{{gql_kw}} { deleteAll }",
+      "```",
+      "",
+      "```certapi",
+      "method: GET",
+      "url: https://self-signed.internal.corp/health",
+      "insecure: true",
+      "```",
+    ].join("\n");
+
+    const executedSpecs = [];
+    const mockPlugin = {
+      app: {
+        workspace: { getActiveFile: () => ({ path: "runbook.md", basename: "runbook" }) },
+        vault: {
+          read: async () => noteContent,
+          modify: async () => {},
+          adapter: { getBasePath: () => os.tmpdir() },
+        },
+        metadataCache: { getCache: () => ({ frontmatter: {} }) },
+      },
+      settings: { safeMode: true, confirmMutations: true },
+      sessionCaptures: Object.create(null),
+      runner: {
+        runRequest: async (spec) => {
+          executedSpecs.push(spec);
+          if (spec.url.includes("/step1")) {
+            return { ok: true, exitCode: 0, json: { status: 200, elapsedMs: 5, body: '{"kw":"mutation"}' } };
+          }
+          if (spec.graphql) {
+            return { ok: true, exitCode: 0, json: { errors: [{ message: "Forbidden" }] } };
+          }
+          return { ok: true, exitCode: 0, json: { status: 200, elapsedMs: 5, body: "{}" } };
+        },
+      },
+    };
+
+    ConfirmMutationModal.ask = async (_app, title, detail) => {
+      modalPrompts.push({ title, detail });
+      // Allow pre-pass insecure confirmation, reject dynamic captured GraphQL mutation
+      return title.includes("confirmed step(s)");
+    };
+
+    try {
+      const run1 = await runActiveNoteRunbook(mockPlugin, { stampCallout: false });
+      assert.ok(modalPrompts.some((p) => p.detail.includes("INSECURE TLS")), "Must confirm insecure: true step");
+      assert.ok(modalPrompts.some((p) => p.detail.includes("mutating operation")), "Must dynamically confirm captured GraphQL mutation");
+      assert.equal(executedSpecs.some((s) => s.graphql), false, "Declined captured GraphQL mutation must not execute");
+      assert.equal(run1.results.length, 3);
+      assert.equal(run1.results[1].skipped, true);
+
+      // Now allow dynamic confirmation and verify GraphQL HTTP 200 { errors } summary
+      modalPrompts.length = 0;
+      ConfirmMutationModal.ask = async (_app, title, detail) => {
+        modalPrompts.push({ title, detail });
+        return true;
+      };
+      const run2 = await runActiveNoteRunbook(mockPlugin, { stampCallout: false });
+      assert.equal(run2.results[1].passed, false);
+      assert.match(run2.results[1].summary, /200 · 1 GraphQL error\(s\)/);
+    } finally {
+      ConfirmMutationModal.ask = origAsk;
+    }
+  } finally {
+    Module._load = origLoad;
+  }
 });

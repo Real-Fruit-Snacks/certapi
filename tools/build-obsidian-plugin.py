@@ -68,9 +68,35 @@ def resolve_relative_module(from_id: str, spec: str, known_ids: set[str]) -> str
     return None
 
 
+REGEX_PREFIX_KEYWORDS = frozenset({
+    "return", "case", "throw", "typeof", "in", "of", "else", "do",
+    "yield", "await", "void", "delete", "new", "instanceof",
+})
+REGEX_PREFIX_CHARS = frozenset("=(,:;[{!?&|^~+-*%<>")
+
+
+def _can_start_regex(out: list[str]) -> bool:
+    """Returns True when the last non-whitespace token before '/' permits a JS regex literal."""
+    j = len(out) - 1
+    while j >= 0 and out[j] in (" ", "\t", "\r", "\n"):
+        j -= 1
+    if j < 0:
+        return True
+    last = out[j]
+    if last in REGEX_PREFIX_CHARS:
+        return True
+    if last.isalnum() or last in ("_", "$"):
+        end = j + 1
+        while j >= 0 and (out[j].isalnum() or out[j] in ("_", "$")):
+            j -= 1
+        word = "".join(out[j + 1 : end])
+        return word in REGEX_PREFIX_KEYWORDS
+    return False
+
+
 def strip_js_comments_preserving_strings(code: str) -> str:
-    """Strips // and /* */ comments while preserving string/template literals intact so
-    literals like "/*" or "https://..." never swallow downstream require() checks."""
+    """Strips // and /* */ comments while preserving strings, template literals, and regex literals
+    so literals like "/*", "https://...", or /[^\\s"'<>]+/ never desynchronize require() checks."""
     out: list[str] = []
     n = len(code)
     i = 0
@@ -92,6 +118,10 @@ def strip_js_comments_preserving_strings(code: str) -> str:
                 if c == quote:
                     i += 1
                     break
+                # Single/double-quoted JS strings cannot span unescaped newlines
+                if c == "\n" and quote != "`":
+                    i += 1
+                    break
                 i += 1
             continue
         # Line comment
@@ -108,6 +138,34 @@ def strip_js_comments_preserving_strings(code: str) -> str:
                     out.append("\n")
                 i += 1
             i = min(n, i + 2)
+            continue
+        # JS regex literal (handles [...] character classes so quotes/slashes inside never desync)
+        if ch == "/" and _can_start_regex(out):
+            out.append(ch)
+            i += 1
+            in_class = False
+            while i < n:
+                c = code[i]
+                out.append(c)
+                if c == "\\" and i + 1 < n:
+                    i += 1
+                    out.append(code[i])
+                    i += 1
+                    continue
+                if c == "[":
+                    in_class = True
+                elif c == "]":
+                    in_class = False
+                elif c == "/" and not in_class:
+                    i += 1
+                    while i < n and code[i].isalpha():
+                        out.append(code[i])
+                        i += 1
+                    break
+                elif c == "\n":
+                    i += 1
+                    break
+                i += 1
             continue
         out.append(ch)
         i += 1

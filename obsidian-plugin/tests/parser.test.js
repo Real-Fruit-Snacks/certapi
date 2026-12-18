@@ -144,6 +144,16 @@ test("convertCurlToCertapiBlock parses multiline cURL, preserves Windows drive c
   assert.ok(!conv.markdown.includes("super-secret-key"));
   assert.ok(!conv.markdown.includes("secretSig123456"));
   assert.ok(conv.markdown.includes("allow_mutation: true"));
+
+  // Form-urlencoded OAuth2 body must also be scrubbed
+  const formConv = convertCurlToCertapiBlock(
+    'curl -X POST https://idp.corp/oauth/token -d "grant_type=password&username=admin&password=SuperSecretPass123&client_secret=MyOAuthSecret99"'
+  );
+  assert.ok(formConv);
+  assert.ok(formConv.scrubbedSecrets >= 1);
+  assert.ok(!formConv.markdown.includes("SuperSecretPass123"));
+  assert.ok(!formConv.markdown.includes("MyOAuthSecret99"));
+  assert.ok(formConv.markdown.includes("grant_type=password"));
 });
 
 test("parseEnvFile and parseKeyValueBlock parse lists and env scalars cleanly", () => {

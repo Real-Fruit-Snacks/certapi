@@ -148,43 +148,62 @@ function resolveInsideVault(app, vaultRelativePath) {
   }
 
   const fullBase = path.resolve(base);
+  let realBase;
+  try {
+    realBase = fs.realpathSync(fullBase);
+  } catch (err) {
+    throw new Error(`Unable to resolve vault root: ${err.message}`);
+  }
+
   const fullTarget = path.resolve(fullBase, cleaned);
-  if (!isContainedIn(fullTarget, fullBase)) {
+  let relFromBase;
+  if (isContainedIn(fullTarget, realBase)) {
+    relFromBase = path.relative(realBase, fullTarget);
+  } else if (isContainedIn(fullTarget, fullBase)) {
+    relFromBase = path.relative(fullBase, fullTarget);
+  } else {
     throw new Error(`Refusing path outside vault root: '${cleaned}'`);
   }
 
-  // Realpath containment check: resolve symlinks/junctions on base and deepest existing ancestor
-  let realBase = fullBase;
-  try {
-    realBase = fs.realpathSync(fullBase);
-  } catch {
-    realBase = fullBase;
+  // Forward lstat walk from realBase: catches BOTH live and dangling symlinks/NTFS junctions
+  // at any ancestor or leaf component, failing closed on any broken/unresolvable link.
+  const segments = relFromBase ? relFromBase.split(path.sep).filter(Boolean) : [];
+  let cur = realBase;
+  for (let i = 0; i < segments.length; i++) {
+    const next = path.join(cur, segments[i]);
+    let stat;
+    try {
+      stat = fs.lstatSync(next);
+    } catch (err) {
+      if (err && err.code === "ENOENT") {
+        cur = path.join(next, ...segments.slice(i + 1));
+        break;
+      }
+      throw new Error(`Refusing unreadable vault path '${cleaned}': ${err.message}`);
+    }
+    if (stat.isSymbolicLink()) {
+      let resolvedLink;
+      try {
+        resolvedLink = fs.realpathSync(next);
+      } catch {
+        throw new Error(`Refusing dangling symlink/junction inside vault: '${cleaned}'`);
+      }
+      if (!isContainedIn(resolvedLink, realBase)) {
+        throw new Error(`Refusing symlink/junction path escaping vault root: '${cleaned}'`);
+      }
+      cur = resolvedLink;
+    } else {
+      cur = next;
+    }
   }
 
-  let probe = fullTarget;
-  const tail = [];
-  while (!fs.existsSync(probe)) {
-    const parent = path.dirname(probe);
-    if (parent === probe) break;
-    tail.unshift(path.basename(probe));
-    probe = parent;
-  }
-
-  let realTarget = fullTarget;
-  try {
-    const realAncestor = fs.realpathSync(probe);
-    realTarget = tail.length > 0 ? path.join(realAncestor, ...tail) : realAncestor;
-  } catch {
-    realTarget = fullTarget;
-  }
-
-  if (!isContainedIn(realTarget, realBase)) {
+  if (!isContainedIn(cur, realBase)) {
     throw new Error(`Refusing symlink/junction path escaping vault root: '${cleaned}'`);
   }
 
   return {
-    fullPath: realTarget,
-    vaultPath: path.relative(realBase, realTarget).split(path.sep).join("/"),
+    fullPath: cur,
+    vaultPath: path.relative(realBase, cur).split(path.sep).join("/"),
   };
 }
 
@@ -214,9 +233,11 @@ function loadWorkspaceEnvVars(plugin, frontmatter) {
   const relWs = fm.workspace || plugin.settings.workspaceFolder || "";
   if (!relWs) return vars;
   let wsDir;
+  let wsVaultPath = "";
   try {
     const resolved = resolveInsideVault(plugin.app, relWs);
     wsDir = resolved ? resolved.fullPath : "";
+    wsVaultPath = resolved ? resolved.vaultPath : "";
   } catch {
     return vars;
   }
@@ -229,7 +250,8 @@ function loadWorkspaceEnvVars(plugin, frontmatter) {
     try {
       const safeEnv = assertSafeOptionValue("certapi_env", fm.env).replace(/[\\/]/g, "");
       if (safeEnv) {
-        const envFile = resolveInsideVault(plugin.app, path.join(relWs, "environments", `${safeEnv}.env`));
+        const envRel = wsVaultPath ? path.join(wsVaultPath, "environments", `${safeEnv}.env`) : path.join("environments", `${safeEnv}.env`);
+        const envFile = resolveInsideVault(plugin.app, envRel);
         if (envFile) readSimpleEnvFileInto(envFile.fullPath, vars);
       }
     } catch {

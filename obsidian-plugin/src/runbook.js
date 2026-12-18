@@ -59,21 +59,29 @@ async function runActiveNoteRunbook(plugin, options) {
   const envVars = loadWorkspaceEnvVars(plugin, frontmatter);
   const runCaptures = Object.assign(Object.create(null), plugin.sessionCaptures || {});
 
-  // Pre-check if any block is mutating & requires user confirmation
+  // Pre-check if any static block is mutating or disables TLS verification
   const mutatingSpecs = [];
-  for (const b of blocks) {
+  const preConfirmedMutationIndices = new Set();
+  const preConfirmedInsecureIndices = new Set();
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i];
     if (b.lang !== "certapi") continue;
     const spec = parseRequestBlock(b.source, { frontmatter, envVars, sessionCaptures: runCaptures });
     const policy = evaluateRequestPolicy(spec, plugin.settings, spec.frontmatterSafeMode);
     if (policy.allowed && policy.requiresConfirmation) {
       mutatingSpecs.push(`${spec.method} ${redactUrl(spec.url)}`);
+      preConfirmedMutationIndices.add(i);
+    }
+    if (policy.allowed && spec.insecure) {
+      mutatingSpecs.push(`[!] INSECURE TLS: ${spec.method} ${redactUrl(spec.url)}`);
+      preConfirmedInsecureIndices.add(i);
     }
   }
   if (mutatingSpecs.length > 0 && opts.skipConfirm !== true) {
     const ok = await ConfirmMutationModal.ask(
       plugin.app,
-      `Runbook with ${mutatingSpecs.length} mutating request(s)`,
-      `The following mutating step(s) will execute:\n${mutatingSpecs.join("\n")}`
+      `Runbook with ${mutatingSpecs.length} confirmed step(s)`,
+      `The following mutating or insecure-TLS step(s) will execute:\n${mutatingSpecs.join("\n")}`
     );
     if (!ok) return null;
   }
@@ -100,6 +108,34 @@ async function runActiveNoteRunbook(plugin, options) {
         continue;
       }
 
+      // Dynamic runtime re-check after session captures are interpolated (blocks captured GraphQL mutations
+      // or dynamically resolved insecure: true that appeared benign in the static pre-pass)
+      if (policy.requiresConfirmation && !preConfirmedMutationIndices.has(i) && opts.skipConfirm !== true) {
+        const ok = await ConfirmMutationModal.ask(
+          plugin.app,
+          `${spec.method} ${redactUrl(spec.url)}`,
+          "Session capture resolved this step into a mutating operation. Confirm to send, or cancel to skip."
+        );
+        if (!ok) {
+          results.push({ label, passed: false, skipped: true, elapsedMs: 0, summary: "cancelled by user" });
+          if (opts.stopOnFail) break;
+          continue;
+        }
+      }
+      if (spec.insecure && !preConfirmedInsecureIndices.has(i) && opts.skipConfirm !== true) {
+        const ok = await ConfirmMutationModal.ask(
+          plugin.app,
+          `Disable TLS verification for ${redactUrl(spec.url)}`,
+          "This runbook step sets insecure: true and skips server certificate validation. Confirm to send anyway.",
+          "Send Insecure"
+        );
+        if (!ok) {
+          results.push({ label, passed: false, skipped: true, elapsedMs: 0, summary: "insecure TLS cancelled by user" });
+          if (opts.stopOnFail) break;
+          continue;
+        }
+      }
+
       const res = await plugin.runner.runRequest(spec, {
         safeMode: policy.enforceCliSafeMode,
       });
@@ -123,6 +159,8 @@ async function runActiveNoteRunbook(plugin, options) {
         ? res.errorMessage || `exit ${res.exitCode}`
         : env.error
         ? `${env.error.kind}: ${env.error.message}`
+        : gqlErrors.length > 0
+        ? `200 · ${gqlErrors.length} GraphQL error(s)`
         : failAssert
         ? `assertion failed (${failAssert.label}: ${failAssert.detail})`
         : `HTTP ${status}${assertions.length ? ` · ${assertions.length} assertion(s) ok` : ""}`;

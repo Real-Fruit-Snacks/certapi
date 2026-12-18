@@ -93,18 +93,24 @@ function tryParseJson(text) {
 function killProcessTree(child) {
   if (!child) return;
   const pid = child.pid;
+  // On Windows, Scoop shims spawn a child certapi.exe; invoke taskkill /T FIRST so the tree
+  // is walked before the parent shim exits (falling back to child.kill() if taskkill errors).
+  if (process.platform === "win32" && typeof pid === "number" && pid > 0) {
+    try {
+      execFile("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true, timeout: 3000 }, (err) => {
+        if (err) {
+          try { child.kill(); } catch { /* ignore */ }
+        }
+      });
+      return;
+    } catch {
+      // fall through to direct kill
+    }
+  }
   try {
     child.kill();
   } catch {
     // ignore
-  }
-  // On Windows, Scoop shims spawn a child certapi.exe; terminate the tree cleanly
-  if (process.platform === "win32" && typeof pid === "number" && pid > 0) {
-    try {
-      execFile("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true, timeout: 3000 }, () => {});
-    } catch {
-      // best effort
-    }
   }
 }
 
@@ -376,9 +382,10 @@ class CertapiRunner {
     const opts = extraOpts || {};
     const settings = this.getSettings ? this.getSettings() : {};
     const url = assertHttpUrl("url", spec.url);
-    const cert = assertSafeOptionValue("cert", spec.cert || settings.defaultCert || "");
-    const store = assertSafeOptionValue("store", spec.store || settings.defaultStore || "");
     const certFile = this.resolveOptionalVaultFile("cert_file", spec.certFile);
+    // --cert and --cert-file are mutually exclusive in CliCert.Resolve; do not inherit defaultCert when cert_file is set
+    const cert = certFile ? "" : assertSafeOptionValue("cert", spec.cert || settings.defaultCert || "");
+    const store = certFile ? "" : assertSafeOptionValue("store", spec.store || settings.defaultStore || "");
     const caFile = this.resolveOptionalVaultFile("ca_file", spec.caFile);
     const proxy = spec.proxy ? assertHttpUrl("proxy", spec.proxy) : "";
     const sni = assertSafeOptionValue("sni", spec.sni);
@@ -620,17 +627,25 @@ class CertapiRunner {
   }
 
   async runWikiSearch(query, limit, opts) {
-    const args = ["wiki", "search", "--json"];
-    if (limit) args.push("--limit", assertSafeOptionValue("limit", limit));
-    // End-of-options '--' so searching flags like '--safe-mode' or '--insecure' works cleanly
-    args.push("--", String(query || ""));
-    return this.exec(args, Object.assign({}, opts, { parseJson: true, safeMode: true }));
+    try {
+      const args = ["wiki", "search", "--json"];
+      if (limit) args.push("--limit", assertSafeOptionValue("limit", limit));
+      // End-of-options '--' so searching flags like '--safe-mode' or '--insecure' works cleanly
+      args.push("--", String(query || ""));
+      return await this.exec(args, Object.assign({}, opts, { parseJson: true, safeMode: true }));
+    } catch (err) {
+      return makeErrorResult(err.message, this.resolveBinary(), []);
+    }
   }
 
   async runWikiExport(dir, overwrite, opts) {
-    const args = ["wiki", "export", assertSafeOptionValue("export dir", dir), "--obsidian", "--json"];
-    if (overwrite) args.push("--overwrite");
-    return this.exec(args, Object.assign({}, opts, { parseJson: true }));
+    try {
+      const args = ["wiki", "export", assertSafeOptionValue("export dir", dir), "--obsidian", "--json"];
+      if (overwrite) args.push("--overwrite");
+      return await this.exec(args, Object.assign({}, opts, { parseJson: true }));
+    } catch (err) {
+      return makeErrorResult(err.message, this.resolveBinary(), []);
+    }
   }
 
   async runExportSdk(language, sourceFlag, sourcePath, opts) {
