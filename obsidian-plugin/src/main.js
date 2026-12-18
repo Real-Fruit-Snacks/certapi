@@ -4,6 +4,7 @@ const { Plugin, Notice, MarkdownView } = require("obsidian");
 const { mergeSettings, CertapiSettingTab } = require("./settings");
 const { CertapiRunner } = require("./cli");
 const { validateProtocolParams } = require("./guardrails");
+const { resolveInsideVault } = require("./ui-helpers");
 const { renderRequestBlock } = require("./blocks/request-block");
 const { renderDoctorBlock } = require("./blocks/doctor-block");
 const { renderHealthBlock } = require("./blocks/health-block");
@@ -30,7 +31,10 @@ const {
 class CertapiPlugin extends Plugin {
   async onload() {
     this.settings = mergeSettings(await this.loadData());
-    this.runner = new CertapiRunner(() => this.settings);
+    this.runner = new CertapiRunner(
+      () => this.settings,
+      (p) => resolveInsideVault(this.app, p)
+    );
     this.mcpController = new McpController(this);
     this.sessionCaptures = Object.create(null);
     this.history = [];
@@ -69,10 +73,20 @@ class CertapiPlugin extends Plugin {
     // Ribbon icon
     this.addRibbonIcon("shield-check", "Open Certapi Explorer", () => this.openExplorerView());
 
-    // Status bar widget
+    // Status bar widget (keyboard accessible)
     this.statusBarEl = this.addStatusBarItem();
     this.statusBarEl.addClass("certapi-status-bar");
-    this.statusBarEl.addEventListener("click", () => new McpControlModal(this.app, this).open());
+    this.statusBarEl.setAttribute("role", "button");
+    this.statusBarEl.setAttribute("tabindex", "0");
+    this.statusBarEl.setAttribute("aria-label", "Open Certapi MCP Control Center");
+    const openMcp = () => new McpControlModal(this.app, this).open();
+    this.statusBarEl.addEventListener("click", openMcp);
+    this.statusBarEl.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        openMcp();
+      }
+    });
     this.refreshStatusBar();
 
     // Settings tab
@@ -210,6 +224,9 @@ class CertapiPlugin extends Plugin {
   onunload() {
     if (typeof document !== "undefined" && document.body) {
       document.body.classList.remove("certapi-blend-theme");
+    }
+    if (this.mcpController) {
+      this.mcpController.stop();
     }
     if (this.runner) {
       this.runner.disposeAll();

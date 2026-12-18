@@ -4,11 +4,12 @@ const fs = require("fs");
 const path = require("path");
 const { Notice } = require("obsidian");
 const { parseEnvFile, extractFrontmatterContext } = require("./parser");
+const { assertSafeOptionValue } = require("./guardrails");
 const { isSecretHeaderName, redactUrl, redactText } = require("./redact");
 
 /**
  * Shared Cyclorama Dawn DOM helpers (strictly DOM-constructed, zero innerHTML)
- * and vault path / writeback helpers.
+ * and vault path / writeback helpers with realpath symlink/junction containment.
  */
 
 function isLightTheme(el) {
@@ -112,6 +113,23 @@ function getVaultBasePath(app) {
   return "";
 }
 
+function normPathForCompare(p) {
+  return process.platform === "win32" ? p.toLowerCase() : p;
+}
+
+function isContainedIn(targetPath, basePath) {
+  const cmpBase = normPathForCompare(basePath);
+  const cmpTarget = normPathForCompare(targetPath);
+  const prefix = cmpBase.endsWith(path.sep) ? cmpBase : cmpBase + path.sep;
+  return cmpTarget === cmpBase || cmpTarget.startsWith(prefix);
+}
+
+/**
+ * Resolves a path strictly inside the Obsidian vault root:
+ * - Refuses UNC paths, control chars, lexical `..` escapes, and symlinks/NTFS junctions
+ *   pointing outside the vault root.
+ * - Handles Windows drive-letter / folder case differences cleanly.
+ */
 function resolveInsideVault(app, vaultRelativePath) {
   const base = getVaultBasePath(app);
   if (!base) return null;
@@ -122,20 +140,70 @@ function resolveInsideVault(app, vaultRelativePath) {
     .split("|")[0]
     .trim();
   if (!cleaned) return null;
+  if (/[\r\n\0]/.test(cleaned)) {
+    throw new Error("Refusing path containing control characters.");
+  }
+  if (/^\\\\|^\/\//.test(cleaned)) {
+    throw new Error(`Refusing UNC/network path outside vault: '${cleaned}'`);
+  }
 
   const fullBase = path.resolve(base);
   const fullTarget = path.resolve(fullBase, cleaned);
-  const prefix = fullBase.endsWith(path.sep) ? fullBase : fullBase + path.sep;
-  if (fullTarget !== fullBase && !fullTarget.startsWith(prefix)) {
+  if (!isContainedIn(fullTarget, fullBase)) {
     throw new Error(`Refusing path outside vault root: '${cleaned}'`);
   }
-  return { fullPath: fullTarget, vaultPath: path.relative(fullBase, fullTarget).split(path.sep).join("/") };
+
+  // Realpath containment check: resolve symlinks/junctions on base and deepest existing ancestor
+  let realBase = fullBase;
+  try {
+    realBase = fs.realpathSync(fullBase);
+  } catch {
+    realBase = fullBase;
+  }
+
+  let probe = fullTarget;
+  const tail = [];
+  while (!fs.existsSync(probe)) {
+    const parent = path.dirname(probe);
+    if (parent === probe) break;
+    tail.unshift(path.basename(probe));
+    probe = parent;
+  }
+
+  let realTarget = fullTarget;
+  try {
+    const realAncestor = fs.realpathSync(probe);
+    realTarget = tail.length > 0 ? path.join(realAncestor, ...tail) : realAncestor;
+  } catch {
+    realTarget = fullTarget;
+  }
+
+  if (!isContainedIn(realTarget, realBase)) {
+    throw new Error(`Refusing symlink/junction path escaping vault root: '${cleaned}'`);
+  }
+
+  return {
+    fullPath: realTarget,
+    vaultPath: path.relative(realBase, realTarget).split(path.sep).join("/"),
+  };
 }
 
 function getFrontmatterForContext(app, sourcePath) {
   if (!app || !app.metadataCache || !sourcePath) return {};
   const cache = app.metadataCache.getCache(sourcePath);
   return (cache && cache.frontmatter) || {};
+}
+
+function readSimpleEnvFileInto(fpath, targetVars) {
+  if (!fs.existsSync(fpath)) return;
+  try {
+    const raw = fs.readFileSync(fpath, "utf8");
+    // Skip certapi FolderWorkspace DPAPI JSON `.env.local` files cleanly (not KEY=VALUE)
+    if (raw.trimStart().startsWith("{")) return;
+    Object.assign(targetVars, parseEnvFile(raw));
+  } catch {
+    // ignore unreadable env files
+  }
 }
 
 function loadWorkspaceEnvVars(plugin, frontmatter) {
@@ -154,16 +222,22 @@ function loadWorkspaceEnvVars(plugin, frontmatter) {
   }
   if (!wsDir || !fs.existsSync(wsDir)) return vars;
 
-  for (const fname of [".env", ".env.local"]) {
-    const fpath = path.join(wsDir, fname);
-    if (fs.existsSync(fpath)) {
-      try {
-        Object.assign(vars, parseEnvFile(fs.readFileSync(fpath, "utf8")));
-      } catch {
-        // ignore unreadable env files
+  readSimpleEnvFileInto(path.join(wsDir, ".env"), vars);
+
+  // Load Git folder workspace environment file (`environments/<certapi_env>.env`) when selected
+  if (fm.env) {
+    try {
+      const safeEnv = assertSafeOptionValue("certapi_env", fm.env).replace(/[\\/]/g, "");
+      if (safeEnv) {
+        const envFile = resolveInsideVault(plugin.app, path.join(relWs, "environments", `${safeEnv}.env`));
+        if (envFile) readSimpleEnvFileInto(envFile.fullPath, vars);
       }
+    } catch {
+      // ignore invalid env name
     }
   }
+
+  readSimpleEnvFileInto(path.join(wsDir, ".env.local"), vars);
   return vars;
 }
 
@@ -219,9 +293,9 @@ function formatRedactedCurl(spec) {
   if (spec.http === "2") parts.push("--http2");
   else if (spec.http === "3") parts.push("--http3");
   if (spec.cert) parts.push("--cert", JSON.stringify(spec.cert));
-  if (spec.proxy) parts.push("-x", JSON.stringify(spec.proxy));
+  if (spec.proxy) parts.push("-x", JSON.stringify(redactUrl(spec.proxy)));
   for (const h of spec.headers || []) {
-    const val = isSecretHeaderName(h.name) ? "[REDACTED]" : h.value;
+    const val = isSecretHeaderName(h.name) ? "[REDACTED]" : redactText(h.value, { redactPii: false });
     parts.push("-H", JSON.stringify(`${h.name}: ${val}`));
   }
   if (spec.body) {

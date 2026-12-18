@@ -68,6 +68,52 @@ def resolve_relative_module(from_id: str, spec: str, known_ids: set[str]) -> str
     return None
 
 
+def strip_js_comments_preserving_strings(code: str) -> str:
+    """Strips // and /* */ comments while preserving string/template literals intact so
+    literals like "/*" or "https://..." never swallow downstream require() checks."""
+    out: list[str] = []
+    n = len(code)
+    i = 0
+    while i < n:
+        ch = code[i]
+        # Single, double, or template string literal
+        if ch in ("'", '"', "`"):
+            quote = ch
+            out.append(ch)
+            i += 1
+            while i < n:
+                c = code[i]
+                out.append(c)
+                if c == "\\" and i + 1 < n:
+                    i += 1
+                    out.append(code[i])
+                    i += 1
+                    continue
+                if c == quote:
+                    i += 1
+                    break
+                i += 1
+            continue
+        # Line comment
+        if ch == "/" and i + 1 < n and code[i + 1] == "/":
+            i += 2
+            while i < n and code[i] != "\n":
+                i += 1
+            continue
+        # Block comment
+        if ch == "/" and i + 1 < n and code[i + 1] == "*":
+            i += 2
+            while i + 1 < n and not (code[i] == "*" and code[i + 1] == "/"):
+                if code[i] == "\n":
+                    out.append("\n")
+                i += 1
+            i = min(n, i + 2)
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def collect_modules() -> list[tuple[str, str]]:
     if not SRC_DIR.is_dir():
         raise RuntimeError(f"Missing plugin source directory: {SRC_DIR}")
@@ -87,9 +133,7 @@ def collect_modules() -> list[tuple[str, str]]:
 
     unresolved: list[str] = []
     for mod_id, code in modules:
-        # Strip line/block comments before scanning require() literals so commented examples do not fail
-        stripped = re.sub(r"/\*[\s\S]*?\*/", "", code)
-        stripped = re.sub(r"//[^\n]*", "", stripped)
+        stripped = strip_js_comments_preserving_strings(code)
         for m in REQUIRE_RE.finditer(stripped):
             spec = m.group(2)
             if spec.startswith("./") or spec.startswith("../"):
@@ -213,14 +257,17 @@ def write_plugin_zip(stage_dir: Path, zip_path: Path) -> None:
         for name in ("manifest.json", "main.js", "styles.css", "README.md"):
             src = stage_dir / name
             info = zipfile.ZipInfo(filename=f"certapi/{name}", date_time=FIXED_ZIP_TIME)
+            info.create_system = 3  # UNIX — keeps zip bytes & SHA-256 identical across Windows/Linux/macOS
             info.compress_type = zipfile.ZIP_DEFLATED
             info.external_attr = 0o644 << 16
             zf.writestr(info, src.read_bytes())
 
 
-def syntax_check_with_node(main_js: Path) -> None:
+def syntax_check_with_node(main_js: Path, required: bool = False) -> None:
     node = shutil.which("node")
     if not node:
+        if required:
+            raise RuntimeError("node is required for --check syntax validation but was not found on PATH.")
         print("[!] node not found on PATH; skipped syntax check", file=sys.stderr)
         return
     res = subprocess.run([node, "--check", str(main_js)], capture_output=True, text=True)
@@ -247,7 +294,7 @@ def main(argv: list[str] | None = None) -> int:
         with tempfile.TemporaryDirectory(prefix="certapi-obsidian-check-") as td:
             stage = Path(td) / "certapi"
             stage_plugin_dir(stage, target_version, manifest_data)
-            syntax_check_with_node(stage / "main.js")
+            syntax_check_with_node(stage / "main.js", required=True)
             zpath = Path(td) / f"certapi-{target_version}-obsidian-plugin.zip"
             write_plugin_zip(stage, zpath)
             with zipfile.ZipFile(zpath, "r") as zf:

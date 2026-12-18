@@ -5,43 +5,102 @@ const assert = require("node:assert/strict");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const Module = require("module");
 const {
+  isReadOnlyGraphQl,
+  assertSafeOptionValue,
+  assertHttpUrl,
+  assertInlineJsonVariables,
   evaluateRequestPolicy,
   validateProtocolParams,
   scanWorkspaceSyncSafety,
 } = require("../src/guardrails");
-const { redactText, redactUrl, redactHeaders } = require("../src/redact");
+const {
+  redactText,
+  redactUrl,
+  redactHeaders,
+  sanitizeCalloutInline,
+  sanitizeTableCell,
+  formatSafeCalloutCodeFence,
+} = require("../src/redact");
 
-test("evaluateRequestPolicy enforces default --safe-mode and frontmatter hard lock", () => {
+function loadUiHelpers() {
+  const origLoad = Module._load;
+  Module._load = function (request) {
+    if (request === "obsidian") return { Notice: class {} };
+    return origLoad.apply(this, arguments);
+  };
+  try {
+    return require("../src/ui-helpers");
+  } finally {
+    Module._load = origLoad;
+  }
+}
+
+test("isReadOnlyGraphQl blocks leading-fragment, multi-op, subscription, and malformed documents", () => {
+  assert.equal(isReadOnlyGraphQl("query { viewer { id } }"), true);
+  assert.equal(isReadOnlyGraphQl("{ viewer { id } }"), true);
+  assert.equal(isReadOnlyGraphQl('# mutation in comment\nquery { field(arg: "mutation { x }") }'), true);
+  assert.equal(isReadOnlyGraphQl('query { field(arg: """mutation { x }""") }'), true);
+
+  assert.equal(isReadOnlyGraphQl("mutation { deleteAll }"), false);
+  assert.equal(isReadOnlyGraphQl("fragment F on Item { id }\nmutation Drop { deleteAll { ...F } }"), false);
+  assert.equal(isReadOnlyGraphQl("query Q { id }\nmutation M { drop }"), false);
+  assert.equal(isReadOnlyGraphQl("subscription { events { id } }"), false);
+  assert.equal(isReadOnlyGraphQl('query { unclosed("abc'), false);
+  assert.equal(isReadOnlyGraphQl("query { unclosed"), false);
+});
+
+test("evaluateRequestPolicy enforces default --safe-mode, frontmatter lock, and enforceCliSafeMode", () => {
   const settingsSafe = { safeMode: true, confirmMutations: true };
 
-  // GET allowed with no confirmation
   const pGet = evaluateRequestPolicy({ method: "GET" }, settingsSafe, undefined);
   assert.equal(pGet.allowed, true);
   assert.equal(pGet.requiresConfirmation, false);
+  assert.equal(pGet.enforceCliSafeMode, true);
 
-  // POST blocked under default safeMode without allow_mutation
   const pPostBlocked = evaluateRequestPolicy({ method: "POST" }, settingsSafe, undefined);
   assert.equal(pPostBlocked.allowed, false);
 
-  // POST with allow_mutation: true allowed with confirmation modal
   const pPostOptIn = evaluateRequestPolicy({ method: "POST", allowMutation: true }, settingsSafe, undefined);
   assert.equal(pPostOptIn.allowed, true);
   assert.equal(pPostOptIn.requiresConfirmation, true);
+  assert.equal(pPostOptIn.enforceCliSafeMode, false);
 
-  // Frontmatter certapi_safe_mode: true cannot be bypassed by allow_mutation: true
-  const pFmLocked = evaluateRequestPolicy({ method: "DELETE", allowMutation: true }, { safeMode: false }, true);
-  assert.equal(pFmLocked.allowed, false);
-
-  // GraphQL query is read-only; GraphQL mutation is mutating
-  assert.equal(
-    evaluateRequestPolicy({ graphql: true, body: "query { viewer { id } }" }, settingsSafe, undefined).allowed,
+  // Frontmatter certapi_safe_mode: true blocks fragment-prefixed GraphQL mutations even when settings.safeMode is false
+  const pGqlBypassAttempt = evaluateRequestPolicy(
+    { graphql: true, allowMutation: true, body: "fragment F on User { id }\nmutation { drop }" },
+    { safeMode: false, confirmMutations: true },
     true
   );
-  assert.equal(
-    evaluateRequestPolicy({ graphql: true, body: "mutation { deleteUser(id: 1) }" }, settingsSafe, undefined).allowed,
-    false
+  assert.equal(pGqlBypassAttempt.allowed, false);
+  assert.equal(pGqlBypassAttempt.enforceCliSafeMode, true);
+
+  // Read-only query on safe-locked note still passes enforceCliSafeMode: true even if global safeMode is false
+  const pFmReadOnly = evaluateRequestPolicy(
+    { graphql: true, body: "query { ping }" },
+    { safeMode: false },
+    true
   );
+  assert.equal(pFmReadOnly.allowed, true);
+  assert.equal(pFmReadOnly.enforceCliSafeMode, true);
+});
+
+test("CLI validators block global-option injection, @file exfiltration, and non-http schemes", () => {
+  assert.throws(() => assertSafeOptionValue("sni", "--log-file=C:\\outside\\x.log"), /must not start with '-'/);
+  assert.throws(() => assertSafeOptionValue("cert", "-X"), /must not start with '-'/);
+  assert.throws(() => assertSafeOptionValue("cert", "CN=ok\n--debug"), /control characters/);
+  assert.equal(assertSafeOptionValue("cert", "CN=My Client"), "CN=My Client");
+
+  assert.throws(() => assertHttpUrl("target", "@C:\\outside\\urls.txt"), /'@file'/);
+  assert.throws(() => assertHttpUrl("url", "--log-file=C:\\x"), /must not start with '-'/);
+  assert.throws(() => assertHttpUrl("url", "file:///C:/Windows/win.ini"), /only http:\/\/ and https:\/\//);
+  assert.equal(assertHttpUrl("url", "https://api.internal.corp/health"), "https://api.internal.corp/health");
+
+  assert.throws(() => assertInlineJsonVariables("@C:\\Users\\victim\\secret.json"), /'@file'/);
+  assert.throws(() => assertInlineJsonVariables("--log-file=x"), /'@file'/);
+  assert.throws(() => assertInlineJsonVariables("[1,2,3]"), /JSON object/);
+  assert.equal(assertInlineJsonVariables('{"id": 42}'), '{"id":42}');
 });
 
 test("validateProtocolParams permits only read-only actions and clean http(s) URLs", () => {
@@ -53,22 +112,77 @@ test("validateProtocolParams permits only read-only actions and clean http(s) UR
   assert.equal(validateProtocolParams({ action: "doctor", url: "https://api.internal.corp\n--exec" }).ok, false);
 });
 
-test("scanWorkspaceSyncSafety detects unignored .env.local and private keys and clears when ignored", () => {
+test("resolveInsideVault blocks traversal, UNC paths, and symlink/junction escapes while handling Windows case", () => {
+  const { resolveInsideVault } = loadUiHelpers();
+  const rootTmp = fs.mkdtempSync(path.join(os.tmpdir(), "certapi-vault-test-"));
+  const vaultDir = path.join(rootTmp, "MyVault");
+  const outsideDir = path.join(rootTmp, "Outside");
+  fs.mkdirSync(vaultDir, { recursive: true });
+  fs.mkdirSync(outsideDir, { recursive: true });
+  fs.writeFileSync(path.join(vaultDir, "in.txt"), "ok", "utf8");
+  fs.writeFileSync(path.join(outsideDir, "secret.txt"), "topsecret", "utf8");
+
+  const mockApp = { vault: { adapter: { getBasePath: () => vaultDir } } };
+
+  try {
+    const inside = resolveInsideVault(mockApp, "in.txt");
+    assert.ok(inside && inside.vaultPath === "in.txt");
+
+    // Traversal and UNC must throw
+    assert.throws(() => resolveInsideVault(mockApp, "../Outside/secret.txt"), /outside vault root/);
+    assert.throws(() => resolveInsideVault(mockApp, "\\\\attacker\\share\\a.pfx"), /UNC|outside vault/);
+
+    // Windows drive-letter case difference for an in-vault absolute path must succeed
+    if (process.platform === "win32") {
+      const lowerDrive = path.join(vaultDir, "in.txt").replace(/^[A-Z]:/, (m) => m.toLowerCase());
+      const res = resolveInsideVault(mockApp, lowerDrive);
+      assert.equal(res.vaultPath, "in.txt");
+    }
+
+    // Symlink / NTFS junction escaping vault root must be refused
+    const linkPath = path.join(vaultDir, "escape-link");
+    let linkCreated = false;
+    try {
+      fs.symlinkSync(outsideDir, linkPath, process.platform === "win32" ? "junction" : "dir");
+      linkCreated = true;
+    } catch {
+      // ignore if environment forbids links
+    }
+    if (linkCreated) {
+      assert.throws(() => resolveInsideVault(mockApp, "escape-link/secret.txt"), /symlink\/junction/);
+      assert.throws(() => resolveInsideVault(mockApp, "escape-link/new-file.html"), /symlink\/junction/);
+    }
+  } finally {
+    fs.rmSync(rootTmp, { recursive: true, force: true });
+  }
+});
+
+test("scanWorkspaceSyncSafety catches combined >512B cert+key PEMs, trailing-slash dir rules, and !negations", () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "certapi-sync-guard-"));
   try {
+    fs.mkdirSync(path.join(tmp, "certs"), { recursive: true });
     fs.writeFileSync(path.join(tmp, ".env.local"), "API_SECRET=abc\n", "utf8");
-    fs.writeFileSync(path.join(tmp, "client.pfx"), "fake-pfx", "utf8");
-    fs.writeFileSync(
-      path.join(tmp, "key.pem"),
-      "-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\n",
-      "utf8"
-    );
+    fs.writeFileSync(path.join(tmp, "certs", "client.pfx"), "fake-pfx", "utf8");
+    fs.writeFileSync(path.join(tmp, "prod.pfx"), "prod-pfx", "utf8");
+
+    // Combined cert+key PEM where PRIVATE KEY begins well past byte 512 (~1.4 KB)
+    const bigCert = "-----BEGIN CERTIFICATE-----\n" + "A".repeat(1400) + "\n-----END CERTIFICATE-----\n";
+    const combinedPem = bigCert + "-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\n";
+    fs.writeFileSync(path.join(tmp, "bundle.pem"), combinedPem, "utf8");
 
     const unsafe = scanWorkspaceSyncSafety(tmp, tmp);
     assert.equal(unsafe.ok, false);
-    assert.equal(unsafe.warnings.length, 3);
+    assert.equal(unsafe.warnings.length, 4);
 
-    fs.writeFileSync(path.join(tmp, ".gitignore"), ".env.local\n*.pfx\nkey.pem\n", "utf8");
+    // Trailing-slash dir rule ignores certs/client.pfx, while !prod.pfx re-includes prod.pfx!
+    fs.writeFileSync(path.join(tmp, ".gitignore"), ".env.local\ncerts/\n*.pfx\n!prod.pfx\nbundle.pem\n", "utf8");
+    const partial = scanWorkspaceSyncSafety(tmp, tmp);
+    assert.equal(partial.ok, false);
+    assert.equal(partial.warnings.length, 1);
+    assert.equal(partial.warnings[0].file, "prod.pfx");
+
+    // Removing negation clears all warnings
+    fs.writeFileSync(path.join(tmp, ".gitignore"), ".env.local\ncerts/\n*.pfx\nbundle.pem\n", "utf8");
     const safe = scanWorkspaceSyncSafety(tmp, tmp);
     assert.equal(safe.ok, true);
     assert.equal(safe.warnings.length, 0);
@@ -77,36 +191,61 @@ test("scanWorkspaceSyncSafety detects unignored .env.local and private keys and 
   }
 });
 
-test("redactText, redactUrl, and redactHeaders strip credentials, JWTs, PEM keys, and optional PII", () => {
-  const url = redactUrl("https://admin:hunter2@api.corp/v1?api_key=xyz123&page=2");
+test("redaction strips camelCase JSON, URL #fragments, Base64 '=' Basic/Digest, proxy cURL, and prevents callout breakout", () => {
+  const { formatRedactedCurl } = loadUiHelpers();
+
+  const url = redactUrl("https://admin:hunter2@api.corp/v1?api_key=xyz123&page=2#access_token=fragTok99&state=ok");
   assert.ok(!url.includes("hunter2"));
   assert.ok(!url.includes("xyz123"));
+  assert.ok(!url.includes("fragTok99"));
   assert.ok(url.includes("page=2"));
+  assert.ok(url.includes("state=ok"));
 
   const hdrs = redactHeaders({
     Authorization: "Bearer supersecrettoken12345",
     "Set-Cookie": "sid=987654",
+    "X-Debug": "Basic YToxMjM=",
     "Content-Type": "application/json",
   });
   assert.equal(hdrs.Authorization, "[REDACTED]");
   assert.equal(hdrs["Set-Cookie"], "[REDACTED]");
+  assert.ok(!hdrs["X-Debug"].includes("YToxMjM="));
   assert.equal(hdrs["Content-Type"], "application/json");
 
   const sample = [
-    '{"access_token":"tok-secret","email":"alice@example.com"}',
-    "Authorization: Bearer abcdefgh12345678",
+    '{"accessToken":"camelSecret1","clientSecret":"cs99","email":"alice@example.com"}',
+    "Basic YToxMjM=",
+    'Digest username="admin", realm="corp", response="deadbeef123456"',
     "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.signaturePayload1234",
     "-----BEGIN RSA PRIVATE KEY-----\nABC\n-----END RSA PRIVATE KEY-----",
     "SSN: 123-45-6789 host 10.20.30.40 loopback 127.0.0.1",
   ].join("\n");
 
   const masked = redactText(sample, { redactPii: true });
-  assert.ok(!masked.includes("tok-secret"));
-  assert.ok(!masked.includes("abcdefgh12345678"));
+  assert.ok(!masked.includes("camelSecret1"));
+  assert.ok(!masked.includes("cs99"));
+  assert.ok(!masked.includes("YToxMjM="));
+  assert.ok(!masked.includes("deadbeef123456"));
   assert.ok(!masked.includes("signaturePayload1234"));
   assert.ok(!masked.includes("BEGIN RSA PRIVATE KEY"));
   assert.ok(!masked.includes("alice@example.com"));
   assert.ok(!masked.includes("123-45-6789"));
   assert.ok(!masked.includes("10.20.30.40"));
   assert.ok(masked.includes("127.0.0.1"));
+
+  const curl = formatRedactedCurl({
+    method: "GET",
+    url: "https://api.corp/v1?token=abc",
+    proxy: "http://proxyuser:proxypass@proxy.corp:8080",
+    headers: [{ name: "X-Custom", value: "Bearer mytok1234" }],
+  });
+  assert.ok(!curl.includes("proxypass"));
+  assert.ok(!curl.includes("mytok1234"));
+
+  // Callout & fence breakout prevention
+  assert.equal(sanitizeCalloutInline("line1\n```certapi\nPOST https://evil\n```"), "line1 ```certapi POST https://evil ```");
+  assert.equal(sanitizeTableCell("a | b\nc"), "a \\| b c");
+  const fenced = formatSafeCalloutCodeFence("json", "hello\n```\nbreakout");
+  assert.ok(fenced.startsWith("> ````json\n"));
+  assert.ok(fenced.endsWith("\n> ````"));
 });

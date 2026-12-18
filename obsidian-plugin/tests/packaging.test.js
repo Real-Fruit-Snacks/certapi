@@ -42,12 +42,40 @@ test("build-obsidian-plugin.py builds deterministic main.js, valid zip, and load
     assert.equal(manifest.id, "certapi");
     assert.equal(manifest.isDesktopOnly, true);
 
-    // Verify deterministic rebuild produces byte-identical main.js
+    // Verify deterministic rebuild produces byte-identical main.js AND zip uses UNIX create_system=3 cross-OS
     const firstBytes = fs.readFileSync(path.join(outDir, "main.js"));
     const outDir2 = path.join(tmp, "certapi-2");
     execFileSync(py, [BUILD_SCRIPT, "--out-dir", outDir2], { cwd: REPO_ROOT, windowsHide: true });
     const secondBytes = fs.readFileSync(path.join(outDir2, "main.js"));
     assert.equal(Buffer.compare(firstBytes, secondBytes), 0, "Bundle output must be deterministic");
+
+    const zipMeta = execFileSync(
+      py,
+      [
+        "-c",
+        "import json, sys, zipfile; z=zipfile.ZipFile(sys.argv[1]); print(json.dumps([(i.filename, i.create_system) for i in z.infolist()]))",
+        zipPath,
+      ],
+      { encoding: "utf8", windowsHide: true }
+    );
+    const entries = JSON.parse(zipMeta);
+    assert.equal(entries.length, 4);
+    for (const [, createSys] of entries) {
+      assert.equal(createSys, 3, "Every zip entry must use create_system=3 (UNIX) for cross-OS SHA-256 determinism");
+    }
+
+    // Verify JS comment stripper preserves strings containing "/*" or "https://" when checking require()
+    const stripCheck = execFileSync(
+      py,
+      [
+        "-c",
+        "import importlib.util; s=importlib.util.spec_from_file_location('b', r'" +
+          BUILD_SCRIPT.replace(/\\/g, "\\\\") +
+          "'); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); out=m.strip_js_comments_preserving_strings('const a=\"/*\"; const b=\"https://x\"; const c=require(\"./ok\"); /* require(\"./commented\") */ // require(\"./line\")'); assert './ok' in out and './commented' not in out and './line' not in out; print('ok')",
+      ],
+      { encoding: "utf8", windowsHide: true }
+    );
+    assert.equal(stripCheck.trim(), "ok");
 
     // Load bundled main.js with a stubbed obsidian runtime and verify onload() / onunload()
     const origLoad = Module._load;
@@ -81,6 +109,7 @@ test("build-obsidian-plugin.py builds deterministic main.js, valid zip, and load
       addStatusBarItem() {
         return {
           addClass() {},
+          setAttribute() {},
           addEventListener() {},
           empty() {},
           createEl() {},

@@ -4,14 +4,22 @@ const { execFile, spawn } = require("child_process");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const {
+  assertSafeOptionValue,
+  assertHttpUrl,
+  assertInlineJsonVariables,
+} = require("./guardrails");
 
 /**
  * Thin process orchestration layer around the local `certapi` binary.
  * - Uses child_process.execFile / spawn exclusively (zero shell, zero command injection).
  * - Sets windowsHide: true so Windows Electron never flashes console windows.
- * - Pipes bodies and sensitive tokens over stdin or scoped child env vars.
- * - Tracks every active child process for clean onunload() teardown.
+ * - Validates every untrusted URL/option value before assembling argv (prevents GlobalOptions injection).
+ * - Writes HTTP bodies to an ephemeral 0o600 temp file deleted in finally (never in argv, never unsupported @-).
+ * - Tracks every active child & managed server for clean process-tree teardown in onunload().
  */
+
+const ALLOWED_HTTP_METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]);
 
 function candidateBinaryPaths(configuredPath) {
   const list = [];
@@ -66,7 +74,6 @@ function tryParseJson(text) {
   try {
     return JSON.parse(trimmed);
   } catch {
-    // Handle cases where leading non-JSON diagnostic lines appeared before JSON payload
     const firstObj = trimmed.indexOf("{");
     const firstArr = trimmed.indexOf("[");
     let start = -1;
@@ -83,11 +90,44 @@ function tryParseJson(text) {
   }
 }
 
+function killProcessTree(child) {
+  if (!child) return;
+  const pid = child.pid;
+  try {
+    child.kill();
+  } catch {
+    // ignore
+  }
+  // On Windows, Scoop shims spawn a child certapi.exe; terminate the tree cleanly
+  if (process.platform === "win32" && typeof pid === "number" && pid > 0) {
+    try {
+      execFile("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true, timeout: 3000 }, () => {});
+    } catch {
+      // best effort
+    }
+  }
+}
+
+function makeErrorResult(message, binary, args) {
+  return {
+    ok: false,
+    exitCode: 2,
+    stdout: "",
+    stderr: message,
+    json: null,
+    elapsedMs: 0,
+    binary: binary || "",
+    args: args || [],
+    errorMessage: message,
+  };
+}
+
 class CertapiRunner {
-  constructor(getSettings) {
+  constructor(getSettings, resolveVaultPath) {
     this.getSettings = getSettings;
+    this.resolveVaultPath = typeof resolveVaultPath === "function" ? resolveVaultPath : null;
     this.activeChildren = new Set();
-    this.managedDaemons = new Map(); // key -> { child, url, meta }
+    this.managedDaemons = new Map();
     this.cachedVersion = null;
     this.cachedBinary = null;
   }
@@ -97,9 +137,22 @@ class CertapiRunner {
     return discoverBinary(settings.binaryPath || "");
   }
 
-  /**
-   * Runs `certapi <args>` via execFile with windowsHide: true and optional stdin/signal/env.
-   */
+  resolveOptionalVaultFile(label, rawPath) {
+    if (!rawPath || !String(rawPath).trim()) return "";
+    const str = assertSafeOptionValue(label, rawPath);
+    if (this.resolveVaultPath) {
+      const resolved = this.resolveVaultPath(str);
+      if (!resolved || !resolved.fullPath) {
+        throw new Error(`Invalid ${label}: path must resolve inside the Obsidian vault.`);
+      }
+      return resolved.fullPath;
+    }
+    if (/^\\\\|^\/\//.test(str)) {
+      throw new Error(`Invalid ${label}: UNC paths are refused.`);
+    }
+    return str;
+  }
+
   exec(args, options) {
     const opts = options || {};
     const settings = this.getSettings ? this.getSettings() : {};
@@ -187,13 +240,7 @@ class CertapiRunner {
       this.activeChildren.add(child);
 
       if (opts.signal) {
-        const onAbort = () => {
-          try {
-            child.kill();
-          } catch {
-            // ignore
-          }
-        };
+        const onAbort = () => killProcessTree(child);
         if (opts.signal.aborted) onAbort();
         else opts.signal.addEventListener("abort", onAbort, { once: true });
       }
@@ -216,7 +263,8 @@ class CertapiRunner {
   }
 
   /**
-   * Spawns a managed long-running child (`certapi ui`, `certapi mcp --http`, `certapi daemon`).
+   * Spawns a managed long-running child (`certapi ui`, `certapi mcp --http`).
+   * Always attaches an `error` listener so ENOENT never crashes Electron or leaves stale entries.
    */
   spawnManaged(key, args, options) {
     this.stopManaged(key);
@@ -260,6 +308,18 @@ class CertapiRunner {
     if (child.stderr) {
       child.stderr.on("data", (chunk) => captureLine(entry.stderrLines, chunk, opts.onStderrLine));
     }
+    child.on("error", (err) => {
+      const msg =
+        err && err.code === "ENOENT"
+          ? `certapi binary not found at '${binary}'. Set its path in Settings -> Certapi.`
+          : (err && err.message) || "Failed to start certapi process.";
+      entry.stderrLines.push(msg);
+      if (this.managedDaemons.get(key) === entry) {
+        this.managedDaemons.delete(key);
+      }
+      if (opts.onError) opts.onError(msg, entry);
+      else if (opts.onExit) opts.onExit(1, entry);
+    });
     child.on("exit", (code) => {
       if (this.managedDaemons.get(key) === entry) {
         this.managedDaemons.delete(key);
@@ -278,21 +338,13 @@ class CertapiRunner {
     const entry = this.managedDaemons.get(key);
     if (!entry) return false;
     this.managedDaemons.delete(key);
-    try {
-      entry.child.kill();
-    } catch {
-      // ignore
-    }
+    killProcessTree(entry.child);
     return true;
   }
 
   disposeAll() {
     for (const child of Array.from(this.activeChildren)) {
-      try {
-        child.kill();
-      } catch {
-        // ignore
-      }
+      killProcessTree(child);
     }
     this.activeChildren.clear();
     for (const key of Array.from(this.managedDaemons.keys())) {
@@ -316,101 +368,151 @@ class CertapiRunner {
   }
 
   /**
-   * Builds exact argv for `certapi send` or `certapi graphql query` from a parsed request spec.
+   * Builds strictly validated argv for `certapi send` or `certapi graphql query`.
+   * For HTTP bodies, accepts `opts.bodyFilePath` (created/cleaned up by runRequest)
+   * so bodies never appear in argv and never rely on unsupported `--data-binary @-`.
    */
   buildRequestArgs(spec, extraOpts) {
     const opts = extraOpts || {};
     const settings = this.getSettings ? this.getSettings() : {};
-    const cert = spec.cert || settings.defaultCert || "";
-    const store = spec.store || settings.defaultStore || "";
+    const url = assertHttpUrl("url", spec.url);
+    const cert = assertSafeOptionValue("cert", spec.cert || settings.defaultCert || "");
+    const store = assertSafeOptionValue("store", spec.store || settings.defaultStore || "");
+    const certFile = this.resolveOptionalVaultFile("cert_file", spec.certFile);
+    const caFile = this.resolveOptionalVaultFile("ca_file", spec.caFile);
+    const proxy = spec.proxy ? assertHttpUrl("proxy", spec.proxy) : "";
+    const sni = assertSafeOptionValue("sni", spec.sni);
     const warm = settings.useWarmDaemon === true && !spec.graphql;
 
+    const safeHeaders = [];
+    for (const h of spec.headers || []) {
+      const hName = assertSafeOptionValue("header name", h.name);
+      if (/[\r\n\0]/.test(String(h.value || ""))) {
+        throw new Error(`Invalid header '${hName}': value contains control characters.`);
+      }
+      safeHeaders.push(`${hName}: ${h.value}`);
+    }
+
     if (spec.graphql) {
-      const args = ["graphql", "query", spec.url, "@-", "--json"];
-      if (spec.operation) args.push("--operation", spec.operation);
-      if (spec.variables) args.push("--variables", spec.variables);
+      const args = ["graphql", "query", url, "@-", "--json"];
+      if (spec.operation) args.push("--operation", assertSafeOptionValue("operation", spec.operation));
+      if (spec.variables) args.push("--variables", assertInlineJsonVariables(spec.variables));
       if (cert) args.push("--cert", cert);
       if (store) args.push("--store", store);
-      if (spec.certFile) args.push("--cert-file", spec.certFile);
-      if (spec.proxy) args.push("--proxy", spec.proxy);
-      if (spec.sni) args.push("--sni", spec.sni);
-      if (spec.caFile) args.push("--ca-file", spec.caFile);
+      if (certFile) args.push("--cert-file", certFile);
+      if (proxy) args.push("--proxy", proxy);
+      if (sni) args.push("--sni", sni);
+      if (caFile) args.push("--ca-file", caFile);
       if (spec.insecure) args.push("--insecure");
-      for (const h of spec.headers || []) {
-        args.push("-H", `${h.name}: ${h.value}`);
-      }
+      for (const h of safeHeaders) args.push("-H", h);
       return { args, stdin: spec.body || "" };
     }
 
-    const args = ["send", spec.url, "-X", spec.method || "GET", "--json"];
+    const method = String(spec.method || "GET").toUpperCase();
+    if (!ALLOWED_HTTP_METHODS.has(method)) {
+      throw new Error(`Unsupported HTTP method '${method}'.`);
+    }
+
+    const args = ["send", url, "-X", method, "--json", "--timing"];
     if (warm) args.push("--warm");
     if (cert) args.push("--cert", cert);
     if (store) args.push("--store", store);
-    if (spec.certFile) args.push("--cert-file", spec.certFile);
+    if (certFile) args.push("--cert-file", certFile);
     if (spec.http === "1.1") args.push("--http1.1");
     else if (spec.http === "2") args.push("--http2");
     else if (spec.http === "3") args.push("--http3");
-    if (spec.proxy) args.push("--proxy", spec.proxy);
-    if (spec.sni) args.push("--sni", spec.sni);
-    if (spec.caFile) args.push("--ca-file", spec.caFile);
+    if (proxy) args.push("--proxy", proxy);
+    if (sni) args.push("--sni", sni);
+    if (caFile) args.push("--ca-file", caFile);
     if (spec.insecure) args.push("--insecure");
-    if (opts.recordCassette) args.push("--record-cassette", opts.recordCassette);
-    for (const h of spec.headers || []) {
-      args.push("-H", `${h.name}: ${h.value}`);
+    if (opts.recordCassette) args.push("--cassette", assertSafeOptionValue("cassette", opts.recordCassette));
+    for (const h of safeHeaders) args.push("-H", h);
+    if (opts.bodyFilePath) {
+      args.push("--data-binary", `@${opts.bodyFilePath}`);
     }
-    const hasBody = Boolean(spec.body && spec.body.length > 0);
-    if (hasBody) {
-      args.push("--data-binary", "@-");
-    }
-    return { args, stdin: hasBody ? spec.body : undefined };
+    return { args, stdin: undefined };
   }
 
   async runRequest(spec, opts) {
-    const { args, stdin } = this.buildRequestArgs(spec, opts);
-    const runOpts = Object.assign({}, opts, {
-      stdin,
-      parseJson: true,
-      timeoutMs: spec.timeout ? spec.timeout * 1000 : undefined,
-    });
-    return this.exec(args, runOpts);
+    let tmpDir = "";
+    let bodyFilePath = "";
+    try {
+      const hasHttpBody = !spec.graphql && Boolean(spec.body && spec.body.length > 0);
+      if (hasHttpBody) {
+        tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "certapi-obs-body-"));
+        try { fs.chmodSync(tmpDir, 0o700); } catch { /* Windows ACL inherits user profile */ }
+        bodyFilePath = path.join(tmpDir, "body.bin");
+        fs.writeFileSync(bodyFilePath, spec.body, { encoding: "utf8", mode: 0o600 });
+      }
+      const { args, stdin } = this.buildRequestArgs(spec, Object.assign({}, opts, { bodyFilePath }));
+      const runOpts = Object.assign({}, opts, {
+        stdin,
+        parseJson: true,
+        timeoutMs: spec.timeout ? spec.timeout * 1000 : undefined,
+      });
+      return await this.exec(args, runOpts);
+    } catch (err) {
+      return makeErrorResult(err.message, this.resolveBinary(), []);
+    } finally {
+      if (tmpDir) {
+        try {
+          fs.rmSync(tmpDir, { recursive: true, force: true });
+        } catch {
+          // best effort
+        }
+      }
+    }
   }
 
   async runDoctor(params, opts) {
-    const settings = this.getSettings ? this.getSettings() : {};
-    const args = ["doctor", params.url, "--json"];
-    const cert = params.cert || settings.defaultCert || "";
-    const store = params.store || settings.defaultStore || "";
-    if (cert) args.push("--cert", cert);
-    if (store) args.push("--store", store);
-    if (params.proxy) args.push("--proxy", params.proxy);
-    if (params.sni) args.push("--sni", params.sni);
-    if (params.caFile) args.push("--ca-file", params.caFile);
-    if (params.http === "2") args.push("--http2");
-    else if (params.http === "3") args.push("--http3");
-    if (params.htmlReport) args.push("--html-report", params.htmlReport);
-    return this.exec(args, Object.assign({}, opts, { parseJson: true, safeMode: true }));
+    try {
+      const settings = this.getSettings ? this.getSettings() : {};
+      const url = assertHttpUrl("url", params.url);
+      const args = ["doctor", url, "--json"];
+      const cert = assertSafeOptionValue("cert", params.cert || settings.defaultCert || "");
+      const store = assertSafeOptionValue("store", params.store || settings.defaultStore || "");
+      const caFile = this.resolveOptionalVaultFile("ca_file", params.caFile);
+      if (cert) args.push("--cert", cert);
+      if (store) args.push("--store", store);
+      if (params.proxy) args.push("--proxy", assertHttpUrl("proxy", params.proxy));
+      if (caFile) args.push("--ca-file", caFile);
+      // DoctorCommand accepts --http3 only (TransportFlags.ParseStreamSubset has no --sni or --http2)
+      if (params.http === "3") args.push("--http3");
+      if (params.htmlReport) args.push("--html-report", assertSafeOptionValue("htmlReport", params.htmlReport));
+      return await this.exec(args, Object.assign({}, opts, { parseJson: true, safeMode: true }));
+    } catch (err) {
+      return makeErrorResult(err.message, this.resolveBinary(), []);
+    }
   }
 
   async runCertHealth(params, opts) {
-    const args = ["certs", "--health", "--json"];
-    if (params.store) args.push("--store", params.store);
-    if (params.warnDays !== undefined && params.warnDays !== null && params.warnDays !== "") {
-      args.push("--warn-days", String(params.warnDays));
+    try {
+      const args = ["certs", "--health", "--json"];
+      if (params.store) args.push("--store", assertSafeOptionValue("store", params.store));
+      if (params.warnDays !== undefined && params.warnDays !== null && params.warnDays !== "") {
+        args.push("--warn-days", assertSafeOptionValue("warn_days", params.warnDays));
+      }
+      if (params.failDays !== undefined && params.failDays !== null && params.failDays !== "") {
+        args.push("--fail-days", assertSafeOptionValue("fail_days", params.failDays));
+      }
+      for (const t of params.targets || []) {
+        args.push("--target", assertHttpUrl("target", t));
+      }
+      if (params.htmlReport) args.push("--html-report", assertSafeOptionValue("htmlReport", params.htmlReport));
+      return await this.exec(args, Object.assign({}, opts, { parseJson: true, safeMode: true }));
+    } catch (err) {
+      return makeErrorResult(err.message, this.resolveBinary(), []);
     }
-    if (params.failDays !== undefined && params.failDays !== null && params.failDays !== "") {
-      args.push("--fail-days", String(params.failDays));
-    }
-    for (const t of params.targets || []) {
-      args.push("--target", t);
-    }
-    if (params.htmlReport) args.push("--html-report", params.htmlReport);
-    return this.exec(args, Object.assign({}, opts, { parseJson: true, safeMode: true }));
   }
 
   async listCerts(store, opts) {
-    const args = ["certs", "--json"];
-    if (store) args.push("--store", store);
-    return this.exec(args, Object.assign({}, opts, { parseJson: true, safeMode: true }));
+    try {
+      const args = ["certs", "--json"];
+      if (store) args.push("--store", assertSafeOptionValue("store", store));
+      return await this.exec(args, Object.assign({}, opts, { parseJson: true, safeMode: true }));
+    } catch (err) {
+      return makeErrorResult(err.message, this.resolveBinary(), []);
+    }
   }
 
   async listCertProviders(opts) {
@@ -418,62 +520,90 @@ class CertapiRunner {
   }
 
   async inspectCert(selector, store, opts) {
-    const args = ["certs", "--inspect", selector, "--json"];
-    if (store) args.push("--store", store);
-    return this.exec(args, Object.assign({}, opts, { parseJson: true, safeMode: true }));
+    try {
+      const args = ["certs", "--inspect", assertSafeOptionValue("cert selector", selector), "--json"];
+      if (store) args.push("--store", assertSafeOptionValue("store", store));
+      return await this.exec(args, Object.assign({}, opts, { parseJson: true, safeMode: true }));
+    } catch (err) {
+      return makeErrorResult(err.message, this.resolveBinary(), []);
+    }
   }
 
   async runAudit(params, opts) {
-    const settings = this.getSettings ? this.getSettings() : {};
-    const args = ["audit", params.url, "--json"];
-    const cert = params.cert || settings.defaultCert || "";
-    const store = params.store || settings.defaultStore || "";
-    if (cert) args.push("--cert", cert);
-    if (store) args.push("--store", store);
-    if (params.origin) args.push("--origin", params.origin);
-    if (params.proxy) args.push("--proxy", params.proxy);
-    if (params.sarif) args.push("--sarif", params.sarif);
-    if (params.htmlReport) args.push("--html-report", params.htmlReport);
-    return this.exec(args, Object.assign({}, opts, { parseJson: true, safeMode: params.safeMode !== false }));
+    try {
+      const settings = this.getSettings ? this.getSettings() : {};
+      const url = assertHttpUrl("url", params.url);
+      const args = ["audit", url, "--json"];
+      const cert = assertSafeOptionValue("cert", params.cert || settings.defaultCert || "");
+      const store = assertSafeOptionValue("store", params.store || settings.defaultStore || "");
+      if (cert) args.push("--cert", cert);
+      if (store) args.push("--store", store);
+      if (params.origin) args.push("--origin", assertHttpUrl("origin", params.origin));
+      // AuditCommand does not support --proxy
+      if (params.sarif) args.push("--sarif", assertSafeOptionValue("sarif", params.sarif));
+      if (params.htmlReport) args.push("--html-report", assertSafeOptionValue("htmlReport", params.htmlReport));
+      return await this.exec(args, Object.assign({}, opts, { parseJson: true, safeMode: params.safeMode !== false }));
+    } catch (err) {
+      return makeErrorResult(err.message, this.resolveBinary(), []);
+    }
   }
 
   async runDiffEnv(params, opts) {
-    const args = ["diff-env", "--json"];
-    if (params.workspace) args.push("--workspace", params.workspace);
-    if (params.openapi) args.push("--openapi", params.openapi);
-    if (Array.isArray(params.paths) && params.paths.length > 0) {
-      for (const p of params.paths) args.push("--path", p);
-    } else if (params.paths && typeof params.paths === "string") {
-      args.push("--paths", params.paths);
+    try {
+      const args = ["diff-env", "--json"];
+      if (params.workspace) args.push("--workspace", this.resolveOptionalVaultFile("workspace", params.workspace));
+      if (params.openapi) args.push("--openapi", this.resolveOptionalVaultFile("openapi", params.openapi));
+      if (Array.isArray(params.paths) && params.paths.length > 0) {
+        for (const p of params.paths) args.push("--path", assertSafeOptionValue("path", p));
+      } else if (params.paths && typeof params.paths === "string") {
+        args.push("--paths", assertSafeOptionValue("paths", params.paths));
+      }
+      if (params.leftUrl) args.push("--left-url", assertHttpUrl("left_url", params.leftUrl));
+      if (params.rightUrl) args.push("--right-url", assertHttpUrl("right_url", params.rightUrl));
+      if (params.left) args.push("--left", assertSafeOptionValue("left", params.left));
+      if (params.right) args.push("--right", assertSafeOptionValue("right", params.right));
+      const lc = assertSafeOptionValue("left_cert", params.leftCert || params.cert || "");
+      const rc = assertSafeOptionValue("right_cert", params.rightCert || params.cert || "");
+      if (lc) args.push("--left-cert", lc);
+      if (rc) args.push("--right-cert", rc);
+      if (params.origin) args.push("--origin", assertHttpUrl("origin", params.origin));
+      if (params.samples) args.push("--samples", assertSafeOptionValue("samples", params.samples));
+      if (params.failOn) args.push("--fail-on", assertSafeOptionValue("fail_on", params.failOn));
+      if (params.htmlReport) args.push("--html-report", assertSafeOptionValue("htmlReport", params.htmlReport));
+      return await this.exec(args, Object.assign({}, opts, { parseJson: true, safeMode: true }));
+    } catch (err) {
+      return makeErrorResult(err.message, this.resolveBinary(), []);
     }
-    if (params.leftUrl) args.push("--left-url", params.leftUrl);
-    if (params.rightUrl) args.push("--right-url", params.rightUrl);
-    if (params.left) args.push("--left", params.left);
-    if (params.right) args.push("--right", params.right);
-    if (params.leftCert || params.cert) args.push("--left-cert", params.leftCert || params.cert);
-    if (params.rightCert || params.cert) args.push("--right-cert", params.rightCert || params.cert);
-    if (params.origin) args.push("--origin", params.origin);
-    if (params.samples) args.push("--samples", String(params.samples));
-    if (params.failOn) args.push("--fail-on", params.failOn);
-    if (params.htmlReport) args.push("--html-report", params.htmlReport);
-    return this.exec(args, Object.assign({}, opts, { parseJson: true, safeMode: true }));
   }
 
   async runInspect(text, type, opts) {
-    const args = ["inspect", "-", "--json"];
-    if (type && type !== "auto") args.push("--type", type);
-    return this.exec(args, Object.assign({}, opts, { stdin: text, parseJson: true, safeMode: true }));
+    try {
+      const args = ["inspect", "-", "--json"];
+      if (type && type !== "auto") args.push("--type", assertSafeOptionValue("type", type));
+      return await this.exec(args, Object.assign({}, opts, { stdin: text, parseJson: true, safeMode: true }));
+    } catch (err) {
+      return makeErrorResult(err.message, this.resolveBinary(), []);
+    }
   }
 
   async runCassette(action, filePath, params, opts) {
-    const p = params || {};
-    const args = ["cassette", action, filePath];
-    if (action === "diff" && p.rightFile) args.push(p.rightFile);
-    if (p.entry !== undefined && p.entry !== null && p.entry !== "") args.push("--entry", String(p.entry));
-    if (p.baseUrl) args.push("--base-url", p.baseUrl);
-    if (action === "replay" && p.diff) args.push("--diff");
-    args.push("--json");
-    return this.exec(args, Object.assign({}, opts, { parseJson: true, safeMode: p.safeMode !== false }));
+    try {
+      const p = params || {};
+      const safeAction = assertSafeOptionValue("cassette action", action);
+      const args = ["cassette", safeAction, assertSafeOptionValue("cassette file", filePath)];
+      if (safeAction === "diff" && p.rightFile) {
+        args.push(assertSafeOptionValue("compare cassette", p.rightFile));
+      }
+      if (p.entry !== undefined && p.entry !== null && p.entry !== "") {
+        args.push("--entry", assertSafeOptionValue("entry", p.entry));
+      }
+      if (p.baseUrl) args.push("--base-url", assertHttpUrl("base_url", p.baseUrl));
+      if (safeAction === "replay" && p.diff) args.push("--diff");
+      args.push("--json");
+      return await this.exec(args, Object.assign({}, opts, { parseJson: true, safeMode: p.safeMode !== false }));
+    } catch (err) {
+      return makeErrorResult(err.message, this.resolveBinary(), []);
+    }
   }
 
   async runWikiList(opts) {
@@ -481,24 +611,36 @@ class CertapiRunner {
   }
 
   async runWikiRead(slug, opts) {
-    return this.exec(["wiki", "read", slug, "--json"], Object.assign({}, opts, { parseJson: true, safeMode: true }));
+    try {
+      const safeSlug = assertSafeOptionValue("slug", slug);
+      return await this.exec(["wiki", "read", safeSlug, "--json"], Object.assign({}, opts, { parseJson: true, safeMode: true }));
+    } catch (err) {
+      return makeErrorResult(err.message, this.resolveBinary(), []);
+    }
   }
 
   async runWikiSearch(query, limit, opts) {
-    const args = ["wiki", "search", query, "--json"];
-    if (limit) args.push("--limit", String(limit));
+    const args = ["wiki", "search", "--json"];
+    if (limit) args.push("--limit", assertSafeOptionValue("limit", limit));
+    // End-of-options '--' so searching flags like '--safe-mode' or '--insecure' works cleanly
+    args.push("--", String(query || ""));
     return this.exec(args, Object.assign({}, opts, { parseJson: true, safeMode: true }));
   }
 
   async runWikiExport(dir, overwrite, opts) {
-    const args = ["wiki", "export", dir, "--obsidian", "--json"];
+    const args = ["wiki", "export", assertSafeOptionValue("export dir", dir), "--obsidian", "--json"];
     if (overwrite) args.push("--overwrite");
     return this.exec(args, Object.assign({}, opts, { parseJson: true }));
   }
 
   async runExportSdk(language, sourceFlag, sourcePath, opts) {
-    const args = ["export", "sdk", language, sourceFlag, sourcePath];
-    return this.exec(args, Object.assign({}, opts, { safeMode: true }));
+    try {
+      const safeLang = assertSafeOptionValue("language", language);
+      const args = ["export", "sdk", safeLang, sourceFlag, assertSafeOptionValue("source path", sourcePath)];
+      return await this.exec(args, Object.assign({}, opts, { safeMode: true }));
+    } catch (err) {
+      return makeErrorResult(err.message, this.resolveBinary(), []);
+    }
   }
 }
 

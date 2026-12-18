@@ -7,7 +7,10 @@
 .theme-dark .certapi-explorer,
 .theme-dark .certapi-modal,
 .theme-dark .certapi-triage,
-.certapi-root {
+.certapi-root,
+.certapi-explorer,
+.certapi-modal,
+.certapi-triage {
   --certapi-bg: #050507;
   --certapi-surface: #0b0e13;
   --certapi-surface-alt: #11161f;
@@ -68,7 +71,7 @@ body.certapi-blend-theme .certapi-triage {
   --certapi-muted: var(--text-muted, #93a2b5);
 }
 
-/* Base instrument card */
+/* Base instrument card (container-type enables pane-width responsive layouts inside split views) */
 .certapi-root {
   background: var(--certapi-surface);
   color: var(--certapi-ink);
@@ -79,6 +82,7 @@ body.certapi-blend-theme .certapi-triage {
   font-size: 13px;
   line-height: 1.45;
   position: relative;
+  container-type: inline-size;
 }
 
 .certapi-root::before {
@@ -198,7 +202,7 @@ body.certapi-blend-theme .certapi-triage {
 }
 
 .certapi-btn-primary:hover:not(:disabled) {
-  background: var(--certapi-orange);
+  background: #ad3d0a;
   border-color: var(--certapi-orange-ink);
   color: #ffffff;
 }
@@ -241,8 +245,20 @@ body.certapi-blend-theme .certapi-triage {
   display: block;
 }
 
+.certapi-progress:indeterminate {
+  background-image: linear-gradient(90deg in oklab, transparent 0%, #1f547a 35%, #f06e2b 65%, transparent 100%);
+  background-size: 45% 100%;
+  background-repeat: no-repeat;
+  animation: certapi-indeterminate 1.15s linear infinite;
+}
+
+@keyframes certapi-indeterminate {
+  from { background-position: -45% 0; }
+  to { background-position: 145% 0; }
+}
+
 .certapi-progress::-webkit-progress-bar {
-  background: var(--certapi-code-bg);
+  background: transparent;
 }
 
 .certapi-progress::-webkit-progress-value {
@@ -340,6 +356,12 @@ body.certapi-blend-theme .certapi-triage {
   }
 }
 
+@container (max-width: 580px) {
+  .certapi-doctor-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 .certapi-seal-wrap {
   display: flex;
   flex-direction: column;
@@ -358,10 +380,15 @@ body.certapi-blend-theme .certapi-triage {
   transition: opacity 120ms var(--certapi-ease-detent);
 }
 
-.certapi-seal-ring:hover,
-.certapi-seal-ring:focus {
-  opacity: 0.82;
-  outline: none;
+.certapi-seal-ring:hover {
+  opacity: 0.84;
+}
+
+.certapi-seal-ring:focus-visible,
+.certapi-stage-row:focus-visible,
+.certapi-status-bar:focus-visible {
+  outline: 2px solid var(--certapi-orange-ink, #ad3d0a);
+  outline-offset: 2px;
 }
 
 .certapi-stage-list {
@@ -381,7 +408,7 @@ body.certapi-blend-theme .certapi-triage {
 }
 
 .certapi-stage-row.is-selected {
-  border-color: var(--certapi-orange);
+  border-color: var(--certapi-orange-ink);
 }
 
 .certapi-stage-row-head {
@@ -561,7 +588,13 @@ body.certapi-blend-theme .certapi-triage {
   padding: 0 6px;
 }
 
+.theme-dark .certapi-status-bar .k,
 .certapi-status-bar .k {
-  color: var(--certapi-orange-ink, #ff9254);
+  color: #ff9254;
+  font-weight: 700;
+}
+
+.theme-light .certapi-status-bar .k {
+  color: #ad3d0a;
   font-weight: 700;
 }

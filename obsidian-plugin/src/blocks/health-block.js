@@ -1,6 +1,7 @@
 "use strict";
 
 const { parseKeyValueBlock, parseBool } = require("../parser");
+const { sanitizeTableCell } = require("../redact");
 const {
   createToken,
   createBanner,
@@ -93,10 +94,13 @@ function renderHealthBlock(plugin, source, el, ctx) {
       return da - db;
     });
 
+    const failCount = Number(report.failCount || 0);
+    const warnCount = Number(report.warnCount || 0);
+
     const summaryBar = slot.createDiv({ cls: "certapi-meta-strip" });
     createToken(summaryBar, "[ok]", `${report.okCount ?? 0} ok`, "is-ok");
-    createToken(summaryBar, "[!]", `${report.warnCount ?? 0} warn`, (report.warnCount || 0) > 0 ? "is-warn" : "");
-    createToken(summaryBar, "[x]", `${report.failCount ?? 0} fail`, (report.failCount || 0) > 0 ? "is-fail" : "");
+    createToken(summaryBar, warnCount > 0 ? "[!]" : "[i]", `${warnCount} warn`, warnCount > 0 ? "is-warn" : "");
+    createToken(summaryBar, failCount > 0 ? "[x]" : "[ok]", `${failCount} fail`, failCount > 0 ? "is-fail" : "is-ok");
 
     const stampBtn = summaryBar.createEl("button", {
       cls: "certapi-btn certapi-btn-sm",
@@ -105,13 +109,13 @@ function renderHealthBlock(plugin, source, el, ctx) {
     });
     stampBtn.addEventListener("click", async () => {
       const lines = [
-        `> [!${(report.failCount || 0) > 0 ? "failure" : (report.warnCount || 0) > 0 ? "warning" : "success"}] Certificate Health Radar (${new Date().toISOString()})`,
-        `> Summary: \`[ok] ${report.okCount ?? 0}\` · \`[!] ${report.warnCount ?? 0}\` · \`[x] ${report.failCount ?? 0}\``,
+        `> [!${failCount > 0 ? "failure" : warnCount > 0 ? "warning" : "success"}] Certificate Health Radar (${new Date().toISOString()})`,
+        `> Summary: \`[ok] ${report.okCount ?? 0}\` · \`[!] ${warnCount}\` · \`[${failCount > 0 ? "x" : "ok"}] ${failCount}\``,
         "> | Status | Source | Subject / Target | Days Left |",
         "> | :--- | :--- | :--- | ---: |",
         ...items.slice(0, 30).map((it) => {
           const days = typeof it.daysRemaining === "number" ? `${Math.floor(it.daysRemaining)}d` : "n/a";
-          return `> | ${it.status} | ${it.source} | ${it.name || it.subject || ""} | ${days} |`;
+          return `> | ${sanitizeTableCell(it.status)} | ${sanitizeTableCell(it.source)} | ${sanitizeTableCell(it.name || it.subject || "")} | ${days} |`;
         }),
       ];
       await insertTextAfterBlock(plugin, ctx, el, lines.join("\n"));

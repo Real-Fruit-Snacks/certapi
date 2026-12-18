@@ -1,7 +1,7 @@
 "use strict";
 
 const { parseKeyValueBlock } = require("../parser");
-const { redactUrl } = require("../redact");
+const { redactUrl, sanitizeCalloutInline } = require("../redact");
 const {
   createToken,
   createBanner,
@@ -26,6 +26,11 @@ function renderDiffBlock(plugin, source, el, ctx) {
   const rightUrl = cfg.right_url || (cfg.right && /^https?:\/\//i.test(cfg.right) ? cfg.right : "");
   const leftEnv = cfg.left && !/^https?:\/\//i.test(cfg.left) ? cfg.left : "";
   const rightEnv = cfg.right && !/^https?:\/\//i.test(cfg.right) ? cfg.right : "";
+  const workspaceRel =
+    cfg.workspace ||
+    (parsed.frontmatter && parsed.frontmatter.workspace) ||
+    plugin.settings.workspaceFolder ||
+    "";
   const pathsList =
     parsed.lists.paths ||
     parsed.lists.path ||
@@ -56,9 +61,13 @@ function renderDiffBlock(plugin, source, el, ctx) {
   const slot = root.createDiv();
 
   async function execute(saveHtml) {
-    if (!leftUrl && !leftEnv) {
+    if ((!leftUrl && !leftEnv) || (!rightUrl && !rightEnv)) {
       slot.empty();
-      createBanner(slot, "is-fail", "[x] Specify left_url:/right_url: (or left:/right: workspace environments) in certapi-diff.");
+      createBanner(
+        slot,
+        "is-fail",
+        "[x] Specify both left_url:/right_url: (or both left:/right: workspace environments) in certapi-diff."
+      );
       return;
     }
 
@@ -77,7 +86,21 @@ function renderDiffBlock(plugin, source, el, ctx) {
     if (cfg.openapi) {
       try {
         const r = resolveInsideVault(plugin.app, cfg.openapi);
-        openapiFull = r ? r.fullPath : cfg.openapi;
+        if (!r) throw new Error("Unable to resolve OpenAPI path inside vault.");
+        openapiFull = r.fullPath;
+      } catch (err) {
+        slot.empty();
+        createBanner(slot, "is-fail", `[x] ${err.message}`);
+        return;
+      }
+    }
+
+    let workspaceFull;
+    if (workspaceRel && (leftEnv || rightEnv || cfg.workspace)) {
+      try {
+        const wr = resolveInsideVault(plugin.app, workspaceRel);
+        if (!wr) throw new Error("Unable to resolve workspace path inside vault.");
+        workspaceFull = wr.fullPath;
       } catch (err) {
         slot.empty();
         createBanner(slot, "is-fail", `[x] ${err.message}`);
@@ -92,12 +115,17 @@ function renderDiffBlock(plugin, source, el, ctx) {
     createBanner(slot, "", "[i] Comparing environments for schema, header, TLS, and latency drift...");
 
     const res = await plugin.runner.runDiffEnv({
+      workspace: workspaceFull,
       leftUrl,
       rightUrl,
       left: leftEnv,
       right: rightEnv,
       openapi: openapiFull,
-      paths: openapiFull ? [] : pathsList.length > 0 ? pathsList : ["/"],
+      paths: openapiFull || (leftEnv && rightEnv && workspaceFull && pathsList.length === 0)
+        ? []
+        : pathsList.length > 0
+        ? pathsList
+        : ["/"],
       cert: cfg.cert,
       leftCert: cfg.left_cert,
       rightCert: cfg.right_cert,
@@ -138,11 +166,11 @@ function renderDiffBlock(plugin, source, el, ctx) {
     });
     stampBtn.addEventListener("click", async () => {
       const lines = [
-        `> [!${breaking > 0 ? "failure" : warnings > 0 ? "warning" : "success"}] Environment Drift — ${report.leftName || "left"} vs ${report.rightName || "right"}`,
+        `> [!${breaking > 0 ? "failure" : warnings > 0 ? "warning" : "success"}] Environment Drift — ${sanitizeCalloutInline(report.leftName || "left")} vs ${sanitizeCalloutInline(report.rightName || "right")}`,
         `> Breaking: \`${breaking}\` · Warning: \`${warnings}\` · Operations: \`${ops.length}\``,
         ...ops.map(
           (o) =>
-            `> - \`${o.highestSeverity || "none"}\` **${o.method} ${o.name}**: ${o.leftStatus ?? "-"} -> ${o.rightStatus ?? "-"} (p50 ${Math.round(o.leftP50Ms || 0)} ms -> ${Math.round(o.rightP50Ms || 0)} ms)`
+            `> - \`${sanitizeCalloutInline(o.highestSeverity || "none")}\` **${sanitizeCalloutInline(o.method)} ${sanitizeCalloutInline(o.name)}**: ${o.leftStatus ?? "-"} -> ${o.rightStatus ?? "-"} (p50 ${Math.round(o.leftP50Ms || 0)} ms -> ${Math.round(o.rightP50Ms || 0)} ms)`
         ),
       ];
       await insertTextAfterBlock(plugin, ctx, el, lines.join("\n"));

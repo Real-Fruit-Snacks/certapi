@@ -5,7 +5,7 @@
  * assertion evaluator, cURL-to-certapi converter, and whole-note block scanner.
  */
 
-const { isSecretHeaderName } = require("./redact");
+const { isSecretHeaderName, redactUrl, redactText } = require("./redact");
 
 const RAW_HTTP_LINE_RE =
   /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(\S+)(?:\s+HTTP\/(\d(?:\.\d)?))?\s*$/i;
@@ -652,7 +652,7 @@ function tokenizeShellArgs(input) {
   for (let i = 0; i < normalized.length; i++) {
     const ch = normalized[i];
     if (quote) {
-      if (ch === "\\" && quote === '"' && i + 1 < normalized.length) {
+      if (ch === "\\" && quote === '"' && i + 1 < normalized.length && /["\\`$]/.test(normalized[i + 1])) {
         cur += normalized[++i];
       } else if (ch === quote) {
         quote = null;
@@ -666,7 +666,7 @@ function tokenizeShellArgs(input) {
         tokens.push(cur);
         cur = "";
       }
-    } else if (ch === "\\" && i + 1 < normalized.length) {
+    } else if (ch === "\\" && i + 1 < normalized.length && /[\s"'\\]/.test(normalized[i + 1])) {
       cur += normalized[++i];
     } else {
       cur += ch;
@@ -676,9 +676,20 @@ function tokenizeShellArgs(input) {
   return tokens;
 }
 
+function stripCertPasswordPreservingDrive(rawCert) {
+  const s = String(rawCert || "").trim();
+  // On Windows, preserve drive letter prefix like C:\certs\client.pfx:password
+  const lastColon = s.lastIndexOf(":");
+  if (lastColon > 1 && !s.slice(lastColon + 1).includes("\\") && !s.slice(lastColon + 1).includes("/")) {
+    return { path: s.slice(0, lastColon), hadPassword: true };
+  }
+  return { path: s, hadPassword: false };
+}
+
 /**
  * Converts a pasted `curl ...` command into an executable ```certapi``` Markdown block,
- * automatically scrubbing inline secret headers/credentials into {{placeholder}} tokens.
+ * automatically scrubbing inline secret headers, URL/proxy credentials, cookies, bearer
+ * tokens, and JSON body secrets so synced vaults never store raw credentials.
  */
 function convertCurlToCertapiBlock(curlText) {
   const tokens = tokenizeShellArgs(curlText);
@@ -689,6 +700,7 @@ function convertCurlToCertapiBlock(curlText) {
   let method = "";
   let url = "";
   let cert = "";
+  let certIsFile = false;
   let proxy = "";
   let http = "";
   let insecure = false;
@@ -709,9 +721,21 @@ function convertCurlToCertapiBlock(curlText) {
           const varName = hdr.name.toLowerCase().replace(/[^a-z0-9]+/g, "_");
           const prefixMatch = hdr.value.match(/^(Bearer|Basic|ApiKey)\s+/i);
           hdr.value = prefixMatch ? `${prefixMatch[1]} {{${varName}}}` : `{{${varName}}}`;
+        } else {
+          const masked = redactText(hdr.value, { redactPii: false });
+          if (masked !== hdr.value) scrubbedSecrets++;
+          hdr.value = masked;
         }
         headers.push(hdr);
       }
+    } else if (t === "-b" || t === "--cookie") {
+      next();
+      scrubbedSecrets++;
+      headers.push({ name: "Cookie", value: "{{cookie}}" });
+    } else if (t === "--oauth2-bearer") {
+      next();
+      scrubbedSecrets++;
+      headers.push({ name: "Authorization", value: "Bearer {{bearer_token}}" });
     } else if (t === "-d" || t === "--data" || t === "--data-raw" || t === "--data-binary" || t === "--data-ascii") {
       dataParts.push(next());
       if (!method) method = "POST";
@@ -725,9 +749,15 @@ function convertCurlToCertapiBlock(curlText) {
         headers.push({ name: "Accept", value: "application/json" });
       }
     } else if (t === "-E" || t === "--cert") {
-      cert = next().split(":")[0];
+      const parsedCert = stripCertPasswordPreservingDrive(next());
+      cert = parsedCert.path;
+      if (parsedCert.hadPassword) scrubbedSecrets++;
+      certIsFile = /[\\/.]/.test(cert);
     } else if (t === "-x" || t === "--proxy") {
-      proxy = next();
+      const rawProxy = next();
+      const safeProxy = redactUrl(rawProxy);
+      if (safeProxy !== rawProxy) scrubbedSecrets++;
+      proxy = safeProxy;
     } else if (t === "--http2") {
       http = "2";
     } else if (t === "--http3") {
@@ -746,12 +776,16 @@ function convertCurlToCertapiBlock(curlText) {
   }
 
   if (!url) return null;
+  const safeUrl = redactUrl(url);
+  if (safeUrl !== url) scrubbedSecrets++;
+  url = safeUrl;
+
   if (!method) method = "GET";
 
   const out = ["```certapi"];
   out.push(`method: ${method}`);
   out.push(`url: ${url}`);
-  if (cert) out.push(`cert: ${cert}`);
+  if (cert) out.push(`${certIsFile ? "cert_file" : "cert"}: ${cert}`);
   if (http) out.push(`http: ${http}`);
   if (proxy) out.push(`proxy: ${proxy}`);
   if (insecure) out.push("insecure: true");
@@ -763,11 +797,13 @@ function convertCurlToCertapiBlock(curlText) {
   }
   if (dataParts.length > 0) {
     out.push("");
-    const joined = dataParts.join("&");
+    const rawBody = dataParts.join("&");
+    const safeBody = redactText(rawBody, { redactPii: false });
+    if (safeBody !== rawBody) scrubbedSecrets++;
     try {
-      out.push(JSON.stringify(JSON.parse(joined), null, 2));
+      out.push(JSON.stringify(JSON.parse(safeBody), null, 2));
     } catch {
-      out.push(joined);
+      out.push(safeBody);
     }
   }
   out.push("```");

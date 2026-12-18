@@ -242,6 +242,11 @@ public static partial class WikiCommand
             ? targetDir
             : targetDir + Path.DirectorySeparatorChar;
 
+        if (Directory.Exists(targetDir) && IsReparsePoint(targetDir))
+        {
+            throw new CliDataException($"Refusing to export into symlink or junction directory '{targetDir}'.");
+        }
+
         var existing = new List<string>();
         foreach (var (fileName, _) in planned)
         {
@@ -249,7 +254,11 @@ public static partial class WikiCommand
             if (!fullPath.StartsWith(dirPrefix, StringComparison.OrdinalIgnoreCase))
                 throw new CliDataException($"Refusing to write outside export directory: '{fileName}'.");
             if (File.Exists(fullPath))
+            {
+                if (IsReparsePoint(fullPath))
+                    throw new CliDataException($"Refusing to overwrite symlink or reparse point '{fileName}'.");
                 existing.Add(fileName);
+            }
         }
 
         if (existing.Count > 0 && !overwrite)
@@ -369,6 +378,7 @@ public static partial class WikiCommand
     private static string RewriteLineLinks(string line, IReadOnlyDictionary<string, string> knownSlugs)
     {
         if (!line.Contains(".md", StringComparison.OrdinalIgnoreCase)) return line;
+        bool inTableRow = line.TrimStart().StartsWith('|');
 
         // Preserve inline code spans (`...`) verbatim while rewriting links outside them.
         var sb = new StringBuilder(line.Length);
@@ -397,14 +407,15 @@ public static partial class WikiCommand
 
             int nextTick = line.IndexOf('`', i);
             string segment = nextTick >= 0 ? line[i..nextTick] : line[i..];
-            sb.Append(RewriteMarkdownLinks(segment, knownSlugs));
+            sb.Append(RewriteMarkdownLinks(segment, knownSlugs, inTableRow));
             if (nextTick < 0) break;
             i = nextTick;
         }
         return sb.ToString();
     }
 
-    private static string RewriteMarkdownLinks(string segment, IReadOnlyDictionary<string, string> knownSlugs)
+    private static string RewriteMarkdownLinks(
+        string segment, IReadOnlyDictionary<string, string> knownSlugs, bool inTableRow)
     {
         return MarkdownChapterLinkRegex().Replace(segment, match =>
         {
@@ -416,8 +427,22 @@ public static partial class WikiCommand
 
             string target = string.IsNullOrEmpty(anchor) ? slug : slug + anchor;
             string escapedLabel = label.Replace("|", "\\|", StringComparison.Ordinal);
-            return $"[[{target}|{escapedLabel}]]";
+            string sep = inTableRow ? "\\|" : "|";
+            return $"[[{target}{sep}{escapedLabel}]]";
         });
+    }
+
+    private static bool IsReparsePoint(string path)
+    {
+        try
+        {
+            var attrs = File.GetAttributes(path);
+            return (attrs & FileAttributes.ReparsePoint) != 0;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static bool TryParseFenceStart(string trimmed, out char fenceChar, out int fenceLen)

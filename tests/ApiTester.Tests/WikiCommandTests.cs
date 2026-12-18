@@ -84,7 +84,7 @@ public class WikiCommandTests
             Assert.True(File.Exists(tocPath));
             string toc = File.ReadAllText(tocPath);
             Assert.Contains("tags:\n  - certapi\n  - handbook\n", toc);
-            Assert.Contains("[[01-Introduction|", toc);
+            Assert.Contains("[[01-Introduction\\|Introduction]]", toc);
             Assert.DoesNotContain("\r\n", toc);
 
             // Second export without --overwrite must refuse to clobber existing files
@@ -114,6 +114,8 @@ public class WikiCommandTests
         string md = string.Join('\n', [
             "# Test",
             "See [mTLS guide](06-Certificates-and-mTLS.md#store) and [MCP](20-MCP-Server.md) and `[keep](20-MCP-Server.md)` and [ext](https://example.com/a.md).",
+            "| # | Page |",
+            "| 1 | [MCP Table](20-MCP-Server.md) |",
             "```markdown",
             "Do not rewrite [inside fence](20-MCP-Server.md)",
             "```",
@@ -124,10 +126,21 @@ public class WikiCommandTests
         Assert.Contains("title: \"Test \\\"Quoted\\\"\"", formatted);
         Assert.Contains("[[06-Certificates-and-mTLS#store|mTLS guide]]", formatted);
         Assert.Contains("[[20-MCP-Server|MCP]]", formatted);
+        Assert.Contains("| 1 | [[20-MCP-Server\\|MCP Table]] |", formatted);
         Assert.Contains("`[keep](20-MCP-Server.md)`", formatted);
         Assert.Contains("[ext](https://example.com/a.md)", formatted);
         Assert.Contains("Do not rewrite [inside fence](20-MCP-Server.md)", formatted);
         Assert.Contains("After fence [[20-MCP-Server|MCP again]].", formatted);
+    }
+
+    [Fact]
+    public void Wiki_search_supports_flag_shaped_query_after_double_dash()
+    {
+        var (code, output, err) = Run("--no-config", "wiki", "search", "--json", "--", "--safe-mode");
+        Assert.Equal(ExitCodes.Ok, code);
+        Assert.Empty(err);
+        using var doc = JsonDocument.Parse(output);
+        Assert.True(doc.RootElement.GetProperty("count").GetInt32() > 0);
     }
 
     [Fact]

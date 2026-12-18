@@ -1,5 +1,6 @@
 "use strict";
 
+const fs = require("fs");
 const { Notice } = require("obsidian");
 const {
   parseRequestBlock,
@@ -7,7 +8,13 @@ const {
   extractCaptures,
 } = require("../parser");
 const { evaluateRequestPolicy } = require("../guardrails");
-const { redactUrl, redactHeaders, redactText } = require("../redact");
+const {
+  redactUrl,
+  redactHeaders,
+  redactText,
+  sanitizeCalloutInline,
+  formatSafeCalloutCodeFence,
+} = require("../redact");
 const {
   createToken,
   createCodeCard,
@@ -68,19 +75,31 @@ function renderRequestBlock(plugin, source, el, ctx) {
     text: "Copy cURL",
     attr: { type: "button" },
   });
-  const recordBtn = actions.createEl("button", {
-    cls: "certapi-btn certapi-btn-sm",
-    text: "Record .certsnap",
-    attr: { type: "button" },
-  });
+  let recordBtn = null;
+  if (!spec.graphql) {
+    recordBtn = actions.createEl("button", {
+      cls: "certapi-btn certapi-btn-sm",
+      text: "Record .certsnap",
+      attr: { type: "button" },
+    });
+  }
 
-  // Config & safety meta strip
+  // Config & safety meta strip (always surfaces hidden proxy / insecure TLS flags!)
   const meta = root.createDiv({ cls: "certapi-meta-strip" });
   if (spec.cert || plugin.settings.defaultCert) {
     createToken(meta, "[cert]", spec.cert || plugin.settings.defaultCert);
   }
+  if (spec.certFile) {
+    createToken(meta, "[cert-file]", spec.certFile);
+  }
   if (spec.http) {
     createToken(meta, "[http]", spec.http);
+  }
+  if (spec.proxy) {
+    createToken(meta, "[!]", `proxy: ${redactUrl(spec.proxy)}`, "is-warn");
+  }
+  if (spec.insecure) {
+    createToken(meta, "[!]", "insecure TLS", "is-fail");
   }
   if (policy.isMutating && !policy.allowed) {
     createToken(meta, "[!]", "safe-mode locked", "is-warn");
@@ -97,7 +116,6 @@ function renderRequestBlock(plugin, source, el, ctx) {
   progress.hidden = true;
 
   const outputSlot = root.createDiv({ cls: "certapi-output-slot" });
-  let lastResult = null;
   let lastCassettePath = "";
   let activeController = null;
 
@@ -132,17 +150,21 @@ function renderRequestBlock(plugin, source, el, ctx) {
       return;
     }
 
-    if (freshPolicy.requiresConfirmation) {
+    if (freshPolicy.requiresConfirmation || freshSpec.insecure) {
+      const details = [];
+      if (freshPolicy.isMutating) details.push("This request may modify remote server state.");
+      if (freshSpec.insecure) details.push("TLS server certificate verification is DISABLED (insecure: true).");
+      if (freshSpec.proxy) details.push(`Traffic will route through proxy: ${redactUrl(freshSpec.proxy)}`);
       const confirmed = await ConfirmMutationModal.ask(
         plugin.app,
-        `${freshSpec.graphql ? "GraphQL Mutation" : freshSpec.method} ${redactUrl(freshSpec.url)}`,
-        "This request may modify remote server state. Confirm execution?"
+        `${freshSpec.graphql ? "GraphQL" : freshSpec.method} ${redactUrl(freshSpec.url)}`,
+        details.join(" ") + " Confirm execution?"
       );
       if (!confirmed) return;
     }
 
     let cassetteTarget = null;
-    if (recordCassette) {
+    if (recordCassette && !freshSpec.graphql) {
       try {
         const host = new URL(freshSpec.url).hostname;
         cassetteTarget = allocateVaultReportPath(plugin, "session", host, "certsnap");
@@ -155,7 +177,7 @@ function renderRequestBlock(plugin, source, el, ctx) {
 
     activeController = new AbortController();
     runBtn.disabled = true;
-    recordBtn.disabled = true;
+    if (recordBtn) recordBtn.disabled = true;
     cancelBtn.hidden = false;
     progress.hidden = false;
     outputSlot.empty();
@@ -163,42 +185,40 @@ function renderRequestBlock(plugin, source, el, ctx) {
 
     const res = await plugin.runner.runRequest(freshSpec, {
       signal: activeController.signal,
-      safeMode: !freshPolicy.isMutating && plugin.settings.safeMode !== false,
+      safeMode: freshPolicy.enforceCliSafeMode,
       recordCassette: cassetteTarget ? cassetteTarget.fullPath : undefined,
     });
 
     activeController = null;
     runBtn.disabled = false;
-    recordBtn.disabled = false;
+    if (recordBtn) recordBtn.disabled = false;
     cancelBtn.hidden = true;
     progress.hidden = true;
 
-    lastResult = res;
-    if (cassetteTarget && res.ok) {
+    const cassetteWritten = Boolean(cassetteTarget && res.ok && fs.existsSync(cassetteTarget.fullPath));
+    if (cassetteWritten) {
       lastCassettePath = cassetteTarget.vaultPath;
     }
 
-    // Record ephemeral history entry
     const envelope = res.json || {};
     plugin.recordHistory({
       kind: freshSpec.graphql ? "graphql" : "request",
       method: freshSpec.method,
       url: redactUrl(freshSpec.url),
-      status: envelope.status ?? (res.ok ? 200 : null),
+      status: freshSpec.graphql ? (res.json ? 200 : null) : (envelope.status ?? null),
       elapsedMs: envelope.elapsedMs ?? res.elapsedMs,
-      ok: res.ok && !envelope.error,
+      ok: res.ok && !envelope.error && !(freshSpec.graphql && Array.isArray(envelope.errors) && envelope.errors.length > 0),
       sourceBlock: source,
       timestamp: new Date().toISOString(),
     });
 
-    // Extract in-memory session captures (never persisted to disk)
     const captured = extractCaptures(freshSpec, freshSpec.graphql ? { parsedJson: envelope } : envelope);
     const capturedKeys = Object.keys(captured);
     if (capturedKeys.length > 0) {
       Object.assign(plugin.sessionCaptures, captured);
     }
 
-    renderOutput(freshSpec, res, capturedKeys, cassetteTarget);
+    renderOutput(freshSpec, res, capturedKeys, cassetteWritten ? cassetteTarget : null);
   }
 
   function renderOutput(activeSpec, res, capturedKeys, cassetteTarget) {
@@ -210,17 +230,21 @@ function renderRequestBlock(plugin, source, el, ctx) {
 
     const env = res.json || {};
     const isGql = activeSpec.graphql;
-    const status = isGql ? (res.ok ? 200 : res.exitCode) : env.status;
+    const gqlErrors = isGql && Array.isArray(env.errors) ? env.errors : [];
+    const status = isGql ? (res.json ? 200 : res.exitCode) : env.status;
     const elapsedMs = env.elapsedMs ?? res.elapsedMs;
-    const hasErr = Boolean(env.error) || (isGql && Array.isArray(env.errors) && env.errors.length > 0);
+    const hasErr = Boolean(env.error) || gqlErrors.length > 0 || (!isGql && !res.ok && status === undefined);
     const statusOk = !hasErr && status >= 200 && status < 400;
 
     // Telemetry strip
     const bar = outputSlot.createDiv({ cls: "certapi-meta-strip" });
+    const statusLabel = isGql && gqlErrors.length > 0
+      ? `200 · ${gqlErrors.length} GraphQL error(s)`
+      : `${status ?? "ERR"} ${env.reasonPhrase || ""}`.trim();
     createToken(
       bar,
       statusOk ? "[ok]" : "[x]",
-      `${status ?? "ERR"} ${env.reasonPhrase || ""}`.trim(),
+      statusLabel,
       statusOk ? "is-ok" : "is-fail"
     );
     createToken(bar, "[time]", `${elapsedMs} ms`);
@@ -239,21 +263,28 @@ function renderRequestBlock(plugin, source, el, ctx) {
       attr: { type: "button" },
     });
     snapBtn.addEventListener("click", async () => {
-      const bodyPreview = isGql
+      const rawBody = isGql
         ? JSON.stringify(env, null, 2)
         : env.body !== undefined
         ? env.body
         : env.bodyBase64
         ? `[binary ${formatBytes(env.sizeBytes)}]`
         : res.stdout;
-      const clipped = String(bodyPreview || "").slice(0, 4000);
+      // Redact BEFORE truncating so split PEM keys or JSON secrets across byte 4000 are never leaked!
+      const redactedBody = redactText(String(rawBody || ""), { redactPii: plugin.settings.redactPii === true });
+      const clipped = redactedBody.length > 4000 ? redactedBody.slice(0, 4000) + "\n... [truncated]" : redactedBody;
+      const bodyLang =
+        isGql ||
+        String(env.contentType || "").toLowerCase().includes("json") ||
+        clipped.trim().startsWith("{") ||
+        clipped.trim().startsWith("[")
+          ? "json"
+          : "text";
       const callout = [
-        `> [!info] Certapi Snapshot — ${activeSpec.method} ${redactUrl(activeSpec.url)} (${new Date().toISOString()})`,
-        `> Status: \`${status ?? "ERR"}\` · Elapsed: \`${elapsedMs} ms\` · TLS: \`${env.tlsProtocol || "n/a"}\` · mTLS: \`${env.clientCertPresented ? "yes" : "no"}\``,
-        ...(lastCassettePath ? [`> Cassette: [[${lastCassettePath}]]`] : []),
-        `> \`\`\`json`,
-        ...clipped.split("\n").map((line) => `> ${line}`),
-        `> \`\`\``,
+        `> [!info] Certapi Snapshot — ${sanitizeCalloutInline(activeSpec.method)} ${sanitizeCalloutInline(redactUrl(activeSpec.url))} (${new Date().toISOString()})`,
+        `> Status: \`${sanitizeCalloutInline(statusLabel)}\` · Elapsed: \`${elapsedMs} ms\` · TLS: \`${sanitizeCalloutInline(env.tlsProtocol || "n/a")}\` · mTLS: \`${env.clientCertPresented ? "yes" : "no"}\``,
+        ...(lastCassettePath ? [`> Cassette: [[${sanitizeCalloutInline(lastCassettePath)}]]`] : []),
+        formatSafeCalloutCodeFence(bodyLang, clipped),
       ].join("\n");
       await insertTextAfterBlock(plugin, ctx, el, callout);
     });
@@ -269,12 +300,16 @@ function renderRequestBlock(plugin, source, el, ctx) {
       });
     }
 
-    if (cassetteTarget && res.ok) {
+    if (cassetteTarget) {
       createBanner(outputSlot, "is-ok", `[ok] Recorded redacted cassette to [[${cassetteTarget.vaultPath}]]`);
     }
 
     if (env.error) {
       createBanner(outputSlot, "is-fail", `[x] ${env.error.kind || "Error"}: ${env.error.message || ""}`);
+    }
+    if (gqlErrors.length > 0) {
+      const summary = gqlErrors.map((e) => e.message || JSON.stringify(e)).join("; ");
+      createBanner(outputSlot, "is-fail", `[x] GraphQL error: ${summary}`);
     }
 
     const assertions = evaluateAssertions(
@@ -282,9 +317,9 @@ function renderRequestBlock(plugin, source, el, ctx) {
       isGql ? { status, elapsedMs, parsedJson: env } : env
     );
 
-    // Tabbed result viewer
-    const tabsBar = outputSlot.createDiv({ cls: "certapi-tabs" });
-    const panel = outputSlot.createDiv({ cls: "certapi-panel" });
+    // Tabbed result viewer with ARIA tablist roles
+    const tabsBar = outputSlot.createDiv({ cls: "certapi-tabs", attr: { role: "tablist" } });
+    const panel = outputSlot.createDiv({ cls: "certapi-panel", attr: { role: "tabpanel" } });
     const tabDefs = [
       { id: "body", label: "Body" },
       { id: "headers", label: `Headers (${Object.keys(env.headers || {}).length})` },
@@ -298,7 +333,9 @@ function renderRequestBlock(plugin, source, el, ctx) {
     const buttons = new Map();
     function selectTab(id) {
       for (const [tid, b] of buttons.entries()) {
-        b.classList.toggle("is-active", tid === id);
+        const active = tid === id;
+        b.classList.toggle("is-active", active);
+        b.setAttribute("aria-selected", active ? "true" : "false");
       }
       panel.empty();
 
@@ -338,14 +375,22 @@ function renderRequestBlock(plugin, source, el, ctx) {
           }
         }
       } else if (id === "tls") {
+        const t = env.timing;
         const rows = [
           ["TLS Protocol", env.tlsProtocol || "n/a"],
           ["Client Cert Presented", env.clientCertPresented ? "yes" : "no"],
           ["Revocation Mode", env.revocationMode || "n/a"],
           ["Revocation Status", env.revocationStatus || "n/a"],
           ["Elapsed", `${elapsedMs} ms`],
-          ["Connection Reused", env.timing && env.timing.reused ? "yes" : "no"],
+          ["Connection Reused", t && typeof t.reused === "boolean" ? (t.reused ? "yes" : "no") : "n/a"],
         ];
+        if (t && typeof t === "object") {
+          if (t.dnsMs != null) rows.push(["DNS", `${t.dnsMs} ms`]);
+          if (t.connectMs != null) rows.push(["TCP Connect", `${t.connectMs} ms`]);
+          if (t.tlsMs != null) rows.push(["TLS Handshake", `${t.tlsMs} ms`]);
+          if (t.firstByteMs != null) rows.push(["First Byte", `${t.firstByteMs} ms`]);
+          if (t.downloadMs != null) rows.push(["Download", `${t.downloadMs} ms`]);
+        }
         const wrap = panel.createDiv({ cls: "certapi-table-wrap" });
         const tbl = wrap.createEl("table", { cls: "certapi-table" });
         for (const [k, v] of rows) {
@@ -374,7 +419,7 @@ function renderRequestBlock(plugin, source, el, ctx) {
       const btn = tabsBar.createEl("button", {
         cls: "certapi-tab",
         text: def.label,
-        attr: { type: "button" },
+        attr: { type: "button", role: "tab", "aria-selected": "false" },
       });
       btn.addEventListener("click", () => selectTab(def.id));
       buttons.set(def.id, btn);
@@ -383,7 +428,7 @@ function renderRequestBlock(plugin, source, el, ctx) {
   }
 
   runBtn.addEventListener("click", () => execute(false));
-  recordBtn.addEventListener("click", () => execute(true));
+  if (recordBtn) recordBtn.addEventListener("click", () => execute(true));
   cancelBtn.addEventListener("click", () => {
     if (activeController) activeController.abort();
   });

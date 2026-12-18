@@ -1,7 +1,7 @@
 "use strict";
 
 const { Modal, Notice } = require("obsidian");
-const { redactUrl, redactText } = require("../redact");
+const { redactUrl, redactText, sanitizeCalloutInline } = require("../redact");
 const { buildDoctorSealSvg } = require("../seal-svg");
 const { MCP_HOSTS } = require("../mcp-controller");
 const {
@@ -221,9 +221,9 @@ class OfflineInspectorModal extends Modal {
         insertBtn.addEventListener("click", () => {
           const fields = Array.isArray(data.fields) ? data.fields : [];
           const md = [
-            `> [!info] Offline Inspection — ${data.kind || "artifact"}`,
-            ...(data.summary ? [`> ${data.summary}`] : []),
-            ...fields.map((f) => `> - **${f.name}**: \`${f.value}\``),
+            `> [!info] Offline Inspection — ${sanitizeCalloutInline(data.kind || "artifact")}`,
+            ...(data.summary ? [`> ${sanitizeCalloutInline(data.summary)}`] : []),
+            ...fields.map((f) => `> - **${sanitizeCalloutInline(f.name)}**: \`${sanitizeCalloutInline(f.value)}\``),
           ].join("\n");
           this.onInsert(redactText(md, { redactPii: this.plugin.settings.redactPii === true }));
           this.close();
@@ -522,6 +522,8 @@ class McpControlModal extends Modal {
   constructor(app, plugin) {
     super(app);
     this.plugin = plugin;
+    this.allowAnyChecked = false;
+    this.configTransport = "http";
   }
 
   onOpen() {
@@ -542,24 +544,75 @@ class McpControlModal extends Modal {
     createToken(bar, "[preset]", this.plugin.settings.mcpDefaultPreset || "safe");
     if (status.running) createToken(bar, "[url]", status.url);
 
+    if (status.lastError) {
+      createBanner(contentEl, "is-fail", `[x] ${status.lastError}`);
+    }
+
+    // Inline allowlist input + explicit opt-in for --allow-any
+    const hostInput = contentEl.createEl("input", {
+      cls: "certapi-input",
+      attr: { type: "text", placeholder: "Pinned allowed hosts (comma-separated, e.g. api.internal.corp)" },
+    });
+    hostInput.value = this.plugin.settings.mcpAllowedHosts || "";
+    hostInput.addEventListener("change", async () => {
+      this.plugin.settings.mcpAllowedHosts = hostInput.value.trim();
+      await this.plugin.saveSettings();
+    });
+
+    const allowAnyWrap = contentEl.createDiv({ cls: "certapi-actions" });
+    const allowAnyLabel = allowAnyWrap.createEl("label", { cls: "certapi-muted" });
+    const allowAnyBox = allowAnyLabel.createEl("input", { attr: { type: "checkbox" } });
+    allowAnyBox.checked = this.allowAnyChecked;
+    allowAnyBox.addEventListener("change", () => {
+      this.allowAnyChecked = allowAnyBox.checked;
+    });
+    allowAnyLabel.appendText(" Allow any upstream host (--allow-any; only when allowlist is empty)");
+
+    const currentOpts = () => ({
+      allowedHosts: hostInput.value.trim(),
+      allowAny: this.allowAnyChecked,
+    });
+
     const actions = contentEl.createDiv({ cls: "certapi-actions" });
     const toggleBtn = actions.createEl("button", {
       cls: status.running ? "certapi-btn certapi-btn-fault" : "certapi-btn certapi-btn-primary",
       text: status.running ? "Stop MCP Server" : "Start Safe Loopback MCP",
       attr: { type: "button" },
     });
+    const outEl = contentEl.createDiv({ cls: "certapi-panel" });
+
     toggleBtn.addEventListener("click", () => {
       if (mcp.isRunning()) {
         mcp.stop();
         new Notice("[ok] Stopped certapi MCP server");
+        this.render();
       } else {
-        mcp.start({});
-        new Notice(`[ok] Started safe loopback MCP on ${mcp.url}`);
+        try {
+          mcp.start(currentOpts());
+          new Notice(`[ok] Started safe loopback MCP on ${mcp.url}`);
+          this.render();
+        } catch (err) {
+          outEl.empty();
+          createBanner(outEl, "is-warn", `[!] ${err.message}`);
+        }
       }
-      this.render();
     });
 
-    const outEl = contentEl.createDiv({ cls: "certapi-panel" });
+    if (status.running && status.hasToken) {
+      const copyTokBtn = actions.createEl("button", {
+        cls: "certapi-btn",
+        text: "Copy Ephemeral Token",
+        attr: { type: "button" },
+      });
+      copyTokBtn.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(mcp.token);
+          new Notice("[ok] Copied ephemeral CERTAPI_MCP_TOKEN (never written to vault)");
+        } catch {
+          new Notice("[!] Clipboard unavailable");
+        }
+      });
+    }
 
     const selfCheckBtn = actions.createEl("button", {
       cls: "certapi-btn",
@@ -568,9 +621,9 @@ class McpControlModal extends Modal {
     });
     selfCheckBtn.addEventListener("click", async () => {
       outEl.empty();
-      const res = await mcp.runSelfCheck({});
+      const res = await mcp.runSelfCheck(currentOpts());
       createBanner(outEl, res.ok ? "is-ok" : "is-fail", res.ok ? "[ok] MCP self-check passed" : "[x] MCP self-check failed");
-      createCodeCard(outEl, "text", (res.stdout || res.stderr || "").trim());
+      createCodeCard(outEl, "text", (res.stdout || res.stderr || res.errorMessage || "").trim());
     });
 
     const verifyAuditBtn = actions.createEl("button", {
@@ -589,7 +642,20 @@ class McpControlModal extends Modal {
       if (res.stdout) createCodeCard(outEl, "text", res.stdout.trim());
     });
 
-    contentEl.createEl("h4", { text: "Copy Secret-Safe Host Config (--print-config)" });
+    const cfgHead = contentEl.createDiv({ cls: "certapi-actions" });
+    cfgHead.createEl("h4", { text: "Copy Secret-Safe Host Config (--print-config)" });
+    for (const mode of ["http", "stdio"]) {
+      const mBtn = cfgHead.createEl("button", {
+        cls: `certapi-btn certapi-btn-sm${this.configTransport === mode ? " certapi-btn-primary" : ""}`,
+        text: mode === "http" ? "Loopback HTTP" : "Stdio",
+        attr: { type: "button" },
+      });
+      mBtn.addEventListener("click", () => {
+        this.configTransport = mode;
+        this.render();
+      });
+    }
+
     const hostRow = contentEl.createDiv({ cls: "certapi-actions" });
     for (const host of MCP_HOSTS) {
       const btn = hostRow.createEl("button", {
@@ -599,12 +665,15 @@ class McpControlModal extends Modal {
       });
       btn.addEventListener("click", async () => {
         outEl.empty();
-        const res = await mcp.printHostConfig(host.id);
+        const res = await mcp.printHostConfig(
+          host.id,
+          Object.assign({}, currentOpts(), { transport: this.configTransport })
+        );
         if (!res.ok) {
           createBanner(outEl, "is-fail", `[x] ${res.errorMessage || res.stderr}`);
           return;
         }
-        createCodeCard(outEl, "json", res.stdout);
+        createCodeCard(outEl, host.id === "codex" ? "toml" : "json", res.stdout);
       });
     }
 
@@ -620,6 +689,7 @@ class McpControlModal extends Modal {
 
 /**
  * Structured Windows Store Certificate Details Modal (`certapi certs --inspect <thumb> --json`).
+ * Matches ApiTester.Core.CertificateDetails exact PascalCase schema.
  */
 class CertDetailsModal extends Modal {
   constructor(app, details) {
@@ -634,22 +704,28 @@ class CertDetailsModal extends Modal {
     contentEl.createEl("h3", { text: "Certificate Details" });
 
     const d = this.details;
+    const keyBits = d.KeySizeBits ?? d.keySizeBits;
+    const daysLeft = d.DaysRemaining ?? d.daysRemaining;
     const rows = [
       ["Subject", d.Subject || d.subject || ""],
       ["Issuer", d.Issuer || d.issuer || ""],
-      ["Thumbprint", d.Thumbprint || d.thumbprint || ""],
+      ["SHA-1 Thumbprint", d.ThumbprintSha1 || d.thumbprintSha1 || ""],
+      ["SHA-256 Thumbprint", d.ThumbprintSha256 || d.thumbprintSha256 || ""],
       ["Serial Number", d.SerialNumber || d.serialNumber || ""],
-      ["Not Before", d.NotBefore || d.notBefore || ""],
-      ["Not After", d.NotAfter || d.notAfter || ""],
-      ["Signature Algorithm", d.SignatureAlgorithm || d.signatureAlgorithm || ""],
-      ["Key Algorithm", d.PublicKeyAlgorithm || d.publicKeyAlgorithm || ""],
-      ["Key Size", d.KeySize !== undefined ? `${d.KeySize} bits` : d.keySize !== undefined ? `${d.keySize} bits` : ""],
-      ["Has Private Key", String(d.HasPrivateKey ?? d.hasPrivateKey ?? "")],
+      ["Not Before (UTC)", d.NotBeforeUtc || d.notBeforeUtc || ""],
+      ["Not After (UTC)", d.NotAfterUtc || d.notAfterUtc || ""],
+      ["Days Remaining", daysLeft !== undefined ? `${daysLeft} d` : ""],
+      ["Key Algorithm", d.KeyAlgorithm || d.keyAlgorithm || ""],
+      ["Key Size", keyBits !== undefined ? `${keyBits} bits` : ""],
+      ["Key Provider", d.KeyProvider || d.keyProvider || ""],
+      ["Hardware Backed", d.IsHardwareBacked !== undefined ? String(d.IsHardwareBacked) : ""],
+      ["Has Private Key", d.HasPrivateKey !== undefined ? String(d.HasPrivateKey) : ""],
+      ["Chain Valid", d.ChainValid !== undefined ? String(d.ChainValid) : ""],
     ];
 
     const tbl = contentEl.createDiv({ cls: "certapi-table-wrap" }).createEl("table", { cls: "certapi-table" });
     for (const [k, v] of rows) {
-      if (!v) continue;
+      if (v === "" || v === undefined || v === null) continue;
       const tr = tbl.createEl("tr");
       tr.createEl("th", { text: k });
       tr.createEl("td", { text: String(v) });

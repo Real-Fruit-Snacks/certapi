@@ -1,7 +1,8 @@
 "use strict";
 
 const { ItemView, Notice } = require("obsidian");
-const { redactUrl, redactText } = require("../redact");
+const { redactUrl, redactText, sanitizeCalloutInline } = require("../redact");
+const { assertHttpUrl } = require("../guardrails");
 const { buildDoctorSealSvg } = require("../seal-svg");
 const { isLightTheme, createToken, createCodeCard, createBanner } = require("../ui-helpers");
 
@@ -139,23 +140,24 @@ class CertapiTriageView extends ItemView {
       return;
     }
     let res;
-    if (cmd === "proxy") {
-      res = await this.plugin.runner.exec(["proxy", rawUrl], { safeMode: true });
-    } else if (cmd === "tls") {
-      let host = rawUrl;
-      try {
-        const u = new URL(rawUrl);
-        host = u.port ? `${u.hostname}:${u.port}` : u.hostname;
-      } catch {
-        // use as-is
+    try {
+      if (cmd === "proxy") {
+        res = await this.plugin.runner.exec(["proxy", assertHttpUrl("url", rawUrl)], { safeMode: true });
+      } else if (cmd === "tls") {
+        const u = new URL(assertHttpUrl("url", rawUrl));
+        const host = u.port ? `${u.hostname}:${u.port}` : u.hostname;
+        res = await this.plugin.runner.exec(["tls", host], { safeMode: true });
+      } else if (cmd === "cors") {
+        res = await this.plugin.runner.exec(["cors", assertHttpUrl("url", rawUrl), "--origin", "https://localhost"], { safeMode: true });
+      } else if (cmd === "certs") {
+        res = await this.plugin.runner.exec(["certs"], { safeMode: true });
+      } else if (cmd === "audit") {
+        res = await this.plugin.runner.exec(["audit", assertHttpUrl("url", rawUrl)], { safeMode: true });
       }
-      res = await this.plugin.runner.exec(["tls", host], { safeMode: true });
-    } else if (cmd === "cors") {
-      res = await this.plugin.runner.exec(["cors", rawUrl, "--origin", "https://localhost"], { safeMode: true });
-    } else if (cmd === "certs") {
-      res = await this.plugin.runner.exec(["certs"], { safeMode: true });
-    } else if (cmd === "audit") {
-      res = await this.plugin.runner.exec(["audit", rawUrl], { safeMode: true });
+    } catch (err) {
+      this.probeOutputs.unshift({ label: `certapi ${cmd}`, text: `[x] ${err.message}` });
+      this.render();
+      return;
     }
     if (res) {
       this.probeOutputs.unshift({
@@ -175,11 +177,14 @@ class CertapiTriageView extends ItemView {
     const node = TRIAGE_NODES[this.currentNodeId] || TRIAGE_NODES.start;
     const stages = (this.lastReport && this.lastReport.stages) || [];
     const lines = [
-      `> [!${this.currentNodeId === "healthy" ? "success" : "failure"}] Certapi Live Triage — ${node.title}`,
-      `> Target: \`${redactUrl(this.targetUrl)}\` · Timestamp: \`${new Date().toISOString()}\``,
-      `> Diagnosis: ${node.summary}`,
-      `> Next step: ${node.remediation}`,
-      ...stages.map((s) => `> - \`${s.ok ? "[ok]" : "[x]"}\` **${s.name}** (${s.elapsedMs ?? 0} ms): ${s.summary || ""}`),
+      `> [!${this.currentNodeId === "healthy" ? "success" : "failure"}] Certapi Live Triage — ${sanitizeCalloutInline(node.title)}`,
+      `> Target: \`${sanitizeCalloutInline(redactUrl(this.targetUrl))}\` · Timestamp: \`${new Date().toISOString()}\``,
+      `> Diagnosis: ${sanitizeCalloutInline(node.summary)}`,
+      `> Next step: ${sanitizeCalloutInline(node.remediation)}`,
+      ...stages.map(
+        (s) =>
+          `> - \`${s.ok ? "[ok]" : "[x]"}\` **${sanitizeCalloutInline(s.name)}** (${s.elapsedMs ?? 0} ms): ${sanitizeCalloutInline(s.summary || "")}`
+      ),
     ];
     const redacted = redactText(lines.join("\n"), { redactPii: this.plugin.settings.redactPii === true });
     const existing = await this.plugin.app.vault.read(file);

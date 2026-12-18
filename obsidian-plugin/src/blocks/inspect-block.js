@@ -1,6 +1,7 @@
 "use strict";
 
 const { parseBool } = require("../parser");
+const { sanitizeCalloutInline } = require("../redact");
 const {
   createToken,
   createCodeCard,
@@ -102,10 +103,10 @@ function renderInspectBlock(plugin, source, el, ctx) {
       const fields = Array.isArray(data.fields) ? data.fields : [];
       const warnings = Array.isArray(data.warnings) ? data.warnings : [];
       const lines = [
-        `> [!info] Offline Auth / PKI Inspection — ${data.kind || "artifact"}`,
-        ...(data.summary ? [`> ${data.summary}`] : []),
-        ...fields.map((f) => `> - **${f.name}**: \`${f.value}\``),
-        ...warnings.map((w) => `> - \`[!]\` ${w}`),
+        `> [!info] Offline Auth / PKI Inspection — ${sanitizeCalloutInline(data.kind || "artifact")}`,
+        ...(data.summary ? [`> ${sanitizeCalloutInline(data.summary)}`] : []),
+        ...fields.map((f) => `> - **${sanitizeCalloutInline(f.name)}**: \`${sanitizeCalloutInline(f.value)}\``),
+        ...warnings.map((w) => `> - \`[!]\` ${sanitizeCalloutInline(w)}`),
       ];
       await insertTextAfterBlock(plugin, ctx, el, lines.join("\n"));
     });

@@ -1,7 +1,7 @@
 "use strict";
 
 const { parseKeyValueBlock } = require("../parser");
-const { redactUrl } = require("../redact");
+const { redactUrl, sanitizeCalloutInline } = require("../redact");
 const {
   createToken,
   createBanner,
@@ -20,6 +20,7 @@ function renderAuditBlock(plugin, source, el, ctx) {
   const envVars = loadWorkspaceEnvVars(plugin, frontmatter);
   const parsed = parseKeyValueBlock(source, { frontmatter, envVars });
   const cfg = parsed.values;
+  const fmSafeMode = parsed.frontmatter && parsed.frontmatter.safeMode === true;
 
   const head = root.createDiv({ cls: "certapi-card-header" });
   const titleRow = head.createDiv({ cls: "certapi-card-title-row" });
@@ -81,8 +82,7 @@ function renderAuditBlock(plugin, source, el, ctx) {
       cert: cfg.cert,
       store: cfg.store,
       origin: cfg.origin,
-      proxy: cfg.proxy,
-      safeMode: plugin.settings.safeMode !== false,
+      safeMode: fmSafeMode || plugin.settings.safeMode !== false,
       sarif: exportMode === "sarif" && exportTarget ? exportTarget.fullPath : undefined,
       htmlReport: exportMode === "html" && exportTarget ? exportTarget.fullPath : undefined,
     });
@@ -106,12 +106,13 @@ function renderAuditBlock(plugin, source, el, ctx) {
       if (Object.prototype.hasOwnProperty.call(counts, sev)) counts[sev]++;
       else counts.Info++;
     }
+    const severe = counts.Critical + counts.High;
 
     const bar = slot.createDiv({ cls: "certapi-meta-strip" });
     if (report.tlsProtocol) createToken(bar, "[tls]", report.tlsProtocol);
     if (report.baselineStatus) createToken(bar, "[http]", String(report.baselineStatus));
-    createToken(bar, "[x]", `${counts.Critical + counts.High} high/crit`, counts.Critical + counts.High > 0 ? "is-fail" : "is-ok");
-    createToken(bar, "[!]", `${counts.Medium} med`, counts.Medium > 0 ? "is-warn" : "");
+    createToken(bar, severe > 0 ? "[x]" : "[ok]", `${severe} high/crit`, severe > 0 ? "is-fail" : "is-ok");
+    createToken(bar, counts.Medium > 0 ? "[!]" : "[i]", `${counts.Medium} med`, counts.Medium > 0 ? "is-warn" : "");
     createToken(bar, "[i]", `${counts.Low + counts.Info} low/info`);
 
     const stampBtn = bar.createEl("button", {
@@ -121,10 +122,11 @@ function renderAuditBlock(plugin, source, el, ctx) {
     });
     stampBtn.addEventListener("click", async () => {
       const lines = [
-        `> [!${counts.Critical + counts.High > 0 ? "failure" : counts.Medium > 0 ? "warning" : "success"}] Certapi Security Audit — ${redactUrl(report.targetUrl || cfg.url)}`,
-        `> Baseline: \`${report.baselineStatus ?? "n/a"}\` · TLS: \`${report.tlsProtocol || "n/a"}\` · Findings: \`${findings.length}\``,
+        `> [!${severe > 0 ? "failure" : counts.Medium > 0 ? "warning" : "success"}] Certapi Security Audit — ${sanitizeCalloutInline(redactUrl(report.targetUrl || cfg.url))}`,
+        `> Baseline: \`${report.baselineStatus ?? "n/a"}\` · TLS: \`${sanitizeCalloutInline(report.tlsProtocol || "n/a")}\` · Findings: \`${findings.length}\``,
         ...findings.map(
-          (f) => `> - **${f.severity}** \`${f.ruleId}\` — ${f.title}: ${f.detail} (Fix: ${f.recommendation})`
+          (f) =>
+            `> - **${sanitizeCalloutInline(f.severity)}** \`${sanitizeCalloutInline(f.ruleId)}\` — ${sanitizeCalloutInline(f.title)}: ${sanitizeCalloutInline(f.detail)} (Fix: ${sanitizeCalloutInline(f.recommendation)})`
         ),
       ];
       await insertTextAfterBlock(plugin, ctx, el, lines.join("\n"));
