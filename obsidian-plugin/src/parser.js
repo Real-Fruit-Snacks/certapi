@@ -553,7 +553,7 @@ function evaluateAssertions(spec, envelope) {
       passed,
       detail: passed
         ? `got ${actual}`
-        : actual === null
+        : actual == null
         ? `expected ${spec.expectStatus}, HTTP status unavailable`
         : `expected ${spec.expectStatus}, got ${actual}`,
     });
@@ -800,6 +800,14 @@ function inspectGraphQlResponse(res) {
       errors: json.errors,
       errorSummary: json.errors.map(formatGraphQlErrorEntry).join("; "),
       invalidReason: "",
+    };
+  }
+  if (hasData && json.data === null && !hasErrors) {
+    return {
+      valid: false,
+      errors: [],
+      errorSummary: "",
+      invalidReason: "invalid GraphQL response (data is null without errors)",
     };
   }
   return { valid: true, errors: [], errorSummary: "", invalidReason: "" };

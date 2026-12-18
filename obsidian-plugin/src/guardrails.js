@@ -371,8 +371,8 @@ function globToRegExp(glob) {
   for (let i = 0; i < glob.length; i++) {
     const c = glob[i];
     if (c === "*" && glob[i + 1] === "*") {
-      if (glob[i + 2] === "/") {
-        // Gitignore `**/` matches zero or more directories (e.g. `ws/**/demo.key` matches `ws/demo.key`)
+      if (glob[i + 2] === "/" && (i === 0 || glob[i - 1] === "/")) {
+        // Gitignore leading/slash-delimited `**/` matches zero or more directories (never embedded `prod**/`)
         re += "(?:.*/)?";
         i += 2;
       } else {
