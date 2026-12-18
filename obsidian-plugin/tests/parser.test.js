@@ -283,4 +283,9 @@ test("convertCurlToCertapiBlock handles attached flags, slash passwords, unicode
   assert.ok(conv7);
   assert.ok(!conv7.markdown.includes("Demo42") && !conv7.markdown.includes("abc"));
   assert.equal(conv7.scrubbedSecrets, 1);
+
+  const conv8 = convertCurlToCertapiBlock("curl -x 'http://user:123?a@b&Demo42@proxy.corp:8080&from=c@d.test' https://api.test");
+  assert.ok(conv8);
+  assert.ok(!conv8.markdown.includes("Demo42") && !conv8.markdown.includes("user:123"));
+  assert.equal(conv8.scrubbedSecrets, 1);
 });
