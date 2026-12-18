@@ -176,6 +176,20 @@ function redactQueryLikePairs(text) {
   });
 }
 
+const VALID_AUTHORITY_HOST_RE = /^(?:\[[^\]]+\]|[^\s@#?=/:]+)(?::(?:\d{1,5}|\{\{[^}]+\}\}))?$/;
+
+function looksLikeHostLabel(host) {
+  if (!host) return false;
+  const lower = host.toLowerCase();
+  return (
+    host.includes(".") ||
+    host.includes(":") ||
+    lower === "localhost" ||
+    host.startsWith("[") ||
+    host.includes("{{")
+  );
+}
+
 function redactAuthorityCredentials(str, hasScheme) {
   let start = 0;
   if (hasScheme) {
@@ -191,40 +205,49 @@ function redactAuthorityCredentials(str, hasScheme) {
   }
   if (atIndices.length === 0) return str;
 
-  let chosenAt = -1;
-  for (let k = atIndices.length - 1; k >= 0; k--) {
-    const atIdx = atIndices[k];
-    const afterAt = prePath.slice(atIdx + 1);
-    const postHostIdx = afterAt.search(/[?#]/);
-    const hostPart = postHostIdx >= 0 ? afterAt.slice(0, postHostIdx) : afterAt;
-    if (!hostPart || /[\s@#?=/]/.test(hostPart)) continue;
+  // Check once whether the rightmost `@` suffix ends in `:port` (O(1) tail slice)
+  const lastAtIdx = atIndices[atIndices.length - 1];
+  const lastAfter = prePath.slice(lastAtIdx + 1);
+  const lastPostQ = lastAfter.search(/[?#]/);
+  const lastHostCandidate = lastPostQ >= 0 ? lastAfter.slice(0, lastPostQ) : lastAfter;
+  const lastCandidateHasPort = /:\d{1,5}$/.test(lastHostCandidate);
 
-    // If an earlier `@` is followed by a clean host + `?query`/`#frag` before this `@`,
-    // this `@` lies inside a trailing query/fragment (e.g. `user:pass@proxy:8080?email=a@b.com`).
-    if (k > 0) {
-      const between = prePath.slice(atIndices[k - 1] + 1, atIdx);
-      const qInBetween = between.search(/[?#]/);
-      if (qInBetween > 0) {
-        const earlierHost = between.slice(0, qInBetween);
-        const afterQ = between.slice(qInBetween + 1);
-        const hostHasPort = /:\d{1,5}$/.test(hostPart);
-        const earlierLooksLikeHost =
-          earlierHost.includes(".") ||
-          earlierHost.includes(":") ||
-          earlierHost.toLowerCase() === "localhost" ||
-          earlierHost.startsWith("[") ||
-          earlierHost.includes("{{");
-        if (
-          earlierHost &&
-          !/[\s@#?=/]/.test(earlierHost) &&
-          (afterQ.includes("=") || (earlierLooksLikeHost && !hostHasPort))
-        ) {
-          continue;
-        }
+  // Single O(n) monotonic forward scan over `@` candidates:
+  // `qPos` advances strictly forward so each character in `prePath` is inspected at most once.
+  let chosenAt = -1;
+  let qPos = 0;
+  for (let j = 0; j < atIndices.length; j++) {
+    const atIdx = atIndices[j];
+    if (qPos <= atIdx) {
+      qPos = atIdx + 1;
+      while (qPos < prePath.length && prePath[qPos] !== "?" && prePath[qPos] !== "#") {
+        qPos++;
       }
     }
+    // If another `@` occurs before the next `?`/`#`, this `@` cannot terminate userinfo
+    // (e.g. `user:abc@foo@proxy.test:3128` -> skip `@foo`, pick `@proxy.test:3128`).
+    if (j + 1 < atIndices.length && atIndices[j + 1] < qPos) continue;
+
+    const hostSeg = prePath.slice(atIdx + 1, qPos);
+    if (!hostSeg || !VALID_AUTHORITY_HOST_RE.test(hostSeg)) continue;
+
     chosenAt = atIdx;
-    break;
+    // If a trailing `?query`/`#fragment` starts at `qPos` after a valid host, stop before any
+    // query/fragment `@` emails (e.g. `u:Demo42@proxy.test:3128?from=a@b.com&to=c@d.com`),
+    // while continuing past `#`/`?` inside passwords (e.g. `alice@b.com:123#c@proxy.corp:8080`).
+    if (qPos < prePath.length && j + 1 < atIndices.length) {
+      const nextAt = atIndices[j + 1];
+      const betweenQAndNextAt = prePath.slice(qPos + 1, nextAt);
+      const userHasColon = prePath.indexOf(":") >= 0 && prePath.indexOf(":") < atIdx;
+      if (
+        looksLikeHostLabel(hostSeg) &&
+        (betweenQAndNextAt.includes("=") ||
+          !lastCandidateHasPort ||
+          (userHasColon && /:\d{1,5}$/.test(hostSeg)))
+      ) {
+        break;
+      }
+    }
   }
   if (chosenAt < 0) return str;
 
@@ -238,7 +261,7 @@ function redactAuthorityCredentials(str, hasScheme) {
     (slashIdx >= 0 ? str.slice(slashIdx) : "");
 
   // Host must be non-empty and not contain path/query/whitespace delimiters (supports Unicode, _, {{var}}, [::1])
-  if (!hostPart || /[\s?#=/]/.test(hostPart)) return str;
+  if (!hostPart || !VALID_AUTHORITY_HOST_RE.test(hostPart)) return str;
 
   const colonIdx = userInfo.indexOf(":");
   const qIdx = userInfo.search(/[?#]/);
@@ -246,18 +269,22 @@ function redactAuthorityCredentials(str, hasScheme) {
     const beforeQ = userInfo.slice(0, qIdx);
     const afterQ = userInfo.slice(qIdx + 1);
     const hostHasPort = /:\d{1,5}$/.test(hostPart);
-    // Preserve IPv6 hosts and normal `host[:port]?email=a@b` URLs where `@` belongs to a query/fragment email
+    // Preserve IPv6 hosts and normal `host[:port]?email=a@b` / `host:port#email@domain` URLs
     if (beforeQ.startsWith("[")) return str;
     if (colonIdx < 0 || colonIdx > qIdx) {
       if (afterQ.includes("=") || !hostHasPort) return str;
     } else {
+      const lhs = beforeQ.slice(0, colonIdx);
       const portCandidate = beforeQ.slice(colonIdx + 1);
-      if (
-        afterQ.includes("=") &&
-        !hostHasPort &&
-        /^(?:\d{1,5}|\{\{[^}]+\}\})$/.test(portCandidate)
-      ) {
-        return str;
+      const lhsLooksLikeHost =
+        lhs.includes(".") || lhs.toLowerCase() === "localhost" || lhs.includes("{{");
+      if (/^(?:\d{1,5}|\{\{[^}]+\}\})$/.test(portCandidate)) {
+        if (
+          (afterQ.includes("=") && (!hostHasPort || lhsLooksLikeHost)) ||
+          (!hostHasPort && lhsLooksLikeHost)
+        ) {
+          return str;
+        }
       }
     }
   }
@@ -282,20 +309,13 @@ function redactUrl(rawUrl) {
   if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(rawUrl)) {
     return redactQueryLikePairs(redactAuthorityCredentials(rawUrl, false));
   }
-  // Pre-scrub schemed URLs whose authority contains `?`/`#` before `@` (e.g. `http://user:123#secret@proxy:8080`)
-  // before WHATWG `new URL()` can misinterpret `user:123` as `host:port` and leave `#secret` exposed.
-  let candidateUrl = rawUrl;
-  const schemeEnd = rawUrl.indexOf("://") + 3;
-  const firstSlash = rawUrl.indexOf("/", schemeEnd);
-  const prePath = firstSlash >= 0 ? rawUrl.slice(schemeEnd, firstSlash) : rawUrl.slice(schemeEnd);
-  const lastAt = prePath.lastIndexOf("@");
-  if (lastAt >= 0 && /[?#]/.test(prePath.slice(0, lastAt))) {
-    candidateUrl = redactAuthorityCredentials(rawUrl, true);
-  }
+  // Always parse schemed URLs with WHATWG `new URL()` first so the displayed destination host
+  // can NEVER be spoofed to text after `@` in a query or fragment (e.g. `https://evil.test:8443#x@trusted.corp:443`).
   try {
-    const parsed = new URL(candidateUrl);
-    let changed = candidateUrl !== rawUrl;
-    if (parsed.username || parsed.password) {
+    const parsed = new URL(rawUrl);
+    let changed = false;
+    const hadCredentials = Boolean(parsed.username || parsed.password);
+    if (hadCredentials) {
       parsed.username = parsed.username ? "REDACTED" : "";
       parsed.password = parsed.password ? "REDACTED" : "";
       changed = true;
@@ -321,9 +341,49 @@ function redactUrl(rawUrl) {
         changed = true;
       }
     }
+
+    // Handle ambiguous no-path `?`/`#` before `@` (e.g. unescaped `#`/`?` in proxy credentials like
+    // `http://user:123#secret@proxy.corp:8080`, `http://ghp_tok#Demo42@proxy.test`, or
+    // `https://evil.test:8443#x@trusted.corp:443`) WITHOUT ever promoting the post-`@` host as destination.
+    const schemeEnd = rawUrl.indexOf("://") + 3;
+    const rawAfterScheme = rawUrl.slice(schemeEnd);
+    const firstSlash = rawAfterScheme.indexOf("/");
+    const firstQH = rawAfterScheme.search(/[?#]/);
+    if (!hadCredentials && firstQH >= 0 && (firstSlash < 0 || firstQH < firstSlash)) {
+      const isSearchAmbig = parsed.search.includes("@");
+      const ambigPart = isSearchAmbig ? parsed.search : parsed.hash;
+      const ambigAt = ambigPart.indexOf("@");
+      if (ambigAt > 0) {
+        const beforeAt = ambigPart.slice(1, ambigAt);
+        const afterAtRaw = ambigPart.slice(ambigAt + 1);
+        const afterAtHost = afterAtRaw.split(/[/?#]/, 1)[0];
+        const afterAtHasPort = /:\d{1,5}$/.test(afterAtHost);
+        const afterAtLooksLikeHost =
+          afterAtHasPort ||
+          afterAtHost.includes(".") ||
+          afterAtHost.toLowerCase() === "localhost" ||
+          afterAtHost.startsWith("[");
+        const hostIsMultiLabelOrLocal =
+          parsed.hostname.includes(".") ||
+          parsed.hostname.toLowerCase() === "localhost" ||
+          parsed.hostname.startsWith("[");
+
+        if (!hostIsMultiLabelOrLocal && afterAtLooksLikeHost && (!beforeAt.includes("=") || afterAtHasPort)) {
+          return isSearchAmbig
+            ? `${parsed.protocol}//REDACTED/?[REDACTED]`
+            : `${parsed.protocol}//REDACTED/${parsed.search}#[REDACTED]`;
+        }
+        if (hostIsMultiLabelOrLocal && !beforeAt.includes("=") && afterAtLooksLikeHost && afterAtHasPort) {
+          return isSearchAmbig
+            ? `${parsed.protocol}//${parsed.host}/?[REDACTED]`
+            : `${parsed.protocol}//${parsed.host}/${parsed.search}#[REDACTED]`;
+        }
+      }
+    }
+
     return changed ? parsed.toString() : rawUrl;
   } catch {
-    return redactQueryLikePairs(redactAuthorityCredentials(candidateUrl, true));
+    return redactQueryLikePairs(redactAuthorityCredentials(rawUrl, true));
   }
 }
 
@@ -385,8 +445,6 @@ function extractExactLuhnCandidateDigits(numToken) {
   } else {
     const keepLen = allDigits.length + exp;
     if (keepLen < 13 || keepLen > 19) return "";
-    // Only match exact integer card values (allow trailing `.0` / `0e-1`, skip non-zero fractions like `.5`)
-    if (!/^0*$/.test(allDigits.slice(keepLen))) return "";
     intDigits = allDigits.slice(0, keepLen);
   }
   return intDigits.length >= 13 && intDigits.length <= 19 ? intDigits : "";
@@ -617,6 +675,67 @@ function redactJsonValue(value, options, counter) {
   return JSON.parse(redactJsonText(raw, opts, counter));
 }
 
+const FREE_TEXT_PROXY_HOST_RE =
+  /@([a-zA-Z0-9._\u00A0-\uFFFF-]+:\d{1,5})(?=$|[\s"'<>`)/,;\]}]|\.(?:$|\s|["'`),;\]}]))/g;
+
+function redactFreeTextProxyCredentials(text) {
+  if (!text || !text.includes("@") || !text.includes(":")) return text;
+  FREE_TEXT_PROXY_HOST_RE.lastIndex = 0;
+  let out = "";
+  let cursor = 0;
+  let scanFloor = 0;
+  let m;
+  while ((m = FREE_TEXT_PROXY_HOST_RE.exec(text)) !== null) {
+    const atPos = m.index;
+    const matchEnd = atPos + m[0].length;
+    // Walk left from `@` across valid password characters, bounded by `scanFloor` for strict O(n) runtime.
+    let p = atPos - 1;
+    while (p >= scanFloor && !/[/\s"'<>()`]/.test(text[p])) {
+      p--;
+    }
+    const spanStart = p + 1;
+    // Leave schemed URLs (`://...`) and path-prefixed segments to the URL pass below.
+    if (spanStart > 0 && text[spanStart - 1] === "/") {
+      scanFloor = matchEnd;
+      continue;
+    }
+    // Single forward scan over [spanStart, atPos) to find the leftmost valid `user:pass` of any length.
+    let credStart = -1;
+    let pos = spanStart;
+    while (pos < atPos) {
+      if (pos > 0 && !/[\s"'=(`\[{]/.test(text[pos - 1])) {
+        pos++;
+        continue;
+      }
+      let q = pos;
+      let colonPos = -1;
+      while (q < atPos) {
+        const ch = text[q];
+        if (ch === ":") {
+          colonPos = q;
+          break;
+        }
+        if (/[@\s"'<>()`\[\]{}=/]/.test(ch)) {
+          break;
+        }
+        q++;
+      }
+      if (colonPos > pos && colonPos + 1 < atPos) {
+        credStart = pos;
+        break;
+      }
+      pos = q + 1;
+    }
+    if (credStart >= 0) {
+      out += text.slice(cursor, credStart) + "REDACTED:REDACTED" + m[0];
+      cursor = matchEnd;
+    }
+    scanFloor = matchEnd;
+  }
+  if (cursor === 0) return text;
+  return out + text.slice(cursor);
+}
+
 function redactPlainText(input, options) {
   if (input === null || input === undefined) return "";
   const opts = options || {};
@@ -651,17 +770,14 @@ function redactPlainText(input, options) {
     "$1$2[REDACTED]"
   );
 
-  // Redact free-text schemeless proxy credentials (`user:pass@host:port`, including Markdown backticks,
-  // parentheses/brackets, sentence-ending periods, brackets/braces/`@` inside passwords, and Unicode hosts).
-  // Bounded quantifiers ({1,128}/{1,256}) prevent quadratic backtracking on repeated `{a:`/`=a:` payloads.
-  text = text.replace(
-    /(^|[\s"'=(`\[{])([^/@\s:"'<>()`\[\]{}]{1,128}):([^/\s"'<>()`]{1,256})@([a-zA-Z0-9._\u00A0-\uFFFF-]+:\d{1,5})(?=$|[\s"'<>`)/,;\]}]|\.(?:$|\s|["'`),;\]}]))/g,
-    "$1REDACTED:REDACTED@$4"
-  );
+  // Redact free-text schemeless proxy credentials (`user:pass@host:port`, including arbitrary-length
+  // usernames/passwords, Markdown backticks, parentheses/brackets, sentence-ending periods,
+  // brackets/braces/`@` inside passwords, and Unicode hosts) in strict O(n) linear time.
+  text = redactFreeTextProxyCredentials(text);
 
   // Redact inline URLs carrying secret query/fragment params or credentials.
   // Keep internal `)` inside URL values (e.g. `?token=abc)def`), peeling only unmatched trailing delimiters.
-  text = text.replace(/https?:\/\/[^\s"'<>`]+/gi, (match) => {
+  text = text.replace(/\b(?:https?|socks[45]h?):\/\/[^\s"'<>`]+/gi, (match) => {
     let urlPart = match;
     let suffix = "";
     while (urlPart.length > 0) {
@@ -723,6 +839,11 @@ function redactText(input, options) {
       }
     } catch {
       // fall through to text-level redaction
+    }
+  } else if (opts.redactPii === true && /^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(trimmed)) {
+    const intDigits = extractExactLuhnCandidateDigits(trimmed);
+    if (intDigits && passesLuhn(intDigits)) {
+      return text.replace(trimmed, "[REDACTED CARD]");
     }
   }
   return redactPlainText(text, opts);

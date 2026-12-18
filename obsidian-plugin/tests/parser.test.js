@@ -267,4 +267,15 @@ test("convertCurlToCertapiBlock handles attached flags, slash passwords, unicode
   assert.ok(conv4);
   assert.ok(conv4.scrubbedSecrets >= 1);
   assert.ok(!conv4.markdown.includes("Demo42"), "Scalar JSON string body with unicode-escaped Bearer must be redacted");
+
+  // Multi-email query URL preserves destination host, and portless `#` proxy token scrubs cleanly
+  const conv5 = convertCurlToCertapiBlock("curl 'https://u:p@proxy.test?email=a@b.test&cc=c@d.test'");
+  assert.ok(conv5);
+  assert.equal(conv5.url, "https://REDACTED:REDACTED@proxy.test/?email=a@b.test&cc=c@d.test");
+  assert.equal(conv5.scrubbedSecrets, 1);
+
+  const conv6 = convertCurlToCertapiBlock("curl -x 'http://ghp_tok#Demo42@proxy.test' https://api.test");
+  assert.ok(conv6);
+  assert.ok(!conv6.markdown.includes("ghp_tok") && !conv6.markdown.includes("Demo42"));
+  assert.equal(conv6.scrubbedSecrets, 1);
 });
