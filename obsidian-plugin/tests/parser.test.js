@@ -113,23 +113,34 @@ test("extractJsonPath, evaluateAssertions, and extractCaptures handle nested pat
   assert.deepEqual(caps, { first_id: "item-42" });
 });
 
-test("convertCurlToCertapiBlock parses multiline cURL and scrubs secret headers into {{placeholders}}", () => {
+test("convertCurlToCertapiBlock parses multiline cURL, preserves Windows drive cert path, and scrubs all secrets", () => {
   const curl = [
-    "curl -X POST https://api.internal.corp/v1/orders \\",
+    "curl -X POST 'https://admin:hunter2@api.internal.corp/v1/orders?api_key=PlainKey123' \\",
     '  -H "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.secretSig123456" \\',
     '  -H "X-API-Key: super-secret-key" \\',
     '  -H "Content-Type: application/json" \\',
-    "  --http2 --cert mycert.pfx \\",
-    '  -d \'{"sku":"steel-01"}\'',
+    '  -b "session=cookieSecret" --oauth2-bearer bearerTok99 \\',
+    '  -x http://puser:ppass@proxy.corp:8080 \\',
+    '  --http2 -E "C:\\certs\\client.pfx:certPass" \\',
+    '  -d \'{"sku":"steel-01","password":"bodySecret"}\'',
   ].join("\n");
 
   const conv = convertCurlToCertapiBlock(curl);
   assert.ok(conv);
   assert.equal(conv.method, "POST");
-  assert.equal(conv.url, "https://api.internal.corp/v1/orders");
-  assert.equal(conv.scrubbedSecrets, 2);
+  assert.ok(conv.scrubbedSecrets >= 6);
   assert.ok(conv.markdown.includes("Bearer {{authorization}}"));
   assert.ok(conv.markdown.includes("X-API-Key: {{x_api_key}}"));
+  assert.ok(conv.markdown.includes("Cookie: {{cookie}}"));
+  assert.ok(conv.markdown.includes("Bearer {{bearer_token}}"));
+  assert.ok(conv.markdown.includes("cert_file: C:\\certs\\client.pfx"));
+  assert.ok(!conv.markdown.includes("certPass"));
+  assert.ok(!conv.markdown.includes("hunter2"));
+  assert.ok(!conv.markdown.includes("PlainKey123"));
+  assert.ok(!conv.markdown.includes("ppass"));
+  assert.ok(!conv.markdown.includes("cookieSecret"));
+  assert.ok(!conv.markdown.includes("bearerTok99"));
+  assert.ok(!conv.markdown.includes("bodySecret"));
   assert.ok(!conv.markdown.includes("super-secret-key"));
   assert.ok(!conv.markdown.includes("secretSig123456"));
   assert.ok(conv.markdown.includes("allow_mutation: true"));

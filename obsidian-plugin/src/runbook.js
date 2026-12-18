@@ -9,8 +9,8 @@ const {
   extractCaptures,
 } = require("./parser");
 const { evaluateRequestPolicy } = require("./guardrails");
-const { redactUrl, redactText } = require("./redact");
-const { getFrontmatterForContext, loadWorkspaceEnvVars } = require("./ui-helpers");
+const { redactUrl, redactText, sanitizeCalloutInline } = require("./redact");
+const { getFrontmatterForContext, loadWorkspaceEnvVars, resolveInsideVault } = require("./ui-helpers");
 const { ConfirmMutationModal } = require("./views/modals");
 
 /**
@@ -26,12 +26,14 @@ function formatVerificationCallout(noteName, results, version) {
   const allOk = passed === total && total > 0;
   const lines = [
     `> [!${allOk ? "success" : "failure"}] Certapi Runbook Verification — ${allOk ? "[ok]" : "[x]"} ${passed}/${total} passed (${new Date().toISOString()})`,
-    `> Note: \`${noteName}\` · Engine: \`certapi ${version || "local"}\` · Safe Mode respected`,
+    `> Note: \`${sanitizeCalloutInline(noteName)}\` · Engine: \`certapi ${sanitizeCalloutInline(version || "local")}\` · Safe Mode respected`,
   ];
   for (let i = 0; i < results.length; i++) {
     const r = results[i];
     const token = r.passed ? "[ok]" : r.skipped ? "[!]" : "[x]";
-    lines.push(`> - \`${token}\` **#${i + 1} ${r.label}** (${r.elapsedMs} ms) — ${r.summary}`);
+    lines.push(
+      `> - \`${token}\` **#${i + 1} ${sanitizeCalloutInline(r.label)}** (${r.elapsedMs} ms) — ${sanitizeCalloutInline(r.summary)}`
+    );
   }
   return lines.join("\n");
 }
@@ -99,14 +101,15 @@ async function runActiveNoteRunbook(plugin, options) {
       }
 
       const res = await plugin.runner.runRequest(spec, {
-        safeMode: !policy.isMutating && plugin.settings.safeMode !== false,
+        safeMode: policy.enforceCliSafeMode,
       });
       const env = res.json || {};
-      const status = spec.graphql ? (res.ok ? 200 : res.exitCode) : env.status;
+      const gqlErrors = spec.graphql && Array.isArray(env.errors) ? env.errors : [];
+      const status = spec.graphql ? (res.json ? 200 : res.exitCode) : env.status;
       const elapsedMs = env.elapsedMs ?? (Date.now() - started);
       const assertions = evaluateAssertions(spec, spec.graphql ? { status, elapsedMs, parsedJson: env } : env);
       const assertionsOk = assertions.every((a) => a.passed);
-      const httpOk = res.ok && !env.error && status >= 200 && status < 400;
+      const httpOk = res.ok && !env.error && gqlErrors.length === 0 && status >= 200 && status < 400;
       const passed = httpOk && assertionsOk;
 
       if (passed || res.json) {
@@ -133,7 +136,6 @@ async function runActiveNoteRunbook(plugin, options) {
         cert: kv.cert,
         store: kv.store,
         proxy: kv.proxy,
-        sni: kv.sni,
         caFile: kv.ca_file,
         http: kv.http,
       });
@@ -169,14 +171,15 @@ async function runActiveNoteRunbook(plugin, options) {
       });
       if (!ok && opts.stopOnFail) break;
     } else if (b.lang === "certapi-audit") {
-      const kv = parseKeyValueBlock(b.source, { frontmatter, envVars }).values;
+      const parsedAudit = parseKeyValueBlock(b.source, { frontmatter, envVars });
+      const kv = parsedAudit.values;
+      const fmSafe = parsedAudit.frontmatter && parsedAudit.frontmatter.safeMode === true;
       const res = await plugin.runner.runAudit({
         url: kv.url,
         cert: kv.cert,
         store: kv.store,
         origin: kv.origin,
-        proxy: kv.proxy,
-        safeMode: plugin.settings.safeMode !== false,
+        safeMode: fmSafe || plugin.settings.safeMode !== false,
       });
       const findings = (res.json && res.json.findings) || [];
       const severe = findings.filter((f) => f.severity === "High" || f.severity === "Critical").length;
@@ -192,14 +195,38 @@ async function runActiveNoteRunbook(plugin, options) {
     } else if (b.lang === "certapi-diff") {
       const parsed = parseKeyValueBlock(b.source, { frontmatter, envVars });
       const kv = parsed.values;
-      const pathsList = parsed.lists.paths || parsed.lists.path || (kv.paths ? kv.paths.split(",").map((s) => s.trim()).filter(Boolean) : ["/"]);
+      const pathsList = parsed.lists.paths || parsed.lists.path || (kv.paths ? kv.paths.split(",").map((s) => s.trim()).filter(Boolean) : []);
+      const leftUrl = kv.left_url || (kv.left && /^https?:\/\//i.test(kv.left) ? kv.left : "");
+      const rightUrl = kv.right_url || (kv.right && /^https?:\/\//i.test(kv.right) ? kv.right : "");
+      const leftEnv = kv.left && !/^https?:\/\//i.test(kv.left) ? kv.left : "";
+      const rightEnv = kv.right && !/^https?:\/\//i.test(kv.right) ? kv.right : "";
+      let openapiFull;
+      let workspaceFull;
+      try {
+        if (kv.openapi) {
+          const r = resolveInsideVault(plugin.app, kv.openapi);
+          if (!r) throw new Error("OpenAPI path must resolve inside vault.");
+          openapiFull = r.fullPath;
+        }
+        const wsRel = kv.workspace || (parsed.frontmatter && parsed.frontmatter.workspace) || plugin.settings.workspaceFolder || "";
+        if (wsRel && (leftEnv || rightEnv || kv.workspace)) {
+          const wr = resolveInsideVault(plugin.app, wsRel);
+          if (!wr) throw new Error("Workspace path must resolve inside vault.");
+          workspaceFull = wr.fullPath;
+        }
+      } catch (err) {
+        results.push({ label: "diff-env", passed: false, skipped: false, elapsedMs: Date.now() - started, summary: err.message });
+        if (opts.stopOnFail) break;
+        continue;
+      }
       const res = await plugin.runner.runDiffEnv({
-        leftUrl: kv.left_url || (kv.left && /^https?:\/\//i.test(kv.left) ? kv.left : ""),
-        rightUrl: kv.right_url || (kv.right && /^https?:\/\//i.test(kv.right) ? kv.right : ""),
-        left: kv.left && !/^https?:\/\//i.test(kv.left) ? kv.left : "",
-        right: kv.right && !/^https?:\/\//i.test(kv.right) ? kv.right : "",
-        paths: kv.openapi ? [] : pathsList,
-        openapi: kv.openapi,
+        workspace: workspaceFull,
+        leftUrl,
+        rightUrl,
+        left: leftEnv,
+        right: rightEnv,
+        paths: openapiFull || (leftEnv && rightEnv && workspaceFull && pathsList.length === 0) ? [] : pathsList.length > 0 ? pathsList : ["/"],
+        openapi: openapiFull,
         cert: kv.cert,
         leftCert: kv.left_cert,
         rightCert: kv.right_cert,

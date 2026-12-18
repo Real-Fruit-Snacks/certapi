@@ -1,7 +1,7 @@
 "use strict";
 
 const { parseKeyValueBlock } = require("../parser");
-const { redactUrl } = require("../redact");
+const { redactUrl, sanitizeCalloutInline } = require("../redact");
 const {
   createToken,
   createBanner,
@@ -10,6 +10,7 @@ const {
   resolveInsideVault,
   insertTextAfterBlock,
 } = require("../ui-helpers");
+const { ConfirmMutationModal } = require("../views/modals");
 
 /**
  * ```certapi-cassette``` time-travel .certsnap inspect, replay, and golden-master diff block.
@@ -21,6 +22,7 @@ function renderCassetteBlock(plugin, source, el, ctx) {
   const envVars = loadWorkspaceEnvVars(plugin, frontmatter);
   const parsed = parseKeyValueBlock(source, { frontmatter, envVars });
   const cfg = parsed.values;
+  const fmSafeMode = parsed.frontmatter && parsed.frontmatter.safeMode === true;
 
   const leftRef = cfg.file || cfg.left || "";
   const rightRef = cfg.compare || cfg.right || "";
@@ -79,6 +81,16 @@ function renderCassetteBlock(plugin, source, el, ctx) {
       return;
     }
 
+    const effectiveSafeMode = fmSafeMode || plugin.settings.safeMode !== false;
+    if (action === "replay" && !effectiveSafeMode && plugin.settings.confirmMutations !== false) {
+      const ok = await ConfirmMutationModal.ask(
+        plugin.app,
+        `Replay cassette ${leftResolved.vaultPath}`,
+        "Global Safe Mode is disabled; replaying this cassette may send mutating HTTP requests to live endpoints. Confirm?"
+      );
+      if (!ok) return;
+    }
+
     inspectBtn.disabled = true;
     replayBtn.disabled = true;
     if (diffBtn) diffBtn.disabled = true;
@@ -91,7 +103,7 @@ function renderCassetteBlock(plugin, source, el, ctx) {
       entry: cfg.entry,
       baseUrl: cfg.base_url,
       diff: action === "replay",
-      safeMode: plugin.settings.safeMode !== false,
+      safeMode: effectiveSafeMode,
     });
 
     inspectBtn.disabled = false;
@@ -144,11 +156,11 @@ function renderCassetteBlock(plugin, source, el, ctx) {
     });
     stampBtn.addEventListener("click", async () => {
       const lines = [
-        `> [!${identical ? "success" : "warning"}] Cassette ${action} — [[${leftResolved.vaultPath}]]`,
+        `> [!${identical ? "success" : "warning"}] Cassette ${sanitizeCalloutInline(action)} — [[${sanitizeCalloutInline(leftResolved.vaultPath)}]]`,
         `> Verdict: \`${identical ? "[ok] IDENTICAL" : "[!] DRIFT DETECTED"}\` (${data.identicalCount ?? 0} identical, ${data.differentCount ?? 0} different)`,
         ...entries.map(
           (e) =>
-            `> - \`${e.identical ? "[ok]" : "[x]"}\` #${e.index} ${e.method} ${redactUrl(e.url || "")}: ${e.leftStatus ?? "-"} -> ${e.rightStatus ?? "-"}`
+            `> - \`${e.identical ? "[ok]" : "[x]"}\` #${e.index} ${sanitizeCalloutInline(e.method)} ${sanitizeCalloutInline(redactUrl(e.url || ""))}: ${e.leftStatus ?? "-"} -> ${e.rightStatus ?? "-"}`
         ),
       ];
       await insertTextAfterBlock(plugin, ctx, el, lines.join("\n"));

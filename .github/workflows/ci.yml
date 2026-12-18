@@ -142,6 +142,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      - name: Set up .NET 10
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "10.0.x"
+
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
@@ -152,10 +157,15 @@ jobs:
         with:
           node-version: "24"
 
+      - name: Build portable certapi CLI for live plugin integration tests
+        run: dotnet build src/ApiTester.Cli/ApiTester.Cli.csproj -c Release -p:CertapiPortable=true -warnaserror
+
       - name: Check zero-dependency plugin bundle and manifest parity
         run: python tools/build-obsidian-plugin.py --check
 
-      - name: Run Obsidian plugin unit tests
+      - name: Run Obsidian plugin unit and live CLI integration tests
+        env:
+          CERTAPI_BIN: src/ApiTester.Cli/bin/Release/net10.0/certapi
         run: node --test obsidian-plugin/tests/*.test.js
 
   dev-kit:

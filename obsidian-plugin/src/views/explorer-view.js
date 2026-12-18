@@ -44,7 +44,9 @@ class CertapiExplorerView extends ItemView {
     this.activeTab = "certs";
     this.certsCache = null;
     this.providersCache = null;
-    this.studioUrl = "";
+    this.studioLaunchUrl = "";
+    this.studioDisplayUrl = "";
+    this.studioError = "";
   }
 
   getViewType() {
@@ -72,7 +74,7 @@ class CertapiExplorerView extends ItemView {
     const head = container.createDiv({ cls: "certapi-explorer-head" });
     head.createEl("strong", { text: "Certapi Explorer" });
 
-    const tabs = container.createDiv({ cls: "certapi-tabs" });
+    const tabs = container.createDiv({ cls: "certapi-tabs", attr: { role: "tablist" } });
     const tabDefs = [
       { id: "certs", label: "Certs" },
       { id: "workspace", label: "Workspace" },
@@ -80,10 +82,11 @@ class CertapiExplorerView extends ItemView {
       { id: "studio", label: "Studio" },
     ];
     for (const def of tabDefs) {
+      const active = this.activeTab === def.id;
       const btn = tabs.createEl("button", {
-        cls: `certapi-tab${this.activeTab === def.id ? " is-active" : ""}`,
+        cls: `certapi-tab${active ? " is-active" : ""}`,
         text: def.label,
-        attr: { type: "button" },
+        attr: { type: "button", role: "tab", "aria-selected": active ? "true" : "false" },
       });
       btn.addEventListener("click", () => {
         this.activeTab = def.id;
@@ -205,7 +208,18 @@ class CertapiExplorerView extends ItemView {
   renderWorkspaceTab(body) {
     const base = getVaultBasePath(this.plugin.app);
     const relWs = this.plugin.settings.workspaceFolder || "";
-    const resolved = relWs ? resolveInsideVault(this.plugin.app, relWs) : base ? { fullPath: base, vaultPath: "." } : null;
+    let resolved = null;
+    let resolveErr = "";
+    try {
+      resolved = relWs ? resolveInsideVault(this.plugin.app, relWs) : base ? { fullPath: base, vaultPath: "." } : null;
+    } catch (err) {
+      resolveErr = err.message;
+    }
+
+    if (resolveErr) {
+      createBanner(body, "is-fail", `[x] ${resolveErr}`);
+      return;
+    }
 
     const bar = body.createDiv({ cls: "certapi-actions" });
     const initBtn = bar.createEl("button", {
@@ -228,7 +242,18 @@ class CertapiExplorerView extends ItemView {
 
     exportMdBtn.addEventListener("click", async () => {
       if (!base) return;
-      const res = await this.plugin.runner.exec(["export", "markdown", "-o", base, "--into", "certapi-collections", "--index"]);
+      const confirmed = await ConfirmMutationModal.ask(
+        this.plugin.app,
+        "Export collections to certapi-collections/",
+        "Exporting saved collections writes and overwrites generated notes inside 'certapi-collections/' in this vault. Continue?",
+        "Export"
+      );
+      if (!confirmed) return;
+      const args = ["export", "markdown", "-o", base, "--into", "certapi-collections", "--index"];
+      if (resolved && relWs && fs.existsSync(resolved.fullPath) && fs.statSync(resolved.fullPath).isFile()) {
+        args.push("--workspace", resolved.fullPath);
+      }
+      const res = await this.plugin.runner.exec(args);
       new Notice(res.ok ? "[ok] Exported saved collections to certapi-collections/" : `[x] ${res.errorMessage || res.stderr}`);
     });
 
@@ -344,22 +369,42 @@ class CertapiExplorerView extends ItemView {
         if (relWs) {
           try {
             const resolved = resolveInsideVault(this.plugin.app, relWs);
-            if (resolved) args.push("--workspace", resolved.fullPath);
+            // `certapi ui --workspace` expects a JSON state file, not a folder workspace directory
+            if (resolved && fs.existsSync(resolved.fullPath) && fs.statSync(resolved.fullPath).isFile()) {
+              args.push("--workspace", resolved.fullPath);
+            }
           } catch {
             // ignore invalid workspace setting
           }
         }
-        this.studioUrl = "";
+        this.studioLaunchUrl = "";
+        this.studioDisplayUrl = "";
+        this.studioError = "";
         this.plugin.runner.spawnManaged("studio", args, {
           onStdoutLine: (line) => {
-            const m = line.match(/(http:\/\/127\.0\.0\.1:\d+[^\s]*)/i);
-            if (m && !this.studioUrl) {
-              this.studioUrl = m[1];
+            // Line 2 carries the authenticated Launch URL with #token=...; never stop on Line 1's bare BaseUrl
+            const launchMatch = line.match(/Launch URL:\s*(http:\/\/127\.0\.0\.1:\d+\/#token=[^\s]+)/i);
+            if (launchMatch) {
+              this.studioLaunchUrl = launchMatch[1];
+              this.studioDisplayUrl = launchMatch[1].replace(/#token=.+$/, "");
               this.render();
+              return;
+            }
+            const baseMatch = line.match(/(http:\/\/127\.0\.0\.1:\d+)(?:\/|\s|$)/i);
+            if (baseMatch && !this.studioDisplayUrl) {
+              this.studioDisplayUrl = baseMatch[1];
             }
           },
+          onError: (msg) => {
+            this.studioError = msg;
+            this.studioLaunchUrl = "";
+            this.studioDisplayUrl = "";
+            new Notice(`[x] ${msg}`);
+            this.render();
+          },
           onExit: () => {
-            this.studioUrl = "";
+            this.studioLaunchUrl = "";
+            this.studioDisplayUrl = "";
             this.render();
           },
         });
@@ -374,29 +419,32 @@ class CertapiExplorerView extends ItemView {
       });
       stopBtn.addEventListener("click", () => {
         this.plugin.runner.stopManaged("studio");
-        this.studioUrl = "";
+        this.studioLaunchUrl = "";
+        this.studioDisplayUrl = "";
         new Notice("[ok] Stopped Certapi Studio");
         this.render();
       });
     }
 
-    if (this.studioUrl) {
-      createBanner(body, "is-ok", `[ok] Studio listening at ${this.studioUrl}`);
+    if (this.studioError) {
+      createBanner(body, "is-fail", `[x] ${this.studioError}`);
+    } else if (this.studioLaunchUrl) {
+      createBanner(body, "is-ok", `[ok] Studio listening at ${this.studioDisplayUrl} (authenticated launch link ready)`);
       const openBtn = body.createEl("button", {
         cls: "certapi-btn certapi-btn-primary certapi-btn-sm",
         text: "Open Studio in Browser",
         attr: { type: "button" },
       });
       openBtn.addEventListener("click", () => {
-        window.open(this.studioUrl, "_blank", "noopener");
+        window.open(this.studioLaunchUrl, "_blank", "noopener");
       });
     } else if (running) {
-      createBanner(body, "", "[i] Waiting for Certapi Studio loopback URL...");
+      createBanner(body, "", "[i] Waiting for Certapi Studio authenticated launch URL...");
     } else {
       createBanner(
         body,
         "",
-        "[i] Launch the full 10-panel Cyclorama Dawn Certapi Studio bound to this vault's workspace folder. Stops automatically when Obsidian closes."
+        "[i] Launch the full 10-panel Cyclorama Dawn Certapi Studio locally. Stops automatically when Obsidian closes."
       );
     }
   }

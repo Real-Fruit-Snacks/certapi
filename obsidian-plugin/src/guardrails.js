@@ -5,31 +5,181 @@ const path = require("path");
 
 /**
  * Security & vault-sync guardrails:
- * 1. Read-only --safe-mode policy for Markdown blocks (allows GET/HEAD/OPTIONS and read-only GraphQL queries).
- * 2. Strict validation for external obsidian://certapi?... URI actions (read-only only).
- * 3. Vault Sync Guard: detects unignored .env.local / private key / .pfx files inside a bound workspace.
+ * 1. Read-only --safe-mode policy for Markdown blocks (including full-document GraphQL scanner).
+ * 2. Strict CLI argument & URL validators preventing global-option injection (--log-file=, --config=).
+ * 3. Strict validation for external obsidian://certapi?... URI actions (read-only only).
+ * 4. Vault Sync Guard: detects unignored .env.local / private key / combined .pem files.
  */
 
 const READ_ONLY_HTTP_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 const ALLOWED_URI_ACTIONS = new Set(["doctor", "audit", "inspect", "triage"]);
 const SENSITIVE_KEY_EXTENSIONS = new Set([".pfx", ".p12", ".key", ".p8", ".jks", ".kdbx"]);
 
+/**
+ * Full-document GraphQL read-only scanner.
+ * Strips # comments, """block strings""", and "strings", tracks brace depth, and rejects
+ * ANY top-level `mutation` or `subscription` operation (even after fragments or multiple ops).
+ * Fails closed (returns false) on unbalanced quotes/braces.
+ */
 function isReadOnlyGraphQl(queryText) {
   if (!queryText || typeof queryText !== "string") return true;
-  const cleaned = queryText
-    .replace(/#[^\n]*/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-  if (!cleaned) return true;
-  if (/^\s*(mutation|subscription)\b/i.test(cleaned)) return false;
-  return true;
+  const n = queryText.length;
+  let i = 0;
+  let depth = 0;
+
+  while (i < n) {
+    const ch = queryText[i];
+
+    // Whitespace or comma
+    if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n" || ch === ",") {
+      i++;
+      continue;
+    }
+
+    // Comment to EOL
+    if (ch === "#") {
+      while (i < n && queryText[i] !== "\n") i++;
+      continue;
+    }
+
+    // Block string """..."""
+    if (ch === '"' && queryText.slice(i, i + 3) === '"""') {
+      i += 3;
+      let closed = false;
+      while (i < n) {
+        if (queryText[i] === "\\" && queryText.slice(i, i + 4) === '\\"""') {
+          i += 4;
+          continue;
+        }
+        if (queryText.slice(i, i + 3) === '"""') {
+          i += 3;
+          closed = true;
+          break;
+        }
+        i++;
+      }
+      if (!closed) return false;
+      continue;
+    }
+
+    // Regular string "..."
+    if (ch === '"') {
+      i++;
+      let closed = false;
+      while (i < n) {
+        if (queryText[i] === "\\" && i + 1 < n) {
+          i += 2;
+          continue;
+        }
+        if (queryText[i] === "\n" || queryText[i] === "\r") return false;
+        if (queryText[i] === '"') {
+          i++;
+          closed = true;
+          break;
+        }
+        i++;
+      }
+      if (!closed) return false;
+      continue;
+    }
+
+    if (ch === "{") {
+      depth++;
+      i++;
+      continue;
+    }
+    if (ch === "}") {
+      depth--;
+      if (depth < 0) return false;
+      i++;
+      continue;
+    }
+
+    // Identifier
+    if (/[A-Za-z_]/.test(ch)) {
+      const start = i;
+      while (i < n && /[A-Za-z0-9_]/.test(queryText[i])) i++;
+      if (depth === 0) {
+        const word = queryText.slice(start, i).toLowerCase();
+        if (word === "mutation" || word === "subscription") {
+          return false;
+        }
+      }
+      continue;
+    }
+
+    i++;
+  }
+
+  return depth === 0;
+}
+
+/**
+ * Validates that a scalar option value passed to `certapi` cannot inject CLI flags
+ * (such as --log-file=, --trace-file=, --config=) or control characters.
+ */
+function assertSafeOptionValue(label, value) {
+  if (value === undefined || value === null || value === "") return "";
+  const str = String(value).trim();
+  if (/[\r\n\0]/.test(str)) {
+    throw new Error(`Invalid ${label}: control characters are not allowed.`);
+  }
+  if (str.startsWith("-")) {
+    throw new Error(`Invalid ${label}: value must not start with '-' (refusing flag-shaped argument).`);
+  }
+  return str;
+}
+
+/**
+ * Validates that a target/proxy/origin URL is strictly http:// or https:// with no
+ * control chars, leading '-', or '@file' indirection.
+ */
+function assertHttpUrl(label, value) {
+  const str = assertSafeOptionValue(label, value);
+  if (!str) throw new Error(`Missing ${label}.`);
+  if (str.startsWith("@")) {
+    throw new Error(`Invalid ${label}: '@file' references are not allowed from Markdown blocks.`);
+  }
+  let parsed;
+  try {
+    parsed = new URL(str);
+  } catch {
+    throw new Error(`Invalid ${label}: '${str}' is not a valid http(s) URL.`);
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    throw new Error(`Invalid ${label}: only http:// and https:// URLs are permitted (got '${parsed.protocol}').`);
+  }
+  return str;
+}
+
+/**
+ * Validates GraphQL variables from Markdown blocks: must be an inline JSON object (never @file).
+ */
+function assertInlineJsonVariables(raw) {
+  if (!raw || !String(raw).trim()) return "";
+  const str = String(raw).trim();
+  if (/[\r\n\0]/.test(str)) {
+    // Allow multi-line inline JSON by normalizing whitespace, still disallow NUL
+    if (str.includes("\0")) throw new Error("Invalid GraphQL variables: NUL byte not allowed.");
+  }
+  if (str.startsWith("@") || str.startsWith("-")) {
+    throw new Error("Invalid GraphQL variables: '@file' and flag-shaped values are refused; supply inline JSON.");
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(str);
+  } catch (err) {
+    throw new Error(`Invalid GraphQL variables JSON: ${err.message}`);
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("Invalid GraphQL variables: expected a JSON object.");
+  }
+  return JSON.stringify(parsed);
 }
 
 /**
  * Evaluates whether a parsed request block can run immediately, needs a confirmation modal,
- * or is hard-blocked by global --safe-mode.
- *
- * Returns: { allowed: boolean, requiresConfirmation: boolean, isMutating: boolean, reason: string }
+ * or is hard-blocked by global --safe-mode / frontmatter certapi_safe_mode.
  */
 function evaluateRequestPolicy(block, settings, frontmatterSafeMode) {
   const method = String(block.method || (block.graphql ? "POST" : "GET")).toUpperCase();
@@ -38,30 +188,35 @@ function evaluateRequestPolicy(block, settings, frontmatterSafeMode) {
     ? !isReadOnlyGraphQl(block.body || block.query || "")
     : !READ_ONLY_HTTP_METHODS.has(method);
 
+  const safeLocked = frontmatterSafeMode === true || block.safeMode === true;
+
   if (!isMutating) {
-    return { allowed: true, requiresConfirmation: false, isMutating: false, reason: "" };
+    return {
+      allowed: true,
+      requiresConfirmation: false,
+      isMutating: false,
+      enforceCliSafeMode: safeLocked || settings.safeMode !== false,
+      reason: "",
+    };
   }
 
-  // Frontmatter safe_mode: true can only tighten; settings.safeMode defaults to true.
-  const effectiveSafeMode =
-    frontmatterSafeMode === true ||
-    block.safeMode === true ||
-    (settings.safeMode !== false && block.allowMutation !== true);
-
-  if (frontmatterSafeMode === true || block.safeMode === true) {
+  if (safeLocked) {
     return {
       allowed: false,
       requiresConfirmation: false,
       isMutating: true,
+      enforceCliSafeMode: true,
       reason: `Blocked by safe mode: ${isGraphQl ? "GraphQL mutation" : method} is read-only locked on this note/block.`,
     };
   }
 
+  const effectiveSafeMode = settings.safeMode !== false && block.allowMutation !== true;
   if (effectiveSafeMode) {
     return {
       allowed: false,
       requiresConfirmation: false,
       isMutating: true,
+      enforceCliSafeMode: true,
       reason: `Blocked by default --safe-mode: add 'allow_mutation: true' to this block (or disable global Safe Mode in Settings) to permit ${isGraphQl ? "GraphQL mutation" : method}.`,
     };
   }
@@ -70,6 +225,7 @@ function evaluateRequestPolicy(block, settings, frontmatterSafeMode) {
     allowed: true,
     requiresConfirmation: settings.confirmMutations !== false,
     isMutating: true,
+    enforceCliSafeMode: false,
     reason: `Mutating request (${isGraphQl ? "GraphQL mutation" : method}) requires confirmation.`,
   };
 }
@@ -115,36 +271,87 @@ function validateProtocolParams(params) {
   return { ok: true, action: rawAction, url: parsed.toString() };
 }
 
-function parseIgnoreRules(filePath) {
+function parseIgnoreRules(filePath, baseDir) {
   if (!fs.existsSync(filePath)) return [];
   try {
     return fs
       .readFileSync(filePath, "utf8")
       .split(/\r?\n/)
       .map((line) => line.trim())
-      .filter((line) => line.length > 0 && !line.startsWith("#"));
+      .filter((line) => line.length > 0 && !line.startsWith("#"))
+      .map((raw) => {
+        const negated = raw.startsWith("!");
+        const pattern = negated ? raw.slice(1).trim() : raw;
+        return { negated, pattern, baseDir };
+      })
+      .filter((r) => r.pattern.length > 0);
   } catch {
     return [];
   }
 }
 
-function ruleMatchesFile(rule, relPosix, fileName) {
-  const cleanRule = rule.replace(/^\/+/, "").replace(/\/+$/, "");
-  if (!cleanRule) return false;
-  if (cleanRule === fileName || cleanRule === relPosix) return true;
-  if (cleanRule.startsWith("*.")) {
-    return fileName.toLowerCase().endsWith(cleanRule.slice(1).toLowerCase());
+function globToRegExp(glob) {
+  let re = "^";
+  for (let i = 0; i < glob.length; i++) {
+    const c = glob[i];
+    if (c === "*" && glob[i + 1] === "*") {
+      re += ".*";
+      i++;
+    } else if (c === "*") {
+      re += "[^/]*";
+    } else if (c === "?") {
+      re += "[^/]";
+    } else {
+      re += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+    }
   }
-  if (cleanRule.endsWith("/*")) {
-    const dir = cleanRule.slice(0, -2);
-    return relPosix === dir || relPosix.startsWith(dir + "/");
+  return new RegExp(re + "$", process.platform === "win32" ? "i" : "");
+}
+
+function ruleMatchesPath(pattern, relPosix, fileName) {
+  const dirOnly = pattern.endsWith("/");
+  const anchored = pattern.startsWith("/");
+  const clean = pattern.replace(/^\/+/, "").replace(/\/+$/, "");
+  if (!clean) return false;
+
+  const cmpRel = process.platform === "win32" ? relPosix.toLowerCase() : relPosix;
+  const cmpFile = process.platform === "win32" ? fileName.toLowerCase() : fileName;
+  const cmpClean = process.platform === "win32" ? clean.toLowerCase() : clean;
+
+  if (dirOnly) {
+    // Directory rule `secrets/` matches `secrets/a.pfx` or `sub/secrets/a.pfx` (unless anchored)
+    if (anchored) {
+      return cmpRel.startsWith(cmpClean + "/");
+    }
+    return cmpRel.startsWith(cmpClean + "/") || cmpRel.includes("/" + cmpClean + "/");
   }
-  return relPosix.endsWith("/" + cleanRule);
+
+  if (clean.includes("/")) {
+    const rx = globToRegExp(clean);
+    return rx.test(relPosix);
+  }
+
+  const rx = globToRegExp(clean);
+  if (anchored) return rx.test(relPosix);
+  return rx.test(cmpFile) || rx.test(cmpRel);
+}
+
+function isFileIgnoredByRules(fullPath, ruleSets) {
+  let ignored = false;
+  for (const rule of ruleSets) {
+    const rel = path.relative(rule.baseDir, fullPath).split(path.sep).join("/");
+    if (!rel || rel.startsWith("..")) continue;
+    const fileName = path.basename(fullPath);
+    if (ruleMatchesPath(rule.pattern, rel, fileName)) {
+      ignored = !rule.negated;
+    }
+  }
+  return ignored;
 }
 
 /**
  * Scans a bound workspace folder (up to 3 levels deep) for exposed .env.local or private key files
- * that are not covered by .gitignore or .obsidianignore.
+ * (including combined cert+key .pem bundles up to 64 KiB) not covered by .gitignore / .obsidianignore.
  */
 function scanWorkspaceSyncSafety(workspaceDir, vaultRootDir) {
   const warnings = [];
@@ -152,19 +359,21 @@ function scanWorkspaceSyncSafety(workspaceDir, vaultRootDir) {
     return { ok: true, warnings, checkedFiles: 0 };
   }
 
-  const ignoreRules = [
-    ...parseIgnoreRules(path.join(workspaceDir, ".gitignore")),
-    ...parseIgnoreRules(path.join(workspaceDir, ".obsidianignore")),
-  ];
-  if (vaultRootDir && path.resolve(vaultRootDir) !== path.resolve(workspaceDir)) {
-    ignoreRules.push(
-      ...parseIgnoreRules(path.join(vaultRootDir, ".gitignore")),
-      ...parseIgnoreRules(path.join(vaultRootDir, ".obsidianignore"))
+  const absWs = path.resolve(workspaceDir);
+  const absVault = vaultRootDir ? path.resolve(vaultRootDir) : absWs;
+
+  // Order rules from outer (vault root) to inner (workspace dir) so workspace rules & !negations override
+  const rules = [];
+  if (absVault !== absWs) {
+    rules.push(
+      ...parseIgnoreRules(path.join(absVault, ".gitignore"), absVault),
+      ...parseIgnoreRules(path.join(absVault, ".obsidianignore"), absVault)
     );
   }
-
-  const isIgnored = (relPosix, fileName) =>
-    ignoreRules.some((rule) => ruleMatchesFile(rule, relPosix, fileName));
+  rules.push(
+    ...parseIgnoreRules(path.join(absWs, ".gitignore"), absWs),
+    ...parseIgnoreRules(path.join(absWs, ".obsidianignore"), absWs)
+  );
 
   let checkedFiles = 0;
 
@@ -181,7 +390,7 @@ function scanWorkspaceSyncSafety(workspaceDir, vaultRootDir) {
         continue;
       }
       const fullPath = path.join(dir, entry.name);
-      const relPosix = path.relative(workspaceDir, fullPath).split(path.sep).join("/");
+      const relPosix = path.relative(absWs, fullPath).split(path.sep).join("/");
       if (entry.isDirectory()) {
         walk(fullPath, depth + 1);
         continue;
@@ -192,7 +401,7 @@ function scanWorkspaceSyncSafety(workspaceDir, vaultRootDir) {
       const lower = entry.name.toLowerCase();
       const ext = path.extname(lower);
       if (lower === ".env.local" || lower.endsWith(".env.local")) {
-        if (!isIgnored(relPosix, entry.name)) {
+        if (!isFileIgnoredByRules(fullPath, rules)) {
           warnings.push({
             severity: "high",
             file: relPosix,
@@ -200,7 +409,7 @@ function scanWorkspaceSyncSafety(workspaceDir, vaultRootDir) {
           });
         }
       } else if (SENSITIVE_KEY_EXTENSIONS.has(ext)) {
-        if (!isIgnored(relPosix, entry.name)) {
+        if (!isFileIgnoredByRules(fullPath, rules)) {
           warnings.push({
             severity: "high",
             file: relPosix,
@@ -209,8 +418,17 @@ function scanWorkspaceSyncSafety(workspaceDir, vaultRootDir) {
         }
       } else if (ext === ".pem") {
         try {
-          const head = fs.readFileSync(fullPath, "utf8").slice(0, 512);
-          if (/BEGIN [A-Z0-9 ]*PRIVATE KEY/i.test(head) && !isIgnored(relPosix, entry.name)) {
+          // Read up to 64 KiB so combined cert+key PEM bundles (cert ~2 KB followed by key) are caught
+          const fd = fs.openSync(fullPath, "r");
+          let head = "";
+          try {
+            const buf = Buffer.alloc(65536);
+            const bytes = fs.readSync(fd, buf, 0, buf.length, 0);
+            head = buf.subarray(0, bytes).toString("utf8");
+          } finally {
+            fs.closeSync(fd);
+          }
+          if (/BEGIN [A-Z0-9 ]*PRIVATE KEY/i.test(head) && !isFileIgnoredByRules(fullPath, rules)) {
             warnings.push({
               severity: "high",
               file: relPosix,
@@ -224,7 +442,7 @@ function scanWorkspaceSyncSafety(workspaceDir, vaultRootDir) {
     }
   }
 
-  walk(workspaceDir, 0);
+  walk(absWs, 0);
   return { ok: warnings.length === 0, warnings, checkedFiles };
 }
 
@@ -232,6 +450,9 @@ module.exports = {
   READ_ONLY_HTTP_METHODS,
   ALLOWED_URI_ACTIONS,
   isReadOnlyGraphQl,
+  assertSafeOptionValue,
+  assertHttpUrl,
+  assertInlineJsonVariables,
   evaluateRequestPolicy,
   validateProtocolParams,
   scanWorkspaceSyncSafety,

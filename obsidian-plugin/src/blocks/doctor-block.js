@@ -2,7 +2,7 @@
 
 const { Notice } = require("obsidian");
 const { parseKeyValueBlock } = require("../parser");
-const { redactUrl } = require("../redact");
+const { redactUrl, sanitizeCalloutInline } = require("../redact");
 const { buildDoctorSealSvg } = require("../seal-svg");
 const {
   isLightTheme,
@@ -54,6 +54,13 @@ function renderDoctorBlock(plugin, source, el, ctx) {
     attr: { type: "button" },
   });
 
+  if (cfg.proxy || cfg.sni || cfg.http === "2") {
+    const meta = root.createDiv({ cls: "certapi-meta-strip" });
+    if (cfg.proxy) createToken(meta, "[!]", `proxy: ${redactUrl(cfg.proxy)}`, "is-warn");
+    if (cfg.sni) createToken(meta, "[i]", "sni ignored by doctor CLI");
+    if (cfg.http === "2") createToken(meta, "[i]", "http: 2 ignored (doctor accepts http: 3)");
+  }
+
   const progress = root.createEl("progress", { cls: "certapi-progress" });
   progress.hidden = true;
 
@@ -94,7 +101,6 @@ function renderDoctorBlock(plugin, source, el, ctx) {
       cert: cfg.cert,
       store: cfg.store,
       proxy: cfg.proxy,
-      sni: cfg.sni,
       caFile: cfg.ca_file,
       http: cfg.http,
       htmlReport: htmlTarget ? htmlTarget.fullPath : undefined,
@@ -130,8 +136,10 @@ function renderDoctorBlock(plugin, source, el, ctx) {
     function selectStage(idx) {
       selectedIdx = idx;
       rowEls.forEach((item, i) => {
-        item.row.classList.toggle("is-selected", i === idx);
-        item.detail.hidden = i !== idx;
+        const active = i === idx;
+        item.row.classList.toggle("is-selected", active);
+        item.row.setAttribute("aria-expanded", active ? "true" : "false");
+        item.detail.hidden = !active;
       });
     }
 
@@ -153,17 +161,21 @@ function renderDoctorBlock(plugin, source, el, ctx) {
     });
     stampBtn.addEventListener("click", async () => {
       const lines = [
-        `> [!${report.ok ? "success" : "failure"}] Certapi Doctor — ${redactUrl(report.url || cfg.url)} (${new Date().toISOString()})`,
+        `> [!${report.ok ? "success" : "failure"}] Certapi Doctor — ${sanitizeCalloutInline(redactUrl(report.url || cfg.url))} (${new Date().toISOString()})`,
         ...stages.map(
-          (s) => `> - \`${s.ok ? "[ok]" : "[x]"}\` **${s.name}** (${s.elapsedMs ?? 0} ms): ${s.summary || ""}`
+          (s) =>
+            `> - \`${s.ok ? "[ok]" : "[x]"}\` **${sanitizeCalloutInline(s.name)}** (${s.elapsedMs ?? 0} ms): ${sanitizeCalloutInline(s.summary || "")}`
         ),
       ];
-      if (htmlTarget) lines.push(`> - Offline Report: [[${htmlTarget.vaultPath}]]`);
+      if (htmlTarget) lines.push(`> - Offline Report: [[${sanitizeCalloutInline(htmlTarget.vaultPath)}]]`);
       await insertTextAfterBlock(plugin, ctx, el, lines.join("\n"));
     });
 
     stages.forEach((stage, idx) => {
-      const row = stageList.createDiv({ cls: "certapi-stage-row" });
+      const row = stageList.createDiv({
+        cls: "certapi-stage-row",
+        attr: { role: "button", tabindex: "0", "aria-expanded": "false" },
+      });
       const rowHead = row.createDiv({ cls: "certapi-stage-row-head" });
       const left = rowHead.createDiv({ cls: "certapi-actions" });
       createToken(
@@ -182,6 +194,12 @@ function renderDoctorBlock(plugin, source, el, ctx) {
       });
       detail.hidden = true;
       row.addEventListener("click", () => selectStage(idx));
+      row.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          selectStage(idx);
+        }
+      });
       rowEls.push({ row, detail });
     });
 

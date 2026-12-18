@@ -1,7 +1,7 @@
 "use strict";
 
 const crypto = require("crypto");
-const path = require("path");
+const { assertSafeOptionValue } = require("./guardrails");
 const { resolveInsideVault } = require("./ui-helpers");
 
 const MCP_HOSTS = [
@@ -16,8 +16,10 @@ const MCP_HOSTS = [
 
 /**
  * Manages a vault-scoped loopback Streamable HTTP `certapi mcp` server.
- * Bearer token is generated via crypto.randomBytes(32) and passed strictly via
- * CERTAPI_MCP_TOKEN env var (never argv or vault notes).
+ * - Requires pinned --allow hosts unless opts.allowAny === true is explicitly chosen.
+ * - Bearer token is generated via crypto.randomBytes(32) and passed strictly via
+ *   CERTAPI_MCP_TOKEN env var (never argv or vault notes).
+ * - Refuses audit log paths outside the vault root.
  */
 class McpController {
   constructor(plugin) {
@@ -26,6 +28,7 @@ class McpController {
     this.port = 0;
     this.url = "";
     this.auditLogPath = "";
+    this.lastError = "";
   }
 
   isRunning() {
@@ -39,6 +42,8 @@ class McpController {
       port: this.port,
       url: this.url,
       auditLogPath: this.auditLogPath,
+      hasToken: Boolean(this.token),
+      lastError: this.lastError,
       startedAt: entry ? entry.startedAt : "",
       recentLogs: entry ? entry.stderrLines.slice(-15) : [],
     };
@@ -47,36 +52,52 @@ class McpController {
   resolveAuditLogPath() {
     const rel = this.plugin.settings.mcpAuditLogFile || "certapi-mcp-audit.jsonl";
     const resolved = resolveInsideVault(this.plugin.app, rel);
-    return resolved ? resolved.fullPath : path.resolve(rel);
+    if (!resolved || !resolved.fullPath) {
+      throw new Error(`Audit log path '${rel}' must resolve inside the Obsidian vault.`);
+    }
+    return resolved.fullPath;
   }
 
   buildArgs(opts) {
+    const o = opts || {};
     const s = this.plugin.settings;
-    const port = Number(opts && opts.port) || Number(s.mcpPort) || 8787;
-    const args = ["mcp", "--preset", (opts && opts.preset) || s.mcpDefaultPreset || "safe", "--http", String(port)];
+    const port = Number(o.port) || Number(s.mcpPort) || 8787;
+    if (!Number.isInteger(port) || port < 1024 || port > 65535) {
+      throw new Error(`Invalid MCP loopback port '${port}' (must be 1024..65535).`);
+    }
+    const preset = assertSafeOptionValue("preset", o.preset || s.mcpDefaultPreset || "safe");
+    const args = ["mcp", "--preset", preset];
+    if (o.transport !== "stdio") {
+      args.push("--http", String(port));
+    }
 
-    const cert = (opts && opts.cert) || s.defaultCert || "";
+    const cert = assertSafeOptionValue("cert", o.cert || s.defaultCert || "");
     if (cert) args.push("--cert", cert);
-    if (s.defaultStore) args.push("--store", s.defaultStore);
+    if (s.defaultStore) args.push("--store", assertSafeOptionValue("store", s.defaultStore));
 
-    const rawHosts = (opts && opts.allowedHosts) !== undefined ? opts.allowedHosts : s.mcpAllowedHosts || "";
+    const rawHosts = o.allowedHosts !== undefined ? o.allowedHosts : s.mcpAllowedHosts || "";
     const hosts = String(rawHosts)
       .split(",")
       .map((h) => h.trim())
       .filter(Boolean);
     if (hosts.length > 0) {
-      for (const h of hosts) args.push("--allow", h);
-    } else {
+      for (const h of hosts) args.push("--allow", assertSafeOptionValue("allowed host", h));
+    } else if (o.allowAny === true) {
       args.push("--allow-any");
+    } else {
+      throw new Error(
+        "Pin at least one allowed upstream host (e.g. api.internal.corp) before starting MCP, or explicitly opt into --allow-any."
+      );
     }
 
-    const auditPath = (opts && opts.auditLogPath) || this.resolveAuditLogPath();
-    if (auditPath) args.push("--audit-log", auditPath);
+    const auditPath = o.skipAuditLog ? "" : o.auditLogPath || this.resolveAuditLogPath();
+    if (auditPath) args.push("--audit-log", assertSafeOptionValue("audit-log", auditPath));
 
     return { args, port, auditPath };
   }
 
   start(opts) {
+    this.lastError = "";
     const { args, port, auditPath } = this.buildArgs(opts);
     const token = crypto.randomBytes(32).toString("hex");
     this.token = token;
@@ -86,6 +107,12 @@ class McpController {
 
     this.plugin.runner.spawnManaged("mcp", args, {
       env: { CERTAPI_MCP_TOKEN: token },
+      onError: (msg) => {
+        this.lastError = msg;
+        this.token = "";
+        this.url = "";
+        if (this.plugin.refreshStatusBar) this.plugin.refreshStatusBar();
+      },
       onExit: () => {
         this.token = "";
         this.url = "";
@@ -105,41 +132,38 @@ class McpController {
   }
 
   async verifyAuditLog() {
-    const auditPath = this.resolveAuditLogPath();
-    return this.plugin.runner.exec(["mcp", "--verify-audit", auditPath], { safeMode: true });
+    try {
+      const auditPath = this.resolveAuditLogPath();
+      return await this.plugin.runner.exec(["mcp", "--verify-audit", auditPath], { safeMode: true });
+    } catch (err) {
+      return { ok: false, exitCode: 2, stdout: "", stderr: err.message, errorMessage: err.message };
+    }
   }
 
   async runSelfCheck(opts) {
-    const { args } = this.buildArgs(opts);
-    // Replace --http <port> with --self-check
-    const checkArgs = [];
-    for (let i = 0; i < args.length; i++) {
-      if (args[i] === "--http") {
-        i++;
-        continue;
-      }
-      if (args[i] === "--audit-log") {
-        i++;
-        continue;
-      }
-      checkArgs.push(args[i]);
+    try {
+      const { args } = this.buildArgs(Object.assign({}, opts, { transport: "stdio", skipAuditLog: true }));
+      args.push("--self-check");
+      return await this.plugin.runner.exec(args, { safeMode: true });
+    } catch (err) {
+      return { ok: false, exitCode: 2, stdout: "", stderr: err.message, errorMessage: err.message };
     }
-    checkArgs.push("--self-check");
-    return this.plugin.runner.exec(checkArgs, { safeMode: true });
   }
 
-  async printHostConfig(hostId) {
-    const { args } = this.buildArgs({});
-    const cfgArgs = [];
-    for (let i = 0; i < args.length; i++) {
-      if (args[i] === "--http") {
-        i++;
-        continue;
-      }
-      cfgArgs.push(args[i]);
+  /**
+   * Prints host config via `certapi mcp --print-config <host>`.
+   * Defaults to Streamable HTTP (`--http <port>`) matching the loopback server started by the modal,
+   * or `transport: "stdio"` for direct stdio integration.
+   */
+  async printHostConfig(hostId, opts) {
+    try {
+      const safeHost = assertSafeOptionValue("mcp host", hostId);
+      const { args } = this.buildArgs(Object.assign({ transport: "http" }, opts));
+      args.push("--print-config", safeHost);
+      return await this.plugin.runner.exec(args, { safeMode: true });
+    } catch (err) {
+      return { ok: false, exitCode: 2, stdout: "", stderr: err.message, errorMessage: err.message };
     }
-    cfgArgs.push("--print-config", hostId);
-    return this.plugin.runner.exec(cfgArgs, { safeMode: true });
   }
 }
 
