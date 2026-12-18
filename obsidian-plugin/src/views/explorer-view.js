@@ -250,7 +250,7 @@ class CertapiExplorerView extends ItemView {
       );
       if (!confirmed) return;
       const args = ["export", "markdown", "-o", base, "--into", "certapi-collections", "--index"];
-      if (resolved && relWs && fs.existsSync(resolved.fullPath)) {
+      if (resolved && fs.existsSync(resolved.fullPath)) {
         const st = fs.statSync(resolved.fullPath);
         const isJsonWs = st.isFile() && resolved.fullPath.toLowerCase().endsWith(".json");
         const isFolderWs = st.isDirectory() && fs.existsSync(path.join(resolved.fullPath, "certapi-workspace.json"));
