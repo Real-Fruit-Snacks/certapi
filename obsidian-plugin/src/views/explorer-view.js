@@ -250,8 +250,13 @@ class CertapiExplorerView extends ItemView {
       );
       if (!confirmed) return;
       const args = ["export", "markdown", "-o", base, "--into", "certapi-collections", "--index"];
-      if (resolved && relWs && fs.existsSync(resolved.fullPath) && fs.statSync(resolved.fullPath).isFile()) {
-        args.push("--workspace", resolved.fullPath);
+      if (resolved && relWs && fs.existsSync(resolved.fullPath)) {
+        const st = fs.statSync(resolved.fullPath);
+        const isJsonWs = st.isFile() && resolved.fullPath.toLowerCase().endsWith(".json");
+        const isFolderWs = st.isDirectory() && fs.existsSync(path.join(resolved.fullPath, "certapi-workspace.json"));
+        if (isJsonWs || isFolderWs) {
+          args.push("--workspace", resolved.fullPath);
+        }
       }
       const res = await this.plugin.runner.exec(args);
       new Notice(res.ok ? "[ok] Exported saved collections to certapi-collections/" : `[x] ${res.errorMessage || res.stderr}`);
@@ -369,9 +374,12 @@ class CertapiExplorerView extends ItemView {
         if (relWs) {
           try {
             const resolved = resolveInsideVault(this.plugin.app, relWs);
-            // `certapi ui --workspace` expects a JSON state file, not a folder workspace directory
-            if (resolved && fs.existsSync(resolved.fullPath) && fs.statSync(resolved.fullPath).isFile()) {
-              args.push("--workspace", resolved.fullPath);
+            // `certapi ui --workspace` expects a JSON state file, not a folder workspace directory or .http/.md file
+            if (resolved && fs.existsSync(resolved.fullPath)) {
+              const st = fs.statSync(resolved.fullPath);
+              if (st.isFile() && resolved.fullPath.toLowerCase().endsWith(".json")) {
+                args.push("--workspace", resolved.fullPath);
+              }
             }
           } catch {
             // ignore invalid workspace setting

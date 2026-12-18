@@ -170,3 +170,22 @@ test("build-obsidian-plugin.py builds deterministic main.js, valid zip, and load
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("build-obsidian-plugin.py strip_js_comments_preserving_strings handles regex literals across every plugin source file", () => {
+  const py = [
+    "import importlib.util, pathlib, sys",
+    "spec = importlib.util.spec_from_file_location('b', r'tools/build-obsidian-plugin.py')",
+    "mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)",
+    "sentinel = 'SHOULD_BE_STRIPPED_MARKER'",
+    "bad = []",
+    "for p in sorted(pathlib.Path('obsidian-plugin/src').rglob('*.js')):",
+    "    stripped = mod.strip_js_comments_preserving_strings(p.read_text(encoding='utf-8') + '\\n// require(\"./' + sentinel + '\")\\n')",
+    "    if sentinel in stripped: bad.append(str(p))",
+    "assert not bad, f'Lexer desync in: {bad}'",
+  ].join("\n");
+  const res = execFileSync(findPython(), ["-c", py], {
+    cwd: REPO_ROOT,
+    encoding: "utf8",
+  });
+  assert.equal(typeof res, "string");
+});

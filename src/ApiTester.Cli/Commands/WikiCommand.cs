@@ -242,10 +242,7 @@ public static partial class WikiCommand
             ? targetDir
             : targetDir + Path.DirectorySeparatorChar;
 
-        if (Directory.Exists(targetDir) && IsReparsePoint(targetDir))
-        {
-            throw new CliDataException($"Refusing to export into symlink or junction directory '{targetDir}'.");
-        }
+        AssertNoReparsePointAncestors(targetDir);
 
         var existing = new List<string>();
         foreach (var (fileName, _) in planned)
@@ -253,10 +250,10 @@ public static partial class WikiCommand
             string fullPath = Path.GetFullPath(Path.Combine(targetDir, fileName));
             if (!fullPath.StartsWith(dirPrefix, StringComparison.OrdinalIgnoreCase))
                 throw new CliDataException($"Refusing to write outside export directory: '{fileName}'.");
+            if (IsReparsePointOrLink(fullPath))
+                throw new CliDataException($"Refusing to overwrite symlink or reparse point '{fileName}'.");
             if (File.Exists(fullPath))
             {
-                if (IsReparsePoint(fullPath))
-                    throw new CliDataException($"Refusing to overwrite symlink or reparse point '{fileName}'.");
                 existing.Add(fileName);
             }
         }
@@ -432,16 +429,49 @@ public static partial class WikiCommand
         });
     }
 
-    private static bool IsReparsePoint(string path)
+    private static void AssertNoReparsePointAncestors(string targetDir)
+    {
+        string normalizedTemp = Path.GetFullPath(Path.GetTempPath())
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        string? cur = Path.GetFullPath(targetDir)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        string? root = Path.GetPathRoot(cur)?.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+        while (!string.IsNullOrEmpty(cur) && !string.Equals(cur, root, cmp))
+        {
+            // Do not reject OS-level system temp root symlinks (e.g. macOS /var -> /private/var),
+            // while still checking every subdirectory inside temp and every vault directory.
+            bool isTempPrefix = string.Equals(cur, normalizedTemp, cmp)
+                || normalizedTemp.StartsWith(cur + Path.DirectorySeparatorChar, cmp);
+            if (!isTempPrefix && IsReparsePointOrLink(cur))
+            {
+                throw new CliDataException($"Refusing to export into symlink or junction directory '{cur}'.");
+            }
+            cur = Path.GetDirectoryName(cur);
+        }
+    }
+
+    private static bool IsReparsePointOrLink(string path)
     {
         try
         {
             var attrs = File.GetAttributes(path);
-            return (attrs & FileAttributes.ReparsePoint) != 0;
+            if ((attrs & FileAttributes.ReparsePoint) != 0) return true;
+            var fi = new FileInfo(path);
+            return fi.LinkTarget is not null;
         }
-        catch
+        catch (FileNotFoundException)
         {
             return false;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return false;
+        }
+        catch (Exception ex)
+        {
+            throw new CliDataException($"Unable to inspect export target '{path}': {ex.Message}");
         }
     }
 

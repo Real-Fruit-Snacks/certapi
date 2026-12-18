@@ -86,11 +86,10 @@ function renderRequestBlock(plugin, source, el, ctx) {
 
   // Config & safety meta strip (always surfaces hidden proxy / insecure TLS flags!)
   const meta = root.createDiv({ cls: "certapi-meta-strip" });
-  if (spec.cert || plugin.settings.defaultCert) {
-    createToken(meta, "[cert]", spec.cert || plugin.settings.defaultCert);
-  }
   if (spec.certFile) {
     createToken(meta, "[cert-file]", spec.certFile);
+  } else if (spec.cert || plugin.settings.defaultCert) {
+    createToken(meta, "[cert]", spec.cert || plugin.settings.defaultCert);
   }
   if (spec.http) {
     createToken(meta, "[http]", spec.http);
@@ -263,29 +262,12 @@ function renderRequestBlock(plugin, source, el, ctx) {
       attr: { type: "button" },
     });
     snapBtn.addEventListener("click", async () => {
-      const rawBody = isGql
-        ? JSON.stringify(env, null, 2)
-        : env.body !== undefined
-        ? env.body
-        : env.bodyBase64
-        ? `[binary ${formatBytes(env.sizeBytes)}]`
-        : res.stdout;
-      // Redact BEFORE truncating so split PEM keys or JSON secrets across byte 4000 are never leaked!
-      const redactedBody = redactText(String(rawBody || ""), { redactPii: plugin.settings.redactPii === true });
-      const clipped = redactedBody.length > 4000 ? redactedBody.slice(0, 4000) + "\n... [truncated]" : redactedBody;
-      const bodyLang =
-        isGql ||
-        String(env.contentType || "").toLowerCase().includes("json") ||
-        clipped.trim().startsWith("{") ||
-        clipped.trim().startsWith("[")
-          ? "json"
-          : "text";
-      const callout = [
-        `> [!info] Certapi Snapshot — ${sanitizeCalloutInline(activeSpec.method)} ${sanitizeCalloutInline(redactUrl(activeSpec.url))} (${new Date().toISOString()})`,
-        `> Status: \`${sanitizeCalloutInline(statusLabel)}\` · Elapsed: \`${elapsedMs} ms\` · TLS: \`${sanitizeCalloutInline(env.tlsProtocol || "n/a")}\` · mTLS: \`${env.clientCertPresented ? "yes" : "no"}\``,
-        ...(lastCassettePath ? [`> Cassette: [[${sanitizeCalloutInline(lastCassettePath)}]]`] : []),
-        formatSafeCalloutCodeFence(bodyLang, clipped),
-      ].join("\n");
+      const callout = buildSnapshotCallout(activeSpec, res, env, {
+        statusLabel,
+        elapsedMs,
+        lastCassettePath,
+        redactPii: plugin.settings.redactPii === true,
+      });
       await insertTextAfterBlock(plugin, ctx, el, callout);
     });
 
@@ -434,4 +416,34 @@ function renderRequestBlock(plugin, source, el, ctx) {
   });
 }
 
-module.exports = { renderRequestBlock };
+function buildSnapshotCallout(activeSpec, res, env, opts) {
+  const o = opts || {};
+  const isGql = Boolean(activeSpec && activeSpec.graphql);
+  const rawBody = isGql
+    ? JSON.stringify(env, null, 2)
+    : env && env.body !== undefined
+    ? env.body
+    : env && env.bodyBase64
+    ? `[binary ${formatBytes(env.sizeBytes)}]`
+    : (res && res.stdout) || "";
+  // Redact BEFORE truncating so split PEM keys or JSON secrets across byte 4000 are never leaked!
+  const redactedBody = redactText(String(rawBody || ""), { redactPii: o.redactPii === true });
+  const clipped = redactedBody.length > 4000 ? redactedBody.slice(0, 4000) + "\n... [truncated]" : redactedBody;
+  const bodyLang =
+    isGql ||
+    String((env && env.contentType) || "").toLowerCase().includes("json") ||
+    clipped.trim().startsWith("{") ||
+    clipped.trim().startsWith("[")
+      ? "json"
+      : "text";
+  const statusLabel = o.statusLabel || "ERR";
+  const elapsedMs = o.elapsedMs ?? 0;
+  return [
+    `> [!info] Certapi Snapshot — ${sanitizeCalloutInline(activeSpec.method)} ${sanitizeCalloutInline(redactUrl(activeSpec.url))} (${o.timestamp || new Date().toISOString()})`,
+    `> Status: \`${sanitizeCalloutInline(statusLabel)}\` · Elapsed: \`${elapsedMs} ms\` · TLS: \`${sanitizeCalloutInline((env && env.tlsProtocol) || "n/a")}\` · mTLS: \`${env && env.clientCertPresented ? "yes" : "no"}\``,
+    ...(o.lastCassettePath ? [`> Cassette: [[${sanitizeCalloutInline(o.lastCassettePath)}]]`] : []),
+    formatSafeCalloutCodeFence(bodyLang, clipped),
+  ].join("\n");
+}
+
+module.exports = { renderRequestBlock, buildSnapshotCallout };

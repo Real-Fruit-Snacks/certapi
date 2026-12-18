@@ -38,7 +38,8 @@ function isReadOnlyGraphQl(queryText) {
 
     // Comment to EOL
     if (ch === "#") {
-      while (i < n && queryText[i] !== "\n") i++;
+      // GraphQL LineTerminator is LF (\n), CR (\r), or CRLF (\r\n)
+      while (i < n && queryText[i] !== "\n" && queryText[i] !== "\r") i++;
       continue;
     }
 

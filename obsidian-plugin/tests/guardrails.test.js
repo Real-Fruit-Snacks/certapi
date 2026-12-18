@@ -44,6 +44,7 @@ test("isReadOnlyGraphQl blocks leading-fragment, multi-op, subscription, and mal
   assert.equal(isReadOnlyGraphQl('query { field(arg: """mutation { x }""") }'), true);
 
   assert.equal(isReadOnlyGraphQl("mutation { deleteAll }"), false);
+  assert.equal(isReadOnlyGraphQl("# comment\rmutation { deleteAll }"), false);
   assert.equal(isReadOnlyGraphQl("fragment F on Item { id }\nmutation Drop { deleteAll { ...F } }"), false);
   assert.equal(isReadOnlyGraphQl("query Q { id }\nmutation M { drop }"), false);
   assert.equal(isReadOnlyGraphQl("subscription { events { id } }"), false);
@@ -152,8 +153,63 @@ test("resolveInsideVault blocks traversal, UNC paths, and symlink/junction escap
       assert.throws(() => resolveInsideVault(mockApp, "escape-link/secret.txt"), /symlink\/junction/);
       assert.throws(() => resolveInsideVault(mockApp, "escape-link/new-file.html"), /symlink\/junction/);
     }
+
+    // Dangling symlink / NTFS junction inside vault must fail closed (never walk past it)
+    const danglingLink = path.join(vaultDir, "dangling-link");
+    const missingOutside = path.join(rootTmp, "DoesNotExistOutside");
+    let danglingCreated = false;
+    try {
+      fs.symlinkSync(missingOutside, danglingLink, process.platform === "win32" ? "junction" : "dir");
+      danglingCreated = true;
+    } catch {
+      // ignore if environment forbids links
+    }
+    if (danglingCreated) {
+      assert.throws(() => resolveInsideVault(mockApp, "dangling-link/pwn.html"), /dangling|symlink\/junction/);
+    }
+
+    // Double-calling resolveInsideVault on a junctioned/symlinked vault root must remain idempotent
+    const vaultAlias = path.join(rootTmp, "VaultAlias");
+    let aliasCreated = false;
+    try {
+      fs.symlinkSync(vaultDir, vaultAlias, process.platform === "win32" ? "junction" : "dir");
+      aliasCreated = true;
+    } catch {
+      // ignore
+    }
+    if (aliasCreated) {
+      const aliasedApp = { vault: { adapter: { getBasePath: () => vaultAlias } } };
+      const first = resolveInsideVault(aliasedApp, "in.txt");
+      const second = resolveInsideVault(aliasedApp, first.fullPath);
+      assert.equal(second.fullPath, first.fullPath);
+      assert.equal(second.vaultPath, "in.txt");
+    }
   } finally {
     fs.rmSync(rootTmp, { recursive: true, force: true });
+  }
+});
+
+test("loadWorkspaceEnvVars loads environments/<env>.env, handles wikilink workspace, and skips JSON DPAPI .env.local", () => {
+  const { loadWorkspaceEnvVars } = loadUiHelpers();
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "certapi-env-load-"));
+  try {
+    const ws = path.join(tmp, "api-ws");
+    fs.mkdirSync(path.join(ws, "environments"), { recursive: true });
+    fs.writeFileSync(path.join(ws, ".env"), "BASE_URL=https://base.corp\nSTAGE=base\n", "utf8");
+    fs.writeFileSync(path.join(ws, "environments", "prod.env"), "STAGE=prod\nAPI_VER=v2\n", "utf8");
+    fs.writeFileSync(path.join(ws, ".env.local"), '{"version":1,"protected":"AQAAANCM..."}', "utf8");
+
+    const plugin = {
+      app: { vault: { adapter: { getBasePath: () => tmp } } },
+      settings: { workspaceFolder: "[[api-ws|API Workspace]]" },
+    };
+    const vars = loadWorkspaceEnvVars(plugin, { certapi_env: "prod" });
+    assert.equal(vars.BASE_URL, "https://base.corp");
+    assert.equal(vars.STAGE, "prod");
+    assert.equal(vars.API_VER, "v2");
+    assert.equal(vars.protected, undefined);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
 
@@ -214,8 +270,11 @@ test("redaction strips camelCase JSON, URL #fragments, Base64 '=' Basic/Digest, 
 
   const sample = [
     '{"accessToken":"camelSecret1","clientSecret":"cs99","email":"alice@example.com"}',
+    '{"note":"Digest summary","ok":true}',
+    "Digest algorithm: SHA-256",
     "Basic YToxMjM=",
     'Digest username="admin", realm="corp", response="deadbeef123456"',
+    "grant_type=password&username=admin&password=FormPass123&client_secret=FormOAuthSecret99",
     "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.signaturePayload1234",
     "-----BEGIN RSA PRIVATE KEY-----\nABC\n-----END RSA PRIVATE KEY-----",
     "SSN: 123-45-6789 host 10.20.30.40 loopback 127.0.0.1",
@@ -226,6 +285,10 @@ test("redaction strips camelCase JSON, URL #fragments, Base64 '=' Basic/Digest, 
   assert.ok(!masked.includes("cs99"));
   assert.ok(!masked.includes("YToxMjM="));
   assert.ok(!masked.includes("deadbeef123456"));
+  assert.ok(!masked.includes("FormPass123"));
+  assert.ok(!masked.includes("FormOAuthSecret99"));
+  assert.ok(masked.includes('{"note":"Digest summary","ok":true}'), "Non-auth JSON containing 'Digest ' must remain valid");
+  assert.ok(masked.includes("Digest algorithm: SHA-256"), "Prose 'Digest algorithm:' must not be clobbered");
   assert.ok(!masked.includes("signaturePayload1234"));
   assert.ok(!masked.includes("BEGIN RSA PRIVATE KEY"));
   assert.ok(!masked.includes("alice@example.com"));
