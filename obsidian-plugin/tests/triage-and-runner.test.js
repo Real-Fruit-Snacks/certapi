@@ -1016,25 +1016,39 @@ test("UI/UX polish: diff-block avoids duplicate method prefix, explorer history 
     function makeTreeEl(tag = "div") {
       const node = {
         tag,
+        cls: "",
         text: "",
+        value: "",
         children: [],
         listeners: Object.create(null),
-        classList: { toggle() {}, add() {}, remove() {} },
-        addClass() {},
+        classList: { toggle() {}, add() {}, remove() {}, contains() { return false; } },
+        addClass(c) { this.cls = this.cls ? `${this.cls} ${c}` : String(c || ""); },
         setAttribute() {},
         setText(t) { this.text = String(t || ""); },
         appendText(t) { this.text += String(t || ""); },
+        appendChild(c) { this.children.push(c); return c; },
         empty() { this.children.length = 0; this.text = ""; },
         createDiv(opts) { return this.createEl("div", opts); },
+        createSpan(opts) { return this.createEl("span", opts); },
         createEl(t, opts) {
           const c = makeTreeEl(t);
+          if (opts && opts.cls) c.cls = String(opts.cls);
           if (opts && opts.text !== undefined) c.text = String(opts.text);
           this.children.push(c);
           return c;
         },
         addEventListener(ev, fn) { this.listeners[ev] = fn; },
       };
+      node.ownerDocument = {
+        createElementNS: () => makeTreeEl("svg"),
+        body: { classList: { contains: () => false } },
+      };
       return node;
+    }
+    function collectEls(node, pred, out = []) {
+      if (pred(node)) out.push(node);
+      for (const c of node.children) collectEls(c, pred, out);
+      return out;
     }
     function collectTexts(node, out = []) {
       if (node.text) out.push(node.text);
@@ -1125,29 +1139,147 @@ test("UI/UX polish: diff-block avoids duplicate method prefix, explorer history 
     assert.ok(!afterTexts.some((t) => t.includes("unresolved: order_ref")), "Unresolved badge must clear once captured variable resolves on run");
     assert.ok(afterTexts.includes("https://api.test/orders/ORD-42"), "Header URL must refresh to resolved URL");
 
-    // 4. Copy cURL after a rendered response must NOT mutate the header URL to a newer capture while old response stays displayed
-    caps.order_ref = "ORD-99";
-    const copyBtn = findButtons(reqHost).find((b) => b.text === "Copy cURL");
-    await copyBtn.listeners.click();
-    const afterCopyTexts = collectTexts(reqHost);
-    assert.ok(afterCopyTexts.includes("https://api.test/orders/ORD-42"), "Header URL must stay matched to the displayed response after Copy cURL");
-    assert.ok(!afterCopyTexts.includes("https://api.test/orders/ORD-99"), "Copy cURL must not relabel an existing response with a new capture URL");
+    // 4. Copy cURL after a rendered response must copy fresh cURL without mutating header URL,
+    //    Copy cURL during an in-flight first request must not mislabel its response, and cancelling
+    //    ConfirmMutationModal on a later Run must leave the existing response header intact.
+    const prevNav = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    let copiedText = "";
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: { clipboard: { writeText: async (t) => { copiedText = String(t); } } },
+    });
+    try {
+      caps.order_ref = "ORD-99";
+      const copyBtn = findButtons(reqHost).find((b) => b.text === "Copy cURL");
+      await copyBtn.listeners.click();
+      assert.ok(copiedText.includes("https://api.test/orders/ORD-99"), "Copy cURL must copy freshly resolved ORD-99 URL");
+      const afterCopyTexts = collectTexts(reqHost);
+      assert.ok(afterCopyTexts.includes("https://api.test/orders/ORD-42"), "Header URL must stay matched to the displayed response after Copy cURL");
+      assert.ok(!afterCopyTexts.includes("https://api.test/orders/ORD-99"), "Copy cURL must not relabel an existing response with a new capture URL");
 
-    // 5. Overlapping Triage probes must discard superseded slow responses
+      // In-flight first request + Copy cURL race
+      const caps2 = { order_ref: "ORD-42" };
+      let resolveReq;
+      const inFlightReqHost = makeTreeEl();
+      renderRequestBlock(
+        {
+          app: { vault: { adapter: { getBasePath: () => os.tmpdir() } }, metadataCache: { getCache: () => ({ frontmatter: {} }) } },
+          settings: { safeMode: true, confirmMutations: false },
+          getNoteCaptures: () => caps2,
+          recordHistory() {},
+          runner: {
+            runRequest: () => new Promise((r) => { resolveReq = r; }),
+          },
+        },
+        "method: GET\nurl: https://api.test/orders/{{order_ref}}",
+        inFlightReqHost,
+        { sourcePath: "a.md" }
+      );
+      const runInFlight = findButtons(inFlightReqHost).find((b) => b.text === "Run");
+      const copyInFlight = findButtons(inFlightReqHost).find((b) => b.text === "Copy cURL");
+      const pRun = runInFlight.listeners.click();
+      caps2.order_ref = "ORD-99";
+      copiedText = "";
+      await copyInFlight.listeners.click();
+      assert.ok(copiedText.includes("https://api.test/orders/ORD-99"), "In-flight Copy cURL must still copy latest ORD-99 URL");
+      resolveReq({ ok: true, exitCode: 0, json: { status: 200, reasonPhrase: "OK", elapsedMs: 12, body: "{}" } });
+      await pRun;
+      const inFlightTexts = collectTexts(inFlightReqHost);
+      assert.ok(inFlightTexts.includes("https://api.test/orders/ORD-42"), "In-flight Copy cURL must preserve ORD-42 header for ORD-42 response");
+      assert.ok(!inFlightTexts.includes("https://api.test/orders/ORD-99"), "In-flight Copy cURL must not relabel first response to ORD-99");
+
+      // Cancelled ConfirmMutationModal on second Run must preserve rendered response header
+      const { ConfirmMutationModal, QuickDoctorModal } = require("../src/views/modals");
+      const origAsk = ConfirmMutationModal.ask;
+      let allowConfirm = true;
+      ConfirmMutationModal.ask = async () => allowConfirm;
+      try {
+        const caps3 = { order_ref: "ORD-10" };
+        const mutHost = makeTreeEl();
+        renderRequestBlock(
+          {
+            app: { vault: { adapter: { getBasePath: () => os.tmpdir() } }, metadataCache: { getCache: () => ({ frontmatter: {} }) } },
+            settings: { safeMode: false, confirmMutations: true },
+            getNoteCaptures: () => caps3,
+            recordHistory() {},
+            runner: {
+              runRequest: async () => ({ ok: true, exitCode: 0, json: { status: 200, reasonPhrase: "OK", elapsedMs: 8, body: "{}" } }),
+            },
+          },
+          "method: POST\nurl: https://api.test/orders/{{order_ref}}",
+          mutHost,
+          { sourcePath: "a.md" }
+        );
+        const mutRunBtn = findButtons(mutHost).find((b) => b.text === "Run");
+        await mutRunBtn.listeners.click();
+        assert.ok(collectTexts(mutHost).includes("https://api.test/orders/ORD-10"), "Initial confirmed POST renders ORD-10 header");
+        caps3.order_ref = "ORD-20";
+        allowConfirm = false;
+        await mutRunBtn.listeners.click();
+        const afterCancelTexts = collectTexts(mutHost);
+        assert.ok(afterCancelTexts.includes("https://api.test/orders/ORD-10"), "Cancelled confirmation must keep ORD-10 header paired with ORD-10 response");
+        assert.ok(!afterCancelTexts.includes("https://api.test/orders/ORD-20"), "Cancelled confirmation must not relabel response to ORD-20");
+
+        // 5. QuickDoctorModal overlapping probes must discard superseded slow responses
+        let resolveModalSlow;
+        const modalSlow = new Promise((r) => { resolveModalSlow = r; });
+        const qdModal = new QuickDoctorModal(
+          {},
+          {
+            runner: {
+              runDoctor: async ({ url }) => {
+                if (url.includes("/slow")) return modalSlow;
+                return { ok: true, json: { url, ok: true, stages: [{ name: "HTTP", ok: true, summary: "200 FAST", elapsedMs: 5 }] } };
+              },
+            },
+          },
+          "https://api.test/slow"
+        );
+        qdModal.contentEl = makeTreeEl();
+        qdModal.onOpen();
+        const modalInput = collectEls(qdModal.contentEl, (n) => n.tag === "input")[0];
+        const modalProbeBtn = findButtons(qdModal.contentEl).find((b) => b.text === "Probe");
+        const pModalSlow = modalProbeBtn.listeners.click();
+        modalInput.value = "https://api.test/fast";
+        await modalProbeBtn.listeners.click();
+        resolveModalSlow({ ok: false, json: { url: "https://api.test/slow", ok: false, stages: [{ name: "HTTP", ok: false, summary: "503 SLOW", elapsedMs: 500 }] } });
+        await pModalSlow;
+        const modalTexts = collectTexts(qdModal.contentEl);
+        assert.ok(modalTexts.some((t) => t.includes("200 FAST")), "QuickDoctorModal must keep newer FAST probe result");
+        assert.ok(!modalTexts.some((t) => t.includes("503 SLOW")), "QuickDoctorModal must discard superseded slow probe result");
+      } finally {
+        ConfirmMutationModal.ask = origAsk;
+      }
+    } finally {
+      if (prevNav) Object.defineProperty(globalThis, "navigator", prevNav);
+      else delete globalThis.navigator;
+    }
+
+    // 6. Overlapping Triage probes, setContext invalidation (with and without report), and diagnosisTarget binding
     const { CertapiTriageView } = require("../src/views/triage-view");
     let resolveSlow;
     const slowPromise = new Promise((r) => { resolveSlow = r; });
+    let insertedDiag = "";
     const triageRoot = makeTreeEl();
     triageRoot.children.push(makeTreeEl(), makeTreeEl());
     const triageView = new CertapiTriageView(
       { containerEl: triageRoot },
       {
-        app: { vault: { adapter: { getBasePath: () => os.tmpdir() } } },
+        app: {
+          vault: {
+            adapter: { getBasePath: () => os.tmpdir() },
+            read: async () => "# Note",
+            modify: async (_f, text) => { insertedDiag = text; },
+          },
+          workspace: {
+            getActiveFile: () => ({ basename: "triage.md" }),
+          },
+        },
         settings: {},
         runner: {
           runDoctor: async ({ url }) => {
             if (url.includes("/slow")) return slowPromise;
-            return { ok: true, json: { url, ok: true, stages: [{ name: "HTTP", ok: true, summary: "200 OK", elapsedMs: 5 }] } };
+            return { ok: true, json: { ok: true, stages: [{ name: "HTTP", ok: true, summary: "200 OK", elapsedMs: 5 }] } };
           },
         },
       }
@@ -1161,6 +1293,92 @@ test("UI/UX polish: diff-block avoids duplicate method prefix, explorer history 
     resolveSlow({ ok: false, json: { url: "https://api.test/slow", ok: false, stages: [{ name: "HTTP", ok: false, summary: "503", elapsedMs: 500 }] } });
     await pSlow;
     assert.equal(triageView.currentNodeId, "healthy", "Superseded slow probe must not overwrite newer healthy probe");
-    assert.equal(triageView.lastReport.url, "https://api.test/health", "lastReport must stay bound to the newer probe");
+    assert.equal(triageView.lastReportUrl, "https://api.test/health", "lastReportUrl must stay bound to the newer probe");
+
+    // Editing targetUrl after probe must NOT change the target written by insertDiagnosisIntoActiveNote
+    triageView.targetUrl = "https://api.test/edited-later";
+    await triageView.insertDiagnosisIntoActiveNote();
+    assert.ok(insertedDiag.includes("https://api.test/health"), "Inserted diagnosis must cite probed lastReportUrl");
+    assert.ok(!insertedDiag.includes("edited-later"), "Inserted diagnosis must not cite post-probe edited targetUrl");
+
+    // setContext without a report must invalidate an in-flight probe and clear stale diagnosis
+    let resolveCtxSlow;
+    triageView.plugin.runner.runDoctor = () => new Promise((r) => { resolveCtxSlow = r; });
+    triageView.targetUrl = "https://a.test/slow";
+    const pCtxSlow = triageView.runLiveDoctor();
+    triageView.setContext("https://b.test/new", "", null);
+    resolveCtxSlow({ ok: true, json: { url: "https://a.test/slow", ok: true, stages: [{ name: "HTTP", ok: true, summary: "200 OK", elapsedMs: 5 }] } });
+    await pCtxSlow;
+    assert.equal(triageView.currentNodeId, "start", "setContext without report must discard superseded slow probe");
+    assert.equal(triageView.lastReport, null, "setContext to a new URL without report must clear stale lastReport");
+
+    // 7. health-block and cassette-block emit narrow-viewport cell classes (.certapi-cell-nowrap / .certapi-cell-wide)
+    const { renderHealthBlock } = require("../src/blocks/health-block");
+    const { renderCassetteBlock } = require("../src/blocks/cassette-block");
+    const healthHost = makeTreeEl();
+    renderHealthBlock(
+      {
+        app: { vault: { adapter: { getBasePath: () => os.tmpdir() } }, metadataCache: { getCache: () => ({ frontmatter: {} }) } },
+        settings: {},
+        runner: {
+          runCertHealth: async () => ({
+            ok: true,
+            json: {
+              items: [{ status: "ok", source: "store", subject: "CN=svc.internal.corp", daysRemaining: 64, issuer: "CN=CorpCA" }],
+            },
+          }),
+        },
+      },
+      "store: CurrentUser",
+      healthHost,
+      { sourcePath: "a.md" }
+    );
+    await findButtons(healthHost).find((b) => b.text === "Scan Certs").listeners.click();
+    const healthTds = collectEls(healthHost, (n) => n.tag === "td");
+    assert.ok(healthTds.some((td) => td.cls.includes("certapi-cell-nowrap")), "health-block must tag compact cells with certapi-cell-nowrap");
+    assert.ok(healthTds.some((td) => td.cls.includes("certapi-cell-wide")), "health-block must tag subject/detail cells with certapi-cell-wide");
+
+    const fsMod = require("fs");
+    const pathMod = require("path");
+    const casDir = fsMod.mkdtempSync(pathMod.join(os.tmpdir(), "certapi-cas-ui-"));
+    try {
+      const casFile = pathMod.join(casDir, "demo.certsnap");
+      fsMod.writeFileSync(casFile, "{}");
+      const casHost = makeTreeEl();
+      renderCassetteBlock(
+        {
+          app: { vault: { adapter: { getBasePath: () => casDir } }, metadataCache: { getCache: () => ({ frontmatter: {} }) } },
+          settings: { safeMode: true },
+          runner: {
+            runCassette: async (action) =>
+              action === "inspect"
+                ? {
+                    ok: true,
+                    json: { entries: [{ index: 0, method: "GET", url: "https://api.test/v1/health", statusCode: 200, elapsedMs: 12 }] },
+                  }
+                : {
+                    ok: true,
+                    json: {
+                      identical: true,
+                      entries: [{ index: 0, method: "GET", url: "https://api.test/v1/health", identical: true, leftStatus: 200, rightStatus: 200, differences: [] }],
+                    },
+                  },
+          },
+        },
+        "file: demo.certsnap\ncompare: demo.certsnap",
+        casHost,
+        { sourcePath: "a.md" }
+      );
+      await findButtons(casHost).find((b) => b.text === "Inspect").listeners.click();
+      const casInspectTds = collectEls(casHost, (n) => n.tag === "td");
+      assert.ok(casInspectTds.some((td) => td.cls.includes("certapi-cell-nowrap")), "cassette-block inspect must tag compact cells with certapi-cell-nowrap");
+      assert.ok(casInspectTds.some((td) => td.cls.includes("certapi-cell-wide")), "cassette-block inspect must tag URL cells with certapi-cell-wide");
+      await findButtons(casHost).find((b) => b.text === "Diff Cassettes").listeners.click();
+      const casDiffTds = collectEls(casHost, (n) => n.tag === "td");
+      assert.ok(casDiffTds.some((td) => td.cls.includes("certapi-cell-nowrap")), "cassette-block diff must tag HTTP status cells with certapi-cell-nowrap");
+      assert.ok(casDiffTds.some((td) => td.cls.includes("certapi-cell-wide")), "cassette-block diff must tag exchange/difference cells with certapi-cell-wide");
+    } finally {
+      fsMod.rmSync(casDir, { recursive: true, force: true });
+    }
   });
 });
