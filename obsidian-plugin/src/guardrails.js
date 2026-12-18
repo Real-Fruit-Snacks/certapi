@@ -371,13 +371,20 @@ function globToRegExp(glob) {
   for (let i = 0; i < glob.length; i++) {
     const c = glob[i];
     if (c === "*" && glob[i + 1] === "*") {
-      if (glob[i + 2] === "/" && (i === 0 || glob[i - 1] === "/")) {
-        // Gitignore leading/slash-delimited `**/` matches zero or more directories (never embedded `prod**/`)
+      const atSegmentStart = i === 0 || glob[i - 1] === "/";
+      if (atSegmentStart && glob[i + 2] === "/") {
+        // Gitignore leading/slash-delimited `**/` matches zero or more directories
         re += "(?:.*/)?";
         i += 2;
-      } else {
+      } else if (atSegmentStart && i + 2 === glob.length) {
+        // Standalone `**` or trailing `/**` matches everything inside
         re += ".*";
         i++;
+      } else {
+        // Per gitignore(5), non-slash-delimited `**` (e.g. `prod**/demo.key`, `ws/**demo.key`)
+        // behaves as single-segment wildcard `[^/]*` and never crosses `/`
+        while (glob[i + 1] === "*") i++;
+        re += "[^/]*";
       }
     } else if (c === "*") {
       re += "[^/]*";

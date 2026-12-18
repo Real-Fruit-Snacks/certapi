@@ -970,7 +970,9 @@ test("renderRequestBlock renders GraphQL errors:[null] without throwing TypeErro
           spec.url.includes("/null-err")
             ? { ok: false, exitCode: 1, json: { errors: [null] }, elapsedMs: 4 }
             : spec.url.includes("/html-401")
-            ? { ok: false, exitCode: 1, json: null, stdout: "<html>401 Gateway Denied</html>", errorMessage: "certapi exited with code 1.", elapsedMs: 6 }
+            ? { ok: false, exitCode: 1, json: null, stdout: "<html>401 Gateway Denied</html>", errorMessage: "certapi failed -H X-Api-Key: BannerSecret42", elapsedMs: 6 }
+            : spec.url.includes("/rfc7807-401")
+            ? { ok: false, exitCode: 1, json: { title: "Unauthorized", status: 401 }, errorMessage: "certapi exited with code 1.", elapsedMs: 6 }
             : { ok: true, exitCode: 0, json: null, stdout: "<html>Login</html>", elapsedMs: 5 },
       },
     };
@@ -994,5 +996,13 @@ test("renderRequestBlock renders GraphQL errors:[null] without throwing TypeErro
     await runBtn3.listeners.click();
     assert.ok(renderedTexts.some((t) => t.includes("<html>401 Gateway Denied</html>")), "Failed non-JSON GraphQL HTTP 401/502 with stdout must still show redacted body");
     assert.ok(renderedTexts.some((t) => t.includes("ERR (exit 1)")), "Failed non-JSON GraphQL HTTP 401/502 must retain failure badge");
+    assert.ok(!renderedTexts.some((t) => t.includes("BannerSecret42")), "Failure banner must redact secrets in errorMessage/stderr");
+
+    buttons.length = 0;
+    renderedTexts.length = 0;
+    renderRequestBlock(mockPlugin, "graphql: true\nurl: https://api.corp/rfc7807-401\n\nquery { ping }", makeEl(), { sourcePath: "a.md" });
+    const runBtn4 = buttons.find((b) => b.text === "Run");
+    await runBtn4.listeners.click();
+    assert.ok(renderedTexts.some((t) => t.includes("certapi exited with code 1.")), "Failed non-GraphQL JSON (RFC 7807) must display failure banner");
   });
 });

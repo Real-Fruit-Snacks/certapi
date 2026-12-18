@@ -283,14 +283,19 @@ test("scanWorkspaceSyncSafety catches combined >512B cert+key PEMs, trailing-sla
     assert.ok(ancestorUnignored.warnings.some((w) => w.file === "demo.key"));
     assert.ok(ancestorUnignored.warnings.some((w) => w.file === "deep.key"), "Zero-directory `**/` in `!ws/**/deep.key` must match `team/ws/deep.key`");
 
-    // Embedded `prod**/demo.key` MUST NOT collapse `**/` to zero dirs and falsely ignore `proddemo.key`
+    // Embedded `prod**/demo.key` and `ws/**demo.key` MUST NOT cross `/` or collapse `**/` to zero dirs (per gitignore(5))
     const embDir = path.join(tmp, "emb");
-    fs.mkdirSync(embDir, { recursive: true });
-    fs.writeFileSync(path.join(embDir, ".gitignore"), "prod**/demo.key\n", "utf8");
+    fs.mkdirSync(path.join(embDir, "prod1", "sub"), { recursive: true });
+    fs.mkdirSync(path.join(embDir, "ws", "sub"), { recursive: true });
+    fs.writeFileSync(path.join(embDir, ".gitignore"), "prod**/demo.key\nws/**demo.key\n", "utf8");
     fs.writeFileSync(path.join(embDir, "proddemo.key"), "fake-emb-key", "utf8");
+    fs.writeFileSync(path.join(embDir, "prod1", "sub", "demo.key"), "fake-nested-prod-key", "utf8");
+    fs.writeFileSync(path.join(embDir, "ws", "sub", "demo.key"), "fake-nested-ws-key", "utf8");
     const embScan = scanWorkspaceSyncSafety(embDir, embDir);
-    assert.equal(embScan.ok, false, "Embedded `prod**/demo.key` must not match `proddemo.key`");
+    assert.equal(embScan.ok, false, "Embedded `prod**/demo.key` must not match `proddemo.key` or nested subdirs");
     assert.ok(embScan.warnings.some((w) => w.file === "proddemo.key"));
+    assert.ok(embScan.warnings.some((w) => w.file === "prod1/sub/demo.key"), "Embedded `prod**/demo.key` must not cross `/` into `prod1/sub/demo.key`");
+    assert.ok(embScan.warnings.some((w) => w.file === "ws/sub/demo.key"), "Embedded `ws/**demo.key` must not cross `/` into `ws/sub/demo.key`");
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -400,6 +405,7 @@ test("redaction strips camelCase JSON, URL #fragments, Base64 '=' Basic/Digest, 
       '{"sessionId":"SessionSecret42","X-Client-Secret":"JsonHeaderSecret42","Private-Token":"JsonPrivTok42"}',
       '--header="Private-Token: EqTok1" -H"Private-Token: AttTok2" --header=X-Api-Key:EqKey3 -H"Cookie: a=\\"1\\"; sid=EscCookie99"',
       "proxy user:s3cr3tJ@proxy.corp:8080 contact alice@example.com",
+      "proxy u:p[a]ss@host.test:8080 and proxy u:p{a}ss@host.test:8080",
       "parens (user:parenSecret55@proxy.local:8080) and [user:brkSecret44@proxy.local:8080]",
       "markdown `user:btSecret88@proxy.local:8080` and proxy: user:dotSecret77@10.0.0.1:3128. and user:p@ssSecret66@proxy.local:8080",
       "See https://example.test/?token=abc)def&accesstoken=At1&clientsecret=Cs2&privatekey=Pk3&token2=Tk4&key1=K1&auth12=A12&monkey=ok&compass=north&author=jane and [docs](https://example.test/?token=mdSecret99).",
@@ -415,6 +421,7 @@ test("redaction strips camelCase JSON, URL #fragments, Base64 '=' Basic/Digest, 
   assert.ok(!extSecrets.includes("EqKey3"), "--header= unquoted secret must be redacted");
   assert.ok(!extSecrets.includes("EscCookie99"), "Escaped quotes inside attached Cookie header must not expose remaining cookies");
   assert.ok(!extSecrets.includes("s3cr3tJ"), "Free-text schemeless proxy password must be redacted");
+  assert.ok(!extSecrets.includes("p[a]ss") && !extSecrets.includes("p{a}ss"), "Brackets/braces inside proxy password must be redacted");
   assert.ok(!extSecrets.includes("parenSecret55"), "Parenthesized proxy password must be redacted");
   assert.ok(extSecrets.includes("(REDACTED:REDACTED@proxy.local:8080)"), "Parentheses around proxy must remain intact");
   assert.ok(!extSecrets.includes("brkSecret44") && extSecrets.includes("[REDACTED:REDACTED@proxy.local:8080]"));
@@ -429,20 +436,38 @@ test("redaction strips camelCase JSON, URL #fragments, Base64 '=' Basic/Digest, 
   assert.ok(!extSecrets.includes("mdSecret99"));
   assert.ok(extSecrets.includes("[docs](https://example.test/?token=%5BREDACTED%5D)."), "Markdown link closing ')' must be preserved");
 
-  // Relative URL query redaction uses isSecretKeyName and schemeless proxy honors '@' in password
+  // Relative URL query redaction + schemeless/fallback proxy passwords with @, #, ?, Unicode/underscore/templated hosts, empty user, and token-only auth
   const relUrl = redactUrl("/v1/items?accesstoken=AtRel1&key1=KeyRel2&monkey=ok");
   assert.ok(!relUrl.includes("AtRel1") && !relUrl.includes("KeyRel2") && relUrl.includes("monkey=ok"));
   assert.equal(redactUrl("user:abc@foo@proxy.test:3128"), "REDACTED:REDACTED@proxy.test:3128");
+  assert.equal(redactUrl("user:p#ss@proxy.corp:8080"), "REDACTED:REDACTED@proxy.corp:8080");
+  assert.equal(redactUrl("user:p?ss@proxy.corp:8080"), "REDACTED:REDACTED@proxy.corp:8080");
+  assert.equal(redactUrl("http://user:p#ss@proxy.corp:8080"), "http://REDACTED:REDACTED@proxy.corp:8080");
+  assert.equal(redactUrl("http://user:p?ss@proxy.corp:8080/x"), "http://REDACTED:REDACTED@proxy.corp:8080/x");
+  assert.equal(redactUrl("user:Fake42@édge.test:8080"), "REDACTED:REDACTED@édge.test:8080");
+  assert.equal(redactUrl("user:Fake42@_edge.test:8080"), "REDACTED:REDACTED@_edge.test:8080");
+  assert.equal(redactUrl("user:secretPass@{{proxy_host}}:8080"), "REDACTED:REDACTED@{{proxy_host}}:8080");
+  assert.equal(redactUrl(":secretPass@proxy.corp:8080"), ":REDACTED@proxy.corp:8080");
+  assert.equal(redactUrl("https://ghp_secretToken@api.corp:99999/v1"), "https://REDACTED@api.corp:99999/v1");
+  assert.equal(redactUrl("http://example.com?email=bob@x.com"), "http://example.com?email=bob@x.com");
 
-  // Structural JSON PII redaction masks numeric cards & property names while preserving valid JSON and untouched precision
+  // Lossless JSON redaction: duplicate shadowed keys, 19-digit Luhn PANs, precision preservation alongside secrets, and non-colliding redacted keys
+  const dupShadowed = redactText('{"password":"Synthetic42","password":null,"\\u0070assword":"Uni42","key1":"LiveKey99","key1":"[REDACTED]"}');
+  assert.ok(!dupShadowed.includes("Synthetic42") && !dupShadowed.includes("Uni42") && !dupShadowed.includes("LiveKey99"));
+  assert.doesNotThrow(() => JSON.parse(dupShadowed));
+
   const piiJson = redactText(
-    JSON.stringify({ card: 4111111111111111, "alice@example.com": "ok", "https://h/?token=FAKE": "x" }),
+    '{"card16":4111111111111111,"card19":4000000000000000006,"a@example.test":1,"b@example.test":2,"https://h/?token=FAKE":"x"}',
     { redactPii: true }
   );
-  assert.ok(!piiJson.includes("4111111111111111"), "Numeric Luhn card must be redacted when redactPii is true");
-  assert.ok(!piiJson.includes("alice@example.com"), "Email property name must be redacted when redactPii is true");
+  assert.ok(!piiJson.includes("4111111111111111"), "16-digit Luhn card must be redacted when redactPii is true");
+  assert.ok(!piiJson.includes("4000000000000000006"), "19-digit Luhn card (>MAX_SAFE_INTEGER) must be redacted losslessly");
+  assert.ok(!piiJson.includes("a@example.test") && !piiJson.includes("b@example.test"), "Email property names must be redacted");
   assert.ok(!piiJson.includes("FAKE"), "URL token inside property name must be redacted");
-  assert.doesNotThrow(() => JSON.parse(piiJson), "Redacted JSON must remain valid JSON");
-  const bigIdJson = '{"id":12345678901234567890,"v":1.0}';
-  assert.equal(redactText(bigIdJson, { redactPii: false }), bigIdJson, "Clean JSON must not lose large integer precision");
+  const parsedPii = JSON.parse(piiJson);
+  assert.equal(parsedPii["[REDACTED EMAIL]"], 1);
+  assert.equal(parsedPii["[REDACTED EMAIL] #2"], 2, "Distinct redacted property names must not collide and drop entries");
+
+  const bigIdWithSecret = redactText('{"id":12345678901234567890123,"token":"SecretTok","v":1.0}', { redactPii: false });
+  assert.equal(bigIdWithSecret, '{"id":12345678901234567890123,"token":"[REDACTED]","v":1.0}', "Large integer precision must survive even when another key is redacted");
 });

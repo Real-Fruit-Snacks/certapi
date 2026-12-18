@@ -9,7 +9,7 @@ const {
   isSecretKeyName,
   isSecretHeaderName,
   redactUrl,
-  redactJsonValue,
+  redactJsonText,
   redactText,
   formatSafeCodeFence,
 } = require("./redact");
@@ -813,8 +813,8 @@ function inspectGraphQlResponse(res) {
   return { valid: true, errors: [], errorSummary: "", invalidReason: "" };
 }
 
-function redactParsedJsonSecrets(value, counter) {
-  return redactJsonValue(value, { redactPii: false }, counter);
+function redactParsedJsonSecrets(rawJson, counter) {
+  return redactJsonText(rawJson, { redactPii: false, pretty: true }, counter);
 }
 
 /**
@@ -944,10 +944,15 @@ function convertCurlToCertapiBlock(curlText) {
     let formattedBody = "";
     try {
       const parsedObj = JSON.parse(rawBody);
-      const counter = { count: 0 };
-      const cleanedObj = redactParsedJsonSecrets(parsedObj, counter);
-      scrubbedSecrets += counter.count;
-      formattedBody = JSON.stringify(cleanedObj, null, 2);
+      if (parsedObj && typeof parsedObj === "object") {
+        const counter = { count: 0 };
+        formattedBody = redactParsedJsonSecrets(rawBody, counter);
+        scrubbedSecrets += counter.count;
+      } else {
+        const safeBody = redactText(rawBody, { redactPii: false });
+        if (safeBody !== rawBody) scrubbedSecrets++;
+        formattedBody = safeBody;
+      }
     } catch {
       const safeBody = redactText(rawBody, { redactPii: false });
       if (safeBody !== rawBody) scrubbedSecrets++;
