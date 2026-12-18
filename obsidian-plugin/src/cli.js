@@ -305,6 +305,7 @@ class CertapiRunner {
 
     const attachLineReader = (stream, bucket, cb) => {
       if (!stream) return;
+      if (typeof stream.setEncoding === "function") stream.setEncoding("utf8");
       let remainder = "";
       const emitLine = (rawLine) => {
         const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
@@ -314,7 +315,7 @@ class CertapiRunner {
         if (cb) cb(line, entry);
       };
       stream.on("data", (chunk) => {
-        remainder += chunk.toString("utf8");
+        remainder += typeof chunk === "string" ? chunk : chunk.toString("utf8");
         const parts = remainder.split("\n");
         remainder = parts.pop() || "";
         for (const part of parts) emitLine(part);

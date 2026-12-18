@@ -52,7 +52,7 @@ const SECRET_QUERY_KEYS = new Set([
 ]);
 
 const SECRET_JSON_KEY_RE =
-  /("(?:access_token|accessToken|refresh_token|refreshToken|id_token|idToken|client_secret|clientSecret|x_client_secret|xClientSecret|password|passwd|secret|api_secret|apiSecret|api_key|apiKey|private_key|privateKey|private_token|privateToken|session_token|sessionToken|session_id|sessionId|bearer_token|bearerToken|auth_token|authToken|authorization|cookie|set_cookie|setCookie|token|jwt|signature|credential|credentials|x_goog_signature|x_goog_credential)"\s*:\s*")([^"\\]*(?:\\.[^"\\]*)*)(")/gi;
+  /("(?:access[-_]?token|accessToken|refresh[-_]?token|refreshToken|id[-_]?token|idToken|client[-_]?secret|clientSecret|x[-_]?client[-_]?secret|xClientSecret|password|passwd|pwd|passphrase|secret|api[-_]?secret|apiSecret|api[-_]?key|apiKey|x[-_]?api[-_]?key|private[-_]?key|privateKey|private[-_]?token|privateToken|session[-_]?token|sessionToken|session[-_]?id|sessionId|bearer[-_]?token|bearerToken|auth[-_]?token|authToken|x[-_]?auth[-_]?token|x[-_]?access[-_]?token|x[-_]?session[-_]?token|x[-_]?csrf[-_]?token|x[-_]?xsrf[-_]?token|authorization|proxy[-_]?authorization|cookie|set[-_]?cookie|setCookie|token|jwt|signature|credential|credentials|x[-_]?goog[-_]?signature|x[-_]?goog[-_]?credential|x[-_]?amz[-_]?signature|x[-_]?amz[-_]?credential|x[-_]?amz[-_]?security[-_]?token|ocp[-_]?apim[-_]?subscription[-_]?key)"\s*:\s*")([^"\\]*(?:\\.[^"\\]*)*)(")/gi;
 
 const JWT_RE = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{6,}\b/g;
 // Matches Bearer/Basic/Negotiate/NTLM/ApiKey including Base64 '=' padding (no trailing \b)
@@ -74,18 +74,50 @@ const SSN_RE = /\b\d{3}-\d{2}-\d{4}\b/g;
 const CREDIT_CARD_RE = /\b(?:\d[ -]*?){13,19}\b/g;
 const IPV4_RE = /\b(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\b/g;
 
+const SECRET_KEY_SEGMENTS = new Set([
+  "token",
+  "tokens",
+  "jwt",
+  "secret",
+  "secrets",
+  "password",
+  "passwords",
+  "passwd",
+  "pwd",
+  "pass",
+  "passphrase",
+  "apikey",
+  "apikeys",
+  "key",
+  "keys",
+  "sig",
+  "signature",
+  "signatures",
+  "credential",
+  "credentials",
+  "session",
+  "sessionid",
+  "cookie",
+  "cookies",
+  "authorization",
+  "auth",
+  "bearer",
+  "sas",
+]);
+
 function isSecretKeyName(key) {
-  const lower = String(key || "").trim().toLowerCase();
-  return (
-    SECRET_QUERY_KEYS.has(lower) ||
-    lower.includes("token") ||
-    lower.includes("secret") ||
-    lower.includes("key") ||
-    lower.includes("pass") ||
-    lower.includes("signature") ||
-    lower.includes("credential") ||
-    lower.includes("session")
-  );
+  const raw = String(key || "").trim();
+  if (!raw) return false;
+  const lower = raw.toLowerCase();
+  if (SECRET_QUERY_KEYS.has(lower)) return true;
+  // Tokenize on punctuation and camelCase boundaries so `apiKey`/`api_keys`/`jwt` match while `monkey`/`compass` do not
+  const segments = raw
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+  return segments.some((seg) => SECRET_KEY_SEGMENTS.has(seg));
 }
 
 function isSecretHeaderName(name) {
@@ -206,18 +238,24 @@ function redactText(input, options) {
     "$1[REDACTED]"
   );
 
-  // Mask inline CLI `-H` / `--header` secret header arguments anywhere on a line (including blockquote callouts)
+  // Mask inline CLI `-H` / `--header` secret header arguments anywhere on a line (spaced, attached, or `=` forms)
   text = text.replace(
-    new RegExp(`((?:-H|--header)\\s+")(${secretHeaderPattern}\\s*:\\s*)([^"]*)(")`, "gi"),
+    new RegExp(`((?:-H|--header)(?:\\s*=\\s*|\\s*)")(${secretHeaderPattern}\\s*:\\s*)([^"]*)(")`, "gi"),
     "$1$2[REDACTED]$4"
   );
   text = text.replace(
-    new RegExp(`((?:-H|--header)\\s+')(${secretHeaderPattern}\\s*:\\s*)([^']*)(')`, "gi"),
+    new RegExp(`((?:-H|--header)(?:\\s*=\\s*|\\s*)')(${secretHeaderPattern}\\s*:\\s*)([^']*)(')`, "gi"),
     "$1$2[REDACTED]$4"
   );
   text = text.replace(
-    new RegExp(`((?:-H|--header)\\s+)(${secretHeaderPattern}\\s*:\\s*)([^\\s"'\\x60]+(?:;\\s*[^\\s"'\\x60]+)*)`, "gi"),
+    new RegExp(`((?:-H|--header)(?:\\s*=\\s*|\\s+)|-H)(${secretHeaderPattern}\\s*:\\s*)([^\\s"'\\x60]+(?:;\\s*[^\\s"'\\x60]+)*)`, "gi"),
     "$1$2[REDACTED]"
+  );
+
+  // Redact free-text schemeless proxy credentials (`user:pass@host:port`) without matching emails
+  text = text.replace(
+    /(^|[\s"'=(])([^/@\s:"'<>()]+):([^/@\s"'<>()]+)@([a-zA-Z0-9.-]+:\d{1,5})(?=$|[\s"'<>)/,;\]}])/g,
+    "$1REDACTED:REDACTED@$4"
   );
 
   // Redact inline URLs carrying secret query/fragment params or credentials.

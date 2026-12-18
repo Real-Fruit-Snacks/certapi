@@ -281,7 +281,7 @@ public class WikiCommandTests
     }
 
     [Fact]
-    public void Wiki_export_refuses_direct_and_ancestor_reparse_point_directories()
+    public async Task Wiki_export_refuses_direct_and_ancestor_reparse_point_directories()
     {
         string root = Path.Combine(Path.GetTempPath(), $"certapi-wiki-link-{Guid.NewGuid():N}");
         string vault = Path.Combine(root, "vault");
@@ -351,8 +351,12 @@ public class WikiCommandTests
                 psi.Environment["TEMP"] = junc;
                 psi.Environment["TMP"] = junc;
                 using var child = System.Diagnostics.Process.Start(psi)!;
-                string childErr = child.StandardError.ReadToEnd();
-                child.WaitForExit(15000);
+                var stdoutTask = child.StandardOutput.ReadToEndAsync();
+                var stderrTask = child.StandardError.ReadToEndAsync();
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                await child.WaitForExitAsync(cts.Token);
+                _ = await stdoutTask;
+                string childErr = await stderrTask;
                 Assert.Equal(ExitCodes.Data, child.ExitCode);
                 Assert.Contains("symlink or junction", childErr, StringComparison.OrdinalIgnoreCase);
                 Assert.Empty(Directory.GetFiles(outside));
@@ -366,6 +370,87 @@ public class WikiCommandTests
                 if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
             }
             catch { }
+        }
+    }
+
+    [Fact]
+    public void Export_markdown_refuses_nested_junction_directory_inside_export_root()
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"certapi-md-junc-{Guid.NewGuid():N}");
+        string vault = Path.Combine(root, "vault");
+        string collections = Path.Combine(vault, "certapi-collections");
+        string outside = Path.Combine(root, "outside");
+        string nestedLink = Path.Combine(collections, "environments");
+        string wsFile = Path.Combine(root, "workspace.json");
+        Directory.CreateDirectory(collections);
+        Directory.CreateDirectory(outside);
+
+        var state = new AppState();
+        state.Environments.Add(new ApiEnvironment { Name = "Staging" });
+        state.SaveTo(wsFile);
+
+        try
+        {
+            bool created = false;
+            if (OperatingSystem.IsWindows())
+            {
+                using var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = "cmd.exe",
+                    Arguments = $"/c mklink /J \"{nestedLink}\" \"{outside}\"",
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                });
+                proc!.WaitForExit(5000);
+                created = proc.ExitCode == 0;
+            }
+            else
+            {
+                Directory.CreateSymbolicLink(nestedLink, outside);
+                created = true;
+            }
+            Assert.True(created, "Expected nested junction/symlink creation to succeed.");
+
+            var (code, _, err) = Run("--no-config", "export", "markdown", "-o", vault, "--into", "certapi-collections", "--workspace", wsFile);
+            Assert.Equal(ExitCodes.Data, code);
+            Assert.Contains("symlink or junction", err, StringComparison.OrdinalIgnoreCase);
+            Assert.Empty(Directory.GetFiles(outside));
+        }
+        finally
+        {
+            try
+            {
+                if (Directory.Exists(nestedLink)) Directory.Delete(nestedLink);
+                if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+            }
+            catch { }
+        }
+    }
+
+    [Fact]
+    public void WriteFileAtomically_refuses_destination_conflict_without_overwrite_and_leaves_no_temp_files()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), $"certapi-wiki-atomic-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string target = Path.Combine(dir, "00-MOC-Certapi-Handbook.md");
+            File.WriteAllText(target, "SENTINEL_EXISTING");
+
+            var ex = Assert.Throws<CliDataException>(() =>
+                WikiCommand.WriteFileAtomically(dir, "00-MOC-Certapi-Handbook.md", "REPLACED", overwrite: false));
+            Assert.Contains("--overwrite", ex.Message);
+            Assert.Equal("SENTINEL_EXISTING", File.ReadAllText(target));
+            Assert.Empty(Directory.GetFiles(dir, ".certapi-wiki-*.tmp"));
+
+            WikiCommand.WriteFileAtomically(dir, "00-MOC-Certapi-Handbook.md", "REPLACED", overwrite: true);
+            Assert.Equal("REPLACED", File.ReadAllText(target));
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
         }
     }
 }

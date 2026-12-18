@@ -192,6 +192,7 @@ class CertapiPlugin extends Plugin {
       id: "clear-session-captures",
       name: "Clear Volatile Session Captures",
       callback: () => {
+        if (this.sessionCapturesByNote) this.sessionCapturesByNote.clear();
         this.sessionCaptures = Object.create(null);
         new Notice("[ok] Cleared volatile session captures");
       },

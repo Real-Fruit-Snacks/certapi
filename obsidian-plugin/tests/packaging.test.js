@@ -64,14 +64,15 @@ test("build-obsidian-plugin.py builds deterministic main.js, valid zip, and load
       assert.equal(createSys, 3, "Every zip entry must use create_system=3 (UNIX) for cross-OS SHA-256 determinism");
     }
 
-    // Verify JS lexer ignores require() inside strings/comments AND catches spaced `require ('./mod')`
+    // Verify JS lexer ignores require() inside strings/comments, catches spaced `require ('./mod')`,
+    // AND scans executable `${...}` template interpolations while ignoring literal template text
     const stripCheck = execFileSync(
       py,
       [
         "-c",
         "import importlib.util; s=importlib.util.spec_from_file_location('b', r'" +
           BUILD_SCRIPT.replace(/\\/g, "\\\\") +
-          "'); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); specs=m.extract_require_specifiers('const a=\"require(\\'./in-string\\')\"; const b=`/*`; const c=require (\"./spaced\"); /* require(\"./commented\") */ // require(\"./line\")'); assert specs == ['./spaced'], f'Unexpected: {specs}'; print('ok')",
+          "'); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); specs=m.extract_require_specifiers('const a=\"require(\\'./in-string\\')\"; const b=`require(\"./tpl-lit\") ${/* require(\"./tpl-comment\") */ require(\"./tpl-expr\")} /*`; const c=require (\"./spaced\"); /* require(\"./commented\") */ // require(\"./line\")'); assert specs == ['./tpl-expr', './spaced'], f'Unexpected: {specs}'; print('ok')",
       ],
       { encoding: "utf8", windowsHide: true }
     );
@@ -82,6 +83,7 @@ test("build-obsidian-plugin.py builds deterministic main.js, valid zip, and load
     const registeredBlocks = [];
     const registeredViews = [];
     const registeredCommands = [];
+    const registeredCommandMap = new Map();
     const registeredProtocols = [];
 
     class MockPlugin {
@@ -122,6 +124,7 @@ test("build-obsidian-plugin.py builds deterministic main.js, valid zip, and load
       }
       addCommand(cmd) {
         registeredCommands.push(cmd.id);
+        registeredCommandMap.set(cmd.id, cmd);
       }
     }
 
@@ -162,9 +165,14 @@ test("build-obsidian-plugin.py builds deterministic main.js, valid zip, and load
       assert.ok(registeredCommands.includes("run-note-runbook"));
       assert.ok(registeredCommands.includes("sync-offline-handbook"));
       assert.ok(registeredCommands.includes("mcp-control-center"));
-      // Verify per-note capture scoping isolates Note A from Note B and clears on onunload()
+      // Verify per-note capture scoping isolates Note A from Note B, Clear command clears ALL note buckets, and onunload() clears them
       inst.getNoteCaptures("note-a.md").baseUrl = "https://attacker.example";
       assert.equal(inst.getNoteCaptures("note-b.md").baseUrl, undefined);
+      const clearCmd = registeredCommandMap.get("clear-session-captures");
+      assert.ok(clearCmd && typeof clearCmd.callback === "function");
+      clearCmd.callback();
+      assert.equal(inst.getNoteCaptures("note-a.md").baseUrl, undefined, "Clear Volatile Session Captures command must clear note-scoped captures");
+      inst.getNoteCaptures("note-a.md").baseUrl = "https://ephemeral.example";
       inst.onunload();
       assert.equal(inst.getNoteCaptures("note-a.md").baseUrl, undefined);
     } finally {

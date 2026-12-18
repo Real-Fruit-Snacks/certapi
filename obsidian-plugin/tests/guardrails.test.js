@@ -271,6 +271,15 @@ test("scanWorkspaceSyncSafety catches combined >512B cert+key PEMs, trailing-sla
     const nestedUnignored = scanWorkspaceSyncSafety(tmp, tmp);
     assert.equal(nestedUnignored.ok, false);
     assert.ok(nestedUnignored.warnings.some((w) => w.file === "sub/abc.key"));
+
+    // Intermediate ancestor `team/.gitignore` (`!demo.key`) between vault root (`*.key`) and workspace `team/ws`
+    const teamWs = path.join(tmp, "team", "ws");
+    fs.mkdirSync(teamWs, { recursive: true });
+    fs.writeFileSync(path.join(tmp, "team", ".gitignore"), "!demo.key\n", "utf8");
+    fs.writeFileSync(path.join(teamWs, "demo.key"), "fake-team-key", "utf8");
+    const ancestorUnignored = scanWorkspaceSyncSafety(teamWs, tmp);
+    assert.equal(ancestorUnignored.ok, false, "Intermediate team/.gitignore negation must be respected for team/ws");
+    assert.ok(ancestorUnignored.warnings.some((w) => w.file === "demo.key"));
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -377,13 +386,22 @@ test("redaction strips camelCase JSON, URL #fragments, Base64 '=' Basic/Digest, 
     [
       "X-Client-Secret: HeaderSecret42",
       "Private-Token: PrivateTok42",
-      '{"sessionId":"SessionSecret42"}',
+      '{"sessionId":"SessionSecret42","X-Client-Secret":"JsonHeaderSecret42","Private-Token":"JsonPrivTok42"}',
+      '--header="Private-Token: EqTok1" -H"Private-Token: AttTok2" --header=X-Api-Key:EqKey3',
+      "proxy user:s3cr3tJ@proxy.corp:8080 contact alice@example.com",
       "See https://example.test/?token=abc)def and [docs](https://example.test/?token=mdSecret99).",
     ].join("\n")
   );
   assert.ok(!extSecrets.includes("HeaderSecret42"));
   assert.ok(!extSecrets.includes("PrivateTok42"));
   assert.ok(!extSecrets.includes("SessionSecret42"));
+  assert.ok(!extSecrets.includes("JsonHeaderSecret42"), "Hyphenated JSON X-Client-Secret must be redacted");
+  assert.ok(!extSecrets.includes("JsonPrivTok42"), "Hyphenated JSON Private-Token must be redacted");
+  assert.ok(!extSecrets.includes("EqTok1"), "--header= quoted secret must be redacted");
+  assert.ok(!extSecrets.includes("AttTok2"), "-H attached quoted secret must be redacted");
+  assert.ok(!extSecrets.includes("EqKey3"), "--header= unquoted secret must be redacted");
+  assert.ok(!extSecrets.includes("s3cr3tJ"), "Free-text schemeless proxy password must be redacted");
+  assert.ok(extSecrets.includes("alice@example.com"), "Email address must not be mangled when redactPii is false");
   assert.ok(!extSecrets.includes(")def"), "Internal ')' inside URL secret query value must not survive");
   assert.ok(!extSecrets.includes("mdSecret99"));
   assert.ok(extSecrets.includes("[docs](https://example.test/?token=%5BREDACTED%5D)."), "Markdown link closing ')' must be preserved");

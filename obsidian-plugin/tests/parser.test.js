@@ -230,9 +230,10 @@ test("evaluateAssertions redacts sensitive JSON path values and rejects null/und
 });
 
 test("convertCurlToCertapiBlock handles attached flags, slash passwords, unicode JSON secrets, schemeless proxies, and fence breakout", () => {
-  // Attached -XDELETE, slash-containing cert password, schemeless proxy creds, and unicode-escaped JSON secret key
+  // Attached -XDELETE, slash-containing cert password, schemeless proxy creds, unicode-escaped JSON secret key,
+  // jwt / numeric password / array api_keys redaction, and non-secret `monkey` preservation
   const curl1 =
-    'curl -XDELETE https://api.internal.corp/items/1 -x user:pw@proxy.corp:8080 -E "C:\\certs\\client.pfx:p@ss/123" -d \'{"\\u0070assword":"UniSecret99","sku":"a"}\'';
+    'curl -XDELETE https://api.internal.corp/items/1 -x user:pw@proxy.corp:8080 -E "C:\\certs\\client.pfx:p@ss/123" -d \'{"\\u0070assword":"UniSecret99","jwt":"SyntheticJwt42","pin_password":123456,"api_keys":["k1","k2"],"monkey":"banana"}\'';
   const conv1 = convertCurlToCertapiBlock(curl1);
   assert.ok(conv1);
   assert.equal(conv1.method, "DELETE");
@@ -240,6 +241,10 @@ test("convertCurlToCertapiBlock handles attached flags, slash passwords, unicode
   assert.ok(!conv1.markdown.includes("p@ss/123"));
   assert.ok(!conv1.markdown.includes("user:pw@"));
   assert.ok(!conv1.markdown.includes("UniSecret99"));
+  assert.ok(!conv1.markdown.includes("SyntheticJwt42"), "JSON jwt field must be redacted");
+  assert.ok(!conv1.markdown.includes("123456"), "Numeric password JSON field must be redacted");
+  assert.ok(!conv1.markdown.includes('"k1"'), "Array-valued api_keys JSON field must be redacted");
+  assert.ok(conv1.markdown.includes('"monkey": "banana"'), "Ordinary key like 'monkey' must not be falsely redacted");
   assert.ok(conv1.markdown.includes("allow_mutation: true"));
 
   // Multiline body containing ``` with trailing spaces must wrap in a longer fence (single block, zero breakout)

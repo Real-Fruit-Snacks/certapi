@@ -206,13 +206,22 @@ function renderRequestBlock(plugin, source, el, ctx) {
 
     const envelope = res.json || {};
     const isGql = Boolean(freshSpec.graphql);
+    const hasGqlEnvelope =
+      !isGql ||
+      Boolean(
+        res.json &&
+          typeof res.json === "object" &&
+          !Array.isArray(res.json) &&
+          (Object.prototype.hasOwnProperty.call(res.json, "data") ||
+            Object.prototype.hasOwnProperty.call(res.json, "errors"))
+      );
     const gqlErrors = isGql && Array.isArray(envelope.errors) ? envelope.errors : [];
     const safeElapsedMs =
       !isGql && typeof envelope.elapsedMs === "number" && Number.isFinite(envelope.elapsedMs)
         ? Math.max(0, Math.round(envelope.elapsedMs))
         : Math.max(0, Math.round(Number(res.elapsedMs) || 0));
     const resolvedStatus = isGql
-      ? res.ok
+      ? res.ok && hasGqlEnvelope
         ? 200
         : null
       : typeof envelope.status === "number"
@@ -220,6 +229,7 @@ function renderRequestBlock(plugin, source, el, ctx) {
       : null;
     const reqOk =
       res.ok &&
+      hasGqlEnvelope &&
       !envelope.error &&
       gqlErrors.length === 0 &&
       resolvedStatus !== null &&
@@ -265,9 +275,18 @@ function renderRequestBlock(plugin, source, el, ctx) {
 
     const env = res.json || {};
     const isGql = activeSpec.graphql;
+    const hasGqlEnvelope =
+      !isGql ||
+      Boolean(
+        res.json &&
+          typeof res.json === "object" &&
+          !Array.isArray(res.json) &&
+          (Object.prototype.hasOwnProperty.call(res.json, "data") ||
+            Object.prototype.hasOwnProperty.call(res.json, "errors"))
+      );
     const gqlErrors = isGql && Array.isArray(env.errors) ? env.errors : [];
     const status = isGql
-      ? res.ok
+      ? res.ok && hasGqlEnvelope
         ? 200
         : null
       : typeof env.status === "number"
@@ -277,15 +296,19 @@ function renderRequestBlock(plugin, source, el, ctx) {
       !isGql && typeof env.elapsedMs === "number" && Number.isFinite(env.elapsedMs)
         ? Math.max(0, Math.round(env.elapsedMs))
         : Math.max(0, Math.round(Number(res.elapsedMs) || 0));
-    const hasErr = Boolean(env.error) || gqlErrors.length > 0 || !res.ok || status === null;
+    const hasErr = Boolean(env.error) || gqlErrors.length > 0 || !res.ok || !hasGqlEnvelope || status === null;
     const statusOk = !hasErr && status >= 200 && status < 400;
 
     // Telemetry strip
     const bar = outputSlot.createDiv({ cls: "certapi-meta-strip" });
     const statusLabel = isGql && gqlErrors.length > 0
-      ? `200 · ${gqlErrors.length} GraphQL error(s)`
+      ? `GraphQL · ${gqlErrors.length} error(s)`
       : isGql && !res.ok
       ? `ERR (exit ${res.exitCode})`
+      : isGql && !hasGqlEnvelope
+      ? "ERR (non-GraphQL response)"
+      : isGql
+      ? "GraphQL OK"
       : `${status ?? "ERR"} ${env.reasonPhrase || ""}`.trim();
     createToken(
       bar,

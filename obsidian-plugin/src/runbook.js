@@ -27,12 +27,28 @@ function requestApprovalSignature(spec) {
     String(spec.body || ""),
     String(spec.operation || ""),
     String(spec.variables || ""),
+    String(spec.cert || ""),
+    String(spec.certFile || ""),
+    String(spec.store || ""),
+    String(spec.caFile || ""),
+    String(spec.http || ""),
+    spec.timeout ?? "",
     String(spec.proxy || ""),
     String(spec.sni || ""),
     Array.isArray(spec.headers) ? spec.headers.map((h) => [String(h.name || ""), String(h.value || "")]) : [],
     Boolean(spec.graphql),
     Boolean(spec.insecure),
   ]);
+}
+
+function isValidGraphQlEnvelope(json) {
+  return Boolean(
+    json &&
+      typeof json === "object" &&
+      !Array.isArray(json) &&
+      (Object.prototype.hasOwnProperty.call(json, "data") ||
+        Object.prototype.hasOwnProperty.call(json, "errors"))
+  );
 }
 
 function formatErrorObject(err) {
@@ -174,9 +190,10 @@ async function runActiveNoteRunbook(plugin, options) {
         safeMode: policy.enforceCliSafeMode,
       });
       const env = res.json || {};
+      const hasGqlEnvelope = !spec.graphql || isValidGraphQlEnvelope(res.json);
       const gqlErrors = spec.graphql && Array.isArray(env.errors) ? env.errors : [];
       const status = spec.graphql
-        ? res.ok
+        ? res.ok && hasGqlEnvelope
           ? 200
           : null
         : typeof env.status === "number"
@@ -188,7 +205,14 @@ async function runActiveNoteRunbook(plugin, options) {
           : Math.max(0, Date.now() - started);
       const assertions = evaluateAssertions(spec, spec.graphql ? { status, elapsedMs, parsedJson: env } : env);
       const assertionsOk = assertions.every((a) => a.passed);
-      const httpOk = res.ok && !env.error && gqlErrors.length === 0 && status !== null && status >= 200 && status < 400;
+      const httpOk =
+        res.ok &&
+        hasGqlEnvelope &&
+        !env.error &&
+        gqlErrors.length === 0 &&
+        status !== null &&
+        status >= 200 &&
+        status < 400;
       const passed = httpOk && assertionsOk;
 
       // Only propagate captures when the step actually passed (never from failed assertions or error bodies)
@@ -202,11 +226,15 @@ async function runActiveNoteRunbook(plugin, options) {
       const summary = env.error
         ? formatErrorObject(env.error)
         : gqlErrors.length > 0
-        ? `200 · ${gqlErrors.length} GraphQL error(s)`
+        ? `GraphQL · ${gqlErrors.length} error(s)`
         : !res.ok
         ? res.errorMessage || `exit ${res.exitCode}`
+        : !hasGqlEnvelope
+        ? "invalid GraphQL response (missing data/errors)"
         : failAssert
         ? `assertion failed (${failAssert.label}: ${failAssert.detail})`
+        : spec.graphql
+        ? `GraphQL OK${assertions.length ? ` · ${assertions.length} assertion(s) ok` : ""}`
         : `HTTP ${status}${assertions.length ? ` · ${assertions.length} assertion(s) ok` : ""}`;
 
       results.push({ label, passed, skipped: false, elapsedMs, summary });

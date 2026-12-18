@@ -438,18 +438,28 @@ function scanWorkspaceSyncSafety(workspaceDir, vaultRootDir) {
   const absWs = path.resolve(workspaceDir);
   const absVault = vaultRootDir ? path.resolve(vaultRootDir) : absWs;
 
-  // Order rules from outer (vault root) to inner (workspace dir) so workspace rules & !negations override
+  // Walk the complete ancestor chain from vault root down to workspace dir in outer-to-inner order
+  // so intermediate `.gitignore` / `.obsidianignore` overrides (e.g. `team/.gitignore` for `team/ws`) apply like Git
   const rules = [];
-  if (absVault !== absWs) {
+  const relFromVault = path.relative(absVault, absWs);
+  const ancestorChain = [];
+  if (relFromVault && !relFromVault.startsWith("..") && !path.isAbsolute(relFromVault)) {
+    ancestorChain.push(absVault);
+    let cur = absVault;
+    for (const seg of relFromVault.split(path.sep).filter(Boolean)) {
+      cur = path.join(cur, seg);
+      ancestorChain.push(cur);
+    }
+  } else {
+    if (absVault !== absWs) ancestorChain.push(absVault);
+    ancestorChain.push(absWs);
+  }
+  for (const dir of ancestorChain) {
     rules.push(
-      ...parseIgnoreRules(path.join(absVault, ".gitignore"), absVault),
-      ...parseIgnoreRules(path.join(absVault, ".obsidianignore"), absVault)
+      ...parseIgnoreRules(path.join(dir, ".gitignore"), dir),
+      ...parseIgnoreRules(path.join(dir, ".obsidianignore"), dir)
     );
   }
-  rules.push(
-    ...parseIgnoreRules(path.join(absWs, ".gitignore"), absWs),
-    ...parseIgnoreRules(path.join(absWs, ".obsidianignore"), absWs)
-  );
 
   let checkedFiles = 0;
 
