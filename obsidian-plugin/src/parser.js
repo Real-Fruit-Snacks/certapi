@@ -735,11 +735,11 @@ function redactParsedJsonSecrets(value, counter) {
     const out = {};
     for (const [k, v] of Object.entries(value)) {
       if (isSecretKeyName(k) || isSecretHeaderName(k)) {
-        if (typeof v === "string" && v !== "[REDACTED]") {
+        if (v !== null && v !== undefined && v !== "[REDACTED]") {
           counter.count++;
           out[k] = "[REDACTED]";
         } else {
-          out[k] = redactParsedJsonSecrets(v, counter);
+          out[k] = v;
         }
       } else {
         out[k] = redactParsedJsonSecrets(v, counter);

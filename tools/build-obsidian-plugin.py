@@ -95,15 +95,55 @@ def _can_start_regex(out: list[str]) -> bool:
 
 
 def strip_js_comments_preserving_strings(code: str) -> str:
-    """Strips // and /* */ comments while preserving strings, template literals, and regex literals
-    so literals like "/*", "https://...", or /[^\\s"'<>]+/ never desynchronize require() checks."""
+    """Strips // and /* */ comments while preserving strings, template literals (scanning inside
+    `${...}` interpolations), and regex literals so literals like "/*", "https://...", or
+    /[^\\s"'<>]+/ never desynchronize require() checks."""
     out: list[str] = []
     n = len(code)
     i = 0
+    tpl_expr_depths: list[int] = []
+
+    def copy_template_body(pos: int) -> int:
+        while pos < n:
+            c = code[pos]
+            out.append(c)
+            if c == "\\" and pos + 1 < n:
+                pos += 1
+                out.append(code[pos])
+                pos += 1
+                continue
+            if c == "`":
+                return pos + 1
+            if c == "$" and pos + 1 < n and code[pos + 1] == "{":
+                out.append("{")
+                tpl_expr_depths.append(0)
+                return pos + 2
+            pos += 1
+        return pos
+
     while i < n:
         ch = code[i]
-        # Single, double, or template string literal
-        if ch in ("'", '"', "`"):
+        if ch == "}" and tpl_expr_depths:
+            out.append(ch)
+            if tpl_expr_depths[-1] == 0:
+                tpl_expr_depths.pop()
+                i = copy_template_body(i + 1)
+                continue
+            tpl_expr_depths[-1] -= 1
+            i += 1
+            continue
+        if ch == "{" and tpl_expr_depths:
+            out.append(ch)
+            tpl_expr_depths[-1] += 1
+            i += 1
+            continue
+        # Template literal
+        if ch == "`":
+            out.append(ch)
+            i = copy_template_body(i + 1)
+            continue
+        # Single or double string literal
+        if ch in ("'", '"'):
             quote = ch
             out.append(ch)
             i += 1
@@ -115,11 +155,7 @@ def strip_js_comments_preserving_strings(code: str) -> str:
                     out.append(code[i])
                     i += 1
                     continue
-                if c == quote:
-                    i += 1
-                    break
-                # Single/double-quoted JS strings cannot span unescaped newlines
-                if c == "\n" and quote != "`":
+                if c == quote or c == "\n":
                     i += 1
                     break
                 i += 1
@@ -174,15 +210,47 @@ def strip_js_comments_preserving_strings(code: str) -> str:
 
 def extract_require_specifiers(code: str) -> list[str]:
     """Extracts static require("...") specifiers strictly from executable JS code,
-    ignoring comments, regex literals, and quoted strings like \"require('./missing')\"."""
+    ignoring comments, regex literals, and quoted string contents while still scanning
+    executable `${...}` interpolations inside template literals."""
     stripped = strip_js_comments_preserving_strings(code)
     specs: list[str] = []
     n = len(stripped)
     i = 0
+    # Stack of brace depths for active template `${...}` expressions (0 means waiting for matching `}`)
+    tpl_expr_depths: list[int] = []
+
+    def resume_template(pos: int) -> int:
+        """Advance through template-literal text starting at `pos` until closing `` ` `` or `${`."""
+        while pos < n:
+            c = stripped[pos]
+            if c == "\\" and pos + 1 < n:
+                pos += 2
+                continue
+            if c == "`":
+                return pos + 1
+            if c == "$" and pos + 1 < n and stripped[pos + 1] == "{":
+                tpl_expr_depths.append(0)
+                return pos + 2
+            pos += 1
+        return pos
+
     while i < n:
         ch = stripped[i]
-        # Skip string / template literals completely so quoted "require('./missing')" is ignored
-        if ch in ("'", '"', "`"):
+        # Resume template literal when closing an active `${...}` expression
+        if ch == "}" and tpl_expr_depths:
+            if tpl_expr_depths[-1] == 0:
+                tpl_expr_depths.pop()
+                i = resume_template(i + 1)
+                continue
+            tpl_expr_depths[-1] -= 1
+            i += 1
+            continue
+        if ch == "{" and tpl_expr_depths:
+            tpl_expr_depths[-1] += 1
+            i += 1
+            continue
+        # Skip plain string literals
+        if ch in ("'", '"'):
             quote = ch
             i += 1
             while i < n:
@@ -190,10 +258,14 @@ def extract_require_specifiers(code: str) -> list[str]:
                 if c == "\\" and i + 1 < n:
                     i += 2
                     continue
-                if c == quote or (c == "\n" and quote != "`"):
+                if c == quote or c == "\n":
                     i += 1
                     break
                 i += 1
+            continue
+        # Scan template literals: skip literal text, recurse into `${...}` expressions
+        if ch == "`":
+            i = resume_template(i + 1)
             continue
         # Skip regex literals
         if ch == "/" and _can_start_regex(list(stripped[max(0, i - 32) : i])):

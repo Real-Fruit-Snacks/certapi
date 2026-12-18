@@ -274,20 +274,7 @@ public static partial class WikiCommand
         var written = new List<string>(planned.Count);
         foreach (var (fileName, content) in planned)
         {
-            string fullPath = Path.GetFullPath(Path.Combine(targetDir, fileName));
-            // Write to a sibling temp file and atomically replace via File.Move so pre-existing
-            // hard links to outside files are unlinked rather than overwritten in place.
-            string tmpPath = Path.Combine(targetDir, $".certapi-wiki-{Guid.NewGuid():N}.tmp");
-            try
-            {
-                File.WriteAllText(tmpPath, content, Utf8NoBom);
-                File.Move(tmpPath, fullPath, overwrite: true);
-            }
-            catch
-            {
-                try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
-                throw;
-            }
+            WriteFileAtomically(targetDir, fileName, content, overwrite);
             written.Add(fileName);
         }
 
@@ -575,7 +562,33 @@ public static partial class WikiCommand
         return sb.ToString();
     }
 
-    private static void AssertNoReparsePointAncestors(string targetDir)
+    internal static void WriteFileAtomically(string targetDir, string fileName, string content, bool overwrite)
+    {
+        string fullPath = Path.GetFullPath(Path.Combine(targetDir, fileName));
+        // Write to a sibling temp file and atomically move into place so pre-existing hard links
+        // are unlinked rather than overwritten in place, and `--overwrite` is enforced atomically.
+        string tmpPath = Path.Combine(targetDir, $".certapi-wiki-{Guid.NewGuid():N}.tmp");
+        try
+        {
+            File.WriteAllText(tmpPath, content, Utf8NoBom);
+            if (IsReparsePointOrLink(fullPath))
+                throw new CliDataException($"Refusing to overwrite symlink or reparse point '{fileName}'.");
+            File.Move(tmpPath, fullPath, overwrite: overwrite);
+        }
+        catch (IOException) when (!overwrite && File.Exists(fullPath))
+        {
+            try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
+            throw new CliDataException(
+                $"Export target '{fileName}' already exists. Re-run with --overwrite to replace it.");
+        }
+        catch
+        {
+            try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
+            throw;
+        }
+    }
+
+    internal static void AssertNoReparsePointAncestors(string targetDir)
     {
         var cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         string? cur = Path.GetFullPath(targetDir)
@@ -597,7 +610,7 @@ public static partial class WikiCommand
         }
     }
 
-    private static bool IsReparsePointOrLink(string path)
+    internal static bool IsReparsePointOrLink(string path)
     {
         try
         {

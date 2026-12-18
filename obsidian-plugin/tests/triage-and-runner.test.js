@@ -349,7 +349,8 @@ test("runActiveNoteRunbook confirms session-captured GraphQL mutations, confirms
       };
       const run2 = await runActiveNoteRunbook(mockPlugin, { stampCallout: false });
       assert.equal(run2.results[1].passed, false);
-      assert.match(run2.results[1].summary, /200 · 1 GraphQL error\(s\)/);
+      assert.match(run2.results[1].summary, /GraphQL · 1 error\(s\)/);
+      assert.ok(!run2.results[1].summary.includes("200"), "GraphQL error summary must not fabricate HTTP 200");
       assert.ok(!run2.callout.includes("secretuser"), "Must not leak local binary path on GraphQL error");
     } finally {
       ConfirmMutationModal.ask = origAsk;
@@ -547,6 +548,13 @@ test("McpController ignores stale onExit from a superseded restart, and Triage T
     assert.equal(mcp.token, secondToken, "Stale onExit must not wipe the restarted server's token");
     assert.equal(mcp.url, second.url, "Stale onExit must not wipe the restarted server's URL");
 
+    // Failed restart (invalid port 1) must NOT advance _gen, so live second child's exit STILL clears token/url
+    const secondOnExit = spawned[1].opts.onExit;
+    assert.throws(() => mcp.start({ port: 1, allowedHosts: "api.internal.corp" }));
+    secondOnExit(0);
+    assert.equal(mcp.token, "", "Live server exit after a rejected restart must still clear token");
+    assert.equal(mcp.url, "", "Live server exit after a rejected restart must still clear URL");
+
     // 2. CertapiTriageView TLS follow-up must reject flag-shaped hostname like https://--log-file=demo.log
     let execCalled = false;
     const fakeView = Object.create(CertapiTriageView.prototype);
@@ -570,7 +578,7 @@ test("McpController ignores stale onExit from a superseded restart, and Triage T
   });
 });
 
-test("CertapiRunner.spawnManaged reassembles fragmented stdout lines across arbitrary chunk boundaries", async () => {
+test("CertapiRunner.spawnManaged reassembles fragmented stdout lines and multi-byte UTF-8 across chunk boundaries", async () => {
   const runner = new CertapiRunner(() => ({ binaryPath: process.execPath }));
   const lines = [];
   await new Promise((resolve, reject) => {
@@ -579,7 +587,7 @@ test("CertapiRunner.spawnManaged reassembles fragmented stdout lines across arbi
       "chunk-test",
       [
         "-e",
-        "process.stdout.write('Launch URL: http://127.0.0.1:4321/#to'); setTimeout(() => { process.stdout.write('ken=abc999\\n'); process.exit(0); }, 25);",
+        "process.stdout.write(Buffer.concat([Buffer.from('Launch URL: http://127.0.0.1:4321/#caf'), Buffer.from([0xc3])])); setTimeout(() => { process.stdout.write(Buffer.concat([Buffer.from([0xa9]), Buffer.from('&token=abc999\\n')])); process.exit(0); }, 25);",
       ],
       {
         onStdoutLine: (line) => lines.push(line),
@@ -594,7 +602,98 @@ test("CertapiRunner.spawnManaged reassembles fragmented stdout lines across arbi
       }
     );
   });
-  assert.deepEqual(lines, ["Launch URL: http://127.0.0.1:4321/#token=abc999"]);
+  assert.deepEqual(lines, ["Launch URL: http://127.0.0.1:4321/#café&token=abc999"]);
+});
+
+test("runActiveNoteRunbook re-confirms when capture changes client cert and fails GraphQL on non-GraphQL HTTP 200 HTML", async () => {
+  const origLoad = Module._load;
+  Module._load = function (request) {
+    if (request === "obsidian") {
+      return { ItemView: class {}, Modal: class {}, Notice: class {}, MarkdownView: class {} };
+    }
+    return origLoad.apply(this, arguments);
+  };
+  try {
+    const { ConfirmMutationModal } = require("../src/views/modals");
+    const origAsk = ConfirmMutationModal.ask;
+    const { runActiveNoteRunbook } = require("../src/runbook");
+
+    const noteContent = [
+      "```certapi",
+      "method: GET",
+      "url: https://api.internal.corp/step1",
+      "capture: identity=$.id",
+      "```",
+      "",
+      "```certapi",
+      "method: POST",
+      "url: https://api.internal.corp/orders",
+      "cert: {{identity}}",
+      "allow_mutation: true",
+      "```",
+      "",
+      "```certapi",
+      "graphql: true",
+      "url: https://api.internal.corp/graphql",
+      "",
+      "query { ping }",
+      "```",
+    ].join("\n");
+
+    const prompts = [];
+    const sentCerts = [];
+    const buckets = new Map();
+    const mockPlugin = {
+      app: {
+        workspace: { getActiveFile: () => ({ path: "cert-sig.md", basename: "cert-sig" }) },
+        vault: {
+          read: async () => noteContent,
+          modify: async () => {},
+          adapter: { getBasePath: () => os.tmpdir() },
+        },
+        metadataCache: {
+          getCache: () => ({ frontmatter: { certapi_vars: { identity: "CN=LowPriv" } } }),
+        },
+      },
+      settings: { safeMode: true, confirmMutations: true },
+      getNoteCaptures(p) {
+        if (!buckets.has(p)) buckets.set(p, Object.create(null));
+        return buckets.get(p);
+      },
+      runner: {
+        runRequest: async (spec) => {
+          sentCerts.push(spec.cert || "");
+          if (spec.url.includes("/step1")) {
+            return { ok: true, exitCode: 0, json: { status: 200, elapsedMs: 3, body: '{"id":"CN=HighPriv"}' } };
+          }
+          if (spec.graphql) {
+            // HTTP 200 HTML login page -> res.ok true, res.json null -> MUST FAIL!
+            return { ok: true, exitCode: 0, stdout: "<html><body>Sign in</body></html>", json: null };
+          }
+          return { ok: true, exitCode: 0, json: { status: 200, elapsedMs: 3, body: "{}" } };
+        },
+      },
+    };
+
+    ConfirmMutationModal.ask = async (_app, title, detail) => {
+      prompts.push({ title, detail });
+      // Approve upfront pre-pass for CN=LowPriv, reject dynamic re-prompt after cert switches to CN=HighPriv
+      return title.includes("confirmed step(s)");
+    };
+
+    try {
+      const out = await runActiveNoteRunbook(mockPlugin, { stampCallout: false });
+      assert.equal(prompts.length, 2, "Cert identity change must trigger a fresh confirmation prompt");
+      assert.equal(sentCerts.includes("CN=HighPriv"), false, "Unconfirmed cert switch must not execute");
+      assert.equal(out.results[1].skipped, true);
+      assert.equal(out.results[2].passed, false, "HTTP 200 HTML page must fail GraphQL step verification");
+      assert.match(out.results[2].summary, /invalid GraphQL response/i);
+    } finally {
+      ConfirmMutationModal.ask = origAsk;
+    }
+  } finally {
+    Module._load = origLoad;
+  }
 });
 
 test("runActiveNoteRunbook defers confirmation of unresolved {{target}} placeholders until resolved at runtime", async () => {

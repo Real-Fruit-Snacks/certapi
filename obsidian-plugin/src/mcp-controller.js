@@ -98,9 +98,10 @@ class McpController {
 
   start(opts) {
     this.lastError = "";
+    // Validate args BEFORE advancing generation so a rejected restart never invalidates a live server's callbacks
+    const { args, port, auditPath } = this.buildArgs(opts);
     this._gen = (this._gen || 0) + 1;
     const gen = this._gen;
-    const { args, port, auditPath } = this.buildArgs(opts);
     const token = crypto.randomBytes(32).toString("hex");
     this.token = token;
     this.port = port;

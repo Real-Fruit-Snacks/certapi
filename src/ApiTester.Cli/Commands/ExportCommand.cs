@@ -208,13 +208,44 @@ public static class ExportCommand
                 if (files.Count == 0)
                     throw new CliDataException("Nothing to export — no saved requests, environments or chains.");
 
+                string baseDir = Path.GetFullPath(outFile);
+                string basePrefix = baseDir.EndsWith(Path.DirectorySeparatorChar)
+                    ? baseDir
+                    : baseDir + Path.DirectorySeparatorChar;
+                WikiCommand.AssertNoReparsePointAncestors(baseDir);
+
+                var resolvedWrites = new List<(string FullPath, string ParentDir, string Content)>(files.Count);
                 foreach (var file in files)
                 {
-                    // The builder returns forward-slash relative paths; the filesystem decides the
-                    // separator, and the folder has to exist before the file can.
-                    string path = Path.Combine(outFile, file.RelativePath.Replace('/', Path.DirectorySeparatorChar));
-                    Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                    File.WriteAllText(path, file.Content);
+                    // The builder returns forward-slash relative paths; validate containment and every
+                    // ancestor directory against symlinks/junctions before writing a single note.
+                    string fullPath = Path.GetFullPath(Path.Combine(baseDir, file.RelativePath.Replace('/', Path.DirectorySeparatorChar)));
+                    if (!fullPath.StartsWith(basePrefix, StringComparison.OrdinalIgnoreCase))
+                        throw new CliDataException($"Refusing to write exported note outside '{baseDir}': '{file.RelativePath}'.");
+                    string parentDir = Path.GetDirectoryName(fullPath)!;
+                    WikiCommand.AssertNoReparsePointAncestors(parentDir);
+                    if (WikiCommand.IsReparsePointOrLink(fullPath))
+                        throw new CliDataException($"Refusing to overwrite symlink or reparse point '{file.RelativePath}'.");
+                    resolvedWrites.Add((fullPath, parentDir, file.Content));
+                }
+
+                foreach (var (fullPath, parentDir, content) in resolvedWrites)
+                {
+                    WikiCommand.AssertNoReparsePointAncestors(parentDir);
+                    Directory.CreateDirectory(parentDir);
+                    if (WikiCommand.IsReparsePointOrLink(fullPath))
+                        throw new CliDataException($"Refusing to overwrite symlink or reparse point '{fullPath}'.");
+                    string tmpPath = Path.Combine(parentDir, $".certapi-md-{Guid.NewGuid():N}.tmp");
+                    try
+                    {
+                        File.WriteAllText(tmpPath, content);
+                        File.Move(tmpPath, fullPath, overwrite: true);
+                    }
+                    catch
+                    {
+                        try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
+                        throw;
+                    }
                 }
 
                 stderr.WriteLine($"Exported {files.Count} note(s) to {outFile}"
