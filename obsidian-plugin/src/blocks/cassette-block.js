@@ -132,11 +132,11 @@ function renderCassetteBlock(plugin, source, el, ctx) {
       ["#", "Method", "URL", "Status", "Elapsed"].forEach((h) => hr.createEl("th", { text: h }));
       for (const e of entries) {
         const tr = tbl.createEl("tr");
-        tr.createEl("td", { text: String(e.index ?? "") });
-        tr.createEl("td", { text: e.method || "" });
-        tr.createEl("td", { text: redactUrl(e.url || "") });
-        tr.createEl("td", { text: e.statusCode !== undefined ? String(e.statusCode) : "-" });
-        tr.createEl("td", { text: e.elapsedMs !== undefined ? `${e.elapsedMs} ms` : "-" });
+        tr.createEl("td", { cls: "certapi-cell-nowrap", text: String(e.index ?? "") });
+        tr.createEl("td", { cls: "certapi-cell-nowrap", text: e.method || "" });
+        tr.createEl("td", { cls: "certapi-cell-wide", text: redactUrl(e.url || "") });
+        tr.createEl("td", { cls: "certapi-cell-nowrap", text: e.statusCode !== undefined ? String(e.statusCode) : "-" });
+        tr.createEl("td", { cls: "certapi-cell-nowrap", text: e.elapsedMs !== undefined ? `${e.elapsedMs} ms` : "-" });
       }
       return;
     }
@@ -175,9 +175,10 @@ function renderCassetteBlock(plugin, source, el, ctx) {
       const tr = tbl.createEl("tr");
       const tdS = tr.createEl("td");
       createToken(tdS, e.identical ? "[ok]" : "[x]", e.identical ? "match" : "diff", e.identical ? "is-ok" : "is-fail");
-      tr.createEl("td", { text: `#${e.index} ${e.method} ${redactUrl(e.url || "")}` });
-      tr.createEl("td", { text: `${e.leftStatus ?? "-"} -> ${e.rightStatus ?? "-"}` });
+      tr.createEl("td", { cls: "certapi-cell-wide", text: `#${e.index} ${e.method} ${redactUrl(e.url || "")}` });
+      tr.createEl("td", { cls: "certapi-cell-nowrap", text: `${e.leftStatus ?? "-"} -> ${e.rightStatus ?? "-"}` });
       tr.createEl("td", {
+        cls: "certapi-cell-wide",
         text: Array.isArray(e.differences) && e.differences.length > 0 ? e.differences.join("; ") : "none",
       });
     }

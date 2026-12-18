@@ -85,7 +85,9 @@ class CertapiTriageView extends ItemView {
     this.cert = "";
     this.currentNodeId = "start";
     this.lastReport = null;
+    this.lastReportUrl = "";
     this.probeOutputs = [];
+    this._probeGen = 0;
   }
 
   getViewType() {
@@ -104,7 +106,9 @@ class CertapiTriageView extends ItemView {
     this.targetUrl = url || this.targetUrl;
     this.cert = cert || this.cert;
     if (report) {
+      this._probeGen = (this._probeGen || 0) + 1;
       this.lastReport = report;
+      this.lastReportUrl = url || (report && report.url) || this.targetUrl;
       this.currentNodeId = mapDoctorReportToNode(report);
     }
     this.render();
@@ -115,17 +119,21 @@ class CertapiTriageView extends ItemView {
   }
 
   async runLiveDoctor() {
-    if (!this.targetUrl.trim()) {
+    const probeUrl = this.targetUrl.trim();
+    if (!probeUrl) {
       new Notice("[!] Enter a target URL to probe.");
       return;
     }
+    const gen = ++this._probeGen;
     this.probeOutputs = [];
     const res = await this.plugin.runner.runDoctor({
-      url: this.targetUrl.trim(),
+      url: probeUrl,
       cert: this.cert.trim(),
     });
+    if (gen !== this._probeGen) return;
     if (res.json) {
       this.lastReport = res.json;
+      this.lastReportUrl = probeUrl;
       this.currentNodeId = mapDoctorReportToNode(res.json);
     } else {
       this.probeOutputs.push({ label: "doctor error", text: res.errorMessage || res.stderr });
@@ -179,9 +187,11 @@ class CertapiTriageView extends ItemView {
     }
     const node = TRIAGE_NODES[this.currentNodeId] || TRIAGE_NODES.start;
     const stages = (this.lastReport && this.lastReport.stages) || [];
+    const diagnosisTarget =
+      (this.lastReport && this.lastReport.url) || this.lastReportUrl || this.targetUrl;
     const lines = [
       `> [!${this.currentNodeId === "healthy" ? "success" : "failure"}] Certapi Live Triage — ${sanitizeCalloutInline(node.title)}`,
-      `> Target: \`${sanitizeCalloutInline(redactUrl(this.targetUrl))}\` · Timestamp: \`${new Date().toISOString()}\``,
+      `> Target: \`${sanitizeCalloutInline(redactUrl(diagnosisTarget))}\` · Timestamp: \`${new Date().toISOString()}\``,
       `> Diagnosis: ${sanitizeCalloutInline(node.summary)}`,
       `> Next step: ${sanitizeCalloutInline(node.remediation)}`,
       ...stages.map(

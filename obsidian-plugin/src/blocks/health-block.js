@@ -145,12 +145,12 @@ function renderHealthBlock(plugin, source, el, ctx) {
       const tone = st === "ok" ? "is-ok" : st === "warn" ? "is-warn" : "is-fail";
       const prefix = st === "ok" ? "[ok]" : st === "warn" ? "[!]" : "[x]";
       createToken(tdStatus, prefix, st || "info", tone);
-      tr.createEl("td", { text: item.source || "" });
-      tr.createEl("td", { text: item.name || item.subject || "" });
+      tr.createEl("td", { cls: "certapi-cell-nowrap", text: item.source || "" });
+      tr.createEl("td", { cls: "certapi-cell-wide", text: item.name || item.subject || "" });
       const daysText =
         typeof item.daysRemaining === "number" ? `${Math.floor(item.daysRemaining)} d` : "n/a";
-      tr.createEl("td", { text: daysText });
-      tr.createEl("td", { text: item.detail || item.issuer || "" });
+      tr.createEl("td", { cls: "certapi-cell-nowrap", text: daysText });
+      tr.createEl("td", { cls: "certapi-cell-wide", text: item.detail || item.issuer || "" });
     }
   }
 
