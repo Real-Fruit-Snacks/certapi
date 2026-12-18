@@ -62,6 +62,7 @@ know what you want to do but not what it is called.
 | 33 | [Contract Drift & GraphQL](33-Contract-Drift-and-GraphQL.md) | Staging-vs-production regression radar (`diff-env`) and first-class mTLS GraphQL client (`graphql`) |
 | 34 | [Local PKI & Hardware Keys](34-Local-PKI-and-Hardware-Keys.md) | Local Root/Intermediate CA + OCSP/CRL (`pki`), direct PKCS#11 `C_Sign`, smart cards/TPM 2.0, and ETW `trace` |
 | 35 | [High-Throughput Batch, Bench & SDKs](35-High-Throughput-Batch-Bench-and-SDKs.md) | Streaming `batch`, pipelined/H2 `bench`, `mock --fast`, typed `export sdk`, `export proto`, and portable Linux builds |
+| 36 | [Obsidian Plugin](36-Obsidian-Plugin.md) | Desktop-only Cyclorama Dawn Obsidian plugin zip: 7 live Markdown blocks, concentric Doctor seal, runbook runner, live triage, offline handbook sync, and MCP control center |
 
 ## Reference
 
@@ -167,6 +168,11 @@ workspaces (`certapi workspace`) and redacted `.certsnap` time-travel archives (
 [MCP Server](20-MCP-Server.md) covers `certapi mcp --preset safe`, DLP redaction, path globs,
 circuit breakers, tamper-evident audit logs, loopback Streamable HTTP, and offline `certapi://wiki/*`
 handbook resources.
+
+**"I want executable mTLS runbooks, Doctor seals, and offline auth decoding inside Obsidian."**
+[Obsidian Plugin](36-Obsidian-Plugin.md) covers `certapi-<version>-obsidian-plugin.zip`, the 7 live
+code blocks, frontmatter binding, whole-note runbook runner, live triage tree, offline handbook sync
+(`certapi wiki export --obsidian`), and vault-scoped MCP control center.
 
 ---
 

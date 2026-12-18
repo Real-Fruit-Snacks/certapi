@@ -135,6 +135,29 @@ jobs:
       - name: Brand check
         run: python scripts/verify-brand.py --repo .
 
+  obsidian-plugin:
+    name: Obsidian plugin build & test
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version-file: docs/art/.python-version
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Check zero-dependency plugin bundle and manifest parity
+        run: python tools/build-obsidian-plugin.py --check
+
+      - name: Run Obsidian plugin unit tests
+        run: node --test obsidian-plugin/tests/*.test.js
+
   dev-kit:
     # The release's offline dev kit, built and then used with the network cut off: setup, build,
     # tests, the self-contained publish and the seal check, from the kit alone.

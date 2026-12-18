@@ -1,0 +1,567 @@
+/* Certapi Obsidian Plugin — Cyclorama Dawn v2.3.2 (Steel & Beacon Orange)
+ * Dark default: LX 263 (#050507) | Light mode: LX 512 (#F5F7F9)
+ * Cartesian `in oklab` gradients only; D · Terminal Token 4px badges; zero 99px pills.
+ */
+
+.theme-dark .certapi-root,
+.theme-dark .certapi-explorer,
+.theme-dark .certapi-modal,
+.theme-dark .certapi-triage,
+.certapi-root {
+  --certapi-bg: #050507;
+  --certapi-surface: #0b0e13;
+  --certapi-surface-alt: #11161f;
+  --certapi-code-bg: #090c11;
+  --certapi-line: #232d3b;
+  --certapi-line-strong: #324155;
+  --certapi-ink: #e8eef5;
+  --certapi-muted: #93a2b5;
+  --certapi-steel: #1f547a;
+  --certapi-steel-ink: #74b8e8;
+  --certapi-orange: #f06e2b;
+  --certapi-orange-ink: #ff9254;
+  --certapi-ok: #3ddc97;
+  --certapi-warn: #ffc247;
+  --certapi-fail: #ff5c6c;
+  --certapi-fault-bg: #c92438;
+  --certapi-fault-ink: #ffffff;
+  --certapi-ease-detent: cubic-bezier(0.22, 1, 0.36, 1);
+  --certapi-horizon: linear-gradient(90deg in oklab, #1f547a 0%, #f06e2b 100%);
+}
+
+.theme-light .certapi-root,
+.theme-light .certapi-explorer,
+.theme-light .certapi-modal,
+.theme-light .certapi-triage {
+  --certapi-bg: #f5f7f9;
+  --certapi-surface: #ffffff;
+  --certapi-surface-alt: #eef2f6;
+  --certapi-code-bg: #f0f4f8;
+  --certapi-line: #cbd6e2;
+  --certapi-line-strong: #9eb0c3;
+  --certapi-ink: #111821;
+  --certapi-muted: #4b5a6b;
+  --certapi-steel: #1f547a;
+  --certapi-steel-ink: #164669;
+  --certapi-orange: #f06e2b;
+  --certapi-orange-ink: #ad3d0a;
+  --certapi-ok: #127247;
+  --certapi-warn: #885800;
+  --certapi-fail: #b91c2e;
+  --certapi-fault-bg: #b91c2e;
+  --certapi-fault-ink: #ffffff;
+  --certapi-ease-detent: cubic-bezier(0.22, 1, 0.36, 1);
+  --certapi-horizon: linear-gradient(90deg in oklab, #1f547a 0%, #f06e2b 100%);
+}
+
+/* Optional Obsidian theme surface blend (preserves Cyclorama Dawn steel/orange accents & badges) */
+body.certapi-blend-theme .certapi-root,
+body.certapi-blend-theme .certapi-explorer,
+body.certapi-blend-theme .certapi-modal,
+body.certapi-blend-theme .certapi-triage {
+  --certapi-bg: var(--background-primary, #050507);
+  --certapi-surface: var(--background-secondary, #0b0e13);
+  --certapi-surface-alt: var(--background-primary-alt, #11161f);
+  --certapi-code-bg: var(--code-background, #090c11);
+  --certapi-line: var(--background-modifier-border, #232d3b);
+  --certapi-ink: var(--text-normal, #e8eef5);
+  --certapi-muted: var(--text-muted, #93a2b5);
+}
+
+/* Base instrument card */
+.certapi-root {
+  background: var(--certapi-surface);
+  color: var(--certapi-ink);
+  border: 1px solid var(--certapi-line);
+  border-radius: 6px;
+  overflow: hidden;
+  margin: 0.75rem 0;
+  font-size: 13px;
+  line-height: 1.45;
+  position: relative;
+}
+
+.certapi-root::before {
+  content: "";
+  display: block;
+  height: 2px;
+  background: var(--certapi-horizon);
+}
+
+.certapi-card-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--certapi-bg);
+  border-bottom: 1px solid var(--certapi-line);
+}
+
+.certapi-card-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 200px;
+}
+
+.certapi-card-url {
+  font-family: var(--font-monospace, monospace);
+  font-size: 12px;
+  color: var(--certapi-ink);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.certapi-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+/* D · Terminal Token badges (4px recessed, bracketed .k prefix, zero 99px pills) */
+.certapi-token {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: var(--certapi-code-bg);
+  border: 1px solid var(--certapi-line);
+  font-family: var(--font-monospace, monospace);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--certapi-ink);
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.certapi-token .k {
+  color: var(--certapi-steel-ink);
+}
+
+.certapi-token.is-orange .k {
+  color: var(--certapi-orange-ink);
+}
+
+.certapi-token.is-ok {
+  border-color: var(--certapi-ok);
+  color: var(--certapi-ok);
+}
+
+.certapi-token.is-warn {
+  border-color: var(--certapi-warn);
+  color: var(--certapi-warn);
+}
+
+.certapi-token.is-fail {
+  border-color: var(--certapi-fail);
+  color: var(--certapi-fail);
+}
+
+/* Buttons */
+.certapi-btn {
+  appearance: none;
+  border: 1px solid var(--certapi-line-strong);
+  background: var(--certapi-surface-alt);
+  color: var(--certapi-ink);
+  border-radius: 4px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 120ms var(--certapi-ease-detent), border-color 120ms var(--certapi-ease-detent), background-color 120ms var(--certapi-ease-detent);
+}
+
+.certapi-btn:hover:not(:disabled) {
+  border-color: var(--certapi-steel-ink);
+  background: var(--certapi-bg);
+}
+
+.certapi-btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.certapi-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.certapi-btn-primary {
+  background: var(--certapi-steel);
+  border-color: var(--certapi-steel-ink);
+  color: #ffffff;
+}
+
+.certapi-btn-primary:hover:not(:disabled) {
+  background: var(--certapi-orange);
+  border-color: var(--certapi-orange-ink);
+  color: #ffffff;
+}
+
+.certapi-btn-fault {
+  background: var(--certapi-fault-bg);
+  border-color: var(--certapi-fail);
+  color: var(--certapi-fault-ink);
+}
+
+.certapi-btn-fault:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.certapi-btn-sm {
+  padding: 2px 7px;
+  font-size: 11px;
+}
+
+/* Telemetry & progress strip */
+.certapi-meta-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  background: var(--certapi-surface-alt);
+  border-bottom: 1px solid var(--certapi-line);
+  font-family: var(--font-monospace, monospace);
+  font-size: 11px;
+  color: var(--certapi-muted);
+}
+
+.certapi-progress {
+  width: 100%;
+  height: 3px;
+  appearance: none;
+  border: 0;
+  background: var(--certapi-code-bg);
+  display: block;
+}
+
+.certapi-progress::-webkit-progress-bar {
+  background: var(--certapi-code-bg);
+}
+
+.certapi-progress::-webkit-progress-value {
+  background: var(--certapi-horizon);
+}
+
+/* Tabs & content */
+.certapi-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 6px 10px 0;
+  border-bottom: 1px solid var(--certapi-line);
+  background: var(--certapi-bg);
+}
+
+.certapi-tab {
+  appearance: none;
+  border: 1px solid transparent;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--certapi-muted);
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  border-radius: 4px 4px 0 0;
+  transition: color 120ms var(--certapi-ease-detent), border-color 120ms var(--certapi-ease-detent);
+}
+
+.certapi-tab.is-active {
+  color: var(--certapi-ink);
+  background: var(--certapi-surface);
+  border-color: var(--certapi-line);
+  border-bottom-color: var(--certapi-orange);
+}
+
+.certapi-panel {
+  padding: 10px 12px;
+}
+
+/* Wrapped code cards (pre-wrap + overflow-wrap: anywhere by default) */
+.certapi-code-card {
+  background: var(--certapi-code-bg);
+  border: 1px solid var(--certapi-line);
+  border-radius: 4px;
+  overflow: hidden;
+  margin-top: 6px;
+}
+
+.certapi-code-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 10px;
+  background: var(--certapi-surface-alt);
+  border-bottom: 1px solid var(--certapi-line);
+  font-family: var(--font-monospace, monospace);
+  font-size: 11px;
+  color: var(--certapi-muted);
+}
+
+.certapi-code-pre {
+  margin: 0;
+  padding: 10px;
+  font-family: var(--font-monospace, monospace);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  max-height: 360px;
+  overflow-y: auto;
+  color: var(--certapi-ink);
+}
+
+.certapi-tok-key { color: var(--certapi-steel-ink); }
+.certapi-tok-str { color: var(--certapi-ok); }
+.certapi-tok-num { color: var(--certapi-orange-ink); }
+.certapi-tok-bool { color: var(--certapi-warn); }
+.certapi-tok-null { color: var(--certapi-muted); }
+
+/* Doctor concentric seal + stage list layout */
+.certapi-doctor-grid {
+  display: grid;
+  grid-template-columns: minmax(210px, 250px) minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+  padding: 12px;
+}
+
+@media (max-width: 580px) {
+  .certapi-doctor-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.certapi-seal-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.certapi-seal-svg {
+  max-width: 100%;
+  height: auto;
+  display: block;
+}
+
+.certapi-seal-ring {
+  cursor: pointer;
+  transition: opacity 120ms var(--certapi-ease-detent);
+}
+
+.certapi-seal-ring:hover,
+.certapi-seal-ring:focus {
+  opacity: 0.82;
+  outline: none;
+}
+
+.certapi-stage-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.certapi-stage-row {
+  border: 1px solid var(--certapi-line);
+  border-radius: 4px;
+  background: var(--certapi-bg);
+  padding: 7px 10px;
+  cursor: pointer;
+  transition: border-color 120ms var(--certapi-ease-detent);
+}
+
+.certapi-stage-row.is-selected {
+  border-color: var(--certapi-orange);
+}
+
+.certapi-stage-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-family: var(--font-monospace, monospace);
+  font-size: 12px;
+}
+
+.certapi-stage-detail {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--certapi-line);
+  font-family: var(--font-monospace, monospace);
+  font-size: 11px;
+  color: var(--certapi-muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Tables (health radar, headers, diff, audit) */
+.certapi-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.certapi-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.certapi-table th,
+.certapi-table td {
+  text-align: left;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--certapi-line);
+  vertical-align: top;
+  overflow-wrap: break-word;
+}
+
+.certapi-table td:first-child {
+  white-space: nowrap;
+}
+
+.certapi-table th {
+  font-family: var(--font-monospace, monospace);
+  font-size: 11px;
+  color: var(--certapi-muted);
+  background: var(--certapi-bg);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+/* Banners & notices */
+.certapi-banner {
+  padding: 8px 12px;
+  border-left: 3px solid var(--certapi-steel-ink);
+  background: var(--certapi-surface-alt);
+  margin: 8px 12px;
+  border-radius: 0 4px 4px 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.certapi-banner.is-ok { border-left-color: var(--certapi-ok); }
+.certapi-banner.is-warn { border-left-color: var(--certapi-warn); }
+.certapi-banner.is-fail { border-left-color: var(--certapi-fail); }
+
+.certapi-muted {
+  color: var(--certapi-muted);
+}
+
+/* Explorer sidebar & Triage view */
+.certapi-explorer,
+.certapi-triage {
+  background: var(--certapi-bg);
+  color: var(--certapi-ink);
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.certapi-explorer-head,
+.certapi-triage-head {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--certapi-line);
+  background: var(--certapi-surface);
+}
+
+.certapi-explorer-head::after,
+.certapi-triage-head::after {
+  content: "";
+  display: block;
+  height: 2px;
+  margin-top: 8px;
+  background: var(--certapi-horizon);
+}
+
+.certapi-explorer-body,
+.certapi-triage-body {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 10px 12px;
+}
+
+.certapi-item-card {
+  border: 1px solid var(--certapi-line);
+  border-radius: 4px;
+  background: var(--certapi-surface);
+  padding: 8px 10px;
+  margin-bottom: 8px;
+}
+
+.certapi-item-title {
+  font-weight: 600;
+  font-size: 12px;
+  margin-bottom: 4px;
+  overflow-wrap: anywhere;
+}
+
+.certapi-item-sub {
+  font-family: var(--font-monospace, monospace);
+  font-size: 11px;
+  color: var(--certapi-muted);
+  margin-bottom: 6px;
+  overflow-wrap: anywhere;
+}
+
+.certapi-input {
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--certapi-line-strong);
+  background: var(--certapi-code-bg);
+  color: var(--certapi-ink);
+  font-family: var(--font-monospace, monospace);
+  font-size: 12px;
+  box-sizing: border-box;
+}
+
+.certapi-textarea {
+  width: 100%;
+  min-height: 110px;
+  padding: 8px;
+  border-radius: 4px;
+  border: 1px solid var(--certapi-line-strong);
+  background: var(--certapi-code-bg);
+  color: var(--certapi-ink);
+  font-family: var(--font-monospace, monospace);
+  font-size: 12px;
+  resize: vertical;
+  box-sizing: border-box;
+}
+
+/* Modal footer */
+.certapi-modal-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px solid var(--certapi-line);
+}
+
+/* Status bar */
+.certapi-status-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-monospace, monospace);
+  font-size: 11px;
+  cursor: pointer;
+  padding: 0 6px;
+}
+
+.certapi-status-bar .k {
+  color: var(--certapi-orange-ink, #ff9254);
+  font-weight: 700;
+}

@@ -4,7 +4,7 @@
 
 ## Core Links
 - [Project Page](https://real-fruit-snacks.github.io/certapi/): Desktop screenshots, shortcuts, recorded connection examples and downloads
-- [Web Handbook](https://real-fruit-snacks.github.io/certapi/wiki/): Searchable Cyclorama Dawn handbook (all 36 chapters)
+- [Web Handbook](https://real-fruit-snacks.github.io/certapi/wiki/): Searchable Cyclorama Dawn handbook (all 37 chapters)
 - [Visual CLI Command Builder](https://real-fruit-snacks.github.io/certapi/wiki/builder.html): Interactive command generator
 - [mTLS Failure Triage Tree](https://real-fruit-snacks.github.io/certapi/wiki/triage.html): Interactive diagnostic decision tree
 - [Full Plain-Text Corpus](https://real-fruit-snacks.github.io/certapi/llms-full.txt): Complete handbook concatenated for AI context
@@ -42,6 +42,7 @@
 - [33. Contract Drift & GraphQL](https://real-fruit-snacks.github.io/certapi/wiki/33-Contract-Drift-and-GraphQL.html): Modern enterprise APIs rarely break all at once — fields disappear between staging and production, CORS headers drop on one microservice, TLS downgrades...
 - [34. Local PKI & Hardware Keys](https://real-fruit-snacks.github.io/certapi/wiki/34-Local-PKI-and-Hardware-Keys.html): Testing mTLS rotation, revocation, OCSP stapling, or hardware-backed signing usually requires standing up OpenSSL scripts or borrowing a shared lab CA....
 - [35. High-Throughput Batch, Bench & SDKs](https://real-fruit-snacks.github.io/certapi/wiki/35-High-Throughput-Batch-Bench-and-SDKs.html): When moving from single diagnostic calls to high-volume automation, load testing, or code generation, certapi eliminates per-process startup overhead with...
+- [36. Obsidian Plugin](https://real-fruit-snacks.github.io/certapi/wiki/36-Obsidian-Plugin.html): The Certapi Obsidian Plugin brings Windows Certificate Store mTLS requests, interactive concentric Doctor seals, fleet certificate expiry radars, security...
 - [28. Settings & Toggles Reference](https://real-fruit-snacks.github.io/certapi/wiki/28-Settings-and-Toggles.html): Every control in the desktop application: what it does, what it defaults to, and whether it is remembered between sessions.
 - [22. Keyboard Shortcuts](https://real-fruit-snacks.github.io/certapi/wiki/22-Keyboard-Shortcuts.html): Shortcuts in the desktop app.
 - [23. Troubleshooting](https://real-fruit-snacks.github.io/certapi/wiki/23-Troubleshooting.html): Common problems and how to diagnose them.

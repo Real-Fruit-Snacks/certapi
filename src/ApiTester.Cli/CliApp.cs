@@ -194,6 +194,7 @@ public static class CliApp
           ui                Launch the embedded Cyclorama Dawn local web workbench
           grpc              Discover and call a gRPC service (all four method kinds)
           mcp               Run an MCP server so AI agents can make mTLS calls
+          wiki              Browse, search, or export the offline embedded handbook
           completion        Tab completion for PowerShell (certapi completion powershell)
           update            Replace this certapi (and the desktop app) with the latest release
           help [command]    Show help (for one command, or this overview)
@@ -511,6 +512,7 @@ public static class CliApp
                 "cassette" => Commands.CassetteCommand.Run(new Args(rest, command), stdout, err, services),
                 "diff-env" => Commands.DiffEnvCommand.Run(new Args(rest, command), stdout, err, services),
                 "graphql" => Commands.GraphQlCommand.Run(new Args(rest, command), TextReader.Null, stdout, err, services),
+                "wiki" => Commands.WikiCommand.Run(new Args(rest, command), stdout, err, services),
                 _ => throw new CliUsageException($"Unknown command '{g.Remaining[0]}'.\n{Usage}")
             };
         }
@@ -683,6 +685,7 @@ public static class CliApp
         "cassette" => Commands.CassetteCommand.Help,
         "diff-env" => Commands.DiffEnvCommand.Help,
         "graphql" => Commands.GraphQlCommand.Help,
+        "wiki" => Commands.WikiCommand.Help,
         _ => null
     };
 

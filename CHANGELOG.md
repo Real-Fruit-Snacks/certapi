@@ -6,7 +6,19 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-## [3.2.0] - 2026-12-13
+## [3.2.0] - 2026-12-18
+
+### Added
+
+- **Obsidian Desktop Plugin (`certapi-3.2.0-obsidian-plugin.zip`)**:
+  - Added a desktop-only (`isDesktopOnly: true`), zero-npm-dependency Obsidian plugin under `obsidian-plugin/` bundled deterministically via `tools/build-obsidian-plugin.py` and packaged into every release (`SHA256SUMS.txt` and SLSA-attested).
+  - Added seven live executable Markdown code blocks (`certapi` with dual YAML and `.http` syntax, `certapi-doctor` with an interactive native-SVG Cyclorama Dawn concentric seal, `certapi-health`, `certapi-audit`, `certapi-diff`, `certapi-inspect`, and `certapi-cassette`) with manual-click network defaults, opt-in auto-run for offline inspect and read-only health blocks, default `--safe-mode`, Cancel-focused mutation confirmation modals, redacted Markdown writeback, and Vault Sync Guard scanning for unignored `.env.local` or private key files.
+  - Added YAML frontmatter context binding (`certapi_cert`, `certapi_base_url`, `certapi_store`, `certapi_workspace`, `certapi_safe_mode`, `certapi_vars`), volatile in-memory cross-block capture chaining, and the whole-note Runbook Runner with redacted verification callout stamping.
+  - Added the four-tab Certapi Explorer sidebar (Windows store & PKCS#11 certificates, bound `.http` workspaces, ephemeral session history, and local 10-panel CertAPI Studio launcher), the live auto-advancing mTLS Failure Triage Tree view, right-click editor actions (secret-scrubbed cURL conversion, offline token/cert inspection, URL doctor probe), typed SDK export modal, vault-scoped loopback MCP Control Center, and read-only `obsidian://certapi?...` URI deep links.
+  - Added Cyclorama Dawn `LX 263` / `LX 512` plugin styling with an optional Settings toggle to blend card surfaces with the active Obsidian theme.
+- **Offline Handbook CLI (`certapi wiki`) & Chapter 36**:
+  - Added `certapi wiki list|read|search|export <dir> [--obsidian] [--overwrite] [--limit <n>] [--json]` backed by the embedded handbook resources in `ApiTester.Core` (with `--obsidian` rewriting prose chapter links to `[[wikilinks]]`, preserving code fences/inline code, stamping YAML frontmatter, and emitting `00-MOC-Certapi-Handbook.md`).
+  - Added `wiki/36-Obsidian-Plugin.md` and updated `wiki/00-Table-of-Contents.md`, `wiki/02-Installation.md`, `wiki/21-CLI-Reference.md`, `docs/wiki/`, `docs/llms*.txt`, `docs/index.html`, and `README.md`.
 
 ### Changed
 

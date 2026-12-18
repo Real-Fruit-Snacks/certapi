@@ -44,6 +44,11 @@ jobs:
               exit 1
             fi
           done
+          OBS_VER=$(python -c "import json; print(json.load(open('obsidian-plugin/manifest.json'))['version'])")
+          if [ "$OBS_VER" != "$VERSION" ]; then
+            echo "::error file=obsidian-plugin/manifest.json::Expected version $VERSION, found $OBS_VER."
+            exit 1
+          fi
           echo "TAG=v$VERSION" >> "$GITHUB_ENV"
           echo "Build v$VERSION at $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
 
@@ -121,7 +126,8 @@ jobs:
         run: |
           V="${TAG#v}"
           for f in ApiTester.App.exe certapi.exe certapi.json "certapi-$V.cdx.json" \
-                   "certapi-$V-dev-windows-x64.zip" "certapi-$V-handbook.html" "certapi-$V-src.tar.gz" "certapi-$V-wiki.zip" \
+                   "certapi-$V-dev-windows-x64.zip" "certapi-$V-handbook.html" "certapi-$V-obsidian-plugin.zip" \
+                   "certapi-$V-src.tar.gz" "certapi-$V-wiki.zip" \
                    "certapi-$V-win-x64-aot.zip" "certapi-$V-win-x64-app.zip" "certapi-$V-win-x64-r2r.zip" \
                    common-api-endpoints.txt msquic.dll; do
             [ -f "$f" ] || { echo "::error::missing release file $f"; exit 1; }
