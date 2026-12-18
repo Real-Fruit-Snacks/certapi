@@ -115,7 +115,7 @@ class CertapiExplorerView extends ItemView {
       attr: { type: "button" },
     });
 
-    const listEl = body.createDiv();
+    const listEl = body.createDiv({ cls: "certapi-list-stack" });
     const renderCertCards = (certs) => {
       listEl.empty();
       if (certs.length === 0) {
@@ -342,7 +342,11 @@ class CertapiExplorerView extends ItemView {
     for (const entry of this.plugin.history) {
       const card = body.createDiv({ cls: "certapi-item-card" });
       const row = card.createDiv({ cls: "certapi-actions" });
-      createToken(row, entry.ok ? "[ok]" : "[x]", `${entry.method} ${entry.status ?? "ERR"}`, entry.ok ? "is-ok" : "is-fail");
+      const badgeLabel =
+        entry.kind === "graphql"
+          ? `GQL ${entry.ok ? "OK" : "ERR"}`
+          : `${entry.method} ${entry.status ?? "ERR"}`;
+      createToken(row, entry.ok ? "[ok]" : "[x]", badgeLabel, entry.ok ? "is-ok" : "is-fail");
       row.createEl("span", { cls: "certapi-muted", text: `${entry.elapsedMs ?? 0} ms` });
       card.createDiv({ cls: "certapi-item-title", text: entry.url });
       card.createDiv({ cls: "certapi-item-sub", text: entry.timestamp });

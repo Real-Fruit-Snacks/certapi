@@ -154,7 +154,7 @@ function renderDoctorBlock(plugin, source, el, ctx) {
     });
     sealWrap.appendChild(svg);
     sealWrap.createDiv({
-      cls: "certapi-muted",
+      cls: "certapi-muted certapi-seal-hint",
       text: "Click any concentric ring to inspect stage detail",
     });
 
@@ -189,7 +189,7 @@ function renderDoctorBlock(plugin, source, el, ctx) {
         stage.ok ? "is-ok" : "is-fail"
       );
       left.createEl("span", { text: stage.summary || "" });
-      rowHead.createEl("span", { cls: "certapi-muted", text: `${stage.elapsedMs ?? 0} ms` });
+      rowHead.createEl("span", { cls: "certapi-muted certapi-stage-ms", text: `${stage.elapsedMs ?? 0} ms` });
 
       const detailLines = Array.isArray(stage.detail) ? stage.detail : [];
       const detail = row.createDiv({

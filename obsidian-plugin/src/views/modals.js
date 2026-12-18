@@ -99,7 +99,7 @@ class CertPickerModal extends Modal {
       attr: { type: "text", placeholder: "Filter by subject, issuer, or thumbprint..." },
     });
 
-    const listEl = contentEl.createDiv({ cls: "certapi-panel" });
+    const listEl = contentEl.createDiv({ cls: "certapi-panel certapi-list-stack" });
     createBanner(listEl, "", "[i] Loading certificates from local store...");
 
     const res = await this.plugin.runner.listCerts(this.plugin.settings.defaultStore);
@@ -338,6 +338,12 @@ class QuickDoctorModal extends Modal {
     };
 
     runBtn.addEventListener("click", execute);
+    urlInput.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        execute();
+      }
+    });
     if (this.autoRun && this.initialUrl) execute();
   }
 
@@ -450,7 +456,7 @@ class HandbookSearchModal extends Modal {
       attr: { type: "button" },
     });
 
-    const outEl = contentEl.createDiv({ cls: "certapi-panel" });
+    const outEl = contentEl.createDiv({ cls: "certapi-panel certapi-list-stack" });
 
     const renderChapterPreview = async (slug) => {
       outEl.empty();
@@ -579,7 +585,7 @@ class McpControlModal extends Modal {
       text: status.running ? "Stop MCP Server" : "Start Safe Loopback MCP",
       attr: { type: "button" },
     });
-    const outEl = contentEl.createDiv({ cls: "certapi-panel" });
+    let outEl = null;
 
     toggleBtn.addEventListener("click", () => {
       if (mcp.isRunning()) {
@@ -677,6 +683,7 @@ class McpControlModal extends Modal {
       });
     }
 
+    outEl = contentEl.createDiv({ cls: "certapi-panel certapi-list-stack" });
     if (status.recentLogs.length > 0) {
       createCodeCard(outEl, "log", status.recentLogs.join("\n"));
     }

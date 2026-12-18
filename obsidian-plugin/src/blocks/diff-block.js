@@ -172,6 +172,13 @@ function renderDiffBlock(plugin, source, el, ctx) {
     createToken(bar, statusPrefix, statusLabel, statusTone);
     createToken(bar, "[ops]", `${comparedCount} compared${skippedCount > 0 ? ` · ${skippedCount} skipped` : ""}`);
 
+    const formatOpLabel = (op) => {
+      const m = String(op.method || "GET").trim().toUpperCase();
+      const n = String(op.name || "").trim();
+      if (!n) return m;
+      return n.toUpperCase().startsWith(`${m} `) ? n : `${m} ${n}`;
+    };
+
     const stampBtn = bar.createEl("button", {
       cls: "certapi-btn certapi-btn-sm",
       text: "Stamp Drift Summary",
@@ -183,7 +190,7 @@ function renderDiffBlock(plugin, source, el, ctx) {
         `> Breaking: \`${breaking}\` · Warning: \`${warnings}\` · Compared: \`${comparedCount}\`${skippedCount > 0 ? ` · Skipped: \`${skippedCount}\`` : ""}`,
         ...ops.map(
           (o) =>
-            `> - \`${sanitizeCalloutInline(o.highestSeverity || "none")}\` **${sanitizeCalloutInline(o.method)} ${sanitizeCalloutInline(o.name)}**: ${sanitizeCalloutInline(o.leftStatus ?? "-")} -> ${sanitizeCalloutInline(o.rightStatus ?? "-")} (p50 ${Math.round(o.leftP50Ms || 0)} ms -> ${Math.round(o.rightP50Ms || 0)} ms)`
+            `> - \`${sanitizeCalloutInline(o.highestSeverity || "none")}\` **${sanitizeCalloutInline(formatOpLabel(o))}**: ${sanitizeCalloutInline(o.leftStatus ?? "-")} -> ${sanitizeCalloutInline(o.rightStatus ?? "-")} (p50 ${Math.round(o.leftP50Ms || 0)} ms -> ${Math.round(o.rightP50Ms || 0)} ms)`
         ),
       ];
       await insertTextAfterBlock(plugin, ctx, el, lines.join("\n"));
@@ -208,11 +215,12 @@ function renderDiffBlock(plugin, source, el, ctx) {
       const tone = sev === "breaking" ? "is-fail" : sev === "warning" ? "is-warn" : "is-ok";
       const prefix = sev === "breaking" ? "[x]" : sev === "warning" ? "[!]" : "[ok]";
       createToken(tdS, prefix, sev, tone);
-      tr.createEl("td", { text: `${op.method || "GET"} ${op.name || ""}` });
-      tr.createEl("td", { text: `${op.leftStatus ?? "-"} -> ${op.rightStatus ?? "-"}` });
-      tr.createEl("td", { text: `${Math.round(op.leftP50Ms || 0)} ms -> ${Math.round(op.rightP50Ms || 0)} ms` });
+      tr.createEl("td", { cls: "certapi-cell-nowrap", text: formatOpLabel(op) });
+      tr.createEl("td", { cls: "certapi-cell-nowrap", text: `${op.leftStatus ?? "-"} -> ${op.rightStatus ?? "-"}` });
+      tr.createEl("td", { cls: "certapi-cell-nowrap", text: `${Math.round(op.leftP50Ms || 0)} ms -> ${Math.round(op.rightP50Ms || 0)} ms` });
       const findings = Array.isArray(op.findings) ? op.findings : [];
       tr.createEl("td", {
+        cls: "certapi-cell-wide",
         text: findings.length > 0 ? findings.map((f) => `${f.category}: ${f.message}`).join(" | ") : "none",
       });
     }

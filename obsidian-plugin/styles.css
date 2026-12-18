@@ -308,6 +308,14 @@ body.certapi-blend-theme .certapi-triage {
   padding: 10px 12px;
 }
 
+.certapi-panel:empty {
+  display: none;
+}
+
+.certapi-modal > .certapi-panel {
+  padding: 0;
+}
+
 /* Wrapped code cards (pre-wrap + overflow-wrap: anywhere by default) */
 .certapi-code-card {
   background: var(--certapi-code-bg);
@@ -374,13 +382,64 @@ body.certapi-blend-theme .certapi-triage {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
+  text-align: center;
+}
+
+.certapi-seal-hint {
+  font-size: 11px;
+  text-align: center;
 }
 
 .certapi-seal-svg {
   max-width: 100%;
   height: auto;
   display: block;
+}
+
+/* Theme-reactive Concentric Seal SVG tokens (live Dark <-> Light switching without re-probing) */
+.certapi-seal-plate {
+  fill: var(--certapi-bg);
+  stroke: var(--certapi-line-strong);
+}
+.certapi-seal-tick {
+  stroke: var(--certapi-line-strong);
+}
+.certapi-seal-track {
+  stroke: var(--certapi-surface-alt);
+}
+.certapi-seal-arc.is-steel {
+  stroke: var(--certapi-steel-ink);
+}
+.certapi-seal-arc.is-orange {
+  stroke: var(--certapi-orange);
+}
+.theme-light .certapi-seal-arc.is-orange {
+  stroke: var(--certapi-orange-ink);
+}
+.certapi-seal-arc.is-warn {
+  stroke: var(--certapi-warn);
+}
+.certapi-seal-arc.is-fail {
+  stroke: var(--certapi-fail);
+}
+.certapi-seal-core {
+  fill: var(--certapi-bg);
+}
+.certapi-seal-core.is-ok {
+  stroke: var(--certapi-ok);
+}
+.certapi-seal-core.is-fail {
+  stroke: var(--certapi-fail);
+}
+.certapi-seal-code.is-ok {
+  fill: var(--certapi-ok);
+}
+.certapi-seal-code.is-fail {
+  fill: var(--certapi-fail);
+}
+.certapi-seal-sub {
+  fill: var(--certapi-muted);
 }
 
 .certapi-seal-ring {
@@ -421,11 +480,22 @@ body.certapi-blend-theme .certapi-triage {
 
 .certapi-stage-row-head {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
   font-family: var(--font-monospace, monospace);
   font-size: 12px;
+}
+
+.certapi-stage-row-head > .certapi-actions {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.certapi-stage-row-head > .certapi-muted,
+.certapi-stage-ms {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .certapi-stage-detail {
@@ -464,6 +534,14 @@ body.certapi-blend-theme .certapi-triage {
   white-space: nowrap;
 }
 
+.certapi-cell-nowrap {
+  white-space: nowrap;
+}
+
+.certapi-cell-wide {
+  min-width: 180px;
+}
+
 .certapi-table th {
   font-family: var(--font-monospace, monospace);
   font-size: 11px;
@@ -488,7 +566,23 @@ body.certapi-blend-theme .certapi-triage {
 .certapi-banner.is-warn { border-left-color: var(--certapi-warn); }
 .certapi-banner.is-fail { border-left-color: var(--certapi-fail); }
 
+.certapi-explorer-body .certapi-banner,
+.certapi-triage-body .certapi-banner,
+.certapi-item-card .certapi-banner,
+.certapi-modal .certapi-banner {
+  margin: 0;
+}
+
 .certapi-muted {
+  color: var(--certapi-muted);
+}
+
+.certapi-section-label {
+  font-family: var(--font-monospace, monospace);
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
   color: var(--certapi-muted);
 }
 
@@ -524,20 +618,48 @@ body.certapi-blend-theme .certapi-triage {
   flex: 1 1 auto;
   overflow-y: auto;
   padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 
 .certapi-item-card {
   border: 1px solid var(--certapi-line);
   border-radius: 4px;
   background: var(--certapi-surface);
-  padding: 8px 10px;
-  margin-bottom: 8px;
+  padding: 10px;
+  margin-bottom: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.certapi-item-card > .certapi-token,
+.certapi-item-card > .certapi-btn {
+  align-self: flex-start;
+}
+
+.certapi-item-card h4 {
+  margin: 0;
+  font-size: 13px;
+}
+
+.certapi-item-card p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.certapi-list-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 .certapi-item-title {
   font-weight: 600;
   font-size: 12px;
-  margin-bottom: 4px;
+  margin-bottom: 0;
   overflow-wrap: anywhere;
 }
 
@@ -545,8 +667,10 @@ body.certapi-blend-theme .certapi-triage {
   font-family: var(--font-monospace, monospace);
   font-size: 11px;
   color: var(--certapi-muted);
-  margin-bottom: 6px;
+  margin-bottom: 0;
+  white-space: pre-line;
   overflow-wrap: anywhere;
+  line-height: 1.45;
 }
 
 .certapi-input {
@@ -559,6 +683,12 @@ body.certapi-blend-theme .certapi-triage {
   font-family: var(--font-monospace, monospace);
   font-size: 12px;
   box-sizing: border-box;
+}
+
+.certapi-actions > .certapi-input {
+  flex: 1 1 200px;
+  width: auto;
+  min-width: 0;
 }
 
 .certapi-textarea {
@@ -575,16 +705,43 @@ body.certapi-blend-theme .certapi-triage {
   box-sizing: border-box;
 }
 
-/* Modal footer */
+/* Modal layout & footer */
+.certapi-modal {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  color: var(--certapi-ink);
+}
+
+.certapi-modal h3 {
+  margin: 0;
+  font-size: 16px;
+  line-height: 1.3;
+}
+
+.certapi-modal h4 {
+  margin: 4px 0 0;
+  font-size: 13px;
+}
+
+.certapi-modal p {
+  margin: 0;
+}
+
 .certapi-modal .certapi-muted {
   white-space: pre-wrap;
+}
+
+.certapi-modal .certapi-meta-strip {
+  border: 1px solid var(--certapi-line);
+  border-radius: 4px;
 }
 
 .certapi-modal-footer {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
-  margin-top: 14px;
+  margin-top: 6px;
   padding-top: 10px;
   border-top: 1px solid var(--certapi-line);
 }

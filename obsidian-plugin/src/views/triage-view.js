@@ -206,7 +206,13 @@ class CertapiTriageView extends ItemView {
 
     const body = container.createDiv({ cls: "certapi-triage-body" });
 
-    // Input controls
+    // Input controls (Enter runs live doctor probe immediately)
+    const runOnEnter = (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        this.runLiveDoctor();
+      }
+    };
     const urlInput = body.createEl("input", {
       cls: "certapi-input",
       attr: { type: "url", placeholder: "https://failing-api.corp.internal/health" },
@@ -215,6 +221,7 @@ class CertapiTriageView extends ItemView {
     urlInput.addEventListener("input", () => {
       this.targetUrl = urlInput.value;
     });
+    urlInput.addEventListener("keydown", runOnEnter);
 
     const certInput = body.createEl("input", {
       cls: "certapi-input",
@@ -224,6 +231,7 @@ class CertapiTriageView extends ItemView {
     certInput.addEventListener("input", () => {
       this.cert = certInput.value;
     });
+    certInput.addEventListener("keydown", runOnEnter);
 
     const btnRow = body.createDiv({ cls: "certapi-actions" });
     const probeBtn = btnRow.createEl("button", {
@@ -241,8 +249,9 @@ class CertapiTriageView extends ItemView {
     insertBtn.addEventListener("click", () => this.insertDiagnosisIntoActiveNote());
 
     // Manual stage selector chips
+    body.createDiv({ cls: "certapi-section-label", text: "Jump to diagnostic stage" });
     const navRow = body.createDiv({ cls: "certapi-actions" });
-    for (const id of ["start", "proxy", "dns", "tcp", "tls", "http", "healthy"]) {
+    for (const id of ["start", "url", "proxy", "dns", "tcp", "tls", "http", "healthy"]) {
       const btn = navRow.createEl("button", {
         cls: `certapi-btn certapi-btn-sm${this.currentNodeId === id ? " certapi-btn-primary" : ""}`,
         text: id.toUpperCase(),

@@ -154,11 +154,11 @@ function renderAuditBlock(plugin, source, el, ctx) {
       const tone = sev === "Critical" || sev === "High" ? "is-fail" : sev === "Medium" ? "is-warn" : "";
       const prefix = sev === "Critical" || sev === "High" ? "[x]" : sev === "Medium" ? "[!]" : "[i]";
       createToken(tdS, prefix, sev, tone);
-      tr.createEl("td", { text: f.ruleId || "" });
-      const tdF = tr.createEl("td");
+      tr.createEl("td", { cls: "certapi-cell-nowrap", text: f.ruleId || "" });
+      const tdF = tr.createEl("td", { cls: "certapi-cell-wide" });
       tdF.createEl("strong", { text: f.title || "" });
       if (f.detail) tdF.createDiv({ cls: "certapi-muted", text: f.detail });
-      tr.createEl("td", { text: f.recommendation || "" });
+      tr.createEl("td", { cls: "certapi-cell-wide", text: f.recommendation || "" });
     }
   }
 

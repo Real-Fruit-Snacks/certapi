@@ -50,14 +50,16 @@ function svgEl(doc, tag, attrs) {
   return el;
 }
 
-function stageToneColor(stage, idx, palette) {
-  if (!stage.ok) return palette.fail;
+function stageToneInfo(stage, idx, palette) {
+  if (!stage.ok) return { color: palette.fail, cls: "is-fail" };
   const summary = String(stage.summary || "").toLowerCase();
   if (summary.includes("warn") || summary.includes("expir") || summary.includes("fallback")) {
-    return palette.warn;
+    return { color: palette.warn, cls: "is-warn" };
   }
   // Alternate Glacial Steel & Maritime Beacon Orange across healthy diagnostic rings
-  return idx % 2 === 0 ? palette.steel : palette.orange;
+  return idx % 2 === 0
+    ? { color: palette.steel, cls: "is-steel" }
+    : { color: palette.orange, cls: "is-orange" };
 }
 
 function extractCenterVerdict(report) {
@@ -123,6 +125,7 @@ function buildDoctorSealSvg(doc, report, options) {
   // Matte circular instrument plate
   svg.appendChild(
     svgEl(doc, "circle", {
+      class: "certapi-seal-plate",
       cx,
       cy,
       r: 134,
@@ -141,6 +144,7 @@ function buildDoctorSealSvg(doc, report, options) {
     const y2 = cy + 131 * Math.sin(rad);
     svg.appendChild(
       svgEl(doc, "line", {
+        class: "certapi-seal-tick",
         x1: x1.toFixed(2),
         y1: y1.toFixed(2),
         x2: x2.toFixed(2),
@@ -157,7 +161,7 @@ function buildDoctorSealSvg(doc, report, options) {
 
   stages.forEach((stage, idx) => {
     const r = outerRadius - idx * ringStep;
-    const color = stageToneColor(stage, idx, palette);
+    const tone = stageToneInfo(stage, idx, palette);
     const group = svgEl(doc, "g", {
       class: "certapi-seal-ring",
       "data-stage-index": idx,
@@ -170,15 +174,31 @@ function buildDoctorSealSvg(doc, report, options) {
     titleEl.textContent = `${stage.name}: ${stage.ok ? "[ok]" : "[x]"} ${stage.summary || ""} (${stage.elapsedMs ?? 0} ms)`;
     group.appendChild(titleEl);
 
+    // Wide invisible stroke-only hit target so clicking any thin ring rim is effortless
+    group.appendChild(
+      svgEl(doc, "circle", {
+        class: "certapi-seal-hit",
+        cx,
+        cy,
+        r,
+        fill: "none",
+        stroke: "transparent",
+        "stroke-width": Math.max(10, ringStep - 1),
+        "pointer-events": "stroke",
+      })
+    );
+
     // Background track
     group.appendChild(
       svgEl(doc, "circle", {
+        class: "certapi-seal-track",
         cx,
         cy,
         r,
         fill: "none",
         stroke: palette.ringTrack,
         "stroke-width": 7,
+        "pointer-events": "stroke",
       })
     );
 
@@ -186,12 +206,14 @@ function buildDoctorSealSvg(doc, report, options) {
     const sweepEnd = stage.ok ? 344 : 210;
     group.appendChild(
       svgEl(doc, "path", {
+        class: `certapi-seal-arc ${tone.cls}`,
         d: describeArc(cx, cy, r, 16, sweepEnd),
         fill: "none",
-        stroke: color,
+        stroke: tone.color,
         "stroke-width": 6.5,
         "stroke-linecap": "butt",
         "stroke-dasharray": stage.ok ? "5 2.5" : "8 3",
+        "pointer-events": "stroke",
       })
     );
 
@@ -210,8 +232,10 @@ function buildDoctorSealSvg(doc, report, options) {
   // Inner core plate & verdict readout
   const verdict = extractCenterVerdict(report);
   const verdictColor = verdict.ok ? palette.ok : palette.fail;
+  const verdictCls = verdict.ok ? "is-ok" : "is-fail";
   svg.appendChild(
     svgEl(doc, "circle", {
+      class: `certapi-seal-core ${verdictCls}`,
       cx,
       cy,
       r: 38,
@@ -222,6 +246,7 @@ function buildDoctorSealSvg(doc, report, options) {
   );
 
   const codeText = svgEl(doc, "text", {
+    class: `certapi-seal-code ${verdictCls}`,
     x: cx,
     y: cy + 3,
     "text-anchor": "middle",
@@ -234,6 +259,7 @@ function buildDoctorSealSvg(doc, report, options) {
   svg.appendChild(codeText);
 
   const subText = svgEl(doc, "text", {
+    class: "certapi-seal-sub",
     x: cx,
     y: cy + 19,
     "text-anchor": "middle",
