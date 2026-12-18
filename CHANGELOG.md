@@ -6,6 +6,26 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [3.3.1] - 2026-12-18
+
+### Fixed
+
+- **Obsidian Plugin Security, Runbook Approvals, and Redaction**:
+  - Bound whole-note Runbook mutation and insecure-TLS approvals to the resolved method, URL, proxy, and client certificate; deferred confirmation of unresolved `{{var}}` placeholders until runtime resolution; blocked volatile capture population when assertions fail; and scoped session captures per note while ensuring `Certapi: Clear Volatile Session Captures` clears all per-note buckets.
+  - Prevented CLI error messages from leaking expanded secret `-H` headers into runbook verification callouts, validated GraphQL JSON envelopes cleanly on non-GraphQL HTTP 200 HTML responses and null error items, enforced `diff-env` exit/comparison checks, and prevented Markdown callout/fence breakout via response timing fields.
+  - Replaced regex-based JSON redaction with a lossless token scanner that preserves large integer precision, redacts shadowed duplicate keys, handles UTF-8 BOM/Unicode whitespace, validates exact-decimal/exponent numeric Luhn PANs under PII redaction, and scrubs nested credentials across URLs, `#fragments`, `?`-chained query keys, and free-text proxies in bounded linear time without destination spoofing.
+  - Tightened `.gitignore` `**` glob matching in Vault Sync Guard and enforced vault path containment (rejecting symlinks and NTFS junctions) on Explorer collection exports.
+- **Obsidian Plugin Interactive UI & Live Rendering**:
+  - Updated the Concentric Seal SVG to follow Obsidian Dark (`LX 263`) / Light (`LX 512`) theme toggles live with wider stroke hit targets on every stage ring.
+  - Fixed Explorer History labels for GraphQL runs (`GQL OK` / `GQL ERR`), removed duplicate method prefixes in `certapi-diff` tables, kept inline search inputs paired with action buttons in modals, rendered MCP `--print-config` output below host buttons, and kept compact table cells legible and horizontally scrollable on narrow 420px panes (`certapi-health` and `certapi-cassette`).
+  - Added monotonic generation guards in Live Triage (including follow-up probes and `setContext`) and `QuickDoctorModal` to discard superseded slow probes, and preserved rendered response header URLs during in-flight `Copy cURL` clicks and cancelled confirmation modals.
+- **Offline Handbook Export (`certapi wiki export`)**:
+  - Added symlink/reparse-point and hard-link overwrite defenses during `certapi wiki export` and hardened `ExportCommand` file-write containment.
+
+### Changed
+
+- Bumped project and Obsidian plugin versions to `3.3.1`.
+
 ## [3.3.0] - 2026-12-18
 
 ### Added
@@ -3926,7 +3946,8 @@ Initial release.
 - Save any response (including binary) to a file.
 - Self-contained single-file executable — no installer, no admin rights, no runtime dependency.
 
-[Unreleased]: https://github.com/Real-Fruit-Snacks/certapi/compare/v3.3.0...HEAD
+[Unreleased]: https://github.com/Real-Fruit-Snacks/certapi/compare/v3.3.1...HEAD
+[3.3.1]: https://github.com/Real-Fruit-Snacks/certapi/compare/v3.3.0...v3.3.1
 [3.3.0]: https://github.com/Real-Fruit-Snacks/certapi/compare/v3.2.0...v3.3.0
 [3.2.0]: https://github.com/Real-Fruit-Snacks/certapi/compare/v3.1.0...v3.2.0
 [3.1.0]: https://github.com/Real-Fruit-Snacks/certapi/compare/v3.0.0...v3.1.0

@@ -1,6 +1,6 @@
 # CertAPI
 
-> mTLS API client for the Windows certificate store (v3.3.0). Use the desktop app (`ApiTester.App.exe`), CertAPI Studio (`certapi ui`) or the command line (`certapi.exe`).
+> mTLS API client for the Windows certificate store (v3.3.1). Use the desktop app (`ApiTester.App.exe`), CertAPI Studio (`certapi ui`) or the command line (`certapi.exe`).
 
 ## Core Links
 - [Project Page](https://real-fruit-snacks.github.io/certapi/): Desktop screenshots, shortcuts, recorded connection examples and downloads

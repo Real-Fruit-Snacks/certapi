@@ -1,4 +1,4 @@
-# certapi v3.3.0 — Complete Handbook Corpus
+# certapi v3.3.1 — Complete Handbook Corpus
 
 Source: https://real-fruit-snacks.github.io/certapi/wiki/
 
