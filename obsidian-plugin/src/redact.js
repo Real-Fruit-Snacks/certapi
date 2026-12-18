@@ -176,15 +176,48 @@ function redactQueryLikePairs(text) {
   });
 }
 
+function redactAuthorityCredentials(str, hasScheme) {
+  let start = 0;
+  if (hasScheme) {
+    const idx = str.indexOf("://");
+    if (idx < 0) return str;
+    start = idx + 3;
+  }
+  const slashIdx = str.indexOf("/", start);
+  const authEnd = slashIdx >= 0 ? slashIdx : str.length;
+  const authority = str.slice(start, authEnd);
+  const lastAt = authority.lastIndexOf("@");
+  if (lastAt < 0) return str;
+
+  const userInfo = authority.slice(0, lastAt);
+  const hostPart = authority.slice(lastAt + 1);
+  // Host must be non-empty and not contain path/query/whitespace delimiters (supports Unicode, _, {{var}}, [::1])
+  if (!hostPart || /[\s?#=/]/.test(hostPart)) return str;
+
+  const colonIdx = userInfo.indexOf(":");
+  const qIdx = userInfo.search(/[?#]/);
+  // Guard against normal URLs without credentials whose query/fragment contains an email (e.g. host?email=a@b)
+  if (qIdx >= 0 && (colonIdx < 0 || colonIdx > qIdx)) return str;
+
+  let maskedUserInfo;
+  if (colonIdx >= 0) {
+    const userPart = userInfo.slice(0, colonIdx);
+    maskedUserInfo = `${userPart ? "REDACTED" : ""}:REDACTED`;
+  } else if (userInfo.length > 0 && !/\s/.test(userInfo)) {
+    maskedUserInfo = "REDACTED";
+  } else {
+    return str;
+  }
+
+  return str.slice(0, start) + maskedUserInfo + "@" + hostPart + str.slice(authEnd);
+}
+
 function redactUrl(rawUrl) {
   if (!rawUrl || typeof rawUrl !== "string") return "";
-  // Schemeless host/proxy credentials like `user:pass@proxy.corp:8080` (including `@` inside passwords)
-  // must NOT be passed to `new URL()`, which misparses `user:` as a URL scheme.
+  // Schemeless host/proxy credentials like `user:pass@proxy.corp:8080` (including `@`, `#`, `?` in passwords
+  // and Unicode/templated hosts) must NOT be passed to `new URL()`, which misparses `user:` as a URL scheme.
   if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(rawUrl)) {
-    const maskedCreds = rawUrl
-      .replace(/^([^/?#@\s:]+):([^/?#\s]+)@(?=[a-zA-Z0-9[.-])/, "REDACTED:REDACTED@")
-      .replace(/^([^/?#@\s:]+)@(?=[a-zA-Z0-9[.-])/, "REDACTED@");
-    return redactQueryLikePairs(maskedCreds);
+    return redactQueryLikePairs(redactAuthorityCredentials(rawUrl, false));
   }
   try {
     const parsed = new URL(rawUrl);
@@ -217,10 +250,7 @@ function redactUrl(rawUrl) {
     }
     return changed ? parsed.toString() : rawUrl;
   } catch {
-    const maskedCreds = rawUrl
-      .replace(/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/?#@\s:]+):([^/?#\s]+)@(?=[a-zA-Z0-9[.-])/g, "$1REDACTED:REDACTED@")
-      .replace(/^([^/?#@\s:]+):([^/?#\s]+)@(?=[a-zA-Z0-9[.-])/, "REDACTED:REDACTED@");
-    return redactQueryLikePairs(maskedCreds);
+    return redactQueryLikePairs(redactAuthorityCredentials(rawUrl, true));
   }
 }
 
@@ -255,45 +285,221 @@ function passesLuhn(digits) {
 }
 
 /**
- * Recursively redacts sensitive keys (regardless of JSON value type: strings, numbers, arrays, objects)
- * and runs string-level redaction on remaining leaf strings. Shared across snapshot writeback and cURL import.
+ * Lossless single-pass JSON token rewriter for validated JSON documents.
+ * Preserves duplicate keys, exact large-integer precision (including 17-19 digit Luhn checks),
+ * `__proto__` keys, and original formatting (or optional pretty-printing), while masking:
+ * - all secret-key values regardless of JSON type (string, number, boolean, array, object),
+ * - secrets/PII inside property names (disambiguating collisions with `#2`, `#3`, ...),
+ * - secrets/PII inside leaf string values, and
+ * - exact Luhn 13-19 digit numeric card values when `redactPii: true`.
  */
-function redactJsonValue(value, options, counter) {
+function redactJsonText(rawJson, options, counter) {
   const opts = options || {};
-  if (Array.isArray(value)) {
-    return value.map((item) => redactJsonValue(item, opts, counter));
+  const pretty = opts.pretty === true;
+  const s = String(rawJson);
+  const n = s.length;
+  let i = 0;
+
+  function readWs() {
+    const start = i;
+    while (i < n && (s[i] === " " || s[i] === "\t" || s[i] === "\r" || s[i] === "\n")) i++;
+    return s.slice(start, i);
   }
-  if (value && typeof value === "object") {
-    const out = Object.create(null);
-    for (const [k, v] of Object.entries(value)) {
-      const safeKey = redactPlainText(k, opts);
-      if (safeKey !== k && counter) counter.count++;
-      if (isSecretKeyName(k) || isSecretHeaderName(k)) {
-        if (v !== null && v !== undefined && v !== "[REDACTED]") {
-          if (counter) counter.count++;
-          out[safeKey] = "[REDACTED]";
-        } else {
-          out[safeKey] = v;
+
+  function readStringToken() {
+    const start = i;
+    i++; // opening '"'
+    while (i < n) {
+      const c = s[i];
+      if (c === "\\") {
+        i += 2;
+        continue;
+      }
+      if (c === '"') {
+        i++;
+        break;
+      }
+      i++;
+    }
+    const raw = s.slice(start, i);
+    return { raw, decoded: JSON.parse(raw) };
+  }
+
+  function readPrimitiveToken() {
+    const start = i;
+    while (i < n && !/[\s,\]}:]/.test(s[i])) i++;
+    return s.slice(start, i);
+  }
+
+  function skipValueSpan() {
+    const ch = s[i];
+    if (ch === '"') {
+      readStringToken();
+      return;
+    }
+    if (ch === "{" || ch === "[") {
+      const closeCh = ch === "{" ? "}" : "]";
+      let depth = 0;
+      while (i < n) {
+        const c = s[i];
+        if (c === '"') {
+          readStringToken();
+          continue;
         }
-      } else {
-        out[safeKey] = redactJsonValue(v, opts, counter);
+        if (c === ch) depth++;
+        else if (c === closeCh) {
+          depth--;
+          i++;
+          if (depth === 0) return;
+          continue;
+        }
+        i++;
+      }
+      return;
+    }
+    readPrimitiveToken();
+  }
+
+  function rewriteValue(maskSecret, depth) {
+    const leadWs = readWs();
+    const prefix = pretty ? "" : leadWs;
+    if (i >= n) return prefix;
+
+    if (maskSecret) {
+      if (s.startsWith("null", i) && (i + 4 >= n || /[\s,\]}]/.test(s[i + 4]))) {
+        i += 4;
+        return prefix + "null";
+      }
+      if (s[i] === '"') {
+        const tok = readStringToken();
+        if (tok.decoded === "[REDACTED]") return prefix + tok.raw;
+        if (counter) counter.count++;
+        return prefix + '"[REDACTED]"';
+      }
+      skipValueSpan();
+      if (counter) counter.count++;
+      return prefix + '"[REDACTED]"';
+    }
+
+    const ch = s[i];
+    if (ch === "{") {
+      i++; // '{'
+      const afterOpenWs = readWs();
+      if (i < n && s[i] === "}") {
+        i++;
+        return prefix + "{" + (pretty ? "" : afterOpenWs) + "}";
+      }
+      const usedKeys = new Set();
+      const parts = [];
+      let first = true;
+      while (i < n) {
+        const preKeyWs = first ? afterOpenWs : readWs();
+        first = false;
+        const keyTok = readStringToken();
+        const postKeyWs = readWs();
+        i++; // ':'
+        const redactedKey = redactPlainText(keyTok.decoded, opts);
+        let outKeyRaw = keyTok.raw;
+        if (redactedKey !== keyTok.decoded) {
+          if (counter) counter.count++;
+          let candidate = redactedKey;
+          let seq = 2;
+          while (usedKeys.has(candidate)) {
+            candidate = `${redactedKey} #${seq++}`;
+          }
+          usedKeys.add(candidate);
+          outKeyRaw = JSON.stringify(candidate);
+        } else {
+          usedKeys.add(keyTok.decoded);
+        }
+        const isSecret = isSecretKeyName(keyTok.decoded) || isSecretHeaderName(keyTok.decoded);
+        const valOut = rewriteValue(isSecret, depth + 1);
+        if (pretty) {
+          const indent = "  ".repeat(depth + 1);
+          parts.push(`\n${indent}${outKeyRaw}: ${valOut}`);
+        } else {
+          parts.push(preKeyWs + outKeyRaw + postKeyWs + ":" + valOut);
+        }
+        const postValWs = readWs();
+        if (i < n && s[i] === ",") {
+          i++;
+          parts.push(pretty ? "," : postValWs + ",");
+          continue;
+        }
+        if (i < n && s[i] === "}") {
+          i++;
+          return prefix + "{" + parts.join("") + (pretty ? `\n${"  ".repeat(depth)}` : postValWs) + "}";
+        }
+        break;
+      }
+      return prefix + "{" + parts.join("") + "}";
+    }
+
+    if (ch === "[") {
+      i++; // '['
+      const afterOpenWs = readWs();
+      if (i < n && s[i] === "]") {
+        i++;
+        return prefix + "[" + (pretty ? "" : afterOpenWs) + "]";
+      }
+      const parts = [];
+      let first = true;
+      while (i < n) {
+        const itemLeadWs = first ? afterOpenWs : readWs();
+        first = false;
+        const valOut = rewriteValue(false, depth + 1);
+        if (pretty) {
+          const indent = "  ".repeat(depth + 1);
+          parts.push(`\n${indent}${valOut}`);
+        } else {
+          parts.push(itemLeadWs + valOut);
+        }
+        const postItemWs = readWs();
+        if (i < n && s[i] === ",") {
+          i++;
+          parts.push(pretty ? "," : postItemWs + ",");
+          continue;
+        }
+        if (i < n && s[i] === "]") {
+          i++;
+          return prefix + "[" + parts.join("") + (pretty ? `\n${"  ".repeat(depth)}` : postItemWs) + "]";
+        }
+        break;
+      }
+      return prefix + "[" + parts.join("") + "]";
+    }
+
+    if (ch === '"') {
+      const tok = readStringToken();
+      const masked = redactPlainText(tok.decoded, opts);
+      if (masked !== tok.decoded) {
+        if (counter) counter.count++;
+        return prefix + JSON.stringify(masked);
+      }
+      return prefix + tok.raw;
+    }
+
+    const prim = readPrimitiveToken();
+    if (opts.redactPii === true && /^-?\d{13,19}(?:\.\d+)?$/.test(prim)) {
+      const intDigits = prim.replace(/^-/, "").split(".")[0];
+      if (intDigits.length >= 13 && intDigits.length <= 19 && passesLuhn(intDigits)) {
+        if (counter) counter.count++;
+        return prefix + '"[REDACTED CARD]"';
       }
     }
-    return out;
+    return prefix + prim;
   }
-  if (typeof value === "string") {
-    const masked = redactPlainText(value, opts);
-    if (masked !== value && counter) counter.count++;
-    return masked;
-  }
-  if (typeof value === "number" && opts.redactPii === true && Number.isFinite(value)) {
-    const digits = String(Math.trunc(Math.abs(value)));
-    if (digits.length >= 13 && digits.length <= 19 && passesLuhn(digits)) {
-      if (counter) counter.count++;
-      return "[REDACTED CARD]";
-    }
-  }
-  return value;
+
+  const body = rewriteValue(false, 0);
+  const trailWs = readWs();
+  return pretty ? body : body + trailWs;
+}
+
+function redactJsonValue(value, options, counter) {
+  const opts = options || {};
+  const raw = JSON.stringify(value);
+  if (raw === undefined) return value;
+  return JSON.parse(redactJsonText(raw, opts, counter));
 }
 
 function redactPlainText(input, options) {
@@ -331,9 +537,9 @@ function redactPlainText(input, options) {
   );
 
   // Redact free-text schemeless proxy credentials (`user:pass@host:port`, including Markdown backticks,
-  // parentheses/brackets, sentence-ending periods, and `@` inside passwords) without matching email addresses.
+  // parentheses/brackets, sentence-ending periods, brackets/braces/`@` inside passwords, and Unicode hosts).
   text = text.replace(
-    /(^|[\s"'=(`\[{])([^/@\s:"'<>()`\[\]{}]+):([^/\s"'<>()`\[\]{}]+)@([a-zA-Z0-9.-]+:\d{1,5})(?=$|[\s"'<>`)/,;\]}]|\.(?:$|\s|["'`),;\]}]))/g,
+    /(^|[\s"'=(`\[{])([^/@\s:"'<>()`\[\]{}]+):([^/\s"'<>()`]+)@([a-zA-Z0-9._\u00A0-\uFFFF-]+:\d{1,5})(?=$|[\s"'<>`)/,;\]}]|\.(?:$|\s|["'`),;\]}]))/g,
     "$1REDACTED:REDACTED@$4"
   );
 
@@ -387,9 +593,8 @@ function redactText(input, options) {
   const opts = options || {};
   const text = String(input);
   const trimmed = text.trim();
-  // When the payload is valid JSON, apply structural redaction so numeric/array/unicode-escaped secret
-  // fields, property-name secrets/PII, and numeric card PII are masked while preserving valid JSON.
-  // If nothing changed, return original text untouched to preserve large integer precision and formatting.
+  // When the payload is valid JSON, apply lossless token-level redaction so duplicate keys,
+  // 17-19 digit Luhn PANs, large integer precision, `__proto__` keys, and property names are all handled safely.
   if (
     (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
     (trimmed.startsWith("[") && trimmed.endsWith("]"))
@@ -397,12 +602,7 @@ function redactText(input, options) {
     try {
       const parsed = JSON.parse(trimmed);
       if (parsed && typeof parsed === "object") {
-        const counter = { count: 0 };
-        const cleaned = redactJsonValue(parsed, opts, counter);
-        if (counter.count > 0) {
-          return JSON.stringify(cleaned, null, text.includes("\n") ? 2 : 0);
-        }
-        return text;
+        return redactJsonText(text, opts, null);
       }
     } catch {
       // fall through to text-level redaction
@@ -471,6 +671,7 @@ module.exports = {
   isSecretHeaderName,
   redactUrl,
   redactHeaders,
+  redactJsonText,
   redactJsonValue,
   redactText,
   sanitizeCalloutInline,

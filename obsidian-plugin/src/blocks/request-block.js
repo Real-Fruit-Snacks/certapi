@@ -257,7 +257,7 @@ function renderRequestBlock(plugin, source, el, ctx) {
     outputSlot.empty();
     const hasGqlRawStdout = Boolean(activeSpec.graphql && res.stdout && String(res.stdout).trim());
     if (!res.ok && res.json == null && !hasGqlRawStdout) {
-      createBanner(outputSlot, "is-fail", `[x] ${res.errorMessage || res.stderr || "Request failed"}`);
+      createBanner(outputSlot, "is-fail", `[x] ${redactText(res.errorMessage || res.stderr || "Request failed", { redactPii: false })}`);
       return;
     }
 
@@ -347,8 +347,8 @@ function renderRequestBlock(plugin, source, el, ctx) {
         redactPii: false,
       });
       createBanner(outputSlot, "is-fail", `[x] GraphQL error: ${summary}`);
-    } else if (isGql && !res.ok && res.json == null) {
-      createBanner(outputSlot, "is-fail", `[x] ${res.errorMessage || res.stderr || `exit ${res.exitCode}`}`);
+    } else if (isGql && !res.ok && !env.error) {
+      createBanner(outputSlot, "is-fail", `[x] ${redactText(res.errorMessage || res.stderr || `exit ${res.exitCode}`, { redactPii: false })}`);
     } else if (isGql && !hasGqlEnvelope && res.ok) {
       createBanner(outputSlot, "is-fail", `[x] ${gqlCheck.invalidReason}`);
     }
