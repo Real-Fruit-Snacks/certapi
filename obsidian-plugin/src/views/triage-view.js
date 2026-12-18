@@ -103,13 +103,22 @@ class CertapiTriageView extends ItemView {
   }
 
   setContext(url, cert, report) {
+    const prevUrl = this.targetUrl;
+    const prevCert = this.cert;
     this.targetUrl = url || this.targetUrl;
     this.cert = cert || this.cert;
-    if (report) {
+    if (report || this.targetUrl !== prevUrl || this.cert !== prevCert) {
       this._probeGen = (this._probeGen || 0) + 1;
+    }
+    if (report) {
       this.lastReport = report;
       this.lastReportUrl = url || (report && report.url) || this.targetUrl;
       this.currentNodeId = mapDoctorReportToNode(report);
+    } else if (url && url !== prevUrl) {
+      this.lastReport = null;
+      this.lastReportUrl = "";
+      this.currentNodeId = "start";
+      this.probeOutputs = [];
     }
     this.render();
   }

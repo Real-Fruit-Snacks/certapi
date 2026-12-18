@@ -139,8 +139,8 @@ function renderRequestBlock(plugin, source, el, ctx) {
       sessionCaptures: getNoteCaps(),
     });
     const freshPolicy = evaluateRequestPolicy(freshSpec, plugin.settings, freshSpec.frontmatterSafeMode);
-    // Keep an already-rendered response card paired with the URL that produced it; only refresh header before first run.
-    if (!hasRenderedResponse) {
+    // Keep an already-rendered or in-flight request card paired with its URL; only refresh header when idle before first run.
+    if (!hasRenderedResponse && !activeController) {
       renderConfigMeta(freshSpec, freshPolicy);
     }
     try {
@@ -160,15 +160,16 @@ function renderRequestBlock(plugin, source, el, ctx) {
       sessionCaptures: getNoteCaps(),
     });
     const freshPolicy = evaluateRequestPolicy(freshSpec, plugin.settings, freshSpec.frontmatterSafeMode);
-    renderConfigMeta(freshSpec, freshPolicy);
 
     if (!freshSpec.url) {
+      renderConfigMeta(freshSpec, freshPolicy);
       outputSlot.empty();
       createBanner(outputSlot, "is-fail", "[x] Missing 'url' in certapi block.");
       return;
     }
 
     if (!freshPolicy.allowed) {
+      renderConfigMeta(freshSpec, freshPolicy);
       outputSlot.empty();
       createBanner(outputSlot, "is-warn", `[!] ${freshPolicy.reason}`);
       return;
@@ -199,6 +200,7 @@ function renderRequestBlock(plugin, source, el, ctx) {
       }
     }
 
+    renderConfigMeta(freshSpec, freshPolicy);
     activeController = new AbortController();
     runBtn.disabled = true;
     if (recordBtn) recordBtn.disabled = true;
