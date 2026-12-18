@@ -103,22 +103,18 @@ class CertapiTriageView extends ItemView {
   }
 
   setContext(url, cert, report) {
-    const prevUrl = this.targetUrl;
-    const prevCert = this.cert;
-    this.targetUrl = url || this.targetUrl;
-    this.cert = cert || this.cert;
-    if (report || this.targetUrl !== prevUrl || this.cert !== prevCert) {
-      this._probeGen = (this._probeGen || 0) + 1;
-    }
+    if (url) this.targetUrl = url;
+    if (cert !== undefined && cert !== null && cert !== "") this.cert = cert;
+    this._probeGen = (this._probeGen || 0) + 1;
+    this.probeOutputs = [];
     if (report) {
       this.lastReport = report;
       this.lastReportUrl = url || (report && report.url) || this.targetUrl;
       this.currentNodeId = mapDoctorReportToNode(report);
-    } else if (url && url !== prevUrl) {
+    } else {
       this.lastReport = null;
       this.lastReportUrl = "";
       this.currentNodeId = "start";
-      this.probeOutputs = [];
     }
     this.render();
   }
@@ -156,6 +152,7 @@ class CertapiTriageView extends ItemView {
       new Notice("[!] Enter a URL first.");
       return;
     }
+    const gen = this._probeGen;
     let res;
     try {
       if (cmd === "proxy") {
@@ -175,10 +172,12 @@ class CertapiTriageView extends ItemView {
         res = await this.plugin.runner.exec(["audit", assertHttpUrl("url", rawUrl)], { safeMode: true });
       }
     } catch (err) {
+      if (gen !== this._probeGen) return;
       this.probeOutputs.unshift({ label: `certapi ${cmd}`, text: `[x] ${err.message}` });
       this.render();
       return;
     }
+    if (gen !== this._probeGen) return;
     if (res) {
       this.probeOutputs.unshift({
         label: `certapi ${cmd}`,
