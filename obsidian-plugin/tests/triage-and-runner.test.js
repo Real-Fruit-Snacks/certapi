@@ -1006,3 +1006,123 @@ test("renderRequestBlock renders GraphQL errors:[null] without throwing TypeErro
     assert.ok(renderedTexts.some((t) => t.includes("certapi exited with code 1.")), "Failed non-GraphQL JSON (RFC 7807) must display failure banner");
   });
 });
+
+test("UI/UX polish: diff-block avoids duplicate method prefix, explorer history labels GraphQL OK/ERR, request-block refreshes unresolved badge", async () => {
+  await withStubbedObsidian(async () => {
+    const { renderDiffBlock } = require("../src/blocks/diff-block");
+    const { renderRequestBlock } = require("../src/blocks/request-block");
+    const { CertapiExplorerView } = require("../src/views/explorer-view");
+
+    function makeTreeEl(tag = "div") {
+      const node = {
+        tag,
+        text: "",
+        children: [],
+        listeners: Object.create(null),
+        classList: { toggle() {}, add() {}, remove() {} },
+        addClass() {},
+        setAttribute() {},
+        setText(t) { this.text = String(t || ""); },
+        appendText(t) { this.text += String(t || ""); },
+        empty() { this.children.length = 0; this.text = ""; },
+        createDiv(opts) { return this.createEl("div", opts); },
+        createEl(t, opts) {
+          const c = makeTreeEl(t);
+          if (opts && opts.text !== undefined) c.text = String(opts.text);
+          this.children.push(c);
+          return c;
+        },
+        addEventListener(ev, fn) { this.listeners[ev] = fn; },
+      };
+      return node;
+    }
+    function collectTexts(node, out = []) {
+      if (node.text) out.push(node.text);
+      for (const c of node.children) collectTexts(c, out);
+      return out;
+    }
+    function findButtons(node, out = []) {
+      if (node.tag === "button") out.push(node);
+      for (const c of node.children) findButtons(c, out);
+      return out;
+    }
+
+    // 1. diff-block must not duplicate method prefix when op.name already starts with "GET "
+    const diffHost = makeTreeEl();
+    renderDiffBlock(
+      {
+        app: { vault: { adapter: { getBasePath: () => os.tmpdir() } }, metadataCache: { getCache: () => ({ frontmatter: {} }) } },
+        settings: {},
+        runner: {
+          runDiffEnv: async () => ({
+            ok: true,
+            exitCode: 0,
+            json: {
+              leftName: "staging",
+              rightName: "prod",
+              comparedCount: 1,
+              breakingCount: 0,
+              warningCount: 0,
+              operations: [{ method: "GET", name: "GET /v1/health", highestSeverity: "none", leftStatus: 200, rightStatus: 200, leftP50Ms: 10, rightP50Ms: 12, findings: [] }],
+            },
+          }),
+        },
+      },
+      "left_url: https://staging.test\nright_url: https://prod.test\npaths:\n  - /v1/health",
+      diffHost,
+      { sourcePath: "a.md" }
+    );
+    const cmpBtn = findButtons(diffHost).find((b) => b.text === "Compare");
+    await cmpBtn.listeners.click();
+    const diffTexts = collectTexts(diffHost);
+    assert.ok(diffTexts.includes("GET /v1/health"), "diff-block should render 'GET /v1/health'");
+    assert.ok(!diffTexts.some((t) => t.includes("GET GET ")), "diff-block must never double-prefix method");
+
+    // 2. Explorer History must show GQL OK / GQL ERR for GraphQL entries instead of POST ERR
+    const expRoot = makeTreeEl();
+    expRoot.children.push(makeTreeEl(), makeTreeEl());
+    const expView = new CertapiExplorerView(
+      { containerEl: expRoot },
+      {
+        app: { vault: { adapter: { getBasePath: () => os.tmpdir() } } },
+        settings: {},
+        history: [
+          { kind: "graphql", method: "POST", status: null, ok: true, elapsedMs: 42, url: "https://api.test/graphql", timestamp: "2026-01-01T00:00:00Z" },
+          { kind: "graphql", method: "POST", status: null, ok: false, elapsedMs: 15, url: "https://api.test/graphql", timestamp: "2026-01-01T00:00:01Z" },
+        ],
+      }
+    );
+    expView.containerEl = expRoot;
+    expView.activeTab = "history";
+    expView.render();
+    const histTexts = collectTexts(expRoot);
+    assert.ok(histTexts.includes("GQL OK"), "Passing GraphQL history entry must display 'GQL OK'");
+    assert.ok(histTexts.includes("GQL ERR"), "Failing GraphQL history entry must display 'GQL ERR'");
+    assert.ok(!histTexts.includes("POST ERR"), "Passing GraphQL history entry must never display 'POST ERR'");
+
+    // 3. request-block refreshes unresolved variable badge once session capture resolves
+    const caps = Object.create(null);
+    const reqHost = makeTreeEl();
+    renderRequestBlock(
+      {
+        app: { vault: { adapter: { getBasePath: () => os.tmpdir() } }, metadataCache: { getCache: () => ({ frontmatter: {} }) } },
+        settings: { safeMode: true, confirmMutations: false },
+        getNoteCaptures: () => caps,
+        recordHistory() {},
+        runner: {
+          runRequest: async () => ({ ok: true, exitCode: 0, json: { status: 200, reasonPhrase: "OK", elapsedMs: 10, body: "{}" } }),
+        },
+      },
+      "method: GET\nurl: https://api.test/orders/{{order_ref}}",
+      reqHost,
+      { sourcePath: "a.md" }
+    );
+    assert.ok(collectTexts(reqHost).some((t) => t.includes("unresolved: order_ref")), "Initially shows unresolved badge");
+    caps.order_ref = "ORD-42";
+    const runBtn = findButtons(reqHost).find((b) => b.text === "Run");
+    await runBtn.listeners.click();
+    const afterTexts = collectTexts(reqHost);
+    assert.ok(!afterTexts.some((t) => t.includes("unresolved: order_ref")), "Unresolved badge must clear once captured variable resolves on run");
+    assert.ok(afterTexts.includes("https://api.test/orders/ORD-42"), "Header URL must refresh to resolved URL");
+  });
+});

@@ -59,7 +59,7 @@ function renderRequestBlock(plugin, source, el, ctx) {
     spec.name || (spec.syntax === "http" ? ".http" : "certapi"),
     spec.graphql ? "is-orange" : ""
   );
-  titleRow.createEl("span", {
+  const urlSpan = titleRow.createEl("span", {
     cls: "certapi-card-url",
     text: redactUrl(spec.url) || "(missing url)",
   });
@@ -90,32 +90,37 @@ function renderRequestBlock(plugin, source, el, ctx) {
     });
   }
 
-  // Config & safety meta strip (always surfaces hidden proxy / insecure TLS flags!)
+  // Config & safety meta strip (always surfaces hidden proxy / insecure TLS flags and refreshes on run)
   const meta = root.createDiv({ cls: "certapi-meta-strip" });
-  if (spec.certFile) {
-    createToken(meta, "[cert-file]", spec.certFile);
-  } else if (spec.cert || plugin.settings.defaultCert) {
-    createToken(meta, "[cert]", spec.cert || plugin.settings.defaultCert);
+  function renderConfigMeta(activeSpec, activePolicy) {
+    meta.empty();
+    urlSpan.setText(redactUrl(activeSpec.url) || "(missing url)");
+    if (activeSpec.certFile) {
+      createToken(meta, "[cert-file]", activeSpec.certFile);
+    } else if (activeSpec.cert || plugin.settings.defaultCert) {
+      createToken(meta, "[cert]", activeSpec.cert || plugin.settings.defaultCert);
+    }
+    if (activeSpec.http) {
+      createToken(meta, "[http]", activeSpec.http);
+    }
+    if (activeSpec.proxy) {
+      createToken(meta, "[!]", `proxy: ${redactUrl(activeSpec.proxy)}`, "is-warn");
+    }
+    if (activeSpec.insecure) {
+      createToken(meta, "[!]", "insecure TLS", "is-fail");
+    }
+    if (activePolicy.isMutating && !activePolicy.allowed) {
+      createToken(meta, "[!]", "safe-mode locked", "is-warn");
+    } else if (activePolicy.isMutating) {
+      createToken(meta, "[!]", "mutating", "is-warn");
+    } else {
+      createToken(meta, "[ok]", "read-only", "is-ok");
+    }
+    if (activeSpec.unresolvedVars.length > 0) {
+      createToken(meta, "[!]", `unresolved: ${activeSpec.unresolvedVars.join(", ")}`, "is-warn");
+    }
   }
-  if (spec.http) {
-    createToken(meta, "[http]", spec.http);
-  }
-  if (spec.proxy) {
-    createToken(meta, "[!]", `proxy: ${redactUrl(spec.proxy)}`, "is-warn");
-  }
-  if (spec.insecure) {
-    createToken(meta, "[!]", "insecure TLS", "is-fail");
-  }
-  if (policy.isMutating && !policy.allowed) {
-    createToken(meta, "[!]", "safe-mode locked", "is-warn");
-  } else if (policy.isMutating) {
-    createToken(meta, "[!]", "mutating", "is-warn");
-  } else {
-    createToken(meta, "[ok]", "read-only", "is-ok");
-  }
-  if (spec.unresolvedVars.length > 0) {
-    createToken(meta, "[!]", `unresolved: ${spec.unresolvedVars.join(", ")}`, "is-warn");
-  }
+  renderConfigMeta(spec, policy);
 
   const progress = root.createEl("progress", { cls: "certapi-progress" });
   progress.hidden = true;
@@ -125,8 +130,17 @@ function renderRequestBlock(plugin, source, el, ctx) {
   let activeController = null;
 
   copyCurlBtn.addEventListener("click", async () => {
+    const freshFm = getFrontmatterForContext(plugin.app, ctx && ctx.sourcePath);
+    const freshEnv = loadWorkspaceEnvVars(plugin, freshFm);
+    const freshSpec = parseRequestBlock(source, {
+      frontmatter: freshFm,
+      envVars: freshEnv,
+      sessionCaptures: getNoteCaps(),
+    });
+    const freshPolicy = evaluateRequestPolicy(freshSpec, plugin.settings, freshSpec.frontmatterSafeMode);
+    renderConfigMeta(freshSpec, freshPolicy);
     try {
-      await navigator.clipboard.writeText(formatRedactedCurl(spec));
+      await navigator.clipboard.writeText(formatRedactedCurl(freshSpec));
       new Notice("[ok] Copied redacted cURL command");
     } catch {
       new Notice("[!] Clipboard unavailable");
@@ -142,6 +156,7 @@ function renderRequestBlock(plugin, source, el, ctx) {
       sessionCaptures: getNoteCaps(),
     });
     const freshPolicy = evaluateRequestPolicy(freshSpec, plugin.settings, freshSpec.frontmatterSafeMode);
+    renderConfigMeta(freshSpec, freshPolicy);
 
     if (!freshSpec.url) {
       outputSlot.empty();

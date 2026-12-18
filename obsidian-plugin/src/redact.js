@@ -191,7 +191,7 @@ function redactQueryLikePairs(text) {
     let eqPos = -1;
     while (end < n) {
       const ch = text[end];
-      if (ch === "&" || ch === "#" || /\s/.test(ch) || (ch === "?" && eqPos >= 0)) break;
+      if (ch === "&" || ch === "#" || /\s/.test(ch) || (ch === "?" && (eqPos >= 0 || end === i + 1))) break;
       if (ch === "=" && eqPos < 0) eqPos = end;
       end++;
     }
@@ -357,12 +357,45 @@ function scrubPrePathTail(rawTail, opts) {
       return "#[REDACTED]";
     }
     if (!rawSearch) return "#[REDACTED]";
-    // Inspect each `&` segment (and chained `?` sub-segments inside non-secret pairs) individually,
-    // using tolerant percent-decoding so both keyless tokens and secret params (like `%74oken%ZZ=`) are masked.
+    // Inspect each `&` segment (and chained `?` sub-segments, including before the first `=` and
+    // leading `?` like `&?code=`) individually using tolerant percent-decoding so both keyless tokens
+    // and secret params (including `?`-containing secret tails) are masked.
     const rawAmpSegs = rawSearch.slice(1).split("&");
     let modified = false;
     const outAmpSegs = rawAmpSegs.map((ampSeg) => {
       if (!ampSeg) return ampSeg;
+      if (ampSeg.includes("?")) {
+        const firstEq = ampSeg.indexOf("=");
+        const wholeKeySecret =
+          firstEq > 0 && isSecretKeyName(tolerantDecodeQueryComponent(ampSeg.slice(0, firstEq)));
+        const parts = ampSeg.split(/(\?)/);
+        let subChanged = false;
+        let sawFirstEqPart = false;
+        for (let idx = 0; idx < parts.length; idx += 2) {
+          const sub = parts[idx];
+          if (!sub) continue;
+          const subEq = sub.indexOf("=");
+          if (subEq < 0) {
+            parts[idx] = "[REDACTED]";
+            subChanged = true;
+          } else {
+            const isFirstEqHere = !sawFirstEqPart;
+            sawFirstEqPart = true;
+            const subKey = tolerantDecodeQueryComponent(sub.slice(0, subEq));
+            if (isSecretKeyName(subKey) || (isFirstEqHere && wholeKeySecret)) {
+              parts[idx] = `${sub.slice(0, subEq + 1)}[REDACTED]`;
+              parts.length = idx + 1;
+              subChanged = true;
+              break;
+            }
+          }
+        }
+        if (subChanged) {
+          modified = true;
+          return parts.join("");
+        }
+        return ampSeg;
+      }
       const eqIdx = ampSeg.indexOf("=");
       if (eqIdx < 0) {
         modified = true;
@@ -372,29 +405,6 @@ function scrubPrePathTail(rawTail, opts) {
       if (isSecretKeyName(key)) {
         modified = true;
         return `${ampSeg.slice(0, eqIdx + 1)}[REDACTED]`;
-      }
-      if (ampSeg.includes("?", eqIdx + 1)) {
-        const parts = ampSeg.split(/(\?)/);
-        let subChanged = false;
-        for (let idx = 2; idx < parts.length; idx += 2) {
-          const sub = parts[idx];
-          if (!sub) continue;
-          const subEq = sub.indexOf("=");
-          if (subEq < 0) {
-            parts[idx] = "[REDACTED]";
-            subChanged = true;
-          } else {
-            const subKey = tolerantDecodeQueryComponent(sub.slice(0, subEq));
-            if (isSecretKeyName(subKey)) {
-              parts[idx] = `${sub.slice(0, subEq + 1)}[REDACTED]`;
-              subChanged = true;
-            }
-          }
-        }
-        if (subChanged) {
-          modified = true;
-          return parts.join("");
-        }
       }
       return ampSeg;
     });
@@ -511,9 +521,20 @@ function redactAuthorityCredentials(str, hasScheme) {
     const hostHasPort = hasPortSuffix(hostPart);
     // Preserve IPv6 hosts and normal `host[:port]?email=a@b` / `host[:port]#x@host:port` URLs
     // without ever promoting the post-`@` host as the destination.
-    if (beforeQ.startsWith("[")) return str;
     // Because `?`/`#` occurs before `slashIdx`, `pathTail` is part of the query/fragment, not a URL path.
     const fullQueryHashTail = prePath.slice(qIdx) + pathTail;
+    if (beforeQ.startsWith("[")) {
+      if (VALID_AUTHORITY_HOST_RE.test(beforeQ)) {
+        const scrubbed = scrubPrePathTail(fullQueryHashTail, {
+          hostIsMultiLabelOrLocal: true,
+          hadCredentials: false,
+        });
+        if (scrubbed !== null) {
+          return str.slice(0, start) + beforeQ + (hasScheme ? "/" : "") + scrubbed;
+        }
+      }
+      return str;
+    }
     if (colonIdx < 0 || colonIdx > qIdx) {
       const beforeQLooksLikeHost =
         !beforeQ.includes("@") &&
@@ -528,7 +549,16 @@ function redactAuthorityCredentials(str, hasScheme) {
         }
         return str;
       }
-      if (afterQ.includes("=") || !hostHasPort) return str;
+      if (afterQ.includes("=") || !hostHasPort) {
+        const scrubbed = scrubPrePathTail(fullQueryHashTail, {
+          hostIsMultiLabelOrLocal: false,
+          hadCredentials: false,
+        });
+        if (scrubbed !== null) {
+          return str.slice(0, start) + "REDACTED" + (hasScheme ? "/" : "") + scrubbed;
+        }
+        return str;
+      }
     } else {
       const lhs = beforeQ.slice(0, colonIdx);
       const portCandidate = beforeQ.slice(colonIdx + 1);
@@ -545,7 +575,14 @@ function redactAuthorityCredentials(str, hasScheme) {
         }
         return str;
       }
-      if (afterQ.includes("=") && !hostHasPort && PORT_VALUE_RE.test(portCandidate)) {
+      if (afterQ.includes("=") && !hostHasPort) {
+        const scrubbed = scrubPrePathTail(fullQueryHashTail, {
+          hostIsMultiLabelOrLocal: false,
+          hadCredentials: false,
+        });
+        if (scrubbed !== null) {
+          return str.slice(0, start) + "REDACTED" + (hasScheme ? "/" : "") + scrubbed;
+        }
         return str;
       }
     }
@@ -576,7 +613,7 @@ function redactAuthorityCredentials(str, hasScheme) {
   return str.slice(0, start) + maskedUserInfo + "@" + hostPart + prePathTail + pathTail;
 }
 
-function redactUrl(rawUrl) {
+function redactUrl(rawUrl, depth = 0) {
   if (!rawUrl || typeof rawUrl !== "string") return "";
   // Schemeless host/proxy credentials like `user:pass@proxy.corp:8080` (including `@`, `#`, `?` in passwords
   // and Unicode/templated hosts) must NOT be passed to `new URL()`, which misparses `user:` as a URL scheme.
@@ -597,10 +634,42 @@ function redactUrl(rawUrl) {
       parsed.password = parsed.password ? "REDACTED" : "";
       changed = true;
     }
+    const seenKeys = new Set();
     for (const k of Array.from(parsed.searchParams.keys())) {
+      if (seenKeys.has(k)) continue;
+      seenKeys.add(k);
       if (isSecretKeyName(k)) {
         parsed.searchParams.set(k, "[REDACTED]");
         changed = true;
+      } else if (depth < 4) {
+        const vals = parsed.searchParams.getAll(k);
+        let valChanged = false;
+        const nextVals = vals.map((v) => {
+          if (!v || (!v.includes("://") && !(v.includes("?") && v.includes("=")))) return v;
+          let scrubbedV = v;
+          if (v.includes("://")) {
+            scrubbedV = scrubbedV.replace(/(?:https?|socks[45]h?):\/\/[^\s"'<>`]+/gi, (m) =>
+              redactUrl(m, depth + 1)
+            );
+          } else {
+            scrubbedV = redactQueryLikePairs(scrubbedV);
+          }
+          if (scrubbedV !== v) valChanged = true;
+          return scrubbedV;
+        });
+        if (valChanged) {
+          if (vals.length === 1) {
+            parsed.searchParams.set(k, nextVals[0]);
+          } else {
+            const rebuilt = [];
+            let idx = 0;
+            for (const [ek, ev] of parsed.searchParams.entries()) {
+              rebuilt.push([ek, ek === k ? nextVals[idx++] : ev]);
+            }
+            parsed.search = new URLSearchParams(rebuilt).toString();
+          }
+          changed = true;
+        }
       }
     }
     // Redact OAuth2 / implicit fragment parameters like #access_token=...&id_token=...
@@ -946,6 +1015,79 @@ function redactJsonValue(value, options, counter) {
 const FREE_TEXT_PROXY_HOST_SOURCE =
   "@([a-zA-Z0-9._\\u00A0-\\uFFFF-]+:\\d{1,5})(?=$|[\\s\"'<>`)/,;\\]}&?#]|\\.(?:$|\\s|[\"'`),;\\]}&?#]))";
 
+const QUERY_PARAM_ASSIGN_RE = /^[a-zA-Z_][a-zA-Z0-9_.-]*=[^=]/;
+
+function isOutsideSchemeAuthority(text, spanStart, credStart, atPos, matchEnd) {
+  const prefix = text.slice(spanStart, credStart);
+  if (!prefix) return false;
+  if (prefix.includes("?") || prefix.includes("#")) return true;
+  let bDepth = 0;
+  let cDepth = 0;
+  let openFrameIdx = -1;
+  let openFrameChar = "";
+  let firstCommaSemi = -1;
+  for (let i = 0; i < prefix.length; i++) {
+    const ch = prefix[i];
+    if (ch === "[") {
+      if (bDepth === 0 && cDepth === 0) {
+        openFrameIdx = i;
+        openFrameChar = "[";
+      }
+      bDepth++;
+    } else if (ch === "]") {
+      if (bDepth === 0) return true; // closes an outer frame before this proxy, e.g. `[https://a][u:p@h:1]`
+      bDepth--;
+      if (bDepth === 0 && cDepth === 0) openFrameIdx = -1;
+    } else if (ch === "{") {
+      if (bDepth === 0 && cDepth === 0) {
+        openFrameIdx = i;
+        openFrameChar = "{";
+      }
+      cDepth++;
+    } else if (ch === "}") {
+      if (cDepth === 0) return true; // closes an outer frame before this proxy, e.g. `{url=https://a}{proxy=u:p@h:1}`
+      cDepth--;
+      if (bDepth === 0 && cDepth === 0) openFrameIdx = -1;
+    } else if ((ch === "," || ch === ";") && firstCommaSemi < 0 && bDepth === 0 && cDepth === 0) {
+      firstCommaSemi = i;
+    }
+  }
+  // An open `[`/`{` after a valid host (e.g. `https://api.corp:8443[u:p@proxy:3128]`) separates the proxy
+  // ONLY if the frame stays open across `atPos` and closes at `matchEnd` (never `https://svc.bot:99{k:v}@proxy:8080`).
+  if ((bDepth > 0 || cDepth > 0) && openFrameIdx > 0) {
+    let bd = bDepth;
+    let cd = cDepth;
+    for (let i = credStart; i < atPos; i++) {
+      const ch = text[i];
+      if (ch === "[") bd++;
+      else if (ch === "]" && bd > 0) bd--;
+      else if (ch === "{") cd++;
+      else if (ch === "}" && cd > 0) cd--;
+    }
+    if (bd > 0 || cd > 0) {
+      const beforeOpen = prefix.slice(0, openFrameIdx);
+      const expectedClose = openFrameChar === "[" ? "]" : "}";
+      if (
+        looksLikeHostLabel(beforeOpen) &&
+        VALID_AUTHORITY_HOST_RE.test(beforeOpen) &&
+        text[matchEnd] === expectedClose
+      ) {
+        return true;
+      }
+    }
+  }
+  // A `,` or `;` after a bare host without `:` (`https://api.corp;u:p@proxy:3128`, `target=https://api.corp,proxy=u:p@proxy:3128`)
+  // separates the standalone URL from the proxy, whereas `https://alice.smith:1234;more:pass@proxy:3128` has `:` before `;`
+  // and stays inside the URL authority so `redactUrl` masks the entire `userinfo`.
+  if (firstCommaSemi > 0) {
+    const beforeSep = prefix.slice(0, firstCommaSemi);
+    if (!beforeSep.includes(":") && looksLikeHostLabel(beforeSep) && VALID_AUTHORITY_HOST_RE.test(beforeSep)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function redactFreeTextProxyCredentials(text, allowTailScrub = true) {
   if (!text || !text.includes("@") || !text.includes(":")) return text;
   const hostRe = new RegExp(FREE_TEXT_PROXY_HOST_SOURCE, "g");
@@ -957,20 +1099,47 @@ function redactFreeTextProxyCredentials(text, allowTailScrub = true) {
   while ((m = hostRe.exec(text)) !== null) {
     const atPos = m.index;
     const matchEnd = atPos + m[0].length;
-    // Walk left across password characters (including literal `&` inside passwords like `u:Demo&42@host:3128`),
-    // stopping at `&` only once `:` or `=` was seen to the right (preserves `?ts=12:30&ref=id@node:8080`).
+    // Walk left across all password characters (including literal `&`, `=`, `:` inside passwords).
     let p = atPos - 1;
-    let sawColonOrEq = false;
     while (p >= scanFloor && !/[/\s"'<>()`]/.test(text[p])) {
-      const ch = text[p];
-      if (ch === "&" && sawColonOrEq) break;
-      if (ch === ":" || ch === "=") sawColonOrEq = true;
       p--;
     }
     const spanStart = p + 1;
-    // Single forward scan over [spanStart, atPos) to find the leftmost valid `user:pass` of any length.
+
+    // Inside a URL query string (`?...&...`), advance past `&` boundaries where a preceding `k=v`
+    // parameter is followed by a new `k=v` assignment or keyless `user:pass` segment
+    // (preserves `?ts=12:30&ref=id@node.test:8080` and `?mode=fast&u:SecretPass@proxy.test:3128`,
+    // while keeping passwords like `proxy=u:Demo&42==@proxy.test:3128`, `u:pa&ss:w@host:3128`,
+    // and `?upstream=u:Demo&42==@proxy.test:3128` completely intact).
+    let searchStart = spanStart;
+    const firstQInSpan = text.indexOf("?", spanStart);
+    if (firstQInSpan >= 0 && firstQInSpan < atPos) {
+      let segStart = firstQInSpan + 1;
+      let prevSegHadEq = false;
+      let scan = segStart;
+      while (scan < atPos) {
+        let segEnd = text.indexOf("&", scan);
+        if (segEnd < 0 || segEnd > atPos) segEnd = atPos;
+        if (scan > firstQInSpan + 1 && prevSegHadEq) {
+          const seg = text.slice(scan, segEnd);
+          const segEq = seg.indexOf("=");
+          const segColon = seg.indexOf(":");
+          const looksLikeKeylessCred = segColon > 0 && (segEq < 0 || segColon < segEq);
+          if (QUERY_PARAM_ASSIGN_RE.test(seg) || looksLikeKeylessCred) {
+            segStart = scan;
+          }
+        }
+        prevSegHadEq = text.slice(scan, segEnd).includes("=");
+        scan = segEnd + 1;
+      }
+      if (segStart > firstQInSpan + 1) {
+        searchStart = segStart;
+      }
+    }
+
+    // Single forward scan over [searchStart, atPos) to find the leftmost valid `user:pass` of any length.
     let credStart = -1;
-    let pos = spanStart;
+    let pos = searchStart;
     while (pos < atPos) {
       if (pos > 0 && !/[\s"'=(`\[{;,?&#\]}]/.test(text[pos - 1])) {
         pos++;
@@ -999,24 +1168,42 @@ function redactFreeTextProxyCredentials(text, allowTailScrub = true) {
       const insideSchemeAuthority =
         spanStart >= 3 &&
         text.slice(spanStart - 3, spanStart) === "://" &&
-        !/[?&#,;[\]{}]/.test(text.slice(spanStart, credStart));
+        !isOutsideSchemeAuthority(text, spanStart, credStart, atPos, matchEnd);
       if (!insideSchemeAuthority) {
         out += text.slice(cursor, credStart) + "REDACTED:REDACTED" + m[0];
         cursor = matchEnd;
         // If `?` or `#` immediately follows the matched proxy host (e.g. `proxy=u:ab@host:123?Demo42@real.test:8080`),
-        // scrub any ambiguous `@host` tail and any proxy credentials preserved in its query before advancing.
+        // track brace/bracket depth in strict O(n) to scrub any ambiguous `@host` tail without crossing outer frames.
         if (allowTailScrub && (text[matchEnd] === "?" || text[matchEnd] === "#") && matchEnd >= noAmbigTailUntil) {
           let tailEnd = matchEnd + 1;
+          let braceDepth = 0;
+          let bracketDepth = 0;
           while (tailEnd < text.length) {
             const tc = text[tailEnd];
-            if (tc === "{" && text[tailEnd + 1] === "{") {
-              const close = text.indexOf("}}", tailEnd + 2);
-              if (close >= 0) {
-                tailEnd = close + 2;
-                continue;
-              }
+            if (tc === "{") {
+              braceDepth++;
+              tailEnd++;
+              continue;
             }
-            if (/[\s"'<>`),;\[\]{}]/.test(tc)) break;
+            if (tc === "[") {
+              bracketDepth++;
+              tailEnd++;
+              continue;
+            }
+            if (tc === "}") {
+              if (braceDepth === 0) break;
+              braceDepth--;
+              tailEnd++;
+              continue;
+            }
+            if (tc === "]") {
+              if (bracketDepth === 0) break;
+              bracketDepth--;
+              tailEnd++;
+              continue;
+            }
+            if (/[\s"'<>`)]/.test(tc)) break;
+            if ((tc === "," || tc === ";") && braceDepth === 0 && bracketDepth === 0) break;
             tailEnd++;
           }
           while (tailEnd > matchEnd + 1 && text[tailEnd - 1] === ".") {
@@ -1044,39 +1231,55 @@ function redactFreeTextProxyCredentials(text, allowTailScrub = true) {
 }
 
 const INLINE_SCHEME_PREFIX_RE = /^(?:https?|socks[45]h?):\/\//i;
-const INLINE_REDACTED_PROXY_RE = /^[,;[\]{}]+(?:[a-zA-Z0-9_.-]+=)?REDACTED(?::REDACTED)?@/;
-const INLINE_NEXT_URL_RE = /^[,;[\]{}]+(?:[a-zA-Z0-9_.-]+=)?(?:https?|socks[45]h?):\/\//i;
+const INLINE_REDACTED_PROXY_STICKY_RE = /[,;[\]{})]+(?:[a-zA-Z0-9_.-]+=)?REDACTED(?::REDACTED)?@/y;
+const INLINE_NEXT_URL_STICKY_RE = /[,;[\]{})]+(?:[a-zA-Z0-9_.-]+[=:])?(?:https?|socks[45]h?):\/\//iy;
 
 function redactSingleInlineUrl(rawMatch) {
   let urlPart = rawMatch;
   let suffix = "";
   const schemeEnd = urlPart.indexOf("://") + 3;
+  let prePathEnd = schemeEnd;
+  while (prePathEnd < urlPart.length) {
+    const c = urlPart[prePathEnd];
+    if (c === "/" || c === "?" || c === "#") break;
+    prePathEnd++;
+  }
+  const lastPrePathAt = prePathEnd > schemeEnd ? urlPart.lastIndexOf("@", prePathEnd - 1) : -1;
+  let lastAtPos = -1;
+  let skipUntilAt = false;
+  let noMoreDoubleCloseBrace = false;
+  let noMoreCloseBracket = false;
   let k = schemeEnd;
-  let sawAt = false;
-  while (k < urlPart.length) {
+  while (k < prePathEnd) {
     const ch = urlPart[k];
-    if (ch === "/" || ch === "?" || ch === "#") break;
     if (ch === "@") {
-      sawAt = true;
+      lastAtPos = k;
+      skipUntilAt = false;
       k++;
       continue;
     }
-    if (ch === "{" && urlPart[k + 1] === "{") {
+    if (skipUntilAt) {
+      k++;
+      continue;
+    }
+    if (ch === "{" && urlPart[k + 1] === "{" && !noMoreDoubleCloseBrace) {
       const close = urlPart.indexOf("}}", k + 2);
-      if (close >= 0) {
+      if (close >= 0 && close + 2 <= prePathEnd) {
         k = close + 2;
         continue;
       }
+      noMoreDoubleCloseBrace = true;
     }
-    if (ch === "[" && (k === schemeEnd || urlPart[k - 1] === "@")) {
+    if (ch === "[" && (k === schemeEnd || urlPart[k - 1] === "@") && !noMoreCloseBracket) {
       const close = urlPart.indexOf("]", k + 1);
-      if (close >= 0) {
+      if (close >= 0 && close < prePathEnd) {
         k = close + 1;
         continue;
       }
+      noMoreCloseBracket = true;
     }
-    if (ch === "," || ch === ";" || ch === "[" || ch === "]" || ch === "{" || ch === "}") {
-      const hostStart = sawAt ? urlPart.lastIndexOf("@", k - 1) + 1 : schemeEnd;
+    if (ch === "," || ch === ";" || ch === "[" || ch === "]" || ch === "{" || ch === "}" || ch === ")") {
+      const hostStart = lastAtPos >= 0 ? lastAtPos + 1 : schemeEnd;
       const candidate = urlPart.slice(hostStart, k);
       const portColon = getPortColonIndex(candidate);
       const base = portColon >= 0 ? candidate.slice(0, portColon) : candidate;
@@ -1089,19 +1292,21 @@ function redactSingleInlineUrl(rawMatch) {
         // Never split inside valid URL userinfo (`https://alice.smith:1234,Secret@proxy:8080`):
         // if an `@` appears later before `[/?#]`, split only when the suffix starts with another scheme
         // or an already-masked `REDACTED:REDACTED@` from `redactFreeTextProxyCredentials`.
-        const rest = urlPart.slice(k);
-        const restPathIdx = rest.search(/[/?#]/);
-        const restPrePath = restPathIdx >= 0 ? rest.slice(0, restPathIdx) : rest;
-        if (
-          !restPrePath.includes("@") ||
-          INLINE_REDACTED_PROXY_RE.test(rest) ||
-          INLINE_NEXT_URL_RE.test(rest)
-        ) {
-          suffix = rest + suffix;
+        const hasLaterPrePathAt = k < lastPrePathAt;
+        let canSplit = !hasLaterPrePathAt;
+        if (!canSplit) {
+          INLINE_REDACTED_PROXY_STICKY_RE.lastIndex = k;
+          INLINE_NEXT_URL_STICKY_RE.lastIndex = k;
+          canSplit =
+            INLINE_REDACTED_PROXY_STICKY_RE.test(urlPart) || INLINE_NEXT_URL_STICKY_RE.test(urlPart);
+        }
+        if (canSplit) {
+          suffix = urlPart.slice(k) + suffix;
           urlPart = urlPart.slice(0, k);
+          break;
         }
       }
-      break;
+      skipUntilAt = true;
     }
     k++;
   }
@@ -1143,12 +1348,53 @@ function redactSingleInlineUrl(rawMatch) {
       break;
     }
   }
-  return redactUrl(urlPart) + suffix;
+  const redacted = redactUrl(urlPart);
+  if (suffix && suffix.includes("://")) {
+    return (
+      redacted +
+      suffix.replace(/(?:https?|socks[45]h?):\/\/[^\s"'<>`]+/gi, (m, offset) => {
+        let wsPos = offset - 1;
+        const minPos = Math.max(0, offset - 256);
+        while (wsPos >= minPos && !/\s/.test(suffix[wsPos])) wsPos--;
+        const lead = wsPos + 1 < offset ? suffix.slice(wsPos + 1, offset) : "";
+        return redactInlineUrlRun(m, lead);
+      })
+    );
+  }
+  return redacted + suffix;
 }
 
-function redactInlineUrlRun(run) {
+function isCompleteUrlPiece(piece) {
+  if (!INLINE_SCHEME_PREFIX_RE.test(piece)) return true;
+  const schemeEnd = piece.indexOf("://") + 3;
+  if (piece.indexOf("/", schemeEnd) >= 0) return true;
+  const qhIdx = piece.slice(schemeEnd).search(/[?#]/);
+  const auth = qhIdx >= 0 ? piece.slice(schemeEnd, schemeEnd + qhIdx) : piece.slice(schemeEnd);
+  const lastAt = auth.lastIndexOf("@");
+  const host = lastAt >= 0 ? auth.slice(lastAt + 1) : auth;
+  return Boolean(host) && VALID_AUTHORITY_HOST_RE.test(host);
+}
+
+function getOuterFrameClosers(prefix) {
+  let pOpen = 0;
+  let bOpen = 0;
+  let cOpen = 0;
+  for (let i = 0; i < prefix.length; i++) {
+    const ch = prefix[i];
+    if (ch === "(") pOpen++;
+    else if (ch === ")" && pOpen > 0) pOpen--;
+    else if (ch === "[") bOpen++;
+    else if (ch === "]" && bOpen > 0) bOpen--;
+    else if (ch === "{") cOpen++;
+    else if (ch === "}" && cOpen > 0) cOpen--;
+  }
+  return { paren: pOpen > 0, bracket: bOpen > 0, brace: cOpen > 0 };
+}
+
+function redactInlineUrlRun(run, leadingTokenPrefix = "") {
   // Split a whitespace-free run at framed/comma/semicolon-separated subsequent schemed URLs in O(n),
-  // e.g. `https://api.test,https://other.test?token=Demo42` or `{url1=https://a}{url2=https://u:p@b}`.
+  // preserving balanced host delimiters (IPv6 `[::1]`, `{{port}}`), never splitting an outer URL's
+  // `?query`/`#fragment` on `,`/`;`, and handling `()`, `[]`, `{}`, adjacent Markdown links `)[label](`, and `key=`/`key:`.
   const schemeRe = /(?:https?|socks[45]h?):\/\//gi;
   const starts = [];
   let sm;
@@ -1159,23 +1405,118 @@ function redactInlineUrlRun(run) {
     return redactSingleInlineUrl(run);
   }
 
+  const n = run.length;
+  // Precompute exact matching opener index for every `)`, `]`, `}` and next `?`/`#` index in O(n).
+  const matchOpen = new Int32Array(n).fill(-1);
+  const pStack = [];
+  const bStack = [];
+  const cStack = [];
+  for (let i = 0; i < n; i++) {
+    const ch = run[i];
+    if (ch === "(") pStack.push(i);
+    else if (ch === ")" && pStack.length > 0) matchOpen[i] = pStack.pop();
+    else if (ch === "[") bStack.push(i);
+    else if (ch === "]" && bStack.length > 0) matchOpen[i] = bStack.pop();
+    else if (ch === "{") cStack.push(i);
+    else if (ch === "}" && cStack.length > 0) matchOpen[i] = cStack.pop();
+  }
+  const nextQH = new Int32Array(n + 1);
+  nextQH[n] = n;
+  for (let i = n - 1; i >= 0; i--) {
+    const ch = run[i];
+    nextQH[i] = ch === "?" || ch === "#" ? i : nextQH[i + 1];
+  }
+
+  const outerClosers = getOuterFrameClosers(leadingTokenPrefix);
+
+  function isUnmatchedFrameClose(idx, chunkStart) {
+    const ch = run[idx];
+    if (ch !== ")" && ch !== "]" && ch !== "}") return false;
+    const openIdx = matchOpen[idx];
+    if (openIdx >= chunkStart) return false;
+    if (openIdx >= 0) return true; // matched an opener inside `run` BEFORE `chunkStart`
+    if (ch === ")") return outerClosers.paren;
+    if (ch === "]") return outerClosers.bracket;
+    return outerClosers.brace;
+  }
+
   let out = "";
   let chunkStart = 0;
   for (let s = 1; s < starts.length; s++) {
     const schemeIdx = starts[s];
-    // Walk left from `schemeIdx` across optional `key=` to see if a list/frame delimiter (`[,;[\]{}]`) precedes it.
+    const minP = Math.max(chunkStart, starts[s - 1]);
     let p = schemeIdx - 1;
-    if (p >= chunkStart && run[p] === "=") {
-      p--;
-      while (p >= chunkStart && /[a-zA-Z0-9_.-]/.test(run[p])) p--;
+    let ateOpenFrame = false;
+
+    // 1. Opening frame immediately wrapping the next scheme, e.g. `(https://...)` or `[https://...]`
+    //    or adjacent Markdown link `[label](https://...)`
+    if (p >= minP && run[p] === "(" && p - 1 >= minP && run[p - 1] === "]") {
+      let lb = p - 2;
+      while (lb >= minP && run[lb] !== "[" && run[lb] !== "]") lb--;
+      if (lb >= minP && run[lb] === "[") {
+        ateOpenFrame = true;
+        p = lb - 1;
+      }
     }
-    if (p >= chunkStart && /[,;[\]{}]/.test(run[p])) {
-      while (p > chunkStart && /[,;[\]{}]/.test(run[p - 1])) p--;
-      const piece = run.slice(chunkStart, p);
-      const sep = run.slice(p, schemeIdx);
-      out += INLINE_SCHEME_PREFIX_RE.test(piece) ? redactSingleInlineUrl(piece) : piece;
-      out += sep;
-      chunkStart = schemeIdx;
+    while (p >= minP && (run[p] === "(" || run[p] === "[" || run[p] === "{")) {
+      ateOpenFrame = true;
+      p--;
+    }
+
+    // 2. Optional `key=` or `key:` prefix before the next scheme / framed scheme
+    if (p >= minP && (run[p] === "=" || run[p] === ":")) {
+      const savedP = p;
+      p--;
+      let keyLen = 0;
+      while (p >= minP && /[a-zA-Z0-9_.-]/.test(run[p])) {
+        p--;
+        keyLen++;
+      }
+      if (keyLen === 0) p = savedP;
+    }
+
+    // 3. Outer opening frame wrapping `key=URL` (e.g. `{url2=https://...}`)
+    while (p >= minP && (run[p] === "(" || run[p] === "[" || run[p] === "{")) {
+      ateOpenFrame = true;
+      p--;
+    }
+
+    // 4. Walk left across `,`/`;` and ONLY unmatched closing frame delimiters `)`/`]`/`}`
+    //    (never consuming matched IPv6 `]` or `{{port}}` `}` belonging to chunk 1).
+    let sawUnmatchedClose = false;
+    let sawListSep = false;
+    let q = p;
+    while (q >= minP) {
+      const ch = run[q];
+      if (ch === "," || ch === ";") {
+        sawListSep = true;
+        q--;
+        continue;
+      }
+      if (isUnmatchedFrameClose(q, chunkStart)) {
+        sawUnmatchedClose = true;
+        q--;
+        continue;
+      }
+      break;
+    }
+    const sepStart = q + 1;
+
+    let splitAt = -1;
+    if (sawUnmatchedClose && (ateOpenFrame || nextQH[chunkStart] >= sepStart)) {
+      splitAt = sepStart;
+    } else if ((sawListSep || ateOpenFrame) && nextQH[chunkStart] >= sepStart) {
+      splitAt = sepStart;
+    }
+
+    if (splitAt > chunkStart) {
+      const piece = run.slice(chunkStart, splitAt);
+      if (isCompleteUrlPiece(piece)) {
+        const sep = run.slice(splitAt, schemeIdx);
+        out += INLINE_SCHEME_PREFIX_RE.test(piece) ? redactSingleInlineUrl(piece) : piece;
+        out += sep;
+        chunkStart = schemeIdx;
+      }
     }
   }
   const tail = run.slice(chunkStart);
@@ -1223,8 +1564,14 @@ function redactPlainText(input, options) {
   text = redactFreeTextProxyCredentials(text);
 
   // Redact inline URLs carrying secret query/fragment params or credentials, including multi-URL
-  // comma/semicolon/bracket/brace runs without splitting inside valid URL userinfo.
-  text = text.replace(/(?:https?|socks[45]h?):\/\/[^\s"'<>`]+/gi, (match) => redactInlineUrlRun(match));
+  // comma/semicolon/bracket/brace/paren runs without splitting inside valid URL userinfo or outer queries.
+  text = text.replace(/(?:https?|socks[45]h?):\/\/[^\s"'<>`]+/gi, (match, offset) => {
+    let wsPos = offset - 1;
+    const minPos = Math.max(0, offset - 256);
+    while (wsPos >= minPos && !/\s/.test(text[wsPos])) wsPos--;
+    const leadingPrefix = wsPos + 1 < offset ? text.slice(wsPos + 1, offset) : "";
+    return redactInlineUrlRun(match, leadingPrefix);
+  });
 
   if (opts.redactPii) {
     text = text.replace(EMAIL_RE, "[REDACTED EMAIL]");
