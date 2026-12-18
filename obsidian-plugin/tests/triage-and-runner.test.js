@@ -243,6 +243,29 @@ test("buildSnapshotCallout redacts secrets split across byte 4000 before truncat
     for (const line of callout.split("\n")) {
       assert.ok(line.startsWith("> "), `Snapshot line escaped callout: ${line}`);
     }
+
+    // Structural JSON redaction in buildSnapshotCallout must mask numeric password & array api_keys while preserving monkey
+    const jsonSnap = buildSnapshotCallout(
+      { method: "GET", url: "https://api.corp/cfg" },
+      { stdout: "" },
+      {
+        body: JSON.stringify({ password: 123456, api_keys: ["FAKE-A", "FAKE-B"], monkey: "ok" }),
+        contentType: "application/json",
+      },
+      { statusLabel: "200 OK", elapsedMs: 5, timestamp: "2026-12-18T00:00:00Z" }
+    );
+    assert.ok(!jsonSnap.includes("123456"), "Snapshot must redact numeric password in JSON body");
+    assert.ok(!jsonSnap.includes("FAKE-A") && !jsonSnap.includes("FAKE-B"), "Snapshot must redact array api_keys in JSON body");
+    assert.ok(/"monkey"\s*:\s*"ok"/.test(jsonSnap), "Snapshot must preserve non-secret 'monkey' field");
+
+    // Non-JSON GraphQL response (res.json === null) must display redacted res.stdout instead of '{}'
+    const htmlSnap = buildSnapshotCallout(
+      { method: "POST", graphql: true, url: "https://api.corp/graphql" },
+      { stdout: "<html><body>Sign in</body></html>", json: null },
+      {},
+      { statusLabel: "ERR (non-GraphQL response)", elapsedMs: 8, timestamp: "2026-12-18T00:00:00Z" }
+    );
+    assert.ok(htmlSnap.includes("<html><body>Sign in</body></html>"));
   });
 });
 
@@ -634,7 +657,44 @@ test("runActiveNoteRunbook re-confirms when capture changes client cert and fail
       "",
       "```certapi",
       "graphql: true",
-      "url: https://api.internal.corp/graphql",
+      "url: https://api.internal.corp/graphql-html",
+      "",
+      "query { ping }",
+      "```",
+      "",
+      "```certapi",
+      "graphql: true",
+      "url: https://api.internal.corp/graphql-malformed-errors",
+      "capture: stale_ping=$.data.ping",
+      "",
+      "query { ping }",
+      "```",
+      "",
+      "```certapi",
+      "graphql: true",
+      "url: https://api.internal.corp/graphql-empty-errors",
+      "",
+      "query { ping }",
+      "```",
+      "",
+      "```certapi",
+      "graphql: true",
+      "url: https://api.internal.corp/graphql-bad-data",
+      "",
+      "query { ping }",
+      "```",
+      "",
+      "```certapi",
+      "graphql: true",
+      "url: https://api.internal.corp/graphql-null-err",
+      "",
+      "query { ping }",
+      "```",
+      "",
+      "```certapi",
+      "graphql: true",
+      "url: https://api.internal.corp/graphql-202",
+      "expect_status: 200",
       "",
       "query { ping }",
       "```",
@@ -666,9 +726,23 @@ test("runActiveNoteRunbook re-confirms when capture changes client cert and fail
           if (spec.url.includes("/step1")) {
             return { ok: true, exitCode: 0, json: { status: 200, elapsedMs: 3, body: '{"id":"CN=HighPriv"}' } };
           }
-          if (spec.graphql) {
-            // HTTP 200 HTML login page -> res.ok true, res.json null -> MUST FAIL!
+          if (spec.url.includes("/graphql-html")) {
             return { ok: true, exitCode: 0, stdout: "<html><body>Sign in</body></html>", json: null };
+          }
+          if (spec.url.includes("/graphql-malformed-errors")) {
+            return { ok: true, exitCode: 0, json: { errors: "denied", data: { ping: "stale" } } };
+          }
+          if (spec.url.includes("/graphql-empty-errors")) {
+            return { ok: true, exitCode: 0, json: { errors: [] } };
+          }
+          if (spec.url.includes("/graphql-bad-data")) {
+            return { ok: true, exitCode: 0, json: { data: "login" } };
+          }
+          if (spec.url.includes("/graphql-null-err")) {
+            return { ok: false, exitCode: 1, json: { errors: [null] } };
+          }
+          if (spec.url.includes("/graphql-202")) {
+            return { ok: true, exitCode: 0, json: { data: { ping: "pong" } } };
           }
           return { ok: true, exitCode: 0, json: { status: 200, elapsedMs: 3, body: "{}" } };
         },
@@ -688,6 +762,13 @@ test("runActiveNoteRunbook re-confirms when capture changes client cert and fail
       assert.equal(out.results[1].skipped, true);
       assert.equal(out.results[2].passed, false, "HTTP 200 HTML page must fail GraphQL step verification");
       assert.match(out.results[2].summary, /invalid GraphQL response/i);
+      assert.equal(out.results[3].passed, false, '{"errors":"denied","data":{...}} must fail GraphQL verification');
+      assert.equal(mockPlugin.getNoteCaptures("cert-sig.md").stale_ping, undefined, "Malformed GraphQL envelope must not propagate captures");
+      assert.equal(out.results[4].passed, false, '{"errors":[]} must fail GraphQL verification');
+      assert.equal(out.results[5].passed, false, '{"data":"login"} must fail GraphQL verification');
+      assert.equal(out.results[6].passed, false, '{"errors":[null]} must fail cleanly without throwing');
+      assert.equal(out.results[7].passed, false, "GraphQL expect_status: 200 must not fabricate 200 when CLI omits HTTP status");
+      assert.match(out.results[7].summary, /HTTP status unavailable/i);
     } finally {
       ConfirmMutationModal.ask = origAsk;
     }
@@ -836,4 +917,61 @@ test("Explorer collection export refuses certapi-collections junction escaping v
   } finally {
     fs.rmSync(rootTmp, { recursive: true, force: true });
   }
+});
+
+test("renderRequestBlock renders GraphQL errors:[null] without throwing TypeError and shows raw stdout on non-JSON HTML", async () => {
+  await withStubbedObsidian(async () => {
+    const { renderRequestBlock } = require("../src/blocks/request-block");
+    const renderedTexts = [];
+    const buttons = [];
+    function makeEl(opts) {
+      if (opts && opts.text) renderedTexts.push(opts.text);
+      return {
+        text: (opts && opts.text) || "",
+        hidden: false,
+        disabled: false,
+        listeners: {},
+        classList: { toggle() {} },
+        setAttribute() {},
+        appendText(s) { renderedTexts.push(String(s || "")); },
+        setText(s) { renderedTexts.push(String(s || "")); },
+        createDiv(o) { return makeEl(o); },
+        createEl(tag, o) {
+          const c = makeEl(o);
+          if (tag === "button") buttons.push(c);
+          return c;
+        },
+        addEventListener(ev, fn) { this.listeners[ev] = fn; },
+        empty() {},
+      };
+    }
+
+    const mockPlugin = {
+      app: {
+        vault: { adapter: { getBasePath: () => os.tmpdir() } },
+        metadataCache: { getCache: () => ({ frontmatter: {} }) },
+      },
+      settings: { safeMode: true, confirmMutations: true },
+      getNoteCaptures: () => Object.create(null),
+      recordHistory() {},
+      runner: {
+        runRequest: async (spec) =>
+          spec.url.includes("/null-err")
+            ? { ok: false, exitCode: 1, json: { errors: [null] }, elapsedMs: 4 }
+            : { ok: true, exitCode: 0, json: null, stdout: "<html>Login</html>", elapsedMs: 5 },
+      },
+    };
+
+    renderRequestBlock(mockPlugin, "graphql: true\nurl: https://api.corp/null-err\n\nquery { ping }", makeEl(), { sourcePath: "a.md" });
+    const runBtn1 = buttons.find((b) => b.text === "Run");
+    await runBtn1.listeners.click();
+    assert.ok(renderedTexts.some((t) => t.includes("null error entry")), "Must render fallback text for errors:[null] without throwing");
+
+    buttons.length = 0;
+    renderedTexts.length = 0;
+    renderRequestBlock(mockPlugin, "graphql: true\nurl: https://api.corp/html\n\nquery { ping }", makeEl(), { sourcePath: "a.md" });
+    const runBtn2 = buttons.find((b) => b.text === "Run");
+    await runBtn2.listeners.click();
+    assert.ok(renderedTexts.some((t) => t.includes("<html>Login</html>")), "Non-JSON GraphQL response body must show raw stdout");
+  });
 });

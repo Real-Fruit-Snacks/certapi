@@ -9,6 +9,7 @@ const {
   isSecretKeyName,
   isSecretHeaderName,
   redactUrl,
+  redactJsonValue,
   redactText,
   formatSafeCodeFence,
 } = require("./redact");
@@ -550,7 +551,11 @@ function evaluateAssertions(spec, envelope) {
     results.push({
       label: `status == ${spec.expectStatus}`,
       passed,
-      detail: passed ? `got ${actual}` : `expected ${spec.expectStatus}, got ${actual ?? "none"}`,
+      detail: passed
+        ? `got ${actual}`
+        : actual === null
+        ? `expected ${spec.expectStatus}, HTTP status unavailable`
+        : `expected ${spec.expectStatus}, got ${actual}`,
     });
   }
 
@@ -727,32 +732,81 @@ function stripCertPasswordPreservingDrive(rawCert) {
   return { path: s, hadPassword: false };
 }
 
-function redactParsedJsonSecrets(value, counter) {
-  if (Array.isArray(value)) {
-    return value.map((item) => redactParsedJsonSecrets(item, counter));
+function formatGraphQlErrorEntry(entry) {
+  if (entry === null || entry === undefined) return "null error entry";
+  if (typeof entry === "object" && typeof entry.message === "string" && entry.message.trim()) {
+    return entry.message;
   }
-  if (value && typeof value === "object") {
-    const out = {};
-    for (const [k, v] of Object.entries(value)) {
-      if (isSecretKeyName(k) || isSecretHeaderName(k)) {
-        if (v !== null && v !== undefined && v !== "[REDACTED]") {
-          counter.count++;
-          out[k] = "[REDACTED]";
-        } else {
-          out[k] = v;
-        }
-      } else {
-        out[k] = redactParsedJsonSecrets(v, counter);
-      }
+  try {
+    return JSON.stringify(entry);
+  } catch {
+    return String(entry);
+  }
+}
+
+/**
+ * Validates a GraphQL-over-HTTP JSON response envelope strictly per spec:
+ * - Must be a plain JSON object containing `data` and/or `errors`.
+ * - If `data` is present, it must be `null` or a plain object (never a string/array/primitive).
+ * - If `errors` is present, it must be a non-empty array (never a string/primitive or empty `[]`).
+ */
+function inspectGraphQlResponse(res) {
+  const json = res && res.json;
+  if (!json || typeof json !== "object" || Array.isArray(json)) {
+    return {
+      valid: false,
+      errors: [],
+      errorSummary: "",
+      invalidReason: "invalid GraphQL response (expected JSON object)",
+    };
+  }
+  const hasData = Object.prototype.hasOwnProperty.call(json, "data");
+  const hasErrors = Object.prototype.hasOwnProperty.call(json, "errors");
+  if (!hasData && !hasErrors) {
+    return {
+      valid: false,
+      errors: [],
+      errorSummary: "",
+      invalidReason: "invalid GraphQL response (missing data/errors)",
+    };
+  }
+  if (hasData && json.data !== null && (typeof json.data !== "object" || Array.isArray(json.data))) {
+    return {
+      valid: false,
+      errors: [],
+      errorSummary: "",
+      invalidReason: "invalid GraphQL response (data must be an object or null)",
+    };
+  }
+  if (hasErrors) {
+    if (!Array.isArray(json.errors)) {
+      return {
+        valid: false,
+        errors: [],
+        errorSummary: "",
+        invalidReason: "invalid GraphQL response (errors must be an array)",
+      };
     }
-    return out;
+    if (json.errors.length === 0) {
+      return {
+        valid: false,
+        errors: [],
+        errorSummary: "",
+        invalidReason: "invalid GraphQL response (errors array must not be empty)",
+      };
+    }
+    return {
+      valid: true,
+      errors: json.errors,
+      errorSummary: json.errors.map(formatGraphQlErrorEntry).join("; "),
+      invalidReason: "",
+    };
   }
-  if (typeof value === "string") {
-    const masked = redactText(value, { redactPii: false });
-    if (masked !== value) counter.count++;
-    return masked;
-  }
-  return value;
+  return { valid: true, errors: [], errorSummary: "", invalidReason: "" };
+}
+
+function redactParsedJsonSecrets(value, counter) {
+  return redactJsonValue(value, { redactPii: false }, counter);
 }
 
 /**
@@ -963,6 +1017,8 @@ module.exports = {
   extractJsonPath,
   evaluateAssertions,
   extractCaptures,
+  formatGraphQlErrorEntry,
+  inspectGraphQlResponse,
   tokenizeShellArgs,
   convertCurlToCertapiBlock,
   extractNoteCertapiBlocks,

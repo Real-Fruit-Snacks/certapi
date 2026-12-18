@@ -233,11 +233,12 @@ test("convertCurlToCertapiBlock handles attached flags, slash passwords, unicode
   // Attached -XDELETE, slash-containing cert password, schemeless proxy creds, unicode-escaped JSON secret key,
   // jwt / numeric password / array api_keys redaction, and non-secret `monkey` preservation
   const curl1 =
-    'curl -XDELETE https://api.internal.corp/items/1 -x user:pw@proxy.corp:8080 -E "C:\\certs\\client.pfx:p@ss/123" -d \'{"\\u0070assword":"UniSecret99","jwt":"SyntheticJwt42","pin_password":123456,"api_keys":["k1","k2"],"monkey":"banana"}\'';
+    'curl -XDELETE "https://api.internal.corp/items/1?accesstoken=AtQuery1&clientsecret=CsQuery2&privatekey=PkQuery3&token2=TkQuery4" -x user:pw@proxy.corp:8080 -E "C:\\certs\\client.pfx:p@ss/123" -d \'{"\\u0070assword":"UniSecret99","jwt":"SyntheticJwt42","pin_password":123456,"api_keys":["k1","k2"],"monkey":"banana"}\'';
   const conv1 = convertCurlToCertapiBlock(curl1);
   assert.ok(conv1);
   assert.equal(conv1.method, "DELETE");
   assert.ok(conv1.markdown.includes("cert_file: C:\\certs\\client.pfx"));
+  assert.ok(!conv1.markdown.includes("AtQuery1") && !conv1.markdown.includes("CsQuery2") && !conv1.markdown.includes("PkQuery3") && !conv1.markdown.includes("TkQuery4"));
   assert.ok(!conv1.markdown.includes("p@ss/123"));
   assert.ok(!conv1.markdown.includes("user:pw@"));
   assert.ok(!conv1.markdown.includes("UniSecret99"));
