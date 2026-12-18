@@ -288,15 +288,18 @@ class QuickDoctorModal extends Modal {
     });
 
     const outEl = contentEl.createDiv();
+    let probeGen = 0;
 
     const execute = async () => {
       const targetUrl = urlInput.value.trim();
       if (!targetUrl) return;
+      const gen = ++probeGen;
       runBtn.disabled = true;
       outEl.empty();
       createBanner(outEl, "", `[i] Probing ${redactUrl(targetUrl)}...`);
 
       const res = await this.plugin.runner.runDoctor({ url: targetUrl });
+      if (gen !== probeGen) return;
       runBtn.disabled = false;
       outEl.empty();
 

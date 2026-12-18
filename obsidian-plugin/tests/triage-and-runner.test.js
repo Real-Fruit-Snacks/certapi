@@ -1124,5 +1124,43 @@ test("UI/UX polish: diff-block avoids duplicate method prefix, explorer history 
     const afterTexts = collectTexts(reqHost);
     assert.ok(!afterTexts.some((t) => t.includes("unresolved: order_ref")), "Unresolved badge must clear once captured variable resolves on run");
     assert.ok(afterTexts.includes("https://api.test/orders/ORD-42"), "Header URL must refresh to resolved URL");
+
+    // 4. Copy cURL after a rendered response must NOT mutate the header URL to a newer capture while old response stays displayed
+    caps.order_ref = "ORD-99";
+    const copyBtn = findButtons(reqHost).find((b) => b.text === "Copy cURL");
+    await copyBtn.listeners.click();
+    const afterCopyTexts = collectTexts(reqHost);
+    assert.ok(afterCopyTexts.includes("https://api.test/orders/ORD-42"), "Header URL must stay matched to the displayed response after Copy cURL");
+    assert.ok(!afterCopyTexts.includes("https://api.test/orders/ORD-99"), "Copy cURL must not relabel an existing response with a new capture URL");
+
+    // 5. Overlapping Triage probes must discard superseded slow responses
+    const { CertapiTriageView } = require("../src/views/triage-view");
+    let resolveSlow;
+    const slowPromise = new Promise((r) => { resolveSlow = r; });
+    const triageRoot = makeTreeEl();
+    triageRoot.children.push(makeTreeEl(), makeTreeEl());
+    const triageView = new CertapiTriageView(
+      { containerEl: triageRoot },
+      {
+        app: { vault: { adapter: { getBasePath: () => os.tmpdir() } } },
+        settings: {},
+        runner: {
+          runDoctor: async ({ url }) => {
+            if (url.includes("/slow")) return slowPromise;
+            return { ok: true, json: { url, ok: true, stages: [{ name: "HTTP", ok: true, summary: "200 OK", elapsedMs: 5 }] } };
+          },
+        },
+      }
+    );
+    triageView.containerEl = triageRoot;
+    triageView.render = () => {};
+    triageView.targetUrl = "https://api.test/slow";
+    const pSlow = triageView.runLiveDoctor();
+    triageView.targetUrl = "https://api.test/health";
+    await triageView.runLiveDoctor();
+    resolveSlow({ ok: false, json: { url: "https://api.test/slow", ok: false, stages: [{ name: "HTTP", ok: false, summary: "503", elapsedMs: 500 }] } });
+    await pSlow;
+    assert.equal(triageView.currentNodeId, "healthy", "Superseded slow probe must not overwrite newer healthy probe");
+    assert.equal(triageView.lastReport.url, "https://api.test/health", "lastReport must stay bound to the newer probe");
   });
 });

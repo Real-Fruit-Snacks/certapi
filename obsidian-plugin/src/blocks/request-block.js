@@ -128,6 +128,7 @@ function renderRequestBlock(plugin, source, el, ctx) {
   const outputSlot = root.createDiv({ cls: "certapi-output-slot" });
   let lastCassettePath = "";
   let activeController = null;
+  let hasRenderedResponse = false;
 
   copyCurlBtn.addEventListener("click", async () => {
     const freshFm = getFrontmatterForContext(plugin.app, ctx && ctx.sourcePath);
@@ -138,7 +139,10 @@ function renderRequestBlock(plugin, source, el, ctx) {
       sessionCaptures: getNoteCaps(),
     });
     const freshPolicy = evaluateRequestPolicy(freshSpec, plugin.settings, freshSpec.frontmatterSafeMode);
-    renderConfigMeta(freshSpec, freshPolicy);
+    // Keep an already-rendered response card paired with the URL that produced it; only refresh header before first run.
+    if (!hasRenderedResponse) {
+      renderConfigMeta(freshSpec, freshPolicy);
+    }
     try {
       await navigator.clipboard.writeText(formatRedactedCurl(freshSpec));
       new Notice("[ok] Copied redacted cURL command");
@@ -269,6 +273,7 @@ function renderRequestBlock(plugin, source, el, ctx) {
   }
 
   function renderOutput(activeSpec, res, capturedKeys, cassetteTarget) {
+    hasRenderedResponse = true;
     outputSlot.empty();
     const hasGqlRawStdout = Boolean(activeSpec.graphql && res.stdout && String(res.stdout).trim());
     if (!res.ok && res.json == null && !hasGqlRawStdout) {

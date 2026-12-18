@@ -508,6 +508,12 @@ test("redaction strips camelCase JSON, URL #fragments, Base64 '=' Basic/Digest, 
   assert.equal(redactUrl("/path?access_token?version=Demo42"), "/path?access_token?version=[REDACTED]");
   assert.equal(redactUrl("/path?a=1&?code=Demo42"), "/path?a=1&?code=[REDACTED]");
   assert.equal(redactUrl("/path??code=Demo42"), "/path??code=[REDACTED]");
+  assert.equal(redactUrl("/cb?oauth?code=SecretAuthCode"), "/cb?oauth?code=[REDACTED]");
+  assert.equal(redactUrl("https://api.corp:{{port}}/cb?oauth?code=SecretAuthCode"), "https://api.corp:{{port}}/cb?oauth?code=[REDACTED]");
+  assert.equal(redactUrl("user:SecretPass?foo=1@proxy.corp"), "REDACTED:REDACTED@proxy.corp");
+  assert.equal(redactUrl("http://user:SecretPass?foo=1@{{proxy_host}}"), "http://REDACTED:REDACTED@{{proxy_host}}");
+  assert.ok(!redactUrl("https://a.test/cb?r=https://b.test+?code=SecretCode2").includes("SecretCode2"));
+  assert.ok(!redactUrl("https://a.test/cb?proxy=user:SecretPass@proxy.corp:8080").includes("SecretPass"));
   assert.equal(redactUrl("/path?access_token=?Demo42&mode=fast"), "/path?access_token=[REDACTED]&mode=fast");
   assert.equal(redactUrl("/cb?access_token=Fake?Secret"), "/cb?access_token=[REDACTED]");
   assert.equal(redactUrl("/login?password=MyPass?123"), "/login?password=[REDACTED]");
@@ -680,6 +686,26 @@ test("redaction strips camelCase JSON, URL #fragments, Base64 '=' Basic/Digest, 
   assert.equal(redactText("https://a.test/cb?r=a),(https://c.test/p&sig=Secret1"), "https://a.test/cb?r=a%29%2C%28https%3A%2F%2Fc.test%2Fp&sig=%5BREDACTED%5D");
   assert.equal(redactText("https://a.test/cb?next=https://user:SecretPass@c.test/p&sig=Secret1"), "https://a.test/cb?next=https%3A%2F%2FREDACTED%3AREDACTED%40c.test%2Fp&sig=%5BREDACTED%5D");
   assert.equal(redactText("https://a.test/cb?next=https://docs.test/guide&page=2"), "https://a.test/cb?next=https://docs.test/guide&page=2");
+  // Nested URLs in #fragments, keyless query flags, multi-URL query values, and scheme-authority edge cases
+  assert.equal(redactText("https://a.test/p#anchor,https://user:Canary42@b.test/p"), "https://a.test/p#anchor,https://REDACTED:REDACTED@b.test/p");
+  assert.equal(redactText("https://a.test#f;https://u:SecretPw@b.test/"), "https://a.test/#f;https://REDACTED:REDACTED@b.test/");
+  assert.equal(redactText("https://a.test#f,https://u:SecretPw@b.test/v1"), "https://a.test/#f,https://REDACTED:REDACTED@b.test/v1");
+  assert.equal(redactText("https://a.test/#/route;https://u:SecretPw@b.test/"), "https://a.test/#/route;https://REDACTED:REDACTED@b.test/");
+  assert.ok(!redactText("https://a.test/p#access_token=Sec1&next=https://u:Sec2@b.test/p").includes("Sec2"));
+  assert.ok(!redactText("https://a.test/p?flag,https://user:Canary42@b.test/p").includes("Canary42"));
+  assert.ok(!redactText("https://a.test/cb?r=https://b.test,https://user:SecretPass@c.test/p").includes("SecretPass"));
+  assert.ok(!redactText("https://a.test/cb?r=https://b.test;https://user:SecretPass@c.test/p").includes("SecretPass"));
+  assert.ok(!redactText("https://a.test/cb?r=[https://user:SecretPass@[::1]]").includes("SecretPass"));
+  assert.equal(redactText("https://a.test/cb?r=https://b.test,https://c.test#Demo42@proxy.corp:8080"), "https://a.test/cb?r=https://b.test,https://c.test#[REDACTED]");
+  assert.equal(redactText("https://corp.test?token=Tok1&next=https://user:SecretPass@c.test/p#x@proxy.test:8080"), "https://corp.test/?token=[REDACTED]&next=https://REDACTED:REDACTED@c.test/p#[REDACTED]");
+  assert.equal(redactText("https://api.corp[user:SecretPass@proxy.test:3128&x=1]"), "https://api.corp[REDACTED:REDACTED@proxy.test:3128&x=1]");
+  assert.equal(redactText("target=https://api.corp:8443,proxy=user:SecretPass@proxy.test:3128&x=1"), "target=https://api.corp:8443,proxy=REDACTED:REDACTED@proxy.test:3128&x=1");
+  assert.equal(redactText("target=https://api.corp:8443,proxy=user:SecretPass@proxy.test:3128"), "target=https://api.corp:8443,proxy=REDACTED:REDACTED@proxy.test:3128");
+  assert.equal(redactText("https://[::1];user:SecretPass@proxy.test:3128"), "https://[::1];REDACTED:REDACTED@proxy.test:3128");
+  assert.equal(redactText("https://api.corp:{{port}};user:SecretPass@proxy.test:3128"), "https://api.corp:{{port}};REDACTED:REDACTED@proxy.test:3128");
+  assert.equal(redactText("https://alice.smith:1234;more:pass@proxy.test:3128&x=1"), "https://REDACTED:REDACTED@proxy.test:3128/&x=1");
+  assert.equal(redactText("https://api.test/connect?upstream=u:Demo&a:42@proxy.test:3128"), "https://api.test/connect?upstream=REDACTED:REDACTED@proxy.test:3128");
+  assert.equal(redactText("proxy=admin:Pass?x=1&Pass2:99@proxy.test:3128"), "proxy=REDACTED:REDACTED@proxy.test:3128");
   const t0 = Date.now();
   redactText("{a:".repeat(20000) + "@");
   redactText("{a:".repeat(20000) + "@proxy.test:3128");
@@ -697,7 +723,13 @@ test("redaction strips camelCase JSON, URL #fragments, Base64 '=' Basic/Digest, 
   redactText("https://a.b" + ",".repeat(30000) + "@proxy.corp:8080;x=1");
   redactText("https://api.corp" + ")".repeat(40000));
   redactText("https://api.corp," + "a".repeat(40000) + "=https://b.test");
-  assert.ok(Date.now() - t0 < 500, "Free-text proxy and URL authority redaction must run in linear time");
+  redactText("https://a.test)".repeat(20000));
+  redactText("https://a.test,xx-".repeat(16000));
+  redactText("https://a.test" + ",x_https://b.test".repeat(16000));
+  redactUrl("https://api.test/x?" + Array.from({ length: 8000 }, (_, i) => `q${i}=1`).join("&"));
+  redactText("u:p@h:1 ".repeat(32000));
+  redactText("?x@a:1,".repeat(40000));
+  assert.ok(Date.now() - t0 < 800, "Free-text proxy and URL authority redaction must run in linear time without stack overflow");
 
   const bigIdWithSecret = redactText('{"id":12345678901234567890123,"token":"SecretTok","v":1.0}', { redactPii: false });
   assert.equal(bigIdWithSecret, '{"id":12345678901234567890123,"token":"[REDACTED]","v":1.0}', "Large integer precision must survive even when another key is redacted");
