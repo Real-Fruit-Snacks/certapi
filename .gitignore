@@ -32,6 +32,10 @@ coverage/
 Thumbs.db
 .DS_Store
 
+# Python
+__pycache__/
+*.py[cod]
+
 # AI planning artifacts (specs, plans, design docs) — never published to the repo
 docs/superpowers/
 StrykerOutput/
