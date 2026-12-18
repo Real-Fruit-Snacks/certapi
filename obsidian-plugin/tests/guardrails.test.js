@@ -746,6 +746,40 @@ test("redaction strips camelCase JSON, URL #fragments, Base64 '=' Basic/Digest, 
   assert.equal(redactUrl("http://user:SecretPass?foo=1/2@{{proxy_host}}"), "http://REDACTED:REDACTED@{{proxy_host}}");
   assert.equal(redactUrl("http://user:SecretPass#foo=1/2@proxy.corp"), "http://REDACTED:REDACTED@proxy.corp");
   assert.equal(redactUrl("http://user:8080?foo=1/2@{{proxy_host}}"), "http://user:8080?foo=1/2@{{proxy_host}}");
+  assert.equal(redactUrl("http://user:SecretPass?foo=1/2@proxy.corp/p?email=a@evil.test"), "http://REDACTED:REDACTED@proxy.corp/p?email=a@evil.test");
+  assert.equal(redactUrl("http://user:SecretPass?foo=1/2@proxy.corp/p?email=a@evil.test&k=1"), "http://REDACTED:REDACTED@proxy.corp/p?email=a@evil.test&k=1");
+  assert.equal(redactUrl("user:SecretPass?foo=1/2@proxy.corp/cb?query=a@b=c"), "REDACTED:REDACTED@proxy.corp/cb?query=a@b=c");
+  assert.equal(redactUrl("alice@corp.test:SecretPass?foo=1/2@proxy.corp"), "REDACTED:REDACTED@proxy.corp");
+  assert.equal(redactUrl("user:Sec@ret?foo=1/2@proxy.corp"), "REDACTED:REDACTED@proxy.corp");
+  assert.equal(redactUrl("http://user:SecretPass?foo=1/2@{{evil_proxy}}/login?email=alice@trusted.corp"), "http://REDACTED:REDACTED@{{evil_proxy}}/login?email=alice@trusted.corp");
+  // Round 15 fragment/pre-path/fallback/boundary/outer-frame regression checks
+  assert.equal(redactUrl("https://a.test/p#next=https://u:CANARY&b@b.test/p"), "https://a.test/p#next=https://REDACTED:REDACTED@b.test/p");
+  assert.equal(redactUrl("https://a.test/p#https://u:CANARY=a@b.test/p"), "https://a.test/p#https://REDACTED:REDACTED@b.test/p");
+  assert.equal(redactUrl("https://a.test/#https://user:Sec=ret@b.test:8443/p"), "https://a.test/#https://REDACTED:REDACTED@b.test:8443/p");
+  assert.equal(redactUrl("https://a.test/#https://user:Win&ter2026@b.test/p?x=1"), "https://a.test/#https://REDACTED:REDACTED@b.test/p?x=1");
+  assert.ok(!redactUrl("https://a.test/p#token=Sec1&next=https://u:CANARY&b@b.test/p").includes("CANARY"));
+  assert.ok(!redactUrl("https://a.test/p#token=Sec1&next=https://u:CANARY&b@b.test/p").includes("Sec1"));
+  assert.ok(!redactUrl("https://a.test/p#https%3A%2F%2Fu%3ASecK%40b.test=1&token=SecT").includes("SecK"));
+  assert.ok(!redactUrl("https://a.test/#access_token%3DSecretTok").includes("SecretTok"));
+  assert.ok(!redactUrl("https://a.test/#%2Fcb%3Fcode%3DSecretAuthCode").includes("SecretAuthCode"));
+  assert.ok(!redactUrl("https://a.test?x=https%3A%2F%2Fu%3AONE%40b.test&https://u:TWO@c.test=1#z@h.test:80").includes("TWO"));
+  assert.ok(!redactUrl("https://a.test?token=One&y=%2Foauth%3Fcode%3DSecretCode#z@h.test:80").includes("SecretCode"));
+  assert.equal(redactUrl("/cb?x=https://b.test/p&y=https://u:TWO@c.test"), "/cb?x=https://b.test/p&y=https://REDACTED:REDACTED@c.test/");
+  assert.equal(redactUrl("https://a.test:{{port}}/cb?x=https://b.test/p&y=https://u:TWO@c.test"), "https://a.test:{{port}}/cb?x=https://b.test/p&y=https://REDACTED:REDACTED@c.test/");
+  assert.ok(!redactUrl("/cb?x=https%3A%2F%2Fu%3AONE%40b.test&y=https%3A%2F%2Fu%3ATWO%40c.test").includes("TWO"));
+  assert.ok(!redactUrl("/cb?next=%2Foauth%3Fcode%3DSecretCode").includes("SecretCode"));
+  assert.ok(!redactUrl("https://api.corp:{{port}}/cb?next=%2Foauth%3Fcode%3DSecretCode").includes("SecretCode"));
+  assert.ok(!redactText("https://u:p@a.test&b.test/p?code=https://c.test/privateCanary").includes("privateCanary"));
+  assert.ok(!redactText("https://a.test/cb?r=https://b.test?x=1?token=abc,https://c.test/privateCanary").includes("privateCanary"));
+  assert.ok(!redactText("https://u:p@a.test&b.test/p?next=%2Foauth%3Fcode%3DSecretCode").includes("SecretCode"));
+  assert.ok(!redactText("https://u:p@a.test&b.test/p?proxy=user:Secret2@proxy.corp").includes("Secret2"));
+  assert.ok(!redactText("https://u:p@a.test&b.test/p#Demo42@trusted.corp:443").includes("Demo42"));
+  assert.equal(redactText("https://api.corp;user:SecretPass@proxy.test:3128/p"), "https://REDACTED:REDACTED@proxy.test:3128/p");
+  assert.equal(redactText("https://svc.bot:99{Secret:Pass@proxy.corp:8080,x}"), "https://REDACTED:REDACTED@proxy.corp:8080/,x}");
+  assert.equal(redactText("https://svc.bot:99]Secret:Pass@proxy.corp:8080/v1"), "https://REDACTED:REDACTED@proxy.corp:8080/v1");
+  assert.equal(redactText("https://svc.bot:99}Secret:Pass@proxy.corp:8080/v1"), "https://REDACTED:REDACTED@proxy.corp:8080/v1");
+  assert.ok(!redactText("targets=[" + "a".repeat(260) + ",https://svc.bot:99[Secret:Pass@proxy.corp:8080]").includes("svc.bot:99"));
+  assert.ok(!redactText("targets=[https://a.test, https://svc.bot:99[Secret:Pass@proxy.corp:8080]").includes("svc.bot:99"));
   assert.equal(redactText("https://api.test/connect?upstream=u:Demo&a:42@proxy.test:3128"), "https://api.test/connect?upstream=REDACTED:REDACTED@proxy.test:3128");
   assert.equal(redactText("proxy=admin:Pass?x=1&Pass2:99@proxy.test:3128"), "proxy=REDACTED:REDACTED@proxy.test:3128");
   const t0 = Date.now();
@@ -771,7 +805,7 @@ test("redaction strips camelCase JSON, URL #fragments, Base64 '=' Basic/Digest, 
   redactText("?x@a:1,".repeat(40000));
   assert.ok(Date.now() - t0 < 800, "Free-text proxy and URL authority redaction must run in linear time without stack overflow");
 
-  // Focused linear-time checks so O(n^2) regressions in query traversal, bounded `?` scans, and `{{`/`[` scans fail immediately
+  // Focused linear-time & depth-budget checks
   const tQuery = Date.now();
   redactUrl("https://api.test/x?" + Array.from({ length: 12000 }, (_, i) => `q${i}=1`).join("&"));
   assert.ok(Date.now() - tQuery < 150, "Single-pass query redaction must stay linear on 12,000 params");
@@ -785,6 +819,14 @@ test("redaction strips camelCase JSON, URL #fragments, Base64 '=' Basic/Digest, 
   redactText("https://[u@a.b)".repeat(16000) + "]a".repeat(5333));
   redactText("https://a.{{c_".repeat(18000) + "\u0100");
   assert.ok(Date.now() - tDelim < 350, "Bounded `}}` and `]` scans in inline URL redaction must stay linear on 300 KB");
+
+  let deepNested = "https://u:Canary@b.test/p";
+  for (let i = 0; i < 15; i++) {
+    deepNested = "https://a.test?x=" + encodeURIComponent(deepNested) + "#z@h.test:80";
+  }
+  const tDeep = Date.now();
+  redactUrl(deepNested);
+  assert.ok(Date.now() - tDeep < 50, "Nested pre-path redaction must preserve depth budget without exponential recursion");
 
   const bigIdWithSecret = redactText('{"id":12345678901234567890123,"token":"SecretTok","v":1.0}', { redactPii: false });
   assert.equal(bigIdWithSecret, '{"id":12345678901234567890123,"token":"[REDACTED]","v":1.0}', "Large integer precision must survive even when another key is redacted");

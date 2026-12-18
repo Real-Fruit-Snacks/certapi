@@ -162,6 +162,7 @@ function renderRequestBlock(plugin, source, el, ctx) {
     const freshPolicy = evaluateRequestPolicy(freshSpec, plugin.settings, freshSpec.frontmatterSafeMode);
 
     if (!freshSpec.url) {
+      hasRenderedResponse = false;
       renderConfigMeta(freshSpec, freshPolicy);
       outputSlot.empty();
       createBanner(outputSlot, "is-fail", "[x] Missing 'url' in certapi block.");
@@ -169,6 +170,7 @@ function renderRequestBlock(plugin, source, el, ctx) {
     }
 
     if (!freshPolicy.allowed) {
+      hasRenderedResponse = false;
       renderConfigMeta(freshSpec, freshPolicy);
       outputSlot.empty();
       createBanner(outputSlot, "is-warn", `[!] ${freshPolicy.reason}`);
@@ -194,6 +196,8 @@ function renderRequestBlock(plugin, source, el, ctx) {
         const host = new URL(freshSpec.url).hostname;
         cassetteTarget = allocateVaultReportPath(plugin, "session", host, "certsnap");
       } catch (err) {
+        hasRenderedResponse = false;
+        renderConfigMeta(freshSpec, freshPolicy);
         outputSlot.empty();
         createBanner(outputSlot, "is-fail", `[x] Could not allocate cassette path: ${err.message}`);
         return;

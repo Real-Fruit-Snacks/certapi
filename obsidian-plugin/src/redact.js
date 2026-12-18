@@ -335,16 +335,22 @@ function hasAmbiguousAtHost(part, opts) {
   return false;
 }
 
-function scrubTailQueryValue(rawVal) {
-  if (!rawVal) return rawVal;
+function hasNestedSecretPattern(s) {
+  return Boolean(
+    s && (s.includes("://") || (s.includes("?") && s.includes("=")) || (s.includes("@") && s.includes(":")))
+  );
+}
+
+function scrubTailQueryValue(rawVal, depth = 0) {
+  if (!rawVal || depth >= 4) return rawVal;
   let out = rawVal;
-  if (out.includes("://") || (out.includes("@") && out.includes(":"))) {
-    out = scrubNestedUrlText(out, 0);
+  if (hasNestedSecretPattern(out)) {
+    out = scrubNestedUrlText(out, depth);
   }
   if (out.includes("%")) {
     const decoded = tolerantDecodeQueryComponent(out);
-    if (decoded !== out && (decoded.includes("://") || (decoded.includes("@") && decoded.includes(":")))) {
-      const scrubbed = scrubNestedUrlText(decoded, 0);
+    if (decoded !== out && hasNestedSecretPattern(decoded)) {
+      const scrubbed = scrubNestedUrlText(decoded, depth);
       if (scrubbed !== decoded) {
         return encodeURIComponent(scrubbed);
       }
@@ -360,6 +366,7 @@ function scrubTailQueryValue(rawVal) {
  */
 function scrubPrePathTail(rawTail, opts) {
   if (!rawTail || !rawTail.includes("@")) return null;
+  const depth = opts.depth || 0;
   let rawSearch = "";
   let rawHash = "";
   if (rawTail[0] === "#") {
@@ -385,12 +392,18 @@ function scrubPrePathTail(rawTail, opts) {
     }
     if (!rawSearch) return "#[REDACTED]";
     // Inspect each `&` segment (and chained `?` sub-segments, including before the first `=` and
-    // leading `?` like `&?code=`) individually using tolerant percent-decoding so both keyless tokens
-    // and secret params (including `?`-containing secret tails and raw/encoded nested URLs) are masked.
+    // leading `?` like `&?code=`) individually, reusing already-scrubbed parsed entries when available
+    // to prevent exponential re-recursion and preserve redacted keys/values.
     const rawAmpSegs = rawSearch.slice(1).split("&");
     let modified = false;
+    let entryIdx = 0;
     const outAmpSegs = rawAmpSegs.map((ampSeg) => {
       if (!ampSeg) return ampSeg;
+      const entry =
+        opts.scrubbedEntries && entryIdx < opts.scrubbedEntries.length ? opts.scrubbedEntries[entryIdx] : null;
+      const origEntry =
+        opts.origEntries && entryIdx < opts.origEntries.length ? opts.origEntries[entryIdx] : null;
+      entryIdx++;
       if (ampSeg.includes("?")) {
         const firstEq = ampSeg.indexOf("=");
         const wholeKeySecret =
@@ -416,7 +429,7 @@ function scrubPrePathTail(rawTail, opts) {
               break;
             }
             const subVal = sub.slice(subEq + 1);
-            const scrubbedSubVal = scrubTailQueryValue(subVal);
+            const scrubbedSubVal = scrubTailQueryValue(subVal, depth);
             if (scrubbedSubVal !== subVal) {
               parts[idx] = `${sub.slice(0, subEq + 1)}${scrubbedSubVal}`;
               subChanged = true;
@@ -434,16 +447,31 @@ function scrubPrePathTail(rawTail, opts) {
         modified = true;
         return "[REDACTED]";
       }
-      const key = tolerantDecodeQueryComponent(ampSeg.slice(0, eqIdx));
+      if (entry && origEntry) {
+        const rawKey = ampSeg.slice(0, eqIdx);
+        const rawVal = ampSeg.slice(eqIdx + 1);
+        const [sk, sv] = entry;
+        const [ok, ov] = origEntry;
+        if (sk !== ok || sv !== ov) {
+          modified = true;
+          const outK = sk === ok ? rawKey : rawKey.includes("%") ? encodeURIComponent(sk) : sk;
+          const outV = sv === ov ? rawVal : rawVal.includes("%") ? encodeURIComponent(sv) : sv;
+          return `${outK}=${outV}`;
+        }
+        return ampSeg;
+      }
+      const rawKey = ampSeg.slice(0, eqIdx);
+      const key = tolerantDecodeQueryComponent(rawKey);
+      const scrubbedKey = scrubTailQueryValue(rawKey, depth);
       if (isSecretQueryKey(key)) {
         modified = true;
-        return `${ampSeg.slice(0, eqIdx + 1)}[REDACTED]`;
+        return `${scrubbedKey}=[REDACTED]`;
       }
       const segVal = ampSeg.slice(eqIdx + 1);
-      const scrubbedVal = scrubTailQueryValue(segVal);
-      if (scrubbedVal !== segVal) {
+      const scrubbedVal = scrubTailQueryValue(segVal, depth);
+      if (scrubbedKey !== rawKey || scrubbedVal !== segVal) {
         modified = true;
-        return `${ampSeg.slice(0, eqIdx + 1)}${scrubbedVal}`;
+        return `${scrubbedKey}=${scrubbedVal}`;
       }
       return ampSeg;
     });
@@ -455,7 +483,7 @@ function scrubPrePathTail(rawTail, opts) {
   return null;
 }
 
-function redactAuthorityCredentials(str, hasScheme) {
+function redactAuthorityCredentials(str, hasScheme, depth = 0) {
   let start = 0;
   if (hasScheme) {
     const idx = str.indexOf("://");
@@ -497,6 +525,17 @@ function redactAuthorityCredentials(str, hasScheme) {
 
       const hostSeg = prePath.slice(atIdx + 1, qPos);
       if (!hostSeg || !VALID_AUTHORITY_HOST_RE.test(hostSeg)) continue;
+      // When a password contains `@` before `?`/`#` and `/` (e.g. `user:Sec@ret?foo=1/2@proxy.corp`),
+      // do not mistake single-label `ret` for the host when `pathTail` holds the real `@host`.
+      if (
+        qPos < prePath.length &&
+        pathTail.includes("@") &&
+        firstColonIdx >= 0 &&
+        firstColonIdx < atIdx &&
+        !looksLikeHostLabel(hostSeg)
+      ) {
+        continue;
+      }
 
       chosenAt = atIdx;
       // Stop at the first valid authority host followed by a query/fragment (any host-shaped label
@@ -531,23 +570,36 @@ function redactAuthorityCredentials(str, hasScheme) {
           const scrubbed = scrubPrePathTail(prePath.slice(firstQH) + pathTail, {
             hostIsMultiLabelOrLocal: baseIsMultiLabelOrLocal,
             hadCredentials: false,
+            depth,
           });
           if (scrubbed !== null) {
             const safeHost = baseIsMultiLabelOrLocal ? hostBeforeQH : "REDACTED";
             return str.slice(0, start) + safeHost + (hasScheme ? "/" : "") + scrubbed;
           }
-          // Non-port password containing `/` after `?`/`#` before `@host` (e.g. `user:SecretPass?foo=1/2@proxy.corp`,
-          // `http://user:SecretPass#foo=1/2@proxy.corp`): `hostBeforeQH` cannot be a valid `host:port`.
-          if (hostBeforeQH.includes(":") && !VALID_AUTHORITY_HOST_RE.test(hostBeforeQH)) {
-            const atInTail = pathTail.lastIndexOf("@");
-            const afterTailAt = pathTail.slice(atInTail + 1);
-            const postHost = afterTailAt.search(/[/?#]/);
-            const tailHost = postHost >= 0 ? afterTailAt.slice(0, postHost) : afterTailAt;
-            const tailRest = postHost >= 0 ? afterTailAt.slice(postHost) : "";
-            if (tailHost && VALID_AUTHORITY_HOST_RE.test(tailHost)) {
-              const userPart = hostBeforeQH.slice(0, hostBeforeQH.indexOf(":"));
-              return str.slice(0, start) + `${userPart ? "REDACTED" : ""}:REDACTED@${tailHost}${tailRest}`;
+        }
+        // Non-port password containing `/` after `?`/`#` before `@host` (including email usernames like
+        // `alice@corp.test:SecretPass?foo=1/2@proxy.corp`): stop at the FIRST valid authority `@host`
+        // before any trailing `/path?email=a@evil.test` so destination host is never spoofed.
+        if (hostBeforeQH.includes(":") && !VALID_AUTHORITY_HOST_RE.test(hostBeforeQH)) {
+          let pickedAt = -1;
+          let pickedHost = "";
+          let pickedRest = "";
+          for (let pos = pathTail.indexOf("@"); pos >= 0; pos = pathTail.indexOf("@", pos + 1)) {
+            let endHost = pos + 1;
+            while (endHost < pathTail.length && !/[/?#]/.test(pathTail[endHost])) endHost++;
+            const nextAt = pathTail.indexOf("@", pos + 1);
+            if (nextAt >= 0 && nextAt < endHost) continue;
+            const candHost = pathTail.slice(pos + 1, endHost);
+            if (candHost && VALID_AUTHORITY_HOST_RE.test(candHost)) {
+              pickedAt = pos;
+              pickedHost = candHost;
+              pickedRest = pathTail.slice(endHost);
+              break;
             }
+          }
+          if (pickedAt >= 0) {
+            const userPart = hostBeforeQH.slice(0, hostBeforeQH.indexOf(":"));
+            return str.slice(0, start) + `${userPart ? "REDACTED" : ""}:REDACTED@${pickedHost}${pickedRest}`;
           }
         }
       }
@@ -688,38 +740,99 @@ function scrubNestedUrlText(str, depth) {
   return out;
 }
 
+function scrubFallbackSegmentPart(part, depth) {
+  if (!part || depth >= 4) return part;
+  let out = part;
+  if (hasNestedSecretPattern(out)) {
+    out = scrubNestedUrlText(out, depth);
+  }
+  if (out.includes("%")) {
+    const decoded = tolerantDecodeQueryComponent(out);
+    if (decoded !== out && hasNestedSecretPattern(decoded)) {
+      const scrubbed = scrubNestedUrlText(decoded, depth);
+      if (scrubbed !== decoded) {
+        return encodeURIComponent(scrubbed);
+      }
+    }
+  }
+  return out;
+}
+
 function scrubFallbackQueryHash(urlStr, depth) {
   if (!urlStr || depth >= 4) return urlStr;
   const qh = urlStr.search(/[?#]/);
   if (qh < 0) return urlStr;
-  let out = urlStr;
-  const hashIdx = out.indexOf("#", qh);
-  if (hashIdx >= 0) {
-    const rawFrag = out.slice(hashIdx);
-    if (
-      rawFrag.includes("@") &&
-      rawFrag.includes(":") &&
-      hasAmbiguousAtHost(rawFrag, { hostIsMultiLabelOrLocal: true, hadCredentials: false })
-    ) {
-      out = out.slice(0, hashIdx) + "#[REDACTED]";
-    }
-  }
-  const tail = out.slice(qh + 1);
-  if (!tail) return out;
-  let nextTail = tail;
-  if (nextTail.includes("://") || (nextTail.includes("@") && nextTail.includes(":"))) {
-    nextTail = scrubNestedUrlText(nextTail, depth);
-  }
-  if (nextTail.includes("%")) {
-    const decoded = tolerantDecodeQueryComponent(nextTail);
-    if (decoded !== nextTail && (decoded.includes("://") || (decoded.includes("@") && decoded.includes(":")))) {
-      const scrubbed = scrubNestedUrlText(decoded, depth);
-      if (scrubbed !== decoded) {
-        nextTail = scrubbed;
+  const prefix = urlStr.slice(0, qh);
+  const hashIdx = urlStr.indexOf("#", qh);
+  const queryPart = urlStr[qh] === "?" ? (hashIdx >= 0 ? urlStr.slice(qh, hashIdx) : urlStr.slice(qh)) : "";
+  const hashPart = hashIdx >= 0 ? urlStr.slice(hashIdx) : "";
+
+  let nextQuery = queryPart;
+  if (queryPart.length > 1) {
+    const segs = queryPart.slice(1).split("&");
+    let qChanged = false;
+    const outSegs = segs.map((seg) => {
+      if (!seg) return seg;
+      const eq = seg.indexOf("=");
+      if (eq < 0) {
+        const s = scrubFallbackSegmentPart(seg, depth);
+        if (s !== seg) qChanged = true;
+        return s;
       }
+      const rk = seg.slice(0, eq);
+      const rv = seg.slice(eq + 1);
+      const sk = scrubFallbackSegmentPart(rk, depth);
+      const sv = scrubFallbackSegmentPart(rv, depth);
+      if (sk !== rk || sv !== rv) qChanged = true;
+      return `${sk}=${sv}`;
+    });
+    if (qChanged) nextQuery = "?" + outSegs.join("&");
+  }
+
+  let nextHash = hashPart;
+  if (hashPart.length > 1) {
+    if (
+      hashPart.includes("@") &&
+      hashPart.includes(":") &&
+      hasAmbiguousAtHost(hashPart, { hostIsMultiLabelOrLocal: true, hadCredentials: false })
+    ) {
+      nextHash = "#[REDACTED]";
+    } else {
+      let body = hashPart.slice(1);
+      if (hasNestedSecretPattern(body)) {
+        body = scrubNestedUrlText(body, depth);
+      }
+      if (body.includes("=")) {
+        const hSegs = body.split("&");
+        let hChanged = false;
+        const outH = hSegs.map((seg) => {
+          const eq = seg.indexOf("=");
+          if (eq < 0) {
+            const s = scrubFallbackSegmentPart(seg, depth);
+            if (s !== seg) hChanged = true;
+            return s;
+          }
+          const rk = seg.slice(0, eq);
+          const rv = seg.slice(eq + 1);
+          const sk = scrubFallbackSegmentPart(rk, depth);
+          const sv = scrubFallbackSegmentPart(rv, depth);
+          if (sk !== rk || sv !== rv) hChanged = true;
+          return `${sk}=${sv}`;
+        });
+        if (hChanged) body = outH.join("&");
+      } else if (body.includes("%")) {
+        const decoded = tolerantDecodeQueryComponent(body);
+        if (decoded !== body) {
+          let tmp = decoded.includes("=") ? redactQueryLikePairs("#" + decoded).slice(1) : decoded;
+          if (hasNestedSecretPattern(tmp)) tmp = scrubNestedUrlText(tmp, depth);
+          if (tmp !== decoded) body = encodeURIComponent(tmp);
+        }
+      }
+      nextHash = "#" + body;
     }
   }
-  return nextTail !== tail ? out.slice(0, qh + 1) + nextTail : out;
+
+  return nextQuery !== queryPart || nextHash !== hashPart ? prefix + nextQuery + nextHash : urlStr;
 }
 
 function redactUrl(rawUrl, depth = 0) {
@@ -727,7 +840,7 @@ function redactUrl(rawUrl, depth = 0) {
   // Schemeless host/proxy credentials like `user:pass@proxy.corp:8080` (including `@`, `#`, `?` in passwords
   // and Unicode/templated hosts) must NOT be passed to `new URL()`, which misparses `user:` as a URL scheme.
   if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(rawUrl)) {
-    return scrubFallbackQueryHash(redactQueryLikePairs(redactAuthorityCredentials(rawUrl, false)), depth);
+    return scrubFallbackQueryHash(redactQueryLikePairs(redactAuthorityCredentials(rawUrl, false, depth)), depth);
   }
   // Always parse schemed URLs with WHATWG `new URL()` first so the displayed destination host
   // can NEVER be spoofed to text after `@` in a query or fragment (e.g. `https://evil.test:8443#x@trusted.corp:443`).
@@ -760,11 +873,7 @@ function redactUrl(rawUrl, depth = 0) {
         queryChanged = true;
       } else {
         let nextV = v;
-        if (
-          depth < 4 &&
-          v &&
-          (v.includes("://") || (v.includes("?") && v.includes("=")) || (v.includes("@") && v.includes(":")))
-        ) {
+        if (depth < 4 && hasNestedSecretPattern(v)) {
           nextV = scrubNestedUrlText(v, depth);
           if (nextV !== v) queryChanged = true;
         }
@@ -776,7 +885,7 @@ function redactUrl(rawUrl, depth = 0) {
       changed = true;
     }
     // Redact OAuth2 / implicit fragment parameters like #access_token=... and nested URLs/proxies in #fragments.
-    // Check rawHash for ambiguous `@host:port` BEFORE URLSearchParams rewriting percent-encodes `@` to `%40`.
+    // Check rawHash for ambiguous `@host:port` BEFORE scrubbing or URLSearchParams rewriting percent-encodes `@`.
     if (parsed.hash && parsed.hash.length > 1) {
       if (
         rawHash.includes("@") &&
@@ -786,8 +895,19 @@ function redactUrl(rawUrl, depth = 0) {
         parsed.hash = "#[REDACTED]";
         changed = true;
       } else {
-        if (parsed.hash.includes("=")) {
-          const fragParams = new URLSearchParams(parsed.hash.slice(1));
+        // First scrub raw nested URLs/proxies BEFORE URLSearchParams splits on `=`/`&` inside nested passwords
+        // (e.g. `#next=https://u:CANARY&b@b.test/p` or `#https://u:CANARY=a@b.test/p`).
+        let fragWork = parsed.hash.slice(1);
+        if (depth < 4 && (fragWork.includes("://") || (fragWork.includes("@") && fragWork.includes(":")))) {
+          const preScrubbed = scrubNestedUrlText(fragWork, depth);
+          if (preScrubbed !== fragWork) {
+            fragWork = preScrubbed;
+            parsed.hash = "#" + fragWork;
+            changed = true;
+          }
+        }
+        if (fragWork.includes("=")) {
+          const fragParams = new URLSearchParams(fragWork);
           const fragEntries = Array.from(fragParams.entries());
           let fragChanged = false;
           const nextFrag = [];
@@ -803,11 +923,7 @@ function redactUrl(rawUrl, depth = 0) {
               fragChanged = true;
             } else {
               let nextFv = fv;
-              if (
-                depth < 4 &&
-                fv &&
-                (fv.includes("://") || (fv.includes("?") && fv.includes("=")) || (fv.includes("@") && fv.includes(":")))
-              ) {
+              if (depth < 4 && hasNestedSecretPattern(fv)) {
                 nextFv = scrubNestedUrlText(fv, depth);
                 if (nextFv !== fv) fragChanged = true;
               }
@@ -818,32 +934,17 @@ function redactUrl(rawUrl, depth = 0) {
             parsed.hash = "#" + new URLSearchParams(nextFrag).toString();
             changed = true;
           }
-        } else if (depth < 4) {
-          let fragBody = parsed.hash.slice(1);
-          let rawFragChanged = false;
-          if (fragBody.includes("://") || (fragBody.includes("@") && fragBody.includes(":"))) {
-            const scrubbedFrag = scrubNestedUrlText(fragBody, depth);
-            if (scrubbedFrag !== fragBody) {
-              fragBody = scrubbedFrag;
-              rawFragChanged = true;
+        } else if (depth < 4 && fragWork.includes("%")) {
+          const decodedFrag = tolerantDecodeQueryComponent(fragWork);
+          if (decodedFrag !== fragWork) {
+            let tmp = decodedFrag.includes("=") ? redactQueryLikePairs("#" + decodedFrag).slice(1) : decodedFrag;
+            if (hasNestedSecretPattern(tmp)) {
+              tmp = scrubNestedUrlText(tmp, depth);
             }
-          }
-          if (fragBody.includes("%")) {
-            const decodedFrag = tolerantDecodeQueryComponent(fragBody);
-            if (
-              decodedFrag !== fragBody &&
-              (decodedFrag.includes("://") || (decodedFrag.includes("@") && decodedFrag.includes(":")))
-            ) {
-              const scrubbedFrag = scrubNestedUrlText(decodedFrag, depth);
-              if (scrubbedFrag !== decodedFrag) {
-                fragBody = encodeURIComponent(scrubbedFrag);
-                rawFragChanged = true;
-              }
+            if (tmp !== decodedFrag) {
+              parsed.hash = "#" + encodeURIComponent(tmp);
+              changed = true;
             }
-          }
-          if (rawFragChanged) {
-            parsed.hash = "#" + fragBody;
-            changed = true;
           }
         }
       }
@@ -866,6 +967,9 @@ function redactUrl(rawUrl, depth = 0) {
         hostIsMultiLabelOrLocal,
         hadCredentials,
         parsedSearch: parsed.search,
+        scrubbedEntries: nextEntries,
+        origEntries: entries,
+        depth,
       });
       if (scrubbed !== null) {
         if (!hostIsMultiLabelOrLocal) {
@@ -881,7 +985,7 @@ function redactUrl(rawUrl, depth = 0) {
 
     return changed ? parsed.toString() : rawUrl;
   } catch {
-    return scrubFallbackQueryHash(redactQueryLikePairs(redactAuthorityCredentials(rawUrl, true)), depth);
+    return scrubFallbackQueryHash(redactQueryLikePairs(redactAuthorityCredentials(rawUrl, true, depth)), depth);
   }
 }
 
@@ -1178,10 +1282,12 @@ const FREE_TEXT_PROXY_HOST_SOURCE =
 
 const QUERY_PARAM_ASSIGN_RE = /^[a-zA-Z_][a-zA-Z0-9_.-]*=[^=]/;
 
-function isOutsideSchemeAuthority(text, spanStart, credStart, atPos, matchEnd) {
+function isOutsideSchemeAuthority(text, spanStart, credStart, atPos, matchEnd, outerFrames) {
   const prefix = text.slice(spanStart, credStart);
   if (!prefix) return false;
   if (prefix.includes("?") || prefix.includes("#")) return true;
+  const outerBracketDepth = outerFrames ? outerFrames.bracket : 0;
+  const outerBraceDepth = outerFrames ? outerFrames.brace : 0;
   let bDepth = 0;
   let cDepth = 0;
   let openFrameIdx = -1;
@@ -1196,7 +1302,10 @@ function isOutsideSchemeAuthority(text, spanStart, credStart, atPos, matchEnd) {
       }
       bDepth++;
     } else if (ch === "]") {
-      if (bDepth === 0) return true; // closes an outer frame before this proxy, e.g. `[https://a][u:p@h:1]`
+      if (bDepth === 0) {
+        if (outerBracketDepth > 0 && text[matchEnd] !== "/") return true;
+        continue;
+      }
       bDepth--;
       if (bDepth === 0 && cDepth === 0) openFrameIdx = -1;
     } else if (ch === "{") {
@@ -1206,7 +1315,10 @@ function isOutsideSchemeAuthority(text, spanStart, credStart, atPos, matchEnd) {
       }
       cDepth++;
     } else if (ch === "}") {
-      if (cDepth === 0) return true; // closes an outer frame before this proxy, e.g. `{url=https://a}{proxy=u:p@h:1}`
+      if (cDepth === 0) {
+        if (outerBraceDepth > 0 && text[matchEnd] !== "/") return true;
+        continue;
+      }
       cDepth--;
       if (bDepth === 0 && cDepth === 0) openFrameIdx = -1;
     } else if ((ch === "," || ch === ";") && firstCommaSemi < 0 && bDepth === 0 && cDepth === 0) {
@@ -1221,9 +1333,9 @@ function isOutsideSchemeAuthority(text, spanStart, credStart, atPos, matchEnd) {
     looksLikeHostLabel(s) &&
     VALID_AUTHORITY_HOST_RE.test(s);
 
-  // An open `[`/`{` after an unambiguous host (e.g. `https://api.corp[u:p@proxy:3128&x=1]`) separates the proxy
+  // An open `[`/`{` after a host (e.g. `https://api.corp:8443[u:p@proxy:3128]`) separates the proxy
   // ONLY if the frame stays open across `atPos`, closes within the current non-path segment after `matchEnd`,
-  // and accounts for any outer `[`/`{` opened before `scheme://`.
+  // and accounts for any outer `[`/`{` opened anywhere earlier before `scheme://`.
   if ((bDepth > 0 || cDepth > 0) && openFrameIdx > 0 && text[matchEnd] !== "/") {
     let bd = bDepth;
     let cd = cDepth;
@@ -1238,15 +1350,7 @@ function isOutsideSchemeAuthority(text, spanStart, credStart, atPos, matchEnd) {
       const beforeOpen = prefix.slice(0, openFrameIdx);
       const expectedClose = openFrameChar === "[" ? "]" : "}";
       if (looksLikeHostLabel(beforeOpen) && VALID_AUTHORITY_HOST_RE.test(beforeOpen)) {
-        const schemePos = spanStart - 3;
-        const backFloor = Math.max(0, schemePos - 256);
-        let tokStart = schemePos;
-        while (tokStart > backFloor && !/[\s"'<>`]/.test(text[tokStart - 1])) tokStart--;
-        let outerDepth = 0;
-        for (let oi = tokStart; oi < schemePos; oi++) {
-          if (text[oi] === openFrameChar) outerDepth++;
-          else if (text[oi] === expectedClose && outerDepth > 0) outerDepth--;
-        }
+        const outerDepth = openFrameChar === "[" ? outerBracketDepth : outerBraceDepth;
         let needed = (openFrameChar === "[" ? bd : cd) + outerDepth;
         const limit = Math.min(text.length, matchEnd + 256);
         for (let ci = matchEnd; ci < limit; ci++) {
@@ -1281,6 +1385,10 @@ function redactFreeTextProxyCredentials(text, allowTailScrub = true) {
   let cursor = 0;
   let scanFloor = 0;
   let noAmbigTailUntil = 0;
+  // Monotonic O(n) tracker of unmatched outer `[` and `{` frames before any `scheme://`.
+  let outerFrameCursor = 0;
+  let outerBracketDepth = 0;
+  let outerBraceDepth = 0;
   let m;
   while ((m = hostRe.exec(text)) !== null) {
     const atPos = m.index;
@@ -1365,10 +1473,21 @@ function redactFreeTextProxyCredentials(text, allowTailScrub = true) {
       pos = q + 1;
     }
     if (credStart >= 0) {
-      const insideSchemeAuthority =
-        spanStart >= 3 &&
-        text.slice(spanStart - 3, spanStart) === "://" &&
-        !isOutsideSchemeAuthority(text, spanStart, credStart, atPos, matchEnd);
+      let insideSchemeAuthority = false;
+      if (spanStart >= 3 && text.slice(spanStart - 3, spanStart) === "://") {
+        const schemePos = spanStart - 3;
+        while (outerFrameCursor < schemePos) {
+          const fc = text[outerFrameCursor++];
+          if (fc === "[") outerBracketDepth++;
+          else if (fc === "]" && outerBracketDepth > 0) outerBracketDepth--;
+          else if (fc === "{") outerBraceDepth++;
+          else if (fc === "}" && outerBraceDepth > 0) outerBraceDepth--;
+        }
+        insideSchemeAuthority = !isOutsideSchemeAuthority(text, spanStart, credStart, atPos, matchEnd, {
+          bracket: outerBracketDepth,
+          brace: outerBraceDepth,
+        });
+      }
       if (!insideSchemeAuthority) {
         out += text.slice(cursor, credStart) + "REDACTED:REDACTED" + m[0];
         cursor = matchEnd;
@@ -1578,30 +1697,50 @@ function redactSingleInlineUrl(rawMatch, depth = 0) {
   const len = rawMatch.length;
   const first = redactOneInlineUrlAt(rawMatch, 0, depth);
   if (first.nextPos >= len) return first.text;
-  // Iteratively redact any remaining schemed URLs in the unconsumed suffix (strict O(n) time, O(1) stack).
+  // Mask secret query/fragment values across the whole unconsumed suffix first so values like
+  // `?code=https://c.test/private` are not split across a nested scheme boundary.
+  const suffix = redactQueryLikePairs(rawMatch.slice(first.nextPos));
+  const suffixLen = suffix.length;
   const schemeRe = /(?:https?|socks[45]h?):\/\//gi;
   let out = first.text;
-  let pos = first.nextPos;
+  let pos = 0;
   const scrubGap = (gap) => {
-    let g = gap.includes("=") ? redactQueryLikePairs(gap) : gap;
+    if (!gap) return gap;
+    let g = gap;
+    const hashIdx = g.indexOf("#");
+    if (hashIdx >= 0) {
+      const rawFrag = g.slice(hashIdx);
+      if (
+        rawFrag.includes("@") &&
+        rawFrag.includes(":") &&
+        hasAmbiguousAtHost(rawFrag, { hostIsMultiLabelOrLocal: true, hadCredentials: false })
+      ) {
+        g = g.slice(0, hashIdx) + "#[REDACTED]";
+      }
+    }
+    if (g.includes("=") && g.includes("@") && g.includes(":")) {
+      g = g.replace(/([?&][^=&#\s]+=)([^&#\s]*:[^&#\s]*@[^&#\s]+)/g, (_m, kPart, vPart) => {
+        return kPart + redactAuthorityCredentials(vPart, false, depth);
+      });
+    }
     if (depth < 4 && g.includes("%")) {
       const dec = tolerantDecodeQueryComponent(g);
-      if (dec !== g && (dec.includes("://") || (dec.includes("@") && dec.includes(":")))) {
+      if (dec !== g && hasNestedSecretPattern(dec)) {
         const scrubbed = scrubNestedUrlText(dec, depth);
         if (scrubbed !== dec) g = scrubbed;
       }
     }
     return g;
   };
-  while (pos < len) {
+  while (pos < suffixLen) {
     schemeRe.lastIndex = pos;
-    const m = schemeRe.exec(rawMatch);
+    const m = schemeRe.exec(suffix);
     if (!m) {
-      out += scrubGap(rawMatch.slice(pos));
+      out += scrubGap(suffix.slice(pos));
       break;
     }
-    out += scrubGap(rawMatch.slice(pos, m.index));
-    const step = redactOneInlineUrlAt(rawMatch, m.index, depth);
+    out += scrubGap(suffix.slice(pos, m.index));
+    const step = redactOneInlineUrlAt(suffix, m.index, depth);
     out += step.text;
     pos = step.nextPos > m.index ? step.nextPos : m.index + m[0].length;
   }
@@ -1754,7 +1893,7 @@ function redactInlineUrlRun(run, leadingTokenPrefix = "", depth = 0) {
     if (depth > 0 && sawListSep && nextQH[chunkStart] < sepStart) {
       while (paramScan < sepStart) {
         const pc = run[paramScan];
-        if (pc === "&" || pc === "#" || (pc === "?" && (curParamEq < 0 || curParamStart === chunkStart))) {
+        if (pc === "&" || pc === "#" || (pc === "?" && !curParamSecret)) {
           curParamStart = paramScan + 1;
           curParamEq = -1;
           curParamSecret = false;

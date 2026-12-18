@@ -1301,16 +1301,31 @@ test("UI/UX polish: diff-block avoids duplicate method prefix, explorer history 
     assert.ok(insertedDiag.includes("https://api.test/health"), "Inserted diagnosis must cite probed lastReportUrl");
     assert.ok(!insertedDiag.includes("edited-later"), "Inserted diagnosis must not cite post-probe edited targetUrl");
 
-    // setContext without a report must invalidate an in-flight probe and clear stale diagnosis
+    // setContext without a report must invalidate in-flight doctor & follow-up probes and clear stale state
     let resolveCtxSlow;
+    let resolveFollowUp;
     triageView.plugin.runner.runDoctor = () => new Promise((r) => { resolveCtxSlow = r; });
+    triageView.plugin.runner.exec = () => new Promise((r) => { resolveFollowUp = r; });
     triageView.targetUrl = "https://a.test/slow";
     const pCtxSlow = triageView.runLiveDoctor();
+    const pFollowUp = triageView.runFollowUpProbe("proxy");
+    triageView.targetUrl = "https://b.test/new"; // simulate user typing target before setContext
     triageView.setContext("https://b.test/new", "", null);
     resolveCtxSlow({ ok: true, json: { url: "https://a.test/slow", ok: true, stages: [{ name: "HTTP", ok: true, summary: "200 OK", elapsedMs: 5 }] } });
+    resolveFollowUp({ stdout: "PROXY FOR a.test" });
     await pCtxSlow;
-    assert.equal(triageView.currentNodeId, "start", "setContext without report must discard superseded slow probe");
-    assert.equal(triageView.lastReport, null, "setContext to a new URL without report must clear stale lastReport");
+    await pFollowUp;
+    assert.equal(triageView.currentNodeId, "start", "setContext without report must discard superseded slow doctor probe");
+    assert.equal(triageView.lastReport, null, "setContext without report must clear stale lastReport");
+    assert.equal(triageView.lastReportUrl, "", "setContext without report must clear stale lastReportUrl");
+    assert.equal(triageView.probeOutputs.length, 0, "setContext without report must discard superseded follow-up probe output");
+
+    // Switching only the certificate via setContext must also clear stale diagnosis
+    triageView.setContext("https://b.test/new", "CERT-A", { url: "https://b.test/new", ok: true, stages: [{ name: "HTTP", ok: true, summary: "200 OK", elapsedMs: 5 }] });
+    assert.equal(triageView.currentNodeId, "healthy");
+    triageView.setContext("", "CERT-B", null);
+    assert.equal(triageView.lastReport, null, "Cert-only setContext without report must clear previous cert's report");
+    assert.equal(triageView.currentNodeId, "start");
 
     // 7. health-block and cassette-block emit narrow-viewport cell classes (.certapi-cell-nowrap / .certapi-cell-wide)
     const { renderHealthBlock } = require("../src/blocks/health-block");
