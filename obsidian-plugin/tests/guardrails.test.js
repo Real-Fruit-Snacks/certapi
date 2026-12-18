@@ -442,31 +442,55 @@ test("redaction strips camelCase JSON, URL #fragments, Base64 '=' Basic/Digest, 
   assert.equal(redactUrl("user:abc@foo@proxy.test:3128"), "REDACTED:REDACTED@proxy.test:3128");
   assert.equal(redactUrl("user:p#ss@proxy.corp:8080"), "REDACTED:REDACTED@proxy.corp:8080");
   assert.equal(redactUrl("user:p?ss@proxy.corp:8080"), "REDACTED:REDACTED@proxy.corp:8080");
-  assert.equal(redactUrl("http://user:p#ss@proxy.corp:8080"), "http://REDACTED:REDACTED@proxy.corp:8080");
+  assert.equal(redactUrl("http://user:p#ss@proxy.corp:8080"), "http://REDACTED:REDACTED@proxy.corp:8080/");
   assert.equal(redactUrl("http://user:p?ss@proxy.corp:8080/x"), "http://REDACTED:REDACTED@proxy.corp:8080/x");
   assert.equal(redactUrl("user:Fake42@édge.test:8080"), "REDACTED:REDACTED@édge.test:8080");
   assert.equal(redactUrl("user:Fake42@_edge.test:8080"), "REDACTED:REDACTED@_edge.test:8080");
   assert.equal(redactUrl("user:secretPass@{{proxy_host}}:8080"), "REDACTED:REDACTED@{{proxy_host}}:8080");
   assert.equal(redactUrl(":secretPass@proxy.corp:8080"), ":REDACTED@proxy.corp:8080");
   assert.equal(redactUrl("https://ghp_secretToken@api.corp:99999/v1"), "https://REDACTED@api.corp:99999/v1");
+  assert.equal(redactUrl("u:Demo42@proxy.test:3128?x=1"), "REDACTED:REDACTED@proxy.test:3128?x=1");
+  assert.equal(redactUrl("u:Demo42@proxy.test:3128#frag"), "REDACTED:REDACTED@proxy.test:3128#frag");
+  assert.equal(redactUrl("tok@proxy.test:3128?x=1"), "REDACTED@proxy.test:3128?x=1");
+  assert.equal(redactUrl("http://user:#secret@proxy.corp:8080"), "http://REDACTED:REDACTED@proxy.corp:8080/");
+  assert.equal(redactUrl("http://user:123#secret@proxy.corp:8080"), "http://REDACTED:REDACTED@proxy.corp:8080/");
+  assert.equal(redactUrl("http://admin:123?SuperConfidential99@proxy.corp:8080/v1"), "http://REDACTED:REDACTED@proxy.corp:8080/v1");
+  assert.equal(redactUrl("http://ghp_tok#secret@proxy.corp:8080"), "http://REDACTED@proxy.corp:8080/");
+  assert.equal(redactUrl("http://user:p#ss@proxy.corp:8080?token=SecretQ"), "http://REDACTED:REDACTED@proxy.corp:8080/?token=%5BREDACTED%5D");
+  assert.equal(redactUrl("https://user:pass@proxy.corp:8080?email=a@b.com"), "https://REDACTED:REDACTED@proxy.corp:8080/?email=a@b.com");
+  assert.equal(redactUrl("http://user:p#ss@proxy.corp:8080?email=a@b.com"), "http://REDACTED:REDACTED@proxy.corp:8080/?email=a@b.com");
+  assert.equal(redactUrl("u:Demo42@proxy.test:3128?email=a@b.com"), "REDACTED:REDACTED@proxy.test:3128?email=a@b.com");
   assert.equal(redactUrl("http://example.com?email=bob@x.com"), "http://example.com?email=bob@x.com");
+  assert.equal(redactUrl("api.example.com:443?email=a@b.com"), "api.example.com:443?email=a@b.com");
+  assert.equal(redactUrl("https://host:{{port}}?email=a@b.com"), "https://host:{{port}}?email=a@b.com");
+  assert.equal(redactUrl("http://example.com:99999?email=bob@x.com"), "http://example.com:99999?email=bob@x.com");
 
-  // Lossless JSON redaction: duplicate shadowed keys, 19-digit Luhn PANs, precision preservation alongside secrets, and non-colliding redacted keys
+  // Lossless JSON redaction: BOM/NBSP framing, duplicate shadowed keys, 19-digit & exponent Luhn PANs, precision preservation, and pre-reserved key collisions
+  const bomJson = redactText('\uFEFF{"token":"Demo42","id":2}');
+  assert.equal(bomJson, '\uFEFF{"token":"[REDACTED]","id":2}', "BOM-prefixed JSON must not be erased");
+  assert.equal(redactText('\u00A0{"token":"Demo42"}'), '\u00A0{"token":"[REDACTED]"}');
+
   const dupShadowed = redactText('{"password":"Synthetic42","password":null,"\\u0070assword":"Uni42","key1":"LiveKey99","key1":"[REDACTED]"}');
   assert.ok(!dupShadowed.includes("Synthetic42") && !dupShadowed.includes("Uni42") && !dupShadowed.includes("LiveKey99"));
   assert.doesNotThrow(() => JSON.parse(dupShadowed));
 
   const piiJson = redactText(
-    '{"card16":4111111111111111,"card19":4000000000000000006,"a@example.test":1,"b@example.test":2,"https://h/?token=FAKE":"x"}',
+    '{"card16":4111111111111111,"card19":4000000000000000006,"cardExp":4111111111111111e0,"a@example.test":1,"b@example.test":2,"[REDACTED EMAIL] #2":3,"https://h/?token=FAKE":"x"}',
     { redactPii: true }
   );
-  assert.ok(!piiJson.includes("4111111111111111"), "16-digit Luhn card must be redacted when redactPii is true");
+  assert.ok(!piiJson.includes("4111111111111111"), "16-digit and exponent-form Luhn cards must be redacted when redactPii is true");
   assert.ok(!piiJson.includes("4000000000000000006"), "19-digit Luhn card (>MAX_SAFE_INTEGER) must be redacted losslessly");
   assert.ok(!piiJson.includes("a@example.test") && !piiJson.includes("b@example.test"), "Email property names must be redacted");
   assert.ok(!piiJson.includes("FAKE"), "URL token inside property name must be redacted");
   const parsedPii = JSON.parse(piiJson);
   assert.equal(parsedPii["[REDACTED EMAIL]"], 1);
-  assert.equal(parsedPii["[REDACTED EMAIL] #2"], 2, "Distinct redacted property names must not collide and drop entries");
+  assert.equal(parsedPii["[REDACTED EMAIL] #3"], 2, "Pre-reserved '#2' key must force redacted collision to '#3'");
+  assert.equal(parsedPii["[REDACTED EMAIL] #2"], 3);
+
+  // Bounded proxy regex must complete quickly on pathological repeated `{a:` input
+  const t0 = Date.now();
+  redactText("{a:".repeat(20000));
+  assert.ok(Date.now() - t0 < 500, "Free-text proxy redaction must not exhibit quadratic backtracking");
 
   const bigIdWithSecret = redactText('{"id":12345678901234567890123,"token":"SecretTok","v":1.0}', { redactPii: false });
   assert.equal(bigIdWithSecret, '{"id":12345678901234567890123,"token":"[REDACTED]","v":1.0}', "Large integer precision must survive even when another key is redacted");
