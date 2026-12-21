@@ -120,12 +120,16 @@
     setTimeout(remove, 2400);
   }
 
-  function copyText(text, btn, originalLabel) {
+  function copyText(text, btn) {
     var done = function (ok) {
-      if (btn) {
-        btn.textContent = ok ? '[ok] Copied' : 'Select text';
-        clearTimeout(btn._t);
-        btn._t = setTimeout(function () { btn.textContent = originalLabel; }, 1600);
+      // Keep the button and its keyboard focus stable. The live toast announces the result.
+      var block = btn.closest('.rfs-code-card');
+      var code = block && block.querySelector('pre code');
+      if (!ok && code && code.textContent === text) {
+        var range = document.createRange();
+        range.selectNodeContents(code);
+        window.getSelection().removeAllRanges();
+        window.getSelection().addRange(range);
       }
       showToast(ok ? 'ok' : 'warn', ok ? '[ok]' : '[!]', ok ? 'Copied to clipboard.' : 'Copy manually from the code block.');
     };
@@ -137,10 +141,12 @@
         ta.className = 'wiki-copy-helper';
         document.body.appendChild(ta);
         ta.select();
-        var ok = document.execCommand('copy');
-        ta.remove();
-        return ok;
+        return document.execCommand('copy');
       } catch (e) { return false; }
+      finally {
+        if (ta) ta.remove();
+        btn.focus({ preventScroll: true });
+      }
     };
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(text).then(function () { done(true); }, function () { done(fallback()); });
@@ -186,11 +192,10 @@
   }
 
   document.querySelectorAll('.wiki-copy-btn').forEach(function (btn) {
-    var orig = btn.textContent;
     btn.addEventListener('click', function () {
       var codeEl = btn.closest('.rfs-code-card') && btn.closest('.rfs-code-card').querySelector('pre code');
       var text = btn.dataset.copy || (codeEl ? codeEl.textContent : '');
-      copyText(text, btn, orig);
+      copyText(text, btn);
     });
   });
 
@@ -665,7 +670,8 @@
       }
 
       if (chapterLink) {
-        chapterLink.textContent = 'Read chapter: ' + t.chapter;
+        chapterLink.textContent = 'Read chapter';
+        chapterLink.setAttribute('aria-label', 'Read chapter ' + t.chapter.replace(/-/g, ' '));
         if (isSingleFile) {
           chapterLink.href = '#' + t.chapter;
           chapterLink.dataset.sfSlug = t.chapter;
@@ -683,6 +689,9 @@
         b.textContent = t.label;
         b.setAttribute('aria-pressed', String(t.id === state.task));
         b.addEventListener('click', function () {
+          document.querySelectorAll('.builder-grid .builder-panel').forEach(function (panel) {
+            panel.scrollTop = 0;
+          });
           state.task = t.id;
           state.target = t.target;
           state.output = 'default';
@@ -889,13 +898,11 @@
     var currentSymptom = 'no-cert';
     var trail = ['no-cert'];
 
-    function renderTriage() {
-      if (!stageEl) return;
-      while (stageEl.firstChild) stageEl.removeChild(stageEl.firstChild);
-      var nodeId = trail[trail.length - 1];
+    // A shared grid measures every step at the reader’s text size. Only the
+    // current step is exposed to pointer, keyboard and assistive technology.
+    var steps = new Map();
+    function makeStep(nodeId) {
       var node = NODES[nodeId];
-      if (!node) return;
-
       var card = document.createElement('div');
       card.className = 'triage-card';
 
@@ -905,22 +912,21 @@
       badge.className = 'rfs-badge ' + (node.verdict ? 'b-ok' : 'b-beacon');
       var bk = document.createElement('span');
       bk.className = 'k';
-      bk.textContent = node.verdict ? '[diagnosis]' : '[step ' + trail.length + ']';
+      bk.textContent = node.verdict ? '[diagnosis]' : '[step 1]';
       badge.appendChild(bk);
       badge.appendChild(document.createTextNode(node.verdict ? ' Root cause & fix' : ' Narrow the failure'));
       trailBar.appendChild(badge);
-      if (trail.length > 1) {
-        var backBtn = document.createElement('button');
-        backBtn.type = 'button';
-        backBtn.className = 'rfs-btn rfs-btn-outline rfs-btn-sm';
-        backBtn.textContent = 'Back one step';
-        backBtn.addEventListener('click', function () { trail.pop(); renderTriage(); });
-        trailBar.appendChild(backBtn);
-      }
+      var backBtn = document.createElement('button');
+      backBtn.type = 'button';
+      backBtn.className = 'rfs-btn rfs-btn-outline rfs-btn-sm';
+      backBtn.textContent = 'Back one step';
+      backBtn.addEventListener('click', function () { trail.pop(); renderTriage(true); });
+      trailBar.appendChild(backBtn);
       card.appendChild(trailBar);
 
       var heading = document.createElement('h2');
       heading.className = 'triage-heading';
+      heading.tabIndex = -1;
       appendBacktickText(heading, node.verdict || node.question);
       card.appendChild(heading);
 
@@ -945,9 +951,9 @@
         cb.appendChild(document.createTextNode(' Run this command'));
         var cbtn = document.createElement('button');
         cbtn.type = 'button';
-        cbtn.className = 'rfs-btn rfs-btn-horizon rfs-btn-sm';
+        cbtn.className = 'rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn';
         cbtn.textContent = 'Copy';
-        cbtn.addEventListener('click', function () { copyText(node.cmd, cbtn, 'Copy'); });
+        cbtn.addEventListener('click', function () { copyText(node.cmd, cbtn); });
         head.appendChild(cb);
         head.appendChild(cbtn);
         var pre = document.createElement('pre');
@@ -970,7 +976,7 @@
           btn.textContent = ch.label;
           btn.addEventListener('click', function () {
             trail.push(ch.next);
-            renderTriage();
+            renderTriage(true);
           });
           chWrap.appendChild(btn);
         });
@@ -980,7 +986,8 @@
       if (node.chapter) {
         var link = document.createElement('a');
         link.className = 'rfs-btn rfs-btn-steel rfs-btn-sm triage-link';
-        link.textContent = 'Open handbook chapter: ' + node.chapter;
+        link.textContent = 'Open handbook chapter';
+        link.setAttribute('aria-label', 'Open handbook chapter ' + node.chapter.replace(/-/g, ' '));
         if (isSingleFile) {
           link.href = '#' + node.chapter;
           link.dataset.sfSlug = node.chapter;
@@ -990,7 +997,23 @@
         card.appendChild(link);
       }
 
+      card.setAttribute('inert', '');
       stageEl.appendChild(card);
+      steps.set(nodeId, { card: card, heading: heading, label: bk, back: backBtn });
+    }
+
+    function renderTriage(focusStep) {
+      if (!stageEl) return;
+      if (!steps.size) Object.keys(NODES).forEach(makeStep);
+      var current = trail[trail.length - 1];
+      var active = steps.get(current);
+      if (!active) return;
+      steps.forEach(function (entry, id) {
+        entry.card.toggleAttribute('inert', id !== current);
+      });
+      active.back.disabled = trail.length < 2;
+      if (!NODES[current].verdict) active.label.textContent = '[step ' + trail.length + ']';
+      if (focusStep) active.heading.focus();
     }
 
     if (symGrid) {

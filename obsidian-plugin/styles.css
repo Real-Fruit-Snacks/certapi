@@ -1,4 +1,4 @@
-/* Certapi Obsidian Plugin — Cyclorama Dawn v2.3.2 (Steel & Beacon Orange)
+/* CertAPI for Obsidian — Cyclorama Dawn v3.3 (Steel & Beacon Orange)
  * Dark default: LX 263 (#050507) | Light mode: LX 512 (#F5F7F9)
  * Cartesian `in oklab` gradients only; D · Terminal Token 4px badges; zero 99px pills.
  */
@@ -12,13 +12,13 @@
 .certapi-modal,
 .certapi-triage {
   --certapi-bg: #050507;
-  --certapi-surface: #0b0e13;
-  --certapi-surface-alt: #11161f;
-  --certapi-code-bg: #090c11;
-  --certapi-line: #232d3b;
-  --certapi-line-strong: #324155;
-  --certapi-ink: #e8eef5;
-  --certapi-muted: #93a2b5;
+  --certapi-surface: #0c0c10;
+  --certapi-surface-alt: #14141a;
+  --certapi-code-bg: #08080b;
+  --certapi-line: #29292e;
+  --certapi-line-strong: #72727d;
+  --certapi-ink: #f4f5f8;
+  --certapi-muted: #b3b5c0;
   --certapi-steel: #1f547a;
   --certapi-steel-ink: #74b8e8;
   --certapi-orange: #f06e2b;
@@ -28,7 +28,7 @@
   --certapi-fail: #ff5c6c;
   --certapi-fault-bg: #c92438;
   --certapi-fault-ink: #ffffff;
-  --certapi-ease-detent: cubic-bezier(0.22, 1, 0.36, 1);
+  --certapi-ease-detent: linear(0, 0.21 8%, 0.64 19%, 0.94 31%, 1.035 44%, 1.02 58%, 0.996 74%, 1);
   --certapi-horizon: linear-gradient(90deg in oklab, #1f547a 0%, #f06e2b 100%);
 }
 
@@ -38,12 +38,12 @@
 .theme-light .certapi-triage {
   --certapi-bg: #f5f7f9;
   --certapi-surface: #ffffff;
-  --certapi-surface-alt: #eef2f6;
-  --certapi-code-bg: #f0f4f8;
-  --certapi-line: #cbd6e2;
-  --certapi-line-strong: #9eb0c3;
-  --certapi-ink: #111821;
-  --certapi-muted: #4b5a6b;
+  --certapi-surface-alt: #e3e8ee;
+  --certapi-code-bg: #eef2f5;
+  --certapi-line: #d4d7da;
+  --certapi-line-strong: #6e7682;
+  --certapi-ink: #0d1016;
+  --certapi-muted: #474d59;
   --certapi-steel: #1f547a;
   --certapi-steel-ink: #164669;
   --certapi-orange: #f06e2b;
@@ -53,7 +53,7 @@
   --certapi-fail: #b91c2e;
   --certapi-fault-bg: #b91c2e;
   --certapi-fault-ink: #ffffff;
-  --certapi-ease-detent: cubic-bezier(0.22, 1, 0.36, 1);
+  --certapi-ease-detent: linear(0, 0.21 8%, 0.64 19%, 0.94 31%, 1.035 44%, 1.02 58%, 0.996 74%, 1);
   --certapi-horizon: linear-gradient(90deg in oklab, #1f547a 0%, #f06e2b 100%);
 }
 
@@ -63,12 +63,12 @@ body.certapi-blend-theme .certapi-explorer,
 body.certapi-blend-theme .certapi-modal,
 body.certapi-blend-theme .certapi-triage {
   --certapi-bg: var(--background-primary, #050507);
-  --certapi-surface: var(--background-secondary, #0b0e13);
-  --certapi-surface-alt: var(--background-primary-alt, #11161f);
-  --certapi-code-bg: var(--code-background, #090c11);
-  --certapi-line: var(--background-modifier-border, #232d3b);
-  --certapi-ink: var(--text-normal, #e8eef5);
-  --certapi-muted: var(--text-muted, #93a2b5);
+  --certapi-surface: var(--background-secondary, #0c0c10);
+  --certapi-surface-alt: var(--background-primary-alt, #14141a);
+  --certapi-code-bg: var(--code-background, #08080b);
+  --certapi-line: var(--background-modifier-border, #29292e);
+  --certapi-ink: var(--text-normal, #f4f5f8);
+  --certapi-muted: var(--text-muted, #b3b5c0);
 }
 
 /* Base instrument card (container-type enables pane-width responsive layouts inside split views) */
@@ -214,7 +214,8 @@ body.certapi-blend-theme .certapi-triage {
 }
 
 .certapi-btn-fault:hover:not(:disabled) {
-  filter: brightness(1.08);
+  background: #991525;
+  color: #fff;
 }
 
 .certapi-btn-sm {
@@ -275,12 +276,30 @@ body.certapi-blend-theme .certapi-triage {
 
 /* Tabs & content */
 .certapi-tabs {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: 1fr;
+  flex: none;
   gap: 2px;
   padding: 6px 10px 0;
   border-bottom: 1px solid var(--certapi-line);
   background: var(--certapi-bg);
+}
+
+.certapi-tab, .certapi-btn {
+  height: auto;
+  min-height: 34px;
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
+}
+
+.certapi-tab:focus-visible, .certapi-btn:focus-visible,
+.certapi-explorer-body:focus-visible, .certapi-panel:focus-visible {
+  outline: 2px solid var(--certapi-steel-ink);
+  outline-offset: -3px;
 }
 
 .certapi-tab {
@@ -289,7 +308,7 @@ body.certapi-blend-theme .certapi-triage {
   border-bottom: 2px solid transparent;
   background: transparent;
   color: var(--certapi-muted);
-  padding: 5px 10px;
+  padding: 5px 6px;
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
@@ -307,6 +326,17 @@ body.certapi-blend-theme .certapi-triage {
 .certapi-panel {
   padding: 10px 12px;
 }
+
+/* Keep the note below the response stationary when changing tabs. */
+.certapi-tabs + .certapi-panel[role="tabpanel"] {
+  box-sizing: border-box;
+  block-size: clamp(12rem, 35vh, 25rem);
+  min-width: 0;
+  overflow: auto;
+  scrollbar-gutter: stable;
+}
+
+.certapi-tabs + .certapi-panel .certapi-code-pre { max-height: none; }
 
 .certapi-panel:empty {
   display: none;
@@ -589,6 +619,8 @@ body.certapi-blend-theme .certapi-triage {
 /* Explorer sidebar & Triage view */
 .certapi-explorer,
 .certapi-triage {
+  container-type: inline-size;
+  box-sizing: border-box;
   background: var(--certapi-bg);
   color: var(--certapi-ink);
   height: 100%;
@@ -616,11 +648,30 @@ body.certapi-blend-theme .certapi-triage {
 .certapi-explorer-body,
 .certapi-triage-body {
   flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  scrollbar-gutter: stable;
+  overflow-wrap: anywhere;
   overflow-y: auto;
   padding: 10px 12px;
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+.certapi-explorer-body > *, .certapi-triage-body > * {
+  min-width: 0;
+  flex-shrink: 0;
+}
+
+@container (min-width: 460px) {
+  .certapi-tabs { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .certapi-tabs:has(> :last-child:nth-child(3)) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .certapi-btn, .certapi-tab { transition: none; }
+  .certapi-btn:active:not(:disabled) { transform: none; }
 }
 
 .certapi-item-card {

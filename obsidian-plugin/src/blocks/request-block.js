@@ -17,6 +17,7 @@ const {
   formatSafeCalloutCodeFence,
 } = require("../redact");
 const {
+  connectTabs,
   createToken,
   createCodeCard,
   createBanner,
@@ -386,7 +387,8 @@ function renderRequestBlock(plugin, source, el, ctx) {
 
     // Tabbed result viewer with ARIA tablist roles
     const tabsBar = outputSlot.createDiv({ cls: "certapi-tabs", attr: { role: "tablist" } });
-    const panel = outputSlot.createDiv({ cls: "certapi-panel", attr: { role: "tabpanel" } });
+    connectTabs(tabsBar, "Response");
+    const panel = outputSlot.createDiv({ cls: "certapi-panel", attr: { role: "tabpanel", tabindex: "0" } });
     const tabDefs = [
       { id: "body", label: "Body" },
       { id: "headers", label: `Headers (${Object.keys(env.headers || {}).length})` },
@@ -402,9 +404,12 @@ function renderRequestBlock(plugin, source, el, ctx) {
       for (const [tid, b] of buttons.entries()) {
         const active = tid === id;
         b.classList.toggle("is-active", active);
+        b.tabIndex = active ? 0 : -1;
+        if (active) panel.setAttribute("aria-label", b.textContent);
         b.setAttribute("aria-selected", active ? "true" : "false");
       }
       panel.empty();
+      panel.scrollTop = 0;
 
       if (id === "body") {
         const hasGqlJson = isGql && res.json != null;

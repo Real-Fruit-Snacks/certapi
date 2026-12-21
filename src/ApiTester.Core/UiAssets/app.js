@@ -1215,6 +1215,7 @@
     const tabs = Array.from(document.querySelectorAll(".wb-tab"));
     const activate = (btn, shouldFocus) => {
       const target = btn.dataset.tab;
+      const changed = btn.getAttribute("aria-selected") !== "true";
       tabs.forEach((b) => {
         const active = b.dataset.tab === target;
         b.classList.toggle("is-active", active);
@@ -1224,8 +1225,11 @@
       document.querySelectorAll(".wb-panel").forEach((p) => {
         p.classList.toggle("is-active", p.id === `panel-${target}`);
       });
-      if (shouldFocus) {
-        btn.focus({ preventScroll: true });
+      if (changed) $("wb-scroll").scrollTop = 0;
+      if (shouldFocus) btn.focus({ preventScroll: true });
+      const bounds = btn.getBoundingClientRect();
+      const strip = btn.parentElement.getBoundingClientRect();
+      if (bounds.left < strip.left || bounds.right > strip.right) {
         const behavior = matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth";
         btn.scrollIntoView({ behavior, block: "nearest", inline: "nearest" });
       }
@@ -1255,8 +1259,10 @@
     try { savedTheme = localStorage.getItem("certapi-ui-theme") || "dark"; } catch { }
     applyTheme(savedTheme);
 
+    let desiredTheme = document.documentElement.dataset.theme;
     $("theme-toggle").addEventListener("click", () => {
-      const next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
+      desiredTheme = desiredTheme === "light" ? "dark" : "light";
+      const next = desiredTheme;
       if (!document.startViewTransition || matchMedia("(prefers-reduced-motion: reduce)").matches) {
         applyTheme(next);
       } else {

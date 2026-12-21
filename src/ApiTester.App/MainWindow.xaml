@@ -18,6 +18,20 @@
     </WindowChrome.WindowChrome>
 
     <Window.Resources>
+        <!-- The four list editors share the same action slot and row space at minimum height. -->
+        <Style x:Key="RequestAction" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="DockPanel.Dock" Value="Right"/>
+            <Setter Property="Margin" Value="10,0,0,0"/>
+            <Setter Property="Width" Value="140"/>
+            <Setter Property="Height" Value="30"/>
+        </Style>
+        <Style x:Key="RequestHint" TargetType="TextBlock">
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Foreground" Value="{DynamicResource Text.Muted}"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+        </Style>
+
         <!-- Dynamic brushes follow the active theme, including rows kept across a theme switch. -->
         <Style x:Key="NetworkStatus" TargetType="TextBlock">
             <Setter Property="Foreground" Value="{DynamicResource Text.Muted}"/>
@@ -417,11 +431,15 @@
             <!-- request config tabs -->
             <TabControl x:Name="RequestTabs" Grid.Row="4">
                 <TabItem Header="Params">
-                    <DockPanel Margin="2">
-                        <Button DockPanel.Dock="Bottom" x:Name="AddParamButton" Content="+ Add parameter" Width="140"
-                                HorizontalAlignment="Left" Margin="8" Click="AddParamButton_Click"/>
+                    <DockPanel Margin="10,8">
+                        <DockPanel DockPanel.Dock="Top" MinHeight="32" Margin="0,0,0,6">
+                            <Button x:Name="AddParamButton" Style="{StaticResource RequestAction}"
+                                    Content="+ Add parameter" Click="AddParamButton_Click"/>
+                            <TextBlock Style="{StaticResource RequestHint}"
+                                       Text="Add name and value pairs to the query string. Clear a checkbox to skip a parameter."/>
+                        </DockPanel>
                         <ScrollViewer VerticalScrollBarVisibility="Auto">
-                            <ItemsControl x:Name="ParamsItems" Margin="8,8,8,0">
+                            <ItemsControl x:Name="ParamsItems">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
                                         <Grid Margin="0,0,0,6">
@@ -431,13 +449,13 @@
                                                 <ColumnDefinition Width="1.4*"/>
                                                 <ColumnDefinition Width="Auto"/>
                                             </Grid.ColumnDefinitions>
-                                            <CheckBox Grid.Column="0" IsChecked="{Binding Enabled}" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                                            <TextBox Grid.Column="1" Text="{Binding Key, UpdateSourceTrigger=PropertyChanged}"
+                                            <CheckBox Grid.Column="0" AutomationProperties.Name="Enable parameter" IsChecked="{Binding Enabled}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                            <TextBox Grid.Column="1" AutomationProperties.Name="Parameter name" Text="{Binding Key, UpdateSourceTrigger=PropertyChanged}"
                                                      Tag="key" VerticalContentAlignment="Center" ToolTip="Parameter name"/>
-                                            <TextBox Grid.Column="2" Text="{Binding Value, UpdateSourceTrigger=PropertyChanged}"
+                                            <TextBox Grid.Column="2" AutomationProperties.Name="Parameter value" Text="{Binding Value, UpdateSourceTrigger=PropertyChanged}"
                                                      Tag="value" Margin="6,0,0,0" VerticalContentAlignment="Center" ToolTip="Parameter value"/>
                                             <Button Grid.Column="3" Style="{StaticResource MiniButton}" Margin="6,0,0,0"
-                                                    Content="&#x2715;" Tag="{Binding}" Click="RemoveParamButton_Click" ToolTip="Remove"/>
+                                                    Content="&#x2715;" Tag="{Binding}" Click="RemoveParamButton_Click" AutomationProperties.Name="Remove parameter" ToolTip="Remove parameter"/>
                                         </Grid>
                                     </DataTemplate>
                                 </ItemsControl.ItemTemplate>
@@ -446,11 +464,15 @@
                     </DockPanel>
                 </TabItem>
                 <TabItem Header="Headers">
-                    <DockPanel Margin="2">
-                        <Button DockPanel.Dock="Bottom" x:Name="AddHeaderButton" Content="+ Add header" Width="120"
-                                HorizontalAlignment="Left" Margin="8" Click="AddHeaderButton_Click"/>
+                    <DockPanel Margin="10,8">
+                        <DockPanel DockPanel.Dock="Top" MinHeight="32" Margin="0,0,0,6">
+                            <Button x:Name="AddHeaderButton" Style="{StaticResource RequestAction}"
+                                    Content="+ Add header" Click="AddHeaderButton_Click"/>
+                            <TextBlock Style="{StaticResource RequestHint}"
+                                       Text="Add a header name and value. Clear a checkbox to leave it out of this request."/>
+                        </DockPanel>
                         <ScrollViewer VerticalScrollBarVisibility="Auto">
-                            <ItemsControl x:Name="HeadersItems" Margin="8,8,8,0">
+                            <ItemsControl x:Name="HeadersItems">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
                                         <Grid Margin="0,0,0,6">
@@ -460,13 +482,13 @@
                                                 <ColumnDefinition Width="1.4*"/>
                                                 <ColumnDefinition Width="Auto"/>
                                             </Grid.ColumnDefinitions>
-                                            <CheckBox Grid.Column="0" IsChecked="{Binding Enabled}" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                                            <TextBox Grid.Column="1" Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}"
+                                            <CheckBox Grid.Column="0" AutomationProperties.Name="Enable header" IsChecked="{Binding Enabled}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                            <TextBox Grid.Column="1" AutomationProperties.Name="Header name" Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}"
                                                      Tag="Accept" VerticalContentAlignment="Center" ToolTip="Header name"/>
-                                            <TextBox Grid.Column="2" Text="{Binding Value, UpdateSourceTrigger=PropertyChanged}"
+                                            <TextBox Grid.Column="2" AutomationProperties.Name="Header value" Text="{Binding Value, UpdateSourceTrigger=PropertyChanged}"
                                                      Tag="application/json" Margin="6,0,0,0" VerticalContentAlignment="Center" ToolTip="Header value"/>
                                             <Button Grid.Column="3" Style="{StaticResource MiniButton}" Margin="6,0,0,0"
-                                                    Content="&#x2715;" Tag="{Binding}" Click="RemoveHeaderButton_Click" ToolTip="Remove"/>
+                                                    Content="&#x2715;" Tag="{Binding}" Click="RemoveHeaderButton_Click" AutomationProperties.Name="Remove header" ToolTip="Remove header"/>
                                         </Grid>
                                     </DataTemplate>
                                 </ItemsControl.ItemTemplate>
@@ -675,14 +697,15 @@
                     </ScrollViewer>
                 </TabItem>
                 <TabItem Header="Capture">
-                    <DockPanel Margin="2">
-                        <TextBlock DockPanel.Dock="Top" Margin="8,8,8,4" Foreground="{DynamicResource Text.Faint}"
-                                   FontSize="11" TextWrapping="Wrap"
-                                   Text="After sending, save a value from the response into a {{variable}} for later requests — e.g. Variable “token”, From Body, Path “access_token”. Reuse it as {{token}} in a Bearer token or any field."/>
-                        <Button DockPanel.Dock="Bottom" x:Name="AddCaptureButton" Content="+ Add capture" Width="130"
-                                HorizontalAlignment="Left" Margin="8" Click="AddCaptureButton_Click"/>
+                    <DockPanel Margin="10,8">
+                        <DockPanel DockPanel.Dock="Top" MinHeight="32" Margin="0,0,0,6">
+                            <Button x:Name="AddCaptureButton" Style="{StaticResource RequestAction}"
+                                    Content="+ Add capture" Click="AddCaptureButton_Click"/>
+                            <TextBlock Style="{StaticResource RequestHint}"
+                                       Text="Save a response value as a variable. For example, save data.id as itemId and use {{itemId}} in a later request."/>
+                        </DockPanel>
                         <ScrollViewer VerticalScrollBarVisibility="Auto">
-                            <ItemsControl x:Name="CaptureItems" Margin="8,8,8,0">
+                            <ItemsControl x:Name="CaptureItems">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
                                         <Grid Margin="0,0,0,6">
@@ -693,20 +716,20 @@
                                                 <ColumnDefinition Width="1.4*"/>
                                                 <ColumnDefinition Width="Auto"/>
                                             </Grid.ColumnDefinitions>
-                                            <CheckBox Grid.Column="0" IsChecked="{Binding Enabled}" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                                            <TextBox Grid.Column="1" Text="{Binding Variable, UpdateSourceTrigger=PropertyChanged}"
-                                                     Tag="token" VerticalContentAlignment="Center" ToolTip="Variable name to save into"/>
-                                            <ComboBox Grid.Column="2" Margin="6,0,0,0" Width="86" VerticalContentAlignment="Center"
+                                            <CheckBox Grid.Column="0" AutomationProperties.Name="Enable capture" IsChecked="{Binding Enabled}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                            <TextBox Grid.Column="1" AutomationProperties.Name="Variable name" Text="{Binding Variable, UpdateSourceTrigger=PropertyChanged}"
+                                                     Tag="itemId" VerticalContentAlignment="Center" ToolTip="Variable name to save into"/>
+                                            <ComboBox Grid.Column="2" AutomationProperties.Name="Response source" Margin="6,0,0,0" Width="86" VerticalContentAlignment="Center"
                                                       SelectedIndex="{Binding Source, Converter={StaticResource CaptureSourceConverter}}"
                                                       ToolTip="Where to read the value from">
                                                 <ComboBoxItem Content="Body"/>
                                                 <ComboBoxItem Content="Header"/>
                                             </ComboBox>
-                                            <TextBox Grid.Column="3" Text="{Binding Path, UpdateSourceTrigger=PropertyChanged}"
-                                                     Tag="access_token" Margin="6,0,0,0" VerticalContentAlignment="Center"
-                                                     ToolTip="Body: dotted JSON path (data.access_token). Header: the header name."/>
+                                            <TextBox Grid.Column="3" AutomationProperties.Name="JSON path or header name" Text="{Binding Path, UpdateSourceTrigger=PropertyChanged}"
+                                                     Tag="data.id" Margin="6,0,0,0" VerticalContentAlignment="Center"
+                                                     ToolTip="Use a JSON path such as data.id for a body or a header name for a header."/>
                                             <Button Grid.Column="4" Style="{StaticResource MiniButton}" Margin="6,0,0,0"
-                                                    Content="&#x2715;" Tag="{Binding}" Click="RemoveCaptureButton_Click" ToolTip="Remove"/>
+                                                    Content="&#x2715;" Tag="{Binding}" Click="RemoveCaptureButton_Click" AutomationProperties.Name="Remove capture" ToolTip="Remove capture"/>
                                         </Grid>
                                     </DataTemplate>
                                 </ItemsControl.ItemTemplate>
@@ -837,12 +860,11 @@
                 </TabItem>
                 <TabItem Header="Tests">
                     <DockPanel Margin="10,8">
-                        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,6">
-                            <Button DockPanel.Dock="Right" x:Name="AddAssertionButton" Content="+ Add test"
-                                    Margin="10,0,0,0" Click="AddAssertionButton_Click"/>
-                            <TextBlock VerticalAlignment="Center" Foreground="{DynamicResource Text.Muted}"
-                                       FontSize="12" TextWrapping="Wrap"
-                                       Text="Add a condition such as Status == 200. With no tests, any 2xx response passes."/>
+                        <DockPanel DockPanel.Dock="Top" MinHeight="32" Margin="0,0,0,6">
+                            <Button x:Name="AddAssertionButton" Style="{StaticResource RequestAction}"
+                                    Content="+ Add test" Click="AddAssertionButton_Click"/>
+                            <TextBlock Style="{StaticResource RequestHint}"
+                                       Text="Check a condition such as Status == 200. With no tests, any 2xx response passes."/>
                         </DockPanel>
                         <ScrollViewer VerticalScrollBarVisibility="Auto">
                             <ItemsControl x:Name="AssertItems">

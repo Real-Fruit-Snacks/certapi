@@ -15,7 +15,7 @@ Writes:
                                                 SVG shown through <img> can't load fonts. The base
                                                 styles are the finished first run, which is what a
                                                 viewer that skips the animation shows.
-    docs/art/seal-still-dark.svg                the finished seal alone, for the still SVG download.
+    docs/art/seal-still-{dark,light}.svg        the finished seal alone, in each theme.
     docs/index.html                             the seal on the project page, between the
                                                 <!-- seal --> markers; the page's CSS colours and
                                                 animates it, and its text uses the page's fonts.
@@ -512,9 +512,9 @@ if __name__ == "__main__":
         with open(out, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(readme(theme) + "\n")
         print(f"wrote {os.path.relpath(out)} ({os.path.getsize(out) // 1024} KB)")
-    out = os.path.join(HERE, "seal-still-dark.svg")
-    with open(out, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(readme("dark", still=True) + "\n")
-    print(f"wrote {os.path.relpath(out)}")
+        out = os.path.join(HERE, f"seal-still-{theme}.svg")
+        with open(out, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(readme(theme, still=True) + "\n")
+        print(f"wrote {os.path.relpath(out)}")
     if "--readme-only" not in sys.argv:
         write_page()

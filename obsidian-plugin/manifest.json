@@ -1,7 +1,7 @@
 {
   "id": "certapi",
   "name": "Certapi",
-  "version": "3.3.1",
+  "version": "3.3.2",
   "minAppVersion": "1.5.0",
   "description": "Run Windows Certificate Store mTLS requests, live doctor seals, offline auth decoders, triage trees, and vault workspaces inside Obsidian.",
   "author": "Real-Fruit-Snacks",

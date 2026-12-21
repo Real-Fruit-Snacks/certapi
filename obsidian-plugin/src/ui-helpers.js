@@ -342,7 +342,31 @@ function formatBytes(n) {
   return `${(v / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+// Keep one Tab stop per group, including when a sidebar redraw replaces its buttons.
+function connectTabs(list, name) {
+  list.setAttribute("aria-label", name);
+  list.addEventListener("keydown", (event) => {
+    if (event.ctrlKey || event.altKey || event.metaKey) return;
+    const tabs = Array.from(list.querySelectorAll('[role="tab"]'));
+    const index = tabs.indexOf(event.target);
+    if (index < 0) return;
+    const last = tabs.length - 1;
+    let next;
+    switch (event.key) {
+      case "ArrowLeft": next = index ? index - 1 : last; break;
+      case "ArrowRight": next = index === last ? 0 : index + 1; break;
+      case "Home": next = 0; break;
+      case "End": next = last; break;
+      default: return;
+    }
+    event.preventDefault();
+    tabs[next].focus();
+    tabs[next].click();
+  });
+}
+
 module.exports = {
+  connectTabs,
   isLightTheme,
   createToken,
   renderSyntaxJson,

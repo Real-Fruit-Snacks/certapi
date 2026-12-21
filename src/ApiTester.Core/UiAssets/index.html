@@ -83,7 +83,7 @@
         <div class="wb-panel-head">
           <div>
             <h1>Send a request</h1>
-            <p class="wb-sub">If the API requires mutual TLS, choose a certificate from your Windows Personal store.</p>
+            <p class="wb-sub">For mutual TLS, choose a certificate from your Windows Personal store.</p>
           </div>
           <div class="wb-panel-actions">
             <button type="button" class="rfs-btn" id="btn-refresh-certs">
@@ -107,7 +107,7 @@
                 <option>OPTIONS</option>
               </select>
               <label class="sr-only" for="req-url">Request URL</label>
-              <input id="req-url" type="url" class="wb-input wb-url" placeholder="https://api.example.test" value="">
+              <input id="req-url" type="url" class="wb-input wb-url" aria-label="Request URL" placeholder="Request URL" value="">
               <button type="button" class="rfs-btn rfs-btn-beacon" id="btn-send">Send</button>
             </div>
 
@@ -128,8 +128,8 @@
                 </select>
               </div>
               <div class="wb-field wb-checkbox-row">
-                <label class="wb-check"><input type="checkbox" id="req-insecure"> Ignore server TLS errors (--insecure)</label>
-                <label class="wb-check"><input type="checkbox" id="req-no-proxy" checked> Bypass proxy (--no-proxy)</label>
+                <label class="wb-check"><input type="checkbox" id="req-insecure"> <span>Ignore server TLS errors <span class="wb-flag">(--insecure)</span></span></label>
+                <label class="wb-check"><input type="checkbox" id="req-no-proxy" checked> <span>Bypass proxy <span class="wb-flag">(--no-proxy)</span></span></label>
               </div>
             </div>
 
@@ -196,12 +196,12 @@
         <div class="wb-panel-head">
           <div>
             <h1>Connection Doctor</h1>
-            <p class="wb-sub">Diagnose URL, proxy, DNS, TCP/QUIC, TLS handshake, passive JA3/JA4/JA4S fingerprints, Post-Quantum readiness, and HTTP response stage by stage.</p>
+            <p class="wb-sub">See the time spent at each stage of a connection.</p>
           </div>
           <div class="wb-panel-actions">
             <button type="button" class="rfs-btn" id="btn-doctor-export" hidden>
               <svg class="rfs-icon" aria-hidden="true"><use href="/rfs-icons.svg#rfs-i-download"></use></svg>
-              <span>Export HTML report</span>
+              <span>Export HTML</span>
             </button>
           </div>
         </div>
@@ -239,13 +239,13 @@
       <section class="wb-panel" id="panel-audit" role="tabpanel" aria-labelledby="tab-audit">
         <div class="wb-panel-head">
           <div>
-            <h1>MTLS &amp; API SECURITY AUDIT</h1>
-            <p class="wb-sub">Check TLS/mTLS enforcement, legacy protocols, certificate expiry, security headers, CORS, TRACE, and optional Post-Quantum X25519MLKEM768 readiness.</p>
+            <h1>API security audit</h1>
+            <p class="wb-sub">Review certificate, encryption and HTTP policy results.</p>
           </div>
           <div class="wb-panel-actions">
             <button type="button" class="rfs-btn" id="btn-audit-export" hidden>
               <svg class="rfs-icon" aria-hidden="true"><use href="/rfs-icons.svg#rfs-i-download"></use></svg>
-              <span>Export HTML report</span>
+              <span>Export HTML</span>
             </button>
           </div>
         </div>
@@ -278,12 +278,12 @@
         <div class="wb-panel-head">
           <div>
             <h1>Request timing</h1>
-            <p class="wb-sub">Measure p50, p90, p95, p99, p99.9 latency and sustained RPS with pooled sockets, HTTP/1.1 pipelining, or multiplexed HTTP/2 streams.</p>
+            <p class="wb-sub">Compare response times and throughput across repeated requests.</p>
           </div>
           <div class="wb-panel-actions">
             <button type="button" class="rfs-btn" id="btn-bench-export" hidden>
               <svg class="rfs-icon" aria-hidden="true"><use href="/rfs-icons.svg#rfs-i-download"></use></svg>
-              <span>Export HTML report</span>
+              <span>Export HTML</span>
             </button>
           </div>
         </div>
@@ -335,16 +335,16 @@
         <div class="wb-panel-head">
           <div>
             <h1>Request chains</h1>
-            <p class="wb-sub">Inspect saved workspace chains and run ordered multi-step requests with variable capture and redacted step evidence.</p>
+            <p class="wb-sub">Review the order of saved requests and their results.</p>
           </div>
           <div class="wb-panel-actions">
             <button type="button" class="rfs-btn" id="btn-chains-refresh">
               <svg class="rfs-icon" aria-hidden="true"><use href="/rfs-icons.svg#rfs-i-refresh"></use></svg>
-              <span>Reload chains</span>
+              <span>Reload</span>
             </button>
             <button type="button" class="rfs-btn" id="btn-chain-export" hidden>
               <svg class="rfs-icon" aria-hidden="true"><use href="/rfs-icons.svg#rfs-i-download"></use></svg>
-              <span>Export HTML report</span>
+              <span>Export HTML</span>
             </button>
           </div>
         </div>
@@ -381,7 +381,7 @@
         <div class="wb-panel-head">
           <div>
             <h1>Certificate inspector</h1>
-            <p class="wb-sub">Decode JWT/JWS, SAML 2.0 XML or Redirect payloads, X.509/CRL/OCSP/ASN.1 PEM or DER, SPNEGO/NTLM, and OIDC metadata locally with zero network calls.</p>
+            <p class="wb-sub">Read certificate or token details locally. Nothing leaves this device.</p>
           </div>
         </div>
         <div class="wb-card">
@@ -418,12 +418,12 @@
         <div class="wb-panel-head">
           <div>
             <h1>Certificate health</h1>
-            <p class="wb-sub">Audit Windows Personal store certificates and up to 50 remote TLS endpoints concurrently for expiry windows, trust chains, and revocation.</p>
+            <p class="wb-sub">Review when certificates expire and whether they are trusted.</p>
           </div>
           <div class="wb-panel-actions">
             <button type="button" class="rfs-btn" id="btn-health-export" hidden>
               <svg class="rfs-icon" aria-hidden="true"><use href="/rfs-icons.svg#rfs-i-download"></use></svg>
-              <span>Export HTML report</span>
+              <span>Export HTML</span>
             </button>
           </div>
         </div>
@@ -467,7 +467,7 @@
         <div class="wb-panel-head">
           <div>
             <h1>GraphQL explorer</h1>
-            <p class="wb-sub">Introspect __schema into readable SDL and execute queries or mutations over mutual TLS with safe-mode enforcement.</p>
+            <p class="wb-sub">Explore the schema and view query results.</p>
           </div>
         </div>
         <div class="wb-card">
@@ -518,12 +518,12 @@
         <div class="wb-panel-head">
           <div>
             <h1>Compare responses</h1>
-            <p class="wb-sub">Compare two environments side by side for status codes, JSON schema/field regressions, TLS downgrade, CORS parity, and latency drift.</p>
+            <p class="wb-sub">Compare response codes, data and timing across two environments.</p>
           </div>
           <div class="wb-panel-actions">
             <button type="button" class="rfs-btn" id="btn-diff-export" hidden>
               <svg class="rfs-icon" aria-hidden="true"><use href="/rfs-icons.svg#rfs-i-download"></use></svg>
-              <span>Export HTML report</span>
+              <span>Export HTML</span>
             </button>
           </div>
         </div>
@@ -582,7 +582,7 @@
         <div class="wb-panel-head">
           <div>
             <h1>Local PKI lab</h1>
-            <p class="wb-sub">Initialize a local Root and Intermediate CA, issue leaf certificates, and revoke serials into a live RFC 5280 CRL.</p>
+            <p class="wb-sub">Manage local test certificates and their issuers.</p>
           </div>
         </div>
         <div class="wb-card">

@@ -9,7 +9,7 @@ Use Albert Sans for instructions, Azeret Mono for requests and values, and Big S
 
 ## Update artwork
 
-Use a sibling checkout of [rfs-brand](https://github.com/Real-Fruit-Snacks/rfs-brand) at v3.1.2.
+Use a sibling checkout of [rfs-brand](https://github.com/Real-Fruit-Snacks/rfs-brand) at v3.3.2.
 Install the dependencies for its icon and cover tools. From the CertAPI repository root, run the following in PowerShell.
 
 ```powershell
@@ -19,7 +19,7 @@ python ../rfs-brand/tools/make-cover.py docs/assets/cover.toml --out docs/assets
 ```
 
 - `docs/icon.svg` supplies the browser, install and Windows icons. Check the 16 px tab, the taskbar and the title bar.
-- `docs/assets/shield.svg` supplies the foreground for both landscape covers. Commit the two cover SVGs and `social-dark.png`. Keep rendering intermediates local.
+- `docs/assets/shield.svg` supplies the foreground for both landscape covers. Commit the two cover SVGs, both reduced-motion cover PNGs and `social-dark.png`. Keep rendering intermediates local.
 - For the two desktop screenshots, use the same example workspace and 1220 × 800 window in both themes. Use synthetic requests, no credentials and no private certificate names.
 
 ## Update the connection example

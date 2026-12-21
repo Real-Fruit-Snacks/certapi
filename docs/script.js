@@ -11,33 +11,58 @@ function setTheme(name) {
   const src = name === 'light' ? 'assets/screenshot-light.png' : 'assets/screenshot.png';
   $('#screenshot').src = src;
   $('.screen').href = src;
+  $('#seal-still').href = 'art/seal-still-' + name + '.svg';
   $('#seal-download').href = 'assets/seal-' + name + '.svg';
   $('[name=color-scheme]').content = name;
   $('[name=theme-color]').content = name === 'light' ? '#F5F7F9' : '#050507';
   themeButton.ariaLabel = themeButton.title = name === 'light' ? 'Use dark theme' : 'Use light theme';
-
 }
-themeButton.addEventListener('click', async () => {
-  const next = root.dataset.theme === 'dark' ? 'light' : 'dark';
+let desiredTheme = root.dataset.theme;
+let changingTheme = false;
+
+async function renderTheme() {
+  if (changingTheme) return;
+  changingTheme = true;
   try {
-    localStorage.setItem('rfs-theme', next);
-    localStorage.setItem('color-scheme', next);
+    // Keep a single reveal in flight. Rapid input only changes the destination.
+    while (desiredTheme !== root.dataset.theme) {
+      const next = desiredTheme;
+      if (reduced.matches || !document.startViewTransition || document.hidden) {
+        setTheme(next);
+        break;
+      }
+      const rect = themeButton.getBoundingClientRect();
+      const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+      const radius = Math.ceil(Math.hypot(Math.max(x, innerWidth-x), Math.max(y, innerHeight-y)));
+      const transition = document.startViewTransition(() => setTheme(next));
+      try {
+        await transition.ready;
+        root.animate({clipPath: [0,radius].map(r => 'circle(' + r + 'px at ' + x + 'px ' + y + 'px)')},
+          {duration: 440, easing: 'ease-out', pseudoElement: '::view-transition-new(root)'});
+      } catch { /* A hidden page can skip the reveal. */ }
+      await transition.finished;
+    }
+  } catch {
+    setTheme(desiredTheme);
+  } finally {
+    changingTheme = false;
+  }
+}
+themeButton.addEventListener('click', () => {
+  desiredTheme = desiredTheme === 'dark' ? 'light' : 'dark';
+  try {
+    localStorage.setItem('rfs-theme', desiredTheme);
+    localStorage.setItem('color-scheme', desiredTheme);
   } catch {}
-  if (reduced.matches || !document.startViewTransition) return setTheme(next);
-  const rect = themeButton.getBoundingClientRect();
-  const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
-  const radius = Math.ceil(Math.hypot(Math.max(x, innerWidth-x), Math.max(y, innerHeight-y)));
-  const transition = document.startViewTransition(() => setTheme(next));
-  try {
-    await transition.ready;
-    root.animate({clipPath: [0,radius].map(r => `circle(${r}px at ${x}px ${y}px)`)},
-      {duration: 440, easing: 'ease-out', pseudoElement: '::view-transition-new(root)'});
-  } catch { /* A second click can supersede the transition. */ }
+  renderTheme();
 });
 window.addEventListener('storage', e => {
-  if (['rfs-theme','color-scheme'].includes(e.key) && ['light','dark'].includes(e.newValue)
-      && root.dataset.theme !== e.newValue) setTheme(e.newValue);
+  if (['rfs-theme','color-scheme'].includes(e.key) && ['light','dark'].includes(e.newValue)) {
+    desiredTheme = e.newValue;
+    if (!changingTheme) setTheme(desiredTheme);
+  }
 });
+
 setTheme(root.dataset.theme);
 const diagram = $('#seal');
 const runs = $('#runs');
@@ -56,24 +81,28 @@ for (const button of runs.querySelectorAll('button')) {
   });
 }
 const copy = $('.copy'), status = $('#copy-status');
-let reset;
+const label = RFS.reserveLabel(copy.querySelector('span'), 'Copied', 'Selected');
+let reset, latestCopy = 0;
 copy.addEventListener('click', async () => {
   const command = $('.rfs-code-block code');
   clearTimeout(reset);
+  const attempt = ++latestCopy;
   try {
     await navigator.clipboard.writeText(command.textContent);
-    copy.querySelector('span').textContent = 'Copied';
+    if (attempt !== latestCopy) return;
+    label.textContent = 'Copied';
     status.textContent = 'Copied the Scoop command.';
   } catch {
+    if (attempt !== latestCopy) return;
     const range = document.createRange();
     range.selectNodeContents(command);
     getSelection().removeAllRanges();
     getSelection().addRange(range);
-    copy.querySelector('span').textContent = 'Selected';
+    label.textContent = 'Selected';
     status.textContent = 'Clipboard unavailable. The command is selected for manual copying.';
   }
   reset = setTimeout(() => {
-    copy.querySelector('span').textContent = 'Copy';
+    label.textContent = 'Copy';
     status.textContent = '';
   }, 2500);
 });
