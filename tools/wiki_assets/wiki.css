@@ -540,7 +540,8 @@ pre { margin: 0; }
 }
 .builder-tasks {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-auto-rows: 1fr;
   gap: 0.45rem;
 }
 .builder-task-btn {
@@ -585,7 +586,7 @@ pre { margin: 0; }
 }
 .builder-explain-row {
   display: grid;
-  grid-template-columns: minmax(110px, 170px) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
   gap: 0.65rem;
   padding: 0.48rem 0.62rem;
   border: 1px solid var(--rfs-line);
@@ -892,6 +893,57 @@ pre { margin: 0; }
   .wiki-brand-text { font-size: 1.01rem; }
   .wiki-pager { grid-template-columns: minmax(0, 1fr); }
   .builder-explain-row { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* Keep the picker outside the changing options. Long choices and previews
+   scroll independently on compact screens without moving the next action. */
+.builder-picker { display: grid; gap: .55rem; margin-top: 1rem; }
+.builder-panel {
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  block-size: clamp(24rem, 68svh, 38rem);
+  min-width: 0;
+  overflow: auto;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+}
+.builder-panel:focus-visible, .triage-heading:focus-visible { outline: 2px solid var(--rfs-beacon-ink); outline-offset: 2px; }
+.builder-task-btn, .builder-grid *, .triage-card *, .triage-symptom-btn { min-width: 0; overflow-wrap: anywhere; }
+.builder-grid .builder-select { font-family: var(--rfs-font-sans); font-weight: 600; }
+.builder-out .rfs-code-card, .triage-card .rfs-code-card { margin-block: 0; }
+.builder-check { max-width: 100%; }
+.builder-check input { flex: none; }
+.builder-task-btn, .builder-panel, .triage-heading, .triage-symptom-btn { scroll-margin-top: 6rem; }
+#t-stage { display: grid; grid-template-columns: minmax(0,1fr); }
+.triage-card { grid-area: 1 / 1; align-content: start; grid-template-columns: minmax(0, 1fr); }
+.triage-card[inert] { visibility: hidden; pointer-events: none; }
+.triage-trail { justify-content: space-between; }
+.triage-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); grid-auto-rows: 1fr; }
+.wiki-main .rfs-code-head { flex-wrap: wrap; gap: .6rem; }
+.wiki-main .rfs-code-head .rfs-badge, .triage-trail .rfs-badge {
+  flex-wrap: wrap; white-space: normal; overflow-wrap: anywhere; min-width: 0; max-width: 100%;
+}
+.wiki-main .wiki-copy-btn, .triage-card .rfs-btn {
+  max-width: 100%; height: auto; white-space: normal; overflow-wrap: anywhere; min-height: 44px;
+}
+.wiki-main .wiki-copy-btn { min-width: min(100%, 4.75rem); }
+@media (max-width: 1180px) {
+  .builder-tasks { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@media (max-width: 48rem) {
+  .builder-tasks { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .builder-panel { block-size: clamp(310px, 72svh, 35rem); }
+}
+@media (max-width: 480px) {
+  .wiki-layout, .wiki-layout.is-wide { width: calc(100% - 28px); }
+  .builder-panel, .triage-card, .triage-symptom-btn { padding: 14px; }
+  .builder-task-btn { padding-inline: 4px; }
+  .builder-select, .builder-input { padding-inline: 8px; }
+  .builder-tasks { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media print {
+  .triage-card[inert] { display: none; }
+  .builder-panel { block-size: auto; overflow: visible; }
 }
 
 /* ---------- Print / PDF ---------- */

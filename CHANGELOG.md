@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [3.3.2] - 2026-12-21
+
+### Fixed
+
+- The Windows request tabs now keep the Add button in one place. At the minimum window size you can read and edit a full row without scrolling past the instructions.
+- Studio keeps its toolbar and actions in place across all ten views. The Obsidian sidebar and response tabs support the arrow keys, Home and End.
+- Switching handbook tasks, stepping through a troubleshooting question and copying examples no longer resize the surrounding controls. Copy feedback is announced in place.
+- The project page and screenshots use the current Afterglow artwork. The README and connection diagram include still versions for reduced motion.
+
 ## [3.3.1] - 2026-12-18
 
 ### Fixed
@@ -3946,7 +3955,8 @@ Initial release.
 - Save any response (including binary) to a file.
 - Self-contained single-file executable — no installer, no admin rights, no runtime dependency.
 
-[Unreleased]: https://github.com/Real-Fruit-Snacks/certapi/compare/v3.3.1...HEAD
+[Unreleased]: https://github.com/Real-Fruit-Snacks/certapi/compare/v3.3.2...HEAD
+[3.3.2]: https://github.com/Real-Fruit-Snacks/certapi/compare/v3.3.1...v3.3.2
 [3.3.1]: https://github.com/Real-Fruit-Snacks/certapi/compare/v3.3.0...v3.3.1
 [3.3.0]: https://github.com/Real-Fruit-Snacks/certapi/compare/v3.2.0...v3.3.0
 [3.2.0]: https://github.com/Real-Fruit-Snacks/certapi/compare/v3.1.0...v3.2.0

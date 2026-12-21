@@ -6,6 +6,7 @@ const { ItemView, Notice } = require("obsidian");
 const { scanWorkspaceSyncSafety } = require("../guardrails");
 const { formatSafeCodeFence } = require("../redact");
 const {
+  connectTabs,
   createToken,
   createBanner,
   getVaultBasePath,
@@ -55,7 +56,7 @@ class CertapiExplorerView extends ItemView {
   }
 
   getDisplayText() {
-    return "Certapi Explorer";
+    return "CertAPI Explorer";
   }
 
   getIcon() {
@@ -66,16 +67,17 @@ class CertapiExplorerView extends ItemView {
     this.render();
   }
 
-  render() {
+  render(focusTab = false) {
     const container = this.containerEl.children[1];
     if (!container) return;
     container.empty();
     container.addClass("certapi-explorer");
 
     const head = container.createDiv({ cls: "certapi-explorer-head" });
-    head.createEl("strong", { text: "Certapi Explorer" });
+    head.createEl("strong", { text: "CertAPI Explorer" });
 
     const tabs = container.createDiv({ cls: "certapi-tabs", attr: { role: "tablist" } });
+    connectTabs(tabs, "Explorer");
     const tabDefs = [
       { id: "certs", label: "Certs" },
       { id: "workspace", label: "Workspace" },
@@ -89,13 +91,18 @@ class CertapiExplorerView extends ItemView {
         text: def.label,
         attr: { type: "button", role: "tab", "aria-selected": active ? "true" : "false" },
       });
+      btn.tabIndex = active ? 0 : -1;
       btn.addEventListener("click", () => {
         this.activeTab = def.id;
-        this.render();
+        this.render(true);
       });
+      if (active && focusTab) btn.focus({ preventScroll: true });
     }
 
-    const body = container.createDiv({ cls: "certapi-explorer-body" });
+    const body = container.createDiv({
+      cls: "certapi-explorer-body",
+      attr: { role: "tabpanel", tabindex: "0", "aria-label": tabs.querySelector('[aria-selected="true"]').textContent },
+    });
     if (this.activeTab === "certs") this.renderCertsTab(body);
     else if (this.activeTab === "workspace") this.renderWorkspaceTab(body);
     else if (this.activeTab === "history") this.renderHistoryTab(body);

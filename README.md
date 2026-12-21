@@ -3,8 +3,10 @@
 mTLS API client for the Windows certificate store
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/cover-dark.svg">
-  <img src="docs/assets/cover-light.svg" alt="CertAPI. A steel shield with an orange check stands in front of a certificate with a gold seal." width="100%">
+  <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: light)" srcset="docs/assets/cover-light.png">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/cover-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/cover-light.svg">
+  <img src="docs/assets/cover-dark.svg" alt="CertAPI. A steel shield with an orange check stands in front of a certificate with a gold seal." width="100%">
 </picture>
 
 ## Get started

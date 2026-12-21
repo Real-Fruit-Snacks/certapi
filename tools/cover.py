@@ -13,8 +13,13 @@ def main():
     for mode, suffix in (("dark", ""), ("light", "-light")):
         source = BRAND / "docs" / "assets" / f"cover-art{suffix}.svg"
         target = ASSETS / f"landscape-{mode}.svg"
+        # Keep the birds against the sun, above the certificate at every frame.
+        landscape = source.read_text(encoding="utf-8").rstrip()
+        if landscape.count('<g class="birds"') != 1:
+            raise ValueError(f"Check the flock in {source.name}")
+        landscape = landscape.replace('<g class="birds"', '<g class="birds" transform="translate(16 49) scale(.79)"')
         target.write_text(
-            source.read_text(encoding="utf-8").rstrip() + "\n" + foreground,
+            landscape + "\n" + foreground,
             encoding="utf-8", newline="\n",
         )
         print(f"[ok] Wrote {target.name}")

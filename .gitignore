@@ -46,8 +46,6 @@ AGENTS.override.md
 .codex/
 
 # Local artwork renders
-/docs/assets/cover-light.png
-/docs/assets/cover-dark.png
 /docs/assets/social.png
 /docs/assets/social-light.png
 /docs/assets/landscape-dark.svg
