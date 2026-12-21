@@ -9,6 +9,13 @@ ASSETS = REPO / "docs" / "assets"
 
 def main():
     scene = (ASSETS / "shield.svg").read_text(encoding="utf-8")
+    # An external SVG can start animating before it receives the page's
+    # motion preference. Give the picture element a static first frame.
+    before, _, tail = scene.partition("<style>")
+    motion, end, after = tail.partition("</style>")
+    if not end or "@keyframes ca-press" not in motion or "<style>" in after:
+        raise ValueError("Check the shield animation before exporting its still")
+    (ASSETS / "shield-still.svg").write_text(before + after.lstrip("\n"), encoding="utf-8", newline="\n")
     foreground = scene.split("</title>", 1)[1].rsplit("</svg>", 1)[0]
     for mode, suffix in (("dark", ""), ("light", "-light")):
         source = BRAND / "docs" / "assets" / f"cover-art{suffix}.svg"

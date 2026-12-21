@@ -178,13 +178,15 @@ jobs:
         if: runner.os == 'Linux'
         env:
           CERTAPI_BIN: src/ApiTester.Cli/bin/Release/net10.0/certapi
-        run: node --test obsidian-plugin/tests/*.test.js
+        # Keep the existing timing tests isolated from the live CLI suite.
+        run: node --test --test-concurrency=1 obsidian-plugin/tests/*.test.js
 
       - name: Run Obsidian plugin unit and live CLI integration tests (Windows)
         if: runner.os == 'Windows'
         env:
           CERTAPI_BIN: src\ApiTester.Cli\bin\Release\net10.0-windows\certapi.exe
-        run: node --test obsidian-plugin/tests/*.test.js
+        # Keep the existing timing tests isolated from the live CLI suite.
+        run: node --test --test-concurrency=1 obsidian-plugin/tests/*.test.js
 
   dev-kit:
     # The release's offline dev kit, built and then used with the network cut off: setup, build,

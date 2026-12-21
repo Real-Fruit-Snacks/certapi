@@ -19,7 +19,8 @@ python ../rfs-brand/tools/make-cover.py docs/assets/cover.toml --out docs/assets
 ```
 
 - `docs/icon.svg` supplies the browser, install and Windows icons. Check the 16 px tab, the taskbar and the title bar.
-- `docs/assets/shield.svg` supplies the foreground for both landscape covers. Commit the two cover SVGs, both reduced-motion cover PNGs and `social-dark.png`. Keep rendering intermediates local.
+- `docs/assets/shield.svg` supplies the foreground for both landscape covers. The cover script also writes `shield-still.svg` for the project page. With reduced motion enabled, the orange check should be visible from the first frame.
+- Commit the still shield, the two cover SVGs, both reduced-motion cover PNGs and `social-dark.png`. Keep rendering intermediates local.
 - For the two desktop screenshots, use the same example workspace and 1220 × 800 window in both themes. Use synthetic requests, no credentials and no private certificate names.
 
 ## Update the connection example

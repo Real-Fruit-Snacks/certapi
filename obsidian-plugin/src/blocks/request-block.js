@@ -488,6 +488,7 @@ function renderRequestBlock(plugin, source, el, ctx) {
       }
     }
 
+    tabsBar.setAttribute("data-columns", String(tabDefs.length));
     for (const def of tabDefs) {
       const btn = tabsBar.createEl("button", {
         cls: "certapi-tab",
