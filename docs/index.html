@@ -88,7 +88,10 @@
         <div class="hero-art" aria-hidden="true">
           <img src="assets/afterglow-dark-static.png?v=3.3.2" class="lake only-dark" width="1600" height="800" alt="" fetchpriority="high">
           <img src="assets/afterglow-light-static.png?v=3.3.2" class="lake only-light" width="1600" height="800" alt="" fetchpriority="low">
-          <img class="shield" src="assets/shield.svg" width="528" height="448" alt="">
+          <picture>
+            <source media="(prefers-reduced-motion: reduce)" srcset="assets/shield-still.svg">
+            <img class="shield" src="assets/shield.svg" width="528" height="448" alt="">
+          </picture>
         </div>
         <div class="wrap">
           <div class="intro">

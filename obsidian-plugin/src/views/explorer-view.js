@@ -84,8 +84,11 @@ class CertapiExplorerView extends ItemView {
       { id: "history", label: `History (${this.plugin.history.length})` },
       { id: "studio", label: "Studio" },
     ];
+    let panelLabel = "Explorer";
+    let activeButton;
     for (const def of tabDefs) {
       const active = this.activeTab === def.id;
+      if (active) panelLabel = def.label;
       const btn = tabs.createEl("button", {
         cls: `certapi-tab${active ? " is-active" : ""}`,
         text: def.label,
@@ -96,12 +99,15 @@ class CertapiExplorerView extends ItemView {
         this.activeTab = def.id;
         this.render(true);
       });
-      if (active && focusTab) btn.focus({ preventScroll: true });
+      if (active) activeButton = btn;
     }
+    // Focus only after all four buttons exist. A partial grid can make
+    // WebKit choose a different row layout during keyboard navigation.
+    if (focusTab) activeButton?.focus({ preventScroll: true });
 
     const body = container.createDiv({
       cls: "certapi-explorer-body",
-      attr: { role: "tabpanel", tabindex: "0", "aria-label": tabs.querySelector('[aria-selected="true"]').textContent },
+      attr: { role: "tabpanel", tabindex: "0", "aria-label": panelLabel },
     });
     if (this.activeTab === "certs") this.renderCertsTab(body);
     else if (this.activeTab === "workspace") this.renderWorkspaceTab(body);

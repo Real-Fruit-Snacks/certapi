@@ -1023,7 +1023,8 @@ test("UI/UX polish: diff-block avoids duplicate method prefix, explorer history 
         listeners: Object.create(null),
         classList: { toggle() {}, add() {}, remove() {}, contains() { return false; } },
         addClass(c) { this.cls = this.cls ? `${this.cls} ${c}` : String(c || ""); },
-        setAttribute() {},
+        attrs: Object.create(null),
+        setAttribute(key, value) { this.attrs[key] = String(value); },
         setText(t) { this.text = String(t || ""); },
         appendText(t) { this.text += String(t || ""); },
         appendChild(c) { this.children.push(c); return c; },
@@ -1033,6 +1034,7 @@ test("UI/UX polish: diff-block avoids duplicate method prefix, explorer history 
         createEl(t, opts) {
           const c = makeTreeEl(t);
           if (opts && opts.cls) c.cls = String(opts.cls);
+          if (opts && opts.attr) Object.assign(c.attrs, opts.attr);
           if (opts && opts.text !== undefined) c.text = String(opts.text);
           this.children.push(c);
           return c;
@@ -1109,6 +1111,13 @@ test("UI/UX polish: diff-block avoids duplicate method prefix, explorer history 
     expView.containerEl = expRoot;
     expView.activeTab = "history";
     expView.render();
+    const historyTabs = collectEls(expRoot, (node) => node.attrs.role === "tab");
+    const historyPanels = collectEls(expRoot, (node) => node.attrs.role === "tabpanel");
+    assert.deepEqual(historyTabs.map((tab) => tab.tabIndex), [-1, -1, 0, -1]);
+    assert.deepEqual(historyTabs.map((tab) => tab.attrs["aria-selected"]), ["false", "false", "true", "false"]);
+    assert.equal(historyPanels.length, 1);
+    assert.equal(historyPanels[0].attrs["aria-label"], "History (2)");
+    assert.equal(historyPanels[0].attrs.tabindex, "0");
     const histTexts = collectTexts(expRoot);
     assert.ok(histTexts.includes("GQL OK"), "Passing GraphQL history entry must display 'GQL OK'");
     assert.ok(histTexts.includes("GQL ERR"), "Failing GraphQL history entry must display 'GQL ERR'");
