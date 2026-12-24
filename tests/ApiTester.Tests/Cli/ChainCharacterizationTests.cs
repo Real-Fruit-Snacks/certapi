@@ -31,13 +31,10 @@ public class ChainCharacterizationTests
             });
             try
             {
-                var so = new StringWriter();
-                int code = CliApp.Run(new[] { "run", "--chain", "solo", "--workspace", ws },
-                                      so, new StringWriter(), services: Services(client, ws));
-                Assert.Equal(0, code);
+                string so = RunOk(new[] { "run", "--chain", "solo", "--workspace", ws }, Services(client, ws));
 
                 const string label = "solo/1. ping";
-                string line = Lines(so.ToString()).Single(l => l.Contains(label));
+                string line = Lines(so).Single(l => l.Contains(label));
                 // Shape only — never a specific millisecond or byte value.
                 Assert.Matches(@"^PASS\s+\d+\s+\d+ ms\s+[\d.]+\s+(B|KB|MB)\s+" + Regex.Escape(label) + "$", line);
             }
@@ -65,12 +62,9 @@ public class ChainCharacterizationTests
             });
             try
             {
-                var so = new StringWriter();
-                int code = CliApp.Run(new[] { "run", "--chain", "twice", "--workspace", ws },
-                                      so, new StringWriter(), services: Services(client, ws));
-                Assert.Equal(0, code);
-                Assert.Contains("twice/1. dup", so.ToString());
-                Assert.Contains("twice/2. dup", so.ToString());
+                string so = RunOk(new[] { "run", "--chain", "twice", "--workspace", ws }, Services(client, ws));
+                Assert.Contains("twice/1. dup", so);
+                Assert.Contains("twice/2. dup", so);
                 // The number in the label is not decorative: the same request really ran twice.
                 Assert.Equal(2, upstream.RequestCount);
             }
@@ -131,12 +125,9 @@ public class ChainCharacterizationTests
             });
             try
             {
-                var so = new StringWriter();
-                int code = CliApp.Run(new[] { "run", "--chain", "solo", "--workspace", ws },
-                                      so, new StringWriter(), services: Services(client, ws));
-                Assert.Equal(0, code);
+                string so = RunOk(new[] { "run", "--chain", "solo", "--workspace", ws }, Services(client, ws));
 
-                var lines = Lines(so.ToString());
+                var lines = Lines(so);
                 int dash = lines.IndexOf("----");
                 Assert.True(dash >= 0 && dash + 1 < lines.Count);
                 // Elapsed seconds is never pinned to a value — only its shape.
@@ -166,12 +157,9 @@ public class ChainCharacterizationTests
             });
             try
             {
-                var so = new StringWriter();
-                int code = CliApp.Run(new[] { "run", "--chain", "pair", "--workspace", ws },
-                                      so, new StringWriter(), services: Services(client, ws));
-                Assert.Equal(0, code);
+                string so = RunOk(new[] { "run", "--chain", "pair", "--workspace", ws }, Services(client, ws));
 
-                var lines = Lines(so.ToString());
+                var lines = Lines(so);
                 int dash = lines.IndexOf("----");
                 Assert.True(dash >= 0 && dash + 1 < lines.Count);
                 Assert.Matches(@"^2 requests · 2 passed · 0 failed · [\d.]+ s$", lines[dash + 1]);
@@ -267,9 +255,7 @@ public class ChainCharacterizationTests
             });
             try
             {
-                int code = CliApp.Run(new[] { "run", "--chain", "solo", "--workspace", ws },
-                                      new StringWriter(), new StringWriter(), services: Services(client, ws));
-                Assert.Equal(0, code);
+                RunOk(new[] { "run", "--chain", "solo", "--workspace", ws }, Services(client, ws));
             }
             finally { File.Delete(ws); }
         }
@@ -434,13 +420,9 @@ public class ChainCharacterizationTests
             });
             try
             {
-                var so = new StringWriter();
-                int code = CliApp.Run(
-                    new[] { "run", "--chain", "solo", "--workspace", ws, "--var", "tok=resolved-value", "--json" },
-                    so, new StringWriter(), services: Services(client, ws));
-                Assert.Equal(0, code);
+                string so = RunOk(new[] { "run", "--chain", "solo", "--workspace", ws, "--var", "tok=resolved-value", "--json" }, Services(client, ws));
 
-                using var doc = JsonDocument.Parse(so.ToString());
+                using var doc = JsonDocument.Parse(so);
                 var result = doc.RootElement.GetProperty("results")[0];
                 Assert.Equal("solo/1. templated", result.GetProperty("path").GetString());
                 string url = result.GetProperty("url").GetString()!;
@@ -492,12 +474,9 @@ public class ChainCharacterizationTests
             });
             try
             {
-                var so = new StringWriter();
-                int code = CliApp.Run(new[] { "run", "--chain", "solo", "--workspace", ws, "--json" },
-                                      so, new StringWriter(), services: Services(client, ws));
-                Assert.Equal(0, code);
+                string so = RunOk(new[] { "run", "--chain", "solo", "--workspace", ws, "--json" }, Services(client, ws));
 
-                using var doc = JsonDocument.Parse(so.ToString());
+                using var doc = JsonDocument.Parse(so);
                 var assertions = doc.RootElement.GetProperty("results")[0].GetProperty("assertions");
                 Assert.Equal(JsonValueKind.Array, assertions.ValueKind);
                 var only = Assert.Single(assertions.EnumerateArray());
@@ -597,9 +576,7 @@ public class ChainCharacterizationTests
             });
             try
             {
-                int code = CliApp.Run(new[] { "run", "--chain", "pair", "--workspace", ws, "--record" },
-                                      new StringWriter(), new StringWriter(), services: Services(client, ws));
-                Assert.Equal(0, code);
+                RunOk(new[] { "run", "--chain", "pair", "--workspace", ws, "--record" }, Services(client, ws));
 
                 var back = AppState.LoadFrom(ws);
                 Assert.Equal(200, back.Collections[0].LastStatusCode);
@@ -631,9 +608,7 @@ public class ChainCharacterizationTests
             });
             try
             {
-                int code = CliApp.Run(new[] { "run", "--chain", "fresh", "--workspace", ws },
-                                      new StringWriter(), new StringWriter(), services: Services(client, ws));
-                Assert.Equal(0, code);
+                RunOk(new[] { "run", "--chain", "fresh", "--workspace", ws }, Services(client, ws));
 
                 var back = AppState.LoadFrom(ws);
                 var env = Assert.Single(back.Environments, e => e.Name == "Chain Made This");
@@ -663,9 +638,7 @@ public class ChainCharacterizationTests
             });
             try
             {
-                int code = CliApp.Run(new[] { "run", "--chain", "override me", "--workspace", ws, "--env", "Explicit" },
-                                      new StringWriter(), new StringWriter(), services: Services(client, ws));
-                Assert.Equal(0, code);
+                RunOk(new[] { "run", "--chain", "override me", "--workspace", ws, "--env", "Explicit" }, Services(client, ws));
 
                 var back = AppState.LoadFrom(ws);
                 var env = Assert.Single(back.Environments, e => e.Name == "Explicit");
@@ -704,10 +677,7 @@ public class ChainCharacterizationTests
             {
                 // --no-auto-token leaves the chain's own capture as the only way a token can reach the
                 // second server, so a pass here cannot be the automatic session-token machinery.
-                int code = CliApp.Run(
-                    new[] { "run", "--chain", "login then call", "--workspace", ws, "--no-auto-token", "--har", har },
-                    new StringWriter(), new StringWriter(), services: Services(client, ws));
-                Assert.Equal(0, code);
+                RunOk(new[] { "run", "--chain", "login then call", "--workspace", ws, "--no-auto-token", "--har", har }, Services(client, ws));
 
                 using var doc = JsonDocument.Parse(File.ReadAllText(har));
                 var entries = doc.RootElement.GetProperty("log").GetProperty("entries").EnumerateArray().ToList();
@@ -793,6 +763,17 @@ public class ChainCharacterizationTests
         var server = SelfSignedCertificateFactory.CreateSignedCertificate("localhost", ca, true, false, new[] { "localhost" });
         var client = SelfSignedCertificateFactory.CreateSignedCertificate("ChainClient", ca, false, true);
         return (ca, server, client);
+    }
+
+    /// <summary>Runs the command, which has to succeed, and returns what it printed. When it fails, the
+    /// test shows its messages: the exit code alone does not say what went wrong.</summary>
+    private static string RunOk(string[] args, CliServices services)
+    {
+        var so = new StringWriter();
+        var se = new StringWriter();
+        int code = CliApp.Run(args, so, se, services: services);
+        Assert.True(code == 0, $"exit code {code}\n{se}\n{so}");
+        return so.ToString();
     }
 
     private static CliServices Services(X509Certificate2 client, string livePath) => new()
