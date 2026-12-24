@@ -7,8 +7,10 @@ namespace ApiTester.Core;
 /// <summary>Validates a JSON value against a JSON Schema, for the <c>matches schema</c> assertion.
 /// It covers the keywords response schemas use in practice — <c>type</c>, <c>enum</c>,
 /// <c>const</c>, <c>properties</c>, <c>required</c>, <c>additionalProperties</c>,
-/// <c>patternProperties</c>, <c>items</c>, <c>prefixItems</c>, <c>minItems</c>,
-/// <c>maxItems</c>, <c>uniqueItems</c>, <c>contains</c>, <c>minProperties</c>,
+/// <c>patternProperties</c>, <c>propertyNames</c>, <c>dependentRequired</c>, <c>dependentSchemas</c>
+/// (and draft-07's <c>dependencies</c>), <c>items</c>, <c>prefixItems</c>, <c>additionalItems</c>,
+/// <c>minItems</c>, <c>maxItems</c>, <c>uniqueItems</c>, <c>contains</c> with <c>minContains</c> and
+/// <c>maxContains</c>, <c>unevaluatedProperties</c>, <c>unevaluatedItems</c>, <c>minProperties</c>,
 /// <c>maxProperties</c>, <c>minLength</c>, <c>maxLength</c>, <c>pattern</c>, <c>minimum</c>,
 /// <c>maximum</c>, <c>exclusiveMinimum</c>, <c>exclusiveMaximum</c>, <c>multipleOf</c>,
 /// <c>allOf</c>, <c>anyOf</c>, <c>oneOf</c>, <c>not</c>, <c>if</c>/<c>then</c>/<c>else</c>,
@@ -107,7 +109,84 @@ public static class JsonSchemaCheck
             if (holds && s.TryGetProperty("then", out var then) && Check(then, v, at, root, depth + 1) is { } te) return te;
             if (!holds && s.TryGetProperty("else", out var otherwise) && Check(otherwise, v, at, root, depth + 1) is { } ee) return ee;
         }
+        // Last, because they are about what everything above left alone.
+        if (v.ValueKind is JsonValueKind.Object or JsonValueKind.Array &&
+            s.TryGetProperty(v.ValueKind == JsonValueKind.Object ? "unevaluatedProperties" : "unevaluatedItems", out var others))
+        {
+            var seen = new HashSet<string>();
+            Seen(s, v, root, depth, seen, nested: false);
+            foreach (var (name, item) in Members(v))
+            {
+                if (seen.Contains(name)) continue;
+                string child = v.ValueKind == JsonValueKind.Object ? $"{at}.{name}" : $"{at}[{name}]";
+                if (others.ValueKind == JsonValueKind.False) return $"at {child}: is not allowed (no schema describes it)";
+                if (Check(others, item, child, root, depth + 1) is { } e) return e;
+            }
+        }
         return null;
+    }
+
+    /// <summary>The properties of an object by name, the items of an array by place.</summary>
+    private static List<(string Name, JsonElement Value)> Members(JsonElement v)
+    {
+        var members = new List<(string, JsonElement)>();
+        if (v.ValueKind == JsonValueKind.Object)
+            foreach (var p in v.EnumerateObject()) members.Add((p.Name, p.Value));
+        else
+            foreach (var item in v.EnumerateArray()) members.Add((members.Count.ToString(CultureInfo.InvariantCulture), item));
+        return members;
+    }
+
+    /// <summary>Collects the members of <paramref name="v"/> that <paramref name="s"/> describes, itself or
+    /// through a schema it applies to the same value and that holds.</summary>
+    private static void Seen(JsonElement s, JsonElement v, JsonElement root, int depth, HashSet<string> seen, bool nested)
+    {
+        if (s.ValueKind != JsonValueKind.Object || depth > MaxDepth) return;
+        bool isObject = v.ValueKind == JsonValueKind.Object;
+        var members = Members(v);
+
+        if (s.TryGetProperty(isObject ? "additionalProperties" : "additionalItems", out _) ||
+            nested && s.TryGetProperty(isObject ? "unevaluatedProperties" : "unevaluatedItems", out _) ||
+            !isObject && s.TryGetProperty("items", out var items) && items.ValueKind != JsonValueKind.Array)
+        {
+            foreach (var (name, _) in members) seen.Add(name);
+        }
+        else if (isObject)
+        {
+            s.TryGetProperty("properties", out var props);
+            s.TryGetProperty("patternProperties", out var patterns);
+            foreach (var (name, _) in members)
+                if (props.ValueKind == JsonValueKind.Object && props.TryGetProperty(name, out _) ||
+                    patterns.ValueKind == JsonValueKind.Object && patterns.EnumerateObject().Any(p => SafeMatch(p.Name, name)))
+                    seen.Add(name);
+        }
+        else
+        {
+            int described = s.TryGetProperty("prefixItems", out var tuple) || s.TryGetProperty("items", out tuple) ? tuple.GetArrayLength() : 0;
+            s.TryGetProperty("contains", out var contains);
+            for (int i = 0; i < members.Count; i++)
+                if (i < described || contains.ValueKind != JsonValueKind.Undefined && Check(contains, members[i].Value, "$", root, depth + 1) is null)
+                    seen.Add(members[i].Name);
+        }
+
+        bool Holds(JsonElement sub) => Check(sub, v, "$", root, depth + 1) is null;
+        void Beside(JsonElement sub) => Seen(sub, v, root, depth + 1, seen, nested: true);
+
+        if (s.TryGetProperty("$ref", out var reference) && reference.ValueKind == JsonValueKind.String && Resolve(root, reference.GetString()!) is { } target)
+            Beside(target);
+        foreach (string list in (string[])["allOf", "anyOf", "oneOf"])
+            if (s.TryGetProperty(list, out var subs) && subs.ValueKind == JsonValueKind.Array)
+                foreach (var sub in subs.EnumerateArray())
+                    if (Holds(sub)) Beside(sub);
+        if (s.TryGetProperty("if", out var condition))
+        {
+            bool holds = Holds(condition);
+            if (holds) Beside(condition);
+            if (s.TryGetProperty(holds ? "then" : "else", out var branch)) Beside(branch);
+        }
+        if (isObject && s.TryGetProperty("dependentSchemas", out var dependent) && dependent.ValueKind == JsonValueKind.Object)
+            foreach (var d in dependent.EnumerateObject())
+                if (v.TryGetProperty(d.Name, out _)) Beside(d.Value);
     }
 
     private static string? CheckObject(JsonElement s, JsonElement v, string at, JsonElement root, int depth)
@@ -120,6 +199,28 @@ public static class JsonSchemaCheck
         int count = v.EnumerateObject().Count();
         if (Int(s, "minProperties") is { } minP && count < minP) return $"at {at}: has {count} properties, fewer than {minP}";
         if (Int(s, "maxProperties") is { } maxP && count > maxP) return $"at {at}: has {count} properties, more than {maxP}";
+
+        // Draft-07 has one keyword for both kinds: a list of names, or a schema.
+        foreach (string keyword in (string[])["dependentRequired", "dependentSchemas", "dependencies"])
+            if (s.TryGetProperty(keyword, out var dependent) && dependent.ValueKind == JsonValueKind.Object)
+                foreach (var d in dependent.EnumerateObject())
+                {
+                    if (!v.TryGetProperty(d.Name, out _)) continue;
+                    if (d.Value.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var r in d.Value.EnumerateArray())
+                            if (r.ValueKind == JsonValueKind.String && !v.TryGetProperty(r.GetString()!, out _))
+                                return $"at {at}: '{r.GetString()}' is required beside '{d.Name}'";
+                    }
+                    else if (Check(d.Value, v, at, root, depth + 1) is { } e) return e;
+                }
+
+        if (s.TryGetProperty("propertyNames", out var names))
+            foreach (var p in v.EnumerateObject())
+            {
+                using var name = JsonDocument.Parse($"\"{JsonEncodedText.Encode(p.Name)}\"");
+                if (Check(names, name.RootElement, at, root, depth + 1) is { } e) return $"at {at}: the name '{p.Name}' is not allowed ({e[(e.IndexOf(": ", StringComparison.Ordinal) + 2)..]})";
+            }
 
         s.TryGetProperty("properties", out var props);
         s.TryGetProperty("patternProperties", out var patternProps);
@@ -169,14 +270,21 @@ public static class JsonSchemaCheck
                 var schemas = items.EnumerateArray().ToList();
                 for (int i = 0; i < Math.Min(schemas.Count, length); i++)
                     if (Check(schemas[i], v[i], $"{at}[{i}]", root, depth + 1) is { } e) return e;
+                if (s.TryGetProperty("additionalItems", out var more))
+                    for (int i = schemas.Count; i < length; i++)
+                        if (Check(more, v[i], $"{at}[{i}]", root, depth + 1) is { } e) return e;
             }
             else
                 for (int i = prefix; i < length; i++)
                     if (Check(items, v[i], $"{at}[{i}]", root, depth + 1) is { } e) return e;
         }
-        if (s.TryGetProperty("contains", out var contains) &&
-            !v.EnumerateArray().Any(item => Check(contains, item, at, root, depth + 1) is null))
-            return $"at {at}: no item matches 'contains'";
+        if (s.TryGetProperty("contains", out var contains))
+        {
+            int found = v.EnumerateArray().Count(item => Check(contains, item, at, root, depth + 1) is null);
+            long least = Int(s, "minContains") ?? 1;
+            if (found < least) return found == 0 ? $"at {at}: no item matches 'contains'" : $"at {at}: {found} items match 'contains', fewer than {least}";
+            if (Int(s, "maxContains") is { } most && found > most) return $"at {at}: {found} items match 'contains', more than {most}";
+        }
         if (s.TryGetProperty("uniqueItems", out var unique) && unique.ValueKind == JsonValueKind.True)
         {
             var list = v.EnumerateArray().ToList();
@@ -189,7 +297,9 @@ public static class JsonSchemaCheck
 
     private static string? CheckString(JsonElement s, string text, string at)
     {
-        int length = new StringInfo(text).LengthInTextElements;
+        // A character is a code point here, as the specification has it: two for a letter with a separate accent.
+        int length = 0;
+        foreach (var _ in text.EnumerateRunes()) length++;
         if (Int(s, "minLength") is { } min && length < min) return $"at {at}: is {length} characters, fewer than {min}";
         if (Int(s, "maxLength") is { } max && length > max) return $"at {at}: is {length} characters, more than {max}";
         if (s.TryGetProperty("pattern", out var pattern) && pattern.ValueKind == JsonValueKind.String && !SafeMatch(pattern.GetString()!, text))
@@ -302,7 +412,9 @@ public static class JsonSchemaCheck
     }
 
     private static long? Int(JsonElement s, string name) =>
-        s.TryGetProperty(name, out var e) && e.ValueKind == JsonValueKind.Number && e.TryGetInt64(out var n) ? n : null;
+        !s.TryGetProperty(name, out var e) || e.ValueKind != JsonValueKind.Number ? null
+        : e.TryGetInt64(out long n) ? n
+        : e.TryGetDecimal(out decimal d) && d % 1 == 0 && Math.Abs(d) < long.MaxValue ? (long)d : null;   // 2.0 is a whole number too
 
     private static JsonElement? Num(JsonElement s, string name) =>
         s.TryGetProperty(name, out var e) && e.ValueKind == JsonValueKind.Number ? e : null;
