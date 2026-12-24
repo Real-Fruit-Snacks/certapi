@@ -33,7 +33,11 @@ public static class CurlCommand
         // A first argument holding a whole command line: split it the way a shell would. Options
         // typed after it (certapi curl "curl …" --timing) stay as they are.
         if (tokens.Count > 0 && tokens[0].Any(char.IsWhiteSpace))
-            tokens = [.. CurlParser.Tokenize(tokens[0]), .. tokens.Skip(1)];
+        {
+            tokens = [.. CurlParser.Tokenize(tokens[0], out var leftOut), .. tokens.Skip(1)];
+            if (leftOut.Count > 0)
+                throw new CliUsageException($"The text holds more than one curl command: {char.ToLowerInvariant(leftOut[0][0])}{leftOut[0][1..]} belongs to the shell. certapi curl runs the command alone; leave the rest outside the quotes.");
+        }
         if (tokens.Count > 0 && IsCurlProgram(tokens[0])) tokens.RemoveAt(0);
         if (tokens.Count == 0) throw new CliUsageException(Help);
 
@@ -47,7 +51,7 @@ public static class CurlCommand
         if (verbose && !log.DebugEnabled) services.Log = own = CliLog.Create(true, null, stderr);
         try
         {
-            services.Log.Debug("curl as send: " + string.Join(" ", sendArgs.Select(Shown)) +
+            services.Log.Debug("curl as send: " + string.Join(" ", sendArgs.Select((arg, i) => Shown(arg, i > 0 ? sendArgs[i - 1] : ""))) +
                 (body.Bytes is { } bytes ? $" (with a body of {bytes.Length} bytes)" : "") +
                 (body.Parts is { } parts ? $" (with {parts.Count} form field(s))" : "") +
                 (body.NoContentType ? " (without a Content-Type)" : ""));
@@ -284,11 +288,11 @@ public static class CurlCommand
         void ReadAddress()
         {
             bool uploadsFile = upload is not null and not ("-" or ".");
-            if (!uploadsFile && urlQueries.Count == 0 && !addresses.Any(a => output[a.At].Contains('@'))) return;
+            if (!uploadsFile && urlQueries.Count == 0 && !addresses.Any(a => output[a.At].Contains('@') || !output[a.At].Contains("://", StringComparison.Ordinal))) return;
             foreach (var bare in addresses)
             {
                 if (bare.After is { } after && args.TakesValue(after)) continue;
-                string address = output[bare.At];
+                string address = CurlParser.WithScheme(output[bare.At]);
                 if (CurlParser.TakeUserInfo(ref address) is { } inAddress && !authorizationGiven) user ??= inAddress;
                 if (uploadsFile) address = CurlParser.WithFileName(address, upload!);
                 foreach (string query in urlQueries) address = CurlParser.WithQuery(address, query);
@@ -411,9 +415,18 @@ public static class CurlCommand
         !value.EndsWith(".pfx", StringComparison.OrdinalIgnoreCase) && !value.EndsWith(".p12", StringComparison.OrdinalIgnoreCase) &&
         !value.EndsWith(".crt", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>An argument as the log shows it: the option, or an address without its credentials. Any
-    /// other value can be a password, a cookie or a body, and what of it may be shown is logged by send.</summary>
-    private static string Shown(string arg) =>
-        arg.StartsWith('-') ? arg.IndexOf('=') is > 0 and var equals ? arg[..(equals + 1)] + "…" : arg
-        : Uri.TryCreate(arg, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" ? MarkdownSecrets.RedactUrl(arg) : "…";
+    /// <summary>An argument as the log may hold it. What an option was given is written out only where it
+    /// cannot be a secret; an address and a header are written with theirs masked.</summary>
+    private static string Shown(string arg, string before)
+    {
+        if (before is "-H")
+        {
+            int colon = arg.IndexOf(':');
+            return colon > 0 && !SecretHeaders.IsSecret(arg[..colon].Trim()) ? '"' + arg + '"' : (colon > 0 ? arg[..(colon + 1)] : "") + "…";
+        }
+        if (arg.StartsWith('-'))
+            return arg.IndexOf('=') is > 0 and var equals && arg[..equals] is not ("--method" or "--content-type" or "--upload-file" or "--data-file" or "--windows-user" or "--timeout" or "--output")
+                ? arg[..(equals + 1)] + "…" : arg;
+        return Uri.TryCreate(arg, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" ? MarkdownSecrets.RedactUrl(arg) : "…";
+    }
 }

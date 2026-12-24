@@ -223,9 +223,36 @@ public static class OpenApiImporter
                Uri.TryCreate(origin, own, out var onOrigin) ? onOrigin.ToString() : own;
     }
 
-    private static string? FirstServer(JsonElement holder) =>
-        holder.TryGetProperty("servers", out var servers) && servers.ValueKind == JsonValueKind.Array &&
-        servers.GetArrayLength() > 0 && servers[0].ValueKind == JsonValueKind.Object ? StringOf(servers[0], "url") : null;
+    /// <summary>The first <c>servers</c> entry, with each <c>{variable}</c> at its default.</summary>
+    internal static string? FirstServer(JsonElement holder)
+    {
+        if (!holder.TryGetProperty("servers", out var servers) || servers.ValueKind != JsonValueKind.Array || servers.GetArrayLength() == 0 ||
+            servers[0].ValueKind != JsonValueKind.Object || StringOf(servers[0], "url") is not { } url) return null;
+        if (servers[0].TryGetProperty("variables", out var variables) && variables.ValueKind == JsonValueKind.Object)
+            foreach (var variable in variables.EnumerateObject())
+                if (variable.Value.ValueKind == JsonValueKind.Object && StringOf(variable.Value, "default") is { } value)
+                    url = url.Replace("{" + variable.Name + "}", value, StringComparison.Ordinal);
+        return url.Trim();
+    }
+
+    /// <summary>What a request starts with when the document names no server, or only a path on one.</summary>
+    public const string ServerVariable = "{{baseUrl}}";
+
+    /// <summary>Puts <see cref="ServerVariable"/> in front of the addresses that have no host of their own, so
+    /// that they can be filled in in one place. The start of the first one as the document writes it, "" when it
+    /// names no server at all; null when every request has its server.</summary>
+    public static string? NameTheServer(ParsedCollection collection)
+    {
+        string? first = null;
+        foreach (var request in collection.Requests)
+            if (request.BaseUrl?.Contains("://", StringComparison.Ordinal) != true)
+            {
+                first ??= request.BaseUrl ?? "";
+                request.BaseUrl = UrlHelper.Combine(ServerVariable, request.BaseUrl);
+            }
+        foreach (var folder in collection.Folders) first = NameTheServer(folder) is { } inFolder ? first ?? inFolder : first;
+        return first;
+    }
 
     private static string? StringOf(JsonElement e, string name) =>
         e.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
@@ -313,12 +340,7 @@ public static class OpenApiImporter
     private static string? ResolveBaseUrl(JsonElement root)
     {
         // OpenAPI 3.x
-        if (root.TryGetProperty("servers", out var servers) && servers.ValueKind == JsonValueKind.Array &&
-            servers.GetArrayLength() > 0 && servers[0].TryGetProperty("url", out var url) &&
-            url.ValueKind == JsonValueKind.String)
-        {
-            return url.GetString();
-        }
+        if (FirstServer(root) is { } server) return server;
 
         // Swagger 2.0
         if (root.TryGetProperty("host", out var host) && host.ValueKind == JsonValueKind.String)

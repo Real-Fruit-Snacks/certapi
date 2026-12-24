@@ -13,7 +13,7 @@ public class SecretNamesTests
     [InlineData("api_key apiKey x-api-key APIKEY myApiKey key privateKey private_key subscription-key subscription_key", true)]
     [InlineData("auth authorization bearer credential credentials awsCredentials cookie set-cookie session sessionid session_id userSessionId sig signature code pin otp totp", true)]
     [InlineData("X-Amz-Signature X-Amz-Credential X-Goog-Signature X-Goog-Credential", true)]
-    [InlineData("keyword tokenCount max_tokens tokens author authors design signal signatureAlgorithm sessionCount monkey passenger bypass compass spin pinned zipcode barcode country_code", false)]
+    [InlineData("keyword tokenCount max_tokens tokens author authors design signal signatureAlgorithm sessionCount monkey passenger bypass compass spin pinned zipcode barcode country_code nextPageToken next_page_token continuationToken continuation-token nextToken nextSyncToken", false)]
     public void A_name_is_a_credentials_name_or_not(string names, bool secret)
     {
         foreach (string name in names.Split(' '))

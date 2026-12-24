@@ -142,6 +142,14 @@ a third of the size of the one in 3.3.2, and four to seven times faster to start
 - Folders that OneDrive keeps in the cloud can be exported to. They were refused as links.
 - A `.env`, `.http` or `.chain.json` file in a folder workspace that is not UTF-8 is refused with its name. Its accented letters used to be replaced, and saved that way.
 - `token` masks a key in the address it says it is asking.
+- `import curl` leaves out what the shell does around a pasted command: a pipe, a redirection, a comment, the next command. `curl … | jq .` used to be saved as a request to `.`, and two pasted commands became one request with the cookies of the first and the address of the second. `certapi curl` gives the reason when it refuses such a text.
+- `curl` and `import curl` read an address without a scheme as `http://`, as curl does.
+- `import openapi` and `call` fill in the defaults of the variables in a server address. When the document names no host, the imported requests start with `{{baseUrl}}`, and a note says so. They used to be saved with an address that could not be sent.
+- `export sdk` from recorded traffic types a list by all of its items and an operation by all of its recordings, so a client reads the answers it was made from. From an OpenAPI document it writes schemas that are put together with `allOf`, and says which ones it leaves without a type.
+- `export sdk` clients return the bytes of a PDF, an image or another file. They used to decode it as text, which damaged it.
+- `export code powershell` sends cookies with Windows PowerShell 5.1, which leaves a Cookie header out without a word, and says when a header needs PowerShell 7.
+- `audit --sarif` gives each result a relative path, which GitHub code scanning needs, and keeps the address beside it.
+- `crawl` no longer reports a broken link for an image that is written into the page, and `map` follows links with `&amp;` in them to the right address.
 
 ## [3.3.2] - 2026-12-21
 
