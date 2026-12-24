@@ -129,6 +129,7 @@ public sealed class TrafficShadowEngine : IAsyncDisposable
         };
         var handler = StreamTransport.CreateHandler(options.ClientCertificate, transport, null, options.ShadowBaseUri);
         handler.AllowAutoRedirect = false;
+        handler.UseCookies = false;   // one handler for all callers: a kept cookie would go out with somebody else's request
         _http = new HttpClient(handler, disposeHandler: true)
         {
             Timeout = options.Timeout is { Ticks: > 0 } t ? t : TimeSpan.FromSeconds(10)

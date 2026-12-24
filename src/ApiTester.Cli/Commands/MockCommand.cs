@@ -103,6 +103,9 @@ public static class MockCommand
             }
             catch (FormatException ex) { throw new CliDataException($"Could not parse '{routesFile}': {ex.Message}"); }
             foreach (var warning in scenario.Warnings) stderr.WriteLine("warning: " + warning);
+            foreach (int status in scenario.Routes.SelectMany(r => r.Sequence.Append(r.Response)).Append(scenario.Fallback)
+                         .Where(r => r is { Body.Length: > 0 } && MockServer.EndsWithItsHead("GET", r.Status)).Select(r => r!.Status).Distinct())
+                stderr.WriteLine($"warning: {routesFile} declares a body for status {status}, which has none in HTTP: it is not sent.");
         }
 
         HarReplaySource? replay = null;
@@ -136,7 +139,10 @@ public static class MockCommand
         }
         else if (newCerts) throw new CliUsageException("--new-certs needs --tls or --mtls: plain HTTP has no certificates.");
 
-        Action<MockRequestLog>? onRequest = quiet ? null : Log;
+        // Written by a thread of its own: a console with text selected in it, or a pipe nobody reads,
+        // holds up the log and not the client whose request it is about.
+        using var log = new ServeLog(stderr, rateLimit: false, heldBack: services.Log.Note);
+        Action<MockRequestLog>? onRequest = quiet ? null : LogRequest;
         MockServer server;
         try
         {
@@ -149,56 +155,60 @@ public static class MockCommand
             return ExitCodes.Failure;
         }
 
-        stderr.WriteLine($"certapi mock listening on {server.BaseUrl}  ({mode})");
+        log.Write($"certapi mock listening on {server.BaseUrl}  ({mode})");
         if (fast)
-            stderr.WriteLine("fast mode: zero-alloc pipelined GET /ok and GET /ping (other routes use standard echo)");
+            log.Write("fast mode: zero-alloc pipelined GET /ok and GET /ping (other routes use standard echo)");
         if (cors is not null)
         {
-            stderr.WriteLine(cors.Star
+            log.Write(cors.Star
                 ? "cors: preflights answered, Access-Control-Allow-Origin: * (no credentials)"
                 : cors.Origins is null
                 ? "cors: preflights answered, any origin allowed (with credentials)"
                 : $"cors: preflights answered for {string.Join(", ", cors.Origins)}; any other origin gets no CORS headers");
             if (cors.Fault != MockCorsFault.None)
-                stderr.WriteLine($"cors: deliberately broken — {corsFaultRaw!.ToLowerInvariant()}");
+                log.Write($"cors: deliberately broken — {corsFaultRaw!.ToLowerInvariant()}");
         }
         if (tlsDefect != MockTlsDefect.None)
-            stderr.WriteLine($"serving a deliberately {tlsDefectRaw} certificate — clients are SUPPOSED to refuse this one");
+            log.Write($"serving a deliberately {tlsDefectRaw} certificate — clients are SUPPOSED to refuse this one");
         if (scenario is not null)
-            stderr.WriteLine($"serving {scenario.Routes.Count} declared route(s) from {routesFile}" +
+            log.Write($"serving {scenario.Routes.Count} declared route(s) from {routesFile}" +
                 (replay is not null ? "; anything they miss falls through to the recording" : ""));
         if (replay is not null)
         {
-            stderr.WriteLine($"replaying {replay.Count} recorded responses from {harFile}");
-            stderr.WriteLine($"built-in routes are not served in replay mode; a request matching nothing answers {noMatchStatus}");
+            log.Write($"replaying {replay.Count} recorded responses from {harFile}");
+            log.Write($"built-in routes are not served in replay mode; a request matching nothing answers {noMatchStatus}");
         }
         else
         {
-            stderr.WriteLine("routes: /  /status/<code>  /sse  /token  /windows-auth  /cookie-auth  (WebSocket on any path)");
+            log.Write("routes: /  /status/<code>  /sse  /token  /windows-auth  /cookie-auth  (WebSocket on any path)");
         }
         if (mode != MockTlsMode.Http)
         {
-            stderr.WriteLine(certsReused
+            log.Write(certsReused
                 ? $"certificates in {certDir} (the same mock-ca.cer as last time; --new-certs makes new ones)"
                 : $"certificates in {certDir} (new: a client that trusted an earlier mock-ca.cer must trust this one)");
-            stderr.WriteLine(mode == MockTlsMode.Mtls
+            log.Write(mode == MockTlsMode.Mtls
                 ? "present mock-client.pfx as your client cert; use --insecure (or trust mock-ca.cer) for the server cert."
                 : "use --insecure (or trust mock-ca.cer) for the self-signed server certificate.");
         }
-        stderr.WriteLine("press Ctrl+C to stop.");
+        log.Write("press Ctrl+C to stop.");
 
-        services.Cancel.WaitHandle.WaitOne();   // block until Program.cs cancels on Ctrl+C
+        using (ConsoleQuickEdit.SuspendWhile(services.StderrIsTerminal))
+        {
+            services.Cancel.WaitHandle.WaitOne();   // block until Program.cs cancels on Ctrl+C
 
-        stderr.WriteLine("stopping…");
-        server.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            log.Write("stopping…");
+            server.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            log.Drain(TimeSpan.FromSeconds(2));
+        }
         serverCert?.Dispose();
         return ExitCodes.Ok;
 
-        void Log(MockRequestLog r)
+        void LogRequest(MockRequestLog r)
         {
             string who = r.ClientCertSubject is { } s ? $"  ({s})" : "";
             string matched = r.Replay switch { "exact" => "  exact-match", "path" => "  path-match", "miss" => "  miss", _ => "" };
-            lock (stderr) stderr.WriteLine($"  {DateTime.Now:HH:mm:ss}  {r.Method,-6} {r.Path} → {r.Status}{who}{matched}");
+            log.WriteRequest($"  {DateTime.Now:HH:mm:ss}  {r.Method,-6} {r.Path} → {r.Status}{who}{matched}");
         }
     }
 }

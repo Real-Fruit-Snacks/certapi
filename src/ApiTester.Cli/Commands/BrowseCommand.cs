@@ -27,7 +27,7 @@ public static class BrowseCommand
         var headers = args.Values("-H", "--header");
         string? bearer = args.Value("--bearer");
         bool show = args.Flag("--show");
-        string? profile = args.Value("--profile");
+        string? keptData = args.Value("--user-data");
         bool listRequests = args.Flag("-v", "--requests");
         bool quiet = args.Flag("-q", "--quiet");
         string store = args.Value("--store") ?? services.Profile?.Store ?? "CurrentUser";
@@ -77,11 +77,21 @@ public static class BrowseCommand
         handler.AllowAutoRedirect = false;
         using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(Math.Max(timeout, 30)) };
 
-        string userData = profile ?? Path.Combine(Path.GetTempPath(), "certapi-browse-" + Guid.NewGuid().ToString("N")[..8]);
+        string userData = keptData ?? Path.Combine(Path.GetTempPath(), "certapi-browse-" + Guid.NewGuid().ToString("N")[..8]);
         int requests = 0, failures = 0;
 
+        // The browser answers a folder it cannot write to with a dialog of its own, off-screen, and
+        // waits for someone to click it.
+        if (WhyUnusable(userData) is { } why)
+            throw new CliFailureException($"the browser cannot keep its data in {userData}: {why} " +
+                (keptData is null ? "Set TEMP to a folder you can write to, or give one with --user-data <dir>." : "Give another folder with --user-data <dir>."));
+
+        // Runs out while the browser starts and the page loads, and then once more for each thing
+        // that is done with the page; --wait is not counted.
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(services.Cancel);
-        cts.CancelAfter(TimeSpan.FromSeconds(timeout));
+        var limit = TimeSpan.FromSeconds(timeout);
+        cts.CancelAfter(limit);
+        string pending = "the browser did not start";
 
         try
         {
@@ -92,28 +102,42 @@ public static class BrowseCommand
             stderr.WriteLine("error: the Microsoft Edge WebView2 Runtime is not installed. Get it from https://go.microsoft.com/fwlink/p/?LinkId=2124703");
             return ExitCodes.Failure;
         }
+        catch (OperationCanceledException) when (services.Cancel.IsCancellationRequested)
+        {
+            throw new CliFailureException("stopped before the page was done.");
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+            throw new CliFailureException($"{pending} within {timeout} s.");
+        }
         finally
         {
-            if (profile is null) TryDelete(userData);
+            if (keptData is null) TryDelete(userData);
+        }
+
+        // One more thing done with the loaded page, given up like the load is: a page whose script
+        // never ends answers nothing any more.
+        async Task<T> Limited<T>(Func<Task<T>> step, string what)
+        {
+            pending = what;
+            cts.CancelAfter(limit);
+            var result = await step().WaitAsync(cts.Token);
+            cts.CancelAfter(Timeout.InfiniteTimeSpan);
+            return result;
         }
 
         async Task<int> RunAsync(Win32Host host)
         {
             var watch = Stopwatch.StartNew();
-            var view = await EdgeView.OpenAsync(host.Window, width, height, Path.GetFullPath(userData), "--disable-gpu");
+            var view = await EdgeView.OpenAsync(host.Window, width, height, Path.GetFullPath(userData), "--disable-gpu").WaitAsync(cts.Token);
             try
             {
                 if (userAgent is not null) view.SetUserAgent(userAgent);
                 view.AnswerRequests(FulfilAsync);
 
                 if (!quiet) stderr.WriteLine($"loading {start} …");
-                EdgeNavigation done;
-                try { done = await view.NavigateAsync(start.ToString(), cts.Token); }
-                catch (TaskCanceledException)
-                {
-                    stderr.WriteLine($"error: the page did not finish loading within {timeout} s.");
-                    return ExitCodes.Failure;
-                }
+                pending = "the page did not finish loading";
+                EdgeNavigation done = await view.NavigateAsync(start.ToString(), cts.Token);
 
                 int status = done.Status;
                 bool ok = done.Ok && (status == 0 || status < 400);
@@ -122,30 +146,25 @@ public static class BrowseCommand
 
                 if (waitFor is not null)
                 {
+                    pending = $"nothing matched {waitFor}";
                     string probe = $"!!document.querySelector({CliJson.Quote(waitFor)})";
-                    while (await view.RunScriptAsync(probe) != "true")
-                    {
-                        if (cts.IsCancellationRequested)
-                        {
-                            stderr.WriteLine($"error: nothing matched {waitFor} within {timeout} s.");
-                            return ExitCodes.Failure;
-                        }
-                        await Task.Delay(100);
-                    }
+                    while (await view.RunScriptAsync(probe).WaitAsync(cts.Token) != "true")
+                        await Task.Delay(100, cts.Token);
                 }
-                if (waitMs > 0) await Task.Delay(waitMs);
+                cts.CancelAfter(Timeout.InfiniteTimeSpan);
+                if (waitMs > 0) await Task.Delay(waitMs, services.Cancel);
 
                 string title = view.Title;
                 string final = view.Address;
 
                 if (screenshot is not null)
                 {
-                    await SaveScreenshotAsync(view, screenshot, fullPage);
+                    await Limited(async () => { await SaveScreenshotAsync(view, screenshot, fullPage); return true; }, "the screenshot was not taken");
                     if (!quiet) stderr.WriteLine($"saved {screenshot}");
                 }
                 if (pdf is not null)
                 {
-                    if (!await view.PrintToPdfAsync(Path.GetFullPath(pdf), landscape))
+                    if (!await Limited(() => view.PrintToPdfAsync(Path.GetFullPath(pdf), landscape), "the page was not printed"))
                     {
                         stderr.WriteLine($"error: could not print the page to {pdf}");
                         ok = false;
@@ -154,7 +173,7 @@ public static class BrowseCommand
                 }
                 if (html is not null)
                 {
-                    string encoded = await view.RunScriptAsync("document.documentElement.outerHTML");
+                    string encoded = await Limited(() => view.RunScriptAsync("document.documentElement.outerHTML"), "the page did not give its HTML");
                     string dom = "<!DOCTYPE html>\n" + (CliJson.Unquote(encoded) ?? "");
                     if (html == "-") stdout.Write(dom);
                     else
@@ -165,7 +184,7 @@ public static class BrowseCommand
                 }
                 if (script is not null)
                 {
-                    string result = await view.RunScriptAsync(script);
+                    string result = await Limited(() => view.RunScriptAsync(script), "the script did not finish");
                     stdout.WriteLine(result);
                 }
                 if (screenshot is null && pdf is null && html is null && script is null)
@@ -247,6 +266,19 @@ public static class BrowseCommand
             }
             finally { request.Finish(); }
         }
+    }
+
+    /// <summary>Why the browser could not keep its data in this folder, or null when it can.</summary>
+    internal static string? WhyUnusable(string folder)
+    {
+        string probe = Path.Combine(folder, "certapi-" + Guid.NewGuid().ToString("N")[..8] + ".tmp");
+        try
+        {
+            Directory.CreateDirectory(folder);
+            using (new FileStream(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose)) { }
+            return null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return ex.Message; }
     }
 
     private static async Task SaveScreenshotAsync(EdgeView view, string path, bool fullPage)

@@ -10,7 +10,12 @@ public static class MitmCommand
 {
     public static string Help => HelpText.For("mitm");
 
-    public static int Run(Args args, TextWriter stdout, TextWriter stderr, CliServices services)
+    public static int Run(Args args, TextWriter stdout, TextWriter stderr, CliServices services) =>
+        Run(args, stdout, stderr, services, proxyValues: null, SystemProxyRecord.DefaultPath);
+
+    /// <param name="proxyValues">Stands in for the Windows proxy setting in a test; null is the real one.</param>
+    internal static int Run(Args args, TextWriter stdout, TextWriter stderr, CliServices services,
+        ISystemProxyValues? proxyValues, string proxyRecordPath)
     {
         string? portRaw = args.Value("--port");
         string? caDir = args.Value("--ca-dir");
@@ -99,13 +104,32 @@ public static class MitmCommand
             IncludeSecrets: includeSecrets,
             MaxBodyCaptureBytes: maxBody);
 
+        if (OperatingSystem.IsWindows()) proxyValues ??= new RegistryProxyValues();
+        if (proxyValues is not null)
+        {
+            // Before this proxy listens: its own port may be the one an earlier run left behind.
+            if (WinInetSystemProxy.RepairLeftover(proxyValues, proxyRecordPath, SystemProxyRecord.Listening, out int? inUse) is { } repaired)
+                stderr.WriteLine(repaired);
+            if (systemProxy && inUse is { } other)
+                throw new CliFailureException(
+                    $"the Windows proxy setting is in use by another certapi mitm --system-proxy (127.0.0.1:{other}). Stop that one first, or start this one without --system-proxy.");
+        }
+
+        // One line per exchange, written by a thread of its own: a console with text selected in it,
+        // or a pipe nobody reads, holds up the log and not the programs that use the proxy.
+        using var log = new ServeLog(stdout, rateLimit: false);
         var proxy = new MitmProxy(options, ex =>
         {
             string certTag = ex.ClientCertThumbprint is { Length: >= 8 } t ? $" [mTLS:{t[..8]}]" : "";
-            stdout.WriteLine($"[MITM] {ex.Method,-6} {ex.Url} -> {ex.StatusCode} ({ex.DurationMs:F1} ms, {ex.ResponseBytes} B){certTag}");
+            log.WriteRequest($"[MITM] {ex.Method,-6} {ex.Url} -> {ex.StatusCode} ({ex.DurationMs:F1} ms, {ex.ResponseBytes} B){certTag}");
         });
 
         WinInetSystemProxy? sysProxy = null;
+        // The proxy setting first: Windows gives a closed console window seconds, and an export of a
+        // long session can take them all.
+        using var console = new ConsoleClose(services.Cancel, first: () => sysProxy?.Dispose());
+        using var quickEdit = ConsoleQuickEdit.SuspendWhile(services.StdoutIsTerminal || services.StderrIsTerminal);
+        bool ran = false;
         try
         {
             proxy.Start();
@@ -114,8 +138,12 @@ public static class MitmCommand
                 File.WriteAllText(exportCa, proxy.RootCertificate.ExportCertificatePem() + "\n");
                 stderr.WriteLine($"Exported Root CA PEM to {exportCa}");
             }
-            if (systemProxy && OperatingSystem.IsWindows())
-                sysProxy = WinInetSystemProxy.Enable(proxy.Port);
+            if (systemProxy && proxyValues is not null)
+            {
+                sysProxy = WinInetSystemProxy.Enable(proxy.Port, proxyValues, proxyRecordPath);
+                if (!sysProxy.Recorded)
+                    stderr.WriteLine($"warning: could not write {proxyRecordPath}, so a run that is killed leaves the Windows proxy setting on 127.0.0.1:{proxy.Port}.");
+            }
 
             stderr.WriteLine($"MITM mTLS proxy listening on {proxy.ProxyUrl}");
             stderr.WriteLine($"  Root CA thumbprint: {proxy.RootCertificate.Thumbprint}");
@@ -123,21 +151,34 @@ public static class MitmCommand
             if (sysProxy is not null) stderr.WriteLine("  WinINET per-user system proxy ENABLED (will restore automatically on exit).");
             stderr.WriteLine("Press Ctrl+C to stop and write any requested exports.");
 
-            try { Task.Delay(Timeout.Infinite, services.Cancel).GetAwaiter().GetResult(); }
+            ran = true;
+            try { Task.Delay(Timeout.Infinite, console.Token).GetAwaiter().GetResult(); }
             catch (OperationCanceledException) { }
         }
         finally
         {
-            sysProxy?.Dispose();
+            if (sysProxy is not null)
+            {
+                sysProxy.Dispose();
+                if (!sysProxy.Restored)
+                    stderr.WriteLine("warning: Windows did not take back the proxy setting. Turn the proxy off in Settings > Network & internet > Proxy, or start certapi mitm again, which tries once more.");
+            }
             try
             {
-                WriteExportSafe(exportHar, () => proxy.ExportHarJson(), $"HAR 1.2 ({proxy.InterceptedCount} exchange(s))", stderr);
-                WriteExportSafe(exportOpenApi, () => proxy.ExportOpenApiJson(), "OpenAPI 3.1.0 spec", stderr);
-                WriteExportSafe(exportCollection, () => proxy.ExportCollectionJson(), "certapi collection", stderr);
+                // Only what a running proxy captured: one that could not start has nothing, and would
+                // replace an earlier capture with an empty file.
+                if (ran)
+                {
+                    WriteExportSafe(exportHar, () => proxy.ExportHarJson(), $"HAR 1.2 ({proxy.InterceptedCount} exchange(s))", stderr);
+                    WriteExportSafe(exportOpenApi, () => proxy.ExportOpenApiJson(), "OpenAPI 3.1.0 spec", stderr);
+                    WriteExportSafe(exportCollection, () => proxy.ExportCollectionJson(), "certapi collection", stderr);
+                }
             }
             finally
             {
                 proxy.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                // While QuickEdit is still off, so a click now cannot hold up the last lines.
+                log.Drain(TimeSpan.FromSeconds(console.Closing ? 0.5 : 2));
             }
         }
         return ExitCodes.Ok;
@@ -148,7 +189,8 @@ public static class MitmCommand
         if (string.IsNullOrWhiteSpace(path)) return;
         try
         {
-            File.WriteAllText(path, generate());
+            // Beside it first: a run that is ended while it writes leaves the earlier file whole.
+            CookieJarFile.WriteAtomically(path, generate());
             stderr.WriteLine($"Exported {label} to {path}");
         }
         catch (Exception ex)

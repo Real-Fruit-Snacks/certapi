@@ -265,6 +265,7 @@ never waits for the console:
   on, a click in a classic console window starts a selection, and every write to the window waits
   until the selection ends. Before 1.96.0 that stopped the gateway and every page relayed through
   it. Windows Terminal never paused output that way.
+- **Credentials in an address** (`?token=…`, `?api_key=…`) are shown as `REDACTED`.
 - **If the console still cannot keep up**, lines that do not fit in the log's queue (10,000) are
   counted and reported (`… 312 log lines not written: the console could not keep up`), not waited
   for. With `--log-file`, they still reach the file.
@@ -531,7 +532,8 @@ then answer from that capture when it is gone — a plane, a demo, an upstream t
 decommissioned, or a test suite that must not hit production.
 
 ```powershell
-# capture: every forwarded exchange of this session, written on Ctrl+C (replacing session.har)
+# capture: every forwarded exchange of this session, written on Ctrl+C or when the window is closed
+# (replacing session.har)
 certapi serve https://api.internal --port 8443 --cert "CN=My Client" --record session.har
 
 # replay: the upstream is never contacted; answers come from the file

@@ -86,13 +86,13 @@ ways above. See [Import & Export](17-Import-and-Export.md).
 
 ## Stay logged in while rendering pages
 
-`certapi browse --profile <folder>` keeps a page's cookies and storage in that folder between runs. Add
+`certapi browse --user-data <folder>` keeps a page's cookies and storage in that folder between runs. Add
 `--show` to see the window and sign in by hand, with `--wait-for` naming something that only appears
 after the login:
 
 ```powershell
-certapi browse https://portal.corp/ --cert "CN=me" --profile .\portal --show --wait-for "#account-menu" --timeout 300
-certapi browse https://portal.corp/dashboard --cert "CN=me" --profile .\portal --screenshot dash.png
+certapi browse https://portal.corp/ --cert "CN=me" --user-data .\portal --show --wait-for "#account-menu" --timeout 300
+certapi browse https://portal.corp/dashboard --cert "CN=me" --user-data .\portal --screenshot dash.png
 ```
 
 This session belongs to `browse` only; other commands don't read it.

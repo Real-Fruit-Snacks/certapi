@@ -96,6 +96,18 @@ a third of the size of the one in 3.3.2, and four to seven times faster to start
 - `mitm` passes event streams, WebSockets, and transfers of any size through as they arrive. It used to hold back event streams, close WebSockets, and answer 502 to downloads over 32 MB. The HAR says when a response broke off or was larger than 32 MB.
 - `mcp --http` answers `ping`, listings and cancellations while a tool runs, and ends a call that is cancelled or whose client has gone. One slow call used to block every other client until it finished.
 - Two saved requests with the same name no longer appear twice in the MCP server's resource list.
+- `serve` no longer sends one caller's cookies along with another caller's request, also with `--shadow`. With `--cookie-jar`, each cookie is sent once.
+- `serve` signs in to sites and proxies that use Windows authentication when the 401 or 407 comes with a page, which it usually does.
+- `serve` ends the caller's response when the site breaks off, closes its connection to the site within about two seconds after the caller has left, and forwards the body of a GET request.
+- `serve` sends 204 and 304 without chunked framing, and answers HTTP/1.0 callers when the site sends a chunked response. They used to get a 502.
+- `serve --h2-listener`: cancelling one request no longer breaks the others on the connection, and a site's `headers` from `--routes` are sent.
+- `serve --print-pac` says that the script needs a real proxy, such as `certapi mitm`.
+- `mitm --system-proxy` puts the Windows proxy setting back when its window is closed, and the next `mitm` repairs what a killed one left behind.
+- `mitm` exports and `serve --record` are written when the console window is closed, and `mitm` keeps an earlier capture when it cannot start.
+- `mock` and `mitm` keep answering while text is selected in their window or nobody reads their output.
+- `mock` sends no body with 204, 304, 1xx and HEAD.
+- `browse --user-data <dir>` keeps cookies between runs. It replaces `--profile`, which never could. `browse` also reports an unusable TEMP folder at once and keeps to `--timeout`.
+- The `serve` log and the output of `cors`, `bench`, `proxy` and `crawl` show credentials in addresses as `REDACTED`.
 
 ## [3.3.2] - 2026-12-21
 

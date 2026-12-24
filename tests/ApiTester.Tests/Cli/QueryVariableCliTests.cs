@@ -300,7 +300,8 @@ public class QueryVariableCliTests
             await using var upstream = await LoopbackMtlsServer.StartFlakyAsync(server, client.Thumbprint!, failures: 0);
 
             var node = Request("get item", "r1", upstream.BaseUrl, client.Thumbprint!);
-            node.Request!.QueryParams.Add(new ParamRow { Key = "api_key", Value = "{{tok}}" });
+            // Not named like a credential: bench leaves the value of one out of what it prints.
+            node.Request!.QueryParams.Add(new ParamRow { Key = "item", Value = "{{tok}}" });
 
             var ws = Workspace(state =>
             {
@@ -326,7 +327,7 @@ public class QueryVariableCliTests
                 // composition (substitution before percent-encoding) is
                 // A_query_variable_reaches_the_server_as_its_value, above, which reads the echo
                 // server's own response text instead of bench's report.
-                Assert.Contains("api_key=SECRET123", stdout);
+                Assert.Contains("item=SECRET123", stdout);
                 Assert.DoesNotContain("%7B%7B", stdout);
                 Assert.Contains("1 sent", stdout);
                 Assert.Contains("1 succeeded", stdout);
