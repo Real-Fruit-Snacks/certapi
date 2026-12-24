@@ -31,7 +31,7 @@ internal sealed class HarEnvelope
 internal sealed partial class HarJson : JsonSerializerContext { }
 
 /// <summary>Builds HAR entries from a completed request/response exchange, and serializes a HAR
-/// document. Pure — no I/O, no sockets.</summary>
+/// document. No sockets, and one read from disk: a file that was uploaded in a multipart form.</summary>
 public static class HarWriter
 {
     /// <summary>The shared <see cref="JsonSerializerOptions"/> used for both writing and reading HAR
@@ -53,7 +53,72 @@ public static class HarWriter
             .ToList();
 
     /// <summary>Build one HAR entry for the final response of an exchange (no redirect hops).</summary>
-    public static HarEntry FromExchange(ApiRequest request, ApiResponse response, bool includeSecrets)
+    public static HarEntry FromExchange(ApiRequest request, ApiResponse response, bool includeSecrets) =>
+        FromExchange(request, response, PostDataOf(request, includeSecrets), includeSecrets);
+
+    private static HarPostData? PostDataOf(ApiRequest request, bool includeSecrets)
+    {
+        if (request.Parts is { Count: > 0 } parts) return FromParts(parts, includeSecrets);
+        if (request.BodyBytes is not null)
+            return new HarPostData
+            {
+                MimeType = request.ContentType ?? "application/octet-stream",
+                Text = Convert.ToBase64String(request.BodyBytes),
+                Encoding = "base64",
+            };
+        if (request.Body is null) return null;
+        string text = includeSecrets ? request.Body : RedactJsonBody(request.Body);
+        return new HarPostData { MimeType = request.ContentType ?? "", Text = text };
+    }
+
+    /// <summary>A multipart form as the body it is sent as, its boundary in the type, so a replay sends
+    /// the same parts. The value of a field that names a credential is replaced as a header's is. A body
+    /// the archive has no room for, or a file that is gone by now, leaves the reason in its place.</summary>
+    private static HarPostData FromParts(IReadOnlyList<MultipartPart> parts, bool includeSecrets)
+    {
+        string boundary = "certapi-" + Guid.NewGuid().ToString("N");
+        string type = "multipart/form-data; boundary=" + boundary;
+        using var body = new MemoryStream();
+        void Line(string text) => body.Write(Encoding.UTF8.GetBytes(text + "\r\n"));
+        try
+        {
+            foreach (var part in parts)
+            {
+                bool file = part.FilePath is { Length: > 0 };
+                string? fileName = part.FileName ?? (file ? Path.GetFileName(part.FilePath) : null);
+                string? partType = part.ContentType is { Length: > 0 } given ? given : file ? null : "text/plain; charset=utf-8";
+                Line("--" + boundary);
+                Line($"Content-Disposition: form-data; name=\"{Quoted(part.Name)}\"" +
+                     (string.IsNullOrEmpty(fileName) ? "" : $"; filename=\"{Quoted(fileName)}\""));
+                if (partType is not null) Line("Content-Type: " + partType);
+                Line("");
+                if (file)
+                {
+                    using var content = new FileStream(part.FilePath!, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                    if (body.Length + content.Length > GatewayRecorder.MaxBodyBytes)
+                        return new HarPostData
+                        {
+                            MimeType = type,
+                            Comment = $"body not kept: with {fileName ?? part.FilePath} it is over the {GatewayRecorder.MaxBodyBytes / (1024 * 1024)} MB a recording keeps per body"
+                        };
+                    content.CopyTo(body);
+                    Line("");
+                }
+                else Line(!includeSecrets && MarkdownSecrets.IsSecretField(part.Name) ? "[redacted]" : part.Value ?? "");
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return new HarPostData { MimeType = type, Comment = "body not kept: " + ex.Message };
+        }
+        Line("--" + boundary + "--");
+        return HarPostData.From(body.ToArray(), type);
+    }
+
+    // As browsers write a name in a Content-Disposition header.
+    internal static string Quoted(string name) => name.Replace("\"", "%22").Replace("\r", "%0D").Replace("\n", "%0A");
+
+    private static HarEntry FromExchange(ApiRequest request, ApiResponse response, HarPostData? postData, bool includeSecrets)
     {
         double timeMs = response.Elapsed.TotalMilliseconds;
 
@@ -66,20 +131,6 @@ public static class HarWriter
         string recordedUrl = RecordedUrl(request.Url, includeSecrets);
         var (_, rawQuery) = QueryString.Split(recordedUrl);
         var queryString = QueryString.Parse(rawQuery).Select(q => new HarNameValue(q.Key, q.Value)).ToList();
-
-        HarPostData? postData = null;
-        if (request.BodyBytes is not null)
-            postData = new HarPostData
-            {
-                MimeType = request.ContentType ?? "application/octet-stream",
-                Text = Convert.ToBase64String(request.BodyBytes),
-                Encoding = "base64",
-            };
-        else if (request.Body is not null)
-        {
-            string text = includeSecrets ? request.Body : RedactJsonBody(request.Body);
-            postData = new HarPostData { MimeType = request.ContentType ?? "", Text = text };
-        }
 
         var responseHeaders = Redact(response.Headers.Select(h => new HarNameValue(h.Key, h.Value)), includeSecrets);
 
@@ -137,6 +188,10 @@ public static class HarWriter
     {
         var entries = new List<HarEntry>();
         var requestHeaders = Redact(request.Headers.Select(h => new HarNameValue(h.Key, h.Value)), includeSecrets);
+        // What each hop was sent with. As ApiClient follows them: a 303, and a 301 or 302 to a POST, go on
+        // as a GET without the body; every other redirect repeats the request.
+        string method = request.Method.Method;
+        var postData = PostDataOf(request, includeSecrets);
 
         foreach (var hop in response.Redirects)
         {
@@ -154,12 +209,12 @@ public static class HarWriter
                 Time = hopMs,
                 Request = new HarRequest
                 {
-                    Method = request.Method.Method,
+                    Method = method,
                     Url = hopUrl,
                     HttpVersion = "HTTP/1.1",
                     Headers = requestHeaders,
                     QueryString = queryString,
-                    PostData = null
+                    PostData = postData
                 },
                 Response = new HarResponse
                 {
@@ -176,9 +231,17 @@ public static class HarWriter
                 Timings = new HarTimings { Wait = hopMs > 0 ? hopMs : -1, Send = -1, Receive = -1 },
                 Certapi = null
             });
+            bool isSafe = method.Equals("GET", StringComparison.OrdinalIgnoreCase) || method.Equals("HEAD", StringComparison.OrdinalIgnoreCase);
+            if ((hop.StatusCode == 303 && !isSafe) ||
+                (hop.StatusCode is 301 or 302 && method.Equals("POST", StringComparison.OrdinalIgnoreCase)))
+            {
+                method = "GET";
+                postData = null;
+            }
         }
 
-        var finalEntry = FromExchange(request, response, includeSecrets);
+        var finalEntry = FromExchange(request, response, postData, includeSecrets);
+        finalEntry.Request.Method = method;
         // Redacted here as well as inside FromExchange: this deliberately overwrites what that
         // built, so leaving it raw would undo the redaction a line after applying it.
         string finalUrl = RecordedUrl(

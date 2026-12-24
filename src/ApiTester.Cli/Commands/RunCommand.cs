@@ -682,6 +682,14 @@ public static class RunCommand
             index++;
             var pr = HarReader.ToParsedRequest(entry);
             string label = $"entry {index}: {pr.Method} {pr.Url}";
+            // Sending it empty would be another request than the recorded one, and a pass for it no
+            // answer about the recorded one.
+            if (HarReader.MissingBody(entry) is { } missing)
+            {
+                results.Add(new(label, pr.Method, pr.Url,
+                    new ApiResponse { Error = new ApiError(ApiErrorKind.Unknown, $"Not replayed: {missing}.") }, null));
+                continue;
+            }
             // A recorded method that is not a valid token ("G ET") is that entry's failure, not the run's.
             HttpMethod method;
             try { method = new HttpMethod(pr.Method.Trim()); }
@@ -697,7 +705,9 @@ public static class RunCommand
                 Url = pr.Url,
                 Headers = services.Profile?.WithStandingHeaders(pr.Headers) ?? pr.Headers,
                 Body = pr.Body,
-                ContentType = pr.ContentType
+                BodyBytes = pr.BodyBytes,
+                // The recorded body had no type of its own: "" keeps one from being made up for it.
+                ContentType = pr.ContentType ?? (pr.Body is not null || pr.BodyBytes is not null ? "" : null)
             };
             string host = TokenService.HostOf(pr.Url);
             var response = services.Client.SendAsync(request, cert,

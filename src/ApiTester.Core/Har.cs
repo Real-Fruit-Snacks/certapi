@@ -58,7 +58,12 @@ public sealed class HarResponse
     public string RedirectUrl { get; set; } = "";
 }
 
-public sealed record HarNameValue(string Name, string Value);
+public sealed record HarNameValue(string Name, string Value)
+{
+    /// <summary>For an entry of <see cref="HarPostData.Params"/> that is a file: its name and type.</summary>
+    public string? FileName { get; set; }
+    public string? ContentType { get; set; }
+}
 
 public sealed class HarPostData
 {
@@ -68,6 +73,10 @@ public sealed class HarPostData
     /// this only for a response's content; on postData it is this tool's extension, and a tool
     /// that does not know it sees the base64 text.</summary>
     public string? Encoding;
+
+    /// <summary>The form fields, which HAR 1.2 allows in place of <see cref="Text"/>.
+    /// <see cref="HarReader"/> turns them into the text they stand for.</summary>
+    public List<HarNameValue>? Params;
 
     /// <summary>Why the body is not in the archive, when it is not (HAR 1.2's own comment field).</summary>
     public string? Comment;
@@ -96,8 +105,18 @@ public sealed class HarPostData
     {
         if (Text.Length == 0) return null;
         if (!string.Equals(Encoding, "base64", StringComparison.OrdinalIgnoreCase)) return Text;
-        try { return new System.Text.UTF8Encoding(false, throwOnInvalidBytes: true).GetString(Convert.FromBase64String(Text)); }
-        catch (Exception ex) when (ex is FormatException or System.Text.DecoderFallbackException) { return null; }
+        if (BytesOrNull() is not { } bytes) return null;
+        try { return new System.Text.UTF8Encoding(false, throwOnInvalidBytes: true).GetString(bytes); }
+        catch (System.Text.DecoderFallbackException) { return null; }
+    }
+
+    /// <summary>The bytes of a body recorded as base64; null for a text body, or when the text is not
+    /// base64 after all.</summary>
+    public byte[]? BytesOrNull()
+    {
+        if (Text.Length == 0 || !string.Equals(Encoding, "base64", StringComparison.OrdinalIgnoreCase)) return null;
+        try { return Convert.FromBase64String(Text); }
+        catch (FormatException) { return null; }
     }
 }
 

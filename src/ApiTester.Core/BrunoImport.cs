@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 
@@ -13,7 +14,9 @@ public sealed record BrunoImportResult(
 /// <para>Pure text-in, tree-out, like <see cref="PostmanImport"/>: the caller reads the files.
 /// Bruno's <c>{{variables}}</c> share this product's syntax and pass through unchanged. Its
 /// <c>assert</c> block becomes assertions and <c>vars:post-response</c> becomes captures where they
-/// have an equivalent here; scripts and tests are programs and are named in a warning.</para></summary>
+/// have an equivalent here; scripts and tests are programs and are named in a warning.</para>
+/// <para>A request inherits headers, variables and auth from its folders and the collection. Requests
+/// here inherit nothing, so each gets what it would have used.</para></summary>
 public static class BrunoImport
 {
     private static readonly HashSet<string> Methods = new(StringComparer.OrdinalIgnoreCase)
@@ -64,16 +67,22 @@ public static class BrunoImport
                     if (raw.Length == 0) continue;
                     bool enabled = !raw.StartsWith('~');
                     if (!enabled) raw = raw[1..];
-                    int colon = raw.IndexOf(':');
+                    // A name with a colon or a space in it is written in quotes.
+                    int quote = raw.StartsWith('"') ? 1 : 0;
+                    while (quote > 0 && quote < raw.Length && raw[quote] != '"') quote += raw[quote] == '\\' ? 2 : 1;
+                    int colon = raw.IndexOf(':', Math.Min(quote, raw.Length));
                     if (colon <= 0) continue;
                     string key = raw[..colon].Trim();
+                    if (quote > 0 && key.Length > 1 && key[^1] == '"') key = key[1..^1].Replace("\\\"", "\"");
                     string value = raw[(colon + 1)..].Trim();
                     if (value == "'''")
                     {
                         // A multi-line value, newer Bruno: indented lines up to a closing '''.
                         var multi = new List<string>();
-                        for (j++; j < body.Count && body[j].Trim() != "'''"; j++) multi.Add(body[j]);
-                        value = Dedent(multi, 4);
+                        for (j++; j < body.Count && !body[j].TrimStart().StartsWith("'''", StringComparison.Ordinal); j++) multi.Add(body[j]);
+                        // What follows the closing quotes, "@contentType(…)", belongs to the value.
+                        string rest = j < body.Count ? body[j].Trim()[3..].Trim() : "";
+                        value = Dedent(multi, 4) + (rest.Length > 0 ? " " + rest : "");
                     }
                     pairs.Add((key, value, enabled));
                 }
@@ -114,7 +123,7 @@ public static class BrunoImport
         var root = new CollectionNode { Name = name, IsFolder = true };
         var environments = new List<ApiEnvironment>();
 
-        // Inherited auth, by folder path ("" is the collection itself).
+        // What a request inherits, by folder path ("" is the collection itself).
         var folderAuth = new Dictionary<string, List<BruBlock>>(StringComparer.OrdinalIgnoreCase);
         var folderNames = new Dictionary<string, (string Name, int Seq)>(StringComparer.OrdinalIgnoreCase);
         foreach (var (path, text) in files)
@@ -131,6 +140,19 @@ public static class BrunoImport
                 folderNames[dir] = (Pair(meta, "name") ?? System.IO.Path.GetFileName(dir),
                                     int.TryParse(Pair(meta, "seq"), out int s) ? s : int.MaxValue);
             }
+        }
+        var inherited = new Inheritance(warnings);
+        var scopes = new Dictionary<string, Scope>(StringComparer.OrdinalIgnoreCase);
+        Scope ScopeFor(string dir)
+        {
+            if (scopes.TryGetValue(dir, out var known)) return known;
+            var outer = dir.Length == 0 ? new Scope() : ScopeFor(DirOf(dir));
+            if (!folderAuth.TryGetValue(dir, out var own)) return scopes[dir] = outer;
+            string owner = dir.Length == 0 ? "the collection" : $"folder '{(folderNames.TryGetValue(dir, out var named) ? named.Name : dir)}'";
+            foreach (var b in own.Where(IsProgram)) warnings.Add($"{owner}: its {b.Name} block is JavaScript and was not imported.");
+            if (Block(own, "docs") is { Text: { } docs } && docs.Trim().Length > 0) inherited.Docs++;
+            return scopes[dir] = inherited.Open(outer, owner, dir.Length == 0, Block(own, "headers")?.Pairs, Block(own, "vars:pre-request")?.Pairs,
+                Block(own, "vars:post-response")?.Pairs);
         }
 
         var folders = new Dictionary<string, CollectionNode>(StringComparer.OrdinalIgnoreCase) { [""] = root };
@@ -169,18 +191,146 @@ public static class BrunoImport
             }
             var model = FromBru(requestName, blocks, dir, folderAuth, warnings);
             if (model is null) continue;
+            if (Block(blocks, "docs") is { Text: { } docs } && docs.Trim().Length > 0) inherited.Docs++;
+            inherited.Give(requestName, model, ScopeFor(dir), Block(blocks, "vars:pre-request")?.Pairs);
             var node = new CollectionNode { Name = requestName, IsFolder = false, Request = model };
             FolderFor(dir).Children.Add(node);
             order[node] = int.TryParse(Pair(meta, "seq"), out int seq) ? seq : int.MaxValue;
         }
 
         SortBySeq(root, order);
+        inherited.FillVariables(environments);
         return new BrunoImportResult(root, environments, warnings);
     }
 
     /// <summary>One <c>.bru</c> request file on its own, in a folder named after it.</summary>
     public static BrunoImportResult ParseFile(string text, string fallbackName) =>
         ParseFolder(new[] { (fallbackName + ".bru", text) }, fallbackName);
+
+    /// <summary>What the requests of one folder inherit: the headers, and the variables of the folders. The
+    /// collection's own variables are apart, since an environment's come before them.</summary>
+    private sealed class Scope
+    {
+        public List<HeaderRow> Headers = new();
+        public Dictionary<string, string> Variables = new(StringComparer.Ordinal);
+    }
+
+    /// <summary>Hands the collection's and folders' headers and variables down to the requests. The
+    /// variables wait until every request and environment is read: which of them can be filled in depends
+    /// on what an environment sets and a response captures.</summary>
+    private sealed class Inheritance(List<string> warnings)
+    {
+        private readonly Dictionary<string, string> _collection = new(StringComparer.Ordinal);
+        private readonly List<Pending> _requests = new();
+        private readonly List<string> _names = new();
+        public int Docs;
+
+        /// <summary>A request with the variables it can use. A class: a list of tuples costs the released exe
+        /// 25 KB of its own code.</summary>
+        private sealed class Pending(string name, RequestModel model, Dictionary<string, string> variables)
+        {
+            public string Name => name;
+            public RequestModel Model => model;
+            public Dictionary<string, string> Variables => variables;
+        }
+
+        private void Note(string name) { if (!_names.Contains(name)) _names.Add(name); }
+
+        public Scope Open(Scope outer, string owner, bool collection, List<(string Key, string Value, bool Enabled)>? headers,
+            List<(string Key, string Value, bool Enabled)>? variables, List<(string Key, string Value, bool Enabled)>? captures)
+        {
+            var scope = new Scope { Headers = outer.Headers.ToList(), Variables = new(outer.Variables, StringComparer.Ordinal) };
+            foreach (var (k, v, on) in headers ?? new())
+            {
+                if (!on) continue;
+                scope.Headers.RemoveAll(h => h.Name.Equals(k, StringComparison.OrdinalIgnoreCase));
+                scope.Headers.Add(new HeaderRow { Name = k, Value = v });
+            }
+            foreach (var (k, v, on) in variables ?? new())
+            {
+                if (!on) continue;
+                (collection ? _collection : scope.Variables)[k] = v;
+                if (!collection) Note(k);
+            }
+            if (captures?.Where(c => c.Enabled).Select(c => c.Key).ToList() is { Count: > 0 } names)
+                warnings.Add($"{owner}: its post-response variables ({ImportText.Listed(names)}) were not imported. Capture them in the request that returns them.");
+            return scope;
+        }
+
+        public void Give(string name, RequestModel model, Scope scope, List<(string Key, string Value, bool Enabled)>? variables)
+        {
+            foreach (var h in scope.Headers)
+                if (!model.Headers.Any(own => own.Enabled && own.Name.Equals(h.Name, StringComparison.OrdinalIgnoreCase)))
+                    model.Headers.Add(new HeaderRow { Name = h.Name, Value = h.Value });
+            // The body's mode gives a request its type only when no header names one.
+            if (model.Body is not null) model.ContentType = ImportText.ContentTypeOf(model, model.ContentType);
+            var own = new Dictionary<string, string>(scope.Variables, StringComparer.Ordinal);
+            foreach (var (k, v, on) in variables ?? new())
+                if (on) { own[k] = v; Note(k); }
+            _requests.Add(new(name, model, own));
+        }
+
+        public void FillVariables(List<ApiEnvironment> environments)
+        {
+            // A value that a response sets comes before all of these, and only the token can take it.
+            var captured = _requests.SelectMany(r => r.Model.Captures).Where(c => c.Enabled).Select(c => c.Variable).ToHashSet(StringComparer.Ordinal);
+            var set = environments.SelectMany(e => e.Variables).Select(v => v.Key).ToHashSet(StringComparer.Ordinal);
+            var filled = new Dictionary<string, string>(StringComparer.Ordinal);
+            var moved = new List<string>();
+            var lost = new List<string>();
+            foreach (var (name, value) in _collection)
+            {
+                if (!set.Contains(name) && !captured.Contains(name)) { filled[name] = value; Note(name); continue; }
+                foreach (var env in environments)
+                    if (!env.Variables.Any(v => v.Key == name)) env.Variables.Add(new Variable { Key = name, Value = value });
+                (environments.Count > 0 ? moved : lost).Add(name);
+            }
+            foreach (string name in captured)
+                if (_requests.Any(r => r.Variables.TryGetValue(name, out var value) && value.Length > 0)) lost.Add(name);
+
+            var forEnvironments = Expanded(filled);
+            foreach (var env in environments)
+            {
+                foreach (var v in env.Variables) v.Value = ImportText.Fill(v.Value, forEnvironments);
+                ImportText.Expand(env, warnings);
+            }
+            foreach (var request in _requests)
+            {
+                var values = new Dictionary<string, string>(filled, StringComparer.Ordinal);
+                foreach (var (k, v) in request.Variables)
+                    if (!captured.Contains(k)) values[k] = v;
+                ImportText.Fill(request.Model, Expanded(values));
+                ImportText.WarnOfMadeUpValues(request.Name, request.Model, warnings);
+            }
+            if (_names.Where(n => !captured.Contains(n)).ToList() is { Count: > 0 } names)
+                warnings.Add($"Variables of the collection, its folders and its requests ({ImportText.Listed(names)}) are filled in where a request uses them: " +
+                             "a workspace keeps variables in environments only.");
+            if (moved.Count > 0)
+                warnings.Add($"Variables of the collection that an environment or a response sets too ({ImportText.Listed(moved)}) are in the environments. Run with --env to use them.");
+            if (lost.Distinct().ToList() is { Count: > 0 } starts)
+                warnings.Add($"The starting value of {ImportText.Listed(starts)} was not imported: a request captures it from its response.");
+            if (Docs > 0) warnings.Add($"The docs of {Docs} request(s) and folder(s) were not imported.");
+        }
+
+        private static Dictionary<string, string> Expanded(Dictionary<string, string> values)
+        {
+            var variables = values.Select(v => new Variable { Key = v.Key, Value = v.Value }).ToList();
+            ImportText.Expand(variables);
+            return variables.ToDictionary(v => v.Key, v => v.Value, StringComparer.Ordinal);
+        }
+    }
+
+    private static bool IsProgram(BruBlock b) =>
+        (b.Name.StartsWith("script", StringComparison.Ordinal) || b.Name == "tests") && !string.IsNullOrWhiteSpace(b.Text);
+
+    /// <summary>A query row as Bruno sends it: the value goes out as typed, so one that is percent-encoded
+    /// already is taken back to what it says. With "encode URL" on, Bruno encodes what is typed.</summary>
+    private static ParamRow Row(string key, string value, bool enabled, bool encodes) => new()
+    {
+        Key = encodes ? key : ImportText.Decoded(key, plusIsSpace: true),
+        Value = encodes ? value : ImportText.Decoded(value, plusIsSpace: true),
+        Enabled = enabled
+    };
 
     private static void SortBySeq(CollectionNode folder, Dictionary<CollectionNode, int> order)
     {
@@ -199,9 +349,11 @@ public static class BrunoImport
         return slash < 0 ? "" : path.Replace('\\', '/')[..slash];
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private static BruBlock? Block(List<BruBlock> blocks, string name) =>
         blocks.FirstOrDefault(b => b.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private static string? Pair(BruBlock? block, string key) =>
         block?.Pairs.Where(p => p.Enabled && p.Key.Equals(key, StringComparison.OrdinalIgnoreCase)).Select(p => p.Value).FirstOrDefault();
 
@@ -216,17 +368,18 @@ public static class BrunoImport
         }
         var model = new RequestModel { Method = methodBlock.Name.ToUpperInvariant() };
         string url = Pair(methodBlock, "url") ?? "";
+        if (Block(blocks, "params:path") is { Pairs.Count: > 0 } pathParams)
+            url = ImportText.FillPath(url, wanted => Pair(pathParams, wanted), inParentheses: true);
         int q = url.IndexOf('?');
         model.Path = q < 0 ? url : url[..q];
+        var settings = Block(blocks, "settings");
+        if (Pair(settings, "followRedirects") == "false") model.Transport.FollowRedirects = false;
 
         var query = Block(blocks, "params:query") ?? Block(blocks, "query");
         if (query is not null)
-            foreach (var (k, v, on) in query.Pairs) model.QueryParams.Add(new ParamRow { Key = k, Value = v, Enabled = on });
+            foreach (var (k, v, on) in query.Pairs) model.QueryParams.Add(Row(k, v, on, encodes: Pair(settings, "encodeUrl") == "true"));
         else if (q >= 0)
             foreach (var kv in RequestUrl.SplitForEditing(url).Params) model.QueryParams.Add(new ParamRow { Key = kv.Key, Value = kv.Value });
-        if (Block(blocks, "params:path") is { Pairs.Count: > 0 } pathParams)
-            foreach (var (k, v, on) in pathParams.Pairs)
-                if (on) model.Path = model.Path.Replace(":" + k, v, StringComparison.Ordinal);
 
         if (Block(blocks, "headers") is { } headers)
             foreach (var (k, v, on) in headers.Pairs) model.Headers.Add(new HeaderRow { Name = k, Value = v, Enabled = on });
@@ -264,11 +417,8 @@ public static class BrunoImport
                 if (Capture(k, v) is { } capture) { capture.Enabled = on; model.Captures.Add(capture); }
                 else warnings.Add($"'{name}': post-response variable '{k}' is an expression, not a path, and was not imported.");
 
-        foreach (var b in blocks.Where(b => b.Name.StartsWith("script", StringComparison.Ordinal) || b.Name == "tests"))
-            if (!string.IsNullOrWhiteSpace(b.Text))
-                warnings.Add($"'{name}': its {b.Name} block is JavaScript and was not imported.");
-        if (Block(blocks, "vars:pre-request") is { Pairs.Count: > 0 })
-            warnings.Add($"'{name}': pre-request variables are not imported; put them in an environment.");
+        foreach (var b in blocks.Where(IsProgram))
+            warnings.Add($"'{name}': its {b.Name} block is JavaScript and was not imported.");
         return model;
     }
 
@@ -324,15 +474,27 @@ public static class BrunoImport
             case "multipartForm" or "multipart-form":
             {
                 model.IsMultipart = true;
-                foreach (var (k, v, on) in block("multipart-form")?.Pairs ?? new())
+                foreach (var (k, written, on) in block("multipart-form")?.Pairs ?? new())
                 {
+                    // The part's type stands behind its value: {"a":1} @contentType(application/json)
+                    const string typeMark = "@contentType(";
+                    string v = written;
+                    string? type = null;
+                    int at = v.EndsWith(')') ? v.LastIndexOf(typeMark, StringComparison.Ordinal) : -1;
+                    if (at == 0 || at > 0 && (char.IsWhiteSpace(v[at - 1]) || v[at - 1] == ')'))
+                    {
+                        type = v[(at + typeMark.Length)..^1].Trim();
+                        v = v[..at].TrimEnd();
+                    }
                     bool isFile = v.StartsWith("@file(", StringComparison.Ordinal);
                     if (isFile) warnings.Add($"'{name}': file part '{k}' imported disabled — set its path before sending.");
-                    model.FormParts.Add(new FormPart
-                    {
-                        Name = k, IsFile = isFile, Enabled = on && !isFile,
-                        Value = isFile ? v[6..].TrimEnd(')') : v
-                    });
+                    // One field can name several files; each is a part of its own.
+                    foreach (string value in isFile ? (v.EndsWith(')') ? v[6..^1] : v[6..]).Split('|') : [v])
+                        model.FormParts.Add(new FormPart
+                        {
+                            Name = k, IsFile = isFile, Enabled = on && !isFile,
+                            Value = value, ContentType = type is { Length: > 0 } ? type : null
+                        });
                 }
                 return;
             }
@@ -487,8 +649,9 @@ public static class BrunoImport
 
         var warnings = new List<string>();
         var rootNode = new CollectionNode { Name = Str(root, "name") ?? "Bruno import", IsFolder = true };
-        var collectionAuth = root.TryGetProperty("root", out var r) && r.TryGetProperty("request", out var rr) && rr.TryGetProperty("auth", out var ra) ? ra : default;
-        AddItems(items, rootNode, collectionAuth, warnings);
+        var defaults = Defaults(root);
+        var inherited = new Inheritance(warnings);
+        AddItems(items, rootNode, Member(defaults, "auth"), Open(inherited, new Scope(), "the collection", true, defaults, warnings), inherited, warnings);
 
         var environments = new List<ApiEnvironment>();
         if (root.TryGetProperty("environments", out var envs) && envs.ValueKind == JsonValueKind.Array)
@@ -498,13 +661,38 @@ public static class BrunoImport
                 if (e.TryGetProperty("variables", out var vars) && vars.ValueKind == JsonValueKind.Array)
                     foreach (var v in vars.EnumerateArray())
                         if (Bool(v, "enabled") != false)
-                            env.Variables.Add(new Variable { Key = Str(v, "name") ?? "", Value = Str(v, "value") ?? "", Secret = Bool(v, "secret") == true });
+                            env.Variables.Add(new Variable { Key = Str(v, "name") ?? "", Value = ImportText.Text(v, "value") ?? "", Secret = Bool(v, "secret") == true });
                 if (env.Variables.Count > 0) environments.Add(env);
             }
+        inherited.FillVariables(environments);
         return new BrunoImportResult(rootNode, environments, warnings);
     }
 
-    private static void AddItems(JsonElement items, CollectionNode into, JsonElement inheritedAuth, List<string> warnings)
+    /// <summary>What a collection or folder of the export sets for its requests: <c>root.request</c>.</summary>
+    private static JsonElement Defaults(JsonElement owner) => Member(Member(owner, "root"), "request");
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static JsonElement Member(JsonElement o, string name) =>
+        o.ValueKind == JsonValueKind.Object && o.TryGetProperty(name, out var v) ? v : default;
+
+    private static Scope Open(Inheritance inherited, Scope outer, string owner, bool collection, JsonElement defaults, List<string> warnings)
+    {
+        WarnOfPrograms(owner, defaults, warnings);
+        var variables = Member(defaults, "vars");
+        return inherited.Open(outer, owner, collection, Pairs(defaults, "headers"), Pairs(variables, "req"), Pairs(variables, "res"));
+    }
+
+    private static void WarnOfPrograms(string owner, JsonElement request, List<string> warnings)
+    {
+        if (request.ValueKind != JsonValueKind.Object) return;
+        if (request.TryGetProperty("script", out var script) && script.ValueKind == JsonValueKind.Object &&
+            script.EnumerateObject().Any(p => p.Value.ValueKind == JsonValueKind.String && p.Value.GetString()!.Trim().Length > 0))
+            warnings.Add($"{owner}: its scripts are JavaScript and were not imported.");
+        if (Str(request, "tests") is { Length: > 0 } tests && tests.Trim().Length > 0)
+            warnings.Add($"{owner}: its tests are JavaScript and were not imported.");
+    }
+
+    private static void AddItems(JsonElement items, CollectionNode into, JsonElement inheritedAuth, Scope scope, Inheritance inherited, List<string> warnings)
     {
         var ordered = items.EnumerateArray().Where(i => i.ValueKind == JsonValueKind.Object)
             .OrderBy(x => x.TryGetProperty("seq", out var s) && s.TryGetInt32(out int n) ? n : int.MaxValue);   // stable
@@ -515,10 +703,11 @@ public static class BrunoImport
             if (type == "folder")
             {
                 var folder = new CollectionNode { Name = name, IsFolder = true };
-                var folderAuth = item.TryGetProperty("root", out var fr) && fr.TryGetProperty("request", out var frr) && frr.TryGetProperty("auth", out var fa)
-                    && Str(fa, "mode") is { } fm && fm != "inherit" ? fa : inheritedAuth;
+                var defaults = Defaults(item);
+                var folderAuth = Member(defaults, "auth") is var fa && Str(fa, "mode") is { } fm && fm != "inherit" ? fa : inheritedAuth;
+                var folderScope = Open(inherited, scope, $"folder '{name}'", false, defaults, warnings);
                 if (item.TryGetProperty("items", out var children) && children.ValueKind == JsonValueKind.Array)
-                    AddItems(children, folder, folderAuth, warnings);
+                    AddItems(children, folder, folderAuth, folderScope, inherited, warnings);
                 into.Children.Add(folder);
                 continue;
             }
@@ -528,22 +717,29 @@ public static class BrunoImport
                 continue;
             }
             if (!item.TryGetProperty("request", out var req) || req.ValueKind != JsonValueKind.Object) continue;
-            into.Children.Add(new CollectionNode { Name = name, IsFolder = false, Request = FromJson(name, req, inheritedAuth, warnings) });
+            // The settings are beside the request in some versions and inside it in others.
+            var settings = Member(item, "settings") is { ValueKind: JsonValueKind.Object } beside ? beside : Member(req, "settings");
+            var model = FromJson(name, req, inheritedAuth, Bool(settings, "encodeUrl") == true, warnings);
+            if (Bool(settings, "followRedirects") == false) model.Transport.FollowRedirects = false;
+            if (!string.IsNullOrWhiteSpace(Str(req, "docs"))) inherited.Docs++;
+            inherited.Give(name, model, scope, Pairs(Member(req, "vars"), "req"));
+            into.Children.Add(new CollectionNode { Name = name, IsFolder = false, Request = model });
         }
     }
 
-    private static RequestModel FromJson(string name, JsonElement req, JsonElement inheritedAuth, List<string> warnings)
+    private static RequestModel FromJson(string name, JsonElement req, JsonElement inheritedAuth, bool encodes, List<string> warnings)
     {
         var model = new RequestModel { Method = (Str(req, "method") ?? "GET").ToUpperInvariant() };
-        string url = Str(req, "url") ?? "";
+        string url = ImportText.FillPath(Str(req, "url") ?? "", wanted => Array(req, "params")
+            .Where(p => Str(p, "type") == "path" && Str(p, "name") == wanted).Select(p => ImportText.Text(p, "value")).FirstOrDefault(), inParentheses: true);
         int q = url.IndexOf('?');
         model.Path = q < 0 ? url : url[..q];
         bool sawQuery = false;
         foreach (var p in Array(req, "params"))
         {
             string key = Str(p, "name") ?? "", value = Str(p, "value") ?? "";
-            if (Str(p, "type") == "path") { model.Path = model.Path.Replace(":" + key, value, StringComparison.Ordinal); continue; }
-            model.QueryParams.Add(new ParamRow { Key = key, Value = value, Enabled = Bool(p, "enabled") != false });
+            if (Str(p, "type") == "path") continue;
+            model.QueryParams.Add(Row(key, value, Bool(p, "enabled") != false, encodes));
             sawQuery = true;
         }
         if (!sawQuery && q >= 0)
@@ -560,7 +756,8 @@ public static class BrunoImport
                 "graphql:vars" => body.TryGetProperty("graphql", out var g) ? new BruBlock(m, new(), Str(g, "variables")) : null,
                 "form-urlencoded" => new BruBlock(m, Pairs(body, "formUrlEncoded"), null),
                 "multipart-form" => new BruBlock(m, Array(body, "multipartForm").Select(p =>
-                    (Str(p, "name") ?? "", Str(p, "type") == "file" ? "@file(" + FileValue(p) + ")" : Str(p, "value") ?? "", Bool(p, "enabled") != false)).ToList(), null),
+                    (Str(p, "name") ?? "", (Str(p, "type") == "file" ? "@file(" + FileValue(p) + ")" : Str(p, "value") ?? "") +
+                        (Str(p, "contentType") is { Length: > 0 } partType ? $" @contentType({partType})" : ""), Bool(p, "enabled") != false)).ToList(), null),
                 _ => Str(body, m) is { } text ? new BruBlock(m, new(), text) : null
             }, model, warnings);
         }
@@ -582,19 +779,16 @@ public static class BrunoImport
             foreach (var v in Array(vars, "res"))
                 if (Capture(Str(v, "name") ?? "", Str(v, "value") ?? "") is { } c) { c.Enabled = Bool(v, "enabled") != false; model.Captures.Add(c); }
                 else warnings.Add($"'{name}': post-response variable '{Str(v, "name")}' is an expression, not a path, and was not imported.");
-        if (req.TryGetProperty("script", out var script) && script.ValueKind == JsonValueKind.Object &&
-            script.EnumerateObject().Any(p => p.Value.ValueKind == JsonValueKind.String && p.Value.GetString()!.Trim().Length > 0))
-            warnings.Add($"'{name}': its scripts are JavaScript and were not imported.");
-        if (Str(req, "tests") is { Length: > 0 } tests && tests.Trim().Length > 0)
-            warnings.Add($"'{name}': its tests are JavaScript and were not imported.");
+        WarnOfPrograms($"'{name}'", req, warnings);
         return model;
     }
 
     private static string FileValue(JsonElement p) =>
         p.TryGetProperty("value", out var v) && v.ValueKind == JsonValueKind.Array
-            ? string.Join(",", v.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()))
+            ? string.Join("|", v.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()))
             : Str(p, "value") ?? "";
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private static List<(string, string, bool)> Pairs(JsonElement o, string name) =>
         Array(o, name).Select(p => (Str(p, "name") ?? "", Str(p, "value") ?? "", Bool(p, "enabled") != false)).ToList();
 
@@ -602,9 +796,12 @@ public static class BrunoImport
         o.ValueKind == JsonValueKind.Object && o.TryGetProperty(name, out var a) && a.ValueKind == JsonValueKind.Array
             ? a.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.Object) : Enumerable.Empty<JsonElement>();
 
+    // These are called dozens of times: inlined, they cost the released exe tens of KB.
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private static string? Str(JsonElement o, string name) =>
         o.ValueKind == JsonValueKind.Object && o.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private static bool? Bool(JsonElement o, string name) =>
         o.ValueKind == JsonValueKind.Object && o.TryGetProperty(name, out var v) && v.ValueKind is JsonValueKind.True or JsonValueKind.False
             ? v.GetBoolean() : null;

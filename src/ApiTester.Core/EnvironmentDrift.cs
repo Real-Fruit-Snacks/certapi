@@ -1119,16 +1119,14 @@ public static class EnvironmentDriftRunner
             combined = expandedPath;
         }
 
-        // Preserve any inline query parameters on req.Path when op.QueryParams is empty;
-        // when op.QueryParams is populated, replace the inline query (matching RequestModel.EffectiveUrl)
-        // and expand variables first before percent-encoding cleanly.
+        // The query on req.Path stays, with op.QueryParams after it (matching RequestModel.EffectiveUrl).
+        // Variables are expanded before the parameters are percent-encoded.
         if (op.QueryParams.Count > 0)
         {
-            var (bare, _) = QueryString.Split(combined);
             var resolvedParams = op.QueryParams
                 .Select(p => new KeyValuePair<string, string>(Resolve(p.Key).Trim(), Resolve(p.Value)))
                 .Where(p => p.Key.Length > 0);
-            combined = RequestUrl.AppendQuery(bare, resolvedParams);
+            combined = RequestUrl.WithParams(combined, resolvedParams, QueryString.Build);
         }
 
         return ResolveSideUrl(combined, side);

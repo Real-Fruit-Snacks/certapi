@@ -127,17 +127,15 @@ public class QueryVariableResolutionTests
     [Fact]
     public void EffectiveUrl_treats_a_resolved_path_exactly_like_a_typed_one()
     {
-        // RequestUrl.Effective already drops any query typed straight into the path — combining base +
-        // path first and only then splitting off "?..." means a literal "/search?q=1" loses its query
-        // today. Resolving the path *before* composition (this contract) makes a variable whose value
-        // contains "?q=1" behave exactly like that literal: the query is dropped either way. This test
-        // pins that consequence rather than adding special handling to preserve it.
+        // The path is resolved before it is joined to the base, so a variable whose value holds
+        // "?q=1" behaves exactly like the same text typed there: the query is part of the address and
+        // reaches the server.
         var resolved = new RequestModel { BaseUrl = "https://h", Path = "{{ep}}" };
         var (resolve, _) = Resolver(("ep", "/search?q=1"));
 
         var literal = new RequestModel { BaseUrl = "https://h", Path = "/search?q=1" };
 
-        Assert.Equal("https://h/search", resolved.EffectiveUrl(resolve));
+        Assert.Equal("https://h/search?q=1", resolved.EffectiveUrl(resolve));
         Assert.Equal(literal.EffectiveUrl(), resolved.EffectiveUrl(resolve));
     }
 }

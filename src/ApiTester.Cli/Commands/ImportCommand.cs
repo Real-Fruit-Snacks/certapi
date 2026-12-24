@@ -23,7 +23,11 @@ public static class ImportCommand
         // What the import adds, applied when it saves to the workspace as it is then: parsing a large
         // file takes a while, and a save another process made meanwhile is kept.
         var changes = new List<Action<AppState>>();
-        Action<CollectionNode> add = node => changes.Add(s => Target(s, into)(node));
+        void add(CollectionNode node) => changes.Add(s => Target(s, into)(node));
+        void warn(IEnumerable<string> warnings)
+        {
+            foreach (var warning in warnings) stderr.WriteLine("warning: " + warning);
+        }
         void addEnvironment(ApiEnvironment env) => changes.Add(s =>
         {
             // Merged by name, not duplicated: re-importing the same collection updates the
@@ -38,13 +42,14 @@ public static class ImportCommand
             case "curl":
             {
                 ParsedRequest parsed;
-                try { parsed = CurlParser.Parse(positionals[1]); }
+                try { parsed = CurlParser.Parse(positionals[1], ReadNamedFile); }
                 catch (Exception ex) { throw new CliDataException($"Could not parse the curl command: {ex.Message}"); }
                 if (!CurlParser.IsRequest(positionals[1], parsed))
                     throw new CliDataException("That is not a curl command with an address to send to. Quote the whole command as one argument: certapi import curl \"curl https://api.example.com/items\"");
                 var model = RequestModel.FromParsed(parsed);
                 var name = string.IsNullOrWhiteSpace(parsed.Name) ? $"{model.Method} {model.Path}" : parsed.Name!;
                 add(new CollectionNode { Name = name, IsFolder = false, Request = model });
+                warn(parsed.Warnings);
                 added = 1; what = name;
                 break;
             }
@@ -67,7 +72,14 @@ public static class ImportCommand
                 catch (HarFormatException ex) { throw new CliDataException(ex.Message); }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { throw new CliDataException($"Could not read HAR file '{positionals[1]}': {ex.Message}"); }
                 var pc = new ParsedCollection { Name = Path.GetFileNameWithoutExtension(positionals[1]) };
-                foreach (var entry in har.Log.Entries) pc.Requests.Add(HarReader.ToParsedRequest(entry));
+                for (int i = 0; i < har.Log.Entries.Count; i++)
+                {
+                    var request = HarReader.ToParsedRequest(har.Log.Entries[i]);
+                    pc.Requests.Add(request);
+                    string? lost = HarReader.MissingBody(har.Log.Entries[i])
+                        ?? (request.BodyBytes is null ? null : "it is not text, and a saved request keeps its body as text. certapi run <file.har> sends it as it was recorded");
+                    if (lost is not null) warn([$"entry {i + 1}, {request.Method} {MarkdownSecrets.RedactUrl(request.Url)}, is saved without its body: {lost}."]);
+                }
                 var node = CollectionNode.FromParsed(pc);
                 add(node);
                 added = CountRequests(node); what = node.Name;
@@ -85,7 +97,7 @@ public static class ImportCommand
                     addEnvironment(env);
                     stderr.WriteLine($"Imported environment '{env.Name}' ({env.Variables.Count} variable{(env.Variables.Count == 1 ? "" : "s")}).");
                 }
-                foreach (var warning in result.Warnings) stderr.WriteLine("warning: " + warning);
+                warn(result.Warnings);
                 added = CountRequests(result.Root); what = result.Root.Name;
                 break;
             }
@@ -101,7 +113,7 @@ public static class ImportCommand
                     addEnvironment(env);
                     stderr.WriteLine($"Imported environment '{env.Name}' ({env.Variables.Count} variable{(env.Variables.Count == 1 ? "" : "s")}).");
                 }
-                foreach (var warning in result.Warnings) stderr.WriteLine("warning: " + warning);
+                warn(result.Warnings);
                 added = CountRequests(result.Root); what = result.Root.Name;
                 break;
             }
@@ -116,7 +128,7 @@ public static class ImportCommand
                     addEnvironment(env);
                     stderr.WriteLine($"Imported environment '{env.Name}' ({env.Variables.Count} variable{(env.Variables.Count == 1 ? "" : "s")}).");
                 }
-                foreach (var warning in result.Warnings) stderr.WriteLine("warning: " + warning);
+                warn(result.Warnings);
                 added = CountRequests(result.Root); what = result.Root.Name;
                 break;
             }
@@ -127,7 +139,7 @@ public static class ImportCommand
                 try { result = WsdlImport.Parse(File.ReadAllText(positionals[1])); }
                 catch (FormatException ex) { throw new CliDataException($"Could not parse '{positionals[1]}': {ex.Message}"); }
                 add(result.Root);
-                foreach (var warning in result.Warnings) stderr.WriteLine("warning: " + warning);
+                warn(result.Warnings);
                 added = CountRequests(result.Root); what = result.Root.Name;
                 break;
             }
@@ -135,10 +147,17 @@ public static class ImportCommand
             {
                 if (!File.Exists(positionals[1])) throw new CliDataException($"File not found: {positionals[1]}");
                 ParsedCollection pc;
-                try { pc = HttpFileImporter.Parse(File.ReadAllText(positionals[1]), Path.GetFileNameWithoutExtension(positionals[1])); }
+                // As the editors that run such files do: a file a request names is looked for beside it.
+                string folder = Path.GetDirectoryName(Path.GetFullPath(positionals[1])) ?? ".";
+                try
+                {
+                    pc = HttpFileImporter.Parse(File.ReadAllText(positionals[1]), Path.GetFileNameWithoutExtension(positionals[1]),
+                        path => ReadNamedFile(Path.Combine(folder, path)));
+                }
                 catch (FormatException ex) { throw new CliDataException($"Could not parse '{positionals[1]}': {ex.Message}"); }
                 var node = CollectionNode.FromParsed(pc);
                 add(node);
+                warn(pc.Warnings);
                 added = CountRequests(node); what = node.Name;
                 break;
             }
@@ -151,6 +170,13 @@ public static class ImportCommand
         }, stderr, createIfMissing: workspace is not null);
         stderr.WriteLine($"Imported {added} request{(added == 1 ? "" : "s")} ({what}) into {(workspace is null ? "the live workspace" : workspace)}.");
         return ExitCodes.Ok;
+    }
+
+    /// <summary>A file that an imported request names; null when it cannot be read.</summary>
+    private static byte[]? ReadNamedFile(string path)
+    {
+        try { return File.ReadAllBytes(path); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return null; }
     }
 
     /// <summary>A Bruno collection folder, one .bru file, or Bruno's JSON export.</summary>

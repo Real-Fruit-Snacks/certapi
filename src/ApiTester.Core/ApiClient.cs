@@ -1573,7 +1573,8 @@ public sealed class ApiClient : IDisposable
                             fileContent = new StreamContent(fileStream, PooledPipeRelay.DefaultBufferSize);
                             if (part.ContentType is { Length: > 0 })
                                 fileContent.Headers.ContentType = MediaTypeHeaderValue.Parse(part.ContentType);
-                            form.Add(FormPart(fileContent, part.Name, Path.GetFileName(part.FilePath)));
+                            form.Add(FormPart(fileContent, part.Name,
+                                part.FileName is "" ? null : part.FileName ?? Path.GetFileName(part.FilePath)));
                             ownedByForm = true;
                         }
                         finally
@@ -1587,7 +1588,9 @@ public sealed class ApiClient : IDisposable
                     }
                     else
                     {
-                        form.Add(FormPart(new StringContent(part.Value ?? "", Encoding.UTF8), part.Name, null));
+                        var text = new StringContent(part.Value ?? "", Encoding.UTF8);
+                        if (part.ContentType is { Length: > 0 }) text.Headers.ContentType = MediaTypeHeaderValue.Parse(part.ContentType);
+                        form.Add(FormPart(text, part.Name, part.FileName is { Length: > 0 } ? part.FileName : null));
                     }
                 }
                 message.Content = form;   // boundary + Content-Type are set by MultipartContent
@@ -1605,8 +1608,8 @@ public sealed class ApiClient : IDisposable
             var streamContent = new StreamContent(fileStream, PooledPipeRelay.DefaultBufferSize);
             try
             {
-                streamContent.Headers.ContentType =
-                    MediaTypeHeaderValue.Parse(request.ContentType ?? "application/octet-stream");
+                streamContent.Headers.ContentType = request.ContentType is ""
+                    ? null : MediaTypeHeaderValue.Parse(request.ContentType ?? "application/octet-stream");
                 message.Content = streamContent;
             }
             catch
@@ -1618,20 +1621,20 @@ public sealed class ApiClient : IDisposable
         else if (request.BodyBytes is not null)
         {
             message.Content = new ByteArrayContent(request.BodyBytes);
-            message.Content.Headers.ContentType =
-                MediaTypeHeaderValue.Parse(request.ContentType ?? "application/octet-stream");
+            message.Content.Headers.ContentType = request.ContentType is ""
+                ? null : MediaTypeHeaderValue.Parse(request.ContentType ?? "application/octet-stream");
         }
         else if (request.Body is not null)
         {
             message.Content = new StringContent(request.Body, Encoding.UTF8);
             if (request.ContentType is not null)
-                message.Content.Headers.ContentType = MediaTypeHeaderValue.Parse(request.ContentType);
+                message.Content.Headers.ContentType = request.ContentType is "" ? null : MediaTypeHeaderValue.Parse(request.ContentType);
         }
 
         // A typed Content-Type header names the body's type when nothing else did; a multipart
         // body's own type (it carries the boundary) is never replaced.
         ContentHeaders.ApplyTo(message.Content, bodyHeaders,
-            keepContentType: request.ContentType is not null || request.Parts is { Count: > 0 });
+            keepContentType: !string.IsNullOrEmpty(request.ContentType) || request.Parts is { Count: > 0 });
         return message;
     }
 

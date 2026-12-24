@@ -42,8 +42,8 @@ public sealed class RequestModel
     public IEnumerable<MultipartPart> EnabledParts() =>
         FormParts.Where(p => p.Enabled && !string.IsNullOrWhiteSpace(p.Name))
                  .Select(p => p.IsFile
-                     ? new MultipartPart(p.Name.Trim(), null, p.Value)
-                     : new MultipartPart(p.Name.Trim(), p.Value ?? "", null));
+                     ? new MultipartPart(p.Name.Trim(), null, p.Value, p.ContentType, p.FileName)
+                     : new MultipartPart(p.Name.Trim(), p.Value ?? "", null, p.ContentType, p.FileName));
 
     /// <summary>The enabled, non-empty query parameters as key/value pairs.</summary>
     public IEnumerable<KeyValuePair<string, string>> EnabledParams() =>
@@ -94,13 +94,16 @@ public sealed class RequestModel
         if (p.BearerToken is not null) { m.AuthType = "Bearer"; m.AuthSecret = p.BearerToken; }
         else if (p.BasicUser is not null || p.BasicPassword is not null)
         {
-            m.AuthType = "Basic"; m.AuthUser = p.BasicUser; m.AuthSecret = p.BasicPassword;
+            m.AuthType = p.AuthType ?? "Basic"; m.AuthUser = p.BasicUser; m.AuthSecret = p.BasicPassword;
         }
+        else if (p.AuthType is not null) m.AuthType = p.AuthType;
+        m.AuthScope = p.AuthScope;
         m.IgnoreServerCert = p.InsecureSkipVerify;
+        m.Transport.FollowRedirects = p.FollowRedirects;
         if (p.FormParts.Count > 0)
         {
             m.IsMultipart = true;
-            foreach (var f in p.FormParts) m.FormParts.Add(new FormPart { Name = f.Name, Value = f.Value, IsFile = f.IsFile });
+            foreach (var f in p.FormParts) m.FormParts.Add(new FormPart { Name = f.Name, Value = f.Value, IsFile = f.IsFile, ContentType = f.ContentType, FileName = f.FileName });
         }
         foreach (var a in p.Assertions) m.Assertions.Add(a);
         return m;
@@ -130,7 +133,7 @@ public sealed class RequestModel
         foreach (var p in QueryParams) copy.QueryParams.Add(new ParamRow { Enabled = p.Enabled, Key = p.Key, Value = p.Value });
         foreach (var c in Captures) copy.Captures.Add(new CaptureRule { Enabled = c.Enabled, Variable = c.Variable, Source = c.Source, Path = c.Path });
         foreach (var a in Assertions) copy.Assertions.Add(new AssertionRule { Enabled = a.Enabled, Target = a.Target, Op = a.Op, Path = a.Path, Value = a.Value });
-        foreach (var f in FormParts) copy.FormParts.Add(new FormPart { Enabled = f.Enabled, Name = f.Name, IsFile = f.IsFile, Value = f.Value });
+        foreach (var f in FormParts) copy.FormParts.Add(new FormPart { Enabled = f.Enabled, Name = f.Name, IsFile = f.IsFile, Value = f.Value, ContentType = f.ContentType, FileName = f.FileName });
         return copy;
     }
 }

@@ -17,8 +17,9 @@ public static class SendCommand
 
     /// <param name="responseChecks">Assertions decided from the response itself — `call` uses this
     /// to check a body against the schema documented for the status that actually came back.</param>
+    /// <param name="curl">What `certapi curl` read from its command line that has no option here.</param>
     internal static int Run(Args args, TextWriter stdout, TextWriter stderr, Stream bodyOut, CliServices services,
-        Func<ApiResponse, IEnumerable<AssertionRule>>? responseChecks)
+        Func<ApiResponse, IEnumerable<AssertionRule>>? responseChecks, CurlBody? curl = null)
     {
         // ---- bind options ----
         // curl's --json <data> sends JSON; certapi's --json prints a result envelope. A value that
@@ -81,7 +82,7 @@ public static class SendCommand
         string? gqlVars = args.Value("--gql-variables");
         // A body — -d, --data-file, -F, --graphql — implies a POST unless a method is given
         // explicitly (curl's behaviour). A GET with a body is what servers refuse or ignore.
-        string method = methodOpt ?? (data is not null || dataFile is not null || urlencodeSpecs.Count > 0 || formSpecs.Count > 0 || graphql is not null ? "POST" : "GET");
+        string method = methodOpt ?? (data is not null || dataFile is not null || urlencodeSpecs.Count > 0 || formSpecs.Count > 0 || graphql is not null || curl is { HasBody: true } ? "POST" : "GET");
         string? contentType = args.Value("--content-type");
         string? bearer = args.Value("--bearer");
         string? basic = args.Value("--basic");
@@ -241,7 +242,7 @@ public static class SendCommand
         var writeOutTemplate = writeOut is null ? null : WriteOut.Load(writeOut);
         if (data is not null && dataFile is not null)
             throw new CliUsageException("-d/--data and --data-file are mutually exclusive.");
-        if (formSpecs.Count > 0 && (data is not null || dataFile is not null))
+        if ((formSpecs.Count > 0 || curl?.Parts is not null) && (data is not null || dataFile is not null || curl?.Bytes is not null))
             throw new CliUsageException("-F/--form (multipart) and -d/--data are mutually exclusive.");
         if (graphql is not null && (data is not null || dataFile is not null || formSpecs.Count > 0))
             throw new CliUsageException("--graphql cannot be combined with -d/--data or -F/--form.");
@@ -339,8 +340,9 @@ public static class SendCommand
             if (!Directory.Exists(casDir)) throw new CliUsageException($"--cassette directory does not exist: {casDir}");
         }
 
-        // Multipart form parts: "name=value" (text) or "name=@path" (file, optionally ";type=<ct>").
-        var parts = new List<MultipartPart>();
+        // Multipart form parts: "name=value" (text) or "name=@path" (file, optionally ";type=<ct>" and
+        // ";filename=<name>").
+        var parts = curl?.Parts ?? new List<MultipartPart>();
         foreach (var raw in formSpecs)
         {
             int eq = raw.IndexOf('=');
@@ -350,11 +352,18 @@ public static class SendCommand
             if (rest.StartsWith('@'))
             {
                 string spec = rest[1..];
-                string? partType = null;
+                CurlForm? options = null;
                 int semi = spec.IndexOf(";type=", StringComparison.OrdinalIgnoreCase);
-                if (semi >= 0) { partType = spec[(semi + ";type=".Length)..]; spec = spec[..semi]; }
+                int named = spec.IndexOf(";filename=", StringComparison.OrdinalIgnoreCase);
+                if (semi < 0 || (named >= 0 && named < semi)) semi = named;
+                if (semi >= 0)
+                {
+                    try { options = CurlForm.FileOptions(spec[semi..], raw); }
+                    catch (FormatException ex) { throw new CliUsageException(ex.Message); }
+                    spec = spec[..semi];
+                }
                 if (!File.Exists(spec)) throw new CliDataException($"Form file not found: {spec}");
-                parts.Add(new MultipartPart(name, null, spec, partType));
+                parts.Add(new MultipartPart(name, null, spec, options?.ContentType, options?.FileName));
             }
             else parts.Add(new MultipartPart(name, rest, null));
         }
@@ -364,7 +373,7 @@ public static class SendCommand
         var bodySource = (dataIsLiteral && data is not null ? new BodyFile(data, null) : BodyFile.FromDataOption(data))
             ?? (dataFile is null ? null : BodyFile.Read(dataFile, "--data-file"));
         string? body = bodySource?.Text;
-        byte[]? bodyBytes = bodySource?.Bytes;
+        byte[]? bodyBytes = bodySource?.Bytes ?? curl?.Bytes;
         if (urlencodeSpecs.Count > 0)
         {
             if (bodyBytes is not null)
@@ -413,6 +422,7 @@ public static class SendCommand
         var headerPairs = new List<KeyValuePair<string, string>>();
         // A Content-Type typed with -H describes the body, as in curl; the HTTP stack only takes it
         // from the body itself, so it becomes the body's type (--content-type still wins).
+        if (curl is { NoContentType: true }) contentType = "";
         if (contentType is null && headers.LastOrDefault(h => h.TrimStart().StartsWith("Content-Type:", StringComparison.OrdinalIgnoreCase)) is { } typed)
         {
             contentType = R(typed[(typed.IndexOf(':') + 1)..].Trim());
@@ -1195,7 +1205,9 @@ public static class SendCommand
 
     /// <summary>curl's --data-urlencode forms: "content", "=content", "name=content", "@file" and
     /// "name@file" — the content (or the file's text) percent-encoded, the name as written.</summary>
-    internal static string UrlEncodedPart(string spec)
+    /// <param name="exactBytes">Encode the file's bytes as they are, a byte-order mark included, as
+    /// curl does.</param>
+    internal static string UrlEncodedPart(string spec, bool exactBytes, string option = "--data-urlencode")
     {
         int eq = spec.IndexOf('=');
         int at = spec.IndexOf('@');
@@ -1203,14 +1215,18 @@ public static class SendCommand
         {
             string name = spec[..at];
             string path = spec[(at + 1)..];
-            if (!File.Exists(path)) throw new CliDataException($"--data-urlencode: file not found: {path}");
-            string encodedFile = Encoded(File.ReadAllText(path));
+            if (!File.Exists(path)) throw new CliDataException($"{option}: file not found: {path}");
+            var content = exactBytes ? new BodyFile(null, File.ReadAllBytes(path)) : BodyFile.Read(path, option);
+            string encodedFile = content.Bytes is { } bytes ? CurlParser.EscapeBytes(bytes) : Encoded(content.Text!);
             return name.Length == 0 ? encodedFile : name + "=" + encodedFile;
         }
-        if (eq < 0) return Encoded(spec);
-        if (eq == 0) return Encoded(spec[1..]);
-        return spec[..eq] + "=" + Encoded(spec[(eq + 1)..]);
+        Func<string, string> encode = exactBytes ? Uri.EscapeDataString : Encoded;
+        if (eq < 0) return encode(spec);
+        if (eq == 0) return encode(spec[1..]);
+        return spec[..eq] + "=" + encode(spec[(eq + 1)..]);
     }
+
+    internal static string UrlEncodedPart(string spec) => UrlEncodedPart(spec, exactBytes: false);
 
     /// <summary>-C: a 206 continues the file from where it stopped; a 200 means the server ignored
     /// the range and sent everything, so the file is replaced; a 416 for a file that is already

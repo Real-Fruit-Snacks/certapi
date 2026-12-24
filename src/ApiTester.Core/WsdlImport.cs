@@ -65,7 +65,11 @@ public static class WsdlImport
         {
             string? bindingRef = Local(port.Attribute("binding"));
             var binding = bindings.FirstOrDefault(b => b.Attribute("name") == bindingRef);
-            if (binding is null) continue;
+            if (binding is null)
+            {
+                warnings.Add($"port '{port.Attribute("name")}' names the binding '{bindingRef}', which is not in this document, and was skipped.");
+                continue;
+            }
 
             // SOAP 1.1 and 1.2 differ only in the namespace of the binding elements and in how the
             // action travels — a header for 1.1, a content-type parameter for 1.2.

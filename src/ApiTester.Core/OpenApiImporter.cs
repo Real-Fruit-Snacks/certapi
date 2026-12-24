@@ -73,7 +73,7 @@ public static class OpenApiImporter
                 var req = new ParsedRequest
                 {
                     Method = opProp.Name.ToUpperInvariant(),
-                    BaseUrl = collection.BaseUrl,
+                    BaseUrl = NearestServer(op, pathProp.Value, collection.BaseUrl),
                     Url = path,
                     Name = OperationName(op, opProp.Name, path),
                     Description = op.TryGetProperty("description", out var desc) &&
@@ -194,7 +194,7 @@ public static class OpenApiImporter
                     bodyType = uploadsFile || PreferredBodyType(Consumes(op, root))?.StartsWith("multipart/", StringComparison.OrdinalIgnoreCase) == true
                         ? "multipart/form-data" : "application/x-www-form-urlencoded";
 
-                return new OpenApiOperation(id, opProp.Name.ToUpperInvariant(), pathProp.Name, NearestServer(op, pathProp.Value, root),
+                return new OpenApiOperation(id, opProp.Name.ToUpperInvariant(), pathProp.Name, NearestServer(op, pathProp.Value, ResolveBaseUrl(root)),
                     parameters.Where(p => p.In != "body").ToList(), bodyType, bodyRequired, responses);
             }
         }
@@ -214,9 +214,8 @@ public static class OpenApiImporter
             : [];
 
     /// <summary>The operation's server, or else its path's, or else the document's.</summary>
-    private static string? NearestServer(JsonElement op, JsonElement path, JsonElement root)
+    private static string? NearestServer(JsonElement op, JsonElement path, string? shared)
     {
-        string? shared = ResolveBaseUrl(root);
         string? own = FirstServer(op) ?? FirstServer(path);
         if (own is null) return shared;
         // A relative one ("/admin") is on the document's own server.

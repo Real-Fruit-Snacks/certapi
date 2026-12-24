@@ -629,7 +629,7 @@ public sealed class AppState
             foreach (var hr in h.Headers) e.Headers.Add(new HeaderRow { Enabled = hr.Enabled, Name = hr.Name, Value = hr.Value });
             foreach (var c in h.Captures) e.Captures.Add(new CaptureRule { Enabled = c.Enabled, Variable = c.Variable, Source = c.Source, Path = c.Path });
             foreach (var a in h.Assertions) e.Assertions.Add(new AssertionRule { Enabled = a.Enabled, Target = a.Target, Op = a.Op, Path = a.Path, Value = a.Value });
-            foreach (var f in h.FormParts) e.FormParts.Add(new FormPart { Enabled = f.Enabled, Name = f.Name, IsFile = f.IsFile, Value = f.Value });
+            foreach (var f in h.FormParts) e.FormParts.Add(new FormPart { Enabled = f.Enabled, Name = f.Name, IsFile = f.IsFile, Value = f.Value, ContentType = f.ContentType, FileName = f.FileName });
             if (h.Response is { } r)
             {
                 var snap = new HistorySnapshot
@@ -1016,6 +1016,13 @@ public sealed class FormPart
     /// <summary>False: <see cref="Value"/> is a text field value. True: <see cref="Value"/> is a file path to upload.</summary>
     public bool IsFile { get; set; }
     public string Value { get; set; } = "";
+
+    /// <summary>The part's own Content-Type; null for the usual one.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? ContentType { get; set; }
+
+    /// <summary>The file name the part is sent under; null for the file's own. "" sends a file's contents
+    /// as the value of a plain field, with no file name at all.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? FileName { get; set; }
 }
 
 public enum CaptureSource { Body, Header }

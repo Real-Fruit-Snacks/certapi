@@ -14,7 +14,12 @@ certapi import curl "curl ..." --into "auth"          # into a folder
 certapi import curl "curl ..." --workspace suite.json # into a workspace file
 ```
 
-The parser understands the common flags — method, headers, data, and more.
+The command is read as curl reads it: method, headers, data, form parts with their `;type=` and
+`;filename=`, credentials (`-u`, also with `--digest` or `--ntlm`, and those in the address), `-G`,
+`--url-query` and `-T`. A file whose contents curl would send — `-d @body.json`, `-T report.json` — is
+read during the import and saved in the request; it has to be there and to be text, or the import is
+refused. A `-F` file stays a path. An option a saved request has no place for, such as a proxy,
+`--resolve` or a cookie file, is named in a warning.
 
 ## Import OpenAPI / Swagger
 
@@ -61,10 +66,12 @@ and `Out-File` write.
 
 Each entry in the archive becomes one saved request, in order, in a collection named after the
 file; each is named after its method and path. Headers come across except HTTP/2 pseudo-headers
-(`:authority`, …) and `Host`. A text request body comes across with its content type; a binary body
-has no text form for a saved request and is left empty. A value the capture redacted stays
-redacted, so put the real credential back before sending. To replay the archive as it was recorded
-instead, use [`certapi run <file.har>`](21-CLI-Reference.md#run).
+(`:authority`, …) and `Host`. A text request body comes across with its content type, and so does a
+form that the archive holds as a list of fields. A saved request keeps its body as text, so an entry
+with a binary body, or one the archive does not hold, is saved without it and named in a warning. A
+value the capture redacted stays redacted, so put the real credential back before sending. To replay
+the archive as it was recorded instead, binary bodies included, use
+[`certapi run <file.har>`](21-CLI-Reference.md#run).
 
 ## Import a Postman collection
 
@@ -75,16 +82,17 @@ certapi import postman .\orders.postman_collection.json
 certapi import postman .\orders.postman_collection.json --into "orders" --workspace .\suite.json
 ```
 
-Folders, methods, both of Postman's URL forms, query rows, and headers come across, with disabled
-rows staying disabled. Bodies map by mode — raw (with the language deciding the content type),
-urlencoded, and formdata — and auth maps for bearer, basic, digest, awsv4 and apikey, with request-level auth
+Folders, methods, both of Postman's URL forms, path variables (`/users/:userId`), query rows, and
+headers come across, with disabled rows staying disabled. Bodies map by mode — raw (a `Content-Type`
+header decides the content type, or else the language), urlencoded, and formdata with the type of each
+part — and auth maps for bearer, basic, digest, awsv4 and apikey, with request-level auth
 beating folder- and collection-level, exactly as Postman resolves it. `{{variables}}` share their
 syntax between the two products, so request text imports unchanged, and collection-level variables
 become an environment named after the collection — a variable Postman marked `secret` is stored
 encrypted here, the same as any other secret at rest. Two deliberate cautions: a **file** form
 part imports disabled (its path came from someone else's machine — point it somewhere real before
-sending), and anything that cannot carry across faithfully is a **named warning** on stderr, never
-a silent drop.
+sending), and anything that cannot carry across faithfully — pre-request and test scripts, first of
+all — is a **named warning** on stderr, never a silent drop.
 
 ## Import an Insomnia export
 
@@ -96,12 +104,17 @@ certapi import insomnia .\export.json --into "orders" --workspace .\suite.json
 Use Insomnia's **Export Data → Insomnia v4 (JSON)**. Folders, methods, URLs, query and header rows
 come across with disabled rows staying disabled; text and form bodies map by their media type; and
 bearer, basic, digest and IAM (AWS Signature v4) authentication map directly (a block Insomnia has switched off is ignored rather
-than applied). Insomnia's environments become environments here.
+than applied). Path parameters and a query typed into the URL come across beside the parameter rows.
+Insomnia's environments become environments here; a sub-environment also gets the values it inherits
+from the one above it. What a folder sets for its requests — headers, authentication, variables — is
+written into each of them. WebSocket, gRPC and other requests that are not HTTP are named in a warning.
 
 Two things about templates are worth knowing, because the two products spell variables differently:
 
 - **`{{ _.name }}` is translated to `{{name}}`** — Insomnia's variable syntax becomes this
-  product's, everywhere it appears: URL, query, headers, body, and auth.
+  product's, everywhere it appears: URL, query, headers, body, auth, and the values of environments.
+  A nested value is reached by its path: `{{ _.api.host }}` and `{{ _['api'].host }}` are
+  `{{api.host}}`. An expression that computes (`{{ _.name | upper }}`) is left as it is, with a warning.
 - **A tag template — `{% uuid 'v4' %}`, `{% response … %}` — is a small program, not a value**, and
   has no equivalent here. It is left in the text exactly as written and named in a warning at
   import time, which is more useful than dropping it silently and discovering the gap at send time.
@@ -122,12 +135,25 @@ for bearer, basic, digest, NTLM (as Windows auth), AWS Signature v4 and API key,
 is resolved the way Bruno resolves it: the nearest `folder.bru`, then `collection.bru`.
 `{{variables}}` share their syntax and import unchanged; `environments/*.bru` become environments.
 
+Requests here inherit nothing, so what Bruno's hand down is written into them: the **headers** of
+`collection.bru` and each `folder.bru`, and the **variables** (`vars:pre-request`) of the collection,
+folder and request, filled in where they are used. A collection variable that an environment sets as
+well stays a `{{variable}}` and is added to the environments that lack it, so run with `--env`. A
+warning names the variables of either kind.
+
 Two of Bruno's blocks have a counterpart here and come across as one: an **`assert`** line such as
 `res.status: eq 200` or `res.body.id: isDefined` becomes an assertion, and a
 **`vars:post-response`** entry that reads a body path or header (`token: res.body.access_token`)
 becomes a capture. Scripts and tests are JavaScript and are named in a warning, as is an assert
 operator with no equivalent (`length`, `isJson`, …). Bruno keeps **secret** environment values out of
 its files, so they arrive empty — the warning says how many to fill in.
+
+## Variables built from other variables
+
+A variable's value is used as it stands: a `{{name}}` inside it is not filled in when the request is
+sent. Postman, Insomnia and Bruno do fill it in, and so does an import: `base_url` with the value
+`{{scheme}}://{{host}}` arrives as `https://api.example.com`. A warning names each environment and value
+this was done for, since changing `host` afterwards no longer changes `base_url`.
 
 ## Import a WSDL (SOAP)
 
@@ -165,8 +191,12 @@ certapi import http .\api.http
 certapi import http .\api.http --into "orders" --workspace .\suite.json
 ```
 
-Reads standard `###` request blocks, `@variable = value` declarations (converting `{{var}}`
-references into an environment), methods, URLs, headers, and bodies.
+Reads standard `###` request blocks, `@variable = value` declarations (filled in where they are used,
+also when one is built from another; any other `{{name}}` stays, for an environment to set), methods
+including WebDAV's, URLs, headers, `Basic`, `Digest` and `Bearer` credentials, and bodies. A body the file
+names — `< ./body.json`, or `<@ ./body.json` to fill in its variables — is read from beside the `.http`
+file. Scripts (`< {% … %}`, `> {% … %}`), saved responses (`<> …`), and a block that is no HTTP request
+are named in a warning.
 
 ## Export as code snippets
 

@@ -12,8 +12,14 @@ Where curl and certapi send differ, curl's meaning is kept:
   -d, --data, --data-urlencode
                           a form body (application/x-www-form-urlencoded) unless a
                           Content-Type header says otherwise; several are joined with &
-  -d @file                the file's text with line breaks removed, as curl reads it;
+  -d @file                the file's bytes without its line breaks, as curl reads it;
                           --data-binary @file sends it byte for byte
+  -F, --form              ;type= and ;filename= belong to the part, and name=<file sends
+                          a file's contents as a plain field
+  -T <file>               a URL that ends in / gets the file's name added; no Content-Type
+                          is sent unless a header names one
+  user:password@host      sent as Basic auth, unless -u or an Authorization header is given
+  -H "Name:"              leaves the header out; -H "Name;" sends it empty
   --json <data>           the data as JSON, with Content-Type and Accept application/json
   --cert / -E <file[:password]>
                           a certificate file (.pfx/.p12/.pem; --key for a separate key,
