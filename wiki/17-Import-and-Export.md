@@ -38,6 +38,10 @@ first 2xx response and, when that response has a JSON schema, a **schema asserti
 `definitions`) it reaches. A `certapi run` of the imported collection is a contract test from the
 first run; edit or delete either assertion like any other.
 
+A reference to any other place in the document (`#/paths/…`, as bundlers write them) is followed too. One
+that leads nowhere, or to another file, is named in a warning, and the check accepts any value there. A
+required property that is marked `writeOnly`, such as a password, is not demanded of an answer.
+
 **Calling an operation without importing anything.** `certapi call` reads the document directly and
 calls one operation by its `operationId`, with each `--param` placed where the document says —
 path, query, header or cookie — then checks the response's status and body against it:
@@ -50,6 +54,12 @@ certapi call .\petstore.json --list
 
 A required parameter that is missing stops the call before anything is sent. Repeat `--param` with
 the same name for a parameter that is a list. Every `send` option works too. See the [CLI Reference](21-CLI-Reference.md#call).
+
+## Queries that are not text
+
+An imported query becomes rows that you can edit. An escape that is not UTF-8, such as `%E9` (an é in
+Latin-1) or raw bytes, has no text that a row could hold. A request with one keeps its query in the
+address, and it is sent as it is written there.
 
 ## Import a HAR file
 

@@ -105,12 +105,13 @@ percent-escaped, so the snippet is a fillable template rather than a silently br
 sharing a repro or moving a call into code.
 
 The snippet carries the address, headers, the body or the form parts with their files, the sign-in
-(Basic, Bearer, Digest, Windows, and AWS in curl), the client certificate, the proxy, the HTTP
-version and the timeout. **That includes the password**, so look before you share one. What a language
-cannot do (an HTTP version, a signature) is named in a warning and again in a comment at the top of
-the snippet. A PowerShell file written with `-o` starts with a byte order mark, because Windows
-PowerShell 5.1 misreads text outside ASCII without one. curl does not follow redirects unless you add
-`-L`; `run` does.
+(Basic, Bearer, Digest, Windows, and AWS in curl), the client certificate, the proxy, whether
+redirects are followed, the HTTP version and the timeout. **That includes the password**, so look
+before you share one. What a language cannot do (an HTTP version, a signature) is named in a warning
+and again in a comment at the top of the snippet. A PowerShell file written with `-o` starts with a
+byte order mark, because Windows PowerShell 5.1 misreads text outside ASCII without one. A curl
+snippet for a POST that follows redirects has no `-X POST`: its body makes it one, and with `-X` curl
+would repeat the POST where `run` goes on with a GET.
 
 ## Timeout
 

@@ -81,7 +81,10 @@ public sealed class CassetteFrame
 
 public sealed class CassetteEntryDiff
 {
+    /// <summary>Its place in the left cassette, or in the right one when only that has it.</summary>
     public int Index { get; set; }
+    /// <summary>The place of the entry it was compared with; null when the right cassette has none.</summary>
+    public int? RightIndex { get; set; }
     public string Method { get; set; } = "";
     public string Url { get; set; } = "";
     public bool Identical { get; set; }
@@ -96,7 +99,10 @@ public sealed class CassetteDiffReport
     public string RightSource { get; set; } = "";
     public int TotalCompared { get; set; }
     public int IdenticalCount { get; set; }
+    /// <summary>Everything that is not identical, with the entries only one side has.</summary>
     public int DifferentCount { get; set; }
+    public int AddedCount { get; set; }
+    public int MissingCount { get; set; }
     public bool Identical => DifferentCount == 0;
     public List<CassetteEntryDiff> Entries { get; set; } = new();
 }
@@ -156,7 +162,7 @@ public static partial class CassetteArchive
                     JsonSerializer.Serialize(new CountingStream(fs, MaxCassetteBytes), document, CassetteJson.Indented.CassetteDocument);
                 }
             }
-            File.Move(tmp, full, overwrite: true);
+            AppState.ReplaceWithRetry(tmp, full);
         }
         finally
         {
@@ -421,8 +427,9 @@ public static partial class CassetteArchive
         foreach (var e in har.Log.Entries)
         {
             string url = HarWriter.RecordedUrl(e.Request.Url, includeSecrets);
-            var reqHeaders = RedactHeaders(e.Request.Headers.Select(h => new KeyValuePair<string, string>(h.Name, h.Value)), includeSecrets);
-            var respHeaders = RedactHeaders(e.Response.Headers.Select(h => new KeyValuePair<string, string>(h.Name, h.Value)), includeSecrets);
+            // A browser lists HTTP/2's :method, :path and so on among the headers; they are none.
+            var reqHeaders = RedactHeaders(e.Request.Headers.Where(h => !h.Name.StartsWith(':')).Select(h => new KeyValuePair<string, string>(h.Name, h.Value)), includeSecrets);
+            var respHeaders = RedactHeaders(e.Response.Headers.Where(h => !h.Name.StartsWith(':')).Select(h => new KeyValuePair<string, string>(h.Name, h.Value)), includeSecrets);
 
             string? reqBody = null;
             string? reqEnc = null;
@@ -634,8 +641,9 @@ public static partial class CassetteArchive
         return Utf8NoBom.GetBytes(text);
     }
 
-    /// <summary>Compare two cassettes entry-by-entry (status, non-volatile headers, JSON/text body,
-    /// and SSE/WS frame sequences).</summary>
+    /// <summary>Compare two cassettes entry by entry (status, non-volatile headers, JSON/text body,
+    /// and SSE/WS frame sequences). Entries belong together by method and address without the host, the
+    /// n-th request to an address with the n-th; one that only one side has is a difference.</summary>
     public static CassetteDiffReport Diff(
         CassetteDocument left,
         CassetteDocument right,
@@ -645,26 +653,60 @@ public static partial class CassetteArchive
         ArgumentNullException.ThrowIfNull(left);
         ArgumentNullException.ThrowIfNull(right);
 
-        int max = Math.Max(left.Entries.Count, right.Entries.Count);
-        var report = new CassetteDiffReport
-        {
-            LeftSource = leftSource,
-            RightSource = rightSource,
-            TotalCompared = max
-        };
-
+        var report = new CassetteDiffReport { LeftSource = leftSource, RightSource = rightSource };
         bool preserveNumeric = left.SecretsIncluded && right.SecretsIncluded;
-        for (int i = 0; i < max; i++)
+
+        // For each address the first entry of the right cassette not yet taken, and for each entry the
+        // next one with its address.
+        var first = new Dictionary<string, int>(StringComparer.Ordinal);
+        var next = new int[right.Entries.Count];
+        for (int r = next.Length - 1; r >= 0; r--)
         {
-            var l = i < left.Entries.Count ? left.Entries[i] : null;
-            var r = i < right.Entries.Count ? right.Entries[i] : null;
-            var diff = ComparePair(i, l, r, preserveNumeric);
+            string key = PairingKey(right.Entries[r]);
+            next[r] = first.TryGetValue(key, out int later) ? later : -1;
+            first[key] = r;
+        }
+
+        var taken = new bool[right.Entries.Count];
+        for (int l = 0; l < left.Entries.Count; l++)
+        {
+            string key = PairingKey(left.Entries[l]);
+            CassetteEntry? partner = null;
+            if (first.TryGetValue(key, out int r) && r >= 0)
+            {
+                partner = right.Entries[r];
+                taken[r] = true;
+                first[key] = next[r];
+            }
+            else report.MissingCount++;
+            var diff = ComparePair(l, left.Entries[l], partner, preserveNumeric);
+            if (partner is not null) diff.RightIndex = r;
             report.Entries.Add(diff);
+        }
+        for (int r = 0; r < taken.Length; r++)
+        {
+            if (taken[r]) continue;
+            report.AddedCount++;
+            var diff = ComparePair(r, null, right.Entries[r], preserveNumeric);
+            diff.RightIndex = r;
+            report.Entries.Add(diff);
+        }
+
+        report.TotalCompared = report.Entries.Count;
+        foreach (var diff in report.Entries)
+        {
             if (diff.Identical) report.IdenticalCount++;
             else report.DifferentCount++;
         }
-
         return report;
+    }
+
+    /// <summary>The address is taken without its credentials, because one of two cassettes may hold them.</summary>
+    private static string PairingKey(CassetteEntry entry)
+    {
+        string url = HarWriter.RecordedUrl(entry.Url, includeSecrets: false);
+        if (Uri.TryCreate(url, UriKind.Absolute, out var uri) && !uri.IsFile && uri.Host.Length > 0) url = uri.PathAndQuery;
+        return entry.Method.ToUpperInvariant() + " " + url;
     }
 
     /// <summary>Compare a recorded golden-master <see cref="CassetteEntry"/> against a live
@@ -682,7 +724,11 @@ public static partial class CassetteArchive
             ResponseHeaders = RedactHeaders(actual.Headers, includeSecrets: false),
             ResponseContentType = actual.ContentType
         };
-        if (actual.Body is { Length: > 0 })
+        // An archive may list a redirect by its status alone, or without its body: what was not
+        // recorded says nothing about what the server sent.
+        bool redirect = expected.StatusCode is >= 300 and < 400;
+        if (redirect && expected.ResponseHeaders.Count == 0) syntheticRight.ResponseHeaders = expected.ResponseHeaders;
+        if (actual.Body is { Length: > 0 } && !(redirect && string.IsNullOrEmpty(expected.ResponseBody)))
         {
             // Keep raw text momentarily only when expected also carried raw values so ComparePair
             // redacts both sides symmetrically (preserving JSON numeric types without leaking digits).
@@ -710,8 +756,6 @@ public static partial class CassetteArchive
             return new CassetteEntryDiff { Index = index, Method = method, Url = url, Identical = false, LeftStatus = left.StatusCode, Differences = diffs };
         }
 
-        if (!string.Equals(left.Method, right.Method, StringComparison.OrdinalIgnoreCase))
-            diffs.Add($"Method changed: {left.Method} -> {right.Method}");
         if (left.StatusCode != right.StatusCode)
             diffs.Add($"Status changed: {left.StatusCode} -> {right.StatusCode}");
 
@@ -953,7 +997,9 @@ public static partial class CassetteArchive
     {
         var sb = new StringBuilder();
         string tag = report.Identical ? "[ok]" : "[!]";
-        sb.AppendLine($"{tag} cassette diff ({report.TotalCompared} compared: {report.IdenticalCount} identical, {report.DifferentCount} different)");
+        string oneSided = (report.AddedCount > 0 ? $", {report.AddedCount} of them added" : "") +
+                          (report.MissingCount > 0 ? $", {report.MissingCount} of them missing" : "");
+        sb.AppendLine($"{tag} cassette diff ({report.TotalCompared} compared: {report.IdenticalCount} identical, {report.DifferentCount} different{oneSided})");
         foreach (var e in report.Entries)
         {
             string et = e.Identical ? "[ok]" : "[x]";
@@ -1309,7 +1355,7 @@ public static partial class CassetteArchive
         var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var h in headers)
         {
-            if (VolatileHeaders.Contains(h.Name) || HarWriter.IsSecretHeader(h.Name)) continue;
+            if (h.Name.StartsWith(':') || VolatileHeaders.Contains(h.Name) || HarWriter.IsSecretHeader(h.Name)) continue;
             string cleanVal = RedactHeaderValue(h.Name, h.Value);
             map[h.Name] = map.TryGetValue(h.Name, out var prev) ? prev + ", " + cleanVal : cleanVal;
         }

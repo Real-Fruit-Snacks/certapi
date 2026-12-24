@@ -46,9 +46,10 @@ lives in its own subfolder.
                        more than anywhere else: vaults sync (Obsidian Sync, iCloud,
                        OneDrive, git), so a note is likely to leave the machine
 code: writes a snippet that sends what `run` sends: address, headers, body or form parts with
-their files, sign-in (its password included), client certificate, proxy, HTTP version and
-timeout. What a language cannot do is named in a warning and in a comment in the snippet.
-A PowerShell file starts with a byte order mark, which Windows PowerShell 5.1 needs.
+their files, sign-in (its password included), client certificate, proxy, redirects, HTTP
+version and timeout. What a language cannot do is named in a warning and in a comment in
+the snippet. A PowerShell file starts with a byte order mark, which Windows PowerShell 5.1
+needs.
 sdk: generates a strongly-typed, mTLS-ready client in csharp, typescript, or python from
 an OpenAPI 3.x / Swagger 2.0 JSON spec, HAR archive, or .certsnap cassette, with strict identifier and string-literal escaping.
 What the client has no argument for, such as a cookie, is named in a warning.

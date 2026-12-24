@@ -323,14 +323,20 @@ public static class BrunoImport
     private static bool IsProgram(BruBlock b) =>
         (b.Name.StartsWith("script", StringComparison.Ordinal) || b.Name == "tests") && !string.IsNullOrWhiteSpace(b.Text);
 
-    /// <summary>A query row as Bruno sends it: the value goes out as typed, so one that is percent-encoded
+    /// <summary>The query as Bruno sends it: a value goes out as typed, so one that is percent-encoded
     /// already is taken back to what it says. With "encode URL" on, Bruno encodes what is typed.</summary>
-    private static ParamRow Row(string key, string value, bool enabled, bool encodes) => new()
+    private static void AddQuery(RequestModel model, List<(string Key, string Value, bool Enabled)> rows, bool encodes)
     {
-        Key = encodes ? key : ImportText.Decoded(key, plusIsSpace: true),
-        Value = encodes ? value : ImportText.Decoded(value, plusIsSpace: true),
-        Enabled = enabled
-    };
+        if (!encodes) ImportText.AddQuery(model, rows, plusIsSpace: true);
+        else foreach (var (key, value, enabled) in rows) model.QueryParams.Add(new ParamRow { Key = key, Value = value, Enabled = enabled });
+    }
+
+    /// <summary>A request without a list of parameters has them in its address only.</summary>
+    private static void SplitQuery(RequestModel model, string url)
+    {
+        (model.Path, var query) = RequestUrl.SplitForEditing(url);
+        foreach (var kv in query) model.QueryParams.Add(new ParamRow { Key = kv.Key, Value = kv.Value });
+    }
 
     private static void SortBySeq(CollectionNode folder, Dictionary<CollectionNode, int> order)
     {
@@ -377,9 +383,8 @@ public static class BrunoImport
 
         var query = Block(blocks, "params:query") ?? Block(blocks, "query");
         if (query is not null)
-            foreach (var (k, v, on) in query.Pairs) model.QueryParams.Add(Row(k, v, on, encodes: Pair(settings, "encodeUrl") == "true"));
-        else if (q >= 0)
-            foreach (var kv in RequestUrl.SplitForEditing(url).Params) model.QueryParams.Add(new ParamRow { Key = kv.Key, Value = kv.Value });
+            AddQuery(model, query.Pairs, encodes: Pair(settings, "encodeUrl") == "true");
+        else if (q >= 0) SplitQuery(model, url);
 
         if (Block(blocks, "headers") is { } headers)
             foreach (var (k, v, on) in headers.Pairs) model.Headers.Add(new HeaderRow { Name = k, Value = v, Enabled = on });
@@ -734,16 +739,11 @@ public static class BrunoImport
             .Where(p => Str(p, "type") == "path" && Str(p, "name") == wanted).Select(p => ImportText.Text(p, "value")).FirstOrDefault(), inParentheses: true);
         int q = url.IndexOf('?');
         model.Path = q < 0 ? url : url[..q];
-        bool sawQuery = false;
+        var query = new List<(string Key, string Value, bool Enabled)>();
         foreach (var p in Array(req, "params"))
-        {
-            string key = Str(p, "name") ?? "", value = Str(p, "value") ?? "";
-            if (Str(p, "type") == "path") continue;
-            model.QueryParams.Add(Row(key, value, Bool(p, "enabled") != false, encodes));
-            sawQuery = true;
-        }
-        if (!sawQuery && q >= 0)
-            foreach (var kv in RequestUrl.SplitForEditing(url).Params) model.QueryParams.Add(new ParamRow { Key = kv.Key, Value = kv.Value });
+            if (Str(p, "type") != "path") query.Add((Str(p, "name") ?? "", Str(p, "value") ?? "", Bool(p, "enabled") != false));
+        if (query.Count > 0) AddQuery(model, query, encodes);
+        else if (q >= 0) SplitQuery(model, url);
         foreach (var h in Array(req, "headers"))
             model.Headers.Add(new HeaderRow { Name = Str(h, "name") ?? "", Value = Str(h, "value") ?? "", Enabled = Bool(h, "enabled") != false });
 

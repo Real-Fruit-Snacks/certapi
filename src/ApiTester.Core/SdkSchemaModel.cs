@@ -550,7 +550,10 @@ public static class SdkSchemaModel
         if (schemaEl.TryGetProperty("$ref", out var refEl) && refEl.ValueKind == JsonValueKind.String &&
             refEl.GetString() is { } refStr && refStr.StartsWith("#/", StringComparison.Ordinal))
         {
-            string refName = refStr.Split('/')[^1];
+            // A place elsewhere in the document has no name of its own, and many of them end in "schema".
+            string[] path = refStr.Split('/');
+            string refName = path.Length == 4 && path[1] == "components" || path.Length == 3
+                ? Uri.UnescapeDataString(path[^1]).Replace("~1", "/").Replace("~0", "~") : refStr[2..];
             var target = Deref(schemaEl, root);
             if (!typeMap.ContainsKey(refName))
                 RegisterOpenApiSchema(refName, target, root, typeMap, depth + 1);
@@ -829,14 +832,7 @@ public static class SdkSchemaModel
         if (!el.TryGetProperty("$ref", out var refEl) || refEl.ValueKind != JsonValueKind.String) return el;
         string? pointer = refEl.GetString();
         if (string.IsNullOrEmpty(pointer) || !pointer.StartsWith("#/", StringComparison.Ordinal)) return el;
-        JsonElement cur = root;
-        foreach (string rawSeg in pointer[2..].Split('/'))
-        {
-            string seg = rawSeg.Replace("~1", "/").Replace("~0", "~");
-            if (cur.ValueKind != JsonValueKind.Object || !cur.TryGetProperty(seg, out cur))
-                return el;
-        }
-        return Deref(cur, root, depth + 1);
+        return JsonSchemaCheck.Resolve(root, pointer) is { } place ? Deref(place, root, depth + 1) : el;
     }
 
     internal static string BuildOperationName(string method, string path)

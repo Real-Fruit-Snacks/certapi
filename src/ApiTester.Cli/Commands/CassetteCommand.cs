@@ -248,12 +248,26 @@ public static class CassetteCommand
             var chosen = doc.Entries[idx];
             if (chosen.Protocol is "ws" or "sse")
                 throw new CliDataException($"Entry #{idx} is a {chosen.Protocol} stream entry; replay it deterministically with 'certapi twin --cassette {positionals[1]}' instead of HTTP replay.");
+            if (IsOtherScheme(chosen.Url))
+                throw new CliDataException($"Entry #{idx} cannot be replayed: '{Shown(chosen.Url)}' is not an http(s) address.");
             selected = [chosen];
         }
         else
         {
             selected = doc.Entries.Where(e => e.Protocol is not ("ws" or "sse")).ToList();
+            // A browser also records what it made itself (data:, blob:, an extension's files).
+            var others = selected.Where(e => IsOtherScheme(e.Url)).ToList();
+            if (others.Count > 0 && others.Count == selected.Count)
+                throw new CliDataException("Nothing to replay: no entry of the cassette has an http(s) address.");
+            foreach (var e in others)
+                stderr.WriteLine($"note: entry #{e.Index} is not replayed: '{Shown(e.Url)}' is not an http(s) address.");
+            selected.RemoveAll(e => IsOtherScheme(e.Url));
         }
+
+        // Before the first request, so that a cassette that needs --base-url sends nothing without it.
+        foreach (var e in selected)
+            if (!Uri.TryCreate(RewriteUrl(e.Url, baseUri), UriKind.Absolute, out var address) || address.Scheme is not ("http" or "https"))
+                throw new CliDataException($"Entry #{e.Index} URL '{Shown(e.Url)}' is not an absolute http(s) URL (pass --base-url).");
 
         // Enforce --safe-mode BEFORE firing a single request
         if (services.SafeMode)
@@ -269,6 +283,9 @@ public static class CassetteCommand
         int timeoutSec = ParseTimeout(timeoutRaw, services);
         var overrideHeaders = ParseHeaders(headerLines);
         var transport = transportOverrides.ApplyTo(new TransportOptions { IgnoreServerCertificateErrors = insecure });
+        // A recorded redirect is compared with the redirect. A recording that followed it holds the final
+        // answer instead, and is followed again.
+        var redirectAsRecorded = transportOverrides.FollowAsked ? transport : transport with { FollowRedirects = false };
         var trustState = PeekWorkspacePins(workspace, services, stderr);
         var trustPredicates = trustState.TrustedServerCerts.Count > 0 ? new TrustPredicates(trustState) : null;
 
@@ -283,13 +300,13 @@ public static class CassetteCommand
         foreach (var e in selected)
         {
             string targetUrl = RewriteUrl(e.Url, baseUri);
-            if (!Uri.TryCreate(targetUrl, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
-                throw new CliDataException($"Entry #{e.Index} URL '{targetUrl}' is not an absolute http(s) URL (pass --base-url).");
+            var uri = new Uri(targetUrl);
 
             var hdrs = new List<KeyValuePair<string, string>>();
             foreach (var h in e.RequestHeaders)
             {
-                if (DigitalTwinEngine.IsHopByHopHeader(h.Name) ||
+                if (h.Name.StartsWith(':') ||   // HTTP/2's :method, :path and so on, as browsers list them
+                    DigitalTwinEngine.IsHopByHopHeader(h.Name) ||
                     h.Name.Equals("Host", StringComparison.OrdinalIgnoreCase) ||
                     h.Value == "[redacted]")
                     continue;
@@ -325,7 +342,7 @@ public static class CassetteCommand
             var resp = reqBytes.Length == 0 && e.RequestContentType?.StartsWith("multipart/", StringComparison.OrdinalIgnoreCase) == true
                 ? new ApiResponse { Error = new ApiError(ApiErrorKind.Unknown, "not sent: the cassette does not hold the body of this form upload") }
                 : services.Client.SendAsync(
-                    req, cert, transport,
+                    req, cert, e.StatusCode is >= 300 and < 400 ? redirectAsRecorded : transport,
                     trustServerCertificate: trustPredicates?.For(uri.Host),
                     cancellationToken: services.Cancel).GetAwaiter().GetResult();
 
@@ -444,6 +461,18 @@ public static class CassetteCommand
 
     private static string RewriteUrl(string recordedUrl, Uri? baseUri) =>
         baseUri is null ? recordedUrl : EnvironmentDriftRunner.RewriteUrlOntoBase(recordedUrl, baseUri.AbsoluteUri);
+
+    /// <summary>Whether an address names a scheme that is not http(s). A path, which needs --base-url, does
+    /// not; "//host/path" reads as a file share here, and is one too.</summary>
+    private static bool IsOtherScheme(string url) =>
+        !url.StartsWith("//", StringComparison.Ordinal) && Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme is not ("http" or "https");
+
+    /// <summary>An address for a message: a data: one holds a whole picture.</summary>
+    private static string Shown(string url)
+    {
+        string safe = HarWriter.RecordedUrl(url, includeSecrets: false);
+        return safe.Length <= 80 ? safe : safe[..80] + "...";
+    }
 
     private static int ParseTimeout(string? raw, CliServices services)
     {

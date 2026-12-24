@@ -37,7 +37,9 @@ public static class CertificateInspector
     private const string ClientAuthOid = "1.3.6.1.5.5.7.3.2";
     private const string SanOid = "2.5.29.17";
 
-    public static CertificateDetails Inspect(X509Certificate2 cert, bool checkRevocation = false, DateTime? utcNow = null)
+    /// <param name="extra">Certificates that came with this one. The chain can use them, but does not trust them.</param>
+    public static CertificateDetails Inspect(X509Certificate2 cert, bool checkRevocation = false, DateTime? utcNow = null,
+        IReadOnlyList<X509Certificate2>? extra = null)
     {
         var now = utcNow ?? DateTime.UtcNow;
         var notBefore = cert.NotBefore.ToUniversalTime();
@@ -86,6 +88,7 @@ public static class CertificateInspector
             using var chain = new X509Chain();
             chain.ChainPolicy.RevocationMode = checkRevocation ? X509RevocationMode.Online : X509RevocationMode.NoCheck;
             chain.ChainPolicy.VerificationTime = now.ToLocalTime();
+            foreach (var other in extra ?? []) chain.ChainPolicy.ExtraStore.Add(other);
             chainValid = chain.Build(cert);
             foreach (var elem in chain.ChainElements)
                 chainSubjects.Add(elem.Certificate.Subject);

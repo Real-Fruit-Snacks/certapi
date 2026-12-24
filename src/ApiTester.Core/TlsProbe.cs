@@ -1,3 +1,4 @@
+using System.Formats.Asn1;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
@@ -476,11 +477,11 @@ public static class TlsProbe
         switch (protocol)
         {
             case StartTls.Smtp:
-                await Expect(s, "220", ct);
+                await Expect(s, "220", ct, multiline: true);
                 await Send(s, "EHLO certapi\r\n", ct);
                 await Expect(s, "250", ct, multiline: true);
                 await Send(s, "STARTTLS\r\n", ct);
-                await Expect(s, "220", ct);
+                await Expect(s, "220", ct, multiline: true);
                 break;
             case StartTls.Imap:
                 await Expect(s, "* OK", ct);
@@ -495,7 +496,7 @@ public static class TlsProbe
             case StartTls.Ftp:
                 await Expect(s, "220", ct, multiline: true);
                 await Send(s, "AUTH TLS\r\n", ct);
-                await Expect(s, "234", ct);
+                await Expect(s, "234", ct, multiline: true);
                 break;
             case StartTls.Ldap:
             {
@@ -503,12 +504,7 @@ public static class TlsProbe
                 byte[] oid = Encoding.ASCII.GetBytes("1.3.6.1.4.1.1466.20037");
                 byte[] request = [0x30, (byte)(oid.Length + 7), 0x02, 0x01, 0x01, 0x77, (byte)(oid.Length + 2), 0x80, (byte)oid.Length, .. oid];
                 await s.WriteAsync(request, ct);
-                var answer = new byte[512];
-                int n = await s.ReadAsync(answer, ct);
-                // ExtendedResponse: ... 0x78 len 0x0a 0x01 <resultCode>; 0 is success.
-                int at = Array.IndexOf(answer, (byte)0x78, 0, n);
-                if (at < 0 || at + 4 >= n || answer[at + 2] != 0x0a || answer[at + 4] != 0x00)
-                    throw new IOException("The LDAP server refused StartTLS.");
+                if (!AcceptsStartTls(await ReadLdapMessage(s, ct))) throw new IOException("The LDAP server refused StartTLS.");
                 break;
             }
             case StartTls.Postgres:
@@ -522,14 +518,53 @@ public static class TlsProbe
         }
     }
 
+    /// <summary>One whole message, by the length it starts with: it can arrive in pieces.</summary>
+    private static async Task<byte[]> ReadLdapMessage(Stream s, CancellationToken ct)
+    {
+        var head = new byte[6];
+        await s.ReadExactlyAsync(head.AsMemory(0, 2), ct);
+        int length = head[1], more = 0;
+        if (length > 0x80)   // the length itself is in the next 1 to 4 bytes
+        {
+            more = length & 0x7f;
+            if (more > 4) throw new IOException("The LDAP server's answer is not an LDAP message.");
+            await s.ReadExactlyAsync(head.AsMemory(2, more), ct);
+            length = 0;
+            for (int i = 0; i < more; i++) length = length << 8 | head[2 + i];
+        }
+        if (length is < 0 or > 65536) throw new IOException("The LDAP server's answer is too long.");
+        var message = new byte[2 + more + length];
+        head.AsSpan(0, 2 + more).CopyTo(message);
+        await s.ReadExactlyAsync(message.AsMemory(2 + more), ct);
+        return message;
+    }
+
+    /// <summary>Whether the message is an ExtendedResponse (RFC 4511 §4.12) with the result code 0.</summary>
+    private static bool AcceptsStartTls(byte[] message)
+    {
+        try
+        {
+            var reader = new AsnReader(message, AsnEncodingRules.BER).ReadSequence();
+            reader.ReadIntegerBytes();
+            return reader.ReadSequence(new Asn1Tag(TagClass.Application, 24)).ReadEnumeratedBytes().Span is [0];
+        }
+        catch (AsnContentException) { return false; }
+    }
+
     private static Task Send(Stream s, string line, CancellationToken ct) => s.WriteAsync(Encoding.ASCII.GetBytes(line), ct).AsTask();
 
     private static async Task Expect(Stream s, string prefix, CancellationToken ct, bool multiline = false, bool skipUntagged = false)
     {
+        string? open = null;
         while (true)
         {
             string line = await ReadLine(s, ct);
-            if (multiline && line.Length > 3 && line[3] == '-') continue;          // "250-..." continues
+            if (multiline)
+            {
+                // "220-…" opens a reply that ends at "220 …". FTP allows any text in between (RFC 959 §4.2).
+                if (open is null && line.Length > 3 && char.IsAsciiDigit(line[0]) && line[3] == '-') open = line[..3];
+                if (open is not null && !(line.StartsWith(open, StringComparison.Ordinal) && (line.Length == 3 || line[3] == ' '))) continue;
+            }
             if (skipUntagged && line.StartsWith('*')) continue;
             if (line.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return;
             throw new IOException($"Expected '{prefix}' from the server, got: {line}");

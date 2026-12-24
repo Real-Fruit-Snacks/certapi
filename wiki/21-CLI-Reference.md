@@ -995,7 +995,7 @@ List the client certificates available to you.
 | `--expiring-within <days>` | none | Show only certificates already expired or expiring within `<days>` days |
 | `--fail` | off | With `--expiring-within`, exit 1 when any matching certificate is found |
 | `--inspect <thumb\|subject>` | none | Show full X.509 details (SANs, EKUs, key algorithm/size, CNG/hardware provider, chain status) for one store certificate |
-| `--inspect-file <path>` | none | Show full X.509 details for a `.pfx`/`.p12`/`.pem`/`.crt`/`.cer` file on disk |
+| `--inspect-file <path>` | none | Show full X.509 details for a `.pfx`/`.p12`/`.pem`/`.crt`/`.cer` file on disk. Its chain can use the other certificates in the file, but does not trust a root because it is in there |
 | `--cert-password <pw>` | none | Password for an encrypted `.pfx`/`.p12` file or PEM key with `--inspect-file` |
 | `--key-file <path>` | none | Separate private key file for a PEM file with `--inspect-file` |
 | `--check-revocation` | off | With `--inspect` or `--inspect-file`, perform online OCSP/CRL revocation checking |
@@ -1190,7 +1190,7 @@ method OpenAPI does not know) is named in a warning.
 ### code
 
 Writes a snippet that sends what `run` sends: address, headers, body or form parts with their files,
-sign-in **with its password**, client certificate, proxy, HTTP version and timeout. What a language
+sign-in **with its password**, client certificate, proxy, redirects, HTTP version and timeout. What a language
 cannot do is named in a warning and in a comment in the snippet. A PowerShell file starts with a byte
 order mark, which Windows PowerShell 5.1 needs. See
 [Copy the request as code](07-Building-Requests.md#copy-the-request-as-code).
@@ -1484,7 +1484,9 @@ Swagger 2's `formData` parameters are `--param`s too, and make up the form.
 After the call, unless `--no-validate`: the status must be one the operation lists (an exact code,
 a range such as `4XX`, or `default`), and the body must match the JSON Schema documented for that
 status — the same check as [`--assert "body $ schema @<file>"`](#testing), with `$ref`s resolved within the
-document. A mismatch is exit 1 and names the failing rule.
+document. A mismatch is exit 1 and names the failing rule. A required property that is marked
+`writeOnly`, such as a password, belongs to the request, so an answer without it passes. A `$ref` to
+another file, or to a place the document does not have, is named in a warning, and any value passes there.
 
 | Option | Default | What it does |
 |---|---|---|
@@ -2432,6 +2434,16 @@ Accepts the [certificate](#certificate-options), [transport](#transport-options)
 | `--workspace <path>` | live state | Read pinned server certificates from a workspace file or folder |
 | `--insecure` | off | Ignore server certificate errors |
 | `--json` | off | Print machine-readable JSON output |
+
+`replay` sends the recorded requests in order. When a recorded answer is a redirect, the server's own
+redirect is compared with it and not followed; `-L` follows anyway. An entry that is not `http(s)`,
+such as a `data:` address in a browser's HAR, is named on stderr and left out.
+
+`diff` compares each exchange with the one that has the same method, path and query in the other
+cassette, the first with the first and the second with the second. The host does not count, so a
+recording of staging can be compared with one of production. An exchange that only one cassette has is
+listed as added or missing and makes the exit code `1`. In `--json`, `addedCount` and `missingCount`
+count them, and `index` and `rightIndex` are an exchange's places in the two cassettes.
 
 In `--safe-mode`, mutating `record --url` and `replay` requests are refused (exit `2`).
 

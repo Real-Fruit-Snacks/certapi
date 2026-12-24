@@ -164,12 +164,14 @@ public static class CertsCommand
         {
             X509Certificate2? owned = null;
             X509Certificate2 target;
+            IReadOnlyList<X509Certificate2> others = [];
             try
             {
                 if (inspectFile is not null)
                 {
                     target = LoadInspectFile(inspectFile, certPassword, keyFile, stderr);
                     owned = target;
+                    others = CertificateFileLoader.LoadIntermediates(inspectFile, target.Thumbprint, certPassword);
                 }
                 else
                 {
@@ -177,7 +179,7 @@ public static class CertsCommand
                     target = picked.Certificate;
                 }
 
-                var details = CertificateInspector.Inspect(target, checkRevocation);
+                var details = CertificateInspector.Inspect(target, checkRevocation, extra: others);
                 if (json) stdout.WriteLine(ReportWriter.Write(details, ReportJson.Certificate, indented: true));
                 else stdout.WriteLine(CertificateInspector.FormatText(details));
                 return ExitCodes.Ok;
@@ -185,6 +187,7 @@ public static class CertsCommand
             finally
             {
                 owned?.Dispose();
+                foreach (var other in others) other.Dispose();
             }
         }
 

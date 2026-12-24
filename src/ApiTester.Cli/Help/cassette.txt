@@ -8,6 +8,14 @@ Record, inspect, replay, compare, and export self-contained .certsnap session ca
 Credentials across URLs, headers, JSON/form bodies, and SSE/WebSocket frames are redacted
 by default unless --include-secrets is passed explicitly.
 
+replay sends the recorded requests in order. A redirect the server answered with is compared
+as it is and not followed (-L follows anyway). An entry that is not http(s), such as a data:
+address in a browser's HAR, is named and left out.
+
+diff compares each exchange with the one of the same method, path and query in the other
+cassette: the first with the first, the second with the second. The host does not count.
+What only one of them has is listed as added or missing, and is a difference.
+
 Options:
   --from-har <file>       Import a HAR 1.2 archive into a .certsnap cassette (record)
   --url <url>             Target URL to fetch and record into the cassette (repeatable)
