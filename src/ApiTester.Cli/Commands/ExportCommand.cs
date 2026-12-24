@@ -107,8 +107,10 @@ public static class ExportCommand
                 if (includeSecrets)
                 {
                     var result = state.SaveTo(outFile, SecretProtection.Default, stripWindowGeometry: true);
+                    int typed = StateSecrets.Strip(state.SnapshotForSave(stripWindowGeometry: true)).RequestCredentials;
                     stderr.WriteLine($"Workspace exported to {outFile} — it includes auth values and history, so treat it as private. " +
-                        "The secrets in it are encrypted for your Windows user, so another user or another machine will not be able to read them.");
+                        "Auth values, secret variables and tokens in it are encrypted for your Windows user, so another user or another machine will not be able to read them." +
+                        (typed == 0 ? "" : $" {typed} credential(s) typed into headers, addresses, parameters or bodies are in it as PLAIN TEXT."));
                     CliWorkspace.ReportSaveResult(result, outFile, stderr);
                 }
                 else

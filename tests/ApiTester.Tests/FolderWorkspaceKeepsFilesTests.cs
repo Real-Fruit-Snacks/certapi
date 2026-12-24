@@ -4,34 +4,34 @@ using ApiTester.Core;
 
 namespace ApiTester.Tests;
 
+/// <summary>Stands in for DPAPI. A different <paramref name="user"/> cannot read what another wrote.</summary>
+internal sealed class FakeUser(byte user) : ISecretProtector
+{
+    public bool IsAvailable => true;
+
+    public string? Protect(string plaintext)
+    {
+        byte[] text = Encoding.UTF8.GetBytes(plaintext);
+        byte[] buffer = new byte[Math.Max(40, text.Length + 5)];
+        buffer[0] = user;
+        BitConverter.GetBytes(text.Length).CopyTo(buffer, 1);
+        text.CopyTo(buffer, 5);
+        return SecretProtection.Prefix + Convert.ToBase64String(buffer);
+    }
+
+    public string? Unprotect(string stored)
+    {
+        if (!SecretProtection.LooksProtected(stored)) return null;
+        byte[] buffer = Convert.FromBase64String(stored[SecretProtection.Prefix.Length..]);
+        return buffer[0] == user ? Encoding.UTF8.GetString(buffer, 5, BitConverter.ToInt32(buffer, 1)) : null;
+    }
+}
+
 /// <summary>A folder workspace is written by hand as much as by certapi. A save must leave every file
 /// whose content it does not change exactly as it was — its name, its place, its comments — and must
 /// never lose what it could not read.</summary>
 public sealed class FolderWorkspaceKeepsFilesTests : IDisposable
 {
-    /// <summary>Stands in for DPAPI. A different <paramref name="user"/> cannot read what another wrote.</summary>
-    private sealed class FakeUser(byte user) : ISecretProtector
-    {
-        public bool IsAvailable => true;
-
-        public string? Protect(string plaintext)
-        {
-            byte[] text = Encoding.UTF8.GetBytes(plaintext);
-            byte[] buffer = new byte[Math.Max(40, text.Length + 5)];
-            buffer[0] = user;
-            BitConverter.GetBytes(text.Length).CopyTo(buffer, 1);
-            text.CopyTo(buffer, 5);
-            return SecretProtection.Prefix + Convert.ToBase64String(buffer);
-        }
-
-        public string? Unprotect(string stored)
-        {
-            if (!SecretProtection.LooksProtected(stored)) return null;
-            byte[] buffer = Convert.FromBase64String(stored[SecretProtection.Prefix.Length..]);
-            return buffer[0] == user ? Encoding.UTF8.GetString(buffer, 5, BitConverter.ToInt32(buffer, 1)) : null;
-        }
-    }
-
     private static readonly FakeUser Me = new(1), SomeoneElse = new(2);
     private readonly string _root = Path.Combine(Path.GetTempPath(), "certapi-keeps-" + Guid.NewGuid().ToString("N"));
 

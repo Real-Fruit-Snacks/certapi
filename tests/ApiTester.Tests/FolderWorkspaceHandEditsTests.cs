@@ -1,0 +1,426 @@
+using System.IO;
+using System.Text.Json.Nodes;
+using ApiTester.Core;
+
+namespace ApiTester.Tests;
+
+/// <summary>In a folder workspace the tracked files say what a request is, and .env.local only holds
+/// what they leave out. A hand edit, a pull or another branch must never make certapi send something
+/// the files do not say, put a secret into a tracked file, or lose one.</summary>
+public sealed class FolderWorkspaceHandEditsTests : IDisposable
+{
+    private static readonly FakeUser Me = new(1), SomeoneElse = new(2);
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "certapi-edits-" + Guid.NewGuid().ToString("N"));
+
+    public FolderWorkspaceHandEditsTests() => FolderWorkspace.Init(_root);
+
+    public void Dispose()
+    {
+        try
+        {
+            foreach (string f in Directory.GetFiles(_root, "*", SearchOption.AllDirectories)) File.SetAttributes(f, FileAttributes.Normal);
+            Directory.Delete(_root, recursive: true);
+        }
+        catch { }
+    }
+
+    private string At(string relative) => Path.Combine(_root, relative);
+    private string Read(string relative) => File.ReadAllText(At(relative));
+    private void Write(string relative, string text) => File.WriteAllText(At(relative), text);
+
+    private void Edit(string relative, string from, string to)
+    {
+        string text = Read(relative);
+        Assert.Contains(from, text);
+        Write(relative, text.Replace(from, to));
+    }
+
+    private AppState Load() => FolderWorkspace.Load(_root, Me);
+    private RequestModel Request(string name) => Load().Collections.Single(n => n.Name == name).Request!;
+
+    private void SaveSomethingElse()
+    {
+        var state = Load();
+        state.SavedBaseUrls.Add("https://other.example/" + state.SavedBaseUrls.Count);
+        FolderWorkspace.Save(state, _root, Me);
+    }
+
+    private string TrackedText() => string.Join("\n", Directory.GetFiles(_root, "*", SearchOption.AllDirectories)
+        .Where(f => Path.GetFileName(f) != ".env.local").Select(File.ReadAllText));
+
+    private Dictionary<string, string> Stored() => !File.Exists(At(".env.local")) ? new()
+        : ((JsonObject)JsonNode.Parse(Read(".env.local"))!["secrets"]!).ToDictionary(p => p.Key, p => Me.Unprotect((string)p.Value!)!);
+
+    private static CollectionNode Node(string name, RequestModel request) => new() { Id = "id-" + name, Name = name, Request = request };
+
+    private static RequestModel TwoKeys() => new()
+    {
+        Method = "GET", BaseUrl = "https://api.example", Path = "/two",
+        Headers = { new() { Name = "Authorization", Value = "Bearer AUTH" }, new() { Name = "X-Api-Key", Value = "KEY" } }
+    };
+
+    private void Save(params CollectionNode[] nodes)
+    {
+        var state = new AppState();
+        state.Collections.AddRange(nodes);
+        var env = new ApiEnvironment { Id = "e1", Name = "dev" };
+        env.Variables.Add(new Variable { Key = "token", Value = "REAL-TOKEN", Secret = true });
+        env.Variables.Add(new Variable { Key = "db", Value = "postgres://app:REAL-DB@db.example/x" });
+        state.Environments.Add(env);
+        FolderWorkspace.Save(state, _root, Me);
+    }
+
+    private string? Header(string request, string name) => Request(request).Headers.SingleOrDefault(h => h.Name == name)?.Value;
+
+    // ---- environments ----
+
+    [Fact]
+    public void A_plain_value_typed_over_the_placeholder_is_the_value_and_the_stored_secret_stays_out_of_the_file()
+    {
+        Save();
+        Edit("environments/dev.env", "token={{secret}}", "token=dev-test-token");
+
+        Assert.Equal("dev-test-token", Load().Environments.Single().Variables.Single(v => v.Key == "token").Value);
+        SaveSomethingElse();
+        Assert.DoesNotContain("REAL-TOKEN", TrackedText());
+
+        Edit("environments/dev.env", "token=dev-test-token", "token={{secret}}");
+        Assert.Equal("REAL-TOKEN", Load().Environments.Single().Variables.Single(v => v.Key == "token").Value);
+    }
+
+    [Fact]
+    public void An_address_with_a_password_keeps_the_password_when_its_host_is_edited()
+    {
+        Save();
+        Assert.Contains("db=postgres://app:REDACTED@db.example/x", Read("environments/dev.env"));
+        Edit("environments/dev.env", "db.example", "staging.example");
+
+        Assert.Equal("postgres://app:REAL-DB@staging.example/x", Load().Environments.Single().Variables.Single(v => v.Key == "db").Value);
+        SaveSomethingElse();
+        Assert.DoesNotContain("REAL-DB", TrackedText());
+        Assert.Equal("postgres://app:REAL-DB@staging.example/x", Load().Environments.Single().Variables.Single(v => v.Key == "db").Value);
+    }
+
+    // ---- addresses and bodies ----
+
+    [Fact]
+    public void An_edited_address_is_used_with_the_stored_password()
+    {
+        Save(Node("base", new RequestModel { Method = "GET", BaseUrl = "https://user:UPW@api.example", Path = "/b" }));
+        Edit("collections/base.http", "api.example", "staging.example");
+
+        Assert.Equal("https://user:UPW@staging.example", Request("base").BaseUrl);
+        SaveSomethingElse();
+        Assert.Equal("https://user:UPW@staging.example", Request("base").BaseUrl);
+        Assert.DoesNotContain("UPW", TrackedText());
+    }
+
+    [Fact]
+    public void An_address_without_the_password_is_used_without_it()
+    {
+        Save(Node("base", new RequestModel { Method = "GET", BaseUrl = "https://user:UPW@api.example", Path = "/b" }));
+        Edit("collections/base.http", "https://user:REDACTED@api.example", "https://public.example");
+
+        Assert.Equal("https://public.example", Request("base").BaseUrl);
+    }
+
+    [Fact]
+    public void An_edited_request_line_counts_when_only_it_was_edited()
+    {
+        Save(Node("q", new RequestModel { Method = "GET", BaseUrl = "https://api.example", Path = "/q?api_key=QKEY&page=1" }));
+        string text = Read("collections/q.http");
+        string line = text.Split('\n').Single(l => l.StartsWith("GET ", StringComparison.Ordinal));
+        Write("collections/q.http", text.Replace(line, "GET https://api.example/v2/q?page=2&api_key=REDACTED"));
+
+        var request = Request("q");
+        Assert.Equal("https://api.example/v2/q?page=2&api_key=QKEY",
+            RequestUrl.Effective(request.BaseUrl, request.Path, request.QueryParams.Select(p => new KeyValuePair<string, string>(p.Key, p.Value))));
+        SaveSomethingElse();
+        Assert.DoesNotContain("QKEY", TrackedText());
+        Assert.Equal("QKEY", Request("q").QueryParams.Single(p => p.Key == "api_key").Value);
+    }
+
+    [Fact]
+    public void An_address_that_only_begins_like_the_saved_one_is_not_cut_up()
+    {
+        Save(Node("a", new RequestModel { Method = "GET", BaseUrl = "https://api.example", Path = "/x" }));
+        Edit("collections/a.http", "GET https://api.example/x", "GET https://api.example.org/x");
+
+        var request = Request("a");
+        Assert.Equal("https://api.example.org/x", RequestUrl.Effective(request.BaseUrl, request.Path, []));
+    }
+
+    [Theory]
+    [InlineData("{\"user\":\"alice\",\"password\":\"PW\",\"pin\":1}", "application/json", "alice", "BOB")]
+    [InlineData("user=alice&password=PW", "application/x-www-form-urlencoded", "alice", "BOB")]
+    public void An_edited_body_is_sent_with_the_stored_password(string body, string contentType, string from, string to)
+    {
+        Save(Node("login", new RequestModel { Method = "POST", BaseUrl = "https://api.example", Path = "/login", Body = body, ContentType = contentType }));
+        Edit("collections/login.http", from, to);
+
+        string sent = Request("login").Body!;
+        Assert.Contains("BOB", sent);
+        Assert.Contains("PW", sent);
+        Assert.DoesNotContain("alice", sent);
+        Assert.DoesNotContain("REDACTED", sent);
+        SaveSomethingElse();
+        Assert.DoesNotContain("PW", TrackedText().Replace("REDACTED", ""));
+        Assert.Contains("PW", Request("login").Body!);
+    }
+
+    [Fact]
+    public void Passwords_with_the_same_name_go_back_to_their_own_place_in_an_edited_body()
+    {
+        const string body = "{\"db\":{\"password\":\"DBPW\"},\"admin\":{\"password\":4711},\"users\":[{\"secret\":\"S1\"},{\"secret\":\"S2\"}],\"note\":\"old\"}";
+        Save(Node("b", new RequestModel { Method = "POST", BaseUrl = "https://api.example", Path = "/b", Body = body }));
+        Edit("collections/b.http", "\"old\"", "\"new\"");
+
+        var sent = JsonNode.Parse(Request("b").Body!)!;
+        Assert.Equal("new", (string)sent["note"]!);
+        Assert.Equal("DBPW", (string)sent["db"]!["password"]!);
+        Assert.Equal(4711, (int)sent["admin"]!["password"]!);
+        Assert.Equal(new[] { "S1", "S2" }, sent["users"]!.AsArray().Select(u => (string)u!["secret"]!));
+    }
+
+    [Fact]
+    public void When_it_cannot_be_told_which_password_is_left_none_is_guessed()
+    {
+        Save(Node("b", new RequestModel { Method = "POST", BaseUrl = "https://api.example", Path = "/b", Body = "{\"users\":[{\"n\":1,\"password\":\"P1\"},{\"n\":2,\"password\":\"P2\"}]}" }));
+        Write("collections/b.http", "# @certapi.id id-b\nPOST https://api.example/b\n\n{\"users\":[{\"n\":2,\"password\":\"REDACTED\"}]}\n");
+
+        var state = Load();
+        Assert.DoesNotContain("P1", state.Collections.Single().Request!.Body!);
+        Assert.Contains(state.SecretWarnings, w => w.Contains("collections/b.http (body)"));
+    }
+
+    // ---- headers, parameters, form parts ----
+
+    [Fact]
+    public void A_header_added_by_hand_does_not_move_the_secrets_of_the_others()
+    {
+        Save(Node("two", TwoKeys()));
+        Edit("collections/two.http", "Authorization: {{secret}}", "Accept: application/json\nAuthorization: {{secret}}");
+
+        for (int pass = 0; pass < 2; pass++)
+        {
+            Assert.Equal("Bearer AUTH", Header("two", "Authorization"));
+            Assert.Equal("KEY", Header("two", "X-Api-Key"));
+            SaveSomethingElse();
+        }
+    }
+
+    [Fact]
+    public void Headers_put_in_another_order_or_switched_off_keep_their_own_secret()
+    {
+        Save(Node("two", TwoKeys()));
+        Edit("collections/two.http", "Authorization: {{secret}}\nX-Api-Key: {{secret}}", "X-Api-Key: {{secret}}\nAuthorization: {{secret}}");
+        Assert.Equal("Bearer AUTH", Header("two", "Authorization"));
+        Assert.Equal("KEY", Header("two", "X-Api-Key"));
+
+        Edit("collections/two.http", "\nX-Api-Key: {{secret}}", "");
+        Edit("collections/two.http", "GET https", "# @certapi.disabledHeader {\"enabled\":false,\"name\":\"X-Api-Key\",\"value\":\"{{secret}}\"}\nGET https");
+        var off = Request("two").Headers.Single(h => h.Name == "X-Api-Key");
+        Assert.False(off.Enabled);
+        Assert.Equal("KEY", off.Value);
+    }
+
+    [Fact]
+    public void A_line_taken_out_and_put_back_finds_its_secret_again()
+    {
+        Save(Node("two", TwoKeys()));
+        string before = Read("collections/two.http");
+        Edit("collections/two.http", "\nX-Api-Key: {{secret}}", "");
+        SaveSomethingElse();
+        Assert.Equal("Bearer AUTH", Header("two", "Authorization"));
+
+        Write("collections/two.http", before);
+        Assert.Equal("KEY", Header("two", "X-Api-Key"));
+        Assert.Equal("Bearer AUTH", Header("two", "Authorization"));
+    }
+
+    [Fact]
+    public void Secrets_stored_by_place_by_an_earlier_release_are_read_while_they_fit()
+    {
+        Save(Node("two", TwoKeys()));
+        Write(".env.local", new JsonObject
+        {
+            ["schemaVersion"] = 1,
+            ["secrets"] = new JsonObject
+            {
+                ["req/id-two/header/enabled/0"] = Me.Protect("Bearer AUTH"),
+                ["req/id-two/header/enabled/1"] = Me.Protect("KEY")
+            }
+        }.ToJsonString());
+        Assert.Equal("Bearer AUTH", Header("two", "Authorization"));
+        Assert.Equal("KEY", Header("two", "X-Api-Key"));
+
+        Edit("collections/two.http", "Authorization: {{secret}}", "Accept: application/json\nAuthorization: {{secret}}");
+        Assert.Equal("Bearer AUTH", Header("two", "Authorization"));
+        Assert.Equal("KEY", Header("two", "X-Api-Key"));
+
+        // One of them is gone, and nothing says which: a wrong header would be worse than none.
+        string both = Read("collections/two.http"), stored = Read(".env.local");
+        Edit("collections/two.http", "\nAuthorization: {{secret}}", "");
+        Assert.Equal("", Header("two", "X-Api-Key"));
+        Assert.Contains(Load().SecretWarnings, w => w.Contains("two.http (X-Api-Key)"));
+        SaveSomethingElse();
+        Assert.Equal(2, Stored().Count(s => s.Key.StartsWith("req/", StringComparison.Ordinal)));
+
+        Write("collections/two.http", both);
+        Write(".env.local", stored);
+        SaveSomethingElse();
+        Assert.Equal(both, Read("collections/two.http"));
+        Assert.DoesNotContain(Stored().Keys, k => k.Contains("/enabled/0") && !k.Contains("/named/"));
+        Assert.Equal("Bearer AUTH", Header("two", "Authorization"));
+        Assert.Equal("KEY", Header("two", "X-Api-Key"));
+    }
+
+    [Fact]
+    public void Parameters_and_form_parts_keep_their_secrets_by_name()
+    {
+        Save(Node("p", new RequestModel
+        {
+            Method = "POST", BaseUrl = "https://api.example", Path = "/p", IsMultipart = true,
+            QueryParams = { new() { Key = "api_key", Value = "QK" }, new() { Key = "token", Value = "QT" } },
+            FormParts = { new() { Name = "client_secret", Value = "FS" }, new() { Name = "password", Value = "FP" } }
+        }));
+        Edit("collections/p.http", "/p?api_key={{secret}}&token={{secret}}", "/p?page=1&token={{secret}}&api_key={{secret}}");
+        string text = Read("collections/p.http");
+        string[] parts = text.Split('\n').Where(l => l.StartsWith("# @certapi.formPart", StringComparison.Ordinal)).ToArray();
+        Write("collections/p.http", text.Replace(parts[0] + "\n" + parts[1], parts[1] + "\n" + parts[0]));
+
+        var request = Request("p");
+        Assert.Equal("QK", request.QueryParams.Single(p => p.Key == "api_key").Value);
+        Assert.Equal("QT", request.QueryParams.Single(p => p.Key == "token").Value);
+        Assert.Equal("FS", request.FormParts.Single(p => p.Name == "client_secret").Value);
+        Assert.Equal("FP", request.FormParts.Single(p => p.Name == "password").Value);
+    }
+
+    [Fact]
+    public void A_variable_named_in_the_file_wins_over_the_stored_token()
+    {
+        Save(Node("t", new RequestModel { Method = "GET", BaseUrl = "https://api.example", Path = "/t", AuthType = "Bearer", AuthSecret = "OLD" }));
+        Edit("collections/t.http", "# @certapi.auth.type Bearer", "# @certapi.auth.type Bearer\n# @certapi.auth.secretRef {{token}}");
+
+        Assert.Equal("{{token}}", Request("t").AuthSecret);
+    }
+
+    // ---- what a save keeps, and in which order it writes ----
+
+    [Fact]
+    public void Secrets_of_a_request_that_is_on_another_branch_survive_a_save()
+    {
+        Save(Node("two", TwoKeys()));
+        string file = Read("collections/two.http");
+        File.Delete(At("collections/two.http"));
+        SaveSomethingElse();
+
+        Write("collections/two.http", file);
+        Assert.Equal("Bearer AUTH", Header("two", "Authorization"));
+    }
+
+    [Fact]
+    public void Secrets_of_a_request_certapi_removes_go_with_it()
+    {
+        Save(Node("two", TwoKeys()));
+        var state = Load();
+        state.Collections.Clear();
+        FolderWorkspace.Save(state, _root, Me);
+
+        Assert.DoesNotContain(Stored().Keys, k => k.StartsWith("req/", StringComparison.Ordinal));
+        Assert.Contains(Stored().Keys, k => k.StartsWith("env/", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void A_file_copied_by_hand_keeps_its_own_secret_and_its_text()
+    {
+        Save(Node("two", TwoKeys()));
+        Write("collections/two-prod.http", "# for production\n" + Read("collections/two.http").Replace("X-Api-Key: {{secret}}", "X-Api-Key: PRODKEY"));
+        SaveSomethingElse();
+        SaveSomethingElse();
+
+        var all = Load().Collections;
+        Assert.Equal(new[] { "KEY", "PRODKEY" }, all.Select(n => n.Request!.Headers.Single(h => h.Name == "X-Api-Key").Value).Order());
+        Assert.Equal(2, all.Select(n => n.Id).Distinct().Count());
+        Assert.DoesNotContain("PRODKEY", TrackedText());
+    }
+
+    [Fact]
+    public void An_environment_copied_by_hand_keeps_its_own_captured_token()
+    {
+        Save();
+        Write("environments/prod.env", "# production\n" + Read("environments/dev.env").Replace("# @certapi.name dev", "# @certapi.name prod"));
+        var state = Load();
+        state.Environments.Single(e => e.Name == "prod").Variables.Single(v => v.Key == "token").Value = "PROD-TOKEN";
+        FolderWorkspace.Save(state, _root, Me);
+
+        var after = Load().Environments;
+        Assert.Equal("REAL-TOKEN", after.Single(e => e.Name == "dev").Variables.Single(v => v.Key == "token").Value);
+        Assert.Equal("PROD-TOKEN", after.Single(e => e.Name == "prod").Variables.Single(v => v.Key == "token").Value);
+        Assert.StartsWith("# production\n", Read("environments/prod.env"));
+    }
+
+    [Fact]
+    public void A_file_that_only_moves_among_its_siblings_keeps_its_comments()
+    {
+        Save(Node("two", TwoKeys()), Node("last", new RequestModel { Method = "GET", BaseUrl = "https://api.example", Path = "/1" }));
+        string before = Read("collections/two.http");
+        Write("collections/two.http", "# Ask Sam first\n" + before);
+        var state = Load();
+        state.Collections.Reverse();
+        FolderWorkspace.Save(state, _root, Me);
+
+        string after = Read("collections/two.http");
+        Assert.StartsWith("# Ask Sam first\n", after);
+        Assert.NotEqual("# Ask Sam first\n" + before, after);
+        Assert.Contains("X-Api-Key: {{secret}}", after);
+        Assert.Equal(new[] { "last", "two" }, Load().Collections.Select(n => n.Name));
+    }
+
+    [Fact]
+    public async Task A_save_waits_while_another_program_reads_the_secrets_file()
+    {
+        Save(Node("two", TwoKeys()));
+        Edit("collections/two.http", "X-Api-Key: {{secret}}", "X-Api-Key: TYPED");
+        var held = File.OpenRead(At(".env.local"));
+        var release = Task.Run(async () => { await Task.Delay(500); held.Dispose(); });
+
+        SaveSomethingElse();
+        await release;
+
+        Assert.DoesNotContain("TYPED", TrackedText());
+        Assert.Equal("TYPED", Header("two", "X-Api-Key"));
+    }
+
+    [Fact]
+    public void A_save_that_cannot_store_the_secrets_leaves_them_in_the_files()
+    {
+        Save(Node("two", TwoKeys()));
+        Edit("collections/two.http", "X-Api-Key: {{secret}}", "X-Api-Key: TYPED");
+        File.SetAttributes(At(".env.local"), FileAttributes.ReadOnly);
+
+        Assert.ThrowsAny<Exception>(SaveSomethingElse);
+
+        Assert.Contains("X-Api-Key: TYPED", Read("collections/two.http"));
+        Assert.Equal("TYPED", Header("two", "X-Api-Key"));
+        Assert.Equal("Bearer AUTH", Header("two", "Authorization"));
+    }
+
+    [Fact]
+    public void A_clone_without_the_secrets_file_says_which_secrets_it_lacks()
+    {
+        Save(Node("two", TwoKeys()), Node("login", new RequestModel { Method = "POST", BaseUrl = "https://api.example", Path = "/login", Body = "{\"password\":\"PW\"}" }));
+        string before = TrackedText();
+        File.Delete(At(".env.local"));
+
+        string warning = Assert.Single(Load().SecretWarnings);
+        Assert.Contains("collections/login.http (body)", warning);
+        Assert.Contains("collections/two.http (Authorization)", warning);
+        Assert.Contains(FolderWorkspace.InspectStatus(_root, Me).Warnings, w => w.Contains("environments/dev.env (token)"));
+
+        SaveSomethingElse();
+        Assert.Equal(before.Length, TrackedText().Length - "\n    \"https://other.example/0\"\n  ".Length);
+        Assert.Contains("X-Api-Key: {{secret}}", Read("collections/two.http"));
+        Assert.Empty(Stored());
+    }
+}

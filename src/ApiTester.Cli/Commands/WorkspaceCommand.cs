@@ -94,8 +94,8 @@ public static class WorkspaceCommand
         TextWriter stderr,
         CliServices services)
     {
-        if (force || replace)
-            throw new CliUsageException("--force and --replace do not apply to 'workspace export-dir'.");
+        if (replace)
+            throw new CliUsageException("--replace does not apply to 'workspace export-dir'.");
         if (services.SafeMode)
             throw new CliUsageException(SafeModePolicy.DescribeBlockedAction("workspace export-dir"));
 
@@ -103,6 +103,8 @@ public static class WorkspaceCommand
 
         try
         {
+            if (WorkspaceStore.IsFolderWorkspace(dirPath) && !force)
+                RefuseLosses(state, dirPath, stripSecrets, isSource: SameFolder(workspace ?? services.LiveStatePath, dirPath));
             FolderWorkspace.Save(state, dirPath, SecretProtection.Default, stripSecrets);
         }
         catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException or FormatException or System.Text.Json.JsonException)
@@ -141,6 +143,28 @@ public static class WorkspaceCommand
         return ExitCodes.Ok;
     }
 
+    /// <summary>An export makes the folder hold what the source holds, so what only the folder has would
+    /// be deleted: a request somebody added there by hand, or another workspace altogether.</summary>
+    private static void RefuseLosses(AppState state, string dirPath, bool stripSecrets, bool isSource)
+    {
+        if (stripSecrets && File.Exists(Path.Combine(dirPath, FolderWorkspace.LocalSecretsFileName)))
+            throw new CliDataException(
+                $"'{dirPath}' has a {FolderWorkspace.LocalSecretsFileName}, which --strip-secrets would delete" +
+                (isSource ? ", and it is the only copy of this workspace's secrets" : "") +
+                ". Export to another folder, or pass --force to delete it.");
+        if (isSource) return;
+
+        var removed = FolderWorkspace.RemovedBySaving(state, dirPath);
+        if (removed.Count > 0)
+            throw new CliDataException(
+                $"'{dirPath}' already holds a workspace with {removed.Count} item(s) that the source does not have: " +
+                Names(removed) +
+                ". Export to another folder, take them over first with 'certapi workspace import-dir', or pass --force to delete them.");
+    }
+
+    private static bool SameFolder(string a, string b) =>
+        string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(a)), Path.TrimEndingDirectorySeparator(Path.GetFullPath(b)), StringComparison.OrdinalIgnoreCase);
+
     private static int RunImportDir(
         string dirPath,
         string? workspace,
@@ -173,11 +197,13 @@ public static class WorkspaceCommand
                 $"{FolderWorkspace.CollectionsDirName}, {FolderWorkspace.ChainsDirName} or {FolderWorkspace.EnvironmentsDirName} folder.");
 
         CliWorkspace.ReportSecretWarnings(imported, stderr);
+        int reqCount = CountRequests(imported.Collections); // before the merge takes the folders apart
 
         string targetPath = workspace ?? services.LiveStatePath;
+        WorkspaceMerge.Result? merged = null;
         try
         {
-            CliWorkspace.Update(workspace, services.LiveStatePath, target => ApplyImport(target, imported, replace),
+            CliWorkspace.Update(workspace, services.LiveStatePath, target => merged = ApplyImport(target, imported, replace),
                 stderr, createIfMissing: true);
         }
         catch (Exception ex) when (ex is InvalidOperationException or FormatException or IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
@@ -185,7 +211,11 @@ public static class WorkspaceCommand
             throw new CliDataException($"Could not update target workspace '{targetPath}': {ex.Message}");
         }
 
-        int reqCount = CountRequests(imported.Collections);
+        if (merged is { Kept.Count: > 0 })
+            stderr.WriteLine($"[i] kept your own saved secret where the folder leaves it out: {Names(merged.Kept)}");
+        if (merged is { NewHost.Count: > 0 })
+            stderr.WriteLine($"[!] the folder sends these to another host than before, with your saved secret: {Names(merged.NewHost)}. " +
+                "Check that this is meant before you send them.");
         if (json)
         {
             stdout.WriteLine(CliJson.WriteIndented(w =>
@@ -273,7 +303,7 @@ public static class WorkspaceCommand
         return ExitCodes.Ok;
     }
 
-    private static void ApplyImport(AppState target, AppState imported, bool replace)
+    private static WorkspaceMerge.Result? ApplyImport(AppState target, AppState imported, bool replace)
     {
         if (replace)
         {
@@ -290,55 +320,14 @@ public static class WorkspaceCommand
             target.LastCertThumbprint = imported.LastCertThumbprint;
             target.LastBaseUrl = imported.LastBaseUrl;
             target.Theme = imported.Theme;
-            return;
+            return null;
         }
 
-        // Merge top-level collection nodes by Id or (Name + IsFolder)
-        foreach (var node in imported.Collections)
-        {
-            int existing = target.Collections.FindIndex(c =>
-                (!string.IsNullOrEmpty(node.Id) && string.Equals(c.Id, node.Id, StringComparison.Ordinal)) ||
-                (c.IsFolder == node.IsFolder && c.Name.Equals(node.Name, StringComparison.OrdinalIgnoreCase)));
-            if (existing >= 0) target.Collections[existing] = node;
-            else target.Collections.Add(node);
-        }
-
-        foreach (var env in imported.Environments)
-        {
-            int existing = target.Environments.FindIndex(e =>
-                (!string.IsNullOrEmpty(env.Id) && string.Equals(e.Id, env.Id, StringComparison.Ordinal)) ||
-                e.Name.Equals(env.Name, StringComparison.OrdinalIgnoreCase));
-            if (existing >= 0) target.Environments[existing] = env;
-            else target.Environments.Add(env);
-        }
-
-        foreach (var chain in imported.Chains)
-        {
-            int existing = target.Chains.FindIndex(c =>
-                (!string.IsNullOrEmpty(chain.Id) && string.Equals(c.Id, chain.Id, StringComparison.Ordinal)) ||
-                c.Name.Equals(chain.Name, StringComparison.OrdinalIgnoreCase));
-            if (existing >= 0) target.Chains[existing] = chain;
-            else target.Chains.Add(chain);
-        }
-
-        foreach (var u in imported.SavedBaseUrls)
-        {
-            if (!target.SavedBaseUrls.Contains(u, StringComparer.OrdinalIgnoreCase))
-                target.SavedBaseUrls.Add(u);
-        }
-
-        foreach (var pin in imported.TrustedServerCerts)
-        {
-            bool exists = target.TrustedServerCerts.Any(t =>
-                t.Host.Equals(pin.Host, StringComparison.OrdinalIgnoreCase) &&
-                t.Thumbprint.Equals(pin.Thumbprint, StringComparison.OrdinalIgnoreCase) &&
-                t.PinKind == pin.PinKind);
-            if (!exists) target.TrustedServerCerts.Add(pin);
-        }
-
-        if (string.IsNullOrEmpty(target.ActiveEnvironmentId))
-            target.ActiveEnvironmentId = imported.ActiveEnvironmentId;
+        return WorkspaceMerge.Into(target, imported);
     }
+
+    private static string Names(List<string> names) =>
+        string.Join(", ", names.Take(8)) + (names.Count > 8 ? $" and {names.Count - 8} more" : "");
 
     private static int CountRequests(IEnumerable<CollectionNode> nodes)
     {

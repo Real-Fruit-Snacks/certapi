@@ -33,6 +33,8 @@ a third of the size of the one in 3.3.2, and four to seven times faster to start
 - `certapi.exe` no longer opens the diagnostics pipe that `dotnet-trace` and `dotnet-counters` attach to. `--trace` and `certapi connections` do not use it.
 - If `ApiTester.App.exe` sits beside a 3.x `certapi.exe`, that copy refuses to update to a release without a desktop app. Run `certapi update --no-app` once. Plain `certapi update` works after that. Close and delete `ApiTester.App.exe`: if it is open while certapi saves a change to the workspace, it overwrites that change when it closes.
 - `certapi send --env <name> --capture` saves the value in that environment. It used to go into the workspace's active one.
+- `workspace import-dir` without `--replace` merges folder by folder, request by request, and variable by variable, and keeps your own secrets where the folder leaves them out. It used to replace a whole top-level folder or environment, with everything only you had in it.
+- `workspace export-dir` refuses to delete requests, chains, or environments that only the folder has, and `--strip-secrets` refuses to delete an `.env.local`. Add `--force` to do it anyway.
 - `serve --h2-listener` sends only gRPC calls to an `http://` site over HTTP/2. Everything else goes over HTTP/1.1, which such a site can be expected to speak; add `--http2` for one that speaks only HTTP/2.
 
 ### Fixed
@@ -41,6 +43,10 @@ a third of the size of the one in 3.3.2, and four to seven times faster to start
 - `--trace`, `--timing`, the `-w` times and `certapi connections` work in the Native AOT build. In the 3.3.2 one they reported that nothing had reached the network, or printed zeros.
 - A send that could not open the saved workspace, because another program had the file open, could replace it with an almost empty one when it saved a captured value or token. It now waits up to a second for the file, and saves nothing if it still cannot read it.
 - Saving a folder workspace keeps the files you wrote by hand: their names, their place, their comments, and the order of variables. It used to rename and rewrite them, and delete `.env` files in subfolders.
+- In a folder workspace, what a `.http` or `.env` file says is what certapi sends. A value typed over a placeholder, an edited address or body, and a line that was added or moved used to be ignored, or to get another line's secret, because the stored copy in `.env.local` was used by its position. Secrets are matched by name now, and a file that is on another Git branch keeps its own.
+- `run`, `workspace status`, and the other commands name the secrets a folder workspace lacks, for example in a fresh clone. The placeholder used to be left out without a word.
+- A password in a JSON body that is sent as a form, which is what `curl -d` does, and one in an XML body are left out of folder workspaces, exports, and notes. They used to be written there in plain text.
+- `export workspace --include-secrets` says how many credentials in the file are plain text. It used to say that all of them were encrypted, which was not true of those typed into headers, addresses, parameters, and bodies.
 - Secrets that this Windows user cannot decrypt are no longer lost on a save. In a folder workspace they stay in `.env.local`; for a workspace file, the previous file is kept as a `.bak`. A damaged `.env.local` stops the save instead of being replaced.
 - A `.http` file in a folder workspace with a second `###` request is refused with its line number. The second request used to be sent as part of the first one's body.
 - `workspace import-dir` refuses a folder that is not a folder workspace, and `import curl` refuses text that is not a curl command. Both used to report success.

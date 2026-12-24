@@ -523,7 +523,7 @@ public static class StateSecrets
         {
             int count = 0;
             foreach (var p in rows)
-                if (MarkdownSecrets.IsSecretParameter(p.Key) && IsLiteralSecret(p.Value)) { p.Value = ""; count++; }
+                if (MarkdownSecrets.IsSecretField(p.Key) && IsLiteralSecret(p.Value)) { p.Value = ""; count++; }
             return count;
         }
 
