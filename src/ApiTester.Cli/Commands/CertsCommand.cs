@@ -76,7 +76,7 @@ public static class CertsCommand
                     string filePath = spec[1..];
                     if (!File.Exists(filePath))
                         throw new CliDataException($"--target file not found: {filePath}");
-                    foreach (string line in File.ReadAllLines(filePath))
+                    foreach (string line in InputFile.ReadText(filePath).Split('\n'))
                     {
                         string t = line.Trim();
                         if (t.Length > 0 && !t.StartsWith('#'))

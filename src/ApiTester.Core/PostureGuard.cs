@@ -393,7 +393,7 @@ public sealed class PostureGuard : IAsyncDisposable
     }
 
     public static List<GuardTargetConfig> LoadTargetsFromFile(string path) =>
-        JsonSerializer.Deserialize(File.ReadAllText(path), PostureGuardJsonContext.Default.ListGuardTargetConfig)
+        JsonSerializer.Deserialize(InputText.ReadFile(path), PostureGuardJsonContext.Default.ListGuardTargetConfig)
         ?? new List<GuardTargetConfig>();
 
     private static string LabelsFor(GuardTargetSnapshot s) =>
