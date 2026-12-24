@@ -116,6 +116,7 @@ public static class CurlCommand
              authorizationGiven = false, methodGiven = false, windowsAuth = false, verbose = false, urlencode = false,
              noEncodingHeader = false, compressed = false;
         string? user = null, upload = null;
+        bool retries = false, retryStatusesGiven = false;
         bool ended = false;
         // The option just passed on as it is: the next token may be its value. Where the address is
         // depends on that, and it is looked up only for a command that changes the address.
@@ -241,6 +242,16 @@ public static class CurlCommand
                 case "-c": case "--cookie-jar": output.Add("--cookie-jar=" + Value()); break;
                 case "-v": case "--verbose": verbose = true; break;
                 case "--compressed": compressed = true; break;
+                case "--retry": retries = true; output.Add("--retry=" + Value()); break;
+                case "--retry-on": retryStatusesGiven = true; output.Add("--retry-on=" + Value()); break;
+                case "--retry-delay":
+                {
+                    // Seconds here, milliseconds in send. 0 asks for the usual delays.
+                    string seconds = Value();
+                    if (seconds.Trim() == "0") break;
+                    output.Add("--retry-delay=" + ((long)TransportFlags.Seconds(seconds, name).TotalMilliseconds).ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    break;
+                }
                 case "-f": case "--fail": body.NoErrorBody = true; output.Add(t); break;
                 case "--fail-with-body": body.NoErrorBody = false; output.Add(t); break;
                 default:
@@ -261,6 +272,8 @@ public static class CurlCommand
         if (noEncodingHeader) added.Add("--no-decompress");
         else if (compressed) added.Add("--compressed");
         if (verbose) added.Add("--debug");
+        // The answers curl takes for a passing trouble; send's own list has no 408 and no 500.
+        if (retries && !retryStatusesGiven) added.Add("--retry-on=408,429,500,502,503,504");
 
         // curl joins every -d and --data-urlencode part with & in the order they were given. On
         // their own the encoded parts go to send as they are (it encodes them); mixed with -d data
@@ -273,7 +286,7 @@ public static class CurlCommand
         }
         if (data.Count > 0)
         {
-            if (data.Count == 1 && data[0].Kind == DataKind.Binary && data[0].Value is ['@', .. var binaryPath] && binaryPath != "-" &&
+            if (!get && data.Count == 1 && data[0].Kind == DataKind.Binary && data[0].Value is ['@', .. var binaryPath] && binaryPath != "-" &&
                 !StartsWithByteOrderMark(binaryPath))
             {
                 added.Add("--data-file=" + binaryPath);

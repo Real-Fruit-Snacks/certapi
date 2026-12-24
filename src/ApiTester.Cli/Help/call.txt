@@ -2,16 +2,18 @@ Usage: certapi call <openapi.json> <operationId | "METHOD /path"> [--param name=
 
 Calls one operation from an OpenAPI 3 or Swagger 2 document (JSON) by its operationId. Each
 --param goes where the document puts it — the path, the query, a header or a cookie — so
-you never assemble the URL by hand, and a required one that is missing stops the call. The
-response is then checked against the document: its status must be one the operation lists,
-and its body must match the JSON schema documented for that status. A $ref that leads
-nowhere in the document is named in a warning, and any value passes there.
+you never assemble the URL by hand, and a required one that is missing stops the call, as
+does a path parameter that is empty, "." or "..". The response is then checked against the
+document: its status must be one the operation lists, and its body must match the JSON
+schema documented for that status (except after HEAD, 204 and 304, which have no body). A
+$ref that leads nowhere in the document is named in a warning, and any value passes there.
 
   --param <name=value>    A parameter, by its name in the document. Repeatable; the same name
                           again adds a value to a parameter the document makes a list
   --server <url>          The base URL, instead of the one the document gives: the operation's
                           server, else its path's, else the document's first
   --no-validate           Send only; do not check the response against the document
+                          (--watch and --all-ips need it: they do not check)
   --list                  List the document's operations and exit
 
 Everything `send` takes works here too: -d/--data or --data-file for the body, sent as the

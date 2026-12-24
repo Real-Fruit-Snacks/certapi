@@ -64,7 +64,7 @@ check a gateway profile with `certapi config show`.
 | Field | The flag it stands for |
 |---|---|
 | `cert`, `store` | `--cert`, `--store` |
-| `certFile`, `certPassword`, `keyFile` | `--cert-file`, `--cert-password`, `--key-file` — the files relative to this file |
+| `certFile`, `certPassword`, `keyFile` | `--cert-file`, `--cert-password`, `--key-file`; the files are relative to this file. The password and the key belong to the `certFile` beside them, and are not used for another file typed with `--cert-file` or `-E`; without a `certFile` they are |
 | `proxy`, `proxyUser` | `--proxy`, `--proxy-user`. With both in the profile, `proxyUser` is only for that proxy: a different one given with `--proxy` does not get it |
 | `noProxy` | `--no-proxy` (`true`) |
 | `noProxyList` | `--noproxy` |

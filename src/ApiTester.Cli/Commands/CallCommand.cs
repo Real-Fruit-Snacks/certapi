@@ -50,7 +50,9 @@ public static class CallCommand
         // body counts however it is written (-da=1, --data-raw=x).
         var rest = StripCallOptions(tokens.Where((t, i) => i != spec && i != opIndex).ToList()).ToList();
         var typed = new Args(rest, "send");
-        bool methodTyped = typed.Flag("--head") | typed.Value("-X", "--method") is not null;
+        bool head = typed.Flag("--head");
+        string? typedMethod = typed.Value("-X", "--method");
+        bool methodTyped = head || typedMethod is not null;
         bool typeTyped = typed.Value("--content-type") is not null |
             typed.Values("-H", "--header").Any(h => h.TrimStart().StartsWith("Content-Type:", StringComparison.OrdinalIgnoreCase));
         bool wholeBody = typed.Value("-d", "--data", "--data-binary") is not null | typed.Value("--data-raw") is not null |
@@ -94,6 +96,10 @@ public static class CallCommand
             switch (p.In)
             {
                 case "path":
+                    // Without a value, or with a dot segment, the address is that of something else: a
+                    // DELETE of one item would go to the whole collection.
+                    if (string.Join(separator, values) is ("" or "." or "..") and var part)
+                        throw new CliUsageException($"--param {p.Name} is {(part.Length == 0 ? "empty" : $"'{part}'")}: {op.PathTemplate} needs a value there, or the request goes to another address.");
                     path = path.Replace("{" + p.Name + "}", string.Join(separator, values.Select(Escape)), StringComparison.Ordinal);
                     break;
                 // Between the values of one pair the separator stands for itself, so a comma inside
@@ -142,12 +148,14 @@ public static class CallCommand
         sendArgs.AddRange(rest);
 
         services.Log.Debug($"call {wanted} → {op.Method} {url}");
-        Func<ApiResponse, IEnumerable<AssertionRule>>? checks = noValidate ? null : response => Checks(op, response);
+        // An answer to HEAD never has a body: the schema is that of the same answer to GET.
+        bool bodyless = head || (typedMethod ?? op.Method).Equals("HEAD", StringComparison.OrdinalIgnoreCase);
+        Func<ApiResponse, IEnumerable<AssertionRule>>? checks = noValidate ? null : response => Checks(op, response, bodyless);
         return SendCommand.Run(new Args(sendArgs, "send"), stdout, stderr, bodyOut, services, checks);
     }
 
-    /// <summary>The status must be documented, and the body must match its schema.</summary>
-    internal static IEnumerable<AssertionRule> Checks(OpenApiOperation op, ApiResponse response)
+    /// <summary>The status must be documented, and the body must match its schema, if there can be one.</summary>
+    internal static IEnumerable<AssertionRule> Checks(OpenApiOperation op, ApiResponse response, bool bodyless = false)
     {
         if (response.StatusCode is not { } status) yield break;
         var documented = op.ResponseSchemas.Keys.Where(k => k != "default").ToList();
@@ -158,7 +166,7 @@ public static class CallCommand
                 Target = AssertTarget.Status, Op = AssertOp.Matches,
                 Value = "^(" + string.Join("|", documented.Select(d => d.Replace("X", "\\d").Replace("x", "\\d"))) + ")$"
             };
-        if (schema is not null)
+        if (schema is not null && !bodyless && status is not (204 or 304))
             yield return new AssertionRule { Target = AssertTarget.Body, Path = "$", Op = AssertOp.MatchesSchema, Value = schema };
     }
 

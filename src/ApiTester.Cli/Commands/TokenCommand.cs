@@ -59,14 +59,14 @@ public static class TokenCommand
         }
 
         var positionals = args.Positionals();
-        if (services.SafeMode)
-            throw new CliUsageException(SafeModePolicy.DescribeBlockedAction("token (OAuth token POST / workspace mutation)"));
         if (positionals.Count >= 1 && positionals[0].Equals("inspect", StringComparison.OrdinalIgnoreCase))
         {
             if (pkcs11Module is not null || pkcs11SlotRaw is not null || pkcs11Label is not null)
                 throw new CliUsageException("--pkcs11-* options do not apply to 'token inspect'.");
             return RunInspect(positionals, workspace, json, stdout, stderr, services);
         }
+        if (services.SafeMode)
+            throw new CliUsageException(SafeModePolicy.DescribeBlockedAction("token (OAuth token POST / workspace mutation)"));
 
         if (positionals.Count != 0)
             throw new CliUsageException("token takes no positional arguments — pass the endpoint with --token-url.\n" + Help);
@@ -161,9 +161,7 @@ public static class TokenCommand
             ? new AppState()
             : CliWorkspace.Load(workspace, services.LiveStatePath, stderr);
         Func<System.Security.Cryptography.X509Certificates.X509Certificate2?, bool> trust = c =>
-            c is not null &&
-            (TrustService.IsTrusted(trustState, TokenService.HostOf(tokenUrl), c, TrustContext.CurrentChain) ||
-             (deviceUrl is not null && TrustService.IsTrusted(trustState, TokenService.HostOf(deviceUrl), c, TrustContext.CurrentChain)));
+            c is not null && TrustService.IsTrustedHere(trustState, TokenService.HostOf(tokenUrl), c);
 
         using var pkcs11 = string.IsNullOrWhiteSpace(pkcs11Module)
             ? null

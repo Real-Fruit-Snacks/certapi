@@ -618,7 +618,7 @@ public static class CassetteArchive
                     Content = content,
                     RedirectUrl = redirectUrl
                 },
-                Timings = new HarTimings { Wait = e.ElapsedMs, Send = -1, Receive = -1 },
+                Timings = new HarTimings { Wait = e.ElapsedMs },
                 Certapi = certapi
             });
         }

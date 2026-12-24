@@ -553,11 +553,10 @@ public sealed class ApiClient : IDisposable
 
                     // .NET strips Authorization on its own cross-origin redirects; match that, but
                     // having recorded it, so a 401 from the new origin is explicable.
-                    // Cookie and Proxy-Authorization typed by the user go too, as curl does
-                    // (CVE-2022-27776): the jar scopes its own cookies, a typed one is for the host
-                    // it was typed for. So is a typed Host: with it the new server would answer for a
-                    // site it does not have.
-                    if (crossOrigin) sentHeaders.RemoveAll(StaysWithItsOrigin);
+                    // Every other typed credential goes too (Cookie, X-Api-Key, …): the jar scopes its
+                    // own cookies, a typed one is for the host it was typed for. So is a typed Host:
+                    // with it the new server would answer for a site it does not have.
+                    if (crossOrigin) LeaveCredentials(sentHeaders, from, target);
 
                     // Curl and every browser rewrite a redirected POST as a GET on a 301/302; the
                     // entity was for the resource that moved, not for the one it moved to. A 303
@@ -1728,13 +1727,21 @@ public sealed class ApiClient : IDisposable
         return message;
     }
 
-    /// <summary>Whether a typed header is only for the origin it was typed for, so that a redirect to
-    /// another one goes without it.</summary>
-    internal static bool StaysWithItsOrigin(KeyValuePair<string, string> header) =>
-        header.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase) ||
-        header.Key.Equals("Cookie", StringComparison.OrdinalIgnoreCase) ||
-        header.Key.Equals("Host", StringComparison.OrdinalIgnoreCase) ||
-        header.Key.Equals("Proxy-Authorization", StringComparison.OrdinalIgnoreCase);
+    /// <summary>Takes out what is only for the origin it was typed for when a redirect leads to another
+    /// one: Host, and every header that carries a credential. A server that moves the caller from its
+    /// http to its https address is still that server, so a key header such as X-Api-Key goes along;
+    /// Authorization and Cookie do not, as in curl.</summary>
+    internal static void LeaveCredentials(List<KeyValuePair<string, string>> headers, Uri from, Uri to)
+    {
+        bool upgraded = from.Scheme == Uri.UriSchemeHttp && to.Scheme == Uri.UriSchemeHttps &&
+            from.IsDefaultPort && to.IsDefaultPort && from.IdnHost.Equals(to.IdnHost, StringComparison.OrdinalIgnoreCase);
+        headers.RemoveAll(h =>
+            h.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase) ||
+            h.Key.Equals("Cookie", StringComparison.OrdinalIgnoreCase) ||
+            h.Key.Equals("Host", StringComparison.OrdinalIgnoreCase) ||
+            h.Key.Equals("Proxy-Authorization", StringComparison.OrdinalIgnoreCase) ||
+            (!upgraded && SecretHeaders.IsSecret(h.Key)));
+    }
 
     /// <summary>Where a response redirects to, resolved against the URL that produced it, or null
     /// when it is not a redirect worth following. A 3xx without a Location is a final answer —

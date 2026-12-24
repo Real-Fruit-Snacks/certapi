@@ -65,7 +65,11 @@ public static class SendCommand
         {
             if (methodOpt is not null && !methodOpt.Equals("GET", StringComparison.OrdinalIgnoreCase) && !methodOpt.Equals("HEAD", StringComparison.OrdinalIgnoreCase))
                 throw new CliUsageException($"-G/--get puts the data on the URL for a GET, so it cannot be combined with -X {methodOpt}.");
-            getQuery = data ?? dataRaw;
+            // Without its line breaks, as curl takes in the file of a -d.
+            getQuery = data is ['@', _, ..]
+                ? (BodyFile.FromDataOption(data)!.Text ?? throw new CliUsageException("-G puts the data into the address, and this data is not text."))
+                    .Replace("\r", "").Replace("\n", "")
+                : data ?? dataRaw;
             data = dataRaw = null;
             methodOpt ??= "GET";
         }
@@ -112,7 +116,7 @@ public static class SendCommand
         string? warmPipe = args.Value("--warm-pipe");
         string? outFile = Discarded(args.Value("-o", "--output"));
         string? dumpHeaderFile = Discarded(args.Value("-D", "--dump-header"));
-        bool include = args.Flag("--include") || head;
+        bool includeTyped = args.Flag("--include"), include = includeTyped || head;
         bool pretty = args.Flag("--pretty");
         string? selectPath = args.Value("--select");
         bool rawSelect = args.Flag("--raw");
@@ -305,15 +309,30 @@ public static class SendCommand
             throw new CliUsageException((digest ? "--digest" : "--aws-sigv4") + " and --bearer are mutually exclusive.");
         if ((digest || sigv4 is not null) && (windowsAuth || winUser is not null))
             throw new CliUsageException((digest ? "--digest" : "--aws-sigv4") + " and Windows auth both answer for the request: give one.");
-        // --all-ips produces one response per address; every option below describes a single one,
-        // and there is no honest way to pick which response it should apply to.
+        // --watch and --all-ips send more than once and print a line each time. Every option below
+        // describes a single response, and leaving it out would hide a failed --assert or a file that
+        // was never written.
         if (allIps && timing)
             throw new CliUsageException("--all-ips already prints a time per address; --timing describes a single request.");
-        if (allIps && (json || outFile is not null || captureRules.Count > 0 || assertRules.Count > 0 ||
-                       diffBaseline is not null))
-            throw new CliUsageException(
-                "--all-ips sends once per address, so it cannot be combined with --json, -o/--output, " +
-                "--capture, --assert, or --diff — each of those describes a single response.");
+        if (allIps || watchRaw is not null)
+        {
+            bool watching = watchRaw is not null;
+            string? single =
+                assertRules.Count > 0 ? "--assert" : captureRules.Count > 0 ? "--capture" : diffBaseline is not null ? "--diff"
+                : json ? "--json" : remoteName ? "-O/--remote-name" : outFile is not null ? "-o/--output"
+                : dumpHeaderFile is not null ? "-D/--dump-header" : writeOut is not null ? "-w/--write-out"
+                : cassettePath is not null ? "--cassette" : wireFile is not null ? "--wire-file" : frames ? "--frames"
+                : wire ? "--wire" : timing ? "--timing" : maxSizeRaw is not null ? "--max-size"
+                : maxFilesizeRaw is not null ? "--max-filesize" : includeTyped ? "-i/--include" : pretty ? "--pretty"
+                : !watching ? selectPath is not null ? "--select" : untilExpr is not null ? "--until" : null
+                : fail ? "--fail" : harPath is not null ? "--har" : showRedirects ? "--show-redirects"
+                : maxWaitRaw is not null ? "--max-wait" : allIps ? "--all-ips" : null;
+            string repeated = watching ? "--watch sends again and again" : "--all-ips sends once per address";
+            if (single is not null)
+                throw new CliUsageException($"{repeated} and prints a line each time, so it cannot be combined with {single}.");
+            if (responseChecks is not null)
+                throw new CliUsageException($"{repeated} and does not check the answers against the document: add --no-validate.");
+        }
         // A flag that silently does nothing is worse than an error, so the diff modifiers name
         // themselves rather than quietly evaporating when there is no baseline to modify.
         string? orphanDiffFlag =
@@ -337,6 +356,8 @@ public static class SendCommand
             var casDir = Path.GetDirectoryName(Path.GetFullPath(cassettePath));
             if (!Directory.Exists(casDir)) throw new CliUsageException($"--cassette directory does not exist: {casDir}");
         }
+        RequireFolder("--dump-header", dumpHeaderFile);
+        RequireFolder("--output", outFile);
 
         // Multipart form parts: "name=value" (text) or "name=@path" (file, optionally ";type=<ct>" and
         // ";filename=<name>").
@@ -468,7 +489,9 @@ public static class SendCommand
         }
         if (rangeSpec is not null)
             headerPairs.Add(new("Range", rangeSpec.StartsWith("bytes=", StringComparison.OrdinalIgnoreCase) ? rangeSpec : "bytes=" + rangeSpec));
-        if (bearer is not null) headerPairs.Add(new("Authorization", "Bearer " + R(bearer)));
+        // As in curl, an Authorization typed with -H wins over --bearer and -u.
+        bool typedAuthorization = headerPairs.Exists(IsAuthorization);
+        if (bearer is not null && !typedAuthorization) headerPairs.Add(new("Authorization", "Bearer " + R(bearer)));
         WindowsAuthOptions? digestAuth = null;
         AwsSigV4Options? awsAuth = null;
         if (digest)
@@ -479,7 +502,7 @@ public static class SendCommand
         }
         else if (sigv4 is not null)
             awsAuth = SigV4Options(sigv4, basic is null ? null : R(basic), url, services.Environment);
-        else if (basic is not null) headerPairs.Add(new("Authorization",
+        else if (basic is not null && !typedAuthorization) headerPairs.Add(new("Authorization",
             "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes(R(basic)))));
         HmacOptions? hmacAuth = null;
         if (hmacSecret is not null)
@@ -505,9 +528,16 @@ public static class SendCommand
             hmacAuth = new HmacOptions(settings, R(hmacSecret), hmacKeyId is null ? null : R(hmacKeyId));
             if (hmacAuth.Problem() is { } hmacProblem) throw new CliUsageException(hmacProblem);
         }
+        // These sign in through the Authorization header themselves: a profile's header or a stored token
+        // in it would be judged in their place. A signature in another header goes beside a token.
+        bool signsIn = digest || awsAuth is not null || windowsAuth || winUser is not null ||
+            (hmacSecret is not null && (NamesAuthorization(hmacHeader) || hmacSet.Exists(NamesAuthorization)));
         // The profile's standing headers fill in behind whatever was typed: a name set here wins.
         if (services.Profile is { } sendProfile)
+        {
             headerPairs = new List<KeyValuePair<string, string>>(sendProfile.WithStandingHeaders(headerPairs));
+            if (signsIn && !typedAuthorization) headerPairs.RemoveAll(IsAuthorization);
+        }
         if (body is not null) body = R(FillEncoded(body, R));
         string? resolvedGraphql = null;
         if (graphql is not null)
@@ -563,7 +593,7 @@ public static class SendCommand
         if (lightLoad) CliWorkspace.ReportSecretWarnings(state, stderr);
 
         // ---- automatic session token ----
-        if (!noAutoToken)
+        if (!noAutoToken && !signsIn)
         {
             var used = TokenService.AutoAttach(state, url, headerPairs, out var expired);
             if (used is not null)
@@ -706,6 +736,7 @@ public static class SendCommand
         {
             ApiResponse? warmResp = null;
             bool warmEligible = warm &&
+                !services.Tracing &&
                 wireLog is null &&
                 !timing &&
                 writeOutTemplate?.NeedsTimes != true &&
@@ -1018,8 +1049,17 @@ public static class SendCommand
             foreach (var h in response.Headers) head.Append(h.Key).Append(": ").AppendLine(h.Value);
             return head.ToString();
         }
+        bool headLost = false;
         if (dumpHeaderFile == "-" && response.Error is null) stdout.WriteLine(Head());
-        else if (dumpHeaderFile is not null && response.Error is null) File.WriteAllText(dumpHeaderFile, Head(), new UTF8Encoding(false));
+        else if (dumpHeaderFile is not null && response.Error is null)
+        {
+            try { File.WriteAllText(dumpHeaderFile, Head(), new UTF8Encoding(false)); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                headLost = true;
+                stderr.WriteLine($"error: could not write --dump-header {dumpHeaderFile}: {ex.Message}");
+            }
+        }
 
         // ---- output ----
         // "-o -" is stdout, asked for by name: every byte, console or not. Without -o, a console
@@ -1092,6 +1132,7 @@ public static class SendCommand
         // The archive is written once here — before any of the returns below — so it captures
         // this send whether it succeeded, failed assertions, or came back with a transport error.
         bool harLost = harPath is not null && harEntries is not null && !HarOutput.Write(harPath, harEntries, harVersion, stderr, quiet);
+        bool cassetteLost = false;
         if (cassettePath is not null && response.Error is null)
         {
             try
@@ -1100,9 +1141,10 @@ public static class SendCommand
                 CassetteArchive.AppendEntry(cassettePath, entry, compress: true, includeSecrets: false, toolVersion: CliApp.ProductVersion);
                 if (!quiet) stderr.WriteLine($"appended entry to cassette {cassettePath}");
             }
-            catch (Exception ex) when (ex is FormatException or InvalidDataException or IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (ex is FormatException or InvalidDataException or IOException or UnauthorizedAccessException or TimeoutException)
             {
-                throw new CliDataException($"Could not update cassette '{cassettePath}': {ex.Message}");
+                cassetteLost = true;
+                stderr.WriteLine($"error: could not update cassette '{cassettePath}': {ex.Message}");
             }
         }
 
@@ -1169,7 +1211,7 @@ public static class SendCommand
         // into an exit code, and it is folded in after the assertions so a send with both has
         // reported both before either decides the result.
         if (assertionsFailed || (diffFail && diff is { Identical: false })) return ExitCodes.Failure;
-        if (captureLost || jarLost || harLost || bodyLeftOut || (fail && response.StatusCode is >= 400)) return ExitCodes.Failure;
+        if (captureLost || jarLost || harLost || headLost || cassetteLost || bodyLeftOut || (fail && response.StatusCode is >= 400)) return ExitCodes.Failure;
         return ExitCodes.Ok;
     }
 
@@ -1198,6 +1240,24 @@ public static class SendCommand
     /// <summary>Where a command written for another system throws the body or the headers away.</summary>
     private static string? Discarded(string? file) =>
         file == "/dev/null" && OperatingSystem.IsWindows() ? "NUL" : file;
+
+    /// <summary>Refuses a file in a folder that does not exist, before the request goes out.</summary>
+    private static void RequireFolder(string option, string? file)
+    {
+        if (file is null or "-") return;
+        string full = Path.GetFullPath(file);
+        // NUL and the other devices are in no folder.
+        if (full.StartsWith(@"\\.\", StringComparison.Ordinal)) return;
+        if (Path.GetDirectoryName(full) is { } folder && !Directory.Exists(folder))
+            throw new CliUsageException($"{option} directory does not exist: {folder}");
+    }
+
+    private static bool IsAuthorization(KeyValuePair<string, string> header) =>
+        header.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Whether a "Name: value" option writes the Authorization header.</summary>
+    private static bool NamesAuthorization(string? header) =>
+        header is not null && header.Split(':')[0].Trim().Equals("Authorization", StringComparison.OrdinalIgnoreCase);
 
     // Around the name of a {{variable}} inside --data-urlencode content, whose value is what has to be
     // encoded and is not known yet. These two characters are reserved, so no text contains them.
@@ -1358,7 +1418,7 @@ public static class SendCommand
 
         // A host that is already an IP literal has nothing to pin: it is one address by definition.
         bool literal = System.Net.IPAddress.TryParse(uri.Host.Trim('[', ']'), out _);
-        var addresses = literal ? new[] { uri.Host } : ResolveAll(uri.Host);
+        var addresses = literal ? new[] { uri.Host } : ResolveAll(uri.Host, transport.AddressFamily);
         services.Log.Debug($"all-ips: {uri.Host} -> {string.Join(", ", addresses)}");
 
         var rows = new List<(string Address, ApiResponse Response)>();
@@ -1476,13 +1536,19 @@ public static class SendCommand
 
     private static string HarCreatorVersion() => CliApp.ProductVersion;
 
-    private static IReadOnlyList<string> ResolveAll(string host)
+    private static IReadOnlyList<string> ResolveAll(string host, AddressFamilyPreference family)
     {
         System.Net.IPAddress[] found;
         try { found = System.Net.Dns.GetHostAddresses(host); }
         catch (Exception ex) when (ex is System.Net.Sockets.SocketException or ArgumentException)
         { throw new CliDataException($"Could not resolve {host}: {ex.Message}"); }
         if (found.Length == 0) throw new CliDataException($"Could not resolve {host}: no addresses.");
+        if (family != AddressFamilyPreference.Any)
+        {
+            bool v4 = family == AddressFamilyPreference.IPv4;
+            found = Array.FindAll(found, a => (a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork) == v4);
+            if (found.Length == 0) throw new CliDataException($"{host} has no {(v4 ? "IPv4" : "IPv6")} address.");
+        }
         return found.Select(a => a.ToString()).ToList();
     }
 

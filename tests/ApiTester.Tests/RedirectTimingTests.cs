@@ -52,10 +52,9 @@ public class RedirectTimingTests
     }
 
     [Fact]
-    public void An_unmeasured_hop_reports_har_s_own_not_applicable_rather_than_zero()
+    public void An_unmeasured_hop_has_no_negative_time()
     {
-        // A hop constructed without a measurement (every pre-existing call site) must not claim a
-        // duration: HAR spells "unknown" as -1, and 0 would read as instant.
+        // HAR 1.2 has -1 for "unknown", but not in send, wait and receive: a viewer refuses it there.
         var request = new ApiRequest { Method = HttpMethod.Get, Url = "https://start.test/" };
         var response = new ApiResponse
         {
@@ -66,7 +65,7 @@ public class RedirectTimingTests
         var entries = HarWriter.FromExchangeWithRedirects(request, response, includeSecrets: false);
 
         Assert.Equal(0, entries[0].Time);
-        Assert.Equal(-1, entries[0].Timings.Wait);
+        Assert.Equal(0, entries[0].Timings.Wait);
     }
 
     [Fact]
