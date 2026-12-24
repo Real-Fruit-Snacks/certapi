@@ -232,7 +232,7 @@ public static class FolderWorkspace
     private sealed class FolderDisk
     {
         /// <summary>One file or folder, by the name it has on disk. <see cref="Order"/> is the place it
-        /// states, <see cref="int.MaxValue"/> for none.</summary>
+        /// states, <see cref="int.MaxValue"/> for none, and <see cref="Text"/> what a file holds.</summary>
         internal sealed record Entry(string Name, int Order, object Item, string Text = "");
 
         private readonly Dictionary<(string Parent, string Id, string Name), Queue<Entry>> _entries = new();
@@ -240,11 +240,18 @@ public static class FolderWorkspace
         /// <summary>Every request, chain and environment file that was read.</summary>
         public List<string> Files { get; } = new();
 
-        /// <summary>The decrypted contents of .env.local.</summary>
-        public Dictionary<string, string> Secrets { get; } = new(StringComparer.Ordinal);
+        /// <summary>The decrypted contents of .env.local, and which of them the files make use of.</summary>
+        public FolderSecrets Secrets { get; } = new();
 
-        /// <summary>The entries of .env.local this Windows user cannot decrypt, as stored.</summary>
-        public Dictionary<string, string> Undecryptable { get; } = new(StringComparer.Ordinal);
+        /// <summary>Every entry of .env.local as it is stored.</summary>
+        public Dictionary<string, string> Stored { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>How many of them this Windows user cannot decrypt.</summary>
+        public int Undecryptable { get; set; }
+
+        /// <summary>The ids this save has written secrets under. Two files copied by hand carry the same
+        /// one, and would otherwise overwrite each other's secrets.</summary>
+        public HashSet<string> SavedIds { get; } = new(StringComparer.Ordinal);
 
         /// <summary>The save drops .env.local, so it does not matter whether it can be read.</summary>
         public bool IgnoreUnreadableSecrets { get; init; }
@@ -261,10 +268,14 @@ public static class FolderWorkspace
         public Entry? Take(string parent, string id, string? name) =>
             _entries.TryGetValue(Key(parent, id, name), out var queue) && queue.TryDequeue(out var entry) ? entry : null;
 
-        /// <summary>Whether every secret a file's content names came out of .env.local. One that did not
-        /// was typed into the file itself, which therefore has to be written again without it.</summary>
-        public bool HoldsAll(SortedDictionary<string, string> secrets) =>
-            secrets.All(s => Secrets.TryGetValue(s.Key, out string? stored) && string.Equals(stored, s.Value, StringComparison.Ordinal));
+        /// <summary>The id to save an item's secrets under: its own, or a new one when an earlier item of
+        /// this save has it.</summary>
+        public string OwnId(string id, string place)
+        {
+            string own = id;
+            for (int n = 2; !SavedIds.Add(own); n++) own = DeterministicId($"{place}#{id}#{n}");
+            return own;
+        }
 
         private static (string, string, string) Key(string parent, string id, string? name) =>
             (parent.ToUpperInvariant(), id, MarkdownSecrets.RedactUrl(name ?? ""));
@@ -283,8 +294,7 @@ public static class FolderWorkspace
         return previous;
     }
 
-    /// <summary>Whether an entry of .env.local that could not be decrypted still belongs to something in
-    /// the workspace.</summary>
+    /// <summary>Whether an entry of .env.local belongs to something in the workspace.</summary>
     private static bool StillOwned(string key, AppState state)
     {
         if (key.StartsWith("session/", StringComparison.Ordinal)) return true;
@@ -310,10 +320,11 @@ public static class FolderWorkspace
         // Remembers how each secret read below is stored, so one that has not changed keeps that form.
         protector = new ReusingProtector(protector);
         var disk = new FolderDisk { IgnoreUnreadableSecrets = stripSecrets };
+        var onDisk = new AppState();
         if (Directory.Exists(root))
         {
             AssertNoReparsePointsUnder(root);
-            LoadCore(root, protector, decryptSecrets: true, light: false, disk);
+            onDisk = LoadCore(root, protector, decryptSecrets: true, light: false, disk);
         }
 
         var localSecrets = new SortedDictionary<string, string>(StringComparer.Ordinal);
@@ -377,7 +388,7 @@ public static class FolderWorkspace
 
         // Fail closed BEFORE creating any directories or writing any tracked/local file if secrets
         // exist and per-user encryption is unavailable.
-        FolderWorkspaceLocalSecrets? encryptedLocal = null;
+        var secretsAfter = new SortedDictionary<string, string>(StringComparer.Ordinal);
         if (!stripSecrets && localSecrets.Count > 0)
         {
             if (!protector.IsAvailable)
@@ -385,22 +396,23 @@ public static class FolderWorkspace
                     "Per-user encryption is unavailable on this system and the workspace contains secrets; " +
                     "refusing to write plaintext secrets into a Git workspace. Pass --strip-secrets to export without local secrets.");
 
-            encryptedLocal = new FolderWorkspaceLocalSecrets();
             foreach (var (key, plain) in localSecrets)
             {
                 string? cipher = protector.Protect(plain);
                 if (cipher is null)
                     throw new InvalidOperationException(
                         $"Per-user encryption failed for secret '{key}'; refusing to write plaintext secrets.");
-                encryptedLocal.Secrets[key] = cipher;
+                secretsAfter[key] = cipher;
             }
         }
 
-        // What this Windows user cannot decrypt stays as it is stored: the user who can may need it.
+        // An entry goes only with what it belonged to. One that no file made use of may belong to another
+        // branch, to a line that was changed by hand, or to the Windows user who can decrypt it.
         if (!stripSecrets)
-            foreach (var (key, cipher) in disk.Undecryptable)
-                if (!localSecrets.ContainsKey(key) && StillOwned(key, state))
-                    (encryptedLocal ??= new()).Secrets[key] = cipher;
+            foreach (var (key, stored) in disk.Stored)
+                if (!localSecrets.ContainsKey(key) && !disk.Secrets.Used.Contains(key) &&
+                    (StillOwned(key, state) || !StillOwned(key, onDisk)))
+                    secretsAfter[key] = SecretProtection.LooksProtected(stored) ? stored : protector.Protect(stored) ?? stored;
 
         // 2. Build manifest (zero secrets: redact any URL credentials in SavedBaseUrls/LastBaseUrl).
         var manifest = new FolderWorkspaceManifest
@@ -434,30 +446,74 @@ public static class FolderWorkspace
         foreach (string dir in pendingDirs)
             Directory.CreateDirectory(dir);
 
+        // .gitignore protects .env.local and .certapi.history.* before either is written.
+        EnsureGitIgnore(root);
+
+        // The secrets go to .env.local first and the entries no longer needed leave it last: whatever
+        // stops a save in between, no secret has left a tracked file without being stored.
+        var secretsDuring = new SortedDictionary<string, string>(secretsAfter, StringComparer.Ordinal);
+        if (!stripSecrets)
+        {
+            foreach (var (key, stored) in disk.Stored) secretsDuring.TryAdd(key, stored);
+            if (secretsDuring.Count > 0) WriteLocalSecrets(root, secretsDuring);
+        }
+
         WriteAtomicText(root, manifestPath, manifestJson);
         foreach (var (fullPath, content) in pendingWrites)
             WriteAtomicText(root, fullPath, content);
 
-        string localSecretsPath = EnsureWithinRoot(root, Path.Combine(root, LocalSecretsFileName));
-        if (encryptedLocal is not null && encryptedLocal.Secrets.Count > 0)
-        {
-            string localJson = JsonSerializer.Serialize(encryptedLocal, FolderWorkspaceJson.Indented.FolderWorkspaceLocalSecrets)
-                .Replace("\r\n", "\n") + "\n";
-            WriteAtomicText(root, localSecretsPath, localJson);
-        }
-        else if (File.Exists(localSecretsPath))
-        {
-            AssertNoReparsePointsBetween(root, localSecretsPath);
-            File.Delete(localSecretsPath);
-        }
-
         // 4. Delete the files of what is no longer in the workspace, and of what was written elsewhere.
         PruneStaleFiles(root, collectionsRoot, disk.Files, expectedFiles);
 
-        // 5. Ensure .gitignore protects .env.local and .certapi.history.*
-        EnsureGitIgnore(root);
+        if (stripSecrets || secretsAfter.Count != secretsDuring.Count) WriteLocalSecrets(root, secretsAfter);
 
         return new StateSaveResult { BackupPath = null, SecretsEncrypted = true };
+    }
+
+    /// <summary>Writes .env.local, or deletes it when nothing is left to store.</summary>
+    private static void WriteLocalSecrets(string root, SortedDictionary<string, string> secrets)
+    {
+        string path = EnsureWithinRoot(root, Path.Combine(root, LocalSecretsFileName));
+        if (secrets.Count == 0)
+        {
+            if (!File.Exists(path)) return;
+            AssertNoReparsePointsBetween(root, path);
+            ExportFiles.Delete(path);
+            return;
+        }
+        var file = new FolderWorkspaceLocalSecrets();
+        foreach (var (key, stored) in secrets) file.Secrets[key] = stored;
+        WriteAtomicText(root, path, JsonSerializer.Serialize(file, FolderWorkspaceJson.Indented.FolderWorkspaceLocalSecrets)
+            .Replace("\r\n", "\n") + "\n");
+    }
+
+    /// <summary>What saving <paramref name="state"/> into a folder that holds a workspace already would
+    /// delete: its requests, chains and environments that <paramref name="state"/> does not have, by
+    /// name.</summary>
+    public static List<string> RemovedBySaving(AppState state, string directoryPath)
+    {
+        var kept = new HashSet<string>(Items(state), StringComparer.OrdinalIgnoreCase);
+        return Items(Peek(directoryPath)).Chunk(2).Where(i => !kept.Contains(i[0]) && !kept.Contains(i[1])).Select(i => i[1]).ToList();
+
+        // Each item by its id, then by its place and name.
+        static List<string> Items(AppState s)
+        {
+            var items = new List<string>();
+            void Walk(IEnumerable<CollectionNode> nodes, string parent)
+            {
+                foreach (var n in nodes)
+                {
+                    string name = parent + MarkdownSecrets.RedactUrl(n.Name ?? "");
+                    if (n.IsFolder) Walk(n.Children, name + "/");
+                    else if (n.Request is not null) Add("request", n.Id, name);
+                }
+            }
+            void Add(string kind, string? id, string name) { items.Add($"{kind} #{id}"); items.Add($"{kind} '{name}'"); }
+            Walk(s.Collections, "");
+            foreach (var c in s.Chains) Add("chain", c.Id, MarkdownSecrets.RedactUrl(c.Name ?? ""));
+            foreach (var e in s.Environments) Add("environment", e.Id, MarkdownSecrets.RedactUrl(e.Name ?? ""));
+            return items;
+        }
     }
 
     /// <summary>Load a Git-native folder workspace into an <see cref="AppState"/>.</summary>
@@ -504,7 +560,8 @@ public static class FolderWorkspace
             schemaVersion = manifest?.SchemaVersion ?? 0;
         }
 
-        var state = LoadCore(root, protector, decryptSecrets: true, light: false);
+        var disk = new FolderDisk { IgnoreUnreadableSecrets = true };
+        var state = LoadCore(root, protector, decryptSecrets: true, light: false, disk);
         int folderCount = 0, requestCount = 0;
         CountNodes(state.Collections, ref folderCount, ref requestCount);
 
@@ -519,8 +576,7 @@ public static class FolderWorkspace
                 string lText = File.ReadAllText(localPath, Encoding.UTF8);
                 var local = JsonSerializer.Deserialize(lText, FolderWorkspaceJson.Indented.FolderWorkspaceLocalSecrets);
                 localCount = local?.Secrets.Count ?? 0;
-                if (localCount > 0 && state.SecretWarnings.Count > 0)
-                    localReadable = false;
+                if (disk.Undecryptable > 0) localReadable = false;
             }
             catch
             {
@@ -530,6 +586,8 @@ public static class FolderWorkspace
 
         var (giSecrets, giHistory) = CheckGitIgnore(root);
         var warnings = new List<string>(state.SecretWarnings);
+        if (disk.Undecryptable == 0 && disk.Secrets.MissingVariables is { Count: > 0 } empty)
+            warnings.Add($"No value here for {Named(empty)}. Set one with --var or a capture, or type it into the file in place of {SecretPlaceholder}.");
         if (!hasManifest)
             warnings.Add($"Missing {ManifestFileName}; workspace metadata uses defaults.");
         if (!giSecrets)
@@ -596,12 +654,12 @@ public static class FolderWorkspace
         }
 
         // Load and optionally decrypt .env.local
-        var plainSecrets = disk?.Secrets ?? new Dictionary<string, string>(StringComparer.Ordinal);
+        var secrets = disk?.Secrets ?? new FolderSecrets();
         if (decryptSecrets && protector is not null)
-            LoadLocalSecrets(root, protector, plainSecrets, state.SecretWarnings, light, disk);
+            LoadLocalSecrets(root, protector, secrets, state.SecretWarnings, light, disk);
 
         // Restore session tokens / cookies from .env.local
-        if (plainSecrets.TryGetValue("session/tokens", out string? tokensJson) && !string.IsNullOrEmpty(tokensJson))
+        if (secrets.Take("session/tokens") is { Length: > 0 } tokensJson)
         {
             try
             {
@@ -610,7 +668,7 @@ public static class FolderWorkspace
             }
             catch { state.SecretWarnings.Add("Could not read saved session tokens from .env.local."); }
         }
-        if (plainSecrets.TryGetValue("session/cookies", out string? cookiesJson) && !string.IsNullOrEmpty(cookiesJson))
+        if (secrets.Take("session/cookies") is { Length: > 0 } cookiesJson)
         {
             try
             {
@@ -623,7 +681,7 @@ public static class FolderWorkspace
         // Load environments (always loaded, even in light mode)
         string envsRoot = EnsureWithinRoot(root, Path.Combine(root, EnvironmentsDirName));
         if (Directory.Exists(envsRoot))
-            LoadEnvironments(root, envsRoot, plainSecrets, state.Environments, disk);
+            LoadEnvironments(root, envsRoot, secrets, state.Environments, disk);
 
         if (!light)
         {
@@ -641,21 +699,33 @@ public static class FolderWorkspace
                 }
             }
             if (Directory.Exists(collectionsRoot) || folderMetaByPath.Count > 0)
-                LoadCollections(root, collectionsRoot, folderMetaByPath, plainSecrets, state.Collections, disk);
+                LoadCollections(root, collectionsRoot, folderMetaByPath, secrets, state.Collections, disk);
 
             // Load chains
             string chainsRoot = EnsureWithinRoot(root, Path.Combine(root, ChainsDirName));
             if (Directory.Exists(chainsRoot))
-                LoadChains(root, chainsRoot, plainSecrets, state.Chains, disk);
+                LoadChains(root, chainsRoot, secrets, state.Chains, disk);
         }
 
+        // Without the warning the request goes out with an empty header and the server's refusal is all
+        // there is to see. What cannot be decrypted has its own warnings.
+        if (decryptSecrets && secrets.Missing.Count > 0 && state.SecretWarnings.Count == 0)
+            state.SecretWarnings.Add($"{LocalSecretsFileName} has no value for {Named(secrets.Missing)}, so it is not sent. " +
+                $"Type it into the file in place of {SecretPlaceholder} or {MarkdownSecrets.StandIn}; the next save moves it to {LocalSecretsFileName}.");
+
         return state;
+    }
+
+    private static string Named(List<string> places)
+    {
+        var names = places.Distinct(StringComparer.Ordinal).ToList();
+        return string.Join(", ", names.Take(3)) + (names.Count > 3 ? $" and {names.Count - 3} more" : "");
     }
 
     private static void LoadLocalSecrets(
         string root,
         ISecretProtector protector,
-        Dictionary<string, string> plainSecrets,
+        FolderSecrets secrets,
         List<string> warnings,
         bool light,
         FolderDisk? disk)
@@ -683,6 +753,7 @@ public static class FolderWorkspace
         bool anyFailed = false;
         foreach (var (key, val) in stored.Secrets)
         {
+            if (disk is not null) disk.Stored[key] = val;
             if (light && !key.StartsWith("env/", StringComparison.Ordinal) &&
                 !key.StartsWith("session/", StringComparison.Ordinal))
                 continue;
@@ -694,18 +765,18 @@ public static class FolderWorkspace
                 {
                     warnings.Add($"Could not decrypt local secret '{key}' in {LocalSecretsFileName} — it is kept there and left empty here.");
                     anyFailed = true;
-                    if (disk is not null) disk.Undecryptable[key] = val;
+                    if (disk is not null) disk.Undecryptable++;
                 }
                 else
                 {
-                    plainSecrets[key] = plain;
+                    secrets.Values[key] = plain;
                 }
             }
             else
             {
                 // Refuse to silently trust unexpected plaintext if the file was tampered with? No,
                 // keep backward tolerance like StateSecrets while flagging nothing lost.
-                plainSecrets[key] = val;
+                secrets.Values[key] = val;
             }
         }
         if (anyFailed)
@@ -760,6 +831,9 @@ public static class FolderWorkspace
         for (int i = 0; i < baseKeys.Count; i++)
         {
             var (node, safeName, baseSlug, entryKey, onDisk) = baseKeys[i];
+            string givenId = node.Id;
+            if (!node.IsFolder && node.Request is { } r && (safeName != (node.Name ?? "") || HasSecrets(node, safeName, r)))
+                node.Id = disk.OwnId(givenId, $"{relativePrefix}/{safeName}");
             string nodeId = node.Id;
 
             if (!string.Equals(safeName, node.Name ?? "", StringComparison.Ordinal))
@@ -828,22 +902,68 @@ public static class FolderWorkspace
                 string filePath = EnsureWithinRoot(root, Path.Combine(currentDir, candidateName));
                 expectedFiles.Add(filePath);
                 bool same = onDisk?.Item is CollectionNode { Request: { } was } wasNode &&
-                    SameRequest(wasNode, was, node, req, safeName, disk);
+                    SameRequest(wasNode, was, node, req, safeName, onDisk.Text);
                 int order = NextOrder(ref previousOrder, i, same ? onDisk!.Order : null);
                 string httpContent = SerializeRequestHttp(node, safeName, order, req, localSecrets);
-                if (!same || order != onDisk!.Order) pendingWrites.Add((filePath, httpContent));
+                if (same)
+                {
+                    // Only the line that says otherwise changes in a file that is right already.
+                    httpContent = onDisk!.Text;
+                    if (order != onDisk.Order)
+                        httpContent = SetDirective(httpContent, "# @certapi.order ", order == int.MaxValue ? null : order.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    if (nodeId != givenId) httpContent = SetDirective(httpContent, "# @certapi.id ", nodeId);
+                }
+                if (!same || httpContent != onDisk!.Text) pendingWrites.Add((filePath, httpContent));
             }
         }
     }
 
-    /// <summary>Whether a request file already says what a save would write, its place among its siblings
-    /// aside, with its secrets in .env.local.</summary>
-    private static bool SameRequest(CollectionNode wasNode, RequestModel was, CollectionNode node, RequestModel now, string safeName, FolderDisk disk)
+    /// <summary>Whether a request file already says what a save would write, its id and its place among
+    /// its siblings aside, with every secret left out of it.</summary>
+    private static bool SameRequest(CollectionNode wasNode, RequestModel was, CollectionNode node, RequestModel now, string safeName, string text)
+    {
+        string givenId = node.Id;
+        node.Id = wasNode.Id;
+        try
+        {
+            var secrets = new SortedDictionary<string, string>(StringComparer.Ordinal);
+            if (SerializeRequestHttp(wasNode, safeName, int.MaxValue, was, secrets) !=
+                SerializeRequestHttp(node, safeName, int.MaxValue, now, new(StringComparer.Ordinal))) return false;
+            if (secrets.Count == 0 && safeName == (node.Name ?? "")) return true;
+        }
+        finally { node.Id = givenId; }
+
+        // Read without .env.local, the file has a secret only when one was typed into it. It is then
+        // written again without it.
+        var bare = ParseRequestHttp("", safeName, text, new FolderSecrets()).Node;
+        string bareName = MarkdownSecrets.RedactUrl(bare.Name);
+        return bareName == bare.Name && !HasSecrets(bare, bareName, bare.Request!);
+    }
+
+    private static bool HasSecrets(CollectionNode node, string safeName, RequestModel request)
     {
         var secrets = new SortedDictionary<string, string>(StringComparer.Ordinal);
-        return SerializeRequestHttp(wasNode, safeName, int.MaxValue, was, secrets) ==
-               SerializeRequestHttp(node, safeName, int.MaxValue, now, new(StringComparer.Ordinal)) &&
-               disk.HoldsAll(secrets);
+        SerializeRequestHttp(node, safeName, int.MaxValue, request, secrets);
+        return secrets.Count > 0;
+    }
+
+    /// <summary>The text with one <c># @certapi.</c> line set to a value, added at the top when there is
+    /// none, or taken out for null. The rest stays as it was written.</summary>
+    private static string SetDirective(string text, string directive, string? value, bool anywhere = false)
+    {
+        var lines = text.Split('\n').ToList();
+        for (int i = 0; i < lines.Count; i++)
+        {
+            string line = lines[i].Trim();
+            if (line.StartsWith(directive, StringComparison.Ordinal))
+            {
+                if (value is null) lines.RemoveAt(i);
+                else lines[i] = directive + value + (lines[i].EndsWith('\r') ? "\r" : "");
+                return string.Join('\n', lines);
+            }
+            if (!anywhere && line.Length > 0 && line[0] != '#' && !line.StartsWith("//", StringComparison.Ordinal)) break;
+        }
+        return value is null ? text : directive + value + (text.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n") + text;
     }
 
     private static string SerializeRequestHttp(
@@ -855,6 +975,13 @@ public static class FolderWorkspace
     {
         string id = node.Id;
         var sb = new StringBuilder();
+
+        string LeaveOut(string list, string name, string value)
+        {
+            int n = 0;
+            while (!localSecrets.TryAdd(FolderSecrets.RowKey(id, list, n, name), value)) n++;
+            return SecretPlaceholder;
+        }
 
         sb.Append("# @name ").AppendLine(SanitizeDirectiveValue(safeName));
         sb.Append("# @certapi.id ").AppendLine(SanitizeDirectiveValue(id));
@@ -977,15 +1104,11 @@ public static class FolderWorkspace
         if (r.IsMultipart)
         {
             sb.AppendLine("# @certapi.multipart true");
-            for (int fi = 0; fi < r.FormParts.Count; fi++)
+            foreach (var fp in r.FormParts)
             {
-                var fp = r.FormParts[fi];
                 string val = fp.Value ?? "";
                 if (!fp.IsFile && MarkdownSecrets.IsSecretField(fp.Name) && IsExternalizableSecret(val))
-                {
-                    localSecrets[$"req/{id}/formPart/{fi}"] = val;
-                    val = SecretPlaceholder;
-                }
+                    val = LeaveOut("formPart", fp.Name, val);
                 var fpDto = new FolderFormPartDto
                 {
                     Enabled = fp.Enabled,
@@ -1011,8 +1134,6 @@ public static class FolderWorkspace
             sb.Append("# @certapi.rawPath ").AppendLine(SanitizeDirectiveValue(safePath));
 
         var safeEnabledParams = new List<KeyValuePair<string, string>>();
-        int enabledParamIndex = 0;
-        int disabledParamIndex = 0;
         foreach (var p in r.QueryParams)
         {
             string val = p.Value ?? "";
@@ -1020,11 +1141,7 @@ public static class FolderWorkspace
 
             if (p.Enabled && !string.IsNullOrWhiteSpace(p.Key))
             {
-                if (isSecretParam)
-                {
-                    localSecrets[$"req/{id}/param/enabled/{enabledParamIndex}"] = val;
-                    val = SecretPlaceholder;
-                }
+                if (isSecretParam) val = LeaveOut("param/enabled", p.Key, val);
                 safeEnabledParams.Add(new KeyValuePair<string, string>(p.Key.Trim(), val));
                 if (pathHasQueryOrFragment)
                 {
@@ -1032,25 +1149,17 @@ public static class FolderWorkspace
                     sb.Append("# @certapi.param ")
                       .AppendLine(JsonSerializer.Serialize(pDto, FolderWorkspaceJson.Default.FolderParamDto));
                 }
-                enabledParamIndex++;
             }
             else
             {
-                if (isSecretParam)
-                {
-                    localSecrets[$"req/{id}/param/disabled/{disabledParamIndex}"] = val;
-                    val = SecretPlaceholder;
-                }
+                if (isSecretParam) val = LeaveOut("param/disabled", p.Key, val);
                 var pDto = new FolderParamDto { Enabled = p.Enabled, Key = p.Key, Value = val };
                 sb.Append("# @certapi.disabledParam ")
                   .AppendLine(JsonSerializer.Serialize(pDto, FolderWorkspaceJson.Default.FolderParamDto));
-                disabledParamIndex++;
             }
         }
 
         // Disabled headers & non-wire-safe enabled headers (empty name, comment-prefixed, or containing ':'/CR/LF)
-        int disabledHeaderIndex = 0;
-        int directiveEnabledHeaderIndex = 0;
         var wireEnabledHeaders = new List<HeaderRow>();
         foreach (var h in r.Headers)
         {
@@ -1058,15 +1167,10 @@ public static class FolderWorkspace
             string hVal = h.Value ?? "";
             if (!h.Enabled)
             {
-                if (SecretHeaders.IsSecret(hName) && IsExternalizableSecret(hVal))
-                {
-                    localSecrets[$"req/{id}/header/disabled/{disabledHeaderIndex}"] = hVal;
-                    hVal = SecretPlaceholder;
-                }
+                if (SecretHeaders.IsSecret(hName) && IsExternalizableSecret(hVal)) hVal = LeaveOut("header/disabled", hName, hVal);
                 var hDto = new FolderHeaderDto { Enabled = false, Name = hName, Value = hVal };
                 sb.Append("# @certapi.disabledHeader ")
                   .AppendLine(JsonSerializer.Serialize(hDto, FolderWorkspaceJson.Default.FolderHeaderDto));
-                disabledHeaderIndex++;
                 continue;
             }
 
@@ -1084,15 +1188,10 @@ public static class FolderWorkspace
 
             if (!safeForWireHeader)
             {
-                if (SecretHeaders.IsSecret(hName) && IsExternalizableSecret(hVal))
-                {
-                    localSecrets[$"req/{id}/header/directive/{directiveEnabledHeaderIndex}"] = hVal;
-                    hVal = SecretPlaceholder;
-                }
+                if (SecretHeaders.IsSecret(hName) && IsExternalizableSecret(hVal)) hVal = LeaveOut("header/directive", hName, hVal);
                 var hDto = new FolderHeaderDto { Enabled = true, Name = hName, Value = hVal };
                 sb.Append("# @certapi.header ")
                   .AppendLine(JsonSerializer.Serialize(hDto, FolderWorkspaceJson.Default.FolderHeaderDto));
-                directiveEnabledHeaderIndex++;
                 continue;
             }
 
@@ -1101,42 +1200,16 @@ public static class FolderWorkspace
 
         // Request line (clean runnable .http syntax, zero plaintext secrets)
         string method = string.IsNullOrWhiteSpace(r.Method) ? "GET" : r.Method.Trim().ToUpperInvariant();
-        string requestUrl;
-        if (pathHasQueryOrFragment)
-        {
-            string combined = UrlHelper.Combine(safeBaseUrl, safePath);
-            if (safeEnabledParams.Count > 0)
-            {
-                string extra = QueryString.BuildTemplate(safeEnabledParams);
-                int hash = combined.IndexOf('#');
-                string frag = hash >= 0 ? combined[hash..] : "";
-                string head = hash >= 0 ? combined[..hash] : combined;
-                string sep = !head.Contains('?') ? "?" : head.EndsWith('?') || head.EndsWith('&') ? "" : "&";
-                requestUrl = head + sep + extra + frag;
-            }
-            else
-            {
-                requestUrl = combined;
-            }
-        }
-        else
-        {
-            requestUrl = RequestUrl.EffectiveTemplate(safeBaseUrl, safePath, safeEnabledParams);
-        }
+        string requestUrl = RequestLineUrl(safeBaseUrl, safePath, safeEnabledParams, pathHasQueryOrFragment);
         if (string.IsNullOrWhiteSpace(requestUrl)) requestUrl = "/";
         sb.Append(method).Append(' ').AppendLine(requestUrl);
 
         // Wire-safe enabled headers
-        for (int enabledHeaderIndex = 0; enabledHeaderIndex < wireEnabledHeaders.Count; enabledHeaderIndex++)
+        foreach (var h in wireEnabledHeaders)
         {
-            var h = wireEnabledHeaders[enabledHeaderIndex];
             string name = h.Name.Trim();
             string val = h.Value ?? "";
-            if (SecretHeaders.IsSecret(name) && IsExternalizableSecret(val))
-            {
-                localSecrets[$"req/{id}/header/enabled/{enabledHeaderIndex}"] = val;
-                val = SecretPlaceholder;
-            }
+            if (SecretHeaders.IsSecret(name) && IsExternalizableSecret(val)) val = LeaveOut("header/enabled", name, val);
             sb.Append(name).Append(": ").AppendLine(val);
         }
 
@@ -1155,6 +1228,19 @@ public static class FolderWorkspace
         }
 
         return sb.ToString().Replace("\r\n", "\n");
+    }
+
+    /// <summary>The address in the request line. A path with a query or a fragment of its own
+    /// (<paramref name="rawPath"/>) is kept as it is, with the parameters added to it.</summary>
+    private static string RequestLineUrl(string? baseUrl, string path, List<KeyValuePair<string, string>> parameters, bool rawPath)
+    {
+        if (!rawPath) return RequestUrl.EffectiveTemplate(baseUrl, path, parameters);
+        string combined = UrlHelper.Combine(baseUrl, path);
+        if (parameters.Count == 0) return combined;
+        int hash = combined.IndexOf('#');
+        string head = hash >= 0 ? combined[..hash] : combined;
+        string sep = !head.Contains('?') ? "?" : head.EndsWith('?') || head.EndsWith('&') ? "" : "&";
+        return head + sep + QueryString.BuildTemplate(parameters) + (hash >= 0 ? combined[hash..] : "");
     }
 
     private static void PlanChains(
@@ -1196,7 +1282,7 @@ public static class FolderWorkspace
 
             bool same = onDisk[i]?.Item is RequestChain was &&
                 SerializeChain(was, safeName, 0) == SerializeChain(chain, safeName, 0) &&
-                (safeName == (chain.Name ?? "") || disk.Secrets.ContainsKey($"chain/{chain.Id}/name"));
+                (safeName == (chain.Name ?? "") || disk.Secrets.Values.ContainsKey($"chain/{chain.Id}/name"));
             int order = NextOrder(ref previousOrder, i, same ? onDisk[i]!.Order : null);
             if (!same || order != onDisk[i]!.Order) pendingWrites.Add((filePath, SerializeChain(chain, safeName, order)));
         }
@@ -1245,6 +1331,9 @@ public static class FolderWorkspace
         {
             var env = environments[i];
             string safeName = safeNames[i];
+            string givenId = env.Id;
+            if (safeName != (env.Name ?? "") || env.Variables.Any(v => v.Secret || (v.Value ?? "").Contains("://", StringComparison.Ordinal)))
+                env.Id = disk.OwnId(givenId, $"env/{safeName}");
             if (!string.Equals(safeName, env.Name ?? "", StringComparison.Ordinal))
                 localSecrets[$"env/{env.Id}/name"] = env.Name ?? "";
 
@@ -1297,6 +1386,7 @@ public static class FolderWorkspace
             if (onDisk[i] is { } existing && existing.Order == order && safeName == (env.Name ?? ""))
             {
                 content = UpdateEnvText(existing.Text, content);
+                if (env.Id != givenId) content = SetDirective(content, "# @certapi.id ", env.Id, anywhere: true);
                 if (content == existing.Text) continue;
             }
             pendingWrites.Add((filePath, content));
@@ -1350,7 +1440,7 @@ public static class FolderWorkspace
     private static void LoadEnvironments(
         string root,
         string envsRoot,
-        Dictionary<string, string> plainSecrets,
+        FolderSecrets secrets,
         List<ApiEnvironment> target,
         FolderDisk? disk)
     {
@@ -1360,7 +1450,7 @@ public static class FolderWorkspace
             EnsureWithinRoot(root, file);
             AssertNoReparsePointsBetween(root, file);
             string text = File.ReadAllText(file, Encoding.UTF8);
-            var (order, env) = ParseEnvFile(Path.GetFileNameWithoutExtension(file), text, plainSecrets);
+            var (order, env) = ParseEnvFile(Path.GetFileNameWithoutExtension(file), text, secrets);
             loaded.Add((order, Path.GetFileName(file), env, text));
             disk?.Files.Add(file);
         }
@@ -1380,7 +1470,7 @@ public static class FolderWorkspace
     private static (int Order, ApiEnvironment Env) ParseEnvFile(
         string fallbackName,
         string content,
-        Dictionary<string, string> plainSecrets)
+        FolderSecrets secrets)
     {
         string? id = null;
         string? name = null;
@@ -1427,8 +1517,7 @@ public static class FolderWorkspace
 
         string finalName = string.IsNullOrWhiteSpace(name) ? fallbackName : name;
         string envId = string.IsNullOrWhiteSpace(id) ? DeterministicId($"env/{finalName}") : id;
-        if (plainSecrets.TryGetValue($"env/{envId}/name", out string? localEnvName))
-            finalName = localEnvName;
+        finalName = secrets.Url(null, finalName, $"env/{envId}/name");
 
         var env = new ApiEnvironment
         {
@@ -1438,11 +1527,16 @@ public static class FolderWorkspace
 
         foreach (var (key, val, isSecret) in rawPairs)
         {
+            // A plain value in the file is the value. What .env.local has under that name was stored while
+            // the file said {{secret}}, and would be written into the file at the next save.
             string resolvedVal = val;
-            if (plainSecrets.TryGetValue($"env/{envId}/{key}", out string? localById))
-                resolvedVal = localById;
-            else if (plainSecrets.TryGetValue($"env/{finalName}/{key}", out string? localByName))
-                resolvedVal = localByName;
+            if (isSecret)
+            {
+                resolvedVal = secrets.Take($"env/{envId}/{key}") ?? secrets.Take($"env/{finalName}/{key}") ?? "";
+                if (resolvedVal.Length == 0) secrets.MissingVariables.Add($"{EnvironmentsDirName}/{fallbackName}.env ({key})");
+            }
+            else if (val.Contains("://", StringComparison.Ordinal))
+                resolvedVal = secrets.Url($"{EnvironmentsDirName}/{fallbackName}.env ({key})", val, $"env/{envId}/{key}", $"env/{finalName}/{key}");
             env.Variables.Add(new Variable
             {
                 Key = key,
@@ -1458,7 +1552,7 @@ public static class FolderWorkspace
         string root,
         string collectionsRoot,
         Dictionary<string, FolderMetaEntry> folderMetaByPath,
-        Dictionary<string, string> plainSecrets,
+        FolderSecrets secrets,
         List<CollectionNode> target,
         FolderDisk? disk)
     {
@@ -1467,25 +1561,25 @@ public static class FolderWorkspace
         // First materialize any folders declared in the manifest (preserves empty folders & exact names/defaults).
         foreach (var (relPath, meta) in folderMetaByPath.OrderBy(kv => kv.Key.Count(c => c == '/')).ThenBy(kv => kv.Value.Order ?? int.MaxValue))
         {
-            EnsureFolderHierarchy(relPath, folderMetaByPath, folderNodesByPath, plainSecrets);
+            EnsureFolderHierarchy(relPath, folderMetaByPath, folderNodesByPath, secrets);
         }
 
         // Then discover all subdirectories & .http files on disk under collections/.
-        var childBuckets = new Dictionary<string, List<(int Order, string SortKey, CollectionNode Node)>>(StringComparer.OrdinalIgnoreCase);
+        var childBuckets = new Dictionary<string, List<(int Order, string SortKey, CollectionNode Node, string Text)>>(StringComparer.OrdinalIgnoreCase);
 
-        void AddChild(string parentRel, int order, string sortKey, CollectionNode child)
+        void AddChild(string parentRel, int order, string sortKey, CollectionNode child, string text)
         {
             if (!childBuckets.TryGetValue(parentRel, out var list))
             {
-                list = new List<(int, string, CollectionNode)>();
+                list = new();
                 childBuckets[parentRel] = list;
             }
-            list.Add((order, sortKey, child));
+            list.Add((order, sortKey, child, text));
         }
 
         if (Directory.Exists(collectionsRoot))
         {
-            WalkCollectionsDir(root, collectionsRoot, collectionsRoot, "", folderMetaByPath, folderNodesByPath, plainSecrets, AddChild);
+            WalkCollectionsDir(root, collectionsRoot, collectionsRoot, "", folderMetaByPath, folderNodesByPath, secrets, AddChild);
         }
 
         // Attach folders into their parent buckets
@@ -1493,7 +1587,7 @@ public static class FolderWorkspace
         {
             int slash = relPath.LastIndexOf('/');
             string parentRel = slash >= 0 ? relPath[..slash] : "";
-            AddChild(parentRel, order, relPath, node);
+            AddChild(parentRel, order, relPath, node, "");
         }
 
         // Sort and wire children
@@ -1505,9 +1599,9 @@ public static class FolderWorkspace
                 return cmp != 0 ? cmp : StringComparer.OrdinalIgnoreCase.Compare(a.SortKey, b.SortKey);
             });
             if (disk is not null)
-                foreach (var (order, path, node) in items)
+                foreach (var (order, path, node, text) in items)
                 {
-                    disk.Add(CollectionsParent + parentRel, node.Id, node.Name, new(path[(path.LastIndexOf('/') + 1)..], order, node));
+                    disk.Add(CollectionsParent + parentRel, node.Id, node.Name, new(path[(path.LastIndexOf('/') + 1)..], order, node, text));
                     if (!node.IsFolder) disk.Files.Add(Path.Combine(collectionsRoot, path));
                 }
 
@@ -1529,8 +1623,8 @@ public static class FolderWorkspace
         string currentRel,
         Dictionary<string, FolderMetaEntry> folderMetaByPath,
         Dictionary<string, (int Order, CollectionNode Node)> folderNodesByPath,
-        Dictionary<string, string> plainSecrets,
-        Action<string, int, string, CollectionNode> addChild)
+        FolderSecrets secrets,
+        Action<string, int, string, CollectionNode, string> addChild)
     {
         foreach (string subDir in Directory.EnumerateDirectories(currentDir).OrderBy(d => d, StringComparer.OrdinalIgnoreCase))
         {
@@ -1538,8 +1632,8 @@ public static class FolderWorkspace
             AssertPathNotReparsePoint(subDir);   // the folders above it were checked on the way here
             string dirName = Path.GetFileName(subDir);
             string childRel = string.IsNullOrEmpty(currentRel) ? dirName : $"{currentRel}/{dirName}";
-            EnsureFolderHierarchy(childRel, folderMetaByPath, folderNodesByPath, plainSecrets);
-            WalkCollectionsDir(root, collectionsRoot, subDir, childRel, folderMetaByPath, folderNodesByPath, plainSecrets, addChild);
+            EnsureFolderHierarchy(childRel, folderMetaByPath, folderNodesByPath, secrets);
+            WalkCollectionsDir(root, collectionsRoot, subDir, childRel, folderMetaByPath, folderNodesByPath, secrets, addChild);
         }
 
         foreach (string file in Directory.EnumerateFiles(currentDir, "*.http").OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
@@ -1548,8 +1642,8 @@ public static class FolderWorkspace
             AssertPathNotReparsePoint(file);
             string relFile = NormalizeRelativePath(Path.GetRelativePath(collectionsRoot, file));
             string text = File.ReadAllText(file, Encoding.UTF8);
-            var (order, reqNode) = ParseRequestHttp(relFile, Path.GetFileNameWithoutExtension(file), text, plainSecrets);
-            addChild(currentRel, order, relFile, reqNode);
+            var (order, reqNode) = ParseRequestHttp(relFile, Path.GetFileNameWithoutExtension(file), text, secrets);
+            addChild(currentRel, order, relFile, reqNode, text);
         }
     }
 
@@ -1557,7 +1651,7 @@ public static class FolderWorkspace
         string relPath,
         Dictionary<string, FolderMetaEntry> folderMetaByPath,
         Dictionary<string, (int Order, CollectionNode Node)> folderNodesByPath,
-        Dictionary<string, string> plainSecrets)
+        FolderSecrets secrets)
     {
         string norm = NormalizeRelativePath(relPath);
         if (folderNodesByPath.TryGetValue(norm, out var existing))
@@ -1565,18 +1659,15 @@ public static class FolderWorkspace
 
         int slash = norm.LastIndexOf('/');
         if (slash >= 0)
-            EnsureFolderHierarchy(norm[..slash], folderMetaByPath, folderNodesByPath, plainSecrets);
+            EnsureFolderHierarchy(norm[..slash], folderMetaByPath, folderNodesByPath, secrets);
 
         string fallbackName = slash >= 0 ? norm[(slash + 1)..] : norm;
         if (folderMetaByPath.TryGetValue(norm, out var meta))
         {
             string id = string.IsNullOrWhiteSpace(meta.Id) ? DeterministicId($"folder/{norm}") : meta.Id;
-            string? defaultBase = plainSecrets.TryGetValue($"folder/{id}/defaultBaseUrl", out string? localBase)
-                ? localBase
-                : meta.DefaultBaseUrl;
-            string folderName = plainSecrets.TryGetValue($"node/{id}/name", out string? localFolderName)
-                ? localFolderName
-                : (string.IsNullOrWhiteSpace(meta.Name) ? fallbackName : meta.Name);
+            string? defaultBase = meta.DefaultBaseUrl is null ? null
+                : secrets.Url($"{ManifestFileName} (address of '{norm}')", meta.DefaultBaseUrl, $"folder/{id}/defaultBaseUrl");
+            string folderName = secrets.Url(null, string.IsNullOrWhiteSpace(meta.Name) ? fallbackName : meta.Name, $"node/{id}/name");
             var node = new CollectionNode
             {
                 Id = id,
@@ -1605,7 +1696,7 @@ public static class FolderWorkspace
         string relFile,
         string fallbackName,
         string content,
-        Dictionary<string, string> plainSecrets)
+        FolderSecrets secrets)
     {
         var lines = content.Replace("\r\n", "\n").Replace("\r", "\n").Split('\n');
         int i = 0;
@@ -1777,94 +1868,64 @@ public static class FolderWorkspace
                 body = string.Join("\n", lines[i..(end + 1)]);
         }
 
-        // Restore externalized secrets from .env.local
+        // The request line counts. The lines above it repeat its parts for a path that has a query of its
+        // own; they are used while they still say the same, so that such a path comes back as it was.
+        string file = $"{CollectionsDirName}/{relFile}";
+        string baseKey = $"req/{finalId}/baseUrl", pathKey = $"req/{finalId}/path";
         string? finalBaseUrl = directiveBaseUrl;
         string path;
         var queryParams = new List<ParamRow>();
 
-        if (rawPathDirective is not null)
+        if (rawPathDirective is not null && TryParseRequestLine(
+                method + " " + RequestLineUrl(directiveBaseUrl, rawPathDirective,
+                    explicitEnabledParams.Select(p => new KeyValuePair<string, string>(p.Key.Trim(), p.Value ?? "")).ToList(), rawPath: true),
+                out _, out string repeated) && repeated == requestUrl)
         {
-            path = plainSecrets.TryGetValue($"req/{finalId}/path", out string? localPath) ? localPath : rawPathDirective;
-            for (int pi = 0; pi < explicitEnabledParams.Count; pi++)
-            {
-                var p = explicitEnabledParams[pi];
-                if (string.Equals(p.Value, SecretPlaceholder, StringComparison.Ordinal))
-                    p.Value = plainSecrets.TryGetValue($"req/{finalId}/param/enabled/{pi}", out string? lv) ? lv : "";
-                queryParams.Add(p);
-            }
+            path = secrets.Url($"{file} (address)", rawPathDirective, pathKey, baseKey);
+            queryParams.AddRange(explicitEnabledParams);
         }
         else
         {
             string remainder = requestUrl;
-            if (!string.IsNullOrEmpty(directiveBaseUrl))
+            string trimmedBase = (directiveBaseUrl ?? "").TrimEnd('/');
+            if (trimmedBase.Length > 0)
             {
-                string trimmedBase = directiveBaseUrl.TrimEnd('/');
-                if (remainder.StartsWith(trimmedBase, StringComparison.Ordinal))
+                if (remainder.StartsWith(trimmedBase, StringComparison.Ordinal) &&
+                    (remainder.Length == trimmedBase.Length || remainder[trimmedBase.Length] is '/' or '?' or '#'))
                     remainder = remainder[trimmedBase.Length..];
             }
             else if (Uri.TryCreate(requestUrl, UriKind.Absolute, out var absUri) &&
                      absUri.Scheme is "http" or "https")
             {
-                finalBaseUrl = absUri.GetLeftPart(UriPartial.Authority);
-                remainder = requestUrl[finalBaseUrl.Length..];
-                if (string.IsNullOrEmpty(remainder)) remainder = "/";
+                int end = requestUrl.IndexOfAny(new[] { '/', '?', '#' }, requestUrl.IndexOf("://", StringComparison.Ordinal) + 3);
+                finalBaseUrl = end < 0 ? requestUrl : requestUrl[..end];
+                remainder = end < 0 ? "/" : requestUrl[end..];
             }
 
-            var (splitPath, splitQuery) = RequestUrl.SplitForEditing(remainder);
+            var (splitPath, splitQuery) = RequestUrl.SplitForEditing(secrets.Url(null, remainder, pathKey, baseKey));
             path = splitPath;
-            for (int pi = 0; pi < splitQuery.Count; pi++)
-            {
-                string v = splitQuery[pi].Value;
-                if (string.Equals(v, SecretPlaceholder, StringComparison.Ordinal))
-                    v = plainSecrets.TryGetValue($"req/{finalId}/param/enabled/{pi}", out string? lv) ? lv : "";
-                queryParams.Add(new ParamRow { Enabled = true, Key = splitQuery[pi].Key, Value = v });
-            }
+            foreach (var (key, value) in splitQuery)
+                queryParams.Add(new ParamRow
+                {
+                    Enabled = true,
+                    Key = key,
+                    Value = value == MarkdownSecrets.StandIn && MarkdownSecrets.IsSecretParameter(key) ? SecretPlaceholder : value
+                });
         }
+        if (!string.IsNullOrEmpty(finalBaseUrl)) finalBaseUrl = secrets.Url($"{file} (address)", finalBaseUrl, baseKey);
 
-        if (plainSecrets.TryGetValue($"req/{finalId}/baseUrl", out string? localBaseUrl))
-            finalBaseUrl = localBaseUrl;
+        FolderSecrets.Rows Params(string list, List<ParamRow> rows) =>
+            new(list, rows.Select(p => new FolderSecrets.Row(p.Key ?? "", p.Value, v => p.Value = v)).ToList());
+        FolderSecrets.Rows Headers(string list, List<HeaderRow> rows) =>
+            new(list, rows.Select(h => new FolderSecrets.Row(h.Name ?? "", h.Value, v => h.Value = v)).ToList());
+        secrets.Fill(file, finalId, MarkdownSecrets.IsSecretField, Params("param/enabled", queryParams), Params("param/disabled", disabledParams));
+        secrets.Fill(file, finalId, SecretHeaders.IsSecret, Headers("header/enabled", enabledHeaders),
+            Headers("header/directive", directiveEnabledHeaders), Headers("header/disabled", disabledHeaders));
+        secrets.Fill(file, finalId, MarkdownSecrets.IsSecretField,
+            new FolderSecrets.Rows("formPart", formParts.Select(p => new FolderSecrets.Row(p.Name ?? "", p.IsFile ? null : p.Value, v => p.Value = v)).ToList()));
+        queryParams.AddRange(disabledParams);
 
-        for (int di = 0; di < disabledParams.Count; di++)
-        {
-            var dp = disabledParams[di];
-            if (string.Equals(dp.Value, SecretPlaceholder, StringComparison.Ordinal))
-                dp.Value = plainSecrets.TryGetValue($"req/{finalId}/param/disabled/{di}", out string? lv) ? lv : "";
-            queryParams.Add(dp);
-        }
-
-        for (int hi = 0; hi < directiveEnabledHeaders.Count; hi++)
-        {
-            var h = directiveEnabledHeaders[hi];
-            if (string.Equals(h.Value, SecretPlaceholder, StringComparison.Ordinal))
-                h.Value = plainSecrets.TryGetValue($"req/{finalId}/header/directive/{hi}", out string? lv) ? lv : "";
-        }
-
-        for (int hi = 0; hi < enabledHeaders.Count; hi++)
-        {
-            var h = enabledHeaders[hi];
-            if (string.Equals(h.Value, SecretPlaceholder, StringComparison.Ordinal))
-                h.Value = plainSecrets.TryGetValue($"req/{finalId}/header/enabled/{hi}", out string? lv) ? lv : "";
-        }
-
-        for (int hi = 0; hi < disabledHeaders.Count; hi++)
-        {
-            var h = disabledHeaders[hi];
-            if (string.Equals(h.Value, SecretPlaceholder, StringComparison.Ordinal))
-                h.Value = plainSecrets.TryGetValue($"req/{finalId}/header/disabled/{hi}", out string? lv) ? lv : "";
-        }
-
-        if (plainSecrets.TryGetValue($"req/{finalId}/body", out string? localBody))
-            body = localBody;
-
-        for (int fi = 0; fi < formParts.Count; fi++)
-        {
-            if (string.Equals(formParts[fi].Value, SecretPlaceholder, StringComparison.Ordinal))
-                formParts[fi].Value = plainSecrets.TryGetValue($"req/{finalId}/formPart/{fi}", out string? lv) ? lv : "";
-        }
-
-        string? finalAuthSecret = authSecretRef;
-        if (plainSecrets.TryGetValue($"req/{finalId}/authSecret", out string? localAuthSecret))
-            finalAuthSecret = localAuthSecret;
+        string? finalAuthSecret = string.IsNullOrEmpty(authSecretRef) ? secrets.Take($"req/{finalId}/authSecret") : authSecretRef;
 
         string contentType = contentTypeDirective ?? "application/json";
         if (!sawAnyCertapiDirective)
@@ -1873,6 +1934,9 @@ public static class FolderWorkspace
             if (ctRow is not null && !string.IsNullOrWhiteSpace(ctRow.Value))
                 contentType = ctRow.Value.Trim();
         }
+
+        if (body is not null)
+            body = secrets.Body($"{file} (body)", body, MarkdownSecrets.BodyContentType(contentType, enabledHeaders), $"req/{finalId}/body");
 
         var model = new RequestModel
         {
@@ -1910,9 +1974,9 @@ public static class FolderWorkspace
             model.Transport.Revocation = transportDto.Revocation;
             model.Transport.RevocationStrict = transportDto.RevocationStrict;
         }
-        if (plainSecrets.TryGetValue($"req/{finalId}/proxyUrl", out string? localProxyUrl))
-            model.Transport.ProxyUrl = localProxyUrl;
-        if (plainSecrets.TryGetValue($"req/{finalId}/proxyPassword", out string? localProxyPw))
+        if (!string.IsNullOrEmpty(model.Transport.ProxyUrl))
+            model.Transport.ProxyUrl = secrets.Url($"{file} (proxy)", model.Transport.ProxyUrl, $"req/{finalId}/proxyUrl");
+        if (secrets.Take($"req/{finalId}/proxyPassword") is { } localProxyPw)
             model.Transport.ProxyPassword = localProxyPw;
 
         foreach (var h in directiveEnabledHeaders) model.Headers.Add(h);
@@ -1923,9 +1987,7 @@ public static class FolderWorkspace
         foreach (var a in assertions) model.Assertions.Add(a);
         foreach (var fp in formParts) model.FormParts.Add(fp);
 
-        string resolvedName = plainSecrets.TryGetValue($"node/{finalId}/name", out string? localReqName)
-            ? localReqName
-            : (string.IsNullOrWhiteSpace(name) ? fallbackName : name);
+        string resolvedName = secrets.Url(null, string.IsNullOrWhiteSpace(name) ? fallbackName : name, $"node/{finalId}/name");
 
         var node = new CollectionNode
         {
@@ -1940,7 +2002,7 @@ public static class FolderWorkspace
     private static void LoadChains(
         string root,
         string chainsRoot,
-        Dictionary<string, string> plainSecrets,
+        FolderSecrets secrets,
         List<RequestChain> target,
         FolderDisk? disk)
     {
@@ -1953,9 +2015,7 @@ public static class FolderWorkspace
             var dto = JsonSerializer.Deserialize(json, FolderWorkspaceJson.Indented.FolderChainFile)
                 ?? throw new FormatException($"Could not parse chain file '{Path.GetFileName(file)}'.");
             string chainId = string.IsNullOrWhiteSpace(dto.Id) ? DeterministicId($"chain/{Path.GetFileName(file)}") : dto.Id;
-            string chainName = plainSecrets.TryGetValue($"chain/{chainId}/name", out string? localChainName)
-                ? localChainName
-                : (string.IsNullOrWhiteSpace(dto.Name) ? Path.GetFileNameWithoutExtension(file) : dto.Name);
+            string chainName = secrets.Url(null, string.IsNullOrWhiteSpace(dto.Name) ? Path.GetFileNameWithoutExtension(file) : dto.Name, $"chain/{chainId}/name");
             var chain = new RequestChain
             {
                 Id = chainId,
@@ -2189,7 +2249,7 @@ public static class FolderWorkspace
             string full = EnsureWithinRoot(root, file);
             if (expectedFiles.Contains(full)) continue;
             AssertNoReparsePointsBetween(root, full);
-            File.Delete(full);
+            ExportFiles.Delete(full);
         }
 
         // Delete deepest empty subdirectories first (never collections/ itself).
@@ -2332,14 +2392,14 @@ public static class FolderWorkspace
             t.RevocationStrict;
     }
 
-    private static bool IsExternalizableSecret(string? value)
+    internal static bool IsExternalizableSecret(string? value)
     {
         if (string.IsNullOrEmpty(value)) return false;
         if (string.Equals(value.Trim(), SecretPlaceholder, StringComparison.Ordinal)) return true;
         return StateSecrets.IsLiteralSecret(value);
     }
 
-    private static string SanitizeDirectiveValue(string? value) =>
+    internal static string SanitizeDirectiveValue(string? value) =>
         (value ?? "").Replace("\r", "").Replace("\n", " ");
 
     private static string NormalizeRelativePath(string path) =>

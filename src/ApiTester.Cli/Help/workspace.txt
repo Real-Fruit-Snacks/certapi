@@ -1,5 +1,5 @@
 Usage: certapi workspace init <dir> [--force] [--json]
-       certapi workspace export-dir <dir> [--workspace <file|dir>] [--strip-secrets] [--json]
+       certapi workspace export-dir <dir> [--workspace <file|dir>] [--strip-secrets] [--force] [--json]
        certapi workspace import-dir <dir> [--workspace <file|dir>] [--replace] [--json]
        certapi workspace status <dir> [--json]
 
@@ -11,14 +11,16 @@ in gitignored .env.local. Tracked files never contain plaintext secrets, respons
 Subcommands:
   init <dir>         Create an initialized empty Git-native folder workspace and .gitignore
   export-dir <dir>   Export a workspace file (or folder) into a plain-text Git folder
-  import-dir <dir>   Import a plain-text Git folder into a workspace file (or live state)
+  import-dir <dir>   Add a plain-text Git folder to a workspace file (or live state). What both
+                     have is updated; your own requests, variables and secrets stay
   status <dir>       Inspect folder workspace health, counts, secrets, and .gitignore safety
 
 Options:
   --workspace <path> Source workspace (for export-dir) or target workspace (for import-dir)
   --strip-secrets    Omit .env.local and export only redacted/placeholder tracked files
-  --replace          Replace target collections, chains, and environments on import-dir
-  --force            Overwrite an existing certapi-workspace.json during init
+  --replace          import-dir: replace the target's collections, chains, and environments
+  --force            init: overwrite an existing certapi-workspace.json.
+                     export-dir: delete what the folder has and the source does not
   --json             Print machine-readable JSON output
 
 Global: --debug (verbose diagnostics), --log-file <path>, --safe-mode (permits status only).

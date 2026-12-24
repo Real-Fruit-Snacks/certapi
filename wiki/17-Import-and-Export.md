@@ -214,7 +214,7 @@ and known-good snapshots — are **stripped by default**, since an exported work
 end up emailing to each other. So are credentials typed straight into a request, wherever the
 workspace keeps it: the value of a credential header (`Authorization`, `Cookie`, `X-Api-Key`,
 …), of a credential query parameter (`api_key=`, `access_token=`, …) in the address or the query
-rows, of a password or secret field in a JSON, form or multipart body, and a `user:password@` in a
+rows, of a password or secret field in a JSON, XML, form or multipart body, and a `user:password@` in a
 request, proxy or saved base address. The name stays and the value goes. A value that only refers
 to a variable (`Bearer {{token}}`, `api_key={{apiKey}}`) is kept, since the variable is where the
 secret lives. The rest of the export is unaffected: a secret variable keeps its key
@@ -225,10 +225,12 @@ names. Add `--include-secrets` to keep them instead:
 certapi export workspace -o team-setup.json --include-secrets
 ```
 
-Kept secrets are written encrypted for the current Windows user (the same protection the live
-workspace uses), so even `--include-secrets` never puts a credential on disk in the clear — a
-recipient on another machine or signed in as someone else still can't read them. `certapi` reports on
-stderr what was stripped (or kept).
+Auth values, secret variables, tokens, cookies, and stored responses are written encrypted for the
+current Windows user, as in the live workspace: a recipient on another machine or signed in as someone
+else can't read them. Credentials you typed into a header, an address, a query parameter, or a body are
+**plain text** in the file, and anyone who gets it can read them. `certapi` says on stderr how many
+there are. To keep one out of every file, put it into a secret variable and write `{{name}}` in the
+request.
 
 ## Export to markdown notes (Obsidian, Logseq, a docs repo)
 

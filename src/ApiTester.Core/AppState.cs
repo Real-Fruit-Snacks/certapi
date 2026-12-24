@@ -516,14 +516,19 @@ public sealed class AppState
     /// on a save; but while one holds it open, Windows refuses to replace it (access denied, or a
     /// sharing violation). Those reads last milliseconds, so the replace is retried for up to about
     /// two seconds before the failure is reported.</summary>
-    internal static void ReplaceWithRetry(string tmp, string target)
+    internal static void ReplaceWithRetry(string tmp, string target) =>
+        Retry(() => File.Move(tmp, target, overwrite: true), () => File.Exists(tmp));
+
+    /// <summary>Does something to a file that another process may have open for a moment, trying again
+    /// for up to about two seconds while <paramref name="worthIt"/> holds.</summary>
+    internal static void Retry(Action change, Func<bool> worthIt)
     {
         var deadline = Environment.TickCount64 + 2_000;
         for (int attempt = 0; ; attempt++)
         {
-            try { File.Move(tmp, target, overwrite: true); return; }
+            try { change(); return; }
             catch (Exception ex) when ((ex is UnauthorizedAccessException || ex is IOException) &&
-                                       Environment.TickCount64 < deadline && File.Exists(tmp))
+                                       Environment.TickCount64 < deadline && worthIt())
             {
                 Thread.Sleep(Math.Min(1 + attempt, 20));
             }

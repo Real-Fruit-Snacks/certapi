@@ -1152,12 +1152,13 @@ a security scheme description only, never the secrets.**
 Writes the whole workspace as a portable JSON file, with window geometry stripped. Secrets —
 captured tokens and cookies, saved auth values, saved proxy passwords, secret environment variables,
 history response bodies and credential response headers, known-good snapshots, and credentials
-typed into requests (secret header and query values, password and secret fields in JSON, form and
+typed into requests (secret header and query values, password and secret fields in JSON, XML, form and
 multipart bodies, `user:password@` in addresses) — are **stripped by default**, since an exported
 workspace is a file people email to each other. A value that only refers to a variable is kept;
-see [Import and Export](17-Import-and-Export.md) for the details. `--include-secrets` keeps them, written **encrypted for the current Windows user**, so even
-then a recipient on another machine cannot read them. The command reports on stderr what was
-stripped or kept.
+see [Import and Export](17-Import-and-Export.md) for the details. `--include-secrets` keeps them: auth values, secret
+variables, tokens and stored responses are encrypted for the current Windows user, but credentials typed
+into headers, addresses, parameters and bodies are **plain text**. The command reports on stderr what
+was stripped, or how many credentials are in the file as plain text.
 
 ### markdown
 
@@ -1180,7 +1181,7 @@ catalogue should record.
 
 ```
 certapi workspace init <dir> [--force] [--json]
-certapi workspace export-dir <dir> [--workspace <file|dir>] [--strip-secrets] [--json]
+certapi workspace export-dir <dir> [--workspace <file|dir>] [--strip-secrets] [--force] [--json]
 certapi workspace import-dir <dir> [--workspace <file|dir>] [--replace] [--json]
 certapi workspace status <dir> [--json]
 ```
@@ -1191,8 +1192,8 @@ Manage Git-native plain-text folder workspaces (`certapi-workspace.json`, `colle
 |---|---|---|---|
 | `--workspace <path>` | `export-dir`, `import-dir` | live state | Source workspace for `export-dir` or target workspace for `import-dir` |
 | `--strip-secrets` | `export-dir` | off | Omit `.env.local` and write only redacted/placeholder tracked files (required when per-user encryption is unavailable and secrets exist) |
-| `--replace` | `import-dir` | off | Replace target collections, chains, and environments instead of merging |
-| `--force` | `init` | off | Overwrite an existing `certapi-workspace.json` during `init` |
+| `--replace` | `import-dir` | off | Replace target collections, chains, and environments instead of [merging](32-Git-Workspaces-and-Cassettes.md#exporting-and-importing) |
+| `--force` | `init`, `export-dir` | off | `init`: overwrite an existing `certapi-workspace.json`. `export-dir`: delete what the folder has and the source does not; without it, such an export is refused (exit `3`) |
 | `--json` | all | off | Print machine-readable JSON output |
 
 In `--safe-mode`, read-only `status` is permitted while `init`, `export-dir`, and `import-dir` are refused (exit `2`).

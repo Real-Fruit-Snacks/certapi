@@ -24,11 +24,13 @@ workspace: writes the whole workspace as a portable JSON file (window geometry s
 Secrets — captured tokens and cookies, saved auth values, secret environment
 variables, stored response bodies (history and known-good), and credentials typed into
 requests (secret header values, secret query values, password and secret fields in
-JSON, form and multipart bodies, user:password@ in addresses) — are stripped by default,
+JSON, XML, form and multipart bodies, user:password@ in addresses) — are stripped by default,
 since an exported workspace is a file people email to each other.
-  --include-secrets   Keep secrets in the export instead of stripping them; they are
-                       written encrypted for the current Windows user, same as a saved
-                       workspace, so another user or machine still cannot read them.
+  --include-secrets   Keep secrets in the export instead of stripping them. Auth values,
+                       secret variables, tokens and stored responses are encrypted for
+                       the current Windows user, as in a saved workspace. Credentials
+                       typed into headers, addresses, parameters and bodies are PLAIN
+                       TEXT; the command says how many there are.
 markdown: writes the workspace as a folder of linked markdown notes — one note per saved
 request, plus environments and chains, with YAML frontmatter and [[wikilinks]]. An Obsidian
 vault is just a folder of markdown, so -o can point straight at one; the same output works

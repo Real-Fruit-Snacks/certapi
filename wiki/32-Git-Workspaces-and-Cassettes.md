@@ -40,21 +40,33 @@ certapi workspace init .\api-workspace
 certapi workspace export-dir .\api-workspace --workspace .\suite.json
 
 # Export strictly redacted tracked files without writing .env.local
-certapi workspace export-dir .\api-workspace --strip-secrets
+certapi workspace export-dir .\public-copy --workspace .\suite.json --strip-secrets
 
 # Inspect folder health, request counts, secret safety, and .gitignore status
 certapi workspace status .\api-workspace --json
 
-# Import a teammate's Git folder back into your workspace file
-certapi workspace import-dir .\api-workspace --workspace .\suite.json --replace
+# Add a teammate's Git folder to your workspace file
+certapi workspace import-dir .\api-workspace --workspace .\suite.json
 ```
 
 Every CLI command that takes `--workspace <path>` (such as `run`, `bench`, `diff-env`, `send`, and
 `cassette`) accepts a folder workspace path directly. Under `--safe-mode`, `workspace status` remains
 allowed while `init`, `export-dir`, and `import-dir` exit `2`.
 
+### Exporting and importing
+
 Without `--workspace`, `export-dir` reads your live workspace and `import-dir` writes to it.
-`import-dir` adds to what is there; `--replace` replaces the collections, chains, and environments.
+
+`import-dir` adds the folder to what is there. A request, folder, chain, or environment that both have
+(the same id, or the same name in the same place) is updated; everything only you have stays. So do your
+secrets: where the folder leaves one out, your own value is kept, and the command names the requests it
+did that for. If such a request now goes to another host, a warning says so. `--replace` throws your
+collections, chains, and environments away first.
+
+`export-dir` makes the folder hold what the source holds. When the folder already has requests, chains,
+or environments that the source does not have, for example one you added there by hand, the export is
+refused and names them. Take them over first with `import-dir`, export to another folder, or pass
+`--force` to delete them. `--strip-secrets` needs `--force` too where it would delete an `.env.local`.
 
 ### The request file
 
@@ -100,7 +112,8 @@ Run it as `certapi run "<folder>/Create order" --workspace .\api-workspace --env
 | `# @certapi.formPart {"name":"file","isFile":true,"value":"C:\\data\\report.pdf"}` | One part of that body; `isFile` makes `value` a path |
 
 `certapi workspace export-dir` writes these lines for you, so the quickest way to see the form of one
-is to export a request that has it.
+is to export a request that has it. It also writes some that only help it to put the file back together
+(`# @certapi.baseUrl`, `rawPath`, `param`); when you edit the request line, the request line counts.
 
 A file holds one request. A second `###` request in it is an error that names the line;
 `certapi import http <file>` splits such a file into separate requests. When a body itself contains
@@ -198,8 +211,15 @@ certapi reads it as it is, and encrypts it the next time it saves the folder:
 }
 ```
 
-Entries another Windows user encrypted stay in `.env.local` as they are. If the file itself is damaged,
-certapi stops before saving instead of replacing it.
+A credential in a request is stored the same way. The `.http` file shows `{{secret}}` in place of a header
+or parameter value and `REDACTED` inside an address or a body, and certapi fills in the stored value by
+the name it goes by: the header, the parameter, or the field. The file always counts first, so you can
+edit everything else in it, move lines, or type a new value over the placeholder; the next save moves
+that value into `.env.local`. If a value is missing, as in a fresh clone, certapi says which file and field
+needs one, and `certapi workspace status` lists them.
+
+Entries another Windows user encrypted, and entries of files that are on another branch, stay in
+`.env.local` as they are. If the file itself is damaged, certapi stops before saving instead of replacing it.
 
 For a credential that should not be stored at all, write `{{env:NAME}}` and
 keep it in an [environment variable](09-Environments-and-Variables.md#secrets-that-are-never-stored-envname).

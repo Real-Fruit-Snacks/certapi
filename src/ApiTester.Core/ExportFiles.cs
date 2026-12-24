@@ -30,7 +30,7 @@ public static class ExportFiles
         try
         {
             File.WriteAllBytes(temporary, bytes);
-            File.Move(temporary, path, overwrite: true);
+            AppState.ReplaceWithRetry(temporary, path);
         }
         catch
         {
@@ -38,6 +38,10 @@ public static class ExportFiles
             throw;
         }
     }
+
+    /// <summary>Deletes the file, waiting as <see cref="WriteText"/> does while a virus scanner, an
+    /// indexer or another process has it open.</summary>
+    public static void Delete(string path) => AppState.Retry(() => File.Delete(path), () => File.Exists(path));
 
     private static bool Holds(string path, byte[] bytes)
     {
