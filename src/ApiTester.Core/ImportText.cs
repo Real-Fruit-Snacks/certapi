@@ -26,6 +26,27 @@ internal static class ImportText
         value.IndexOfAny(['%', '+']) < 0 ? value
         : VariableResolver.EscapeOutsideTokens(value, s => Uri.UnescapeDataString(plusIsSpace ? s.Replace('+', ' ') : s));
 
+    /// <summary>Adds the query parameters of a request, written as its tool keeps them (see
+    /// <see cref="Decoded"/>). When a row cannot hold one of them, the enabled ones go into the address.</summary>
+    public static void AddQuery(RequestModel model, List<(string Key, string Value, bool Enabled)> rows, bool plusIsSpace)
+    {
+        bool fits = true;
+        string query = "";
+        foreach (var (key, value, enabled) in rows)
+        {
+            if (!enabled) continue;
+            fits &= QueryString.SurvivesDecoding(key) && QueryString.SurvivesDecoding(value);
+            query += (query.Length > 0 ? "&" : "") + Part(key) + "=" + Part(value);
+        }
+        if (!fits) model.Path = RequestUrl.WithParams(model.Path, [], _ => query);
+        foreach (var (key, value, enabled) in rows)
+            if (fits || !enabled)
+                model.QueryParams.Add(new ParamRow { Key = Decoded(key, plusIsSpace), Value = Decoded(value, plusIsSpace), Enabled = enabled });
+
+        string Part(string typed) => QueryString.SurvivesDecoding(typed)
+            ? VariableResolver.EscapeOutsideTokens(Decoded(typed, plusIsSpace), Uri.EscapeDataString) : typed;
+    }
+
     /// <summary>An address with its <c>:name</c> path parameters filled in. A parameter is a whole segment:
     /// <c>:id</c> is no part of <c>:idType</c>. A name <paramref name="valueOf"/> does not know stays.</summary>
     /// <param name="inParentheses">Also fill in the parameters of an OData call, <c>Users(':id')</c>.</param>

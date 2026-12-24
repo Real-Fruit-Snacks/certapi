@@ -4,7 +4,8 @@ Calls one operation from an OpenAPI 3 or Swagger 2 document (JSON) by its operat
 --param goes where the document puts it — the path, the query, a header or a cookie — so
 you never assemble the URL by hand, and a required one that is missing stops the call. The
 response is then checked against the document: its status must be one the operation lists,
-and its body must match the JSON schema documented for that status.
+and its body must match the JSON schema documented for that status. A $ref that leads
+nowhere in the document is named in a warning, and any value passes there.
 
   --param <name=value>    A parameter, by its name in the document. Repeatable; the same name
                           again adds a value to a parameter the document makes a list

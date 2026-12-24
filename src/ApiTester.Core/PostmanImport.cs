@@ -137,14 +137,11 @@ public static class PostmanImport
                 bool rows = url.TryGetProperty("query", out var query) && query.ValueKind == JsonValueKind.Array && query.GetArrayLength() > 0;
                 int q = rows ? raw.IndexOf('?') : -1;
                 model.Path = q < 0 ? raw : raw[..q];
+                var typed = new List<(string Key, string Value, bool Enabled)>();
                 if (rows)
                     foreach (var p in query.EnumerateArray())
-                        model.QueryParams.Add(new ParamRow
-                        {
-                            Key = ImportText.Decoded(ImportText.Text(p, "key") ?? "", plusIsSpace: true),
-                            Value = ImportText.Decoded(ImportText.Text(p, "value") ?? "", plusIsSpace: true),
-                            Enabled = !(Bool(p, "disabled") ?? false)
-                        });
+                        typed.Add((ImportText.Text(p, "key") ?? "", ImportText.Text(p, "value") ?? "", Bool(p, "disabled") != true));
+                ImportText.AddQuery(model, typed, plusIsSpace: true);
             }
         }
 

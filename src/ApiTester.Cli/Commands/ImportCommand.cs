@@ -49,7 +49,8 @@ public static class ImportCommand
                 if (!CurlParser.IsRequest(positionals[1], parsed))
                     throw new CliDataException("That is not a curl command with an address to send to. Quote the whole command as one argument: certapi import curl \"curl https://api.example.com/items\"");
                 var model = RequestModel.FromParsed(parsed);
-                var name = string.IsNullOrWhiteSpace(parsed.Name) ? $"{model.Method} {model.Path}" : parsed.Name!;
+                // Without a query: one that stays in the address can hold a token, and a name is shown everywhere.
+                var name = string.IsNullOrWhiteSpace(parsed.Name) ? $"{model.Method} {QueryString.Split(model.Path).Path}" : parsed.Name!;
                 add(new CollectionNode { Name = name, IsFolder = false, Request = model });
                 warn(parsed.Warnings);
                 added = 1; what = name;
@@ -65,6 +66,7 @@ public static class ImportCommand
                     warn([$"the document names no server{(start.Trim('/').Length > 0 ? $" beyond '{start}'" : "")}, so the requests start with {OpenApiImporter.ServerVariable}. Give it a value in an environment, or with --var baseUrl=https://…"]);
                 var node = CollectionNode.FromParsed(pc);
                 add(node);
+                warn(pc.Warnings);
                 added = CountRequests(node); what = node.Name;
                 break;
             }

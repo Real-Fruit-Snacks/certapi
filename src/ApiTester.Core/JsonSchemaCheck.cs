@@ -352,7 +352,8 @@ public static class JsonSchemaCheck
     private static string Text(JsonElement number) =>
         Exact(number)?.ToString(CultureInfo.InvariantCulture) ?? number.GetDouble().ToString(CultureInfo.InvariantCulture);
 
-    private static JsonElement? Resolve(JsonElement root, string reference)
+    /// <summary>What a reference inside one document (<c>#</c> or <c>#/…</c>) points at, or null.</summary>
+    internal static JsonElement? Resolve(JsonElement root, string reference)
     {
         if (reference == "#") return root;
         if (!reference.StartsWith("#/", StringComparison.Ordinal)) return null;

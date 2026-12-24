@@ -84,8 +84,12 @@ public static class OpenApiImporter
             }
         }
 
+        foreach (string reference in schemas.Unresolved) collection.Warnings.Add(LeadsNowhere(reference));
         return collection;
     }
+
+    private static string LeadsNowhere(string reference) =>
+        $"the reference '{reference}' leads nowhere in the document, so its schema check accepts any value there";
 
     /// <summary>The operation's first documented 2xx response becomes "status == N" and, when it
     /// declares a JSON body schema, "body $ matches schema" — so an imported suite checks the API
@@ -135,7 +139,8 @@ public static class OpenApiImporter
 
     /// <summary>One operation of a document, by operationId or "METHOD /path", for
     /// <c>certapi call</c>: where it lives, what it takes, and what each response should look like.</summary>
-    public static OpenApiOperation? FindOperation(string json, string idOrMethodPath)
+    /// <param name="warnings">Gets a sentence for each part of a response that cannot be checked.</param>
+    public static OpenApiOperation? FindOperation(string json, string idOrMethodPath, List<string>? warnings = null)
     {
         string start = json.TrimStart('\uFEFF', ' ', '\t', '\r', '\n');
         if (start.Length > 0 && start[0] is not ('{' or '['))
@@ -182,6 +187,7 @@ public static class OpenApiImporter
                 if (op.TryGetProperty("responses", out var resp) && resp.ValueKind == JsonValueKind.Object)
                     foreach (var r in resp.EnumerateObject())
                         responses[r.Name] = SchemaFor(Deref(r.Value, root), schemas, root);
+                foreach (string reference in schemas.Unresolved) warnings?.Add(LeadsNowhere(reference));
 
                 string? bodyType = null;
                 bool bodyRequired = false;
@@ -311,13 +317,9 @@ public static class OpenApiImporter
     private static JsonElement Deref(JsonElement e, JsonElement root)
     {
         for (int hops = 0; hops < 8 && e.ValueKind == JsonValueKind.Object && e.TryGetProperty("$ref", out var r) &&
-                           r.ValueKind == JsonValueKind.String && r.GetString()!.StartsWith("#/", StringComparison.Ordinal); hops++)
-        {
-            var node = root;
-            foreach (var part in r.GetString()![2..].Split('/'))
-                if (!node.TryGetProperty(part.Replace("~1", "/").Replace("~0", "~"), out node)) return e;
-            e = node;
-        }
+                           r.ValueKind == JsonValueKind.String && r.GetString()!.StartsWith("#/", StringComparison.Ordinal) &&
+                           JsonSchemaCheck.Resolve(root, r.GetString()!) is { } place; hops++)
+            e = place;
         return e.Clone();
     }
 

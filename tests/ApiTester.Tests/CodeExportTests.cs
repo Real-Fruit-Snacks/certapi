@@ -53,7 +53,7 @@ public class CodeExportTests
 {
     /// <summary>The words a POSIX shell makes of a command: quotes, <c>$'…'</c>, a line continuation and
     /// comments. A pipe or a command separator is a word of its own.</summary>
-    private static List<string> ShellWords(string script)
+    internal static List<string> ShellWords(string script)
     {
         var words = new List<string>();
         StringBuilder? word = null;
@@ -261,7 +261,7 @@ public class CodeExportTests
         Assert.Equal("a'b", byCurl.Header("X-Quote"));
     }
 
-    private static void RunCurl(string curl, IEnumerable<string> words)
+    internal static void RunCurl(string curl, IEnumerable<string> words)
     {
         var start = new ProcessStartInfo(curl) { RedirectStandardError = true, RedirectStandardOutput = true };
         start.ArgumentList.Add("-sS");

@@ -257,15 +257,11 @@ public static partial class InsomniaImport
             });
         (model.Path, var typed) = RequestUrl.SplitForEditing(url);
 
+        var rows = new List<(string Key, string Value, bool Enabled)>();
         if (request.TryGetProperty("parameters", out var parameters) && parameters.ValueKind == JsonValueKind.Array)
             foreach (var p in parameters.EnumerateArray())
-                model.QueryParams.Add(new ParamRow
-                {
-                    // Insomnia leaves a part that is percent-encoded already as it is.
-                    Key = ImportText.Decoded(Translate(Str(p, "name") ?? "", name, warnings), plusIsSpace: false),
-                    Value = ImportText.Decoded(Translate(ImportText.Text(p, "value") ?? "", name, warnings), plusIsSpace: false),
-                    Enabled = !(Bool(p, "disabled") ?? false)
-                });
+                rows.Add((Translate(Str(p, "name") ?? "", name, warnings), Translate(ImportText.Text(p, "value") ?? "", name, warnings), Bool(p, "disabled") != true));
+        ImportText.AddQuery(model, rows, plusIsSpace: false);   // Insomnia leaves a part that is percent-encoded already as it is
         // A query typed into the URL itself is the request's query too, beside the parameter rows.
         foreach (var kv in typed)
             if (!model.QueryParams.Any(p => p.Enabled && p.Key == kv.Key && p.Value == kv.Value))

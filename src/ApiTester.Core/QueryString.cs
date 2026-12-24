@@ -28,6 +28,16 @@ public static class QueryString
         return list;
     }
 
+    /// <summary>Whether a raw query, or a part of one, is the same bytes again after <see cref="Parse"/>
+    /// and <see cref="Build(IEnumerable{KeyValuePair{string, string}})"/>. One with an escape that is not
+    /// UTF-8 (<c>%E9</c>) is not: no text stands for that byte, and it would be sent as <c>%25E9</c>.</summary>
+    internal static bool SurvivesDecoding(string query)
+    {
+        if (!query.Contains('%')) return true;
+        byte[] raw = Encoding.UTF8.GetBytes(query);
+        return System.Net.WebUtility.UrlDecodeToBytes(raw, 0, raw.Length).AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(Decode(query)));
+    }
+
     /// <summary>Build a raw query string (encoded, no leading '?') from pairs; "" if none.</summary>
     public static string Build(IEnumerable<KeyValuePair<string, string>> pairs) =>
         Build(pairs, Uri.EscapeDataString);

@@ -13,7 +13,8 @@ public class CodeGeneratorTests
     public void Curl_has_method_url_headers_and_body()
     {
         var c = CodeGenerator.Curl(Req());
-        Assert.Contains("curl -X POST", c);
+        Assert.StartsWith("curl 'https://api.example.com/things'", c);   // a body makes it a POST
+        Assert.Contains("curl -X PUT", CodeGenerator.Curl(Req("PUT")));
         Assert.Contains("https://api.example.com/things", c);
         Assert.Contains("-H 'Authorization: Bearer abc'", c);
         Assert.Contains("--data-raw '{\"a\":1}'", c);

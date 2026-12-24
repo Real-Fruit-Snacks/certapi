@@ -108,11 +108,12 @@ public sealed class DigitalTwinEngine : IDisposable
                         if (int.TryParse(rProp.Name, out int code) && code is >= 200 and < 300)
                         {
                             successStatus = code;
-                            if (rProp.Value.TryGetProperty("content", out var content) &&
+                            var answer = Resolved(rProp.Value);
+                            if (answer.TryGetProperty("content", out var content) &&
                                 content.TryGetProperty("application/json", out var appJson) &&
                                 appJson.TryGetProperty("schema", out var sch))
                                 schema = sch;
-                            else if (rProp.Value.TryGetProperty("schema", out var swSch))
+                            else if (answer.TryGetProperty("schema", out var swSch))
                                 schema = swSch;
                             break;
                         }
@@ -488,9 +489,19 @@ public sealed class DigitalTwinEngine : IDisposable
     private JsonElement Resolved(JsonElement schema)
     {
         for (int i = 0; i < 8 && schema.ValueKind == JsonValueKind.Object && schema.TryGetProperty("$ref", out var r) &&
-             r.GetString() is { } name && _schemas.TryGetValue(name.Split('/')[^1], out var target); i++)
+             r.GetString() is { } reference && Referred(reference) is { } target; i++)
             schema = target;
         return schema;
+    }
+
+    private JsonElement? Referred(string reference)
+    {
+        // By its name first: several documents can share one set of schemas.
+        if (reference.Split('/') is [_, "components", "schemas", _] or [_, "definitions", _] &&
+            _schemas.TryGetValue(reference[(reference.LastIndexOf('/') + 1)..], out var shared)) return shared;
+        foreach (var doc in _ownedDocs)
+            if (JsonSchemaCheck.Resolve(doc.RootElement, reference) is { } place) return place;
+        return null;
     }
 
     private static string? TypeOf(JsonElement schema)
@@ -509,12 +520,7 @@ public sealed class DigitalTwinEngine : IDisposable
     {
         if (depth > 8) return new JsonObject();
         if (schema.TryGetProperty("$ref", out var refEl) && refEl.GetString() is { } refStr)
-        {
-            string name = refStr.Split('/')[^1];
-            if (_schemas.TryGetValue(name, out var resolved))
-                return SynthesizeFromSchema(resolved, depth + 1);
-            return new JsonObject();
-        }
+            return Referred(refStr) is { } resolved ? SynthesizeFromSchema(resolved, depth + 1) : new JsonObject();
         if (schema.TryGetProperty("example", out var ex))
             return JsonNode.Parse(ex.GetRawText()) ?? new JsonObject();
         if (schema.TryGetProperty("enum", out var en) && en.ValueKind == JsonValueKind.Array && en.GetArrayLength() > 0)
@@ -549,10 +555,14 @@ public sealed class DigitalTwinEngine : IDisposable
         if (schema.TryGetProperty("properties", out var props) && props.ValueKind == JsonValueKind.Object)
         {
             foreach (var p in props.EnumerateObject())
-                obj[p.Name] = SynthesizeFromSchema(p.Value, depth + 1);
+                if (!IsWriteOnly(p.Value) && !IsWriteOnly(Resolved(p.Value))) obj[p.Name] = SynthesizeFromSchema(p.Value, depth + 1);
         }
         return obj;
     }
+
+    /// <summary>A password, say: it is sent to the server and never comes back.</summary>
+    private static bool IsWriteOnly(JsonElement schema) =>
+        schema.ValueKind == JsonValueKind.Object && schema.TryGetProperty("writeOnly", out var mark) && mark.ValueKind == JsonValueKind.True;
 
     private static JsonObject ParseOrEmptyObject(ReadOnlySpan<byte> body)
     {

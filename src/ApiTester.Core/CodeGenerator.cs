@@ -111,18 +111,19 @@ public static class CodeGenerator
 
     private static bool IsHttps(CodeRequest r) => r.Url.StartsWith("https:", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>The limits every language shares, on top of the caller's own.</summary>
-    private static List<string> SharedLimits(CodeRequest r, bool signsAws)
+    /// <summary>The limits the languages share, on top of the caller's own. Two are not curl's: it can
+    /// sign for AWS and has an option for the redirect limit.</summary>
+    private static List<string> SharedLimits(CodeRequest r, bool curl = false)
     {
         var limits = new List<string>(r.Limits);
-        if (r.Aws is not null && !signsAws)
+        if (r.Aws is not null && !curl)
             limits.Add("does not carry the AWS Signature v4 signature, so the server will refuse it (the curl snippet can sign)");
         if (r.Transport is { } t)
         {
             var settings = new List<string>();
             if (t.Retries > 0) settings.Add("retries");
             if (t.NoProxy.Count > 0) settings.Add("proxy bypass list");
-            if (t.FollowRedirects && t.MaxRedirects != new TransportOptions().MaxRedirects) settings.Add("redirect limit");
+            if (!curl && t.FollowRedirects && t.MaxRedirects != new TransportOptions().MaxRedirects) settings.Add("redirect limit");
             if (t.Revocation != RevocationMode.None) settings.Add("certificate revocation check");
             if (settings.Count > 0)
                 limits.Add("does not carry these settings of the saved request: " + string.Join(", ", settings));
@@ -175,14 +176,19 @@ public static class CodeGenerator
 
     private static CodeSnippet CurlSnippet(CodeRequest r)
     {
-        var limits = SharedLimits(r, signsAws: true);
+        var limits = SharedLimits(r, curl: true);
         var notes = new List<string>();
         var sb = new StringBuilder();
         void Option(string text) => sb.Append(" \\\n  ").Append(text);
 
         // -X HEAD leaves curl waiting for the body that a HEAD answer announces and never sends.
         bool head = r.Method.Equals("HEAD", StringComparison.OrdinalIgnoreCase);
-        sb.Append(head ? "curl --head " : "curl -X " + (IsPlainMethod(r.Method) ? r.Method : Sh(r.Method)) + " ").Append(Sh(CurlUrl(r.Url)));
+        bool follows = r.Transport?.FollowRedirects != false;
+        // -X POST -L would repeat the POST where a redirect turns it into a GET. The body says POST by itself.
+        bool plainPost = follows && r.Method.Equals("POST", StringComparison.OrdinalIgnoreCase);
+        sb.Append(head ? "curl --head " : plainPost ? "curl " : "curl -X " + (IsPlainMethod(r.Method) ? r.Method : Sh(r.Method)) + " ").Append(Sh(CurlUrl(r.Url)));
+        if (follows) Option("-L");
+        if (follows && r.Transport is { } own && own.MaxRedirects != new TransportOptions().MaxRedirects) Option("--max-redirs " + Number(own.MaxRedirects));
         // Without -g curl reads [ ] { } in an address as a pattern to expand.
         if (r.Url.AsSpan().IndexOfAny("[]{}") >= 0) Option("-g");
         if (head && (HasBody(r) || HasParts(r)))
@@ -241,6 +247,7 @@ public static class CodeGenerator
         if (piped) Option("--data-binary @-");
         // --data-raw: --data would read a body that starts with @ as a file name.
         else if (!head && HasBody(r)) Option("--data-raw " + Sh(r.Body!));
+        else if (plainPost && r.Parts?.Any(p => !p.Name.Contains('=')) != true) Option("-H 'Content-Type:' --data-raw ''");
         var command = sb.ToString();
         if (!command.All(char.IsAscii))
             limits.Add("needs a curl that reads its options as UTF-8, for the text outside ASCII in them: the curl.exe in Windows does, the one in Git for Windows does not");
@@ -288,7 +295,7 @@ public static class CodeGenerator
 
     private static CodeSnippet PowerShellSnippet(CodeRequest r)
     {
-        var limits = SharedLimits(r, signsAws: false);
+        var limits = SharedLimits(r);
         var newer = new List<string>();   // what Windows PowerShell 5.1 does not have
         var sb = new StringBuilder();
         var call = new StringBuilder();
@@ -405,7 +412,7 @@ public static class CodeGenerator
 
     private static CodeSnippet PythonSnippet(CodeRequest r)
     {
-        var limits = SharedLimits(r, signsAws: false);
+        var limits = SharedLimits(r);
         var imports = new StringBuilder("import requests\n");
         var sb = new StringBuilder();
         var args = new StringBuilder();
@@ -489,7 +496,7 @@ public static class CodeGenerator
 
     private static CodeSnippet CSharpSnippet(CodeRequest r)
     {
-        var limits = SharedLimits(r, signsAws: false);
+        var limits = SharedLimits(r);
         var handler = new StringBuilder();
         void Handler(string line) => handler.Append("handler.").Append(line).Append(";\n");
 

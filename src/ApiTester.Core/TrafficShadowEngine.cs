@@ -534,7 +534,7 @@ public sealed class TrafficShadowEngine : IAsyncDisposable
         try
         {
             File.WriteAllText(tmp, contents, new UTF8Encoding(false));
-            File.Move(tmp, full, overwrite: true);
+            AppState.ReplaceWithRetry(tmp, full);
         }
         finally
         {

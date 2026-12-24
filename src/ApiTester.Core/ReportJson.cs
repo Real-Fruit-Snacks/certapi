@@ -268,10 +268,13 @@ internal static class ReportJson
         w.Number("totalCompared", r.TotalCompared);
         w.Number("identicalCount", r.IdenticalCount);
         w.Number("differentCount", r.DifferentCount);
+        w.Number("addedCount", r.AddedCount);
+        w.Number("missingCount", r.MissingCount);
         w.Flag("identical", r.Identical);
         w.List("entries", r.Entries, static (w, e) =>
         {
             w.Number("index", e.Index);
+            w.Number("rightIndex", e.RightIndex);
             w.Text("method", e.Method);
             w.Text("url", e.Url);
             w.Flag("identical", e.Identical);

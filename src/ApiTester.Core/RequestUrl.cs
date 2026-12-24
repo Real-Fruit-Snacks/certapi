@@ -16,11 +16,12 @@ public static class RequestUrl
         WithParams(UrlCombine(baseUrl, path), enabledParams, QueryString.BuildTemplate);
 
     /// <summary>Split a path or full URL into its path and the parsed query parameters. A fragment
-    /// stays with the path: it is not part of the last parameter's value.</summary>
+    /// stays with the path: it is not part of the last parameter's value. A query that parameters cannot
+    /// hold unchanged stays too, and is sent as written.</summary>
     public static (string PathNoQuery, List<KeyValuePair<string, string>> Params) SplitForEditing(string pathOrUrl)
     {
         var (path, query, fragment) = Pieces(pathOrUrl ?? "");
-        return (path + fragment, QueryString.Parse(query));
+        return QueryString.SurvivesDecoding(query) ? (path + fragment, QueryString.Parse(query)) : (pathOrUrl!, []);
     }
 
     /// <summary>The address with the parameters in its query, before any fragment. A workspace can hold

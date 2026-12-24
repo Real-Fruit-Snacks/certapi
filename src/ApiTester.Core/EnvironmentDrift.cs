@@ -214,8 +214,8 @@ public static class EnvironmentDriftRunner
     }
 
     /// <summary>Parses an OpenAPI 3.x / Swagger 2.0 JSON specification into <see cref="DriftOperation"/>s
-    /// retaining cloned response sub-schemas AND the root <see cref="JsonElement"/> so <c>$ref</c>s into
-    /// <c>#/components/schemas/...</c> validate directly via <see cref="JsonSchemaCheck.FirstError(JsonElement, JsonElement, JsonElement)"/>.</summary>
+    /// retaining cloned response sub-schemas AND the root <see cref="JsonElement"/> so that a response is
+    /// checked with the schemas its <c>$ref</c>s reach, as <see cref="OpenApiSchemas"/> writes them.</summary>
     public static List<DriftOperation> FromOpenApi(string openApiJson, IReadOnlyDictionary<string, string>? pathParamVars = null)
     {
         if (string.IsNullOrWhiteSpace(openApiJson))
@@ -769,7 +769,7 @@ public static class EnvironmentDriftRunner
                     try
                     {
                         using var bodyDoc = JsonDocument.Parse(right.Body);
-                        if (JsonSchemaCheck.FirstError(expectedSchema, bodyDoc.RootElement, schemaRoot) is { } err)
+                        if (JsonSchemaCheck.FirstError(new OpenApiSchemas(schemaRoot).Standalone(expectedSchema), bodyDoc.RootElement) is { } err)
                         {
                             AddFinding(DriftSeverity.Breaking, "openapi-schema",
                                 $"Right response violates OpenAPI schema for HTTP {rs}: {RedactSchemaError(err)}");
@@ -1480,22 +1480,8 @@ public static class EnvironmentDriftRunner
     {
         for (int hops = 0; hops < 8 && e.ValueKind == JsonValueKind.Object &&
              e.TryGetProperty("$ref", out var r) && r.ValueKind == JsonValueKind.String &&
-             r.GetString()!.StartsWith("#/", StringComparison.Ordinal); hops++)
-        {
-            var node = root;
-            bool ok = true;
-            foreach (string part in r.GetString()![2..].Split('/'))
-            {
-                string key = part.Replace("~1", "/").Replace("~0", "~");
-                if (node.ValueKind != JsonValueKind.Object || !node.TryGetProperty(key, out node))
-                {
-                    ok = false;
-                    break;
-                }
-            }
-            if (!ok) return e;
-            e = node;
-        }
+             r.GetString()!.StartsWith("#/", StringComparison.Ordinal) && JsonSchemaCheck.Resolve(root, r.GetString()!) is { } place; hops++)
+            e = place;
         return e;
     }
 

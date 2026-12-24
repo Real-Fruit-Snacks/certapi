@@ -33,11 +33,13 @@ public static class CallCommand
         string wanted = tokens[opIndex];
 
         OpenApiOperation? op;
-        try { op = OpenApiImporter.FindOperation(json, wanted); }
+        var warnings = new List<string>();
+        try { op = OpenApiImporter.FindOperation(json, wanted, warnings); }
         catch (Exception ex) when (ex is FormatException or System.Text.Json.JsonException) { throw new CliDataException($"Could not read '{specPath}': {ex.Message}"); }
         if (op is null)
             throw new CliUsageException($"'{wanted}' is not an operation in {specPath}. It has:\n  " +
                 string.Join("\n  ", OpenApiImporter.ListOperations(json).Take(60)));
+        foreach (string warning in warnings) stderr.WriteLine("warning: " + warning);
 
         // What remains of the command line goes to send. It is looked at the way send reads it, so a
         // body counts however it is written (-da=1, --data-raw=x).

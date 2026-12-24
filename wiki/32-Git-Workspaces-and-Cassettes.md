@@ -262,6 +262,11 @@ certapi cassette diff baseline.certsnap candidate.certsnap --html-report cassett
 certapi cassette export-har smoke.certsnap -o smoke.har
 ```
 
+`cassette diff` compares exchanges with the same method, path and query, whatever their host, and lists
+the ones that only one cassette has. `cassette replay` works for a browser's HAR too: it leaves out
+entries that are not `http(s)`, and compares a recorded redirect with the redirect the server sends. See
+the [CLI Reference](21-CLI-Reference.md#cassette).
+
 ## Offline digital twin replay (`certapi twin --cassette`)
 
 Turn any `.certsnap` cassette (optionally combined with an OpenAPI spec or HAR file) into a live local
