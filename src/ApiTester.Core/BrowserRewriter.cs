@@ -294,11 +294,12 @@ public static class BrowserRewriter
             if (h.Key.Equals("Referer", StringComparison.OrdinalIgnoreCase) &&
                 h.Value.StartsWith(local, StringComparison.OrdinalIgnoreCase))
             {
-                string path = h.Value[local.Length..];
+                string path = MtlsGateway.EscapeBytes(h.Value[local.Length..]);
                 if (path.Length == 0) path = "/";
                 Uri? mapped = null;
                 try { mapped = upstreamFor(path); } catch { /* a Referer that resolves nowhere is left alone */ }
-                result.Add(new(h.Key, mapped?.ToString() ?? h.Value));
+                // AbsoluteUri keeps %C3%A9 as it is; ToString() would put the character there.
+                result.Add(new(h.Key, mapped?.AbsoluteUri ?? h.Value));
                 continue;
             }
             result.Add(h);
@@ -318,23 +319,33 @@ public static class BrowserRewriter
         // written that way, this route's own upstream is the same destination and deserves the same
         // rewrite rather than a warning about a departure that is not happening. It is spelled back
         // out untouched in either case, so the browser sees exactly what the upstream wrote.
-        string absolute = location.StartsWith("//", StringComparison.Ordinal)
-            ? route.Upstream.Scheme + ":" + location
-            : location;
+        string escaped = MtlsGateway.EscapeBytes(location);
+        string absolute = escaped.StartsWith("//", StringComparison.Ordinal)
+            ? route.Upstream.Scheme + ":" + escaped
+            : escaped;
 
-        // A path-relative Location — "/next", "next", "../up" — is the only form that resolves
-        // against the gateway's own origin, so it is the only one with nothing to rewrite and
-        // nothing to warn about.
+        if (RootedUnderMount(location, route) is { } mounted) return mounted;
+
+        // A Location without a host stays on the gateway, so there is nothing to warn about.
         // "://" is the test, not Uri.TryCreate alone: on a Unix build "/orders/7" parses as an
         // absolute file URI, and a path-relative Location must never be mistaken for a departure.
         if (!absolute.Contains("://", StringComparison.Ordinal) ||
             !Uri.TryCreate(absolute, UriKind.Absolute, out var target)) return location;
 
         if (GatewayUrlFor(target, route, options) is { } through) return through;
-        notes.Add($"Redirect to '{location}' leaves the gateway; the browser will follow it " +
+        notes.Add($"Redirect to '{escaped}' leaves the gateway; the browser will follow it " +
                   "directly and without the client certificate.");
         return location;
     }
+
+    /// <summary>A path from the upstream's root ("/next") with the site's mount in front of it, or
+    /// null for anything else. The browser resolves such a path against the gateway's root, where
+    /// another site or none answers it; "next" and "../up" resolve against the address the browser
+    /// asked for, which has the mount in it already.</summary>
+    private static string? RootedUnderMount(string value, GatewayRoute route) =>
+        route.PathPrefix != "/" && value.StartsWith('/') && !value.StartsWith("//", StringComparison.Ordinal)
+            ? route.PathPrefix + value
+            : null;
 
     /// <summary>Headers that leave per-origin state in the browser, or send reports about local
     /// pages to the upstream: never relayed to the gateway's origin.</summary>
@@ -365,7 +376,9 @@ public static class BrowserRewriter
     /// Link and Content-Location name resources, not departures.</summary>
     private static string RewriteUrlQuietly(string value, GatewayRoute route, BrowserOptions options)
     {
-        string absolute = value.StartsWith("//", StringComparison.Ordinal) ? route.Upstream.Scheme + ":" + value : value;
+        if (RootedUnderMount(value, route) is { } mounted) return mounted;
+        string escaped = MtlsGateway.EscapeBytes(value);
+        string absolute = escaped.StartsWith("//", StringComparison.Ordinal) ? route.Upstream.Scheme + ":" + escaped : escaped;
         if (!absolute.Contains("://", StringComparison.Ordinal) || !Uri.TryCreate(absolute, UriKind.Absolute, out var target))
             return value;
         return GatewayUrlFor(target, route, options) ?? value;

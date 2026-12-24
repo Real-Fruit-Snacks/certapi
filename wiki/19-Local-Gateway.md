@@ -49,7 +49,8 @@ listening on http://127.0.0.1:8819/
   wins), and the positional `<upstream>` is the site at `/`. A path under no site is a 404 that
   contacts nothing. Only the URL's scheme, host and port are used, and the gateway says so when a URL
   carries a path: with `api=https://api.corp/v1`, request `/api/v1/orders` to reach
-  `https://api.corp/v1/orders`.
+  `https://api.corp/v1/orders`. A URL with `user:password@` in it is refused, a saved website's too:
+  sign in with a certificate, `--windows-user` or `--request-header`.
 - **`--allow "*.corp"`** reaches any matching host without listing it: `/_/https://host/path` is
   forwarded with the certificate, anything else is a 403 before a socket opens. A redirect to an
   allowed host comes back as `/_/https://host/…`, so a chain through hosts you never listed still
@@ -203,7 +204,7 @@ secret masked.
 | `--token <value>` | Require callers to send `Authorization: Bearer <value>` or `X-Certapi-Token: <value>`. An empty value is refused; under 16 characters prints a warning |
 | `--listen <address>` | Also answer on this address: an IP address, `0.0.0.0`, `::`, `+`, `*` or `localhost`. A loopback address (`127.0.0.1`, `::1`, `localhost`) needs no token and stays loopback-only, even under `--vhost`. Any other address needs `--token`. With `--tls` only `127.0.0.1` or `::1` is accepted |
 | `--timeout <seconds>` | How long to wait for the upstream's **response headers** (default 100). A body that streams longer is not cut off |
-| `--max-body <bytes>` | Refuse a request body over the limit with 413 (`k`/`m`/`g` suffixes) |
+| `--max-body <bytes>` | Refuse a request body over the limit with 413 (`k`/`m`/`g` suffixes). Without it there is no limit, except with `--h2-listener`, which holds each request body in memory until it is whole: 64 MB there ([limits](#limits-and-health)) |
 | `--max-connections <n>` | Connections the gateway may open to one site at once for requests (default 16; each WebSocket has one of its own); a request past it waits for one to come free, within `--timeout` ([limits](#limits-and-health)) |
 | `--connection-lifetime <seconds>` | How long one connection to a site is used before a new one replaces it (default 600; `0` keeps a connection while it is in use). A request on it is never cut off ([limits](#limits-and-health)) |
 | `--retry <n>` | Send a request to the upstream again when the connection fails or the answer is a `--retry-on` status ([retries](#retries)) |
@@ -224,7 +225,7 @@ secret masked.
 | `--cors-methods <list>` | The methods every preflight is allowed, instead of the one it asked about. Only with `--cors` |
 | `--cors-no-credentials` | No `Access-Control-Allow-Credentials`, so a credentialed fetch fails as against a server that does not allow credentials. Only with `--cors` |
 | `--rewrite-cookies` | Strip `Domain=` and `Secure` from each `Set-Cookie` and turn `SameSite=None` into `Lax`, so the browser stores the cookie against the gateway |
-| `--rewrite-location` | Bring a 3xx `Location` (and a `Refresh` header's URL) aimed at the upstream, another site or an allowed host back through the gateway |
+| `--rewrite-location` | Bring a 3xx `Location` (and a `Refresh` header's URL) aimed at the upstream, another site or an allowed host back through the gateway, and put the site's mount in front of a path alone (`/next`) |
 | `--rewrite-origin` | `Origin` and `Referer` on a forwarded request point at the upstream |
 | `--strip-csp` | Drop `Content-Security-Policy` from responses |
 | `--rewrite-body` | Upstream URLs written into HTML, CSS, JavaScript, JSON and XML bodies — links, script sources, a meta refresh, an API base in a config file — point back through the gateway, mapped exactly as a `Location` is. JSON's escaped `https:\/\/` form is kept escaped. JSON and XML are rewritten only when the response has a `Content-Length`; streamed JSON or XML is relayed as it arrives. Only `gzip`, `deflate` and `br` are decoded, and a body with a rewritten URL is sent decompressed. A body that is unchanged, over 32 MB, not UTF-8, corrupt, or in another or stacked encoding passes untouched. Not part of `--browser`: it buffers bodies the relay otherwise streams |
@@ -238,6 +239,7 @@ secret masked.
 | `--response-header "Name: value"` | Set a header on the response before it reaches the caller. Repeatable |
 | `--remove-response-header <name>` | Strip a header from the response. Repeatable |
 | `--record <file.har>` / `--replay <file.har>` | Capture every exchange, or answer from a capture ([below](#record-a-session-replay-it-offline)) |
+| `--h2-listener` | Answer callers over HTTP/2 as well as HTTP/1.1, with gRPC trailers, instead of through Windows' HTTP service ([reference](21-CLI-Reference.md#serving-over-https)) |
 
 The proxy options (`--proxy`, `--no-proxy`, `--noproxy`, `--pac`, `--no-env-proxy`, `--proxy-user`),
 `--resolve`, `--tls-min`, `--connect-timeout`, `--offline` and `-4`/`-6` apply to the gateway's
@@ -247,7 +249,8 @@ decompression options are accepted but do not apply, and of the HTTP versions on
 ([HTTP/2](#http2)); the retry options do ([retries](#retries)). `--sni` names the server
 in every site's handshake (a site's own `"sni"` wins), direct connections only. The gateway answers
 `/_certapi/health` (state as JSON) and `/_certapi/routes` (sites, settings, allow list) itself, on
-`127.0.0.1` and on every virtual host alike; both honour `--token`.
+`127.0.0.1` and on every virtual host alike, with `--h2-listener` too; both honour `--token`, and
+nothing under `/_certapi/` is ever forwarded.
 
 ## The request log
 
@@ -358,6 +361,12 @@ own drivers. So the gateway keeps what it asks of the machine bounded:
   with `Retry-After: 1`. A relayed WebSocket counts as one for as long as it is open. The
   gateway's own `/_certapi/` endpoints and CORS preflights reach no upstream, so they do not count
   and are always answered: `/_certapi/health` still answers when the gateway is full.
+- **With `--h2-listener`, a request body is at most 64 MB** unless `--max-body` says otherwise. That
+  listener holds each body in memory until it is whole; a larger one is answered `413`. The default
+  listener streams bodies, and has no limit without `--max-body`.
+- **A caller has to keep its sending side open until the answer has arrived.** One that closes it
+  after its request, as `nc -N` does, looks the same as one that has left, and its request is given
+  up after about two seconds.
 - **An address that keeps failing is left alone for a while.** After 5 failed connection attempts
   to a host and port within 30 seconds, the gateway stops dialling it for 10 seconds, and its
   requests get `502` with the reason (`certapi paused new connections for 10 s after 5 failed
@@ -482,6 +491,8 @@ to.
 `--rewrite-location` keeps a redirect on the gateway: a 3xx `Location` aimed at the upstream comes
 back pointing at the gateway instead, and one aimed at another site or an `--allow`ed host comes back
 through that site (or `/_/https://host/…`), so a login → app → login chain stays on the certificate.
+A path alone (`Location: /next`) gets the site's mount in front of it (`/api/next`), because the browser
+would otherwise look for it at the gateway's root; `next` and `../up` need no help.
 One aimed anywhere else is left exactly as the upstream wrote it, and logged — because that hop
 leaves the gateway, and your client certificate leaves with it.
 
@@ -553,6 +564,11 @@ you cannot record a session you are inventing. Because the format is the same on
 reads, a session recorded here can also be replayed by `certapi mock --har session.har` without a
 gateway at all.
 
+The file is written when the gateway stops, so the start makes sure that it can be: a missing folder
+is made, and a target that cannot be written is refused with exit code 3, by `--check` too (which makes
+nothing). If the file still cannot be written at the end, the recording is kept in the temporary
+folder, a warning names the file, and the exit code is 1.
+
 The session is held in memory until the gateway stops, so the bodies it keeps are bounded: at most
 32 MB per body, and about 128 MB of memory for all of them together, counting the requests still
 in flight. (A kept body is held as text, two bytes a character, so that is roughly 64 MB of
@@ -592,7 +608,7 @@ certapi serve https://internal-api.example.com --port 8443 --cert "CN=My Client"
 # callers send:  Authorization: Bearer s3cret   (or X-Certapi-Token: s3cret)
 ```
 
-The token header is stripped before the request is forwarded and never recorded. A CORS preflight is
+`Bearer` may be written in any case. The token header is stripped before the request is forwarded and never recorded. A CORS preflight is
 answered without it, because a browser cannot attach a header to one.
 
 `--listen 0.0.0.0 --token s3cret` (or a LAN address) lets a VM, a container or a teammate use the

@@ -151,7 +151,8 @@ public static class ServeCommand
         if (!string.IsNullOrWhiteSpace(shadowUrlRaw))
         {
             if (!Uri.TryCreate(shadowUrlRaw, UriKind.Absolute, out shadowUri) || shadowUri.Scheme is not ("http" or "https"))
-                throw new CliUsageException($"--shadow expects an absolute http(s) URL, got '{shadowUrlRaw}'.");
+                throw new CliUsageException($"--shadow expects an absolute http(s) URL, got '{MarkdownSecrets.RedactUrl(shadowUrlRaw)}'.");
+            RefuseCredentials(shadowUri, "--shadow");
             if (shadowRateRaw is not null &&
                 (!double.TryParse(shadowRateRaw, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out shadowRate) ||
                  !double.IsFinite(shadowRate) || shadowRate < 0.0 || shadowRate > 1.0))
@@ -270,6 +271,8 @@ public static class ServeCommand
             maxBody = ParseSize(maxBodyRaw)
                 ?? throw new CliUsageException($"--max-body expects a byte count (suffixes k/m/g allowed), got '{maxBodyRaw}'.");
         }
+        // Said here, so the table, /_certapi/routes and the listener all name the same limit.
+        if (h2Listener) maxBody = Math.Min(maxBody ?? Http2GatewayServer.DefaultMaxRequestBodyBytes, Http2GatewayServer.LargestRequestBodyBytes);
 
         UpstreamAllowlist? allow = null;
         if (allowRaw is not null)
@@ -315,9 +318,9 @@ public static class ServeCommand
         // the first request that would need them: a refused header is a mistake in the command line,
         // and the operator should learn about it from a usage error, not by discovering it later from
         // traffic that already went through.
-        var requestSets = ParseHeaderSets(requestHeaderSets, "--request-header");
+        var requestSets = AsHeaderValues(ParseHeaderSets(requestHeaderSets, "--request-header"));
         var requestRemovals = ParseHeaderRemovals(requestHeaderRemovals, "--remove-request-header");
-        var responseSets = ParseHeaderSets(responseHeaderSets, "--response-header");
+        var responseSets = AsHeaderValues(ParseHeaderSets(responseHeaderSets, "--response-header"));
         var responseRemovals = ParseHeaderRemovals(responseHeaderRemovals, "--remove-response-header");
         var headerRules = HeaderRules.TryCreate(
                               requestSets, requestRemovals, responseSets, responseRemovals,
@@ -337,7 +340,7 @@ public static class ServeCommand
                 stderr.WriteLine($"note: --upstream {MarkdownSecrets.RedactUrl(spec)}: only the scheme, host and port are used; request {site.PathPrefix.TrimEnd('/')}{dropped}… to reach {dropped}….");
         }
         if (positionals.Count == 1 && PathIn(positionals[0]) is { } droppedRoot)
-            stderr.WriteLine($"note: {positionals[0]}: only the scheme, host and port are used; request {droppedRoot}… to reach it.");
+            stderr.WriteLine($"note: {MarkdownSecrets.RedactUrl(positionals[0])}: only the scheme, host and port are used; request {droppedRoot}… to reach it.");
         foreach (var routesFile in routesFiles) routeList.AddRange(LoadRoutesFile(routesFile, store, services, stderr, transportOverrides.ExtraRoots, watchedCertificates));
         if (profileSites is not null)
             routeList.AddRange(BuildSites(profileSites, $"profile '{services.Profile!.Name}'", store, services, stderr, transportOverrides.ExtraRoots, watchedCertificates));
@@ -536,6 +539,18 @@ public static class ServeCommand
             return ExitCodes.Ok;
         }
 
+        // Written when the gateway stops, so made sure of now.
+        void MakeSureOf(string option, string? file)
+        {
+            if (file is null) return;
+            try { GatewayRecorder.EnsureWritable(file, createFolder: !check); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            { throw new CliDataException($"{option}: cannot write to {file}: {ex.Message}"); }
+        }
+        MakeSureOf("--record", recordPath);
+        MakeSureOf("--shadow-diff", shadowDiffPath);
+        MakeSureOf("--shadow-export-suite", shadowExportSuitePath);
+
         // --check stops here: every site, certificate, file and flag has been resolved and
         // validated, and nothing has been bound, installed or contacted.
         if (check)
@@ -580,6 +595,43 @@ public static class ServeCommand
             return engine;
         }
 
+        // Writes the shadow results and says how it went; false when a file could not be written.
+        bool EndShadow(TrafficShadowEngine? engine)
+        {
+            if (engine is null) return true;
+            string? lost = null;
+            try { engine.FlushAndWriteOutputsAsync().GetAwaiter().GetResult(); }
+            catch (Exception ex) { lost = ex.Message; }
+            try { engine.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { /* its results are out, or lost as said below */ }
+            Log($"shadow summary: {engine.CompletedCount} completed, {engine.DriftedCount} drifted, {engine.ErrorCount} errors, {engine.DroppedCount} dropped.");
+            if (lost is not null) Log("warning: could not write the shadow results: " + lost);
+            return lost is null;
+        }
+
+        // Until the gateway stops: a health line a minute, and a look for renewed certificates. Both are
+        // written under -q too. They are the record of what the gateway held before a freeze, of a renewal
+        // or of a certificate about to stop working, and are read after the fact.
+        Task[] StartWatches(ServeHealth health)
+        {
+            var certificates = new ServeCertificateWatch(gateway, watchedCertificates, services, serveLog.Write,
+                services.ServeCertificateCheckInterval);
+            async Task EveryAsync(TimeSpan interval, Action work)
+            {
+                using var timer = new PeriodicTimer(interval);
+                try { while (await timer.WaitForNextTickAsync(console.Token)) work(); }
+                catch (OperationCanceledException) { }
+            }
+            return
+            [
+                Task.Run(() => EveryAsync(services.ServeHealthInterval, health.Tick)),
+                Task.Run(() => EveryAsync(services.ServeCertificateCheckInterval, () =>
+                {
+                    try { certificates.Check(); }
+                    catch (Exception ex) { serveLog.Write("warning: the certificate check failed: " + ex.Message); }
+                }))
+            ];
+        }
+
         if (h2Listener)
         {
             X509Certificate2? h2Cert = tls ? GatewayCertificate.LoadOrCreate(null, null, out _) : null;
@@ -590,15 +642,27 @@ public static class ServeCommand
                 requiredToken: token,
                 enforceLoopbackHost: true,
                 maxRequestBodyBytes: maxBody,
-                maxConcurrentConnections: maxRequests)
+                // More connections than requests: one past the limit is told so, and
+                // /_certapi/health answers, only on a connection that is served.
+                maxConcurrentConnections: 2 * maxRequests + 256,
+                maxConcurrentRequests: maxRequests)
             {
-                Browser = browser
+                Browser = browser,
+                OwnAnswer = target => AnswerSelf(target, gateway, routes, policy),
+                Log = RequestLog,
+                Counted = handled => { if (handled) policy.Health!.Request(); else policy.Health!.Busy(); }
             };
+            policy.Health = new ServeHealth(gateway.Guard, () => h2Server.RequestsInFlight, serveLog.Write);
             TrafficShadowEngine? h2ShadowEngine = null;
+            Task[] h2Watches = [];
+            bool shadowSaved;
+            // Off while the gateway runs, as below: a click in the window would hold back its log.
+            var h2QuickEdit = ConsoleQuickEdit.SuspendWhile(services.StderrIsTerminal);
             try
             {
                 h2Server.Start();
                 h2ShadowEngine = CreateShadowEngine();
+                h2Watches = StartWatches(policy.Health);
                 Log($"HTTP/2 + gRPC gateway listening on {h2Server.BaseUrl}/ (ALPN {(tls ? "h2, http/1.1" : "h2c, http/1.1")}, trailers preserved)");
                 foreach (var line in summary) Log(line);
                 try { Task.Delay(Timeout.Infinite, console.Token).GetAwaiter().GetResult(); }
@@ -607,14 +671,13 @@ public static class ServeCommand
             finally
             {
                 h2Server.DisposeAsync().AsTask().GetAwaiter().GetResult();
-                if (h2ShadowEngine is not null)
-                {
-                    h2ShadowEngine.DisposeAsync().AsTask().GetAwaiter().GetResult();
-                    Log($"shadow summary: {h2ShadowEngine.CompletedCount} completed, {h2ShadowEngine.DriftedCount} drifted, {h2ShadowEngine.ErrorCount} errors, {h2ShadowEngine.DroppedCount} dropped.");
-                }
+                shadowSaved = EndShadow(h2ShadowEngine);
                 h2Cert?.Dispose();
+                try { Task.WaitAll(h2Watches, TimeSpan.FromSeconds(1)); } catch { /* they only look */ }
+                serveLog.Drain(TimeSpan.FromSeconds(console.Closing ? 0.5 : 2));
+                h2QuickEdit.Dispose();
             }
-            return ExitCodes.Ok;
+            return shadowSaved ? ExitCodes.Ok : ExitCodes.Failure;
         }
 
         X509Certificate2? gatewayCert = null;
@@ -746,32 +809,11 @@ public static class ServeCommand
         // than started, so a page, a script or a runaway retry loop pointed at the gateway cannot
         // make it hold more and more of the machine.
         using var slots = new SemaphoreSlim(maxRequests, maxRequests);
-        // Health lines and warnings are written under -q too: they are the record of what the
-        // gateway held before a freeze, and one line a minute is not what -q is there to silence.
         var health = new ServeHealth(gateway.Guard, () => maxRequests - slots.CurrentCount, serveLog.Write);
         policy.Health = health;
-        using var healthTimer = new PeriodicTimer(services.ServeHealthInterval);
-        var healthLoop = Task.Run(async () =>
-        {
-            try { while (await healthTimer.WaitForNextTickAsync(ct)) health.Tick(); }
-            catch (OperationCanceledException) { }
-        });
-        // Written like the health line, under -q too: a renewal, or a certificate about to stop
-        // working, is the record someone reads after the fact.
-        var certificateWatch = new ServeCertificateWatch(gateway, watchedCertificates, services, serveLog.Write,
-            services.ServeCertificateCheckInterval);
-        using var certificateTimer = new PeriodicTimer(services.ServeCertificateCheckInterval);
-        var certificateLoop = Task.Run(async () =>
-        {
-            try
-            {
-                while (await certificateTimer.WaitForNextTickAsync(ct))
-                    try { certificateWatch.Check(); }
-                    catch (Exception ex) { serveLog.Write("warning: the certificate check failed: " + ex.Message); }
-            }
-            catch (OperationCanceledException) { }
-        });
+        var watches = StartWatches(health);
         TrafficShadowEngine? shadowEngine = null;
+        bool resultsLost = false;
         try
         {
             var inFlight = new System.Collections.Concurrent.ConcurrentDictionary<Task, byte>();
@@ -842,31 +884,29 @@ public static class ServeCommand
                         Log($"recorded {recorder.Count} exchange(s) to {recordPath}." +
                             (recorder.OmittedBodies > 0 ? $" {recorder.OmittedBodies} bod{(recorder.OmittedBodies == 1 ? "y was" : "ies were")} too large to keep; their entries say so." : ""));
                     }
-                    catch (Exception ex) { Log("warning: could not write the recording: " + ex.Message); }
-                }
-                if (shadowEngine is not null)
-                {
-                    try
+                    catch (Exception ex)
                     {
-                        shadowEngine.DisposeAsync().AsTask().GetAwaiter().GetResult();
-                        Log($"shadow summary: {shadowEngine.CompletedCount} completed, {shadowEngine.DriftedCount} drifted, {shadowEngine.ErrorCount} errors, {shadowEngine.DroppedCount} dropped.");
+                        resultsLost = true;
+                        string kept = Path.Combine(Path.GetTempPath(), $"certapi-recording-{DateTime.Now:yyyyMMdd-HHmmss}-{Environment.ProcessId}.har");
+                        try { recorder.Save(kept); kept = $" The {recorder.Count} exchange(s) recorded were kept in {kept}."; }
+                        catch (Exception lost) { kept = $" It could not be kept in the temporary folder either ({lost.Message})."; }
+                        Log($"warning: could not write the recording to {recordPath}: {ex.Message}{kept}");
                     }
-                    catch (Exception ex) { Log("warning: shadow flush failed: " + ex.Message); }
                 }
+                if (!EndShadow(shadowEngine)) resultsLost = true;
             }
 
             Log("stopped.");
         }
         finally
         {
-            try { healthLoop.Wait(TimeSpan.FromSeconds(1)); } catch { /* it only samples */ }
-            try { certificateLoop.Wait(TimeSpan.FromSeconds(1)); } catch { /* it only looks */ }
+            try { Task.WaitAll(watches, TimeSpan.FromSeconds(1)); } catch { /* they only look */ }
             // Written out while QuickEdit is still off, so a click now cannot hold up the last
             // lines, and with them the exit.
             serveLog.Drain(TimeSpan.FromSeconds(console.Closing ? 0.5 : 2));
             quickEdit.Dispose();
         }
-        return ExitCodes.Ok;
+        return resultsLost ? ExitCodes.Failure : ExitCodes.Ok;
     }
 
     private static X509Certificate2 ResolveShadowCert(string selector, string? password, string? keyFile, string store, CliServices services)
@@ -941,6 +981,14 @@ public static class ServeCommand
         return result;
     }
 
+    /// <summary>Header values a user wrote, as the gateway holds the ones it relays: sent as UTF-8.</summary>
+    private static IReadOnlyList<KeyValuePair<string, string>> AsHeaderValues(IReadOnlyList<KeyValuePair<string, string>> typed)
+    {
+        var result = new List<KeyValuePair<string, string>>(typed.Count);
+        foreach (var h in typed) result.Add(new(h.Key, MtlsGateway.AsHeaderValue(h.Value)));
+        return result;
+    }
+
     /// <summary>Parses a repeatable bare-header-name flag: an empty or whitespace-only name is a
     /// usage error rather than a removal rule that silently matches nothing.</summary>
     private static List<string> ParseHeaderRemovals(IReadOnlyList<string> raw, string flag)
@@ -966,15 +1014,16 @@ public static class ServeCommand
         int eq = spec.IndexOf('=');
         if (eq <= 0)
             throw new CliUsageException(
-                $"--upstream expects <name>=<url> or /<path>=<url> (for example api=https://api.internal), got '{spec}'.");
+                $"--upstream expects <name>=<url> or /<path>=<url> (for example api=https://api.internal), got '{MarkdownSecrets.RedactUrl(spec)}'.");
 
         string prefix = spec[..eq].Trim();
         string url = spec[(eq + 1)..].Trim();
         if (prefix.Length == 0)
-            throw new CliUsageException($"--upstream needs a name or a path before the '=', got '{spec}'.");
+            throw new CliUsageException($"--upstream needs a name or a path before the '=', got '{MarkdownSecrets.RedactUrl(spec)}'.");
         if (!Uri.TryCreate(url, UriKind.Absolute, out var upstream) ||
             (upstream.Scheme != Uri.UriSchemeHttp && upstream.Scheme != Uri.UriSchemeHttps))
-            throw new CliUsageException($"--upstream needs an absolute http(s) URL after the '=', got '{spec}'.");
+            throw new CliUsageException($"--upstream needs an absolute http(s) URL after the '=', got '{MarkdownSecrets.RedactUrl(spec)}'.");
+        RefuseCredentials(upstream, $"--upstream {prefix}");
 
         // Scheme + host + port only, as the positional form is: the forwarded path always replaces
         // whatever path was written here, so keeping one would only misdescribe where traffic goes.
@@ -985,6 +1034,14 @@ public static class ServeCommand
                 $"--upstream: a site name is letters, digits and inner hyphens (it is also a host name), got '{prefix}'. Write /{prefix}=… to mount it at a path instead.");
         string name = prefix.ToLowerInvariant();
         return new GatewayRoute("/" + name, authority) { Name = name };
+    }
+
+    /// <summary>A user name and password in an upstream's address would not be sent, and would show in
+    /// the startup table and in /_certapi/routes. Refused, as in a --routes file.</summary>
+    private static void RefuseCredentials(Uri upstream, string where)
+    {
+        if (upstream.UserInfo.Length > 0)
+            throw new CliUsageException($"{where}: credentials do not belong in the upstream URL; use a certificate, --windows-user or --request-header.");
     }
 
     /// <summary>The sites in a --routes file, each with its certificate and settings resolved up
@@ -1050,7 +1107,7 @@ public static class ServeCommand
                     WindowsAuth = spec.WindowsUser is not null ? WindowsAuthOptions.FromCredentials(spec.WindowsUser, spec.WindowsPassword)
                                 : spec.WindowsAuth == true ? new WindowsAuthOptions(true) : null,
                     WindowsAuthOff = spec.WindowsAuth == false,
-                    RequestHeaders = spec.Headers,
+                    RequestHeaders = AsHeaderValues(spec.Headers),
                     Sni = spec.Sni,
                 };
             }
@@ -1097,7 +1154,10 @@ public static class ServeCommand
     {
         if (Uri.TryCreate(value, UriKind.Absolute, out var abs) &&
             (abs.Scheme == Uri.UriSchemeHttp || abs.Scheme == Uri.UriSchemeHttps))
+        {
+            RefuseCredentials(abs, "<upstream>");
             return new Uri(abs.GetLeftPart(UriPartial.Authority));   // scheme + host + port only
+        }
 
         var state = CliWorkspace.Load(workspace, services.LiveStatePath, stderr);
         var saved = state.SavedBaseUrls.FirstOrDefault(b =>
@@ -1105,6 +1165,7 @@ public static class ServeCommand
             (Uri.TryCreate(b, UriKind.Absolute, out var u) && u.Host.Equals(value, StringComparison.OrdinalIgnoreCase)));
         if (saved is null || !Uri.TryCreate(saved, UriKind.Absolute, out var savedUri))
             throw new CliDataException($"'{value}' is not an absolute URL or a saved website. Use https://… or a saved website name.");
+        RefuseCredentials(savedUri, $"saved website '{value}'");
         return new Uri(savedUri.GetLeftPart(UriPartial.Authority));
     }
 
@@ -1221,7 +1282,8 @@ public static class ServeCommand
         var req = context.Request;
         var res = context.Response;
         string method = req.HttpMethod;
-        string pathAndQuery = req.RawUrl ?? "/";
+        string asSent = RequestBytes.Target(req);
+        string pathAndQuery = asSent;
         // What the log calls this request: without the credentials its query may carry, which would
         // otherwise stay in a console's scrollback and in the --log-file.
         string Shown() => MarkdownSecrets.RedactUrl(pathAndQuery);
@@ -1230,6 +1292,8 @@ public static class ServeCommand
         CallerWatch.Caller? caller = null;
         try
         {
+            RequestBytes.KeepHeaderBytes(req);
+            string? contentType = req.Headers["Content-Type"];
             if (policy.LoopbackOnly && req.RemoteEndPoint is { } remote && !IPAddress.IsLoopback(remote.Address))
             {
                 res.StatusCode = 403;
@@ -1280,7 +1344,7 @@ public static class ServeCommand
                 req.Headers["Origin"] is not null && req.Headers["Access-Control-Request-Method"] is not null)
             {
                 var earlyHeaders = HeaderList(req);
-                var earlyReq = new GatewayRequest(method, pathAndQuery, earlyHeaders, null, req.ContentType);
+                var earlyReq = new GatewayRequest(method, pathAndQuery, earlyHeaders, null, contentType);
                 if (BrowserRewriter.TryPreflight(earlyReq, browser) is { } early)
                 {
                     res.StatusCode = early.StatusCode;
@@ -1312,9 +1376,7 @@ public static class ServeCommand
             // The gateway's own endpoints: never forwarded, never recorded.
             // Read from the path as sent, before a virtual host's mount is put in front of it, so
             // http://api.gw.localhost:8819/_certapi/health answers as the path form does.
-            string asSent = req.RawUrl ?? "/";
-            if (asSent.StartsWith("/_certapi/", StringComparison.OrdinalIgnoreCase) ||
-                asSent.Equals("/_certapi", StringComparison.OrdinalIgnoreCase))
+            if (MtlsGateway.IsOwnEndpoint(asSent))
             {
                 await AnswerSelfAsync(res, asSent, gateway, routes, policy, ct);
                 log($"{method,-6} {Shown()}  -> {res.StatusCode} (gateway)");
@@ -1421,7 +1483,7 @@ public static class ServeCommand
             // Disposed however this request ends, so a failed one hands its share of the budget back.
             using var requestCaptureLease = requestCapture;
 
-            var gwReq = new GatewayRequest(method, pathAndQuery, headers, requestBody, req.ContentType) { ContentLength = declaredLength };
+            var gwReq = new GatewayRequest(method, pathAndQuery, headers, requestBody, contentType) { ContentLength = declaredLength };
 
             // A preflight is the browser asking the gateway's own permission, so the gateway answers
             // it. Forwarding it would ask the upstream a question about a policy that is not theirs.
@@ -1574,7 +1636,7 @@ public static class ServeCommand
                         // The captures' share of the budget is handed to the entry built from them;
                         // released when they are disposed, just after.
                         recorder.Record(
-                            method, localBase + pathAndQuery, headers, smallBody ?? requestCapture?.Captured ?? Array.Empty<byte>(), req.ContentType,
+                            method, localBase + pathAndQuery, headers, smallBody ?? requestCapture?.Captured ?? Array.Empty<byte>(), contentType,
                             gwResp.StatusCode, gwResp.ReasonPhrase, responseHeaders, responseCapture.Captured, sw.Elapsed.TotalMilliseconds,
                             requestBodySize: requestBodySize, responseBodySize: responseBodySize,
                             heldReservation: (requestCapture?.Reserved ?? 0) + responseCapture.Reserved);
@@ -1708,11 +1770,20 @@ public static class ServeCommand
     /// and so is the cost of not having one.</summary>
     private static bool TokenOk(HttpListenerRequest req, string token)
     {
-        string? auth = req.Headers["Authorization"];
-        if (auth is not null && auth.StartsWith("Bearer ", StringComparison.Ordinal) && FixedTimeEquals(auth[7..], token)) return true;
+        if (req.Headers["Authorization"] is { } auth && IsBearer(auth, token)) return true;
         string? custom = req.Headers["X-Certapi-Token"];
-        return custom is not null && FixedTimeEquals(custom, token);
+        return custom is not null && IsToken(custom, token);
     }
+
+    /// <summary>Whether a header value is the token, sent as UTF-8 or in a western code page.</summary>
+    private static bool IsToken(string value, string token) =>
+        FixedTimeEquals(value, token) || FixedTimeEquals(value, MtlsGateway.AsHeaderValue(token));
+
+    /// <summary>Whether an Authorization value is this token. The scheme's name is not case-sensitive
+    /// (RFC 9110 §11.1).</summary>
+    private static bool IsBearer(string authorization, string token) =>
+        authorization.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) &&
+        IsToken(authorization[7..], token);
 
     private static bool FixedTimeEquals(string a, string b)
     {
@@ -1739,8 +1810,7 @@ public static class ServeCommand
         foreach (var h in headers)
         {
             if (h.Key.Equals("X-Certapi-Token", StringComparison.OrdinalIgnoreCase)) continue;
-            if (h.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase) &&
-                h.Value.StartsWith("Bearer ", StringComparison.Ordinal) && FixedTimeEquals(h.Value[7..], token)) continue;
+            if (h.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase) && IsBearer(h.Value, token)) continue;
             kept.Add(h);
         }
         return kept;
@@ -1776,18 +1846,16 @@ public static class ServeCommand
     /// tests <see cref="HandleAsync"/> makes before either.</summary>
     internal static bool AnsweredHere(HttpListenerRequest req, BrowserOptions browser)
     {
-        string asSent = req.RawUrl ?? "/";
-        if (asSent.StartsWith("/_certapi/", StringComparison.OrdinalIgnoreCase) ||
-            asSent.Equals("/_certapi", StringComparison.OrdinalIgnoreCase))
-            return true;
-        return browser.Cors && req.HttpMethod.Equals("OPTIONS", StringComparison.OrdinalIgnoreCase) &&
-               req.Headers["Origin"] is not null && req.Headers["Access-Control-Request-Method"] is not null;
+        if (MtlsGateway.IsOwnEndpoint(req.RawUrl ?? "/")) return true;
+        if (!browser.Cors || !req.HttpMethod.Equals("OPTIONS", StringComparison.OrdinalIgnoreCase)) return false;
+        RequestBytes.KeepHeaderBytes(req);
+        return req.Headers["Origin"] is not null && req.Headers["Access-Control-Request-Method"] is not null;
     }
 
     /// <summary>A request past --max-requests: 503 and a line in the log, without starting it.</summary>
     private static void AnswerBusy(HttpListenerContext context, int maxRequests, Action<string> log)
     {
-        string method = context.Request.HttpMethod, target = MarkdownSecrets.RedactUrl(context.Request.RawUrl ?? "/");
+        string method = context.Request.HttpMethod, target = MarkdownSecrets.RedactUrl(RequestBytes.Target(context.Request));
         try
         {
             var res = context.Response;
@@ -1808,6 +1876,22 @@ public static class ServeCommand
     /// and never a forward.</summary>
     private static async Task AnswerSelfAsync(HttpListenerResponse res, string pathAndQuery,
         MtlsGateway gateway, GatewayRoutes routes, ServePolicy policy, CancellationToken ct)
+    {
+        if (AnswerSelf(pathAndQuery, gateway, routes, policy) is not { } bytes)
+        {
+            res.StatusCode = 404;
+            res.Close();
+            return;
+        }
+        res.StatusCode = 200;
+        res.ContentType = "application/json";
+        res.ContentLength64 = bytes.Length;
+        await res.OutputStream.WriteAsync(bytes, ct);
+        res.Close();
+    }
+
+    /// <summary>The JSON for one of the gateway's own endpoints, or null when there is none at that path.</summary>
+    private static byte[]? AnswerSelf(string pathAndQuery, MtlsGateway gateway, GatewayRoutes routes, ServePolicy policy)
     {
         string path = pathAndQuery.Split('?')[0].TrimEnd('/').ToLowerInvariant();
         byte[] bytes;
@@ -1900,15 +1984,9 @@ public static class ServeCommand
                 });
                 break;
             default:
-                res.StatusCode = 404;
-                res.Close();
-                return;
+                return null;
         }
-        res.StatusCode = 200;
-        res.ContentType = "application/json";
-        res.ContentLength64 = bytes.Length;
-        await res.OutputStream.WriteAsync(bytes, ct);
-        res.Close();
+        return bytes;
     }
 
     private static string BuildPacScript(GatewayRoutes routes, UpstreamAllowlist? allow, int port)

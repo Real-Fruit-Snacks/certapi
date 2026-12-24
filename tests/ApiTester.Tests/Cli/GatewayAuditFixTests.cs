@@ -339,7 +339,7 @@ public class GatewayBrowserHeaderTests
         var h = Rewrite(Options(location: true),
             ("Link", "<https://api.corp/items?page=2>; rel=\"next\", <https://cdn.other/x.css>; rel=preload, </relative>; rel=prev"),
             ("Content-Location", "https://api.corp/items/7"));
-        Assert.Equal("<http://127.0.0.1:8819/api/items?page=2>; rel=\"next\", <https://cdn.other/x.css>; rel=preload, </relative>; rel=prev", Get(h, "Link"));
+        Assert.Equal("<http://127.0.0.1:8819/api/items?page=2>; rel=\"next\", <https://cdn.other/x.css>; rel=preload, </api/relative>; rel=prev", Get(h, "Link"));
         Assert.Equal("http://127.0.0.1:8819/api/items/7", Get(h, "Content-Location"));
     }
 

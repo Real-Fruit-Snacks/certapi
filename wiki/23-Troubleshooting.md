@@ -481,7 +481,7 @@ says the same.
 - **404 for `/_/https://…`** — the gateway was started without `--allow`, so dynamic hosts are off.
 - **400** — the request target walks off the site's host (`//other.host/…`); the gateway refuses it
   before the certificate can reach that host.
-- **413** — the body is larger than `--max-body`.
+- **413** — the body is larger than `--max-body`, or than 64 MB with `--h2-listener` and no `--max-body`.
 - **403 to a browser's preflight** — the page's origin is not in `--cors <origins>`.
 - **502 for one site, others fine** — that site's own connection failed: its certificate, its trust
   (`"insecure"`, `"caFile"`), or the proxy. The per-request log line names the error.

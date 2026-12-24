@@ -168,9 +168,44 @@ public sealed class GatewayRecorder
         "body not kept" + (size is { } n ? $" ({n:N0} bytes)" : "") +
         $": the recording reached its {_budget / (1024 * 1024)} MB limit for bodies";
 
+    /// <summary>Throws, saying why, when a recording could not be written to <paramref name="path"/>:
+    /// better before the first exchange than after the last. Creates its folder when
+    /// <paramref name="createFolder"/> says so; otherwise nothing is left behind.</summary>
+    internal static void EnsureWritable(string path, bool createFolder)
+    {
+        string full = Path.GetFullPath(path);
+        if (Directory.Exists(full)) throw new IOException("it is a folder, not a file.");
+        string folder = Path.GetDirectoryName(full)!;
+        if (createFolder) Directory.CreateDirectory(folder);
+        if (File.Exists(full))
+        {
+            try { new FileStream(full, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete).Dispose(); }
+            catch (IOException) { /* another program has it open; it may be done by the time this is saved */ }
+        }
+        string probe = "certapi-" + Guid.NewGuid().ToString("N") + ".tmp";
+        if (Directory.Exists(folder))
+        {
+            File.Create(Path.Combine(folder, probe), 1, FileOptions.DeleteOnClose).Dispose();
+            return;
+        }
+        // The folder is still missing: whether it could be made is a question for the nearest one there is.
+        string? parent = folder;
+        while (parent is not null && !Directory.Exists(parent))
+        {
+            if (File.Exists(parent)) throw new IOException($"{parent} is a file, not a folder.");
+            parent = Path.GetDirectoryName(parent);
+        }
+        if (parent is null) throw new DirectoryNotFoundException($"there is no {Path.GetPathRoot(full)}.");
+        Directory.CreateDirectory(Path.Combine(parent, probe));
+        Directory.Delete(Path.Combine(parent, probe));
+    }
+
     /// <summary>Write everything captured so far as a HAR document. Called once, at shutdown.</summary>
     public void Save(string path)
     {
+        // Resolved and made here too: the folder may have gone while the gateway ran.
+        path = Path.GetFullPath(path);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         HarEntry[] snapshot;
         lock (_lock) snapshot = _entries.ToArray();
         // Written beside and moved into place: an interrupted save never leaves half a file where
@@ -178,7 +213,12 @@ public sealed class GatewayRecorder
         // second time as one string.
         string temp = path + ".tmp";
         using (var file = File.Create(temp)) HarWriter.WriteTo(file, snapshot, GatewayVersion);
-        File.Move(temp, path, overwrite: true);
+        try { AppState.ReplaceWithRetry(temp, path); }
+        catch
+        {
+            try { File.Delete(temp); } catch { /* the reason it could not be moved is the one to report */ }
+            throw;
+        }
     }
 
     private const string GatewayVersion = "certapi serve --record";
