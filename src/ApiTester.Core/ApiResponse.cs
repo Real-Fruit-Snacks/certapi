@@ -51,6 +51,13 @@ public sealed record RedirectHop(
     /// whole chain. Default zero keeps every existing construction site compiling and truthful
     /// (an unmeasured hop claims nothing); <see cref="ApiClient"/> sets it for real.</summary>
     public TimeSpan Elapsed { get; init; }
+
+    /// <summary>The headers the redirect came with. Empty when nobody kept them.</summary>
+    public IReadOnlyList<KeyValuePair<string, string>> Headers { get; init; }
+        = Array.Empty<KeyValuePair<string, string>>();
+
+    /// <summary>The body the redirect came with. Null when it was not read, or not kept.</summary>
+    public byte[]? Body { get; init; }
 }
 
 public sealed record ApiResponse
@@ -70,6 +77,9 @@ public sealed record ApiResponse
     public bool BodyTruncated { get; init; }
     public string? ContentType { get; init; }
     public TimeSpan Elapsed { get; init; }
+    /// <summary>How long the last request's body took to arrive, from its response headers to the last
+    /// byte read. Null when no headers arrived, or when nobody measured it.</summary>
+    public TimeSpan? BodyElapsed { get; init; }
     public ApiError? Error { get; init; }
     public ConnectionInfo? Connection { get; init; }
 

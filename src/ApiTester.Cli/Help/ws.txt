@@ -6,7 +6,8 @@ stdout. The client then listens until the server closes, --expect messages arriv
 
 Options:
   -m, --message <text>    Send this text after connecting (repeatable)
-  -H, --header "k: v"     Add a handshake request header (repeatable)
+  -H, --header "k: v"     Add a handshake request header (repeatable). For a server that
+                          needs a sub-protocol: -H "Sec-WebSocket-Protocol: <name>"
   --origin <origin>       Send Origin: <origin> on the handshake, as a page there would. A
                           server that checks it refuses a handshake from an origin it does
                           not trust (`certapi cors <ws-url> --audit` tries the risky ones)

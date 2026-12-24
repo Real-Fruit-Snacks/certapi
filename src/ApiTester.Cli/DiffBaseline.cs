@@ -16,12 +16,12 @@ public static class DiffBaseline
     /// escapes: an IOException or a JsonException reaching the top would print a stack trace for
     /// what is only ever a bad file the user named.</summary>
     public static ResponseSnapshot Resolve(string argument, string method, string url, AppState state,
-                                           IReadOnlyDictionary<string, string>? vars = null)
+                                           IReadOnlyDictionary<string, string>? vars = null, bool followRedirects = false)
     {
         if (string.Equals(argument, KnownGoodToken, StringComparison.OrdinalIgnoreCase))
             return FromKnownGood(method, url, state, vars);
         if (argument.EndsWith(".har", StringComparison.OrdinalIgnoreCase))
-            return FromHar(argument, method, url);
+            return FromHar(argument, method, url, followRedirects);
         if (argument.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
             return FromJson(argument);
         throw new CliDataException(
@@ -30,6 +30,27 @@ public static class DiffBaseline
 
     /// <summary>The recorded response for a HAR entry, for `run --diff-har`.</summary>
     public static ResponseSnapshot FromEntry(HarEntry entry) => ResponseSnapshot.From(entry);
+
+    /// <summary>An answer in the form <paramref name="entry"/> can be compared with. An archive may list
+    /// a redirect by its status and target alone: then its headers and body say nothing about what the
+    /// server sent. Where they are listed, an address among them is without its credentials.</summary>
+    public static ResponseSnapshot AsRecorded(HarEntry entry, ApiResponse response)
+    {
+        var actual = ResponseSnapshot.From(response);
+        if (entry.Response.Status is < 300 or >= 400) return actual;
+        if (entry.Response.Headers.Count == 0)
+            return actual with { Headers = Array.Empty<KeyValuePair<string, string>>(), Body = FromEntry(entry).Body };
+
+        var headers = actual.Headers.ToList();
+        for (int i = 0; i < headers.Count; i++)
+        {
+            string masked = HarWriter.RecordedUrl(headers[i].Value, includeSecrets: false);
+            if (headers[i].Key.Equals("Location", StringComparison.OrdinalIgnoreCase) &&
+                entry.Response.Headers.Any(h => h.Name.Equals("Location", StringComparison.OrdinalIgnoreCase) && h.Value == masked))
+                headers[i] = new(headers[i].Key, masked);
+        }
+        return actual with { Headers = headers };
+    }
 
     /// <summary>The stored known-good response of the saved request this send is repeating. Matching
     /// on method + URL rather than a name keeps `--diff known-good` usable from a plain
@@ -73,7 +94,7 @@ public static class DiffBaseline
         return null;
     }
 
-    private static ResponseSnapshot FromHar(string path, string method, string url)
+    private static ResponseSnapshot FromHar(string path, string method, string url, bool followRedirects)
     {
         if (!File.Exists(path)) throw new CliDataException($"--diff baseline file not found: {path}");
 
@@ -97,6 +118,16 @@ public static class DiffBaseline
                 $"--diff baseline '{path}' has no entry for {method} {url} " +
                 $"(it has {entries.Count} entries; none match).");
 
+        // A send that follows redirects ends at another answer than the first: the one the archive has
+        // for the address each redirect led to.
+        for (int followed = 0; followRedirects && followed < entries.Count && match.Response.Status is 301 or 302 or 303 or 307 or 308; followed++)
+        {
+            string to = match.Response.RedirectUrl;
+            if (Uri.TryCreate(match.Request.Url, UriKind.Absolute, out var from) && Uri.TryCreate(from, to, out var target)) to = target.ToString();
+            var next = entries.Skip(entries.IndexOf(match) + 1).FirstOrDefault(e => string.Equals(e.Request.Url, to, StringComparison.OrdinalIgnoreCase));
+            if (to.Length == 0 || next is null) break;
+            match = next;
+        }
         return ResponseSnapshot.From(match);
     }
 

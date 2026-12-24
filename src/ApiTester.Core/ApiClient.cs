@@ -404,6 +404,8 @@ public sealed class ApiClient : IDisposable
         var stopwatch = Stopwatch.StartNew();
         // The response being read: its status and headers stay readable after it is disposed.
         HttpResponseMessage? answered = null;
+        TimeSpan headersIn = default;
+        TimeSpan? BodyElapsed() => answered is null ? null : stopwatch.Elapsed - headersIn;
         try
         {
             string currentUrl = request.Url;
@@ -429,7 +431,7 @@ public sealed class ApiClient : IDisposable
                 // Composed by hand rather than left to the handler (see BuildCommonHandler's
                 // UseCookies = false): added even if the caller set a Cookie header themselves,
                 // because .NET's own cookie layer appends rather than replaces, and this has to match.
-                string cookieHeader = jar.GetCookieHeader(hopUri);
+                string cookieHeader = CookieText(jar.GetCookieHeader(hopUri));
                 if (!string.IsNullOrEmpty(cookieHeader))
                     message.Headers.TryAddWithoutValidation("Cookie", cookieHeader);
 
@@ -460,6 +462,7 @@ public sealed class ApiClient : IDisposable
                 // also cut as it streams, so it is never buffered whole first.
                 long hopSent = Stopwatch.GetTimestamp();
                 using var response = await http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+                headersIn = stopwatch.Elapsed;
                 answered = response;
                 // Read before anything else looks at the response, as HttpClient did: a redirect's
                 // body too, so its connection goes back to the pool and its hop time includes it.
@@ -506,6 +509,7 @@ public sealed class ApiClient : IDisposable
                             Error = new ApiError(ApiErrorKind.TooManyRedirects,
                                 $"Stopped after {transport.MaxRedirects} redirect(s): {currentUrl} " +
                                 $"redirected to {target} (raise --max-redirs to follow more)."),
+                            BodyElapsed = BodyElapsed(),
                             Redirects = hops,
                             Connection = BuildConnection()
                         };
@@ -530,7 +534,11 @@ public sealed class ApiClient : IDisposable
                     hops.Add(new RedirectHop(
                         (int)response.StatusCode, currentUrl, target.ToString(),
                         crossOrigin && carriedAuthorization, schemeDowngrade)
-                    { Elapsed = stopwatch.Elapsed - hopStarted });
+                    {
+                        Elapsed = stopwatch.Elapsed - hopStarted,
+                        Headers = HeadersOf(response),
+                        Body = drainedBytes > 0 ? null : body
+                    });
 
                     // .NET strips Authorization on its own cross-origin redirects; match that, but
                     // having recorded it, so a 401 from the new origin is explicable.
@@ -600,6 +608,7 @@ public sealed class ApiClient : IDisposable
                         return new ApiResponse
                         {
                             Elapsed = stopwatch.Elapsed,
+                            BodyElapsed = BodyElapsed(),
                             Error = new ApiError(ApiErrorKind.Timeout, "The request timed out while streaming the response body.", Flatten(ex)),
                             Redirects = hops,
                             Connection = BuildConnection(),
@@ -614,6 +623,7 @@ public sealed class ApiClient : IDisposable
                             return new ApiResponse
                             {
                                 Elapsed = stopwatch.Elapsed,
+                                BodyElapsed = BodyElapsed(),
                                 Error = new ApiError(ApiErrorKind.Unknown, "Could not write response stream: " + ex.Message, Flatten(ex)),
                                 Redirects = hops,
                                 Connection = BuildConnection(),
@@ -625,6 +635,7 @@ public sealed class ApiClient : IDisposable
                         return new ApiResponse
                         {
                             Elapsed = stopwatch.Elapsed,
+                            BodyElapsed = BodyElapsed(),
                             Error = new ApiError(errKind, ex.Message, Flatten(ex), socketError),
                             Redirects = hops,
                             Connection = BuildConnection(),
@@ -663,6 +674,7 @@ public sealed class ApiClient : IDisposable
                     BodyTruncated = truncated,
                     ContentType = response.Content.Headers.ContentType?.ToString(),
                     Elapsed = stopwatch.Elapsed,
+                    BodyElapsed = BodyElapsed(),
                     Redirects = hops,
                     Connection = BuildConnection(httpVersion: response.Version?.ToString())
                 };
@@ -674,6 +686,7 @@ public sealed class ApiClient : IDisposable
             return new ApiResponse
             {
                 Elapsed = stopwatch.Elapsed,
+                BodyElapsed = BodyElapsed(),
                 Error = new ApiError(ApiErrorKind.Timeout, "The request timed out.", Flatten(ex)),
                 Redirects = hops,
                 Connection = BuildConnection()
@@ -719,6 +732,10 @@ public sealed class ApiClient : IDisposable
             // ordinary trust refusal; the direct path's exception carries the same fact when there
             // is one, and NotChecked (revocationStatus's untouched default for that path) otherwise.
             var observedRevocation = refusal?.RevocationStatus ?? revocationStatus;
+            // A server that has other HTTP versions than the pinned one may say so in the handshake.
+            const int noCommonProtocol = unchecked((int)0x80090367);
+            bool otherVersionsOnly = transport.Version != HttpVersionMode.Auto &&
+                FirstInner<System.ComponentModel.Win32Exception>(ex)?.NativeErrorCode == noCommonProtocol;
             var kind =
                 // Checked FIRST, before the ordinary server-certificate-refusal branch below: both
                 // ServerCertificateRevokedException and ServerCertificateUntrustedException derive
@@ -732,6 +749,7 @@ public sealed class ApiClient : IDisposable
                 // server-certificate refusal instead, including a strict-unknown refusal (ruling 2
                 // asks for exactly one new error kind, not two).
                 : serverUntrusted || refusal is not null ? ApiErrorKind.ServerCertificateUntrusted
+                : otherVersionsOnly ? ApiErrorKind.Network
                 : HasInner<AuthenticationException>(ex) ? ApiErrorKind.CertificateRefused
                 : socketError switch
                 {
@@ -756,10 +774,13 @@ public sealed class ApiClient : IDisposable
                 : kind == ApiErrorKind.ServerCertificateUntrusted && pinRefused ? PinRefusedMessage
                 : kind == ApiErrorKind.ServerCertificateUntrusted
                     ? untrustedReason ?? FirstInner<ServerCertificateUntrustedException>(ex)?.Message ?? ex.Message
+                : otherVersionsOnly
+                    ? $"The server does not speak {(transport.Version == HttpVersionMode.Http2 ? "HTTP/2" : "HTTP/1.1")}, which this request is limited to."
                 // The kind stays what the failure was: a server that only offers to take a
-                // certificate can drop a connection for reasons of its own.
+                // certificate can drop a connection for reasons of its own. One that does not speak
+                // the pinned HTTP version dropped nothing: this end gave up on it.
                 : kind is ApiErrorKind.Network or ApiErrorKind.ConnectionReset or ApiErrorKind.CertificateRefused
-                    ? visitedOrigins.Count > 0 && sendTransport.Entry.CertificateWanted(sendTransport.CertificateKey(visitedOrigins[^1]))
+                    ? ex.HttpRequestError != HttpRequestError.VersionNegotiationError && visitedOrigins.Count > 0 && sendTransport.Entry.CertificateWanted(sendTransport.CertificateKey(visitedOrigins[^1]))
                         ? clientCertificate is null
                             ? CertificateWantedMessage
                             : "The connection was closed: " + CertificateWithheldMessage(clientCertificate.Subject)
@@ -768,6 +789,7 @@ public sealed class ApiClient : IDisposable
             return new ApiResponse
             {
                 Elapsed = stopwatch.Elapsed,
+                BodyElapsed = BodyElapsed(),
                 Error = new ApiError(kind, message, Flatten(ex), socketError),
                 Redirects = hops,
                 Connection = BuildConnection(observedRevocation)
@@ -794,6 +816,7 @@ public sealed class ApiClient : IDisposable
                 ReasonPhrase = answered.ReasonPhrase,
                 Headers = HeadersOf(answered),
                 Elapsed = stopwatch.Elapsed,
+                BodyElapsed = BodyElapsed(),
                 Error = new ApiError(ApiErrorKind.Unknown,
                     "The server answered, but its body does not decompress: " + ex.Message.TrimEnd('.') +
                     ". Its Content-Encoding may be wrong; --no-decompress returns the bytes as they were sent.", Flatten(ex)),
@@ -812,6 +835,25 @@ public sealed class ApiClient : IDisposable
                 Redirects = hops
             };
         }
+    }
+
+    /// <summary>A header's text goes out as UTF-8, as curl sends what was typed; .NET by itself refuses
+    /// anything but ASCII.</summary>
+    internal static readonly HeaderEncodingSelector<HttpRequestMessage> HeaderEncoding = static (_, _) => Encoding.UTF8;
+
+    /// <summary>The jar's cookies as text. .NET reads a response header as Latin-1, so a cookie the server
+    /// set in UTF-8 is in the jar one character per byte; read back as UTF-8, the same bytes go out.</summary>
+    private static string CookieText(string cookies)
+    {
+        bool ascii = true;
+        foreach (char c in cookies)
+        {
+            if (c > 0xFF) return cookies;
+            ascii &= c < 0x80;
+        }
+        if (ascii) return cookies;
+        byte[] bytes = Encoding.Latin1.GetBytes(cookies);
+        return System.Text.Unicode.Utf8.IsValid(bytes) ? Encoding.UTF8.GetString(bytes) : cookies;
     }
 
     private static List<KeyValuePair<string, string>> HeadersOf(HttpResponseMessage response)
@@ -873,6 +915,7 @@ public sealed class ApiClient : IDisposable
         // responses — and with them every hop, its status, and where the client certificate was
         // presented — are unobservable. SendAsync runs the chain itself instead.
         handler.AllowAutoRedirect = false;
+        handler.RequestHeaderEncodingSelector = HeaderEncoding;
         // Decoding is the default every other HTTP client uses; turning it off relays the bytes
         // exactly as the server framed them, which is what a byte-exact relay test needs.
         handler.AutomaticDecompression = transport.Decompress

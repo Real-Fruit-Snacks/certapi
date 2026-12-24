@@ -432,11 +432,6 @@ public static class RunCommand
                 stderr.WriteLine($"error: could not write --cookie-jar {cookieJarPath}: {ex.Message}");
             }
         }
-        if (harPath is not null && harEntries is not null)
-        {
-            File.WriteAllText(harPath, HarWriter.Write(harEntries, HarCreatorVersion()));
-            stderr.WriteLine($"wrote HAR to {harPath} ({harEntries.Count} entr{(harEntries.Count == 1 ? "y" : "ies")})");
-        }
 
         int passed = outcomes.Count(o => o.Passed);
         int failed = outcomes.Count - passed;
@@ -530,8 +525,9 @@ public static class RunCommand
         }
         if (!string.IsNullOrWhiteSpace(htmlReport))
             HtmlReportOutput.Write(htmlReport, HtmlReportBuilder.RenderRun(BuildReport(outcomes, skippedSteps, chainName, clock.Elapsed), DateTimeOffset.UtcNow, CliApp.ProductVersion), stderr);
+        bool harLost = harPath is not null && harEntries is not null && !HarOutput.Write(harPath, harEntries, HarCreatorVersion(), stderr);
 
-        return failed == 0 && !recordingLost && !jarLost ? ExitCodes.Ok : ExitCodes.Failure;
+        return failed == 0 && !recordingLost && !jarLost && !harLost ? ExitCodes.Ok : ExitCodes.Failure;
     }
 
     private static System.Text.RegularExpressions.Regex CompileGlob(string glob)
@@ -635,20 +631,22 @@ public static class RunCommand
         }
     }
 
-    private sealed class HarResult(string label, string method, string url, ApiResponse response, DiffResult? diff)
+    private sealed class HarResult(string label, string method, string url, ApiResponse response, DiffResult? diff, int recorded)
     {
         public string Label => label;
         public string Method => method;
         public string Url => url;
         public ApiResponse Response => response;
         public DiffResult? Diff => diff;
+        /// <summary>The status the archive has for it.</summary>
+        public int Recorded => recorded;
     }
 
     /// <summary>Replay a captured HAR's entries, in file order, as an ordered suite — WITH the
     /// selected client certificate attached, which is the entire point: a session captured in a
     /// browser replays authenticated. A HAR entry carries no assertions, so it passes on any 2xx
-    /// response. Never writes to saved state (it isn't a saved collection), matching --workspace
-    /// semantics.
+    /// response, or on the redirect it recorded. Never writes to saved state (it isn't a saved
+    /// collection), matching --workspace semantics.
     /// <para>Under --diff-har (<paramref name="diffOptions"/> non-null, which is the flag: there is
     /// nothing to configure when diffing is off) the pass rule changes — an entry passes only when
     /// its response is identical to the one recorded, status included. That is what makes a captured
@@ -679,6 +677,10 @@ public static class RunCommand
         if (ApiClient.ValidateTransport(transport, har.Log.Entries[0].Request.Url) is { } transportProblem)
             throw new CliUsageException(transportProblem);
 
+        // An archive lists a redirect and the request it led to as entries of their own, so following
+        // the first would send the second twice.
+        var asRecorded = transportOverrides.FollowAsked ? transport : transport with { FollowRedirects = false };
+
         var results = new List<HarResult>();
         var clock = Stopwatch.StartNew();
         int index = 0;
@@ -692,7 +694,7 @@ public static class RunCommand
             if (HarReader.MissingBody(entry) is { } missing)
             {
                 results.Add(new(label, pr.Method, pr.Url,
-                    new ApiResponse { Error = new ApiError(ApiErrorKind.Unknown, $"Not replayed: {missing}.") }, null));
+                    new ApiResponse { Error = new ApiError(ApiErrorKind.Unknown, $"Not replayed: {missing}.") }, null, 0));
                 continue;
             }
             // A recorded method that is not a valid token ("G ET") is that entry's failure, not the run's.
@@ -701,7 +703,7 @@ public static class RunCommand
             catch (Exception ex) when (ex is ArgumentException or FormatException)
             {
                 results.Add(new(label, pr.Method, pr.Url,
-                    new ApiResponse { Error = new ApiError(ApiErrorKind.Unknown, $"Invalid request: '{pr.Method}' is not an HTTP method.") }, null));
+                    new ApiResponse { Error = new ApiError(ApiErrorKind.Unknown, $"Invalid request: '{pr.Method}' is not an HTTP method.") }, null, 0));
                 continue;
             }
             var request = new ApiRequest
@@ -715,15 +717,16 @@ public static class RunCommand
                 ContentType = pr.ContentType ?? (pr.Body is not null || pr.BodyBytes is not null ? "" : null)
             };
             string host = TokenService.HostOf(pr.Url);
+            int recorded = entry.Response.Status;
             var response = services.Client.SendAsync(request, cert,
-                transport: transport,
+                transport: recorded is >= 300 and < 400 ? asRecorded : transport,
                 trustServerCertificate: predicates.For(host),
                 cancellationToken: services.Cancel).GetAwaiter().GetResult();
             // A transport failure produced no response to compare; it fails on its own terms below.
             DiffResult? diff = diffOptions is not null && response.Error is null
-                ? ResponseDiff.Compare(DiffBaseline.FromEntry(entry), ResponseSnapshot.From(response), diffOptions)
+                ? ResponseDiff.Compare(DiffBaseline.FromEntry(entry), DiffBaseline.AsRecorded(entry, response), diffOptions)
                 : null;
-            results.Add(new(label, pr.Method, pr.Url, response, diff));
+            results.Add(new(label, pr.Method, pr.Url, response, diff, recorded));
             if (diff is { Identical: false })
                 foreach (var line in DiffText.Format(diff).Split('\n'))
                     stderr.WriteLine($"{label}: {line}");
@@ -736,7 +739,8 @@ public static class RunCommand
         // Under --diff-har the diff *is* the verdict: the status is one of the things it compares, so
         // "it answered 200" no longer carries any information the diff hasn't already weighed.
         bool EntryPassed(HarResult r) =>
-            diffOptions is not null ? r.Diff is { Identical: true } : r.Response.IsSuccess;
+            diffOptions is not null ? r.Diff is { Identical: true }
+                : r.Response.IsSuccess || (r.Response.Error is null && r.Recorded is >= 300 and < 400 && r.Response.StatusCode == r.Recorded);
 
         int passed = results.Count(EntryPassed);
         int failed = results.Count - passed;

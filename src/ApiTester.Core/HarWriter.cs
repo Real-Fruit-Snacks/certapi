@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.Unicode;
 
 namespace ApiTester.Core;
 
@@ -59,6 +60,8 @@ public static class HarWriter
     private static HarPostData? PostDataOf(ApiRequest request, bool includeSecrets)
     {
         if (request.Parts is { Count: > 0 } parts) return FromParts(parts, includeSecrets);
+        if (request.BodyBytes?.Length > MaxBase64Bytes || request.Body?.Length > MaxJsonText)
+            return new HarPostData { MimeType = request.ContentType ?? "", Comment = TooLarge(request.BodyBytes?.LongLength ?? request.Body!.Length) };
         if (request.BodyBytes is not null)
             return new HarPostData
             {
@@ -118,9 +121,15 @@ public static class HarWriter
     // As browsers write a name in a Content-Disposition header.
     internal static string Quoted(string name) => name.Replace("\"", "%22").Replace("\r", "%0D").Replace("\n", "%0A");
 
+    /// <summary>A response's headers, with the credentials taken out of the addresses among them too.</summary>
+    private static List<HarNameValue> ResponseHeaders(IEnumerable<KeyValuePair<string, string>> headers, bool includeSecrets) =>
+        Redact(headers.Select(h => new HarNameValue(h.Key,
+            GatewayRecorder.UrlHeaders.Contains(h.Key, StringComparer.OrdinalIgnoreCase) ? RecordedUrl(h.Value, includeSecrets) : h.Value)), includeSecrets);
+
     private static HarEntry FromExchange(ApiRequest request, ApiResponse response, HarPostData? postData, bool includeSecrets)
     {
         double timeMs = response.Elapsed.TotalMilliseconds;
+        double bodyMs = response.BodyElapsed?.TotalMilliseconds ?? -1;
 
         var requestHeaders = Redact(request.Headers.Select(h => new HarNameValue(h.Key, h.Value)), includeSecrets);
 
@@ -132,7 +141,7 @@ public static class HarWriter
         var (_, rawQuery) = QueryString.Split(recordedUrl);
         var queryString = QueryString.Parse(rawQuery).Select(q => new HarNameValue(q.Key, q.Value)).ToList();
 
-        var responseHeaders = Redact(response.Headers.Select(h => new HarNameValue(h.Key, h.Value)), includeSecrets);
+        var responseHeaders = ResponseHeaders(response.Headers, includeSecrets);
 
         string redirectUrl = "";
         if (response.StatusCode is >= 300 and < 400)
@@ -156,7 +165,7 @@ public static class HarWriter
 
         return new HarEntry
         {
-            StartedDateTime = DateTimeOffset.UtcNow,
+            StartedDateTime = DateTimeOffset.UtcNow - response.Elapsed,   // written as soon as it is over
             Time = timeMs,
             Request = new HarRequest
             {
@@ -176,7 +185,7 @@ public static class HarWriter
                 Content = content,
                 RedirectUrl = redirectUrl
             },
-            Timings = new HarTimings { Wait = timeMs, Send = -1, Receive = -1 },
+            Timings = new HarTimings { Wait = bodyMs < 0 ? timeMs : Math.Max(0, timeMs - bodyMs), Send = -1, Receive = bodyMs },
             Certapi = certapi
         };
     }
@@ -192,6 +201,9 @@ public static class HarWriter
         // as a GET without the body; every other redirect repeats the request.
         string method = request.Method.Method;
         var postData = PostDataOf(request, includeSecrets);
+        // What is left for the final entry once every hop has its own time.
+        var ownTime = response.Elapsed;
+        var started = DateTimeOffset.UtcNow - response.Elapsed;
 
         foreach (var hop in response.Redirects)
         {
@@ -203,9 +215,10 @@ public static class HarWriter
             // draws a redirect that took real time as instant — the one place a reader looks to
             // find out that a chain of hops, not the destination, is what made a request slow.
             double hopMs = hop.Elapsed.TotalMilliseconds;
+            ownTime -= hop.Elapsed;
             entries.Add(new HarEntry
             {
-                StartedDateTime = DateTimeOffset.UtcNow,
+                StartedDateTime = started,
                 Time = hopMs,
                 Request = new HarRequest
                 {
@@ -221,8 +234,10 @@ public static class HarWriter
                     Status = hop.StatusCode,
                     StatusText = "",
                     HttpVersion = "HTTP/1.1",
-                    Headers = new List<HarNameValue>(),
-                    Content = new HarContent { Size = 0 },
+                    Headers = ResponseHeaders(hop.Headers, includeSecrets),
+                    Content = hop.Body is { } hopBody
+                        ? BuildContent(hopBody, hop.Headers.FirstOrDefault(h => h.Key.Equals("Content-Type", StringComparison.OrdinalIgnoreCase)).Value)
+                        : new HarContent { Size = 0, Comment = hop.Headers.Count > 0 ? "body not kept" : null },
                     RedirectUrl = RecordedUrl(hop.To, includeSecrets)
                 },
                 // -1 is HAR's own "not applicable", which is the truth for send/receive here; wait
@@ -231,6 +246,7 @@ public static class HarWriter
                 Timings = new HarTimings { Wait = hopMs > 0 ? hopMs : -1, Send = -1, Receive = -1 },
                 Certapi = null
             });
+            started += hop.Elapsed;
             bool isSafe = method.Equals("GET", StringComparison.OrdinalIgnoreCase) || method.Equals("HEAD", StringComparison.OrdinalIgnoreCase);
             if ((hop.StatusCode == 303 && !isSafe) ||
                 (hop.StatusCode is 301 or 302 && method.Equals("POST", StringComparison.OrdinalIgnoreCase)))
@@ -240,7 +256,8 @@ public static class HarWriter
             }
         }
 
-        var finalEntry = FromExchange(request, response, postData, includeSecrets);
+        var finalEntry = FromExchange(request,
+            response with { Elapsed = ownTime > TimeSpan.Zero ? ownTime : TimeSpan.Zero }, postData, includeSecrets);
         finalEntry.Request.Method = method;
         // Redacted here as well as inside FromExchange: this deliberately overwrites what that
         // built, so leaving it raw would undo the redaction a line after applying it.
@@ -272,9 +289,24 @@ public static class HarWriter
         }
     };
 
+    /// <summary>The most characters the JSON writer takes as one string.</summary>
+    private const int MaxJsonText = 1_000_000_000 / 6;
+
+    /// <summary>The most bytes whose base64 is within <see cref="MaxJsonText"/>.</summary>
+    private const int MaxBase64Bytes = MaxJsonText / 4 * 3;
+
+    /// <summary>Whether a response body can be one string of a JSON document: as its text, or as base64
+    /// when it is not text.</summary>
+    internal static bool FitsJson(byte[] body) =>
+        body.Length <= MaxBase64Bytes ||
+        (Utf8.IsValid(body) && body.AsSpan().IndexOf("\uFFFD"u8) < 0 && Encoding.UTF8.GetCharCount(body) <= MaxJsonText);
+
+    private static string TooLarge(long size) => $"body not kept: {size:N0} bytes is more than one JSON string can hold";
+
     private static HarContent BuildContent(byte[] body, string? contentType)
     {
         if (body.Length == 0) return new HarContent { Size = 0, MimeType = contentType ?? "", Text = "", Encoding = null };
+        if (!FitsJson(body)) return new HarContent { Size = body.LongLength, MimeType = contentType ?? "", Comment = TooLarge(body.LongLength) };
 
         string text = Encoding.UTF8.GetString(body);
         bool binary = text.Contains('�');

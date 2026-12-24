@@ -166,6 +166,20 @@ a third of the size of the one in 3.3.2, and four to seven times faster to start
 - `import wsdl` puts an RPC operation in the namespace its binding gives. The server refused the request otherwise.
 - `diff-env` shows the method of an operation without a name once.
 - `trust add --from-url --ca` no longer calls a certificate self-signed when the server only left its issuer out.
+- `run <file.har>` sends a recorded redirect and the request it led to once each. It used to follow the redirect and send the second request twice; `-L` still follows.
+- HAR files hold the headers and body of each redirect, the time each request started, and the time its body took. Credentials in a `Location` header are left out of them.
+- `send --diff <file.har>` compares a redirected answer with the recorded answer at the end of the redirects. It used to compare it with the redirect.
+- `--pac` works with a script on disk, as a path or a `file:` address. It always failed.
+- `ws` and `graphql subscribe` offer a sub-protocol given with `-H "Sec-WebSocket-Protocol: …"`. The connection used to fail when the server accepted it.
+- When a server does not speak the HTTP version you asked for, the error says so. It used to blame a missing or refused client certificate.
+- With `--ca-file`, a certificate from that CA that has expired or is not meant for servers is refused for that reason. The message also said that its issuer was not trusted.
+- `--timeout` on `send`, `curl`, and `call`, and `--connect-timeout`, take decimals such as `1.5`.
+- Header text outside ASCII is sent as UTF-8, as curl does. Such a request used to be refused, and `bench` and `fuzz --raw-engine` sent question marks.
+- `--timing` and `-w` count the time the body took to arrive. They stopped at the headers.
+- `--named-pipe` reports a pipe that does not exist at once. It used to wait for the whole time limit.
+- When a `--har` file cannot be written, the results, reports, and assertions still come out, and the exit code is 1.
+- A body too large for a JSON string is left out of `--har` and `send --json` with a note. The command used to fail.
+- Commands that run at the same time can share one `--log-file`. Only the first one could write to it.
 
 ## [3.3.2] - 2026-12-21
 

@@ -1,3 +1,7 @@
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+
 namespace ApiTester.Cli;
 
 /// <summary>Diagnostic sink for the global --debug / --log-file options. Debug lines go to
@@ -9,7 +13,7 @@ public sealed class CliLog : IDisposable
     public static CliLog None { get; } = new(debug: false, file: null, stderr: TextWriter.Null);
 
     private readonly TextWriter _stderr;
-    private readonly StreamWriter? _file;
+    private readonly FileStream? _file;
     private readonly object _lock = new();
 
     // Time since the process started, so a line says where in the run it happened — including the
@@ -23,7 +27,7 @@ public sealed class CliLog : IDisposable
     /// <summary>Whether a debug line goes anywhere: --debug, or a --log-file.</summary>
     public bool Active => DebugEnabled || _file is not null;
 
-    private CliLog(bool debug, StreamWriter? file, TextWriter stderr)
+    private CliLog(bool debug, FileStream? file, TextWriter stderr)
     {
         DebugEnabled = debug;
         _file = file;
@@ -48,13 +52,13 @@ public sealed class CliLog : IDisposable
     /// <summary>Open the sink. A log file that cannot be opened is a one-line warning, not an error.</summary>
     public static CliLog Create(bool debug, string? logFilePath, TextWriter stderr)
     {
-        StreamWriter? file = null;
+        FileStream? file = null;
         if (logFilePath is not null)
         {
             try
             {
                 if (Path.GetDirectoryName(logFilePath) is { Length: > 0 } dir) Directory.CreateDirectory(dir);
-                file = new StreamWriter(logFilePath, append: true) { AutoFlush = true };
+                file = OpenShared(logFilePath);
             }
             catch (Exception ex)
             {
@@ -63,6 +67,26 @@ public sealed class CliLog : IDisposable
         }
         return new CliLog(debug, file, stderr);
     }
+
+    /// <summary>Opens the log so that several commands can write to it at the same time. Through a handle
+    /// that may only append, Windows puts every write at the end of the file as it is at that moment, so
+    /// no command writes over another's lines.</summary>
+    private static FileStream OpenShared(string path)
+    {
+        const FileShare share = FileShare.ReadWrite;
+        var file = new FileStream(path, FileMode.OpenOrCreate, FileAccess.Write, share, bufferSize: 0);
+        if (!OperatingSystem.IsWindows()) return file;
+        var appending = ReOpenFile(file.SafeFileHandle, FileAppendData | Synchronize, (uint)share, 0);
+        // Not every file system or device can do that; the plain handle still reaches the end.
+        if (appending.IsInvalid) { appending.Dispose(); return file; }
+        file.Dispose();
+        return new FileStream(appending, FileAccess.Write, bufferSize: 0);
+    }
+
+    private const uint FileAppendData = 0x4, Synchronize = 0x100000;
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern SafeFileHandle ReOpenFile(SafeFileHandle original, uint access, uint share, uint flags);
 
     /// <summary>A debug diagnostic: stderr under --debug, log file always.</summary>
     public void Debug(string message)
@@ -87,7 +111,13 @@ public sealed class CliLog : IDisposable
         if (_file is null) return;
         lock (_lock)
         {
-            try { _file.WriteLine($"{DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", System.Globalization.CultureInfo.InvariantCulture)} [{level}] {stamp} {message}"); }
+            try
+            {
+                // One write for the whole line, so that no other command's line lands inside it.
+                byte[] line = Encoding.UTF8.GetBytes($"{DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", System.Globalization.CultureInfo.InvariantCulture)} [{level}] {stamp} {message}{Environment.NewLine}");
+                if (_file.CanSeek) _file.Seek(0, SeekOrigin.End);
+                _file.Write(line);
+            }
             catch { /* never break the command over logging */ }
         }
     }

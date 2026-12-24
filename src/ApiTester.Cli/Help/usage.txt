@@ -51,7 +51,8 @@ Commands:
 Global options (work on every command, anywhere on the line):
   --debug           Rich diagnostics on stderr: resolved URLs, headers (Authorization
                     masked), certificate lookup, TLS details, timings, full stack traces
-  --log-file <path> Append everything (diagnostics + all stderr output) to a log file
+  --log-file <path> Append everything (diagnostics + all stderr output) to a log file.
+                    Commands running at the same time can share one
   --profile <name>  Use this profile's defaults from the configuration file, so a long
                     command line becomes a short one (see 'certapi help config'). A
                     switch it turns on is turned off with --no-<switch>: --no-insecure

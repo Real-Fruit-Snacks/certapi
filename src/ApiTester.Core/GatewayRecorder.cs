@@ -200,7 +200,7 @@ public sealed class GatewayRecorder
                         : new HarNameValue(h.Key, h.Value))
             .ToList();
 
-    private static readonly string[] UrlHeaders = { "Location", "Content-Location", "Refresh", "Referer" };
+    internal static readonly string[] UrlHeaders = { "Location", "Content-Location", "Refresh", "Referer" };
 
     private static readonly string[] FramingHeaders = { "Transfer-Encoding", "Connection", "Content-Length" };
 

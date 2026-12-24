@@ -11,8 +11,10 @@ with no assertions passes on any 2xx response. Failed assertions are listed on s
 A <file.har> positional (captured in a browser, or by certapi send/run --har) replays
 its entries in file order as an ordered suite instead — WITH the client certificate you
 name attached, so a session captured in Chrome DevTools replays authenticated. A HAR
-entry carries no assertions, so it passes on any 2xx response. A HAR run never writes to
-saved state (it isn't a saved collection), matching --workspace semantics.
+entry carries no assertions, so it passes on any 2xx response, or on the redirect (3xx) it
+recorded. A recorded redirect is not followed, because the request it led to is an entry of
+its own; -L follows it. A HAR run never writes to saved state (it isn't a saved collection),
+matching --workspace semantics.
 
 Options:
   --all                   Run every saved request in the workspace
@@ -31,7 +33,9 @@ Options:
                           on later requests (cookie-based sessions)
   --json                  JSON results instead of the table
   --har <file>            Capture the whole suite (every request, and every redirect hop)
-                          as one HAR file, written once when the run finishes
+                          as one HAR file, written once when the run finishes. If it
+                          cannot be written, the results and the other reports still come
+                          out and the run exits 1
   --har-include-secrets   Keep credential header values in the captured HAR (Authorization,
                           Cookie, Set-Cookie, token, secret and API-key headers;
                           redacted by default)

@@ -572,9 +572,13 @@ public static class WarmDaemonClient
             string sockPath = Path.IsPathRooted(name) ? name : Path.Combine(Path.GetTempPath(), "CoreFxPipe_" + name);
             return Path.Exists(sockPath);
         }
-        if (WaitNamedPipeW(@"\\.\pipe\" + name, 1)) return true;
-        return Marshal.GetLastWin32Error() != ErrorFileNotFound;
+        return NamedPipeExists(@"\\.\pipe\" + name);
     }
+
+    /// <summary>Whether a pipe of that full name exists on this Windows machine or the one it names,
+    /// busy or not. Asking takes no place on it from anybody.</summary>
+    internal static bool NamedPipeExists(string path) =>
+        WaitNamedPipeW(path, 1) || Marshal.GetLastWin32Error() != ErrorFileNotFound;
 
     /// <summary>Send one RPC request to the warm daemon, distinguishing "not running" (safe to fall
     /// back to a direct send) from a post-connect transport/protocol failure (must NOT re-send

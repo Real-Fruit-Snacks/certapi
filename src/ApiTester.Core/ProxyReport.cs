@@ -223,14 +223,23 @@ public static class ProxyIntrospection
     /// script before IT rolls it out, or use one on a machine whose Internet Options name none.</summary>
     public static (string? Proxy, string? Error) EvaluatePac(string pacUrlOrPath, string targetUrl)
     {
-        string pacUrl = pacUrlOrPath;
-        if (!pacUrlOrPath.Contains("://", StringComparison.Ordinal))
+        string? path = !pacUrlOrPath.Contains("://", StringComparison.Ordinal) ? Path.GetFullPath(pacUrlOrPath)
+            : Uri.TryCreate(pacUrlOrPath, UriKind.Absolute, out var address) && address.IsFile ? address.LocalPath
+            : null;
+        if (path is null) return Evaluate(pacUrlOrPath);
+        if (!File.Exists(path)) return (null, $"--pac: file not found: {pacUrlOrPath}");
+        try
         {
-            string full = Path.GetFullPath(pacUrlOrPath);
-            if (!File.Exists(full)) return (null, $"--pac: file not found: {pacUrlOrPath}");
-            pacUrl = new Uri(full).AbsoluteUri;
+            using var script = new PacFileServer(File.ReadAllBytes(path));
+            return Evaluate(script.Url);
         }
-        return WinHttpProxyForUrl(targetUrl, new ProxySettings(false, pacUrl, false, null, null));
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Net.Sockets.SocketException)
+        {
+            return (null, $"--pac: could not use {pacUrlOrPath}: {ex.Message}");
+        }
+
+        (string?, string?) Evaluate(string pacUrl) =>
+            WinHttpProxyForUrl(targetUrl, new ProxySettings(false, pacUrl, false, null, null));
     }
 
     /// <summary>The manual proxy Internet Options names (ProxyEnable + ProxyServer), unless the URL
