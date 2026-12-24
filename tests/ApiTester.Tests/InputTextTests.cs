@@ -46,6 +46,17 @@ public sealed class InputTextTests : IDisposable
         Assert.Equal("Müller 日本", InputText.ReadFile(path));
     }
 
+    [Theory]
+    [InlineData("m\u00fcller.example", "certs", "--health", "--target", "@")]
+    [InlineData("[{\"name\":\"M\u00fcller\",\"url\":\"http://127.0.0.1:1/\"}]", "guard", "--once", "--targets", "")]
+    public void Lists_of_hosts_are_refused(string text, string command, string option, string listOption, string prefix)
+    {
+        string list = Ansi("hosts.txt", text);
+        var run = StreamsKit.Run(10, command, option, listOption, prefix + list);
+        Assert.Equal(ExitCodes.Data, run.Code);
+        Assert.Contains("hosts.txt is not UTF-8 text (line 1)", run.Err);
+    }
+
     [Fact]
     public async Task Batch_refuses_the_line_and_sends_nothing_damaged()
     {
