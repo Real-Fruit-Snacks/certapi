@@ -99,7 +99,7 @@ public static class MockCommand
                 // Body files are resolved against the scenario's own folder, so a scenario and its
                 // bodies move together rather than depending on the working directory.
                 scenario = MockScenario.Parse(
-                    File.ReadAllText(routesFile), Path.GetDirectoryName(Path.GetFullPath(routesFile)));
+                    InputFile.ReadText(routesFile), Path.GetDirectoryName(Path.GetFullPath(routesFile)));
             }
             catch (FormatException ex) { throw new CliDataException($"Could not parse '{routesFile}': {ex.Message}"); }
             foreach (var warning in scenario.Warnings) stderr.WriteLine("warning: " + warning);

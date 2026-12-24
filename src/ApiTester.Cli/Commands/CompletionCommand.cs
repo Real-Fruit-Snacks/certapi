@@ -73,7 +73,14 @@ public static class CompletionCommand
             # Windows PowerShell drops an empty argument on its way to a program, so an empty word
             # under the cursor is said with --empty instead.
             $flag = if ($wordToComplete -eq '') { '--empty' } else { '--word' }
-            $found = & $exe __complete $flag -- @words 2>$null
+            # certapi writes UTF-8, and PowerShell reads a program's output in the console's encoding.
+            $encoding = [Console]::OutputEncoding
+            try {
+                try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false } catch { }
+                $found = & $exe __complete $flag -- @words 2>$null
+            } finally {
+                try { [Console]::OutputEncoding = $encoding } catch { }
+            }
             foreach ($line in $found) {
                 if ([string]::IsNullOrEmpty($line)) { continue }
                 # A line may carry a description after a tab: shown as the tooltip.
@@ -254,7 +261,7 @@ public static class CompletionCommand
         "--store" => ["CurrentUser", "LocalMachine"],
         "--revocation" => ["none", "offline", "online"],
         "--tls-min" => ["1.2", "1.3"],
-        "--grant" => ["client_credentials", "password", "refresh", "device"],
+        "--grant" => ["client_credentials", "password", "refresh", "device", "code"],
         "--client-auth" => ["body", "basic", "private_key_jwt", "tls_client_auth"],
         "--tls-mode" => ["valid", "expired", "wrong-host", "self-signed"],
         "--suggest" => CorsSuggest.Frameworks,
@@ -283,7 +290,7 @@ public static class CompletionCommand
         var source = ConfigLoader.Discover(null, services.WorkingDirectory, services.UserConfigPath,
             environment: services.Environment, fileExists: services.FileExists);
         if (source is null) return [];
-        return ConfigLoader.Parse(File.ReadAllText(source.Path), source, services.Environment).Profiles.Keys;
+        return ConfigLoader.Parse(ConfigLoader.ReadFile(source.Path), source, services.Environment).Profiles.Keys;
     });
 
     private static IEnumerable<string> CollectionNames(CliServices services) => Safe(() =>

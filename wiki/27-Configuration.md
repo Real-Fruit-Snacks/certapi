@@ -73,7 +73,7 @@ check a gateway profile with `certapi config show`.
 | `connectTimeout` | `--connect-timeout`, in seconds |
 | `revocation`, `revocationStrict` | `--revocation`, `--revocation-strict` |
 | `retry` | `--retry` |
-| `timeout` | `--timeout`, in seconds. Read only by `send` (`serve` takes `serve.timeout`) |
+| `timeout` | `--timeout`, in seconds. Read by `send`, `curl`, `call`, `batch`, `cassette`, `diff-env` and `graphql` (`serve` takes `serve.timeout`) |
 | `insecure` | `--insecure` |
 | `workspace` | `--workspace`, relative to this file. Read by `send`, `curl`, `call`, `run`, `batch`, `cassette`, `certs`, `diff-env`, `doctor` and `workspace` |
 | `safeMode` | `--safe-mode` (`true`) — enforces corporate read-only mode (also accepted at the top level of `certapi.config.json`, where it applies across every profile and cannot be turned off by a profile) |

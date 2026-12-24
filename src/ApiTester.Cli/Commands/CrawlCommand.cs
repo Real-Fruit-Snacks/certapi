@@ -70,7 +70,7 @@ public static class CrawlCommand
         }
         if (bearer is not null) headers.Add(new("Authorization", "Bearer " + bearer));
         else if (basic is not null) headers.Add(new("Authorization", "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes(basic))));
-        var cookies = cookieSpecs.Select(c => c.Contains('=') ? c : NetscapeCookies.HeaderFor(c, start.ToString())).Where(c => c.Length > 0).ToList();
+        var cookies = cookieSpecs.Select(c => c.Contains('=') ? c : NetscapeCookies.HeaderFor(c, start.ToString(), stderr)).Where(c => c.Length > 0).ToList();
         if (cookies.Count > 0) headers.Add(new("Cookie", string.Join("; ", cookies)));
         headers.Add(new("User-Agent", "certapi-crawl"));
 

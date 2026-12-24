@@ -57,9 +57,9 @@ public static class ImportCommand
             }
             case "openapi":
             {
-                if (!File.Exists(positionals[1])) throw new CliDataException($"File not found: {positionals[1]}");
+                string document = ReadInput(positionals[1]);
                 ParsedCollection pc;
-                try { pc = OpenApiImporter.Parse(File.ReadAllText(positionals[1])); }
+                try { pc = OpenApiImporter.Parse(document); }
                 catch (Exception ex) { throw new CliDataException($"Could not parse '{positionals[1]}': {ex.Message}"); }
                 if (OpenApiImporter.NameTheServer(pc) is { } start)
                     warn([$"the document names no server{(start.Trim('/').Length > 0 ? $" beyond '{start}'" : "")}, so the requests start with {OpenApiImporter.ServerVariable}. Give it a value in an environment, or with --var baseUrl=https://…"]);
@@ -91,9 +91,8 @@ public static class ImportCommand
             }
             case "postman":
             {
-                if (!File.Exists(positionals[1])) throw new CliDataException($"File not found: {positionals[1]}");
                 PostmanImportResult result;
-                try { result = PostmanImport.Parse(File.ReadAllText(positionals[1])); }
+                try { result = PostmanImport.Parse(ReadInput(positionals[1])); }
                 catch (FormatException ex) { throw new CliDataException($"Could not parse '{positionals[1]}': {ex.Message}"); }
                 add(result.Root);
                 if (result.Variables is { } env)
@@ -107,9 +106,8 @@ public static class ImportCommand
             }
             case "insomnia":
             {
-                if (!File.Exists(positionals[1])) throw new CliDataException($"File not found: {positionals[1]}");
                 InsomniaImportResult result;
-                try { result = InsomniaImport.Parse(File.ReadAllText(positionals[1])); }
+                try { result = InsomniaImport.Parse(ReadInput(positionals[1])); }
                 catch (FormatException ex) { throw new CliDataException($"Could not parse '{positionals[1]}': {ex.Message}"); }
                 add(result.Root);
                 foreach (var env in result.Environments)
@@ -140,7 +138,7 @@ public static class ImportCommand
             {
                 if (!File.Exists(positionals[1])) throw new CliDataException($"File not found: {positionals[1]}");
                 WsdlImportResult result;
-                try { result = WsdlImport.Parse(File.ReadAllText(positionals[1])); }
+                try { result = WsdlImport.Parse(InputFile.ReadXml(positionals[1])); }
                 catch (FormatException ex) { throw new CliDataException($"Could not parse '{positionals[1]}': {ex.Message}"); }
                 add(result.Root);
                 warn(result.Warnings);
@@ -155,7 +153,7 @@ public static class ImportCommand
                 string folder = Path.GetDirectoryName(Path.GetFullPath(positionals[1])) ?? ".";
                 try
                 {
-                    pc = HttpFileImporter.Parse(File.ReadAllText(positionals[1]), Path.GetFileNameWithoutExtension(positionals[1]),
+                    pc = HttpFileImporter.Parse(InputFile.ReadText(positionals[1]), Path.GetFileNameWithoutExtension(positionals[1]),
                         path => ReadNamedFile(Path.Combine(folder, path)));
                 }
                 catch (FormatException ex) { throw new CliDataException($"Could not parse '{positionals[1]}': {ex.Message}"); }
@@ -175,6 +173,9 @@ public static class ImportCommand
         stderr.WriteLine($"Imported {added} request{(added == 1 ? "" : "s")} ({what}) into {(workspace is null ? "the live workspace" : workspace)}.");
         return ExitCodes.Ok;
     }
+
+    private static string ReadInput(string path) =>
+        File.Exists(path) ? InputFile.ReadText(path) : throw new CliDataException($"File not found: {path}");
 
     /// <summary>A file that an imported request names; null when it cannot be read.</summary>
     private static byte[]? ReadNamedFile(string path)
@@ -196,14 +197,13 @@ public static class ImportCommand
                 // A collection folder is often a git checkout, sometimes with packages for scripts.
                 if (relative.Split('/').Any(part => part is "node_modules" or ".git")) continue;
                 if (relative.EndsWith(".bru", StringComparison.OrdinalIgnoreCase) || relative.Equals("bruno.json", StringComparison.OrdinalIgnoreCase))
-                    files.Add((relative, File.ReadAllText(file)));
+                    files.Add((relative, InputFile.ReadText(file)));
             }
             if (!files.Any(f => f.Item1.EndsWith(".bru", StringComparison.OrdinalIgnoreCase)))
                 throw new CliDataException($"'{path}' has no .bru files: give a Bruno collection folder.");
             return BrunoImport.ParseFolder(files, Path.GetFileName(full.TrimEnd(Path.DirectorySeparatorChar)));
         }
-        if (!File.Exists(path)) throw new CliDataException($"File not found: {path}");
-        string text = File.ReadAllText(path);
+        string text = ReadInput(path);
         return path.EndsWith(".bru", StringComparison.OrdinalIgnoreCase)
             ? BrunoImport.ParseFile(text, Path.GetFileNameWithoutExtension(path))
             : BrunoImport.ParseJson(text);

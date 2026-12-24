@@ -20,6 +20,7 @@ Where curl and certapi send differ, curl's meaning is kept:
                           is sent unless a header names one
   user:password@host      sent as Basic auth, unless -u or an Authorization header is given
   -H "Name:"              leaves the header out; -H "Name;" sends it empty
+  -i, -I with -o <file>   the headers go into the file, in front of the body
   --json <data>           the data as JSON, with Content-Type and Accept application/json
   --cert / -E <file[:password]>
                           a certificate file (.pfx/.p12/.pem; --key for a separate key,

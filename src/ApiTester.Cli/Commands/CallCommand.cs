@@ -21,7 +21,7 @@ public static class CallCommand
         if (spec < 0) throw new CliUsageException(Help);
         string specPath = tokens[spec];
         if (!File.Exists(specPath)) throw new CliDataException($"OpenAPI document not found: {specPath}");
-        string json = File.ReadAllText(specPath);
+        string json = InputFile.ReadText(specPath);
 
         if (list)
         {

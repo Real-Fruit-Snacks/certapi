@@ -450,7 +450,10 @@ public static class SendCommand
         // export format) whose cookies for this URL are sent.
         var cookieValues = new List<string>();
         foreach (var spec in cookieSpecs)
-            cookieValues.Add(spec.Contains('=') ? R(spec) : NetscapeCookies.HeaderFor(spec, R(url)));
+            // The file --cookie-jar names is read as a jar further down, and its cookies are sent from there.
+            if (spec.Contains('=')) cookieValues.Add(R(spec));
+            else if (cookieJarPath is null || !Path.GetFullPath(spec).Equals(Path.GetFullPath(cookieJarPath), StringComparison.OrdinalIgnoreCase))
+                cookieValues.Add(NetscapeCookies.HeaderFor(spec, R(url), stderr));
         cookieValues.RemoveAll(string.IsNullOrEmpty);
         if (cookieValues.Count > 0) headerPairs.Add(new("Cookie", string.Join("; ", cookieValues)));
         long resumeFrom = 0;
@@ -1004,13 +1007,15 @@ public static class SendCommand
             }
         }
 
-        if (dumpHeaderFile is not null && response.Error is null)
+        string Head()
         {
-            var hsb = new StringBuilder();
-            hsb.AppendLine($"{response.StatusCode} {response.ReasonPhrase}".Trim());
-            foreach (var h in response.Headers) hsb.Append(h.Key).Append(": ").AppendLine(h.Value);
-            File.WriteAllText(dumpHeaderFile, hsb.ToString(), new UTF8Encoding(false));
+            var head = new StringBuilder();
+            head.AppendLine($"{response.StatusCode} {response.ReasonPhrase}".Trim());
+            foreach (var h in response.Headers) head.Append(h.Key).Append(": ").AppendLine(h.Value);
+            return head.ToString();
         }
+        if (dumpHeaderFile == "-" && response.Error is null) stdout.WriteLine(Head());
+        else if (dumpHeaderFile is not null && response.Error is null) File.WriteAllText(dumpHeaderFile, Head(), new UTF8Encoding(false));
 
         // ---- output ----
         // "-o -" is stdout, asked for by name: every byte, console or not. Without -o, a console
@@ -1045,14 +1050,13 @@ public static class SendCommand
         }
         else if (response.Error is null)
         {
-            if (include)
-            {
-                stdout.WriteLine($"{response.StatusCode} {response.ReasonPhrase}".Trim());
-                foreach (var h in response.Headers) stdout.WriteLine($"{h.Key}: {h.Value}");
-                stdout.WriteLine();
-            }
+            // curl writes the head to where the body goes: "-I -o /dev/null -w …" prints only what -w asks for.
+            byte[]? headInFile = include && curl is not null && bodyFile is not null && continueAt is null
+                ? Encoding.UTF8.GetBytes(Head() + Environment.NewLine) : null;
+            if (include && headInFile is null) stdout.WriteLine(Head());
             if (curl is { NoErrorBody: true } && response.StatusCode >= 400)
             {
+                if (headInFile is not null) File.WriteAllBytes(bodyFile!, headInFile);
                 // The line with the status is there already without --quiet.
                 if (quiet) stderr.WriteLine($"error: the server answered {response.StatusCode} {response.ReasonPhrase}".TrimEnd() + "; -f leaves its body out (--fail-with-body prints it).");
             }
@@ -1060,7 +1064,7 @@ public static class SendCommand
                 notResumed = !WriteResumed(bodyFile, resumeFrom, response, quiet, stderr);
             else if (bodyFile is not null)
             {
-                File.WriteAllBytes(bodyFile, response.Body);
+                File.WriteAllBytes(bodyFile, headInFile is null ? response.Body : [.. headInFile, .. response.Body]);
                 if (!quiet && services.StderrIsTerminal)
                     stderr.WriteLine($"saved {OutputText.Size(response.Body.LongLength)} to {bodyFile}");
             }

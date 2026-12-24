@@ -22,6 +22,9 @@ can pipe the body cleanly:
 certapi send https://api.example.com/users | ConvertFrom-Json
 ```
 
+Windows PowerShell 5.1 garbles accents in such a pipe until it is told that both sides are UTF-8; see
+[Text files, pipes and accents](21-CLI-Reference.md#text-files-pipes-and-accents) for the one line it takes.
+
 Exit codes are script-friendly: **0** success, **1** transport failure, **2** usage error,
 **3** data error. Add `--fail` to also exit 1 on HTTP (Hypertext Transfer Protocol) 4xx/5xx.
 

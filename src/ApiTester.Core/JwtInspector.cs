@@ -36,7 +36,9 @@ public sealed record JwtInfo(
 /// <summary>Offline JWT (JWS) decoder and human-readable formatter.</summary>
 public static class JwtInspector
 {
-    /// <summary>True when <paramref name="value"/> has the three-segment Base64Url shape of a JWT.</summary>
+    /// <summary>True when <paramref name="value"/> has the three-segment Base64Url shape of a JWT. An unsigned
+    /// one ends in an empty third segment, and is told from a name with a dot at its end by how its header
+    /// starts.</summary>
     public static bool LooksLikeJwt(string? value)
     {
         if (string.IsNullOrWhiteSpace(value)) return false;
@@ -45,7 +47,7 @@ public static class JwtInspector
         if (first <= 0) return false;
         var rest = span[(first + 1)..];
         int second = rest.IndexOf('.');
-        if (second <= 0 || second == rest.Length - 1) return false;
+        if (second <= 0 || (second == rest.Length - 1 && !span.StartsWith("ey", StringComparison.Ordinal))) return false;
         return rest[(second + 1)..].IndexOf('.') < 0;
     }
 

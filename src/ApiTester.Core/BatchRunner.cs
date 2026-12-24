@@ -374,6 +374,8 @@ public static class BatchRunner
                     string? line = await input.ReadLineAsync(stopToken).AsTask().WaitAsync(stopToken).ConfigureAwait(false);
                     if (line is null) break;
                     lineNo++;
+                    if (line.Contains(InputText.BadByte))
+                        throw new BatchFormatException($"Line {lineNo} is not UTF-8 text. Save the list as UTF-8.");
                     string trimmed = line.Trim();
                     if (trimmed.Length == 0 || trimmed.StartsWith('#')) continue;
 

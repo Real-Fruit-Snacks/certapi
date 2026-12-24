@@ -43,8 +43,8 @@ certapi inspect .\openid-configuration.json --type oidc
 ## Fleet Certificate Health Radar (`certapi certs --health`)
 
 `certapi certs --health` audits client certificates in your Windows Personal store alongside any
-number of remote `https://` endpoints in parallel, classifying each certificate as `ok`, `warn`,
-`critical`, or `expired`:
+number of remote `https://` endpoints in parallel, classifying each certificate as `ok`, `warn` or
+`fail` (expired, revoked, untrusted, or within `--fail-days`):
 
 ```powershell
 # Audit the local Windows store (warn within 30 days, fail within 14 days)

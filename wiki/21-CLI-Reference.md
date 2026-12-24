@@ -173,6 +173,23 @@ above.
 To run a curl command exactly as curl would read it — redirects followed only with `-L`, `-d` a form
 body, `-c` and `-v` as curl has them, `--json <data>` — paste it into [`certapi curl`](#curl).
 
+## Text files, pipes and accents
+
+A text file you give certapi, or text you pipe into it, is UTF-8, or UTF-16 with a byte-order mark
+(what Windows PowerShell's `>` writes). Anything else is refused with exit 3 and the file and line it
+is on, so that an accent never reaches a server as a damaged character. Windows PowerShell 5.1's
+`Set-Content` writes such a file unless it gets `-Encoding utf8`. Two things are taken as they are: the
+bytes of a body file (`-d @file`, `-F field=@file`, `-T`), and the lines of a [`fuzz`](#fuzz) wordlist,
+whose other bytes are requested as `%E9` and the like.
+
+certapi writes UTF-8 to a file or a pipe. Windows PowerShell 5.1 reads what a program prints, and pipes
+text into one, in other encodings, which costs the accents before certapi sees them. This line, typed
+once or in `$PROFILE`, makes both UTF-8 (PowerShell 7 needs only the second assignment):
+
+```powershell
+$OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+```
+
 ## Exit codes
 
 Script against these; they are stable.
@@ -234,8 +251,8 @@ How a request reaches the server. Accepted by [`send`](#send), [`batch`](#batch)
 [`tls`](#tls) takes the routing and TLS ones (it never uses a proxy).
 [`sse`](#sse), [`ws`](#ws), [`signalr`](#signalr), [`mqtt`](#mqtt), [`browse`](#browse), [`token`](#token) and [`doctor`](#doctor) take the
 [streaming subset](#transport-options-streaming-subset) instead.
-On `serve`, the redirect, decompression, HTTP-version and retry options are accepted but do not
-apply; `--sni` applies to every site's handshake (a site's own `"sni"` wins).
+On `serve`, the redirect and decompression options are accepted but do not apply, and of the HTTP
+versions only `--http2` does; `--sni` applies to every site's handshake (a site's own `"sni"` wins).
 
 #### Proxy
 
@@ -485,14 +502,14 @@ size and equality only.
 | `-o, --output <file>` | stdout | Write the body to a file. `-o -` writes all of it to stdout, even to a console window |
 | `-O, --remote-name` | off | Write the body to a file named as the URL's last path segment, in the current folder. Not with `-o` |
 | `-i, --include` | off | Print the status line and headers before the body |
-| `-w, --write-out <format>` | none | After the transfer, print `format` to stdout with curl's `%{variables}` filled in: `http_code` (`response_code`), `http_connect`, `method`, `scheme`, `url`, `url_effective`, `redirect_url`, `num_redirects`, `num_retries`, `content_type`, `size_download`, `size_header`, `size_request`, `speed_download`, `time_namelookup`, `time_connect`, `time_appconnect`, `time_pretransfer`, `time_starttransfer`, `time_total` (seconds, six decimals), `ssl_verify_result`, `tls_version`, `filename_effective`, `errormsg`, `exitcode`, `%{header{Name}}` for a response header, and `%{json}` for all of them as one object. `\n`, `\t` and `\r` are escapes; `@file` reads the format from a file. A variable it does not know is a usage error that lists the ones it does. `-w '%{http_code}\n' -o /dev/null`-style status checks work as in curl |
+| `-w, --write-out <format>` | none | After the transfer, print `format` to stdout with curl's `%{variables}` filled in: `http_code` (`response_code`), `http_connect`, `method`, `scheme`, `url`, `url_effective`, `redirect_url`, `num_redirects`, `num_retries`, `content_type`, `size_download`, `size_header`, `size_request` (the body; curl counts the headers too), `speed_download`, `time_namelookup`, `time_connect`, `time_appconnect`, `time_pretransfer`, `time_starttransfer`, `time_total` (seconds, six decimals), `ssl_verify_result`, `tls_version`, `filename_effective`, `errormsg`, `exitcode`, `%{header{Name}}` for a response header, and `%{json}` for all of them as one object. `\n`, `\t` and `\r` are escapes; `@file` reads the format from a file. A variable it does not know is a usage error that lists the ones it does. `-w '%{http_code}\n' -o /dev/null`-style status checks work as in curl |
 | `--max-filesize <size>` | none | Refuse a response body larger than this — `500k`, `10m`, `1g` or bytes. Nothing is kept or written; the send fails (exit 1) with a message giving the cap. For the endpoint that sometimes answers with a gigabyte you did not want |
 | `-r, --range <range>` | none | Ask for part of the body: `0-499`, `500-`, `-500` (the last 500 bytes), or several, comma-separated. Sent as `Range: bytes=…`; the server answers 206 with the part, or 200 with all of it if it ignores ranges |
 | `-C, --continue-at <offset\|->` | none | Resume a download into the `-o` file: `-` continues from the file's current size, a number from that byte. A 206 appends the rest; a 200 (the server ignored the range) rewrites the file from the start, saying so; a 416 for a file that is already whole leaves it alone. Any other answer, or a 206 for another part than the one asked for, leaves the file as it is and exits 1. Needs `-o <file>` |
 | `--pretty` | off | Pretty-print the body: JSON and XML reformatted, binary as hex |
 | `--json` | off | Print a JSON result envelope — status, headers, timing, body — instead of the raw body. A body too large for one JSON string (166 million characters; binary is written as base64, so about 125 MB of it) is left out: `notes` says so, and the exit code is 1. `-o` saves such a body |
 | `-f, --fail` | off | Exit 1 when the HTTP status is 400 or higher |
-| `-D, --dump-header <file>` | none | Write the response status line and headers to a file |
+| `-D, --dump-header <file>` | none | Write the response status line and headers to a file, or to stdout with `-D -` |
 | `--select <path>` | none | Extract a JSON value by dotted path (e.g. `data.items[0].id`); exits 1 if the path is missing or the body is not JSON |
 | `--raw` | off | With `--select`, print JSON string values without surrounding quotes |
 | `--max-size <bytes>` | unlimited | Exit 1 if the response body exceeds this many bytes |
@@ -501,7 +518,7 @@ size and equality only.
 | `--interval <seconds>` | `2` | Delay in seconds between `--until` or `--watch` attempts |
 | `--max-wait <seconds>` | `60` | Maximum total wait time for `--until` before failing with exit 1 |
 | `--watch <seconds>` | none | Repeat the request every `<seconds>` seconds until Ctrl+C |
-| `--warm` | off | Route the request through a running `certapi daemon` over a user-scoped Windows named pipe to reuse warm HTTP/2+3 connections and unlocked certificates (also enabled by `CERTAPI_WARM=1`). The request takes the route it would take without `--warm`: when the daemon was started with other proxy variables than this shell has, the request body is larger than about 50 MB, or `--timeout` is not a whole number of seconds, it is sent directly and a note says so |
+| `--warm` | off | Route the request through a running `certapi daemon` over a user-scoped Windows named pipe to reuse warm HTTP/2+3 connections and unlocked certificates (also enabled by `CERTAPI_WARM=1`). The request takes the route it would take without `--warm`: when the daemon was started with other proxy variables than this shell has, the request body is larger than about 50 MB, or `--timeout` is not a whole number of seconds, it is sent directly and a note says so. What the daemon cannot do is sent directly without a note: a certificate from a file, `--ca-file`, pinned servers, proxy and routing options, forms, signing, a cookie jar, `--wire` and `--timing` |
 | `--warm-pipe <name>` | per-user default | Override the named pipe name used with `--warm` |
 | `-q, -s, --quiet` | off | No metadata line on stderr |
 | `-S, --show-error`, `-#, --progress-bar` | — | Accepted for curl habits and change nothing: errors are always shown, and no progress meter is drawn |
@@ -1513,9 +1530,9 @@ handshake. The port defaults to 443 (or the STARTTLS protocol's plain port).
 | `--timeout <seconds>` | `15` | Give up after this long |
 | `--json` | off | The report as JSON |
 
-Accepts the [certificate](#certificate-options) block and the routing and TLS
-[transport options](#transport-options) (`--connect-to`, `--interface`, `--resolve`, `-4`/`-6`,
-`--tls-min`, `--ca-file`). A proxy is never used: this is not HTTP. Exit 0 when the handshake
+Accepts the [certificate](#certificate-options) block without `--insecure` (an untrusted server is
+shown, not refused) and the routing and TLS [transport options](#transport-options) (`--connect-to`,
+`--interface`, `--resolve`, `-4`/`-6`, `--tls-min`, `--ca-file`). A proxy is never used: this is not HTTP. Exit 0 when the handshake
 completes, 1 when it fails or the certificate offered is refused — the report still says how far
 it got. An untrusted chain is reported,
 not fatal: this command is for looking at it.

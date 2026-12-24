@@ -23,11 +23,19 @@ Console.CancelKeyPress += (_, e) =>
 // Text is UTF-8 wherever it is redirected, and goes to a console as characters. The console's code page
 // (437 or 850 on most machines) would damage it, and it cannot be switched for a while either: it belongs
 // to the window, so two certapi commands in one pipeline would switch it under each other's output.
-// UTF-16 is the encoding with which .NET writes characters to a console, and it leaves the code page alone.
+// UTF-16 is the encoding with which .NET reads and writes characters at a console, and it leaves the code
+// page alone.
 var utf8 = new System.Text.UTF8Encoding(false);
 if (OperatingSystem.IsWindows())
 {
-    if (Console.IsInputRedirected) Console.SetIn(new StreamReader(Console.OpenStandardInput(), utf8, detectEncodingFromByteOrderMarks: false));
+    if (Console.IsInputRedirected) Console.SetIn(new StreamReader(Console.OpenStandardInput(), ApiTester.Core.InputText.Utf8, detectEncodingFromByteOrderMarks: true));
+    else
+        try
+        {
+            Console.InputEncoding = System.Text.Encoding.Unicode;
+            Console.SetIn(new TypedText(Console.In));
+        }
+        catch (IOException) { /* no console to configure */ }
     if (!Console.IsOutputRedirected || !Console.IsErrorRedirected)
         try { Console.OutputEncoding = System.Text.Encoding.Unicode; }
         catch (IOException) { /* no console to configure */ }

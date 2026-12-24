@@ -70,7 +70,7 @@ public static class WsCommand
         async Task<int> RunAsync()
         {
             using var safeStdinCts = CancellationTokenSource.CreateLinkedTokenSource(services.Cancel);
-            bool safeStdinViolation = false;
+            bool safeStdinViolation = false, notText = false;
             await using var session = new WebSocketSession { AnswerWithin = services.StreamAnswerWithin };
             try
             {
@@ -128,6 +128,13 @@ public static class WsCommand
                                await input.ReadLineAsync(services.Cancel) is { } raw)
                         {
                             string line = WithoutMark(raw);
+                            if (InputText.Problem(line, "A piped line") is { } problem)
+                            {
+                                notText = true;
+                                stderr.WriteLine($"error: {problem} It was not sent.");
+                                try { safeStdinCts.Cancel(); } catch (ObjectDisposedException) { }
+                                return;
+                            }
                             await session.SendTextAsync(line, services.Cancel);
                             if (!quiet) stderr.WriteLine($"> {line}");
                         }
@@ -155,14 +162,15 @@ public static class WsCommand
                         if (++got >= want) break;
                     }
             }
-            catch (OperationCanceledException) when (safeStdinViolation || services.Cancel.IsCancellationRequested)
+            catch (OperationCanceledException) when (safeStdinViolation || notText || services.Cancel.IsCancellationRequested)
             {
-                if (!safeStdinViolation && !quiet) stderr.WriteLine("cancelled.");
+                if (!safeStdinViolation && !notText && !quiet) stderr.WriteLine("cancelled.");
             }
 
             try { safeStdinCts.Cancel(); } catch (ObjectDisposedException) { }
             await session.CloseAsync(CancellationToken.None);
             if (safeStdinViolation) return ExitCodes.Usage;
+            if (notText) return ExitCodes.Data;
             string received = $"{got} message{(got == 1 ? "" : "s")}";
             if (session.Fault is { } fault && !services.Cancel.IsCancellationRequested)
             {

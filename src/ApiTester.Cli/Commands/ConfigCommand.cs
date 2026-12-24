@@ -150,7 +150,7 @@ public static class ConfigCommand
     private static CertapiConfig Load(ConfigSource? source)
     {
         if (source is null) return CertapiConfig.Empty;
-        try { return ConfigLoader.Parse(File.ReadAllText(source.Path), source); }
+        try { return ConfigLoader.Parse(ConfigLoader.ReadFile(source.Path), source); }
         catch (ConfigException ex) { throw new CliDataException(ex.Message); }
         catch (IOException ex) { throw new CliDataException($"could not read {source.Path}: {ex.Message}"); }
     }

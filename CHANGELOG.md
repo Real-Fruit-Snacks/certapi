@@ -54,7 +54,7 @@ a third of the size of the one in 3.3.2, and four to seven times faster to start
 - The first line of `--debug` and `--log-file` names only the command. For `ws`, `sse`, `token`, and similar commands it could hold a token or a password from the URL.
 - `call` sends every value of a list parameter, the way the document says, and forms and XML as the type the document gives. It used to send only the last value, and forms as JSON. It also uses a server set on a path or an operation, as `import openapi` and `cors --from-openapi` do now, sends the form fields of Swagger 2 documents, and accepts `--data-raw`, `-XPUT`, and `-I`.
 - `--md`, `--junit`, and `--html-report` leave out cookies, keys, and tokens that a failed assertion found.
-- Piped input that starts with a byte-order mark works in `batch` and `fuzz`.
+- Piped input that starts with a byte-order mark works in `batch`, `fuzz` and `graphql`, also with the two marks Windows PowerShell 5.1 writes after the usual UTF-8 profile line.
 - `fuzz` fills in `{{variables}}` in wordlist paths, and `fuzz` and `bench` accept `--strict-vars`.
 - `--no-env-proxy` works. The request still went through the proxy the environment names.
 - `send --warm` takes the route it would take without `--warm`. When the daemon was started with other proxy variables, or the upload is over about 50 MB, the request is sent directly and a note says so. Large responses come through the daemon now.
@@ -206,6 +206,17 @@ a third of the size of the one in 3.3.2, and four to seven times faster to start
 - `serve --record`, `--shadow-diff`, and `--shadow-export-suite` make a missing folder and refuse a file that cannot be written before the gateway starts. A recording that cannot be written at the end is kept in the temporary folder, and the exit code is 1. It used to be lost, with exit code 0.
 - `serve --token` accepts `bearer` in any case.
 - `serve --help` and the handbook say that `--cors` without a value admits only pages on this machine.
+- **Text files that are not UTF-8 are refused, with the file and the line, instead of being sent with damaged letters.** Windows PowerShell 5.1's `Set-Content` writes such files; `batch`, `graphql`, `import`, `call`, `cors`, `diff-env`, `mock`, `twin`, `serve --routes`, `browse --script` and others turned each accent in them into a replacement character. Text piped into `batch`, `graphql` and `ws` is checked the same way.
+- `fuzz` asks for a wordlist line that is not UTF-8 with the bytes it has (`/caf%E9`), not with a replacement character.
+- `mqtt --publish` sends piped lines that are not UTF-8 byte for byte.
+- Text typed or pasted at a console keeps every character, whatever the code page: a euro sign reaches `ws` as a euro sign, and `curl -d @-` sends typed text as UTF-8.
+- `-D -` prints the status line and headers to stdout, as curl does, instead of writing a file named `-`.
+- `certapi curl` puts the headers of `-I` and `-i` into the `-o` file, as curl does, so `-I -o /dev/null -w '%{http_code}'` prints the status code alone.
+- `-b <file>` reads the jar that `--cookie-jar` (and `certapi curl -c`) writes; its cookies were left out without a word. A file with no cookie in it that can be read gives a warning.
+- `certapi curl -H "Accept-Encoding:"` leaves that header out.
+- PowerShell completion inserts names with accents correctly at any code page, and `token --grant` completes `code` too.
+- `certapi --version`, `help`, `completion` and `wiki` work in a folder whose configuration file is broken.
+- `token inspect` reads an unsigned token, which ends in a dot; `inspect` says so when a file it was given is not there.
 
 ## [3.3.2] - 2026-12-21
 

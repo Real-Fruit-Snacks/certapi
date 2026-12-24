@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading.Channels;
+using ApiTester.Core;
 
 namespace ApiTester.Cli.Mcp;
 
@@ -310,6 +311,7 @@ public sealed class McpServer
                 if (string.IsNullOrWhiteSpace(line)) continue;
                 try
                 {
+                    if (line.Contains(InputText.BadByte)) { Write(new[] { Error(null, ParseError, "Parse error: the message is not UTF-8") }); continue; }
                     JsonElement root;
                     try
                     {

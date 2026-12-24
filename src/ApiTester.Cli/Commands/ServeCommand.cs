@@ -1052,7 +1052,7 @@ public static class ServeCommand
     {
         if (!File.Exists(path)) throw new CliDataException($"--routes: {path} does not exist.");
         IReadOnlyList<GatewayRouteSpec> specs;
-        try { specs = GatewayRoutesFile.Parse(File.ReadAllText(path), path, Path.GetDirectoryName(Path.GetFullPath(path))); }
+        try { specs = GatewayRoutesFile.Parse(InputFile.ReadText(path), path, Path.GetDirectoryName(Path.GetFullPath(path))); }
         catch (InvalidDataException ex) { throw new CliDataException(ex.Message); }
         return BuildSites(specs, "--routes", store, services, stderr, gatewayRoots, origins);
     }

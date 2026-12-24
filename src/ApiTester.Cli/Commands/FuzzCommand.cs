@@ -97,10 +97,15 @@ public static class FuzzCommand
 
         // ---- wordlist ----
         string listText;
-        if (wordlist == "-") listText = input.ReadToEnd();
+        // A public wordlist can hold lines in other encodings: such a byte is asked for as it is in the list.
+        if (wordlist == "-") listText = input.ReadToEnd().Replace(InputText.BadByte, '%');
         else if (wordlist is null) listText = BuiltInWordlist.Text;   // no -w: use the built-in starter list
         else if (!File.Exists(wordlist)) throw new CliDataException($"Wordlist not found: {wordlist}");
-        else listText = File.ReadAllText(wordlist);
+        else
+        {
+            using var list = new StreamReader(wordlist, InputText.Utf8, detectEncodingFromByteOrderMarks: true);
+            listText = list.ReadToEnd().Replace(InputText.BadByte, '%');
+        }
         var entries = EndpointList.Parse(listText);
         if (entries.Count == 0) throw new CliDataException("The wordlist has no endpoints (only blanks/comments).");
         if (services.SafeMode)

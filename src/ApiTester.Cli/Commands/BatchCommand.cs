@@ -95,7 +95,7 @@ public static class BatchCommand
                     FileShare.Read,
                     bufferSize: 4096,
                     FileOptions.Asynchronous | FileOptions.SequentialScan);
-                fileReader = new StreamReader(fs, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+                fileReader = new StreamReader(fs, InputText.Utf8, detectEncodingFromByteOrderMarks: true);
                 reader = fileReader;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

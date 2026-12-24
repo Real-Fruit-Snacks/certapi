@@ -153,7 +153,7 @@ public static class DiffEnvCommand
                 throw new CliDataException($"OpenAPI specification not found: {openApiPath}");
             try
             {
-                operations = EnvironmentDriftRunner.FromOpenApi(File.ReadAllText(openApiPath), cliVars);
+                operations = EnvironmentDriftRunner.FromOpenApi(InputFile.ReadText(openApiPath), cliVars);
             }
             catch (Exception ex) when (ex is FormatException or System.Text.Json.JsonException or IOException or UnauthorizedAccessException)
             {

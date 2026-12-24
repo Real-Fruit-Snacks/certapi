@@ -107,7 +107,8 @@ public static class CurlCommand
         var forms = new List<CurlForm>();
         var urlQueries = new List<string>();
         bool follow = false, get = false, json = false, contentTypeGiven = false, noContentType = false, acceptGiven = false,
-             authorizationGiven = false, methodGiven = false, windowsAuth = false, verbose = false, urlencode = false;
+             authorizationGiven = false, methodGiven = false, windowsAuth = false, verbose = false, urlencode = false,
+             noEncodingHeader = false, compressed = false;
         string? user = null, upload = null;
         bool ended = false;
         // The option just passed on as it is: the next token may be its value. Where the address is
@@ -122,10 +123,11 @@ public static class CurlCommand
             bool empty = colon < 0 && header.EndsWith(';') && header.Trim().Length > 1;
             string headerName = (empty ? header.TrimEnd()[..^1] : colon < 0 ? header : header[..colon]).Trim();
             // "Name:" takes out a header curl sends by itself. certapi sends none of them unasked, except
-            // the type of a body.
+            // the type of a body and the compressions it can read.
             bool removed = colon > 0 && string.IsNullOrWhiteSpace(header[(colon + 1)..]);
             if (headerName.Equals("Content-Type", StringComparison.OrdinalIgnoreCase)) { contentTypeGiven = true; noContentType = removed; }
             if (headerName.Equals("Accept", StringComparison.OrdinalIgnoreCase)) acceptGiven = true;
+            if (removed && headerName.Equals("Accept-Encoding", StringComparison.OrdinalIgnoreCase)) noEncodingHeader = true;
             if (headerName.Equals("Authorization", StringComparison.OrdinalIgnoreCase)) authorizationGiven = true;
             if (removed) return;
             output.Add("-H"); output.Add(empty ? headerName + ":" : header);
@@ -202,7 +204,9 @@ public static class CurlCommand
                 {
                     string header = Value();
                     if (header.Length < 2 || header[0] != '@') { AddHeader(header); break; }
-                    foreach (string line in Encoding.UTF8.GetString(ReadFile(header)).Split('\n'))
+                    string lines = InputText.Utf8.GetString(ReadFile(header)).TrimStart('\uFEFF');
+                    if (InputText.Problem(lines, header[1..]) is { } problem) throw new CliDataException(problem + " Save it as UTF-8.");
+                    foreach (string line in lines.Split('\n'))
                         if (line.TrimEnd('\r') is { Length: > 0 } fromFile) AddHeader(fromFile);
                     break;
                 }
@@ -230,6 +234,7 @@ public static class CurlCommand
                 case "--cert-type": case "--key-type": Value(); break;   // certapi reads the format from the file
                 case "-c": case "--cookie-jar": output.Add("--cookie-jar=" + Value()); break;
                 case "-v": case "--verbose": verbose = true; break;
+                case "--compressed": compressed = true; break;
                 case "-f": case "--fail": body.NoErrorBody = true; output.Add(t); break;
                 case "--fail-with-body": body.NoErrorBody = false; output.Add(t); break;
                 default:
@@ -247,6 +252,8 @@ public static class CurlCommand
         if (upload is not null) AddUpload(body);
         if (forms.Count > 0) AddForms(body);
         if (!follow) added.Add("--no-redirect");
+        if (noEncodingHeader) added.Add("--no-decompress");
+        else if (compressed) added.Add("--compressed");
         if (verbose) added.Add("--debug");
 
         // curl joins every -d and --data-urlencode part with & in the order they were given. On
@@ -386,12 +393,17 @@ public static class CurlCommand
         try
         {
             if (path != "-") return File.ReadAllBytes(path);
-            using var stdin = Console.OpenStandardInput();
-            using var copy = new MemoryStream();
             CliApp.SecondCtrlCQuits = true;
-            try { stdin.CopyTo(copy); }
+            try
+            {
+                // A pipe carries bytes; what is typed is text.
+                if (!Console.IsInputRedirected) return Encoding.UTF8.GetBytes(Console.In.ReadToEnd());
+                using var stdin = Console.OpenStandardInput();
+                using var copy = new MemoryStream();
+                stdin.CopyTo(copy);
+                return copy.ToArray();
+            }
             finally { CliApp.SecondCtrlCQuits = false; }
-            return copy.ToArray();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

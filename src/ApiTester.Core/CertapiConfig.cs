@@ -212,6 +212,14 @@ public static class ConfigLoader
         return null;
     }
 
+    /// <summary>The text of a configuration file. A byte in it that is not UTF-8 is an error only in a value
+    /// that is used, which <see cref="Expand"/> sees: one in a comment changes nothing.</summary>
+    public static string ReadFile(string path)
+    {
+        using var reader = new StreamReader(path, InputText.Utf8, detectEncodingFromByteOrderMarks: true);
+        return reader.ReadToEnd();
+    }
+
     /// <summary>The conventional per-user location, or null on a platform without one.</summary>
     public static string? DefaultUserConfigPath()
     {
@@ -482,6 +490,8 @@ public static class ConfigLoader
     internal static string? Expand(
         string? value, string field, string profileName, ConfigSource? source, Func<string, string?>? environment)
     {
+        if (value is not null && value.Contains(InputText.BadByte))
+            throw new ConfigException($"profile '{profileName}' in {source?.Path ?? "the configuration"}: '{field}' is not UTF-8 text. Save the file as UTF-8.");
         if (value is null || !value.Contains("${env:", StringComparison.Ordinal)) return value;
         var lookup = environment ?? Environment.GetEnvironmentVariable;
 

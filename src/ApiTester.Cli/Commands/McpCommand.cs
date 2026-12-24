@@ -177,7 +177,7 @@ public static class McpCommand
                 var fi = new FileInfo(openApiPath);
                 if (fi.Length > 16L * 1024 * 1024)
                     throw new CliDataException($"--openapi file '{openApiPath}' exceeds the 16 MiB limit.");
-                pinnedOpenApiJson = File.ReadAllText(openApiPath);
+                pinnedOpenApiJson = InputFile.ReadText(openApiPath);
                 // Validate parseable OpenAPI JSON eagerly at launch
                 _ = SdkSchemaModel.FromOpenApi(pinnedOpenApiJson);
             }
