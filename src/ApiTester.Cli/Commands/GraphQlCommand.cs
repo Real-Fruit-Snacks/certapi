@@ -251,6 +251,10 @@ public static class GraphQlCommand
         if (!Uri.TryCreate(rawUrl, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https" or "ws" or "wss"))
             throw new CliUsageException($"graphql subscribe requires an http(s):// or ws(s):// URL, got '{rawUrl}'.");
 
+        var httpForm = new UriBuilder(uri) { Scheme = uri.Scheme is "https" or "wss" ? "https" : "http", Port = uri.Port }.Uri;
+        if (ApiClient.ValidateTransport(transport, httpForm.AbsoluteUri) is { } problem) throw new CliUsageException(problem);
+        if (transport.ProxyHeaders.Count > 0) throw new CliUsageException("--proxy-header applies to 'graphql introspect' and 'graphql query' only.");
+
         string subDoc = ReadTextOrAtFile(positionals[2], input, allowStdin: true, "subscription");
         string? varsJson = varsArg is null ? null : ReadTextOrAtFile(varsArg, input, allowStdin: false, "--variables");
 

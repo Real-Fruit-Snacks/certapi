@@ -60,6 +60,9 @@ public static class StreamTransport
         if (clientCertificate is not null)
             ssl.ClientCertificates = new X509CertificateCollection { clientCertificate };
         handler.SslOptions = ssl;
+        // --resolve, --connect-to, --interface, -4/-6 and the sockets that are no network at all.
+        if (options.CustomDial || options.Resolve.Count > 0 || options.AddressFamily != AddressFamilyPreference.Any)
+            handler.ConnectCallback = async (context, ct) => await ConnectionDialer.DialAsync(options, context.DnsEndPoint, ct);
         LoopbackConnect.Install(handler);
         return handler;
     }
@@ -88,14 +91,59 @@ public static class StreamTransport
     }
 
     /// <summary>A plain connection under the same rules, <c>--connect-timeout</c> included.</summary>
-    public static async Task<Stream> OpenPlainAsync(string host, int port, TransportOptions options, CancellationToken ct)
+    public static async Task<Stream> OpenPlainAsync(string host, int port, TransportOptions options, CancellationToken ct,
+        TimeSpan? answerWithin = null)
     {
         using var limit = ConnectLimit(options, ct);
-        try { return await ConnectionDialer.DialAsync(options, new DnsEndPoint(host, port), limit?.Token ?? ct); }
+        try { return await DialAsync(host, port, options, answerWithin ?? WebSocketSession.DefaultAnswerWithin, limit?.Token ?? ct); }
         catch (OperationCanceledException) when (limit is not null && !ct.IsCancellationRequested)
         {
             throw NotConnected(host, port, options);
         }
+    }
+
+    /// <summary>Why a connection that is not HTTP cannot go the way <c>--proxy</c> says, or null when
+    /// it can: only an http:// proxy opens a tunnel for any protocol that this client can ask for.</summary>
+    public static string? CannotTunnel(string scheme, string host, int port, TransportOptions options) =>
+        ConnectionDialer.ExplicitProxy(options, new DnsEndPoint(host, port)) is { } proxy && proxy.Scheme != Uri.UriSchemeHttp
+            ? $"{scheme}:// can go through an http:// proxy only, not {proxy.Scheme}://. Use the broker's wss:// address, which goes through any proxy, or --no-proxy to connect directly."
+            : null;
+
+    private static async Task<Stream> DialAsync(string host, int port, TransportOptions options, TimeSpan answerWithin, CancellationToken ct)
+    {
+        var target = new DnsEndPoint(host, port);
+        if (ConnectionDialer.ExplicitProxy(options, target) is not { } proxy) return await ConnectionDialer.DialAsync(options, target, ct);
+        if (CannotTunnel("this protocol", host, port, options) is { } problem) throw new InvalidOperationException(problem);
+        using var wait = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        if (options.ConnectTimeout is null) wait.CancelAfter(answerWithin);
+        try { return await ConnectionDialer.TunnelAsync(options, proxy, target, wait.Token); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new IOException($"no answer from the proxy {proxy.Host}:{proxy.Port} within {answerWithin.TotalSeconds:0.###} s (--connect-timeout <s> waits longer)");
+        }
+    }
+
+    /// <summary>The TLS handshake of a connection the handler asked for, naming <paramref name="sni"/>:
+    /// the handler itself takes the name from the URL and has no setting for another. Everything else is
+    /// the handler's own: certificate, protocols and validation. It uses a stream that is already TLS as
+    /// it is.</summary>
+    internal static async Task<Stream> HandshakeAsync(Stream network, string sni, SslClientAuthenticationOptions tls, CancellationToken ct)
+    {
+        var ssl = new SslStream(network, leaveInnerStreamOpen: false);
+        var options = new SslClientAuthenticationOptions
+        {
+            TargetHost = sni,
+            RemoteCertificateValidationCallback = tls.RemoteCertificateValidationCallback,
+            ClientCertificates = tls.ClientCertificates,
+            EnabledSslProtocols = tls.EnabledSslProtocols,
+            CertificateRevocationCheckMode = tls.CertificateRevocationCheckMode,
+            CertificateChainPolicy = tls.CertificateChainPolicy,
+            // What asks for these connections speaks HTTP/1.1; offering only that keeps ALPN honest.
+            ApplicationProtocols = [SslApplicationProtocol.Http11],
+        };
+        try { await ssl.AuthenticateAsClientAsync(options, ct); }
+        catch { await ssl.DisposeAsync(); throw; }
+        return ssl;
     }
 
     private static CancellationTokenSource? ConnectLimit(TransportOptions options, CancellationToken ct)
@@ -121,7 +169,7 @@ public static class StreamTransport
     {
         bool shakingHands = options.ConnectTimeout is null;
         string? refused = null;
-        var network = new AnswerLimitStream(await ConnectionDialer.DialAsync(options, new DnsEndPoint(host, port), ct),
+        var network = new AnswerLimitStream(await DialAsync(host, port, options, answerWithin, ct),
             () => shakingHands ? answerWithin : null, () => NoTlsAnswer(answerWithin));
         var ssl = new SslStream(network, leaveInnerStreamOpen: false);
         var auth = new SslClientAuthenticationOptions
@@ -221,7 +269,10 @@ public sealed class StreamConnection : IDisposable
                 ? await dial(context, ct)
                 : new NetworkStream(await LoopbackConnect.ConnectAsync(
                     () => new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true }, context.DnsEndPoint, ct), ownsSocket: true);
-            return new AnswerLimitStream(network, Limit, GiveUp);
+            network = new AnswerLimitStream(network, Limit, GiveUp);
+            return options.Sni is { } sni && !_viaProxy && destination is { Scheme: "https" or "wss" } &&
+                   context.DnsEndPoint.Port == destination.Port && destination.IdnHost.Equals(context.DnsEndPoint.Host.Trim('[', ']'), StringComparison.OrdinalIgnoreCase)
+                ? await StreamTransport.HandshakeAsync(network, sni, Handler.SslOptions, ct) : network;
         };
         Handler.PlaintextStreamFilter = (context, _) =>
         {

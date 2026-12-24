@@ -41,6 +41,8 @@ public static class ImportCommand
         {
             case "curl":
             {
+                if (File.Exists(positionals[1]))
+                    throw new CliDataException($"'{positionals[1]}' is a file. import curl takes the command itself, quoted as one argument: certapi import curl \"curl https://api.example.com/items\"");
                 ParsedRequest parsed;
                 try { parsed = CurlParser.Parse(positionals[1], ReadNamedFile); }
                 catch (Exception ex) { throw new CliDataException($"Could not parse the curl command: {ex.Message}"); }

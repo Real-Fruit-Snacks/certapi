@@ -67,6 +67,9 @@ public static class MqttCommand
         if (alpn.Count > 0 && broker.Scheme is not ("mqtts" or "ssl"))
             throw new CliUsageException("--alpn applies to mqtts:// only.");
 
+        if (broker.Scheme is not ("ws" or "wss") && StreamTransport.CannotTunnel(broker.Scheme, broker.Host, Math.Max(broker.Port, 0), transport) is { } cannot)
+            throw new CliUsageException(cannot);
+
         var payloads = new List<byte[]>();
         foreach (var m in messages)
             payloads.Add(m.StartsWith('@') ? File.ReadAllBytes(m[1..]) : Encoding.UTF8.GetBytes(m));
@@ -312,7 +315,8 @@ public static class MqttCommand
                             services.StreamAnswerWithin);
                     case "mqtt" or "tcp":
                         return await StreamTransport.OpenPlainAsync(
-                            broker.Host, broker.IsDefaultPort || broker.Port < 0 ? 1883 : broker.Port, transport, cts.Token);
+                            broker.Host, broker.IsDefaultPort || broker.Port < 0 ? 1883 : broker.Port, transport, cts.Token,
+                            services.StreamAnswerWithin);
                     default:
                         var wsUrl = broker.AbsolutePath == "/" ? new Uri(broker, "/mqtt") : broker;
                         session = new WebSocketSession { AnswerWithin = services.StreamAnswerWithin };

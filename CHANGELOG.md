@@ -77,11 +77,14 @@ a third of the size of the one in 3.3.2, and four to seven times faster to start
 - A `.http` file in a folder workspace with a second `###` request is refused with its line number. The second request used to be sent as part of the first one's body.
 - `workspace import-dir` refuses a folder that is not a folder workspace, and `import curl` refuses text that is not a curl command. Both used to report success.
 - `audit --fail-on` exits 1 when the endpoint did not answer.
+- Dates and numbers look the same whatever region Windows is set to. Some used a comma for the decimal point, or the year of another calendar.
 - `send -q`, `send -s` and `curl -sS` print why a request failed.
 - `mqtt`, `ws`, `signalr` and `sse` no longer wait forever for a server that accepts the connection and never answers. The TLS handshake, and the protocol's own one, end after 30 seconds of silence with exit code 1. `sse` gives the response headers 300 seconds, because some servers send them only with the first event; `--answer-timeout` changes that. `mqtt --seconds` exits 1 when the broker never accepted the session, and `--connect-timeout` covers the TLS handshake of `mqtts://`.
 - `ws`, `signalr`, `mqtt` and `graphql subscribe` exit 1 and say why when the server ends the connection with an error. So does `ws` when the server closes before `--expect` is met. All of them used to exit 0.
 - `sse` and `graphql subscribe` report an answer that is not an event stream, such as a login page, and `graphql query` one that is not a GraphQL response. They used to exit 0.
 - `sse`, `ws`, `mqtt`, `signalr`, `graphql subscribe` and `send --watch` end when the program that reads their output has gone, as in `| head`. They used to run on for nobody.
+- `mqtt` uses `--proxy`. It used to connect directly without saying so. `mqtt://` and `mqtts://` need an `http://` proxy and refuse any other; `wss://` goes through any.
+- `graphql subscribe` honours `--resolve`, `--connect-to`, `--interface`, `--unix-socket`, `--named-pipe`, `-4`, `-6` and `--sni`. It used to ignore them.
 - `connections` accepts servers pinned with `certapi trust add`.
 - `signalr --on` filters the output of `--json` too, `ws` and `mqtt --publish` leave out the byte-order mark Windows PowerShell puts in front of piped text, and `ws` ends within 5 seconds when the server does not answer its close.
 - An untrusted server certificate is explained, by every command that connects: expired, issued for another name, self-signed or from an unknown issuer, with the command that shows it and what to do about it. A server that drops the connection because it got no client certificate is reported as that.
@@ -110,6 +113,7 @@ a third of the size of the one in 3.3.2, and four to seven times faster to start
 - The `serve` log and the output of `cors`, `bench`, `proxy` and `crawl` show credentials in addresses as `REDACTED`.
 - A query that is part of a saved request's address is sent, together with the parameter rows. It used to be dropped. Parameters of an address with a `#fragment` are placed before the fragment; they never reached the server.
 - `import curl` saves the request that curl makes: `-d @file`, `-T`, `--digest`, `--ntlm`, `--url-query`, and `;type=` and `;filename=` in `-F` were misread. What a saved request cannot hold, such as a proxy, is named in a warning, and a missing body file stops the import.
+- `import curl` refuses the path of a file. It used to save it as the address of a request.
 - `import postman` brings requests over as Postman sends them. It ignored path variables, encoded query values twice, and replaced a Content-Type that was set by hand. Scripts are named in a warning.
 - `import insomnia` translates variables inside environments and keeps inherited variables, path parameters, queries and folder settings. WebSocket and gRPC requests are named in a warning.
 - `import bruno` fills in path parameters with similar names correctly, and carries headers and variables of the collection and its folders into the requests.

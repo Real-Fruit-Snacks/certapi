@@ -709,6 +709,10 @@ networks it targets. Add **`--revocation-strict`** to treat an undeterminable st
 it's a usage error (exit 2) if you pass it without `--revocation offline` or `--revocation online`,
 since with checking off there's no unknown status for it to make fatal.
 
+A certificate that only you vouch for, with `--ca-file` or a pin, is checked the same way: its issuers
+are asked, up to the root or to the highest certificate the server sent. A self-signed certificate has
+no issuer to ask, so its status is always unknown.
+
 `--insecure` still overrides all of this — it means "trust anything" — but the diagnostics say so
 plainly (a `note:` on stderr, `--debug`, and `--json`) rather than leaving you to assume a clean check
 happened.
@@ -831,11 +835,12 @@ certapi send https://api.example.com/x -d '<a/>' -H "Content-Type: application/x
 ### Multipart form (file uploads)
 
 `-F` builds a `multipart/form-data` body and implies POST. It is repeatable; `name=@path` uploads a
-file, and `;type=` sets its content type:
+file, `;type=` sets its content type and `;filename=` the name it is sent under:
 
 ```powershell
 certapi send https://api.example.com/upload -F "notes=cover page" -F "file=@.\report.pdf"
 certapi send https://api.example.com/upload -F "img=@.\logo.png;type=image/png"
+certapi send https://api.example.com/upload -F "img=@.\tmp81f3.png;filename=logo.png"
 ```
 
 Multipart and `-d`/`--data` are mutually exclusive.
@@ -857,7 +862,7 @@ subscriptions, use [`certapi graphql`](33-Contract-Drift-and-GraphQL.md).
 
 `certapi export code` turns a [saved request](10-Collections-and-History.md) into a ready-to-run
 snippet — **cURL**, **PowerShell** (`Invoke-RestMethod`), **Python** (`requests`), or **C#**
-(`HttpClient`) — with its headers and body included, and `{{variables}}` filled in from `--env`:
+(`HttpClient`) — that sends what `run` sends, with `{{variables}}` filled in from `--env`:
 
 ```powershell
 certapi export code curl "petstore/Get pet by id"
@@ -867,6 +872,14 @@ certapi export code python "petstore/Get pet by id" --env Staging -o get-pet.py
 A variable the environment can't resolve stays literal (`{{tok}}`) instead of arriving
 percent-escaped, so the snippet is a fillable template rather than a silently broken URL. Handy for
 sharing a repro or moving a call into code.
+
+The snippet carries the address, headers, the body or the form parts with their files, the sign-in
+(Basic, Bearer, Digest, Windows, and AWS in curl), the client certificate, the proxy, the HTTP
+version and the timeout. **That includes the password**, so look before you share one. What a language
+cannot do (an HTTP version, a signature) is named in a warning and again in a comment at the top of
+the snippet. A PowerShell file written with `-o` starts with a byte order mark, because Windows
+PowerShell 5.1 misreads text outside ASCII without one. curl does not follow redirects unless you add
+`-L`; `run` does.
 
 ## Timeout
 
@@ -1376,7 +1389,9 @@ Either way, an assertion has these parts:
 - **Value** — the expected value (not needed for `exists`/`!exists`)
 
 A path or value can hold `{{variables}}`, filled in as they are in the request: `body id == {{id}}`. A
-JSON Schema is used as written.
+JSON Schema is used as written. A variable without a value (not defined, or a secret that is not on
+this machine) fails the assertion, which names it. One that is set to an empty plain value is an empty
+string.
 
 A failed assertion is printed with the value that arrived instead.
 
@@ -1831,7 +1846,9 @@ echo '{"ping":1}' | certapi ws wss://api.example.com/socket --expect 1
   flags as `send` work unchanged.
 
 Received messages go to **stdout**, a binary frame as `[binary N bytes]`; notices go to **stderr**.
-Exit 0 on a clean close; exit 1 when the connection fails or breaks, including under `--expect`.
+Exit 0 on a clean close; exit 1 when the connection fails or breaks, when the server closes it with an
+error code (1008 policy violation, 1011 internal server error, …), and when it closes before the
+messages `--expect` waits for have arrived. The close code and the server's reason are printed.
 
 ## Server-Sent Events
 
@@ -1844,13 +1861,17 @@ certapi sse https://api.example.com/stream --max-events 5 --json
   `id:`, `retry:` or comment lines is not an event.
 - **`--json`** — print one JSON (JavaScript Object Notation) object per event
   (`{event,data,id,retry}`), i.e. ndjson (newline-delimited JSON).
+- **`--answer-timeout <s>`** — how long the server may take to send its response headers: 300 seconds
+  by default, 0 for no limit. Some servers send them only with the first event. Once they are in,
+  events may be as far apart as they like.
 - **`-H`** request headers, plus the usual cert/insecure flags.
 - **`-q, --quiet`** — no connecting/ended notices on stderr.
 - **`--workspace <file>`** — read trust pins and captured tokens from a workspace file.
 - Pins, automatic tokens, proxy control, and revocation checking work exactly as on `ws` above.
 
 Events go to stdout; the connecting/ended notices to stderr. Exit 0 when the stream ends, 1 on a
-transport error.
+transport error and when the answer is not an event stream at all, such as a login page or a JSON
+error with status 200: the error shows how it starts.
 
 `sse` follows a redirect on the same origin (scheme, host and port), or from http to https on the
 same host, and refuses one to another origin, because the request's headers and client certificate would go with it — connect to that
@@ -1908,9 +1929,18 @@ which is most of what goes wrong with a new device certificate. AWS IoT on port 
 `--alpn x-amzn-mqtt-ca`; Azure IoT Hub wants `--username {hub}.azure-devices.net/{device}/?api-version=2021-04-12`.
 See the [CLI Reference](21-CLI-Reference.md#mqtt) for every option.
 
+## Servers that never answer, readers that leave
+
 `ws`, `signalr` and `mqtt` give a server that accepted the connection 30 seconds to answer the
-handshake, then stop with exit code 1. `mqtt --seconds` also exits 1 when the time runs out before the
+handshake, the TLS one included, then stop with exit code 1. `sse` does the same for TLS and waits
+longer for the response headers (`--answer-timeout`). Only silence of the server counts: a smart card
+may ask for its PIN for as long as you need. `--connect-timeout` replaces the 30 seconds for
+connecting and TLS. `mqtt --seconds` also exits 1 when the time runs out before the
 broker accepted the session, the subscription or a message sent with `--qos 1`.
+
+All of them stop, with exit code 0, when the program reading their output has gone, as in
+`certapi sse … | head -n 2`. An `--invoke` that is still running and messages still to be published are
+finished first.
 
 ## Try it locally
 
@@ -2176,13 +2206,13 @@ ways above. See [Import & Export](17-Import-and-Export.md).
 
 ## Stay logged in while rendering pages
 
-`certapi browse --profile <folder>` keeps a page's cookies and storage in that folder between runs. Add
+`certapi browse --user-data <folder>` keeps a page's cookies and storage in that folder between runs. Add
 `--show` to see the window and sign in by hand, with `--wait-for` naming something that only appears
 after the login:
 
 ```powershell
-certapi browse https://portal.corp/ --cert "CN=me" --profile .\portal --show --wait-for "#account-menu" --timeout 300
-certapi browse https://portal.corp/dashboard --cert "CN=me" --profile .\portal --screenshot dash.png
+certapi browse https://portal.corp/ --cert "CN=me" --user-data .\portal --show --wait-for "#account-menu" --timeout 300
+certapi browse https://portal.corp/dashboard --cert "CN=me" --user-data .\portal --screenshot dash.png
 ```
 
 This session belongs to `browse` only; other commands don't read it.
@@ -2428,7 +2458,12 @@ certapi import curl "curl ..." --into "auth"          # into a folder
 certapi import curl "curl ..." --workspace suite.json # into a workspace file
 ```
 
-The parser understands the common flags — method, headers, data, and more.
+The command is read as curl reads it: method, headers, data, form parts with their `;type=` and
+`;filename=`, credentials (`-u`, also with `--digest` or `--ntlm`, and those in the address), `-G`,
+`--url-query` and `-T`. A file whose contents curl would send — `-d @body.json`, `-T report.json` — is
+read during the import and saved in the request; it has to be there and to be text, or the import is
+refused. A `-F` file stays a path. An option a saved request has no place for, such as a proxy,
+`--resolve` or a cookie file, is named in a warning.
 
 ## Import OpenAPI / Swagger
 
@@ -2457,8 +2492,8 @@ certapi call .\petstore.json addPet -d '@pet.json' --server https://staging.exam
 certapi call .\petstore.json --list
 ```
 
-A required parameter that is missing stops the call before anything is sent. Every `send` option
-works too. See the [CLI Reference](21-CLI-Reference.md#call).
+A required parameter that is missing stops the call before anything is sent. Repeat `--param` with
+the same name for a parameter that is a list. Every `send` option works too. See the [CLI Reference](21-CLI-Reference.md#call).
 
 ## Import a HAR file
 
@@ -2475,10 +2510,12 @@ and `Out-File` write.
 
 Each entry in the archive becomes one saved request, in order, in a collection named after the
 file; each is named after its method and path. Headers come across except HTTP/2 pseudo-headers
-(`:authority`, …) and `Host`. A text request body comes across with its content type; a binary body
-has no text form for a saved request and is left empty. A value the capture redacted stays
-redacted, so put the real credential back before sending. To replay the archive as it was recorded
-instead, use [`certapi run <file.har>`](21-CLI-Reference.md#run).
+(`:authority`, …) and `Host`. A text request body comes across with its content type, and so does a
+form that the archive holds as a list of fields. A saved request keeps its body as text, so an entry
+with a binary body, or one the archive does not hold, is saved without it and named in a warning. A
+value the capture redacted stays redacted, so put the real credential back before sending. To replay
+the archive as it was recorded instead, binary bodies included, use
+[`certapi run <file.har>`](21-CLI-Reference.md#run).
 
 ## Import a Postman collection
 
@@ -2489,16 +2526,17 @@ certapi import postman .\orders.postman_collection.json
 certapi import postman .\orders.postman_collection.json --into "orders" --workspace .\suite.json
 ```
 
-Folders, methods, both of Postman's URL forms, query rows, and headers come across, with disabled
-rows staying disabled. Bodies map by mode — raw (with the language deciding the content type),
-urlencoded, and formdata — and auth maps for bearer, basic, digest, awsv4 and apikey, with request-level auth
+Folders, methods, both of Postman's URL forms, path variables (`/users/:userId`), query rows, and
+headers come across, with disabled rows staying disabled. Bodies map by mode — raw (a `Content-Type`
+header decides the content type, or else the language), urlencoded, and formdata with the type of each
+part — and auth maps for bearer, basic, digest, awsv4 and apikey, with request-level auth
 beating folder- and collection-level, exactly as Postman resolves it. `{{variables}}` share their
 syntax between the two products, so request text imports unchanged, and collection-level variables
 become an environment named after the collection — a variable Postman marked `secret` is stored
 encrypted here, the same as any other secret at rest. Two deliberate cautions: a **file** form
 part imports disabled (its path came from someone else's machine — point it somewhere real before
-sending), and anything that cannot carry across faithfully is a **named warning** on stderr, never
-a silent drop.
+sending), and anything that cannot carry across faithfully — pre-request and test scripts, first of
+all — is a **named warning** on stderr, never a silent drop.
 
 ## Import an Insomnia export
 
@@ -2510,12 +2548,17 @@ certapi import insomnia .\export.json --into "orders" --workspace .\suite.json
 Use Insomnia's **Export Data → Insomnia v4 (JSON)**. Folders, methods, URLs, query and header rows
 come across with disabled rows staying disabled; text and form bodies map by their media type; and
 bearer, basic, digest and IAM (AWS Signature v4) authentication map directly (a block Insomnia has switched off is ignored rather
-than applied). Insomnia's environments become environments here.
+than applied). Path parameters and a query typed into the URL come across beside the parameter rows.
+Insomnia's environments become environments here; a sub-environment also gets the values it inherits
+from the one above it. What a folder sets for its requests — headers, authentication, variables — is
+written into each of them. WebSocket, gRPC and other requests that are not HTTP are named in a warning.
 
 Two things about templates are worth knowing, because the two products spell variables differently:
 
 - **`{{ _.name }}` is translated to `{{name}}`** — Insomnia's variable syntax becomes this
-  product's, everywhere it appears: URL, query, headers, body, and auth.
+  product's, everywhere it appears: URL, query, headers, body, auth, and the values of environments.
+  A nested value is reached by its path: `{{ _.api.host }}` and `{{ _['api'].host }}` are
+  `{{api.host}}`. An expression that computes (`{{ _.name | upper }}`) is left as it is, with a warning.
 - **A tag template — `{% uuid 'v4' %}`, `{% response … %}` — is a small program, not a value**, and
   has no equivalent here. It is left in the text exactly as written and named in a warning at
   import time, which is more useful than dropping it silently and discovering the gap at send time.
@@ -2536,12 +2579,25 @@ for bearer, basic, digest, NTLM (as Windows auth), AWS Signature v4 and API key,
 is resolved the way Bruno resolves it: the nearest `folder.bru`, then `collection.bru`.
 `{{variables}}` share their syntax and import unchanged; `environments/*.bru` become environments.
 
+Requests here inherit nothing, so what Bruno's hand down is written into them: the **headers** of
+`collection.bru` and each `folder.bru`, and the **variables** (`vars:pre-request`) of the collection,
+folder and request, filled in where they are used. A collection variable that an environment sets as
+well stays a `{{variable}}` and is added to the environments that lack it, so run with `--env`. A
+warning names the variables of either kind.
+
 Two of Bruno's blocks have a counterpart here and come across as one: an **`assert`** line such as
 `res.status: eq 200` or `res.body.id: isDefined` becomes an assertion, and a
 **`vars:post-response`** entry that reads a body path or header (`token: res.body.access_token`)
 becomes a capture. Scripts and tests are JavaScript and are named in a warning, as is an assert
 operator with no equivalent (`length`, `isJson`, …). Bruno keeps **secret** environment values out of
 its files, so they arrive empty — the warning says how many to fill in.
+
+## Variables built from other variables
+
+A variable's value is used as it stands: a `{{name}}` inside it is not filled in when the request is
+sent. Postman, Insomnia and Bruno do fill it in, and so does an import: `base_url` with the value
+`{{scheme}}://{{host}}` arrives as `https://api.example.com`. A warning names each environment and value
+this was done for, since changing `host` afterwards no longer changes `base_url`.
 
 ## Import a WSDL (SOAP)
 
@@ -2579,8 +2635,12 @@ certapi import http .\api.http
 certapi import http .\api.http --into "orders" --workspace .\suite.json
 ```
 
-Reads standard `###` request blocks, `@variable = value` declarations (converting `{{var}}`
-references into an environment), methods, URLs, headers, and bodies.
+Reads standard `###` request blocks, `@variable = value` declarations (filled in where they are used,
+also when one is built from another; any other `{{name}}` stays, for an environment to set), methods
+including WebDAV's, URLs, headers, `Basic`, `Digest` and `Bearer` credentials, and bodies. A body the file
+names — `< ./body.json`, or `<@ ./body.json` to fill in its variables — is read from beside the `.http`
+file. Scripts (`< {% … %}`, `> {% … %}`), saved responses (`<> …`), and a block that is no HTTP request
+are named in a warning.
 
 ## Export as code snippets
 
@@ -2593,6 +2653,9 @@ certapi export code python "Orders/Create order"
 certapi export code csharp "Orders/Create order"
 ```
 
+The snippet sends what `run` sends; see [Copy the request as code](07-Building-Requests.md#copy-the-request-as-code)
+for what it carries and what it names instead.
+
 ## Export as OpenAPI
 
 Export your collections (or a folder) as an OpenAPI document — useful for sharing the shape of an
@@ -2604,6 +2667,11 @@ certapi export openapi "petstore" -o petstore.json # one folder
 ```
 
 Auth is exported as a **security scheme** description only — **never the secrets**.
+
+Requests may go to several hosts: an operation whose host is not the document's gets a `servers` entry
+of its own. A `{{variable}}` in a path becomes a declared `{parameter}`. OpenAPI holds one operation per
+method and path, so a second request with the same two is left out, and the command names it in a
+warning.
 
 ## Export a whole workspace
 
@@ -2628,7 +2696,7 @@ and known-good snapshots — are **stripped by default**, since an exported work
 end up emailing to each other. So are credentials typed straight into a request, wherever the
 workspace keeps it: the value of a credential header (`Authorization`, `Cookie`, `X-Api-Key`,
 …), of a credential query parameter (`api_key=`, `access_token=`, …) in the address or the query
-rows, of a password or secret field in a JSON, form or multipart body, and a `user:password@` in a
+rows, of a password or secret field in a JSON, XML, form or multipart body, and a `user:password@` in a
 request, proxy or saved base address. The name stays and the value goes. A value that only refers
 to a variable (`Bearer {{token}}`, `api_key={{apiKey}}`) is kept, since the variable is where the
 secret lives. The rest of the export is unaffected: a secret variable keeps its key
@@ -2639,10 +2707,12 @@ names. Add `--include-secrets` to keep them instead:
 certapi export workspace -o team-setup.json --include-secrets
 ```
 
-Kept secrets are written encrypted for the current Windows user (the same protection the live
-workspace uses), so even `--include-secrets` never puts a credential on disk in the clear — a
-recipient on another machine or signed in as someone else still can't read them. `certapi` reports on
-stderr what was stripped (or kept).
+Auth values, secret variables, tokens, cookies, and stored responses are written encrypted for the
+current Windows user, as in the live workspace: a recipient on another machine or signed in as someone
+else can't read them. Credentials you typed into a header, an address, a query parameter, or a body are
+**plain text** in the file, and anyone who gets it can read them. `certapi` says on stderr how many
+there are. To keep one out of every file, put it into a secret variable and write `{{name}}` in the
+request.
 
 ## Export to markdown notes (Obsidian, Logseq, a docs repo)
 
@@ -2689,8 +2759,8 @@ hand is overwritten, which is why the tree lives in its own subfolder; change it
 
 ## Where imports go
 
-Imports land in the live workspace, or in the file you name with `--workspace`, so `certapi list`
-shows them and `certapi run` can run them straight away. See
+Imports land in the live workspace, or in the file you name with `--workspace`, so `certapi run`
+can run them straight away. See
 [Collections & Workspaces](10-Collections-and-History.md).
 
 Next: [Mock Server](18-Mock-Server.md).
@@ -2723,7 +2793,7 @@ It runs until `Ctrl+C` and logs each request (`-q` turns the log off). `--port 0
 | Route | Response |
 |---|---|
 | `/` (any path) | Echoes the request as JSON: method, path, query, headers, body, and — under mTLS — the client certificate you presented |
-| `/status/<code>` | Responds with that HTTP status (e.g. `/status/404`, `/status/503`) |
+| `/status/<code>` | Responds with that HTTP status (e.g. `/status/404`, `/status/503`). `204`, `304` and `1xx` have no body, and neither has any answer to `HEAD` |
 | `/sse` | A short `text/event-stream` — try it with `certapi sse` |
 | `/token` | An OAuth 2.0 token response — try it with `certapi token` |
 | `/windows-auth` | Challenges with `401 WWW-Authenticate: NTLM`, then accepts the handshake — try it with `--windows-auth` |
@@ -2878,7 +2948,7 @@ hard to *reproduce*. `--tls-mode` makes each one happen on demand:
 ```powershell
 certapi mock --tls --tls-mode expired --port 8443
 certapi send https://localhost:8443/api/x          # refuses, as it should
-certapi doctor https://localhost:8443/api/x        # and doctor explains why
+certapi doctor https://localhost:8443/api/x        # fails at the tls stage and explains why
 certapi send https://localhost:8443/api/x --insecure   # the escape hatch still works
 ```
 
@@ -3310,6 +3380,7 @@ never waits for the console:
   on, a click in a classic console window starts a selection, and every write to the window waits
   until the selection ends. Before 1.96.0 that stopped the gateway and every page relayed through
   it. Windows Terminal never paused output that way.
+- **Credentials in an address** (`?token=…`, `?api_key=…`) are shown as `REDACTED`.
 - **If the console still cannot keep up**, lines that do not fit in the log's queue (10,000) are
   counted and reported (`… 312 log lines not written: the console could not keep up`), not waited
   for. With `--log-file`, they still reach the file.
@@ -3576,7 +3647,8 @@ then answer from that capture when it is gone — a plane, a demo, an upstream t
 decommissioned, or a test suite that must not hit production.
 
 ```powershell
-# capture: every forwarded exchange of this session, written on Ctrl+C (replacing session.har)
+# capture: every forwarded exchange of this session, written on Ctrl+C or when the window is closed
+# (replacing session.har)
 certapi serve https://api.internal --port 8443 --cert "CN=My Client" --record session.har
 
 # replay: the upstream is never contacted; answers come from the file
@@ -3836,6 +3908,11 @@ Security controls enforced by `--http`:
 - Supports both `application/json` and `Accept: text/event-stream` SSE responses, `Mcp-Session-Id`
   tracking, `202 Accepted` notifications, and `GET /mcp/health`.
 
+Several clients can share one server. Tool calls take turns, because they share the workspace and the
+certificate; `initialize`, `ping`, `tools/list` and `notifications/cancelled` are answered at once, also
+while a tool runs. Cancelling a call, or closing the connection it was sent on, ends that call and lets the
+next one start. A cancellation counts for the client program (`User-Agent`) that sent the call.
+
 ## Options
 
 | Option | Purpose |
@@ -4077,7 +4154,7 @@ only to `--from-url`.
 |---|---|---|
 | `--cert <thumbprint or subject>` | none | Client certificate from the Windows certificate store. Matches a full thumbprint, or part of the subject (`"CN=My Client"`, or just `my client`). Several matches that are all one subject from one issuer are a renewal beside the certificate it replaced: the newest is used (valid now, made for client authentication, latest expiry) and a note says which. Matches from different issuers need `--cert-issuer` or `--cert-serial` |
 | `--store <location>` | `CurrentUser` | Which store to search. `LocalMachine` searches **both** the machine store and your own, because a machine certificate is normally used alongside personal ones |
-| `--cert-file <path>` | none | Load the certificate from a file instead of the store: `.pfx`/`.p12`, or `.pem`/`.crt`. Mutually exclusive with `--cert` |
+| `--cert-file <path>` | none | Load the certificate from a file instead of the store: `.pfx`/`.p12`, or `.pem`/`.crt`. Mutually exclusive with `--cert`. An intermediate certificate in the file is not sent with it unless the Windows CA store has it too; a note names one that is missing and the command that imports it |
 | `-E <file[:password]>` | none | curl's spelling: a certificate file with its password after the last colon (a drive letter's colon is not taken for one), or `CurrentUser\MY\<thumbprint>` / `LocalMachine\MY\<thumbprint>` for a store certificate, as curl's Windows build reads it. Not with `--cert` or `--cert-file` |
 | `--cert-password <password>` | none | Password for a `.pfx`/`.p12`. Not used for PEM |
 | `--key-file <path>` | none | The private key for a PEM certificate whose key is in a separate file |
@@ -4222,7 +4299,7 @@ Accepted by [`send`](#send), [`run`](#run), [`fuzz`](#fuzz) and [`bench`](#bench
 
 | Option | Default | What it does |
 |---|---|---|
-| `--env <name>` | active | The environment whose `{{variable}}` values apply |
+| `--env <name>` | none | The environment whose `{{variable}}` values apply. Without it no environment does, the active one included (a [chain](#run) uses the one it was saved with) |
 | `--var k=v` | none | Override or add one variable. Repeatable, and beats the environment |
 | `--workspace <file>` | live state | Read environments and saved requests from a workspace file instead of your own live workspace. Lets a machine with nothing saved run someone else's suite |
 | `--strict-vars` | off | An unresolved `{{token}}` becomes an error instead of a warning. What CI wants: a typo should fail the build, not silently send the literal text `{{token}}` |
@@ -4256,19 +4333,19 @@ Accepts the [certificate](#certificate-options), [transport](#transport-options)
 | `--origin <origin>` | none | Send `Origin: <origin>`, as a page on that origin would (a path typed after it is dropped), and print on stderr whether a browser there could read this response — without credentials and with them — which headers a script could read, and whether a preflight would come first. The exit code is not affected; [`cors`](#cors) checks the preflight too and makes the verdict the exit code |
 | `--query name=value` | none | Add a query parameter to the URL, percent-encoded, after any query the URL already has. Repeatable; `name` alone sends `name=` |
 | `-d, --data <body>` | none | Request body; `-d @file` reads it from a file. Implies POST unless `-X` says otherwise (as in curl) |
-| `--data-urlencode <part>` | none | One form field, percent-encoded for you, as curl does: `content`, `=content` (both just the encoded content), `name=content` (the name as written, the content encoded), `@file` and `name@file` (the file's text, encoded). Repeatable, joined with `&` after any `-d`; implies POST and `application/x-www-form-urlencoded`. With `-X GET` and no body, use `--query` instead |
+| `--data-urlencode <part>` | none | One form field, percent-encoded for you, as curl does: `content`, `=content` (both just the encoded content), `name=content` (the name as written, the content encoded; of a `{{variable}}`, its value is), `@file` and `name@file` (the file's text, encoded). Repeatable, joined with `&` after any `-d`; implies POST and `application/x-www-form-urlencoded`. With `-X GET` and no body, use `--query` instead |
 | `-b, --cookie <cookies\|file>` | none | Send cookies: a `name=value; name2=value2` string, or the path of a **Netscape cookie file** (what `curl -c`, browser exporters and `yt-dlp` write), from which the cookies for this URL's host, path and scheme that have not expired are sent, `#HttpOnly_` lines included. Read-only: to save what the server sets as well, use `--cookie-jar` |
 | `--data-file <path>` | none | Read the body from a file instead, without interpreting a leading `@` — for a body too large or too awkward to quote on a command line. Implies POST unless `-X` says otherwise. curl's `--data-binary @file` is the same |
 | `--data-raw <body>` | none | A body taken as written: a leading `@` is part of it, not a file. Not with `-d` |
 | `-T, --upload-file <path>` | none | Send the file with `PUT` (another `-X` still wins), as curl does |
 | `-G, --get` | off | Put the `-d` and `--data-urlencode` data in the URL's query instead of the body, and send `GET`, as curl does |
-| `-F, --form name=value` | none | A `multipart/form-data` field. `name=@path` uploads a file; `name=@path;type=<ct>` sets that part's content type. Repeatable, implies POST, and mutually exclusive with `-d` |
+| `-F, --form name=value` | none | A `multipart/form-data` field. `name=@path` uploads a file; `name=@path;type=<ct>;filename=<name>` sets that part's content type and the name it is sent under. Repeatable, implies POST, and mutually exclusive with `-d` |
 | `--graphql <query>` | none | Send a GraphQL query as a correctly formed `{query, variables}` POST |
 | `--gql-variables <json>` | none | A JSON object of GraphQL variables to go with it |
 | `--content-type <ct>` | `application/json` (`application/octet-stream` for a binary body file) | The body's content type. Ignored for `-F`, which sets its own. A `-H "Content-Type: …"` sets it too, as in curl; `--content-type` wins |
 | `--timeout <seconds>` | `100` | How long to wait for the whole exchange |
 
-A body file that is text — UTF-8, or UTF-16/32 with a byte-order mark — is sent as text, with `{{variables}}` resolved and `application/json` as the default content type. Any other file — an image, an archive, a signed payload — is sent **byte for byte**, with `application/octet-stream` unless `--content-type` says otherwise, and nothing in it is changed. `--har` records such a body base64-encoded (`"encoding": "base64"` on `postData`), and so does `serve --record`.
+A body file that is text — UTF-8, or UTF-16/32 with a byte-order mark — is sent as text, with `{{variables}}` resolved and `application/json` as the default content type. Any other file — an image, an archive, a signed payload — is sent **byte for byte**, with `application/octet-stream` unless `--content-type` says otherwise, and nothing in it is changed. `--har` records such a body base64-encoded (`"encoding": "base64"` on `postData`), and so does `serve --record`. A `-F` form is recorded with the contents of its files, up to 32 MB; a field with a secret's name is redacted.
 
 ### Authentication
 
@@ -4308,7 +4385,7 @@ always wins. Captured tokens are encrypted at rest for your Windows user.
 
 | Option | Default | What it does |
 |---|---|---|
-| `--capture var=path` | none | Save a value out of the response into an environment variable. `path` is a JSON body path (`access_token`, `data.token`) or `header:Name` for a response header. It is saved in the environment `--env` names, or the workspace's active one. Repeatable. See [Capturing Values](12-Capturing-Values.md) |
+| `--capture var=path` | none | Save a value out of the response into an environment variable. `path` is a JSON body path (`access_token`, `data.token`) or `header:Name` for a response header. It is saved in the environment `--env` names, or the workspace's active one. Exits 1 when it could not be saved. Repeatable. See [Capturing Values](12-Capturing-Values.md) |
 | `--cookie-jar <file>` | none | Load cookies from this file before the send and save every cookie the response (and each redirect hop) set back into it — a scripted multi-step login carries across invocations, like curl's `-b`/`-c` in one flag. Plain JSON; created on first use; session cookies kept, expired ones dropped |
 
 ### Testing
@@ -4359,7 +4436,7 @@ size and equality only.
 | `-w, --write-out <format>` | none | After the transfer, print `format` to stdout with curl's `%{variables}` filled in: `http_code` (`response_code`), `http_connect`, `method`, `scheme`, `url`, `url_effective`, `redirect_url`, `num_redirects`, `num_retries`, `content_type`, `size_download`, `size_header`, `size_request`, `speed_download`, `time_namelookup`, `time_connect`, `time_appconnect`, `time_pretransfer`, `time_starttransfer`, `time_total` (seconds, six decimals), `ssl_verify_result`, `tls_version`, `filename_effective`, `errormsg`, `exitcode`, `%{header{Name}}` for a response header, and `%{json}` for all of them as one object. `\n`, `\t` and `\r` are escapes; `@file` reads the format from a file. A variable it does not know is a usage error that lists the ones it does. `-w '%{http_code}\n' -o /dev/null`-style status checks work as in curl |
 | `--max-filesize <size>` | none | Refuse a response body larger than this — `500k`, `10m`, `1g` or bytes. Nothing is kept or written; the send fails (exit 1) with a message giving the cap. For the endpoint that sometimes answers with a gigabyte you did not want |
 | `-r, --range <range>` | none | Ask for part of the body: `0-499`, `500-`, `-500` (the last 500 bytes), or several, comma-separated. Sent as `Range: bytes=…`; the server answers 206 with the part, or 200 with all of it if it ignores ranges |
-| `-C, --continue-at <offset\|->` | none | Resume a download into the `-o` file: `-` continues from the file's current size, a number from that byte. A 206 appends the rest; a 200 (the server ignored the range) rewrites the file from the start, saying so; a 416 for a file that is already whole leaves it alone. Needs `-o <file>` |
+| `-C, --continue-at <offset\|->` | none | Resume a download into the `-o` file: `-` continues from the file's current size, a number from that byte. A 206 appends the rest; a 200 (the server ignored the range) rewrites the file from the start, saying so; a 416 for a file that is already whole leaves it alone. Any other answer, or a 206 for another part than the one asked for, leaves the file as it is and exits 1. Needs `-o <file>` |
 | `--pretty` | off | Pretty-print the body: JSON and XML reformatted, binary as hex |
 | `--json` | off | Print a JSON result envelope — status, headers, timing, body — instead of the raw body |
 | `-f, --fail` | off | Exit 1 when the HTTP status is 400 or higher |
@@ -4372,7 +4449,7 @@ size and equality only.
 | `--interval <seconds>` | `2` | Delay in seconds between `--until` or `--watch` attempts |
 | `--max-wait <seconds>` | `60` | Maximum total wait time for `--until` before failing with exit 1 |
 | `--watch <seconds>` | none | Repeat the request every `<seconds>` seconds until Ctrl+C |
-| `--warm` | off | Route the request through a running `certapi daemon` over a user-scoped Windows named pipe to reuse warm HTTP/2+3 connections and unlocked certificates (also enabled by `CERTAPI_WARM=1`) |
+| `--warm` | off | Route the request through a running `certapi daemon` over a user-scoped Windows named pipe to reuse warm HTTP/2+3 connections and unlocked certificates (also enabled by `CERTAPI_WARM=1`). The request takes the route it would take without `--warm`: when the daemon was started with other proxy variables than this shell has, or the request body is larger than about 50 MB, it is sent directly and a note says so |
 | `--warm-pipe <name>` | per-user default | Override the named pipe name used with `--warm` |
 | `-q, -s, --quiet` | off | No metadata line on stderr |
 | `-S, --show-error`, `-#, --progress-bar` | — | Accepted for curl habits and change nothing: errors are always shown, and no progress meter is drawn |
@@ -4460,8 +4537,13 @@ Where curl and `send` differ, curl's meaning is kept:
 |---|---|
 | no `-L` | Redirects are not followed (`--no-redirect`); `-L` / `--location` follows them |
 | `-d`, `--data`, `--data-ascii`, `--data-urlencode` | A form body: `application/x-www-form-urlencoded` unless a `Content-Type` header (or `--content-type`) says otherwise. Several are joined with `&` |
-| `-d @file` | The file's text with its line breaks removed, as curl reads it |
+| `-d @file` | The file's bytes without its line breaks, as curl reads it |
 | `--data-binary @file` | The file byte for byte |
+| `-F` / `--form` | `;type=` and `;filename=` belong to the part, whether it is text or a file; `name=<file` sends the file's contents as a plain field; `--form-string` takes the value as written |
+| `-T <file>` | `PUT`. A URL that ends in `/` gets the file's name added, and no `Content-Type` is sent unless a header names one |
+| `user:password@` in the URL | Basic auth, unless `-u` or an `Authorization` header is given |
+| `-H "Name:"`, `-H "Name;"` | The header left out, or sent empty |
+| `--url-query` | Added to the URL's query |
 | `--data-raw` | Literal: a leading `@` is part of the body |
 | `--json <data>` | The data, with `Content-Type: application/json` and, unless one was given, `Accept: application/json` |
 | `-G` / `--get` | The data in the query, `GET` |
@@ -4535,7 +4617,7 @@ the command fails and names where the redirect pointed.
 | Option | Default | What it does |
 |---|---|---|
 | `--save` | off | Store the access token for reuse by later sends |
-| `--for <api-url>` | none | The API origin the saved token applies to. **Required with `--save`**, and repeatable, because a token is scoped to what it is for — storing one without saying where it belongs would attach it to hosts it was never meant for |
+| `--for <api-url>` | none | The API origin the saved token applies to. **Required with `--save`**, and repeatable, because a token is scoped to what it is for — storing one without saying where it belongs would attach it to hosts it was never meant for. Anything but an `http(s)` URL is refused before a token is asked for |
 | `--workspace <file>` | live state | Save into a workspace file instead of your live workspace |
 
 ### Output
@@ -4577,7 +4659,7 @@ only to a `<file.har>` or `--diff-har` replay: a saved request presents its own 
 
 | Option | Default | What it does |
 |---|---|---|
-| *(positional)* | — | A collection, folder, or single request by path: `"Orders"`, `"Orders/Get orders"`. Or a `<file.har>`: replays the captured archive's entries in order with the certificate you name; an entry has no assertions, so any 2xx passes; nothing is saved |
+| *(positional)* | — | A collection, folder, or single request by path: `"Orders"`, `"Orders/Get orders"`. Or a `<file.har>`: replays the captured archive's entries in order with the certificate you name; an entry has no assertions, so any 2xx passes; one whose request body the archive does not hold is not sent, and fails; nothing is saved |
 | `--all` | off | Run every saved request in the workspace |
 | `--chain <name>` | none | Run a saved chain: its requests, in the order the chain names them, as one unit — so a token captured by one step is available to the next through its `{{variable}}`. Steps report PASS/FAIL; a failing step stops the chain unless it is marked to carry on, and the steps that never ran are reported as **SKIP** rather than dropped. Captures write into the environment the chain names, created on first use; an explicit `--env` beats it |
 | `--data <file>` | none | A CSV or JSON dataset: run the request once per row, with each row's columns available as `{{variables}}`. See [Data-Driven Runs](13-Data-Driven-Runs.md) |
@@ -4591,7 +4673,7 @@ so it refuses `--har`, `--junit`, `--md`, `--md-vault`, `--cookies`, `--cookie-j
 
 | Option | Default | What it does |
 |---|---|---|
-| `--record` / `--no-record` | on for live state | Write each request's result back as its known-good state. On by default against the live workspace, off against a `--workspace` file — a file someone handed you is not yours to modify |
+| `--record` / `--no-record` | on for live state | Write each request's result back as its known-good state. On by default against the live workspace, off against a `--workspace` file — a file someone handed you is not yours to modify. A folder workspace has no place for responses, and `--record` says so there; elsewhere, results `--record` could not save exit 1 |
 | `--cookies` | off | Keep one cookie jar for the whole run, so a login's `Set-Cookie` carries to later requests |
 | `--cookie-jar <file>` | none | Like `--cookies`, with the jar loaded from and saved to this file, so a run's login carries to the next run or to `certapi send --cookie-jar` |
 | `--no-auto-token` | off | Do not attach captured session tokens **or** captured session cookies |
@@ -4612,8 +4694,8 @@ so it refuses `--har`, `--junit`, `--md`, `--md-vault`, `--cookies`, `--cookie-j
 | `--json` | off | A JSON envelope of results instead of the table |
 | `--har <file>` | none | Capture the whole suite — every request and every redirect hop — as one HTTP Archive |
 | `--har-include-secrets` | off | Keep credential header values in that archive (the same credential headers [`send --har`](#capturing-the-exchange) redacts) |
-| `--junit <file>` | none | Also write the results as JUnit XML for a CI test report (Azure DevOps, GitLab, Jenkins, GitHub test reporters): one `<testcase>` per request, named by its label and classed by its folder; failed assertions are `<failure>`s with what arrived instead, a request that never got an answer is an `<error>`, and skipped chain steps are `<skipped>`. URLs are redacted as in `--md` |
-| `--md <file>` | none | Write the run as a markdown note: a pass/fail table with per-request timings, each failed assertion **and what arrived instead**, and `total`/`passed`/`failed` in frontmatter so a vault can chart a suite's health over time. A chain's report is numbered in step order, shows skipped steps, and links each step back to its request note from [`export markdown`](#export). Captured variables are listed **by name only** — a captured value is usually the credential the next step authenticates with |
+| `--junit <file>` | none | Also write the results as JUnit XML for a CI test report (Azure DevOps, GitLab, Jenkins, GitHub test reporters): one `<testcase>` per request, named by its label and classed by its folder; failed assertions are `<failure>`s with what arrived instead, a request that never got an answer is an `<error>`, and skipped chain steps are `<skipped>`. URLs and credentials are redacted as in `--md` |
+| `--md <file>` | none | Write the run as a markdown note: a pass/fail table with per-request timings, each failed assertion **and what arrived instead** (the value of a credential header or field is shown as redacted), and `total`/`passed`/`failed` in frontmatter so a vault can chart a suite's health over time. A chain's report is numbered in step order, shows skipped steps, and links each step back to its request note from [`export markdown`](#export). Captured variables are listed **by name only** — a captured value is usually the credential the next step authenticates with |
 | `--md-vault <folder>` | none | File that report as `certapi/runs/<name>-<timestamp>.md` instead: a new note per run, so the history a trend needs is never overwritten. A second run in the same second gets `-2`, `-3`, … |
 | `--md-include-secrets` | off | Keep credential-looking query values in the report |
 | `--html-report <file>` | none | Write a self-contained offline Cyclorama Dawn HTML5 report with pass/fail cards, searchable rows, and redacted URLs and assertions |
@@ -4653,6 +4735,9 @@ Accepts the [certificate](#certificate-options), [transport](#transport-options)
 | `--bearer <token>` | none | `Authorization: Bearer …` on every probe |
 | `--timeout <seconds>` | `100` | Per-probe timeout |
 | `--no-auto-token` | off | Do not attach or capture session tokens |
+
+`{{variables}}` resolve in the base URL, the headers and the wordlist's paths. `{{env:NAME}}` does not
+resolve in a wordlist: a downloaded list must not be able to send your environment variables.
 
 ### Discovery
 
@@ -4772,12 +4857,14 @@ Accepts the [certificate](#certificate-options) and
 |---|---|---|
 | `-H, --header "k: v"` | none | Add a header to the subscription. Repeatable |
 | `--max-events <n>` | unlimited | Stop after *n* events. What makes this usable in a script instead of a terminal you have to interrupt |
+| `--answer-timeout <s>` | `300` | How long the server may take to send its response headers; `0` for no limit. Some servers send them only with the first event. Between events there is no limit |
 | `--json` | off | One JSON object per event as newline-delimited JSON: `{event, data, id, retry}` — pipes straight into `jq` |
 | `-q, --quiet` | off | No connecting/ended notices on stderr |
 | `--workspace <file>` | live state | Read trust pins and captured tokens from a workspace file |
 | `--no-auto-token` | off | Do not attach a captured bearer token to the request |
 
-Runs until the stream ends, `--max-events` is reached, or Ctrl+C.
+Runs until the stream ends, `--max-events` is reached, or Ctrl+C. Exit 0 when the stream ends, 1 on a
+transport error and when the answer is not an event stream (a login page, a JSON error).
 
 ---
 
@@ -4808,7 +4895,8 @@ stdin that is a pipe nobody closes (a CI step, a scheduled task) does not hold t
 back, and `-m … --expect 1` there still finishes. With `--expect 0`, everything piped is sent
 before the command ends. At a terminal, each line you type is sent as it is entered. Received text messages print to stdout as they arrive, and a binary
 frame prints as `[binary N bytes]`. Runs until the server closes, `--expect` is reached, or Ctrl+C.
-Exit 0 on a clean close; exit 1 when the connection fails or breaks, including under `--expect`.
+Exit 0 on a clean close; exit 1 when the connection fails or breaks, when the server closes it with an
+error code (1008, 1011, …), and when it closes before the messages `--expect` waits for have arrived.
 
 ---
 
@@ -4830,7 +4918,7 @@ List the client certificates available to you.
 | `--fail` | off | With `--expiring-within`, exit 1 when any matching certificate is found |
 | `--inspect <thumb\|subject>` | none | Show full X.509 details (SANs, EKUs, key algorithm/size, CNG/hardware provider, chain status) for one store certificate |
 | `--inspect-file <path>` | none | Show full X.509 details for a `.pfx`/`.p12`/`.pem`/`.crt`/`.cer` file on disk |
-| `--cert-password <pw>` | none | Password for an encrypted `.pfx`/`.p12` file with `--inspect-file` |
+| `--cert-password <pw>` | none | Password for an encrypted `.pfx`/`.p12` file or PEM key with `--inspect-file` |
 | `--key-file <path>` | none | Separate private key file for a PEM file with `--inspect-file` |
 | `--check-revocation` | off | With `--inspect` or `--inspect-file`, perform online OCSP/CRL revocation checking |
 | `--providers` | off | Probe and list available OS and hardware PKI providers (Windows Store, PKCS#11, macOS Keychain, TPM 2.0) |
@@ -4963,14 +5051,14 @@ Bring requests in from somewhere else. See [Import & Export](17-Import-and-Expor
 
 | Kind | Source | Notes |
 |---|---|---|
-| `curl` | a quoted cURL command | Understands `-X`, `-H`, `-d`, `-u`, `-k`, `-G`, `--json`, `-I`, `-F`, clusters such as `-XPUT`, bearer headers, quoting (including bash `$'…'`) and line continuations, and Chrome's "Copy as cURL (cmd)" `^"` format. The values of options it does not use (`--cert`, `-o`, `-m`, …) are skipped |
+| `curl` | a quoted cURL command | Understands `-X`, `-H`, `-d` (also `@file`), `-u` (also with `--digest` and `--ntlm`), `-k`, `-G`, `--url-query`, `--json`, `-I`, `-F`, `-T`, clusters such as `-XPUT`, bearer headers, quoting (including bash `$'…'`) and line continuations, and Chrome's "Copy as cURL (cmd)" `^"` format. Options that say what to do with the answer (`-o`, `-m`, …) are skipped; one that changes the request and has no place in a saved one (`--cert`, `--proxy`, `--resolve`, …) is named in a warning |
 | `openapi` | a `.json` document (YAML is refused with a message: convert it to JSON first) | One saved request per operation, organised by tag |
-| `har` | a `.har` archive | A captured session becomes saved requests |
-| `postman` | a Collection v2.0/v2.1 export | Folders, both URL forms, query rows, headers (disabled stays disabled), raw/urlencoded/formdata bodies, bearer/basic/apikey auth with request-level beating folder and collection level, and collection variables as an environment (Postman's "secret" type stays secret here) |
-| `insomnia` | a v4 export | Folders rebuilt from the flat resource list, disabled rows preserved, text and form bodies, bearer and basic auth, environments. `{{ _.name }}` is translated to `{{name}}` |
+| `har` | a `.har` archive | A captured session becomes saved requests. A binary body, which a saved request cannot hold, is named in a warning |
+| `postman` | a Collection v2.0/v2.1 export | Folders, both URL forms, path variables, query rows, headers (disabled stays disabled), raw/urlencoded/formdata bodies, bearer/basic/apikey auth with request-level beating folder and collection level, and collection variables as an environment (Postman's "secret" type stays secret here) |
+| `insomnia` | a v4 export | Folders rebuilt from the flat resource list, disabled rows preserved, path parameters, text and form bodies, bearer and basic auth, environments with what they inherit, and what a folder sets for its requests. `{{ _.name }}` is translated to `{{name}}` |
 | `wsdl` | a WSDL 1.1 document (or the SOAP 1.2 binding variant) | One POST per operation at the port's address, with the right content type, `SOAPAction`, and an envelope skeleton |
-| `http` | a VS Code / JetBrains `.http` or `.rest` file | `###` request separators, `@var = value` file variables, query continuations, headers, bearer auth, and bodies |
-| `bruno` | a Bruno `.bru` file or collection directory | Imports requests, folders, headers, query parameters, bodies, auth, and assertions |
+| `http` | a VS Code / JetBrains `.http` or `.rest` file | `###` request separators, `@var = value` file variables, query continuations, headers, bearer, basic and digest auth, and bodies, also from a file (`< ./body.json`) |
+| `bruno` | a Bruno `.bru` file or collection directory | Imports requests, folders, headers, variables, query and path parameters, bodies, auth, and assertions; what the collection and its folders set is written into the requests |
 
 | Option | Default | What it does |
 |---|---|---|
@@ -4980,7 +5068,7 @@ Bring requests in from somewhere else. See [Import & Export](17-Import-and-Expor
 **Anything unsupported is a named warning, never a silent drop.** A `{% tag %}` template in an
 Insomnia export has no equivalent here and is left in place with a warning; WSDL types are not
 expanded, so each part is a commented placeholder and imported schemas are named rather than
-fetched. You are told what did not come across.
+fetched; Postman, Insomnia, Bruno and `.http` scripts are JavaScript and are not run. You are told what did not come across.
 
 ---
 
@@ -5016,19 +5104,31 @@ certapi export proto (--from-har <file> | --from-cassette <file> | --from-bin <f
 ### openapi
 
 Writes collections — optionally one root folder — as an OpenAPI 3.0 document. **Auth is exported as
-a security scheme description only, never the secrets.**
+a security scheme description only, never the secrets.** An operation on another host than the
+document's gets a `servers` entry of its own, a `{{variable}}` in a path becomes a declared path
+parameter, and a request the document has no place for (a second one with the same method and path, or a
+method OpenAPI does not know) is named in a warning.
+
+### code
+
+Writes a snippet that sends what `run` sends: address, headers, body or form parts with their files,
+sign-in **with its password**, client certificate, proxy, HTTP version and timeout. What a language
+cannot do is named in a warning and in a comment in the snippet. A PowerShell file starts with a byte
+order mark, which Windows PowerShell 5.1 needs. See
+[Copy the request as code](07-Building-Requests.md#copy-the-request-as-code).
 
 ### workspace
 
 Writes the whole workspace as a portable JSON file, with window geometry stripped. Secrets —
 captured tokens and cookies, saved auth values, saved proxy passwords, secret environment variables,
 history response bodies and credential response headers, known-good snapshots, and credentials
-typed into requests (secret header and query values, password and secret fields in JSON, form and
+typed into requests (secret header and query values, password and secret fields in JSON, XML, form and
 multipart bodies, `user:password@` in addresses) — are **stripped by default**, since an exported
 workspace is a file people email to each other. A value that only refers to a variable is kept;
-see [Import and Export](17-Import-and-Export.md) for the details. `--include-secrets` keeps them, written **encrypted for the current Windows user**, so even
-then a recipient on another machine cannot read them. The command reports on stderr what was
-stripped or kept.
+see [Import and Export](17-Import-and-Export.md) for the details. `--include-secrets` keeps them: auth values, secret
+variables, tokens and stored responses are encrypted for the current Windows user, but credentials typed
+into headers, addresses, parameters and bodies are **plain text**. The command reports on stderr what
+was stripped, or how many credentials are in the file as plain text.
 
 ### markdown
 
@@ -5051,7 +5151,7 @@ catalogue should record.
 
 ```
 certapi workspace init <dir> [--force] [--json]
-certapi workspace export-dir <dir> [--workspace <file|dir>] [--strip-secrets] [--json]
+certapi workspace export-dir <dir> [--workspace <file|dir>] [--strip-secrets] [--force] [--json]
 certapi workspace import-dir <dir> [--workspace <file|dir>] [--replace] [--json]
 certapi workspace status <dir> [--json]
 ```
@@ -5062,8 +5162,8 @@ Manage Git-native plain-text folder workspaces (`certapi-workspace.json`, `colle
 |---|---|---|---|
 | `--workspace <path>` | `export-dir`, `import-dir` | live state | Source workspace for `export-dir` or target workspace for `import-dir` |
 | `--strip-secrets` | `export-dir` | off | Omit `.env.local` and write only redacted/placeholder tracked files (required when per-user encryption is unavailable and secrets exist) |
-| `--replace` | `import-dir` | off | Replace target collections, chains, and environments instead of merging |
-| `--force` | `init` | off | Overwrite an existing `certapi-workspace.json` during `init` |
+| `--replace` | `import-dir` | off | Replace target collections, chains, and environments instead of [merging](32-Git-Workspaces-and-Cassettes.md#exporting-and-importing) |
+| `--force` | `init`, `export-dir` | off | `init`: overwrite an existing `certapi-workspace.json`. `export-dir`: write over another workspace, delete files added by hand, or with `--strip-secrets` delete an `.env.local`; without it, such an export is refused (exit `3`) |
 | `--json` | all | off | Print machine-readable JSON output |
 
 In `--safe-mode`, read-only `status` is permitted while `init`, `export-dir`, and `import-dir` are refused (exit `2`).
@@ -5273,7 +5373,7 @@ dropped (it requires `Secure`). `--rewrite-location` also rewrites the URLs in `
 | `--remove-request-header <name>` | none | Strip a header from the request. Repeatable. Removal wins over a `--request-header` naming the same header |
 | `--response-header "Name: value"` | none | Set a header on the response before it reaches the caller. Repeatable |
 | `--remove-response-header <name>` | none | Strip a header from the response. Repeatable. Removal wins over a `--response-header` naming the same header |
-| `--print-pac` | off | Print a PAC script (`FindProxyForURL`) routing the configured upstream hosts and `--allow` patterns through this gateway and exit without starting |
+| `--print-pac` | off | Print a PAC script (`FindProxyForURL`) that sends the configured upstream hosts and `--allow` patterns to a proxy on `127.0.0.1:<port>`, and exit without starting. `serve` is a gateway that callers address directly, not a proxy, so the script needs a real one on that port: `certapi mitm --port <port>` |
 
 `/_certapi/status` joins `/_certapi/health` and `/_certapi/routes`, adding per-site client certificate expiry countdowns.
 
@@ -5293,9 +5393,15 @@ assembling the URL by hand, and check the response against what the document pro
 
 Each `--param name=value` goes where the document puts that parameter — substituted into the path,
 added to the query, sent as a header or a cookie — and a **required** parameter that is missing
-stops the call (exit 2) before anything is sent. The base URL is the document's first `servers`
-entry (or Swagger 2's `schemes`/`host`/`basePath`); `--server` replaces it. A `{{variable}}` in
-the base URL resolves like any other.
+stops the call (exit 2) before anything is sent. A name given again adds a value to a parameter
+the document makes a list, written the way it says (`tags=a&tags=b` by default, `tags=a,b` with
+`explode: false`); for any other parameter it is refused. The base URL is the operation's `servers`
+entry, else its path's, else the document's first (or Swagger 2's `schemes`/`host`/`basePath`);
+`--server` replaces it. A `{{variable}}` in the base URL resolves like any other.
+
+A body given with `-d` or `--data-file` is sent as the type the document gives, unless
+`--content-type` or a `Content-Type` header says otherwise; `--data-urlencode` and `-F` build a form.
+Swagger 2's `formData` parameters are `--param`s too, and make up the form.
 
 After the call, unless `--no-validate`: the status must be one the operation lists (an exact code,
 a range such as `4XX`, or `default`), and the body must match the JSON Schema documented for that
@@ -5304,8 +5410,8 @@ document. A mismatch is exit 1 and names the failing rule.
 
 | Option | Default | What it does |
 |---|---|---|
-| `--param <name=value>` | none | A parameter, by its name in the document. Repeatable |
-| `--server <url>` | the document's | The base URL to call instead of the document's first server |
+| `--param <name=value>` | none | A parameter, by its name in the document. Repeatable; the same name again adds a value to a list |
+| `--server <url>` | the document's | The base URL to call instead of the one the document gives |
 | `--no-validate` | off | Send only; do not check the status and body against the document |
 | `--list` | off | List the document's operations (`operationId  METHOD /path`) and exit |
 
@@ -5416,7 +5522,7 @@ count, time) is printed.
 | `-H, --header "k: v"` | none | Add a header to requests **to the page's own origin** — never to third-party origins the page loads from. Repeatable |
 | `--bearer <token>` | none | `Authorization: Bearer <token>`, own origin only |
 | `--show` | off | Show the browser window instead of rendering off-screen |
-| `--profile <dir>` | a fresh temporary profile | Keep cookies and storage in this folder between runs, so a login carries over |
+| `--user-data <dir>` | a fresh temporary folder | Keep cookies and storage in this folder between runs, so a login carries over |
 | `-v, --requests` | off | List each request the page made, with its status, on stderr |
 | `-q, --quiet` | off | No progress notices |
 
@@ -5448,7 +5554,7 @@ print the events the hub sends. An Azure SignalR redirect (negotiate answering w
 | `--access-token <token>` | captured, if any | Bearer token for negotiate and the WebSocket — what a JavaScript client's `accessTokenFactory` returns |
 | `-H, --header "k: v"` | none | Extra header on negotiate and the handshake. Repeatable |
 | `--skip-negotiation` | off | Open the WebSocket straight away, for a hub configured with `SkipNegotiation` (implied by a `ws://`/`wss://` URL) |
-| `--json` | off | Print every hub record as raw JSON |
+| `--json` | off | Print every hub record as raw JSON; of the events, only those `--on` names |
 | `-q, --quiet` | off | No connect and close notices |
 | `--workspace <file>` | live state | Read trust pins and captured tokens from a workspace file |
 | `--no-auto-token` | off | Do not use a captured bearer token |
@@ -5474,7 +5580,9 @@ authenticate a device (AWS IoT Core, Azure IoT Hub and Event Grid, HiveMQ, EMQX,
 
 The URL chooses the wire: `mqtts://host[:8883]` is MQTT over TLS; `wss://host[:443]/path` is MQTT
 over a secure WebSocket (subprotocol `mqtt`, path `/mqtt` when none is given); `mqtt://` (1883) and
-`ws://` are the plain forms, for a test broker.
+`ws://` are the plain forms, for a test broker. The WebSocket forms go through any proxy, the system's
+included. `mqtts://` and `mqtt://` connect directly unless `--proxy` names an `http://` proxy; any other
+kind is refused.
 
 | Option | Default | What it does |
 |---|---|---|
@@ -5495,7 +5603,8 @@ over a secure WebSocket (subprotocol `mqtt`, path `/mqtt` when none is given); `
 | `--workspace <file>` | live state | Read trust pins from a workspace file |
 
 Messages print as `topic payload`. A broker that refuses the connection says why (bad user name or
-password, not authorized, client identifier rejected…), as does a refused subscription. Subscribing
+password, not authorized, client identifier rejected…), as does a refused subscription, and an MQTT 5
+broker that ends the session with an error (exit 1). Subscribing
 keeps listening until `--count`, `--seconds`, the broker disconnecting, or Ctrl+C; publishing only
 exits once the messages are sent (and, at QoS 1, acknowledged). Accepts the
 [certificate](#certificate-options) and [streaming transport](#transport-options-streaming-subset)
@@ -5735,8 +5844,13 @@ Accepts the [certificate](#certificate-options) and
 
 **Every stage is bounded.** TCP gets `--connect-timeout`, the TLS handshake 30 s (or
 `--connect-timeout` when that is longer), the HTTP answer 100 s: a port that accepts the connection and never speaks
-TLS is reported as such rather than waited on. `--tls-min` and `--sni` apply to the handshake as
-they would to a send.
+TLS is reported as such rather than waited on. `--tls-min` applies to the handshake as it would to
+a send.
+
+**The server certificate is judged as [`send`](#send) judges it** with the same options: `--ca-file`,
+`--insecure`, `--check-revocation` and the certificates pinned with [`trust`](#trust) all count, and the
+report says which of them vouched for it. A certificate that `send` would refuse fails the tls stage,
+with the reason. Only the given address is checked: redirects are not followed.
 
 A note that cannot be written warns without changing the exit code. Exit 0 when every stage passed,
 1 when one failed.
@@ -5848,7 +5962,9 @@ certapi daemon stop [--pipe <name>]
 
 Manages a lightweight, user-scoped background daemon over a Windows named pipe (`PipeSecurity`
 restricted to the current user SID) that keeps pooled HTTP/2 + HTTP/3 connections and unlocked
-Windows-store client certificates warm across CLI invocations.
+Windows-store client certificates warm across CLI invocations. It keeps the proxy variables
+(`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, …) of the shell it was started from; a `send --warm` from a
+shell with others is sent directly, with a note, so restart the daemon there to use it.
 
 | Option | Default | What it does |
 |---|---|---|
@@ -5952,7 +6068,7 @@ Self-contained local enterprise PKI lab with Root CA → Intermediate CA → Lea
 | `--client-auth` | off | Include Client Authentication EKU for mTLS |
 | `--days <n>` | `365` | Leaf certificate validity period in days |
 | `--password <pw>` | none | Optional password protecting exported `.pfx` and PKCS#8 `.key` |
-| `--reason <name>` | `unspecified` | CRL revocation reason (`revoke`) |
+| `--reason <name>` | `unspecified` | CRL revocation reason (`revoke`): `unspecified`, `key-compromise`, `ca-compromise`, `affiliation-changed`, `superseded`, `cessation-of-operation` or `certificate-hold` |
 | `--port <n>` | `8890` | Port for `pki serve` (`0` picks a free port) |
 | `--pkcs11-module <path>` | none | Sign issued certificates, CRLs, or OCSP responses directly via a PKCS#11 hardware CA key |
 | `--pkcs11-slot <id>` | first token | PKCS#11 token slot ID (requires `--pkcs11-module`) |
@@ -6075,6 +6191,8 @@ certapi mitm [options]
 
 Runs a loopback explicit HTTP/HTTPS `CONNECT` intercepting proxy with dynamic per-host leaf certificate minting, automatic TLS `CertificateRequest` CA-hint client-certificate selection from the Windows store, wildcard host passthrough tunneling, optional reversible WinINET system proxy toggle, and direct HAR 1.2 / OpenAPI 3.1 / collection export.
 
+Responses reach the client as they arrive, so event streams and downloads of any size work through the proxy. The recording keeps the first `--max-body` bytes of each body. The HAR says so in `response.content.comment` when a response was larger than 32 MB, broke off, or was still arriving at the time of the export. WebSockets (`ws://` and `wss://`) pass in both directions; only their handshake is recorded.
+
 | Option | Default | What it does |
 |---|---|---|
 | `--port <n>` | `8888` | Loopback listen port (`0` picks a free port) |
@@ -6086,10 +6204,10 @@ Runs a loopback explicit HTTP/HTTPS `CONNECT` intercepting proxy with dynamic pe
 | `--cert-password <pw>` | none | Password for `--cert-file` |
 | `--store <location>` | `CurrentUser` | Certificate store (`CurrentUser` or `LocalMachine`) |
 | `--no-auto-cert` | off | Disable automatic CA-hint client certificate matching |
-| `--system-proxy` | off | Temporarily set Windows per-user WinINET proxy (restored on exit) |
+| `--system-proxy` | off | Temporarily set Windows per-user WinINET proxy (restored on exit, also when the console window is closed; if `mitm` is killed, the next `certapi mitm` restores it) |
 | `--insecure` | off | Accept untrusted upstream server certificates |
 | `--include-secrets` | off | Retain Authorization, Cookie, and query secrets in exported files |
-| `--max-body <bytes>` | `1048576` | Maximum response body bytes captured per exchange |
+| `--max-body <bytes>` | `1048576` | Maximum response body bytes recorded per exchange; the client always gets the whole body |
 | `--export-har <file>` | none | Export captured exchanges as HAR 1.2 JSON on shutdown |
 | `--export-openapi <file>` | none | Export inferred OpenAPI 3.1.0 JSON on shutdown |
 | `--export-collection <file>` | none | Export captured endpoints as a `certapi` collection JSON on shutdown |
@@ -6122,6 +6240,14 @@ Crawls an authenticated portal within its same-origin boundary, extracts REST, G
 | `--collection <file>` | none | Write runnable `certapi` collection JSON with baseline assertions |
 | `--docs <file>` | none | Write Obsidian/Markdown API inventory and Mermaid diagram |
 | `--json` | off | Print machine-readable `PortalMapResult` JSON |
+
+A part of a path that a script fills in, such as `/users/${id}`, becomes a `{{variable}}` in the
+collection. The command names these variables; give them values with `certapi run --var id=<value>` or an
+environment.
+
+Exit 1, with no file written, when the start page cannot be fetched (no connection, a refused
+certificate, a status of 400 or above, a redirect to another site) and nothing was found. Any other page that cannot be fetched is
+named in a warning.
 
 ---
 
@@ -6164,13 +6290,19 @@ Accepts the [certificate](#certificate-options), [transport](#transport-options)
 | `--bearer <token>` | none | Default `Authorization: Bearer` header for every request |
 | `--json`, `--ndjson` | off | Emit one NDJSON result object per completed request |
 | `--ordered` | off | Emit results in input line order using a bounded reorder window |
-| `--fail-fast` | off | Stop scheduling new requests after the first error or non-2xx/3xx status |
+| `--fail-fast` | off | Stop scheduling new requests after the first error or non-2xx/3xx status. Those already sent finish and are reported |
 | `--max-body <bytes>` | `0` | Capture up to N response body bytes into `bodyPreview` (`0` drains with zero allocation; max `4194304`) |
 | `--stats` | off | Print summary totals, RPS, and p50/p90/p99 latency to stderr |
 | `--include-secrets` | off | Keep query-string secrets and credentials in emitted URLs instead of redacting |
 | `--timeout <seconds>` | `100` | Per-request timeout |
 | `--workspace <file>` | live state | Read pinned server certificates from a workspace file |
-| `--cassette <file>` | none | Record batch responses into a redacted `.certsnap` time-travel cassette |
+| `--cassette <file>` | none | Record the exchanges into a redacted `.certsnap` time-travel cassette: whole bodies whatever `--max-body` says, added to a cassette that exists, and written when the batch ends — also one stopped by `--fail-fast`, a malformed line or Ctrl+C. Responses past the 64 MiB a cassette can hold are named on stderr and make the exit code 3 |
+
+A request object takes `id`, `method`, `url`, `headers`, `body` and `contentType`; any other name is
+ignored with a warning. Without a `method` it is a `GET`, or a `POST` when it has a `body`. However a
+batch ends, every request it sent has a result: a malformed line stops it with exit 3 after those in
+flight are reported, and Ctrl+C reports each one it cut off as cancelled, which the server may have
+handled.
 
 ---
 
@@ -6275,7 +6407,7 @@ certapi graphql query <url> <query|@file|@-> [--variables <json|@file>] [--opera
 certapi graphql subscribe <url> <subscription|@file|@-> [--variables <json|@file>] [--operation <name>] [--protocol ws|sse] [--max-events <n>] [--timeout <s>] [--json] [options]
 ```
 
-First-class GraphQL client over mutual TLS. `introspect` runs standard `__schema` introspection and prints a summary or GraphQL SDL; `query` executes queries/mutations with variables, explicit operation names, and `--select` JSON path extraction; `subscribe` streams live subscriptions over RFC `graphql-transport-ws` (`connection_init`, `connection_ack`, `ping`/`pong`, `subscribe`, `next`, `error`, `complete`) or GraphQL-over-SSE. Under `--safe-mode`, `introspect` and read-only `query` operations are permitted while mutations and subscriptions exit `2`.
+First-class GraphQL client over mutual TLS. `introspect` runs standard `__schema` introspection and prints a summary or GraphQL SDL; `query` executes queries/mutations with variables, explicit operation names, and `--select` JSON path extraction; `subscribe` streams live subscriptions over RFC `graphql-transport-ws` (`connection_init`, `connection_ack`, `ping`/`pong`, `subscribe`, `next`, `error`, `complete`) or GraphQL-over-SSE. Under `--safe-mode`, `introspect` and read-only `query` operations are permitted while mutations and subscriptions exit `2`. The exit code is `1` when the request fails, when the answer carries GraphQL errors, and when it is not a GraphQL response at all (a login page).
 
 Accepts the [certificate](#certificate-options), [transport](#transport-options), and [global](#global-options) option blocks.
 
@@ -6545,21 +6677,34 @@ certapi workspace init .\api-workspace
 certapi workspace export-dir .\api-workspace --workspace .\suite.json
 
 # Export strictly redacted tracked files without writing .env.local
-certapi workspace export-dir .\api-workspace --strip-secrets
+certapi workspace export-dir .\public-copy --workspace .\suite.json --strip-secrets
 
 # Inspect folder health, request counts, secret safety, and .gitignore status
 certapi workspace status .\api-workspace --json
 
-# Import a teammate's Git folder back into your workspace file
-certapi workspace import-dir .\api-workspace --workspace .\suite.json --replace
+# Add a teammate's Git folder to your workspace file
+certapi workspace import-dir .\api-workspace --workspace .\suite.json
 ```
 
 Every CLI command that takes `--workspace <path>` (such as `run`, `bench`, `diff-env`, `send`, and
 `cassette`) accepts a folder workspace path directly. Under `--safe-mode`, `workspace status` remains
 allowed while `init`, `export-dir`, and `import-dir` exit `2`.
 
+### Exporting and importing
+
 Without `--workspace`, `export-dir` reads your live workspace and `import-dir` writes to it.
-`import-dir` adds to what is there; `--replace` replaces the collections, chains, and environments.
+
+`import-dir` adds the folder to what is there. A request, folder, chain, or environment that both have
+(the same id, or the same name in the same place) is updated; everything only you have stays. So do your
+secrets: where the folder leaves one out, your own value is kept, and the command names the requests it
+did that for. If such a request now goes to another host, a warning says so. `--replace` throws your
+collections, chains, and environments away first.
+
+`export-dir` makes the folder hold what the source holds: a request you deleted in the source is deleted
+from the folder too, and the command names it. The export is refused when it would write over another
+workspace, or delete a file that somebody added to the folder by hand. Take those over first with
+`import-dir`, export to another folder, or pass `--force`. `--strip-secrets` needs `--force` where it
+would delete an `.env.local`.
 
 ### The request file
 
@@ -6602,10 +6747,11 @@ Run it as `certapi run "<folder>/Create order" --workspace .\api-workspace --env
 | `# @certapi.capture {…}` | One [capture rule](#assertions-and-captures); repeat the line for more |
 | `# @certapi.transport {…}` | [Transport settings](#transport-settings) |
 | `# @certapi.multipart true` | Send a `multipart/form-data` body made of the parts below |
-| `# @certapi.formPart {"name":"file","isFile":true,"value":"C:\\data\\report.pdf"}` | One part of that body; `isFile` makes `value` a path |
+| `# @certapi.formPart {"name":"file","isFile":true,"value":"C:\\data\\report.pdf"}` | One part of that body; `isFile` makes `value` a path. `contentType` and `fileName` set the part's own type and the name it is sent under |
 
 `certapi workspace export-dir` writes these lines for you, so the quickest way to see the form of one
-is to export a request that has it.
+is to export a request that has it. It also writes some that only help it to put the file back together
+(`# @certapi.baseUrl`, `rawPath`, `param`); when you edit the request line, the request line counts.
 
 A file holds one request. A second `###` request in it is an error that names the line;
 `certapi import http <file>` splits such a file into separate requests. When a body itself contains
@@ -6703,8 +6849,15 @@ certapi reads it as it is, and encrypts it the next time it saves the folder:
 }
 ```
 
-Entries another Windows user encrypted stay in `.env.local` as they are. If the file itself is damaged,
-certapi stops before saving instead of replacing it.
+A credential in a request is stored the same way. The `.http` file shows `{{secret}}` in place of a header
+or parameter value and `REDACTED` inside an address or a body, and certapi fills in the stored value by
+the name it goes by: the header, the parameter, or the field. The file always counts first, so you can
+edit everything else in it, move lines, or type a new value over the placeholder; the next save moves
+that value into `.env.local`. If a value is missing, as in a fresh clone, certapi says which file and field
+needs one, and `certapi workspace status` lists them.
+
+Entries another Windows user encrypted, and entries of files that are on another branch, stay in
+`.env.local` as they are. If the file itself is damaged, certapi stops before saving instead of replacing it.
 
 For a credential that should not be stored at all, write `{{env:NAME}}` and
 keep it in an [environment variable](09-Environments-and-Variables.md#secrets-that-are-never-stored-envname).
@@ -6889,14 +7042,18 @@ certapi pki issue --dir .\pki --cn api.internal --san localhost,api.internal --i
 # 3. List issued certificates and serial numbers
 certapi pki list --dir .\pki --json
 
-# 4. Revoke a leaf certificate by serial hex (updates the signed CRL and OCSP responder)
-certapi pki revoke 01A2B3C4 --dir .\pki --reason key-compromise
+# 4. Revoke a leaf certificate by its full serial, as step 3 lists it (updates the signed CRL and OCSP responder)
+certapi pki revoke 27A035DA3410B18CD47944D17F372A75 --dir .\pki --reason key-compromise
 
 # 5. Serve OCSP, CRL, EST, and ACME locally on port 8890
 certapi pki serve --dir .\pki --port 8890
 ```
 
-Point `certapi doctor --ca-file .\pki\root-ca.pem --check-revocation` at a service using that issued
+Scripts can run several `pki issue` and `pki revoke` commands on one directory at the same time, also
+while `pki serve` answers from it: the commands take turns, and each certificate is in the ledger. A
+command that cannot get its turn within 30 seconds says so and changes nothing.
+
+Point `certapi doctor --ca-file .\pki\root.pem --check-revocation` at a service using that issued
 leaf to test live OCSP/CRL revocation failures end to end on localhost with zero external network
 access.
 
@@ -6984,7 +7141,9 @@ Get-Content requests.ndjson | certapi batch - -c 32 --ndjson --ordered --cert "C
 certapi batch urls.txt -c 8 --fail-fast --max-body 4096 --cassette batch.certsnap
 ```
 
-Input lines accept plain URLs, `METHOD URL` pairs, or NDJSON objects (`{"id":"...","method":"POST","url":"...","headers":{...},"body":"..."}`). Blank lines and `#` comments are ignored. By default `--max-body` is `0` (zero-allocation body drain).
+Input lines accept plain URLs, `METHOD URL` pairs, or NDJSON objects (`{"id":"...","method":"POST","url":"...","headers":{...},"body":"..."}`). Blank lines and `#` comments are ignored. An object with a `body` and no `method` is a `POST`. By default `--max-body` is `0` (zero-allocation body drain).
+
+A batch that stops early — `--fail-fast`, a malformed line, Ctrl+C — still reports every request it had sent, so the lines without a result are the ones that never went out. After Ctrl+C, a request that was waiting for its answer is reported as cancelled: the server may have handled it. `--cassette` keeps whole bodies whatever `--max-body` says, adds to a cassette that exists, and is written on an early stop too.
 
 ## Raw-socket pipelined & HTTP/2 load testing (`certapi bench` + `mock --fast`)
 
@@ -7022,6 +7181,11 @@ certapi export sdk typescript --from-har .\capture.har -o client.ts
 # Python mTLS client synthesized from a recorded .certsnap cassette
 certapi export sdk python --from-cassette .\smoke.certsnap -o client.py
 ```
+
+The client's default address is the one in the specification, with server variables filled in from their
+defaults (Swagger 2.0: `host` and `basePath`). Path, query and header parameters, request bodies and
+Swagger 2.0 form fields are arguments. What the client has no argument for (a cookie), or a
+specification without a server address, is named in a warning.
 
 ## Schemaless `.proto` inference (`certapi export proto`)
 
@@ -7168,6 +7332,13 @@ Four things it can tell you that an ordinary request never will:
   authentication schemes it offered on a 407.
 - **Whether the internet is reachable at all**, or a captive portal (hotel or guest Wi-Fi
   sign-in page) is in the way, or the host simply needs the VPN (virtual private network).
+
+The server certificate is judged as `send` judges it with the same options, so a certificate that is
+expired, issued for another host or not trusted **fails the tls stage** and the report gives the reason.
+`--ca-file` (for an unknown issuer, not for another host's name), `--insecure` and a certificate pinned
+with `certapi trust add` make it pass where they do for `send`, and the report names what vouched for
+it. Doctor looks at the address you give it and does not
+follow redirects.
 
 `--json` prints the whole report for scripts; `-q` shows only what failed or carries advice.
 Exit 0 when every stage passed, 1 when one failed.
