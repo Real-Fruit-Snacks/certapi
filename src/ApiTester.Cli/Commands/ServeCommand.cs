@@ -334,7 +334,7 @@ public static class ServeCommand
             routeList.Add(site);
             // Only scheme, host and port are kept; a path in the URL would otherwise vanish unseen.
             if (PathIn(spec[(spec.IndexOf('=') + 1)..]) is { } dropped)
-                stderr.WriteLine($"note: --upstream {spec}: only the scheme, host and port are used; request {site.PathPrefix.TrimEnd('/')}{dropped}… to reach {dropped}….");
+                stderr.WriteLine($"note: --upstream {MarkdownSecrets.RedactUrl(spec)}: only the scheme, host and port are used; request {site.PathPrefix.TrimEnd('/')}{dropped}… to reach {dropped}….");
         }
         if (positionals.Count == 1 && PathIn(positionals[0]) is { } droppedRoot)
             stderr.WriteLine($"note: {positionals[0]}: only the scheme, host and port are used; request {droppedRoot}… to reach it.");
@@ -530,6 +530,9 @@ public static class ServeCommand
         if (printPac)
         {
             stdout.WriteLine(BuildPacScript(routes, allow, port));
+            // Also with -q: whoever installs the script without knowing this loses every site it names.
+            stderr.WriteLine($"warning: serve is a gateway that callers address directly, not a proxy: it answers what a browser sends to a proxy with 404 or 400. " +
+                             $"The script works only while a proxy listens on 127.0.0.1:{port}, for example `certapi mitm --port {port}`.");
             return ExitCodes.Ok;
         }
 
@@ -546,6 +549,10 @@ public static class ServeCommand
             stdout.WriteLine("Nothing was bound or contacted. Run the same command without --check to start it.");
             return ExitCodes.Ok;
         }
+
+        // The recording, the cookie jar and the shadow results are written at the end, so closing the
+        // console window has to let the gateway come to it.
+        using var console = new ConsoleClose(services.Cancel);
 
         TrafficShadowEngine? CreateShadowEngine()
         {
@@ -565,9 +572,9 @@ public static class ServeCommand
             var engine = new TrafficShadowEngine(shadowOptions, d =>
             {
                 if (d.ShadowError is not null)
-                    Log($"[!] shadow {d.Method} {d.PathAndQuery}: error ({d.ShadowError})");
+                    Log($"[!] shadow {d.Method} {MarkdownSecrets.RedactUrl(d.PathAndQuery)}: error ({d.ShadowError})");
                 else if (!d.Identical)
-                    Log($"[!] shadow drift {d.Method} {d.PathAndQuery}: primary={d.PrimaryStatus} shadow={d.ShadowStatus} headers={d.HeaderDiffs.Count} body={d.BodyDiffs.Count}");
+                    Log($"[!] shadow drift {d.Method} {MarkdownSecrets.RedactUrl(d.PathAndQuery)}: primary={d.PrimaryStatus} shadow={d.ShadowStatus} headers={d.HeaderDiffs.Count} body={d.BodyDiffs.Count}");
             });
             gateway.ShadowEngine = engine;
             return engine;
@@ -594,7 +601,7 @@ public static class ServeCommand
                 h2ShadowEngine = CreateShadowEngine();
                 Log($"HTTP/2 + gRPC gateway listening on {h2Server.BaseUrl}/ (ALPN {(tls ? "h2, http/1.1" : "h2c, http/1.1")}, trailers preserved)");
                 foreach (var line in summary) Log(line);
-                try { Task.Delay(Timeout.Infinite, services.Cancel).GetAwaiter().GetResult(); }
+                try { Task.Delay(Timeout.Infinite, console.Token).GetAwaiter().GetResult(); }
                 catch (OperationCanceledException) { }
             }
             finally
@@ -729,7 +736,7 @@ public static class ServeCommand
                   "--tls-trust to install it into CurrentUser\\Root (reversible with --tls-untrust).");
         }
 
-        var ct = services.Cancel;
+        var ct = console.Token;
         using var stopReg = ct.Register(() => { try { listener.Stop(); } catch { } });
 
         // A click in the console window starts a QuickEdit selection, and Windows then holds every
@@ -815,8 +822,9 @@ public static class ServeCommand
             }
             finally
             {
-                // Let requests already accepted finish before we tear down the gateway/listener.
-                try { Task.WhenAny(Task.WhenAll(inFlight.Keys), Task.Delay(TimeSpan.FromSeconds(5))).GetAwaiter().GetResult(); }
+                // Let requests already accepted finish before we tear down the gateway/listener: for
+                // less long when the console is closing, since what follows needs its last seconds.
+                try { Task.WhenAny(Task.WhenAll(inFlight.Keys), Task.Delay(TimeSpan.FromSeconds(console.Closing ? 1 : 5))).GetAwaiter().GetResult(); }
                 catch { }
                 try { listener.Close(); } catch { }
                 gatewayCert?.Dispose();
@@ -855,7 +863,7 @@ public static class ServeCommand
             try { certificateLoop.Wait(TimeSpan.FromSeconds(1)); } catch { /* it only looks */ }
             // Written out while QuickEdit is still off, so a click now cannot hold up the last
             // lines, and with them the exit.
-            serveLog.Drain(TimeSpan.FromSeconds(2));
+            serveLog.Drain(TimeSpan.FromSeconds(console.Closing ? 0.5 : 2));
             quickEdit.Dispose();
         }
         return ExitCodes.Ok;
@@ -1073,17 +1081,16 @@ public static class ServeCommand
         Uri.TryCreate(url.Trim(), UriKind.Absolute, out var u) && u.AbsolutePath.TrimEnd('/').Length > 0
             ? u.AbsolutePath.TrimEnd('/') + "/" : null;
 
-    /// <summary>A site's own headers, set (replace-or-add) after the gateway-wide rules, so the
-    /// more specific setting wins.</summary>
-    private static IReadOnlyList<KeyValuePair<string, string>> WithSiteHeaders(
-        IReadOnlyList<KeyValuePair<string, string>> headers, GatewayRoute? site)
+    /// <summary>The caller's cookies and the ones --cookie-jar holds for <paramref name="target"/> as
+    /// one Cookie header, each name once. Without a jar the caller's headers go on as they came.</summary>
+    private static IReadOnlyList<KeyValuePair<string, string>> WithJarCookies(
+        IReadOnlyList<KeyValuePair<string, string>> headers, GatewayCookieJar? jar, Uri target)
     {
-        if (site?.Settings is not { RequestHeaders.Count: > 0 } s) return headers;
-        var result = new List<KeyValuePair<string, string>>(headers.Count + s.RequestHeaders.Count);
-        foreach (var h in headers)
-            if (!s.RequestHeaders.Any(set => set.Key.Equals(h.Key, StringComparison.OrdinalIgnoreCase))) result.Add(h);
-        result.AddRange(s.RequestHeaders);
-        return result;
+        if (jar is null) return headers;
+        static bool IsCookie(KeyValuePair<string, string> h) => h.Key.Equals("Cookie", StringComparison.OrdinalIgnoreCase);
+        string sent = string.Join("; ", headers.Where(IsCookie).Select(h => h.Value));
+        if (jar.Merge(target, sent.Length == 0 ? null : sent) is not { } merged) return headers;
+        return headers.Where(h => !IsCookie(h)).Append(new("Cookie", merged)).ToList();
     }
 
     private static Uri ResolveUpstream(string value, string? workspace, CliServices services, TextWriter stderr)
@@ -1117,6 +1124,9 @@ public static class ServeCommand
     {
         var req = context.Request;
         string method = req.HttpMethod;
+        // What the log calls this request: without the credentials its query may carry, which would
+        // otherwise stay in a console's scrollback and in the --log-file.
+        string Shown() => MarkdownSecrets.RedactUrl(pathAndQuery);
 
         // The same resolution — and the same off-host refusal — the HTTP relay applies: an upgrade
         // whose target walks off the route's upstream ("//evil.example/x") is refused before any
@@ -1127,20 +1137,20 @@ public static class ServeCommand
         catch (GatewayTargetException)
         {
             try { context.Response.StatusCode = 400; context.Response.Close(); } catch { }
-            log($"{method,-6} {pathAndQuery}  -> 400 (off-host target)");
+            log($"{method,-6} {Shown()}  -> 400 (off-host target)");
             return;
         }
         catch (GatewayHostNotAllowedException ex)
         {
             try { context.Response.StatusCode = 403; context.Response.Close(); } catch { }
-            log($"{method,-6} {pathAndQuery}  -> 403 ({ex.Message})");
+            log($"{method,-6} {Shown()}  -> 403 ({ex.Message})");
             return;
         }
         if (route is null || target is null)
         {
             // Nothing is contacted and nothing is upgraded: there is no upstream under this path.
             try { context.Response.StatusCode = 404; context.Response.Close(); } catch { }
-            log($"{method,-6} {pathAndQuery}  -> 404 (no route)");
+            log($"{method,-6} {Shown()}  -> 404 (no route)");
             return;
         }
 
@@ -1160,20 +1170,20 @@ public static class ServeCommand
         catch (Exception ex)
         {
             try { context.Response.StatusCode = 400; context.Response.Close(); } catch { }
-            log($"{method,-6} {pathAndQuery}  -> 400 (upgrade refused: {ex.Message})");
+            log($"{method,-6} {Shown()}  -> 400 (upgrade refused: {ex.Message})");
             return;
         }
 
         try
         {
             await relay.RelayAsync(accepted.WebSocket, upstream, route, subProtocols, headers, ct);
-            log($"{method,-6} {pathAndQuery}  -> 101 (websocket closed)");
+            log($"{method,-6} {Shown()}  -> 101 (websocket closed)");
         }
         catch (Exception ex)
         {
             // The relay has already closed the browser with 1011 and told it why, so there is
             // nothing left to send: the reason is only worth writing down.
-            log($"{method,-6} {pathAndQuery}  -> websocket failed ({ex.Message})");
+            log($"{method,-6} {Shown()}  -> websocket failed ({ex.Message})");
         }
         // The socket belongs to the context that accepted it, so it is disposed here; the relay
         // never disposes what it was handed.
@@ -1212,14 +1222,19 @@ public static class ServeCommand
         var res = context.Response;
         string method = req.HttpMethod;
         string pathAndQuery = req.RawUrl ?? "/";
+        // What the log calls this request: without the credentials its query may carry, which would
+        // otherwise stay in a console's scrollback and in the --log-file.
+        string Shown() => MarkdownSecrets.RedactUrl(pathAndQuery);
         var sw = System.Diagnostics.Stopwatch.StartNew();
+        // Set once the request goes to its site: the caller, for as long as it stays.
+        CallerWatch.Caller? caller = null;
         try
         {
             if (policy.LoopbackOnly && req.RemoteEndPoint is { } remote && !IPAddress.IsLoopback(remote.Address))
             {
                 res.StatusCode = 403;
                 res.Close();
-                log($"{method,-6} {pathAndQuery}  -> 403 (caller {remote.Address} is not loopback; --listen admits it)");
+                log($"{method,-6} {Shown()}  -> 403 (caller {remote.Address} is not loopback; --listen admits it)");
                 return;
             }
 
@@ -1231,7 +1246,7 @@ public static class ServeCommand
             {
                 res.StatusCode = 421;
                 res.Close();
-                log($"{method,-6} {pathAndQuery}  -> 421 (Host '{badHost}' is not a name this gateway answers)");
+                log($"{method,-6} {Shown()}  -> 421 (Host '{badHost}' is not a name this gateway answers)");
                 return;
             }
 
@@ -1271,7 +1286,7 @@ public static class ServeCommand
                     res.StatusCode = early.StatusCode;
                     foreach (var h in early.Headers) res.Headers.Add(h.Key, h.Value);
                     res.Close();
-                    log($"{method,-6} {pathAndQuery}  -> {early.StatusCode} (preflight)");
+                    log($"{method,-6} {Shown()}  -> {early.StatusCode} (preflight)");
                     return;
                 }
             }
@@ -1282,7 +1297,7 @@ public static class ServeCommand
             {
                 res.StatusCode = 403;
                 res.Close();
-                log($"{method,-6} {pathAndQuery}  -> 403 ({crossSite})");
+                log($"{method,-6} {Shown()}  -> 403 ({crossSite})");
                 return;
             }
 
@@ -1290,7 +1305,7 @@ public static class ServeCommand
             {
                 res.StatusCode = 401;
                 res.Close();
-                log($"{method,-6} {pathAndQuery}  -> 401 (token)");
+                log($"{method,-6} {Shown()}  -> 401 (token)");
                 return;
             }
 
@@ -1302,7 +1317,7 @@ public static class ServeCommand
                 asSent.Equals("/_certapi", StringComparison.OrdinalIgnoreCase))
             {
                 await AnswerSelfAsync(res, asSent, gateway, routes, policy, ct);
-                log($"{method,-6} {pathAndQuery}  -> {res.StatusCode} (gateway)");
+                log($"{method,-6} {Shown()}  -> {res.StatusCode} (gateway)");
                 return;
             }
 
@@ -1315,7 +1330,7 @@ public static class ServeCommand
                 res.StatusCode = 307;
                 res.Headers.Add("Location", browser.LocalOrigin.GetLeftPart(UriPartial.Authority) + fallback);
                 res.Close();
-                log($"{method,-6} {pathAndQuery}  -> 307 {fallback} (referer fallback)");
+                log($"{method,-6} {Shown()}  -> 307 {MarkdownSecrets.RedactUrl(fallback)} (referer fallback)");
                 return;
             }
 
@@ -1323,7 +1338,7 @@ public static class ServeCommand
             {
                 res.StatusCode = 413;
                 res.Close();
-                log($"{method,-6} {pathAndQuery}  -> 413 (body {req.ContentLength64} > {limit})");
+                log($"{method,-6} {Shown()}  -> 413 (body {req.ContentLength64} > {limit})");
                 return;
             }
 
@@ -1341,13 +1356,13 @@ public static class ServeCommand
                     res.ContentLength64 = recorded.Body.Length;
                     await res.OutputStream.WriteAsync(recorded.Body, ct);
                     res.Close();
-                    log($"{method,-6} {pathAndQuery}  -> {recorded.Status} (replay {matchKind})  {sw.ElapsedMilliseconds} ms");
+                    log($"{method,-6} {Shown()}  -> {recorded.Status} (replay {matchKind})  {sw.ElapsedMilliseconds} ms");
                 }
                 else
                 {
                     res.StatusCode = replay.Options.NoMatchStatus;
                     res.Close();
-                    log($"{method,-6} {pathAndQuery}  -> {replay.Options.NoMatchStatus} (replay miss)");
+                    log($"{method,-6} {Shown()}  -> {replay.Options.NoMatchStatus} (replay miss)");
                 }
                 return;
             }
@@ -1367,20 +1382,10 @@ public static class ServeCommand
                 {
                     if (gateway.ResolveTarget(pathAndQuery, out var wsTarget, out _) is { } wsRoute && wsTarget is not null)
                     {
-                        upgradeHeaders = WithSiteHeaders(upgradeHeaders, wsRoute);
+                        upgradeHeaders = MtlsGateway.WithSiteHeaders(upgradeHeaders, wsRoute);
                         upgradeHeaders = BrowserRewriter.RewriteRequestHeaders(upgradeHeaders, ForBrowser(wsRoute), browser,
                             p => { try { return gateway.ResolveTarget(FromBrowser(p), out var u, out _) is null ? null : u; } catch { return null; } });
-                        if (policy.CookieJar is { } wsJar)
-                        {
-                            var mutable = new List<KeyValuePair<string, string>>(upgradeHeaders);
-                            string? sent = mutable.FirstOrDefault(h => h.Key.Equals("Cookie", StringComparison.OrdinalIgnoreCase)).Value;
-                            if (wsJar.Merge(wsTarget, sent) is { } merged)
-                            {
-                                mutable.RemoveAll(h => h.Key.Equals("Cookie", StringComparison.OrdinalIgnoreCase));
-                                mutable.Add(new("Cookie", merged));
-                            }
-                            upgradeHeaders = mutable;
-                        }
+                        upgradeHeaders = WithJarCookies(upgradeHeaders, policy.CookieJar, wsTarget);
                     }
                 }
                 catch (GatewayTargetException) { } catch (GatewayHostNotAllowedException) { }   // RelayUpgradeAsync answers these
@@ -1425,7 +1430,7 @@ public static class ServeCommand
                 res.StatusCode = preflight.StatusCode;
                 foreach (var h in preflight.Headers) res.Headers.Add(h.Key, h.Value);
                 res.Close();
-                log($"{method,-6} {pathAndQuery}  -> {preflight.StatusCode} (preflight)");
+                log($"{method,-6} {Shown()}  -> {preflight.StatusCode} (preflight)");
                 return;
             }
 
@@ -1442,22 +1447,10 @@ public static class ServeCommand
             try { targetRoute = gateway.ResolveTarget(pathAndQuery, out targetUri, out _); } catch (GatewayTargetException) { } catch (GatewayHostNotAllowedException) { }
             if (targetRoute is not null && targetUri is not null)
             {
-                forwardHeaders = WithSiteHeaders(forwardHeaders, targetRoute);
+                forwardHeaders = MtlsGateway.WithSiteHeaders(forwardHeaders, targetRoute);
                 forwardHeaders = BrowserRewriter.RewriteRequestHeaders(forwardHeaders, ForBrowser(targetRoute), browser,
                     p => { try { return gateway.ResolveTarget(FromBrowser(p), out var u, out _) is null ? null : u; } catch { return null; } });
-                if (policy.CookieJar is { } jar)
-                {
-                    var mutable = new List<KeyValuePair<string, string>>(forwardHeaders);
-                    string? browserCookie = string.Join("; ", mutable.Where(h => h.Key.Equals("Cookie", StringComparison.OrdinalIgnoreCase)).Select(h => h.Value));
-                    if (browserCookie.Length == 0) browserCookie = null;
-                    string? merged = jar.Merge(targetUri, browserCookie);
-                    if (merged is not null)
-                    {
-                        mutable.RemoveAll(h => h.Key.Equals("Cookie", StringComparison.OrdinalIgnoreCase));
-                        mutable.Add(new("Cookie", merged));
-                    }
-                    forwardHeaders = mutable;
-                }
+                forwardHeaders = WithJarCookies(forwardHeaders, policy.CookieJar, targetUri);
                 if (policy.TokenState is { } tokenState)
                 {
                     var mutable = new List<KeyValuePair<string, string>>(forwardHeaders);
@@ -1467,7 +1460,11 @@ public static class ServeCommand
             }
             var forwardReq = gwReq with { Headers = forwardHeaders };
 
-            var gwResp = await gateway.ForwardAsync(forwardReq, ct);
+            caller = gateway.Callers.Watch(req.LocalEndPoint, req.RemoteEndPoint, ct);
+            // While the site has not answered, only a request that changes nothing is given up with
+            // its caller: a POST that is on its way is left to finish.
+            bool onlyReads = method.Equals("GET", StringComparison.OrdinalIgnoreCase) || method.Equals("HEAD", StringComparison.OrdinalIgnoreCase);
+            var gwResp = await gateway.ForwardAsync(forwardReq, onlyReads ? caller.Token : ct);
             if (policy.CookieJar is { } storeJar && targetUri is not null)
                 storeJar.Store(targetUri, gwResp.Headers.Where(h => h.Key.Equals("Set-Cookie", StringComparison.OrdinalIgnoreCase)).Select(h => h.Value));
             using (gwResp.Lifetime)
@@ -1511,7 +1508,7 @@ public static class ServeCommand
                     HeaderValue(responseHeaders, "Content-Range") is null &&
                     BodyRewriter.Applies(HeaderValue(responseHeaders, "Content-Type"), HeaderValue(responseHeaders, "Content-Length") is not null))
                 {
-                    var (buffered, complete) = await ReadUpToAsync(gwResp.Body, BodyRewriter.MaxBytes, ct);
+                    var (buffered, complete) = await ReadUpToAsync(gwResp.Body, BodyRewriter.MaxBytes, caller.Token);
                     bodyPrefix = buffered;
                     if (complete && BodyRewriter.Rewrite(buffered, HeaderValue(responseHeaders, "Content-Encoding"),
                             HeaderValue(responseHeaders, "Content-Type"), ForBrowser(responseRoute), browser) is { } rewritten)
@@ -1528,7 +1525,19 @@ public static class ServeCommand
                 {
                     if (rewrittenBody is not null) { await destination.WriteAsync(rewrittenBody, ct); return; }
                     if (bodyPrefix is not null) await destination.WriteAsync(bodyPrefix, ct);
-                    await gwResp.Body.CopyToAsync(destination, ct);
+                    byte[] buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(81920);
+                    try
+                    {
+                        // Under the caller's token: a site that says nothing more (a quiet event
+                        // stream) is let go when the caller has left, not at its next event.
+                        int read;
+                        while ((read = await gwResp.Body.ReadAsync(buffer, caller.Token)) > 0)
+                        {
+                            await destination.WriteAsync(buffer.AsMemory(0, read), caller.Token);
+                            caller.Reached();
+                        }
+                    }
+                    finally { System.Buffers.ArrayPool<byte>.Shared.Return(buffer); }
                 }
 
                 long? contentLength = null;
@@ -1538,8 +1547,13 @@ public static class ServeCommand
                     { if (long.TryParse(h.Value, out var cl)) contentLength = cl; continue; }
                     try { res.Headers.Add(h.Key, h.Value); } catch (ArgumentException) { /* restricted header HttpListener manages itself — skip */ }
                 }
-                if (contentLength is { } len) res.ContentLength64 = len;
-                else res.SendChunked = true;
+                // A 204 or 304 is over with its head. Chunked framing or a length of its own (a 304
+                // may state the one its 200 would have) promises bytes, and a caller that keeps the
+                // connection takes whatever follows for the start of the next response.
+                if (gwResp.StatusCode is 204 or 304) res.ContentLength64 = 0;
+                else if (contentLength is { } len) res.ContentLength64 = len;
+                // HTTP/1.0 has no chunks: there the end of the connection is the end of the body.
+                else if (req.ProtocolVersion.Minor > 0) res.SendChunked = true;
 
                 if (recorder is null)
                 {
@@ -1568,91 +1582,73 @@ public static class ServeCommand
                 }
             }
             res.Close();
-            log($"{method,-6} {pathAndQuery}  -> {gwResp.StatusCode}  {sw.ElapsedMilliseconds} ms" +
+            log($"{method,-6} {Shown()}  -> {gwResp.StatusCode}  {sw.ElapsedMilliseconds} ms" +
                 (gwResp.Version == "2" ? "  HTTP/2" : "") +
                 (gwResp.Attempts > 1 ? $"  ({gwResp.Attempts} attempts)" : "") +
                 (recorder is not null ? " (recorded)" : ""));
         }
+        catch (OperationCanceledException) when (caller is { Left: true })
+        {
+            try { res.Abort(); } catch { /* it is closed already */ }
+            log($"{method,-6} {Shown()}  -> given up: the caller has left  {sw.ElapsedMilliseconds} ms");
+        }
         catch (GatewayRouteNotFoundException ex)
         {
             // Nothing was contacted: there is no upstream mounted under this path to contact.
-            try
-            {
-                res.StatusCode = 404;
-                var bytes = System.Text.Encoding.UTF8.GetBytes("404 Not Found: " + ex.Message);
-                res.ContentType = "text/plain";
-                res.ContentLength64 = bytes.Length;
-                await res.OutputStream.WriteAsync(bytes, ct);
-                res.Close();
-            }
-            catch { /* client already gone */ }
-            log($"{method,-6} {pathAndQuery}  -> 404 (no route)");
-            return;
+            await AnswerFailureAsync(res, 404, "Not Found", ex.Message, ct);
+            log($"{method,-6} {Shown()}  -> 404 (no route)");
         }
         catch (GatewayTargetException ex)
         {
-            try
-            {
-                res.StatusCode = 400;
-                var bytes = System.Text.Encoding.UTF8.GetBytes("400 Bad Request: " + ex.Message);
-                res.ContentType = "text/plain";
-                res.ContentLength64 = bytes.Length;
-                await res.OutputStream.WriteAsync(bytes, ct);
-                res.Close();
-            }
-            catch { /* client already gone */ }
-            log($"{method,-6} {pathAndQuery}  -> 400 (off-host target)");
-            return;
+            await AnswerFailureAsync(res, 400, "Bad Request", ex.Message, ct);
+            log($"{method,-6} {Shown()}  -> 400 (off-host target)");
         }
         catch (GatewayHostNotAllowedException ex)
         {
-            try
-            {
-                res.StatusCode = 403;
-                var bytes = System.Text.Encoding.UTF8.GetBytes("403 Forbidden: " + ex.Message);
-                res.ContentType = "text/plain";
-                res.ContentLength64 = bytes.Length;
-                await res.OutputStream.WriteAsync(bytes, ct);
-                res.Close();
-            }
-            catch { /* client already gone */ }
-            log($"{method,-6} {pathAndQuery}  -> 403 (host not allowed)");
-            return;
+            await AnswerFailureAsync(res, 403, "Forbidden", ex.Message, ct);
+            log($"{method,-6} {Shown()}  -> 403 (host not allowed)");
         }
         catch (BodyTooLargeException ex)
         {
-            try { res.StatusCode = 413; res.Close(); } catch { }
-            log($"{method,-6} {pathAndQuery}  -> 413 ({ex.Message})");
-            return;
+            await AnswerFailureAsync(res, 413, "Payload Too Large", null, ct);
+            log($"{method,-6} {Shown()}  -> 413 ({ex.Message})");
         }
         catch (TimeoutException ex)
         {
-            try
-            {
-                res.StatusCode = 504;
-                var bytes = System.Text.Encoding.UTF8.GetBytes("504 Gateway Timeout: " + ex.Message);
-                res.ContentType = "text/plain";
-                res.ContentLength64 = bytes.Length;
-                await res.OutputStream.WriteAsync(bytes, ct);
-                res.Close();
-            }
-            catch { /* client already gone */ }
-            log($"{method,-6} {pathAndQuery}  -> 504 ({ex.Message})");
-            return;
+            await AnswerFailureAsync(res, 504, "Gateway Timeout", ex.Message, ct);
+            log($"{method,-6} {Shown()}  -> 504 ({ex.Message})");
         }
         catch (Exception ex)
         {
-            try
-            {
-                res.StatusCode = 502;
-                var bytes = System.Text.Encoding.UTF8.GetBytes("502 Bad Gateway: " + ex.Message);
-                res.ContentType = "text/plain";
-                res.ContentLength64 = bytes.Length;
-                await res.OutputStream.WriteAsync(bytes, ct);
-                res.Close();
-            }
-            catch { /* client already gone */ }
-            log($"{method,-6} {pathAndQuery}  -> 502 ({ex.Message})");
+            await AnswerFailureAsync(res, 502, "Bad Gateway", ex.Message, ct);
+            log($"{method,-6} {Shown()}  -> 502 ({ex.Message})");
+        }
+        finally { caller?.Dispose(); }
+    }
+
+    /// <summary>Tells the caller that its request failed: with an error of the gateway's own while
+    /// nothing has been sent, and by breaking the connection off once the site's answer has begun.
+    /// Leaving it open would have the caller wait for the rest of a response that never comes, where
+    /// the site itself would have hung up.</summary>
+    private static async Task AnswerFailureAsync(HttpListenerResponse res, int status, string reason, string? message, CancellationToken ct)
+    {
+        try
+        {
+            // First, because it throws once the head is out. What the site's answer had set by then
+            // (its framing, its Content-Encoding, its cookies) does not belong to this one.
+            res.SendChunked = false;
+            res.Headers.Clear();
+            res.StatusCode = status;
+            res.StatusDescription = reason;
+            var bytes = message is null ? Array.Empty<byte>() : System.Text.Encoding.UTF8.GetBytes($"{status} {reason}: {message}");
+            if (message is not null) res.ContentType = "text/plain";
+            res.ContentLength64 = bytes.Length;
+            if (bytes.Length > 0) await res.OutputStream.WriteAsync(bytes, ct);
+            res.Close();
+        }
+        catch
+        {
+            try { res.Abort(); } catch { /* the caller is gone already */ }
         }
     }
 
@@ -1791,7 +1787,7 @@ public static class ServeCommand
     /// <summary>A request past --max-requests: 503 and a line in the log, without starting it.</summary>
     private static void AnswerBusy(HttpListenerContext context, int maxRequests, Action<string> log)
     {
-        string method = context.Request.HttpMethod, target = context.Request.RawUrl ?? "/";
+        string method = context.Request.HttpMethod, target = MarkdownSecrets.RedactUrl(context.Request.RawUrl ?? "/");
         try
         {
             var res = context.Response;
@@ -1928,6 +1924,8 @@ public static class ServeCommand
 
         var sb = new System.Text.StringBuilder();
         sb.AppendLine("// Generated by certapi serve --print-pac");
+        sb.AppendLine($"// Needs a proxy on 127.0.0.1:{port}, for example: certapi mitm --port {port}");
+        sb.AppendLine("// certapi serve is a gateway, not a proxy, and cannot answer these requests itself.");
         sb.AppendLine("function FindProxyForURL(url, host) {");
         foreach (var h in hosts)
         {

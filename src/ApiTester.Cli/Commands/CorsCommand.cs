@@ -153,9 +153,9 @@ public static class CorsCommand
             string? suggestion = suggest
                 ? CorsSuggest.For(new CorsNeeds(new[] { result.BaseOrigin }, new[] { "GET" }, Array.Empty<string>(), Array.Empty<string>(), true, false), suggestFor, maxAge)
                 : null;
-            if (json) stdout.WriteLine(AuditJson(result, url, suggestion));
+            if (json) stdout.WriteLine(AuditJson(result, MarkdownSecrets.RedactUrl(url), suggestion));
             else if (quiet) stdout.WriteLine(result.Worst is { } w ? $"{w.ToString().ToUpperInvariant()}: {result.Findings[0].Title}" : "no findings");
-            else stdout.WriteLine(CorsAudit.Describe(result, url));
+            else stdout.WriteLine(CorsAudit.Describe(result, MarkdownSecrets.RedactUrl(url)));
             if (suggestion is not null && !json)
                 stdout.WriteLine("\n" + suggestion);
             return result.Worst is CorsSeverity.High or CorsSeverity.Medium ? ExitCodes.Failure : ExitCodes.Ok;
@@ -190,12 +190,13 @@ public static class CorsCommand
             ? CorsSuggest.For(CorsNeeds.From(results.Select(r => (r.Request, (CorsProbeResult?)r.Result))), suggestFor, maxAge)
             : null;
 
+        string shownUrl = MarkdownSecrets.RedactUrl(url);
         if (results.Count == 1)
         {
             var (request, result) = results[0];
-            if (json) stdout.WriteLine(Json(result, request, url, suggestText));
+            if (json) stdout.WriteLine(Json(result, request, shownUrl, suggestText));
             else if (quiet) stdout.WriteLine(CorsProbe.Verdict(result, request));
-            else stdout.WriteLine(CorsProbe.Describe(result, request, url));
+            else stdout.WriteLine(CorsProbe.Describe(Shown(result), request, shownUrl));
             if (suggestText is not null && !json) stdout.WriteLine("\n" + suggestText);
             return result.Verdict.Allowed ? ExitCodes.Ok : ExitCodes.Failure;
         }
@@ -203,9 +204,9 @@ public static class CorsCommand
         if (json)
         {
             if (suggestText is not null)
-                stdout.WriteLine(MatrixJson(results, url, suggestText));
+                stdout.WriteLine(MatrixJson(results, shownUrl, suggestText));
             else
-                stdout.WriteLine("[" + string.Join(",\n", results.Select(r => Json(r.Result, r.Request, url))) + "]");
+                stdout.WriteLine("[" + string.Join(",\n", results.Select(r => Json(r.Result, r.Request, shownUrl))) + "]");
         }
         else
         {
@@ -227,6 +228,16 @@ public static class CorsCommand
         }
         return results.All(r => r.Result.Verdict.Allowed) ? ExitCodes.Ok : ExitCodes.Failure;
     }
+
+    /// <summary>The result with the credentials in the addresses of its hops left out.</summary>
+    private static CorsProbeResult Shown(CorsProbeResult result) => result with
+    {
+        Hops = result.Hops.Select(h => h with
+        {
+            Url = MarkdownSecrets.RedactUrl(h.Url),
+            RedirectTo = h.RedirectTo is null ? null : MarkdownSecrets.RedactUrl(h.RedirectTo)
+        }).ToList()
+    };
 
     private static int RunWebSocket(string url, Uri target, List<string> origins, bool audit, List<KeyValuePair<string, string>> headers,
         System.Security.Cryptography.X509Certificates.X509Certificate2? cert, TransportOptions transport,
@@ -255,12 +266,12 @@ public static class CorsCommand
         var probes = WebSocketOrigins.ProbeAsync(list, Connect).GetAwaiter().GetResult();
         var findings = audit ? WebSocketOrigins.Grade(probes) : null;
         if (json)
-            stdout.WriteLine(WebSocketJson(url, probes, findings));
+            stdout.WriteLine(WebSocketJson(MarkdownSecrets.RedactUrl(url), probes, findings));
         else if (quiet)
             stdout.WriteLine(findings is not null
                 ? findings.Count == 0 ? "no findings" : $"{findings[0].Severity.ToString().ToUpperInvariant()}: {findings[0].Title}"
                 : string.Join("\n", probes.Select(p => $"{p.Origin}: {(p.Accepted ? "accepted" : "refused")}")));
-        else stdout.WriteLine(WebSocketOrigins.Describe(probes, findings, url));
+        else stdout.WriteLine(WebSocketOrigins.Describe(probes, findings, MarkdownSecrets.RedactUrl(url)));
         if (audit) return findings!.Any(f => f.Severity is CorsSeverity.High or CorsSeverity.Medium) ? ExitCodes.Failure : ExitCodes.Ok;
         return probes.All(p => p.Accepted) ? ExitCodes.Ok : ExitCodes.Failure;
     }
@@ -429,7 +440,7 @@ public static class CorsCommand
             {
                 w.WriteStartObject();
                 w.WriteString("file", file);
-                w.WriteString("baseUrl", root);
+                w.WriteString("baseUrl", MarkdownSecrets.RedactUrl(root));
                 w.WriteStartArray("checks");
                 foreach (var c in checks)
                 {
@@ -629,6 +640,7 @@ public static class CorsCommand
 
     internal static string Json(CorsProbeResult result, CorsRequest request, string url, string? suggestion = null)
     {
+        result = Shown(result);
         var v = result.Verdict;
         static void WriteExchange(Utf8JsonWriter w, string name, ApiResponse? r)
         {

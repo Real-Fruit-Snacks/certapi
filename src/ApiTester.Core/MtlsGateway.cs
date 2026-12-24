@@ -350,6 +350,13 @@ public sealed class MtlsGateway : IDisposable
         })).Value;
     }
 
+    /// <summary>How much of a response nobody reads is still read to keep its connection. It has to
+    /// cover the page a site or proxy sends with its 401 or 407: NTLM continues on the connection
+    /// that carried the challenge, so a sign-in fails when that page is too large to read. More than
+    /// this is not read: a caller that left (a page navigated away from) would otherwise hold one of
+    /// the site's connections for the rest of a large response, and the next page would wait.</summary>
+    internal const int MaxUnreadResponse = 512 * 1024;
+
     /// <summary>The handler every gateway connection uses — HTTP relay and WebSocket relay alike —
     /// so proxy, bypass list, --resolve pins, revocation and pinned thumbprints can never apply on
     /// one path and not the other.</summary>
@@ -368,10 +375,12 @@ public sealed class MtlsGateway : IDisposable
             AllowAutoRedirect = false,                       // the caller's app decides on 3xx
             AutomaticDecompression = DecompressionMethods.None, // relay bytes exactly as received
             DefaultProxyCredentials = ProxyConfiguration.SignedInUser,
-            // A caller that left (a page navigated away from) leaves its response unread. Reading it
-            // to the end to keep the connection holds one of the site's connections meanwhile, and
-            // the next page then waits for a free one. Closing it costs a new connection at most.
-            MaxResponseDrainSize = 0,
+            // Every caller of a site shares this handler. A container here would keep the cookies of
+            // one and send them with the requests of all the others: only the caller's own Cookie
+            // header is relayed, and what --cookie-jar holds is merged into it before the request
+            // gets here.
+            UseCookies = false,
+            MaxResponseDrainSize = MaxUnreadResponse,
             SslOptions = new SslClientAuthenticationOptions
             {
                 // The same shared table ApiClient uses: a revocation setting
@@ -653,6 +662,19 @@ public sealed class MtlsGateway : IDisposable
     private static bool UsesHttp2(Uri upstream, TransportOptions? transport, WindowsAuthOptions? windowsAuth) =>
         transport?.Version == HttpVersionMode.Http2 && upstream.Scheme == Uri.UriSchemeHttps && windowsAuth is null;
 
+    /// <summary>A site's own headers (<c>headers</c> in a --routes file), set (replace-or-add) after
+    /// the gateway-wide rules, so the more specific setting wins.</summary>
+    internal static IReadOnlyList<KeyValuePair<string, string>> WithSiteHeaders(
+        IReadOnlyList<KeyValuePair<string, string>> headers, GatewayRoute? site)
+    {
+        if (site?.Settings is not { RequestHeaders.Count: > 0 } s) return headers;
+        var result = new List<KeyValuePair<string, string>>(headers.Count + s.RequestHeaders.Count);
+        foreach (var h in headers)
+            if (!s.RequestHeaders.Any(set => set.Key.Equals(h.Key, StringComparison.OrdinalIgnoreCase))) result.Add(h);
+        result.AddRange(s.RequestHeaders);
+        return result;
+    }
+
     /// <summary>When true, enforces corporate read-only mode on every forwarded request, refusing
     /// non-safe HTTP methods (anything other than GET, HEAD, OPTIONS) with HTTP 403 before
     /// contacting any upstream.</summary>
@@ -760,7 +782,9 @@ public sealed class MtlsGateway : IDisposable
             }
             // Content-Encoding, Content-Language, Content-Disposition … travel with the body.
             var bodyHeaders = ContentHeaders.AddRequestHeaders(message, forwarded);
-            if (MethodAllowsBody(request.Method))
+            // A GET or HEAD has a body when the caller sent one (a search with its query in it), and
+            // goes out without any framing when not.
+            if (UsuallyHasBody(request.Method) || (body is not null && request.ContentLength != 0))
             {
                 if (body is not null)
                 {
@@ -1003,12 +1027,16 @@ public sealed class MtlsGateway : IDisposable
         return null;
     }
 
-    private static bool MethodAllowsBody(string method) =>
+    private static bool UsuallyHasBody(string method) =>
         !method.Equals("GET", StringComparison.OrdinalIgnoreCase) &&
         !method.Equals("HEAD", StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>Which callers of this gateway have gone, for the listeners that relay to them.</summary>
+    internal CallerWatch Callers { get; } = new();
+
     public void Dispose()
     {
+        Callers.Dispose();
         foreach (var client in _clients.Values.Concat(_retired))
             if (client.IsValueCreated) client.Value.Dispose();
     }

@@ -19,13 +19,13 @@ internal static class ServeFixture
 
     /// <summary>A port nothing listens on, from below the range Windows hands out by itself (49152 and up).
     /// A port from that range can go to any connection the machine makes between this check and the
-    /// moment the test binds it. The counter keeps tests of one process apart, and its start by process
-    /// ID keeps the processes of a split run apart.</summary>
+    /// moment the test binds it. Each process takes its ports from a block of its own, so the parts of
+    /// a split run never pick the same one.</summary>
     public static int FreePort()
     {
         while (true)
         {
-            int port = 20000 + (int)((uint)Interlocked.Increment(ref _nextPort) % 28000);
+            int port = 20000 + Block.Value.Number * 1000 + (int)((uint)Interlocked.Increment(ref _nextPort) % 1000);
             try
             {
                 var l = new System.Net.Sockets.TcpListener(IPAddress.Loopback, port) { ExclusiveAddressUse = true };
@@ -37,7 +37,19 @@ internal static class ServeFixture
         }
     }
 
-    private static int _nextPort = Environment.ProcessId * 397;
+    private static int _nextPort = -1;
+
+    // The mutex is only a mark that the block is taken; it goes with the process.
+    private static readonly Lazy<(int Number, Mutex? Mark)> Block = new(() =>
+    {
+        for (int number = 0; number < 28; number++)
+        {
+            var mark = new Mutex(false, "certapi-tests-ports-" + number, out bool created);
+            if (created) return (number, mark);
+            mark.Dispose();
+        }
+        return (Environment.ProcessId % 28, null);
+    });
 
     public static (X509Certificate2 ca, X509Certificate2 server, X509Certificate2 client) Certs()
     {

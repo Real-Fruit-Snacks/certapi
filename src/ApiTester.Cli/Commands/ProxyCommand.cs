@@ -41,7 +41,7 @@ public static class ProxyCommand
                 else
                 {
                     w.WriteStartObject("decision");
-                    w.WriteString("url", decision.Url);
+                    w.WriteString("url", MarkdownSecrets.RedactUrl(decision.Url));
                     w.WriteString("winHttp", decision.WinHttpProxy ?? "DIRECT");
                     CliJson.WriteNullableString(w, "winHttpError", decision.WinHttpError);
                     w.WriteString("dotNet", decision.DotNetProxy ?? "DIRECT");
@@ -79,7 +79,7 @@ public static class ProxyCommand
         }
 
         stdout.WriteLine();
-        stdout.WriteLine($"For {decision.Url}:");
+        stdout.WriteLine($"For {MarkdownSecrets.RedactUrl(decision.Url)}:");
         stdout.WriteLine(decision.WinHttpError is { } error
             ? $"  Windows (WinHTTP/PAC): could not decide — {error}"
             : $"  Windows (WinHTTP/PAC): {decision.WinHttpProxy ?? "DIRECT"}");

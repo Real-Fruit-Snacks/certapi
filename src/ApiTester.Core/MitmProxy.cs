@@ -4,14 +4,12 @@ using System.IO.Compression;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
-using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
-using Microsoft.Win32;
 
 namespace ApiTester.Core;
 
@@ -1459,50 +1457,53 @@ public sealed class MitmProxy : IAsyncDisposable
 }
 
 /// <summary>Reversible per-user WinINET system proxy toggle for <c>certapi mitm --system-proxy</c>.
-/// Captures the user's prior proxy registry values before enabling, rolls back partial writes on
-/// failure, hooks <see cref="AppDomain.ProcessExit"/>, and restores atomically on <see cref="Dispose"/>.</summary>
+/// Captures the user's prior proxy values before enabling, rolls back partial writes on failure,
+/// hooks <see cref="AppDomain.ProcessExit"/>, and restores on <see cref="Dispose"/>. For a run that
+/// ends without any of these, the prior values are also kept in a file until they are back
+/// (<see cref="SystemProxyRecord"/>), and <see cref="RepairLeftover()"/> restores them.</summary>
 public sealed class WinInetSystemProxy : IDisposable
 {
-    private const string RegPath = @"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
-    private const int InternetOptionSettingsChanged = 39;
-    private const int InternetOptionRefresh = 37;
-
-    [DllImport("wininet.dll", SetLastError = true)]
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static extern bool InternetSetOption(IntPtr hInternet, int dwOption, IntPtr lpBuffer, int dwBufferLength);
-
-    private readonly int? _origEnable;
-    private readonly string? _origServer;
-    private readonly string? _origOverride;
-    private int _active;
+    private readonly ISystemProxyValues _values;
+    private readonly SystemProxyRecord _before;
+    private readonly string _recordPath;
+    private readonly object _gate = new();
+    private bool _active = true;
     private readonly EventHandler _exitHandler;
 
-    private WinInetSystemProxy(int? origEnable, string? origServer, string? origOverride)
+    private WinInetSystemProxy(ISystemProxyValues values, SystemProxyRecord before, string recordPath)
     {
-        _origEnable = origEnable;
-        _origServer = origServer;
-        _origOverride = origOverride;
-        _active = 1;
+        _values = values;
+        _before = before;
+        _recordPath = recordPath;
         _exitHandler = (_, _) => Dispose();
         AppDomain.CurrentDomain.ProcessExit += _exitHandler;
     }
 
-    [SupportedOSPlatform("windows")]
-    public static WinInetSystemProxy Enable(int proxyPort)
-    {
-        using var key = Registry.CurrentUser.OpenSubKey(RegPath, writable: true)
-            ?? throw new InvalidOperationException($"Cannot open HKCU\\{RegPath}.");
-        int? origEnable = key.GetValue("ProxyEnable") is int i ? i : null;
-        string? origServer = key.GetValue("ProxyServer") as string;
-        string? origOverride = key.GetValue("ProxyOverride") as string;
+    /// <summary>The prior values are on disk, so a later run can restore them if this one is killed.</summary>
+    internal bool Recorded { get; private set; }
 
-        var instance = new WinInetSystemProxy(origEnable, origServer, origOverride);
+    /// <summary>The setting is back as it was. False after <see cref="Dispose"/> means that Windows
+    /// refused the change.</summary>
+    internal bool Restored { get; private set; }
+
+    [SupportedOSPlatform("windows")]
+    public static WinInetSystemProxy Enable(int proxyPort) =>
+        Enable(proxyPort, new RegistryProxyValues(), SystemProxyRecord.DefaultPath);
+
+    internal static WinInetSystemProxy Enable(int proxyPort, ISystemProxyValues values, string recordPath)
+    {
+        var before = new SystemProxyRecord(proxyPort, values.Enable, values.Server, values.Override);
+        var instance = new WinInetSystemProxy(values, before, recordPath);
         try
         {
-            key.SetValue("ProxyEnable", 1, RegistryValueKind.DWord);
-            key.SetValue("ProxyServer", $"127.0.0.1:{proxyPort}", RegistryValueKind.String);
-            key.SetValue("ProxyOverride", "<local>", RegistryValueKind.String);
-            NotifyWinInet();
+            // Before the change: a run killed right after it is one the next can still repair.
+            try { before.Write(recordPath); instance.Recorded = true; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { }
+            // Switched on last, so that no program is sent to the address half-way through.
+            values.Server = Address(proxyPort);
+            values.Override = "<local>";
+            values.Enable = 1;
+            values.Announce();
             return instance;
         }
         catch
@@ -1512,35 +1513,59 @@ public sealed class WinInetSystemProxy : IDisposable
         }
     }
 
-    public void Dispose()
+    [SupportedOSPlatform("windows")]
+    internal static string? RepairLeftover(out int? inUse) =>
+        RepairLeftover(new RegistryProxyValues(), SystemProxyRecord.DefaultPath, SystemProxyRecord.Listening, out inUse);
+
+    /// <summary>Puts back the setting an earlier run could not, when it still names that run's port and
+    /// nothing listens there. Returns what was done, or null. <paramref name="inUse"/> is the port of
+    /// a run that is still going. To be called before this run listens on a port itself.</summary>
+    internal static string? RepairLeftover(ISystemProxyValues values, string recordPath, Func<int, bool> listening, out int? inUse)
     {
-        if (Interlocked.Exchange(ref _active, 0) == 0 || !OperatingSystem.IsWindows()) return;
-        AppDomain.CurrentDomain.ProcessExit -= _exitHandler;
-        try
+        inUse = null;
+        if (SystemProxyRecord.Read(recordPath) is not { } before) return null;
+        string address = Address(before.Port);
+        if (values.Server != address)
         {
-            using var key = Registry.CurrentUser.OpenSubKey(RegPath, writable: true);
-            if (key is null) return;
-            if (_origEnable is { } en) key.SetValue("ProxyEnable", en, RegistryValueKind.DWord);
-            else key.DeleteValue("ProxyEnable", throwOnMissingValue: false);
-
-            if (_origServer is not null) key.SetValue("ProxyServer", _origServer, RegistryValueKind.String);
-            else key.DeleteValue("ProxyServer", throwOnMissingValue: false);
-
-            if (_origOverride is not null) key.SetValue("ProxyOverride", _origOverride, RegistryValueKind.String);
-            else key.DeleteValue("ProxyOverride", throwOnMissingValue: false);
-
-            NotifyWinInet();
+            // Put right since then, by the user or by another program: that setting stays.
+            SystemProxyRecord.Delete(recordPath);
+            return null;
         }
-        catch { /* best-effort restore on exit */ }
+        bool on = values.Enable is not (null or 0);
+        if (on && listening(before.Port)) { inUse = before.Port; return null; }
+        // A proxy switched off by hand in the meantime stays off.
+        Write(values, on ? before : before with { Enable = values.Enable });
+        SystemProxyRecord.Delete(recordPath);
+        return $"restored the Windows proxy setting: an earlier certapi mitm --system-proxy was ended before it could, and left it at {address}, where nothing listens.";
     }
 
-    private static void NotifyWinInet()
+    public void Dispose()
     {
-        try
+        // Under a lock rather than once only: whoever comes second (the command's own end after the
+        // console's) must not go on, and end the process, before the setting is back.
+        lock (_gate)
         {
-            InternetSetOption(IntPtr.Zero, InternetOptionSettingsChanged, IntPtr.Zero, 0);
-            InternetSetOption(IntPtr.Zero, InternetOptionRefresh, IntPtr.Zero, 0);
+            if (!_active) return;
+            _active = false;
+            AppDomain.CurrentDomain.ProcessExit -= _exitHandler;
+            try
+            {
+                // Anything else in its place was set by someone since, and is not ours to undo.
+                if (_values.Server == Address(_before.Port)) Write(_values, _before);
+                SystemProxyRecord.Delete(_recordPath);
+                Restored = true;
+            }
+            catch { /* the record stays, so the next run tries again */ }
         }
-        catch { }
+    }
+
+    private static string Address(int port) => $"127.0.0.1:{port}";
+
+    private static void Write(ISystemProxyValues values, SystemProxyRecord before)
+    {
+        values.Enable = before.Enable;
+        values.Server = before.Server;
+        values.Override = before.Override;
+        values.Announce();
     }
 }

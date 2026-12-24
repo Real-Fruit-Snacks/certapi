@@ -110,8 +110,9 @@ One gateway, many sites:
   /_certapi/health        Answers 200 with the gateway's state as JSON; /_certapi/routes
                           lists the mounts and the allow list; /_certapi/status adds
                           certificate expiry countdowns. All honour --token
-  --print-pac             Print a PAC script routing the configured upstream hosts through
-                          this gateway and exit without starting
+  --print-pac             Print a PAC script that sends the configured upstream hosts to a
+                          proxy on 127.0.0.1:<port>, and exit without starting. serve is a
+                          gateway and not a proxy: run certapi mitm --port <port> for it
   --workspace <file>      Resolve a saved-website <upstream> from a workspace file
   -q, --quiet             No startup table, per-request log or notes; warnings and the
                           once-a-minute health line still print. To a console window the

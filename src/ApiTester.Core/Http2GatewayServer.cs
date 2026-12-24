@@ -164,14 +164,14 @@ public sealed class Http2GatewayServer : IAsyncDisposable
                         return;
                     }
                 }
-                await ServeHttp11Async(stream, peek.AsMemory(0, got), ct).ConfigureAwait(false);
+                await ServeHttp11Async(tcp, stream, peek.AsMemory(0, got), ct).ConfigureAwait(false);
                 return;
             }
 
             if (isH2)
                 await ServeHttp2Async(stream, prefaceAlreadyRead: false, ct).ConfigureAwait(false);
             else
-                await ServeHttp11Async(stream, ReadOnlyMemory<byte>.Empty, ct).ConfigureAwait(false);
+                await ServeHttp11Async(tcp, stream, ReadOnlyMemory<byte>.Empty, ct).ConfigureAwait(false);
         }
         catch { /* closed or malformed client connection never tears down listener */ }
         finally
@@ -310,6 +310,19 @@ public sealed class Http2GatewayServer : IAsyncDisposable
         }
     }
 
+    /// <summary>One frame at a time on a connection that all its streams share. A stream may be
+    /// cancelled while it waits for its turn, but not once it writes: half a frame would have the
+    /// client read the next bytes as a frame header and lose every other stream with this one.
+    /// Writes therefore run under <see cref="Connection"/>, never under a stream's token.</summary>
+    private sealed class WriteGate(CancellationToken connection) : IDisposable
+    {
+        private readonly SemaphoreSlim _turn = new(1, 1);
+        public CancellationToken Connection { get; } = connection;
+        public Task WaitAsync(CancellationToken ct) => _turn.WaitAsync(ct);
+        public void Release() => _turn.Release();
+        public void Dispose() => _turn.Dispose();
+    }
+
     private async Task ServeHttp2Async(Stream stream, bool prefaceAlreadyRead, CancellationToken ct)
     {
         if (!prefaceAlreadyRead)
@@ -320,9 +333,9 @@ public sealed class Http2GatewayServer : IAsyncDisposable
                 return;
         }
 
-        using var writeLock = new SemaphoreSlim(1, 1);
         using var connCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var connCt = connCts.Token;
+        using var writeLock = new WriteGate(connCt);
         var decoder = new HpackDecoder(DefaultHeaderTableSize);
         var flow = new H2FlowControl();
         var streams = new ConcurrentDictionary<int, H2StreamState>();
@@ -670,7 +683,7 @@ public sealed class Http2GatewayServer : IAsyncDisposable
     }
 
     private async Task<bool> ProcessCompleteHeaderBlockAsync(
-        Stream stream, SemaphoreSlim writeLock, H2FlowControl flow, HpackDecoder decoder,
+        Stream stream, WriteGate writeLock, H2FlowControl flow, HpackDecoder decoder,
         ConcurrentDictionary<int, H2StreamState> streams, int streamId, H2StreamState st,
         List<Task> activeTasks, CancellationToken connCt)
     {
@@ -786,11 +799,20 @@ public sealed class Http2GatewayServer : IAsyncDisposable
         return true;
     }
 
+    /// <summary>Forward with the headers the --routes file sets for the request's site, as the other
+    /// listener does. A target that is refused is refused here, with the exceptions a forward throws.</summary>
+    private Task<GatewayResponse> ForwardAsync(GatewayRequest request, CancellationToken ct)
+    {
+        var site = _gateway.ResolveTarget(request.PathAndQuery, out _, out _);
+        return _gateway.ForwardAsync(request with { Headers = MtlsGateway.WithSiteHeaders(request.Headers, site) }, ct);
+    }
+
     private async Task DispatchH2StreamAsync(
-        Stream stream, SemaphoreSlim writeLock, H2FlowControl flow,
+        Stream stream, WriteGate writeLock, H2FlowControl flow,
         ConcurrentDictionary<int, H2StreamState> streams, int streamId, H2StreamState st)
     {
         var ct = st.StreamCts.Token;
+        bool answering = false;
         try
         {
             var hostHeaders = st.Headers.Where(h => h.Key.Equals("host", StringComparison.Ordinal)).Select(h => h.Value).ToList();
@@ -838,7 +860,7 @@ public sealed class Http2GatewayServer : IAsyncDisposable
             GatewayResponse resp;
             try
             {
-                resp = await _gateway.ForwardAsync(gwReq, ct).ConfigureAwait(false);
+                resp = await ForwardAsync(gwReq, ct).ConfigureAwait(false);
             }
             catch (GatewayRouteNotFoundException ex)
             {
@@ -877,6 +899,7 @@ public sealed class Http2GatewayServer : IAsyncDisposable
                 }
 
                 byte[] headerBlock = HpackEncoder.Encode(respHeaders);
+                answering = true;
                 await WriteHeaderBlockFramesAsync(stream, writeLock, flow.PeerMaxFrameSize, streamId, headerBlock, endStream: false, ct).ConfigureAwait(false);
 
                 byte[] buf = ArrayPool<byte>.Shared.Rent(DefaultMaxFrameSize);
@@ -905,6 +928,13 @@ public sealed class Http2GatewayServer : IAsyncDisposable
                 }
             }
         }
+        catch (Exception) when (answering && !ct.IsCancellationRequested)
+        {
+            // The site broke off in the middle of its answer. Without a reset the client would wait
+            // for the rest of a stream that nobody writes to any more.
+            try { await SendRstStreamAsync(stream, writeLock, streamId, 0x02, writeLock.Connection).ConfigureAwait(false); } // INTERNAL_ERROR
+            catch { /* the connection is gone as well */ }
+        }
         catch { /* closed or reset client stream */ }
         finally
         {
@@ -914,7 +944,7 @@ public sealed class Http2GatewayServer : IAsyncDisposable
     }
 
     private static async Task WriteHeaderBlockFramesAsync(
-        Stream stream, SemaphoreSlim writeLock, int maxFrameSize, int streamId, byte[] block, bool endStream, CancellationToken ct)
+        Stream stream, WriteGate writeLock, int maxFrameSize, int streamId, byte[] block, bool endStream, CancellationToken ct)
     {
         int limit = Math.Max(DefaultMaxFrameSize, maxFrameSize);
         if (block.Length <= limit)
@@ -939,7 +969,7 @@ public sealed class Http2GatewayServer : IAsyncDisposable
                 byte flags = 0;
                 if (first && endStream) flags |= 0x01;
                 if (last) flags |= 0x04;
-                await WriteFrameUnlockedAsync(stream, type, flags, streamId, block.AsMemory(pos, chunk), ct).ConfigureAwait(false);
+                await WriteFrameUnlockedAsync(stream, type, flags, streamId, block.AsMemory(pos, chunk), writeLock.Connection).ConfigureAwait(false);
                 pos += chunk;
                 first = false;
             }
@@ -948,7 +978,7 @@ public sealed class Http2GatewayServer : IAsyncDisposable
     }
 
     private static async Task WriteFlowControlledDataAsync(
-        Stream stream, SemaphoreSlim writeLock, H2FlowControl flow, H2StreamState st,
+        Stream stream, WriteGate writeLock, H2FlowControl flow, H2StreamState st,
         int streamId, ReadOnlyMemory<byte> data, bool endStream, CancellationToken ct)
     {
         if (data.IsEmpty)
@@ -962,13 +992,21 @@ public sealed class Http2GatewayServer : IAsyncDisposable
         {
             int grant = await flow.AcquireAsync(st, data.Length - offset, ct).ConfigureAwait(false);
             bool last = endStream && (offset + grant == data.Length);
-            await WriteFrameAsync(stream, writeLock, 0x00, last ? (byte)0x01 : (byte)0x00, streamId, data.Slice(offset, grant), ct).ConfigureAwait(false);
+            try { await writeLock.WaitAsync(ct).ConfigureAwait(false); }
+            catch (OperationCanceledException)
+            {
+                // Not sent, so the client will never give this part of the shared window back.
+                flow.AddConnectionWindow((uint)grant);
+                throw;
+            }
+            try { await WriteFrameUnlockedAsync(stream, 0x00, last ? (byte)0x01 : (byte)0x00, streamId, data.Slice(offset, grant), writeLock.Connection).ConfigureAwait(false); }
+            finally { writeLock.Release(); }
             offset += grant;
         }
     }
 
     private static async Task SendH2SimpleStatusAsync(
-        Stream stream, SemaphoreSlim writeLock, H2FlowControl flow, H2StreamState st,
+        Stream stream, WriteGate writeLock, H2FlowControl flow, H2StreamState st,
         int streamId, int status, string message, CancellationToken ct)
     {
         byte[] body = Encoding.UTF8.GetBytes(message);
@@ -983,14 +1021,14 @@ public sealed class Http2GatewayServer : IAsyncDisposable
             await WriteFlowControlledDataAsync(stream, writeLock, flow, st, streamId, body, endStream: true, ct).ConfigureAwait(false);
     }
 
-    private static Task SendRstStreamAsync(Stream stream, SemaphoreSlim writeLock, int streamId, uint errorCode, CancellationToken ct)
+    private static Task SendRstStreamAsync(Stream stream, WriteGate writeLock, int streamId, uint errorCode, CancellationToken ct)
     {
         byte[] payload = new byte[4];
         BinaryPrimitives.WriteUInt32BigEndian(payload, errorCode);
         return WriteFrameAsync(stream, writeLock, 0x03, 0x00, streamId, payload, ct);
     }
 
-    private static Task SendGoAwayAsync(Stream stream, SemaphoreSlim writeLock, int lastStreamId, uint errorCode, CancellationToken ct)
+    private static Task SendGoAwayAsync(Stream stream, WriteGate writeLock, int lastStreamId, uint errorCode, CancellationToken ct)
     {
         byte[] payload = new byte[8];
         BinaryPrimitives.WriteInt32BigEndian(payload.AsSpan(0, 4), lastStreamId & 0x7FFF_FFFF);
@@ -998,10 +1036,10 @@ public sealed class Http2GatewayServer : IAsyncDisposable
         return WriteFrameAsync(stream, writeLock, 0x07, 0x00, 0, payload, ct);
     }
 
-    private static async Task WriteFrameAsync(Stream stream, SemaphoreSlim writeLock, byte type, byte flags, int streamId, ReadOnlyMemory<byte> payload, CancellationToken ct)
+    private static async Task WriteFrameAsync(Stream stream, WriteGate writeLock, byte type, byte flags, int streamId, ReadOnlyMemory<byte> payload, CancellationToken ct)
     {
         await writeLock.WaitAsync(ct).ConfigureAwait(false);
-        try { await WriteFrameUnlockedAsync(stream, type, flags, streamId, payload, ct).ConfigureAwait(false); }
+        try { await WriteFrameUnlockedAsync(stream, type, flags, streamId, payload, writeLock.Connection).ConfigureAwait(false); }
         finally { writeLock.Release(); }
     }
 
@@ -1025,15 +1063,15 @@ public sealed class Http2GatewayServer : IAsyncDisposable
 
     /// <summary>Requests one after another on one connection, as HTTP/1.1 clients expect: a new
     /// connection for each would cost them a TLS handshake every time.</summary>
-    private async Task ServeHttp11Async(Stream stream, ReadOnlyMemory<byte> prefetched, CancellationToken ct)
+    private async Task ServeHttp11Async(TcpClient tcp, Stream stream, ReadOnlyMemory<byte> prefetched, CancellationToken ct)
     {
-        while (await ServeHttp11RequestAsync(stream, prefetched, ct).ConfigureAwait(false))
+        while (await ServeHttp11RequestAsync(tcp, stream, prefetched, ct).ConfigureAwait(false))
             prefetched = ReadOnlyMemory<byte>.Empty;
     }
 
     /// <summary>One request and its response. True when the connection can carry another: only after a
     /// plain, complete exchange whose end both sides agree on; anything unusual closes it.</summary>
-    private async Task<bool> ServeHttp11RequestAsync(Stream stream, ReadOnlyMemory<byte> prefetched, CancellationToken ct)
+    private async Task<bool> ServeHttp11RequestAsync(TcpClient tcp, Stream stream, ReadOnlyMemory<byte> prefetched, CancellationToken ct)
     {
         using var headerMs = new MemoryStream();
         if (!prefetched.IsEmpty) headerMs.Write(prefetched.Span);
@@ -1154,8 +1192,14 @@ public sealed class Http2GatewayServer : IAsyncDisposable
             ContentLength = bodyMs.Length > 0 ? bodyMs.Length : null
         };
 
+        // A caller that has closed its connection is not read from while its response is relayed, so
+        // this is what notices it. As on the other listener, a request that may change something is
+        // left to reach the site.
+        using var caller = _gateway.Callers.Watch(tcp.Client.LocalEndPoint, tcp.Client.RemoteEndPoint, ct);
+        bool onlyReads = method.Equals("GET", StringComparison.OrdinalIgnoreCase) || method.Equals("HEAD", StringComparison.OrdinalIgnoreCase);
         GatewayResponse resp;
-        try { resp = await _gateway.ForwardAsync(gwReq, ct).ConfigureAwait(false); }
+        try { resp = await ForwardAsync(gwReq, onlyReads ? caller.Token : ct).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (caller.Left) { return false; }
         catch (GatewayRouteNotFoundException ex) { await WriteHttp11SimpleAsync(stream, 404, "Not Found", ex.Message, ct).ConfigureAwait(false); return false; }
         catch (GatewayHostNotAllowedException ex) { await WriteHttp11SimpleAsync(stream, 403, "Forbidden", ex.Message, ct).ConfigureAwait(false); return false; }
         catch (GatewayTargetException ex) { await WriteHttp11SimpleAsync(stream, 400, "Bad Request", ex.Message, ct).ConfigureAwait(false); return false; }
@@ -1193,7 +1237,7 @@ public sealed class Http2GatewayServer : IAsyncDisposable
                 try
                 {
                     int n;
-                    while ((n = await resp.Body.ReadAsync(copyBuf.AsMemory(0, 16_384), ct).ConfigureAwait(false)) > 0)
+                    while ((n = await resp.Body.ReadAsync(copyBuf.AsMemory(0, 16_384), caller.Token).ConfigureAwait(false)) > 0)
                     {
                         if (useChunked)
                         {
@@ -1208,6 +1252,7 @@ public sealed class Http2GatewayServer : IAsyncDisposable
                             sent += n;
                         }
                         await stream.FlushAsync(ct).ConfigureAwait(false);
+                        caller.Reached();
                     }
                     if (useChunked)
                     {

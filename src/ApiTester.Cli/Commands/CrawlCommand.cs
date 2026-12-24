@@ -103,7 +103,7 @@ public static class CrawlCommand
         seen[start.ToString()] = true;
         int fetched = 0;
         var output = TextWriter.Synchronized(stdout);
-        if (!json) stderr.WriteLine($"crawling {start} (depth {depth}, scope {scope}{(noRobots ? ", robots.txt ignored" : "")}) …");
+        if (!json) stderr.WriteLine($"crawling {MarkdownSecrets.RedactUrl(start.ToString())} (depth {depth}, scope {scope}{(noRobots ? ", robots.txt ignored" : "")}) …");
 
         while (level.Count > 0 && fetched < maxPages && !services.Cancel.IsCancellationRequested)
         {
@@ -151,8 +151,8 @@ public static class CrawlCommand
         {
             visits.Add(v);
             if (json) output.WriteLine(JsonSerializer.Serialize(v, CliJsonContext.Default.Visit));
-            else output.WriteLine($"{(v.Status?.ToString() ?? (v.Error?.StartsWith("skipped") == true ? "skip" : "ERR")),-4} {v.Ms,6:0} ms {OutputText.Size(v.Bytes),9}  {v.Url}" +
-                                  (v.Location is not null ? $"  -> {v.Location}" : ""));
+            else output.WriteLine($"{(v.Status?.ToString() ?? (v.Error?.StartsWith("skipped") == true ? "skip" : "ERR")),-4} {v.Ms,6:0} ms {OutputText.Size(v.Bytes),9}  {MarkdownSecrets.RedactUrl(v.Url)}" +
+                                  (v.Location is not null ? $"  -> {MarkdownSecrets.RedactUrl(v.Location)}" : ""));
         }
 
         var broken = visits.Where(v => v.Error is { } e && !e.StartsWith("skipped") || v.Status >= 400).OrderBy(v => v.Url).ToList();
@@ -163,7 +163,7 @@ public static class CrawlCommand
                              $"{visits.Count(v => v.Status is >= 300 and < 400)} redirected, {broken.Count} broken" +
                              (fetched > maxPages ? $" — stopped at --max-pages {maxPages}" : ""));
             foreach (var b in broken)
-                stderr.WriteLine($"  {(b.Status?.ToString() ?? "ERR")}  {b.Url}" + (b.From is not null ? $"  (linked from {b.From})" : "") +
+                stderr.WriteLine($"  {(b.Status?.ToString() ?? "ERR")}  {MarkdownSecrets.RedactUrl(b.Url)}" + (b.From is not null ? $"  (linked from {MarkdownSecrets.RedactUrl(b.From)})" : "") +
                                  (b.Error is not null ? $"  {b.Error}" : ""));
         }
         return broken.Count == 0 ? ExitCodes.Ok : ExitCodes.Failure;
@@ -179,7 +179,7 @@ public static class CrawlCommand
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
-            stderr.WriteLine($"warning: could not save {url}: {ex.Message}");
+            stderr.WriteLine($"warning: could not save {MarkdownSecrets.RedactUrl(url.ToString())}: {ex.Message}");
         }
     }
 

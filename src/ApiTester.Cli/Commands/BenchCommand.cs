@@ -468,7 +468,7 @@ public static class BenchCommand
     private static void WriteReport(
         BenchResult result, ApiRequest request, string? savedPath, BenchOptions options, TextWriter stdout)
     {
-        stdout.WriteLine($"bench {request.Method} {request.Url}" + (savedPath is null ? "" : $"  ({savedPath})"));
+        stdout.WriteLine($"bench {request.Method} {MarkdownSecrets.RedactUrl(request.Url)}" + (savedPath is null ? "" : $"  ({savedPath})"));
         string plan = options.Duration is { } d
             ? $"{d.TotalSeconds:0.##} s · concurrency {options.Concurrency}"
             : $"{options.Count} requests · concurrency {options.Concurrency}";

@@ -24,7 +24,8 @@ both directions; only their handshake is recorded.
   --cert-password <pw>       Password for --cert-file
   --store <location>         CurrentUser (default) or LocalMachine
   --no-auto-cert             Disable automatic CA-hint client certificate matching from the store
-  --system-proxy             Temporarily configure Windows per-user WinINET proxy (restored on exit)
+  --system-proxy             Temporarily configure Windows per-user WinINET proxy (restored on exit,
+                             also when the window is closed; after a kill, the next mitm restores it)
   --insecure                 Accept untrusted upstream server certificates
   --include-secrets          Keep Authorization, Cookie, and query credentials in exported artifacts
   --max-body <bytes>         Max response body bytes recorded per exchange (default: 1048576);

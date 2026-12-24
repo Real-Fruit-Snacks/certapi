@@ -1060,7 +1060,7 @@ public sealed class MockServer : IAsyncDisposable
                     Encoding.UTF8.GetBytes(
                         $"{{\"server\":\"certapi mock\",\"refused\":{JsonSerializer.Serialize(reason, CoreJsonContext.Default.String)}}}"),
                     "application/json");
-                await WriteMockResponseAsync(stream, refusal, client, ct);
+                await WriteMockResponseAsync(stream, method, refusal, client, ct);
                 _onRequest?.Invoke(new MockRequestLog(method, path, require.OnFail, clientCertSubject)
                 {
                     Replay = "refused"
@@ -1094,7 +1094,7 @@ public sealed class MockServer : IAsyncDisposable
                     if (answer.Fault != MockFault.None ||
                         answer.Headers.Any(h => h.Key.Equals("Connection", StringComparison.OrdinalIgnoreCase)))
                         clientKeeps = false;
-                    await WriteMockResponseAsync(stream, answer, client, ct);
+                    await WriteMockResponseAsync(stream, method, answer, client, ct);
                     _onRequest?.Invoke(new MockRequestLog(method, path, answer.Status, clientCertSubject)
                     {
                         Replay = route.Sequence.Count > 0 ? $"route #{route.Calls}" : "route"
@@ -1107,7 +1107,7 @@ public sealed class MockServer : IAsyncDisposable
                         ?? new MockResponse(404, Array.Empty<KeyValuePair<string, string>>(),
                             Encoding.UTF8.GetBytes("{\"server\":\"certapi mock\",\"scenario\":\"no route\"}"),
                             "application/json");
-                    await WriteMockResponseAsync(stream, fallback, client, ct);
+                    await WriteMockResponseAsync(stream, method, fallback, client, ct);
                     _onRequest?.Invoke(new MockRequestLog(method, path, fallback.Status, clientCertSubject)
                     {
                         Replay = "no route"
@@ -1124,13 +1124,13 @@ public sealed class MockServer : IAsyncDisposable
                 int replayStatus;
                 if (recorded is not null)
                 {
-                    await WriteRecordedAsync(stream, recorded, ct);
+                    await WriteRecordedAsync(stream, method, recorded, ct);
                     replayStatus = recorded.Status;
                 }
                 else
                 {
                     replayStatus = _replay.Options.NoMatchStatus;
-                    await WriteResponseAsync(stream, replayStatus, "application/json",
+                    await WriteResponseAsync(stream, method, replayStatus, "application/json",
                         "{\"server\":\"certapi mock\",\"replay\":\"no match\"}", ct);
                 }
                 _onRequest?.Invoke(new MockRequestLog(method, path, replayStatus, clientCertSubject)
@@ -1152,18 +1152,18 @@ public sealed class MockServer : IAsyncDisposable
                 int.TryParse(path["/status/".Length..], out var code) && code is >= 100 and <= 599)
             {
                 status = code;
-                await WriteResponseAsync(stream, status, "application/json",
+                await WriteResponseAsync(stream, method, status, "application/json",
                     $"{{\"status\":{code},\"server\":\"certapi mock\"}}", ct);
             }
             else if (path.Equals("/sse", StringComparison.Ordinal) || path.StartsWith("/sse/", StringComparison.Ordinal))
             {
                 status = 200;
-                await WriteSseAsync(stream, ct);
+                await WriteSseAsync(stream, method, ct);
             }
             else if (path.Equals("/token", StringComparison.Ordinal) || path.StartsWith("/token/", StringComparison.Ordinal))
             {
                 status = 200;
-                await WriteResponseAsync(stream, 200, "application/json",
+                await WriteResponseAsync(stream, method, 200, "application/json",
                     "{\"access_token\":\"mock-access-token\",\"token_type\":\"Bearer\"," +
                     "\"expires_in\":3600,\"refresh_token\":\"mock-refresh-token\",\"scope\":\"mock\"}", ct);
             }
@@ -1176,10 +1176,10 @@ public sealed class MockServer : IAsyncDisposable
                 bool hasCookie = headers.TryGetValue("Cookie", out var cookie) &&
                                  cookie.Contains("MOCKSID=ok", StringComparison.Ordinal);
                 if (hasCookie)
-                    await WriteResponseAsync(stream, 200, "application/json",
+                    await WriteResponseAsync(stream, method, 200, "application/json",
                         "{\"server\":\"certapi mock\",\"authenticated\":\"cookie\"}", ct);
                 else
-                    await WriteResponseAsync(stream, 200, "application/json",
+                    await WriteResponseAsync(stream, method, 200, "application/json",
                         "{\"server\":\"certapi mock\",\"authenticated\":false}", ct,
                         setCookie: "MOCKSID=ok; Path=/");
             }
@@ -1188,13 +1188,13 @@ public sealed class MockServer : IAsyncDisposable
                      (path.Equals("/ok", StringComparison.Ordinal) || path.Equals("/ping", StringComparison.Ordinal)))
             {
                 status = 200;
-                await WriteResponseAsync(stream, 200, "text/plain",
+                await WriteResponseAsync(stream, method, 200, "text/plain",
                     path.Equals("/ok", StringComparison.Ordinal) ? "ok" : "pong", ct);
             }
             else
             {
                 status = 200;
-                await WriteResponseAsync(stream, 200, "application/json",
+                await WriteResponseAsync(stream, method, 200, "application/json",
                     BuildEcho(method, path, query, headers, body, clientCertSubject), ct);
             }
 
@@ -1302,26 +1302,37 @@ public sealed class MockServer : IAsyncDisposable
         public override ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
-    private static async Task WriteResponseAsync(Stream stream, int status, string contentType, string body,
+    /// <summary>Whether an answer ends with its head whatever body was meant for it: every answer to
+    /// a HEAD, and 1xx, 204 and 304 by definition. Bytes sent after one of these are read as the
+    /// start of the next response, which clients report as a broken connection.</summary>
+    internal static bool EndsWithItsHead(string method, int status) =>
+        status is (>= 100 and < 200) or 204 or 304 || method.Equals("HEAD", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The Content-Length line. A 1xx or 204 has none; a HEAD or a 304 may state the length
+    /// that the body it leaves out would have had.</summary>
+    private static string LengthLine(int status, int length) =>
+        status is (>= 100 and < 200) or 204 ? "" : $"Content-Length: {length}\r\n";
+
+    private static async Task WriteResponseAsync(Stream stream, string method, int status, string contentType, string body,
         CancellationToken ct, string? setCookie = null)
     {
         var bytes = Encoding.UTF8.GetBytes(body);
         var head =
             $"HTTP/1.1 {status} {ReasonPhrase(status)}\r\n" +
             $"Content-Type: {contentType}; charset=utf-8\r\n" +
-            $"Content-Length: {bytes.Length}\r\n" +
+            LengthLine(status, bytes.Length) +
             (setCookie is null ? "" : $"Set-Cookie: {setCookie}\r\n") +
             "Access-Control-Allow-Origin: *\r\n" +
             "Connection: close\r\n\r\n";
         await stream.WriteAsync(Encoding.ASCII.GetBytes(head), ct);
-        await stream.WriteAsync(bytes, ct);
+        if (!EndsWithItsHead(method, status)) await stream.WriteAsync(bytes, ct);
         await stream.FlushAsync(ct);
     }
 
     /// <summary>Writes a recorded HAR response verbatim: its own status/headers/body, framed with a
     /// fresh Content-Length and Connection: close (MockServer frames its own responses — the indexer
     /// already dropped any recorded framing headers).</summary>
-    private static async Task WriteRecordedAsync(Stream stream, RecordedResponse recorded, CancellationToken ct)
+    private static async Task WriteRecordedAsync(Stream stream, string method, RecordedResponse recorded, CancellationToken ct)
     {
         var sb = new StringBuilder();
         sb.Append("HTTP/1.1 ").Append(recorded.Status).Append(' ')
@@ -1331,18 +1342,18 @@ public sealed class MockServer : IAsyncDisposable
             if (ContainsCrLf(h.Key) || ContainsCrLf(h.Value)) continue;   // defensive: never let a recorded header inject a response
             sb.Append(h.Key).Append(": ").Append(h.Value).Append("\r\n");
         }
-        sb.Append("Content-Length: ").Append(recorded.Body.Length).Append("\r\n");
+        sb.Append(LengthLine(recorded.Status, recorded.Body.Length));
         sb.Append("Connection: close\r\n\r\n");
 
         await stream.WriteAsync(Encoding.ASCII.GetBytes(sb.ToString()), ct);
-        await stream.WriteAsync(recorded.Body, ct);
+        if (!EndsWithItsHead(method, recorded.Status)) await stream.WriteAsync(recorded.Body, ct);
         await stream.FlushAsync(ct);
     }
 
     /// <summary>Write a declared scenario response. Mirrors <see cref="WriteRecordedAsync"/>,
     /// including its defence against a header value that would inject a second response.</summary>
     private static async Task WriteMockResponseAsync(
-        Stream stream, MockResponse response, TcpClient client, CancellationToken ct)
+        Stream stream, string method, MockResponse response, TcpClient client, CancellationToken ct)
     {
         // Before the first byte: the pause a timeout test needs. Jitter keeps repeated calls from
         // being a metronome, which is what a retry-with-backoff test wants to see.
@@ -1370,7 +1381,7 @@ public sealed class MockServer : IAsyncDisposable
         // The declared length is always the whole body, even when the body is dripped or the
         // connection is about to be abandoned: that mismatch is exactly what a client under test
         // has to cope with, and correcting it here would hide the fault being injected.
-        sb.Append("Content-Length: ").Append(response.Body.Length).Append("\r\n");
+        sb.Append(LengthLine(response.Status, response.Body.Length));
         sb.Append("Connection: close\r\n\r\n");
 
         await stream.WriteAsync(Encoding.ASCII.GetBytes(sb.ToString()), ct);
@@ -1382,6 +1393,8 @@ public sealed class MockServer : IAsyncDisposable
             client.Close();
             return;
         }
+
+        if (EndsWithItsHead(method, response.Status)) return;
 
         if (response.DripBytesPerSecond > 0 && response.Body.Length > 0)
         {
@@ -1423,7 +1436,7 @@ public sealed class MockServer : IAsyncDisposable
             if (currentHeaders.TryGetValue("Authorization", out var auth) && auth.Length > 0)
             {
                 string scheme = auth.Split(' ')[0];
-                await WriteResponseAsync(stream, 200, "application/json",
+                await WriteResponseAsync(stream, currentMethod, 200, "application/json",
                     $"{{\"server\":\"certapi mock\",\"authenticated\":\"{scheme}\",\"method\":\"{currentMethod}\"}}", ct);
                 _onRequest?.Invoke(new(currentMethod, "/windows-auth", 200, clientCertSubject));
                 return;
@@ -1442,13 +1455,14 @@ public sealed class MockServer : IAsyncDisposable
         }
     }
 
-    private static async Task WriteSseAsync(Stream stream, CancellationToken ct)
+    private static async Task WriteSseAsync(Stream stream, string method, CancellationToken ct)
     {
         var head =
             "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n" +
             "Cache-Control: no-cache\r\nConnection: close\r\n\r\n";
         await stream.WriteAsync(Encoding.ASCII.GetBytes(head), ct);
         await stream.FlushAsync(ct);
+        if (EndsWithItsHead(method, 200)) return;
         for (int i = 1; i <= 3; i++)
         {
             var evt = $"event: tick\ndata: {{\"n\":{i},\"server\":\"certapi mock\"}}\n\n";

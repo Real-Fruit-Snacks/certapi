@@ -22,7 +22,7 @@ It runs until `Ctrl+C` and logs each request (`-q` turns the log off). `--port 0
 | Route | Response |
 |---|---|
 | `/` (any path) | Echoes the request as JSON: method, path, query, headers, body, and — under mTLS — the client certificate you presented |
-| `/status/<code>` | Responds with that HTTP status (e.g. `/status/404`, `/status/503`) |
+| `/status/<code>` | Responds with that HTTP status (e.g. `/status/404`, `/status/503`). `204`, `304` and `1xx` have no body, and neither has any answer to `HEAD` |
 | `/sse` | A short `text/event-stream` — try it with `certapi sse` |
 | `/token` | An OAuth 2.0 token response — try it with `certapi token` |
 | `/windows-auth` | Challenges with `401 WWW-Authenticate: NTLM`, then accepts the handshake — try it with `--windows-auth` |

@@ -1409,7 +1409,7 @@ dropped (it requires `Secure`). `--rewrite-location` also rewrites the URLs in `
 | `--remove-request-header <name>` | none | Strip a header from the request. Repeatable. Removal wins over a `--request-header` naming the same header |
 | `--response-header "Name: value"` | none | Set a header on the response before it reaches the caller. Repeatable |
 | `--remove-response-header <name>` | none | Strip a header from the response. Repeatable. Removal wins over a `--response-header` naming the same header |
-| `--print-pac` | off | Print a PAC script (`FindProxyForURL`) routing the configured upstream hosts and `--allow` patterns through this gateway and exit without starting |
+| `--print-pac` | off | Print a PAC script (`FindProxyForURL`) that sends the configured upstream hosts and `--allow` patterns to a proxy on `127.0.0.1:<port>`, and exit without starting. `serve` is a gateway that callers address directly, not a proxy, so the script needs a real one on that port: `certapi mitm --port <port>` |
 
 `/_certapi/status` joins `/_certapi/health` and `/_certapi/routes`, adding per-site client certificate expiry countdowns.
 
@@ -1558,7 +1558,7 @@ count, time) is printed.
 | `-H, --header "k: v"` | none | Add a header to requests **to the page's own origin** — never to third-party origins the page loads from. Repeatable |
 | `--bearer <token>` | none | `Authorization: Bearer <token>`, own origin only |
 | `--show` | off | Show the browser window instead of rendering off-screen |
-| `--profile <dir>` | a fresh temporary profile | Keep cookies and storage in this folder between runs, so a login carries over |
+| `--user-data <dir>` | a fresh temporary folder | Keep cookies and storage in this folder between runs, so a login carries over |
 | `-v, --requests` | off | List each request the page made, with its status, on stderr |
 | `-q, --quiet` | off | No progress notices |
 
@@ -2233,7 +2233,7 @@ Responses reach the client as they arrive, so event streams and downloads of any
 | `--cert-password <pw>` | none | Password for `--cert-file` |
 | `--store <location>` | `CurrentUser` | Certificate store (`CurrentUser` or `LocalMachine`) |
 | `--no-auto-cert` | off | Disable automatic CA-hint client certificate matching |
-| `--system-proxy` | off | Temporarily set Windows per-user WinINET proxy (restored on exit) |
+| `--system-proxy` | off | Temporarily set Windows per-user WinINET proxy (restored on exit, also when the console window is closed; if `mitm` is killed, the next `certapi mitm` restores it) |
 | `--insecure` | off | Accept untrusted upstream server certificates |
 | `--include-secrets` | off | Retain Authorization, Cookie, and query secrets in exported files |
 | `--max-body <bytes>` | `1048576` | Maximum response body bytes recorded per exchange; the client always gets the whole body |

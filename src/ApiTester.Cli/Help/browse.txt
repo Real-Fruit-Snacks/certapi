@@ -27,8 +27,8 @@ Page:
                             not sent to third-party origins)
   --bearer <token>          Shorthand for -H "Authorization: Bearer <token>" (own origin only)
   --show                    Show the browser window instead of rendering off-screen
-  --profile <dir>           Keep cookies and storage in this folder between runs (default:
-                            a fresh, temporary profile every run)
+  --user-data <dir>         Keep cookies and storage in this folder between runs (default:
+                            a fresh, temporary folder every run)
   -v, --requests            List each request the page made on stderr
   -q, --quiet               No progress notices on stderr
 
