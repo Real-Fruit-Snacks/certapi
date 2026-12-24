@@ -2498,6 +2498,8 @@ certapi diff-env --paths <p1,p2,...> --left-url <url> --right-url <url> [options
 
 Cross-environment API contract drift and regression radar. Compares a workspace collection, OpenAPI 3.x / Swagger 2.0 JSON specification, or explicit path list across a Left baseline environment and a Right candidate environment. Non-idempotent methods (`POST`/`PUT`/`PATCH`/`DELETE`) are skipped by default unless `--include-mutations` is passed (always refused under `--safe-mode`). All outputs redact URL, header, and body secrets.
 
+A path parameter of the document, `{id}`, gets the value of the variable `id` on each side, then the document's example, then `1`. The same goes for a `{{id}}` without a value in the path of a saved `GET` or `HEAD`, which is what `import openapi` makes of it.
+
 Accepts the [certificate](#certificate-options), [transport](#transport-options), and [global](#global-options) option blocks.
 
 | Option | Default | What it does |

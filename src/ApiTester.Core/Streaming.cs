@@ -115,16 +115,14 @@ public static class SseClient
         var stray = new StringBuilder();
 
         await using var stream = await response.Content.ReadAsStreamAsync(ct);
-        using var reader = new StreamReader(stream, Encoding.UTF8);
-        var lines = new EventStreamLines();
+        var lines = new EventStreamLines(stream);
 
         var data = new StringBuilder();
         string? eventName = null, id = null, retry = null;
 
         while (!ct.IsCancellationRequested)
         {
-            string? line;
-            while (!lines.Next(out line)) lines.Take(await reader.ReadAsync(lines.Buffer.AsMemory(), ct));
+            string? line = await lines.NextAsync(ct);
             if (line is null)                           // stream closed
             {
                 if (!isStream && (type is not null || stray.Length > 0)) throw NotAnEventStream(type, stray);
@@ -192,45 +190,49 @@ public static class SseClient
         !string.Equals(ApiClient.OriginKeyOf(asked), ApiClient.OriginKeyOf(current), StringComparison.Ordinal);
 }
 
-/// <summary>The lines of an event stream, which end with CR, LF or both. ReadLineAsync waits after a CR
-/// to see whether an LF follows, so an event that ends with a CR would not be seen before the next one.</summary>
-internal sealed class EventStreamLines
+/// <summary>The lines of an event stream, which is UTF-8 and ends its lines with CR, LF or both, each as soon as
+/// it has arrived. StreamReader waits for more when the bytes that came fill its buffer, and its ReadLineAsync
+/// after a CR to see whether an LF follows: a complete event would not be seen before the next one.</summary>
+internal sealed class EventStreamLines(Stream stream)
 {
-    /// <summary>Where the caller reads the next part of the stream to, before <see cref="Take"/>.</summary>
-    public readonly char[] Buffer = new char[4096];
+    private readonly byte[] _bytes = new byte[4096];
+    private readonly char[] _chars = new char[4096 + 2];
+    private readonly Decoder _utf8 = Encoding.UTF8.GetDecoder();
     private readonly StringBuilder _line = new();
     private int _at, _length;
-    private bool _afterCr, _ended;
+    private bool _started, _afterCr, _ended;
 
-    /// <summary>Goes on with <paramref name="length"/> characters of <see cref="Buffer"/>; 0 is the end of the stream.</summary>
-    public void Take(int length)
+    /// <summary>The next line, or null at the end of the stream.</summary>
+    public async ValueTask<string?> NextAsync(CancellationToken ct)
     {
-        _at = 0;
-        _length = length;
-        _ended = length == 0;
-    }
-
-    /// <summary>The next line, or null at the end of the stream. False when more has to be read first.</summary>
-    public bool Next(out string? line)
-    {
-        line = null;
-        while (_at < _length)
+        while (true)
         {
-            char c = Buffer[_at++];
-            bool secondHalf = _afterCr && c == '\n';
-            _afterCr = c == '\r';
-            if (secondHalf) continue;
-            if (c is '\r' or '\n') return End(out line);
-            _line.Append(c);
+            while (_at < _length)
+            {
+                char c = _chars[_at++];
+                bool mark = !_started && c == '\uFEFF';
+                _started = true;
+                if (mark) continue;
+                bool secondHalf = _afterCr && c == '\n';
+                _afterCr = c == '\r';
+                if (secondHalf) continue;
+                if (c is '\r' or '\n') return Take();
+                _line.Append(c);
+            }
+            if (_ended) return _line.Length > 0 ? Take() : null;
+
+            int read = await stream.ReadAsync(_bytes, ct).ConfigureAwait(false);
+            _ended = read == 0;
+            _length = _utf8.GetChars(_bytes, 0, read, _chars, 0, flush: _ended);
+            _at = 0;
         }
-        return _ended && (_line.Length == 0 || End(out line));
     }
 
-    private bool End(out string line)
+    private string Take()
     {
-        line = _line.ToString();
+        string line = _line.ToString();
         _line.Clear();
-        return true;
+        return line;
     }
 }
 

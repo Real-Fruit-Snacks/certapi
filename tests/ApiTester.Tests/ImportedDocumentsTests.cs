@@ -46,7 +46,7 @@ public sealed class ImportedDocumentsTests
         var requests = WsdlImport.Parse(wsdl).Root.Children.Single().Children;
         string Wrapper(string name)
         {
-            var xml = System.Xml.Linq.XDocument.Parse(requests.Single(r => r.Name == name).Request!.Body);
+            var xml = System.Xml.Linq.XDocument.Parse(requests.Single(r => r.Name == name).Request!.Body!);
             var body = xml.Root!.Elements().Single(e => e.Name.LocalName == "Body");
             return body.Elements().Single().Name.ToString() + " " + body.Elements().Single().Elements().Single().Name;
         }

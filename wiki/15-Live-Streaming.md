@@ -108,7 +108,8 @@ certapi mqtt wss://broker.example.com/mqtt --cert-file device.pfx -t alerts --se
 ```
 
 A broker that disconnects before `--count` messages have arrived makes the exit code 1: in MQTT 3.1.1
-closing the connection is its only way to end a session, for whatever reason.
+closing the connection is its only way to end a session, for whatever reason. With `--publish` and piped
+input, the lines that are there when `--count` is met are still published.
 
 Messages print as `topic payload`. A broker that refuses the connection or a subscription says why
 — a bad user name or password, not authorized, a client identifier the policy does not allow —

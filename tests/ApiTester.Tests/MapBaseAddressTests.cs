@@ -34,6 +34,22 @@ public class MapBaseAddressTests
         Assert.DoesNotContain("/app/orders/page2.html", asked);
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData(" action=''")]
+    public async Task A_form_without_an_action_goes_to_its_page_when_the_base_is_another_site(string action)
+    {
+        await using var portal = new RawHttpServer(_ => RawHttpServer.Response(200, "OK",
+            $"<base href='https://cdn.example/v1/'><form{action} method='post'></form><form action='save' method='post'></form>", "Content-Type: text/html"));
+        using var folder = new CliFolder();
+
+        var (code, text, err) = folder.Run("map", portal.BaseUrl + "/login", "--json", "--no-probe");
+
+        Assert.True(code == 0, err);
+        Assert.Contains("\"/login\"", text);
+        Assert.DoesNotContain("save", text);
+    }
+
     [Fact]
     public async Task A_base_on_another_site_leads_nowhere()
     {

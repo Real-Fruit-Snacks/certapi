@@ -353,6 +353,7 @@ a third of the size of the one in 3.3.2, and four to seven times faster to start
 - `crawl` reads a page in its own charset, and a `robots.txt` that starts with a byte-order mark.
 - `--safe-mode` refuses method-override headers in `browse`, `crawl`, `diff-env`, `graphql` and `sse` too.
 - The warning about a secret missing in `.env.local` says what is sent in its place, and exported Python, C# and PowerShell snippets handle header text outside ASCII or say that they cannot.
+- `diff-env` puts `1` for a `{{variable}}` without a value in the path of a saved `GET` or `HEAD` request, as it does for a path parameter of an OpenAPI document. Both servers answered the name in braces with the same error, and that counted as parity.
 
 ## [3.3.2] - 2026-12-21
 
