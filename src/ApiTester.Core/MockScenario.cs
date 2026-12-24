@@ -400,7 +400,7 @@ public sealed record MockScenario(
         else if (element.TryGetProperty("body", out var other) && other.ValueKind is not JsonValueKind.Null)
             warnings.Add($"{where} has a body that is neither text nor JSON ({other.GetRawText()}); it answers with an empty body.");
 
-        var headers = LeaveOutFraming(Pairs(element, "headers"), body.Length, where, warnings);
+        var headers = LeaveOutFraming(Pairs(element, "headers", where, warnings), body.Length, where, warnings);
         if (body.Length > 0 && element.TryGetProperty("body", out var b) && b.ValueKind is JsonValueKind.Object or JsonValueKind.Array &&
             !headers.Any(h => h.Key.Equals("Content-Type", StringComparison.OrdinalIgnoreCase)))
             headers = headers.Append(new KeyValuePair<string, string>("Content-Type", "application/json")).ToList();
@@ -453,18 +453,30 @@ public sealed record MockScenario(
         return kept;
     }
 
-    private static IReadOnlyList<KeyValuePair<string, string>> Pairs(JsonElement parent, string name)
+    /// <param name="warnings">Given for the headers of an answer, where a list is one line for each value
+    /// (two cookies) and any other value is told.</param>
+    private static IReadOnlyList<KeyValuePair<string, string>> Pairs(JsonElement parent, string name, string? where = null, List<string>? warnings = null)
     {
         var list = new List<KeyValuePair<string, string>>();
         if (parent.ValueKind == JsonValueKind.Object &&
             parent.TryGetProperty(name, out var o) && o.ValueKind == JsonValueKind.Object)
             foreach (var property in o.EnumerateObject())
-                // A number or true/false is a header value too ("Retry-After": 5, "X-Ver": 2).
-                if (property.Value.ValueKind == JsonValueKind.String)
-                    list.Add(new(property.Name, property.Value.GetString()!));
-                else if (property.Value.ValueKind is JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False)
-                    list.Add(new(property.Name, property.Value.GetRawText()));
+                if (warnings is not null && property.Value.ValueKind == JsonValueKind.Array)
+                    foreach (var one in property.Value.EnumerateArray()) Add(property.Name, one);
+                else
+                    Add(property.Name, property.Value);
         return list;
+
+        void Add(string key, JsonElement value)
+        {
+            // A number or true/false is a header value too ("Retry-After": 5, "X-Ver": 2).
+            if (value.ValueKind == JsonValueKind.String)
+                list.Add(new(key, value.GetString()!));
+            else if (value.ValueKind is JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False)
+                list.Add(new(key, value.GetRawText()));
+            else
+                warnings?.Add($"{where} has a {key} header that is neither text, a number nor a list of these; it is left out.");
+        }
     }
 
     private static string? Str(JsonElement parent, string name) =>

@@ -331,6 +331,10 @@ a third of the size of the one in 3.3.2, and four to seven times faster to start
 - `serve` keeps the `#fragment` of a redirect it rewrites, compares compressed answers of a shadowed site by their content, and its HTTP/2 listener no longer refuses a caller that keeps to the announced number of streams.
 - `pki` files end with a line break, so they can be joined into one, and revoking a certificate again without a reason keeps the reason it has.
 - MCP: `export_sdk` returns a client that works when redaction is on, `diff_known_good` and `security_audit` are no longer announced as read-only, and `callsInLastMinute` counts without `--rate-limit`.
+- `mcp --http` gives each client a session of its own. All shared one, so a client that ended its session ended it for the others.
+- `mock --har` and `twin --har` send recorded text in the charset that its `Content-Type` names. `mock` also sends and reads header characters outside ASCII, and a route's header given as a list is sent once for each value.
+- `mitm` notes in the recording that a picture or another body that is not text was not kept.
+- `config show` and the start table of `serve` name the settings they left out (`maxConnections`, `maxRequests`, `connectionLifetime`, `retry`, `rewriteBody`, a site's `sni`, and beside `--browser` the origins of `--cors`).
 
 ## [3.3.2] - 2026-12-21
 

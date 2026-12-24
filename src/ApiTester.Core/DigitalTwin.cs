@@ -199,7 +199,7 @@ public sealed class DigitalTwinEngine : IDisposable
                 {
                     isB64 = content.TryGetProperty("encoding", out var encEl) &&
                         string.Equals(encEl.GetString(), "base64", StringComparison.OrdinalIgnoreCase);
-                    body = isB64 ? Convert.FromBase64String(txt) : Encoding.UTF8.GetBytes(txt);
+                    body = isB64 ? Convert.FromBase64String(txt) : ResponseCharset.FromText(txt, contentType);
                 }
             }
             var headers = new List<KeyValuePair<string, string>>();

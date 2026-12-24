@@ -140,6 +140,14 @@ public class CredentialsInRecordsTests
         Assert.False(content.TryGetProperty("comment", out _));
     }
 
+    [Fact]
+    public async Task Mitm_says_that_a_picture_is_not_kept()
+    {
+        var content = await RecordAsync([0x89, 0x50, 0x4E, 0x47], "Content-Type: image/png");
+        Assert.False(content.TryGetProperty("text", out _));
+        Assert.Equal("body not kept: only text is recorded, and this is image/png", content.GetProperty("comment").GetString());
+    }
+
     private static async Task<JsonElement> RecordAsync(byte[] body, string headers)
     {
         using var site = new StreamsKit.Peer(async (stream, ct) =>

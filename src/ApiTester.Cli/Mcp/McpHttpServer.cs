@@ -28,7 +28,13 @@ public sealed class McpHttpServer : IAsyncDisposable
     private readonly McpServer _server;
     private readonly byte[] _expectedTokenHash;
     private readonly object _sessionLock = new();
-    private volatile string _sessionId;
+    /// <summary>The session of the first client, and of one that sends no session id.</summary>
+    private volatile string _sessionId = NewId();
+    private bool _firstGiven;
+    /// <summary>A session for each further client, so that one that ends its own ends no other. The
+    /// oldest goes when there are too many: its client gets a 404 and starts a new one.</summary>
+    private readonly List<string> _moreSessions = new();
+    private const int MaxSessions = 256;
     private readonly TcpListener _listener;
     /// <summary>The turn of a message that <see cref="McpServer.NeedsWorker"/> describes.</summary>
     private readonly SemaphoreSlim _callTurn = new(1, 1);
@@ -57,7 +63,6 @@ public sealed class McpHttpServer : IAsyncDisposable
 
         _server = server;
         _expectedTokenHash = SHA256.HashData(Utf8NoBom.GetBytes(bearerToken));
-        _sessionId = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
         _log = log ?? TextWriter.Null;
         _listener = new TcpListener(IPAddress.Loopback, port);
     }
@@ -191,18 +196,11 @@ public sealed class McpHttpServer : IAsyncDisposable
 
                 if (req.Method.Equals("DELETE", StringComparison.OrdinalIgnoreCase))
                 {
-                    string activeSid = _sessionId;
                     if (!req.Headers.TryGetValue("mcp-session-id", out string? delSid) ||
-                        string.IsNullOrWhiteSpace(delSid) ||
-                        !CryptographicOperations.FixedTimeEquals(Utf8NoBom.GetBytes(delSid.Trim()), Utf8NoBom.GetBytes(activeSid)))
+                        string.IsNullOrWhiteSpace(delSid) || !EndSession(delSid.Trim()))
                     {
                         await WriteJsonErrorAsync(stream, 404, "Not Found", "Unknown or missing Mcp-Session-Id.", ct).ConfigureAwait(false);
                         return;
-                    }
-                    lock (_sessionLock)
-                    {
-                        if (string.Equals(_sessionId, activeSid, StringComparison.Ordinal))
-                            _sessionId = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
                     }
                     await WriteResponseAsync(stream, 204, "No Content", null, null, null, ct).ConfigureAwait(false);
                     return;
@@ -223,10 +221,9 @@ public sealed class McpHttpServer : IAsyncDisposable
                     return;
                 }
 
-                string currentSid = _sessionId;
-                if (req.Headers.TryGetValue("mcp-session-id", out string? clientSid) &&
-                    !string.IsNullOrWhiteSpace(clientSid) &&
-                    !CryptographicOperations.FixedTimeEquals(Utf8NoBom.GetBytes(clientSid.Trim()), Utf8NoBom.GetBytes(currentSid)))
+                string? currentSid = req.Headers.TryGetValue("mcp-session-id", out string? clientSid) &&
+                    !string.IsNullOrWhiteSpace(clientSid) ? clientSid.Trim() : null;
+                if (currentSid is not null && !KnowsSession(currentSid))
                 {
                     await WriteJsonErrorAsync(stream, 404, "Not Found", "Unknown Mcp-Session-Id.", ct).ConfigureAwait(false);
                     return;
@@ -253,8 +250,11 @@ public sealed class McpHttpServer : IAsyncDisposable
                 // Every client numbers its own requests, mostly from the same first number, so the id
                 // alone does not say whose call it is. The program's name narrows it down.
                 string caller = req.Headers.GetValueOrDefault("user-agent") ?? "";
+                bool starts = false;
                 if (McpServer.Parse(bodyText, out string? response) is { } message)
                 {
+                    starts = message.ValueKind == JsonValueKind.Object && message.TryGetProperty("method", out var asked) &&
+                             asked.ValueKind == JsonValueKind.String && asked.ValueEquals("initialize");
                     if (message.ValueKind == JsonValueKind.Object && McpServer.IsCancellation(message, out string? cancelled))
                         CancelCall(caller, cancelled);
                     else if (McpServer.NeedsWorker(message))
@@ -263,7 +263,7 @@ public sealed class McpHttpServer : IAsyncDisposable
                         lock (_quickLock) (notifications, response) = _server.ServeSingle(message, ct);
                 }
 
-                var sessionHeaders = new[] { $"Mcp-Session-Id: {currentSid}" };
+                var sessionHeaders = new[] { $"Mcp-Session-Id: {currentSid ?? (starts ? StartSession() : _sessionId)}" };
 
                 // JSON-RPC notifications return 202 Accepted with no body
                 if (response is null && notifications.Count == 0)
@@ -298,6 +298,42 @@ public sealed class McpHttpServer : IAsyncDisposable
             {
                 WriteLog($"mcp http error: {ex.Message}");
             }
+        }
+    }
+
+    private static string NewId() => Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
+
+    private static bool Same(string a, string b) =>
+        CryptographicOperations.FixedTimeEquals(Utf8NoBom.GetBytes(a), Utf8NoBom.GetBytes(b));
+
+    private bool KnowsSession(string id)
+    {
+        lock (_sessionLock) return Same(id, _sessionId) || _moreSessions.Exists(s => Same(id, s));
+    }
+
+    private string StartSession()
+    {
+        lock (_sessionLock)
+        {
+            if (!_firstGiven)
+            {
+                _firstGiven = true;
+                return _sessionId;
+            }
+            if (_moreSessions.Count >= MaxSessions) _moreSessions.RemoveAt(0);
+            _moreSessions.Add(NewId());
+            return _moreSessions[^1];
+        }
+    }
+
+    private bool EndSession(string id)
+    {
+        lock (_sessionLock)
+        {
+            if (!Same(id, _sessionId)) return _moreSessions.RemoveAll(s => Same(id, s)) > 0;
+            _sessionId = NewId();
+            _firstGiven = false;
+            return true;
         }
     }
 

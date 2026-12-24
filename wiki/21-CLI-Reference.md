@@ -2307,7 +2307,7 @@ certapi mitm [options]
 
 Runs a loopback explicit HTTP/HTTPS `CONNECT` intercepting proxy with dynamic per-host leaf certificate minting, automatic TLS `CertificateRequest` CA-hint client-certificate selection from the Windows store, wildcard host passthrough tunneling, optional reversible WinINET system proxy toggle, and direct HAR 1.2 / OpenAPI 3.1 / collection export.
 
-Responses reach the client as they arrive, so event streams and downloads of any size work through the proxy. The recording keeps the first `--max-body` bytes of each response body that is text: JSON, XML or `text/*`. One in an encoding certapi does not read (zstd, say) is left out, and `response.content.comment` says so. The comment also says so when a response was larger than 32 MB, broke off, or was still arriving at the time of the export. WebSockets (`ws://` and `wss://`) pass in both directions; only their handshake is recorded.
+Responses reach the client as they arrive, so event streams and downloads of any size work through the proxy. The recording keeps the first `--max-body` bytes of each response body that is text: JSON, XML or `text/*`. A picture or another body that is not text, and one in an encoding certapi does not read (zstd, say), is left out, and `response.content.comment` says so. The comment also says so when a response was larger than 32 MB, broke off, or was still arriving at the time of the export. WebSockets (`ws://` and `wss://`) pass in both directions; only their handshake is recorded.
 
 The recording holds the last 10,000 exchanges. In a longer session the oldest make room, and a warning at the end says how many are missing from the exports.
 

@@ -90,7 +90,9 @@ internal static class ServeSummary
         if (f.Revocation != RevocationMode.None) parts.Add("revocation " + f.Revocation.ToString().ToLowerInvariant());
         if (f.Proxy is not null) parts.Add("proxy " + f.Proxy);
         if (f.BrowserBundle) parts.Add("browser");
-        else if (f.Browser.Count > 0) parts.Add(string.Join(", ", f.Browser));
+        // Beside the bundle only what it does not have by itself.
+        parts.AddRange(f.BrowserBundle ? f.Browser.Where(b => b == "rewrite-body" || b.StartsWith("cors (http", StringComparison.Ordinal))
+            : f.Browser.Count > 0 ? [string.Join(", ", f.Browser)] : []);
         if (f.CookieJar is not null) parts.Add("cookie-jar " + f.CookieJar);
         if (f.AutoToken) parts.Add("auto-token");
         if (f.WindowsAuth is { } wa) parts.Add(wa.UseDefaultCredentials ? "windows-auth" : $"windows-auth {wa.Domain}\\{wa.Username}".Replace(" \\", " "));

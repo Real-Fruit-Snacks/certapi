@@ -40,6 +40,29 @@ internal static class ResponseCharset
         }
     }
 
+    /// <summary>The other way: recorded text as the bytes its Content-Type says they are. UTF-8 for a charset
+    /// not written here, and for text the named one has no bytes for.</summary>
+    internal static byte[] FromText(string text, string? contentType)
+    {
+        if (contentType is not null && contentType.Contains("charset", StringComparison.OrdinalIgnoreCase) &&
+            MediaTypeHeaderValue.TryParse(contentType, out var type))
+            switch (type.CharSet?.Trim('"').ToLowerInvariant())
+            {
+                case "utf-16" or "utf-16le" or "unicode": return Encoding.Unicode.GetBytes(text);
+                case "utf-16be": return Encoding.BigEndianUnicode.GetBytes(text);
+                case "iso-8859-1" or "iso8859-1" or "latin1" or "windows-1252" or "cp1252":
+                    var bytes = new byte[text.Length];
+                    for (int i = 0; i < text.Length; i++)
+                    {
+                        int code = text[i] is < (char)0x80 or (>= (char)0xA0 and <= (char)0xFF) ? text[i] : 0x80 + C1.IndexOf(text[i]);
+                        if (code == 0x7F && text[i] != 0x7F) return Encoding.UTF8.GetBytes(text);
+                        bytes[i] = (byte)code;
+                    }
+                    return bytes;
+            }
+        return Encoding.UTF8.GetBytes(text);
+    }
+
     private static byte[] Transcoded(Encoding from, byte[] body)
     {
         int mark = body.AsSpan().StartsWith(from.Preamble) ? from.Preamble.Length : 0;

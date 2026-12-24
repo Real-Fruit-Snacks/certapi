@@ -42,7 +42,7 @@ public static class MockCommand
             corsOn = true;
             if (oneCors is not null)
                 corsOrigins.AddRange(oneCors.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                    .Select(o => o == "*" ? o : CorsCommand.NormalizeOrigin(o)));
+                    .Select(o => o == "*" ? o : CorsCommand.NormalizeOrigin(o, "--cors")));
         }
         static List<string>? NameList(List<string> specs) => specs.Count == 0 ? null :
             specs.SelectMany(v => v.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
