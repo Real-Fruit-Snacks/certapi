@@ -335,6 +335,7 @@ a third of the size of the one in 3.3.2, and four to seven times faster to start
 - `mock --har` and `twin --har` send recorded text in the charset that its `Content-Type` names. `mock` also sends and reads header characters outside ASCII, and a route's header given as a list is sent once for each value.
 - `mitm` notes in the recording that a picture or another body that is not text was not kept.
 - `config show` and the start table of `serve` name the settings they left out (`maxConnections`, `maxRequests`, `connectionLifetime`, `retry`, `rewriteBody`, a site's `sni`, and beside `--browser` the origins of `--cors`).
+- A cookie whose value has a comma is kept and sent back whole. It was cut into two, and a session could break by it.
 
 ## [3.3.2] - 2026-12-21
 

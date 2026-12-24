@@ -54,7 +54,7 @@ public static class CookieService
         {
             try
             {
-                jar.Add(uri, new Cookie(c.Name, c.Value, string.IsNullOrEmpty(c.Path) ? "/" : c.Path)
+                jar.Add(uri, new Cookie(CookieJarFile.ForContainer(c.Name), CookieJarFile.ForContainer(c.Value), string.IsNullOrEmpty(c.Path) ? "/" : c.Path)
                 {
                     Secure = c.Secure,
                     HttpOnly = c.HttpOnly

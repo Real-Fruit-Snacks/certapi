@@ -437,7 +437,7 @@ public sealed class ApiClient : IDisposable
                 // Composed by hand rather than left to the handler (see BuildCommonHandler's
                 // UseCookies = false): added even if the caller set a Cookie header themselves,
                 // because .NET's own cookie layer appends rather than replaces, and this has to match.
-                string cookieHeader = HeaderText(jar.GetCookieHeader(hopUri));
+                string cookieHeader = HeaderText(CookieJarFile.HeaderFor(jar, hopUri));
                 if (!string.IsNullOrEmpty(cookieHeader))
                     message.Headers.TryAddWithoutValidation("Cookie", cookieHeader);
 
@@ -505,7 +505,7 @@ public sealed class ApiClient : IDisposable
                     foreach (var value in setCookieValues)
                     {
                         // A malformed cookie is ignored, exactly as the handler's own cookie layer does.
-                        try { jar.SetCookies(hopUri, value); }
+                        try { CookieJarFile.Take(jar, hopUri, value); }
                         catch (System.Net.CookieException) { /* ignored, as the handler's layer does */ }
                     }
                 }
