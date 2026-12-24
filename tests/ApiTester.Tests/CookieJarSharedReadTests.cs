@@ -8,6 +8,7 @@ namespace ApiTester.Tests;
 /// <summary>A cookie jar that another command is replacing just then is waited for.</summary>
 public sealed class CookieJarSharedReadTests
 {
+    [Trait("Category", "WindowsOnly")]
     [Fact]
     public async Task A_jar_that_is_locked_for_a_moment_is_read()
     {

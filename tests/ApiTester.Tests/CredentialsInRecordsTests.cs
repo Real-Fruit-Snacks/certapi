@@ -59,6 +59,7 @@ public class CredentialsInRecordsTests
         Assert.DoesNotContain("CANARY", MarkdownSecrets.RedactBody(nested.ToString(), "multipart/mixed"));
     }
 
+    [Trait("Category", "WindowsOnly")]
     [Fact]
     public void A_folder_workspace_keeps_the_password_of_a_multipart_body_out_of_the_tracked_file_and_brings_it_back()
     {

@@ -64,6 +64,7 @@ public sealed class RefusalReasonTests : IDisposable
         Assert.DoesNotContain("--ca-file", r.Err);
     }
 
+    [Trait("Category", "WindowsOnly")]
     [Fact]
     public async Task A_server_that_refuses_http2_in_the_handshake_is_the_reason()
     {

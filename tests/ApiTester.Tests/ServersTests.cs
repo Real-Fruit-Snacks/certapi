@@ -573,6 +573,7 @@ public class MitmSystemProxyTests
         RunningCommand.StartAsync(port => new[] { "--port", $"{port}", "--no-auto-cert" }.Concat(options),
             run: (args, output, error, services) => MitmCommand.Run(new Args(args, "mitm"), output, error, services, setting, record));
 
+    [Trait("Category", "WindowsOnly")]
     [Fact]
     public async Task The_setting_is_put_back_when_mitm_stops()
     {
@@ -589,6 +590,7 @@ public class MitmSystemProxyTests
         Assert.False(File.Exists(record));
     }
 
+    [Trait("Category", "WindowsOnly")]
     [Theory]
     [InlineData]
     [InlineData("--system-proxy")]
@@ -608,6 +610,7 @@ public class MitmSystemProxyTests
         Assert.False(File.Exists(record));
     }
 
+    [Trait("Category", "WindowsOnly")]
     [Fact]
     public async Task A_setting_that_somebody_changed_since_is_left_as_it_is()
     {
@@ -627,6 +630,7 @@ public class MitmSystemProxyTests
         Assert.Equal("other.test:1", setting.Server);
     }
 
+    [Trait("Category", "WindowsOnly")]
     [Fact]
     public async Task The_setting_of_a_run_that_is_still_going_is_not_taken_from_it()
     {
@@ -699,6 +703,7 @@ public class ConsoleCloseTests
         Assert.Contains("/by-mitm", File.ReadAllText(capture));
     }
 
+    [Trait("Category", "WindowsOnly")]
     [Fact]
     public async Task The_proxy_setting_is_put_back_before_anything_is_exported()
     {

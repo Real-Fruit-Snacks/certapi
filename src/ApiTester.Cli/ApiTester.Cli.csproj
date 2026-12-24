@@ -37,7 +37,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>certapi</AssemblyName>
     <RootNamespace>ApiTester.Cli</RootNamespace>
-    <Version>3.3.2</Version>
+    <Version>4.0.0</Version>
     <Product>CertAPI</Product>
     <AssemblyTitle>CertAPI CLI</AssemblyTitle>
     <Company>Real-Fruit-Snacks</Company>

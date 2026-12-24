@@ -45,6 +45,7 @@ public class SecretHeaderNamesTests
             NetworkTrace.Redact("headers", "Ocp-Apim-Subscription-Key: CANARY\r\nIdempotency-Key: k"));
     }
 
+    [Trait("Category", "WindowsOnly")]
     [Fact]
     public async Task No_file_or_report_holds_a_credential_from_any_part_of_a_request()
     {

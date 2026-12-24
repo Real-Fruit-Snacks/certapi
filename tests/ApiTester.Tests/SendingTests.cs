@@ -69,6 +69,7 @@ public sealed class SendingTests : IDisposable
 
     /// <summary>In a process of its own: .NET keeps the first proxy settings it reads for as long as the
     /// process lives, and the environment is the process's too.</summary>
+    [Trait("Category", "WindowsOnly")]
     [Theory]
     [InlineData("send")]
     [InlineData("curl")]
@@ -348,6 +349,7 @@ public sealed class SendingTests : IDisposable
             () => TrustContext.Run(chain, errors, "localhost", () => pinned));
     }
 
+    [Trait("Category", "WindowsOnly")]
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -369,6 +371,7 @@ public sealed class SendingTests : IDisposable
             Assert.Equal(new ServerCertificateDecision(false, RevocationStatus.Unknown, null), Judge(good, chain, null, pinned: false, strict: false));
     }
 
+    [Trait("Category", "WindowsOnly")]
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -632,6 +635,7 @@ public sealed class SendingTests : IDisposable
         Assert.Equal(ExitCodes.Ok, Run(Services(), "run", "one", "--env", "Dev", "--workspace", ws, "--var", "pw=x").Code);
     }
 
+    [Trait("Category", "WindowsOnly")]
     [Fact]
     public async Task A_captured_value_that_cannot_be_saved_is_a_failure()
     {
@@ -693,6 +697,7 @@ public sealed class SendingTests : IDisposable
         Assert.Equal(state.Environments.Count, state.Environments.Select(e => e.Name).Distinct().Count());
     }
 
+    [Trait("Category", "WindowsOnly")]
     [Fact]
     public async Task A_token_that_could_not_be_kept_is_not_asked_for()
     {
@@ -712,6 +717,7 @@ public sealed class SendingTests : IDisposable
         Assert.Contains("error: could not save the token", lost.Err);
     }
 
+    [Trait("Category", "WindowsOnly")]
     [Fact]
     public async Task Record_says_when_nothing_can_be_recorded()
     {

@@ -20,6 +20,7 @@ public class SecretNamesTests
             Assert.True(MarkdownSecrets.IsSecretField(name) == secret, name);
     }
 
+    [Trait("Category", "WindowsOnly")]
     [Fact]
     public void No_export_keeps_a_credential_in_an_address_or_a_body()
     {

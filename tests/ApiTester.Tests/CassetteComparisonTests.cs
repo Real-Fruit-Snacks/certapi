@@ -126,6 +126,7 @@ public class CassetteComparisonTests
         Assert.True(code == 0, text);
     }
 
+    [Trait("Category", "WindowsOnly")]
     [Fact]
     public async Task What_cannot_be_replayed_at_all_is_an_error_and_sends_nothing()
     {

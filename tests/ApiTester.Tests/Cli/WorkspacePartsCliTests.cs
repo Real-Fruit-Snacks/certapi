@@ -38,6 +38,7 @@ public class WorkspacePartsCliTests : IDisposable
 
     private JsonNode StoredResponse() => JsonNode.Parse(File.ReadAllText(Live))!["Collections"]![0]!["KnownGood"]!;
 
+    [Trait("Category", "WindowsOnly")]
     [Fact]
     public void A_recorded_response_is_decrypted_only_when_asked_for_and_saved_back_as_it_was()
     {

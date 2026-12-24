@@ -26,6 +26,7 @@ public sealed class WorkspaceLockPathTests : IDisposable
         Directory.Delete(_dir, true);
     }
 
+    [Trait("Category", "WindowsOnly")]
     [Fact]
     public void A_junction_and_the_folder_behind_it_have_one_lock()
     {
@@ -37,6 +38,7 @@ public sealed class WorkspaceLockPathTests : IDisposable
         Assert.Equal(AppState.StateLockMutexName(Path.Combine(_real, "new", "sub", "Ws.json")), AppState.StateLockMutexName(Path.Combine(_junction, "new", "sub", "Ws.json")));
     }
 
+    [Trait("Category", "WindowsOnly")]
     [Fact]
     public async Task Saves_through_both_paths_keep_every_value()
     {
@@ -57,6 +59,7 @@ public sealed class WorkspaceLockPathTests : IDisposable
         Assert.Equal(["Ws.json"], Directory.GetFileSystemEntries(_real).Select(Path.GetFileName));
     }
 
+    [Trait("Category", "WindowsOnly")]
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -91,6 +94,7 @@ public sealed class WorkspaceLockPathTests : IDisposable
         Assert.False(File.Exists(lockFile));
     }
 
+    [Trait("Category", "WindowsOnly")]
     [Fact]
     public void Without_a_place_for_the_lock_file_the_command_goes_on()
     {

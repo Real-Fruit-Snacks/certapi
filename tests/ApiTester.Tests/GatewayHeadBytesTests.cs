@@ -45,6 +45,7 @@ public class GatewayHeadBytesTests
     private static Task<RunningCommand> Serve(Site site, params string[] options) =>
         RunningCommand.StartAsync(port => new[] { "serve", site.BaseUrl, "--port", $"{port}" }.Concat(options));
 
+    [Trait("Category", "WindowsOnly")]
     [Theory]
     [InlineData]
     [InlineData("--h2-listener")]
@@ -79,6 +80,7 @@ public class GatewayHeadBytesTests
         Assert.Contains(Bytes("name=\"Übersicht €.txt\""), head);
     }
 
+    [Trait("Category", "WindowsOnly")]
     [Theory]
     [InlineData]
     [InlineData("--h2-listener")]

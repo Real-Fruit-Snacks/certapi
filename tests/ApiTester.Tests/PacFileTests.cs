@@ -10,6 +10,7 @@ public sealed class PacFileTests : IDisposable
     private readonly string _dir = Directory.CreateTempSubdirectory("certapi pac é-").FullName;
     public void Dispose() => Directory.Delete(_dir, recursive: true);
 
+    [Trait("Category", "WindowsOnly")]
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -25,6 +26,7 @@ public sealed class PacFileTests : IDisposable
         Assert.Equal("http://app.localhost:9/c", Assert.Single(proxy.Requests).Path);
     }
 
+    [Trait("Category", "WindowsOnly")]
     [Fact]
     public void A_missing_script_is_named()
     {
