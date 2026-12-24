@@ -106,6 +106,21 @@ public static class MqttCodec
         _ => $"refused (code 0x{code:X2})"
     };
 
+    /// <summary>Why an MQTT 5 broker ended the session with its DISCONNECT, or null when that was no
+    /// error (or the packet does not say, as in 3.1.1).</summary>
+    public static string? DisconnectError(int version, MqttPacket p) =>
+        version != 5 || p.Body.Length == 0 || p.Body[0] < 0x80 ? null : p.Body[0] switch
+        {
+            0x87 => "not authorized",
+            0x89 => "server busy",
+            0x8B => "server shutting down",
+            0x8D => "keep-alive timeout",
+            0x8E => "another client connected with the same client id",
+            0x97 => "quota exceeded",
+            0x98 => "administrative action",
+            var code => $"code 0x{code:X2}"
+        };
+
     public static MqttMessage DecodePublish(int version, MqttPacket p, out ushort packetId)
     {
         int qos = (p.Flags >> 1) & 3;
@@ -181,21 +196,29 @@ public static class MqttCodec
 public sealed class WebSocketByteStream : Stream
 {
     private readonly WebSocketSession _session;
+    private readonly CancellationTokenSource _stop;
     private readonly IAsyncEnumerator<WebSocketMessage> _messages;
+    private Task<bool> _next = Task.FromResult(false);
     private byte[] _buffer = Array.Empty<byte>();
     private int _at;
 
     public WebSocketByteStream(WebSocketSession session, CancellationToken ct)
     {
         _session = session;
-        _messages = session.ReceiveAllAsync(ct).GetAsyncEnumerator(ct);
+        _stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        _messages = session.ReceiveAllAsync(_stop.Token).GetAsyncEnumerator(_stop.Token);
     }
 
     public override async ValueTask<int> ReadAsync(Memory<byte> destination, CancellationToken ct = default)
     {
         while (_at >= _buffer.Length)
         {
-            if (!await _messages.MoveNextAsync() || _messages.Current.IsClose) return 0;
+            _next = _messages.MoveNextAsync().AsTask();
+            if (!await _next)
+                return _session.Fault is { } fault ? throw new IOException(fault) : 0;
+            if (_messages.Current.IsClose)
+                return _messages.Current.ClosedCleanly ? 0
+                    : throw new IOException($"the server closed the WebSocket ({_messages.Current.CloseSummary})");
             _buffer = _messages.Current.Bytes;
             _at = 0;
         }
@@ -227,7 +250,12 @@ public sealed class WebSocketByteStream : Stream
 
     public override async ValueTask DisposeAsync()
     {
+        // A caller that stopped waiting for a read has left it running, and an iterator refuses to
+        // be disposed in the middle of one: end that read first.
+        _stop.Cancel();
+        try { await _next; } catch { /* its caller has gone */ }
         await _messages.DisposeAsync();
+        _stop.Dispose();
         await base.DisposeAsync();
     }
 }

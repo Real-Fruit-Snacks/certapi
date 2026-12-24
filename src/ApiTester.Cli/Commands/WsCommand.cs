@@ -95,6 +95,16 @@ public static class WsCommand
                 if (!quiet) stderr.WriteLine($"> {m}");
             }
 
+            // A byte order mark is the sending program's (Windows PowerShell puts one in front of what
+            // it pipes when $OutputEncoding is UTF-8), not part of the first message.
+            bool first = true;
+            string WithoutMark(string line)
+            {
+                if (first) line = line.TrimStart('\uFEFF');
+                first = false;
+                return line;
+            }
+
             var lines = services.SafeMode
                 ? Task.Run(async () =>
                 {
@@ -115,8 +125,9 @@ public static class WsCommand
                     try
                     {
                         while (!services.Cancel.IsCancellationRequested &&
-                               await input.ReadLineAsync(services.Cancel) is { } line)
+                               await input.ReadLineAsync(services.Cancel) is { } raw)
                         {
+                            string line = WithoutMark(raw);
                             await session.SendTextAsync(line, services.Cancel);
                             if (!quiet) stderr.WriteLine($"> {line}");
                         }
@@ -129,17 +140,16 @@ public static class WsCommand
 
             int want = expect ?? int.MaxValue;   // no --expect ⇒ listen until close or Ctrl+C
             int got = 0;
+            WebSocketMessage? close = null;
+            // --expect 0 prints nothing, so it matters to nobody whether the output is read.
+            using var reader = want > 0 ? OutputReader.StopWhenGone(stdout, safeStdinCts) : null;
             try
             {
                 // --expect 0 means "send only" — don't wait for any reply.
                 if (want > 0)
                     await foreach (var msg in session.ReceiveAllAsync(safeStdinCts.Token))
                     {
-                        if (msg.IsClose)
-                        {
-                            if (!quiet) stderr.WriteLine("server closed the connection.");
-                            break;
-                        }
+                        if (msg.IsClose) { close = msg; break; }
                         stdout.WriteLine(msg.IsText ? msg.Text : $"[binary {msg.Bytes.Length} bytes]");
                         stdout.Flush();
                         if (++got >= want) break;
@@ -153,13 +163,26 @@ public static class WsCommand
             try { safeStdinCts.Cancel(); } catch (ObjectDisposedException) { }
             await session.CloseAsync(CancellationToken.None);
             if (safeStdinViolation) return ExitCodes.Usage;
+            string received = $"{got} message{(got == 1 ? "" : "s")}";
             if (session.Fault is { } fault && !services.Cancel.IsCancellationRequested)
             {
                 // A reset is not a close: a script waiting on --expect must be able to tell.
-                stderr.WriteLine($"error: the connection broke after {got} message{(got == 1 ? "" : "s")}: {fault}");
+                stderr.WriteLine($"error: the connection broke after {received}: {fault}");
                 return ExitCodes.Failure;
             }
-            if (!quiet) stderr.WriteLine($"closed ({got} message{(got == 1 ? "" : "s")} received).");
+            if (close is not null)
+            {
+                // Nor is a close with an error code a clean one, or any close before what --expect
+                // waits for has come.
+                if (!close.ClosedCleanly || expect is not null)
+                {
+                    stderr.WriteLine($"error: the server closed the connection after {(expect is null ? received : $"{got} of {expect} expected messages")}: {close.CloseSummary}");
+                    return ExitCodes.Failure;
+                }
+                if (!quiet) stderr.WriteLine($"server closed the connection: {close.CloseSummary}.");
+            }
+            if (!quiet && reader is { Gone: true }) stderr.WriteLine(OutputReader.Notice + ".");
+            if (!quiet) stderr.WriteLine($"closed ({received} received).");
             return ExitCodes.Ok;
         }
     }

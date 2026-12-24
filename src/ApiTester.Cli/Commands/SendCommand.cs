@@ -1470,7 +1470,7 @@ public static class SendCommand
         TextWriter stderr,
         CliServices services)
     {
-        while (!services.Cancel.IsCancellationRequested)
+        while (!services.Cancel.IsCancellationRequested && !OutputReader.HasGone(stdout))
         {
             var response = services.Client.SendAsync(request, cert,
                 transport: transport,

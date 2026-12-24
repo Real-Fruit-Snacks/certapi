@@ -166,8 +166,10 @@ public static class OAuthClient
         // Do not attach a private-key-less public certificate (e.g. direct PKCS#11 private_key_jwt)
         // to SocketsHttpHandler's TLS options, since Windows SChannel requires a CNG private key.
         var tlsCert = clientCertificate is { HasPrivateKey: true } ? clientCertificate : null;
+        string? refused = null;
         var handler = StreamTransport.CreateHandler(tlsCert, options, trustServerCertificate,
-            Uri.TryCreate(req.TokenEndpoint, UriKind.Absolute, out var tokenDestination) ? tokenDestination : null);
+            Uri.TryCreate(req.TokenEndpoint, UriKind.Absolute, out var tokenDestination) ? tokenDestination : null,
+            why => refused = why);
         // Never followed: a token request's body is the client secret or the user's password, and
         // a 307 would replay it — and present the client certificate — wherever Location points.
         handler.AllowAutoRedirect = false;
@@ -201,7 +203,7 @@ public static class OAuthClient
         }
         catch (HttpRequestException ex)
         {
-            return Failure("request_failed", ex.Message, "");
+            return Failure("request_failed", refused ?? ex.Message, "");
         }
     }
 
@@ -228,7 +230,8 @@ public static class OAuthClient
 
         var options = transport ?? new TransportOptions();
         if (ignoreServerCertificateErrors) options = options with { IgnoreServerCertificateErrors = true };
-        var handler = StreamTransport.CreateHandler(clientCertificate, options, trustServerCertificate);
+        string? refused = null;
+        var handler = StreamTransport.CreateHandler(clientCertificate, options, trustServerCertificate, refused: why => refused = why);
         // Never followed: a token request's body is the client secret or the user's password, and
         // a 307 would replay it — and present the client certificate — wherever Location points.
         handler.AllowAutoRedirect = false;
@@ -259,7 +262,7 @@ public static class OAuthClient
         }
         catch (HttpRequestException ex)
         {
-            return Failure("request_failed", ex.Message, "");
+            return Failure("request_failed", refused ?? ex.Message, "");
         }
 
         JsonElement device;

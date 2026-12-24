@@ -200,7 +200,7 @@ public static class GraphQlCommand
         JsonNode? parsed = null;
         try
         {
-            parsed = JsonNode.Parse(rawBody);
+            parsed = JsonNode.Parse(rawBody.TrimStart('\uFEFF'));
             if (parsed is JsonObject obj && obj["errors"] is JsonArray errs && errs.Count > 0)
                 hasGraphQlErrors = true;
         }
@@ -229,6 +229,12 @@ public static class GraphQlCommand
 
         if ((resp.StatusCode ?? 0) >= 400 || hasGraphQlErrors)
             return ExitCodes.Failure;
+        // A login page with status 200, or JSON of some other kind: the query was not answered.
+        if (parsed is not JsonObject answer || !(answer.ContainsKey("data") || answer.ContainsKey("errors")))
+        {
+            stderr.WriteLine("[x] graphql query: the server's answer is not a GraphQL response: it has neither data nor errors.");
+            return ExitCodes.Failure;
+        }
         return ExitCodes.Ok;
     }
 
@@ -275,11 +281,12 @@ public static class GraphQlCommand
 
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(services.Cancel);
         cts.CancelAfter(TimeSpan.FromSeconds(timeoutSec));
+        using var reader = OutputReader.StopWhenGone(stdout, cts);
 
         return protocol == "ws"
-            ? RunSubscribeWsAsync(uri, payloadJson, maxEvents, json, headers, cert, transport, trustPredicates, stdout, stderr, cts.Token)
+            ? RunSubscribeWsAsync(uri, payloadJson, maxEvents, json, headers, cert, transport, trustPredicates, services.StreamAnswerWithin, stdout, stderr, cts.Token)
                 .GetAwaiter().GetResult()
-            : RunSubscribeSseAsync(uri, payloadJson, maxEvents, json, headers, cert, transport, trustPredicates, stdout, stderr, cts.Token)
+            : RunSubscribeSseAsync(uri, payloadJson, maxEvents, json, headers, cert, transport, trustPredicates, services.StreamAnswerWithin, stdout, stderr, cts.Token)
                 .GetAwaiter().GetResult();
     }
 
@@ -289,7 +296,7 @@ public static class GraphQlCommand
     private static async Task<int> RunSubscribeWsAsync(
         Uri uri, string payloadJson, int? maxEvents, bool json,
         List<KeyValuePair<string, string>> headers, X509Certificate2? cert, TransportOptions transport,
-        TrustPredicates? trustPredicates, TextWriter stdout, TextWriter stderr, CancellationToken ct)
+        TrustPredicates? trustPredicates, TimeSpan answerWithin, TextWriter stdout, TextWriter stderr, CancellationToken ct)
     {
         string wsUrl = uri.Scheme.ToLowerInvariant() switch
         {
@@ -298,7 +305,7 @@ public static class GraphQlCommand
             _ => uri.AbsoluteUri
         };
 
-        await using var session = new WebSocketSession();
+        await using var session = new WebSocketSession { AnswerWithin = answerWithin };
         try
         {
             await session.ConnectAsync(
@@ -314,6 +321,7 @@ public static class GraphQlCommand
         bool acked = false;
         int received = 0;
         bool hadError = false;
+        WebSocketMessage? close = null;
         const string subId = "1";
         using var receiveCts = new CancellationTokenSource();
         var cancelSignal = Task.Delay(Timeout.Infinite, ct);
@@ -347,7 +355,7 @@ public static class GraphQlCommand
 
                 if (!await moveTask.ConfigureAwait(false)) break;
                 var msg = enumerator.Current;
-                if (msg.IsClose) break;
+                if (msg.IsClose) { close = msg; break; }
                 if (!msg.IsText || string.IsNullOrWhiteSpace(msg.Text)) continue;
 
                 JsonObject? frame;
@@ -452,7 +460,12 @@ public static class GraphQlCommand
 
         if (!acked)
         {
-            stderr.WriteLine("[x] graphql-transport-ws server closed before connection_ack.");
+            stderr.WriteLine($"[x] graphql-transport-ws server closed before connection_ack{(close is null ? "" : $" ({close.CloseSummary})")}.");
+            return ExitCodes.Failure;
+        }
+        if (close is { ClosedCleanly: false })
+        {
+            stderr.WriteLine($"[x] graphql-transport-ws server closed the connection: {close.CloseSummary}");
             return ExitCodes.Failure;
         }
         return hadError ? ExitCodes.Failure : ExitCodes.Ok;
@@ -474,13 +487,17 @@ public static class GraphQlCommand
     private static async Task<int> RunSubscribeSseAsync(
         Uri uri, string payloadJson, int? maxEvents, bool json,
         List<KeyValuePair<string, string>> headers, X509Certificate2? cert, TransportOptions transport,
-        TrustPredicates? trustPredicates, TextWriter stdout, TextWriter stderr, CancellationToken ct)
+        TrustPredicates? trustPredicates, TimeSpan answerWithin, TextWriter stdout, TextWriter stderr, CancellationToken ct)
     {
         if (uri.Scheme is "ws" or "wss")
             throw new CliUsageException("--protocol sse requires an http:// or https:// URL.");
 
-        using var handler = StreamTransport.CreateHandler(cert, transport, trustPredicates?.For(uri.Host));
-        using var http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+        using var connection = new StreamConnection(cert, transport, trustPredicates?.For(uri.Host), destination: null)
+        {
+            ConnectWithin = answerWithin,
+            AnswerWithin = Timeout.InfiniteTimeSpan   // --timeout covers it, as it covers the whole subscription
+        };
+        using var http = new HttpClient(connection.Handler, disposeHandler: false) { Timeout = Timeout.InfiniteTimeSpan };
         using var req = new HttpRequestMessage(HttpMethod.Post, uri);
         req.Headers.TryAddWithoutValidation("Accept", "text/event-stream");
         foreach (var h in headers)
@@ -490,7 +507,8 @@ public static class GraphQlCommand
         HttpResponseMessage resp;
         try
         {
-            resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            resp = await connection.AskAsync("the subscription",
+                () => http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct), ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or InvalidOperationException)
         {
@@ -500,11 +518,8 @@ public static class GraphQlCommand
 
         using (resp)
         {
-            if (!resp.IsSuccessStatusCode)
-            {
-                stderr.WriteLine($"[x] graphql SSE subscribe returned HTTP {(int)resp.StatusCode}");
-                return ExitCodes.Failure;
-            }
+            string? type = resp.Content.Headers.ContentType?.MediaType;
+            bool isStream = string.Equals(type, "text/event-stream", StringComparison.OrdinalIgnoreCase);
 
             Stream stream;
             try { stream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false); }
@@ -515,7 +530,14 @@ public static class GraphQlCommand
                 string? curEvent = null;
                 var dataLines = new List<string>();
                 int received = 0;
-                bool hadError = false;
+                bool hadError = false, ended = false;
+                var other = new StringBuilder();   // what is no part of an event stream
+
+                if (!resp.IsSuccessStatusCode)
+                {
+                    stderr.WriteLine($"[x] graphql SSE subscribe returned HTTP {(int)resp.StatusCode}{await RefusalAsync(reader, ct).ConfigureAwait(false)}");
+                    return ExitCodes.Failure;
+                }
 
                 while (!ct.IsCancellationRequested)
                 {
@@ -530,6 +552,7 @@ public static class GraphQlCommand
 
                     if (line is null)
                     {
+                        ended = true;
                         if (dataLines.Count > 0)
                             EmitSseEvent(curEvent, dataLines, ref received, ref hadError, json, stdout, stderr);
                         break;
@@ -548,7 +571,7 @@ public static class GraphQlCommand
                         curEvent = null;
                         continue;
                     }
-                    if (line.StartsWith(':')) continue;
+                    if (line.StartsWith(':')) { isStream = true; continue; }
                     if (line.StartsWith("event:", StringComparison.OrdinalIgnoreCase))
                         curEvent = line[6..].Trim();
                     else if (line.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
@@ -557,11 +580,62 @@ public static class GraphQlCommand
                         if (d.StartsWith(' ')) d = d[1..];
                         dataLines.Add(d);
                     }
+                    else if (line.StartsWith("id:", StringComparison.OrdinalIgnoreCase) || line.StartsWith("retry:", StringComparison.OrdinalIgnoreCase))
+                        isStream = true;
+                    else if (other.Length < MaxRefusal)
+                        other.Append(line).Append('\n');
                 }
 
+                // The server refused the subscription with an ordinary GraphQL answer, or something
+                // else answered (a login page). What the body holds decides, not the content type
+                // alone: events sent as text/plain are still events, and may still be to come when
+                // the time is up.
+                if (!isStream && curEvent is null && received == 0 && dataLines.Count == 0 &&
+                    (other.Length > 0 || ended && type is not null))
+                {
+                    string text = other.ToString();
+                    if (ErrorsIn(text) is { } errors)
+                    {
+                        if (json) stdout.WriteLine(JsonNode.Parse(text)!.ToJsonString());
+                        else stderr.WriteLine($"[x] graphql error: {errors}");
+                    }
+                    else
+                        stderr.WriteLine($"[x] graphql SSE subscribe: the server answered with {type ?? "a response without a content type"}, not an event stream" +
+                                         (string.IsNullOrWhiteSpace(text) ? "" : ": " + StreamTransport.Excerpt(text)));
+                    return ExitCodes.Failure;
+                }
                 return hadError ? ExitCodes.Failure : ExitCodes.Ok;
             }
         }
+    }
+
+    private const int MaxRefusal = 64 * 1024;
+
+    /// <summary>The <c>errors</c> of a GraphQL answer as compact JSON, or null when it has none.</summary>
+    private static string? ErrorsIn(string body)
+    {
+        try { return JsonNode.Parse(body) is JsonObject o && o["errors"] is JsonArray { Count: > 0 } errors ? errors.ToJsonString() : null; }
+        catch (Exception ex) when (ex is JsonException or ArgumentException) { return null; }   // ArgumentException: a name given twice
+    }
+
+    /// <summary>Why a server refused, from the body of an error status: ": " and its GraphQL errors
+    /// or the start of the text, or nothing. The status is the news, so a body that is slow to come
+    /// holds it up for a few seconds at most.</summary>
+    private static async Task<string> RefusalAsync(StreamReader body, CancellationToken ct)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(TimeSpan.FromSeconds(3));
+        var start = new char[MaxRefusal];
+        int length = 0;
+        try
+        {
+            while (length < start.Length && await body.ReadAsync(start.AsMemory(length), limit.Token).ConfigureAwait(false) is > 0 and var read)
+                length += read;
+        }
+        catch (Exception ex) when (ex is IOException or HttpRequestException or OperationCanceledException) { /* what came will do */ }
+        string text = new(start, 0, length);
+        string why = ErrorsIn(text) ?? StreamTransport.Excerpt(text);
+        return why.Length == 0 ? "" : ": " + why;
     }
 
     private static void EmitSseEvent(

@@ -19,6 +19,16 @@ public static class SseClient
 {
     private const string EventStream = "text/event-stream";
 
+    /// <summary>How long a server may take to send its response headers. Ten times what a WebSocket
+    /// handshake gets, because some servers send them only with the first event. It is about where
+    /// browsers give up on an EventSource, so a stream that works in a page works here.</summary>
+    public static readonly TimeSpan DefaultAnswerWithin = TimeSpan.FromSeconds(300);
+
+    /// <param name="answerWithin">How long to wait for the response headers;
+    /// <see cref="DefaultAnswerWithin"/> when null.</param>
+    /// <param name="connectWithin">How long the server may stay silent during the TLS handshake.</param>
+    /// <param name="answered">Called when the headers have arrived, before the first event.</param>
+    /// <param name="answerHint">Added to the error when <paramref name="answerWithin"/> runs out.</param>
     public static async IAsyncEnumerable<SseEvent> StreamAsync(
         string url,
         X509Certificate2? clientCertificate = null,
@@ -27,12 +37,22 @@ public static class SseClient
         TransportOptions? transport = null,
         Func<X509Certificate2?, bool>? trustServerCertificate = null,
         [EnumeratorCancellation] CancellationToken ct = default,
-        Func<string, string?>? allowRedirect = null)
+        Func<string, string?>? allowRedirect = null,
+        TimeSpan? answerWithin = null,
+        TimeSpan? connectWithin = null,
+        Action? answered = null,
+        string answerHint = "")
     {
         var options = transport ?? new TransportOptions();
         if (ignoreServerCertificateErrors) options = options with { IgnoreServerCertificateErrors = true };
-        var handler = StreamTransport.CreateHandler(clientCertificate, options, trustServerCertificate,
-            Uri.TryCreate(url, UriKind.Absolute, out var destination) ? destination : null);
+        using var connection = new StreamConnection(clientCertificate, options, trustServerCertificate,
+            Uri.TryCreate(url, UriKind.Absolute, out var destination) ? destination : null)
+        {
+            AnswerWithin = answerWithin ?? DefaultAnswerWithin,
+            ConnectWithin = connectWithin ?? WebSocketSession.DefaultAnswerWithin,
+            AnswerHint = answerHint
+        };
+        var handler = connection.Handler;
         handler.PooledConnectionIdleTimeout = Timeout.InfiniteTimeSpan;
 
         // Redirects are followed here, by hand, and only within the origin asked for: the handler's
@@ -50,7 +70,8 @@ public static class SseClient
             if (headers is not null)
                 foreach (var h in headers) message.Headers.TryAddWithoutValidation(h.Key, h.Value);
 
-            response = await http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, ct);
+            response = await connection.AskAsync("the request",
+                () => http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, ct), ct);
             if ((int)response.StatusCode is not (301 or 302 or 303 or 307 or 308) || response.Headers.Location is not { } location)
                 break;
             var next = location.IsAbsoluteUri ? location : new Uri(current, location);
@@ -86,6 +107,14 @@ public static class SseClient
         }
         using var _response = response;
         response.EnsureSuccessStatusCode();
+        answered?.Invoke();
+
+        // A login page or a JSON error with status 200 is not a stream that happened to be empty.
+        // What the body holds decides, not the content type alone: a stream sent as text/plain is
+        // still a stream.
+        string? type = response.Content.Headers.ContentType?.MediaType;
+        bool isStream = EventStream.Equals(type, StringComparison.OrdinalIgnoreCase);
+        var stray = new StringBuilder();
 
         await using var stream = await response.Content.ReadAsStreamAsync(ct);
         using var reader = new StreamReader(stream, Encoding.UTF8);
@@ -96,7 +125,11 @@ public static class SseClient
         while (!ct.IsCancellationRequested)
         {
             string? line = await reader.ReadLineAsync(ct);
-            if (line is null) break;                    // stream closed
+            if (line is null)                           // stream closed
+            {
+                if (!isStream && (type is not null || stray.Length > 0)) throw NotAnEventStream(type, stray);
+                break;
+            }
 
             if (line.Length == 0)                       // blank line dispatches the pending event
             {
@@ -114,13 +147,18 @@ public static class SseClient
                 eventName = null;
                 continue;
             }
-            if (line[0] == ':') continue;               // comment / keep-alive heartbeat
+            if (line[0] == ':') { isStream = true; continue; }   // comment / keep-alive heartbeat
 
             int colon = line.IndexOf(':');
             string field = colon < 0 ? line : line[..colon];
             string value = colon < 0 ? "" : line[(colon + 1)..];
             if (value.StartsWith(' ')) value = value[1..];   // one optional leading space is stripped
 
+            if (!isStream)
+            {
+                if (field is "event" or "data" or "id" or "retry") isStream = true;
+                else if (stray.Append(line).Append(' ').Length > ExcerptLength) throw NotAnEventStream(type, stray);
+            }
             switch (field)
             {
                 case "event": eventName = value; break;
@@ -131,6 +169,12 @@ public static class SseClient
             }
         }
     }
+
+    private const int ExcerptLength = 200;
+
+    private static HttpRequestException NotAnEventStream(string? type, StringBuilder start) =>
+        new($"the server answered with {type ?? "a response without a content type"}, not an event stream" +
+            (start.Length == 0 ? "" : ": " + StreamTransport.Excerpt(start.ToString(), ExcerptLength)));
 
     /// <summary>A redirect the stream follows: the same scheme, host and port, or the same host
     /// moving from http to https (on 443 or the same port) — an upgrade, never a downgrade.</summary>
@@ -143,7 +187,41 @@ public static class SseClient
 }
 
 /// <summary>A message received over a WebSocket: text or binary payload, or a close notification.</summary>
-public sealed record WebSocketMessage(bool IsText, string Text, byte[] Bytes, bool IsClose, string? CloseDescription);
+public sealed record WebSocketMessage(bool IsText, string Text, byte[] Bytes, bool IsClose, string? CloseDescription)
+{
+    /// <summary>The status code of a close notification, or null when it carried none.</summary>
+    public int? CloseCode { get; init; }
+
+    /// <summary>The server ended the conversation as planned (1000), is going away (1001) or gave no
+    /// status (1005). Every other code says something went wrong.</summary>
+    public bool ClosedCleanly => IsClose && CloseCode is null or 1000 or 1001 or 1005;
+
+    /// <summary>A close notification in words: "1008 policy violation: token expired".</summary>
+    public string CloseSummary
+    {
+        get
+        {
+            string? name = CloseCode switch
+            {
+                1000 => "normal closure",
+                1001 => "going away",
+                1002 => "protocol error",
+                1003 => "unsupported data",
+                1007 => "invalid data",
+                1008 => "policy violation",
+                1009 => "message too big",
+                1010 => "missing extension",
+                1011 => "internal server error",
+                1012 => "service restart",
+                1013 => "try again later",
+                1014 => "bad gateway",
+                _ => null
+            };
+            string code = CloseCode is { } c ? name is null ? $"{c}" : $"{c} {name}" : "no status";
+            return string.IsNullOrWhiteSpace(CloseDescription) ? code : $"{code}: {StreamTransport.Excerpt(CloseDescription)}";
+        }
+    }
+}
 
 /// <summary>A client WebSocket connection with optional mTLS. Wraps <see cref="ClientWebSocket"/> so the
 /// GUI and CLI share one send/receive surface: connect (with a client certificate and custom headers),
@@ -154,12 +232,16 @@ public sealed class WebSocketSession : IAsyncDisposable
 
     public WebSocketState State => _ws.State;
 
-    /// <summary>How long the server gets to answer the handshake once the connection (TLS included)
-    /// is up. Not part of connecting: a smart card's PIN prompt may hold that up for as long as the
-    /// user needs.</summary>
+    /// <summary>How long the server may stay silent, during the TLS handshake and then before it
+    /// answers the WebSocket one. A smart card's PIN prompt does not count: see
+    /// <see cref="StreamConnection"/>.</summary>
     public TimeSpan AnswerWithin { get; init; } = DefaultAnswerWithin;
 
     public static readonly TimeSpan DefaultAnswerWithin = TimeSpan.FromSeconds(30);
+
+    /// <summary>How long the server gets to answer a close. By then the caller has what it came for,
+    /// so the connection is dropped after that.</summary>
+    public TimeSpan CloseWithin { get; init; } = TimeSpan.FromSeconds(5);
 
     public async Task ConnectAsync(
         string url,
@@ -185,34 +267,30 @@ public sealed class WebSocketSession : IAsyncDisposable
         // is supplied, ClientWebSocket refuses those options anyway — they must live here.)
         var options = transport ?? new TransportOptions();
         if (ignoreServerCertificateErrors) options = options with { IgnoreServerCertificateErrors = true };
-        var handler = StreamTransport.CreateHandler(clientCertificate, options, trustServerCertificate,
-            Uri.TryCreate(url, UriKind.Absolute, out var destination) ? destination : null);
+        _connection = new StreamConnection(clientCertificate, options, trustServerCertificate,
+            Uri.TryCreate(url, UriKind.Absolute, out var destination) ? destination : null)
+        {
+            ConnectWithin = AnswerWithin,
+            AnswerWithin = AnswerWithin
+        };
         // Kept for the session's lifetime, not a using: the upgraded connection still belongs to
         // the invoker's handler, so disposing it here would tear down the socket under the session.
         // A WebSocket handshake answered with a redirect is a failed handshake, never a hop to
         // wherever the Location names with this request's headers and certificate.
-        handler.AllowAutoRedirect = false;
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        bool waiting = false;
-        handler.PlaintextStreamFilter = (context, _) =>
+        _connection.Handler.AllowAutoRedirect = false;
+        _invoker = new HttpMessageInvoker(_connection.Handler, disposeHandler: true);
+        try
         {
-            // The connection to a proxy passes here too, before the tunnel's own TLS.
-            if (context.InitialRequestMessage.Method != HttpMethod.Connect)
+            await _connection.AskAsync("the WebSocket handshake", async () =>
             {
-                waiting = true;
-                limit.CancelAfter(AnswerWithin);
-            }
-            return ValueTask.FromResult(context.PlaintextStream);
-        };
-        _invoker = new HttpMessageInvoker(handler, disposeHandler: true);
-        try { await _ws.ConnectAsync(new Uri(url), _invoker, limit.Token); }
-        catch (Exception) when (waiting && limit.IsCancellationRequested && !ct.IsCancellationRequested)
-        {
-            throw new WebSocketException(WebSocketError.Faulted,
-                $"no answer to the WebSocket handshake within {AnswerWithin.TotalSeconds:0.###} s");
+                await _ws.ConnectAsync(new Uri(url), _invoker, ct);
+                return true;
+            }, ct);
         }
+        catch (HttpRequestException ex) { throw new WebSocketException(WebSocketError.Faulted, ex.Message, ex); }
     }
 
+    private StreamConnection? _connection;
     private HttpMessageInvoker? _invoker;
 
     /// <summary>Why the stream stopped when the connection broke rather than closing — a reset, an
@@ -246,7 +324,11 @@ public sealed class WebSocketSession : IAsyncDisposable
                 // yield can't appear inside try/catch, so a fault sets a flag and we break out to yield after.
                 try { result = await _ws.ReceiveAsync(buffer, ct); }
                 catch (WebSocketException ex) { faulted = true; Fault = ex.Message; }
-                catch (OperationCanceledException) { faulted = true; }
+                catch (OperationCanceledException ex)
+                {
+                    faulted = true;
+                    if (!ct.IsCancellationRequested) Fault = ex.Message;
+                }
                 if (faulted) break;
                 if (result!.MessageType == WebSocketMessageType.Close) break;
                 ms.Write(buffer, 0, result.Count);
@@ -255,7 +337,10 @@ public sealed class WebSocketSession : IAsyncDisposable
             if (faulted) yield break;
             if (result!.MessageType == WebSocketMessageType.Close)
             {
-                yield return new WebSocketMessage(false, "", Array.Empty<byte>(), true, _ws.CloseStatusDescription);
+                yield return new WebSocketMessage(false, "", Array.Empty<byte>(), true, _ws.CloseStatusDescription)
+                {
+                    CloseCode = (int?)_ws.CloseStatus
+                };
                 yield break;
             }
 
@@ -263,13 +348,17 @@ public sealed class WebSocketSession : IAsyncDisposable
             bool isText = result.MessageType == WebSocketMessageType.Text;
             yield return new WebSocketMessage(isText, isText ? Encoding.UTF8.GetString(bytes) : "", bytes, false, null);
         }
+        // A send that failed takes the socket down between two receives, where no receive reports it.
+        if (_ws.State == WebSocketState.Aborted && !ct.IsCancellationRequested) Fault ??= "the connection was aborted";
     }
 
     public async Task CloseAsync(CancellationToken ct = default)
     {
         if (_ws.State is WebSocketState.Open or WebSocketState.CloseReceived)
         {
-            try { await _ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "bye", ct); }
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            limit.CancelAfter(CloseWithin);
+            try { await _ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "bye", limit.Token); }
             catch { /* best effort — the peer may already be gone */ }
         }
     }

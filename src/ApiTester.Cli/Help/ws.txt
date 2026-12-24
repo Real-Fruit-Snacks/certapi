@@ -41,4 +41,6 @@ Examples:
   certapi ws wss://api.example.com/socket --cert "CN=My Client" -m '{"sub":"prices"}' --expect 3
   echo '{"ping":1}' | certapi ws wss://api.example.com/socket --expect 1
 
-Received messages go to stdout; notices go to stderr. Exit 0 on a clean close, 1 on errors.
+Received messages go to stdout; notices go to stderr. Exit 0 on a clean close; 1
+when the connection fails or breaks, when the server closes it with an error code (1008, 1011),
+and when it closes before the messages --expect waits for have arrived.

@@ -47,4 +47,4 @@ Examples:
   certapi mqtt wss://broker.example.com/mqtt --cert-file device.pfx -t alerts --seconds 60 --json
 
 Messages go to stdout as "topic payload"; notices go to stderr. Exit 0 on success, 1 when the
-broker refuses the connection, a subscription, or a publish.
+broker refuses the connection, a subscription, or a publish, or ends the session with an error.

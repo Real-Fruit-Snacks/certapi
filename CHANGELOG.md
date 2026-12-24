@@ -62,8 +62,13 @@ a third of the size of the one in 3.3.2, and four to seven times faster to start
 - `workspace import-dir` refuses a folder that is not a folder workspace, and `import curl` refuses text that is not a curl command. Both used to report success.
 - `audit --fail-on` exits 1 when the endpoint did not answer.
 - `send -q`, `send -s` and `curl -sS` print why a request failed.
-- `mqtt`, `ws` and `signalr` no longer wait forever for a server that accepts the connection and never answers: they stop after 30 seconds with exit code 1. `mqtt --seconds` exits 1 when the broker never accepted the session, and `--connect-timeout` covers the TLS handshake of `mqtts://`.
-- An untrusted server certificate is explained: expired, issued for another name, self-signed or from an unknown issuer, with what to do about it. A server that drops the connection because it got no client certificate is reported as that.
+- `mqtt`, `ws`, `signalr` and `sse` no longer wait forever for a server that accepts the connection and never answers. The TLS handshake, and the protocol's own one, end after 30 seconds of silence with exit code 1. `sse` gives the response headers 300 seconds, because some servers send them only with the first event; `--answer-timeout` changes that. `mqtt --seconds` exits 1 when the broker never accepted the session, and `--connect-timeout` covers the TLS handshake of `mqtts://`.
+- `ws`, `signalr`, `mqtt` and `graphql subscribe` exit 1 and say why when the server ends the connection with an error. So does `ws` when the server closes before `--expect` is met. All of them used to exit 0.
+- `sse` and `graphql subscribe` report an answer that is not an event stream, such as a login page, and `graphql query` one that is not a GraphQL response. They used to exit 0.
+- `sse`, `ws`, `mqtt`, `signalr`, `graphql subscribe` and `send --watch` end when the program that reads their output has gone, as in `| head`. They used to run on for nobody.
+- `connections` accepts servers pinned with `certapi trust add`.
+- `signalr --on` filters the output of `--json` too, `ws` and `mqtt --publish` leave out the byte-order mark Windows PowerShell puts in front of piped text, and `ws` ends within 5 seconds when the server does not answer its close.
+- An untrusted server certificate is explained, by every command that connects: expired, issued for another name, self-signed or from an unknown issuer, with what to do about it. A server that drops the connection because it got no client certificate is reported as that.
 - `--wire`, `--wire-file` and `--frames` work for `http://` addresses. They used to show nothing.
 - `{{variables}}` in assertions are filled in, for `run`, `send --assert` and `send --until`.
 - `certapi run` finds a saved request whose name contains slashes, such as one made by `import curl`.

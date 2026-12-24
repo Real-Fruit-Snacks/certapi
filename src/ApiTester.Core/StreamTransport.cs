@@ -1,6 +1,9 @@
 using System.Net;
 using System.Net.Http;
 using System.Net.Security;
+using System.Net.Sockets;
+using System.Net.WebSockets;
+using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 
 namespace ApiTester.Core;
@@ -20,11 +23,14 @@ public static class StreamTransport
     /// <param name="trustServerCertificate">Consulted when the server's certificate fails ordinary
     /// validation, so a host pinned with `certapi trust add` is reachable without --insecure — the
     /// same seam <see cref="ApiClient"/> uses.</param>
+    /// <param name="refused">Told why, in words, when the server's certificate is refused: the
+    /// exception that follows names only a .NET callback.</param>
     public static SocketsHttpHandler CreateHandler(
         X509Certificate2? clientCertificate,
         TransportOptions options,
         Func<X509Certificate2?, bool>? trustServerCertificate = null,
-        Uri? destination = null)
+        Uri? destination = null,
+        Action<string>? refused = null)
     {
         var handler = new SocketsHttpHandler
         {
@@ -40,8 +46,7 @@ public static class StreamTransport
             // flag, and no pin, Decide accepts exactly when the ordinary rules would have, so the
             // default path is behaviorally the platform's own validation.
             RemoteCertificateValidationCallback = (sender, cert, chain, errors) =>
-                Judge(options, TrustContext.HostOf(sender, options.Sni), cert, chain, errors, trustServerCertificate)
-                && ApiClient.PinAllows(options, cert)
+                Judge(options, TrustContext.HostOf(sender, options.Sni), cert, chain, errors, trustServerCertificate, refused)
         };
         RevocationCheck.Apply(ssl, options);
         TlsPolicy.Apply(ssl, options with { Sni = null });
@@ -57,12 +62,19 @@ public static class StreamTransport
     /// through <see cref="ConnectionDialer"/> (so --connect-to, --resolve and --interface apply),
     /// validated by the same revocation/pin/trust table, presenting the client certificate. Used by
     /// protocols that are not HTTP at all, such as MQTT over TLS.</summary>
+    /// <param name="answerWithin">How long the server may stay silent during the handshake, 30
+    /// seconds when null. <c>--connect-timeout</c>, when given, is the limit instead.</param>
     public static async Task<Stream> OpenTlsAsync(
         string host, int port, X509Certificate2? clientCertificate, TransportOptions options,
-        Func<X509Certificate2?, bool>? trustServerCertificate, IEnumerable<string>? alpn, CancellationToken ct)
+        Func<X509Certificate2?, bool>? trustServerCertificate, IEnumerable<string>? alpn, CancellationToken ct,
+        TimeSpan? answerWithin = null)
     {
         using var limit = ConnectLimit(options, ct);
-        try { return await OpenTlsCoreAsync(host, port, clientCertificate, options, trustServerCertificate, alpn, limit?.Token ?? ct); }
+        try
+        {
+            return await OpenTlsCoreAsync(host, port, clientCertificate, options, trustServerCertificate, alpn,
+                answerWithin ?? WebSocketSession.DefaultAnswerWithin, limit?.Token ?? ct);
+        }
         catch (OperationCanceledException) when (limit is not null && !ct.IsCancellationRequested)
         {
             throw NotConnected(host, port, options);
@@ -89,20 +101,28 @@ public static class StreamTransport
     }
 
     private static IOException NotConnected(string host, int port, TransportOptions options) =>
-        new($"no connection to {host}:{port} within {options.ConnectTimeout!.Value.TotalSeconds:0.###} s (--connect-timeout)");
+        new(NoConnection($"{host}:{port}", options));
+
+    internal static string NoConnection(string server, TransportOptions options) =>
+        $"no connection to {server} within {options.ConnectTimeout!.Value.TotalSeconds:0.###} s (--connect-timeout)";
+
+    internal static string NoTlsAnswer(TimeSpan within) =>
+        $"no answer to the TLS handshake within {within.TotalSeconds:0.###} s (--connect-timeout <s> waits longer)";
 
     private static async Task<Stream> OpenTlsCoreAsync(
         string host, int port, X509Certificate2? clientCertificate, TransportOptions options,
-        Func<X509Certificate2?, bool>? trustServerCertificate, IEnumerable<string>? alpn, CancellationToken ct)
+        Func<X509Certificate2?, bool>? trustServerCertificate, IEnumerable<string>? alpn, TimeSpan answerWithin, CancellationToken ct)
     {
-        var network = await ConnectionDialer.DialAsync(options, new DnsEndPoint(host, port), ct);
+        bool shakingHands = options.ConnectTimeout is null;
+        string? refused = null;
+        var network = new AnswerLimitStream(await ConnectionDialer.DialAsync(options, new DnsEndPoint(host, port), ct),
+            () => shakingHands ? answerWithin : null, () => NoTlsAnswer(answerWithin));
         var ssl = new SslStream(network, leaveInnerStreamOpen: false);
         var auth = new SslClientAuthenticationOptions
         {
             TargetHost = options.Sni ?? host,
             RemoteCertificateValidationCallback = (_, cert, chain, errors) =>
-                Judge(options, options.Sni ?? host, cert, chain, errors, trustServerCertificate)
-                && ApiClient.PinAllows(options, cert)
+                Judge(options, options.Sni ?? host, cert, chain, errors, trustServerCertificate, why => refused = why)
         };
         if (alpn is not null)
             auth.ApplicationProtocols = alpn.Select(a => new SslApplicationProtocol(a)).ToList();
@@ -114,26 +134,193 @@ public static class StreamTransport
         {
             await ssl.AuthenticateAsClientAsync(auth, ct);
         }
-        catch
+        catch (Exception ex)
         {
             await ssl.DisposeAsync();
+            if (refused is not null) throw new AuthenticationException(refused, ex);
             throw;
         }
+        shakingHands = false;
         return ssl;
     }
 
     /// <summary>One validation for every stream: the user's extra roots (--ca-file) reconsidered
-    /// first, then the shared revocation/pin table.</summary>
+    /// first, then the shared revocation/pin table, then <c>--pinnedpubkey</c>. A refusal is put
+    /// into words for <paramref name="refused"/>.</summary>
     private static bool Judge(TransportOptions options, string? host, X509Certificate? cert, X509Chain? chain,
-        SslPolicyErrors errors, Func<X509Certificate2?, bool>? trustServerCertificate)
+        SslPolicyErrors errors, Func<X509Certificate2?, bool>? trustServerCertificate, Action<string>? refused)
     {
         var (judgedErrors, judgedFlags) = ExtraRoots.Reconsider(
             errors, RevocationCheck.ChainFlagsOf(chain), cert, chain, options.ExtraRoots);
-        return RevocationCheck.Decide(
+        var decision = RevocationCheck.Decide(
             options.Revocation, options.RevocationStrict, options.IgnoreServerCertificateErrors,
             judgedErrors, judgedFlags,
             trustServerCertificate is null
                 ? null
-                : () => TrustContext.Run(chain, judgedErrors, host, () => trustServerCertificate(cert as X509Certificate2))).Accepted;
+                : () => TrustContext.Run(chain, judgedErrors, host, () => trustServerCertificate(cert as X509Certificate2)));
+        if (decision.Accepted && ApiClient.PinAllows(options, cert)) return true;
+        refused?.Invoke(
+            decision.Accepted ? ApiClient.PinRefusedMessage
+            : decision.RefusedByRevocation is { } status
+                ? status == RevocationStatus.Revoked ? RevocationCheck.RevokedMessage : RevocationCheck.StrictUnknownMessage
+            : UntrustedServer.Describe(cert, judgedFlags, judgedErrors, host));
+        return false;
+    }
+
+    /// <summary>The start of a text a server sent, on one line and without control characters: it
+    /// goes into an error message, and that to a terminal.</summary>
+    internal static string Excerpt(string text, int max = 200)
+    {
+        var line = new System.Text.StringBuilder();
+        foreach (char ch in text)
+        {
+            if (line.Length >= max) return line.Append('…').ToString();
+            if (!char.IsWhiteSpace(ch)) line.Append(char.IsControl(ch) ? '?' : ch);
+            else if (line.Length > 0 && line[^1] != ' ') line.Append(' ');
+        }
+        return line.ToString().TrimEnd();
+    }
+}
+
+/// <summary>The HTTP connection of one streaming command: the shared handler, an end to the wait for
+/// a server that accepts the connection and never answers, and errors that say what went wrong
+/// where the platform says "see inner exception".
+/// <para>The wait is measured on the network, below TLS, and only while a read is outstanding. That
+/// is what tells a silent server from a smart card asking for its PIN: the prompt comes up between
+/// two reads, so it may take as long as the user needs.</para></summary>
+public sealed class StreamConnection : IDisposable
+{
+    private readonly TransportOptions _options;
+    private volatile bool _connected, _asking, _viaProxy;
+    private volatile string _question = "", _dialled = "";
+    private volatile string? _failure;
+
+    public StreamConnection(X509Certificate2? clientCertificate, TransportOptions options,
+        Func<X509Certificate2?, bool>? trustServerCertificate, Uri? destination)
+    {
+        _options = options;
+        Handler = StreamTransport.CreateHandler(clientCertificate, options, trustServerCertificate, destination,
+            why => _failure = why);
+        var dial = Handler.ConnectCallback;
+        Handler.ConnectCallback = async (context, ct) =>
+        {
+            _connected = false;
+            _dialled = $"{context.DnsEndPoint.Host}:{context.DnsEndPoint.Port}";
+            _viaProxy = context.InitialRequestMessage is var first &&
+                        (first.Method == HttpMethod.Connect || first.RequestUri is { } to &&
+                         (to.Port != context.DnsEndPoint.Port || !to.IdnHost.Equals(context.DnsEndPoint.Host.Trim('[', ']'), StringComparison.OrdinalIgnoreCase)));
+            Stream network = dial is not null
+                ? await dial(context, ct)
+                : new NetworkStream(await LoopbackConnect.ConnectAsync(
+                    () => new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true }, context.DnsEndPoint, ct), ownsSocket: true);
+            return new AnswerLimitStream(network, Limit, GiveUp);
+        };
+        Handler.PlaintextStreamFilter = (context, _) =>
+        {
+            // The connection to a proxy passes here too, before the tunnel's own TLS.
+            if (context.InitialRequestMessage.Method != HttpMethod.Connect) _connected = true;
+            return ValueTask.FromResult(context.PlaintextStream);
+        };
+    }
+
+    public SocketsHttpHandler Handler { get; }
+
+    /// <summary>How long the server, or a proxy on the way to it, may stay silent before the
+    /// connection is up. <c>--connect-timeout</c>, when given, is the limit instead.</summary>
+    public TimeSpan ConnectWithin { get; init; } = WebSocketSession.DefaultAnswerWithin;
+
+    /// <summary>How long the server may stay silent once it has the request.</summary>
+    public TimeSpan AnswerWithin { get; init; } = WebSocketSession.DefaultAnswerWithin;
+
+    /// <summary>What to add to the error when <see cref="AnswerWithin"/> runs out: the option that
+    /// waits longer, where there is one.</summary>
+    public string AnswerHint { get; init; } = "";
+
+    /// <summary>Runs <paramref name="ask"/>, a request over <see cref="Handler"/>, up to its answer.
+    /// The limits hold only until then: what arrives after may be as far apart as it likes.</summary>
+    /// <param name="question">What the server is asked, for the error when it does not answer.</param>
+    /// <exception cref="HttpRequestException">The request failed and there is a better account of it
+    /// than the platform's; other failures pass through as they are.</exception>
+    public async Task<T> AskAsync<T>(string question, Func<Task<T>> ask, CancellationToken ct)
+    {
+        _question = question;
+        _failure = null;
+        _asking = true;
+        try { return await ask(); }
+        catch (Exception ex) when (!ct.IsCancellationRequested && Explain(ex) is { } why)
+        {
+            throw new HttpRequestException(why, ex);
+        }
+        finally { _asking = false; }
+    }
+
+    private TimeSpan? Limit() =>
+        !_asking ? null : _connected ? AnswerWithin : _options.ConnectTimeout is null ? ConnectWithin : null;
+
+    private string GiveUp() => _failure =
+        _connected ? $"no answer to {_question} within {AnswerWithin.TotalSeconds:0.###} s{AnswerHint}"
+        : _viaProxy ? $"no answer from the proxy {_dialled}, or from the server through it, within {ConnectWithin.TotalSeconds:0.###} s (--connect-timeout <s> waits longer)"
+        : StreamTransport.NoTlsAnswer(ConnectWithin);
+
+    private string? Explain(Exception ex)
+    {
+        if (_failure is { } known) return known;
+        if (_options.ConnectTimeout is not null && !_connected)
+            for (Exception? e = ex; e is not null; e = e.InnerException)
+                if (e is TimeoutException) return StreamTransport.NoConnection(_dialled, _options);
+
+        // Two messages of the platform say nothing by themselves: "Unable to connect to the remote
+        // server", and an HTTP error around a failed handshake or a broken connection.
+        var telling = ex;
+        while (telling is WebSocketException or HttpRequestException { InnerException: AuthenticationException or IOException } &&
+               telling.InnerException is { } inner)
+            telling = inner;
+        return ReferenceEquals(telling, ex) ? null : telling.Message;
+    }
+
+    public void Dispose() => Handler.Dispose();
+}
+
+/// <summary>A network stream whose reads end when nothing arrives within a limit, for as long as
+/// there is one.</summary>
+/// <param name="limit">The limit in force, asked at every read; null for none.</param>
+/// <param name="giveUp">Called when it has run out, for the message of the error.</param>
+internal sealed class AnswerLimitStream(Stream inner, Func<TimeSpan?> limit, Func<string> giveUp) : Stream
+{
+    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default)
+    {
+        if (limit() is not { } within) return await inner.ReadAsync(buffer, ct).ConfigureAwait(false);
+        using var wait = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        wait.CancelAfter(within);
+        try { return await inner.ReadAsync(buffer, wait.Token).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            // Lifted while this read was waiting: the answer is in, and this is what follows it.
+            if (limit() is null) return await inner.ReadAsync(buffer, ct).ConfigureAwait(false);
+            throw new IOException(giveUp());
+        }
+    }
+
+    public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken ct) =>
+        ReadAsync(buffer.AsMemory(offset, count), ct).AsTask();
+
+    public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken ct = default) => inner.WriteAsync(buffer, ct);
+    public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken ct) => inner.WriteAsync(buffer, offset, count, ct);
+    public override Task FlushAsync(CancellationToken ct) => inner.FlushAsync(ct);
+    public override void Flush() => inner.Flush();
+    public override int Read(byte[] buffer, int offset, int count) => inner.Read(buffer, offset, count);
+    public override void Write(byte[] buffer, int offset, int count) => inner.Write(buffer, offset, count);
+    public override bool CanRead => true;
+    public override bool CanSeek => false;
+    public override bool CanWrite => true;
+    public override long Length => throw new NotSupportedException();
+    public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+    public override void SetLength(long value) => throw new NotSupportedException();
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) inner.Dispose();
+        base.Dispose(disposing);
     }
 }

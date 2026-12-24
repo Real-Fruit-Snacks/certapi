@@ -139,6 +139,11 @@ public static class SignalRCommand
             int nextId = 0, events = 0;
             bool failed = false, handshaken = false, started = false;
             var watch = Stopwatch.StartNew();
+            // An --invoke that is still running is seen through even when nobody reads its result:
+            // what it does on the server is the point of it.
+            bool onlyListening = false;
+            using var reader = OutputReader.StopWhenGone(stdout, cts, () => onlyListening);
+            WebSocketMessage? close = null;
 
             // Keep the connection alive: the server drops a client it has not heard from in 30 s.
             using var pingTimer = new PeriodicTimer(TimeSpan.FromSeconds(15));
@@ -175,7 +180,13 @@ public static class SignalRCommand
                 {
                     if (message.IsClose)
                     {
-                        if (!quiet) stderr.WriteLine("the hub closed the connection.");
+                        close = message;
+                        if (!message.ClosedCleanly)
+                        {
+                            failed = true;
+                            stderr.WriteLine("error: the hub closed the connection: " + message.CloseSummary);
+                        }
+                        else if (!quiet) stderr.WriteLine($"the hub closed the connection: {message.CloseSummary}.");
                         break;
                     }
                     if (!message.IsText) continue;
@@ -195,7 +206,8 @@ public static class SignalRCommand
                         }
                         var m = SignalRProtocol.Parse(record);
                         if (m.Type == SignalRProtocol.Ping) continue;
-                        if (json) { stdout.WriteLine(record); stdout.Flush(); }
+                        bool wanted = m.Type != SignalRProtocol.Invocation || on.Count == 0 || on.Contains(m.Target ?? "");
+                        if (json && wanted) { stdout.WriteLine(record); stdout.Flush(); }
 
                         switch (m.Type)
                         {
@@ -203,7 +215,7 @@ public static class SignalRCommand
                                 // A hub asking this client for a result would otherwise wait forever.
                                 if (m.InvocationId is { } asked)
                                     await SendAsync(SignalRProtocol.CompletionErrorRecord(asked, "certapi has no client method handlers"));
-                                if (on.Count > 0 && !on.Contains(m.Target ?? "")) break;
+                                if (!wanted) break;
                                 events++;
                                 if (!json) { stdout.WriteLine(SignalRProtocol.Describe(m)); stdout.Flush(); }
                                 break;
@@ -241,6 +253,7 @@ public static class SignalRCommand
                         started = true;
                         await StartCallsAsync();
                     }
+                    onlyListening = started && pending.Values.All(call => call.Kind == "stream");
                     if (Done()) break;
                 }
             }
@@ -251,12 +264,17 @@ public static class SignalRCommand
 
             if (!handshaken && !services.Cancel.IsCancellationRequested)
             {
-                stderr.WriteLine(answer.IsCancellationRequested
-                    ? $"error: no answer to the SignalR handshake within {watch.Elapsed.TotalSeconds:0} s"
-                    : "error: the connection closed before the hub answered the SignalR handshake");
+                if (close is null or { ClosedCleanly: true })   // otherwise that has been said
+                    stderr.WriteLine(answer.IsCancellationRequested
+                        ? $"error: no answer to the SignalR handshake within {watch.Elapsed.TotalSeconds:0} s"
+                        : "error: the connection closed before the hub answered the SignalR handshake");
                 return ExitCodes.Failure;
             }
-            if (pending.Count > 0)
+            if (reader.Gone)
+            {
+                if (!quiet) stderr.WriteLine(OutputReader.Notice + ".");
+            }
+            else if (pending.Count > 0)
             {
                 failed = true;
                 foreach (var (_, call) in pending)
@@ -284,16 +302,20 @@ public static class SignalRCommand
             var current = hub;
             for (int hop = 0; hop < 5; hop++)
             {
-                using var handler = StreamTransport.CreateHandler(cert, transport, predicates.For(current.Host), current);
-                handler.AllowAutoRedirect = false;
-                using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(100) };
+                using var connection = new StreamConnection(cert, transport, predicates.For(current.Host), current)
+                {
+                    ConnectWithin = services.StreamAnswerWithin,
+                    AnswerWithin = services.StreamAnswerWithin
+                };
+                connection.Handler.AllowAutoRedirect = false;
+                using var client = new HttpClient(connection.Handler, disposeHandler: false) { Timeout = TimeSpan.FromSeconds(100) };
                 using var request = new HttpRequestMessage(HttpMethod.Post, SignalRProtocol.NegotiateUri(current))
                 {
                     Content = new ByteArrayContent(Array.Empty<byte>())
                 };
                 foreach (var h in headerPairs) request.Headers.TryAddWithoutValidation(h.Key, h.Value);
                 if (accessToken is not null) request.Headers.TryAddWithoutValidation("Authorization", "Bearer " + accessToken);
-                using var response = await client.SendAsync(request, cts.Token);
+                using var response = await connection.AskAsync("the negotiate request", () => client.SendAsync(request, cts.Token), cts.Token);
                 string body = await response.Content.ReadAsStringAsync(cts.Token);
                 services.Log.Debug($"negotiate {current} → {(int)response.StatusCode}");
                 if (!response.IsSuccessStatusCode)
