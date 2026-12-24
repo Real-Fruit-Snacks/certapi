@@ -3,7 +3,6 @@ using System.Globalization;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 
 namespace ApiTester.Core;
 
@@ -33,22 +32,13 @@ public sealed record CertHealthReport(
     public bool AllHealthy => FailCount == 0;
 }
 
-[JsonSerializable(typeof(CertHealthReport))]
-[JsonSerializable(typeof(CertHealthItem))]
-[JsonSourceGenerationOptions(
-    GenerationMode = JsonSourceGenerationMode.Metadata,
-    WriteIndented = true,
-    PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
-    DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
-internal sealed partial class CertHealthJsonContext : JsonSerializerContext { }
-
 /// <summary>Fleet &amp; store certificate health radar: audits local store client certificates and
 /// optional remote TLS endpoints concurrently for expiry windows, trust/pin validation, and
 /// optional OCSP/CRL revocation.</summary>
 public static class CertHealthRadar
 {
     public static string SerializeJson(CertHealthReport report) =>
-        JsonSerializer.Serialize(report, CertHealthJsonContext.Default.CertHealthReport);
+        ReportWriter.Write(report, ReportJson.CertHealth, indented: true, skipNulls: true);
 
     public static async Task<CertHealthReport> RunAsync(
         IReadOnlyList<CertificateInfo> storeCerts,

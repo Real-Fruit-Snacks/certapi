@@ -14,9 +14,7 @@ public static class SelfTestCommand
 
         var result = new SelfTestRunner().RunAsync().GetAwaiter().GetResult();
         if (json)
-            stdout.WriteLine(JsonSerializer.Serialize(
-                new CliPassedDto(result.Passed, result.Detail),
-                CliJsonContext.Indented.CliPassedDto));
+            stdout.WriteLine(CliJson.Passed(result.Passed, result.Detail, indented: true));
         else
             stdout.WriteLine(result.Detail);
         return result.Passed ? ExitCodes.Ok : ExitCodes.Failure;

@@ -6,7 +6,6 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 using System.Xml;
 
 namespace ApiTester.Core;
@@ -30,16 +29,6 @@ public sealed class AuthInspectResult
     public List<Asn1NodeSummary>? Asn1Tree { get; init; }
     public string? RawJson { get; init; }
 }
-
-[JsonSerializable(typeof(AuthInspectResult))]
-[JsonSerializable(typeof(AuthInspectField))]
-[JsonSerializable(typeof(Asn1NodeSummary))]
-[JsonSourceGenerationOptions(
-    GenerationMode = JsonSourceGenerationMode.Metadata,
-    WriteIndented = true,
-    PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
-    DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
-internal sealed partial class AuthInspectJsonContext : JsonSerializerContext { }
 
 /// <summary>100% offline, zero-network decoder for enterprise authentication tokens and PKI
 /// artifacts: JWT/JWS, SAML 2.0 XML (raw, HTTP-POST Base64, and HTTP-Redirect URL+Deflate with a
@@ -102,7 +91,7 @@ public static class AuthTokenInspector
     };
 
     public static string SerializeJson(AuthInspectResult result) =>
-        JsonSerializer.Serialize(result, AuthInspectJsonContext.Default.AuthInspectResult);
+        ReportWriter.Write(result, ReportJson.AuthInspect, indented: true, skipNulls: true);
 
     public static string FormatText(AuthInspectResult result)
     {

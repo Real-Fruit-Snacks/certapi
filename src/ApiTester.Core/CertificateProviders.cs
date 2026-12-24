@@ -2,7 +2,6 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 
 namespace ApiTester.Core;
 
@@ -29,11 +28,6 @@ public sealed record CertificateProviderInfo(
     bool Available,
     string StatusDetail,
     string? ModulePath = null);
-
-[JsonSerializable(typeof(List<CertificateProviderInfo>))]
-[JsonSerializable(typeof(CertificateProviderInfo))]
-[JsonSourceGenerationOptions(GenerationMode = JsonSourceGenerationMode.Metadata, WriteIndented = true, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
-internal sealed partial class CertificateProviderJsonContext : JsonSerializerContext { }
 
 /// <summary>Windows CryptoAPI / CNG certificate store provider wrapping
 /// <see cref="CertificateStoreService"/> (including smart-card and hardware KSP certificates).</summary>
@@ -360,5 +354,5 @@ public sealed class CertificateProviderRegistry
         _providers.Select(p => p.Probe()).ToList();
 
     public static string SerializeJson(List<CertificateProviderInfo> providers) =>
-        JsonSerializer.Serialize(providers, CertificateProviderJsonContext.Default.ListCertificateProviderInfo);
+        ReportWriter.WriteList(providers, ReportJson.CertificateProvider);
 }

@@ -1,4 +1,3 @@
-using System.Text;
 using System.Text.Json;
 
 namespace ApiTester.Core;
@@ -11,13 +10,9 @@ internal static class Utf8Json
     public static ReadOnlyMemory<byte> Body(byte[] body) =>
         body.Length >= 3 && body[0] == 0xEF && body[1] == 0xBB && body[2] == 0xBF ? body.AsMemory(3) : body;
 
-    /// <summary>JSON a report writes property by property. The serializer adds up to 10 KB to the exe
-    /// for each type it is given.</summary>
-    public static string WriteIndented(Action<Utf8JsonWriter> write)
-    {
-        using var ms = new MemoryStream();
-        using (var w = new Utf8JsonWriter(ms, new JsonWriterOptions { Indented = true }))
-            write(w);
-        return Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
-    }
+    /// <summary>JSON a report writes property by property (see <see cref="ReportWriter"/>).</summary>
+    public static string WriteIndented(Action<Utf8JsonWriter> write) => ReportWriter.Text(write, indented: true);
+
+    /// <summary>A text as a JSON string, with its quotes.</summary>
+    public static string Quote(string value) => ReportWriter.Text(w => w.WriteStringValue(value), indented: false);
 }

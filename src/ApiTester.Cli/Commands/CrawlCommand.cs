@@ -17,6 +17,19 @@ public static class CrawlCommand
 
     internal sealed record Visit(string Url, string? From, int? Status, long Bytes, double Ms, string? ContentType, string? Location, string? Error);
 
+    /// <summary>One line of <c>--json</c>.</summary>
+    internal static string JsonLine(Visit visit) => ReportWriter.Write(visit, static (w, v) =>
+    {
+        w.Text("Url", v.Url);
+        w.Text("From", v.From);
+        w.Number("Status", v.Status);
+        w.Number("Bytes", v.Bytes);
+        w.Real("Ms", v.Ms);
+        w.Text("ContentType", v.ContentType);
+        w.Text("Location", v.Location);
+        w.Text("Error", v.Error);
+    });
+
     public static int Run(Args args, TextWriter stdout, TextWriter stderr, CliServices services)
     {
         string? depthRaw = args.Value("--depth");
@@ -150,7 +163,7 @@ public static class CrawlCommand
         void Report(Visit v)
         {
             visits.Add(v);
-            if (json) output.WriteLine(JsonSerializer.Serialize(v, CliJsonContext.Default.Visit));
+            if (json) output.WriteLine(JsonLine(v));
             else output.WriteLine($"{(v.Status?.ToString() ?? (v.Error?.StartsWith("skipped") == true ? "skip" : "ERR")),-4} {v.Ms,6:0} ms {OutputText.Size(v.Bytes),9}  {MarkdownSecrets.RedactUrl(v.Url)}" +
                                   (v.Location is not null ? $"  -> {MarkdownSecrets.RedactUrl(v.Location)}" : ""));
         }

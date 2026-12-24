@@ -4,7 +4,6 @@ using System.Net.Http;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 using System.Threading.Channels;
 
 namespace ApiTester.Core;
@@ -81,13 +80,6 @@ public sealed record BatchSummary(
     public bool Cancelled { get; init; }
 }
 
-[JsonSerializable(typeof(BatchResult))]
-[JsonSourceGenerationOptions(
-    GenerationMode = JsonSourceGenerationMode.Metadata,
-    PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
-    DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
-internal sealed partial class BatchJsonContext : JsonSerializerContext { }
-
 /// <summary>High-throughput single-process batch &amp; pipeline HTTP runner. Streams plain URL lines
 /// or NDJSON request objects through a bounded channel over one shared warm <see cref="ApiClient"/>
 /// (pooled HTTP/1.1 &amp; multiplexed HTTP/2 connections + single Windows certificate lookup),
@@ -98,7 +90,7 @@ public static class BatchRunner
     public const int MaxAllowedBodyBytes = 4 * 1024 * 1024;
 
     public static string SerializeResultLine(BatchResult result) =>
-        JsonSerializer.Serialize(result, BatchJsonContext.Default.BatchResult);
+        ReportWriter.Write(result, ReportJson.Batch, skipNulls: true);
 
     public static string FormatResultText(BatchResult result)
     {

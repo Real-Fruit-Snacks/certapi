@@ -5,7 +5,6 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 
 namespace ApiTester.Core;
 
@@ -37,16 +36,6 @@ public sealed record EtwTraceSummary(
     long ErrorCount,
     double ElapsedMs,
     IReadOnlyList<TlsTraceEvent> Events);
-
-[JsonSerializable(typeof(TlsTraceEvent))]
-[JsonSerializable(typeof(EtwTraceSummary))]
-[JsonSerializable(typeof(List<TlsTraceEvent>))]
-[JsonSourceGenerationOptions(GenerationMode = JsonSourceGenerationMode.Metadata, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
-internal sealed partial class EtwTraceJsonContext : JsonSerializerContext
-{
-    /// <summary>As Default, indented. The same generated code with different options, so the exe holds it once.</summary>
-    internal static EtwTraceJsonContext Indented => field ??= new(new JsonSerializerOptions(Default.Options) { WriteIndented = true });
-}
 
 public sealed class EtwPrivilegeException : UnauthorizedAccessException
 {
@@ -147,10 +136,10 @@ public static class EtwTlsTracer
     }
 
     public static string SerializeEventJsonLine(TlsTraceEvent ev) =>
-        JsonSerializer.Serialize(ev, EtwTraceJsonContext.Default.TlsTraceEvent);
+        ReportWriter.Write(ev, ReportJson.TlsTrace, skipNulls: true);
 
     public static string SerializeSummaryJson(EtwTraceSummary summary) =>
-        JsonSerializer.Serialize(summary, EtwTraceJsonContext.Indented.EtwTraceSummary);
+        ReportWriter.Write(summary, ReportJson.TlsTraceSummary, indented: true, skipNulls: true);
 
     /// <summary>Windows <c>Schannel</c> ETW events are emitted by <c>lsass.exe</c>, carrying the
     /// real SSPI client identity in <c>CallerProcessId</c> / <c>CallerProcessImageName</c>. Prefers
@@ -191,6 +180,40 @@ public static class EtwTlsTracer
         return int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out pid);
     }
 
+    /// <summary>One line of a replay file, as <see cref="SerializeEventJsonLine"/> writes it. What the
+    /// line leaves out is empty; what has the wrong type makes it unreadable.</summary>
+    private static TlsTraceEvent? ReadEvent(string line)
+    {
+        using var doc = JsonDocument.Parse(line);
+        var root = doc.RootElement;
+        if (root.ValueKind == JsonValueKind.Null) return null;
+        if (root.ValueKind != JsonValueKind.Object) throw new JsonException("an event is a JSON object.");
+
+        Dictionary<string, string>? properties = null;
+        if (Value("properties", JsonValueKind.Object) is { } map)
+        {
+            properties = new();
+            foreach (var p in map.EnumerateObject())
+                properties[p.Name] = p.Value.ValueKind is JsonValueKind.String or JsonValueKind.Null
+                    ? p.Value.GetString()! : throw Wrong("properties." + p.Name, JsonValueKind.String);
+        }
+        DateTime at = default;
+        if (root.TryGetProperty("timestampUtc", out var time) && (time.ValueKind != JsonValueKind.String || !time.TryGetDateTime(out at)))
+            throw new JsonException("\"timestampUtc\" is not a time.");
+        return new TlsTraceEvent(at,
+            Text("provider") ?? "", Number("eventId"), Text("eventName") ?? "", Number("processId"), Text("processName"), Text("level") ?? "",
+            Text("targetHost"), Text("tlsVersion"), Text("cipherSuite"), Text("errorCode"), Text("message") ?? "", properties);
+
+        JsonElement? Value(string name, JsonValueKind kind) =>
+            !root.TryGetProperty(name, out var v) || (v.ValueKind == JsonValueKind.Null && kind != JsonValueKind.Number) ? null
+            : v.ValueKind == kind ? v : throw Wrong(name, kind);
+        string? Text(string name) => Value(name, JsonValueKind.String)?.GetString();
+        int Number(string name) => Value(name, JsonValueKind.Number) is not { } v ? 0
+            : v.TryGetInt32(out int n) ? n : throw new JsonException($"\"{name}\" is not a whole number.");
+        static JsonException Wrong(string name, JsonValueKind kind) =>
+            new($"\"{name}\" is not {(kind == JsonValueKind.Object ? "an object" : kind == JsonValueKind.Number ? "a number" : "text")}.");
+    }
+
     /// <summary>Deterministically replays a JSONL file of <see cref="TlsTraceEvent"/> records
     /// through the exact same filter, counting, and callback pipeline as live ETW tracing.</summary>
     public static async Task<EtwTraceSummary> ReplayJsonlAsync(
@@ -218,7 +241,7 @@ public static class EtwTlsTracer
             TlsTraceEvent? ev;
             try
             {
-                ev = JsonSerializer.Deserialize(line, EtwTraceJsonContext.Default.TlsTraceEvent);
+                ev = ReadEvent(line);
             }
             catch (JsonException ex)
             {

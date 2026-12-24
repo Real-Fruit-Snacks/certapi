@@ -4,7 +4,6 @@ using System.Net.Http;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 
 namespace ApiTester.Core;
 
@@ -138,16 +137,6 @@ public sealed class DriftRunOptions
     /// <summary>Optional URL gate (e.g. MCP host allowlist + path policy) checked per side before sending.</summary>
     public Func<string, string?>? AllowUrl { get; init; }
 }
-
-[JsonSerializable(typeof(DriftReport))]
-[JsonSerializable(typeof(DriftOperationResult))]
-[JsonSerializable(typeof(DriftFinding))]
-[JsonSourceGenerationOptions(
-    GenerationMode = JsonSourceGenerationMode.Metadata,
-    PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
-    DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-    WriteIndented = true)]
-internal sealed partial class EnvironmentDriftJsonContext : JsonSerializerContext { }
 
 /// <summary>Cross-environment API contract drift and regression engine (<c>certapi diff-env</c>).
 /// Compares two environments (e.g., staging vs production or blue vs green) across a workspace
@@ -819,7 +808,7 @@ public static class EnvironmentDriftRunner
     }
 
     public static string SerializeJson(DriftReport report) =>
-        JsonSerializer.Serialize(report, EnvironmentDriftJsonContext.Default.DriftReport);
+        ReportWriter.Write(report, ReportJson.Drift, indented: true, skipNulls: true);
 
     public static string FormatText(DriftReport report)
     {
