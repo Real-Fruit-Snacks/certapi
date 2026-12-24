@@ -113,9 +113,7 @@ public static class MqttCommand
                                           or System.Net.WebSockets.WebSocketException or System.Net.Http.HttpRequestException
                                           or InvalidOperationException or OperationCanceledException)
             {
-                stderr.WriteLine(cts.IsCancellationRequested && !services.Cancel.IsCancellationRequested
-                    ? $"error: no connection to {broker.Authority} within {seconds} s (--seconds)"
-                    : "error: " + ex.Message);
+                stderr.WriteLine("error: " + OutputText.NoConnection(ex, cts.Token, services, broker.Authority, $"{seconds} s (--seconds)"));
                 return ExitCodes.Failure;
             }
 

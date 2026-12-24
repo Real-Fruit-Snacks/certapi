@@ -35,6 +35,11 @@ public static class OutputText
     /// <summary>The redirect chain for --show-redirects, one line per hop, with the two facts that
     /// matter for a client certificate called out. Empty when nothing was followed.</summary>
     public static string RedirectLines(IReadOnlyList<RedirectHop> hops) => RedirectReport.Lines(hops);
+
+    /// <summary>Why there is no connection: when the command's own time limit ended the attempt, that,
+    /// and not "The operation was canceled."</summary>
+    public static string NoConnection(Exception ex, CancellationToken limit, CliServices services, string server, string within) =>
+        limit.IsCancellationRequested && !services.Cancel.IsCancellationRequested ? $"no answer from {server} within {within}" : ex.Message;
 }
 
 /// <summary>An <see cref="IProgress{T}"/> that reports on the caller's thread, at once. A console has

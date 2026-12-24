@@ -283,6 +283,12 @@ a third of the size of the one in 3.3.2, and four to seven times faster to start
 - After a redirect to another origin, a HAR file lists the request there without the credentials that were not sent to it; a replay sent them.
 - `token inspect` says so when a file holds more certificates than the one it shows.
 - The times that `guard` prints say that they are UTC.
+- `--proxy-header` reaches the proxy for `http://` URLs too, on the request itself; it was sent only in the CONNECT for `https://`.
+- `serve --shadow` and `browse` send a DELETE or another changing request without a body once, as `send` does.
+- `serve` and `browse` pass on response headers as the site wrote them; lists were taken apart, and dates and addresses rewritten.
+- A Content-Type typed with `-H`, or sent by a caller of `serve`, goes out without a body as well; it was dropped without a word.
+- `mqtt`, `signalr` and `graphql subscribe` name the time limit when it runs out before there is a connection; they said "The operation was canceled."
+- The certificate files of `serve --tls` are replaced even when another program has them open for a moment; that ended in an error or a new certificate.
 
 ## [3.3.2] - 2026-12-21
 

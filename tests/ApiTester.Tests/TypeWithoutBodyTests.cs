@@ -103,4 +103,16 @@ public class TypeWithoutBodyTests
         Assert.Equal("application/json", asked.Header("Content-Type"));
         Assert.Equal("0", asked.Header("Expires"));
     }
+
+    [Theory]
+    [InlineData]
+    [InlineData("--raw-engine")]
+    public async Task Bench_sends_it_too(params string[] engine)
+    {
+        await using var server = new RawHttpServer(_ => RawHttpServer.Response(200, "OK"));
+        var r = StreamsKit.Run(10, ["bench", server.BaseUrl + "/", "-n", "1", "-c", "1", "-H", "Content-Type: application/vnd.x+json", .. engine]);
+        Assert.True(r.Code == 0, r.Err);
+        Assert.All(server.Requests, q => Assert.Equal("application/vnd.x+json", q.Header("Content-Type")));
+        Assert.NotEmpty(server.Requests);
+    }
 }

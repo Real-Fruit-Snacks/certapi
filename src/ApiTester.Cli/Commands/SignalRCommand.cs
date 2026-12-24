@@ -104,7 +104,7 @@ public static class SignalRCommand
             }
             catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException)
             {
-                stderr.WriteLine("error: negotiate failed: " + ex.Message);
+                stderr.WriteLine("error: negotiate failed: " + OutputText.NoConnection(ex, cts.Token, services, hub.Authority, $"{seconds} s (--seconds)"));
                 return ExitCodes.Failure;
             }
 
@@ -121,7 +121,7 @@ public static class SignalRCommand
             catch (Exception ex) when (ex is System.Net.WebSockets.WebSocketException or HttpRequestException
                                           or InvalidOperationException or OperationCanceledException)
             {
-                stderr.WriteLine("error: " + ex.Message);
+                stderr.WriteLine("error: " + OutputText.NoConnection(ex, cts.Token, services, wsUri.Authority, $"{seconds} s (--seconds)"));
                 return ExitCodes.Failure;
             }
 

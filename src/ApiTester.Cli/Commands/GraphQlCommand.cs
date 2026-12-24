@@ -292,9 +292,9 @@ public static class GraphQlCommand
         using var reader = OutputReader.StopWhenGone(stdout, cts);
 
         return protocol == "ws"
-            ? RunSubscribeWsAsync(uri, payloadJson, maxEvents, json, headers, cert, transport, trustPredicates, services.StreamAnswerWithin, stdout, stderr, cts.Token)
+            ? RunSubscribeWsAsync(uri, payloadJson, maxEvents, json, headers, cert, transport, trustPredicates, services, timeoutSec, stdout, stderr, cts.Token)
                 .GetAwaiter().GetResult()
-            : RunSubscribeSseAsync(uri, payloadJson, maxEvents, json, headers, cert, transport, showRedirects, trustPredicates, services.StreamAnswerWithin, stdout, stderr, cts.Token)
+            : RunSubscribeSseAsync(uri, payloadJson, maxEvents, json, headers, cert, transport, showRedirects, trustPredicates, services, timeoutSec, stdout, stderr, cts.Token)
                 .GetAwaiter().GetResult();
     }
 
@@ -304,7 +304,7 @@ public static class GraphQlCommand
     private static async Task<int> RunSubscribeWsAsync(
         Uri uri, string payloadJson, int? maxEvents, bool json,
         List<KeyValuePair<string, string>> headers, X509Certificate2? cert, TransportOptions transport,
-        TrustPredicates? trustPredicates, TimeSpan answerWithin, TextWriter stdout, TextWriter stderr, CancellationToken ct)
+        TrustPredicates? trustPredicates, CliServices services, int timeoutSec, TextWriter stdout, TextWriter stderr, CancellationToken ct)
     {
         string wsUrl = uri.Scheme.ToLowerInvariant() switch
         {
@@ -313,7 +313,7 @@ public static class GraphQlCommand
             _ => uri.AbsoluteUri
         };
 
-        await using var session = new WebSocketSession { AnswerWithin = answerWithin };
+        await using var session = new WebSocketSession { AnswerWithin = services.StreamAnswerWithin };
         try
         {
             await session.ConnectAsync(
@@ -322,7 +322,7 @@ public static class GraphQlCommand
         }
         catch (Exception ex) when (ex is WebSocketException or HttpRequestException or OperationCanceledException or InvalidOperationException)
         {
-            stderr.WriteLine($"[x] graphql-transport-ws handshake failed: {ex.Message}");
+            stderr.WriteLine($"[x] graphql-transport-ws handshake failed: {OutputText.NoConnection(ex, ct, services, uri.Authority, $"{timeoutSec} s (--timeout)")}");
             return ExitCodes.Failure;
         }
 
@@ -496,14 +496,14 @@ public static class GraphQlCommand
     private static async Task<int> RunSubscribeSseAsync(
         Uri uri, string payloadJson, int? maxEvents, bool json,
         List<KeyValuePair<string, string>> headers, X509Certificate2? cert, TransportOptions transport,
-        bool showRedirects, TrustPredicates? trustPredicates, TimeSpan answerWithin, TextWriter stdout, TextWriter stderr, CancellationToken ct)
+        bool showRedirects, TrustPredicates? trustPredicates, CliServices services, int timeoutSec, TextWriter stdout, TextWriter stderr, CancellationToken ct)
     {
         if (uri.Scheme is "ws" or "wss")
             throw new CliUsageException("--protocol sse requires an http:// or https:// URL.");
 
         using var connection = new StreamConnection(cert, transport, trustPredicates?.For(uri.Host), uri)
         {
-            ConnectWithin = answerWithin,
+            ConnectWithin = services.StreamAnswerWithin,
             AnswerWithin = Timeout.InfiniteTimeSpan   // --timeout covers it, as it covers the whole subscription
         };
         using var http = new HttpClient(connection.Handler, disposeHandler: false) { Timeout = Timeout.InfiniteTimeSpan };
@@ -533,7 +533,7 @@ public static class GraphQlCommand
             }
             catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or InvalidOperationException or UriFormatException)
             {
-                stderr.WriteLine($"[x] graphql SSE subscribe failed: {ex.Message}");
+                stderr.WriteLine($"[x] graphql SSE subscribe failed: {OutputText.NoConnection(ex, ct, services, current.Authority, $"{timeoutSec} s (--timeout)")}");
                 return ExitCodes.Failure;
             }
 
