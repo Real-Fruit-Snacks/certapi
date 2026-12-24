@@ -1333,6 +1333,7 @@ public static class ServeCommand
         var sw = System.Diagnostics.Stopwatch.StartNew();
         // Set once the request goes to its site: the caller, for as long as it stays.
         CallerWatch.Caller? caller = null;
+        string inRecording = "";
         try
         {
             RequestBytes.KeepHeaderBytes(req);
@@ -1638,10 +1639,12 @@ public static class ServeCommand
                     bodyPrefix = buffered;
                     if (complete) rewrittenBody = Rewritten(buffered, responseRoute, ref responseHeaders);
                 }
+                long? contentLength = null;
                 async Task CopyBodyAsync(Stream destination)
                 {
                     if (rewrittenBody is not null) { await destination.WriteAsync(rewrittenBody, ct); return; }
                     if (bodyPrefix is not null) await destination.WriteAsync(bodyPrefix, ct);
+                    long sent = bodyPrefix?.Length ?? 0;
                     byte[] buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(81920);
                     try
                     {
@@ -1651,13 +1654,15 @@ public static class ServeCommand
                         while ((read = await gwResp.Body.ReadAsync(buffer, caller.Token)) > 0)
                         {
                             await destination.WriteAsync(buffer.AsMemory(0, read), caller.Token);
+                            sent += read;
                             caller.Reached();
                         }
                     }
+                    // A caller may leave as soon as it has the last byte, before this end is seen here.
+                    catch (OperationCanceledException) when (sent == contentLength) { }
                     finally { System.Buffers.ArrayPool<byte>.Shared.Return(buffer); }
                 }
 
-                long? contentLength = null;
                 foreach (var h in responseHeaders)
                 {
                     if (h.Key.Equals("Content-Length", StringComparison.OrdinalIgnoreCase))
@@ -1683,18 +1688,25 @@ public static class ServeCommand
                     // body was left out instead). A body over the per-body limit is relayed without
                     // being held; one under it is held until it is recorded.
                     using var responseCapture = recorder.Capture(res.OutputStream);
-                    await CopyBodyAsync(responseCapture);
-                    using (requestCapture)
+                    bool whole = false;
+                    try { await CopyBodyAsync(responseCapture); whole = true; }
+                    finally
                     {
-                        long? requestBodySize = requestCapture is { Overflowed: true } rq ? rq.Total : null;
-                        long? responseBodySize = responseCapture.Overflowed ? responseCapture.Total : null;
-                        // The captures' share of the budget is handed to the entry built from them;
-                        // released when they are disposed, just after.
-                        recorder.Record(
-                            method, localBase + pathAndQuery, headers, smallBody ?? requestCapture?.Captured ?? Array.Empty<byte>(), contentType,
-                            gwResp.StatusCode, gwResp.ReasonPhrase, responseHeaders, responseCapture.Captured, sw.Elapsed.TotalMilliseconds,
-                            requestBodySize: requestBodySize, responseBodySize: responseBodySize,
-                            heldReservation: (requestCapture?.Reserved ?? 0) + responseCapture.Reserved);
+                        // One that broke off is recorded as well: an event stream ends no other way.
+                        using (requestCapture)
+                        {
+                            long? requestBodySize = requestCapture is { Overflowed: true } rq ? rq.Total : null;
+                            long? responseBodySize = responseCapture.Overflowed ? responseCapture.Total : null;
+                            // The captures' share of the budget is handed to the entry built from them;
+                            // released when they are disposed, just after.
+                            recorder.Record(
+                                method, localBase + pathAndQuery, headers, smallBody ?? requestCapture?.Captured ?? Array.Empty<byte>(), contentType,
+                                gwResp.StatusCode, gwResp.ReasonPhrase, responseHeaders, responseCapture.Captured, sw.Elapsed.TotalMilliseconds,
+                                requestBodySize: requestBodySize, responseBodySize: responseBodySize,
+                                heldReservation: (requestCapture?.Reserved ?? 0) + responseCapture.Reserved,
+                                brokeOff: !whole);
+                        }
+                        inRecording = " (recorded)";
                     }
                 }
             }
@@ -1702,12 +1714,12 @@ public static class ServeCommand
             log($"{method,-6} {Shown()}  -> {gwResp.StatusCode}  {sw.ElapsedMilliseconds} ms" +
                 (gwResp.Version == "2" ? "  HTTP/2" : "") +
                 (gwResp.Attempts > 1 ? $"  ({gwResp.Attempts} attempts)" : "") +
-                (recorder is not null ? " (recorded)" : ""));
+                inRecording);
         }
         catch (OperationCanceledException) when (caller is { Left: true })
         {
             try { res.Abort(); } catch { /* it is closed already */ }
-            log($"{method,-6} {Shown()}  -> given up: the caller has left  {sw.ElapsedMilliseconds} ms");
+            log($"{method,-6} {Shown()}  -> given up: the caller has left  {sw.ElapsedMilliseconds} ms{inRecording}");
         }
         catch (GatewayRouteNotFoundException ex)
         {
@@ -1738,7 +1750,7 @@ public static class ServeCommand
         catch (Exception ex)
         {
             await AnswerFailureAsync(res, method, 502, "Bad Gateway", ex.Message, ct);
-            log($"{method,-6} {Shown()}  -> 502 ({ex.Message})");
+            log($"{method,-6} {Shown()}  -> 502 ({ex.Message}){inRecording}");
         }
         finally { caller?.Dispose(); }
     }

@@ -1,4 +1,7 @@
 using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
 using ApiTester.Cli;
 using ApiTester.Core;
 using ApiTester.Tests.Cli;
@@ -44,6 +47,87 @@ public class ServeRecordingTargetTests
 
         Assert.Equal(ExitCodes.Ok, code);
         Assert.Contains("/recorded", File.ReadAllText(target));
+    }
+
+    /// <summary>One request to <paramref name="site"/>, whose caller hangs up once <paramref name="until"/>
+    /// has arrived, or stays until the gateway stops.</summary>
+    private static async Task<HarEntry> RecordBrokenOff(StreamsKit.Peer site, string until, bool callerLeaves, params string[] options)
+    {
+        using var dir = new Folder();
+        string target = dir.At("session.har");
+        var serve = await RunningCommand.StartAsync(port => new[] { "serve", site.Http(), "--port", $"{port}", "--record", target }.Concat(options));
+        using var client = new TcpClient();
+        await using (serve)
+        {
+            await client.ConnectAsync(IPAddress.Loopback, serve.Port);
+            await client.GetStream().WriteAsync(Encoding.ASCII.GetBytes($"GET /recorded HTTP/1.1\r\nHost: 127.0.0.1:{serve.Port}\r\n\r\n"));
+            var received = new StringBuilder();
+            var buffer = new byte[4096];
+            using var limit = new CancellationTokenSource(Wire.Limit);
+            while (!received.ToString().Contains(until))
+                received.Append(Encoding.ASCII.GetString(buffer, 0, await client.GetStream().ReadAsync(buffer, limit.Token)));
+            if (callerLeaves)
+            {
+                client.Close();
+                await ServersTests.WaitUntil(() => serve.Error.Contains("GET    /recorded"));
+            }
+        }
+        Assert.Contains("(recorded)", serve.Error);
+        return Assert.Single(HarReader.Parse(File.ReadAllText(target)).Log.Entries);
+    }
+
+    private static StreamsKit.Peer Holding(string head, string body) => new(async (stream, ct) =>
+    {
+        await StreamsKit.HeadAsync(stream, ct);
+        await stream.WriteAsync(Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\n{head}\r\n\r\n{body}"), ct);
+        await Task.Delay(Timeout.Infinite, ct);
+    });
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task An_event_stream_is_recorded_whoever_ends_it(bool callerLeaves)
+    {
+        using var site = Holding("Content-Type: text/event-stream", "data: one\n\n");
+        var entry = await RecordBrokenOff(site, "data: one\n\n", callerLeaves);
+
+        Assert.Equal("data: one\n\n", entry.Response.Content.Text);
+        Assert.Contains("broke off after 11 bytes", entry.Response.Content.Comment);
+    }
+
+    [Fact]
+    public async Task A_part_of_a_body_is_not_recorded_as_if_it_were_all_of_it()
+    {
+        using var site = Holding("Content-Type: application/json\r\nContent-Length: 5000", "{\"a\":1");
+        var entry = await RecordBrokenOff(site, "{\"a\":1", callerLeaves: true);
+
+        Assert.Equal("", entry.Response.Content.Text);
+        Assert.Equal("body not kept: the response broke off after 6 bytes", entry.Response.Content.Comment);
+    }
+
+    /// <summary>Over HTTP/2 the site can say later than with the last byte that it was the last.</summary>
+    [Fact]
+    public async Task A_response_is_whole_with_its_last_byte()
+    {
+        using var site = new StreamsKit.Peer(async (stream, ct) =>
+        {
+            await stream.ReadExactlyAsync(new byte[24], ct);   // the preface
+            await stream.WriteAsync(new byte[] { 0, 0, 0, 4, 0, 0, 0, 0, 0 }, ct);
+            var frame = new byte[9];
+            while (true)
+            {
+                await stream.ReadExactlyAsync(frame, ct);
+                await stream.ReadExactlyAsync(new byte[frame[0] << 16 | frame[1] << 8 | frame[2]], ct);
+                if (frame[3] != 1) continue;
+                // HEADERS: status 200, content-length 5. DATA: "whole", without the flag that ends it.
+                await stream.WriteAsync(new byte[] { 0, 0, 5, 1, 4, 0, 0, 0, 1, 0x88, 0x0F, 0x0D, 1, (byte)'5' }, ct);
+                await stream.WriteAsync((byte[])[0, 0, 5, 0, 0, 0, 0, 0, 1, .. "whole"u8], ct);
+            }
+        });
+        var entry = await RecordBrokenOff(site, "whole", callerLeaves: false, "--http2-prior-knowledge");
+
+        Assert.Equal("whole", entry.Response.Content.Text);
+        Assert.Null(entry.Response.Content.Comment);
     }
 
     [Fact]
