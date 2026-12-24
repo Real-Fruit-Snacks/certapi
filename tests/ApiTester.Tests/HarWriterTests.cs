@@ -147,7 +147,7 @@ public class HarWriterTests
     }
 
     [Fact]
-    public void FromExchange_drops_access_token_and_password_from_json_body_when_secrets_excluded()
+    public void FromExchange_redacts_access_token_and_password_in_a_json_body_when_secrets_excluded()
     {
         var request = MakeRequest(
             body: "{\"username\":\"alice\",\"password\":\"hunter2\",\"access_token\":\"abc\",\"other\":\"keep-me\"}",
@@ -158,8 +158,9 @@ public class HarWriterTests
 
         Assert.NotNull(entry.Request.PostData);
         var bodyText = entry.Request.PostData!.Text;
-        Assert.DoesNotContain("password", bodyText);
-        Assert.DoesNotContain("access_token", bodyText);
+        Assert.Contains("\"password\": \"REDACTED\"", bodyText);
+        Assert.Contains("\"access_token\": \"REDACTED\"", bodyText);
+        Assert.DoesNotContain("abc", bodyText);
         Assert.DoesNotContain("hunter2", bodyText);
         Assert.Contains("keep-me", bodyText);
         Assert.Contains("alice", bodyText);

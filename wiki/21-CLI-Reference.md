@@ -543,8 +543,10 @@ output (`> file`, a pipe), `-o <file>` and `-o -` get every byte. `--json` is ne
 ### Capturing the exchange
 
 > **What an archive redacts, and what it cannot.** Credential *headers*, credential-looking query
-> parameters, and a password in a URL's `user:password@` prefix are all redacted by default, so an
-> archive is safe to attach to a ticket. **Response bodies are stored verbatim**, because they are
+> parameters, a password in a URL's `user:password@` prefix, and credential fields of a request body
+> (a password, a token, a key or a secret in a form, JSON or XML) are all redacted by default, so an
+> archive is safe to attach to a ticket. A JSON body with such a field is written out indented.
+> **Response bodies are stored verbatim**, because they are
 > the thing a replay serves and a diff compares — so a server that echoes your request back, or a
 > login endpoint that returns a token, puts that value in the archive. Redacting bodies would make
 > `mock --har`, `serve --replay` and `run --diff-har` useless, so the honest answer is that this is
@@ -553,7 +555,7 @@ output (`> file`, a pipe), `-o <file>` and `-o -` get every byte. `--json` is ne
 | Option | Default | What it does |
 |---|---|---|
 | `--har <file>` | none | Write the request and response — and every redirect hop — as an HTTP Archive file when the command finishes. A body too large for one JSON string is left out, with the reason in its entry; a file that cannot be written is an error (exit 1) after everything else was printed |
-| `--har-include-secrets` | off | Keep the credentials in that archive, which are redacted by default: the values of credential headers — `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, `X-Api-Key`, `X-Auth-Token`, and any header named like a token, secret, password, API key, session or credential (CORS `Access-Control-*` headers and `WWW-Authenticate` are never redacted) — credential-looking query parameters, and a `user:password@` prefix in any recorded URL. See the note above on what redaction does **not** cover |
+| `--har-include-secrets` | off | Keep the credentials in that archive, which are redacted by default: the values of credential headers — `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, `X-Api-Key`, `X-Auth-Token`, and any header named like a token, secret, password, key (`Ocp-Apim-Subscription-Key`, `X-Functions-Key`), session or credential (CORS `Access-Control-*` headers, `WWW-Authenticate`, and keys that open nothing, such as `Idempotency-Key`, are never redacted) — credential-looking query parameters, credential fields in a request body, and a `user:password@` prefix in any recorded URL. See the note above on what redaction does **not** cover |
 | `--cassette <file>` | none | Append this exchange to a redacted `.certsnap` time-travel cassette archive |
 | `--wire` | off | Print the **plaintext bytes** of the exchange: the request exactly as it was framed and the response exactly as it arrived, with hex and ASCII side by side for anything that is not text |
 | `--wire-file <path>` | stdout | Write that transcript to a file instead |
@@ -579,7 +581,7 @@ and no administrator rights, because the tool is one end of the connection. See
 | `--trace-verbose` | off | Add the runtime's *internal* diagnostics: far more detail, far less stable. Useful, never something to parse |
 | `--trace-include-secrets` | off | Keep credential values in event payloads, redacted by default. Needs `--trace`, or one of the options above that turns it on |
 
-The trace is redacted by default: every `Authorization`, `Cookie`, `Set-Cookie` and API-key-shaped header line in an event loses its value and keeps its name, and a URL in an event loses its `user:password@` and any credential-named query value (`access_token`, `sig`, `code`, …). `WWW-Authenticate` and `Proxy-Authenticate` are kept, because a failing proxy or SSO handshake is what a trace is read for.
+The trace is redacted by default: every credential header line in an event (`Authorization`, `Cookie`, `Set-Cookie`, a token or a key) loses its value and keeps its name, and a URL in an event loses its `user:password@` and any credential-named query value (`access_token`, `sig`, `code`, …). `WWW-Authenticate` and `Proxy-Authenticate` are kept, because a failing proxy or SSO handshake is what a trace is read for.
 
 **A reused connection emits no `ConnectStart` and no `HandshakeStart` at all** — that absence is the
 signal, and the quickest way to see whether pooling is working. Two honest limits: the trace is
@@ -772,9 +774,9 @@ so it refuses `--har`, `--junit`, `--md`, `--md-vault`, `--cookies`, `--cookie-j
 
 | Option | Default | What it does |
 |---|---|---|
-| `--json` | off | A JSON envelope of results instead of the table |
+| `--json` | off | A JSON envelope of results instead of the table. Each `url` is the address that was sent, with its credentials redacted; the `actual` of a failed assertion is the value that arrived, credential or not |
 | `--har <file>` | none | Capture the whole suite — every request and every redirect hop — as one HTTP Archive. It is written last: when it cannot be, the results and the other reports are there, and the run exits 1 |
-| `--har-include-secrets` | off | Keep credential header values in that archive (the same credential headers [`send --har`](#capturing-the-exchange) redacts) |
+| `--har-include-secrets` | off | Keep the credentials in that archive (the same ones [`send --har`](#capturing-the-exchange) redacts) |
 | `--junit <file>` | none | Also write the results as JUnit XML for a CI test report (Azure DevOps, GitLab, Jenkins, GitHub test reporters): one `<testcase>` per request, named by its label and classed by its folder; failed assertions are `<failure>`s with what arrived instead, a request that never got an answer is an `<error>`, and skipped chain steps are `<skipped>`. URLs and credentials are redacted as in `--md` |
 | `--md <file>` | none | Write the run as a markdown note: a pass/fail table with per-request timings, each failed assertion **and what arrived instead** (the value of a credential header or field is shown as redacted), and `total`/`passed`/`failed` in frontmatter so a vault can chart a suite's health over time. A chain's report is numbered in step order, shows skipped steps, and links each step back to its request note from [`export markdown`](#export). Captured variables are listed **by name only** — a captured value is usually the credential the next step authenticates with |
 | `--md-vault <folder>` | none | File that report as `certapi/runs/<name>-<timestamp>.md` instead: a new note per run, so the history a trend needs is never overwritten. A second run in the same second gets `-2`, `-3`, … |
@@ -847,7 +849,7 @@ effect here.
 | `--workspace <file>` | live state | Use a workspace file instead of the live state |
 | `-q, --quiet` | off | No progress counter on stderr |
 | `--har <file>` | none | Capture every probe as one HTTP Archive |
-| `--har-include-secrets` | off | Keep credential header values in it (the same credential headers [`send --har`](#capturing-the-exchange) redacts) |
+| `--har-include-secrets` | off | Keep the credentials in it (the same ones [`send --har`](#capturing-the-exchange) redacts) |
 
 Ctrl+C ends the scan early: what was found until then is shown and saved like the results of a whole
 one, the JSON summary carries `cancelledOf` (how many probes there were to make), and the exit code is 1.

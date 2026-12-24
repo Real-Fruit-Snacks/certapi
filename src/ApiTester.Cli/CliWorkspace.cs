@@ -120,6 +120,8 @@ public static class CliWorkspace
             warn.WriteLine($"note: secrets in {path} are now encrypted — the previous file was copied to {Path.GetFileName(result.BackupPath)} first.");
         if (!result.SecretsEncrypted)
             warn.WriteLine($"warning: per-user encryption is unavailable on this system — secrets in {path} were saved in the clear.");
+        if (result.MixedLineEnds.Count > 0)
+            warn.WriteLine($"note: a folder workspace keeps a body with mixed line ends (CRLF beside LF or CR) with LF only, and sends it so from there: {Commands.WorkspaceCommand.Names(result.MixedLineEnds)}");
     }
 
     private static AppState SafeLoad(string path, bool light)

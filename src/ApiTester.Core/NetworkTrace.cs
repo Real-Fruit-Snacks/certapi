@@ -154,12 +154,12 @@ public sealed partial class NetworkTrace : EventListener
 
     private static readonly string[] SecretNames = { "authorization", "cookie", "token", "password", "secret" };
 
-    /// <summary>Headers whose value is a credential wherever they appear in a payload. Challenges
-    /// (<c>WWW-Authenticate</c>, <c>Proxy-Authenticate</c>) are deliberately not here: they are what
-    /// a trace of a failing proxy or SSO handshake is read for, and they carry no secret.</summary>
-    private static readonly Regex CredentialHeader = CredentialHeaderRegex();
-    [GeneratedRegex(@"(?<=^|[\r\n])(?<name>Authorization|Proxy-Authorization|Cookie|Set-Cookie|X-Api-Key|X-Auth-Token|X-Csrf-Token|X-XSRF-Token|[A-Za-z0-9-]*(?:token|secret|password|api-?key)[A-Za-z0-9-]*):[^\r\n]*", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex CredentialHeaderRegex();
+    /// <summary>A header line in a payload; <see cref="SecretHeaders.IsSecret"/> says which of them hold
+    /// a credential. A challenge (<c>WWW-Authenticate</c>, <c>Proxy-Authenticate</c>) is not one: it is
+    /// what a trace of a failing proxy or SSO handshake is read for.</summary>
+    private static readonly Regex HeaderLine = HeaderLineRegex();
+    [GeneratedRegex(@"(?<=^|[\r\n])(?<name>[A-Za-z0-9_-]+):[^\r\n]*", RegexOptions.CultureInvariant)]
+    private static partial Regex HeaderLineRegex();
 
     /// <summary>Anything shaped like a URL inside a payload: the runtime's events carry request
     /// and proxy addresses, and those can hold <c>user:pass@</c> or an <c>access_token=</c>.</summary>
@@ -173,7 +173,7 @@ public sealed partial class NetworkTrace : EventListener
             return "(redacted)";
         // A payload can carry a whole header block as one string; every credential line in it
         // loses its value and keeps its name — the fact it was sent is what a reader needs.
-        value = CredentialHeader.Replace(value, m => m.Groups["name"].Value + ": (redacted)");
+        value = HeaderLine.Replace(value, m => SecretHeaders.IsSecret(m.Groups["name"].Value) ? m.Groups["name"].Value + ": (redacted)" : m.Value);
         // A URL keeps its address and loses its userinfo password and credential-named query values.
         return UrlInPayload.Replace(value, m => MarkdownSecrets.RedactUrl(m.Value));
     }

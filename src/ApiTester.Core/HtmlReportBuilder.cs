@@ -213,14 +213,14 @@ public static partial class HtmlReportBuilder
     [GeneratedRegex(@"(?im)^(\s*)([A-Za-z0-9\-_]+)(\s*:\s*)(.+)$", RegexOptions.CultureInvariant)]
     private static partial Regex HeaderLineRegex();
 
-    [GeneratedRegex(@"(?i)(""((?:[^""]*(?:password|passwd|secret)[^""]*)|(?:[^""]*[_\-])?(?:pwd|token|access[_-]?token|refresh[_-]?token|id[_-]?token|api[_-]?key|private[_-]?key|passphrase|credential|credentials|session[_-]?id|cookie|subscription[_-]?key|x-amz-signature|x-amz-security-token|x-amz-credential|x-goog-signature|x-goog-credential)|auth|authorization|sig|signature|session|key|code|pin|otp|totp)""\s*:\s*"")(?:\\.|[^""\\])*(?:""|$)", RegexOptions.CultureInvariant)]
-    private static partial Regex JsonSecretStringRegex();
+    [GeneratedRegex(@"(""([^""\\]+)""\s*:\s*"")(?:\\.|[^""\\])*(?:""|$)", RegexOptions.CultureInvariant)]
+    private static partial Regex JsonStringFieldRegex();
 
-    [GeneratedRegex(@"(?i)(""((?:[^""]*(?:password|passwd|secret)[^""]*)|(?:[^""]*[_\-])?(?:pwd|token|access[_-]?token|refresh[_-]?token|id[_-]?token|api[_-]?key|private[_-]?key|passphrase|credential|credentials|session[_-]?id|cookie|subscription[_-]?key|x-amz-signature|x-amz-security-token|x-amz-credential|x-goog-signature|x-goog-credential)|auth|authorization|sig|signature|session|key|code|pin|otp|totp)""\s*:\s*)(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)", RegexOptions.CultureInvariant)]
-    private static partial Regex JsonSecretNumberRegex();
+    [GeneratedRegex(@"(""([^""\\]+)""\s*:\s*)-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?", RegexOptions.CultureInvariant)]
+    private static partial Regex JsonNumberFieldRegex();
 
-    [GeneratedRegex(@"(?i)(?<![A-Za-z0-9_\-])((?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|private[_-]?key|passphrase|credential|session(?:[_-]?id)?|subscription[_-]?key|x-amz-signature|x-amz-security-token|x-amz-credential|x-goog-signature|x-goog-credential|authorization|signature|sig|token|auth|key|code)\s*=\s*)((?:\\(?!"")|[^\s&;""'<>\\])+)", RegexOptions.CultureInvariant)]
-    private static partial Regex KvSecretFieldRegex();
+    [GeneratedRegex(@"(?<![A-Za-z0-9_\-])(([A-Za-z0-9_\-]+)\s*=\s*)(?:\\(?!"")|[^\s&;""'<>\\])+", RegexOptions.CultureInvariant)]
+    private static partial Regex PairRegex();
 
     /// <summary>Renders a ticket-ready HTML diagnostic report for <c>certapi doctor</c>, including
     /// the embedded dark/light Cyclorama Dawn diagnostic seal SVG.</summary>
@@ -533,11 +533,14 @@ public static partial class HtmlReportBuilder
             s = EmbeddedUrlRegex().Replace(s, m => MarkdownSecrets.RedactUrl(m.Value));
 
         // 5. JSON & key=value secret fields inside diffs / payloads (including escaped quotes, truncated values, and numeric secrets)
-        s = JsonSecretStringRegex().Replace(s, "$1[REDACTED]\"");
-        s = JsonSecretNumberRegex().Replace(s, "$1\"[REDACTED]\"");
-        s = KvSecretFieldRegex().Replace(s, "$1REDACTED");
+        s = JsonStringFieldRegex().Replace(s, m => Field(m, "[REDACTED]\""));
+        s = JsonNumberFieldRegex().Replace(s, m => Field(m, "\"[REDACTED]\""));
+        s = PairRegex().Replace(s, m => Field(m, "REDACTED"));
 
         return s;
+
+        static string Field(Match m, string instead) =>
+            MarkdownSecrets.IsSecretField(m.Groups[2].Value) ? m.Groups[1].Value + instead : m.Value;
     }
 
     /// <summary>True only for absolute <c>http://</c> or <c>https://</c> URIs (prevents

@@ -1767,7 +1767,7 @@ public sealed class ApiClient : IDisposable
              // reached; the handler resolves the hostname locally for socks4/5 and remotely
              // for socks4a/5 per its own rules.
              proxyUri.Scheme is not ("http" or "https" or "socks5" or "socks4" or "socks4a")))
-            return $"--proxy must be an absolute http(s) or socks4/socks4a/socks5 URL, got '{transport.ProxyUrl}'.";
+            return $"--proxy must be an absolute http(s) or socks4/socks4a/socks5 URL, got '{MarkdownSecrets.RedactProxy(transport.ProxyUrl ?? "")}'.";
 
         foreach (var pin in transport.Resolve)
         {

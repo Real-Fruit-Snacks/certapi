@@ -559,7 +559,7 @@ certapi serve https://api.internal --port 8443 --replay session.har
 
 `--record` redacts credential headers by default — `Authorization`, `Proxy-Authorization`,
 `Cookie`, `Set-Cookie`, `X-Api-Key`, `X-Auth-Token`, and any header named like a token, secret,
-password, API key, session or credential (CORS `Access-Control-*` headers and `WWW-Authenticate`
+password, key, session or credential (CORS `Access-Control-*` headers and `WWW-Authenticate`
 are never redacted) — since a recording is a file people share. Credential query values are
 redacted in the request address and in a redirect's `Location`, and credential fields (a password,
 `access_token`, `refresh_token`, a secret) in JSON and form bodies, sent and received, become

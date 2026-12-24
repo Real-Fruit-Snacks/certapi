@@ -102,6 +102,7 @@ Run it as `certapi run "<folder>/Create order" --workspace .\api-workspace --env
 | `# @certapi.ignoreServerCert true` | Accept any server certificate, as `--insecure` does |
 | `# @certapi.timeout <seconds>` | The timeout (default 100) |
 | `# @certapi.contentType <type>` | The body's content type (default `application/json`; `(none)` sends none) |
+| `# @certapi.body-eol crlf` | Send the body with CRLF line ends; without it they are LF. A body that mixes the two is kept with LF, and the save says so |
 | `# @certapi.auth.type <type>` | `Auto` (default), `None`, `Bearer`, `Basic`, `Windows`, `Digest`, `AwsSigV4`, or `Hmac`. See [Authentication](08-Authentication.md) |
 | `# @certapi.auth.user <user>` | The user name, AWS access key id, or HMAC key id |
 | `# @certapi.auth.secretRef {{variable}}` | The variable that holds the token, password, or secret |
@@ -225,6 +226,12 @@ needs one, and `certapi workspace status` lists them.
 
 Entries another Windows user encrypted, and entries of files that are on another branch, stay in
 `.env.local` as they are. If the file itself is damaged, certapi stops before saving instead of replacing it.
+If another program keeps it locked for more than a second, certapi stops (exit 3) instead of sending a
+request without its secrets.
+
+Which names count as a credential can grow with a release. A value of such a name that a tracked file
+still shows goes on working, and the next save moves it into `.env.local`; it stays in the history of
+the repository, so change it at the server if that matters, and tell your teammates to enter it.
 
 For a credential that should not be stored at all, write `{{env:NAME}}` and
 keep it in an [environment variable](09-Environments-and-Variables.md#secrets-that-are-never-stored-envname).

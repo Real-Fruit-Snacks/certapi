@@ -31,6 +31,32 @@ internal sealed class FolderSecrets
     // Releases up to 3.3.2 numbered these by their place in the file: "req/<id>/header/enabled/0".
     private Dictionary<string, SortedList<int, string>>? _byPlace;
 
+    // The names those releases kept out of a file. A value of any other name stands in their files as it
+    // is and has no entry, so the rule of today would count more rows than there are entries.
+    private static readonly HashSet<string> ByPlaceFields = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "token", "access_token", "refresh_token", "id_token", "auth", "authorization", "key", "api_key", "apikey", "api-key",
+        "pwd", "sig", "signature", "code", "session", "sessionid", "session_id", "subscription-key",
+        "x-amz-signature", "x-amz-credential", "x-amz-security-token", "x-goog-signature", "x-goog-credential",
+    };
+    private static readonly string[] ByPlaceHeaderParts = ["token", "apikey", "api-key", "api_key", "passwd"];
+    private static readonly HashSet<string> ByPlaceHeaderWords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "auth", "authorization", "session", "sessionid", "credential", "credentials", "signature", "sig", "cookie",
+    };
+
+    private static bool HadPlace(string list, string name)
+    {
+        string n = name.Trim();
+        if (n.Contains("password", StringComparison.OrdinalIgnoreCase) || n.Contains("secret", StringComparison.OrdinalIgnoreCase)) return true;
+        if (!list.StartsWith("header/", StringComparison.Ordinal)) return ByPlaceFields.Contains(n);
+        foreach (string part in ByPlaceHeaderParts)
+            if (n.Contains(part, StringComparison.OrdinalIgnoreCase)) return true;
+        foreach (string word in n.Split('-', '_'))
+            if (ByPlaceHeaderWords.Contains(word)) return true;
+        return n.Equals("Set-Cookie2", StringComparison.OrdinalIgnoreCase);
+    }
+
     public string? Take(string key)
     {
         if (!Values.TryGetValue(key, out string? value)) return null;
@@ -57,15 +83,20 @@ internal sealed class FolderSecrets
         Func<string, string> asWritten, params string[] keys)
     {
         if (text.Length == 0) return text;
-        if (Values.TryGetValue(keys[0], out string? own) && asWritten(replace(own, null)) == asWritten(text))
+        var written = ByName(text);
+        if (Values.TryGetValue(keys[0], out string? own))
         {
-            Used.Add(keys[0]);
-            return own;
+            string hidden = asWritten(replace(own, null));
+            // An earlier release can have left a credential in the file whose name counts as one today.
+            if (hidden == asWritten(text) || (hidden == asWritten(replace(text, null)) && ShowsOnly(ByName(own))))
+            {
+                Used.Add(keys[0]);
+                return own;
+            }
         }
 
         // The text was changed since: it counts, and only the credentials it leaves out come from here,
         // each by the name it goes by.
-        var written = ByName(text);
         if (!written.Values.Any(v => v.Any(MarkdownSecrets.IsStandIn))) return text;
 
         var found = new Dictionary<string, List<string>>(StringComparer.Ordinal);
@@ -93,6 +124,17 @@ internal sealed class FolderSecrets
         });
         if (missing && place is not null) Missing.Add(place);
         return result;
+
+        bool ShowsOnly(Dictionary<string, List<string>> stored)
+        {
+            foreach (var (name, values) in written)
+            {
+                if (!stored.TryGetValue(name, out var kept) || kept.Count != values.Count) return false;
+                for (int i = 0; i < values.Count; i++)
+                    if (!MarkdownSecrets.IsStandIn(values[i]) && values[i] != kept[i]) return false;
+            }
+            return true;
+        }
 
         Dictionary<string, List<string>> ByName(string s)
         {
@@ -143,7 +185,7 @@ internal sealed class FolderSecrets
             if (!any && ByPlace($"req/{requestId}/{list}/") is { } old)
             {
                 // Entries without a name fit only while the file has as many secret rows as they are.
-                var here = rows.Where(r => IsOpen(r) || (isSecret(r.Name) && FolderWorkspace.IsExternalizableSecret(r.Value))).ToList();
+                var here = rows.Where(r => IsOpen(r) || (HadPlace(list, r.Name) && FolderWorkspace.IsExternalizableSecret(r.Value))).ToList();
                 if (InOrder(old.Values.ToList(), here.Count) is { } filled)
                 {
                     for (int i = 0; i < here.Count; i++)

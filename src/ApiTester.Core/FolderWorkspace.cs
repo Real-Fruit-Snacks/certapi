@@ -175,7 +175,7 @@ public static class FolderWorkspace
     /// would be sent as replacement characters, and lost from the file on the next save.</summary>
     private static string ReadText(string file)
     {
-        try { return File.ReadAllText(file, StrictUtf8); }
+        try { return AppState.ReadSharedText(file, StrictUtf8); }
         catch (DecoderFallbackException)
         {
             throw new FormatException($"'{Path.GetFileName(file)}' is not UTF-8 text. Save it as UTF-8 (in Windows PowerShell: Set-Content -Encoding utf8).");
@@ -250,6 +250,9 @@ public static class FolderWorkspace
         internal sealed record Entry(string Name, int Order, object Item, string Text = "");
 
         private readonly Dictionary<(string Parent, string Id, string Name), Queue<Entry>> _entries = new();
+
+        /// <summary>The requests whose body does not come back with the line ends it has, by name.</summary>
+        public List<string> MixedLineEnds { get; } = new();
 
         /// <summary>Every request, chain and environment file that was read.</summary>
         public List<string> Files { get; } = new();
@@ -361,7 +364,6 @@ public static class FolderWorkspace
 
         // 1. Plan all directories and file payloads purely in memory first so a fail-closed secret
         //    check aborts before creating ANY directory or mutating ANY file on disk.
-        var pendingDirs = new List<string> { root, collectionsRoot, chainsRoot, envsRoot };
         var pendingWrites = new List<(string FullPath, string Content)>();
 
         PlanCollectionLevel(
@@ -372,7 +374,6 @@ public static class FolderWorkspace
             foldersMeta,
             localSecrets,
             expectedFiles,
-            pendingDirs,
             pendingWrites,
             disk);
 
@@ -467,7 +468,8 @@ public static class FolderWorkspace
             .Replace("\r\n", "\n") + "\n";
 
         // 3. Create directories and write all files atomically after re-verifying no reparse points.
-        foreach (string dir in pendingDirs)
+        // A collection folder comes with its first file; the manifest keeps the empty ones.
+        foreach (string dir in new[] { root, collectionsRoot, chainsRoot, envsRoot })
             Directory.CreateDirectory(dir);
 
         // .gitignore protects .env.local and .certapi.history.* before either is written.
@@ -491,7 +493,7 @@ public static class FolderWorkspace
 
         if (stripSecrets || secretsAfter.Count != secretsDuring.Count) WriteLocalSecrets(root, secretsAfter);
 
-        return new StateSaveResult { BackupPath = null, SecretsEncrypted = true };
+        return new StateSaveResult { BackupPath = null, SecretsEncrypted = true, MixedLineEnds = disk.MixedLineEnds };
     }
 
     /// <summary>Writes .env.local, or deletes it when nothing is left to store.</summary>
@@ -600,7 +602,7 @@ public static class FolderWorkspace
         int schemaVersion = 0;
         if (hasManifest)
         {
-            string mText = File.ReadAllText(manifestPath, Encoding.UTF8);
+            string mText = AppState.ReadSharedText(manifestPath);
             var manifest = JsonSerializer.Deserialize(mText, FolderWorkspaceJson.Indented.FolderWorkspaceManifest);
             schemaVersion = manifest?.SchemaVersion ?? 0;
         }
@@ -618,7 +620,7 @@ public static class FolderWorkspace
         {
             try
             {
-                string lText = File.ReadAllText(localPath, Encoding.UTF8);
+                string lText = AppState.ReadSharedText(localPath);
                 var local = JsonSerializer.Deserialize(lText, FolderWorkspaceJson.Indented.FolderWorkspaceLocalSecrets);
                 localCount = local?.Secrets.Count ?? 0;
                 if (disk.Undecryptable > 0) localReadable = false;
@@ -683,7 +685,7 @@ public static class FolderWorkspace
         FolderWorkspaceManifest? manifest = null;
         if (File.Exists(manifestPath))
         {
-            string json = File.ReadAllText(manifestPath, Encoding.UTF8);
+            string json = AppState.ReadSharedText(manifestPath);
             manifest = JsonSerializer.Deserialize(json, FolderWorkspaceJson.Indented.FolderWorkspaceManifest)
                 ?? throw new FormatException($"Could not parse {ManifestFileName}.");
             state.ActiveEnvironmentId = manifest.ActiveEnvironmentId;
@@ -781,15 +783,19 @@ public static class FolderWorkspace
         FolderWorkspaceLocalSecrets? stored;
         try
         {
-            string json = File.ReadAllText(localPath, Encoding.UTF8);
+            string json = AppState.ReadSharedText(localPath);
             stored = JsonSerializer.Deserialize(json, FolderWorkspaceJson.Indented.FolderWorkspaceLocalSecrets);
         }
+        catch (FileNotFoundException) { return; }   // the last secret in it was just removed
         catch (Exception ex)
         {
             // A save writes this file anew from what was read, so it must not go on without it.
             if (disk is { IgnoreUnreadableSecrets: false })
                 throw new InvalidOperationException(
                     $"Could not read {LocalSecretsFileName}, and saving would replace the secrets in it: {ex.Message}", ex);
+            // The secrets are there, so a request must not go out as if there were none.
+            if (disk is null && ex is IOException or UnauthorizedAccessException)
+                throw new IOException($"Could not read {LocalSecretsFileName}, which holds the secrets: {ex.Message}", ex);
             warnings.Add($"Could not read {LocalSecretsFileName}: {ex.Message}");
             return;
         }
@@ -840,7 +846,6 @@ public static class FolderWorkspace
         List<FolderMetaEntry> foldersMeta,
         SortedDictionary<string, string> localSecrets,
         HashSet<string> expectedFiles,
-        List<string> pendingDirs,
         List<(string FullPath, string Content)> pendingWrites,
         FolderDisk disk)
     {
@@ -907,7 +912,6 @@ public static class FolderWorkspace
             {
                 string relPath = string.IsNullOrEmpty(relativePrefix) ? slug : $"{relativePrefix}/{slug}";
                 string subDir = EnsureWithinRoot(root, Path.Combine(currentDir, slug));
-                pendingDirs.Add(subDir);
 
                 string? safeDefaultBase = node.DefaultBaseUrl;
                 if (!string.IsNullOrEmpty(safeDefaultBase))
@@ -938,7 +942,6 @@ public static class FolderWorkspace
                     foldersMeta,
                     localSecrets,
                     expectedFiles,
-                    pendingDirs,
                     pendingWrites,
                     disk);
             }
@@ -950,6 +953,8 @@ public static class FolderWorkspace
                     SameRequest(wasNode, was, node, req, safeName, onDisk.Text);
                 int order = places.Next(i, same ? onDisk!.Order : null, candidateName);
                 string httpContent = SerializeRequestHttp(node, safeName, order, req, localSecrets);
+                if (req.Body is { } sent && sent.Contains('\r') && sent != WithCrlf(sent) && !localSecrets.ContainsKey($"req/{nodeId}/body"))
+                    disk.MixedLineEnds.Add(string.IsNullOrEmpty(relativePrefix) ? safeName : $"{relativePrefix}/{safeName}");
                 if (same)
                 {
                     // Only the line that says otherwise changes in a file that is right already.
@@ -1011,6 +1016,10 @@ public static class FolderWorkspace
         return value is null ? text : directive + value + (text.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n") + text;
     }
 
+    /// <summary>The text with every line end (CRLF, LF or CR) written as CRLF.</summary>
+    private static string WithCrlf(string text) =>
+        text.Replace("\r\n", "\n").Replace('\r', '\n').Replace("\n", "\r\n");
+
     private static string SerializeRequestHttp(
         CollectionNode node,
         string safeName,
@@ -1034,6 +1043,8 @@ public static class FolderWorkspace
             sb.Append("# @certapi.order ").AppendLine(order.ToString(System.Globalization.CultureInfo.InvariantCulture));
         if (!string.IsNullOrEmpty(r.Body) && SecondRequestLine(r.Body.Replace("\r\n", "\n").Split('\n'), 0) >= 0)
             sb.AppendLine("# @certapi.literalBody true");
+        if (r.Body is { } text && text.Contains('\r') && text == WithCrlf(text))
+            sb.AppendLine("# @certapi.body-eol crlf");
 
         // BaseUrl (externalize if it contains userinfo/query secrets)
         string? safeBaseUrl = null;
@@ -1673,7 +1684,8 @@ public static class FolderWorkspace
         FolderSecrets secrets,
         Action<string, int, string, CollectionNode, string> addChild)
     {
-        foreach (string subDir in Directory.EnumerateDirectories(currentDir).OrderBy(d => d, StringComparer.OrdinalIgnoreCase))
+        var entries = EntriesOf(currentDir);
+        foreach (string subDir in entries.Where(e => e is DirectoryInfo).Select(e => e.FullName).OrderBy(d => d, StringComparer.OrdinalIgnoreCase))
         {
             EnsureWithinRoot(root, subDir);
             AssertPathNotReparsePoint(subDir);   // the folders above it were checked on the way here
@@ -1683,7 +1695,7 @@ public static class FolderWorkspace
             WalkCollectionsDir(root, collectionsRoot, subDir, childRel, folderMetaByPath, folderNodesByPath, secrets, addChild);
         }
 
-        foreach (string file in Directory.EnumerateFiles(currentDir, "*.http").OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
+        foreach (string file in entries.Where(e => e is FileInfo && e.Name.EndsWith(".http", PathComparison)).Select(e => e.FullName).OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
         {
             EnsureWithinRoot(root, file);
             AssertPathNotReparsePoint(file);
@@ -1771,7 +1783,7 @@ public static class FolderWorkspace
         var explicitEnabledParams = new List<ParamRow>();
         var disabledParams = new List<ParamRow>();
         bool sawAnyCertapiDirective = false;
-        bool literalBody = false;
+        bool literalBody = false, crlfBody = false;
 
         while (i < lines.Length)
         {
@@ -1811,6 +1823,7 @@ public static class FolderWorkspace
                     case "timeout": if (int.TryParse(val.Trim(), out int t) && t > 0) timeoutSeconds = t; break;
                     case "contentType": contentTypeDirective = val; break;
                     case "literalBody": literalBody = string.Equals(val.Trim(), "true", StringComparison.OrdinalIgnoreCase); break;
+                    case "body-eol": crlfBody = string.Equals(val.Trim(), "crlf", StringComparison.OrdinalIgnoreCase); break;
                     case "transport":
                         transportDto = JsonSerializer.Deserialize(val, FolderWorkspaceJson.Default.FolderTransportDto);
                         break;
@@ -1984,6 +1997,7 @@ public static class FolderWorkspace
 
         if (body is not null)
             body = secrets.Body($"{file} (body)", body, MarkdownSecrets.BodyContentType(contentType, enabledHeaders), $"req/{finalId}/body");
+        if (body is not null && crlfBody) body = WithCrlf(body);
 
         var model = new RequestModel
         {
@@ -2149,7 +2163,7 @@ public static class FolderWorkspace
                 string dir = pending.Pop();
                 // On Windows the listing carries each entry's attributes, so only an entry marked as a
                 // link is asked about again; elsewhere every entry is.
-                foreach (var entry in new DirectoryInfo(dir).EnumerateFileSystemInfos())
+                foreach (var entry in EntriesOf(dir))
                 {
                     if (!OperatingSystem.IsWindows() || (entry.Attributes & FileAttributes.ReparsePoint) != 0)
                         AssertPathNotReparsePoint(entry.FullName);
@@ -2157,6 +2171,19 @@ public static class FolderWorkspace
                         pending.Push(entry.FullName);
                 }
             }
+        }
+    }
+
+    /// <summary>What a folder of the workspace holds. One that another command has removed since it was
+    /// listed holds nothing; while it is being removed, Windows denies access to it for a moment.</summary>
+    private static FileSystemInfo[] EntriesOf(string dir)
+    {
+        var deadline = Environment.TickCount64 + 1_000;
+        while (true)
+        {
+            try { return new DirectoryInfo(dir).GetFileSystemInfos(); }
+            catch (DirectoryNotFoundException) { return []; }
+            catch (UnauthorizedAccessException) when (Environment.TickCount64 < deadline) { Thread.Sleep(5); }
         }
     }
 

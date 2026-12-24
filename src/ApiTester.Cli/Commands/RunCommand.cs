@@ -449,8 +449,8 @@ public static class RunCommand
                     w.WriteString("method", o.Request.Method);
                     // The URL actually sent (resolver already applied), not recomputed from the model —
                     // recomputing here would report "%7B%7Btok%7D%7D" for a request that actually sent
-                    // the resolved value.
-                    w.WriteString("url", o.Url);
+                    // the resolved value. A credential in it stays out, as it does in the reports.
+                    w.WriteString("url", MarkdownSecrets.RedactUrl(o.Url));
                     w.NumberOrNull("status", o.Response.StatusCode);
                     w.WriteNumber("elapsedMs", Math.Round(o.Response.Elapsed.TotalMilliseconds));
                     w.WriteNumber("sizeBytes", o.BodyBytes);
@@ -642,6 +642,8 @@ public static class RunCommand
         public int Recorded => recorded;
     }
 
+    private static string? Hidden(string? value) => value is null ? null : "[redacted]";
+
     /// <summary>Replay a captured HAR's entries, in file order, as an ordered suite — WITH the
     /// selected client certificate attached, which is the entire point: a session captured in a
     /// browser replays authenticated. A HAR entry carries no assertions, so it passes on any 2xx
@@ -669,7 +671,7 @@ public static class RunCommand
             {
                 var hpr = HarReader.ToParsedRequest(har.Log.Entries[hi]);
                 if (SafeModePolicy.DescribeHttpBlock(hpr.Method, hpr.Headers) is { } safeBlock)
-                    throw new CliUsageException($"HAR entry {hi + 1} ({hpr.Url}): {safeBlock}");
+                    throw new CliUsageException($"HAR entry {hi + 1} ({MarkdownSecrets.RedactUrl(hpr.Url)}): {safeBlock}");
             }
         }
 
@@ -688,7 +690,7 @@ public static class RunCommand
         {
             index++;
             var pr = HarReader.ToParsedRequest(entry);
-            string label = $"entry {index}: {pr.Method} {pr.Url}";
+            string label = $"entry {index}: {pr.Method} {MarkdownSecrets.RedactUrl(pr.Url)}";
             // Sending it empty would be another request than the recorded one, and a pass for it no
             // answer about the recorded one.
             if (HarReader.MissingBody(entry) is { } missing)
@@ -726,6 +728,9 @@ public static class RunCommand
             DiffResult? diff = diffOptions is not null && response.Error is null
                 ? ResponseDiff.Compare(DiffBaseline.FromEntry(entry), DiffBaseline.AsRecorded(entry, response), diffOptions)
                 : null;
+            // The archive has "[redacted]" there, and the answer the real value.
+            if (diff is not null)
+                diff = diff with { Headers = diff.Headers.Select(h => SecretHeaders.IsSecret(h.Name) ? new HeaderDiff(h.Name, Hidden(h.Before), Hidden(h.After)) : h).ToList() };
             results.Add(new(label, pr.Method, pr.Url, response, diff, recorded));
             if (diff is { Identical: false })
                 foreach (var line in DiffText.Format(diff).Split('\n'))
@@ -756,7 +761,7 @@ public static class RunCommand
                     w.WriteStartObject();
                     w.WriteString("path", r.Label);
                     w.WriteString("method", r.Method);
-                    w.WriteString("url", r.Url);
+                    w.WriteString("url", MarkdownSecrets.RedactUrl(r.Url));
                     w.NumberOrNull("status", r.Response.StatusCode);
                     w.WriteNumber("elapsedMs", Math.Round(r.Response.Elapsed.TotalMilliseconds));
                     w.WriteNumber("sizeBytes", r.Response.Body.LongLength);

@@ -66,12 +66,11 @@ public static class HarWriter
             return new HarPostData
             {
                 MimeType = request.ContentType ?? "application/octet-stream",
-                Text = Convert.ToBase64String(request.BodyBytes),
+                Text = Convert.ToBase64String(includeSecrets ? request.BodyBytes : RedactBytes(request.BodyBytes, request.ContentType)),
                 Encoding = "base64",
             };
         if (request.Body is null) return null;
-        string text = includeSecrets ? request.Body : RedactJsonBody(request.Body);
-        return new HarPostData { MimeType = request.ContentType ?? "", Text = text };
+        return new HarPostData { MimeType = request.ContentType ?? "", Text = MarkdownSecrets.RedactBody(request.Body, request.ContentType, includeSecrets) };
     }
 
     /// <summary>A multipart form as the body it is sent as, its boundary in the type, so a replay sends
@@ -319,9 +318,6 @@ public static class HarWriter
             : new HarContent { Size = body.LongLength, MimeType = contentType ?? "", Text = text, Encoding = null };
     }
 
-    /// <summary>Drop top-level <c>access_token</c>/<c>password</c> properties from a JSON object
-    /// body before it is written into a redacted HAR. Never throws — a body that isn't a JSON
-    /// object is left as-is.</summary>
     /// <summary>A URL as it should be written into an archive: credentials in the query string and
     /// in a <c>user:password@host</c> prefix masked, unless the caller asked to keep them.
     /// <para>Public because two different places build archives — a send and the gateway's
@@ -335,30 +331,16 @@ public static class HarWriter
     public static string RecordedUrl(string url, bool includeSecrets) =>
         includeSecrets ? url : MarkdownSecrets.RedactUrl(url);
 
-    private static string RedactJsonBody(string body)
+    /// <summary>The bytes of a body as they should be written into an archive. A file with text in it is
+    /// read as that text, so a form or a JSON document sent from one is redacted as one typed in is;
+    /// anything else, and a body without a credential, keeps its bytes.</summary>
+    private static byte[] RedactBytes(byte[] body, string? contentType)
     {
-        try
-        {
-            using var doc = JsonDocument.Parse(body);
-            if (doc.RootElement.ValueKind != JsonValueKind.Object) return body;
-
-            using var stream = new MemoryStream();
-            using (var writer = new Utf8JsonWriter(stream))
-            {
-                writer.WriteStartObject();
-                foreach (var prop in doc.RootElement.EnumerateObject())
-                {
-                    if (string.Equals(prop.Name, "access_token", StringComparison.OrdinalIgnoreCase)) continue;
-                    if (string.Equals(prop.Name, "password", StringComparison.OrdinalIgnoreCase)) continue;
-                    prop.WriteTo(writer);
-                }
-                writer.WriteEndObject();
-            }
-            return Encoding.UTF8.GetString(stream.ToArray());
-        }
-        catch (JsonException)
-        {
-            return body;
-        }
+        // Windows PowerShell writes a file as UTF-16. Latin-1 gives every other byte back as it was.
+        Encoding encoding = body is [0xFF, 0xFE, ..] ? Encoding.Unicode : Utf8.IsValid(body) ? Encoding.UTF8 : Encoding.Latin1;
+        int mark = body.AsSpan().StartsWith(encoding.Preamble) ? encoding.Preamble.Length : 0;
+        string text = encoding.GetString(body, mark, body.Length - mark);
+        string redacted = MarkdownSecrets.RedactBody(text, contentType);
+        return redacted == text ? body : [.. body.AsSpan(0, mark), .. encoding.GetBytes(redacted)];
     }
 }
