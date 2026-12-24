@@ -757,7 +757,8 @@ public static class FolderWorkspace
         // Without the warning the request goes out with an empty header and the server's refusal is all
         // there is to see. What cannot be decrypted has its own warnings.
         if (decryptSecrets && secrets.Missing.Count > 0 && state.SecretWarnings.Count == 0)
-            state.SecretWarnings.Add($"{LocalSecretsFileName} has no value for {Named(secrets.Missing)}, so it is not sent. " +
+            state.SecretWarnings.Add($"{LocalSecretsFileName} has no value for {Named(secrets.Missing)}. A header, parameter or sign-in is sent empty without it, " +
+                $"and an address or a body with the word {MarkdownSecrets.StandIn} in its place. " +
                 $"Type it into the file in place of {SecretPlaceholder} or {MarkdownSecrets.StandIn}; the next save moves it to {LocalSecretsFileName}.");
 
         return state;
@@ -789,14 +790,15 @@ public static class FolderWorkspace
         catch (FileNotFoundException) { return; }   // the last secret in it was just removed
         catch (Exception ex)
         {
+            string why = ImportText.Reason(ex);
             // A save writes this file anew from what was read, so it must not go on without it.
             if (disk is { IgnoreUnreadableSecrets: false })
                 throw new InvalidOperationException(
-                    $"Could not read {LocalSecretsFileName}, and saving would replace the secrets in it: {ex.Message}", ex);
+                    $"Could not read {LocalSecretsFileName}, and saving would replace the secrets in it: {why}", ex);
             // The secrets are there, so a request must not go out as if there were none.
             if (disk is null && ex is IOException or UnauthorizedAccessException)
-                throw new IOException($"Could not read {LocalSecretsFileName}, which holds the secrets: {ex.Message}", ex);
-            warnings.Add($"Could not read {LocalSecretsFileName}: {ex.Message}");
+                throw new IOException($"Could not read {LocalSecretsFileName}, which holds the secrets: {why}", ex);
+            warnings.Add($"Could not read {LocalSecretsFileName}: {why}");
             return;
         }
         if (stored?.Secrets is null) return;

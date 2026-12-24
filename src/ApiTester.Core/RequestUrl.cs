@@ -21,7 +21,7 @@ public static class RequestUrl
     public static (string PathNoQuery, List<KeyValuePair<string, string>> Params) SplitForEditing(string pathOrUrl)
     {
         var (path, query, fragment) = Pieces(pathOrUrl ?? "");
-        return QueryString.SurvivesDecoding(query) ? (path + fragment, QueryString.Parse(query)) : (pathOrUrl!, []);
+        return QueryString.SurvivesDecoding(query) && !QueryString.HasBareName(query) ? (path + fragment, QueryString.Parse(query)) : (pathOrUrl!, []);
     }
 
     /// <summary>The address with the parameters in its query, before any fragment. A workspace can hold

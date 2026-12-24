@@ -3,6 +3,7 @@ using System.Net.Http;
 using System.Net.WebSockets;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using ApiTester.Core;
@@ -15,6 +16,10 @@ namespace ApiTester.Cli.Commands;
 public static class GraphQlCommand
 {
     public static string Help => HelpText.For("graphql");
+
+    // The server's text as it wrote it: é and <b>, not \u00E9 and \u003Cb\u003E.
+    private static readonly JsonSerializerOptions AsWritten = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+    private static readonly JsonSerializerOptions AsWrittenIndented = new(AsWritten) { WriteIndented = true };
 
     public static int Run(Args args, TextReader input, TextWriter stdout, TextWriter stderr, CliServices services)
     {
@@ -57,6 +62,8 @@ public static class GraphQlCommand
             timeoutSec = pt;
 
         var headers = BuildHeaders(headerLines, bearer, services.Profile);
+        if (services.SafeMode && SafeModePolicy.DescribeHttpBlock("GET", headers) is { } overrides)
+            throw new CliUsageException(overrides);
         var transport = transportOverrides.ApplyTo(new TransportOptions { IgnoreServerCertificateErrors = insecure });
         var trustState = PeekWorkspacePins(workspace, services, stderr);
         var trustPredicates = trustState.TrustedServerCerts.Count > 0 ? new TrustPredicates(trustState) : null;
@@ -102,11 +109,11 @@ public static class GraphQlCommand
         }
         if ((resp.StatusCode ?? 0) >= 400)
         {
-            stderr.WriteLine($"[x] graphql introspect returned HTTP {resp.StatusCode}");
+            stderr.WriteLine($"[x] graphql introspect returned HTTP {resp.StatusCode}{WhyIn(Encoding.UTF8.GetString(resp.Body ?? []))}");
             return ExitCodes.Failure;
         }
 
-        string rawJson = Encoding.UTF8.GetString(resp.Body ?? Array.Empty<byte>());
+        string rawJson = Encoding.UTF8.GetString(resp.Body ?? Array.Empty<byte>()).TrimStart('\uFEFF');
         bool hasGraphQlErrors = false;
         string? errorsText = null;
         try
@@ -114,18 +121,20 @@ public static class GraphQlCommand
             if (JsonNode.Parse(rawJson) is JsonObject obj && obj["errors"] is JsonArray errs && errs.Count > 0)
             {
                 hasGraphQlErrors = true;
-                errorsText = errs.ToJsonString();
+                errorsText = errs.ToJsonString(AsWritten);
             }
         }
         catch (JsonException ex)
         {
-            throw new CliDataException($"Could not parse GraphQL introspection response: {ex.Message}");
+            stderr.WriteLine($"[x] Could not parse GraphQL introspection response: {ex.Message}");
+            return ExitCodes.Failure;
         }
 
         string output;
+        int cutTypes = 0;
         try
         {
-            if (sdl) output = GraphQL.RenderSdl(rawJson);
+            if (sdl) output = GraphQL.RenderSdl(rawJson, out cutTypes);
             else if (json) output = rawJson;
             else output = GraphQL.FormatIntrospectionSummary(rawJson);
         }
@@ -136,8 +145,11 @@ public static class GraphQlCommand
                 stderr.WriteLine($"[x] graphql introspect error: {errorsText}");
                 return ExitCodes.Failure;
             }
-            throw new CliDataException($"Could not parse GraphQL introspection response: {ex.Message}");
+            stderr.WriteLine($"[x] Could not parse GraphQL introspection response: {ex.Message}");
+            return ExitCodes.Failure;
         }
+        if (cutTypes > 0)
+            stderr.WriteLine($"[!] {cutTypes} type(s) are lists nested deeper than the server described them, and are written as Any.");
 
         if (hasGraphQlErrors && !json)
             stderr.WriteLine($"[!] graphql introspect errors: {errorsText}");
@@ -208,17 +220,19 @@ public static class GraphQlCommand
         }
         catch (JsonException) { }
 
+        string? selectError = null;
         if (!string.IsNullOrWhiteSpace(selectPath))
         {
-            if (parsed is null)
-                throw new CliDataException("--select requires a valid JSON response body.");
-            var selected = SelectPath(parsed, selectPath!, out string? selectErr);
-            if (selectErr is not null)
-                throw new CliDataException(selectErr);
+            var selected = parsed is null ? null : SelectPath(parsed, selectPath!, out selectError);
             if (selected is JsonValue sv && sv.GetValueKind() == JsonValueKind.String && !json)
                 stdout.WriteLine(sv.GetValue<string>());
-            else
-                stdout.WriteLine(selected?.ToJsonString() ?? "null");
+            else if (parsed is not null && selectError is null)
+                stdout.WriteLine(selected?.ToJsonString(AsWritten) ?? "null");
+            // The selection does not show what the server said against the query.
+            if (resp.StatusCode >= 400)
+                stderr.WriteLine($"[x] graphql query returned HTTP {resp.StatusCode}{WhyIn(rawBody)}");
+            else if (hasGraphQlErrors)
+                stderr.WriteLine($"[x] graphql query error{WhyIn(rawBody)}");
         }
         else if (json || parsed is null)
         {
@@ -226,7 +240,7 @@ public static class GraphQlCommand
         }
         else
         {
-            stdout.WriteLine(parsed.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+            stdout.WriteLine(parsed.ToJsonString(AsWrittenIndented));
         }
 
         if ((resp.StatusCode ?? 0) >= 400 || hasGraphQlErrors)
@@ -235,6 +249,11 @@ public static class GraphQlCommand
         if (parsed is not JsonObject answer || !(answer.ContainsKey("data") || answer.ContainsKey("errors")))
         {
             stderr.WriteLine("[x] graphql query: the server's answer is not a GraphQL response: it has neither data nor errors.");
+            return ExitCodes.Failure;
+        }
+        if (selectError is not null)
+        {
+            stderr.WriteLine($"[x] graphql query --select: {selectError}");
             return ExitCodes.Failure;
         }
         return ExitCodes.Ok;
@@ -330,6 +349,8 @@ public static class GraphQlCommand
         int received = 0;
         bool hadError = false;
         WebSocketMessage? close = null;
+        string NotAcknowledged() =>
+            $"[x] graphql-transport-ws {(services.Cancel.IsCancellationRequested ? "cancelled" : "timed out")} before connection_ack.";
         const string subId = "1";
         using var receiveCts = new CancellationTokenSource();
         var cancelSignal = Task.Delay(Timeout.Infinite, ct);
@@ -355,7 +376,7 @@ public static class GraphQlCommand
                     try { await moveTask.ConfigureAwait(false); } catch { }
                     if (!acked)
                     {
-                        stderr.WriteLine("[x] graphql-transport-ws timed out before connection_ack.");
+                        stderr.WriteLine(NotAcknowledged());
                         return ExitCodes.Failure;
                     }
                     return hadError ? ExitCodes.Failure : ExitCodes.Ok;
@@ -411,9 +432,9 @@ public static class GraphQlCommand
                             evObj["errors"] is JsonArray evErrs && evErrs.Count > 0;
                         if (eventHasError) hadError = true;
                         if (json)
-                            stdout.WriteLine(evPayload?.ToJsonString() ?? "null");
+                            stdout.WriteLine(evPayload?.ToJsonString(AsWritten) ?? "null");
                         else
-                            stdout.WriteLine($"{(eventHasError ? "[!]" : "[ok]")} event #{received + 1}: {evPayload?.ToJsonString() ?? "null"}");
+                            stdout.WriteLine($"{(eventHasError ? "[!]" : "[ok]")} event #{received + 1}: {evPayload?.ToJsonString(AsWritten) ?? "null"}");
                         stdout.Flush();
                         received++;
                         if (maxEvents is { } limit && received >= limit)
@@ -428,8 +449,8 @@ public static class GraphQlCommand
                     {
                         if (!acked || !string.Equals(frameId, subId, StringComparison.Ordinal)) break;
                         hadError = true;
-                        string errText = frame["payload"]?.ToJsonString() ?? "GraphQL subscription error";
-                        if (json) stdout.WriteLine(frame.ToJsonString());
+                        string errText = frame["payload"]?.ToJsonString(AsWritten) ?? "GraphQL subscription error";
+                        if (json) stdout.WriteLine(frame.ToJsonString(AsWritten));
                         else stderr.WriteLine($"[x] graphql error: {errText}");
                         await TeardownWsAsync(session, sendComplete: false, subId).ConfigureAwait(false);
                         return ExitCodes.Failure;
@@ -451,7 +472,7 @@ public static class GraphQlCommand
                 await TeardownWsAsync(session, sendComplete: true, subId).ConfigureAwait(false);
                 return hadError ? ExitCodes.Failure : ExitCodes.Ok;
             }
-            stderr.WriteLine("[x] graphql-transport-ws timed out before connection_ack.");
+            stderr.WriteLine(NotAcknowledged());
             return ExitCodes.Failure;
         }
         catch (Exception ex) when (ex is WebSocketException or IOException or InvalidOperationException)
@@ -580,10 +601,11 @@ public static class GraphQlCommand
                     return ExitCodes.Failure;
                 }
 
+                var lines = new EventStreamLines();
                 while (!ct.IsCancellationRequested)
                 {
                     string? line;
-                    try { line = await reader.ReadLineAsync(ct).ConfigureAwait(false); }
+                    try { while (!lines.Next(out line)) lines.Take(await reader.ReadAsync(lines.Buffer.AsMemory(), ct).ConfigureAwait(false)); }
                     catch (OperationCanceledException) { break; }
                     catch (Exception ex) when (ex is IOException or HttpRequestException)
                     {
@@ -637,7 +659,7 @@ public static class GraphQlCommand
                     string text = other.ToString();
                     if (ErrorsIn(text) is { } errors)
                     {
-                        if (json) stdout.WriteLine(JsonNode.Parse(text)!.ToJsonString());
+                        if (json) stdout.WriteLine(JsonNode.Parse(text)!.ToJsonString(AsWritten));
                         else stderr.WriteLine($"[x] graphql error: {errors}");
                     }
                     else
@@ -655,13 +677,20 @@ public static class GraphQlCommand
     /// <summary>The <c>errors</c> of a GraphQL answer as compact JSON, or null when it has none.</summary>
     private static string? ErrorsIn(string body)
     {
-        try { return JsonNode.Parse(body) is JsonObject o && o["errors"] is JsonArray { Count: > 0 } errors ? errors.ToJsonString() : null; }
+        try { return JsonNode.Parse(body) is JsonObject o && o["errors"] is JsonArray { Count: > 0 } errors ? errors.ToJsonString(AsWritten) : null; }
         catch (Exception ex) when (ex is JsonException or ArgumentException) { return null; }   // ArgumentException: a name given twice
     }
 
-    /// <summary>Why a server refused, from the body of an error status: ": " and its GraphQL errors
-    /// or the start of the text, or nothing. The status is the news, so a body that is slow to come
-    /// holds it up for a few seconds at most.</summary>
+    /// <summary>What a body says went wrong: ": " and its GraphQL errors or the start of its text, or
+    /// nothing.</summary>
+    private static string WhyIn(string body)
+    {
+        string why = ErrorsIn(body.TrimStart('\uFEFF')) ?? StreamTransport.Excerpt(body);
+        return why.Length == 0 ? "" : ": " + why;
+    }
+
+    /// <summary>Why a server refused, from the body of an error status. The status is the news, so a
+    /// body that is slow to come holds it up for a few seconds at most.</summary>
     private static async Task<string> RefusalAsync(StreamReader body, CancellationToken ct)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -674,9 +703,7 @@ public static class GraphQlCommand
                 length += read;
         }
         catch (Exception ex) when (ex is IOException or HttpRequestException or OperationCanceledException) { /* what came will do */ }
-        string text = new(start, 0, length);
-        string why = ErrorsIn(text) ?? StreamTransport.Excerpt(text);
-        return why.Length == 0 ? "" : ": " + why;
+        return WhyIn(new string(start, 0, length));
     }
 
     private static void EmitSseEvent(
@@ -740,7 +767,7 @@ public static class GraphQlCommand
             string bv = "Bearer " + bearer.Trim();
             if (HeaderValues.Problem("Authorization", bv) is { } problem)
                 throw new CliUsageException(problem);
-            list.Add(new KeyValuePair<string, string>("Authorization", bv));
+            AddressCredentials.Add(list, bv);
         }
         if (profile is not null)
         {

@@ -8,6 +8,8 @@ Record, inspect, replay, compare, and export self-contained .certsnap session ca
 Credentials across URLs, headers, JSON/form bodies, and SSE/WebSocket frames are redacted
 by default unless --include-secrets is passed explicitly.
 
+record with several --url keeps what it has when a request fails, and exits 1.
+
 replay sends the recorded requests in order. A redirect the server answered with is compared
 as it is and not followed (-L follows anyway). An entry that is not http(s), such as a data:
 address in a browser's HAR, is named and left out.

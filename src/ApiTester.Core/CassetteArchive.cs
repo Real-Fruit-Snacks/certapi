@@ -208,7 +208,7 @@ public static class CassetteArchive
             }
             catch (JsonException ex)
             {
-                throw new FormatException($"Invalid cassette JSON: {ex.Message}", ex);
+                throw new FormatException($"Invalid cassette JSON: {ImportText.Reason(ex)}", ex);
             }
             if (doc is null || doc.SchemaVersion < 1 || doc.Entries is null)
                 throw new FormatException("Invalid cassette archive: missing schemaVersion or entries.");

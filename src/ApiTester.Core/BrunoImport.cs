@@ -200,6 +200,7 @@ public static class BrunoImport
 
         SortBySeq(root, order);
         inherited.FillVariables(environments);
+        ImportText.AddScheme(root);
         return new BrunoImportResult(root, environments, warnings);
     }
 
@@ -325,10 +326,14 @@ public static class BrunoImport
 
     /// <summary>The query as Bruno sends it: a value goes out as typed, so one that is percent-encoded
     /// already is taken back to what it says. With "encode URL" on, Bruno encodes what is typed.</summary>
-    private static void AddQuery(RequestModel model, List<(string Key, string Value, bool Enabled)> rows, bool encodes)
+    private static void AddQuery(RequestModel model, List<(string Key, string Value, bool Enabled)> rows, bool encodes, string url)
     {
-        if (!encodes) ImportText.AddQuery(model, rows, plusIsSpace: true);
-        else foreach (var (key, value, enabled) in rows) model.QueryParams.Add(new ParamRow { Key = key, Value = value, Enabled = enabled });
+        // A row cannot say that a name has no '=', as in ?wsdl; the address, which is what Bruno sends, does.
+        bool inAddress = QueryString.HasBareName(QueryString.Split(url).Query);
+        if (inAddress) SplitQuery(model, url);
+        else if (!encodes) { ImportText.AddQuery(model, rows!, plusIsSpace: true); return; }
+        foreach (var (key, value, enabled) in rows)
+            if (!inAddress || !enabled) model.QueryParams.Add(new ParamRow { Key = key, Value = value, Enabled = enabled });
     }
 
     /// <summary>A request without a list of parameters has them in its address only.</summary>
@@ -383,7 +388,7 @@ public static class BrunoImport
 
         var query = Block(blocks, "params:query") ?? Block(blocks, "query");
         if (query is not null)
-            AddQuery(model, query.Pairs, encodes: Pair(settings, "encodeUrl") == "true");
+            AddQuery(model, query.Pairs, encodes: Pair(settings, "encodeUrl") == "true", url);
         else if (q >= 0) SplitQuery(model, url);
 
         if (Block(blocks, "headers") is { } headers)
@@ -646,9 +651,7 @@ public static class BrunoImport
     /// <summary>Bruno's Export Collection JSON (<c>{"name", "version", "items": […]}</c>).</summary>
     public static BrunoImportResult ParseJson(string json)
     {
-        JsonElement root;
-        try { root = JsonDocument.Parse(json).RootElement; }
-        catch (JsonException ex) { throw new FormatException("Not JSON: " + ex.Message); }
+        var root = ImportText.ParseJson(json);
         if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("items", out var items) || items.ValueKind != JsonValueKind.Array)
             throw new FormatException("Not a Bruno collection export: expected an object with an 'items' array.");
 
@@ -670,6 +673,7 @@ public static class BrunoImport
                 if (env.Variables.Count > 0) environments.Add(env);
             }
         inherited.FillVariables(environments);
+        ImportText.AddScheme(rootNode);
         return new BrunoImportResult(rootNode, environments, warnings);
     }
 
@@ -742,7 +746,7 @@ public static class BrunoImport
         var query = new List<(string Key, string Value, bool Enabled)>();
         foreach (var p in Array(req, "params"))
             if (Str(p, "type") != "path") query.Add((Str(p, "name") ?? "", Str(p, "value") ?? "", Bool(p, "enabled") != false));
-        if (query.Count > 0) AddQuery(model, query, encodes);
+        if (query.Count > 0) AddQuery(model, query, encodes, url);
         else if (q >= 0) SplitQuery(model, url);
         foreach (var h in Array(req, "headers"))
             model.Headers.Add(new HeaderRow { Name = Str(h, "name") ?? "", Value = Str(h, "value") ?? "", Enabled = Bool(h, "enabled") != false });

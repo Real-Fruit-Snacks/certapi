@@ -285,11 +285,14 @@ public sealed class RawHttpProbeClient : IDisposable
         public async ValueTask<(ApiResponse Response, bool KeepAlive)> SendProbeAsync(Uri uri, ApiRequest request, CancellationToken ct)
         {
             long started = Stopwatch.GetTimestamp();
-            bool isHead = request.Method == HttpMethod.Head;
+            bool isHead = request.Method == HttpMethod.Head, mayRepeat = SafeModePolicy.IsSafeHttpMethod(request.Method.Method);
             var wireBuf = EncodeProbeRequest(uri, request, out int wireLen, out bool requestClosed);
             CancellationToken opCt = BeginTimeout(request.Timeout, ct);
             try
             {
+                // A connection the server has closed in the meantime can be read from. A request that must
+                // not go out twice takes a new one then.
+                if (!mayRepeat && _socket is { } kept && kept.Poll(0, SelectMode.SelectRead)) CloseConnection();
                 for (int attempt = 0; attempt < 2; attempt++)
                 {
                     bool reused = _stream is not null;
@@ -331,7 +334,7 @@ public sealed class RawHttpProbeClient : IDisposable
                     catch (Exception ex)
                     {
                         CloseConnection();
-                        if (reused && attempt == 0 && !_sawResponseBytes && ex is IOException or SocketException)
+                        if (reused && mayRepeat && attempt == 0 && !_sawResponseBytes && ex is IOException or SocketException)
                             continue;
                         return (new ApiResponse
                         {

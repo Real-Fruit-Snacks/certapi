@@ -32,9 +32,7 @@ public static class InsomniaImport
     /// all; anything less total is a warning on the result instead.</summary>
     public static InsomniaImportResult Parse(string json)
     {
-        JsonElement root;
-        try { root = JsonDocument.Parse(json).RootElement; }
-        catch (JsonException ex) { throw new FormatException("Not JSON: " + ex.Message); }
+        var root = ImportText.ParseJson(json);
 
         if (root.ValueKind != JsonValueKind.Object ||
             !root.TryGetProperty("resources", out var resources) ||
@@ -125,6 +123,7 @@ public static class InsomniaImport
         foreach (var (type, count) in others) warnings.Add($"{count} resource(s) of the type '{type}' were not imported.");
         if (descriptions > 0) warnings.Add($"The descriptions of {descriptions} request(s) and folder(s) were not imported.");
 
+        ImportText.AddScheme(rootNode);
         return new InsomniaImportResult(rootNode, environments, warnings);
     }
 
@@ -258,7 +257,7 @@ public static class InsomniaImport
             });
         (model.Path, var typed) = RequestUrl.SplitForEditing(url);
 
-        var rows = new List<(string Key, string Value, bool Enabled)>();
+        var rows = new List<(string Key, string? Value, bool Enabled)>();
         if (request.TryGetProperty("parameters", out var parameters) && parameters.ValueKind == JsonValueKind.Array)
             foreach (var p in parameters.EnumerateArray())
                 rows.Add((Translate(Str(p, "name") ?? "", name, warnings), Translate(ImportText.Text(p, "value") ?? "", name, warnings), Bool(p, "disabled") != true));

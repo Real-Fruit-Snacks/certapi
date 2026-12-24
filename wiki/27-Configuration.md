@@ -96,6 +96,10 @@ First match wins:
 to sit in a parent directory — worth using in continuous integration. `--profile <name>` when no
 configuration file is found is an error, not a run without the profile you asked for.
 
+A file found by walking up can come with a repository that somebody else wrote. When the profile in use
+switches off certificate checks, sets a proxy, adds trusted CA certificates or uses `${env:…}`, a note on
+stderr names the file. `-q` leaves the note out, and a file you name yourself gets none.
+
 ## Precedence
 
 **An explicitly typed flag always wins. The profile fills in what you did not type. The built-in

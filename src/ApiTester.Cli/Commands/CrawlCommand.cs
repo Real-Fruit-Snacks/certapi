@@ -68,11 +68,12 @@ public static class CrawlCommand
             if (colon <= 0) throw new CliUsageException($"Header must be \"Name: value\", got '{raw}'.");
             headers.Add(new(raw[..colon].Trim(), raw[(colon + 1)..].Trim()));
         }
-        if (bearer is not null) headers.Add(new("Authorization", "Bearer " + bearer));
-        else if (basic is not null) headers.Add(new("Authorization", "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes(basic))));
+        if (bearer is not null) AddressCredentials.Add(headers, "Bearer " + bearer);
+        else if (basic is not null) AddressCredentials.Add(headers, "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes(basic)));
         var cookies = cookieSpecs.Select(c => c.Contains('=') ? c : NetscapeCookies.HeaderFor(c, start.AbsoluteUri, stderr)).Where(c => c.Length > 0).ToList();
         if (cookies.Count > 0) headers.Add(new("Cookie", string.Join("; ", cookies)));
         headers.Add(new("User-Agent", "certapi-crawl"));
+        if (services.SafeMode && SafeModePolicy.DescribeHttpBlock("GET", headers) is { } blocked) throw new CliUsageException(blocked);
 
         // Every hop is reported and queued, never followed silently: a redirect off the site would
         // otherwise carry the client certificate somewhere the scope says not to go.
@@ -140,6 +141,7 @@ public static class CrawlCommand
                     }
                     var clock = System.Diagnostics.Stopwatch.StartNew();
                     var response = await Send(item.Url);
+                    if (services.Cancel.IsCancellationRequested && response.Error is { Kind: ApiErrorKind.None }) return;
                     string? location = response.Headers.FirstOrDefault(h => h.Key.Equals("Location", StringComparison.OrdinalIgnoreCase)).Value;
                     var visit = new Visit(item.Url.AbsoluteUri, item.From?.AbsoluteUri, response.StatusCode, response.Body.LongLength,
                         Math.Round(clock.Elapsed.TotalMilliseconds), response.ContentType, location, response.Error?.Message);
@@ -153,7 +155,7 @@ public static class CrawlCommand
                     bool html = response.ContentType?.Contains("html", StringComparison.OrdinalIgnoreCase) == true;
                     bool css = response.ContentType?.Contains("css", StringComparison.OrdinalIgnoreCase) == true;
                     if (response.Error is null && response.StatusCode is >= 200 and < 300 && (html || css) && item.Depth < depth)
-                        links.AddRange(LinkExtractor.Extract(Encoding.UTF8.GetString(response.Body), item.Url, css));
+                        links.AddRange(LinkExtractor.Extract(LinkExtractor.Decode(response.Body, response.ContentType), item.Url, css));
                     foreach (var link in links)
                         if (InScope(link) && seen.TryAdd(link.AbsoluteUri, true))
                             next.Add(new Found(link, item.Url, item.Depth + 1));
@@ -174,6 +176,10 @@ public static class CrawlCommand
                                   (v.Location is not null ? $"  -> {MarkdownSecrets.RedactUrl(v.Location)}" : ""));
         }
 
+        int left = seen.Count - visits.Count;   // found and not visited
+        bool cancelled = left > 0 && services.Cancel.IsCancellationRequested;
+        string cutShort = cancelled ? $", cancelled with {left} found URL(s) not visited"
+            : left > 0 && fetched >= maxPages ? $", stopped at --max-pages {maxPages}" : "";
         var broken = visits.Where(v => v.Error is { } e && !e.StartsWith("skipped") || v.Status >= 400).OrderBy(v => v.Url).ToList();
         if (!json)
         {
@@ -181,12 +187,13 @@ public static class CrawlCommand
             stderr.WriteLine($"{visits.Count} URL(s): {visits.Count(v => v.Status is >= 200 and < 300)} ok, " +
                              $"{visits.Count(v => v.Status is >= 300 and < 400)} redirected, {broken.Count} broken" +
                              (unsaved > 0 ? $", {unsaved} not saved" : "") +
-                             (fetched > maxPages ? $" — stopped at --max-pages {maxPages}" : ""));
+                             cutShort);
             foreach (var b in broken)
                 stderr.WriteLine($"  {(b.Status?.ToString() ?? "ERR")}  {MarkdownSecrets.RedactUrl(b.Url)}" + (b.From is not null ? $"  (linked from {MarkdownSecrets.RedactUrl(b.From)})" : "") +
                                  (b.Error is not null ? $"  {b.Error}" : ""));
         }
-        return broken.Count == 0 && unsaved == 0 ? ExitCodes.Ok : ExitCodes.Failure;
+        else if (cancelled) stderr.WriteLine($"{visits.Count} URL(s){cutShort}");
+        return broken.Count == 0 && unsaved == 0 && !cancelled ? ExitCodes.Ok : ExitCodes.Failure;
     }
 
     private static bool Save(string root, Uri url, ApiResponse response, ConcurrentDictionary<string, bool> taken, TextWriter stderr)

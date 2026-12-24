@@ -116,13 +116,15 @@ public static class SseClient
 
         await using var stream = await response.Content.ReadAsStreamAsync(ct);
         using var reader = new StreamReader(stream, Encoding.UTF8);
+        var lines = new EventStreamLines();
 
         var data = new StringBuilder();
         string? eventName = null, id = null, retry = null;
 
         while (!ct.IsCancellationRequested)
         {
-            string? line = await reader.ReadLineAsync(ct);
+            string? line;
+            while (!lines.Next(out line)) lines.Take(await reader.ReadAsync(lines.Buffer.AsMemory(), ct));
             if (line is null)                           // stream closed
             {
                 if (!isStream && (type is not null || stray.Length > 0)) throw NotAnEventStream(type, stray);
@@ -188,6 +190,48 @@ public static class SseClient
     internal static bool IsHostOfAnother(string header, Uri asked, Uri current) =>
         header.Equals("Host", StringComparison.OrdinalIgnoreCase) &&
         !string.Equals(ApiClient.OriginKeyOf(asked), ApiClient.OriginKeyOf(current), StringComparison.Ordinal);
+}
+
+/// <summary>The lines of an event stream, which end with CR, LF or both. ReadLineAsync waits after a CR
+/// to see whether an LF follows, so an event that ends with a CR would not be seen before the next one.</summary>
+internal sealed class EventStreamLines
+{
+    /// <summary>Where the caller reads the next part of the stream to, before <see cref="Take"/>.</summary>
+    public readonly char[] Buffer = new char[4096];
+    private readonly StringBuilder _line = new();
+    private int _at, _length;
+    private bool _afterCr, _ended;
+
+    /// <summary>Goes on with <paramref name="length"/> characters of <see cref="Buffer"/>; 0 is the end of the stream.</summary>
+    public void Take(int length)
+    {
+        _at = 0;
+        _length = length;
+        _ended = length == 0;
+    }
+
+    /// <summary>The next line, or null at the end of the stream. False when more has to be read first.</summary>
+    public bool Next(out string? line)
+    {
+        line = null;
+        while (_at < _length)
+        {
+            char c = Buffer[_at++];
+            bool secondHalf = _afterCr && c == '\n';
+            _afterCr = c == '\r';
+            if (secondHalf) continue;
+            if (c is '\r' or '\n') return End(out line);
+            _line.Append(c);
+        }
+        return _ended && (_line.Length == 0 || End(out line));
+    }
+
+    private bool End(out string line)
+    {
+        line = _line.ToString();
+        _line.Clear();
+        return true;
+    }
 }
 
 /// <summary>A message received over a WebSocket: text or binary payload, or a close notification.</summary>

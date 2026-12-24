@@ -219,7 +219,7 @@ public static class RunCommand
         {
             try { rows = DataSet.Load(dataFile).Cast<IReadOnlyDictionary<string, string>?>().ToList(); }
             catch (Exception ex) when (ex is IOException or InvalidDataException or System.Text.Json.JsonException or UnauthorizedAccessException)
-            { throw new CliDataException($"Could not read data file '{dataFile}': {ex.Message}"); }
+            { throw new CliDataException($"Could not read data file '{dataFile}': {ImportText.Reason(ex)}"); }
             if (rows.Count == 0) throw new CliDataException($"The data file '{dataFile}' has no rows.");
         }
 
@@ -662,11 +662,16 @@ public static class RunCommand
         catch (HarFormatException ex) { throw new CliDataException(ex.Message); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { throw new CliDataException($"Could not read HAR file '{path}': {ex.Message}"); }
         if (har.Log.Entries.Count == 0) throw new CliDataException("The HAR has no entries.");
+        // A browser also records what is no request to replay: WebSockets, data: addresses, an extension's files.
+        int others = har.Log.Entries.Count(e => CassetteCommand.IsOtherScheme(e.Request.Url));
+        if (others == har.Log.Entries.Count) throw new CliDataException("Nothing to replay: no entry of the archive has an http(s) address.");
+        if (others > 0) stderr.WriteLine("warning: " + others + " entry(ies) not replayed: not an http(s) address.");
 
         if (services.SafeMode)
         {
             for (int hi = 0; hi < har.Log.Entries.Count; hi++)
             {
+                if (CassetteCommand.IsOtherScheme(har.Log.Entries[hi].Request.Url)) continue;
                 var hpr = HarReader.ToParsedRequest(har.Log.Entries[hi]);
                 if (SafeModePolicy.DescribeHttpBlock(hpr.Method, hpr.Headers) is { } safeBlock)
                     throw new CliUsageException($"HAR entry {hi + 1} ({MarkdownSecrets.RedactUrl(hpr.Url)}): {safeBlock}");
@@ -674,7 +679,7 @@ public static class RunCommand
         }
 
         var transport = transportOverrides.ApplyTo(new TransportOptions());
-        if (ApiClient.ValidateTransport(transport, har.Log.Entries[0].Request.Url) is { } transportProblem)
+        if (ApiClient.ValidateTransport(transport, har.Log.Entries.First(e => !CassetteCommand.IsOtherScheme(e.Request.Url)).Request.Url) is { } transportProblem)
             throw new CliUsageException(transportProblem);
 
         // An archive lists a redirect and the request it led to as entries of their own, so following
@@ -687,6 +692,7 @@ public static class RunCommand
         foreach (var entry in har.Log.Entries)
         {
             index++;
+            if (CassetteCommand.IsOtherScheme(entry.Request.Url)) continue;
             var pr = HarReader.ToParsedRequest(entry);
             string label = $"entry {index}: {pr.Method} {MarkdownSecrets.RedactUrl(pr.Url)}";
             // Sending it empty would be another request than the recorded one, and a pass for it no

@@ -184,7 +184,7 @@ public static class McpCommand
             catch (CliDataException) { throw; }
             catch (Exception ex) when (ex is FormatException or JsonException or IOException or UnauthorizedAccessException)
             {
-                throw new CliDataException($"Could not load --openapi '{openApiPath}': {ex.Message}");
+                throw new CliDataException($"Could not load --openapi '{openApiPath}': {ImportText.Reason(ex)}");
             }
         }
 

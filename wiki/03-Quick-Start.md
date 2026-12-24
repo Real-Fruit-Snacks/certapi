@@ -15,6 +15,10 @@ certapi send https://internal.corp/api/health --cert "CN=My Client"
 certapi send https://api.example.com/users -X POST -d '{"name":"Ada"}' --pretty
 ```
 
+In **Windows PowerShell 5.1**, the one that comes with Windows, write the JSON as `'{\"name\":\"Ada\"}'`: it
+takes plain double quotes out when it starts a program. Or put the JSON in a file and give `-d "@body.json"`,
+which works in every shell. PowerShell 7.3 and later passes the text on as you typed it.
+
 The response body goes to **stdout**; the status/timing line and any notes go to **stderr**, so you
 can pipe the body cleanly:
 

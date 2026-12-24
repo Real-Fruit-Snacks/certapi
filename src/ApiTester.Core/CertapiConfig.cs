@@ -44,6 +44,9 @@ public sealed record ConfigProfile
     /// active probes, and host trust/proxy changes.</summary>
     public bool? SafeMode { get; init; }
 
+    /// <summary>Whether a value was taken from an environment variable, <c>${env:NAME}</c>.</summary>
+    public bool ReadsEnvironment { get; init; }
+
     /// <summary>Headers added to every request a command sends, unless the command line sets the
     /// same name — the one place a profile contributes something a flag cannot simply replace.</summary>
     public IReadOnlyList<KeyValuePair<string, string>> Headers { get; init; } =
@@ -158,6 +161,10 @@ public static class ConfigLoader
     public const string FileName = "certapi.config.json";
     public const string EnvironmentVariable = "CERTAPI_CONFIG";
 
+    /// <summary>The <see cref="ConfigSource.Rule"/> of a file nobody named: it can come with a folder that
+    /// somebody else wrote.</summary>
+    public const string FoundByWalkingUp = FileName + " (found by walking up)";
+
     private static readonly JsonSerializerOptions Options = new()
     {
         PropertyNameCaseInsensitive = true,
@@ -200,7 +207,7 @@ public static class ConfigLoader
         while (!string.IsNullOrEmpty(directory))
         {
             string candidate = Path.Combine(directory, FileName);
-            if (exists(candidate)) return new ConfigSource(candidate, FileName + " (found by walking up)");
+            if (exists(candidate)) return new ConfigSource(candidate, FoundByWalkingUp);
             var parent = Path.GetDirectoryName(directory);
             if (parent == directory) break;
             directory = parent ?? "";
@@ -239,7 +246,7 @@ public static class ConfigLoader
         }); }
         catch (JsonException ex)
         {
-            throw new ConfigException($"{source?.Path ?? "the configuration"} is not valid JSON: {ex.Message}");
+            throw new ConfigException($"{source?.Path ?? "the configuration"} is not valid JSON: {ImportText.Reason(ex)}");
         }
 
         using (doc)
@@ -283,6 +290,9 @@ public static class ConfigLoader
         // A field of the wrong JSON type is an error naming it, not silently ignored: "timeout": "60"
         // used to leave the default in force with nothing said, which is a profile that lies.
         string where = $"profile '{profileName}' in {source?.Path ?? "the configuration"}";
+        bool readsEnvironment = false;
+        var lookup = environment ?? Environment.GetEnvironmentVariable;
+        environment = name => { readsEnvironment = true; return lookup(name); };
         bool Present(string name, out JsonElement v) =>
             element.TryGetProperty(name, out v) && v.ValueKind != JsonValueKind.Null;
 
@@ -375,7 +385,8 @@ public static class ConfigLoader
             Workspace = FromFile(Str("workspace")),
             SafeMode = Bool("safeMode"),
             Headers = headers,
-            SecretHeaderNames = secretHeaders
+            SecretHeaderNames = secretHeaders,
+            ReadsEnvironment = readsEnvironment   // last: every value above is read by now
         };
     }
 

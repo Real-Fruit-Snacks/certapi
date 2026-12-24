@@ -336,7 +336,7 @@ The mock answers the same protocols `certapi` speaks, so you can drive `send`, `
 
 ```powershell
 certapi mock --port 8770
-certapi send http://127.0.0.1:8770/orders -X POST -d '{"hi":1}'   # echoed back
+certapi send http://127.0.0.1:8770/orders -X POST -d '{"hi":1}'   # echoed back; in Windows PowerShell 5.1: '{\"hi\":1}'
 certapi send http://127.0.0.1:8770/status/418 --include           # 418 I'm a teapot
 certapi token --token-url http://127.0.0.1:8770/token --client-id demo
 certapi sse http://127.0.0.1:8770/sse --max-events 3

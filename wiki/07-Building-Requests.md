@@ -49,7 +49,9 @@ certapi send https://api.example.com/users -X PUT --data-file .\payload.json
 certapi send https://api.example.com/x -X POST -d 'raw text' --content-type text/plain
 ```
 
-`(Examples use PowerShell quoting; in cmd.exe write JSON as `"{\"name\":\"Ada\"}"`.)`
+The examples use the quoting of PowerShell 7.3 and later. Windows PowerShell 5.1 takes the double quotes
+out when it starts a program, so write `'{\"name\":\"Ada\"}'` there, and `"{\"name\":\"Ada\"}"` in cmd.exe.
+`-d "@body.json"` and `--data-file body.json` work in every shell.
 
 `-d` (or `--data-file`) implies POST unless `-X` names another method, as in curl, so
 the `-X POST` above is optional. `-d @file` reads the body from a file. A file that is text — UTF-8,
@@ -86,7 +88,7 @@ certapi send https://api.example.com/graphql `
   --gql-variables '{"id":1}'
 ```
 
-`--gql-variables` must be a JSON object; the query is escaped for you. For schema introspection and
+`--gql-variables` must be a JSON object (in Windows PowerShell 5.1, write `'{\"id\":1}'`); the query is escaped for you. For schema introspection and
 subscriptions, use [`certapi graphql`](33-Contract-Drift-and-GraphQL.md).
 
 ## Copy the request as code

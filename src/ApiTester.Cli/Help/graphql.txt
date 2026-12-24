@@ -31,7 +31,8 @@ subscribe over sse follows a redirect only on the same origin (or from http to h
 same host): the headers and the client certificate would go with it. Over ws it follows none.
 
 Exit 1 when the request fails, when the answer carries GraphQL errors, and when it is not a
-GraphQL response at all (a login page).
+GraphQL response at all (a login page). With --select, the errors go to stderr beside the
+selected value, and a path that the answer does not have exits 1 too.
 
 Safe mode (--safe-mode): allows introspect and read-only query operations; blocks mutations
 and subscriptions with exit 2.

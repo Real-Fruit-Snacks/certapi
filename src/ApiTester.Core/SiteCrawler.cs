@@ -81,6 +81,29 @@ public static class LinkExtractor
     /// <summary>As above for a page as it came. Throws <see cref="RegexMatchTimeoutException"/>.</summary>
     internal static Uri BaseOfPage(string html, Uri page) => BaseOf(Comments.Replace(html, ""), page);
 
+    /// <summary>A page or stylesheet as text: by its byte-order mark, the charset of its Content-Type,
+    /// or the one a page names in a meta element at its start.</summary>
+    internal static string Decode(byte[] body, string? contentType)
+    {
+        if (body is [0xFF, 0xFE, ..] or [0xFE, 0xFF, ..])
+            contentType = "text/html; charset=utf-16";
+        else if (contentType?.Contains("charset", StringComparison.OrdinalIgnoreCase) != true)
+        {
+            string start = Encoding.Latin1.GetString(body, 0, Math.Min(body.Length, 1024));
+            int meta = start.IndexOf("<meta", StringComparison.OrdinalIgnoreCase);
+            int named = meta < 0 ? -1 : start.IndexOf("charset=", meta, StringComparison.OrdinalIgnoreCase);
+            if (named >= 0)
+            {
+                string charset = start[(named + "charset=".Length)..].TrimStart('"', '\'', ' ');
+                int end = charset.AsSpan().IndexOfAny("\"' />;");
+                if (end >= 0) charset = charset[..end];
+                // A page that names UTF-16 where it can be read as ASCII is not UTF-16.
+                if (!charset.StartsWith("utf-16", StringComparison.OrdinalIgnoreCase)) contentType = "text/html; charset=" + charset;
+            }
+        }
+        return Encoding.UTF8.GetString(ResponseCharset.ToUtf8(body, contentType));
+    }
+
     private static string Value(Match m) =>
         m.Groups.Cast<Group>().Skip(1).FirstOrDefault(g => g.Success)?.Value ?? "";
 }
@@ -95,7 +118,7 @@ public sealed class RobotsRules
     {
         var rules = new RobotsRules();
         bool applies = false, sawRule = false;
-        foreach (var raw in text.Split('\n'))
+        foreach (var raw in text.TrimStart('\uFEFF').Split('\n'))
         {
             string line = raw.Split('#')[0].Trim();
             int colon = line.IndexOf(':');

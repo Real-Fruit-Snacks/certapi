@@ -218,7 +218,7 @@ public sealed record MockScenario(
                 AllowTrailingCommas = true
             });
         }
-        catch (JsonException ex) { throw new FormatException("Not JSON: " + ex.Message); }
+        catch (JsonException ex) { throw new FormatException("Not JSON: " + ImportText.Reason(ex)); }
 
         using (doc)
         {

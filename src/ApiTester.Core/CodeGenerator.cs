@@ -307,8 +307,13 @@ public static class CodeGenerator
         if (cookies.Count > 0) headers.RemoveAll(h => IsNamed(h, "Cookie"));
         string? connection = headers.FirstOrDefault(h => IsNamed(h, "Connection")).Value;
         if (connection?.Trim().ToLowerInvariant() is "keep-alive" or "close") headers.RemoveAll(h => IsNamed(h, "Connection"));
+        bool ascii = true;
         foreach (var h in headers)
+        {
+            ascii &= h.Value.All(char.IsAscii);
             if (h.Key.ToLowerInvariant() is "cookie" or "range" or "expect" or "connection" or "proxy-connection" or "transfer-encoding") newer.Add($"way to send this {h.Key} header");
+        }
+        if (!ascii) limits.Add("cannot send the text outside ASCII in the headers: Windows PowerShell 5.1 changes it, PowerShell 7 refuses it");
         if (headers.Count > 0)
         {
             sb.Append("$headers = @{\n");
@@ -423,7 +428,8 @@ public static class CodeGenerator
         {
             sb.Append("headers = {\n");
             foreach (var h in headers)
-                sb.Append("    ").Append(PyStr(h.Key)).Append(": ").Append(PyStr(h.Value)).Append(",\n");
+                // requests writes a string in Latin-1, and fails for what is not in it.
+                sb.Append("    ").Append(PyStr(h.Key)).Append(": ").Append(PyStr(h.Value)).Append(h.Value.All(char.IsAscii) ? ",\n" : ".encode(\"utf-8\"),\n");
             sb.Append("}\n");
             args.Append(", headers=headers");
         }
@@ -542,11 +548,15 @@ public static class CodeGenerator
               .Append(";\nrequest.VersionPolicy = HttpVersionPolicy.RequestVersionExact;\n");
         // The headers that describe the body belong to it; request.Headers refuses them.
         var contentHeaders = new List<KeyValuePair<string, string>>();
+        bool ascii = true;
         foreach (var h in OtherHeaders(r))
         {
+            ascii &= h.Value.All(char.IsAscii);
             if (DescribesBody(h.Key)) { contentHeaders.Add(h); continue; }
             sb.Append("request.Headers.TryAddWithoutValidation(").Append(CsStr(h.Key)).Append(", ").Append(CsStr(h.Value)).Append(");\n");
         }
+        if (!ascii)
+            limits.Add("needs a SocketsHttpHandler whose RequestHeaderEncodingSelector returns UTF-8: HttpClient refuses the text outside ASCII in the headers");
         if (HasBody(r))
         {
             sb.Append("request.Content = new StringContent(").Append(CsStr(r.Body!)).Append(", System.Text.Encoding.UTF8);\n");

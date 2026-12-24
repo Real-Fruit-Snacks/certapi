@@ -216,7 +216,7 @@ public static class CliApp
                 // files the operator never chose (a cloned repository), and a profile there could
                 // turn off certificate checks or add a proxy for an agent's traffic.
                 if (g.SafeMode) services.SafeMode = true;
-                services.Profile = ResolveProfile(g.Config, g.Profile, g.NoConfig, services, log, walkUp: cmd != "mcp");
+                services.Profile = ResolveProfile(g.Config, g.Profile, g.NoConfig, services, log, walkUp: cmd != "mcp", notes: IsQuiet(g.Remaining) ? null : err);
                 // mcp reads stdin line by line; fuzz with "-w -", inspect, and graphql with "@-" read stdin to the end; batch sets SecondCtrlCQuits itself when reading stdin.
                 SecondCtrlCQuits = cmd == "mcp" || cmd == "inspect" || (cmd == "fuzz" && g.Remaining.Contains("-")) || (cmd == "graphql" && g.Remaining.Contains("@-"));
                 return cmd switch
@@ -425,7 +425,8 @@ public static class CliApp
             if (writesConfig) services.ExplicitConfigPath = g.Config;
             // `config path` names the file and `config profiles` the profiles to choose from: neither
             // needs a default profile that works.
-            else if (usesProfile) services.Profile = ResolveProfile(g.Config, g.Profile, g.NoConfig, services, log, useDefault: configAction is not ("path" or "profiles"));
+            else if (usesProfile) services.Profile = ResolveProfile(g.Config, g.Profile, g.NoConfig, services, log, useDefault: configAction is not ("path" or "profiles"),
+                notes: command == "config" || IsQuiet(rest) ? null : err);
             return command switch
             {
                 "--version" or "-v" => Version(stdout),
@@ -526,7 +527,8 @@ public static class CliApp
     /// to apply. <c>--no-config</c> short-circuits every discovery rule, which is what makes a run
     /// reproducible regardless of what happens to sit in the working directory.</summary>
     internal static ConfigProfile? ResolveProfile(
-        string? configPath, string? profileName, bool noConfig, CliServices services, CliLog log, bool walkUp = true, bool useDefault = true)
+        string? configPath, string? profileName, bool noConfig, CliServices services, CliLog log, bool walkUp = true, bool useDefault = true,
+        TextWriter? notes = null)
     {
         if (noConfig) return null;
 
@@ -565,10 +567,29 @@ public static class CliApp
                 log.Debug($"configuration: {source.Path} ({source.Rule}), profile '{profileName ?? config.DefaultProfile}'");
             if (services.SafeMode)
                 log.Debug("safeMode: true (read-only policy active)");
+            if (profile is not null && notes is not null && source.Rule == ConfigLoader.FoundByWalkingUp) SayWhatItChanges(source.Path, profile, notes);
             return profile;
         }
         catch (ConfigException ex) { throw new CliDataException(ex.Message); }
         catch (IOException ex) { throw new CliDataException($"could not read {source.Path}: {ex.Message}"); }
+    }
+
+    /// <summary>Names a configuration nobody asked for when it changes whom a request trusts or what it
+    /// tells: the file can come with a folder that somebody else wrote.</summary>
+    private static void SayWhatItChanges(string path, ConfigProfile profile, TextWriter notes)
+    {
+        string changes = (profile.Insecure == true ? ", switches off certificate checks" : "") +
+                         (profile.Proxy is not null ? ", sets a proxy" : "") +
+                         (profile.CaFiles.Count > 0 ? ", adds trusted CA certificates" : "") +
+                         (profile.ReadsEnvironment ? ", uses environment variables" : "");
+        if (changes.Length > 0) notes.WriteLine("note: " + path + changes[1..] + ". Add --no-config to run without it.");
+    }
+
+    private static bool IsQuiet(string[] args)
+    {
+        foreach (string arg in args)
+            if (arg is "-q" or "--quiet" or "-s" or "-sS" or "--silent") return true;
+        return false;
     }
 
     private static readonly string CachedProductVersion = ReadProductVersion();

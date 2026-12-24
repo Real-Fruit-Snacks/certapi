@@ -19,6 +19,36 @@ internal static class ImportText
     public static IReadOnlyList<string> Tokens(string text) =>
         VariableResolver.Resolve(text, NoVariables, static _ => null).Unresolved;
 
+    /// <summary>The JSON document an import starts from.</summary>
+    public static JsonElement ParseJson(string text)
+    {
+        string start = text.TrimStart('\uFEFF', ' ', '\t', '\r', '\n');
+        if (start.StartsWith("type: collection.insomnia.rest/5", StringComparison.Ordinal))
+            throw new FormatException("this is an Insomnia v5 export, which is YAML. Export it as Insomnia v4 (JSON) and import that.");
+        if (start.Length > 0 && start[0] is not ('{' or '['))
+            throw new FormatException("this is not JSON; it looks like YAML or other text. Export it as JSON.");
+        try { return JsonDocument.Parse(text).RootElement; }
+        catch (JsonException ex) { throw new FormatException("Not JSON: " + Reason(ex)); }
+    }
+
+    /// <summary>What is wrong with a text that is not JSON. The message for a word that is none of true,
+    /// false and null quotes everything from there on, and the file can hold passwords and keys.</summary>
+    public static string Reason(Exception ex)
+    {
+        const string literal = "' is an invalid JSON literal.";
+        int at = ex.Message.LastIndexOf(literal, StringComparison.Ordinal);
+        return at < 0 ? ex.Message : "There is an invalid JSON literal." + ex.Message[(at + literal.Length)..];
+    }
+
+    /// <summary>Puts <c>http://</c> before the addresses that name a host without a scheme, as the tools do
+    /// that the requests come from. One that starts with a variable stays: the variable may hold the scheme.</summary>
+    public static void AddScheme(CollectionNode node)
+    {
+        foreach (var child in node.Children) AddScheme(child);
+        if (node.Request is { } request && request.Path.Trim() is { Length: > 0 } address && address[0] is not ('/' or '.' or '{'))
+            request.Path = CurlParser.WithScheme(address);
+    }
+
     /// <summary>A query value as it reads before it is percent-encoded, which this product does when it
     /// sends the row. The tools keep a value as it was typed, encoded or not.</summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -28,20 +58,22 @@ internal static class ImportText
 
     /// <summary>Adds the query parameters of a request, written as its tool keeps them (see
     /// <see cref="Decoded"/>). When a row cannot hold one of them, the enabled ones go into the address.</summary>
-    public static void AddQuery(RequestModel model, List<(string Key, string Value, bool Enabled)> rows, bool plusIsSpace)
+    /// <remarks>A null value is a name without a '=', as in <c>?wsdl</c>.</remarks>
+    public static void AddQuery(RequestModel model, List<(string Key, string? Value, bool Enabled)> rows, bool plusIsSpace)
     {
         bool fits = true;
         string query = "";
         foreach (var (key, value, enabled) in rows)
         {
             if (!enabled) continue;
-            fits &= QueryString.SurvivesDecoding(key) && QueryString.SurvivesDecoding(value);
-            query += (query.Length > 0 ? "&" : "") + Part(key) + "=" + Part(value);
+            fits &= QueryString.SurvivesDecoding(key) && QueryString.SurvivesDecoding(value ?? "");
+            query += (query.Length > 0 ? "&" : "") + Part(key) + (value is null ? "" : "=" + Part(value));
         }
+        fits &= !QueryString.HasBareName(query);
         if (!fits) model.Path = RequestUrl.WithParams(model.Path, [], _ => query);
         foreach (var (key, value, enabled) in rows)
             if (fits || !enabled)
-                model.QueryParams.Add(new ParamRow { Key = Decoded(key, plusIsSpace), Value = Decoded(value, plusIsSpace), Enabled = enabled });
+                model.QueryParams.Add(new ParamRow { Key = Decoded(key, plusIsSpace), Value = Decoded(value ?? "", plusIsSpace), Enabled = enabled });
 
         string Part(string typed) => QueryString.SurvivesDecoding(typed)
             ? VariableResolver.EscapeOutsideTokens(Decoded(typed, plusIsSpace), Uri.EscapeDataString) : typed;

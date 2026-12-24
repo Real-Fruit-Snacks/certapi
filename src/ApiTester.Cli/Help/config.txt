@@ -22,7 +22,9 @@ Configuration is looked for in this order, first match winning:
   3. certapi.config.json        found by walking up from the working directory
   4. the per-user file          %APPDATA%\certapi\config.json
 --no-config ignores all four, which is how a run is made reproducible regardless of what
-happens to sit in the working directory.
+happens to sit in the working directory. A file found by walking up is named in a note on
+stderr when it switches off certificate checks, sets a proxy, adds trusted CA certificates
+or uses ${env:...}: it can come with a repository that somebody else wrote.
 
 A profile supplies defaults for the options a command already understands — certificate,
 proxy, bypass list, CA files, TLS floor, revocation, retries, timeouts, workspace, and

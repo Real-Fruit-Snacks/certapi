@@ -62,7 +62,7 @@ public static class BatchCommand
         {
             if (HeaderValues.HasLineBreak(bearer))
                 throw new CliUsageException("--bearer cannot contain a line break or NUL character.");
-            cliHeaders.Add(new KeyValuePair<string, string>("Authorization", "Bearer " + bearer));
+            AddressCredentials.Add(cliHeaders, "Bearer " + bearer);
         }
         var defaultHeaders = services.Profile is not null
             ? services.Profile.WithStandingHeaders(cliHeaders)

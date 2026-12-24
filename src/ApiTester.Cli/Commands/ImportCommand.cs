@@ -26,7 +26,13 @@ public static class ImportCommand
         void add(CollectionNode node, bool hasVariables = true)
         {
             CheckEnvironmentTokens(node, leaveOut: !hasVariables, stderr);
-            changes.Add(s => Target(s, into)(node));
+            changes.Add(s =>
+            {
+                var siblings = Target(s, into);
+                if (node.IsFolder && siblings.Any(n => n.IsFolder && n.Name.Equals(node.Name, StringComparison.OrdinalIgnoreCase)))
+                    stderr.WriteLine($"warning: there is a folder named '{node.Name}' already, and commands refuse a name that two folders have. Rename or remove one of them.");
+                siblings.Add(node);
+            });
         }
         void warn(IEnumerable<string> warnings)
         {
@@ -78,6 +84,7 @@ public static class ImportCommand
                 ParsedCollection pc;
                 try { pc = OpenApiImporter.Parse(document); }
                 catch (Exception ex) { throw new CliDataException($"Could not parse '{positionals[1]}': {ex.Message}"); }
+                OpenApiImporter.NameThePathParameters(pc);
                 if (OpenApiImporter.NameTheServer(pc) is { } start)
                     warn([$"the document names no server{(start.Trim('/').Length > 0 ? $" beyond '{start}'" : "")}, so the requests start with {OpenApiImporter.ServerVariable}. Give it a value in an environment, or with --var baseUrl=https://…"]);
                 var node = CollectionNode.FromParsed(pc);
@@ -94,14 +101,18 @@ public static class ImportCommand
                 catch (HarFormatException ex) { throw new CliDataException(ex.Message); }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { throw new CliDataException($"Could not read HAR file '{positionals[1]}': {ex.Message}"); }
                 var pc = new ParsedCollection { Name = Path.GetFileNameWithoutExtension(positionals[1]) };
+                int others = 0;
                 for (int i = 0; i < har.Log.Entries.Count; i++)
                 {
+                    if (CassetteCommand.IsOtherScheme(har.Log.Entries[i].Request.Url)) { others++; continue; }
                     var request = HarReader.ToParsedRequest(har.Log.Entries[i]);
                     pc.Requests.Add(request);
                     string? lost = HarReader.MissingBody(har.Log.Entries[i])
                         ?? (request.BodyBytes is null ? null : "it is not text, and a saved request keeps its body as text. certapi run <file.har> sends it as it was recorded");
                     if (lost is not null) warn([$"entry {i + 1}, {request.Method} {MarkdownSecrets.RedactUrl(request.Url)}, is saved without its body: {lost}."]);
                 }
+                if (others > 0 && pc.Requests.Count == 0) throw new CliDataException("Nothing to import: no entry of the archive has an http(s) address.");
+                if (others > 0) warn([others + " entry(ies) not imported: not an http(s) address."]);
                 var node = CollectionNode.FromParsed(pc);
                 add(node, hasVariables: false);
                 added = CountRequests(node); what = node.Name;
@@ -234,9 +245,9 @@ public static class ImportCommand
     }
 
     /// <summary>Where new nodes go: the collections root, or a root folder found/created by name.</summary>
-    private static Action<CollectionNode> Target(AppState state, string? into)
+    private static List<CollectionNode> Target(AppState state, string? into)
     {
-        if (into is null) return n => state.Collections.Add(n);
+        if (into is null) return state.Collections;
         var folder = state.Collections.FirstOrDefault(
             n => n.IsFolder && n.Name.Equals(into, StringComparison.OrdinalIgnoreCase));
         if (folder is null)
@@ -244,7 +255,7 @@ public static class ImportCommand
             folder = new CollectionNode { Name = into, IsFolder = true };
             state.Collections.Add(folder);
         }
-        return n => folder.Children.Add(n);
+        return folder.Children;
     }
 
     /// <summary>Names the requests that hold an <c>{{env:NAME}}</c>: it is read from the environment of whoever

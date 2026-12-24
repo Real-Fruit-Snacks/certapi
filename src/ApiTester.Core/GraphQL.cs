@@ -320,6 +320,7 @@ public static class GraphQL
                 ofType {
                   kind
                   name
+                  ofType { kind name ofType { kind name ofType { kind name } } }
                 }
               }
             }
@@ -328,8 +329,13 @@ public static class GraphQL
         """;
 
     /// <summary>Renders a GraphQL <c>__schema</c> introspection JSON response as clean GraphQL SDL.</summary>
-    public static string RenderSdl(string introspectionJson)
+    public static string RenderSdl(string introspectionJson) => RenderSdl(introspectionJson, out _);
+
+    /// <summary>The same, with the number of types the answer describes only down to a list or a
+    /// non-null of something it does not name. Those are written as <c>Any</c>.</summary>
+    public static string RenderSdl(string introspectionJson, out int cutTypes)
     {
+        cutTypes = 0;
         using var doc = JsonDocument.Parse(introspectionJson);
         var schema = LocateSchema(doc.RootElement)
             ?? throw new FormatException("Response does not contain a GraphQL data.__schema object.");
@@ -390,8 +396,8 @@ public static class GraphQL
                             {
                                 string? fn = ReadString(f, "name");
                                 if (fn is null) continue;
-                                string ft = f.TryGetProperty("type", out var fte) ? FormatTypeRef(fte) : "String";
-                                sb.AppendLine($"  {fn}: {ft}");
+                                string ft = f.TryGetProperty("type", out var fte) ? FormatTypeRef(fte, ref cutTypes) : "String";
+                                sb.AppendLine($"  {fn}: {ft}{DefaultOf(f)}");
                             }
                         sb.AppendLine("}");
                         sb.AppendLine();
@@ -418,12 +424,12 @@ public static class GraphQL
                                     {
                                         string? an = ReadString(arg, "name");
                                         if (an is null) continue;
-                                        string at = arg.TryGetProperty("type", out var ate) ? FormatTypeRef(ate) : "String";
-                                        argParts.Add($"{an}: {at}");
+                                        string at = arg.TryGetProperty("type", out var ate) ? FormatTypeRef(ate, ref cutTypes) : "String";
+                                        argParts.Add($"{an}: {at}{DefaultOf(arg)}");
                                     }
                                 }
                                 string argStr = argParts.Count > 0 ? $"({string.Join(", ", argParts)})" : "";
-                                string ft = f.TryGetProperty("type", out var fte) ? FormatTypeRef(fte) : "String";
+                                string ft = f.TryGetProperty("type", out var fte) ? FormatTypeRef(fte, ref cutTypes) : "String";
                                 sb.AppendLine($"  {fn}{argStr}: {ft}");
                             }
                         }
@@ -481,17 +487,24 @@ public static class GraphQL
         return null;
     }
 
-    private static string FormatTypeRef(JsonElement t, int depth = 0)
+    private static string FormatTypeRef(JsonElement t, ref int cut, int depth = 0)
     {
-        if (depth > 10 || t.ValueKind != JsonValueKind.Object) return "Any";
-        string? kind = ReadString(t, "kind");
-        string? name = ReadString(t, "name");
-        if (kind == "NON_NULL" && t.TryGetProperty("ofType", out var inner))
-            return FormatTypeRef(inner, depth + 1) + "!";
-        if (kind == "LIST" && t.TryGetProperty("ofType", out var item))
-            return "[" + FormatTypeRef(item, depth + 1) + "]";
-        return name ?? "Any";
+        if (depth <= 10 && t.ValueKind == JsonValueKind.Object)
+        {
+            string? kind = ReadString(t, "kind");
+            if (kind == "NON_NULL" && t.TryGetProperty("ofType", out var inner))
+                return FormatTypeRef(inner, ref cut, depth + 1) + "!";
+            if (kind == "LIST" && t.TryGetProperty("ofType", out var item))
+                return "[" + FormatTypeRef(item, ref cut, depth + 1) + "]";
+            if (ReadString(t, "name") is { } name) return name;
+        }
+        cut++;
+        return "Any";
     }
+
+    /// <summary>The default of an argument or input field, which the server gives as GraphQL text.</summary>
+    private static string DefaultOf(JsonElement value) =>
+        ReadString(value, "defaultValue") is { } text ? " = " + text : "";
 
     private static string? ReadString(JsonElement el, string prop) =>
         el.ValueKind == JsonValueKind.Object && el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.String
