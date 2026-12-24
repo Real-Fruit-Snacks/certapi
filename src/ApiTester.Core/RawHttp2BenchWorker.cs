@@ -303,6 +303,9 @@ internal sealed class RawHttp2BenchWorker : IDisposable
 
                     pending = new PendingStream(streamId, conn.PeerInitialWindowSize);
                     conn.Pending[streamId] = pending;
+                    // The reader may have ended the pending streams just before this one was among them.
+                    if (!conn.Connected || streamId > conn.LastStreamTaken)
+                        throw new GoAwayRejectedException();
 
                     bool hasBody = _bodyBytes.Length > 0;
                     int maxFrame = conn.PeerMaxFrameSize;
@@ -407,9 +410,13 @@ internal sealed class RawHttp2BenchWorker : IDisposable
                 bool ok = result.StatusCode is >= 200 and < 400;
                 return (ms, result.StatusCode, null, ok, false);
             }
-            catch (GoAwayRejectedException) when (attempt == 0)
+            catch (Exception ex) when (attempt == 0 && ex is not OperationCanceledException &&
+                                       (ex is GoAwayRejectedException || conn is not null && streamId > conn.LastStreamTaken))
             {
-                // RFC 9113 §6.8: streamId > lastStream was guaranteed unprocessed by peer; safe to retry once.
+                // RFC 9113 §6.8: a stream after the last one that the GOAWAY names was not processed by the
+                // peer, however the attempt ended; safe to retry once.
+                if (streamId > 0 && conn!.Pending.TryRemove(streamId, out var refused))
+                    refused.SendWindow.Abort(ex);
                 continue;
             }
             catch (OperationCanceledException)
@@ -715,8 +722,9 @@ internal sealed class RawHttp2BenchWorker : IDisposable
                             break;
 
                         case 0x07: // GOAWAY
-                            conn.Draining = true;
                             int lastStream = len >= 4 ? (BinaryPrimitives.ReadInt32BigEndian(payload.AsSpan(0, 4)) & 0x7FFFFFFF) : 0;
+                            conn.LastStreamTaken = lastStream;
+                            conn.Draining = true;
                             foreach (var kv in conn.Pending)
                             {
                                 if (kv.Key > lastStream && conn.Pending.TryRemove(kv.Key, out var rejected))
@@ -1070,6 +1078,7 @@ internal sealed class RawHttp2BenchWorker : IDisposable
         private readonly Queue<TaskCompletionSource<bool>> _slotWaiters = new();
         private volatile bool _connected = true;
         private volatile bool _draining;
+        private volatile int _lastStreamTaken = int.MaxValue;
         private int _aborted;
         private int _disposed;
 
@@ -1083,6 +1092,8 @@ internal sealed class RawHttp2BenchWorker : IDisposable
         public int PeerInitialWindowSize => Volatile.Read(ref _peerInitialWindowSize);
         public bool Connected => _connected;
         public bool Draining { get => _draining; set => _draining = value; }
+        /// <summary>The last stream that the peer takes, once a GOAWAY has named it.</summary>
+        public int LastStreamTaken { get => _lastStreamTaken; set => _lastStreamTaken = value; }
         public Task? ReaderTask { get; private set; }
 
         public H2Connection(Socket socket, Stream stream, bool lastCertRejected)

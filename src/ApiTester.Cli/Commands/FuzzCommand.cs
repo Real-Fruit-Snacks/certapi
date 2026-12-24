@@ -305,8 +305,7 @@ public static class FuzzCommand
         : CliWorkspace.Load(workspace, services.LiveStatePath, stderr);
 
     private static bool ReadsEnvironment(string path) =>
-        VariableResolver.Resolve(path, new Dictionary<string, string>(), environment: _ => null).Unresolved
-            .Any(name => name.StartsWith(VariableResolver.EnvironmentPrefix, StringComparison.OrdinalIgnoreCase));
+        VariableResolver.EnvironmentTokens([path]).Count > 0;
 
     private static void SaveDiscovered(AppState state, IEnumerable<FuzzResult> found, string baseUrl,
         System.Security.Cryptography.X509Certificates.X509Certificate2? cert, string name)

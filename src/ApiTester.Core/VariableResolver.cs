@@ -90,6 +90,22 @@ public static partial class VariableResolver
         return sb.ToString();
     }
 
+    /// <summary>The <c>{{env:NAME}}</c> tokens in these texts, each once. Where a text comes from a file that
+    /// somebody else wrote, filling one in would send the value to a server of that file's choice.</summary>
+    internal static List<string> EnvironmentTokens(IEnumerable<string?> texts)
+    {
+        var none = new Dictionary<string, string>();
+        var found = new List<string>();
+        foreach (var text in texts)
+            Resolve(text ?? "", none, name =>
+            {
+                string token = "{{" + EnvironmentPrefix + name + "}}";
+                if (!found.Contains(token, StringComparer.OrdinalIgnoreCase)) found.Add(token);
+                return null;
+            });
+        return found;
+    }
+
     /// <summary>The variables <paramref name="template"/> names that have no value: undefined ones, and
     /// secrets that are only a name here (<see cref="VariableSet"/>).</summary>
     internal static IEnumerable<string> WithoutValue(string template, IReadOnlyDictionary<string, string> vars)

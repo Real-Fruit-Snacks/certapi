@@ -289,6 +289,13 @@ a third of the size of the one in 3.3.2, and four to seven times faster to start
 - A Content-Type typed with `-H`, or sent by a caller of `serve`, goes out without a body as well; it was dropped without a word.
 - `mqtt`, `signalr` and `graphql subscribe` name the time limit when it runs out before there is a connection; they said "The operation was canceled."
 - The certificate files of `serve --tls` are replaced even when another program has them open for a moment; that ended in an error or a new certificate.
+- `import har`, `import openapi` and `import wsdl` leave out a request that holds `{{env:NAME}}`, and the other imports keep it, each with a warning. `call` and `diff-env --openapi` refuse such an operation. Before, running one sent the value of that environment variable to the server the file names, without a word.
+- Compressed bodies are kept in a cassette as text, without the credentials in them. Before, they were kept as bytes with the credentials inside, also in what `cassette show` and `cassette export-har` gave out, and `export sdk --from-har` typed them as binary.
+- `cassette replay --base-url` and `cassette diff` count a redirect to the recorded host as the same when it leads to the new host. Before, it was reported as a change.
+- `twin` answers schemas built with `allOf`, `oneOf` or `anyOf`, and lists without a `type`. Before, it answered `{}`.
+- `export sdk` makes `readOnly` properties optional in the types a request sends. Before, the client demanded them from the caller.
+- A request in a `.http` file without a name is named after its method and path. Before, the name included the query, which can hold a key.
+- `bench --raw-engine --http2` sends a request again on a new connection when the server ends the old one just before it. Before, such a request could be counted as a network error.
 
 ## [3.3.2] - 2026-12-21
 

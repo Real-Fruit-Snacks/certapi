@@ -246,14 +246,7 @@ public static class ImportCommand
 
         bool Uses(string name, List<string?> texts, string what = "")
         {
-            var found = new List<string>();
-            foreach (var text in texts)
-                VariableResolver.Resolve(text ?? "", NoVariables, variable =>
-                {
-                    variable = "{{" + VariableResolver.EnvironmentPrefix + variable + "}}";
-                    if (!found.Contains(variable, StringComparer.OrdinalIgnoreCase)) found.Add(variable);
-                    return null;
-                });
+            var found = VariableResolver.EnvironmentTokens(texts);
             if (found.Count == 0) return false;
             string said = what + "'" + name + (leaveOut ? "' was not imported: it holds " : "' holds ") + string.Join(", ", found) +
                           (leaveOut ? ". Running it would send the value of " : ". Running it sends the value of ") +
@@ -263,8 +256,6 @@ public static class ImportCommand
             return true;
         }
     }
-
-    private static readonly Dictionary<string, string> NoVariables = new();
 
     /// <summary>The texts of a request in which variables are filled in when it is run.</summary>
     private static List<string?> Texts(RequestModel m)
