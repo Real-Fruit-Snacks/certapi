@@ -25,7 +25,8 @@ Connection:
   -H, --header "k: v"       Extra header on negotiate and the WebSocket handshake (repeatable)
   --skip-negotiation        Open the WebSocket straight away (a hub configured with
                             SkipNegotiation, or a ws:// / wss:// hub URL)
-  --json                    Print each hub record as raw JSON instead
+  --json                    Print each hub record as raw JSON instead (of the events, only
+                            those --on names)
   -q, --quiet               No connect/close notices on stderr
 
 TLS / certificates:

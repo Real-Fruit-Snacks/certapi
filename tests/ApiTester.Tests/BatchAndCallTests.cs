@@ -262,7 +262,7 @@ public sealed class BatchAndCallTests : IDisposable
         Assert.Equal(ExitCodes.Ok, Certapi(["batch", "-"], new StringReader($"\uFEFF{server.BaseUrl}/batch")).Exit);
         Assert.Equal(ExitCodes.Ok, Certapi(["fuzz", server.BaseUrl, "-w", "-", "-q"], new StringReader("\uFEFFfuzz\n")).Exit);
         Assert.Equal(["/batch", "/fuzz"], server.Requests.Select(r => r.Path));
-        Assert.Equal(ExitCodes.Ok, Certapi(["graphql", "query", server.BaseUrl + "/gql", "@-"], new StringReader("\uFEFF{ a }")).Exit);
+        Certapi(["graphql", "query", server.BaseUrl + "/gql", "@-"], new StringReader("\uFEFF{ a }"));   // "ok" is no GraphQL answer
         Assert.DoesNotContain("FEFF", Encoding.UTF8.GetString(server.Requests.Last().Body), StringComparison.OrdinalIgnoreCase);
         Assert.Contains("{ a }", Encoding.UTF8.GetString(server.Requests.Last().Body));
     }

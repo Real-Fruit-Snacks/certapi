@@ -27,6 +27,9 @@ Options:
 TLS / certificates:
 <<certificate options>>
 <<transport options>>
+Exit 1 when the request fails, when the answer carries GraphQL errors, and when it is not a
+GraphQL response at all (a login page).
+
 Safe mode (--safe-mode): allows introspect and read-only query operations; blocks mutations
 and subscriptions with exit 2.
 

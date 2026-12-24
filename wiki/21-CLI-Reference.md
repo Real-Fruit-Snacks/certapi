@@ -904,12 +904,14 @@ Accepts the [certificate](#certificate-options) and
 |---|---|---|
 | `-H, --header "k: v"` | none | Add a header to the subscription. Repeatable |
 | `--max-events <n>` | unlimited | Stop after *n* events. What makes this usable in a script instead of a terminal you have to interrupt |
+| `--answer-timeout <s>` | `300` | How long the server may take to send its response headers; `0` for no limit. Some servers send them only with the first event. Between events there is no limit |
 | `--json` | off | One JSON object per event as newline-delimited JSON: `{event, data, id, retry}` — pipes straight into `jq` |
 | `-q, --quiet` | off | No connecting/ended notices on stderr |
 | `--workspace <file>` | live state | Read trust pins and captured tokens from a workspace file |
 | `--no-auto-token` | off | Do not attach a captured bearer token to the request |
 
-Runs until the stream ends, `--max-events` is reached, or Ctrl+C.
+Runs until the stream ends, `--max-events` is reached, or Ctrl+C. Exit 0 when the stream ends, 1 on a
+transport error and when the answer is not an event stream (a login page, a JSON error).
 
 ---
 
@@ -940,7 +942,8 @@ stdin that is a pipe nobody closes (a CI step, a scheduled task) does not hold t
 back, and `-m … --expect 1` there still finishes. With `--expect 0`, everything piped is sent
 before the command ends. At a terminal, each line you type is sent as it is entered. Received text messages print to stdout as they arrive, and a binary
 frame prints as `[binary N bytes]`. Runs until the server closes, `--expect` is reached, or Ctrl+C.
-Exit 0 on a clean close; exit 1 when the connection fails or breaks, including under `--expect`.
+Exit 0 on a clean close; exit 1 when the connection fails or breaks, when the server closes it with an
+error code (1008, 1011, …), and when it closes before the messages `--expect` waits for have arrived.
 
 ---
 
@@ -1587,7 +1590,7 @@ print the events the hub sends. An Azure SignalR redirect (negotiate answering w
 | `--access-token <token>` | captured, if any | Bearer token for negotiate and the WebSocket — what a JavaScript client's `accessTokenFactory` returns |
 | `-H, --header "k: v"` | none | Extra header on negotiate and the handshake. Repeatable |
 | `--skip-negotiation` | off | Open the WebSocket straight away, for a hub configured with `SkipNegotiation` (implied by a `ws://`/`wss://` URL) |
-| `--json` | off | Print every hub record as raw JSON |
+| `--json` | off | Print every hub record as raw JSON; of the events, only those `--on` names |
 | `-q, --quiet` | off | No connect and close notices |
 | `--workspace <file>` | live state | Read trust pins and captured tokens from a workspace file |
 | `--no-auto-token` | off | Do not use a captured bearer token |
@@ -1634,7 +1637,8 @@ over a secure WebSocket (subprotocol `mqtt`, path `/mqtt` when none is given); `
 | `--workspace <file>` | live state | Read trust pins from a workspace file |
 
 Messages print as `topic payload`. A broker that refuses the connection says why (bad user name or
-password, not authorized, client identifier rejected…), as does a refused subscription. Subscribing
+password, not authorized, client identifier rejected…), as does a refused subscription, and an MQTT 5
+broker that ends the session with an error (exit 1). Subscribing
 keeps listening until `--count`, `--seconds`, the broker disconnecting, or Ctrl+C; publishing only
 exits once the messages are sent (and, at QoS 1, acknowledged). Accepts the
 [certificate](#certificate-options) and [streaming transport](#transport-options-streaming-subset)
@@ -2420,7 +2424,7 @@ certapi graphql query <url> <query|@file|@-> [--variables <json|@file>] [--opera
 certapi graphql subscribe <url> <subscription|@file|@-> [--variables <json|@file>] [--operation <name>] [--protocol ws|sse] [--max-events <n>] [--timeout <s>] [--json] [options]
 ```
 
-First-class GraphQL client over mutual TLS. `introspect` runs standard `__schema` introspection and prints a summary or GraphQL SDL; `query` executes queries/mutations with variables, explicit operation names, and `--select` JSON path extraction; `subscribe` streams live subscriptions over RFC `graphql-transport-ws` (`connection_init`, `connection_ack`, `ping`/`pong`, `subscribe`, `next`, `error`, `complete`) or GraphQL-over-SSE. Under `--safe-mode`, `introspect` and read-only `query` operations are permitted while mutations and subscriptions exit `2`.
+First-class GraphQL client over mutual TLS. `introspect` runs standard `__schema` introspection and prints a summary or GraphQL SDL; `query` executes queries/mutations with variables, explicit operation names, and `--select` JSON path extraction; `subscribe` streams live subscriptions over RFC `graphql-transport-ws` (`connection_init`, `connection_ack`, `ping`/`pong`, `subscribe`, `next`, `error`, `complete`) or GraphQL-over-SSE. Under `--safe-mode`, `introspect` and read-only `query` operations are permitted while mutations and subscriptions exit `2`. The exit code is `1` when the request fails, when the answer carries GraphQL errors, and when it is not a GraphQL response at all (a login page).
 
 Accepts the [certificate](#certificate-options), [transport](#transport-options), and [global](#global-options) option blocks.
 

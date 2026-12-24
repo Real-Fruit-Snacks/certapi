@@ -6,6 +6,9 @@ arrives. Runs until the server ends the stream, --max-events is reached, or Ctrl
 Options:
   -H, --header "k: v"     Add a request header (repeatable)
   --max-events <n>        Stop after n events
+  --answer-timeout <s>    How long the server may take to send its response headers (default
+                          300, 0 for no limit). Some servers send them only with the first
+                          event. Between events there is no limit
   --json                  Print one JSON object per event (ndjson): {event,data,id,retry}
   -q, --quiet             Don't print the connecting/ended notices on stderr
 
@@ -37,4 +40,5 @@ Examples:
   certapi sse https://api.example.com/events --cert "CN=My Client"
   certapi sse https://api.example.com/stream --max-events 5 --json
 
-Events go to stdout; notices go to stderr. Exit 0 when the stream ends, 1 on transport errors.
+Events go to stdout; notices go to stderr. Exit 0 when the stream ends, 1 on
+transport errors and when the answer is not an event stream (a login page, a JSON error).

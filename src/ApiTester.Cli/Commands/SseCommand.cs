@@ -24,6 +24,16 @@ public static class SseCommand
                 throw new CliUsageException($"--max-events expects a positive number, got '{maxRaw}'.");
             maxEvents = m;
         }
+        // Not the 30 s a WebSocket handshake gets: some servers send their headers only with the
+        // first event.
+        TimeSpan answerWithin = services.StreamAnswerWithin * 10;
+        if (args.Value("--answer-timeout") is { } answerRaw)
+        {
+            if (!int.TryParse(answerRaw, out var s) || s < 0)
+                throw new CliUsageException($"--answer-timeout expects a number of seconds, or 0 for no limit, got '{answerRaw}'.");
+            // A timer takes at most 49 days; more than that is no limit either.
+            answerWithin = s is 0 or > 4_000_000 ? Timeout.InfiniteTimeSpan : TimeSpan.FromSeconds(s);
+        }
         // Resolve the certificate before Positionals() so its options aren't seen as leftovers.
         var cert = CliCert.Resolve(args, store, services, stderr);
 
@@ -55,10 +65,16 @@ public static class SseCommand
         async Task<int> StreamAsync()
         {
             int count = 0;
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(services.Cancel);
+            using var reader = OutputReader.StopWhenGone(stdout, stop);
+            using var answered = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
+            if (!quiet) _ = NoteSilenceAsync(answered.Token);
             try
             {
                 await foreach (var ev in SseClient.StreamAsync(url, cert, headerPairs, insecure,
-                                   transport, predicates.For(new Uri(url).Host), services.Cancel))
+                                   transport, predicates.For(new Uri(url).Host), stop.Token,
+                                   answerWithin: answerWithin, connectWithin: services.StreamAnswerWithin,
+                                   answered: answered.Cancel, answerHint: " (--answer-timeout <s> waits longer, 0 without limit)"))
                 {
                     if (json)
                         stdout.WriteLine(CliJson.WriteCompact(w =>
@@ -82,9 +98,9 @@ public static class SseCommand
                 if (!quiet) stderr.WriteLine($"stream ended ({count} event{(count == 1 ? "" : "s")}).");
                 return ExitCodes.Ok;
             }
-            catch (OperationCanceledException) when (services.Cancel.IsCancellationRequested)
+            catch (OperationCanceledException) when (stop.IsCancellationRequested)
             {
-                if (!quiet) stderr.WriteLine($"cancelled ({count} event{(count == 1 ? "" : "s")} received).");
+                if (!quiet) stderr.WriteLine($"{(reader.Gone ? OutputReader.Notice : "cancelled")} ({count} event{(count == 1 ? "" : "s")} received).");
                 return ExitCodes.Ok;
             }
             catch (System.Net.Http.HttpRequestException ex)
@@ -92,6 +108,18 @@ public static class SseCommand
                 stderr.WriteLine("error: " + ex.Message);
                 return ExitCodes.Failure;
             }
+            finally { answered.Cancel(); }
+        }
+
+        // The wait for a server that may never answer is long: say that it is one. By then a TLS
+        // handshake nobody answers has ended with an error of its own.
+        async Task NoteSilenceAsync(CancellationToken answered)
+        {
+            var silence = services.StreamAnswerWithin * 1.5;
+            try { await Task.Delay(silence, answered); }
+            catch (OperationCanceledException) { return; }
+            stderr.WriteLine($"no answer yet after {silence.TotalSeconds:0.###} s; still waiting" +
+                (answerWithin == Timeout.InfiniteTimeSpan ? "" : $", {answerWithin.TotalSeconds:0.###} s in all (--answer-timeout)") + " …");
         }
     }
 }

@@ -29,7 +29,9 @@ echo '{"ping":1}' | certapi ws wss://api.example.com/socket --expect 1
   flags as `send` work unchanged.
 
 Received messages go to **stdout**, a binary frame as `[binary N bytes]`; notices go to **stderr**.
-Exit 0 on a clean close; exit 1 when the connection fails or breaks, including under `--expect`.
+Exit 0 on a clean close; exit 1 when the connection fails or breaks, when the server closes it with an
+error code (1008 policy violation, 1011 internal server error, …), and when it closes before the
+messages `--expect` waits for have arrived. The close code and the server's reason are printed.
 
 ## Server-Sent Events
 
@@ -42,13 +44,17 @@ certapi sse https://api.example.com/stream --max-events 5 --json
   `id:`, `retry:` or comment lines is not an event.
 - **`--json`** — print one JSON (JavaScript Object Notation) object per event
   (`{event,data,id,retry}`), i.e. ndjson (newline-delimited JSON).
+- **`--answer-timeout <s>`** — how long the server may take to send its response headers: 300 seconds
+  by default, 0 for no limit. Some servers send them only with the first event. Once they are in,
+  events may be as far apart as they like.
 - **`-H`** request headers, plus the usual cert/insecure flags.
 - **`-q, --quiet`** — no connecting/ended notices on stderr.
 - **`--workspace <file>`** — read trust pins and captured tokens from a workspace file.
 - Pins, automatic tokens, proxy control, and revocation checking work exactly as on `ws` above.
 
 Events go to stdout; the connecting/ended notices to stderr. Exit 0 when the stream ends, 1 on a
-transport error.
+transport error and when the answer is not an event stream at all, such as a login page or a JSON
+error with status 200: the error shows how it starts.
 
 `sse` follows a redirect on the same origin (scheme, host and port), or from http to https on the
 same host, and refuses one to another origin, because the request's headers and client certificate would go with it — connect to that
@@ -106,9 +112,18 @@ which is most of what goes wrong with a new device certificate. AWS IoT on port 
 `--alpn x-amzn-mqtt-ca`; Azure IoT Hub wants `--username {hub}.azure-devices.net/{device}/?api-version=2021-04-12`.
 See the [CLI Reference](21-CLI-Reference.md#mqtt) for every option.
 
+## Servers that never answer, readers that leave
+
 `ws`, `signalr` and `mqtt` give a server that accepted the connection 30 seconds to answer the
-handshake, then stop with exit code 1. `mqtt --seconds` also exits 1 when the time runs out before the
+handshake, the TLS one included, then stop with exit code 1. `sse` does the same for TLS and waits
+longer for the response headers (`--answer-timeout`). Only silence of the server counts: a smart card
+may ask for its PIN for as long as you need. `--connect-timeout` replaces the 30 seconds for
+connecting and TLS. `mqtt --seconds` also exits 1 when the time runs out before the
 broker accepted the session, the subscription or a message sent with `--qos 1`.
+
+All of them stop, with exit code 0, when the program reading their output has gone, as in
+`certapi sse … | head -n 2`. An `--invoke` that is still running and messages still to be published are
+finished first.
 
 ## Try it locally
 

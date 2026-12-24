@@ -28,6 +28,17 @@ public static class ConnectionsCommand
         var transport = transportOverrides.ApplyTo(
             new TransportOptions { IgnoreServerCertificateErrors = insecure });
 
+        // The certificates pinned with `certapi trust add`. A workspace that cannot be read leaves
+        // the command without pins, not without an answer.
+        AppState state;
+        try { state = CliWorkspace.LoadLight(null, services.LiveStatePath); }
+        catch (CliDataException ex)
+        {
+            stderr.WriteLine($"warning: {ex.Message} — continuing without the certificates pinned with `certapi trust add`");
+            state = new AppState();
+        }
+        var trust = new TrustPredicates(state).For(parsed.Host);
+
         // Started before the first request, so every connection these requests open is observed
         // from its own beginning — a connection that predates it is reported as such rather than
         // given an invented age.
@@ -44,6 +55,7 @@ public static class ConnectionsCommand
             for (int i = 0; i < size; i++)
                 inFlight.Add(services.Client.SendAsync(request, cert,
                     transport: transport,
+                    trustServerCertificate: trust,
                     cancellationToken: services.Cancel));
 
             foreach (var task in inFlight)

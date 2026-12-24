@@ -124,9 +124,15 @@ public static class MqttCommand
             // What this command still needs from the broker. --seconds running out before it came
             // is a failure, not the end of a session.
             string? unanswered = "the MQTT CONNECT";
+            // The messages to publish go out whether or not anybody reads what this prints.
+            bool listening = false;
+            using var reader = OutputReader.StopWhenGone(stdout, cts, () => listening);
             var watch = Stopwatch.StartNew();
             ushort nextId = 0;
             ushort NextId() => nextId = (ushort)(nextId == ushort.MaxValue ? 1 : nextId + 1);
+
+            string Why(MqttPacket? p) =>
+                p is { Type: MqttCodec.Disconnect } && MqttCodec.DisconnectError(version, p) is { } why ? ": " + why : "";
 
             async Task<MqttPacket?> NextAsync() => await MqttCodec.ReadAsync(stream, cts.Token);
 
@@ -198,7 +204,7 @@ public static class MqttCommand
                     var subAck = await WaitForAsync(MqttCodec.SubAck, id);
                     if (subAck?.Type != MqttCodec.SubAck)
                     {
-                        stderr.WriteLine("error: the broker closed the connection instead of answering the subscription");
+                        stderr.WriteLine("error: the broker closed the connection instead of answering the subscription" + Why(subAck));
                         return ExitCodes.Failure;
                     }
                     var codes = MqttCodec.SubAckCodes(version, subAck);
@@ -230,7 +236,7 @@ public static class MqttCommand
                             var ack = await WaitForAsync(MqttCodec.PubAck, id);
                             if (ack?.Type != MqttCodec.PubAck)
                             {
-                                stderr.WriteLine("error: the broker closed the connection instead of acknowledging the publish");
+                                stderr.WriteLine("error: the broker closed the connection instead of acknowledging the publish" + Why(ack));
                                 return ExitCodes.Failure;
                             }
                             // MQTT 5 puts a reason code after the packet id; 0x80 and above is a refusal.
@@ -247,12 +253,24 @@ public static class MqttCommand
                 unanswered = null;
                 if (topics.Count > 0)
                 {
-                    while ((count is null || received < count) && await NextAsync() is { } p)
+                    listening = true;
+                    while (count is null || received < count)
                     {
+                        var p = await NextAsync();
+                        if (p is null)
+                        {
+                            if (!quiet && !cts.IsCancellationRequested) stderr.WriteLine("the broker closed the connection.");
+                            break;
+                        }
                         if (p.Type == MqttCodec.Publish) await OnPublishAsync(p);
                         else if (p.Type == MqttCodec.Disconnect)
                         {
-                            if (!quiet) stderr.WriteLine("the broker disconnected.");
+                            if (Why(p) is { Length: > 0 } why)
+                            {
+                                failed = true;
+                                stderr.WriteLine("error: the broker disconnected" + why);
+                            }
+                            else if (!quiet) stderr.WriteLine("the broker disconnected.");
                             break;
                         }
                     }
@@ -279,6 +297,7 @@ public static class MqttCommand
 
             try { await WriteAsync(MqttCodec.DisconnectPacket); } catch { /* already gone */ }
             if (session is not null) await session.CloseAsync(CancellationToken.None);
+            if (!quiet && reader.Gone) stderr.WriteLine(OutputReader.Notice + ".");
             if (!quiet && topics.Count > 0)
                 stderr.WriteLine($"done after {watch.Elapsed.TotalSeconds:F1} s ({received} message{(received == 1 ? "" : "s")}).");
             return failed ? ExitCodes.Failure : ExitCodes.Ok;
@@ -289,7 +308,8 @@ public static class MqttCommand
                 {
                     case "mqtts" or "ssl":
                         return await StreamTransport.OpenTlsAsync(broker.Host, broker.IsDefaultPort || broker.Port < 0 ? 8883 : broker.Port,
-                            cert, transport, predicates.For(broker.Host), alpn.Count > 0 ? alpn : null, cts.Token);
+                            cert, transport, predicates.For(broker.Host), alpn.Count > 0 ? alpn : null, cts.Token,
+                            services.StreamAnswerWithin);
                     case "mqtt" or "tcp":
                         return await StreamTransport.OpenPlainAsync(
                             broker.Host, broker.IsDefaultPort || broker.Port < 0 ? 1883 : broker.Port, transport, cts.Token);
