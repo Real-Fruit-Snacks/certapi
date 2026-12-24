@@ -241,10 +241,6 @@ public static class ServeCommand
         // Every certificate the gateway is given, with how it was chosen, so a renewal is found while it runs.
         var watchedCertificates = new List<(X509Certificate2 Certificate, CertificateOrigin Origin)>();
         if (cert is not null && certOrigin is not null) watchedCertificates.Add((cert, certOrigin));
-        if (certOrigin?.File is null && (Typed("--cert-password") || Typed("--key-file") || Typed("--key")))
-            throw new CliUsageException("--cert-password and --key-file belong to a certificate file: name it with --cert-file.");
-        if (cert is null && Typed("--cert-pin"))
-            throw new CliUsageException("--cert-pin unlocks the key of the client certificate: name one with --cert or --cert-file.");
 
         var positionals = args.Positionals();
         // The positional upstream is sugar for --upstream /=<url>, so one form, the other, or both

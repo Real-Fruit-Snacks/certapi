@@ -529,10 +529,7 @@ public sealed class ApiClient : IDisposable
                     // credential still attached — is about to be presented somewhere the user
                     // never named, which is the fact this whole record exists to expose.
                     var from = new Uri(currentUrl);
-                    bool crossOrigin =
-                        !string.Equals(from.Scheme, target.Scheme, StringComparison.OrdinalIgnoreCase) ||
-                        !string.Equals(from.Host, target.Host, StringComparison.OrdinalIgnoreCase) ||
-                        from.Port != target.Port;
+                    bool crossOrigin = !CorsProbe.SameOrigin(from, target);
                     bool carriedAuthorization = sentHeaders.Any(h =>
                         h.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase));
                     // https -> http takes the request off TLS entirely: no client certificate, and
@@ -556,11 +553,7 @@ public sealed class ApiClient : IDisposable
                     // (CVE-2022-27776): the jar scopes its own cookies, a typed one is for the host
                     // it was typed for. So is a typed Host: with it the new server would answer for a
                     // site it does not have.
-                    if (crossOrigin)
-                        sentHeaders.RemoveAll(h => h.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase) ||
-                                                   h.Key.Equals("Cookie", StringComparison.OrdinalIgnoreCase) ||
-                                                   h.Key.Equals("Host", StringComparison.OrdinalIgnoreCase) ||
-                                                   h.Key.Equals("Proxy-Authorization", StringComparison.OrdinalIgnoreCase));
+                    if (crossOrigin) sentHeaders.RemoveAll(StaysWithItsOrigin);
 
                     // Curl and every browser rewrite a redirected POST as a GET on a 301/302; the
                     // entity was for the resource that moved, not for the one it moved to. A 303
@@ -1710,6 +1703,14 @@ public sealed class ApiClient : IDisposable
             message.Content = new ByteArrayContent([]);
         return message;
     }
+
+    /// <summary>Whether a typed header is only for the origin it was typed for, so that a redirect to
+    /// another one goes without it.</summary>
+    internal static bool StaysWithItsOrigin(KeyValuePair<string, string> header) =>
+        header.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase) ||
+        header.Key.Equals("Cookie", StringComparison.OrdinalIgnoreCase) ||
+        header.Key.Equals("Host", StringComparison.OrdinalIgnoreCase) ||
+        header.Key.Equals("Proxy-Authorization", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Where a response redirects to, resolved against the URL that produced it, or null
     /// when it is not a redirect worth following. A 3xx without a Location is a final answer —

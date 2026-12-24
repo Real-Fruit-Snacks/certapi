@@ -58,9 +58,10 @@ public sealed class CredentialsInOutputTests : IDisposable
     [Fact]
     public async Task Json_output_has_the_address_without_its_credentials()
     {
+        int answers = 0;
         await using var server = new RawHttpServer(r => r.Path.StartsWith("/go", StringComparison.Ordinal)
             ? RawHttpServer.Response(302, "Found", "", "Location: /end?code=CANARY&page=2")
-            : RawHttpServer.Response(200, "OK", "{}", "X-Api-Key: CANARY" + r.Path.Length));
+            : RawHttpServer.Response(200, "OK", "{}", "X-Api-Key: CANARY" + Interlocked.Increment(ref answers)));
         string credentials = server.BaseUrl.Replace("//", "//svc:CANARY@");
         var state = new AppState();
         state.Environments.Add(new ApiEnvironment { Name = "Dev", Variables = { new Variable { Key = "s", Value = "CANARY", Secret = true }, new Variable { Key = "p", Value = "7" } } });
@@ -71,12 +72,17 @@ public sealed class CredentialsInOutputTests : IDisposable
         Assert.Contains($"{server.BaseUrl.Replace("//", "//svc:REDACTED@")}/me?api_key=REDACTED&page=7", run.Out.Replace("\\u0026", "&"));
         Assert.Equal("/me?api_key=CANARY&page=7", server.Requests.Last().Path);
 
-        // The archive has "[redacted]" where the answer has a key.
-        var diff = Run(5, "run", "--diff-har", At("a.har"), "--json", "--html-report", At("a.html"));
-        Assert.Contains("\"X-Api-Key\"", diff.Out);
-        Assert.Contains("header X-Api-Key: [redacted] -> [redacted]", diff.Err);
+        // The archive has "[redacted]" where the answer has a key: nothing to compare it with.
+        var same = Run(5, "run", "--diff-har", At("a.har"), "--json");
+        Assert.True(same.Code == 0, same.Out + same.Err);
 
         Assert.Equal(0, Run(5, "send", credentials + "/me?api_key=CANARY", "--har", At("full.har"), "--har-include-secrets").Code);
+        var diff = Run(5, "run", "--diff-har", At("full.har"), "--json", "--html-report", At("a.html"));
+        Assert.Equal(1, diff.Code);
+        Assert.Contains("\"X-Api-Key\"", diff.Out);
+        Assert.Contains("header X-Api-Key: [redacted] -> [redacted]", diff.Err);
+        var sent = Run(5, "send", credentials + "/me?api_key=CANARY", "--diff", At("full.har"));
+        Assert.DoesNotContain("CANARY", sent.Err);
         var replay = Run(5, "run", At("full.har"), "--json");
         var connections = Run(5, "connections", credentials + "/c?api_key=CANARY", "-n", "1", "--json");
         Assert.Equal("/c?api_key=CANARY", server.Requests.Last().Path);
@@ -84,7 +90,8 @@ public sealed class CredentialsInOutputTests : IDisposable
         var fuzz = Run(5, "fuzz", credentials, "-w", At("words"), "--json", "--all");
         var redirects = Run(5, "send", server.BaseUrl + "/go", "-L", "--show-redirects");
         Assert.Contains("/end?code=REDACTED&page=2", redirects.Err);
-        foreach (var r in new[] { run, diff, replay, connections, fuzz })
+        Assert.Contains("header X-Api-Key: [redacted] -> [redacted]", sent.Err);
+        foreach (var r in new[] { run, same, diff, replay, connections, fuzz, Run(5, "fuzz", credentials, "-w", At("words"), "--all") })
         {
             Assert.Contains("api_key=REDACTED", r.Out);
             Assert.DoesNotContain("CANARY", r.Out + r.Err);

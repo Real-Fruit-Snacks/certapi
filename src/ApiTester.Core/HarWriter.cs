@@ -40,6 +40,9 @@ public static class HarWriter
     /// <see cref="HarTimings"/>), and nulls omitted — with the generated metadata.</summary>
     internal static JsonSerializerOptions Options => HarJson.Default.Options;
 
+    /// <summary>What stands in place of a header value that is left out.</summary>
+    internal const string Redacted = "[redacted]";
+
     /// <summary>Is this header name one of the sensitive ones redacted when
     /// <c>includeSecrets</c> is false (see <see cref="SecretHeaders.IsSecret"/>).</summary>
     public static bool IsSecretHeader(string name) => SecretHeaders.IsSecret(name);
@@ -50,7 +53,7 @@ public static class HarWriter
     public static List<HarNameValue> Redact(IEnumerable<HarNameValue> headers, bool includeSecrets)
         => headers.Select(h => includeSecrets || !IsSecretHeader(h.Name)
                 ? h
-                : h with { Value = "[redacted]" })
+                : h with { Value = Redacted })
             .ToList();
 
     /// <summary>Build one HAR entry for the final response of an exchange (no redirect hops).</summary>
@@ -195,9 +198,11 @@ public static class HarWriter
     public static IReadOnlyList<HarEntry> FromExchangeWithRedirects(ApiRequest request, ApiResponse response, bool includeSecrets)
     {
         var entries = new List<HarEntry>();
-        var requestHeaders = Redact(request.Headers.Select(h => new HarNameValue(h.Key, h.Value)), includeSecrets);
         // What each hop was sent with. As ApiClient follows them: a 303, and a 301 or 302 to a POST, go on
-        // as a GET without the body; every other redirect repeats the request.
+        // as a GET without the body; every other redirect repeats the request. Another origin does not get
+        // the credentials.
+        var sent = request.Headers.ToList();
+        List<HarNameValue> SentHeaders() => Redact(sent.Select(h => new HarNameValue(h.Key, h.Value)), includeSecrets);
         string method = request.Method.Method;
         var postData = PostDataOf(request, includeSecrets);
         // What is left for the final entry once every hop has its own time.
@@ -224,7 +229,7 @@ public static class HarWriter
                     Method = method,
                     Url = hopUrl,
                     HttpVersion = "HTTP/1.1",
-                    Headers = requestHeaders,
+                    Headers = SentHeaders(),
                     QueryString = queryString,
                     PostData = postData
                 },
@@ -247,21 +252,29 @@ public static class HarWriter
             });
             started += hop.Elapsed;
             bool isSafe = method.Equals("GET", StringComparison.OrdinalIgnoreCase) || method.Equals("HEAD", StringComparison.OrdinalIgnoreCase);
+            bool dropsBody;
             if (request.KeepMethodOnRedirect)
+                dropsBody = hop.StatusCode is 303 || hop.StatusCode is 301 or 302 && !request.KeepBodyOnRedirect;
+            else
             {
-                if (hop.StatusCode is 303 || hop.StatusCode is 301 or 302 && !request.KeepBodyOnRedirect) postData = null;
+                dropsBody = (hop.StatusCode == 303 && !isSafe) ||
+                    (hop.StatusCode is 301 or 302 && method.Equals("POST", StringComparison.OrdinalIgnoreCase));
+                if (dropsBody) method = "GET";
             }
-            else if ((hop.StatusCode == 303 && !isSafe) ||
-                (hop.StatusCode is 301 or 302 && method.Equals("POST", StringComparison.OrdinalIgnoreCase)))
+            if (dropsBody)
             {
-                method = "GET";
                 postData = null;
+                sent.RemoveAll(h => h.Key.StartsWith("Content-", StringComparison.OrdinalIgnoreCase));
             }
+            if (Uri.TryCreate(hop.From, UriKind.Absolute, out var from) && Uri.TryCreate(hop.To, UriKind.Absolute, out var to) &&
+                !CorsProbe.SameOrigin(from, to))
+                sent.RemoveAll(ApiClient.StaysWithItsOrigin);
         }
 
         var finalEntry = FromExchange(request,
             response with { Elapsed = ownTime > TimeSpan.Zero ? ownTime : TimeSpan.Zero }, postData, includeSecrets);
         finalEntry.Request.Method = method;
+        finalEntry.Request.Headers = SentHeaders();
         // Redacted here as well as inside FromExchange: this deliberately overwrites what that
         // built, so leaving it raw would undo the redaction a line after applying it.
         string finalUrl = RecordedUrl(

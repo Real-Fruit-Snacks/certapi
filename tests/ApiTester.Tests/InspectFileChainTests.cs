@@ -32,6 +32,19 @@ public class InspectFileChainTests
         Assert.Contains("PartialChain", missing);
     }
 
+    [Fact]
+    public void Token_inspect_says_that_it_shows_the_first_of_several()
+    {
+        using var authority = SelfSignedCertificateFactory.CreateCertificateAuthority("Inspect file CA");
+        using var certificate = SelfSignedCertificateFactory.CreateSignedCertificate("inspect.example", authority, serverAuth: true, clientAuth: false);
+        string leaf = certificate.ExportCertificatePem(), both = leaf + "\n" + authority.ExportCertificatePem();
+        foreach (string type in new[] { "auto", "x509" })
+        {
+            Assert.Contains(AuthTokenInspector.InspectText(both, type).Warnings, w => w.Contains("2 certificates"));
+            Assert.DoesNotContain(AuthTokenInspector.InspectText(leaf, type).Warnings, w => w.Contains("certificates"));
+        }
+    }
+
     private static (string[] Subjects, string Status) Chain(CliFolder folder, params string[] file)
     {
         var (code, text, err) = folder.Run(["certs", "--inspect-file", .. file, "--json"]);

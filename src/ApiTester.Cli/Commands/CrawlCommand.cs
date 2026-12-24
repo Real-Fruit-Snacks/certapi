@@ -20,13 +20,13 @@ public static class CrawlCommand
     /// <summary>One line of <c>--json</c>.</summary>
     internal static string JsonLine(Visit visit) => ReportWriter.Write(visit, static (w, v) =>
     {
-        w.Text("Url", v.Url);
-        w.Text("From", v.From);
+        w.Text("Url", MarkdownSecrets.ReplaceUserInfo(v.Url, null));
+        w.Text("From", v.From is null ? null : MarkdownSecrets.ReplaceUserInfo(v.From, null));
         w.Number("Status", v.Status);
         w.Number("Bytes", v.Bytes);
         w.Real("Ms", v.Ms);
         w.Text("ContentType", v.ContentType);
-        w.Text("Location", v.Location);
+        w.Text("Location", v.Location is null ? null : MarkdownSecrets.ReplaceUserInfo(v.Location, null));
         w.Text("Error", v.Error);
     });
 
@@ -70,14 +70,14 @@ public static class CrawlCommand
         }
         if (bearer is not null) headers.Add(new("Authorization", "Bearer " + bearer));
         else if (basic is not null) headers.Add(new("Authorization", "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes(basic))));
-        var cookies = cookieSpecs.Select(c => c.Contains('=') ? c : NetscapeCookies.HeaderFor(c, start.ToString(), stderr)).Where(c => c.Length > 0).ToList();
+        var cookies = cookieSpecs.Select(c => c.Contains('=') ? c : NetscapeCookies.HeaderFor(c, start.AbsoluteUri, stderr)).Where(c => c.Length > 0).ToList();
         if (cookies.Count > 0) headers.Add(new("Cookie", string.Join("; ", cookies)));
         headers.Add(new("User-Agent", "certapi-crawl"));
 
         // Every hop is reported and queued, never followed silently: a redirect off the site would
         // otherwise carry the client certificate somewhere the scope says not to go.
         var transport = overrides.ApplyTo(new TransportOptions { IgnoreServerCertificateErrors = insecure }) with { FollowRedirects = false };
-        if (ApiClient.ValidateTransport(transport, start.ToString()) is { } problem) throw new CliUsageException(problem);
+        if (ApiClient.ValidateTransport(transport, start.AbsoluteUri) is { } problem) throw new CliUsageException(problem);
         AppState state;
         try { state = CliWorkspace.LoadLight(null, services.LiveStatePath); } catch (CliDataException) { state = new AppState(); }
         var predicates = new TrustPredicates(state);   // one per site, so its requests share connections
@@ -92,8 +92,10 @@ public static class CrawlCommand
                 _ => u.Scheme == start.Scheme && u.Host.Equals(start.Host, StringComparison.OrdinalIgnoreCase) && u.Port == start.Port &&
                      u.AbsolutePath.StartsWith(scopePath, StringComparison.Ordinal)
             };
-            string s = u.ToString();
-            return ok && (includes.Count == 0 || includes.Any(r => r.IsMatch(s))) && !excludes.Any(r => r.IsMatch(s));
+            // A pattern may be copied from the output, or typed as people read an address.
+            string sent = u.AbsoluteUri, read = u.ToString();
+            bool Matches(List<Regex> patterns) => patterns.Any(r => r.IsMatch(sent) || r.IsMatch(read));
+            return ok && (includes.Count == 0 || Matches(includes)) && !Matches(excludes);
         }
 
         var robots = new ConcurrentDictionary<string, RobotsRules>(StringComparer.OrdinalIgnoreCase);
@@ -108,17 +110,18 @@ public static class CrawlCommand
 
         Task<ApiResponse> Send(Uri u) => services.Client.SendAsync(new ApiRequest
         {
-            Method = HttpMethod.Get, Url = u.ToString(), Headers = headers, Timeout = TimeSpan.FromSeconds(30)
+            // Not ToString, which decodes: a space at the end of a path would be lost.
+            Method = HttpMethod.Get, Url = u.AbsoluteUri, Headers = headers, Timeout = TimeSpan.FromSeconds(30)
         }, cert, transport, predicates.For(u.Host), cancellationToken: services.Cancel);
 
         var seen = new ConcurrentDictionary<string, bool>(StringComparer.Ordinal);
         var mirrored = new ConcurrentDictionary<string, bool>(StringComparer.OrdinalIgnoreCase);   // as Windows compares file names
         var visits = new ConcurrentBag<Visit>();
         var level = new List<Found> { new(start, null, 0) };
-        seen[start.ToString()] = true;
+        seen[start.AbsoluteUri] = true;
         int fetched = 0, unsaved = 0;
         var output = TextWriter.Synchronized(stdout);
-        if (!json) stderr.WriteLine($"crawling {MarkdownSecrets.RedactUrl(start.ToString())} (depth {depth}, scope {scope}{(noRobots ? ", robots.txt ignored" : "")}) …");
+        if (!json) stderr.WriteLine($"crawling {MarkdownSecrets.RedactUrl(start.AbsoluteUri)} (depth {depth}, scope {scope}{(noRobots ? ", robots.txt ignored" : "")}) …");
 
         while (level.Count > 0 && fetched < maxPages && !services.Cancel.IsCancellationRequested)
         {
@@ -132,13 +135,13 @@ public static class CrawlCommand
                     if (Interlocked.Increment(ref fetched) > maxPages) return;
                     if (!noRobots && !(await RobotsFor(item.Url)).Allows(item.Url))
                     {
-                        Report(new Visit(item.Url.ToString(), item.From?.ToString(), null, 0, 0, null, null, "skipped: robots.txt"));
+                        Report(new Visit(item.Url.AbsoluteUri, item.From?.AbsoluteUri, null, 0, 0, null, null, "skipped: robots.txt"));
                         return;
                     }
                     var clock = System.Diagnostics.Stopwatch.StartNew();
                     var response = await Send(item.Url);
                     string? location = response.Headers.FirstOrDefault(h => h.Key.Equals("Location", StringComparison.OrdinalIgnoreCase)).Value;
-                    var visit = new Visit(item.Url.ToString(), item.From?.ToString(), response.StatusCode, response.Body.LongLength,
+                    var visit = new Visit(item.Url.AbsoluteUri, item.From?.AbsoluteUri, response.StatusCode, response.Body.LongLength,
                         Math.Round(clock.Elapsed.TotalMilliseconds), response.ContentType, location, response.Error?.Message);
                     Report(visit);
                     if (mirror is not null && response.Error is null && response.StatusCode is >= 200 and < 300 &&
@@ -152,7 +155,7 @@ public static class CrawlCommand
                     if (response.Error is null && response.StatusCode is >= 200 and < 300 && (html || css) && item.Depth < depth)
                         links.AddRange(LinkExtractor.Extract(Encoding.UTF8.GetString(response.Body), item.Url, css));
                     foreach (var link in links)
-                        if (InScope(link) && seen.TryAdd(link.ToString(), true))
+                        if (InScope(link) && seen.TryAdd(link.AbsoluteUri, true))
                             next.Add(new Found(link, item.Url, item.Depth + 1));
                     if (delay > 0) await Task.Delay(delay, services.Cancel);
                 }
@@ -160,7 +163,7 @@ public static class CrawlCommand
                 finally { gate.Release(); }
             }).ToList();
             try { Task.WaitAll(tasks.ToArray()); } catch (AggregateException) { }
-            level = next.OrderBy(f => f.Url.ToString(), StringComparer.Ordinal).ToList();
+            level = next.OrderBy(f => f.Url.AbsoluteUri, StringComparer.Ordinal).ToList();
         }
 
         void Report(Visit v)
@@ -199,7 +202,7 @@ public static class CrawlCommand
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
-            stderr.WriteLine($"error: could not save {MarkdownSecrets.RedactUrl(url.ToString())}: {ex.Message}");
+            stderr.WriteLine($"error: could not save {MarkdownSecrets.RedactUrl(url.AbsoluteUri)}: {ex.Message}");
             return false;
         }
     }

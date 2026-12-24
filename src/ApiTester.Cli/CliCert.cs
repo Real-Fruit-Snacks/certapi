@@ -62,9 +62,13 @@ public static class CliCert
         // typed. Only when neither is typed does the profile decide which source is used.
         string? certQuery = certQueryFlag ?? (certFileFlag is null ? profile?.Cert : null);
         string? certFile = certFileFlag ?? (certQueryFlag is null ? profile?.CertFile : null);
-        string? certPassword = args.Value("--cert-password") ?? curlPassword ?? profile?.CertPassword;
-        string? keyFile = args.Value("--key-file") ?? profile?.KeyFile;
-        string? pin = args.Value("--cert-pin") ?? environment(SmartCardPin.EnvironmentVariable);
+        string? typedPassword = args.Value("--cert-password"), typedKeyFile = args.Value("--key-file"), typedPin = args.Value("--cert-pin");
+        CertificateFileOptions.Require(certFile, typedPassword, typedKeyFile);
+        if (typedPin is not null && certFile is null && certQuery is null)
+            throw new CliUsageException("--cert-pin unlocks the key of the client certificate: name one with --cert or --cert-file.");
+        string? certPassword = typedPassword ?? curlPassword ?? profile?.CertPassword;
+        string? keyFile = typedKeyFile ?? profile?.KeyFile;
+        string? pin = typedPin ?? environment(SmartCardPin.EnvironmentVariable);
 
         // Validate --store unconditionally (a bad value is a usage error whether or not it's used).
         bool localMachine = store.Equals("LocalMachine", StringComparison.OrdinalIgnoreCase);

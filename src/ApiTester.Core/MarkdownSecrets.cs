@@ -488,7 +488,7 @@ public static class MarkdownSecrets
     /// <para>Deliberately string surgery rather than <see cref="Uri"/> parsing: this runs over
     /// values a user typed, including ones that will not parse, and a URL that cannot be parsed must
     /// still be redacted rather than passed through whole.</para></summary>
-    private static string ReplaceUserInfo(string url, Func<string, string, string>? with)
+    internal static string ReplaceUserInfo(string url, Func<string, string, string>? with)
     {
         int schemeEnd = url.IndexOf("://", StringComparison.Ordinal);
         if (schemeEnd < 0) return url;

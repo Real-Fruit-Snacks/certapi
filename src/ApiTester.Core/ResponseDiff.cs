@@ -115,6 +115,18 @@ public static class ResponseDiff
         return new DiffResult(identical, baseline.StatusCode, actual.StatusCode, headers, body);
     }
 
+    /// <summary>The same result with the values of headers that carry a credential hidden, for output
+    /// that ends up in logs and reports.</summary>
+    public static DiffResult WithoutCredentials(DiffResult diff)
+    {
+        var headers = new List<HeaderDiff>(diff.Headers.Count);
+        foreach (var h in diff.Headers)
+            headers.Add(SecretHeaders.IsSecret(h.Name)
+                ? new HeaderDiff(h.Name, h.Before is null ? null : HarWriter.Redacted, h.After is null ? null : HarWriter.Redacted)
+                : h);
+        return diff with { Headers = headers };
+    }
+
     private static IReadOnlyList<HeaderDiff> CompareHeaders(
         ResponseSnapshot baseline, ResponseSnapshot actual, DiffOptions options)
     {
@@ -138,7 +150,9 @@ public static class ResponseDiff
             bool inAfter = after.TryGetValue(name, out var a);
             if (inBefore && !inAfter) diffs.Add(new HeaderDiff(name, b, null));
             else if (!inBefore && inAfter) diffs.Add(new HeaderDiff(name, null, a));
+            // A value the baseline had to leave out cannot differ from it.
             else if (options.CompareHeaderValues && !string.Equals(b, a, StringComparison.Ordinal) &&
+                     !(SecretHeaders.IsSecret(name) && ValuesOf(baseline.Headers, name).TrueForAll(v => v == HarWriter.Redacted)) &&
                      !SameAsParsed(name, ValuesOf(baseline.Headers, name), ValuesOf(actual.Headers, name)))
                 diffs.Add(new HeaderDiff(name, b, a));
         }
