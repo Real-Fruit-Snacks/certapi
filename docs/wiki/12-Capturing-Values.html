@@ -69,6 +69,7 @@
 <h2 id="capturing-from-one-request">Capturing from one request</h2>
 <p><code>--capture var=path</code> (repeatable) saves a response value after the send. The path is a JSON (JavaScript Object Notation) path into the body, or <code>header:Name</code> for a response header:</p>
 <div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-cm"># Log in and capture the token into a workspace, then reuse it</span>
+<span class="rfs-tok-cm"># (in Windows PowerShell 5.1, write \&quot; for each &quot; inside the body)</span>
 <span class="rfs-tok-fn">certapi</span> send <span class="rfs-tok-str">https://api.example.com/login</span> <span class="rfs-tok-kw">-X</span> POST <span class="rfs-tok-kw">-d</span> <span class="rfs-tok-str">&#x27;{&quot;user&quot;:&quot;me&quot;,&quot;pass&quot;:&quot;...&quot;}&#x27;</span> `
   <span class="rfs-tok-kw">--capture</span> token=access_token <span class="rfs-tok-kw">--workspace</span> team.json
 
