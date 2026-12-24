@@ -9,6 +9,11 @@ Runs a loopback HTTP/HTTPS CONNECT intercepting proxy with on-the-fly per-host l
 certificate minting and automatic Windows-store mTLS client certificate injection matched
 to each server's TLS CertificateRequest CA hints.
 
+Responses reach the client as they arrive, so event streams and downloads of any size work.
+The recording keeps the first --max-body bytes of each. A response larger than 32 MB is marked
+in the HAR as cut (response.content.comment), and so is one that broke off. WebSockets pass in
+both directions; only their handshake is recorded.
+
   --port <n>                 Loopback listen port (default: 8888; 0 picks a free port)
   --ca-dir <path>            PKI CA directory (auto-initializes if absent; ephemeral CA if omitted)
   --export-ca <file>         Write the active Root CA certificate PEM to <file> on startup
@@ -22,7 +27,8 @@ to each server's TLS CertificateRequest CA hints.
   --system-proxy             Temporarily configure Windows per-user WinINET proxy (restored on exit)
   --insecure                 Accept untrusted upstream server certificates
   --include-secrets          Keep Authorization, Cookie, and query credentials in exported artifacts
-  --max-body <bytes>         Max response body bytes captured per exchange (default: 1048576)
+  --max-body <bytes>         Max response body bytes recorded per exchange (default: 1048576);
+                             the client always gets the whole body
   --export-har <file>        Write captured traffic as HAR 1.2 JSON on shutdown
   --export-openapi <file>    Write inferred OpenAPI 3.1.0 JSON spec on shutdown
   --export-collection <file> Write captured endpoints as a certapi collection JSON on shutdown

@@ -206,6 +206,7 @@ public sealed class McpServer
 
     private const int InvalidRequest = -32600, MethodNotFound = -32601, InvalidParams = -32602,
                       InternalError = -32603, ParseError = -32700, UnsupportedVersion = -32022,
+                      RequestCancelled = -32800,
                       LegacyResourceNotFound = -32002;
 
     private static readonly AsyncLocal<CancellationToken?> CallToken = new();
@@ -366,7 +367,9 @@ public sealed class McpServer
         try { lock (log) { log.WriteLine(message); log.Flush(); } } catch (ObjectDisposedException) { }
     }
 
-    private static bool IsCancellation(JsonElement root, out string? requestKey)
+    /// <summary>True for a <c>notifications/cancelled</c> object; <paramref name="requestKey"/> is the
+    /// id it names, in the form <see cref="KeyOf"/> gives.</summary>
+    internal static bool IsCancellation(JsonElement root, out string? requestKey)
     {
         requestKey = null;
         if (root.TryGetProperty("id", out _)) return false;
@@ -379,12 +382,12 @@ public sealed class McpServer
         return true;   // a malformed cancellation is ignored, as the specification says
     }
 
-    private static string? KeyOf(JsonElement root) =>
+    internal static string? KeyOf(JsonElement root) =>
         root.TryGetProperty("id", out var id) && id.ValueKind is JsonValueKind.String or JsonValueKind.Number
             ? id.GetRawText() : null;
 
     /// <summary>True for messages that run a tool or read workspace state: they go to the worker.</summary>
-    private static bool NeedsWorker(JsonElement root)
+    internal static bool NeedsWorker(JsonElement root)
     {
         if (root.ValueKind == JsonValueKind.Array) return true;
         if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("id", out _)) return false;
@@ -479,19 +482,36 @@ public sealed class McpServer
 
     /// <summary>Processes a single JSON-RPC line (or batch) for HTTP transport, separating any
     /// emitted progress/log notifications from the final JSON-RPC response payload.</summary>
-    internal (IReadOnlyList<string> Notifications, string? Response) ServeSingleLine(string line, CancellationToken ct)
+    internal (IReadOnlyList<string> Notifications, string? Response) ServeSingleLine(string line, CancellationToken ct) =>
+        Parse(line, out string? problem) is { } root
+            ? ServeSingle(root, ct)
+            : (Array.Empty<string>(), problem);
+
+    /// <summary>The message in <paramref name="line"/>, or null and the reply that says it is not JSON.</summary>
+    internal static JsonElement? Parse(string line, out string? problem)
     {
-        JsonElement root;
+        problem = null;
         try
         {
             using var doc = JsonDocument.Parse(line.TrimStart('\uFEFF'));
-            root = doc.RootElement.Clone();
+            return doc.RootElement.Clone();
         }
         catch (JsonException)
         {
-            return (Array.Empty<string>(), Error(null, ParseError, "Parse error"));
+            problem = Error(null, ParseError, "Parse error");
+            return null;
         }
+    }
 
+    /// <summary>The reply to a request that was cancelled. Over stdio there is none, but an HTTP
+    /// request has to be answered. A client that cancelled ignores it.</summary>
+    internal static string CancelledReply(JsonElement root, bool started) =>
+        Error(root.ValueKind == JsonValueKind.Object && KeyOf(root) is not null ? root.GetProperty("id") : null, RequestCancelled,
+            started ? "Request cancelled while it was running; it may have taken effect" : "Request cancelled before it started");
+
+    /// <summary>Processes one parsed message (or batch) for the HTTP transport.</summary>
+    internal (IReadOnlyList<string> Notifications, string? Response) ServeSingle(JsonElement root, CancellationToken ct)
+    {
         try
         {
             if (root.ValueKind == JsonValueKind.Array)

@@ -3,14 +3,18 @@ using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 
 namespace ApiTester.Cli.Mcp;
 
 /// <summary>Zero-admin loopback-only MCP Streamable HTTP transport (<c>127.0.0.1</c> only) built on
 /// raw <see cref="TcpListener"/> (zero Windows URL-ACL or administrator privileges required).
 /// Enforces strict loopback <c>Host</c> and <c>Origin</c> checks, constant-time bearer-token
-/// authentication, <c>Mcp-Session-Id</c> tracking, and serialized JSON-RPC dispatch returning
-/// either <c>application/json</c> or <c>text/event-stream</c> (SSE).</summary>
+/// authentication, <c>Mcp-Session-Id</c> tracking, and JSON-RPC dispatch returning
+/// either <c>application/json</c> or <c>text/event-stream</c> (SSE).
+/// <para>Messages are divided as over stdio: tool calls and resource reads take turns, because they
+/// share the session's captured state, and everything else (ping, listings, cancellation) is served
+/// at once beside them. A call ends early when it is cancelled or its client disconnects.</para></summary>
 public sealed class McpHttpServer : IAsyncDisposable
 {
     public const int MaxHeaderBytes = 32 * 1024;
@@ -25,7 +29,13 @@ public sealed class McpHttpServer : IAsyncDisposable
     private readonly object _sessionLock = new();
     private volatile string _sessionId;
     private readonly TcpListener _listener;
-    private readonly SemaphoreSlim _dispatchGate = new(1, 1);
+    /// <summary>The turn of a message that <see cref="McpServer.NeedsWorker"/> describes.</summary>
+    private readonly SemaphoreSlim _callTurn = new(1, 1);
+    /// <summary>Held while any other message is served: two of those never run at once either, as
+    /// they never do over stdio.</summary>
+    private readonly object _quickLock = new();
+    /// <summary>The calls that run or wait for their turn; also the lock for this list.</summary>
+    private readonly List<(string Caller, string? Key, CancellationTokenSource Cts)> _calls = new();
     private readonly SemaphoreSlim _connectionSlots = new(MaxConcurrentConnections, MaxConcurrentConnections);
     private readonly TextWriter _log;
     private readonly CancellationTokenSource _cts = new();
@@ -237,16 +247,18 @@ public sealed class McpHttpServer : IAsyncDisposable
                 bool wantsSse = req.Headers.TryGetValue("accept", out string? accept) &&
                                 accept.Contains("text/event-stream", StringComparison.OrdinalIgnoreCase);
 
-                IReadOnlyList<string> notifications;
-                string? response;
-                await _dispatchGate.WaitAsync(ct).ConfigureAwait(false);
-                try
+                IReadOnlyList<string> notifications = Array.Empty<string>();
+                // Every client numbers its own requests, mostly from the same first number, so the id
+                // alone does not say whose call it is. The program's name narrows it down.
+                string caller = req.Headers.GetValueOrDefault("user-agent") ?? "";
+                if (McpServer.Parse(bodyText, out string? response) is { } message)
                 {
-                    (notifications, response) = _server.ServeSingleLine(bodyText, ct);
-                }
-                finally
-                {
-                    _dispatchGate.Release();
+                    if (message.ValueKind == JsonValueKind.Object && McpServer.IsCancellation(message, out string? cancelled))
+                        CancelCall(caller, cancelled);
+                    else if (McpServer.NeedsWorker(message))
+                        (notifications, response) = await CallAsync(message, caller, stream, ct).ConfigureAwait(false);
+                    else
+                        lock (_quickLock) (notifications, response) = _server.ServeSingle(message, ct);
                 }
 
                 var sessionHeaders = new[] { $"Mcp-Session-Id: {currentSid}" };
@@ -284,6 +296,76 @@ public sealed class McpHttpServer : IAsyncDisposable
             {
                 WriteLog($"mcp http error: {ex.Message}");
             }
+        }
+    }
+
+    /// <summary>Serves a message that takes its turn. It ends early on <c>notifications/cancelled</c>,
+    /// when its client disconnects, and when the server stops, also while it waits.</summary>
+    private async Task<(IReadOnlyList<string> Notifications, string? Response)> CallAsync(
+        JsonElement message, string caller, NetworkStream client, CancellationToken ct)
+    {
+        using var call = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        using var answered = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var entry = (caller, message.ValueKind == JsonValueKind.Object ? McpServer.KeyOf(message) : null, call);
+        lock (_calls) _calls.Add(entry);
+        var watch = CancelOnDisconnectAsync(client, call, answered.Token);
+        bool started = false;
+        try
+        {
+            await _callTurn.WaitAsync(call.Token).ConfigureAwait(false);
+            try
+            {
+                started = !call.IsCancellationRequested;
+                var served = started ? _server.ServeSingle(message, call.Token) : default;
+                if (!call.IsCancellationRequested) return served;
+            }
+            finally { _callTurn.Release(); }
+        }
+        catch (OperationCanceledException) when (call.IsCancellationRequested) { }
+        finally
+        {
+            lock (_calls) _calls.Remove(entry);
+            answered.Cancel();
+            await watch.ConfigureAwait(false);
+        }
+        ct.ThrowIfCancellationRequested();
+        return (Array.Empty<string>(), McpServer.CancelledReply(message, started));
+    }
+
+    /// <summary>Cancels the call a <c>notifications/cancelled</c> names. When two clients of the same
+    /// program have a call with that id, neither is touched: ending the wrong one is worse than
+    /// letting a cancelled one finish, which the protocol allows.</summary>
+    private void CancelCall(string caller, string? key)
+    {
+        if (key is null) return;
+        CancellationTokenSource call;
+        lock (_calls)
+        {
+            var named = _calls.FindAll(c => c.Key == key && c.Caller == caller);
+            if (named.Count != 1)
+            {
+                if (named.Count > 1) WriteLog($"mcp http: not cancelling request {key}: {named.Count} calls have that id");
+                return;
+            }
+            call = named[0].Cts;
+        }
+        // Outside the lock, because what waits for the cancellation may run right here.
+        try { call.Cancel(); } catch (ObjectDisposedException) { /* it has just finished */ }
+    }
+
+    /// <summary>Cancels <paramref name="call"/> when its client closes the connection before the answer.</summary>
+    private static async Task CancelOnDisconnectAsync(NetworkStream client, CancellationTokenSource call, CancellationToken answered)
+    {
+        byte[] ignored = new byte[256];   // one request per connection: whatever else comes is not read as one
+        try
+        {
+            while (await client.ReadAsync(ignored, answered).ConfigureAwait(false) > 0) { }
+            call.Cancel();
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+        {
+            try { call.Cancel(); } catch (ObjectDisposedException) { }
         }
     }
 
@@ -560,7 +642,7 @@ public sealed class McpHttpServer : IAsyncDisposable
             catch { }
         }
         _cts.Dispose();
-        _dispatchGate.Dispose();
+        _callTurn.Dispose();
         _connectionSlots.Dispose();
     }
 }
