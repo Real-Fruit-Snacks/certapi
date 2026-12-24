@@ -1330,7 +1330,7 @@ public sealed class Http2GatewayServer : IAsyncDisposable
         {
             await WriteHttp11AnswerAsync(stream, 503, "Service Unavailable", "text/plain; charset=utf-8", Encoding.UTF8.GetBytes(BusyMessage), isHead, ct).ConfigureAwait(false);
             LogRequest(method, path, BusyOutcome);
-            await DropRestAsync(stream, ct).ConfigureAwait(false);
+            await UnreadRequest.DropAsync(stream, ct).ConfigureAwait(false);
             return false;
         }
         if (!IsAllowedHostHeader(hostHeader))
@@ -1483,17 +1483,6 @@ public sealed class Http2GatewayServer : IAsyncDisposable
         await stream.WriteAsync(headBytes, ct).ConfigureAwait(false);
         if (!head) await stream.WriteAsync(body, ct).ConfigureAwait(false);
         await stream.FlushAsync(ct).ConfigureAwait(false);
-    }
-
-    /// <summary>Reads what is left of a request that was answered before its body, for a moment:
-    /// closing a connection with bytes unread resets it, and the caller loses the answer.</summary>
-    private static async Task DropRestAsync(Stream stream, CancellationToken ct)
-    {
-        using var moment = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        moment.CancelAfter(TimeSpan.FromSeconds(1));
-        byte[] dropped = new byte[16_384];
-        try { while (await stream.ReadAsync(dropped, moment.Token).ConfigureAwait(false) > 0) { } }
-        catch { /* the caller is gone, or the moment is over */ }
     }
 
     private bool IsAllowedHostHeader(string? host)

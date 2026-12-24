@@ -221,7 +221,7 @@ internal sealed class OpenApiSchemas
     /// <param name="references">Collects the shared schemas this one refers to.</param>
     /// <param name="keepOnly">When set, the shared schemas that are written out. A reference to any
     /// other is left off, and the keywords that would turn that looser schema into a stricter one
-    /// (<c>oneOf</c>, <c>not</c>, <c>if</c>) are loosened or left off with it.</param>
+    /// (<c>oneOf</c>, <c>not</c>, <c>if</c>, <c>unevaluatedProperties</c>) are loosened or left off with it.</param>
     /// <param name="unsent">The properties that the schemas around this one, which describe the same
     /// value, mark writeOnly.</param>
     private void WriteSchema(Utf8JsonWriter w, JsonElement schema, List<(int, string)>? references, HashSet<(int, string)>? keepOnly, bool isRoot,
@@ -250,7 +250,10 @@ internal sealed class OpenApiSchemas
                 case "description" or "example" or "examples" or "default" or "externalDocs" or "deprecated" or "xml"
                     or "readOnly" or "writeOnly" or "$comment":
                 case "title" when !isRoot:
-                case "not" or "if" or "then" or "else" when keepOnly is not null:
+                case "not" or "if" or "then" or "else" or "unevaluatedProperties" or "unevaluatedItems" or "maxContains" when keepOnly is not null:
+                    continue;
+                case "dependentRequired" when unsent is { Count: > 0 }:
+                    references?.Add(Loosened);
                     continue;
 
                 case "$ref" when p.Value.ValueKind == JsonValueKind.String:
@@ -271,7 +274,7 @@ internal sealed class OpenApiSchemas
                     w.WriteEndArray();
                     continue;
 
-                case "properties" or "patternProperties" or "$defs" or "definitions" or "dependentSchemas"
+                case "properties" or "patternProperties" or "$defs" or "definitions" or "dependentSchemas" or "dependencies"
                     when p.Value.ValueKind == JsonValueKind.Object:
                     w.WriteStartObject(name);
                     foreach (var child in p.Value.EnumerateObject())
@@ -294,7 +297,8 @@ internal sealed class OpenApiSchemas
                     w.WriteEndArray();
                     continue;
 
-                case "items" or "additionalProperties" or "not" or "if" or "then" or "else" or "contains" or "propertyNames"
+                case "items" or "additionalItems" or "unevaluatedItems" or "additionalProperties" or "unevaluatedProperties"
+                    or "not" or "if" or "then" or "else" or "contains" or "propertyNames"
                     when p.Value.ValueKind == JsonValueKind.Object:
                     w.WritePropertyName(name);
                     WriteSchema(w, p.Value, references, keepOnly, isRoot: false, name is "not" or "if" or "then" or "else" ? unsent : null);

@@ -231,6 +231,7 @@ a third of the size of the one in 3.3.2, and four to seven times faster to start
 - `serve --record` redacts credentials in compressed bodies too. A body whose encoding cannot be read here is left out of the recording, with the reason, when it is of a kind that holds credentials.
 - `browse` closes its browser and deletes its temporary folder when it is stopped while the browser starts.
 - `tui` draws properly in a classic console window; it printed raw escape codes there.
+- `twin`, `mcp --http` and `mitm` get a refusal across while the client is still sending; it could be lost in a reset connection.
 
 ## [3.3.2] - 2026-12-21
 
