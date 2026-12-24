@@ -27,6 +27,15 @@ public static class ContentHeaders
         return forContent;
     }
 
+    /// <summary>Whether any of these headers would be lost with a request that has no content.
+    /// Content-Length would not: the content states its own.</summary>
+    public static bool NeedContent(List<KeyValuePair<string, string>> headers)
+    {
+        foreach (var h in headers)
+            if (h.Value.Length > 0 && !h.Key.Equals("Content-Length", StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
+
     /// <summary>Puts body headers on <paramref name="content"/>. Content-Length is never copied —
     /// the content frames itself — and a Content-Type is used only when the body does not already
     /// have one chosen for it (<paramref name="keepContentType"/>).</summary>

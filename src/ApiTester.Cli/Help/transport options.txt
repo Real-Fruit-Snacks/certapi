@@ -38,7 +38,8 @@ Transport:
   --pinnedpubkey <sha256//b64>  The server's public key must be one of these (separate
                           several with ;), on top of every other check. The value
                           `certapi trust` and doctor print as the key's SHA-256
-  --proxy-header <H: v>   A header for the proxy's CONNECT only, never the origin
+  --proxy-header <H: v>   A header for the proxy, never the origin: in the CONNECT for an
+                          https:// URL, on the request itself for an http:// one
                           (repeatable; needs an explicit http:// --proxy)
   --http2-prior-knowledge HTTP/2 from the first byte on a plain http:// URL (h2c), as
                           internal gRPC and h2c services speak it. Same as --http2

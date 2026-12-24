@@ -59,7 +59,9 @@ public static class GatewayCertificate
 
     internal static byte[] ReadPfx(string path, out bool wasSealed)
     {
-        byte[] raw = File.ReadAllBytes(path);
+        byte[] raw = [];
+        // A key that is there and cannot be read for a moment is not one to replace.
+        AppState.Retry(() => raw = File.ReadAllBytes(path), () => File.Exists(path));
         var prefix = System.Text.Encoding.ASCII.GetBytes(SecretProtection.Prefix);
         wasSealed = raw.AsSpan().StartsWith(prefix);
         if (!wasSealed) return raw;
@@ -77,7 +79,7 @@ public static class GatewayCertificate
         string? sealedText = protector.IsAvailable ? protector.Protect(Convert.ToBase64String(pfx)) : null;
         string temp = path + ".tmp";
         File.WriteAllBytes(temp, sealedText is null ? pfx : System.Text.Encoding.ASCII.GetBytes(sealedText));
-        File.Move(temp, path, overwrite: true);
+        AppState.ReplaceWithRetry(temp, path);
     }
 
     /// <summary>The cached certificate, generated and cached on first use, and regenerated when the
@@ -104,7 +106,7 @@ public static class GatewayCertificate
                 byte[] stored = ReadPfx(pfxPath, out bool wasSealed);
                 var cached = X509CertificateLoader.LoadPkcs12(stored, (string?)null, X509KeyStorageFlags.Exportable);
                 // A key file an earlier version wrote in the clear is encrypted now.
-                if (!wasSealed) try { WritePfx(pfxPath, stored); } catch (IOException) { }
+                if (!wasSealed) try { WritePfx(pfxPath, stored); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
                 var has = DnsNames(cached);
                 bool covers = dnsNames is null || dnsNames.All(n => has.Contains(n, StringComparer.OrdinalIgnoreCase));
                 if (cached.NotAfter > DateTime.Now.AddDays(7) && covers) return cached;
@@ -125,7 +127,7 @@ public static class GatewayCertificate
         if (dnsNames is not null) names.AddRange(dnsNames);
         var cert = Create(names.Distinct(StringComparer.OrdinalIgnoreCase).ToList());
         WritePfx(pfxPath, cert.Export(X509ContentType.Pfx));
-        File.WriteAllBytes(Path.Combine(dir, CerFileName), cert.Export(X509ContentType.Cert));
+        AppState.Retry(() => File.WriteAllBytes(Path.Combine(dir, CerFileName), cert.Export(X509ContentType.Cert)), () => true);
         return cert;
     }
 

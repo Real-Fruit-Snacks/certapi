@@ -188,8 +188,8 @@ public sealed record TransportOptions
     /// SubjectPublicKeyInfo) must be one of these, on top of every other check.</summary>
     public IReadOnlyList<string> PinnedPublicKeys { get; init; } = Array.Empty<string>();
 
-    /// <summary><c>--proxy-header</c>: headers sent to an explicit HTTP proxy in the CONNECT that
-    /// opens an https tunnel, and never to the origin.</summary>
+    /// <summary><c>--proxy-header</c>: headers for an explicit HTTP proxy, in the CONNECT that opens an
+    /// https tunnel or on an http request sent through it, and never for the origin.</summary>
     public IReadOnlyList<KeyValuePair<string, string>> ProxyHeaders { get; init; } = Array.Empty<KeyValuePair<string, string>>();
 
     /// <summary>Go through a whole TLS handshake on every connection. In a resumed session the server

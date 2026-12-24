@@ -419,9 +419,11 @@ public static class SendCommand
         if (querySpecs.Count > 0) url = RequestUrl.AppendQuery(url, ParseQuery(querySpecs).Select(kv => new KeyValuePair<string, string>(R(kv.Key), R(kv.Value))));
         var headerPairs = new List<KeyValuePair<string, string>>();
         // A Content-Type typed with -H describes the body, as in curl; the HTTP stack only takes it
-        // from the body itself, so it becomes the body's type (--content-type still wins).
+        // from the body itself, so it becomes the body's type (--content-type still wins). Without a
+        // body it stays a header.
         if (curl is { NoContentType: true }) contentType = "";
-        if (contentType is null && headers.LastOrDefault(h => h.TrimStart().StartsWith("Content-Type:", StringComparison.OrdinalIgnoreCase)) is { } typed)
+        if (contentType is null && (body is not null || bodyBytes is not null || graphql is not null) &&
+            headers.LastOrDefault(h => h.TrimStart().StartsWith("Content-Type:", StringComparison.OrdinalIgnoreCase)) is { } typed)
         {
             contentType = R(typed[(typed.IndexOf(':') + 1)..].Trim());
             headers = headers.Where(h => !h.TrimStart().StartsWith("Content-Type:", StringComparison.OrdinalIgnoreCase)).ToList();

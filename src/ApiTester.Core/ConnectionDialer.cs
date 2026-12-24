@@ -104,13 +104,18 @@ public static class ConnectionDialer
         throw last ?? new SocketException((int)SocketError.HostNotFound);
     }
 
-    /// <summary>The explicit http:// proxy an https request is tunnelled through by hand: only when
-    /// <c>--proxy-header</c> asks for headers the HTTP stack cannot put into a CONNECT.</summary>
+    /// <summary>The explicit http:// proxy that is given the headers of <c>--proxy-header</c> on the way
+    /// to this destination: in a CONNECT written by hand, since the HTTP stack cannot put them there, or
+    /// on a plain http request itself.</summary>
     internal static Uri? TunnelProxy(TransportOptions transport, DnsEndPoint target)
     {
-        if (transport.ProxyHeaders.Count == 0) return null;
+        // No proxy stands in front of a pipe or a socket file.
+        if (transport.ProxyHeaders.Count == 0 || transport.NamedPipe is not null || transport.UnixSocket is not null) return null;
         return ExplicitProxy(transport, target) is { } proxy && proxy.Scheme == Uri.UriSchemeHttp ? proxy : null;
     }
+
+    internal static Uri? TunnelProxy(TransportOptions transport, Uri url) =>
+        TunnelProxy(transport, new DnsEndPoint(url.IdnHost, url.Port));
 
     /// <summary>The proxy named by <c>--proxy</c>, unless the bypass list takes this destination out.</summary>
     public static Uri? ExplicitProxy(TransportOptions transport, DnsEndPoint target)

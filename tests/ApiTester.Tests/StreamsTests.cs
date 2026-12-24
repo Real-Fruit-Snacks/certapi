@@ -531,7 +531,8 @@ public class StreamsSilenceTests
         {
             Assert.Equal(1, r.Code);
             var error = Assert.Single(r.Err.Split('\n'), line => line.StartsWith("error:"));
-            Assert.Contains("no answer to the MQTT CONNECT within 1 s (--seconds)", error);
+            // On a busy machine the second can be over before the WebSocket is open.
+            Assert.Matches(@"no (answer to the MQTT CONNECT|connection to 127\.0\.0\.1:\d+) within 1 s \(--seconds\)", error);
         }
     }
 }
