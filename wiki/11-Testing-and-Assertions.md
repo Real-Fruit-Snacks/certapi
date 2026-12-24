@@ -70,13 +70,15 @@ certapi send https://api.example.com/orders --assert "body data.items schema @or
 `@file` reads the schema from a file. A failure names where and why — `at $.items[2].total:
 expected number, got string` — as the assertion's actual value, in the table, `--md` and `--junit`.
 
-The checker is built in and works offline. It covers the keywords APIs actually use: `type`,
-`enum`, `const`, `properties`, `required`, `additionalProperties`, `patternProperties`,
-`min/maxProperties`, `items` and `prefixItems`, `min/maxItems`, `uniqueItems`, `contains`,
-`min/maxLength`, `pattern`, `minimum`, `maximum`, `exclusiveMinimum/Maximum` (number and boolean
-forms), `multipleOf`, `allOf`, `anyOf`, `oneOf`, `not`, `if`/`then`/`else`, boolean schemas,
-local `$ref` (`#/…`, `$defs` and `definitions`), and OpenAPI 3.0's `nullable`. `format` is
-informational and not checked, and a `$ref` to another file is not followed.
+The checker is built in and works offline. It covers the keywords APIs actually use: `type`, `enum`,
+`const`, `properties`, `required`, `additionalProperties`, `patternProperties`, `propertyNames`,
+`min/maxProperties`, `dependentRequired` and `dependentSchemas` (and the older `dependencies`),
+`items`, `prefixItems` and `additionalItems`, `min/maxItems`, `uniqueItems`, `contains` with
+`min/maxContains`, `unevaluatedProperties` and `unevaluatedItems`, `min/maxLength`, `pattern`,
+`minimum`, `maximum`, `exclusiveMinimum/Maximum` (number and boolean forms), `multipleOf`, `allOf`,
+`anyOf`, `oneOf`, `not`, `if`/`then`/`else`, boolean schemas, local `$ref` (`#/…`, `$defs` and
+`definitions`), and OpenAPI 3.0's `nullable`. `format` is informational and not checked, and a
+`$ref` to another file is not followed.
 
 [Importing an OpenAPI document](17-Import-and-Export.md#import-openapi--swagger) writes a status
 and a schema assertion for each operation, so an imported collection is a contract test as soon as

@@ -217,6 +217,7 @@ a third of the size of the one in 3.3.2, and four to seven times faster to start
 - PowerShell completion inserts names with accents correctly at any code page, and `token --grant` completes `code` too.
 - `certapi --version`, `help`, `completion` and `wiki` work in a folder whose configuration file is broken.
 - `token inspect` reads an unsigned token, which ends in a dot; `inspect` says so when a file it was given is not there.
+- `schema` assertions and `--openapi` checks look at `dependentRequired`, `dependentSchemas`, `dependencies`, `propertyNames`, `additionalItems`, `minContains`, `maxContains`, `unevaluatedProperties` and `unevaluatedItems`; a schema that used one of them passed whatever it said. `minLength` and `maxLength` count characters as the specification does.
 
 ## [3.3.2] - 2026-12-21
 
