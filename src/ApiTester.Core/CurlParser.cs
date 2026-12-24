@@ -9,7 +9,8 @@ namespace ApiTester.Core;
 /// "Copy as cURL (cmd)" — <c>^</c>-escaped for Windows' cmd.exe — is read with cmd's rules. Options
 /// that take a value this importer does not use (<c>--cert</c>, <c>-o</c>, <c>-m</c>, …) have that
 /// value skipped, so it is never mistaken for the URL. One that would change what the server receives
-/// is named in <see cref="ParsedRequest.Warnings"/>.</summary>
+/// is named in <see cref="ParsedRequest.Warnings"/>, and so is what a shell would do around the command:
+/// a pipe, a redirection, a second command.</summary>
 public static class CurlParser
 {
     /// <summary>The long name of a short option; null for one that says nothing about the request.</summary>
@@ -82,9 +83,11 @@ public static class CurlParser
     public static ParsedRequest Parse(string curl, Func<string, byte[]?>? readFile = null)
     {
         var req = new ParsedRequest();
-        var tokens = Tokenize(curl ?? "");
+        var tokens = Tokenize(curl ?? "", out var leftOutByShell);
         int i = 0;
-        if (tokens.Count > 0 && IsCurlProgram(tokens[0])) i = 1;
+        bool named = tokens.Count > 0 && IsCurlProgram(tokens[0]);
+        if (named) i = 1;
+        foreach (string part in leftOutByShell) req.Warnings.Add($"{part} is left out: only the curl command itself is imported.");
 
         string? explicitMethod = null, user = null, scheme = null, upload = null, cookie = null;
         bool head = false, get = false, hasBody = false, json = false, noContentType = false, noAccept = false, next = false;
@@ -246,6 +249,7 @@ public static class CurlParser
             req.Warnings.Add("--next is left out with everything after it: one request is imported, the first of the command.");
 
         string url = req.Url;
+        if (named ? !LooksLikePath(url) : LooksLikeHost(url)) url = WithScheme(url);
         if (TakeUserInfo(ref url) is { } inAddress && !req.Headers.Any(h => h.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase)))
             user ??= inAddress;
         if (get && data.Count > 0)
@@ -282,6 +286,11 @@ public static class CurlParser
             req.ContentType = "application/x-www-form-urlencoded"; // what curl sends for -d
         return req;
     }
+
+    /// <summary>The address as curl reads one without a scheme: over http. One that starts with a
+    /// variable is left alone, because the variable may hold the scheme.</summary>
+    internal static string WithScheme(string url) =>
+        url.Length == 0 || url.Contains("://", StringComparison.Ordinal) || url.StartsWith("{{", StringComparison.Ordinal) ? url : "http://" + url;
 
     /// <summary>Takes the user and password out of an address (<c>https://user:pw@host/</c>) and returns
     /// them as curl uses them, percent-decoded, in the form of <c>-u</c>; null when there are none.</summary>
@@ -360,11 +369,19 @@ public static class CurlParser
         string url = parsed.Url.Trim();
         if (url.Length == 0) return false;
         if (Tokenize(curl) is [var first, ..] && IsCurlProgram(first)) return true;
-        // The path of a file, which the other importers take: C:\curl.txt, .\curl.txt, /tmp/curl.txt.
-        if (url[0] is '.' or '/' or '\\' || (url.Length > 2 && char.IsAsciiLetter(url[0]) && url[1] == ':' && url[2] is '/' or '\\')) return false;
+        return !LooksLikePath(url) &&
+               (url.Contains("://", StringComparison.Ordinal) || url.StartsWith("{{", StringComparison.Ordinal) || LooksLikeHost(url));
+    }
+
+    /// <summary>The path of a file, which the other importers take: C:\curl.txt, .\curl.txt, /tmp/curl.txt.</summary>
+    private static bool LooksLikePath(string url) =>
+        url.Length > 0 && (url[0] is '.' or '/' or '\\' || (url.Length > 2 && char.IsAsciiLetter(url[0]) && url[1] == ':' && url[2] is '/' or '\\'));
+
+    /// <summary>An address without a scheme: api.example.com/x, localhost:8080.</summary>
+    private static bool LooksLikeHost(string url)
+    {
         string host = url.Split('/', '?', '#')[0];
-        return url.Contains("://", StringComparison.Ordinal) || url.StartsWith("{{", StringComparison.Ordinal) ||
-               host.Contains('.') || host.Contains(':') || host.Equals("localhost", StringComparison.OrdinalIgnoreCase);
+        return !LooksLikePath(url) && (host.Contains('.') || host.Contains(':') || host.Equals("localhost", StringComparison.OrdinalIgnoreCase));
     }
 
     private static bool IsCurlProgram(string t)
@@ -420,8 +437,62 @@ public static class CurlParser
 
     /// <summary>Split a command line into arguments: bash rules, or cmd.exe's when the text is a
     /// "Copy as cURL (cmd)" command (its quotes are written <c>^"</c>).</summary>
-    public static List<string> Tokenize(string input) =>
-        LooksLikeCmd(input) ? TokenizeCmd(input) : TokenizeBash(input);
+    public static List<string> Tokenize(string input) => Tokenize(input, out _);
+
+    /// <param name="leftOut">What the text holds besides the arguments of one command, each in the words of
+    /// a message: a redirection, or what comes after a pipe or at the start of the next command. None of it
+    /// is among the arguments.</param>
+    public static List<string> Tokenize(string input, out List<string> leftOut)
+    {
+        leftOut = new List<string>();
+        return LooksLikeCmd(input) ? TokenizeCmd(input, leftOut) : TokenizeBash(input, leftOut);
+    }
+
+    private static bool IsShellOperator(char c) => c is '|' or '&' or ';' or '<' or '>' or '#';
+
+    /// <summary>Reads the shell's own part of the text, when it starts at <paramref name="i"/>: false when it
+    /// does not. A redirection is stepped over, with the file it names, and <paramref name="i"/> is left on
+    /// its last character. Anything else ends the command, and <paramref name="i"/> goes to the end.
+    /// An &amp; or a ; inside a word belongs to it: an address with a query is often typed without quotes.</summary>
+    private static bool ReadShellPart(string s, ref int i, string word, List<string> leftOut)
+    {
+        char c = s[i], next = i + 1 < s.Length ? s[i + 1] : ' ', third = i + 2 < s.Length ? s[i + 2] : ' ';
+        if (word.LastIndexOf("{{", StringComparison.Ordinal) > word.LastIndexOf("}}", StringComparison.Ordinal))
+            return false;
+        bool atStart = word.Length == 0;
+        if ((c is '<' or '>' && (atStart || word.All(char.IsAsciiDigit) || (c == '>' && !word.Contains('<')))) || (c == '&' && atStart && next == '>'))
+        {
+            int start = i;
+            while (i < s.Length && s[i] is '<' or '>' or '&' or '|') i++;
+            while (i < s.Length && s[i] is ' ' or '\t') i++;
+            for (char quote = '\0'; i < s.Length && (quote != '\0' || !(char.IsWhiteSpace(s[i]) || s[i] is ';' or '|' or '&' or '<' or '>')); i++)
+                if (quote == '\0' ? s[i] is '\'' or '"' : s[i] == quote) quote = quote == '\0' ? s[i] : '\0';
+            leftOut.Add($"'{(word.All(char.IsAsciiDigit) ? word : "")}{s[start..i]}'");
+            i--;
+            return true;
+        }
+        bool ends = c switch
+        {
+            '|' => true,
+            '#' => atStart,
+            '&' => atStart || char.IsWhiteSpace(next) || (next == '&' && char.IsWhiteSpace(third)),
+            ';' => atStart || char.IsWhiteSpace(next),
+            _ => false
+        };
+        if (!ends) return false;
+        if (s[(i + 1)..].Any(rest => !char.IsWhiteSpace(rest) && rest != c)) leftOut.Add($"Everything after the '{(next == c && c is '|' or '&' ? new string(c, 2) : c)}'");
+        i = s.Length;
+        return true;
+    }
+
+    /// <summary>Whether another curl command starts on the line after the break at <paramref name="i"/>.</summary>
+    private static bool NextLineIsCurl(string s, int i)
+    {
+        while (i < s.Length && char.IsWhiteSpace(s[i])) i++;
+        int start = i;
+        while (i < s.Length && !char.IsWhiteSpace(s[i])) i++;
+        return IsCurlProgram(s[start..i]);
+    }
 
     /// <summary>"Copy as cURL (cmd)" quotes every argument as <c>^"…^"</c>, the URL first, and
     /// continues lines with a trailing <c>^</c>. A bash command that merely contains <c>^"</c>
@@ -430,7 +501,7 @@ public static class CurlParser
         System.Text.RegularExpressions.Regex.IsMatch(input, @"^\s*(\S*curl(\.exe)?\s+)?\^""", System.Text.RegularExpressions.RegexOptions.IgnoreCase) ||
         (input.Contains("^\"", StringComparison.Ordinal) && System.Text.RegularExpressions.Regex.IsMatch(input, @"\^\r?\n"));
 
-    private static List<string> TokenizeBash(string input)
+    private static List<string> TokenizeBash(string input, List<string> leftOut)
     {
         var tokens = new List<string>();
         var sb = new StringBuilder();
@@ -455,6 +526,13 @@ public static class CurlParser
             else if (ch is ' ' or '\t' or '\r' or '\n')
             {
                 if (has) { tokens.Add(sb.ToString()); sb.Clear(); has = false; }
+                if (ch == '\n' && tokens.Count > 0 && NextLineIsCurl(input, i)) { leftOut.Add("The next curl command"); break; }
+            }
+            else if (IsShellOperator(ch) && ReadShellPart(input, ref i, has && sb.Length == 0 ? "''" : sb.ToString(), leftOut))
+            {
+                // "2>" is a redirection too; any other word before the operator is an argument.
+                if (has && !(sb.Length > 0 && ch is '<' or '>' && sb.ToString().All(char.IsAsciiDigit))) tokens.Add(sb.ToString());
+                sb.Clear(); has = false;
             }
             else if (ch == '\'')
             {
@@ -564,13 +642,31 @@ public static class CurlParser
     /// <summary>cmd.exe: <c>^</c> escapes the next character (a <c>^</c> at a line end continues the
     /// line); then curl.exe splits its command line the Microsoft C runtime's way — <c>"</c> quotes,
     /// <c>\"</c> is a literal quote, other backslashes are literal.</summary>
-    private static List<string> TokenizeCmd(string input)
+    private static List<string> TokenizeCmd(string input, List<string> leftOut)
     {
         var unescaped = new StringBuilder(input.Length);
+        bool inQuotes = false; // cmd's own: an escaped quote does not open them
         for (int i = 0; i < input.Length; i++)
         {
             char ch = input[i];
-            if (ch != '^' || i + 1 >= input.Length) { unescaped.Append(ch); continue; }
+            if (ch != '^' || i + 1 >= input.Length)
+            {
+                if (ch == '"') inQuotes = !inQuotes;
+                if (!inQuotes && ch is not (';' or '#') && IsShellOperator(ch))
+                {
+                    string before = unescaped.ToString();
+                    string word = before[(before.LastIndexOfAny([' ', '\t', '\r', '\n']) + 1)..];
+                    if (ReadShellPart(input, ref i, word, leftOut))
+                    {
+                        if (word.All(char.IsAsciiDigit) && ch is '<' or '>') unescaped.Length -= word.Length;
+                        unescaped.Append(' ');
+                        continue;
+                    }
+                }
+                if (ch == '\n' && !inQuotes && unescaped.Length > 0 && NextLineIsCurl(input, i)) { leftOut.Add("The next curl command"); break; }
+                unescaped.Append(ch);
+                continue;
+            }
             char n = input[++i];
             if (n == '\r' && i + 1 < input.Length && input[i + 1] == '\n') { i++; unescaped.Append(' '); }
             else if (n == '\n') unescaped.Append(' ');

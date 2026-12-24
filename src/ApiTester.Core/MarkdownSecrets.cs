@@ -105,6 +105,15 @@ public static class MarkdownSecrets
         return rebuilt.ToString();
     }
 
+    /// <summary>Tokens that say where a list goes on, not who is asking: <c>nextPageToken</c>,
+    /// <c>continuation-token</c>.</summary>
+    private static bool IsPagingToken(string name)
+    {
+        string n = name.Replace("_", "").Replace("-", "");
+        return n.EndsWith("pageToken", StringComparison.OrdinalIgnoreCase) || n.EndsWith("continuationToken", StringComparison.OrdinalIgnoreCase) ||
+               n.EndsWith("nextToken", StringComparison.OrdinalIgnoreCase) || n.EndsWith("syncToken", StringComparison.OrdinalIgnoreCase);
+    }
+
     /// <summary>The one answer to "is the value of this query parameter or body field a credential?",
     /// for every export, report, recording and log, and for what a folder workspace keeps out of its
     /// tracked files. Headers have <see cref="SecretHeaders.IsSecret"/>.</summary>
@@ -116,6 +125,7 @@ public static class MarkdownSecrets
         foreach (string word in SecretEndings)
         {
             if (!n.EndsWith(word, StringComparison.OrdinalIgnoreCase)) continue;
+            if (word == "token" && IsPagingToken(n)) return false;
             int start = n.Length - word.Length;
             if (start == 0 || n[start - 1] is '_' or '-' or '.' or ' ' ||
                 (char.IsUpper(n[start]) && (char.IsLower(n[start - 1]) || char.IsDigit(n[start - 1])))) return true;

@@ -55,15 +55,24 @@ public static class SarifWriter
                 w.WriteString("ruleId", f.RuleId);
                 w.WriteString("level", SarifLevel(f.Severity));
                 w.WriteStartObject("message");
-                w.WriteString("text", $"{f.Title}: {f.Detail} Recommendation: {f.Recommendation}");
+                w.WriteString("text", $"{f.Title}: {f.Detail} Recommendation: {f.Recommendation} Address: {RedactTargetUri(f.TargetUrl)}");
                 w.WriteEndObject();
                 w.WriteStartArray("locations");
                 w.WriteStartObject();
                 w.WriteStartObject("physicalLocation");
                 w.WriteStartObject("artifactLocation");
-                w.WriteString("uri", RedactTargetUri(f.TargetUrl));
+                w.WriteString("uri", FileUri(f.TargetUrl));
+                w.WriteEndObject();
+                w.WriteStartObject("region");
+                w.WriteNumber("startLine", 1);
                 w.WriteEndObject();
                 w.WriteEndObject();
+                w.WriteStartArray("logicalLocations");
+                w.WriteStartObject();
+                w.WriteString("fullyQualifiedName", RedactTargetUri(f.TargetUrl));
+                w.WriteString("kind", "resource");
+                w.WriteEndObject();
+                w.WriteEndArray();
                 w.WriteEndObject();
                 w.WriteEndArray();
                 w.WriteEndObject();
@@ -75,6 +84,15 @@ public static class SarifWriter
             w.WriteEndObject();
         }
         return Encoding.UTF8.GetString(ms.ToArray());
+    }
+
+    /// <summary>The address as a path in the repository, which is what the place of a result has to be:
+    /// GitHub refuses a file whose places are web addresses. The address itself is the logical location.</summary>
+    private static string FileUri(string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var u)) return "endpoint";
+        string host = string.Concat((u.IsDefaultPort ? u.IdnHost : $"{u.IdnHost}_{u.Port}").Select(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' ? c : '_'));
+        return (host + u.AbsolutePath).TrimEnd('/');
     }
 
     private static string RedactTargetUri(string url)

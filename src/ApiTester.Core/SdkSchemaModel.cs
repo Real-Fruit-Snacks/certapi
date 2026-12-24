@@ -26,6 +26,8 @@ public sealed class SdkType
     public bool EnumIsInteger { get; set; }
     public List<SdkField> Fields { get; set; } = new();
     public List<string> EnumValues { get; set; } = new();
+    /// <summary>How many recorded objects this type was read from.</summary>
+    internal int Seen { get; set; }
 }
 
 public sealed class SdkField
@@ -41,6 +43,9 @@ public sealed class SdkField
     public bool IsRequired { get; set; }
     /// <summary>The name of the member in the client being written; the generator sets it.</summary>
     internal string Member { get; set; } = "";
+    /// <summary>In how many recorded objects the field was there, and whether it was null in one.</summary>
+    internal int Seen { get; set; }
+    internal bool WasNull { get; set; }
 }
 
 public sealed class SdkParam
@@ -77,6 +82,8 @@ public sealed class SdkOperation
     public List<SdkParam> FormParams { get; set; } = new();
     public string? ResponseType { get; set; }
     public bool ResponseIsArray { get; set; }
+    /// <summary>The response is a file (a PDF, an image, an archive): the client gives its bytes.</summary>
+    public bool ResponseIsBinary { get; set; }
     public string? Summary { get; set; }
 }
 
@@ -120,7 +127,13 @@ public static class SdkSchemaModel
             comps.TryGetProperty("schemas", out var schemasEl) && schemasEl.ValueKind == JsonValueKind.Object)
         {
             foreach (var prop in schemasEl.EnumerateObject())
+            {
                 RegisterOpenApiSchema(prop.Name, prop.Value, root, typeMap, depth: 0);
+                if (!typeMap.ContainsKey(prop.Name) && prop.Value.ValueKind == JsonValueKind.Object &&
+                    (prop.Value.TryGetProperty("oneOf", out _) || prop.Value.TryGetProperty("anyOf", out _)) &&
+                    ResolveOpenApiType(prop.Value, prop.Name, root, typeMap, 0) is ("any", false))
+                    schema.Warnings.Add($"the schema {prop.Name} is a choice of several (oneOf, anyOf): what uses it has no type in the client");
+            }
         }
         else if (root.TryGetProperty("definitions", out var defsEl) && defsEl.ValueKind == JsonValueKind.Object)
         {
@@ -195,6 +208,11 @@ public static class SdkSchemaModel
                         {
                             if (!r.Name.StartsWith('2')) continue;
                             var rObj = Deref(r.Value, root);
+                            if (IsBinaryContent(rObj, opEl, root))
+                            {
+                                op.ResponseIsBinary = true;
+                                break;
+                            }
                             if (ExtractJsonContentSchema(rObj) is { } respSchema)
                             {
                                 var (typeName, isArray) = ResolveOpenApiType(respSchema, opName + "Response", root, typeMap, 0);
@@ -212,6 +230,31 @@ public static class SdkSchemaModel
 
         schema.Types.AddRange(typeMap.Values.OrderBy(t => t.Name, StringComparer.OrdinalIgnoreCase));
         return schema;
+    }
+
+    /// <summary>Whether a documented response is a file: its schema says so, or no type it can have is text.</summary>
+    private static bool IsBinaryContent(JsonElement response, JsonElement op, JsonElement root)
+    {
+        if (response.ValueKind != JsonValueKind.Object) return false;
+        bool SaysFile(JsonElement holder) => holder.ValueKind == JsonValueKind.Object && holder.TryGetProperty("schema", out var schema) && ValueType(schema, root) is ("file", false);
+        if (response.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.Object)
+        {
+            var kinds = content.EnumerateObject().Where(kind => kind.Name != "*/*" || SaysFile(kind.Value)).ToList();
+            return kinds.Count > 0 && kinds.All(kind => SaysFile(kind.Value) || !IsText(kind.Name));
+        }
+        // Swagger 2.0 keeps the types beside the responses, for the operation or for the whole document.
+        if (SaysFile(response)) return true;
+        return response.TryGetProperty("schema", out _) && (op.TryGetProperty("produces", out var types) || root.TryGetProperty("produces", out types)) &&
+               types.ValueKind == JsonValueKind.Array && types.GetArrayLength() > 0 &&
+               types.EnumerateArray().All(t => t.ValueKind == JsonValueKind.String && !IsText(t.GetString()!));
+
+        static bool IsText(string mediaType)
+        {
+            string type = MediaTypeOf(mediaType);
+            return type is "*/*" or "" or "application/x-www-form-urlencoded" or "application/graphql" || type.StartsWith("text/", StringComparison.Ordinal) ||
+                   type.Contains("json", StringComparison.Ordinal) || type.Contains("xml", StringComparison.Ordinal) && !type.Contains("openxml", StringComparison.Ordinal) ||
+                   type.Contains("yaml", StringComparison.Ordinal) || type.Contains("javascript", StringComparison.Ordinal) || type.Contains("csv", StringComparison.Ordinal);
+        }
     }
 
     public static SdkSchema FromHar(Har har, string? host = null)
@@ -290,12 +333,19 @@ public static class SdkSchemaModel
                 }
             }
 
-            if (op.RequestType is null && op.FormParams.Count == 0 && !string.IsNullOrWhiteSpace(entry.RequestBody))
+            // The kind of body is the first request's; the fields are those of all of them.
+            if (!op.RequestIsRaw && !string.IsNullOrWhiteSpace(entry.RequestBody))
             {
                 string media = MediaTypeOf(entry.RequestContentType);
                 var (reqType, reqIsArray) = entry.RequestBodyEncoding is null
                     ? InferFromJsonSample(entry.RequestBody, op.Name + "Request", typeMap) : (null, false);
-                if (media == "application/x-www-form-urlencoded" && entry.RequestBodyEncoding is null)
+                bool isForm = media == "application/x-www-form-urlencoded" && entry.RequestBodyEncoding is null;
+                if (op.RequestType is not null)
+                {
+                    if (reqType is not null && !isForm) (op.RequestType, op.RequestIsArray) = Merge(op.RequestType, op.RequestIsArray, reqType, reqIsArray);
+                }
+                else if (op.FormParams.Count > 0 && !isForm) { }
+                else if (isForm)
                 {
                     op.RequestMediaType = media;
                     foreach (var pair in QueryString.Parse(entry.RequestBody))
@@ -310,17 +360,29 @@ public static class SdkSchemaModel
                 }
                 else SetRawBody(op, media);
             }
-            if (op.ResponseType is null && !string.IsNullOrWhiteSpace(entry.ResponseBody) && entry.ResponseBodyEncoding is null)
+            if (!string.IsNullOrWhiteSpace(entry.ResponseBody) && entry.ResponseBodyEncoding is not null)
+                op.ResponseIsBinary = op.ResponseType is null;
+            else if (!string.IsNullOrWhiteSpace(entry.ResponseBody))
             {
                 var (respType, isArr) = InferFromJsonSample(entry.ResponseBody, op.Name + "Response", typeMap);
                 if (respType is not null)
-                {
-                    op.ResponseType = respType;
-                    op.ResponseIsArray = isArr;
-                }
+                    (op.ResponseType, op.ResponseIsArray) = op.ResponseType is null ? (respType, isArr) : Merge(op.ResponseType, op.ResponseIsArray, respType, isArr);
+                op.ResponseIsBinary &= op.ResponseType is null;
             }
         }
 
+        foreach (var type in typeMap.Values)
+            foreach (var field in type.Fields)
+            {
+                field.TypeName = Known(field.TypeName);
+                field.IsRequired = field.Seen == type.Seen && !field.WasNull;
+                field.IsNullable = !field.IsRequired;
+            }
+        foreach (var op in schema.Operations)
+        {
+            if (op.RequestType is not null) op.RequestType = Known(op.RequestType);
+            if (op.ResponseType is not null) op.ResponseType = Known(op.ResponseType);
+        }
         schema.Types.AddRange(typeMap.Values.OrderBy(t => t.Name, StringComparer.OrdinalIgnoreCase));
         return schema;
     }
@@ -339,6 +401,30 @@ public static class SdkSchemaModel
         }
     }
 
+    // What a null or an empty list says about a type: nothing. It becomes "any" when no other sample says more.
+    private const string Unknown = "";
+
+    private static string Known(string type) => type.EndsWith("list:", StringComparison.Ordinal) || type.Length == 0 ? type + "any" : type;
+
+    /// <summary>The type that fits both samples.</summary>
+    private static (string TypeName, bool IsArray) Merge(string type, bool isArray, string other, bool otherIsArray)
+    {
+        if (type == other && isArray == otherIsArray) return (type, isArray);
+        if (type == Unknown && !isArray) return (other, otherIsArray);
+        if (other == Unknown && !otherIsArray) return (type, isArray);
+        return isArray != otherIsArray ? ("any", false) : (MergeItems(type, other), isArray);
+
+        static string MergeItems(string a, string b)
+        {
+            const string list = "list:";
+            if (a == b || b == Unknown) return a;
+            if (a == Unknown) return b;
+            if (a.StartsWith(list, StringComparison.Ordinal) && b.StartsWith(list, StringComparison.Ordinal)) return list + MergeItems(a[list.Length..], b[list.Length..]);
+            static int Width(string number) => number switch { "int32" => 1, "int64" => 2, "number" => 3, _ => 0 };
+            return Width(a) > 0 && Width(b) > 0 ? Width(a) > Width(b) ? a : b : "any";
+        }
+    }
+
     private static (string TypeName, bool IsArray) InferJsonElement(
         JsonElement el, string suggestedName, Dictionary<string, SdkType> typeMap, int depth)
     {
@@ -353,32 +439,33 @@ public static class SdkSchemaModel
                     ? (iv is >= int.MinValue and <= int.MaxValue ? "int32" : "int64", false)
                     : ("number", false);
             case JsonValueKind.Array:
-                if (el.GetArrayLength() == 0) return ("any", true);
-                var (itemType, itemIsArray) = InferJsonElement(el[0], suggestedName + "Item", typeMap, depth + 1);
-                return (itemIsArray ? "list:" + itemType : itemType, true);
+                string items = Unknown;
+                bool lists = false;
+                foreach (var item in el.EnumerateArray())
+                {
+                    var (itemType, itemIsArray) = InferJsonElement(item, suggestedName + "Item", typeMap, depth + 1);
+                    (items, lists) = Merge(items, lists, itemType, itemIsArray);
+                }
+                return (lists ? "list:" + items : items, true);
             case JsonValueKind.Object:
                 if (!typeMap.TryGetValue(suggestedName, out var t))
                 {
                     t = new SdkType { Name = suggestedName };
                     typeMap[suggestedName] = t;
                 }
+                t.Seen++;
                 foreach (var prop in el.EnumerateObject())
                 {
-                    if (t.Fields.Any(f => f.WireName == prop.Name)) continue;
                     var (ft, isArr) = InferJsonElement(prop.Value, suggestedName + "_" + prop.Name, typeMap, depth + 1);
-                    t.Fields.Add(new SdkField
-                    {
-                        Name = prop.Name,
-                        WireName = prop.Name,
-                        TypeName = ft,
-                        IsArray = isArr,
-                        IsNullable = prop.Value.ValueKind == JsonValueKind.Null,
-                        IsRequired = prop.Value.ValueKind != JsonValueKind.Null
-                    });
+                    var field = t.Fields.Find(f => f.WireName == prop.Name);
+                    if (field is null) t.Fields.Add(field = new SdkField { Name = prop.Name, WireName = prop.Name, TypeName = ft, IsArray = isArr });
+                    else (field.TypeName, field.IsArray) = Merge(field.TypeName, field.IsArray, ft, isArr);
+                    field.Seen++;
+                    field.WasNull |= prop.Value.ValueKind == JsonValueKind.Null;
                 }
                 return (suggestedName, false);
             default:
-                return ("any", false);
+                return (Unknown, false);
         }
     }
 
@@ -406,20 +493,27 @@ public static class SdkSchemaModel
             return;
         }
 
-        if (schemaEl.TryGetProperty("properties", out var props) && props.ValueKind == JsonValueKind.Object)
+        // The schema's own fields, and those of everything an allOf puts together with it.
+        var parts = new List<JsonElement>();
+        AddParts(schemaEl, root, parts, depth);
+        if (parts.Any(part => part.TryGetProperty("properties", out _)))
         {
             var reqSet = new HashSet<string>(StringComparer.Ordinal);
-            if (schemaEl.TryGetProperty("required", out var reqEl) && reqEl.ValueKind == JsonValueKind.Array)
-                foreach (var r in reqEl.EnumerateArray())
-                    if (r.ValueKind == JsonValueKind.String && r.GetString() is { } rs) reqSet.Add(rs);
+            foreach (var part in parts)
+                if (part.TryGetProperty("required", out var reqEl) && reqEl.ValueKind == JsonValueKind.Array)
+                    foreach (var r in reqEl.EnumerateArray())
+                        if (r.ValueKind == JsonValueKind.String && r.GetString() is { } rs) reqSet.Add(rs);
 
             var t = new SdkType { Name = name };
             typeMap[name] = t; // insert early to break cycles cleanly
-            foreach (var prop in props.EnumerateObject())
+            foreach (var part in parts)
+            foreach (var prop in part.TryGetProperty("properties", out var props) && props.ValueKind == JsonValueKind.Object ? props.EnumerateObject() : default)
             {
                 bool nullable = prop.Value.ValueKind == JsonValueKind.Object &&
                     prop.Value.TryGetProperty("nullable", out var nEl) && nEl.ValueKind == JsonValueKind.True;
                 var (ft, isArr) = ResolveOpenApiType(prop.Value, name + "_" + prop.Name, root, typeMap, depth + 1);
+                // The last description of a field counts: it is the one that refines the others.
+                t.Fields.RemoveAll(f => f.WireName == prop.Name);
                 t.Fields.Add(new SdkField
                 {
                     Name = prop.Name,
@@ -432,6 +526,21 @@ public static class SdkSchemaModel
             }
         }
     }
+
+    /// <summary>What an allOf puts together, references followed, and then the schema itself.</summary>
+    private static void AddParts(JsonElement schemaEl, JsonElement root, List<JsonElement> parts, int depth)
+    {
+        schemaEl = Deref(schemaEl, root);
+        if (depth >= MaxDepth || schemaEl.ValueKind != JsonValueKind.Object || parts.Count > 200) return;
+        if (schemaEl.TryGetProperty("allOf", out var all) && all.ValueKind == JsonValueKind.Array)
+            foreach (var part in all.EnumerateArray()) AddParts(part, root, parts, depth + 1);
+        parts.Add(schemaEl);
+    }
+
+    /// <summary>Whether a branch of an allOf says anything about the type, and is not only a description.</summary>
+    private static bool SaysAType(JsonElement part) =>
+        part.ValueKind == JsonValueKind.Object && part.EnumerateObject().Any(p => p.Name is "$ref" or "properties" or "required" or "allOf" or "anyOf" or "oneOf" or "enum" or "items" ||
+            p.Name == "type" && TypeOf(part) != "object");
 
     private static (string TypeName, bool IsArray) ResolveOpenApiType(
         JsonElement schemaEl, string fallbackName, JsonElement root, Dictionary<string, SdkType> typeMap, int depth)
@@ -449,6 +558,25 @@ public static class SdkSchemaModel
             // A name for something without fields of its own (a list, a plain value) is what it names.
             return target.ValueKind == JsonValueKind.Object && !target.TryGetProperty("$ref", out _)
                 ? ResolveOpenApiType(target, refName, root, typeMap, depth + 1) : ("any", false);
+        }
+
+        if (schemaEl.TryGetProperty("allOf", out var all) && all.ValueKind == JsonValueKind.Array)
+        {
+            var parts = all.EnumerateArray().Where(SaysAType).ToList();
+            // One reference with a description beside it is that type; more together are a type of their own.
+            if (parts.Count == 1 && !schemaEl.TryGetProperty("properties", out _) && !schemaEl.TryGetProperty("required", out _))
+                return ResolveOpenApiType(parts[0], fallbackName, root, typeMap, depth + 1);
+            RegisterOpenApiSchema(fallbackName, schemaEl, root, typeMap, depth + 1);
+            if (typeMap.ContainsKey(fallbackName)) return (fallbackName, false);
+            foreach (var part in parts)
+                if (ResolveOpenApiType(part, fallbackName, root, typeMap, depth + 1) is { TypeName: not "any" } plain) return plain;
+            return ("any", false);
+        }
+        // "X or null", as OpenAPI 3.1 writes an optional value.
+        if ((schemaEl.TryGetProperty("anyOf", out var choice) || schemaEl.TryGetProperty("oneOf", out choice)) && choice.ValueKind == JsonValueKind.Array)
+        {
+            var choices = choice.EnumerateArray().Where(c => !(c.ValueKind == JsonValueKind.Object && c.TryGetProperty("type", out var none) && none.ValueKind == JsonValueKind.String && none.GetString() == "null")).ToList();
+            if (choices.Count == 1) return ResolveOpenApiType(choices[0], fallbackName, root, typeMap, depth + 1);
         }
 
         string? type = TypeOf(schemaEl);
@@ -657,18 +785,8 @@ public static class SdkSchemaModel
     private static bool IsAbsoluteUrl(string? url) =>
         url is not null && (url.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || url.StartsWith("https://", StringComparison.OrdinalIgnoreCase));
 
-    /// <summary>The first <c>servers</c> entry, with each <c>{variable}</c> at its default.</summary>
-    private static string? FirstServer(JsonElement container)
-    {
-        if (!container.TryGetProperty("servers", out var servers) || servers.ValueKind != JsonValueKind.Array || servers.GetArrayLength() == 0 ||
-            servers[0].ValueKind != JsonValueKind.Object || !servers[0].TryGetProperty("url", out var u) || u.ValueKind != JsonValueKind.String) return null;
-        string url = u.GetString()!.Trim();
-        if (servers[0].TryGetProperty("variables", out var vars) && vars.ValueKind == JsonValueKind.Object)
-            foreach (var v in vars.EnumerateObject())
-                if (v.Value.ValueKind == JsonValueKind.Object && v.Value.TryGetProperty("default", out var d) && d.ValueKind == JsonValueKind.String)
-                    url = url.Replace("{" + v.Name + "}", d.GetString(), StringComparison.Ordinal);
-        return url.Length == 0 || url == "/" ? null : url;
-    }
+    private static string? FirstServer(JsonElement container) =>
+        OpenApiImporter.FirstServer(container) is { Length: > 0 } url && url != "/" ? url : null;
 
     /// <summary>Swagger 2.0 spells its server as <c>schemes</c>, <c>host</c> and <c>basePath</c>.</summary>
     private static string? SwaggerServer(JsonElement root)

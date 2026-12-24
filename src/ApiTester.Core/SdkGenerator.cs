@@ -229,7 +229,7 @@ public static class SdkGenerator
         foreach (var op in schema.Operations)
         {
             string methodName = MakeUnique(SanitizeIdent(op.Name, "csharp", pascal: true, fallback: "Invoke") + "Async", usedMethods);
-            string retType = op.ResponseType is null
+            string retType = op.ResponseIsBinary ? "Task<byte[]>" : op.ResponseType is null
                 ? "Task<string>"
                 : $"Task<{MapCSharpType(op.ResponseType, op.ResponseIsArray, nullable: true, typeNameMap)}>";
 
@@ -311,7 +311,11 @@ public static class SdkGenerator
             }
             sb.AppendLine("        using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);");
             sb.AppendLine("        resp.EnsureSuccessStatusCode();");
-            if (op.ResponseType is null)
+            if (op.ResponseIsBinary)
+            {
+                sb.AppendLine("        return await resp.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);");
+            }
+            else if (op.ResponseType is null)
             {
                 sb.AppendLine("        return await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);");
             }
@@ -394,7 +398,7 @@ public static class SdkGenerator
         foreach (var op in schema.Operations)
         {
             string methodName = MakeUnique(SanitizeIdent(op.Name, "typescript", pascal: false, fallback: "invoke"), usedMethods);
-            string retType = op.ResponseType is null
+            string retType = op.ResponseIsBinary ? "Promise<ArrayBuffer>" : op.ResponseType is null
                 ? "Promise<string>"
                 : $"Promise<{MapTypeScriptType(op.ResponseType, op.ResponseIsArray, typeNameMap)}>";
 
@@ -476,7 +480,9 @@ public static class SdkGenerator
             }
             sb.AppendLine($"    const resp = await this.fetchImpl(url, {{ method: \"{httpMethod}\", headers, {sent}signal }});");
             sb.AppendLine("    if (!resp.ok) throw new Error(`HTTP ${resp.status} ${resp.statusText}`);");
-            if (op.ResponseType is null)
+            if (op.ResponseIsBinary)
+                sb.AppendLine("    return await resp.arrayBuffer();");
+            else if (op.ResponseType is null)
                 sb.AppendLine("    return await resp.text();");
             else
                 sb.AppendLine($"    return (await resp.json()) as {MapTypeScriptType(op.ResponseType, op.ResponseIsArray, typeNameMap)};");
@@ -631,7 +637,7 @@ public static class SdkGenerator
             foreach (var q in op.QueryParams) AddOptional(q);
             foreach (var h in op.HeaderParams) AddOptional(h);
 
-            string retHint = op.ResponseType is null ? "str" : "Any";
+            string retHint = op.ResponseIsBinary ? "bytes" : op.ResponseType is null ? "str" : "Any";
             sb.AppendLine($"    def {methodName}({string.Join(", ", sigParams)}) -> {retHint}:");
             if (!string.IsNullOrWhiteSpace(op.Summary))
                 sb.AppendLine($"        \"{EscapeString(EscapeComment(op.Summary!), "python")}\"");
@@ -697,8 +703,12 @@ public static class SdkGenerator
                 sb.AppendLine($"        req = urllib.request.Request(url, headers=req_headers, method=\"{httpMethod}\")");
             }
             sb.AppendLine("        with urllib.request.urlopen(req, context=self.ssl_context, timeout=self.timeout) as resp:");
-            sb.AppendLine("            raw = resp.read().decode(\"utf-8\", errors=\"replace\")");
-            sb.AppendLine(op.ResponseType is null ? "            return raw" : "            return json.loads(raw) if raw else None");
+            if (op.ResponseIsBinary) sb.AppendLine("            return resp.read()");
+            else
+            {
+                sb.AppendLine("            raw = resp.read().decode(\"utf-8\", errors=\"replace\")");
+                sb.AppendLine(op.ResponseType is null ? "            return raw" : "            return json.loads(raw) if raw else None");
+            }
             sb.AppendLine();
         }
 

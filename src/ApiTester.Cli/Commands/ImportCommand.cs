@@ -61,6 +61,8 @@ public static class ImportCommand
                 ParsedCollection pc;
                 try { pc = OpenApiImporter.Parse(File.ReadAllText(positionals[1])); }
                 catch (Exception ex) { throw new CliDataException($"Could not parse '{positionals[1]}': {ex.Message}"); }
+                if (OpenApiImporter.NameTheServer(pc) is { } start)
+                    warn([$"the document names no server{(start.Trim('/').Length > 0 ? $" beyond '{start}'" : "")}, so the requests start with {OpenApiImporter.ServerVariable}. Give it a value in an environment, or with --var baseUrl=https://…"]);
                 var node = CollectionNode.FromParsed(pc);
                 add(node);
                 added = CountRequests(node); what = node.Name;

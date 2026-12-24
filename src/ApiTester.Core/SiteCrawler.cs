@@ -36,13 +36,28 @@ public static partial class LinkExtractor
                 if (Base.Match(text) is { Success: true } b && Uri.TryCreate(page, WebUtility.HtmlDecode(Value(b)), out var declared)) baseUri = declared;
                 foreach (Match m in Attribute.Matches(text)) Add(Value(m));
                 foreach (Match m in SrcSet.Matches(text))
-                    foreach (var candidate in Value(m).Split(','))
-                        Add(candidate.Trim().Split(' ')[0]);
+                    AddCandidates(Value(m));
             }
             foreach (Match m in CssUrl.Matches(text)) Add(Value(m));
         }
         catch (RegexMatchTimeoutException) { /* a pathological page yields what was found so far */ }
         return found.Distinct().ToList();
+
+        // srcset: an address up to white space, then its size up to a comma. An address may hold commas itself
+        // (data:image/gif;base64,…), except as its last character, where they end the entry.
+        void AddCandidates(string list)
+        {
+            for (int i = 0; i < list.Length;)
+            {
+                while (i < list.Length && (char.IsWhiteSpace(list[i]) || list[i] == ',')) i++;
+                int start = i;
+                while (i < list.Length && !char.IsWhiteSpace(list[i])) i++;
+                string address = list[start..i];
+                Add(address.TrimEnd(','));
+                if (!address.EndsWith(','))
+                    while (i < list.Length && list[i] != ',') i++;
+            }
+        }
 
         void Add(string raw)
         {

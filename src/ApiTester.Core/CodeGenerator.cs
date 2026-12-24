@@ -269,6 +269,23 @@ public static class CodeGenerator
             ? "(New-Object System.Security.SecureString)"
             : "(ConvertTo-SecureString " + Ps(password) + " -AsPlainText -Force)") + ")";
 
+    private static bool IsNamed(KeyValuePair<string, string> header, string name) => name.Equals(header.Key, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The cookies of a Cookie header, one by one; none when one of them is not something
+    /// System.Net.Cookie takes, so the header has to stay as it is.</summary>
+    private static List<KeyValuePair<string, string>> SessionCookies(string? header)
+    {
+        var cookies = new List<KeyValuePair<string, string>>();
+        foreach (string pair in (header ?? "").Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+        {
+            int eq = pair.IndexOf('=');
+            string name = eq < 0 ? "" : pair[..eq];
+            if (name.Length == 0 || name[0] == '$' || name.AsSpan().ContainsAny(" \t,") || pair.Contains(',') || cookies.Any(c => c.Key.Equals(name, StringComparison.OrdinalIgnoreCase))) return [];
+            cookies.Add(new(name, pair[(eq + 1)..]));
+        }
+        return cookies;
+    }
+
     private static CodeSnippet PowerShellSnippet(CodeRequest r)
     {
         var limits = SharedLimits(r, signsAws: false);
@@ -277,6 +294,14 @@ public static class CodeGenerator
         var call = new StringBuilder();
 
         var headers = HeaderTable(r);
+        // Windows PowerShell 5.1 leaves a Cookie header out without a word, and refuses a few others that
+        // .NET Framework has properties for.
+        var cookies = SessionCookies(headers.FirstOrDefault(h => IsNamed(h, "Cookie")).Value);
+        if (cookies.Count > 0) headers.RemoveAll(h => IsNamed(h, "Cookie"));
+        string? connection = headers.FirstOrDefault(h => IsNamed(h, "Connection")).Value;
+        if (connection?.Trim().ToLowerInvariant() is "keep-alive" or "close") headers.RemoveAll(h => IsNamed(h, "Connection"));
+        foreach (var h in headers)
+            if (h.Key.ToLowerInvariant() is "cookie" or "range" or "expect" or "connection" or "proxy-connection" or "transfer-encoding") newer.Add($"way to send this {h.Key} header");
         if (headers.Count > 0)
         {
             sb.Append("$headers = @{\n");
@@ -294,6 +319,15 @@ public static class CodeGenerator
         }
         call.Append(" -Uri ").Append(Ps(r.Url));
         if (headers.Count > 0) call.Append(" -Headers $headers");
+        if (cookies.Count > 0)
+        {
+            sb.Append("$session = New-Object Microsoft.PowerShell.Commands.WebRequestSession\n");
+            foreach (var cookie in cookies)
+                sb.Append("$session.Cookies.Add([Uri]").Append(Ps(r.Url)).Append(", (New-Object System.Net.Cookie(")
+                  .Append(Ps(cookie.Key)).Append(", ").Append(Ps(cookie.Value)).Append(", '/')))\n");
+            call.Append(" -WebSession $session");
+        }
+        if (connection?.Trim().Equals("close", StringComparison.OrdinalIgnoreCase) == true) call.Append(" -DisableKeepAlive");
         if (HasBody(r))
         {
             // A string is sent in Latin-1 unless its type names a charset, so text beyond ASCII goes as bytes.

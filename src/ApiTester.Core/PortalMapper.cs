@@ -1011,9 +1011,10 @@ public static partial class PortalMapper
         return m.Success ? Attribute(m) : null;
     }
 
-    /// <summary>The value of an attribute matched in double quotes, in single quotes or bare.</summary>
+    /// <summary>The value of an attribute matched in double quotes, in single quotes or bare, with
+    /// <c>&amp;amp;</c> and the like as the characters they stand for.</summary>
     private static string Attribute(Match m) =>
-        m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Success ? m.Groups[2].Value : m.Groups[3].Value;
+        System.Net.WebUtility.HtmlDecode(m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Success ? m.Groups[2].Value : m.Groups[3].Value);
 
     [GeneratedRegex(@"<a\b[^>]*[\s""'/]href\s*=\s*(?:""([^""]+)""|'([^']+)'|([^\s""'>]+))", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 1000)]
     private static partial Regex HrefRegex();
