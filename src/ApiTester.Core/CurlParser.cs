@@ -8,9 +8,20 @@ namespace ApiTester.Core;
 /// follows bash (what "Copy as cURL (bash)" writes, <c>$'…'</c> included); a command copied as
 /// "Copy as cURL (cmd)" — <c>^</c>-escaped for Windows' cmd.exe — is read with cmd's rules. Options
 /// that take a value this importer does not use (<c>--cert</c>, <c>-o</c>, <c>-m</c>, …) have that
-/// value skipped, so it is never mistaken for the URL.</summary>
+/// value skipped, so it is never mistaken for the URL. One that would change what the server receives
+/// is named in <see cref="ParsedRequest.Warnings"/>.</summary>
 public static class CurlParser
 {
+    /// <summary>The long name of a short option; null for one that says nothing about the request.</summary>
+    private static string? LongName(char option) => option switch
+    {
+        'X' => "--request", 'H' => "--header", 'A' => "--user-agent", 'e' => "--referer", 'b' => "--cookie",
+        'd' => "--data", 'u' => "--user", 'F' => "--form", 'E' => "--cert", 'K' => "--config", 'r' => "--range",
+        'T' => "--upload-file", 'x' => "--proxy", 'U' => "--proxy-user", 'z' => "--time-cond", 'C' => "--continue-at",
+        'k' => "--insecure", 'I' => "--head", 'G' => "--get", 'n' => "--netrc", '0' => "--http1.0", ':' => "--next",
+        _ => null
+    };
+
     // Short options that take a value; every other short option is a flag.
     private const string ShortWithValue = "XHAebduFmoEKrTwxUYyzcQCtDP";
 
@@ -25,33 +36,181 @@ public static class CurlParser
         "--retry", "--retry-delay", "--retry-max-time", "--proxy", "--proxy-user", "--preproxy", "--noproxy",
         "--socks4", "--socks4a", "--socks5", "--socks5-hostname", "--resolve", "--connect-to", "--interface",
         "--dns-servers", "--dns-interface", "--unix-socket", "--abstract-unix-socket", "--cookie-jar",
-        "--upload-file", "--range", "--time-cond", "--limit-rate", "--max-redirs", "--max-filesize",
+        "--time-cond", "--limit-rate", "--max-redirs", "--max-filesize",
         "--speed-limit", "--speed-time", "--keepalive-time", "--expect100-timeout", "--happy-eyeballs-timeout-ms",
         "--local-port", "--trace", "--trace-ascii", "--stderr", "--dump-header", "--etag-save", "--etag-compare",
         "--quote", "--telnet-option", "--hostpubmd5", "--hostpubsha256", "--pubkey", "--krb", "--delegation",
         "--service-name", "--sasl-authzid", "--login-options", "--mail-from", "--mail-rcpt", "--mail-auth",
         "--ftp-port", "--ftp-account", "--ftp-method", "--ftp-ssl-ccc-mode", "--ftp-alternative-to-user",
-        "--rate", "--parallel-max", "--variable", "--expand-url", "--url-query", "--aws-sigv4", "--ech",
-        "--ip-tos", "--vlan-priority", "--proto", "--proto-redir", "--proto-default", "--form-string",
+        "--rate", "--parallel-max", "--variable", "--ech",
+        "--ip-tos", "--vlan-priority", "--proto", "--proto-redir", "--proto-default",
         "--random-file", "--egd-file", "--netrc-file", "--create-file-mode", "--alt-svc", "--hsts",
         "--doh-url", "--json-file", "--request-target", "--proxy-service-name", "--proxy-tls13-ciphers",
         "--socks5-gssapi-service", "--tlsuser", "--tlspassword", "--tlsauthtype", "--proxy-tlsuser",
-        "--proxy-tlspassword", "--proxy-tlsauthtype", "--continue-at",
+        "--proxy-tlspassword", "--proxy-tlsauthtype", "--continue-at", "--haproxy-clientip",
     };
 
-    public static ParsedRequest Parse(string curl)
+    /// <summary>What an option adds to the exchange that the saved request goes without, or null for one
+    /// that changes nothing the server sees (<c>-s</c>, <c>-o</c>, <c>--max-time</c>).</summary>
+    private static string? LeftOut(string option) => option switch
+    {
+        "--cert" or "--key" or "--pass" => "the client certificate is not saved with the request. Give it when you run the request: certapi run --cert or --cert-file",
+        "--cacert" or "--capath" or "--pinnedpubkey" or "--crlfile" => "how the server's certificate is checked is not saved with the request",
+        "--config" => "the options in that file are not read",
+        "--netrc" or "--netrc-file" or "--netrc-optional" => "the user and password in a .netrc file are not read",
+        "--time-cond" or "--etag-compare" => "the header that asks for changes only is not added",
+        "--continue-at" => "the Range header that resumes a download is not added",
+        "--request-target" => "the request is sent for the address's own path",
+        "--variable" => "curl's variables are not expanded",
+        "--anyauth" => "the user and password are saved as Basic auth, whatever the server would choose",
+        "--resolve" or "--connect-to" or "--interface" or "--local-port" or "--unix-socket" or "--abstract-unix-socket" or
+            "--dns-servers" or "--dns-interface" or "--doh-url" or "--haproxy-protocol" or "--haproxy-clientip" =>
+            "how the server is reached is not saved with the request",
+        "--http1.0" or "--http1.1" or "--http2" or "--http2-prior-knowledge" or "--http3" or "--http3-only" =>
+            "the HTTP version is not saved with the request",
+        "--path-as-is" => "/../ and /./ in the address are resolved before it is sent",
+        _ when option.StartsWith("--proxy", StringComparison.Ordinal) || option.StartsWith("--socks", StringComparison.Ordinal) ||
+               option is "--preproxy" or "--noproxy" => "the proxy is not saved with the request",
+        _ when option.StartsWith("--expand-", StringComparison.Ordinal) => "curl's variables are not expanded",
+        _ => null
+    };
+
+    /// <param name="readFile">Reads a file the command names (<c>-d @file</c>, <c>-T file</c>), or gives null
+    /// when it cannot be read. A file with the body in it is part of the request, so without its contents
+    /// there is nothing to import.</param>
+    /// <exception cref="FormatException">The command cannot be read as the request curl makes.</exception>
+    public static ParsedRequest Parse(string curl, Func<string, byte[]?>? readFile = null)
     {
         var req = new ParsedRequest();
         var tokens = Tokenize(curl ?? "");
         int i = 0;
         if (tokens.Count > 0 && IsCurlProgram(tokens[0])) i = 1;
 
-        string? explicitMethod = null;
-        bool head = false, get = false, hasBody = false, json = false;
+        string? explicitMethod = null, user = null, scheme = null, upload = null, cookie = null;
+        bool head = false, get = false, hasBody = false, json = false, noContentType = false, noAccept = false, next = false;
         var data = new List<string>();
+        var urlQueries = new List<string>();
+        var leftOut = new HashSet<string>();
         bool endOfOptions = false;
 
-        for (; i < tokens.Count; i++)
+        string ReadText(string option, string path, bool dropLineBreaks = false)
+        {
+            byte[] bytes = ReadBytes(option, path);
+            if (dropLineBreaks) bytes = Array.FindAll(bytes, b => b is not ((byte)'\r' or (byte)'\n' or 0));
+            // Text that would not come back as the same bytes is not something a saved request can hold.
+            try
+            {
+                if (Array.IndexOf(bytes, (byte)0) < 0)
+                    return new UTF8Encoding(false, throwOnInvalidBytes: true).GetString(bytes);
+            }
+            catch (DecoderFallbackException) { }
+            throw new FormatException($"{option}{path}: the file is not UTF-8 text, and a saved request keeps its body as text. certapi curl sends such a command as it is.");
+        }
+
+        byte[] ReadBytes(string option, string path) =>
+            path == "-" ? throw new FormatException($"{option}- reads standard input, which an import does not have. Write the body to a file.")
+            : readFile?.Invoke(path)
+              ?? throw new FormatException($"{option}{path}: the file could not be read, and the request's body is in it. Run the import where the file is.");
+
+        // curl's -d @file and the like; a caller that reads no files keeps the value as it is written.
+        string Data(string option, string value, bool dropLineBreaks = false) =>
+            readFile is not null && value.Length > 1 && value[0] == '@' ? ReadText(option + " @", value[1..], dropLineBreaks) : value;
+
+        void Header(string raw)
+        {
+            int colon = raw.IndexOf(':');
+            string name = (colon < 0 ? raw.TrimEnd().TrimEnd(';') : raw[..colon]).Trim(), value = colon < 0 ? "" : raw[(colon + 1)..].Trim();
+            if (name.Length == 0) return;
+            if (colon > 0 && value.Length == 0)
+            {
+                // "Name:" takes out a header curl sends by itself; "Name;" is how an empty one is written.
+                if (name.Equals("Content-Type", StringComparison.OrdinalIgnoreCase)) noContentType = true;
+                if (name.Equals("Accept", StringComparison.OrdinalIgnoreCase)) noAccept = true;
+                return;
+            }
+            req.Headers.Add(new(name, value));
+        }
+
+        void SetOne(string name, string value)
+        {
+            req.Headers.RemoveAll(h => h.Key == name);
+            if (value.Length > 0) req.Headers.Add(new(name, value));
+        }
+
+        // One option by its long name; "value" reads the token after it, once, for an option that has one.
+        void Option(string opt, Func<string> value)
+        {
+            switch (opt)
+            {
+                case "--request": explicitMethod = value().ToUpperInvariant(); break;
+                case "--header":
+                {
+                    string header = value();
+                    if (readFile is null || header.Length < 2 || header[0] != '@') { Header(header); break; }
+                    foreach (string line in ReadText("-H @", header[1..]).Split('\n')) Header(line.TrimEnd('\r'));
+                    break;
+                }
+                case "--user-agent": SetOne("User-Agent", value()); break;
+                case "--referer": SetOne("Referer", value()); break;
+                case "--cookie":
+                {
+                    string cookies = value();
+                    if (cookies.Contains('=')) cookie = cookie is null ? cookies : cookie + "; " + cookies;
+                    else if (cookies.Length > 0) req.Warnings.Add($"-b {cookies} names a cookie file: its cookies are not saved with the request. certapi curl sends them.");
+                    break;
+                }
+                case "--data": case "--data-ascii": data.Add(Data("-d", value(), dropLineBreaks: true)); hasBody = true; break;
+                case "--data-binary": data.Add(Data(opt, value())); hasBody = true; break;
+                case "--data-raw": data.Add(value()); hasBody = true; break;
+                case "--data-urlencode": data.Add(UrlEncodeData(opt, value(), readFile is null ? null : ReadBytes)); hasBody = true; break;
+                case "--json": data.Add(Data(opt, value())); hasBody = true; json = true; break;
+                case "--url-query":
+                {
+                    string query = value();
+                    urlQueries.Add(query.StartsWith('+') ? query[1..] : UrlEncodeData(opt, query, readFile is null ? null : ReadBytes));
+                    break;
+                }
+                case "--upload-file": upload = value(); break;
+                case "--form": case "--form-string":
+                {
+                    var form = CurlForm.Parse(value(), literal: opt == "--form-string");
+                    req.FormParts.Add(new ParsedFormPart(form.Name, form.Value, form.IsFile, form.ContentType, form.FileName));
+                    if (form.Skipped is { } skipped)
+                        req.Warnings.Add($"-F {form.Name}: '{skipped}' after the ; is left out, as curl does. Quote the value to keep it.");
+                    break;
+                }
+                case "--range":
+                {
+                    string range = value();
+                    req.Headers.Add(new("Range", range.StartsWith("bytes=", StringComparison.OrdinalIgnoreCase) ? range : "bytes=" + range));
+                    break;
+                }
+                case "--user": user = value(); break;
+                case "--digest": scheme = "Digest"; break;
+                case "--ntlm": case "--negotiate": scheme = "Windows"; break;
+                case "--basic": scheme = null; break;
+                case "--aws-sigv4": scheme = "AwsSigV4"; req.AuthScope = value(); break;
+                case "--oauth2-bearer": req.BearerToken = value(); break;
+                case "--url": Address(value()); break;
+                case "--insecure": req.InsecureSkipVerify = true; break;
+                case "--head": head = true; break;
+                case "--get": get = true; break;
+                case "--next": next = true; break;
+                default:
+                    if (LongWithValue.Contains(opt) || opt.StartsWith("--expand-", StringComparison.Ordinal)) value();
+                    // other long flags (--compressed, --location, --silent, …) carry no value
+                    if (LeftOut(opt) is { } reason && leftOut.Add(reason)) req.Warnings.Add($"{opt} is left out: {reason}.");
+                    break;
+            }
+        }
+
+        void Address(string url)
+        {
+            if (req.Url.Length > 0) req.Warnings.Add($"{MarkdownSecrets.RedactUrl(req.Url)} is left out: the command names several addresses, and one request is imported, for {MarkdownSecrets.RedactUrl(url)}.");
+            req.Url = url;
+        }
+
+        for (; i < tokens.Count && !next; i++)
         {
             var token = tokens[i];
             string NextToken() => ++i < tokens.Count ? tokens[i] : "";
@@ -59,43 +218,16 @@ public static class CurlParser
             if (token == "-") continue; // stdin: nothing to import
             if (endOfOptions || token.Length < 2 || token[0] != '-')
             {
-                if (token.Length > 0) req.Url = token; // a bare argument is the URL
+                if (token.Length > 0) Address(token); // a bare argument is the URL
                 continue;
             }
             if (token == "--") { endOfOptions = true; continue; }
 
             if (token.StartsWith("--", StringComparison.Ordinal))
             {
-                string opt = token;
-                string? inline = null;
                 int eq = token.IndexOf('=');
-                if (eq > 2) { opt = token[..eq]; inline = token[(eq + 1)..]; }
-                string Value() => inline ?? NextToken();
-
-                switch (opt)
-                {
-                    case "--request": explicitMethod = Value().ToUpperInvariant(); break;
-                    case "--header": AddHeader(req, Value()); break;
-                    case "--user-agent": req.Headers.Add(new("User-Agent", Value())); break;
-                    case "--referer": req.Headers.Add(new("Referer", Value())); break;
-                    case "--cookie": req.Headers.Add(new("Cookie", Value())); break;
-                    case "--data": case "--data-ascii": case "--data-binary": case "--data-raw":
-                        data.Add(Value()); hasBody = true; break;
-                    case "--data-urlencode": data.Add(UrlEncodeData(Value())); hasBody = true; break;
-                    case "--json": data.Add(Value()); hasBody = true; json = true; break;
-                    case "--form": AddForm(req, Value(), literal: false); break;
-                    case "--form-string": AddForm(req, Value(), literal: true); break;
-                    case "--user": SetUser(req, Value()); break;
-                    case "--oauth2-bearer": req.BearerToken = Value(); break;
-                    case "--url": req.Url = Value(); break;
-                    case "--insecure": req.InsecureSkipVerify = true; break;
-                    case "--head": head = true; break;
-                    case "--get": get = true; break;
-                    default:
-                        if (inline is null && LongWithValue.Contains(opt)) NextToken();
-                        // other long flags (--compressed, --location, --silent, …) carry no value
-                        break;
-                }
+                if (eq > 2) Option(token[..eq], () => token[(eq + 1)..]);
+                else Option(token, NextToken);
                 continue;
             }
 
@@ -103,60 +235,121 @@ public static class CurlParser
             for (int k = 1; k < token.Length; k++)
             {
                 char o = token[k];
-                if (ShortWithValue.IndexOf(o) >= 0)
-                {
-                    string value = k + 1 < token.Length ? token[(k + 1)..] : NextToken();
-                    switch (o)
-                    {
-                        case 'X': explicitMethod = value.ToUpperInvariant(); break;
-                        case 'H': AddHeader(req, value); break;
-                        case 'A': req.Headers.Add(new("User-Agent", value)); break;
-                        case 'e': req.Headers.Add(new("Referer", value)); break;
-                        case 'b': req.Headers.Add(new("Cookie", value)); break;
-                        case 'd': data.Add(value); hasBody = true; break;
-                        case 'F': AddForm(req, value, literal: false); break;
-                        case 'u': SetUser(req, value); break;
-                    }
-                    break; // the rest of the cluster was the value
-                }
-                switch (o)
-                {
-                    case 'k': req.InsecureSkipVerify = true; break;
-                    case 'I': head = true; break;
-                    case 'G': get = true; break;
-                }
+                bool valued = ShortWithValue.IndexOf(o) >= 0;
+                string rest = token[(k + 1)..];
+                if (LongName(o) is { } name) Option(name, rest.Length > 0 ? () => rest : NextToken);
+                else if (valued && rest.Length == 0) NextToken();
+                if (valued) break; // the rest of the cluster was the value
             }
         }
+        if (next && i < tokens.Count)
+            req.Warnings.Add("--next is left out with everything after it: one request is imported, the first of the command.");
 
+        string url = req.Url;
+        if (TakeUserInfo(ref url) is { } inAddress && !req.Headers.Any(h => h.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase)))
+            user ??= inAddress;
         if (get && data.Count > 0)
         {
             // -G: the data goes on the query string, and the request is a GET.
-            string query = string.Join("&", data);
-            int hash = req.Url.IndexOf('#');
-            string frag = hash >= 0 ? req.Url[hash..] : "";
-            string url = hash >= 0 ? req.Url[..hash] : req.Url;
-            req.Url = url + (url.Contains('?') ? "&" : "?") + query + frag;
+            url = WithQuery(url, string.Join("&", data));
             hasBody = false;
         }
         else if (data.Count > 0)
         {
             req.Body = string.Join(json ? "" : "&", data);
         }
+        foreach (string query in urlQueries) url = WithQuery(url, query);
+        if (upload is not null && !hasBody)
+        {
+            req.Body = readFile is null ? null : ReadText("-T ", upload);
+            url = WithFileName(url, upload);
+            noContentType |= !req.Headers.Any(h => h.Key.Equals("Content-Type", StringComparison.OrdinalIgnoreCase));
+        }
+        req.Url = url;
+        if (cookie is not null) req.Headers.Add(new("Cookie", cookie));
 
         bool hasForm = req.FormParts.Count > 0;
-        req.Method = explicitMethod ?? (head ? "HEAD" : get ? "GET" : hasBody || hasForm ? "POST" : "GET");
+        req.Method = explicitMethod ?? (head ? "HEAD" : get ? "GET" : hasBody || hasForm ? "POST" : upload is not null ? "PUT" : "GET");
+        SetAuth(req, scheme, user);
         ExtractContentTypeAndAuth(req);
-        if (json)
-        {
+        if (json && !noAccept && !req.Headers.Any(h => h.Key.Equals("Accept", StringComparison.OrdinalIgnoreCase)))
+            req.Headers.Add(new("Accept", "application/json"));
+        if (noContentType && req.ContentType is null)
+            req.ContentType = "(none)"; // what the command says, or curl's own way with -T
+        else if (json)
             req.ContentType ??= "application/json";
-            if (!req.Headers.Any(h => h.Key.Equals("Accept", StringComparison.OrdinalIgnoreCase)))
-                req.Headers.Add(new("Accept", "application/json"));
-        }
         else if (hasBody && !get && req.ContentType is null)
-        {
             req.ContentType = "application/x-www-form-urlencoded"; // what curl sends for -d
-        }
         return req;
+    }
+
+    /// <summary>Takes the user and password out of an address (<c>https://user:pw@host/</c>) and returns
+    /// them as curl uses them, percent-decoded, in the form of <c>-u</c>; null when there are none.</summary>
+    internal static string? TakeUserInfo(ref string url)
+    {
+        int start = url.IndexOf("://", StringComparison.Ordinal);
+        if (start < 0) return null;
+        start += "://".Length;
+        int end = url.IndexOfAny(['/', '?', '#'], start);
+        if (end < 0) end = url.Length;
+        int at = end > start ? url.LastIndexOf('@', end - 1, end - start) : -1;
+        if (at < 0) return null;
+        string info = VariableResolver.EscapeOutsideTokens(url[start..at], Uri.UnescapeDataString);
+        url = url[..start] + url[(at + 1)..];
+        return info.Length == 0 ? null : info.Contains(':') ? info : info + ":";
+    }
+
+    /// <summary>The address an upload of <paramref name="path"/> goes to: curl adds the file's name to one
+    /// that ends in a folder, unless it has a query.</summary>
+    internal static string WithFileName(string url, string path)
+    {
+        int hash = url.IndexOf('#');
+        string fragment = hash < 0 ? "" : url[hash..], address = hash < 0 ? url : url[..hash];
+        int start = address.IndexOf("://", StringComparison.Ordinal);
+        start = start < 0 ? 0 : start + "://".Length;
+        if (address.Contains('?') || (address.IndexOf('/', start) >= 0 && !address.EndsWith('/'))) return url;
+        string name = path[(path.LastIndexOfAny(['/', '\\']) + 1)..];
+        return address + (address.EndsWith('/') ? "" : "/") + Uri.EscapeDataString(name) + fragment;
+    }
+
+    /// <summary>The address with an already encoded query behind the one it has.</summary>
+    internal static string WithQuery(string url, string query)
+    {
+        if (query.Length == 0) return url;
+        int hash = url.IndexOf('#');
+        string fragment = hash < 0 ? "" : url[hash..], address = hash < 0 ? url : url[..hash];
+        return address + (!address.Contains('?') ? "?" : address.EndsWith('?') || address.EndsWith('&') ? "" : "&") + query + fragment;
+    }
+
+    private static void SetAuth(ParsedRequest req, string? scheme, string? user)
+    {
+        string? scope = req.AuthScope;
+        req.AuthScope = null;
+        if (scheme == "AwsSigV4")
+        {
+            // aws:amz[:region[:service]]. Another provider's signature is one certapi does not make, and the
+            // key must not go out as Basic auth in its place.
+            var parts = (scope ?? "").Split(':');
+            if (!parts[0].Equals("aws", StringComparison.OrdinalIgnoreCase) || (parts.Length > 1 && !parts[1].Equals("amz", StringComparison.OrdinalIgnoreCase)))
+            {
+                req.Warnings.Add($"--aws-sigv4 {scope} is left out, and so is its key: certapi signs for aws:amz only.");
+                return;
+            }
+            req.AuthScope = (parts.Length > 2 ? parts[2] : "") + "/" + (parts.Length > 3 ? parts[3] : "");
+        }
+        if (user is null && scheme != "Windows")
+        {
+            if (scheme is not null) req.Warnings.Add($"The command has no user and password (-u) for {(scheme == "Digest" ? "--digest" : "--aws-sigv4")}: add them to the saved request.");
+            if (scheme is null or "Digest") return;
+        }
+        req.AuthType = scheme;
+        int c = user?.IndexOf(':') ?? -1;
+        if (c >= 0) { req.BasicUser = user![..c]; req.BasicPassword = user[(c + 1)..]; }
+        else if (user is not null)
+        {
+            req.BasicUser = user;
+            req.Warnings.Add($"-u {user} has no password, which curl would ask for: add it to the saved request.");
+        }
     }
 
     /// <summary>Whether <paramref name="parsed"/>, read from <paramref name="curl"/>, is a request at all.
@@ -179,55 +372,29 @@ public static class CurlParser
         return name.Equals("curl", StringComparison.OrdinalIgnoreCase) || name.Equals("curl.exe", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static void SetUser(ParsedRequest req, string up)
-    {
-        int c = up.IndexOf(':');
-        if (c >= 0) { req.BasicUser = up[..c]; req.BasicPassword = up[(c + 1)..]; }
-        else req.BasicUser = up;
-    }
-
     /// <summary>curl's <c>--data-urlencode</c> forms: <c>content</c>, <c>=content</c>,
-    /// <c>name=content</c> (content encoded); <c>@file</c> / <c>name@file</c> are kept as written.</summary>
-    private static string UrlEncodeData(string v)
+    /// <c>name=content</c> (content encoded); <c>@file</c> / <c>name@file</c> with the file's bytes encoded,
+    /// or kept as written when the caller reads no files.</summary>
+    private static string UrlEncodeData(string option, string v, Func<string, string, byte[]>? readFile)
     {
         int eq = v.IndexOf('=');
         int at = v.IndexOf('@');
-        if (at >= 0 && (eq < 0 || at < eq)) return v; // reads a file: nothing to encode here
+        if (at >= 0 && (eq < 0 || at < eq))
+            return readFile is null ? v : v[..at] + (at == 0 ? "" : "=") + EscapeBytes(readFile(option + " @", v[(at + 1)..]));
         if (eq < 0) return Uri.EscapeDataString(v);
         return v[..eq] + (eq == 0 ? "" : "=") + Uri.EscapeDataString(v[(eq + 1)..]);
     }
 
-    /// <summary><c>-F name=value</c>, <c>-F name=@path</c> (a file), <c>-F name=&lt;path</c> (the
-    /// file's text as the value — kept as a file part, the nearest this request model has).</summary>
-    private static void AddForm(ParsedRequest req, string raw, bool literal)
+    /// <summary>Percent-encodes bytes that need not be text.</summary>
+    internal static string EscapeBytes(byte[] bytes)
     {
-        int eq = raw.IndexOf('=');
-        if (eq <= 0) return;
-        string name = raw[..eq], value = raw[(eq + 1)..];
-        if (!literal && value.Length > 1 && value[0] is '@' or '<')
+        var sb = new StringBuilder(bytes.Length + 16);
+        foreach (byte b in bytes)
         {
-            string path = value[1..];
-            int semi = path.IndexOf(';'); // ;type=… ;filename=…
-            if (semi >= 0) path = path[..semi];
-            req.FormParts.Add(new ParsedFormPart(name, path, IsFile: true));
+            if (char.IsAsciiLetterOrDigit((char)b) || b is (byte)'-' or (byte)'.' or (byte)'_' or (byte)'~') sb.Append((char)b);
+            else sb.Append('%').Append(b.ToString("X2", CultureInfo.InvariantCulture));
         }
-        else
-        {
-            req.FormParts.Add(new ParsedFormPart(name, value, IsFile: false));
-        }
-    }
-
-    private static void AddHeader(ParsedRequest req, string raw)
-    {
-        int c = raw.IndexOf(':');
-        if (c < 0)
-        {
-            // "-H 'X-Empty;'" sends an empty header; "-H 'X-Drop:'" removes one — both just a name here
-            string n = raw.TrimEnd(';').Trim();
-            if (n.Length > 0) req.Headers.Add(new(n, ""));
-            return;
-        }
-        req.Headers.Add(new(raw[..c].Trim(), raw[(c + 1)..].Trim()));
+        return sb.ToString();
     }
 
     private static void ExtractContentTypeAndAuth(ParsedRequest req)

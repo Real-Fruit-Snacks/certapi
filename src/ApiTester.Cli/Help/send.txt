@@ -21,8 +21,9 @@ Request:
   -G, --get               Put the -d / --data-urlencode data in the URL's query and send
                           GET, as curl does
   -F, --form name=value   multipart/form-data field; name=@path uploads a file
-                          (name=@path;type=<ct> sets its content type). Repeatable;
-                          implies POST. Mutually exclusive with -d.
+                          (name=@path;type=<ct>;filename=<name> sets its content type
+                          and the name it is sent under). Repeatable; implies POST.
+                          Mutually exclusive with -d.
   --graphql <query>       Send a GraphQL query (POST, application/json)
   --gql-variables <json>  A JSON object of GraphQL variables
   --data-urlencode <d>    A form field, percent-encoded for you (curl's forms: content,

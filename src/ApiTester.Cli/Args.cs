@@ -137,6 +137,9 @@ public sealed class Args
         return Commands.CompletionCommand.TakesValue(help, option);
     }
 
+    /// <summary>Whether <paramref name="option"/>, short or long, is followed by a value.</summary>
+    internal bool TakesValue(string option) => option.Length == 2 ? BundleValued.Contains(option[1]) : LongTakesValue(option);
+
     /// <summary>Where options can be: everything after a bare "--" is positional, whatever it looks like.</summary>
     private int OptionEnd => Math.Min(_tokens.Length, _literalFrom);
     private readonly HashSet<string> _seen = new(StringComparer.OrdinalIgnoreCase);

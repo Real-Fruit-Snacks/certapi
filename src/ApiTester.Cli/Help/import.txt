@@ -10,20 +10,35 @@ Usage: certapi import curl "<curl command>" [--into <folder>] [--workspace <file
 Adds requests to your collections — your saved workspace by default, or a workspace
 file. --into names a root-level folder (created if needed).
 
+curl: reads the command as curl does: method, headers, data, -F parts with their ;type= and
+;filename=, credentials (also --digest, --ntlm and those in the address), -G, --url-query
+and -T. A file whose contents curl would send (-d @file, -T file) is read by the import and
+saved in the request, so it must be there and be text; the import is refused otherwise. An
+option a saved request has no place for (a proxy, --resolve, a cookie file) is named in a
+warning.
+
+har: each entry becomes a request. A form recorded as its fields only is written out as the
+body it was. A saved request keeps its body as text, so a binary body, and one the archive
+does not hold, is named in a warning; certapi run <file.har> sends a binary one as recorded.
+
 postman: reads a Postman Collection (v2.0/v2.1 JSON export): folders, methods, URLs,
-query rows, headers (disabled ones stay disabled), raw/urlencoded/formdata bodies, and
-bearer/basic/apikey auth, with request-level auth beating folder- and collection-level.
+path variables, query rows, headers (disabled ones stay disabled), raw/urlencoded/formdata
+bodies, and bearer/basic/apikey auth, with request-level auth beating folder- and
+collection-level. A Content-Type header beats the language the body is shown in.
 {{variables}} share their syntax and import unchanged; collection-level variables become
 an environment named after the collection (Postman's "secret" type stays secret here,
 encrypted at rest). A file form part imports disabled, since its path came from another
-machine. Anything that cannot carry across is named in a warning, never dropped silently.
+machine. Anything that cannot carry across, such as a pre-request or test script, is named
+in a warning, never dropped silently.
 
 insomnia: reads an Insomnia v4 export (Export Data -> Insomnia v4 (JSON)): folders,
-methods, URLs, query and header rows (disabled ones stay disabled), text and form bodies,
-and bearer/basic auth. Insomnia's template syntax is translated -- its {{ _.name }} becomes
-this product's {{name}} -- and its environments come across as environments. A tag
+methods, URLs, path parameters, query and header rows (disabled ones stay disabled), text
+and form bodies, and bearer/basic auth. Insomnia's template syntax is translated -- its
+{{ _.name }} becomes this product's {{name}}, {{ _.api.host }} becomes {{api.host}} -- and
+its environments come across as environments, a sub-environment with the values of the one
+above it. Headers, auth and variables of a folder are written into its requests. A tag
 template ({% ... %}) is a small program rather than a value and has no equivalent here, so
-it is left in the text and named in a warning.
+it is left in the text and named in a warning, as are WebSocket and gRPC requests.
 
 bruno: reads a Bruno collection: its folder of .bru files (folders, requests in their seq
 order, query/path params, headers, json/text/xml/graphql/form/multipart bodies, and
@@ -32,8 +47,13 @@ collection.bru), a single .bru file, or the JSON Bruno's Export Collection write
 environments/*.bru come across as environments; secret variables, which Bruno keeps out of
 its files, arrive empty. An assert line with an equivalent here (res.status: eq 200,
 res.body.id: isDefined, …) becomes an assertion, and a post-response variable that reads a
-body path or header becomes a capture. Scripts and tests are JavaScript and are named in a
-warning, as is anything else that cannot carry across.
+body path or header becomes a capture. Headers and variables of the collection and its
+folders are written into the requests that use them; a collection variable that an
+environment sets too goes into the environments. Scripts and tests are JavaScript and are
+named in a warning, as is anything else that cannot carry across.
+
+postman, insomnia, bruno: a variable's value is used as it stands, so one built from other
+variables ({{scheme}}://{{host}}) is written out at the import, and a warning names it.
 
 wsdl: reads a WSDL 1.1 document (and the SOAP 1.2 binding variant), turning each operation
 into a POST at the port's address with the right content type, the SOAPAction header for
@@ -42,6 +62,11 @@ minimal: types are NOT expanded from the schema -- each part becomes a commented
 placeholder naming its element or type, so a request is about ninety percent written and
 the rest is filled in by hand. An imported schema or document is named in a warning, never
 fetched: this reads the one file you name and touches no network.
+
+http: reads a VS Code REST Client or JetBrains .http file: ### blocks, @variables (also ones
+built from others), headers, Basic/Digest/Bearer credentials, bodies, and a body the file
+names (< ./body.json), read from beside it. Scripts, saved responses, and a block that is no
+HTTP request are named in a warning.
 
 Global: --debug (verbose diagnostics) and --log-file <path> work here too.
 

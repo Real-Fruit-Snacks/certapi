@@ -399,7 +399,8 @@ public static class CorsCommand
             throw new CliUsageException("--from-openapi: the spec has no absolute http(s):// server URL; pass --base-url <url>.");
 
         var ops = spec.Folders.SelectMany(f => f.Requests).Concat(spec.Requests)
-            .Select(r => (Method: r.Method.ToUpperInvariant(), Path: System.Text.RegularExpressions.Regex.Replace(r.Url, @"\{[^}]+\}", "1")))
+            // An operation can have a server of its own; --base-url stands for all of them.
+            .Select(r => (Method: r.Method.ToUpperInvariant(), Root: (baseUrlOverride ?? (r.BaseUrl is { Length: > 0 } own ? own : baseUrl)).TrimEnd('/'), Path: System.Text.RegularExpressions.Regex.Replace(r.Url, @"\{[^}]+\}", "1")))
             .Distinct()
             .ToList();
         if (ops.Count == 0) throw new CliDataException($"--from-openapi: {file} defines no operations under \"paths\".");
@@ -410,13 +411,12 @@ public static class CorsCommand
                     throw new CliUsageException($"--from-openapi --actual ({op.Method} {op.Path}): {safeBlock}");
         }
 
-        string root = baseUrl.TrimEnd('/');
         var checks = new List<(string Url, CorsRequest Request, CorsProbeResult Result)>();
         foreach (var op in ops)
         {
             string fullUrl = op.Path.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || op.Path.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
                 ? op.Path
-                : root + (op.Path.StartsWith('/') ? op.Path : "/" + op.Path);
+                : op.Root + (op.Path.StartsWith('/') ? op.Path : "/" + op.Path);
             foreach (var origin in origins)
             {
                 var opHeaders = headers.ToList();
@@ -440,7 +440,7 @@ public static class CorsCommand
             {
                 w.WriteStartObject();
                 w.WriteString("file", file);
-                w.WriteString("baseUrl", MarkdownSecrets.RedactUrl(root));
+                w.WriteString("baseUrl", MarkdownSecrets.RedactUrl(baseUrl.TrimEnd('/')));
                 w.WriteStartArray("checks");
                 foreach (var c in checks)
                 {

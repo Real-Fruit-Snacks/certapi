@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 
 namespace ApiTester.Core;
@@ -32,10 +33,14 @@ public static class PostmanImport
         var warnings = new List<string>();
         var collectionAuth = root.TryGetProperty("auth", out var ca) ? ca : default;
 
+        WarnOfScriptsAndSettings("The collection", root, warnings);
         var rootNode = new CollectionNode { Name = name, IsFolder = true };
+        var notes = new Notes();
         foreach (var item in items.EnumerateArray())
-            if (ParseItem(item, collectionAuth, warnings) is { } child)
+            if (ParseItem(item, collectionAuth, warnings, notes) is { } child)
                 rootNode.Children.Add(child);
+        if (notes.Examples + notes.Descriptions > 0)
+            warnings.Add($"Saved example responses ({notes.Examples}) and descriptions ({notes.Descriptions}) of requests and folders were not imported.");
 
         ApiEnvironment? environment = null;
         if (root.TryGetProperty("variable", out var vars) && vars.ValueKind == JsonValueKind.Array)
@@ -45,22 +50,31 @@ public static class PostmanImport
             {
                 string? key = Str(v, "key");
                 if (string.IsNullOrWhiteSpace(key)) continue;
+                if (Bool(v, "disabled") == true)
+                {
+                    warnings.Add($"The collection's variable '{key}' is switched off and was not imported.");
+                    continue;
+                }
                 environment.Variables.Add(new Variable
                 {
                     Key = key!,
-                    Value = Str(v, "value") ?? "",
+                    Value = ImportText.Text(v, "value") ?? "",
                     // Postman marks secrets with "type": "secret"; carrying that across means the
                     // value is encrypted at rest here exactly as it was masked there.
                     Secret = string.Equals(Str(v, "type"), "secret", StringComparison.OrdinalIgnoreCase)
                 });
             }
             if (environment.Variables.Count == 0) environment = null;
+            else ImportText.Expand(environment, warnings);
         }
 
         return new PostmanImportResult(rootNode, environment, warnings);
     }
 
-    private static CollectionNode? ParseItem(JsonElement item, JsonElement collectionAuth, List<string> warnings)
+    /// <summary>What an export holds beside the requests, counted for one line at the end.</summary>
+    private sealed class Notes { public int Examples, Descriptions; }
+
+    private static CollectionNode? ParseItem(JsonElement item, JsonElement collectionAuth, List<string> warnings, Notes notes)
     {
         if (item.ValueKind != JsonValueKind.Object) return null;
         string name = Str(item, "name") ?? "(unnamed)";
@@ -69,23 +83,37 @@ public static class PostmanImport
         if (item.TryGetProperty("item", out var children) && children.ValueKind == JsonValueKind.Array)
         {
             var folder = new CollectionNode { Name = name, IsFolder = true };
+            WarnOfScriptsAndSettings($"The folder '{name}'", item, warnings);
+            if (HasText(item, "description")) notes.Descriptions++;
+            if (item.TryGetProperty("variable", out var own) && own.ValueKind == JsonValueKind.Array && own.GetArrayLength() > 0)
+                warnings.Add($"The folder '{name}' has variables of its own, which were not imported.");
             // A folder-level auth becomes the effective fallback for its children.
-            var folderAuth = item.TryGetProperty("auth", out var fa) ? fa : collectionAuth;
+            var folderAuth = AuthOr(item, collectionAuth);
             foreach (var child in children.EnumerateArray())
-                if (ParseItem(child, folderAuth, warnings) is { } node)
+                if (ParseItem(child, folderAuth, warnings, notes) is { } node)
                     folder.Children.Add(node);
             return folder;
         }
 
-        if (!item.TryGetProperty("request", out var request)) return null;
+        if (!item.TryGetProperty("request", out var request) || request.ValueKind is not (JsonValueKind.String or JsonValueKind.Object))
+        {
+            warnings.Add($"'{name}' holds no request and was not imported.");
+            return null;
+        }
+        WarnOfScriptsAndSettings($"'{name}'", item, warnings);
+        if (HasText(request, "description") || HasText(item, "description")) notes.Descriptions++;
+        if (item.TryGetProperty("response", out var examples) && examples.ValueKind == JsonValueKind.Array) notes.Examples += examples.GetArrayLength();
         // A request may be just a URL string — Postman allows it and so does this.
         if (request.ValueKind == JsonValueKind.String)
-            return new CollectionNode
-            {
-                Name = name, IsFolder = false,
-                Request = new RequestModel { Method = "GET", Path = request.GetString()! }
-            };
-        if (request.ValueKind != JsonValueKind.Object) return null;
+        {
+            var get = new RequestModel { Method = "GET", Path = request.GetString()! };
+            if (collectionAuth.ValueKind == JsonValueKind.Object) ApplyAuth(name, collectionAuth, get, warnings);
+            ImportText.WarnOfMadeUpValues(name, get, warnings);
+            return new CollectionNode { Name = name, IsFolder = false, Request = get };
+        }
+        foreach (string setting in (string[])["proxy", "certificate"])
+            if (request.TryGetProperty(setting, out var set) && set.ValueKind == JsonValueKind.Object)
+                warnings.Add($"'{name}': its {setting} settings were not imported.");
 
         var model = new RequestModel { Method = (Str(request, "method") ?? "GET").ToUpperInvariant() };
 
@@ -96,16 +124,25 @@ public static class PostmanImport
             else if (url.ValueKind == JsonValueKind.Object)
             {
                 string raw = Str(url, "raw") ?? JoinUrl(url);
+                if (url.TryGetProperty("variable", out var pathVariables) && pathVariables.ValueKind == JsonValueKind.Array)
+                    raw = ImportText.FillPath(raw, name =>
+                    {
+                        foreach (var v in pathVariables.EnumerateArray())
+                            if ((Str(v, "key") ?? Str(v, "id")) == name && Bool(v, "disabled") != true) return ImportText.Text(v, "value");
+                        return null;
+                    });
                 // Query params come across as rows; the raw URL keeps them too, and the product
-                // treats rows as additive — so strip the query from the path to avoid doubling.
-                int q = raw.IndexOf('?');
+                // treats rows as additive — so strip the query from the path to avoid doubling. With no
+                // params in the file the raw URL's query is the only one there is, and stays.
+                bool rows = url.TryGetProperty("query", out var query) && query.ValueKind == JsonValueKind.Array && query.GetArrayLength() > 0;
+                int q = rows ? raw.IndexOf('?') : -1;
                 model.Path = q < 0 ? raw : raw[..q];
-                if (url.TryGetProperty("query", out var query) && query.ValueKind == JsonValueKind.Array)
+                if (rows)
                     foreach (var p in query.EnumerateArray())
                         model.QueryParams.Add(new ParamRow
                         {
-                            Key = Str(p, "key") ?? "",
-                            Value = Str(p, "value") ?? "",
+                            Key = ImportText.Decoded(ImportText.Text(p, "key") ?? "", plusIsSpace: true),
+                            Value = ImportText.Decoded(ImportText.Text(p, "value") ?? "", plusIsSpace: true),
                             Enabled = !(Bool(p, "disabled") ?? false)
                         });
             }
@@ -117,19 +154,59 @@ public static class PostmanImport
                 model.Headers.Add(new HeaderRow
                 {
                     Name = Str(h, "key") ?? "",
-                    Value = Str(h, "value") ?? "",
+                    Value = ImportText.Text(h, "value") ?? "",
                     Enabled = !(Bool(h, "disabled") ?? false)
                 });
+        else if (headers.ValueKind == JsonValueKind.String)   // v2.0 also allows the header block as text
+            foreach (string line in headers.GetString()!.Split('\n'))
+                if (line.IndexOf(':') is var colon and > 0)
+                    model.Headers.Add(new HeaderRow { Name = line[..colon].Trim(), Value = line[(colon + 1)..].Trim() });
 
         // ---- body ---------------------------------------------------------------------------
         if (request.TryGetProperty("body", out var body) && body.ValueKind == JsonValueKind.Object)
-            ApplyBody(name, body, model, warnings);
+        {
+            if (Bool(body, "disabled") != true) ApplyBody(name, body, model, warnings);
+            else if (Str(body, "mode") is not null) warnings.Add($"'{name}': its body is switched off and was not imported.");
+        }
 
         // ---- auth: request-level wins, else the folder/collection fallback -----------------
-        var auth = request.TryGetProperty("auth", out var ra) ? ra : collectionAuth;
+        var auth = AuthOr(request, collectionAuth);
         if (auth.ValueKind == JsonValueKind.Object) ApplyAuth(name, auth, model, warnings);
+        ImportText.WarnOfMadeUpValues(name, model, warnings);
 
         return new CollectionNode { Name = name, IsFolder = false, Request = model };
+    }
+
+    /// <summary>The auth of a request or folder, or the one it inherits: as in Postman, a null and one
+    /// without a type say nothing of their own.</summary>
+    private static JsonElement AuthOr(JsonElement owner, JsonElement inherited) =>
+        owner.TryGetProperty("auth", out var auth) && Str(auth, "type") is not null ? auth : inherited;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool HasText(JsonElement o, string name) =>
+        o.ValueKind == JsonValueKind.Object && o.TryGetProperty(name, out var v) &&
+        !string.IsNullOrWhiteSpace(Str(v, "content") ?? (v.ValueKind == JsonValueKind.String ? v.GetString() : null));
+
+    /// <summary>Names the scripts and per-request settings of a collection, folder or request. Postman
+    /// writes an empty script block for everything a script tab was opened on; that says nothing.</summary>
+    private static void WarnOfScriptsAndSettings(string owner, JsonElement o, List<string> warnings)
+    {
+        if (o.TryGetProperty("event", out var events) && events.ValueKind == JsonValueKind.Array)
+            foreach (var e in events.EnumerateArray())
+            {
+                if (e.ValueKind != JsonValueKind.Object || !e.TryGetProperty("script", out var script)) continue;
+                bool any = script.ValueKind == JsonValueKind.String ? !string.IsNullOrWhiteSpace(script.GetString())
+                    : script.ValueKind == JsonValueKind.Object && (Str(script, "src") is not null || script.TryGetProperty("exec", out var exec) &&
+                        (exec.ValueKind == JsonValueKind.String ? !string.IsNullOrWhiteSpace(exec.GetString())
+                         : exec.ValueKind == JsonValueKind.Array && exec.EnumerateArray().Any(l => !string.IsNullOrWhiteSpace(ImportText.Text(l)))));
+                if (any)
+                    warnings.Add($"{owner}: its {(Str(e, "listen") == "prerequest" ? "pre-request" : "test")} script is JavaScript and was not imported.");
+            }
+        if (o.TryGetProperty("protocolProfileBehavior", out var settings) && settings.ValueKind == JsonValueKind.Object)
+        {
+            var names = settings.EnumerateObject().Select(p => p.Name).ToList();
+            if (names.Count > 0) warnings.Add($"{owner}: its settings were not imported ({string.Join(", ", names)}).");
+        }
     }
 
     private static void ApplyBody(string name, JsonElement body, RequestModel model, List<string> warnings)
@@ -138,15 +215,15 @@ public static class PostmanImport
         {
             case "raw":
                 model.Body = Str(body, "raw") ?? "";
-                model.ContentType = RawLanguage(body) switch
+                // The language colours the editor and gives a request its type only when it names none.
+                model.ContentType = ImportText.ContentTypeOf(model, RawLanguage(body) switch
                 {
-                    "json" => "application/json",
                     "xml" => "application/xml",
                     "text" => "text/plain",
-                    _ => model.Headers.FirstOrDefault(h =>
-                             h.Enabled && h.Name.Equals("Content-Type", StringComparison.OrdinalIgnoreCase))
-                         ?.Value ?? "application/json"
-                };
+                    "html" => "text/html",
+                    "javascript" => "application/javascript",
+                    _ => "application/json"
+                });
                 break;
 
             case "urlencoded":
@@ -154,8 +231,8 @@ public static class PostmanImport
                     model.Body = string.Join("&", fields.EnumerateArray()
                         .Where(f => !(Bool(f, "disabled") ?? false))
                         // {{variables}} stay as written so they still resolve; the text around them is encoded.
-                        .Select(f => $"{Esc(Str(f, "key") ?? "")}={Esc(Str(f, "value") ?? "")}"));
-                model.ContentType = "application/x-www-form-urlencoded";
+                        .Select(f => $"{Esc(ImportText.Text(f, "key") ?? "")}={Esc(ImportText.Text(f, "value") ?? "")}"));
+                model.ContentType = ImportText.ContentTypeOf(model, "application/x-www-form-urlencoded");
                 break;
 
             case "formdata":
@@ -168,13 +245,21 @@ public static class PostmanImport
                         // and silently uploading whatever happens to sit there would be worse than
                         // asking the operator to point it somewhere real first.
                         if (isFile) warnings.Add($"'{name}': file part '{Str(p, "key")}' imported disabled — set its path before sending.");
-                        model.FormParts.Add(new FormPart
-                        {
-                            Name = Str(p, "key") ?? "",
-                            Value = isFile ? (Str(p, "src") ?? "") : (Str(p, "value") ?? ""),
-                            IsFile = isFile,
-                            Enabled = !isFile && !(Bool(p, "disabled") ?? false)
-                        });
+                        // One field can name several files; each is a part of its own.
+                        var values = new List<string>();
+                        if (!isFile) values.Add(ImportText.Text(p, "value") ?? "");
+                        else if (p.TryGetProperty("src", out var src) && src.ValueKind == JsonValueKind.Array && src.GetArrayLength() > 0)
+                            foreach (var file in src.EnumerateArray()) values.Add(ImportText.Text(file) ?? "");
+                        else values.Add(Str(p, "src") ?? "");
+                        foreach (string value in values)
+                            model.FormParts.Add(new FormPart
+                            {
+                                Name = Str(p, "key") ?? "",
+                                Value = value,
+                                IsFile = isFile,
+                                ContentType = Str(p, "contentType") is { Length: > 0 } partType ? partType : null,
+                                Enabled = !isFile && !(Bool(p, "disabled") ?? false)
+                            });
                     }
                 break;
 
@@ -248,11 +333,11 @@ public static class PostmanImport
     private static string? AuthValue(JsonElement auth, string section, string key)
     {
         if (!auth.TryGetProperty(section, out var s)) return null;
-        if (s.ValueKind == JsonValueKind.Object) return Str(s, key);
+        if (s.ValueKind == JsonValueKind.Object) return ImportText.Text(s, key);
         if (s.ValueKind == JsonValueKind.Array)
             foreach (var entry in s.EnumerateArray())
                 if (string.Equals(Str(entry, "key"), key, StringComparison.OrdinalIgnoreCase))
-                    return Str(entry, "value");
+                    return ImportText.Text(entry, "value");
         return null;
     }
 
@@ -272,7 +357,7 @@ public static class PostmanImport
         string path = url.TryGetProperty("path", out var p) && p.ValueKind == JsonValueKind.Array
             ? "/" + string.Join("/", p.EnumerateArray().Select(Segment))
             : Str(url, "path") is { } sp ? "/" + sp.TrimStart('/') : "";
-        string port = Str(url, "port") is { Length: > 0 } pt ? ":" + pt : "";
+        string port = ImportText.Text(url, "port") is { Length: > 0 } pt ? ":" + pt : "";
         return $"{protocol}://{host}{port}{path}";
     }
 
@@ -285,10 +370,13 @@ public static class PostmanImport
         _ => x.ToString()
     };
 
+    // These are called dozens of times: inlined, they cost the released exe tens of KB.
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private static string? Str(JsonElement o, string name) =>
         o.ValueKind == JsonValueKind.Object && o.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String
             ? v.GetString() : null;
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private static bool? Bool(JsonElement o, string name) =>
         o.ValueKind == JsonValueKind.Object && o.TryGetProperty(name, out var v) &&
         v.ValueKind is JsonValueKind.True or JsonValueKind.False

@@ -69,4 +69,16 @@ public class OpenApiImporterTests
         Assert.Equal("https://legacy.example/api", c.BaseUrl);
         Assert.Equal("/ping", c.Folders.Single().Requests.Single().Url);
     }
+
+    [Fact]
+    public void A_server_set_on_a_path_or_an_operation_is_the_one_its_requests_go_to()
+    {
+        var c = OpenApiImporter.Parse("""
+            {"openapi":"3.0.0","info":{"title":"T","version":"1"},"servers":[{"url":"https://api.test/v1"}],"paths":{
+              "/a":{"get":{}},
+              "/b":{"servers":[{"url":"https://files.test"}],"get":{},"post":{"servers":[{"url":"/upload"}]}}}}
+            """);
+        Assert.Equal(["https://api.test/v1", "https://files.test", "https://api.test/upload"],
+            c.Requests.Concat(c.Folders.SelectMany(f => f.Requests)).Select(r => r.BaseUrl));
+    }
 }

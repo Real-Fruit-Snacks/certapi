@@ -262,7 +262,7 @@ public static class RequestRunner
             Parts = m.IsMultipart
                 ? m.EnabledParts().Select(p => p with { Name = R(p.Name), Value = p.Value is null ? null : R(p.Value) }).ToList()
                 : null,
-            ContentType = !m.IsMultipart && body is not null && m.ContentType != "(none)" ? m.ContentType : null,
+            ContentType = m.IsMultipart || body is null ? null : m.ContentType == "(none)" ? "" : m.ContentType,
             WindowsAuth = winAuth,
             AwsSigV4 = awsAuth,
             Hmac = hmacAuth,

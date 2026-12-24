@@ -391,13 +391,13 @@ Accepts the [certificate](#certificate-options), [transport](#transport-options)
 | `--data-raw <body>` | none | A body taken as written: a leading `@` is part of it, not a file. Not with `-d` |
 | `-T, --upload-file <path>` | none | Send the file with `PUT` (another `-X` still wins), as curl does |
 | `-G, --get` | off | Put the `-d` and `--data-urlencode` data in the URL's query instead of the body, and send `GET`, as curl does |
-| `-F, --form name=value` | none | A `multipart/form-data` field. `name=@path` uploads a file; `name=@path;type=<ct>` sets that part's content type. Repeatable, implies POST, and mutually exclusive with `-d` |
+| `-F, --form name=value` | none | A `multipart/form-data` field. `name=@path` uploads a file; `name=@path;type=<ct>;filename=<name>` sets that part's content type and the name it is sent under. Repeatable, implies POST, and mutually exclusive with `-d` |
 | `--graphql <query>` | none | Send a GraphQL query as a correctly formed `{query, variables}` POST |
 | `--gql-variables <json>` | none | A JSON object of GraphQL variables to go with it |
 | `--content-type <ct>` | `application/json` (`application/octet-stream` for a binary body file) | The body's content type. Ignored for `-F`, which sets its own. A `-H "Content-Type: …"` sets it too, as in curl; `--content-type` wins |
 | `--timeout <seconds>` | `100` | How long to wait for the whole exchange |
 
-A body file that is text — UTF-8, or UTF-16/32 with a byte-order mark — is sent as text, with `{{variables}}` resolved and `application/json` as the default content type. Any other file — an image, an archive, a signed payload — is sent **byte for byte**, with `application/octet-stream` unless `--content-type` says otherwise, and nothing in it is changed. `--har` records such a body base64-encoded (`"encoding": "base64"` on `postData`), and so does `serve --record`.
+A body file that is text — UTF-8, or UTF-16/32 with a byte-order mark — is sent as text, with `{{variables}}` resolved and `application/json` as the default content type. Any other file — an image, an archive, a signed payload — is sent **byte for byte**, with `application/octet-stream` unless `--content-type` says otherwise, and nothing in it is changed. `--har` records such a body base64-encoded (`"encoding": "base64"` on `postData`), and so does `serve --record`. A `-F` form is recorded with the contents of its files, up to 32 MB; a field with a secret's name is redacted.
 
 ### Authentication
 
@@ -589,8 +589,13 @@ Where curl and `send` differ, curl's meaning is kept:
 |---|---|
 | no `-L` | Redirects are not followed (`--no-redirect`); `-L` / `--location` follows them |
 | `-d`, `--data`, `--data-ascii`, `--data-urlencode` | A form body: `application/x-www-form-urlencoded` unless a `Content-Type` header (or `--content-type`) says otherwise. Several are joined with `&` |
-| `-d @file` | The file's text with its line breaks removed, as curl reads it |
+| `-d @file` | The file's bytes without its line breaks, as curl reads it |
 | `--data-binary @file` | The file byte for byte |
+| `-F` / `--form` | `;type=` and `;filename=` belong to the part, whether it is text or a file; `name=<file` sends the file's contents as a plain field; `--form-string` takes the value as written |
+| `-T <file>` | `PUT`. A URL that ends in `/` gets the file's name added, and no `Content-Type` is sent unless a header names one |
+| `user:password@` in the URL | Basic auth, unless `-u` or an `Authorization` header is given |
+| `-H "Name:"`, `-H "Name;"` | The header left out, or sent empty |
+| `--url-query` | Added to the URL's query |
 | `--data-raw` | Literal: a leading `@` is part of the body |
 | `--json <data>` | The data, with `Content-Type: application/json` and, unless one was given, `Accept: application/json` |
 | `-G` / `--get` | The data in the query, `GET` |
@@ -706,7 +711,7 @@ only to a `<file.har>` or `--diff-har` replay: a saved request presents its own 
 
 | Option | Default | What it does |
 |---|---|---|
-| *(positional)* | — | A collection, folder, or single request by path: `"Orders"`, `"Orders/Get orders"`. Or a `<file.har>`: replays the captured archive's entries in order with the certificate you name; an entry has no assertions, so any 2xx passes; nothing is saved |
+| *(positional)* | — | A collection, folder, or single request by path: `"Orders"`, `"Orders/Get orders"`. Or a `<file.har>`: replays the captured archive's entries in order with the certificate you name; an entry has no assertions, so any 2xx passes; one whose request body the archive does not hold is not sent, and fails; nothing is saved |
 | `--all` | off | Run every saved request in the workspace |
 | `--chain <name>` | none | Run a saved chain: its requests, in the order the chain names them, as one unit — so a token captured by one step is available to the next through its `{{variable}}`. Steps report PASS/FAIL; a failing step stops the chain unless it is marked to carry on, and the steps that never ran are reported as **SKIP** rather than dropped. Captures write into the environment the chain names, created on first use; an explicit `--env` beats it |
 | `--data <file>` | none | A CSV or JSON dataset: run the request once per row, with each row's columns available as `{{variables}}`. See [Data-Driven Runs](13-Data-Driven-Runs.md) |
@@ -1098,14 +1103,14 @@ Bring requests in from somewhere else. See [Import & Export](17-Import-and-Expor
 
 | Kind | Source | Notes |
 |---|---|---|
-| `curl` | a quoted cURL command | Understands `-X`, `-H`, `-d`, `-u`, `-k`, `-G`, `--json`, `-I`, `-F`, clusters such as `-XPUT`, bearer headers, quoting (including bash `$'…'`) and line continuations, and Chrome's "Copy as cURL (cmd)" `^"` format. The values of options it does not use (`--cert`, `-o`, `-m`, …) are skipped |
+| `curl` | a quoted cURL command | Understands `-X`, `-H`, `-d` (also `@file`), `-u` (also with `--digest` and `--ntlm`), `-k`, `-G`, `--url-query`, `--json`, `-I`, `-F`, `-T`, clusters such as `-XPUT`, bearer headers, quoting (including bash `$'…'`) and line continuations, and Chrome's "Copy as cURL (cmd)" `^"` format. Options that say what to do with the answer (`-o`, `-m`, …) are skipped; one that changes the request and has no place in a saved one (`--cert`, `--proxy`, `--resolve`, …) is named in a warning |
 | `openapi` | a `.json` document (YAML is refused with a message: convert it to JSON first) | One saved request per operation, organised by tag |
-| `har` | a `.har` archive | A captured session becomes saved requests |
-| `postman` | a Collection v2.0/v2.1 export | Folders, both URL forms, query rows, headers (disabled stays disabled), raw/urlencoded/formdata bodies, bearer/basic/apikey auth with request-level beating folder and collection level, and collection variables as an environment (Postman's "secret" type stays secret here) |
-| `insomnia` | a v4 export | Folders rebuilt from the flat resource list, disabled rows preserved, text and form bodies, bearer and basic auth, environments. `{{ _.name }}` is translated to `{{name}}` |
+| `har` | a `.har` archive | A captured session becomes saved requests. A binary body, which a saved request cannot hold, is named in a warning |
+| `postman` | a Collection v2.0/v2.1 export | Folders, both URL forms, path variables, query rows, headers (disabled stays disabled), raw/urlencoded/formdata bodies, bearer/basic/apikey auth with request-level beating folder and collection level, and collection variables as an environment (Postman's "secret" type stays secret here) |
+| `insomnia` | a v4 export | Folders rebuilt from the flat resource list, disabled rows preserved, path parameters, text and form bodies, bearer and basic auth, environments with what they inherit, and what a folder sets for its requests. `{{ _.name }}` is translated to `{{name}}` |
 | `wsdl` | a WSDL 1.1 document (or the SOAP 1.2 binding variant) | One POST per operation at the port's address, with the right content type, `SOAPAction`, and an envelope skeleton |
-| `http` | a VS Code / JetBrains `.http` or `.rest` file | `###` request separators, `@var = value` file variables, query continuations, headers, bearer auth, and bodies |
-| `bruno` | a Bruno `.bru` file or collection directory | Imports requests, folders, headers, query parameters, bodies, auth, and assertions |
+| `http` | a VS Code / JetBrains `.http` or `.rest` file | `###` request separators, `@var = value` file variables, query continuations, headers, bearer, basic and digest auth, and bodies, also from a file (`< ./body.json`) |
+| `bruno` | a Bruno `.bru` file or collection directory | Imports requests, folders, headers, variables, query and path parameters, bodies, auth, and assertions; what the collection and its folders set is written into the requests |
 
 | Option | Default | What it does |
 |---|---|---|
@@ -1115,7 +1120,7 @@ Bring requests in from somewhere else. See [Import & Export](17-Import-and-Expor
 **Anything unsupported is a named warning, never a silent drop.** A `{% tag %}` template in an
 Insomnia export has no equivalent here and is left in place with a warning; WSDL types are not
 expanded, so each part is a commented placeholder and imported schemas are named rather than
-fetched. You are told what did not come across.
+fetched; Postman, Insomnia, Bruno and `.http` scripts are JavaScript and are not run. You are told what did not come across.
 
 ---
 

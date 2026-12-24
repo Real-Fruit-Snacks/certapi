@@ -66,11 +66,12 @@ certapi send https://api.example.com/x -d '<a/>' -H "Content-Type: application/x
 ### Multipart form (file uploads)
 
 `-F` builds a `multipart/form-data` body and implies POST. It is repeatable; `name=@path` uploads a
-file, and `;type=` sets its content type:
+file, `;type=` sets its content type and `;filename=` the name it is sent under:
 
 ```powershell
 certapi send https://api.example.com/upload -F "notes=cover page" -F "file=@.\report.pdf"
 certapi send https://api.example.com/upload -F "img=@.\logo.png;type=image/png"
+certapi send https://api.example.com/upload -F "img=@.\tmp81f3.png;filename=logo.png"
 ```
 
 Multipart and `-d`/`--data` are mutually exclusive.

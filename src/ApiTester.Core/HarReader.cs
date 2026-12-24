@@ -1,3 +1,5 @@
+using System.Net.Http.Headers;
+using System.Text;
 using System.Text.Json;
 
 namespace ApiTester.Core;
@@ -170,7 +172,7 @@ public static class HarReader
                 .Select(h => h.Value is null ? h with { Value = "" } : h).ToList();
             entry.Request.QueryString = (entry.Request.QueryString ?? new()).Where(q => q is not null && !string.IsNullOrEmpty(q.Name))
                 .Select(q => q.Value is null ? q with { Value = "" } : q).ToList();
-            if (entry.Request.PostData is { } pd) { pd.MimeType ??= ""; pd.Text ??= ""; }
+            if (entry.Request.PostData is { } pd) { pd.MimeType ??= ""; pd.Text ??= ""; ReadParams(pd); }
             entry.Response ??= new HarResponse();
             entry.Response.StatusText ??= "";
             entry.Response.RedirectUrl ??= "";
@@ -179,6 +181,59 @@ public static class HarReader
             entry.Response.Content ??= new HarContent();
             entry.Timings ??= new HarTimings();
         }
+    }
+
+    /// <summary>An archive may hold a form as its fields alone (HAR 1.2 has postData.params in place of
+    /// text): they become the body they stand for, so every reader downstream sees one. A file whose
+    /// contents the archive does not hold leaves the body out, with the reason in its comment.</summary>
+    private static void ReadParams(HarPostData pd)
+    {
+        var fields = pd.Params;
+        pd.Params = null;
+        if (pd.Text.Length > 0 || fields is null) return;
+        fields.RemoveAll(p => p is null || string.IsNullOrEmpty(p.Name));
+        if (fields.Count == 0) return;
+        if (!pd.MimeType.StartsWith("multipart/", StringComparison.OrdinalIgnoreCase))
+        {
+            pd.Text = QueryString.Build(fields.Select(p => new KeyValuePair<string, string>(p.Name, p.Value ?? "")));
+            if (pd.MimeType.Length == 0) pd.MimeType = "application/x-www-form-urlencoded";
+            return;
+        }
+        if (fields.Find(p => p.FileName is not null && string.IsNullOrEmpty(p.Value)) is { } file)
+        {
+            pd.Comment ??= $"the archive names the file '{file.FileName}' but does not hold its contents";
+            return;
+        }
+        string? boundary = MediaTypeHeaderValue.TryParse(pd.MimeType, out var type)
+            ? type.Parameters.FirstOrDefault(p => p.Name.Equals("boundary", StringComparison.OrdinalIgnoreCase))?.Value?.Trim('"') : null;
+        if (string.IsNullOrEmpty(boundary))
+        {
+            boundary = "certapi-" + Guid.NewGuid().ToString("N");
+            pd.MimeType = pd.MimeType.Split(';')[0].Trim() + "; boundary=" + boundary;
+        }
+        var body = new StringBuilder();
+        foreach (var p in fields)
+        {
+            body.Append("--").Append(boundary).Append("\r\nContent-Disposition: form-data; name=\"").Append(HarWriter.Quoted(p.Name)).Append('"');
+            if (p.FileName is not null) body.Append("; filename=\"").Append(HarWriter.Quoted(p.FileName)).Append('"');
+            if (!string.IsNullOrEmpty(p.ContentType)) body.Append("\r\nContent-Type: ").Append(p.ContentType);
+            body.Append("\r\n\r\n").Append(p.Value).Append("\r\n");
+        }
+        pd.Text = body.Append("--").Append(boundary).Append("--\r\n").ToString();
+    }
+
+    /// <summary>Why the body this entry was sent with cannot be sent again, or null when it can (or
+    /// there was none): the recorder left it out, or the headers declare a body the archive has not got.</summary>
+    public static string? MissingBody(HarEntry entry)
+    {
+        if (entry.Request.PostData is { Text.Length: > 0 } held)
+            return held.TextOrNull() is null && held.BytesOrNull() is null ? "its body is marked as base64 and is not" : null;
+        if (entry.Request.PostData?.Comment is { Length: > 0 } comment) return comment;
+        foreach (var h in entry.Request.Headers)
+            if (h.Name.Equals("Content-Length", StringComparison.OrdinalIgnoreCase) &&
+                long.TryParse(h.Value, out long length) && length > 0)
+                return $"the request had a body of {length:N0} bytes, which the archive does not hold";
+        return null;
     }
 
     /// <summary>Map one HAR entry onto the tool's cURL/OpenAPI import DTO, for replay. HTTP/2
@@ -198,9 +253,9 @@ public static class HarReader
             .ToList();
 
         string? body = entry.Request.PostData?.TextOrNull();
-        // A binary body has no text form for a saved request; its type would only mislabel the
-        // empty body left in its place.
-        string? contentType = body is not null && entry.Request.PostData is { MimeType.Length: > 0 } pd ? pd.MimeType : null;
+        // A binary body has no text form for a saved request; a replay sends its bytes.
+        byte[]? bytes = body is null ? entry.Request.PostData?.BytesOrNull() : null;
+        string? contentType = (body is not null || bytes is not null) && entry.Request.PostData is { MimeType.Length: > 0 } pd ? pd.MimeType : null;
 
         return new ParsedRequest
         {
@@ -210,6 +265,7 @@ public static class HarReader
             Name = name,
             Headers = headers,
             Body = body,
+            BodyBytes = bytes,
             ContentType = contentType
         };
     }

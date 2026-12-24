@@ -75,8 +75,8 @@ public static class EndpointFuzzer
             foreach (var method in methods)
             {
                 // Combine base + path verbatim so a query string on the entry (e.g. /search?q=1,
-                // or a full-URL entry) is probed exactly as written — RequestUrl.Effective would
-                // strip the query, which is wrong for discovery where the caller wrote the URL.
+                // or a full-URL entry) is probed exactly as written: discovery has no parameter
+                // rows, so there is nothing for RequestUrl.Effective to compose.
                 string url = UrlHelper.Combine(plan.BaseUrl, entry.Path);
                 probes.Add((method.ToUpperInvariant(), entry.Path, url));
             }

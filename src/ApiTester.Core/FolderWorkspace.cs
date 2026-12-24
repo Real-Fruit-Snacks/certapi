@@ -117,6 +117,8 @@ internal sealed class FolderFormPartDto
     public string Name { get; set; } = "";
     public bool IsFile { get; set; }
     public string Value { get; set; } = "";
+    public string? ContentType { get; set; }
+    public string? FileName { get; set; }
 }
 
 internal sealed class FolderHeaderDto
@@ -1135,7 +1137,9 @@ public static class FolderWorkspace
                     Enabled = fp.Enabled,
                     Name = fp.Name,
                     IsFile = fp.IsFile,
-                    Value = val
+                    Value = val,
+                    ContentType = fp.ContentType,
+                    FileName = fp.FileName
                 };
                 sb.Append("# @certapi.formPart ")
                   .AppendLine(JsonSerializer.Serialize(fpDto, FolderWorkspaceJson.Default.FolderFormPartDto));
@@ -1801,7 +1805,7 @@ public static class FolderWorkspace
                         break;
                     case "formPart":
                         if (JsonSerializer.Deserialize(val, FolderWorkspaceJson.Default.FolderFormPartDto) is { } fpd)
-                            formParts.Add(new FormPart { Enabled = fpd.Enabled, Name = fpd.Name, IsFile = fpd.IsFile, Value = fpd.Value });
+                            formParts.Add(new FormPart { Enabled = fpd.Enabled, Name = fpd.Name, IsFile = fpd.IsFile, Value = fpd.Value, ContentType = fpd.ContentType, FileName = fpd.FileName });
                         break;
                     case "header":
                         if (JsonSerializer.Deserialize(val, FolderWorkspaceJson.Default.FolderHeaderDto) is { } ehd)

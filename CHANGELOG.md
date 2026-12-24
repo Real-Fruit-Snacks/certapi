@@ -52,7 +52,7 @@ a third of the size of the one in 3.3.2, and four to seven times faster to start
 - An addition that would take a cassette past 64 MiB is refused. The file could never be opened again after one.
 - A `batch` object with a body and no method is sent as a POST. It used to be a GET. Names a request does not have are warned about.
 - The first line of `--debug` and `--log-file` names only the command. For `ws`, `sse`, `token`, and similar commands it could hold a token or a password from the URL.
-- `call` sends every value of a list parameter, the way the document says, and forms and XML as the type the document gives. It used to send only the last value, and forms as JSON. It also uses a server set on a path or an operation, sends the form fields of Swagger 2 documents, and accepts `--data-raw`, `-XPUT`, and `-I`.
+- `call` sends every value of a list parameter, the way the document says, and forms and XML as the type the document gives. It used to send only the last value, and forms as JSON. It also uses a server set on a path or an operation, as `import openapi` and `cors --from-openapi` do now, sends the form fields of Swagger 2 documents, and accepts `--data-raw`, `-XPUT`, and `-I`.
 - `--md`, `--junit`, and `--html-report` leave out cookies, keys, and tokens that a failed assertion found.
 - Piped input that starts with a byte-order mark works in `batch` and `fuzz`.
 - `fuzz` fills in `{{variables}}` in wordlist paths, and `fuzz` and `bench` accept `--strict-vars`.
@@ -108,6 +108,17 @@ a third of the size of the one in 3.3.2, and four to seven times faster to start
 - `mock` sends no body with 204, 304, 1xx and HEAD.
 - `browse --user-data <dir>` keeps cookies between runs. It replaces `--profile`, which never could. `browse` also reports an unusable TEMP folder at once and keeps to `--timeout`.
 - The `serve` log and the output of `cors`, `bench`, `proxy` and `crawl` show credentials in addresses as `REDACTED`.
+- A query that is part of a saved request's address is sent, together with the parameter rows. It used to be dropped. Parameters of an address with a `#fragment` are placed before the fragment; they never reached the server.
+- `import curl` saves the request that curl makes: `-d @file`, `-T`, `--digest`, `--ntlm`, `--url-query`, and `;type=` and `;filename=` in `-F` were misread. What a saved request cannot hold, such as a proxy, is named in a warning, and a missing body file stops the import.
+- `import postman` brings requests over as Postman sends them. It ignored path variables, encoded query values twice, and replaced a Content-Type that was set by hand. Scripts are named in a warning.
+- `import insomnia` translates variables inside environments and keeps inherited variables, path parameters, queries and folder settings. WebSocket and gRPC requests are named in a warning.
+- `import bruno` fills in path parameters with similar names correctly, and carries headers and variables of the collection and its folders into the requests.
+- `import http` resolves variables that are built from others, reads `< file` bodies, and leaves response scripts out of the body. What it does not import is named.
+- `import har`, `run <file.har>` and `--diff-har` send recorded form fields, binary bodies and multipart bodies again. They used to send an empty body and could report a pass. An entry whose body is missing from the archive fails.
+- `--har` records the body of `-F` requests, with secret fields redacted.
+- `certapi curl` uses credentials in the URL, reads `;type=`, `;filename=` and `<file` in `-F`, adds the file name to a folder address with `-T`, and sends the bytes of a `-d @file` as they are.
+- `send -F` accepts `;filename=` to set the name a file is sent under.
+- A saved request with the content type "(none)" is sent without a Content-Type. It used to be sent as text/plain.
 
 ## [3.3.2] - 2026-12-21
 

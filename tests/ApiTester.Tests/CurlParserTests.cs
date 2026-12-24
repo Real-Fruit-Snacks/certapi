@@ -143,7 +143,7 @@ public class CurlParserTests
         var r = CurlParser.Parse("curl https://h/up -F name=bob -F 'file=@C:\\scans\\a.pdf;type=application/pdf'");
         Assert.Equal("POST", r.Method);
         Assert.Equal(new ParsedFormPart("name", "bob", false), r.FormParts[0]);
-        Assert.Equal(new ParsedFormPart("file", "C:\\scans\\a.pdf", true), r.FormParts[1]);
+        Assert.Equal(new ParsedFormPart("file", "C:\\scans\\a.pdf", true, "application/pdf"), r.FormParts[1]);
         var m = RequestModel.FromParsed(r);
         Assert.True(m.IsMultipart);
         Assert.Equal(2, m.FormParts.Count);

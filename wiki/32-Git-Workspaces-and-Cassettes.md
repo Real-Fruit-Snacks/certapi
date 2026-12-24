@@ -110,7 +110,7 @@ Run it as `certapi run "<folder>/Create order" --workspace .\api-workspace --env
 | `# @certapi.capture {…}` | One [capture rule](#assertions-and-captures); repeat the line for more |
 | `# @certapi.transport {…}` | [Transport settings](#transport-settings) |
 | `# @certapi.multipart true` | Send a `multipart/form-data` body made of the parts below |
-| `# @certapi.formPart {"name":"file","isFile":true,"value":"C:\\data\\report.pdf"}` | One part of that body; `isFile` makes `value` a path |
+| `# @certapi.formPart {"name":"file","isFile":true,"value":"C:\\data\\report.pdf"}` | One part of that body; `isFile` makes `value` a path. `contentType` and `fileName` set the part's own type and the name it is sent under |
 
 `certapi workspace export-dir` writes these lines for you, so the quickest way to see the form of one
 is to export a request that has it. It also writes some that only help it to put the file back together

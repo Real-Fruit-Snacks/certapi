@@ -13,6 +13,9 @@ public sealed record ApiRequest
     /// <summary>A body sent as these exact bytes — a file that is not text. Takes the place of
     /// <see cref="Body"/> when set; <see cref="Parts"/> still wins over both.</summary>
     public byte[]? BodyBytes { get; init; }
+
+    /// <summary>The body's Content-Type. Null takes the usual one for the kind of body; "" sends the body
+    /// without the header.</summary>
     public string? ContentType { get; init; }
 
     /// <summary>When set (and non-empty), the request is sent as multipart/form-data built from
@@ -47,8 +50,9 @@ public sealed record ApiRequest
 }
 
 /// <summary>One part of a multipart/form-data body: a text field (<see cref="Value"/> set) or a
-/// file field (<see cref="FilePath"/> set, read at send time).</summary>
-public sealed record MultipartPart(string Name, string? Value, string? FilePath, string? ContentType = null);
+/// file field (<see cref="FilePath"/> set, read at send time). <see cref="FileName"/> is the name it is
+/// sent under when that is not the file's own; "" sends the file without one, as a plain field.</summary>
+public sealed record MultipartPart(string Name, string? Value, string? FilePath, string? ContentType = null, string? FileName = null);
 
 /// <summary>Windows Integrated Authentication settings. <see cref="UseDefaultCredentials"/> uses the
 /// signed-in Windows account (single sign-on); otherwise the explicit domain/user/password are used.
