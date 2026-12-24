@@ -2052,7 +2052,7 @@ The baseline is one of these:
 - **`known-good`** — the last 2xx response of the matching saved request. `certapi run` records it
   automatically (and caps it at 1 MiB, so the workspace doesn't grow without limit).
 - **A `.har` file** — a response recorded in an HTTP (Hypertext Transfer Protocol) Archive.
-- **A `.json` file** — a response body you saved.
+- **A `.json` file** — a response saved with `certapi send … --json > before.json`.
 
 How the body is compared depends on what the body is:
 
@@ -2307,7 +2307,7 @@ check a gateway profile with `certapi config show`.
 | Field | The flag it stands for |
 |---|---|
 | `cert`, `store` | `--cert`, `--store` |
-| `certFile`, `certPassword`, `keyFile` | `--cert-file`, `--cert-password`, `--key-file` |
+| `certFile`, `certPassword`, `keyFile` | `--cert-file`, `--cert-password`, `--key-file` — the files relative to this file |
 | `proxy`, `proxyUser` | `--proxy`, `--proxy-user` |
 | `noProxy` | `--no-proxy` (`true`) |
 | `noProxyList` | `--noproxy` |
@@ -2318,7 +2318,7 @@ check a gateway profile with `certapi config show`.
 | `retry` | `--retry` |
 | `timeout` | `--timeout`, in seconds. Read only by `send` (`serve` takes `serve.timeout`) |
 | `insecure` | `--insecure` |
-| `workspace` | `--workspace`. Read only by `send` and `run` |
+| `workspace` | `--workspace`, relative to this file. Read by `send`, `curl`, `call`, `run`, `batch`, `cassette`, `certs`, `diff-env`, `doctor` and `workspace` |
 | `safeMode` | `--safe-mode` (`true`) — enforces corporate read-only mode (also accepted at the top level of `certapi.config.json`, where it applies across every profile and cannot be turned off by a profile) |
 | `headers` | Standing headers added to every request `send` and `run` make (collections and HAR replay), unless the command line or the saved request sets the same name. Read only by `send` and `run` |
 | `serve` | A whole gateway for `certapi serve` — [below](#a-gateway-in-a-profile) |
@@ -3084,7 +3084,9 @@ and a `--cert-file mock-client.pfx` in a script keep working as well. Starting i
 They are made again — with a new `mock-ca.cer`, which the start says — when a file is missing or
 unreadable, when the authority has less than about 400 days left or a certificate less than a day,
 when the authority is one from 1.100.0 or 1.100.1 (made before it was constrained), and when
-`--new-certs` asks for it. Two mocks starting at once in the same `--cert-dir` take turns, so the
+`--new-certs` asks for it. A kept server or client certificate that does not name its issuer's key,
+which Python 3.13 and other strict clients refuse, is issued again by the same authority, so
+`mock-ca.cer` stays as it is. Two mocks starting at once in the same `--cert-dir` take turns, so the
 second uses the first's certificates rather than writing its own over them. A `--tls-mode` certificate is made new every time and not
 kept; the next ordinary start serves the kept good one again. Where the keys cannot be encrypted
 (not Windows), nothing is kept and every start makes new certificates.
@@ -3164,7 +3166,8 @@ listening on http://127.0.0.1:8819/
   wins), and the positional `<upstream>` is the site at `/`. A path under no site is a 404 that
   contacts nothing. Only the URL's scheme, host and port are used, and the gateway says so when a URL
   carries a path: with `api=https://api.corp/v1`, request `/api/v1/orders` to reach
-  `https://api.corp/v1/orders`.
+  `https://api.corp/v1/orders`. A URL with `user:password@` in it is refused, a saved website's too:
+  sign in with a certificate, `--windows-user` or `--request-header`.
 - **`--allow "*.corp"`** reaches any matching host without listing it: `/_/https://host/path` is
   forwarded with the certificate, anything else is a 403 before a socket opens. A redirect to an
   allowed host comes back as `/_/https://host/…`, so a chain through hosts you never listed still
@@ -3318,7 +3321,7 @@ secret masked.
 | `--token <value>` | Require callers to send `Authorization: Bearer <value>` or `X-Certapi-Token: <value>`. An empty value is refused; under 16 characters prints a warning |
 | `--listen <address>` | Also answer on this address: an IP address, `0.0.0.0`, `::`, `+`, `*` or `localhost`. A loopback address (`127.0.0.1`, `::1`, `localhost`) needs no token and stays loopback-only, even under `--vhost`. Any other address needs `--token`. With `--tls` only `127.0.0.1` or `::1` is accepted |
 | `--timeout <seconds>` | How long to wait for the upstream's **response headers** (default 100). A body that streams longer is not cut off |
-| `--max-body <bytes>` | Refuse a request body over the limit with 413 (`k`/`m`/`g` suffixes) |
+| `--max-body <bytes>` | Refuse a request body over the limit with 413 (`k`/`m`/`g` suffixes). Without it there is no limit, except with `--h2-listener`, which holds each request body in memory until it is whole: 64 MB there ([limits](#limits-and-health)) |
 | `--max-connections <n>` | Connections the gateway may open to one site at once for requests (default 16; each WebSocket has one of its own); a request past it waits for one to come free, within `--timeout` ([limits](#limits-and-health)) |
 | `--connection-lifetime <seconds>` | How long one connection to a site is used before a new one replaces it (default 600; `0` keeps a connection while it is in use). A request on it is never cut off ([limits](#limits-and-health)) |
 | `--retry <n>` | Send a request to the upstream again when the connection fails or the answer is a `--retry-on` status ([retries](#retries)) |
@@ -3339,7 +3342,7 @@ secret masked.
 | `--cors-methods <list>` | The methods every preflight is allowed, instead of the one it asked about. Only with `--cors` |
 | `--cors-no-credentials` | No `Access-Control-Allow-Credentials`, so a credentialed fetch fails as against a server that does not allow credentials. Only with `--cors` |
 | `--rewrite-cookies` | Strip `Domain=` and `Secure` from each `Set-Cookie` and turn `SameSite=None` into `Lax`, so the browser stores the cookie against the gateway |
-| `--rewrite-location` | Bring a 3xx `Location` (and a `Refresh` header's URL) aimed at the upstream, another site or an allowed host back through the gateway |
+| `--rewrite-location` | Bring a 3xx `Location` (and a `Refresh` header's URL) aimed at the upstream, another site or an allowed host back through the gateway, and put the site's mount in front of a path alone (`/next`) |
 | `--rewrite-origin` | `Origin` and `Referer` on a forwarded request point at the upstream |
 | `--strip-csp` | Drop `Content-Security-Policy` from responses |
 | `--rewrite-body` | Upstream URLs written into HTML, CSS, JavaScript, JSON and XML bodies — links, script sources, a meta refresh, an API base in a config file — point back through the gateway, mapped exactly as a `Location` is. JSON's escaped `https:\/\/` form is kept escaped. JSON and XML are rewritten only when the response has a `Content-Length`; streamed JSON or XML is relayed as it arrives. Only `gzip`, `deflate` and `br` are decoded, and a body with a rewritten URL is sent decompressed. A body that is unchanged, over 32 MB, not UTF-8, corrupt, or in another or stacked encoding passes untouched. Not part of `--browser`: it buffers bodies the relay otherwise streams |
@@ -3353,6 +3356,7 @@ secret masked.
 | `--response-header "Name: value"` | Set a header on the response before it reaches the caller. Repeatable |
 | `--remove-response-header <name>` | Strip a header from the response. Repeatable |
 | `--record <file.har>` / `--replay <file.har>` | Capture every exchange, or answer from a capture ([below](#record-a-session-replay-it-offline)) |
+| `--h2-listener` | Answer callers over HTTP/2 as well as HTTP/1.1, with gRPC trailers, instead of through Windows' HTTP service ([reference](21-CLI-Reference.md#serving-over-https)) |
 
 The proxy options (`--proxy`, `--no-proxy`, `--noproxy`, `--pac`, `--no-env-proxy`, `--proxy-user`),
 `--resolve`, `--tls-min`, `--connect-timeout`, `--offline` and `-4`/`-6` apply to the gateway's
@@ -3362,7 +3366,8 @@ decompression options are accepted but do not apply, and of the HTTP versions on
 ([HTTP/2](#http2)); the retry options do ([retries](#retries)). `--sni` names the server
 in every site's handshake (a site's own `"sni"` wins), direct connections only. The gateway answers
 `/_certapi/health` (state as JSON) and `/_certapi/routes` (sites, settings, allow list) itself, on
-`127.0.0.1` and on every virtual host alike; both honour `--token`.
+`127.0.0.1` and on every virtual host alike, with `--h2-listener` too; both honour `--token`, and
+nothing under `/_certapi/` is ever forwarded.
 
 ## The request log
 
@@ -3473,6 +3478,12 @@ own drivers. So the gateway keeps what it asks of the machine bounded:
   with `Retry-After: 1`. A relayed WebSocket counts as one for as long as it is open. The
   gateway's own `/_certapi/` endpoints and CORS preflights reach no upstream, so they do not count
   and are always answered: `/_certapi/health` still answers when the gateway is full.
+- **With `--h2-listener`, a request body is at most 64 MB** unless `--max-body` says otherwise. That
+  listener holds each body in memory until it is whole; a larger one is answered `413`. The default
+  listener streams bodies, and has no limit without `--max-body`.
+- **A caller has to keep its sending side open until the answer has arrived.** One that closes it
+  after its request, as `nc -N` does, looks the same as one that has left, and its request is given
+  up after about two seconds.
 - **An address that keeps failing is left alone for a while.** After 5 failed connection attempts
   to a host and port within 30 seconds, the gateway stops dialling it for 10 seconds, and its
   requests get `502` with the reason (`certapi paused new connections for 10 s after 5 failed
@@ -3597,6 +3608,8 @@ to.
 `--rewrite-location` keeps a redirect on the gateway: a 3xx `Location` aimed at the upstream comes
 back pointing at the gateway instead, and one aimed at another site or an `--allow`ed host comes back
 through that site (or `/_/https://host/…`), so a login → app → login chain stays on the certificate.
+A path alone (`Location: /next`) gets the site's mount in front of it (`/api/next`), because the browser
+would otherwise look for it at the gateway's root; `next` and `../up` need no help.
 One aimed anywhere else is left exactly as the upstream wrote it, and logged — because that hop
 leaves the gateway, and your client certificate leaves with it.
 
@@ -3668,6 +3681,11 @@ you cannot record a session you are inventing. Because the format is the same on
 reads, a session recorded here can also be replayed by `certapi mock --har session.har` without a
 gateway at all.
 
+The file is written when the gateway stops, so the start makes sure that it can be: a missing folder
+is made, and a target that cannot be written is refused with exit code 3, by `--check` too (which makes
+nothing). If the file still cannot be written at the end, the recording is kept in the temporary
+folder, a warning names the file, and the exit code is 1.
+
 The session is held in memory until the gateway stops, so the bodies it keeps are bounded: at most
 32 MB per body, and about 128 MB of memory for all of them together, counting the requests still
 in flight. (A kept body is held as text, two bytes a character, so that is roughly 64 MB of
@@ -3707,7 +3725,7 @@ certapi serve https://internal-api.example.com --port 8443 --cert "CN=My Client"
 # callers send:  Authorization: Bearer s3cret   (or X-Certapi-Token: s3cret)
 ```
 
-The token header is stripped before the request is forwarded and never recorded. A CORS preflight is
+`Bearer` may be written in any case. The token header is stripped before the request is forwarded and never recorded. A CORS preflight is
 answered without it, because a browser cannot attach a header to one.
 
 `--listen 0.0.0.0 --token s3cret` (or a LAN address) lets a VM, a container or a teammate use the
@@ -3862,8 +3880,11 @@ keys, mutations, or data exfiltration**:
 - **Read-only mode (`--read-only` / `--safe-mode`)** — Allows `GET`, `HEAD`, `OPTIONS`, and read-only
   GraphQL `query` / introspection operations; refuses mutating HTTP methods, outbound
   `ws_exchange` writes, mutating `cors_check`, `diff_env` mutations, and active `security_audit` probes.
+  A header that asks the server for another method (`X-HTTP-Method-Override`, `X-HTTP-Method`,
+  `X-Method-Override`) is judged as that method, in saved requests too.
 - **Canonical path globs (`--allow-path`, `--deny-path`)** — Enforces `*`, `**`, and `?` path globs
   after rejecting `..` dot segments, encoded slashes (`%2f`/`%5c`), and control characters. Deny wins.
+  A denied path is also compared without its `;parameters`, so `/admin/**` covers `/admin;a=1/x`.
 - **Pre-LLM DLP redaction (`--redact-pii`, `--redact-regex`)** — Centrally scrubs `Authorization`,
   `Cookie`, `Set-Cookie`, JWTs, SSNs, Luhn-valid payment cards, emails, and custom linear-time
   `NonBacktracking` regex matches across every tool response, resource, prompt, completion, and log
@@ -4027,7 +4048,7 @@ These work on **every** command, before or after its own options.
 | Option | Default | What it does |
 |---|---|---|
 | `--debug` | off | Verbose diagnostics on stderr: what was resolved, which certificate was chosen, which proxy, what was negotiated. The first thing to reach for when a command does something you did not expect. Each line carries the time since the process started — `debug: [+0.059s] GET https://…` — so a slow step shows as a gap: the first line's offset is the program's own start, and the workspace and certificate-store lines say how long reading each took. Credential headers (`Authorization`, `Cookie`, API keys, ...) are masked, here and in `--log-file` |
-| `--log-file <path>` | none | Also append every diagnostic and all stderr output to this file; the screen still shows them. Each line has the clock time and the same `[+seconds]` offset |
+| `--log-file <path>` | none | Also append every diagnostic and all stderr output to this file; the screen still shows them. Each line has the clock time and the same `[+seconds]` offset. Commands running at the same time can share one file |
 | `--config <file>` | discovered | Use this configuration file instead of the discovered one — see [Configuration](27-Configuration.md) |
 | `--profile <name>` | file's default | Use this named profile from the configuration file |
 | `--no-config` | off | Ignore configuration files entirely. Every command then behaves exactly as it did before profiles existed, which is what makes it the right first step when a command behaves oddly. Not with `--config` or `--profile` |
@@ -4209,7 +4230,7 @@ header, the TLS server name and the certificate check.
 | `--connect-to <host:port:host2:port2>` | none | Connect to `host2:port2` whenever the URL names `host:port`, as curl does. An empty part matches anything (`::10.0.0.5:` sends every host to 10.0.0.5, keeping the port); an IPv6 address goes in brackets. Repeatable; the first rule that matches wins. Unlike `--resolve` it can change the port and name another host, so it reaches one node behind a load balancer, a staging copy, or a tunnel on a local port. Not with a proxy |
 | `--interface <ip\|adapter>` | the OS's choice | Send from this local address. An adapter's name or description (`Ethernet 2`, `Cisco AnyConnect`) picks its first address of the right family — for the machine with a VPN and a LAN where only one of them is allowed to reach the API. `--local-address` is the same option. Not with a proxy |
 | `--unix-socket <path>` | none | Send the request over this Unix domain socket instead of TCP; the URL still gives the path and the `Host` header. Docker's engine API is the usual one: `certapi send http://localhost/v1.43/containers/json --unix-socket /var/run/docker.sock`. Windows 10 1803 and later have them too |
-| `--named-pipe <name>` | none | Send the request over a Windows named pipe: `docker_engine`, or `\\server\pipe\name` for another machine. Docker Desktop's engine is `--named-pipe docker_engine` with `http://localhost/…`. Not with `--unix-socket`, a proxy, `--connect-to`, `--resolve` or `--interface` |
+| `--named-pipe <name>` | none | Send the request over a Windows named pipe: `docker_engine`, or `\\server\pipe\name` for another machine. Docker Desktop's engine is `--named-pipe docker_engine` with `http://localhost/…`. A pipe that does not exist (Docker is not running) is an error at once; one that is busy is waited for. Not with `--unix-socket`, a proxy, `--connect-to`, `--resolve` or `--interface` |
 | `--proxy-header "k: v"` | none | Send this header to the proxy on the `CONNECT` that opens an `https://` tunnel, and never to the site: the proxy that wants a tenant id, a routing key, or a token in a header of its own. Repeatable. Needs an explicit `http://` `--proxy`; for `http://` URLs, which are not tunnelled, the header goes on the proxied request |
 
 #### Redirects
@@ -4254,7 +4275,7 @@ either way. `--insecure` overrides both, and says so when it does.
 | `--ca-file <pem>` | none | Trust the root certificate(s) in this file for this run, on top of the Windows store. Repeatable; a PEM bundle with several certificates is fine; DER is accepted. For the network whose TLS-intercepting proxy re-signs every site with a private CA that is handed out as a file: narrower than `--insecure`, which trusts anything. A chain ending in one of these roots is accepted the way a store-trusted chain is; a name mismatch and an expired certificate are still refused, and a revoked one is when `--revocation` is on. Profile key `caFile` (a path or a list, relative to the config file) |
 | `--pinnedpubkey <sha256//base64;…>` | none | Accept the server only if its public key is one of these: the SHA-256 of the certificate's SubjectPublicKeyInfo, base64, in curl's `sha256//…` form, several separated by `;`. The pin is checked **as well as** the ordinary validation, never instead of it (with `--insecure`, the pin is the only check). [`tls`](#tls) prints the value for each certificate in a chain. A pin survives a certificate renewed with the same key, unlike a thumbprint |
 | `--tls-min <1.2\|1.3>` | OS default | Refuse to negotiate below this TLS version. `1.3` proves a server — or a middlebox in front of it — really speaks it. Profile key `tlsMin`. curl's `--tlsv1.2` / `--tlsv1.3` mean the same |
-| `--connect-timeout <s>` | none (`serve`: 15 s for the name lookup and for each address) | A separate budget for connecting: the TCP connect, a proxy tunnel and the TLS handshake. On a network that blackholes unknown hosts this turns a 100-second hang into "unreachable" in seconds. Profile key `connectTimeout` |
+| `--connect-timeout <s>` | none (`serve`: 15 s for the name lookup and for each address) | A separate budget for connecting: the TCP connect, a proxy tunnel and the TLS handshake. On a network that blackholes unknown hosts this turns a 100-second hang into "unreachable" in seconds. Decimals are fine (`1.5`). Profile key `connectTimeout` |
 | `--sni <name>` | the URL's host | Send a different server name in the TLS handshake. Direct connections only — a proxy tunnel's TLS is negotiated by the HTTP stack from the URL, so `--sni` with any proxy that applies (explicit, PAC, system or environment) is refused. The server's certificate is then checked against the name sent, so a certificate that names only the URL's host needs a pin or `--insecure` |
 | `--pac <url\|file>` | the machine's | Decide the proxy for each URL with this PAC script, through WinHTTP's own engine, when the machine's configured PAC is not the one the job needs. Windows only |
 | `--no-env-proxy` | off | Ignore `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` from the environment and use the machine's proxy settings — for the shell whose stale variables point at a proxy that is no longer there |
@@ -4343,7 +4364,7 @@ Accepts the [certificate](#certificate-options), [transport](#transport-options)
 | `--graphql <query>` | none | Send a GraphQL query as a correctly formed `{query, variables}` POST |
 | `--gql-variables <json>` | none | A JSON object of GraphQL variables to go with it |
 | `--content-type <ct>` | `application/json` (`application/octet-stream` for a binary body file) | The body's content type. Ignored for `-F`, which sets its own. A `-H "Content-Type: …"` sets it too, as in curl; `--content-type` wins |
-| `--timeout <seconds>` | `100` | How long to wait for the whole exchange |
+| `--timeout <seconds>` | `100` | How long to wait for the whole exchange. Decimals are fine (`1.5`) |
 
 A body file that is text — UTF-8, or UTF-16/32 with a byte-order mark — is sent as text, with `{{variables}}` resolved and `application/json` as the default content type. Any other file — an image, an archive, a signed payload — is sent **byte for byte**, with `application/octet-stream` unless `--content-type` says otherwise, and nothing in it is changed. `--har` records such a body base64-encoded (`"encoding": "base64"` on `postData`), and so does `serve --record`. A `-F` form is recorded with the contents of its files, up to 32 MB; a field with a secret's name is redacted.
 
@@ -4399,11 +4420,11 @@ Assertion syntax:
 ```
 status == 200          status < 300           time < 500
 header <name> contains <value>                body <jsonpath> exists
-body-text matches <regex>
+body-text matches <regex>                     body <jsonpath> schema @<file>
 cors <origin> allowed     cors <origin> credentials     cors <origin> blocked
 ```
 
-Operators: `==` `!=` `contains` `matches` `exists` `!exists` `<` `>`.
+Operators: `==` `!=` `contains` `matches` `exists` `!exists` `<` `>` `schema` (`body $ schema …` checks the whole body).
 
 `cors <origin> …` judges the response the way a browser on that origin would: `allowed` (a page
 there can read it), `credentials` (also when sent with cookies or the client certificate — what a
@@ -4438,7 +4459,7 @@ size and equality only.
 | `-r, --range <range>` | none | Ask for part of the body: `0-499`, `500-`, `-500` (the last 500 bytes), or several, comma-separated. Sent as `Range: bytes=…`; the server answers 206 with the part, or 200 with all of it if it ignores ranges |
 | `-C, --continue-at <offset\|->` | none | Resume a download into the `-o` file: `-` continues from the file's current size, a number from that byte. A 206 appends the rest; a 200 (the server ignored the range) rewrites the file from the start, saying so; a 416 for a file that is already whole leaves it alone. Any other answer, or a 206 for another part than the one asked for, leaves the file as it is and exits 1. Needs `-o <file>` |
 | `--pretty` | off | Pretty-print the body: JSON and XML reformatted, binary as hex |
-| `--json` | off | Print a JSON result envelope — status, headers, timing, body — instead of the raw body |
+| `--json` | off | Print a JSON result envelope — status, headers, timing, body — instead of the raw body. A body too large for one JSON string (166 million characters; binary is written as base64, so about 125 MB of it) is left out: `notes` says so, and the exit code is 1. `-o` saves such a body |
 | `-f, --fail` | off | Exit 1 when the HTTP status is 400 or higher |
 | `-D, --dump-header <file>` | none | Write the response status line and headers to a file |
 | `--select <path>` | none | Extract a JSON value by dotted path (e.g. `data.items[0].id`); exits 1 if the path is missing or the body is not JSON |
@@ -4449,7 +4470,7 @@ size and equality only.
 | `--interval <seconds>` | `2` | Delay in seconds between `--until` or `--watch` attempts |
 | `--max-wait <seconds>` | `60` | Maximum total wait time for `--until` before failing with exit 1 |
 | `--watch <seconds>` | none | Repeat the request every `<seconds>` seconds until Ctrl+C |
-| `--warm` | off | Route the request through a running `certapi daemon` over a user-scoped Windows named pipe to reuse warm HTTP/2+3 connections and unlocked certificates (also enabled by `CERTAPI_WARM=1`). The request takes the route it would take without `--warm`: when the daemon was started with other proxy variables than this shell has, or the request body is larger than about 50 MB, it is sent directly and a note says so |
+| `--warm` | off | Route the request through a running `certapi daemon` over a user-scoped Windows named pipe to reuse warm HTTP/2+3 connections and unlocked certificates (also enabled by `CERTAPI_WARM=1`). The request takes the route it would take without `--warm`: when the daemon was started with other proxy variables than this shell has, the request body is larger than about 50 MB, or `--timeout` is not a whole number of seconds, it is sent directly and a note says so |
 | `--warm-pipe <name>` | per-user default | Override the named pipe name used with `--warm` |
 | `-q, -s, --quiet` | off | No metadata line on stderr |
 | `-S, --show-error`, `-#, --progress-bar` | — | Accepted for curl habits and change nothing: errors are always shown, and no progress meter is drawn |
@@ -4477,7 +4498,7 @@ output (`> file`, a pipe), `-o <file>` and `-o -` get every byte. `--json` is ne
 
 | Option | Default | What it does |
 |---|---|---|
-| `--har <file>` | none | Write the request and response — and every redirect hop — as an HTTP Archive file when the command finishes |
+| `--har <file>` | none | Write the request and response — and every redirect hop — as an HTTP Archive file when the command finishes. A body too large for one JSON string is left out, with the reason in its entry; a file that cannot be written is an error (exit 1) after everything else was printed |
 | `--har-include-secrets` | off | Keep the credentials in that archive, which are redacted by default: the values of credential headers — `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, `X-Api-Key`, `X-Auth-Token`, and any header named like a token, secret, password, API key, session or credential (CORS `Access-Control-*` headers and `WWW-Authenticate` are never redacted) — credential-looking query parameters, and a `user:password@` prefix in any recorded URL. See the note above on what redaction does **not** cover |
 | `--cassette <file>` | none | Append this exchange to a redacted `.certsnap` time-travel cassette archive |
 | `--wire` | off | Print the **plaintext bytes** of the exchange: the request exactly as it was framed and the response exactly as it arrived, with hex and ASCII side by side for anything that is not text |
@@ -4548,6 +4569,7 @@ Where curl and `send` differ, curl's meaning is kept:
 | `--json <data>` | The data, with `Content-Type: application/json` and, unless one was given, `Accept: application/json` |
 | `-G` / `--get` | The data in the query, `GET` |
 | `-E` / `--cert <value>` | A file (`.pfx`/`.p12`/`.pem`, `file:password`), `CurrentUser\MY\<thumbprint>` / `LocalMachine\MY\<thumbprint>` as curl's Windows build reads it, or — when it is not a file — a store lookup by thumbprint or subject. `--pass` is the password; `--cert-type` and `--key-type` are ignored (the file says what it is) |
+| `-f` / `--fail` | Exit 1 on a status of 400 or more, and the body of that response is left out; `--fail-with-body` prints it, as `send -f` does |
 | `-c` / `--cookie-jar <file>` | Cookies saved to the file (read from it as well, as `send` does) |
 | `-v` / `--verbose` | certapi's diagnostics on stderr (`--debug`) |
 
@@ -4659,11 +4681,15 @@ only to a `<file.har>` or `--diff-har` replay: a saved request presents its own 
 
 | Option | Default | What it does |
 |---|---|---|
-| *(positional)* | — | A collection, folder, or single request by path: `"Orders"`, `"Orders/Get orders"`. Or a `<file.har>`: replays the captured archive's entries in order with the certificate you name; an entry has no assertions, so any 2xx passes; one whose request body the archive does not hold is not sent, and fails; nothing is saved |
+| *(positional)* | — | A collection, folder, or single request by path: `"Orders"`, `"Orders/Get orders"`. Or a `<file.har>`: replays the captured archive's entries in order with the certificate you name; an entry has no assertions, so any 2xx passes, and so does the redirect (3xx) it recorded; one whose request body the archive does not hold is not sent, and fails; nothing is saved |
 | `--all` | off | Run every saved request in the workspace |
 | `--chain <name>` | none | Run a saved chain: its requests, in the order the chain names them, as one unit — so a token captured by one step is available to the next through its `{{variable}}`. Steps report PASS/FAIL; a failing step stops the chain unless it is marked to carry on, and the steps that never ran are reported as **SKIP** rather than dropped. Captures write into the environment the chain names, created on first use; an explicit `--env` beats it |
 | `--data <file>` | none | A CSV or JSON dataset: run the request once per row, with each row's columns available as `{{variables}}`. See [Data-Driven Runs](13-Data-Driven-Runs.md) |
 | `--diff-har <file.har>` | none | Replay a captured session and compare each response against the one it recorded, which turns a capture into a regression test. An entry passes only when its diff is identical — the status is part of the diff — and any difference exits 1. There is deliberately no `--diff-fail` here, because diffing the capture *is* the flag |
+
+A replay does not follow a redirect the archive recorded: the request it led to is an entry of its
+own, and following would send it twice. `-L` follows anyway. An archive that lists a redirect without
+its headers is compared by its status there.
 
 A replay (a `<file.har>` positional or `--diff-har`) sends the archive's own requests as recorded,
 so it refuses `--har`, `--junit`, `--md`, `--md-vault`, `--cookies`, `--cookie-jar`, `--data`, `--env`,
@@ -4692,7 +4718,7 @@ so it refuses `--har`, `--junit`, `--md`, `--md-vault`, `--cookies`, `--cookie-j
 | Option | Default | What it does |
 |---|---|---|
 | `--json` | off | A JSON envelope of results instead of the table |
-| `--har <file>` | none | Capture the whole suite — every request and every redirect hop — as one HTTP Archive |
+| `--har <file>` | none | Capture the whole suite — every request and every redirect hop — as one HTTP Archive. It is written last: when it cannot be, the results and the other reports are there, and the run exits 1 |
 | `--har-include-secrets` | off | Keep credential header values in that archive (the same credential headers [`send --har`](#capturing-the-exchange) redacts) |
 | `--junit <file>` | none | Also write the results as JUnit XML for a CI test report (Azure DevOps, GitLab, Jenkins, GitHub test reporters): one `<testcase>` per request, named by its label and classed by its folder; failed assertions are `<failure>`s with what arrived instead, a request that never got an answer is an `<error>`, and skipped chain steps are `<skipped>`. URLs and credentials are redacted as in `--md` |
 | `--md <file>` | none | Write the run as a markdown note: a pass/fail table with per-request timings, each failed assertion **and what arrived instead** (the value of a credential header or field is shown as redacted), and `total`/`passed`/`failed` in frontmatter so a vault can chart a suite's health over time. A chain's report is numbered in step order, shows skipped steps, and links each step back to its request note from [`export markdown`](#export). Captured variables are listed **by name only** — a captured value is usually the credential the next step authenticates with |
@@ -4724,7 +4750,7 @@ Accepts the [certificate](#certificate-options), [transport](#transport-options)
 
 | Option | Default | What it does |
 |---|---|---|
-| `-w, --wordlist <file>` | built-in | Paths to probe, one per line: `PATH`, or `METHOD PATH`; a full `https://` URL on a line overrides the base URL; blank lines and `#` comments are ignored. `-` reads from stdin, so it composes with any tool that produces a list (a second Ctrl+C then quits at once). Omit it entirely for the built-in starter list |
+| `-w, --wordlist <file>` | built-in | Paths to probe, one per line: `PATH`, or `METHOD PATH`; a full `https://` URL on a line overrides the base URL; blank lines and `#` comments are ignored. `-` reads from stdin, so it composes with any tool that produces a list (a second Ctrl+C then quits at once). Omit it entirely for the built-in starter list. Under `--safe-mode` a list that names a writing method is refused (exit 2), and the built-in list goes without its few |
 | `-X, --methods <list>` | `GET` | Comma-separated methods to try against each path. `GET,POST,OPTIONS` finds endpoints that exist but reject a GET |
 
 ### Request
@@ -4761,12 +4787,16 @@ effect here.
 | Option | Default | What it does |
 |---|---|---|
 | `--json` | off | A JSON `{ results, summary }` document instead of the table |
-| `-o, --output <file>` | none | Write the discovered paths out as a wordlist — or the JSON report, with `--json`. Feeds the next run |
+| `-o, --output <file>` | none | Write what was found out as a wordlist (`PATH`, or `METHOD PATH` for a method other than GET) — or the JSON report, with `--json`. Feeds the next run |
 | `--save-collection <name>` | none | Save what was found as saved requests in a collection, ready to send |
 | `--workspace <file>` | live state | Use a workspace file instead of the live state |
 | `-q, --quiet` | off | No progress counter on stderr |
 | `--har <file>` | none | Capture every probe as one HTTP Archive |
 | `--har-include-secrets` | off | Keep credential header values in it (the same credential headers [`send --har`](#capturing-the-exchange) redacts) |
+
+Ctrl+C ends the scan early: what was found until then is shown and saved like the results of a whole
+one, the JSON summary carries `cancelledOf` (how many probes there were to make), and the exit code is 1.
+It is also 1 when no probe could connect, and when a file or a collection you asked for could not be saved.
 
 ---
 
@@ -4882,7 +4912,7 @@ present a client certificate like any other TLS connection.
 
 | Option | Default | What it does |
 |---|---|---|
-| `-H, --header "k: v"` | none | Add a header to the handshake. Repeatable — this is where a subprotocol or an auth header goes |
+| `-H, --header "k: v"` | none | Add a header to the handshake. Repeatable — this is where a subprotocol (`Sec-WebSocket-Protocol: name`, several separated by commas) or an auth header goes |
 | `--origin <origin>` | none | Send `Origin: <origin>` on the handshake, as a page there would. CORS does not apply to WebSockets, so this is how a server that checks the origin itself is tested; a refusal (403) says so. [`cors <ws-url> --audit`](#cors) tries the risky origins |
 | `-m, --message <text>` | none | Send this text after connecting. Repeatable, in order |
 | `--expect <n>` | unlimited | Stop after receiving *n* messages. Makes a request/response exchange scriptable. `--expect 0` means send only: nothing is waited for |
@@ -5238,13 +5268,13 @@ Accepts the [certificate](#certificate-options) and [transport](#transport-optio
 
 | Option | Default | What it does |
 |---|---|---|
-| *(positional)* | — | The site at `/`: an upstream URL, or a saved website name from the workspace |
+| *(positional)* | — | The site at `/`: an upstream URL, or a saved website name from the workspace. A URL with `user:password@` in it is refused, here, in `--upstream`, and in `--shadow` |
 | `--upstream <name>=<url>` | none | A site called `name`, mounted at `/name` (and at `name.gw.localhost` with `--vhost`). `/path=<url>` mounts at a path instead; longest prefix wins. Repeatable |
 | `--port <n>` | **required** | Local port to listen on (or `port` in the profile's `serve` section) |
 | `--check` | off | Resolve and validate every site, certificate, file and flag, print the table of sites to stdout, and exit 0 — or 2/3 when the configuration is not usable. Nothing is bound, installed or contacted, so the port bind, the URL reservation for `--vhost`/`--listen` and the `--tls` binding are only tried at a real start |
 | `--allow <hosts>` | off | **One gateway, many sites.** A request to `/_/https://host[:port]/path` is forwarded to that host with the client certificate, for any host on this comma-separated list: exact names, `*.suffix` wildcards, or `*` for every host (an open relay on loopback, logged as such). Anything else is `403` before a socket is opened. Static `--upstream` mounts work beside it; Location and cookie rewriting follow the `/_/https://host` prefix the same way they follow a mount. `/_/` and `/_certapi/` are reserved |
 | `--timeout <seconds>` | `100` | How long to wait for the upstream's **response headers**. A body that streams for longer — events, long polls, downloads — is not cut off; a slow upstream is `504` |
-| `--max-body <bytes>` | none | Refuse a request body larger than this with `413`. `k`/`m`/`g` suffixes |
+| `--max-body <bytes>` | none; `64m` with `--h2-listener` | Refuse a request body larger than this with `413`. `k`/`m`/`g` suffixes. `--h2-listener` holds each request body in memory until it is whole, hence its limit |
 | `--max-connections <n>` | `16` | Connections the gateway may open to one site at once for requests (each WebSocket has one of its own). A request past it waits for one to come free, within `--timeout`. Profile key `maxConnections` ([limits](19-Local-Gateway.md#limits-and-health)) |
 | `--connection-lifetime <seconds>` | `600` | How long one connection to a site is used before a new one replaces it; `0` keeps a connection while it is in use. A request on it is never cut off. Without a limit, a site that moved (a DNS failover, a load balancer's new members) is not followed until a restart. Profile key `connectionLifetime` ([limits](19-Local-Gateway.md#limits-and-health)) |
 | `--retry <n>` | `0` | Send a request to the upstream again when the connection fails or the answer is a `--retry-on` status, with `send`'s backoff and `Retry-After` honoured. Every attempt and wait shares `--timeout`; `GET`/`HEAD`/`OPTIONS`/`PUT`/`DELETE` only unless `--retry-unsafe`; a body up to 1 MB goes again whole, a larger one only if the connection failed before it was sent. The request line says `(3 attempts)`. Profile key `retry` in the `serve` section ([retries](19-Local-Gateway.md#retries)) |
@@ -5267,8 +5297,8 @@ Accepts the [certificate](#certificate-options) and [transport](#transport-optio
 | `--shadow-timeout <sec>` | `10` | Per-request timeout for shadowed calls |
 | `--shadow-max-body <n>` | `1048576` | Maximum request/response body bytes to tee for shadowing (larger bodies and SSE streams are skipped) |
 | `--shadow-ignore <path>` | none | JSON path to ignore when diffing shadow responses (repeatable) |
-| `--shadow-diff <file>` | none | Write JSON shadow diff report to this file on shutdown |
-| `--shadow-export-suite <file>` | none | Export shadowed exchanges as a runnable `AppState` workspace JSON suite on shutdown |
+| `--shadow-diff <file>` | none | Write JSON shadow diff report to this file on shutdown. A missing folder is made, and a file that cannot be written is refused at the start and by `--check` (exit 3); if it cannot be written at the end, the exit code is 1 |
+| `--shadow-export-suite <file>` | none | Export shadowed exchanges as a runnable `AppState` workspace JSON suite on shutdown, checked at the start as `--shadow-diff` is |
 
 While it runs, the gateway looks for a renewal of each client certificate every 5 minutes and
 presents one it finds without a restart, and warns daily within 14 days of a certificate's expiry
@@ -5278,7 +5308,7 @@ the certificate it replaces), every command uses the newest and says which.
 
 The gateway answers two paths itself, never forwarding them: `/_certapi/health` (state as JSON,
 including each presented certificate's `notAfter` and `daysLeft`) and `/_certapi/routes` (each site's name, prefix, upstream, certificate and settings; the allow
-list). Both honour `--token`.
+list). Both honour `--token`, and both answer with `--h2-listener` as well.
 
 **From a profile.** A profile's `serve` section has `port`, `vhost`, `browser`, `cors`, `corsHeaders`,
 `corsExpose`, `corsMethods`, `corsMaxAge`, `corsCredentials`, `token`,
@@ -5308,7 +5338,7 @@ profile's as a pair, and sites typed on the command line replace the profile's l
 | `--tls` | off | Serve HTTPS on 127.0.0.1 with a generated gateway certificate. Needed when the page calling it is itself HTTPS, since a secure page cannot call a plain-HTTP origin |
 | `--tls-trust` | off | Also install that certificate into `CurrentUser\Root`, so the browser accepts it without a warning. Only with `--tls` |
 | `--tls-untrust` | — | Remove the current gateway certificate and every earlier one this tool generated from `CurrentUser\Root`, and exit. The HTTP.sys port binding is left in place |
-| `--h2-listener` | off | Serve via the native HTTP/2 + HTTP/1.1 + gRPC trailer-preserving listener (ALPN `h2` with `--tls`, or prior-knowledge `h2c` without `--tls`) instead of `HttpListener`, with no `netsh` URL reservation required. Cross-site browser requests are refused as on the default listener. gRPC calls go to an `http://` site over HTTP/2 and everything else over HTTP/1.1; add `--http2` for a site that speaks only HTTP/2 |
+| `--h2-listener` | off | Serve via the native HTTP/2 + HTTP/1.1 + gRPC trailer-preserving listener (ALPN `h2` with `--tls`, or prior-knowledge `h2c` without `--tls`) instead of `HttpListener`, with no `netsh` URL reservation required. Cross-site browser requests are refused as on the default listener. gRPC calls go to an `http://` site over HTTP/2 and everything else over HTTP/1.1; add `--http2` for a site that speaks only HTTP/2. A request body is held in memory until it is whole, so one over 64 MB is refused with `413` unless `--max-body` sets another limit, up to 2 GB |
 
 ### Record and replay
 
@@ -5316,7 +5346,7 @@ Two ends of one HAR format: capture a session live, replay it offline.
 
 | Option | Default | What it does |
 |---|---|---|
-| `--record <file.har>` | none | Write every forwarded exchange of this session to the archive on Ctrl+C, replacing the file. It is written beside the old one and moved into place, so an interrupted save never leaves half a file. Not with `--replay` |
+| `--record <file.har>` | none | Write every forwarded exchange of this session to the archive on Ctrl+C, replacing the file. It is written beside the old one and moved into place, so an interrupted save never leaves half a file. A missing folder is made; a file that cannot be written is refused at the start and by `--check` (exit 3). If it cannot be written at the end, the recording is kept in the temporary folder, a warning names the file, and the exit code is 1. Not with `--replay` |
 | `--record-include-secrets` | off | Keep credential values in that recording; by default the same credential headers [`send --har`](#capturing-the-exchange) redacts are redacted. Only valid with `--record` |
 | `--replay <file.har>` | none | Answer from a recorded archive **without ever contacting the upstream** — a whole backend, offline, for a demo, a flight, or a test suite that must not touch production |
 
@@ -5332,7 +5362,7 @@ So a page on another origin can call the upstream through the gateway.
 | Option | Default | What it does |
 |---|---|---|
 | `--browser` | off | The bundle: `--cors`, `--rewrite-cookies`, `--rewrite-location`, `--allow-upgrade`, `--rewrite-origin`, `--strip-csp` and `--referer-fallback` at once. `--cookie-jar` and `--auto-token` stay opt-in |
-| `--cors [<origins>]` | off | Answer CORS preflights at the gateway and add the response headers a browser needs. With no value, any origin |
+| `--cors [<origins>]` | off | Answer CORS preflights at the gateway and add the response headers a browser needs. With no value, for pages on this machine only (`localhost`, `*.localhost`, a loopback address); with a comma-separated list, for exactly those origins. Requests from any other origin are refused with `403` |
 | `--cors-max-age <n>` | `600` | How long a browser may cache a preflight answer, in seconds. Only with `--cors` (or `--browser`) |
 | `--cors-headers <list>` | echo | The request headers every preflight is told it may send, comma-separated (repeatable), instead of echoing whatever it asked for. A header outside the list is then refused by the browser, which is how you find out which ones a front end really needs. Only with `--cors` |
 | `--cors-expose <list>` | every upstream header | The response headers a script may read (`Access-Control-Expose-Headers`), comma-separated (repeatable), instead of all of them. Only with `--cors` |
@@ -5343,7 +5373,7 @@ When an upstream answers CORS itself, `--cors` still replaces its `Access-Contro
 `Access-Control-Allow-Origin` values would be refused by the browser), and the log says so once per
 site, with the origin the upstream had named.
 | `--rewrite-cookies` | off | `Set-Cookie` loses `Domain=` and `Secure`, and `SameSite=None` becomes `Lax` — so a cookie issued for the real origin is actually kept by a browser talking to loopback |
-| `--rewrite-location` | off | A 3xx `Location` (and a `Refresh` header's URL) pointing at the upstream comes back pointing at the gateway, so a redirect does not walk the browser out of the tunnel |
+| `--rewrite-location` | off | A 3xx `Location` (and a `Refresh` header's URL) pointing at the upstream comes back pointing at the gateway, and a path alone (`/next`) gets the site's mount in front of it, so a redirect does not walk the browser out of the tunnel |
 | `--rewrite-origin` | off | `Origin` and `Referer` on a forwarded request point at the upstream instead of at the gateway, so a login form's CSRF check sees the host it expects. In the `--browser` bundle |
 | `--strip-csp` | off | Drop `Content-Security-Policy` (and `-Report-Only`) from responses: a policy written for the upstream's own origin blocks every fetch a page makes through the gateway. In the `--browser` bundle |
 | `--rewrite-body` | off | Upstream URLs written into HTML, CSS, JavaScript, JSON and XML bodies point back through the gateway, mapped as a `Location` is (JSON's escaped slashes stay escaped). JSON and XML only with a `Content-Length` (streamed ones are relayed as they arrive). Only `gzip`, `deflate` and `br` are decoded, and a rewritten body is sent decompressed; a body that is unchanged, over 32 MB, not UTF-8, corrupt, or in another or stacked encoding passes untouched. Not in `--browser`; profile field `rewriteBody` |
@@ -5405,7 +5435,7 @@ Swagger 2's `formData` parameters are `--param`s too, and make up the form.
 
 After the call, unless `--no-validate`: the status must be one the operation lists (an exact code,
 a range such as `4XX`, or `default`), and the body must match the JSON Schema documented for that
-status — the same checks as [`--assert-schema`](#testing), with `$ref`s resolved within the
+status — the same check as [`--assert "body $ schema @<file>"`](#testing), with `$ref`s resolved within the
 document. A mismatch is exit 1 and names the failing rule.
 
 | Option | Default | What it does |
@@ -5484,7 +5514,7 @@ is fetched once.
 | `--parallel <n>` | `4` | Requests at once, at most 32 |
 | `--delay <ms>` | `0` | Wait this long between requests on each worker, to go easy on a fragile server |
 | `--no-robots` | off | Ignore `robots.txt`, which is otherwise read and obeyed (the `*` group, longest match wins) |
-| `--mirror <dir>` | none | Save every body under `<dir>/<host>/<path>` — a folder's page as `index.html`, a non-default port as `host_port` — for an offline copy of an internal site. Links are left as written. Names are cleaned so nothing can be written outside `<dir>` |
+| `--mirror <dir>` | none | Save every body under `<dir>/<host>/<path>` — a folder's page as `index.html`, a non-default port as `host_port` — for an offline copy of an internal site. Links are left as written. Names are cleaned so nothing can be written outside `<dir>`. A page that could not be saved is named, and the exit code is 1 |
 | `--json` | off | One JSON object per URL (JSON Lines) instead of the table |
 | `-H, --header "k: v"` | none | Send this header with every request. Repeatable |
 | `--bearer <token>`, `-u, --basic <user:password>`, `-b, --cookie <cookies>` | none | Authentication, as on [`send`](#send) |
@@ -5587,7 +5617,7 @@ kind is refused.
 | Option | Default | What it does |
 |---|---|---|
 | `-t, --topic <filter>` | none | Subscribe to a topic filter; `+` and `#` wildcards. Repeatable |
-| `--publish <topic>` | none | Publish to this topic: each `-m`, or each line piped on stdin |
+| `--publish <topic>` | none | Publish to this topic: each `-m`, or each line piped on stdin, as it arrives |
 | `-m, --message <text>` | none | A message to publish; `@file` reads a file byte for byte. Repeatable |
 | `--retain` | off | Ask the broker to retain the published messages |
 | `--qos <0\|1>` | `0` | Quality of service for publishing and subscribing. QoS 1 waits for the broker's acknowledgement of each publish, so a refusal is seen (exit 1) |
@@ -5762,9 +5792,9 @@ Accepts the [certificate](#certificate-options) and [transport](#transport-optio
 | `--cert <thumbprint or subject>` | none | The certificate every tool uses. **Pinned at startup — the agent cannot change it**, which is the security model: the agent chooses requests, you choose the identity |
 | `--allow <host>` | any host, with a warning | An allowed upstream host. **Repeatable, and the allowlist is the boundary**: a URL must match one of these or be a subdomain of it, so an agent cannot be talked into calling somewhere else. Without `--allow` every host is allowed and the startup line says so |
 | `--allow-any` | off | Allow every host on purpose: the start-up warning becomes a plain note. Refused beside `--allow` |
-| `--read-only` | off | Enforce read-only policy across all MCP tools (allows `GET`/`HEAD`/`OPTIONS` and read-only GraphQL `query`; blocks mutating HTTP, GraphQL mutations, outbound `ws_exchange`, mutating `cors_check`, and `diff_env` mutations). Also enabled automatically under `--safe-mode` |
+| `--read-only` | off | Enforce read-only policy across all MCP tools (allows `GET`/`HEAD`/`OPTIONS` and read-only GraphQL `query`; blocks mutating HTTP, GraphQL mutations, outbound `ws_exchange`, mutating `cors_check`, and `diff_env` mutations). A header that asks for another method (`X-HTTP-Method-Override`, `X-HTTP-Method`, `X-Method-Override`) is judged as that method. Also enabled automatically under `--safe-mode` |
 | `--allow-path <glob>` | all paths | Allow only canonical URL paths matching this glob (repeatable, e.g. `/v1/**`). Rejects encoded slashes (`%2f`/`%5c`) and `..` traversals |
-| `--deny-path <glob>` | none | Deny canonical URL paths matching this glob (repeatable; deny wins over allow, e.g. `/admin/**`). Rejects encoded slashes (`%2f`/`%5c`) and `..` traversals |
+| `--deny-path <glob>` | none | Deny canonical URL paths matching this glob (repeatable; deny wins over allow, e.g. `/admin/**`). Rejects encoded slashes (`%2f`/`%5c`) and `..` traversals. A path is also compared without its `;parameters`: `/admin;a=1/x` is denied as `/admin/x` |
 | `--redact-pii` | off | Centrally redact `Authorization`, `Cookie`, `Set-Cookie`, signed/unsigned JWTs, SSNs, Luhn-validated payment cards, and emails across all tool outputs and `resources/read` before caching or stdout |
 | `--redact-regex <pattern>` | none | Additional pre-LLM redaction regex compiled with `RegexOptions.NonBacktracking` (repeatable; validated at startup — lookarounds/backreferences exit `2`) |
 | `--summarize-above <size>` | off | Distill valid non-truncated JSON response bodies larger than this size (e.g. `16k`) into a bounded per-session LRU handle (`max 16 entries / 32 MiB`) queryable via `query_response` |
@@ -6137,18 +6167,20 @@ certapi guard [<url>...] [options]
 
 Continuously monitors one or more mTLS/API endpoints for HTTP status availability, HDR-histogram latency SLOs, and TLS certificate expiry countdowns, optionally serving Prometheus `/metrics` and JSON `/health` plus posting webhook alerts on state transitions.
 
+Targets whose addresses differ only in what the output hides (the query) are told apart by a number after the name, in the order given: `… #2`.
+
 | Option | Default | What it does |
 |---|---|---|
 | `--targets <file>` | none | JSON file containing an array of target configurations |
 | `--interval <seconds>` | `30` | Seconds between probe cycles |
 | `--expected-status <code>` | `200` | Expected HTTP status code for positional URLs |
-| `--slo-ms <ms>` | `2000` | Maximum allowed latency in milliseconds before SLO breach |
+| `--slo-ms <ms>` | `2000` | Maximum allowed latency in milliseconds before SLO breach. A target that does not answer is given up, and is DOWN, after twice that time, but after 10 s at the least and 30 s at the most (or the limit itself, if that is longer), so it does not hold up the other targets |
 | `--cert-warn-days <n>` | `30` | Warn when server TLS cert expires within N days |
 | `--cert <thumb\|subject>` | none | Client certificate from the Windows store |
 | `--store <location>` | `CurrentUser` | Certificate store (`CurrentUser` or `LocalMachine`) |
 | `--insecure` | off | Ignore upstream server certificate errors |
 | `--listen-port <n>` | none | Serve Prometheus `/metrics` and JSON `/health` on local port N |
-| `--webhook <url>` | none | POST JSON alert payload on target health transitions |
+| `--webhook <url>` | none | POST JSON alert payload on target health transitions. An alert that is not delivered is tried again the next cycle; stderr says when deliveries start to fail, with the reason, and when they work again |
 | `--once` | off | Run one probe cycle and exit (`0` if all healthy, `1` otherwise) |
 | `--prometheus` | off | Print Prometheus text exposition metrics to stdout (with `--once`) |
 | `--json` | off | Print JSON summary to stdout (with `--once`) |
@@ -6163,10 +6195,12 @@ certapi twin [--openapi <file>] [--har <file>] [--cassette <file>] [options]
 
 Synthesizes a stateful offline digital twin from an OpenAPI 3.x / Swagger 2.0 JSON specification, a HAR 1.2 recording, and/or a `.certsnap` time-travel cassette, supporting inferred CRUD collections, schema-aware response generation, HTTP/SSE/WebSocket cassette playback, latency replay, and deterministic chaos faults.
 
+An item keeps the `id` it was sent with; the ids the twin makes are numbers unless the specification says `string`. Only programs on this machine are answered: a request for a host name that is not `localhost` or a loopback address gets a `421`, and one that a browser sends for a page of another site gets a `403`. Neither changes the stored items or is copied to `--diff`.
+
 | Option | Default | What it does |
 |---|---|---|
 | `--openapi <file>` | none | OpenAPI 3.x / Swagger 2.0 JSON specification file |
-| `--har <file>` | none | HAR 1.2 recording file for response and latency replay |
+| `--har <file>` | none | HAR 1.2 recording file for response and latency replay. A request gets the recorded answer for its method, path and query (or for the path alone when no query matches), with the recorded headers; a repeated call gets its answers in recorded order and then stays at the last |
 | `--cassette <file>` | none | Time-travel `.certsnap` cassette for HTTP, flushed SSE, and RFC 6455 WebSocket playback |
 | `--port <n>` | `8899` | Local port to listen on (`0` picks a free port) |
 | `--replay-latency` | off | Replay recorded HAR response latency timings |
@@ -6191,7 +6225,13 @@ certapi mitm [options]
 
 Runs a loopback explicit HTTP/HTTPS `CONNECT` intercepting proxy with dynamic per-host leaf certificate minting, automatic TLS `CertificateRequest` CA-hint client-certificate selection from the Windows store, wildcard host passthrough tunneling, optional reversible WinINET system proxy toggle, and direct HAR 1.2 / OpenAPI 3.1 / collection export.
 
-Responses reach the client as they arrive, so event streams and downloads of any size work through the proxy. The recording keeps the first `--max-body` bytes of each body. The HAR says so in `response.content.comment` when a response was larger than 32 MB, broke off, or was still arriving at the time of the export. WebSockets (`ws://` and `wss://`) pass in both directions; only their handshake is recorded.
+Responses reach the client as they arrive, so event streams and downloads of any size work through the proxy. The recording keeps the first `--max-body` bytes of each response body. The HAR says so in `response.content.comment` when a response was larger than 32 MB, broke off, or was still arriving at the time of the export. WebSockets (`ws://` and `wss://`) pass in both directions; only their handshake is recorded.
+
+A request body is recorded whole in `request.postData`, as text or, for binary data, as base64, so that [`certapi run`](#run) can send the recorded requests again. One over `--max-body` is left out with the reason in `request.postData.comment`, and `run` refuses to replay that request. Passwords and other credential fields in JSON and URL-encoded form bodies are redacted unless `--include-secrets` is given; the fields of a multipart form are not.
+
+A site whose certificate is not trusted, such as one from an internal CA that Windows does not know, is answered with a `502` that says why, and the log has a line about it. `--insecure` accepts such certificates.
+
+The folder of an `--export-har`, `--export-openapi` or `--export-collection` file is created if it is missing. A file that cannot be written is refused at the start, also with `--check` (exit `3`), and if an export still fails on shutdown the exit code is `1`.
 
 | Option | Default | What it does |
 |---|---|---|
@@ -6206,8 +6246,8 @@ Responses reach the client as they arrive, so event streams and downloads of any
 | `--no-auto-cert` | off | Disable automatic CA-hint client certificate matching |
 | `--system-proxy` | off | Temporarily set Windows per-user WinINET proxy (restored on exit, also when the console window is closed; if `mitm` is killed, the next `certapi mitm` restores it) |
 | `--insecure` | off | Accept untrusted upstream server certificates |
-| `--include-secrets` | off | Retain Authorization, Cookie, and query secrets in exported files |
-| `--max-body <bytes>` | `1048576` | Maximum response body bytes recorded per exchange; the client always gets the whole body |
+| `--include-secrets` | off | Retain Authorization, Cookie, query, and body secrets in exported files |
+| `--max-body <bytes>` | `1048576` | Maximum bytes recorded of a response body, and the size up to which a request body is recorded; the client and the site always get the whole body |
 | `--export-har <file>` | none | Export captured exchanges as HAR 1.2 JSON on shutdown |
 | `--export-openapi <file>` | none | Export inferred OpenAPI 3.1.0 JSON on shutdown. An operation seen on another site than the first names its own server |
 | `--export-collection <file>` | none | Export captured endpoints as a `certapi` collection JSON on shutdown, with a folder for each site when there are several |
@@ -6533,6 +6573,8 @@ level or inside a profile) — to lock `certapi` into strict read-only inspectio
 - Refuses mutating HTTP methods (`POST`, `PUT`, `PATCH`, `DELETE`), WebSocket/MQTT/SignalR
   writes, active security probes (`--probe-jwt`, `--swap-token`, `--swap-cert`, `--probe-pq`),
   host trust-store edits, and proxy mutations with exit code `2`.
+- Refuses a `GET` that asks the server to treat it as one of those, with a header such as
+  `X-HTTP-Method-Override: DELETE`.
 - Automatically enables `--read-only` when starting `certapi mcp`.
 - Can only tighten: once enabled in config, there is no command-line flag to disable it.
 
@@ -7781,7 +7823,7 @@ says the same.
 - **404 for `/_/https://…`** — the gateway was started without `--allow`, so dynamic hosts are off.
 - **400** — the request target walks off the site's host (`//other.host/…`); the gateway refuses it
   before the certificate can reach that host.
-- **413** — the body is larger than `--max-body`.
+- **413** — the body is larger than `--max-body`, or than 64 MB with `--h2-listener` and no `--max-body`.
 - **403 to a browser's preflight** — the page's origin is not in `--cors <origins>`.
 - **502 for one site, others fine** — that site's own connection failed: its certificate, its trust
   (`"insecure"`, `"caFile"`), or the proxy. The per-request log line names the error.
