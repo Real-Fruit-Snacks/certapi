@@ -137,10 +137,12 @@ public sealed class WireLog
     /// <c>*</c>, found by reading each direction end to end: a header line split across two reads
     /// (a big cookie, a long token) is masked in both halves, and a chunk that is shown as hex
     /// — headers and a binary body arriving together — shows no secret in its ASCII column.
-    /// Length-preserving, so every chunk keeps its size and place.</summary>
+    /// Length-preserving, so every chunk keeps its size and place. The header blocks of HTTP/2 are
+    /// masked field by field.</summary>
     internal static IReadOnlyList<WireChunk> MaskSecretHeaderValues(IReadOnlyList<WireChunk> chunks)
     {
         var copies = chunks.Select(c => c with { Bytes = (byte[])c.Bytes.Clone() }).ToList();
+        bool http2 = false;
         foreach (var direction in new[] { WireDirection.Sent, WireDirection.Received })
         {
             var mine = copies.Where(c => c.Direction == direction).ToList();
@@ -174,6 +176,25 @@ public sealed class WireLog
                 }
                 lineStart = lineEnd + 1;
             }
+
+            // The client starts HTTP/2 with the preface, on each of its connections. The server's first
+            // frame is SETTINGS, after the answer to a CONNECT where a proxy gave one.
+            if (direction == WireDirection.Sent)
+                for (int at = all.AsSpan().IndexOf(Http2FrameReader.Preface); at >= 0;)
+                {
+                    http2 = true;
+                    at += Http2FrameReader.Preface.Length;
+                    int next = all.AsSpan(at).IndexOf(Http2FrameReader.Preface);
+                    Http2FrameReader.MaskSecrets(all.AsSpan(at, next < 0 ? total - at : next));
+                    at = next < 0 ? -1 : at + next;
+                }
+            else if (http2)
+                for (int at = 0; at + 9 <= total; at++)
+                    if (all[at] == 0 && all[at + 2] % 6 == 0 && all.AsSpan(at + 3, 6).SequenceEqual((ReadOnlySpan<byte>)[4, 0, 0, 0, 0, 0]))
+                    {
+                        Http2FrameReader.MaskSecrets(all.AsSpan(at));
+                        break;
+                    }
 
             for (int i = 0; i < mine.Count; i++)
                 Array.Copy(all, starts[i], mine[i].Bytes, 0, mine[i].Bytes.Length);

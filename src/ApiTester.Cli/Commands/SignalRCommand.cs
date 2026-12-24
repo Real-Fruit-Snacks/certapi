@@ -220,7 +220,7 @@ public static class SignalRCommand
                                 if (!json) { stdout.WriteLine(SignalRProtocol.Describe(m)); stdout.Flush(); }
                                 break;
                             case SignalRProtocol.StreamItem:
-                                if (!json) { stdout.WriteLine(m.Item?.ToJsonString() ?? "null"); stdout.Flush(); }
+                                if (!json) { stdout.WriteLine(SignalRProtocol.Shown(m.Item)); stdout.Flush(); }
                                 break;
                             case SignalRProtocol.Completion:
                                 if (m.InvocationId is { } id && pending.Remove(id, out var call))
@@ -232,7 +232,7 @@ public static class SignalRCommand
                                     }
                                     else if (!json && call.Kind == "invoke")
                                     {
-                                        stdout.WriteLine(m.Result?.ToJsonString() ?? "null");
+                                        stdout.WriteLine(SignalRProtocol.Shown(m.Result));
                                         stdout.Flush();
                                     }
                                 }
@@ -244,9 +244,12 @@ public static class SignalRCommand
                                     stderr.WriteLine("error: the hub closed the connection: " + why);
                                 }
                                 else if (!quiet) stderr.WriteLine("the hub closed the connection.");
+                                if (!reader.Gone) NameUnanswered();
                                 await session.CloseAsync(CancellationToken.None);
                                 return Finish();
                         }
+                        // One message can hold more events than --count asks for.
+                        if (started && events > 0 && Done()) break;
                     }
                     if (handshaken && !started)
                     {
@@ -274,12 +277,7 @@ public static class SignalRCommand
             {
                 if (!quiet) stderr.WriteLine(OutputReader.Notice + ".");
             }
-            else if (pending.Count > 0)
-            {
-                failed = true;
-                foreach (var (_, call) in pending)
-                    stderr.WriteLine($"error: {call.Target} did not complete");
-            }
+            else NameUnanswered();
             try { await SendAsync(SignalRProtocol.CloseRecord); } catch { /* already gone */ }
             await session.CloseAsync(CancellationToken.None);
             if (session.Fault is { } fault && !cts.IsCancellationRequested)
@@ -288,6 +286,15 @@ public static class SignalRCommand
                 return ExitCodes.Failure;
             }
             return Finish();
+
+            void NameUnanswered()
+            {
+                foreach (var (_, call) in pending)
+                {
+                    failed = true;
+                    stderr.WriteLine($"error: {call.Target} did not complete");
+                }
+            }
 
             int Finish()
             {
@@ -318,7 +325,7 @@ public static class SignalRCommand
                 if (accessToken is not null) request.Headers.TryAddWithoutValidation("Authorization", "Bearer " + accessToken);
                 using var response = await connection.AskAsync("the negotiate request", () => client.SendAsync(request, cts.Token), cts.Token);
                 string body = await response.Content.ReadAsStringAsync(cts.Token);
-                services.Log.Debug($"negotiate {current} → {(int)response.StatusCode}");
+                services.Log.Debug($"negotiate {Redact(current)} → {(int)response.StatusCode}");
                 if (!response.IsSuccessStatusCode)
                     throw new CliDataException(
                         $"negotiate answered {(int)response.StatusCode} {response.ReasonPhrase}" +

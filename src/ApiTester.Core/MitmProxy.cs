@@ -1071,7 +1071,7 @@ public sealed class MitmProxy : IAsyncDisposable
                 string fullUrl = $"{scheme}://{authority}{pathAndQuery}";
                 string safeUrl = MarkdownSecrets.RedactUrl(fullUrl, _options.IncludeSecrets);
                 string? bodyPreview = DecodePreview(respBody, cutBecause is not null || respBody.Length < respBytes,
-                    contentType, contentEncoding, _options.MaxBodyCaptureBytes, _options.IncludeSecrets);
+                    contentType, contentEncoding, _options.MaxBodyCaptureBytes, _options.IncludeSecrets, out bool unread);
                 string? decodedReqProto = null;
                 string? decodedRespProto = null;
                 if (_options.MaxBodyCaptureBytes > 0)
@@ -1099,6 +1099,7 @@ public sealed class MitmProxy : IAsyncDisposable
                 string? note =
                     cutBecause is not null ? $"{cutBecause}; {respBytes} bytes had arrived." :
                     tunnel ? "The connection switched protocols; what was sent over it is not recorded." :
+                    unread ? $"body not kept: its encoding ({contentEncoding}) is not read here" :
                     respBytes <= MaxRelayBodyBytes ? null :
                     bodyPreview is null ? $"The body of this response ({respBytes} bytes) is not recorded." :
                     $"The body is cut: the response has {respBytes} bytes, and only the start of it is recorded.";
@@ -1341,12 +1342,21 @@ public sealed class MitmProxy : IAsyncDisposable
         }
     }
 
-    private static string? DecodePreview(byte[] body, bool cut, string? contentType, string? contentEncoding, int maxCaptureBytes, bool includeSecrets)
+    private static string? DecodePreview(byte[] body, bool cut, string? contentType, string? contentEncoding, int maxCaptureBytes, bool includeSecrets, out bool unread)
     {
+        unread = false;
         if (body.Length == 0 || maxCaptureBytes <= 0 || !IsTextLike(contentType)) return null;
         byte[] plain = TryDecompressForPreview(body, contentEncoding, maxCaptureBytes);
-        int cap = Math.Min(plain.Length, maxCaptureBytes);
-        string text = Encoding.UTF8.GetString(plain, 0, cap);
+        byte[] kept = plain.Length > maxCaptureBytes ? plain[..maxCaptureBytes] : plain;
+        // Still in an encoding (zstd, or several): not text, and nothing in it could be redacted.
+        // Text that is only said to be encoded is kept. One cut off inside a character is text too.
+        if (ReferenceEquals(plain, body) && contentEncoding?.Trim() is { Length: > 0 } and not "identity" &&
+            Encoding.UTF8.GetString(kept).TrimEnd('\uFFFD').Contains('\uFFFD'))
+        {
+            unread = true;
+            return null;
+        }
+        string text = Encoding.UTF8.GetString(ResponseCharset.ToUtf8(kept, contentType));
         if (includeSecrets) return text;
 
         // Decompressing stops at the limit, so text of just that length counts as cut.

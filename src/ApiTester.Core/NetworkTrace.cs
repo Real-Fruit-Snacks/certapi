@@ -160,7 +160,7 @@ public sealed class NetworkTrace : EventListener
     private static readonly Regex HeaderLine = HeaderLineRegex();
     // Made at run time: compiled into the program, an expression takes several KB and is no faster here.
     private static Regex? _headerLineRegex;
-    private static Regex HeaderLineRegex() => _headerLineRegex ??= new Regex(@"(?<=^|[\r\n])(?<name>[A-Za-z0-9_-]+):[^\r\n]*", RegexOptions.CultureInvariant);
+    private static Regex HeaderLineRegex() => _headerLineRegex ??= new Regex(@"(?<=^|[\r\n])(?<name>[ \t]*[A-Za-z0-9_-]+):[^\r\n]*", RegexOptions.CultureInvariant);
 
     /// <summary>Anything shaped like a URL inside a payload: the runtime's events carry request
     /// and proxy addresses, and those can hold <c>user:pass@</c> or an <c>access_token=</c>.</summary>
@@ -174,7 +174,7 @@ public sealed class NetworkTrace : EventListener
             return "(redacted)";
         // A payload can carry a whole header block as one string; every credential line in it
         // loses its value and keeps its name — the fact it was sent is what a reader needs.
-        value = HeaderLine.Replace(value, m => SecretHeaders.IsSecret(m.Groups["name"].Value) ? m.Groups["name"].Value + ": (redacted)" : m.Value);
+        value = HeaderLine.Replace(value, m => SecretHeaders.IsSecret(m.Groups["name"].Value.Trim()) ? m.Groups["name"].Value + ": (redacted)" : m.Value);
         // A URL keeps its address and loses its userinfo password and credential-named query values.
         return UrlInPayload.Replace(value, m => MarkdownSecrets.RedactUrl(m.Value));
     }

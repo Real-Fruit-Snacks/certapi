@@ -105,6 +105,8 @@ public static class WsCommand
                 return line;
             }
 
+            int offered = 0, sent = 0;
+            string? sendProblem = null;
             var lines = services.SafeMode
                 ? Task.Run(async () =>
                 {
@@ -135,19 +137,47 @@ public static class WsCommand
                                 try { safeStdinCts.Cancel(); } catch (ObjectDisposedException) { }
                                 return;
                             }
+                            Interlocked.Increment(ref offered);
                             await session.SendTextAsync(line, services.Cancel);
+                            sent++;
                             if (!quiet) stderr.WriteLine($"> {line}");
                         }
                     }
-                    catch { /* the session ended or Ctrl+C: nothing more to send */ }
+                    catch (Exception ex)
+                    {
+                        // The session ended or Ctrl+C: nothing more to send.
+                        sendProblem = ex.Message;
+                    }
                 });
-            // --expect 0 sends and leaves: everything piped is sent first. (At a terminal it leaves
-            // at once, as before: there is no end of input to wait for.)
-            if (expect == 0 && !interactive) await lines;
 
             int want = expect ?? int.MaxValue;   // no --expect ⇒ listen until close or Ctrl+C
             int got = 0;
             WebSocketMessage? close = null;
+            string? lost = null;
+            Task? reading = null;
+            // --expect 0 sends and leaves: everything piped is sent first. (At a terminal it leaves
+            // at once, as before: there is no end of input to wait for.)
+            if (expect == 0 && !interactive)
+            {
+                // Read along: a connection that ends takes the lines after that with it.
+                int offeredAtEnd = 0;
+                reading = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await foreach (var msg in session.ReceiveAllAsync(CancellationToken.None))
+                            if (msg.IsClose) { close = msg; break; }
+                    }
+                    catch (ObjectDisposedException) { /* the server never answered the close */ }
+                    offeredAtEnd = Volatile.Read(ref offered);
+                });
+                if (await Task.WhenAny(lines, reading) == reading)
+                    await Task.WhenAny(lines, Task.Delay(1000));   // the last line may just have gone out
+                if (!notText && !services.Cancel.IsCancellationRequested &&
+                    (sendProblem is not null || (reading.IsCompleted && (!lines.IsCompleted || offered > offeredAtEnd))))
+                    lost = close?.CloseSummary ?? session.Fault ?? sendProblem ?? "the connection was closed";
+            }
+
             // --expect 0 prints nothing, so it matters to nobody whether the output is read.
             using var reader = want > 0 ? OutputReader.StopWhenGone(stdout, safeStdinCts) : null;
             try
@@ -168,11 +198,18 @@ public static class WsCommand
             }
 
             try { safeStdinCts.Cancel(); } catch (ObjectDisposedException) { }
+            string? broke = session.Fault;
             await session.CloseAsync(CancellationToken.None);
+            if (reading is not null) await Task.WhenAny(reading, Task.Delay(100));
             if (safeStdinViolation) return ExitCodes.Usage;
             if (notText) return ExitCodes.Data;
             string received = $"{got} message{(got == 1 ? "" : "s")}";
-            if (session.Fault is { } fault && !services.Cancel.IsCancellationRequested)
+            if (lost is not null)
+            {
+                stderr.WriteLine($"error: the connection ended before the input did, with {sent} line{(sent == 1 ? "" : "s")} sent (the last of them may not have arrived): {lost}");
+                return ExitCodes.Failure;
+            }
+            if (broke is { } fault && !services.Cancel.IsCancellationRequested)
             {
                 // A reset is not a close: a script waiting on --expect must be able to tell.
                 stderr.WriteLine($"error: the connection broke after {received}: {fault}");
@@ -182,12 +219,12 @@ public static class WsCommand
             {
                 // Nor is a close with an error code a clean one, or any close before what --expect
                 // waits for has come.
-                if (!close.ClosedCleanly || expect is not null)
+                if (!close.ClosedCleanly || expect > 0)
                 {
-                    stderr.WriteLine($"error: the server closed the connection after {(expect is null ? received : $"{got} of {expect} expected messages")}: {close.CloseSummary}");
+                    stderr.WriteLine($"error: the server closed the connection{(expect is null ? " after " + received : expect > 0 ? $" after {got} of {expect} expected messages" : "")}: {close.CloseSummary}");
                     return ExitCodes.Failure;
                 }
-                if (!quiet) stderr.WriteLine($"server closed the connection: {close.CloseSummary}.");
+                if (!quiet && expect is null) stderr.WriteLine($"server closed the connection: {close.CloseSummary}.");
             }
             if (!quiet && reader is { Gone: true }) stderr.WriteLine(OutputReader.Notice + ".");
             if (!quiet) stderr.WriteLine($"closed ({received} received).");

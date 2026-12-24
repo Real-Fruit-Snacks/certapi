@@ -127,6 +127,34 @@ public static class ResponseDiff
         return diff with { Headers = headers };
     }
 
+    /// <summary>The same differences of a body without its credentials: the values of a field that is named
+    /// like one, and the fields inside an object or a list that was added, removed or replaced.</summary>
+    public static IReadOnlyList<BodyDiff> WithoutSecrets(IReadOnlyList<BodyDiff> diffs, string? contentType)
+    {
+        var safe = new List<BodyDiff>(diffs.Count);
+        foreach (var d in diffs)
+        {
+            bool secret = NamesSecretField(d.Path);
+            // A difference without a path is about the whole body, which can be of any type.
+            string? type = d.Path.Length == 0 || d.Path == "(body)" ? contentType : "application/json";
+            safe.Add(d with { Before = Shown(d.Before), After = Shown(d.After) });
+
+            string? Shown(string? value) => value is null ? null : secret ? "[REDACTED]" : MarkdownSecrets.RedactBody(value, type);
+        }
+        return safe;
+    }
+
+    private static bool NamesSecretField(string path)
+    {
+        foreach (string step in path.TrimStart('$', '.').Split('.'))
+        {
+            int bracket = step.IndexOf('[');
+            string name = bracket < 0 ? step : step[..bracket];
+            if (name.Length > 0 && MarkdownSecrets.IsSecretField(name)) return true;
+        }
+        return false;
+    }
+
     private static IReadOnlyList<HeaderDiff> CompareHeaders(
         ResponseSnapshot baseline, ResponseSnapshot actual, DiffOptions options)
     {

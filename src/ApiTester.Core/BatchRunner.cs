@@ -413,7 +413,9 @@ public static class BatchRunner
                     {
                         while (reader.TryRead(out var item))
                         {
-                            if (stopToken.IsCancellationRequested) return;
+                            // The token that cuts off what is under way can fire before the one that stops
+                            // the workers: a request not sent yet has no result.
+                            if (stopToken.IsCancellationRequested || abortCts.IsCancellationRequested) return;
                             var (result, request, response) = await ExecuteOneAsync(
                                 item, client, clientCertificate, effectiveTransport, timeout,
                                 maxBody, keepBody: onExchange is not null, options.IncludeSecrets, trustForHost, abortCts.Token).ConfigureAwait(false);

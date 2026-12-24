@@ -830,7 +830,8 @@ public static class RunCommand
                 r.Label, r.Method, r.Url, r.Response.StatusCode, r.Response.Elapsed,
                 r.Response.Body.LongLength, EntryPassed(r),
                 Array.Empty<AssertionResult>(),
-                r.Response.Error?.Message ?? (r.Diff is { Identical: false } ? DiffText.Format(r.Diff) : null),
+                r.Response.Error?.Message ?? (r.Diff is { Identical: false } diff
+                    ? DiffText.Format(diff with { Body = ResponseDiff.WithoutSecrets(diff.Body, r.Response.ContentType) }) : null),
                 Array.Empty<(string Variable, bool Ok, string? Error)>())).ToList();
             var harRunReport = new RunReport(null, harRows, Array.Empty<string>(), clock.Elapsed);
             HtmlReportOutput.Write(htmlReport, HtmlReportBuilder.RenderRun(

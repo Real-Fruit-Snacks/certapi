@@ -60,9 +60,8 @@ public static class TransportFlags
         // follow). Only when neither was typed does the profile decide.
         string? proxyUrl = proxyFlag ?? (noProxyFlag ? null : profile?.Proxy);
         bool noProxy = noProxyFlag || (proxyFlag is null && profile?.NoProxy == true);
-        // --no-proxy leaves the profile's credentials nothing to authenticate to, so they go with its proxy.
         string? typedProxyUser = args.Value("--proxy-user");
-        string? proxyUser = typedProxyUser ?? (noProxyFlag ? null : profile?.ProxyUser);
+        string? proxyUser = typedProxyUser ?? (noProxyFlag || pac is not null ? null : ProfileProxyUser(profile, proxyFlag));
         bool noRedirect = args.Flag("--no-redirect");
         // curl's spellings of what is already the default here: accepted, so a pasted command runs.
         bool location = args.Flag("-L", "--location");
@@ -268,6 +267,20 @@ public static class TransportFlags
         return address.ToString();
     }
 
+    /// <summary>The profile's proxy credentials, as far as they are for the proxy in use: a proxy typed
+    /// on the command line gets them when it is the profile's own, or when the profile names none.</summary>
+    private static string? ProfileProxyUser(ConfigProfile? profile, string? typedProxy)
+    {
+        if (typedProxy is null || profile?.ProxyUser is null) return profile?.ProxyUser;
+        if (SplitProxyUserInfo(typedProxy).User is not null) return null;
+        return profile.Proxy is null || SameProxy(profile.Proxy, typedProxy) ? profile.ProxyUser : null;
+    }
+
+    internal static bool SameProxy(string? a, string? b) =>
+        string.Equals(a, b, StringComparison.OrdinalIgnoreCase) ||
+        (Uri.TryCreate(a, UriKind.Absolute, out var left) && Uri.TryCreate(b, UriKind.Absolute, out var right) &&
+         Uri.Compare(left, right, UriComponents.SchemeAndServer, UriFormat.UriEscaped, StringComparison.OrdinalIgnoreCase) == 0);
+
     private static string ProxyUserWithoutProxy(bool typed) => typed
         ? "--proxy-user needs --proxy (there is no proxy to authenticate to)."
         : "The profile's proxyUser needs a proxy to authenticate to: set proxy in the profile too, or give --proxy.";
@@ -327,7 +340,7 @@ public static class TransportFlags
         string? proxyUrl = proxyFlag ?? (noProxyFlag ? null : profile?.Proxy);
         bool noProxy = noProxyFlag || (proxyFlag is null && profile?.NoProxy == true);
         string? typedProxyUser = args.Value("--proxy-user");
-        string? proxyUser = typedProxyUser ?? (noProxyFlag ? null : profile?.ProxyUser);
+        string? proxyUser = typedProxyUser ?? (noProxyFlag ? null : ProfileProxyUser(profile, proxyFlag));
         string? noProxySpec = args.ListValue("--noproxy") ?? (noProxyFlag ? null : profile?.NoProxyList);
         string? revocationRaw = args.Value("--revocation") ?? profile?.Revocation;
         bool revocationStrict = args.Switch("--revocation-strict", profile?.RevocationStrict);
@@ -580,6 +593,9 @@ public sealed record TransportOverrides
     {
         var options = baseline;
         if (Proxy is { } proxy) options = options with { Proxy = proxy };
+        // Credentials saved for one proxy are not sent to another.
+        if (ProxyUrl is not null && !TransportFlags.SameProxy(ProxyUrl, options.ProxyUrl))
+            options = options with { ProxyUser = null, ProxyPassword = null };
         if (ProxyUrl is not null) options = options with { ProxyUrl = ProxyUrl };
         if (PacUrl is not null) options = options with { PacUrl = PacUrl };
         if (ProxyUser is not null) options = options with { ProxyUser = ProxyUser };

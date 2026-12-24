@@ -104,6 +104,10 @@ part imports disabled (its path came from someone else's machine — point it so
 sending), and anything that cannot carry across faithfully — pre-request and test scripts, first of
 all — is a **named warning** on stderr, never a silent drop.
 
+An environment that you already have under the same name is added to, here and with the imports below:
+your own variables stay, a value you filled in is never replaced by an empty one, and the values that
+the import does replace are named.
+
 ## Import an Insomnia export
 
 ```powershell
@@ -215,7 +219,7 @@ Reads standard `###` request blocks, `@variable = value` declarations (filled in
 also when one is built from another; any other `{{name}}` stays, for an environment to set), methods
 including WebDAV's, URLs, headers, `Basic`, `Digest` and `Bearer` credentials, and bodies. A body the file
 names — `< ./body.json`, or `<@ ./body.json` to fill in its variables — is read from beside the `.http`
-file. Scripts (`< {% … %}`, `> {% … %}`), saved responses (`<> …`), and a block that is no HTTP request
+file; one outside that folder is not read, and a warning names it. Scripts (`< {% … %}`, `> {% … %}`), saved responses (`<> …`), and a block that is no HTTP request
 are named in a warning.
 
 ## Export as code snippets

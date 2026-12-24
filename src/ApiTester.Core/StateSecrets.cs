@@ -483,6 +483,7 @@ public static class StateSecrets
         foreach (var env in state.Environments)
             foreach (var v in env.Variables)
                 if (v.Secret && !string.IsNullOrEmpty(v.Value)) { v.Value = ""; variables++; }
+                else if (v.Value?.Contains("://", StringComparison.Ordinal) == true) requestCredentials += StripUrl(v.Value, s => v.Value = s);
 
         return new SecretStripSummary(tokens, cookies, authSecrets, variables, bodies, proxyPasswords, headers)
         {

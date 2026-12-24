@@ -84,7 +84,7 @@ a third of the size of the one in 3.3.2, and four to seven times faster to start
 - `sse` and `graphql subscribe` report an answer that is not an event stream, such as a login page, and `graphql query` one that is not a GraphQL response. They used to exit 0.
 - `sse`, `ws`, `mqtt`, `signalr`, `graphql subscribe` and `send --watch` end when the program that reads their output has gone, as in `| head`. They used to run on for nobody.
 - `mqtt` uses `--proxy`. It used to connect directly without saying so. `mqtt://` and `mqtts://` need an `http://` proxy and refuse any other; `wss://` goes through any.
-- A user and password in an address (`https://user:password@host/`) sign in with Basic, as with curl, in every command that sends (`serve` refuses such an address). They were dropped without a word. `sse`, `ws`, `signalr` and `mqtt` no longer print them.
+- A user and password in an address (`https://user:password@host/`) sign in with Basic, as with curl, in every command that sends (`serve` refuses such an address). They were dropped without a word. `sse`, `ws`, `signalr`, `mqtt` and `browse` no longer print them.
 - `signalr` keeps `--access-token`, `Authorization` and `Cookie` for the hub they were given for. A hub that hands the client on to another host got them sent there too.
 - `mitm --export-collection` and `--export-openapi` keep the address of every site in the traffic. All requests used to get the address of the first one.
 - A cassette holds a form upload (`send -F … --cassette`) as it was sent. It held no body, and a replay sent an empty request and passed.
@@ -121,7 +121,7 @@ a third of the size of the one in 3.3.2, and four to seven times faster to start
 - `import postman` brings requests over as Postman sends them. It ignored path variables, encoded query values twice, and replaced a Content-Type that was set by hand. Scripts are named in a warning.
 - `import insomnia` translates variables inside environments and keeps inherited variables, path parameters, queries and folder settings. WebSocket and gRPC requests are named in a warning.
 - `import bruno` fills in path parameters with similar names correctly, and carries headers and variables of the collection and its folders into the requests.
-- `import http` resolves variables that are built from others, reads `< file` bodies, and leaves response scripts out of the body. What it does not import is named.
+- `import http` resolves variables that are built from others, reads the body from a `< file` beside the `.http` file, and leaves response scripts out of the body. What it does not import is named.
 - `import har`, `run <file.har>` and `--diff-har` send recorded form fields, binary bodies and multipart bodies again. They used to send an empty body and could report a pass. An entry whose body is missing from the archive fails.
 - `--har` records the body of `-F` requests, with secret fields redacted.
 - `certapi curl` uses credentials in the URL, reads `;type=`, `;filename=` and `<file` in `-F`, adds the file name to a folder address with `-T`, and sends the bytes of a `-d @file` as they are.
@@ -296,6 +296,17 @@ a third of the size of the one in 3.3.2, and four to seven times faster to start
 - `export sdk` makes `readOnly` properties optional in the types a request sends. Before, the client demanded them from the caller.
 - A request in a `.http` file without a name is named after its method and path. Before, the name included the query, which can hold a key.
 - `bench --raw-engine --http2` sends a request again on a new connection when the server ends the old one just before it. Before, such a request could be counted as a network error.
+- `--wire`, `--wire-file` and `--trace-verbose` hide the values of credential headers on HTTP/2 connections, and in the header lists that .NET writes into its trace events. They were shown there in plain text.
+- A proxy given with `--proxy` no longer gets the user name and password that a profile or a saved request holds for a different proxy.
+- An issuer pin (`trust add --ca`) refuses a server certificate that has expired or is meant for clients only. Pins of a certificate or a key are as before.
+- Passwords in a multipart body that is saved as text, and in a JSON body that starts with a byte-order mark or a `)]}'` line, are left out of folder workspaces, exports and HAR files. So is a password in the address that an ordinary environment variable holds.
+- `twin --diff-out`, `serve --shadow-diff` and the HTML report of `run --diff-har` leave out passwords and tokens where a whole object, list or body differs.
+- `ws --expect 0` exits 1 and says how many lines went out when the connection ends before the input does. `signalr` exits 1 when the hub closes with a call unanswered, and `signalr --count` prints no more events than it was asked for.
+- `mitm` leaves out a response body in an encoding it does not read, such as zstd, and says so in the HAR. It used to record the compressed bytes as text. Text in ISO-8859-1 or Windows-1252 is recorded correctly, and `--host` refuses a pattern that can never match.
+- `fuzz` keeps the client certificate and credential headers for the server of the base URL. A full URL on a line of the wordlist got them too.
+- `import postman`, `import insomnia` and `import bruno` add to an environment of the same name. They used to replace it, along with your own variables and secrets in it.
+- The MCP server's `diff_env` no longer fills in environment variables of this machine in the paths an agent gives it.
+- Tab completion in Bash takes the names of saved requests and environments as plain text. A name with `$(...)` in it was run as a command. Names with spaces and quotes complete now, and so do the severities of `audit --fail-on`.
 
 ## [3.3.2] - 2026-12-21
 

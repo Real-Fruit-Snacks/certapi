@@ -166,7 +166,9 @@ public static class TrustService
         X509ChainStatusFlags.HasNotSupportedCriticalExtension | X509ChainStatusFlags.Cyclic |
         X509ChainStatusFlags.InvalidNameConstraints | X509ChainStatusFlags.HasNotPermittedNameConstraint |
         X509ChainStatusFlags.HasExcludedNameConstraint | X509ChainStatusFlags.ExplicitDistrust |
-        X509ChainStatusFlags.Revoked | X509ChainStatusFlags.InvalidExtension;
+        X509ChainStatusFlags.Revoked | X509ChainStatusFlags.InvalidExtension |
+        // Unlike the pin of a certificate or key, an issuer pin says nothing about this certificate itself.
+        X509ChainStatusFlags.NotTimeValid | X509ChainStatusFlags.NotValidForUsage;
 
     /// <summary>Base64 SHA-256 of the certificate's SubjectPublicKeyInfo — the value
     /// <c>openssl x509 -pubkey | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | base64</c>

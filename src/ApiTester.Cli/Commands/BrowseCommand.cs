@@ -136,7 +136,7 @@ public static class BrowseCommand
                 if (userAgent is not null) view.SetUserAgent(userAgent);
                 view.AnswerRequests(FulfilAsync);
 
-                if (!quiet) stderr.WriteLine($"loading {start} …");
+                if (!quiet) stderr.WriteLine($"loading {MarkdownSecrets.RedactUrl(start.ToString())} …");
                 pending = "the page did not finish loading";
                 EdgeNavigation done = await view.NavigateAsync(start.ToString(), cts.Token);
 
@@ -191,7 +191,7 @@ public static class BrowseCommand
                 if (screenshot is null && pdf is null && html is null && script is null)
                 {
                     stdout.WriteLine($"status   {(status == 0 ? "(not reported)" : status.ToString(System.Globalization.CultureInfo.InvariantCulture))}");
-                    stdout.WriteLine($"url      {final}");
+                    stdout.WriteLine($"url      {MarkdownSecrets.RedactUrl(final)}");
                     stdout.WriteLine($"title    {title}");
                     stdout.WriteLine($"requests {requests}{(failures > 0 ? $" ({failures} failed)" : "")}");
                     stdout.WriteLine($"time     {watch.Elapsed.TotalSeconds:F1} s");
@@ -247,7 +247,7 @@ public static class BrowseCommand
                 byte[] bytes = await response.Content.ReadAsByteArrayAsync(cts.Token);
                 requests++;
                 if ((int)response.StatusCode >= 400) failures++;
-                if (listRequests) stderr.WriteLine($"{(int)response.StatusCode} {method} {uri}");
+                if (listRequests) stderr.WriteLine($"{(int)response.StatusCode} {method} {MarkdownSecrets.RedactUrl(uri.ToString())}");
 
                 var lines = new List<string>();
                 foreach (var h in answered)
@@ -260,7 +260,7 @@ public static class BrowseCommand
             {
                 requests++;
                 failures++;
-                if (listRequests || !quiet) stderr.WriteLine($"failed {method} {uri}: {ex.Message}");
+                if (listRequests || !quiet) stderr.WriteLine($"failed {method} {MarkdownSecrets.RedactUrl(uri.ToString())}: {ex.Message}");
                 request.Respond([], 502, "Bad Gateway", "");
             }
             finally { request.Finish(); }

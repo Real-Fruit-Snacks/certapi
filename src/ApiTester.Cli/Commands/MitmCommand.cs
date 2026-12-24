@@ -22,6 +22,9 @@ public static class MitmCommand
         string? caDir = args.Value("--ca-dir");
         string? exportCa = args.Value("--export-ca");
         var hostPatterns = args.Values("--host");
+        foreach (var pattern in hostPatterns)
+            if (pattern != "*" && pattern.LastIndexOf('*') is >= 0 and var star && !(star == 0 && pattern.StartsWith("*.", StringComparison.Ordinal)))
+                throw new CliUsageException($"--host takes a host name, *.example.com or *, got '{pattern}'.");
         string? certSelector = args.Value("--cert");
         string? certFile = args.Value("--cert-file");
         string? certPass = args.Value("--cert-password");

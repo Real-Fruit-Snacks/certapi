@@ -1063,6 +1063,7 @@ public static class EnvironmentDriftRunner
 
     public static string ResolveOperationUrl(DriftOperation op, DriftSideConfig side, Func<string, string?>? envLookup)
     {
+        envLookup ??= side.EnvironmentLookup;
         string Resolve(string s) => VariableResolver.Resolve(s, side.Variables, envLookup).Result;
 
         string pathOrUrl = op.UrlTemplate;

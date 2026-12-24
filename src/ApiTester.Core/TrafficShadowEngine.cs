@@ -374,7 +374,7 @@ public sealed class TrafficShadowEngine : IAsyncDisposable
             var diff = ResponseDiff.Compare(job.PrimaryResponse, shadowSnap, _diffOptions);
 
             var safeHeaderDiffs = RedactHeaderDiffs(diff.Headers, _options.IncludeSecrets);
-            var safeBodyDiffs = RedactBodyDiffs(diff.Body, job.PrimaryResponse.ContentType ?? shadowCt, _options.IncludeSecrets);
+            var safeBodyDiffs = _options.IncludeSecrets ? diff.Body : ResponseDiff.WithoutSecrets(diff.Body, job.PrimaryResponse.ContentType ?? shadowCt);
             var record = new ShadowDiffRecord(
                 DateTime.UtcNow,
                 job.Method,
@@ -463,45 +463,6 @@ public sealed class TrafficShadowEngine : IAsyncDisposable
             string? before = d.Before is null ? null : RedactHeaderValue(d.Name, d.Before, false);
             string? after = d.After is null ? null : RedactHeaderValue(d.Name, d.After, false);
             list.Add(new HeaderDiff(d.Name, before, after));
-        }
-        return list;
-    }
-
-    private static bool PathNamesSecretField(string path)
-    {
-        if (string.IsNullOrEmpty(path)) return false;
-        string normalized = path.StartsWith("$.", StringComparison.Ordinal) ? path[2..] : path.TrimStart('$', '.');
-        foreach (string rawSeg in normalized.Split('.'))
-        {
-            string seg = rawSeg;
-            int bracket = seg.IndexOf('[');
-            if (bracket >= 0) seg = seg[..bracket];
-            if (seg.Length > 0 && MarkdownSecrets.IsSecretField(seg))
-                return true;
-        }
-        return false;
-    }
-
-    private static IReadOnlyList<BodyDiff> RedactBodyDiffs(IReadOnlyList<BodyDiff> diffs, string? contentType, bool includeSecrets)
-    {
-        if (includeSecrets || diffs.Count == 0) return diffs;
-        var list = new List<BodyDiff>(diffs.Count);
-        foreach (var d in diffs)
-        {
-            if (PathNamesSecretField(d.Path))
-            {
-                list.Add(new BodyDiff(d.Path, d.Kind, d.Before is null ? null : "[REDACTED]", d.After is null ? null : "[REDACTED]"));
-            }
-            else if (d.Path == "(body)")
-            {
-                string? before = d.Before is null ? null : MarkdownSecrets.RedactBody(d.Before, contentType, false);
-                string? after = d.After is null ? null : MarkdownSecrets.RedactBody(d.After, contentType, false);
-                list.Add(new BodyDiff(d.Path, d.Kind, before, after));
-            }
-            else
-            {
-                list.Add(d);
-            }
         }
         return list;
     }

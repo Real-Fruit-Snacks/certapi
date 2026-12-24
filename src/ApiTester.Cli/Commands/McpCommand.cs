@@ -1445,6 +1445,8 @@ public static class McpCommand
                 }
                 if (pathList.Count > 50) return Err("diff_env accepts at most 50 paths per call");
 
+                static bool ReadsEnvironment(string value) => VariableResolver.EnvironmentTokens([value]).Count > 0;
+
                 Dictionary<string, string> BuildSideVars(string? envName, string? overrideBaseUrl)
                 {
                     if (string.IsNullOrWhiteSpace(envName))
@@ -1505,9 +1507,9 @@ public static class McpCommand
                                 Method = op.Method,
                                 UrlTemplate = StripSecretQueryParams(op.UrlTemplate),
                                 BaseUrlTemplate = op.BaseUrlTemplate is null ? null : StripSecretQueryParams(op.BaseUrlTemplate),
-                                QueryParams = op.QueryParams.Where(q => !IsSecretQueryName(q.Key)).ToList(),
+                                QueryParams = op.QueryParams.Where(q => !IsSecretQueryName(q.Key) && !ReadsEnvironment(q.Value)).ToList(),
                                 DefaultPathParams = op.DefaultPathParams,
-                                Headers = op.Headers.Where(h => !SecretHeaders.IsSecret(h.Key)).ToList(),
+                                Headers = op.Headers.Where(h => !SecretHeaders.IsSecret(h.Key) && !ReadsEnvironment(h.Value)).ToList(),
                                 AuthType = "None",
                                 AuthUserTemplate = null,
                                 AuthSecretTemplate = null,
@@ -1531,8 +1533,11 @@ public static class McpCommand
                         return PolicyErr($"{op.Name}: {overrideBlock}");
 
                 var transport = McpTransport(new TransportOptions { IgnoreServerCertificateErrors = insecure });
+                // Paths come from the agent, and {{env:NAME}} in one is not its to read.
+                Func<string, string?>? environment = pathList.Count > 0 ? _ => null : null;
                 var leftSide = new DriftSideConfig
                 {
+                    EnvironmentLookup = environment,
                     Name = leftEnvName ?? CassetteArchive.RedactUrlOrRelative(leftUrl ?? "left"),
                     BaseUrl = leftUrl,
                     Variables = leftVars,
@@ -1542,6 +1547,7 @@ public static class McpCommand
                 };
                 var rightSide = new DriftSideConfig
                 {
+                    EnvironmentLookup = environment,
                     Name = rightEnvName ?? CassetteArchive.RedactUrlOrRelative(rightUrl ?? "right"),
                     BaseUrl = rightUrl,
                     Variables = rightVars,
