@@ -51,7 +51,7 @@ public sealed partial class WriteOut
         {
             string path = spec[1..];
             if (!File.Exists(path)) throw new CliDataException($"-w/--write-out: file not found: {path}");
-            return new WriteOut(File.ReadAllText(path));
+            return new WriteOut(InputFile.ReadText(path));
         }
         return new WriteOut(spec);
     }

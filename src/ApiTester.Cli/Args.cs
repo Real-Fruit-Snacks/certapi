@@ -59,7 +59,7 @@ public sealed class Args
     /// and takes a value on another; a bundle with a letter outside both is left as it was typed,
     /// and reported as an unknown option as before.</summary>
     internal const string BundleSwitches = "kiIsSfLqv46#GOZ";
-    internal const string BundleValued = "dHXouxUAbwCrFmntceET";
+    internal const string BundleValued = "dDHXouxUAbwCrFmntceET";
 
     private static List<(string Part, bool IsValue)>? ExpandBundle(string token, string? previous, Func<string, bool> longTakesValue)
     {

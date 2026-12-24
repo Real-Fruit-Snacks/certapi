@@ -318,7 +318,7 @@ public static class ExportCommand
             if (fromOpenApi is not null)
             {
                 if (!File.Exists(fromOpenApi)) throw new CliDataException($"No such file: {fromOpenApi}");
-                schema = SdkSchemaModel.FromOpenApi(File.ReadAllText(fromOpenApi));
+                schema = SdkSchemaModel.FromOpenApi(InputFile.ReadText(fromOpenApi));
             }
             else if (fromHar is not null)
             {

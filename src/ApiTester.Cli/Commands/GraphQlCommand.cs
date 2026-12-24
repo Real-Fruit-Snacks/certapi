@@ -675,13 +675,14 @@ public static class GraphQlCommand
             if (!allowStdin) throw new CliUsageException($"{label} does not support @- stdin.");
             string text = stdin.ReadToEnd();
             if (string.IsNullOrWhiteSpace(text)) throw new CliDataException($"No {label} text received on stdin.");
+            if (InputText.Problem(text, "The piped text") is { } problem) throw new CliDataException(problem);
             return text;
         }
         if (raw.StartsWith('@'))
         {
             string path = raw[1..];
             if (!File.Exists(path)) throw new CliDataException($"File not found for {label}: {path}");
-            return File.ReadAllText(path);
+            return InputFile.ReadText(path);
         }
         return raw;
     }

@@ -269,7 +269,7 @@ public static class MqttCommand
                     }
                     if (!line.IsCompleted || await line is not { } text) break;
                     unanswered = "the publish";
-                    if (!await PublishAsync(publishTopic!, Encoding.UTF8.GetBytes(text))) return ExitCodes.Failure;
+                    if (!await PublishAsync(publishTopic!, InputText.ToBytes(text))) return ExitCodes.Failure;
                     unanswered = null;
                     any = true;
                     line = Task.Run(input.ReadLine);

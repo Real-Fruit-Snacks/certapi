@@ -45,7 +45,7 @@ public static class BrowseCommand
         if (landscape && pdf is null) throw new CliUsageException("--landscape needs --pdf <file>.");
         if (services.SafeMode && script is not null)
             throw new CliUsageException(SafeModePolicy.DescribeBlockedAction("browse --script"));
-        if (script is not null && script.StartsWith('@')) script = File.ReadAllText(script[1..]);
+        if (script is not null && script.StartsWith('@')) script = InputFile.ReadText(script[1..]);
         if (!OperatingSystem.IsWindows())
         {
             stderr.WriteLine("error: certapi browse needs Windows (it renders with Microsoft Edge WebView2).");

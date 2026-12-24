@@ -73,12 +73,12 @@ public static class TwinCommand
         using var engine = new DigitalTwinEngine(new TwinOptions(chaosRate, chaosStatus, replayLatency, seed));
         if (!string.IsNullOrWhiteSpace(openApiPath))
         {
-            try { engine.LoadOpenApiJson(File.ReadAllText(openApiPath)); }
+            try { engine.LoadOpenApiJson(InputFile.ReadText(openApiPath)); }
             catch (Exception ex) { throw new CliDataException($"Could not load --openapi '{openApiPath}': {ex.Message}"); }
         }
         if (!string.IsNullOrWhiteSpace(harPath))
         {
-            try { engine.LoadHarJson(File.ReadAllText(harPath)); }
+            try { engine.LoadHarJson(InputFile.ReadText(harPath)); }
             catch (Exception ex) { throw new CliDataException($"Could not load --har '{harPath}': {ex.Message}"); }
         }
         if (!string.IsNullOrWhiteSpace(cassettePath))

@@ -142,7 +142,7 @@ Diff:
 Output:
   -o, --output <file>     Write the body to a file instead of stdout (-o - writes all of
                           it to stdout, even to a console)
-  -D, --dump-header <f>   Write response status line and headers to a file
+  -D, --dump-header <f>   Write response status line and headers to a file (- for stdout)
   -O, --remote-name       Write it to a file named as the URL's last path segment
   -i, --include           Print status line and headers before the body
   --pretty                Pretty-print the body (JSON/XML; hex for binary)

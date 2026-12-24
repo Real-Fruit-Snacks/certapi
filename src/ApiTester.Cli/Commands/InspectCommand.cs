@@ -45,7 +45,9 @@ public static class InspectCommand
         }
         catch (FormatException ex)
         {
-            throw new CliDataException(ex.Message);
+            // The text itself is not repeated: it may be a secret.
+            bool mayBePath = !readStdin && source!.Length <= 260 && !File.Exists(source);
+            throw new CliDataException(mayBePath ? "There is no file of that name, and as text: " + ex.Message : ex.Message);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException or System.Text.Json.JsonException)
         {

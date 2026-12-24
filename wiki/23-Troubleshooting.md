@@ -388,6 +388,13 @@ debug: [+0.311s] result: 200 OK · 230 ms · 1.2 KB
 The first offset is the program starting up; a large gap before `result:` is the network or the
 server, which `--timing` breaks down into DNS, connect, TLS and waiting.
 
+## Accents come out garbled in PowerShell
+
+certapi reads and writes UTF-8. Windows PowerShell 5.1 does not by default, neither for what it pipes
+into a program nor for what it reads from one, and its `Set-Content` writes files in the Windows code
+page, which certapi refuses instead of sending damaged text.
+[Text files, pipes and accents](21-CLI-Reference.md#text-files-pipes-and-accents) has the setting.
+
 ## "Which of my certificates will this server take?"
 
 Ask the server. `certapi tls` handshakes with any TLS service — HTTPS, LDAPS, SMTP with STARTTLS, a

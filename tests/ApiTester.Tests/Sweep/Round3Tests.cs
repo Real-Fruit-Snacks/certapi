@@ -180,7 +180,7 @@ public class Round3Tests
         // so a test (or a host) decides what it sees instead of the machine's own environment.
         string missing = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName() + ".json");
         var err = new StringWriter();
-        int code = CliApp.Run(["--version"], new StringWriter(), err, new MemoryStream(), new CliServices
+        int code = CliApp.Run(["config", "path"], new StringWriter(), err, new MemoryStream(), new CliServices
         {
             LiveStatePath = TempFile(".json"), UserConfigPath = null,
             WorkingDirectory = Path.GetTempPath(),

@@ -1,14 +1,28 @@
+using ApiTester.Core;
+
 namespace ApiTester.Cli;
 
-/// <summary>Reads a Netscape cookie file — what curl's -c writes and browser extensions export —
-/// for <c>send -b &lt;file&gt;</c>: the cookies that would be sent to a URL, as one Cookie value.</summary>
+/// <summary>Reads a cookie file for <c>send -b &lt;file&gt;</c>: the Netscape format, which curl's -c writes
+/// and browser extensions export, or the jar <c>--cookie-jar</c> keeps. Gives the cookies that would be
+/// sent to a URL, as one Cookie value.</summary>
 public static class NetscapeCookies
 {
-    public static string HeaderFor(string path, string url)
+    public static string HeaderFor(string path, string url, TextWriter stderr)
     {
         if (!File.Exists(path)) throw new CliDataException($"-b/--cookie: '{path}' is not a cookie file (and has no '=' to be a cookie).");
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return "";
-        return string.Join("; ", Matching(File.ReadAllLines(path), uri, DateTimeOffset.UtcNow).Select(c => c.Name + "=" + c.Value));
+        var lines = File.ReadAllLines(path);
+        if (lines.FirstOrDefault(l => l.Trim().Length > 0)?.TrimStart() is ['[', ..])
+        {
+            var jar = CookieJarFile.NewContainer();
+            try { CookieJarFile.Load(path, jar); }
+            catch (InvalidDataException) { throw new CliDataException($"-b/--cookie: '{path}' is not a cookie file."); }
+            return jar.GetCookieHeader(uri);
+        }
+        // A file curl made without any cookie to keep holds comments only.
+        if (lines.Any(l => l.Trim().Length > 0 && !l.StartsWith('#')) && !lines.Any(l => l.Split('\t').Length >= 7))
+            stderr.WriteLine($"warning: -b/--cookie: '{path}' has no cookie in it that can be read (a Netscape cookie file, or one --cookie-jar wrote, is expected).");
+        return string.Join("; ", Matching(lines, uri, DateTimeOffset.UtcNow).Select(c => c.Name + "=" + c.Value));
     }
 
     internal static IEnumerable<(string Name, string Value)> Matching(IEnumerable<string> lines, Uri uri, DateTimeOffset now)

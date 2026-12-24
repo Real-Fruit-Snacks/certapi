@@ -47,8 +47,8 @@ public static class AssertionParser
             if (value.StartsWith('@'))
             {
                 string file = value[1..].Trim().Trim('"');
-                try { value = File.ReadAllText(file); }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { throw new FormatException($"cannot read the schema file '{file}': {ex.Message}"); }
+                try { value = InputText.ReadFile(file); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { throw new FormatException($"cannot read the schema file '{file}': {ex.Message}"); }
             }
             if (value.Length > 0)
                 try { using var _ = System.Text.Json.JsonDocument.Parse(value); }

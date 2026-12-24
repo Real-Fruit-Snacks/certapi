@@ -98,7 +98,7 @@ public static class CorsCommand
         {
             string path = data[1..];
             if (!File.Exists(path)) throw new CliDataException($"-d: file not found: {path}");
-            data = File.ReadAllText(path);
+            data = InputFile.ReadText(path);
         }
 
         var headers = new List<KeyValuePair<string, string>>();
@@ -388,7 +388,7 @@ public static class CorsCommand
     {
         if (!File.Exists(file)) throw new CliDataException($"--from-openapi: file not found: {file}");
         ParsedCollection spec;
-        try { spec = OpenApiImporter.Parse(File.ReadAllText(file)); }
+        try { spec = OpenApiImporter.Parse(InputFile.ReadText(file)); }
         catch (Exception ex) when (ex is JsonException or FormatException)
         {
             throw new CliDataException($"--from-openapi: could not parse {file}: {ex.Message}");

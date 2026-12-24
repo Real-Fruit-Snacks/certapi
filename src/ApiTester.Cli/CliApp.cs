@@ -243,8 +243,9 @@ public static class CliApp
         return RunNonStreaming(g, stdout, stderr, bodyOut, services);
     }
 
-    /// <summary>Piped text without the byte-order mark some programs start it with: Windows PowerShell
-    /// 5.1 does when <c>$OutputEncoding</c> is UTF-8. The mark is not part of the first line.</summary>
+    /// <summary>Piped text without the byte-order marks some programs start it with: Windows PowerShell
+    /// 5.1 writes one when <c>$OutputEncoding</c> is UTF-8, and another when the console's input encoding
+    /// is. They are not part of the first line.</summary>
     private sealed class PipedText(TextReader inner) : TextReader
     {
         private const char ByteOrderMark = '\uFEFF';
@@ -263,14 +264,14 @@ public static class CliApp
         {
             if (_started) return;
             _started = true;
-            if (inner.Peek() == ByteOrderMark) inner.Read();
+            while (inner.Peek() == ByteOrderMark) inner.Read();
         }
 
         private string? Line(string? line)
         {
             if (_started) return line;
             _started = true;
-            return line is [ByteOrderMark, ..] ? line[1..] : line;
+            return line?.TrimStart(ByteOrderMark);
         }
     }
 
@@ -412,6 +413,7 @@ public static class CliApp
             var rest = g.Remaining.Length == 1 ? Array.Empty<string>() : g.Remaining[1..];
             // Before the profile is resolved: help must work even when the configuration is broken.
             if (PrintedHelp(command, rest, stdout)) return ExitCodes.Ok;
+            bool usesProfile = command is not ("--version" or "-v" or "help" or "--help" or "-h" or "completion" or "wiki");
             // `config init` writes a configuration, so it must work when the current one is broken.
             string? configAction = command == "config" ? rest.FirstOrDefault(a => !a.StartsWith('-'))?.ToLowerInvariant() : null;
             bool writesConfig = configAction == "init";
@@ -419,7 +421,7 @@ public static class CliApp
             if (writesConfig) services.ExplicitConfigPath = g.Config;
             // `config path` names the file and `config profiles` the profiles to choose from: neither
             // needs a default profile that works.
-            else services.Profile = ResolveProfile(g.Config, g.Profile, g.NoConfig, services, log, useDefault: configAction is not ("path" or "profiles"));
+            else if (usesProfile) services.Profile = ResolveProfile(g.Config, g.Profile, g.NoConfig, services, log, useDefault: configAction is not ("path" or "profiles"));
             return command switch
             {
                 "--version" or "-v" => Version(stdout),
@@ -548,7 +550,7 @@ public static class CliApp
 
         try
         {
-            var config = ConfigLoader.Parse(File.ReadAllText(source.Path), source, services.Environment);
+            var config = ConfigLoader.Parse(ConfigLoader.ReadFile(source.Path), source, services.Environment);
             // Propagate top-level safeMode before profile resolution so corporate lockdown holds even
             // when no defaultProfile is set or a profile writes "safeMode": false.
             if (config.SafeMode == true) services.SafeMode = true;
