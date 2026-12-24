@@ -145,7 +145,7 @@ public sealed class GatewayRecorder
                 RedirectUrl = HarWriter.RecordedUrl(responseHeaders.FirstOrDefault(h =>
                     h.Key.Equals("Location", StringComparison.OrdinalIgnoreCase)).Value ?? "", _includeSecrets)
             },
-            Timings = new HarTimings { Wait = elapsedMs, Send = -1, Receive = -1 }
+            Timings = new HarTimings { Wait = elapsedMs }
         };
         lock (_lock) _entries.Add(entry);
     }

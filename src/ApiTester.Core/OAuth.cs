@@ -329,7 +329,7 @@ public static class OAuthClient
                 err, Str(root, "error_description"), raw);
 
         string? access = Str(root, "access_token");
-        if (access is null)
+        if (string.IsNullOrEmpty(access))
             return Failure(null, null, raw);
 
         int? expiresIn = Int(root, "expires_in");

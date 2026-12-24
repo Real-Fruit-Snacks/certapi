@@ -4,7 +4,10 @@ Usage: certapi send <url> [options]
 Request:
   -X, --method <m>        HTTP method (default GET)
   -I, --head              Send HEAD and print the status line and headers
-  -H, --header "k: v"     Add a header (repeatable)
+  -H, --header "k: v"     Add a header (repeatable). One that carries a credential
+                          (Authorization, Cookie, X-Api-Key, …) is not sent on to another
+                          origin by a redirect (X-Api-Key and other key headers do go
+                          along from http to the https address of the same host)
   -e, --referer <url>     Set the Referer header
   -A, --user-agent <ua>   Set the User-Agent header
   --origin <origin>       Send Origin: <origin>, as a page on that origin would, and say on
@@ -19,7 +22,8 @@ Request:
   --data-binary @file     The file's bytes (curl's spelling of --data-file)
   -T, --upload-file <f>   PUT the file (another -X still wins)
   -G, --get               Put the -d / --data-urlencode data in the URL's query and send
-                          GET, as curl does
+                          GET, as curl does; of -d @file, the file's text without its
+                          line breaks
   -F, --form name=value   multipart/form-data field; name=@path uploads a file
                           (name=@path;type=<ct>;filename=<name> sets its content type
                           and the name it is sent under). Repeatable; implies POST.
@@ -34,7 +38,8 @@ Request:
                           Netscape cookie file (curl -c's format, browser exports) whose
                           cookies for this URL are sent. Repeatable; --cookie-jar still
                           keeps the cookies a server sets
-  --bearer <token>        Authorization: Bearer …
+  --bearer <token>        Authorization: Bearer … (an Authorization header typed with -H
+                          wins over this and over -u)
   -u, --basic <user:pass> Authorization: Basic … (also from https://user:pass@host/)
   --digest                Answer the server's Digest challenge with the --basic user and
                           password instead (MD5 or SHA-256; the password is never sent)
@@ -77,7 +82,8 @@ Request:
                           named pipe to reuse warm HTTP/2+3 connections and unlocked certs.
                           Sent directly, with a note, when the daemon was started with other
                           proxy variables than this shell has, the request body is larger
-                          than about 50 MB, or --timeout is not in whole seconds
+                          than about 50 MB, or --timeout is not in whole seconds. With
+                          --trace, --wire or --timing it is always sent directly
   --warm-pipe <name>      Override the named pipe used with --warm
 
 TLS / certificates:
@@ -98,14 +104,16 @@ TLS / certificates:
 
 Addresses:
   --all-ips               Send once per address the host resolves to and compare the
-                          results (one row each; not with --json/-o/--capture/--assert/
-                          --diff)
+                          results, one row each (only the IPv4 or IPv6 ones with -4 or
+                          -6). An option about a single response, such as --assert, -o,
+                          -w or --json, is refused
 
 Automatic tokens:
   A bearer token found in a response (access_token, id_token, token, accessToken, jwt,
   or an X-Auth-Token / X-Access-Token header) is captured and scoped to that host.
   Later sends to the same host attach it automatically — unless you pass explicit auth
-  (--bearer / --basic / an Authorization header).
+  (an Authorization header, --bearer, --basic, --digest, Windows auth, --aws-sigv4, or
+  an --hmac signature in the Authorization header).
   --no-auto-token         Disable token capture/reuse and captured-cookie attach for this send
   --cookie-jar <file>     Load cookies from this file before the send and save every cookie
                           the response (and each redirect hop) set back into it, so a
@@ -179,7 +187,9 @@ Output:
   --until <expr>          Poll until this assertion passes (same syntax as --assert)
   --interval <seconds>    Delay between --until or --watch attempts (default 2)
   --max-wait <seconds>    Max total wait time for --until before failing (default 60)
-  --watch <seconds>       Repeat the request every <seconds> seconds until Ctrl+C
+  --watch <seconds>       Repeat the request every <seconds> seconds until Ctrl+C, one
+                          status line each time (with the --select value). An option about
+                          a single response, such as --assert, -o or --har, is refused
   --har <file>            Capture the request/response (and every redirect hop) as a
                           HAR file, written once when the command finishes
   --har-include-secrets   Keep the credentials in the captured HAR, redacted by default:

@@ -37,6 +37,9 @@ public sealed class CliServices
     /// <summary>Diagnostic sink for --debug / --log-file; set per invocation by CliApp.</summary>
     public CliLog Log { get; set; } = CliLog.None;
 
+    /// <summary>Whether --trace is on: only what this process sends itself shows up in the trace.</summary>
+    public bool Tracing { get; set; }
+
     /// <summary>Open a file with whatever the shell has registered for it. Injected so a test can
     /// assert the request was made without a viewer opening on the machine running the suite.
     /// <para><c>UseShellExecute</c> is what makes this the shell's decision rather than an attempt
@@ -404,6 +407,7 @@ public static class CliApp
         TransportFlags.Warn = err.WriteLine;
         // Started before anything connects, so the very first DNS lookup and handshake are seen.
         using var trace = StartTrace(g.Trace, g.TraceVerbose, g.TraceFilters, g.TraceFile, g.TraceIncludeSecrets, err);
+        services.Tracing = g.Trace;
         try
         {
             // Resolved once, here, so every command below sees the same profile — and so a broken

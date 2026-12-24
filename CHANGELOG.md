@@ -308,6 +308,18 @@ a third of the size of the one in 3.3.2, and four to seven times faster to start
 - The MCP server's `diff_env` no longer fills in environment variables of this machine in the paths an agent gives it.
 - Tab completion in Bash takes the names of saved requests and environments as plain text. A name with `$(...)` in it was run as a command. Names with spaces and quotes complete now, and so do the severities of `audit --fail-on`.
 - An AWS or HMAC signature covers the `Host` header you typed. It covered the address's own host instead, so a private endpoint reached by its own address answered that the signature did not match. A signed `x-amz-` header given twice is signed as it is sent.
+- A redirect to another origin goes without every header that carries a credential, such as `X-Api-Key`; only `Authorization`, `Cookie`, `Proxy-Authorization` and `Host` stayed behind before. From `http` to the `https` address of the same host a key header still goes along.
+- `token --grant device` accepts a pinned certificate only for the host it was pinned for. A pin for the device host also counted for the token host.
+- An `Authorization` header typed with `-H` wins over `-u` and `--bearer`, as in curl. Both went out in one header that no server accepts.
+- A stored token or a profile's `Authorization` header no longer takes the place of `--digest`, Windows authentication, `--aws-sigv4` or an HMAC signature in that header.
+- A certificate file typed with `--cert-file` or `-E` is opened without the `certPassword` and `keyFile` that belong to the profile's own `certFile`.
+- `send` with a cassette or a `-D` file that cannot be written prints everything else, checks the assertions and exits 1. It stopped with exit 3, which means that nothing was sent, or lost the answer. A missing folder for `-D` or `-o` is refused before sending.
+- `send --watch` and `--all-ips` refuse options about a single response, such as `--assert`, `-o` and `-w`, which were silently left out, and `--all-ips` keeps to `-4` or `-6`.
+- `send -G -d @file` puts the file's text into the address, not the name of the file.
+- `certapi curl` reads `--retry-delay` in seconds and retries 408 and 500 as well, as curl does.
+- `call` refuses a path parameter that is empty, `.` or `..`, which called another address, such as the whole collection. It checks no body after `HEAD`, 204 and 304.
+- HAR files have every field HAR 1.2 requires, so browser tools open them. Files from earlier versions are still read.
+- `send --warm --trace` prints the trace, `token` takes an empty `access_token` as a failure, and `token --safe-mode inspect` works.
 
 ## [3.3.2] - 2026-12-21
 

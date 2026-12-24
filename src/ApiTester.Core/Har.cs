@@ -30,6 +30,10 @@ public sealed class HarEntry
     public HarResponse Response { get; set; } = new();
     public HarTimings Timings { get; set; } = new();
 
+    /// <summary>HAR 1.2 requires it; {} says that nothing is known about a cache. A type of its own for
+    /// an object without members would only make the program larger.</summary>
+    public HarNameValue Cache => new(null!, null!);
+
     /// <summary>certapi's own extension block — the mTLS facts a browser's HAR can't carry.
     /// Serialized as <c>_certapi</c>, the HAR convention for a tool-specific extension namespace.</summary>
     [JsonPropertyName("_certapi")]
@@ -44,6 +48,11 @@ public sealed class HarRequest
     public List<HarNameValue> Headers { get; set; } = new();
     public List<HarNameValue> QueryString { get; set; } = new();
     public HarPostData? PostData { get; set; }
+
+    // Required by HAR 1.2, and not read back: the cookies are among the headers, -1 is "not known".
+    public List<HarNameValue> Cookies => new();
+    public int HeadersSize => -1;
+    public int BodySize => -1;
 }
 
 public sealed class HarResponse
@@ -55,7 +64,17 @@ public sealed class HarResponse
     public HarContent Content { get; set; } = new();
 
     /// <summary>The Location header value for a 3xx response, else "".</summary>
+    [JsonPropertyName("redirectURL")]
     public string RedirectUrl { get; set; } = "";
+
+    /// <summary>The spelling in archives of certapi 3 and before. Read, never written.</summary>
+    [JsonPropertyName("redirectUrl")]
+    public string? OldRedirectUrl { set { if (!string.IsNullOrEmpty(value)) RedirectUrl = value; } }
+
+    // As in HarRequest.
+    public List<HarNameValue> Cookies => new();
+    public int HeadersSize => -1;
+    public int BodySize => -1;
 }
 
 public sealed record HarNameValue(string Name, string Value)

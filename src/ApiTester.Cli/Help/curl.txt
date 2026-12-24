@@ -33,7 +33,15 @@ Where curl and certapi send differ, curl's meaning is kept:
   -f, --fail              leaves out the body of a response with a status of 400 or more;
                           --fail-with-body prints it (send -f does too)
   -c, --cookie-jar <file> cookies are saved to the file (and, as with send, read from it)
+  --retry-delay <s>       seconds, as in curl (send counts milliseconds)
   -v, --verbose           certapi's diagnostics on stderr (--debug)
+
+Two things stay as in send:
+  --retry <n>             the delay doubles after each attempt, up to 30 seconds, and POST
+                          and PATCH are retried only with --retry-unsafe. 408 and 500 are
+                          retried, as in curl
+  -L to another origin    goes without every header that carries a credential, X-Api-Key too;
+                          curl holds back only Authorization and Cookie
 
 Everything else is send's own option of the same name (see certapi send --help), and
 certapi's options can be added to the command: --timing, --pretty, --assert, --debug,

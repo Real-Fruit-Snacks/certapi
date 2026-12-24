@@ -66,8 +66,12 @@ public static class CliCert
         CertificateFileOptions.Require(certFile, typedPassword, typedKeyFile);
         if (typedPin is not null && certFile is null && certQuery is null)
             throw new CliUsageException("--cert-pin unlocks the key of the client certificate: name one with --cert or --cert-file.");
-        string? certPassword = typedPassword ?? curlPassword ?? profile?.CertPassword;
-        string? keyFile = typedKeyFile ?? profile?.KeyFile;
+        // The password and key beside a profile's certFile are that file's. With a file of its own on the
+        // command line they do not apply; a profile without a certFile holds them for whatever is typed.
+        bool anotherFile = certFileFlag is not null && profile?.CertFile is { } profileFile &&
+            !Path.GetFullPath(certFileFlag).Equals(Path.GetFullPath(profileFile), StringComparison.OrdinalIgnoreCase);
+        string? certPassword = typedPassword ?? curlPassword ?? (anotherFile ? null : profile?.CertPassword);
+        string? keyFile = typedKeyFile ?? (anotherFile ? null : profile?.KeyFile);
         string? pin = typedPin ?? environment(SmartCardPin.EnvironmentVariable);
 
         // Validate --store unconditionally (a bad value is a usage error whether or not it's used).

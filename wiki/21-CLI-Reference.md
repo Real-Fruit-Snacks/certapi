@@ -405,7 +405,7 @@ Accepts the [certificate](#certificate-options), [transport](#transport-options)
 |---|---|---|
 | `-X, --method <m>` | `GET` | HTTP method. Any method the server accepts, not a fixed list |
 | `-I, --head` | off | Send `HEAD` and print the status line and headers. Not with another `-X` |
-| `-H, --header "k: v"` | none | Add a header. Repeatable. A `Host` header is only what the server reads: the TLS server name and the certificate check stay the URL's (`--sni` changes the name), and a redirect to another origin goes without it |
+| `-H, --header "k: v"` | none | Add a header. Repeatable. A `Host` header is only what the server reads: the TLS server name and the certificate check stay the URL's (`--sni` changes the name). A redirect to another origin goes without it, and without every header that carries a credential: `Authorization`, `Cookie`, `X-Api-Key` and the others an [archive redacts](#capturing-the-exchange). From `http` to the `https` address of the same host, a key header such as `X-Api-Key` goes along |
 | `-e, --referer <url>` | none | Set the `Referer` header |
 | `-A, --user-agent <ua>` | .NET's | Set the `User-Agent` header |
 | `--origin <origin>` | none | Send `Origin: <origin>`, as a page on that origin would (a path typed after it is dropped), and print on stderr whether a browser there could read this response — without credentials and with them — which headers a script could read, and whether a preflight would come first. The exit code is not affected; [`cors`](#cors) checks the preflight too and makes the verdict the exit code |
@@ -416,7 +416,7 @@ Accepts the [certificate](#certificate-options), [transport](#transport-options)
 | `--data-file <path>` | none | Read the body from a file instead, without interpreting a leading `@` — for a body too large or too awkward to quote on a command line. Implies POST unless `-X` says otherwise. curl's `--data-binary @file` is the same |
 | `--data-raw <body>` | none | A body taken as written: a leading `@` is part of it, not a file. Not with `-d` |
 | `-T, --upload-file <path>` | none | Send the file with `PUT` (another `-X` still wins), as curl does |
-| `-G, --get` | off | Put the `-d` and `--data-urlencode` data in the URL's query instead of the body, and send `GET`, as curl does |
+| `-G, --get` | off | Put the `-d` and `--data-urlencode` data in the URL's query instead of the body, and send `GET`, as curl does. `-d @file` puts the file's text there, without its line breaks |
 | `-F, --form name=value` | none | A `multipart/form-data` field. `name=@path` uploads a file; `name=@path;type=<ct>;filename=<name>` sets that part's content type and the name it is sent under. Repeatable, implies POST, and mutually exclusive with `-d` |
 | `--graphql <query>` | none | Send a GraphQL query as a correctly formed `{query, variables}` POST |
 | `--gql-variables <json>` | none | A JSON object of GraphQL variables to go with it |
@@ -429,7 +429,7 @@ A body file that is text — UTF-8, or UTF-16/32 with a byte-order mark — is s
 
 | Option | Default | What it does |
 |---|---|---|
-| `--bearer <token>` | none | Send `Authorization: Bearer <token>` |
+| `--bearer <token>` | none | Send `Authorization: Bearer <token>`. An `Authorization` header typed with `-H` wins over this and over `-u` |
 | `-u, --basic <user:password>` | none | Send `Authorization: Basic …`, encoded for you. Credentials in the address (`https://user:password@host/`) do the same when no other sign-in is given |
 | `--digest` | off | Answer the server's HTTP Digest challenge (RFC 7616, MD5 or SHA-256) with the `--basic` user and password, instead of sending them as Basic. The password never travels, only the origin you named is answered, and a Basic challenge is never answered with it. curl's spelling |
 | `--aws-sigv4 <aws:amz[:region[:service]]>` | none | Sign the request with AWS Signature Version 4, curl's spelling. The access key id and secret come from `-u key-id:secret`, or from `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (with `AWS_SESSION_TOKEN` for temporary credentials); a typed `X-Amz-Security-Token` header is signed too. A region or service left out is read from an `*.amazonaws.com` host. Only the origin you named is signed: a redirect elsewhere goes unsigned |
@@ -451,13 +451,17 @@ A body file that is text — UTF-8, or UTF-16/32 with a byte-order mark — is s
 **Automatic tokens.** A bearer token found in a response — `access_token`, `id_token`, `token`,
 `accessToken`, `jwt`, or an `X-Auth-Token`/`X-Access-Token` header — is captured and scoped to that
 host. Later sends to the same host attach it automatically, **unless** you pass explicit auth, which
-always wins. Captured tokens are encrypted at rest for your Windows user.
+always wins: an `Authorization` header, `--bearer`, `-u`, `--digest`, Windows authentication,
+`--aws-sigv4`, or an `--hmac` signature that goes into the `Authorization` header (a token is sent
+beside a signature in another header). An `Authorization` header from a
+[profile](27-Configuration.md) gives way to these too. Captured tokens are encrypted at rest for your
+Windows user.
 
 ### Addresses
 
 | Option | Default | What it does |
 |---|---|---|
-| `--all-ips` | off | Send once per address the host resolves to and compare the results, one row each. The answer to "one of the load balancer's nodes is broken and I don't know which". Not combinable with `--json`, `-o`, `--capture`, `--assert` or `--diff`, each of which describes a single response |
+| `--all-ips` | off | Send once per address the host resolves to and compare the results, one row each. The answer to "one of the load balancer's nodes is broken and I don't know which". `-4` or `-6` keeps to the addresses of that kind. An option that describes a single response is refused (exit 2): `--assert`, `--capture`, `--diff`, `--json`, `--select`, `--until`, `-o`, `-O`, `-D`, `-w`, `-i`, `--pretty`, `--cassette`, `--wire`, `--frames`, `--timing`, `--max-size` and `--max-filesize` |
 
 ### Capturing
 
@@ -518,7 +522,7 @@ size and equality only.
 | `--pretty` | off | Pretty-print the body: JSON and XML reformatted, binary as hex |
 | `--json` | off | Print a JSON result envelope — status, headers, timing, body — instead of the raw body. A body too large for one JSON string (166 million characters; binary is written as base64, so about 125 MB of it) is left out: `notes` says so, and the exit code is 1. `-o` saves such a body |
 | `-f, --fail` | off | Exit 1 when the HTTP status is 400 or higher |
-| `-D, --dump-header <file>` | none | Write the response status line and headers to a file, or to stdout with `-D -` |
+| `-D, --dump-header <file>` | none | Write the response status line and headers to a file, or to stdout with `-D -`. A file that cannot be written is an error (exit 1) after everything else was printed |
 | `--select <path>` | none | Extract a JSON value by dotted path (e.g. `data.items[0].id`); exits 1 if the path is missing or the body is not JSON |
 | `--raw` | off | With `--select`, print JSON string values without surrounding quotes |
 | `--max-size <bytes>` | unlimited | Exit 1 if the response body exceeds this many bytes |
@@ -526,8 +530,8 @@ size and equality only.
 | `--until <expr>` | none | Poll until the assertion expression passes (same syntax as `--assert`), reusing pooled connections |
 | `--interval <seconds>` | `2` | Delay in seconds between `--until` or `--watch` attempts |
 | `--max-wait <seconds>` | `60` | Maximum total wait time for `--until` before failing with exit 1 |
-| `--watch <seconds>` | none | Repeat the request every `<seconds>` seconds until Ctrl+C |
-| `--warm` | off | Route the request through a running `certapi daemon` over a user-scoped Windows named pipe to reuse warm HTTP/2+3 connections and unlocked certificates (also enabled by `CERTAPI_WARM=1`). The request takes the route it would take without `--warm`: when the daemon was started with other proxy variables than this shell has, the request body is larger than about 50 MB, or `--timeout` is not a whole number of seconds, it is sent directly and a note says so. What the daemon cannot do is sent directly without a note: a certificate from a file, `--ca-file`, pinned servers, proxy and routing options, forms, signing, a cookie jar, `--wire` and `--timing` |
+| `--watch <seconds>` | none | Repeat the request every `<seconds>` seconds until Ctrl+C, one status line each time, with the `--select` value behind it. The options [`--all-ips`](#addresses) refuses are refused here as well, except `--select`, and so are `--all-ips`, `--fail`, `--har`, `--show-redirects` and `--max-wait` |
+| `--warm` | off | Route the request through a running `certapi daemon` over a user-scoped Windows named pipe to reuse warm HTTP/2+3 connections and unlocked certificates (also enabled by `CERTAPI_WARM=1`). The request takes the route it would take without `--warm`: when the daemon was started with other proxy variables than this shell has, the request body is larger than about 50 MB, or `--timeout` is not a whole number of seconds, it is sent directly and a note says so. What the daemon cannot do is sent directly without a note: a certificate from a file, `--ca-file`, pinned servers, proxy and routing options, forms, signing, a cookie jar, `--wire`, `--timing` and `--trace` |
 | `--warm-pipe <name>` | per-user default | Override the named pipe name used with `--warm` |
 | `-q, -s, --quiet` | off | No metadata line on stderr |
 | `-S, --show-error`, `-#, --progress-bar` | — | Accepted for curl habits and change nothing: errors are always shown, and no progress meter is drawn |
@@ -559,7 +563,7 @@ output (`> file`, a pipe), `-o <file>` and `-o -` get every byte. `--json` is ne
 |---|---|---|
 | `--har <file>` | none | Write the request and response — and every redirect hop — as an HTTP Archive file when the command finishes. A body too large for one JSON string is left out, with the reason in its entry; a file that cannot be written is an error (exit 1) after everything else was printed |
 | `--har-include-secrets` | off | Keep the credentials in that archive, which are redacted by default: the values of credential headers — `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, `X-Api-Key`, `X-Auth-Token`, and any header named like a token, secret, password, key (`Ocp-Apim-Subscription-Key`, `X-Functions-Key`), session or credential (CORS `Access-Control-*` headers, `WWW-Authenticate`, and keys that open nothing, such as `Idempotency-Key`, are never redacted) — credential-looking query parameters, credential fields in a request body, and a `user:password@` prefix in any recorded URL. See the note above on what redaction does **not** cover |
-| `--cassette <file>` | none | Append this exchange to a redacted `.certsnap` time-travel cassette archive |
+| `--cassette <file>` | none | Append this exchange to a redacted `.certsnap` time-travel cassette archive. One that cannot be updated is an error (exit 1) after everything else was printed |
 | `--wire` | off | Print the **plaintext bytes** of the exchange: the request exactly as it was framed and the response exactly as it arrived, with hex and ASCII side by side for anything that is not text |
 | `--wire-file <path>` | stdout | Write that transcript to a file instead |
 | `--wire-include-secrets` | off | Keep credential header values in it. The header *name* is kept either way |
@@ -631,7 +635,11 @@ Where curl and `send` differ, curl's meaning is kept:
 | `-E` / `--cert <value>` | A file (`.pfx`/`.p12`/`.pem`, `file:password`), `CurrentUser\MY\<thumbprint>` / `LocalMachine\MY\<thumbprint>` as curl's Windows build reads it, or — when it is not a file — a store lookup by thumbprint or subject. `--pass` is the password; `--cert-type` and `--key-type` are ignored (the file says what it is) |
 | `-f` / `--fail` | Exit 1 on a status of 400 or more, and the body of that response is left out; `--fail-with-body` prints it, as `send -f` does |
 | `-c` / `--cookie-jar <file>` | Cookies saved to the file (read from it as well, as `send` does) |
+| `--retry <n>`, `--retry-delay <seconds>` | The delay is in seconds, decimals included, and 408 and 500 are retried as well, unless `--retry-on` names the statuses. Two things stay as in `send`: the delay doubles after each attempt, up to 30 seconds, and `POST` and `PATCH` are retried only with `--retry-unsafe` |
 | `-v` / `--verbose` | certapi's diagnostics on stderr (`--debug`) |
+
+With `-L`, a redirect to another origin goes without every header that carries a credential, as in
+`send`. curl itself holds back only `Authorization` and `Cookie`, and sends an `X-Api-Key` on.
 
 Anything else is `send`'s option of the same name, so a curl option certapi does not have is
 reported rather than ignored. `--debug` logs the `send` command the paste became. Exit codes are
@@ -1484,7 +1492,8 @@ assembling the URL by hand, and check the response against what the document pro
 
 Each `--param name=value` goes where the document puts that parameter — substituted into the path,
 added to the query, sent as a header or a cookie — and a **required** parameter that is missing
-stops the call (exit 2) before anything is sent. A name given again adds a value to a parameter
+stops the call (exit 2) before anything is sent, and so does a path parameter that is empty, `.` or
+`..`, which would call another path. A name given again adds a value to a parameter
 the document makes a list, written the way it says (`tags=a&tags=b` by default, `tags=a,b` with
 `explode: false`); for any other parameter it is refused. The base URL is the operation's `servers`
 entry, else its path's, else the document's first (or Swagger 2's `schemes`/`host`/`basePath`);
@@ -1497,7 +1506,8 @@ Swagger 2's `formData` parameters are `--param`s too, and make up the form.
 After the call, unless `--no-validate`: the status must be one the operation lists (an exact code,
 a range such as `4XX`, or `default`), and the body must match the JSON Schema documented for that
 status — the same check as [`--assert "body $ schema @<file>"`](#testing), with `$ref`s resolved within the
-document. A mismatch is exit 1 and names the failing rule. A required property that is marked
+document. A mismatch is exit 1 and names the failing rule. The answer to a `HEAD` request, a 204 and
+a 304 have no body, so only their status is checked. A required property that is marked
 `writeOnly`, such as a password, belongs to the request, so an answer without it passes. A `$ref` to
 another file, or to a place the document does not have, is named in a warning, and any value passes there.
 
@@ -1511,7 +1521,8 @@ another file, or to a place the document does not have, is named in a warning, a
 Everything [`send`](#send) takes works here too and means the same — `-d`/`--data-file` for the
 body, the [certificate](#certificate-options), [transport](#transport-options) and
 [variable](#variable-options) blocks, authentication, `-H`, `-o`, `--json`, `-w`, `--assert`,
-`--har`. `"GET /pets/{petId}"` names an operation that has no `operationId`.
+`--har`. `"GET /pets/{petId}"` names an operation that has no `operationId`. `--watch` and `--all-ips`
+do not check the answers against the document, so they need `--no-validate`.
 
 ---
 

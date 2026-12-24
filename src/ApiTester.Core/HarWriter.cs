@@ -131,7 +131,7 @@ public static class HarWriter
     private static HarEntry FromExchange(ApiRequest request, ApiResponse response, HarPostData? postData, bool includeSecrets)
     {
         double timeMs = response.Elapsed.TotalMilliseconds;
-        double bodyMs = response.BodyElapsed?.TotalMilliseconds ?? -1;
+        double bodyMs = response.BodyElapsed?.TotalMilliseconds ?? 0;
 
         var requestHeaders = Redact(request.Headers.Select(h => new HarNameValue(h.Key, h.Value)), includeSecrets);
 
@@ -187,7 +187,8 @@ public static class HarWriter
                 Content = content,
                 RedirectUrl = redirectUrl
             },
-            Timings = new HarTimings { Wait = bodyMs < 0 ? timeMs : Math.Max(0, timeMs - bodyMs), Send = -1, Receive = bodyMs },
+            // HAR allows no -1 in these three: what was not measured is in the wait.
+            Timings = new HarTimings { Wait = Math.Max(0, timeMs - bodyMs), Receive = bodyMs },
             Certapi = certapi
         };
     }
@@ -244,10 +245,7 @@ public static class HarWriter
                         : new HarContent { Size = 0, Comment = hop.Headers.Count > 0 ? "body not kept" : null },
                     RedirectUrl = RecordedUrl(hop.To, includeSecrets)
                 },
-                // -1 is HAR's own "not applicable", which is the truth for send/receive here; wait
-                // carries the measured time. An unmeasured hop (Elapsed default) still reports -1
-                // rather than claiming zero.
-                Timings = new HarTimings { Wait = hopMs > 0 ? hopMs : -1, Send = -1, Receive = -1 },
+                Timings = new HarTimings { Wait = hopMs },
                 Certapi = null
             });
             started += hop.Elapsed;
@@ -268,7 +266,7 @@ public static class HarWriter
             }
             if (Uri.TryCreate(hop.From, UriKind.Absolute, out var from) && Uri.TryCreate(hop.To, UriKind.Absolute, out var to) &&
                 !CorsProbe.SameOrigin(from, to))
-                sent.RemoveAll(ApiClient.StaysWithItsOrigin);
+                ApiClient.LeaveCredentials(sent, from, to);
         }
 
         var finalEntry = FromExchange(request,
