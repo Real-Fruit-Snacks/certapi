@@ -129,6 +129,8 @@ Testing:
                             body-text matches <regex> | body <jsonpath> schema @<file>
                             cors <origin> allowed|credentials|blocked (sent with that Origin)
                           ops: == != contains matches exists !exists < > schema
+                          A header sent several times is one value, joined with ", ";
+                          of Set-Cookie, one matching line is enough
 
 Diff:
   --diff <baseline>       Compare the response against a baseline and print what changed:

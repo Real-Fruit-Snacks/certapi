@@ -109,17 +109,38 @@ public static class AssertionEvaluator
         if (rule.WithoutValue is not null) return new AssertionResult(false, Describe(rule), rule.WithoutValue);
         if (rule.Op == AssertOp.MatchesSchema) return EvaluateSchema(rule, response);
         if (rule.Target == AssertTarget.Cors) return EvaluateCors(rule, response);
+        if (rule.Target == AssertTarget.Header) return EvaluateHeader(rule, response);
         string? actual = ActualValue(rule, response);
         bool passed = Apply(rule.Op, actual, rule.Value.Trim());
         return new AssertionResult(passed, Describe(rule), actual);
+    }
+
+    /// <summary>A header sent in several lines is one list, except Set-Cookie, whose lines are a cookie
+    /// each: there one of them has to match. Any other header also matches in the form the HTTP stack
+    /// parses it into, so a rule need not know a server's spacing.</summary>
+    private static AssertionResult EvaluateHeader(AssertionRule rule, ApiResponse response)
+    {
+        string name = rule.Path.Trim(), value = rule.Value.Trim();
+        var values = new List<string>();
+        foreach (var h in response.Headers)
+            if (h.Key.Equals(name, StringComparison.OrdinalIgnoreCase)) values.Add(h.Value);
+        string? actual = values.Count == 0 ? null : string.Join(", ", values);
+        if (actual is null || rule.Op is AssertOp.Exists or AssertOp.NotExists)
+            return new AssertionResult(Apply(rule.Op, actual, value), Describe(rule), actual);
+
+        bool cookies = name.Equals("Set-Cookie", StringComparison.OrdinalIgnoreCase);
+        // != asks that nothing is equal, so it is the opposite of == and not a comparison of its own.
+        var op = rule.Op == AssertOp.NotEquals ? AssertOp.Equals : rule.Op;
+        bool met = cookies
+            ? values.Exists(v => Apply(op, v, value))
+            : Apply(op, actual, value) || Apply(op, ResponseDiff.Parsed(name, values), value);
+        return new AssertionResult(met != (rule.Op == AssertOp.NotEquals), Describe(rule), actual);
     }
 
     private static string? ActualValue(AssertionRule rule, ApiResponse response) => rule.Target switch
     {
         AssertTarget.Status => response.StatusCode?.ToString(),
         AssertTarget.Time => ((long)response.Elapsed.TotalMilliseconds).ToString(),
-        AssertTarget.Header => response.Headers
-            .FirstOrDefault(h => h.Key.Equals(rule.Path.Trim(), StringComparison.OrdinalIgnoreCase)).Value,
         AssertTarget.Body => JsonValue(ResponseCharset.ToUtf8(response.Body, response.ContentType), rule.Path.Trim()),
         AssertTarget.BodyText => Encoding.UTF8.GetString(ResponseCharset.ToUtf8(response.Body, response.ContentType)),
         _ => null

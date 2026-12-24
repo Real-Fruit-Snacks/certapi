@@ -52,8 +52,8 @@ certapi sse https://api.example.com/stream --max-events 5 --json
 - **`--workspace <file>`** — read trust pins and captured tokens from a workspace file.
 - Pins, automatic tokens, proxy control, and revocation checking work exactly as on `ws` above.
 
-Events go to stdout; the connecting/ended notices to stderr. Exit 0 when the stream ends, 1 on a
-transport error and when the answer is not an event stream at all, such as a login page or a JSON
+Events go to stdout; the connecting/ended notices to stderr. Exit 0 when the stream ends, even with
+fewer events than `--max-events`, 1 on a transport error and when the answer is not an event stream at all, such as a login page or a JSON
 error with status 200: the error shows how it starts.
 
 `sse` follows a redirect on the same origin (scheme, host and port), or from http to https on the
@@ -84,7 +84,8 @@ certapi signalr https://api.example.com/hubs/feed --stream 'Counter [10, 500]'
   **`--stream`** prints each item of a streaming method. Arguments are a JSON array, or one JSON
   value for a single argument.
 - Events print as `Event arg1 arg2`; **`--on`** filters them, **`--count`** and **`--seconds`** end
-  the wait. **`--json`** prints the raw hub records instead.
+  the wait. **`--json`** prints the raw hub records instead. A hub that closes the connection cleanly
+  before `--count` events have come is no failure (exit 0).
 - **`--access-token`** is the bearer token a JavaScript client's `accessTokenFactory` would return;
   a token captured for the host is used otherwise.
 - A `HubException` from a method is printed and makes the exit code 1.
@@ -105,6 +106,9 @@ certapi mqtt mqtts://broker.example.com --cert "CN=Device 7" --publish sensors/7
 # over a WebSocket, as JSON lines
 certapi mqtt wss://broker.example.com/mqtt --cert-file device.pfx -t alerts --seconds 60 --json
 ```
+
+A broker that disconnects before `--count` messages have arrived makes the exit code 1: in MQTT 3.1.1
+closing the connection is its only way to end a session, for whatever reason.
 
 Messages print as `topic payload`. A broker that refuses the connection or a subscription says why
 — a bad user name or password, not authorized, a client identifier the policy does not allow —

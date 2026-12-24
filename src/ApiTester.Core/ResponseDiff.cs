@@ -138,10 +138,38 @@ public static class ResponseDiff
             bool inAfter = after.TryGetValue(name, out var a);
             if (inBefore && !inAfter) diffs.Add(new HeaderDiff(name, b, null));
             else if (!inBefore && inAfter) diffs.Add(new HeaderDiff(name, null, a));
-            else if (options.CompareHeaderValues && !string.Equals(b, a, StringComparison.Ordinal))
+            else if (options.CompareHeaderValues && !string.Equals(b, a, StringComparison.Ordinal) &&
+                     !SameAsParsed(name, ValuesOf(baseline.Headers, name), ValuesOf(actual.Headers, name)))
                 diffs.Add(new HeaderDiff(name, b, a));
         }
         return diffs;
+    }
+
+    private static List<string> ValuesOf(IReadOnlyList<KeyValuePair<string, string>> headers, string name)
+    {
+        var values = new List<string>();
+        foreach (var header in headers)
+            if (name.Equals(header.Key, StringComparison.OrdinalIgnoreCase)) values.Add(header.Value ?? "");
+        return values;
+    }
+
+    /// <summary>Whether two records of a header mean the same once the HTTP stack has parsed them. A
+    /// recording may hold what the stack made of the line (a list split, spaces and order its own),
+    /// and a response has the line as it was sent.</summary>
+    internal static bool SameAsParsed(string name, IReadOnlyList<string> before, IReadOnlyList<string> after) =>
+        string.Equals(Parsed(name, before), Parsed(name, after), StringComparison.Ordinal);
+
+    /// <summary>The values of a header as the HTTP stack parses them, joined with commas.</summary>
+    internal static string Parsed(string name, IReadOnlyList<string> values)
+    {
+        using var response = new System.Net.Http.HttpResponseMessage();
+        System.Net.Http.Headers.HttpHeaders into = response.Headers;
+        if (!into.TryAddWithoutValidation(name, values))
+        {
+            into = response.Content.Headers;
+            into.TryAddWithoutValidation(name, values);
+        }
+        return string.Join(", ", into.TryGetValues(name, out var parsed) ? parsed : values);
     }
 
     /// <summary>Pick the comparison the two bodies deserve: structural when both are JSON, bytes

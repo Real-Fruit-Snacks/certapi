@@ -191,7 +191,8 @@ public static class DiffEnvCommand
         var predicates = state.TrustedServerCerts.Count > 0 ? new TrustPredicates(state) : null;
         Func<string, Func<X509Certificate2?, bool>?>? trustForHost = predicates is null
             ? null
-            : host => TrustService.HasPinsForHost(state, host) ? predicates.For(host) : null;
+            // As in batch: a redirect can lead to a host that has a pin from one that has none.
+            : host => predicates.For(TrustService.HasPinsForHost(state, host) ? host : "");
 
         var leftSide = new DriftSideConfig
         {

@@ -186,7 +186,7 @@ you know it will only be accepted over a connection presenting the same certific
 
 **Browser sign-in from the command line.** `--grant code` runs the authorization-code grant with
 PKCE: it opens your browser at the sign-in page, catches the redirect on a loopback port, and
-exchanges the code.
+exchanges the code. Any other request to that port is answered with 404, and the wait goes on.
 
 ```powershell
 certapi token --grant code --authorize-url https://idp.example.com/authorize --token-url https://idp.example.com/token `

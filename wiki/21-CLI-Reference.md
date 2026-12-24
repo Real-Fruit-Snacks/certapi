@@ -352,6 +352,10 @@ narrows whichever is in play. `certapi proxy <url>` shows the answer of each eng
 | `--retry-unsafe` | off | Also retry `POST` and `PATCH`. By default only `GET`/`HEAD`/`OPTIONS`/`PUT`/`DELETE` are retried, **because re-sending a POST nobody confirmed can charge a card twice** |
 | `--no-retry-transport` | off | Do not retry connection failures and timeouts, which are otherwise retried whenever `--retry` is on |
 
+With or without these options, a `GET`, `HEAD`, `OPTIONS` or `TRACE` may go out again, up to three
+times, when the server closes the connection without answering: .NET's HTTP stack does that by itself.
+Every other method is sent once, with a body or without one.
+
 ### Transport options (streaming subset)
 
 [`sse`](#sse), [`ws`](#ws), [`token`](#token), [`doctor`](#doctor) and `trust add --from-url` accept
@@ -398,7 +402,7 @@ Accepts the [certificate](#certificate-options), [transport](#transport-options)
 |---|---|---|
 | `-X, --method <m>` | `GET` | HTTP method. Any method the server accepts, not a fixed list |
 | `-I, --head` | off | Send `HEAD` and print the status line and headers. Not with another `-X` |
-| `-H, --header "k: v"` | none | Add a header. Repeatable |
+| `-H, --header "k: v"` | none | Add a header. Repeatable. A `Host` header is only what the server reads: the TLS server name and the certificate check stay the URL's (`--sni` changes the name), and a redirect to another origin goes without it |
 | `-e, --referer <url>` | none | Set the `Referer` header |
 | `-A, --user-agent <ua>` | .NET's | Set the `User-Agent` header |
 | `--origin <origin>` | none | Send `Origin: <origin>`, as a page on that origin would (a path typed after it is dropped), and print on stderr whether a browser there could read this response — without credentials and with them — which headers a script could read, and whether a preflight would come first. The exit code is not affected; [`cors`](#cors) checks the preflight too and makes the verdict the exit code |
@@ -607,6 +611,7 @@ Where curl and `send` differ, curl's meaning is kept:
 | curl | What `certapi curl` does |
 |---|---|
 | no `-L` | Redirects are not followed (`--no-redirect`); `-L` / `--location` follows them |
+| `-X <method>` with `-L` | The method is kept on every hop. After a 301, 302 or 303 the body is left out (a `-T` upload's only after a 303); `send` goes on with `GET` there. A running [`daemon`](#daemon) is not used for such a command |
 | `-d`, `--data`, `--data-ascii`, `--data-urlencode` | A form body: `application/x-www-form-urlencoded` unless a `Content-Type` header (or `--content-type`) says otherwise. Several are joined with `&` |
 | `-d @file` | The file's bytes without its line breaks, as curl reads it |
 | `--data-binary @file` | The file byte for byte |
@@ -943,7 +948,7 @@ Accepts the [certificate](#certificate-options) and
 | `--workspace <file>` | live state | Read trust pins and captured tokens from a workspace file |
 | `--no-auto-token` | off | Do not attach a captured bearer token to the request |
 
-Runs until the stream ends, `--max-events` is reached, or Ctrl+C. Exit 0 when the stream ends, 1 on a
+Runs until the stream ends, `--max-events` is reached, or Ctrl+C. Exit 0 when the stream ends, even with fewer events than `--max-events`, 1 on a
 transport error and when the answer is not an event stream (a login page, a JSON error).
 
 ---
@@ -1631,7 +1636,7 @@ print the events the hub sends. An Azure SignalR redirect (negotiate answering w
 | `--send "Method [args]"` | none | Call a hub method without waiting for a result. Repeatable |
 | `--stream "Method [args]"` | none | Call a streaming hub method (`IAsyncEnumerable<T>` or a channel); each item is printed as it arrives |
 | `--on <event>` | all | Print only these client events. Repeatable |
-| `--count <n>` | none | Stop after *n* events |
+| `--count <n>` | none | Stop after *n* events. A hub that closes the connection cleanly before that is no failure (exit 0) |
 | `--seconds <n>` | none | Stop after *n* seconds |
 | `--access-token <token>` | captured, if any | Bearer token for negotiate and the WebSocket — what a JavaScript client's `accessTokenFactory` returns |
 | `-H, --header "k: v"` | none | Extra header on negotiate and the handshake. Repeatable |
@@ -1673,7 +1678,7 @@ kind is refused.
 | `-m, --message <text>` | none | A message to publish; `@file` reads a file byte for byte. Repeatable |
 | `--retain` | off | Ask the broker to retain the published messages |
 | `--qos <0\|1>` | `0` | Quality of service for publishing and subscribing. QoS 1 waits for the broker's acknowledgement of each publish, so a refusal is seen (exit 1) |
-| `--count <n>` | none | Stop after *n* messages |
+| `--count <n>` | none | Stop after *n* messages. A broker that disconnects before that is a failure (exit 1); running out of `--seconds` is not |
 | `--seconds <n>` | none | Stop after *n* seconds |
 | `--client-id <id>` | `certapi-` + random | The client identifier. AWS IoT policies often allow only the thing's name |
 | `--username <name>` / `--password <secret>` | none | MQTT credentials; the password can come from `CERTAPI_MQTT_PASSWORD` instead, and both from the address (`mqtts://user:password@host`). Azure IoT Hub with a certificate wants `--username {hub}.azure-devices.net/{device}/?api-version=2021-04-12` and no password |
@@ -2513,7 +2518,7 @@ certapi graphql query <url> <query|@file|@-> [--variables <json|@file>] [--opera
 certapi graphql subscribe <url> <subscription|@file|@-> [--variables <json|@file>] [--operation <name>] [--protocol ws|sse] [--max-events <n>] [--timeout <s>] [--json] [options]
 ```
 
-First-class GraphQL client over mutual TLS. `introspect` runs standard `__schema` introspection and prints a summary or GraphQL SDL; `query` executes queries/mutations with variables, explicit operation names, and `--select` JSON path extraction; `subscribe` streams live subscriptions over RFC `graphql-transport-ws` (`connection_init`, `connection_ack`, `ping`/`pong`, `subscribe`, `next`, `error`, `complete`) or GraphQL-over-SSE. Under `--safe-mode`, `introspect` and read-only `query` operations are permitted while mutations and subscriptions exit `2`. The exit code is `1` when the request fails, when the answer carries GraphQL errors, and when it is not a GraphQL response at all (a login page).
+First-class GraphQL client over mutual TLS. `introspect` runs standard `__schema` introspection and prints a summary or GraphQL SDL; `query` executes queries/mutations with variables, explicit operation names, and `--select` JSON path extraction; `subscribe` streams live subscriptions over RFC `graphql-transport-ws` (`connection_init`, `connection_ack`, `ping`/`pong`, `subscribe`, `next`, `error`, `complete`) or GraphQL-over-SSE. Over SSE, `subscribe` follows a redirect only on the same origin (or from http to https on the same host), because the headers and the client certificate would go with it; over a WebSocket it follows none. Under `--safe-mode`, `introspect` and read-only `query` operations are permitted while mutations and subscriptions exit `2`. The exit code is `1` when the request fails, when the answer carries GraphQL errors, and when it is not a GraphQL response at all (a login page).
 
 Accepts the [certificate](#certificate-options), [transport](#transport-options), and [global](#global-options) option blocks.
 

@@ -34,7 +34,10 @@ public static class StreamTransport
     {
         var handler = new SocketsHttpHandler
         {
-            DefaultProxyCredentials = ProxyConfiguration.SignedInUser
+            DefaultProxyCredentials = ProxyConfiguration.SignedInUser,
+            // The handler would take every header (an X-Api-Key, a Cookie), the body and the client
+            // certificate to whatever host a redirect names. Who wants to follow one does it by hand.
+            AllowAutoRedirect = false
         };
         // A stream, an upgrade or a token fetch has one destination, so the system proxy's own
         // failover list survives for a host the bypass list does not match.
@@ -64,6 +67,7 @@ public static class StreamTransport
         if (options.CustomDial || options.Resolve.Count > 0 || options.AddressFamily != AddressFamilyPreference.Any)
             handler.ConnectCallback = async (context, ct) => await ConnectionDialer.DialAsync(options, context.DnsEndPoint, ct);
         LoopbackConnect.Install(handler);
+        Http10Connections.Install(handler);
         return handler;
     }
 
@@ -256,10 +260,13 @@ public sealed class StreamConnection : IDisposable
         Func<X509Certificate2?, bool>? trustServerCertificate, Uri? destination)
     {
         _options = options;
-        Handler = StreamTransport.CreateHandler(clientCertificate, options, trustServerCertificate, destination,
+        var handler = StreamTransport.CreateHandler(clientCertificate, options, trustServerCertificate, destination,
             why => _failure = why);
-        var dial = Handler.ConnectCallback;
-        Handler.ConnectCallback = async (context, ct) =>
+        handler.RequestHeaderEncodingSelector = ApiClient.HeaderEncoding;
+        handler.PooledConnectionIdleTimeout = Timeout.InfiniteTimeSpan;
+        Handler = new TypedHostHandler(handler);
+        var dial = handler.ConnectCallback;
+        handler.ConnectCallback = async (context, ct) =>
         {
             _connected = false;
             _dialled = $"{context.DnsEndPoint.Host}:{context.DnsEndPoint.Port}";
@@ -273,17 +280,19 @@ public sealed class StreamConnection : IDisposable
             network = new AnswerLimitStream(network, Limit, GiveUp);
             return options.Sni is { } sni && !_viaProxy && destination is { Scheme: "https" or "wss" } &&
                    context.DnsEndPoint.Port == destination.Port && destination.IdnHost.Equals(context.DnsEndPoint.Host.Trim('[', ']'), StringComparison.OrdinalIgnoreCase)
-                ? await StreamTransport.HandshakeAsync(network, sni, Handler.SslOptions, ct) : network;
+                ? await StreamTransport.HandshakeAsync(network, sni, handler.SslOptions, ct) : network;
         };
-        Handler.PlaintextStreamFilter = (context, _) =>
+        var filter = handler.PlaintextStreamFilter!;
+        handler.PlaintextStreamFilter = (context, ct) =>
         {
             // The connection to a proxy passes here too, before the tunnel's own TLS.
             if (context.InitialRequestMessage.Method != HttpMethod.Connect) _connected = true;
-            return ValueTask.FromResult(context.PlaintextStream);
+            return filter(context, ct);
         };
     }
 
-    public SocketsHttpHandler Handler { get; }
+    /// <summary>For one request at a time. It follows no redirect.</summary>
+    public HttpMessageHandler Handler { get; }
 
     /// <summary>How long the server, or a proxy on the way to it, may stay silent before the
     /// connection is up. <c>--connect-timeout</c>, when given, is the limit instead.</summary>

@@ -14,6 +14,12 @@ internal sealed class CurlBody
 
     /// <summary>curl's -f: the body of a response that says it failed is left out.</summary>
     public bool NoErrorBody { get; set; }
+
+    /// <summary>The method is curl's -X, which keeps it after a redirect that turns another into GET.</summary>
+    public bool MethodGiven { get; set; }
+
+    /// <summary>The body is curl's -T.</summary>
+    public bool IsUpload { get; set; }
     public bool HasBody => Bytes is not null || Parts is not null;
 
     /// <summary>What curl leaves out of the request with a warning of its own.</summary>
@@ -163,7 +169,7 @@ public static class CurlCommand
             {
                 case "-L": case "--location": follow = true; break;
                 case "-G": case "--get": get = true; output.Add(t); break;
-                case "-X": case "--request": case "--method": methodGiven = true; output.Add("--method=" + Value()); break;
+                case "-X": case "--request": case "--method": methodGiven = body.MethodGiven = true; output.Add("--method=" + Value()); break;
                 case "-I": case "--head": methodGiven = true; output.Add(t); break;
                 case "--content-type": contentTypeGiven = true; output.Add("--content-type=" + Value()); break;
                 case "-d": case "--data": case "--data-ascii": data.Add(new(DataKind.Text, Value())); break;
@@ -332,6 +338,7 @@ public static class CurlCommand
 
         void AddUpload(CurlBody curl)
         {
+            curl.IsUpload = true;
             if (!contentTypeGiven) noContentType = true;   // curl gives an uploaded body no type
             if (data.Count > 0 || forms.Count > 0 || !StartsWithByteOrderMark(upload!)) { added.Add("--upload-file=" + upload); return; }
             curl.Bytes = ReadFile("@" + upload);

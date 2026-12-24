@@ -201,7 +201,8 @@ public sealed class ApiClient : IDisposable
             return wait < TimeSpan.Zero ? TimeSpan.Zero : wait;
         }
 
-        return null;
+        // The two older forms of an HTTP date.
+        return RetryConditionHeaderValue.TryParse(value, out var condition) ? RetryAfterValue(condition) : null;
     }
 
     /// <summary>One attempt: build the transport, send, and follow any redirect chain to its end.
@@ -293,18 +294,23 @@ public sealed class ApiClient : IDisposable
             // CONNECT and handshake. Keyed by everything the direct path keys on, plus the
             // destination, because the proxy configuration can depend on it.
             Uri.TryCreate(request.Url, UriKind.Absolute, out var destination);
+            bool typedHost = destination?.Scheme == Uri.UriSchemeHttps &&
+                request.Headers.Any(h => h.Key.Equals("Host", StringComparison.OrdinalIgnoreCase));
             var key = HandlerKey.For(clientCertificate, transport, trustServerCertificate, request.WindowsAuth) with
             {
                 HandlerDriven = (viaProxy ? "proxy " : "direct ") + (destination is null ? "" : OriginKey(destination))
             };
-            var entry = _handlerCache.Rent(key, () =>
-                CreateHandlerDrivenEntry(clientCertificate, transport, trustServerCertificate, request.WindowsAuth, destination, viaProxy));
+            HandlerEntry Create() =>
+                CreateHandlerDrivenEntry(clientCertificate, transport, trustServerCertificate, request.WindowsAuth, destination, viaProxy);
+            // A typed Host is kept out of TLS by a handler that serves one request at a time, so such
+            // a send has one of its own.
+            var entry = typedHost ? Create() : _handlerCache.Rent(key, Create);
             sendTransport = new SendTransport(
-                entry.Handler,
+                typedHost ? new TypedHostHandler(entry.Handler) : entry.Handler,
                 disposeHandler: false,
                 // The callback knows the host it validated, not the port, so the record is per host.
                 lookupHandshake: origin => entry.Lookup(HostOfOriginKey(origin)) ?? entry.Lookup(AnyHost),
-                release: () => _handlerCache.Return(entry))
+                release: typedHost ? entry.Dispose : () => _handlerCache.Return(entry))
             {
                 LookupRefusal = origin => entry.LookupRefusal(HostOfOriginKey(origin)) ?? entry.LookupRefusal(AnyHost),
                 Entry = entry,
@@ -404,6 +410,7 @@ public sealed class ApiClient : IDisposable
         var stopwatch = Stopwatch.StartNew();
         // The response being read: its status and headers stay readable after it is disposed.
         HttpResponseMessage? answered = null;
+        List<KeyValuePair<string, string>> answeredHeaders = [];
         TimeSpan headersIn = default;
         TimeSpan? BodyElapsed() => answered is null ? null : stopwatch.Elapsed - headersIn;
         try
@@ -464,6 +471,9 @@ public sealed class ApiClient : IDisposable
                 using var response = await http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
                 headersIn = stopwatch.Elapsed;
                 answered = response;
+                // First of all, because the stack parses a header when it is asked for, and has only
+                // the parsed form from then on.
+                answeredHeaders = HeadersOf(response);
                 // Read before anything else looks at the response, as HttpClient did: a redirect's
                 // body too, so its connection goes back to the pool and its hop time includes it.
                 bool willRedirect = transport.FollowRedirects && RedirectTarget(response, currentUrl) is not null;
@@ -508,7 +518,7 @@ public sealed class ApiClient : IDisposable
                             Elapsed = stopwatch.Elapsed,
                             Error = new ApiError(ApiErrorKind.TooManyRedirects,
                                 $"Stopped after {transport.MaxRedirects} redirect(s): {currentUrl} " +
-                                $"redirected to {target} (raise --max-redirs to follow more)."),
+                                $"redirected to {target.AbsoluteUri} (raise --max-redirs to follow more)."),
                             BodyElapsed = BodyElapsed(),
                             Redirects = hops,
                             Connection = BuildConnection()
@@ -532,11 +542,11 @@ public sealed class ApiClient : IDisposable
                         string.Equals(target.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase);
 
                     hops.Add(new RedirectHop(
-                        (int)response.StatusCode, currentUrl, target.ToString(),
+                        (int)response.StatusCode, currentUrl, target.AbsoluteUri,
                         crossOrigin && carriedAuthorization, schemeDowngrade)
                     {
                         Elapsed = stopwatch.Elapsed - hopStarted,
-                        Headers = HeadersOf(response),
+                        Headers = answeredHeaders,
                         Body = drainedBytes > 0 ? null : body
                     });
 
@@ -544,10 +554,12 @@ public sealed class ApiClient : IDisposable
                     // having recorded it, so a 401 from the new origin is explicable.
                     // Cookie and Proxy-Authorization typed by the user go too, as curl does
                     // (CVE-2022-27776): the jar scopes its own cookies, a typed one is for the host
-                    // it was typed for.
+                    // it was typed for. So is a typed Host: with it the new server would answer for a
+                    // site it does not have.
                     if (crossOrigin)
                         sentHeaders.RemoveAll(h => h.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase) ||
                                                    h.Key.Equals("Cookie", StringComparison.OrdinalIgnoreCase) ||
+                                                   h.Key.Equals("Host", StringComparison.OrdinalIgnoreCase) ||
                                                    h.Key.Equals("Proxy-Authorization", StringComparison.OrdinalIgnoreCase));
 
                     // Curl and every browser rewrite a redirected POST as a GET on a 301/302; the
@@ -557,14 +569,18 @@ public sealed class ApiClient : IDisposable
                     bool isPost = string.Equals(currentMethod.Method, "POST", StringComparison.OrdinalIgnoreCase);
                     bool isSafe = string.Equals(currentMethod.Method, "GET", StringComparison.OrdinalIgnoreCase) ||
                                   string.Equals(currentMethod.Method, "HEAD", StringComparison.OrdinalIgnoreCase);
-                    if (((int)response.StatusCode is 301 or 302 && isPost) ||
+                    if (request.KeepMethodOnRedirect)
+                        sendBody &= (int)response.StatusCode is 307 or 308 ||
+                                    (int)response.StatusCode is 301 or 302 && request.KeepBodyOnRedirect;
+                    else if (((int)response.StatusCode is 301 or 302 && isPost) ||
                         ((int)response.StatusCode is 303 && !isSafe))
                     {
                         currentMethod = HttpMethod.Get;
                         sendBody = false;
                     }
 
-                    currentUrl = target.ToString();
+                    // Not ToString, which decodes: a space at the end would be gone when it is parsed again.
+                    currentUrl = target.AbsoluteUri;
                     continue;
                 }
 
@@ -668,7 +684,7 @@ public sealed class ApiClient : IDisposable
                 {
                     StatusCode = (int)response.StatusCode,
                     ReasonPhrase = response.ReasonPhrase,
-                    Headers = HeadersOf(response),
+                    Headers = answeredHeaders,
                     Body = bytes,
                     StreamedBytes = streamedBytes,
                     BodyTruncated = truncated,
@@ -814,7 +830,7 @@ public sealed class ApiClient : IDisposable
             {
                 StatusCode = (int)answered!.StatusCode,
                 ReasonPhrase = answered.ReasonPhrase,
-                Headers = HeadersOf(answered),
+                Headers = answeredHeaders,
                 Elapsed = stopwatch.Elapsed,
                 BodyElapsed = BodyElapsed(),
                 Error = new ApiError(ApiErrorKind.Unknown,
@@ -856,12 +872,14 @@ public sealed class ApiClient : IDisposable
         return System.Text.Unicode.Utf8.IsValid(bytes) ? Encoding.UTF8.GetString(bytes) : value;
     }
 
+    /// <summary>The header lines as the server sent them: a list in one line stays one line.</summary>
     private static List<KeyValuePair<string, string>> HeadersOf(HttpResponseMessage response)
     {
         var headers = new List<KeyValuePair<string, string>>();
-        foreach (var h in response.Headers)
-            foreach (var v in h.Value) headers.Add(new(h.Key, HeaderText(v)));
-        foreach (var h in response.Content.Headers)
+        foreach (var h in response.Headers.NonValidated)
+            foreach (var v in h.Value)
+                if (!Http10Connections.IsAdded(h.Key, v)) headers.Add(new(h.Key, HeaderText(v)));
+        foreach (var h in response.Content.Headers.NonValidated)
             foreach (var v in h.Value) headers.Add(new(h.Key, HeaderText(v)));
         return headers;
     }
@@ -873,7 +891,7 @@ public sealed class ApiClient : IDisposable
     /// into two near-identical copies.</summary>
     private sealed class SendTransport : IDisposable
     {
-        public SocketsHttpHandler Handler { get; }
+        public HttpMessageHandler Handler { get; }
         public bool DisposeHandler { get; }
         public Func<string, HandshakeInfo?> LookupHandshake { get; }
         /// <summary>The handler-driven path's record of a refused handshake, per origin.</summary>
@@ -885,7 +903,7 @@ public sealed class ApiClient : IDisposable
         private readonly Action? _release;
 
         public SendTransport(
-            SocketsHttpHandler handler, bool disposeHandler,
+            HttpMessageHandler handler, bool disposeHandler,
             Func<string, HandshakeInfo?> lookupHandshake, Action? release)
         {
             Handler = handler;
@@ -916,6 +934,7 @@ public sealed class ApiClient : IDisposable
         // presented — are unobservable. SendAsync runs the chain itself instead.
         handler.AllowAutoRedirect = false;
         handler.RequestHeaderEncodingSelector = HeaderEncoding;
+        Http10Connections.Install(handler);
         // Decoding is the default every other HTTP client uses; turning it off relays the bytes
         // exactly as the server framed them, which is what a byte-exact relay test needs.
         handler.AutomaticDecompression = transport.Decompress
@@ -1595,7 +1614,7 @@ public sealed class ApiClient : IDisposable
 
         // A redirect that drops the body drops the entity entirely — no content, and so no
         // Content-Type describing one.
-        if (!sendBody) return message;
+        if (!sendBody) return SentOnce(message);
 
         if (request.Parts is { Count: > 0 } parts)
         {
@@ -1679,6 +1698,16 @@ public sealed class ApiClient : IDisposable
         // body's own type (it carries the boundary) is never replaced.
         ContentHeaders.ApplyTo(message.Content, bodyHeaders,
             keepContentType: !string.IsNullOrEmpty(request.ContentType) || request.Parts is { Count: > 0 });
+        return SentOnce(message);
+    }
+
+    /// <summary>The HTTP stack sends a request again by itself, up to three times, when the connection
+    /// ends before an answer and the request has no content. For a method that may change something
+    /// that is not its decision, so such a request has an empty body.</summary>
+    private static HttpRequestMessage SentOnce(HttpRequestMessage message)
+    {
+        if (message.Content is null && message.Method.Method.ToUpperInvariant() is not ("GET" or "HEAD" or "OPTIONS" or "TRACE" or "CONNECT"))
+            message.Content = new ByteArrayContent([]);
         return message;
     }
 

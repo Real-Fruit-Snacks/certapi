@@ -24,6 +24,7 @@ Either way, an assertion has these parts:
   - **Status** — the HTTP (Hypertext Transfer Protocol) status code
   - **Time** — the elapsed time in milliseconds
   - **Header** — a response header (its name is the **path**)
+    (sent several times it is one value, joined with `, `; of `Set-Cookie`, one matching line is enough)
   - **Body** — a value in the JSON (JavaScript Object Notation) body at a **path** (e.g. `data.id`)
   - **Body-text** — the raw body as text
   - **CORS** — how a browser page on the origin in the **path** would take the response: `allowed`,

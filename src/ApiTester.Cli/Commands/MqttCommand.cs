@@ -287,7 +287,8 @@ public static class MqttCommand
                         var p = await NextAsync();
                         if (p is null)
                         {
-                            if (!quiet && !cts.IsCancellationRequested) stderr.WriteLine("the broker closed the connection.");
+                            if (cts.IsCancellationRequested) break;
+                            Ended("the broker closed the connection");
                             break;
                         }
                         if (p.Type == MqttCodec.Publish) await OnPublishAsync(p);
@@ -298,7 +299,7 @@ public static class MqttCommand
                                 failed = true;
                                 stderr.WriteLine("error: the broker disconnected" + why);
                             }
-                            else if (!quiet) stderr.WriteLine("the broker disconnected.");
+                            else Ended("the broker disconnected");
                             break;
                         }
                     }
@@ -329,6 +330,18 @@ public static class MqttCommand
             if (!quiet && topics.Count > 0)
                 stderr.WriteLine($"done after {watch.Elapsed.TotalSeconds:F1} s ({received} message{(received == 1 ? "" : "s")}).");
             return failed ? ExitCodes.Failure : ExitCodes.Ok;
+
+            // The broker ended the session without giving a reason. In MQTT 3.1.1 it has no way to give
+            // one, so whoever asked for a number of messages and got fewer is told by the exit code.
+            void Ended(string how)
+            {
+                if (count is not null)
+                {
+                    failed = true;
+                    stderr.WriteLine($"error: {how} after {received} of {count} message{(count == 1 ? "" : "s")}");
+                }
+                else if (!quiet) stderr.WriteLine(how + ".");
+            }
 
             // False when the connection ended. A refusal by the broker is reported, and the next message goes out.
             async Task<bool> PublishAsync(string topic, byte[] payload)
@@ -370,7 +383,7 @@ public static class MqttCommand
                     default:
                         var wsUrl = broker.AbsolutePath == "/" ? new Uri(broker, "/mqtt") : broker;
                         session = new WebSocketSession { AnswerWithin = services.StreamAnswerWithin };
-                        await session.ConnectAsync(wsUrl.ToString(), cert, null, insecure, transport,
+                        await session.ConnectAsync(wsUrl.AbsoluteUri, cert, null, insecure, transport,
                             predicates.For(broker.Host), cts.Token, subProtocols: new[] { "mqtt" });
                         return new WebSocketByteStream(session, cts.Token);
                 }

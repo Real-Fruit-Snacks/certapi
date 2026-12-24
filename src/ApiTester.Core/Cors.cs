@@ -471,7 +471,7 @@ public static class CorsProbe
                 preflight = await send(new ApiRequest
                 {
                     Method = HttpMethod.Options,
-                    Url = current.ToString(),
+                    Url = current.AbsoluteUri,
                     Headers = CorsRules.PreflightHeaders(hopRequest).ToList(),
                     Timeout = timeout
                 });
@@ -495,7 +495,7 @@ public static class CorsProbe
             else if (hop == 0 && sendActual != true && !Safe.Contains(method)) notSent = $"{method} may change something on the server, so only its preflight was checked (--actual sends it)";
             if (notSent is not null)
             {
-                hops.Add(new CorsHop(current.ToString(), hopRequest.Origin, method, preflight, null, null));
+                hops.Add(new CorsHop(current.AbsoluteUri, hopRequest.Origin, method, preflight, null, null));
                 break;
             }
 
@@ -508,7 +508,7 @@ public static class CorsProbe
             response = await send(new ApiRequest
             {
                 Method = new HttpMethod(method),
-                Url = current.ToString(),
+                Url = current.AbsoluteUri,
                 Headers = headers,
                 Body = hopBody,
                 ContentType = hopBody is null ? null : type ?? "application/json",
@@ -517,13 +517,13 @@ public static class CorsProbe
             if (response.Error is { } sendError)
             {
                 problems.Add(prefix + "the request got no answer: " + sendError.Message);
-                hops.Add(new CorsHop(current.ToString(), hopRequest.Origin, method, preflight, response, null));
+                hops.Add(new CorsHop(current.AbsoluteUri, hopRequest.Origin, method, preflight, response, null));
                 break;
             }
 
             // A redirect is CORS-checked like any response: a browser refuses to follow one that
             // does not allow the origin.
-            var (rp, rok, rn, r, hdn) = CorsRules.CheckResponse(hopRequest, response.Headers, current.ToString());
+            var (rp, rok, rn, r, hdn) = CorsRules.CheckResponse(hopRequest, response.Headers, current.AbsoluteUri);
             problems.AddRange(rp.Select(x => prefix + x));
             passed.AddRange(rok.Select(x => prefix + x));
             notes.AddRange(rn.Select(x => prefix + x));
@@ -535,19 +535,19 @@ public static class CorsProbe
                 : null;
             if (location is null || problems.Count > 0)
             {
-                hops.Add(new CorsHop(current.ToString(), hopRequest.Origin, method, preflight, response, null));
+                hops.Add(new CorsHop(current.AbsoluteUri, hopRequest.Origin, method, preflight, response, null));
                 break;
             }
             if (!Uri.TryCreate(current, location, out var next) || next.Scheme is not ("http" or "https"))
             {
                 problems.Add(prefix + $"the response redirects to '{location}', which a browser cannot follow");
-                hops.Add(new CorsHop(current.ToString(), hopRequest.Origin, method, preflight, response, location));
+                hops.Add(new CorsHop(current.AbsoluteUri, hopRequest.Origin, method, preflight, response, location));
                 break;
             }
-            hops.Add(new CorsHop(current.ToString(), hopRequest.Origin, method, preflight, response, next.ToString()));
+            hops.Add(new CorsHop(current.AbsoluteUri, hopRequest.Origin, method, preflight, response, next.AbsoluteUri));
             if (maxRedirects == 0)
             {
-                notes.Add($"the response redirects to {next}, which was not followed (--no-redirect); a browser would follow it and check CORS there");
+                notes.Add($"the response redirects to {next.AbsoluteUri}, which was not followed (--no-redirect); a browser would follow it and check CORS there");
                 break;
             }
             if (hop + 1 > maxRedirects)

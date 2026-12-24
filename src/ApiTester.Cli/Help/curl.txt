@@ -8,7 +8,9 @@ work. Options typed after the quoted command are added to it. A backslash in a W
 is kept (-E C:\certs\me.pfx); one before a space, a quote or $ escapes it, as in bash.
 
 Where curl and certapi send differ, curl's meaning is kept:
-  redirects               followed only with -L, as in curl (send follows them by default)
+  redirects               followed only with -L, as in curl (send follows them by default);
+                          a method given with -X is kept, without the body after a 301,
+                          302 or 303 (-T's: only after a 303). send goes on with GET
   -d, --data, --data-urlencode
                           a form body (application/x-www-form-urlencoded) unless a
                           Content-Type header says otherwise; several are joined with &

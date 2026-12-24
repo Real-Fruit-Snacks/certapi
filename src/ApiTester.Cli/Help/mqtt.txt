@@ -12,7 +12,7 @@ go through any proxy, the system's included.
 
 Subscribe:
   -t, --topic <filter>      Subscribe to a topic filter (repeatable; + and # wildcards)
-  --count <n>               Stop after n messages
+  --count <n>               Stop after n messages; exit 1 when the broker disconnects first
   --seconds <n>             Stop after n seconds
   --json                    Print each message as {"topic","payload","qos","retain"}
                             (payloadBase64 instead of payload when it is not UTF-8 text)
@@ -50,4 +50,5 @@ Examples:
   certapi mqtt wss://broker.example.com/mqtt --cert-file device.pfx -t alerts --seconds 60 --json
 
 Messages go to stdout as "topic payload"; notices go to stderr. Exit 0 on success, 1 when the
-broker refuses the connection, a subscription, or a publish, or ends the session with an error.
+broker refuses the connection, a subscription, or a publish, ends the session with an error, or
+disconnects before --count messages have arrived.
