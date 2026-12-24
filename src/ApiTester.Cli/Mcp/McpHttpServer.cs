@@ -4,6 +4,7 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using ApiTester.Core;
 
 namespace ApiTester.Cli.Mcp;
 
@@ -142,6 +143,7 @@ public sealed class McpHttpServer : IAsyncDisposable
                         "application/json; charset=utf-8",
                         $"{{\"error\":\"{EscapeJson(req.ErrorBody ?? "Bad request")}\"}}",
                         extraHeaders: null, ct).ConfigureAwait(false);
+                    await UnreadRequest.EndAsync(stream, ct).ConfigureAwait(false);
                     return;
                 }
 

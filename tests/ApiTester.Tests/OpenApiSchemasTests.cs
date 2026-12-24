@@ -63,6 +63,23 @@ public class OpenApiSchemasTests
     }
 
     [Fact]
+    public void Unevaluated_properties_are_looked_at_and_never_make_a_cut_schema_stricter()
+    {
+        string schemas(int size) => $$"""
+            { "A": { "allOf": [ { "$ref": "#/components/schemas/Small" }, { "$ref": "#/components/schemas/Large" } ],
+                     "unevaluatedProperties": { "$ref": "#/components/schemas/Extra" } },
+              "Small": { "properties": { "s": { "type": "string" } } },
+              "Large": { "properties": { "z": { "type": "object", "properties": { "{{new string('p', size)}}": {} } } } },
+              "Extra": { "type": "integer" } }
+            """;
+        string whole = Import(schemas(10)), cut = Import(schemas(OpenApiSchemas.RequestLimit));
+        Assert.Null(Error(whole, """{ "s": "a", "z": {}, "other": 1 }"""));
+        Assert.Contains("$.other", Error(whole, """{ "s": "a", "z": {}, "other": "b" }"""));
+        Assert.Null(Error(cut, """{ "s": "a", "z": {}, "other": 1 }"""));
+        Assert.Contains("$.s", Error(cut, """{ "s": 1, "z": {} }"""));
+    }
+
+    [Fact]
     public void A_very_large_schema_is_cut_to_the_nearest_levels()
     {
         // Every schema refers to the next, and each is about 2 KB, so the whole chain is far over the limit.

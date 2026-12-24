@@ -699,6 +699,7 @@ public sealed class DigitalTwinServer : IAsyncDisposable
                     headersWritten = true;
                     await WriteSimpleResponseAsync(stream, parsed.ErrorStatus, "application/json",
                         Encoding.UTF8.GetBytes($"{{\"error\":\"{parsed.ErrorMessage}\"}}"), null, false, ct).ConfigureAwait(false);
+                    await UnreadRequest.EndAsync(stream, ct).ConfigureAwait(false);
                     return;
                 }
 

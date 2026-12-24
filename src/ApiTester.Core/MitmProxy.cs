@@ -721,13 +721,6 @@ public sealed class MitmProxy : IAsyncDisposable
         var head = await ReadHttpHeaderBlockAsync(dst => ReadWithTimeoutAsync(client, dst, ct)).ConfigureAwait(false);
         if (head is null) return;
         await WriteSimpleAsync(client, 502, "Bad Gateway", reason, ct).ConfigureAwait(false);
-        await EndSendingAsync(client).ConfigureAwait(false);
-        // A body may still be on its way. Closing on bytes nobody read resets the connection, and the
-        // client loses the answer.
-        using var grace = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        grace.CancelAfter(TunnelGrace);
-        byte[] rest = new byte[RelayBufferBytes];
-        while (await client.ReadAsync(rest, grace.Token).ConfigureAwait(false) > 0) { }
     }
 
     /// <summary>Reads the request a client sends inside a tunnel and relays it. The proxy answers
@@ -1465,6 +1458,7 @@ public sealed class MitmProxy : IAsyncDisposable
         return await pending.ConfigureAwait(false);
     }
 
+    /// <summary>The proxy's own answer, always the last one of its connection.</summary>
     private static async Task WriteSimpleAsync(Stream s, int status, string reason, string body, CancellationToken ct)
     {
         byte[] b = Encoding.UTF8.GetBytes(body);
@@ -1473,6 +1467,7 @@ public sealed class MitmProxy : IAsyncDisposable
         await s.WriteAsync(h, ct).ConfigureAwait(false);
         await s.WriteAsync(b, ct).ConfigureAwait(false);
         await s.FlushAsync(ct).ConfigureAwait(false);
+        await UnreadRequest.EndAsync(s, ct).ConfigureAwait(false);
     }
 
     private bool IsSelfProxyTarget(string host, int port)
