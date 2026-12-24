@@ -40,6 +40,11 @@ public static class CallCommand
             throw new CliUsageException($"'{wanted}' is not an operation in {specPath}. It has:\n  " +
                 string.Join("\n  ", OpenApiImporter.ListOperations(json).Take(60)));
         foreach (string warning in warnings) stderr.WriteLine("warning: " + warning);
+        // A document has no such variables, and send would fill in what looks like one.
+        var environment = VariableResolver.EnvironmentTokens(
+            [server is null ? op.BaseUrl : null, op.PathTemplate, op.RequestContentType, .. op.Parameters.Select(p => p.Name)]);
+        if (environment.Count > 0)
+            throw new CliDataException($"{wanted} is not called: {specPath} has {string.Join(", ", environment)} in it, and calling it would send the value of that environment variable to the server.");
 
         // What remains of the command line goes to send. It is looked at the way send reads it, so a
         // body counts however it is written (-da=1, --data-raw=x).

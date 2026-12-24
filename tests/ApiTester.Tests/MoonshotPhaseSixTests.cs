@@ -113,6 +113,70 @@ public class MoonshotPhaseSixTests
         }
     }
 
+    /// <summary>Ends the connection and reads what still comes. Closed with something unread, Windows resets
+    /// it, and the other side can lose what it had not read yet: the GOAWAY.</summary>
+    private static async Task CloseAsync(TcpClient tcp, NetworkStream ns, CancellationToken ct)
+    {
+        tcp.Client.Shutdown(SocketShutdown.Send);
+        byte[] rest = new byte[256];
+        try { while (await ns.ReadAsync(rest, ct) > 0) { } }
+        catch (IOException) { }
+    }
+
+    /// <summary>A server that takes one request per connection says so while the next one is being sent. That
+    /// one was not taken and belongs on a new connection, at whatever moment the GOAWAY is read.</summary>
+    [Fact]
+    public async Task RawHttp2BenchWorker_loses_no_request_to_a_goaway()
+    {
+        const int Requests = 1500;
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var server = Task.Run(async () =>
+        {
+            while (true)
+            {
+                TcpClient tcp;
+                try { tcp = await listener.AcceptTcpClientAsync(cts.Token); }
+                catch { return; }
+                _ = Task.Run(async () =>
+                {
+                    using (tcp)
+                    using (var ns = tcp.GetStream())
+                        try
+                        {
+                            tcp.NoDelay = true;
+                            byte[] start = new byte[24], head = new byte[9];
+                            if (!await ReadExactAsync(ns, start, cts.Token)) return;
+                            await WriteH2FrameAsync(ns, 0x04, 0x00, 0, [], cts.Token);
+                            while (await ReadExactAsync(ns, head, cts.Token))
+                            {
+                                byte[] payload = new byte[(head[0] << 16) | (head[1] << 8) | head[2]];
+                                if (payload.Length > 0 && !await ReadExactAsync(ns, payload, cts.Token)) return;
+                                if (head[3] != 0x01) continue;
+                                // The answer ends the request; a moment later, the connection ends for new ones.
+                                await WriteH2FrameAsync(ns, 0x01, 0x05, 1, [0x88], cts.Token);
+                                Thread.SpinWait(Random.Shared.Next(100));
+                                await WriteH2FrameAsync(ns, 0x07, 0x00, 0, [0, 0, 0, 1, 0, 0, 0, 0], cts.Token);
+                                await CloseAsync(tcp, ns, cts.Token);
+                                return;
+                            }
+                        }
+                        catch (Exception ex) when (ex is IOException or SocketException or OperationCanceledException) { }
+                });
+            }
+        });
+
+        var request = new ApiRequest { Method = HttpMethod.Get, Url = $"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/", Timeout = TimeSpan.FromSeconds(5) };
+        var transport = new TransportOptions { Version = HttpVersionMode.Http2, FollowRedirects = false, Proxy = ProxyMode.None };
+        var result = await Bench.RunAsync(request, null, transport,
+            new BenchOptions(Count: Requests, Concurrency: 4, UseRawEngine: true, StreamsPerConnection: 1), null, cts.Token);
+        cts.Cancel();
+        await server;
+
+        Assert.True(result.Succeeded == Requests, $"Sent={result.Sent} Succeeded={result.Succeeded} Errors={string.Join(",", result.ErrorCounts.Select(kv => $"{kv.Key}:{kv.Value}"))}");
+    }
+
     [Fact]
     public async Task RawHttp2BenchWorker_rolls_over_cleanly_on_goaway_and_responds_to_ping()
     {
@@ -175,6 +239,7 @@ public class MoonshotPhaseSixTests
                             repliedHeaders = true;
                         }
                     }
+                    await CloseAsync(tcp, ns, cts.Token);
                 }
             }
         });

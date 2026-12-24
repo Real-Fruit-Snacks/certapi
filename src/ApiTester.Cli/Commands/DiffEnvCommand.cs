@@ -161,6 +161,14 @@ public static class DiffEnvCommand
             {
                 throw new CliDataException($"Could not read OpenAPI specification '{openApiPath}': {ex.Message}");
             }
+            // A document has no such variables, and what looks like one would be filled in.
+            operations.RemoveAll(op =>
+            {
+                var environment = VariableResolver.EnvironmentTokens([op.UrlTemplate]);
+                if (environment.Count > 0)
+                    stderr.WriteLine($"warning: '{op.Name}' is not compared: the document has {string.Join(", ", environment)} in its path, and a request would send the value of that environment variable to both servers.");
+                return environment.Count > 0;
+            });
         }
         else if (explicitPaths.Count > 0)
         {
