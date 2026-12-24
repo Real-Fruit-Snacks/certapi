@@ -6,6 +6,7 @@ Usage: certapi map <url> [--cert <thumb|subject> | --cert-file <path> [--cert-pa
 Crawls an authenticated portal within its same-origin boundary, discovers REST, GraphQL,
 WebSocket, and SignalR endpoints from HTML forms/links and JavaScript bundles, infers
 OpenAPI 3.1 JSON Schemas from live GET responses, and emits runnable test suites and docs.
+Relative addresses are resolved against a page's <base href>, as in a browser.
 
 A part of a path that a script fills in (/users/${id}) becomes a {{variable}} in the
 collection; the command names them, and `certapi run --var id=<value>` gives them a value.

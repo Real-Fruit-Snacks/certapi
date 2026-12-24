@@ -168,12 +168,12 @@ public static class LocalPki
         using var intWithKey = intSigned.CopyWithPrivateKey(intKey);
         using var intCert = X509CertificateLoader.LoadPkcs12(intWithKey.Export(X509ContentType.Pfx), null, X509KeyStorageFlags.Exportable);
 
-        WriteAtomicText(Path.Combine(directory, "root.pem"), rootCert.ExportCertificatePem(), Encoding.ASCII);
+        WritePem(Path.Combine(directory, "root.pem"), rootCert.ExportCertificatePem());
         WriteAtomicBytes(Path.Combine(directory, "root.pfx"), rootCert.Export(X509ContentType.Pfx));
-        WriteAtomicText(Path.Combine(directory, "intermediate.pem"), intCert.ExportCertificatePem(), Encoding.ASCII);
+        WritePem(Path.Combine(directory, "intermediate.pem"), intCert.ExportCertificatePem());
         WriteAtomicBytes(Path.Combine(directory, "intermediate.pfx"), intCert.Export(X509ContentType.Pfx));
-        WriteAtomicText(Path.Combine(directory, "chain.pem"),
-            intCert.ExportCertificatePem() + "\n" + rootCert.ExportCertificatePem(), Encoding.ASCII);
+        WritePem(Path.Combine(directory, "chain.pem"),
+            intCert.ExportCertificatePem() + "\n" + rootCert.ExportCertificatePem());
 
         var ledger = new PkiLedger
         {
@@ -292,8 +292,8 @@ public static class LocalPki
                 ledger.Issued.Add(record);
                 try
                 {
-                    WriteAtomicText(pemPath, signed.ExportCertificatePem(), Encoding.ASCII);
-                    WriteAtomicText(keyPath, keyPem, Encoding.ASCII);
+                    WritePem(pemPath, signed.ExportCertificatePem());
+                    WritePem(keyPath, keyPem);
                     WriteAtomicBytes(pfxPath, withKey.Export(X509ContentType.Pfx, pfxPassword));
                     SaveLedgerLocked(directory, ledger);
                 }
@@ -310,10 +310,12 @@ public static class LocalPki
         }
     }
 
+    /// <param name="reason">Null for none given: "unspecified", or the reason a certificate that is already
+    /// revoked has.</param>
     public static PkiCertRecord Revoke(
         string directory,
         string serialHex,
-        string reason = "unspecified",
+        string? reason = null,
         X509Certificate2? externalIssuerCert = null,
         AsymmetricAlgorithm? externalIssuerKey = null)
     {
@@ -325,9 +327,10 @@ public static class LocalPki
             var match = ledger.Issued.FirstOrDefault(c => NormalizeHex(c.SerialHex) == target)
                 ?? throw new KeyNotFoundException($"Certificate with serial '{serialHex}' not found in PKI ledger.");
 
+            if (match.Revoked && reason is null) return match;
             match.Revoked = true;
             match.RevokedUtc ??= DateTime.UtcNow;
-            match.RevocationReason = reason;
+            match.RevocationReason = reason ?? "unspecified";
             ledger.CrlNumber++;
 
             X509Certificate2? ownedInt = null;
@@ -675,8 +678,7 @@ public static class LocalPki
                 rsaSignaturePadding: RSASignaturePadding.Pkcs1,
                 thisUpdate: DateTimeOffset.UtcNow.AddMinutes(-1));
         WriteAtomicBytes(Path.Combine(directory, "crl.der"), crlDer);
-        string pem = PemEncoding.WriteString("X509 CRL", crlDer);
-        WriteAtomicText(Path.Combine(directory, "crl.pem"), pem + "\n", Encoding.ASCII);
+        WritePem(Path.Combine(directory, "crl.pem"), PemEncoding.WriteString("X509 CRL", crlDer));
 
         if (rootCert is not null)
         {
@@ -768,6 +770,9 @@ public static class LocalPki
 
     private static void WriteAtomicText(string path, string text, Encoding encoding) =>
         WriteAtomicBytes(path, encoding.GetBytes(text));
+
+    /// <summary>Ends with a line break, so that files can be joined into one.</summary>
+    private static void WritePem(string path, string pem) => WriteAtomicText(path, pem + "\n", Encoding.ASCII);
 
     private static byte[] NewPositiveSerial()
     {

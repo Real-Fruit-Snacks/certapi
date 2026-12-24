@@ -503,7 +503,11 @@ public sealed class McpDlpPolicy
     /// <summary>Central pre-LLM DLP redaction applied to ALL MCP tool outputs and resources
     /// BEFORE caching or writing JSON-RPC stdout. Preserves valid JSON structure when the input
     /// is JSON so <c>structuredContent</c> remains parseable.</summary>
-    public string RedactOutput(string payload)
+    public string RedactOutput(string payload) => RedactOutput(payload, ownText: null);
+
+    /// <param name="ownText">A field of the result that holds text the tool wrote itself, so its name says
+    /// nothing about its value: only what looks like a secret in the text is replaced.</param>
+    internal string RedactOutput(string payload, string? ownText)
     {
         if (!HasRedaction || string.IsNullOrEmpty(payload))
             return payload;
@@ -516,7 +520,10 @@ public sealed class McpDlpPolicy
                 var node = JsonNode.Parse(payload);
                 if (node is not null)
                 {
+                    string? text = ownText is not null && node is JsonObject result && result[ownText] is JsonValue own &&
+                                   own.TryGetValue<string>(out var written) ? written : null;
                     bool changed = ScrubJsonNode(node);
+                    if (text is not null) node[ownText!] = ScrubText(text, byName: false);
                     return changed ? node.ToJsonString() : payload;
                 }
             }
@@ -713,7 +720,11 @@ public sealed class McpDlpPolicy
         return ScrubText(raw);
     }
 
-    public string ScrubText(string text)
+    public string ScrubText(string text) => ScrubText(text, byName: true);
+
+    /// <param name="byName">Whether what follows a name such as <c>password:</c> is replaced too. In program
+    /// text a declaration follows it.</param>
+    private string ScrubText(string text, bool byName)
     {
         if (!HasRedaction || string.IsNullOrEmpty(text))
             return text;
@@ -722,10 +733,10 @@ public sealed class McpDlpPolicy
         if (_redactPii)
         {
             s = JwtRegex().Replace(s, "[REDACTED_JWT]");
-            s = AuthSchemeRegex().Replace(s, "$1 [REDACTED]");
+            if (byName) s = AuthSchemeRegex().Replace(s, "$1 [REDACTED]");
             if (s.Contains("://", StringComparison.Ordinal))
                 s = UrlTokenRegex().Replace(s, m => MarkdownSecrets.RedactUrl(m.Value));
-            s = HtmlReportBuilder.RedactFreeText(s);
+            if (byName) s = HtmlReportBuilder.RedactFreeText(s);
             s = SsnRegex().Replace(s, "[REDACTED_SSN]");
             s = CardCandidateRegex().Replace(s, m => PassesLuhn(m.Value) ? "[REDACTED_CC]" : m.Value);
             s = EmailRegex().Replace(s, "[REDACTED_EMAIL]");

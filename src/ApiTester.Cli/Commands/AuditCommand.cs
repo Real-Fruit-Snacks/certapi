@@ -36,6 +36,8 @@ public static class AuditCommand
         var positionals = args.Positionals();
         if (positionals.Count != 1)
             throw new CliUsageException("audit expects exactly one target <url>.\n" + Help);
+        if (!Uri.TryCreate(positionals[0], UriKind.Absolute, out var target) || target.Scheme is not ("http" or "https"))
+            throw new CliUsageException($"'{MarkdownSecrets.RedactUrl(positionals[0])}' is not an absolute http(s) URL.");
 
         if (services.SafeMode)
         {
@@ -142,6 +144,8 @@ public static class AuditCommand
         else
         {
             stdout.WriteLine($"Security Audit: {report.TargetUrl} (HTTP {report.BaselineStatus?.ToString() ?? "ERR"}, TLS {report.TlsProtocol ?? "none"})");
+            if (report.RedirectsTo is { } elsewhere)
+                stdout.WriteLine($"  It redirects to {elsewhere}, which was not audited.");
             if (report.Findings.Count == 0)
             {
                 stdout.WriteLine("  No findings.");

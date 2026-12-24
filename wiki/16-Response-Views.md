@@ -55,7 +55,9 @@ request.
 - **Several at once.** Repeat `--origin` and `-X`, or separate values with commas, to check a table
   of combinations.
 - **Nothing is changed by default.** Methods other than GET and HEAD are only preflighted unless you
-  add `--actual`. `--preflight-only` never sends the request itself.
+  add `--actual`. `--preflight-only` never sends the request itself. A request that needs no preflight
+  and is not sent, such as a form POST without `--actual`, is not checked at all: `cors` says so and
+  exits 1.
 - **`--credentials`** checks the stricter rules for a page that sends cookies or a client certificate. A
   browser presents a client certificate only on such a request, so use it for an mTLS (mutual TLS)
   API (application programming interface).

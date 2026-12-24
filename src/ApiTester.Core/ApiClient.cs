@@ -548,7 +548,9 @@ public sealed class ApiClient : IDisposable
                     {
                         Elapsed = stopwatch.Elapsed - hopStarted,
                         Headers = answeredHeaders,
-                        Body = drainedBytes > 0 ? null : body
+                        Body = drainedBytes > 0 ? null : body,
+                        ServerCertificateNotAfter = hopUri.Scheme == Uri.UriSchemeHttps
+                            ? sendTransport.LookupHandshake(OriginKey(hopUri))?.ServerCertificateNotAfter : null
                     });
 
                     // .NET strips Authorization on its own cross-origin redirects; match that, but

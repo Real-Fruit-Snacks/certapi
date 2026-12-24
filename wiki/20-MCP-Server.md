@@ -68,7 +68,7 @@ environment variables (`CERTAPI_CERT_PIN`, `CERTAPI_MCP_TOKEN`) instead.
 | `inspect_cert` | Inspect full X.509 details for a store certificate offline |
 | `inspect_token` | Decode a JWT header, claims, scopes, roles, and expiry offline |
 | `inspect_auth` | Decode inline JWT, SAML 2.0 XML/Base64/Deflate, ASN.1/X.509/CRL/OCSP, SPNEGO/NTLM (NTLMv2 redacted), or OIDC JSON offline |
-| `cert_health` | Audit local store certificates and optional inline `https://` allowed targets for expiry windows |
+| `cert_health` | Audit local store certificates and optional inline `https://` allowed targets for expiry windows. It always connects to a target directly, never through `--proxy` |
 | `diff_known_good` | Compare a saved request's live response against its stored known-good baseline |
 | `diff_env` | Compare two environments or explicit URLs for status, schema, header, CORS, TLS, and latency drift (safe read-only methods by default) |
 | `graphql_introspect` | Run GraphQL `__schema` introspection (summary or SDL) over mTLS (allowed under `--read-only`) |

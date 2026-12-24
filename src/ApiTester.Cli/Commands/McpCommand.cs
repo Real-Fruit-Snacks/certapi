@@ -1327,7 +1327,7 @@ public static class McpCommand
                 }
                 catch (CliDataException ex) { return Err(ex.Message); }
             })
-        { Annotations = new ToolAnnotations(ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: true) };
+        { Annotations = new ToolAnnotations(ReadOnlyHint: false, DestructiveHint: true, IdempotentHint: false, OpenWorldHint: true) };
 
         // ---- inspect_auth ----
         var inspectAuth = new ToolDef("inspect_auth",
@@ -1880,7 +1880,7 @@ public static class McpCommand
                 notifier?.Progress(3, 3, "Security audit complete");
                 return new ToolResult(SecurityAudit.SerializeJson(report), IsError: false);
             })
-        { Annotations = new ToolAnnotations(ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: true) };
+        { Annotations = new ToolAnnotations(ReadOnlyHint: false, DestructiveHint: true, IdempotentHint: false, OpenWorldHint: true) };
 
         // ---- wiki_search ----
         var wikiSearchTool = new ToolDef("wiki_search",
@@ -1973,7 +1973,9 @@ public static class McpCommand
                 }
                 sw.Stop();
 
-                string finalJson = dlp.HasRedaction ? dlp.RedactOutput(tr.Json) : tr.Json;
+                // The generated client comes back as "code", which in an answer from a server is a sign-in code.
+                bool wroteCode = raw.Name == "export_sdk" && !tr.IsError;
+                string finalJson = dlp.HasRedaction ? dlp.RedactOutput(tr.Json, wroteCode ? "code" : null) : tr.Json;
                 bool redacted = telemetry.Redacted || !string.Equals(finalJson, tr.Json, StringComparison.Ordinal);
                 long outBytes = Encoding.UTF8.GetByteCount(finalJson);
                 bool wasDryRun = budget.DryRun && finalJson.Contains("\"dryRun\":true", StringComparison.Ordinal);
@@ -1988,7 +1990,8 @@ public static class McpCommand
                     tracker.RecordAuditEntry(seq, hash);
                 }
 
-                return !string.Equals(finalJson, tr.Json, StringComparison.Ordinal) ? new ToolResult(finalJson, tr.IsError) : tr;
+                return !string.Equals(finalJson, tr.Json, StringComparison.Ordinal) || wroteCode
+                    ? new ToolResult(finalJson, tr.IsError) { IsRedacted = wroteCode } : tr;
             }
         };
 

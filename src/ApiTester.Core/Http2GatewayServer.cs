@@ -645,7 +645,9 @@ public sealed class Http2GatewayServer : IAsyncDisposable
                             lastClientStreamId = streamId;
                             st = new H2StreamState(flow.PeerInitialStreamWindow, connCt)
                             {
-                                Refused = streams.Count >= MaxConcurrentStreamsPerConn
+                                // A stream the caller has seen end is counted until its handler is done, so a
+                                // caller that keeps to the limit can be a little above it here.
+                                Refused = streams.Count >= 2 * MaxConcurrentStreamsPerConn
                             };
                             streams[streamId] = st;
                         }

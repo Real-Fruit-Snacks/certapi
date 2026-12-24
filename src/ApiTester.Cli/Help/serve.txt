@@ -139,7 +139,8 @@ One gateway, many sites:
                           HTTP/1.1; add --http2 for a site that speaks only HTTP/2. A
                           request body is held in memory until it is whole, so one over
                           64 MB is refused with 413; --max-body sets another limit,
-                          up to 2 GB
+                          up to 2 GB. An HTTP/1.1 request with a chunked body gets 501:
+                          send it with Content-Length or over HTTP/2
 
 Canary traffic shadowing (non-blocking async mirror + structural diff on both HttpListener and --h2-listener):
   --shadow <url>          Asynchronously mirror live traffic to a canary/shadow base URL
@@ -189,7 +190,8 @@ Browser (so a page on another origin can call the upstream through the gateway):
                           browser needs. With no value, for pages on this machine only
                           (localhost, *.localhost, a loopback address); with a
                           comma-separated list, for exactly those origins. The rest are
-                          refused with 403
+                          refused with 403. A path typed after an origin is dropped;
+                          a wildcard is not accepted
   --cors-max-age <n>      How long a browser may cache a preflight answer, in seconds
                           (default 600). Only with --cors
   --cors-headers <list>   The request headers a preflight is allowed, comma-separated

@@ -68,23 +68,20 @@ public sealed class McpSessionTracker
                 return msg;
             }
 
-            if (_budget.RateLimitPerMinute is { } rpm)
-            {
-                var now = _utcNow();
-                var cutoff = now.AddMinutes(-1);
-                while (_windowCalls.Count > 0 && _windowCalls.Peek() <= cutoff)
-                    _windowCalls.Dequeue();
+            var now = _utcNow();
+            var cutoff = now.AddMinutes(-1);
+            while (_windowCalls.Count > 0 && _windowCalls.Peek() <= cutoff)
+                _windowCalls.Dequeue();
 
-                if (_windowCalls.Count >= rpm)
-                {
-                    var retryAfter = Math.Max(1, (int)Math.Ceiling((_windowCalls.Peek().AddMinutes(1) - now).TotalSeconds));
-                    string msg = $"Session rate limit exceeded (--rate-limit {rpm}/min). Retry in approximately {retryAfter}s.";
-                    RecordBlockLocked(toolName, msg);
-                    return msg;
-                }
-                _windowCalls.Enqueue(now);
+            if (_budget.RateLimitPerMinute is { } rpm && _windowCalls.Count >= rpm)
+            {
+                var retryAfter = Math.Max(1, (int)Math.Ceiling((_windowCalls.Peek().AddMinutes(1) - now).TotalSeconds));
+                string msg = $"Session rate limit exceeded (--rate-limit {rpm}/min). Retry in approximately {retryAfter}s.";
+                RecordBlockLocked(toolName, msg);
+                return msg;
             }
 
+            _windowCalls.Enqueue(now);
             _countedCalls++;
             return null;
         }

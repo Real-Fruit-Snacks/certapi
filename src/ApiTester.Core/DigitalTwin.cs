@@ -39,7 +39,7 @@ public sealed class DigitalTwinEngine : IDisposable
         byte[] Body,
         int TimeMs,
         IReadOnlyList<KeyValuePair<string, string>> Headers);
-    private sealed record OpenApiRoute(string Method, string Template, string[] Segments, JsonElement? ResponseSchema, int SuccessStatus);
+    private sealed record OpenApiRoute(string Method, string Template, string[] Segments, JsonElement? ResponseSchema, JsonElement? Example, int SuccessStatus);
 
     private readonly object _storeSync = new();
     private readonly Dictionary<string, Dictionary<string, JsonObject>> _collections = new(StringComparer.OrdinalIgnoreCase);
@@ -72,6 +72,8 @@ public sealed class DigitalTwinEngine : IDisposable
         var doc = JsonDocument.Parse(json);
         _ownedDocs.Add(doc);
         var root = doc.RootElement;
+        if (!Has(root, "paths", out var paths, JsonValueKind.Object))
+            throw new FormatException("it is not an OpenAPI document: missing \"paths\".");
 
         if (root.TryGetProperty("components", out var comp) && comp.TryGetProperty("schemas", out var schemas) && schemas.ValueKind == JsonValueKind.Object)
         {
@@ -83,9 +85,6 @@ public sealed class DigitalTwinEngine : IDisposable
             foreach (var prop in defs.EnumerateObject())
                 _schemas[prop.Name] = prop.Value;
         }
-
-        if (!root.TryGetProperty("paths", out var paths) || paths.ValueKind != JsonValueKind.Object)
-            return;
 
         var templateSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var pathProp in paths.EnumerateObject())
@@ -100,26 +99,32 @@ public sealed class DigitalTwinEngine : IDisposable
                 string method = opProp.Name.ToUpperInvariant();
                 if (method is not ("GET" or "POST" or "PUT" or "PATCH" or "DELETE" or "HEAD" or "OPTIONS")) continue;
                 int successStatus = method == "POST" ? 201 : method == "DELETE" ? 204 : 200;
-                JsonElement? schema = null;
+                JsonElement? schema = null, example = null;
                 if (opProp.Value.TryGetProperty("responses", out var responses) && responses.ValueKind == JsonValueKind.Object)
                 {
+                    JsonElement answer = default;
                     foreach (var rProp in responses.EnumerateObject())
                     {
                         if (int.TryParse(rProp.Name, out int code) && code is >= 200 and < 300)
                         {
                             successStatus = code;
-                            var answer = Resolved(rProp.Value);
-                            if (answer.TryGetProperty("content", out var content) &&
-                                content.TryGetProperty("application/json", out var appJson) &&
-                                appJson.TryGetProperty("schema", out var sch))
-                                schema = sch;
-                            else if (answer.TryGetProperty("schema", out var swSch))
-                                schema = swSch;
+                            answer = Resolved(rProp.Value);
                             break;
                         }
                     }
+                    // Without a code of its own, a success is described by the range or by the rest.
+                    if (answer.ValueKind == JsonValueKind.Undefined &&
+                        (Has(responses, "2XX", out var other) || Has(responses, "2xx", out other) || Has(responses, "default", out other)))
+                        answer = Resolved(other);
+                    if (JsonContent(answer) is { } media)
+                    {
+                        if (Has(media, "schema", out var sch)) schema = sch;
+                        else example = ExampleOf(media);
+                    }
+                    else if (Has(answer, "schema", out var swSch))
+                        schema = swSch;
                 }
-                _routes.Add(new OpenApiRoute(method, template, segments, schema, successStatus));
+                _routes.Add(new OpenApiRoute(method, template, segments, schema, example, successStatus));
             }
         }
 
@@ -143,13 +148,36 @@ public sealed class DigitalTwinEngine : IDisposable
         }
     }
 
+    /// <summary>What a response describes as JSON: under its own name first, then as another JSON type
+    /// (<c>application/hal+json</c>, one with a charset), then as any type.</summary>
+    private static JsonElement? JsonContent(JsonElement answer)
+    {
+        if (!Has(answer, "content", out var content, JsonValueKind.Object)) return null;
+        if (Has(content, "application/json", out var json, JsonValueKind.Object)) return json;
+        JsonElement? any = null;
+        foreach (var kind in content.EnumerateObject())
+        {
+            if (kind.Value.ValueKind != JsonValueKind.Object) continue;
+            if (kind.Name.Contains("json", StringComparison.OrdinalIgnoreCase)) return kind.Value;
+            if (kind.Name is "*/*" or "application/*") any ??= kind.Value;
+        }
+        return any;
+    }
+
+    private JsonElement? ExampleOf(JsonElement media)
+    {
+        if (Has(media, "example", out var one)) return one;
+        if (Has(media, "examples", out var several, JsonValueKind.Object))
+            foreach (var named in several.EnumerateObject())
+                if (Has(Resolved(named.Value), "value", out one)) return one;
+        return null;
+    }
+
     public void LoadHarJson(string harJson)
     {
         using var doc = JsonDocument.Parse(harJson);
-        if (!doc.RootElement.TryGetProperty("log", out var log) ||
-            !log.TryGetProperty("entries", out var entries) ||
-            entries.ValueKind != JsonValueKind.Array)
-            return;
+        if (!Has(doc.RootElement, "log", out var log) || !Has(log, "entries", out var entries, JsonValueKind.Array))
+            throw new FormatException("it is not a HAR file: missing \"log\" or its \"entries\".");
 
         foreach (var e in entries.EnumerateArray())
         {
@@ -157,6 +185,7 @@ public sealed class DigitalTwinEngine : IDisposable
             string method = req.TryGetProperty("method", out var mEl) ? (mEl.GetString() ?? "GET").ToUpperInvariant() : "GET";
             SplitUrl(req.TryGetProperty("url", out var uEl) ? (uEl.GetString() ?? "/") : "/", out string path, out string pathAndQuery);
             int status = resp.TryGetProperty("status", out var sEl) && sEl.TryGetInt32(out int sc) ? sc : 200;
+            if (status < 100) continue;   // blocked or cancelled: there was no answer
             int timeMs = e.TryGetProperty("time", out var tEl) && tEl.TryGetDouble(out double tm) ? Math.Clamp((int)tm, 0, 10_000) : 0;
 
             string contentType = "application/json";
@@ -189,8 +218,11 @@ public sealed class DigitalTwinEngine : IDisposable
         }
     }
 
+    /// <summary>Used for the recorded address and for the one asked for: <see cref="Uri"/> writes a path in
+    /// one way only (<c>%7E</c> as <c>~</c>, no dot segments), so the same request matches itself.</summary>
     private static void SplitUrl(string rawUrl, out string path, out string pathAndQuery)
     {
+        if (rawUrl.StartsWith('/')) rawUrl = "http://localhost" + rawUrl;
         if (Uri.TryCreate(rawUrl, UriKind.Absolute, out var u))
         {
             path = NormalizePath(u.AbsolutePath);
@@ -274,7 +306,7 @@ public sealed class DigitalTwinEngine : IDisposable
         string rawPathAndQuery)
     {
         if (entries.Count == 0) return null;
-        string normPq = NormalizePathAndQuery(rawPathAndQuery);
+        SplitUrl(rawPathAndQuery, out string normPath, out string normPq);
         bool MethodMatches(CassetteEntry e) =>
             method is null || string.IsNullOrWhiteSpace(e.Method) ||
             e.Method.Equals(method, StringComparison.OrdinalIgnoreCase);
@@ -282,8 +314,6 @@ public sealed class DigitalTwinEngine : IDisposable
         foreach (var item in entries)
             if (MethodMatches(item.Entry) && item.PathAndQuery.Equals(normPq, StringComparison.OrdinalIgnoreCase))
                 return item.Entry;
-        int q = normPq.IndexOf('?');
-        string normPath = NormalizePath(q >= 0 ? normPq[..q] : normPq);
         foreach (var item in entries)
             if (MethodMatches(item.Entry) && item.Path.Equals(normPath, StringComparison.OrdinalIgnoreCase))
                 return item.Entry;
@@ -292,8 +322,9 @@ public sealed class DigitalTwinEngine : IDisposable
 
     /// <summary>The recorded answer to this request, the cassette's before the HAR's, or null. Asking for it
     /// moves a repeated call on to its next answer.</summary>
-    private TwinResponse? Recorded(string method, string path, string pathAndQuery)
+    private TwinResponse? Recorded(string method, string pathAndQuery)
     {
+        SplitUrl(pathAndQuery, out string path, out pathAndQuery);
         var found = MatchHttp(_cassetteHttp, method, path, pathAndQuery) ?? MatchHttp(_harEntries, method, path, pathAndQuery);
         return found is null ? null
             : new TwinResponse(found.Status, found.ContentType, found.Body, _options.ReplayLatency ? found.TimeMs : 0, found.Headers);
@@ -302,10 +333,9 @@ public sealed class DigitalTwinEngine : IDisposable
     private CassetteHttpData? MatchHttp(List<CassetteHttpData> entries, string method, string path, string pathAndQuery)
     {
         if (entries.Count == 0) return null;
-        string normPq = NormalizePathAndQuery(pathAndQuery);
-        var exactPq = entries.Where(c => c.Method == method && c.PathAndQuery.Equals(normPq, StringComparison.OrdinalIgnoreCase)).ToList();
+        var exactPq = entries.Where(c => c.Method == method && c.PathAndQuery.Equals(pathAndQuery, StringComparison.OrdinalIgnoreCase)).ToList();
         if (exactPq.Count > 0)
-            return NextSequential(entries, $"pq|{method}|{normPq}", exactPq);
+            return NextSequential(entries, $"pq|{method}|{pathAndQuery}", exactPq);
 
         var exactPath = entries.Where(c => c.Method == method && c.Path.Equals(path, StringComparison.OrdinalIgnoreCase)).ToList();
         if (exactPath.Count > 0)
@@ -372,7 +402,7 @@ public sealed class DigitalTwinEngine : IDisposable
             {
                 if (m == "GET")
                 {
-                    if (items.Count == 0 && Recorded(m, path, pathAndQuery) is { } recordedList)
+                    if (items.Count == 0 && Recorded(m, pathAndQuery) is { } recordedList)
                         return recordedList;
                     var arr = new JsonArray();
                     foreach (var item in items.Values) arr.Add(item.DeepClone());
@@ -405,7 +435,7 @@ public sealed class DigitalTwinEngine : IDisposable
                     {
                         if (parentItems.TryGetValue(id, out var found))
                             return JsonResp(200, found.ToJsonString());
-                        if (Recorded(m, path, pathAndQuery) is { } recordedItem)
+                        if (Recorded(m, pathAndQuery) is { } recordedItem)
                             return recordedItem;
                         return JsonResp(404, $"{{\"error\":\"not found\",\"id\":{JsonValue.Create(id)!.ToJsonString()}}}");
                     }
@@ -437,7 +467,7 @@ public sealed class DigitalTwinEngine : IDisposable
         }
 
         // 3. Cassette match (method + path[+query]), then HAR match.
-        if (Recorded(m, path, pathAndQuery) is { } recorded)
+        if (Recorded(m, pathAndQuery) is { } recorded)
             return recorded;
 
         // 4. OpenAPI schema-synthesized response (static routes preferred over parameterized).
@@ -446,7 +476,8 @@ public sealed class DigitalTwinEngine : IDisposable
         {
             if (route.SuccessStatus == 204)
                 return new TwinResponse(204, "application/json", Array.Empty<byte>());
-            JsonNode? node = route.ResponseSchema is { } sch
+            JsonNode? node = route.Example is { } example ? Copy(example)
+                : route.ResponseSchema is { } sch
                 ? SynthesizeFromSchema(sch)
                 : new JsonObject { ["ok"] = true, ["path"] = path };
             return JsonResp(route.SuccessStatus, node?.ToJsonString() ?? "{}");

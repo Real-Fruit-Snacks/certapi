@@ -57,6 +57,7 @@ public static class GuardCommand
         {
             try { targets.AddRange(PostureGuard.LoadTargetsFromFile(targetsFile)); }
             catch (Exception ex) { throw new CliDataException($"Could not read --targets '{targetsFile}': {ex.Message}"); }
+            foreach (var t in targets) t.UseUnlessGiven(sloMs, warnDays);
         }
         foreach (var url in positionals)
         {

@@ -49,6 +49,16 @@ public static class TlsCommand
 
         var result = TlsProbe.ProbeAsync(host, port, startTls, sni, cert, alpn, transport, TimeSpan.FromSeconds(timeout), services.Cancel, probePostQuantum: ja4)
             .GetAwaiter().GetResult();
+        if (transport.PinnedPublicKeys.Count > 0 && result.Chain.Count > 0 &&
+            !transport.PinnedPublicKeys.Contains(result.Chain[0].SpkiSha256, StringComparer.Ordinal))
+        {
+            const string wrongKey = "the key is not one of the --pinnedpubkey pins";
+            result = result with
+            {
+                ServerTrusted = false,
+                TrustProblem = result.ServerTrusted || result.TrustProblem is null ? wrongKey : result.TrustProblem + "; " + wrongKey
+            };
+        }
 
         if (json) stdout.WriteLine(ReportWriter.Write(result, ReportJson.TlsProbe, indented: true));
         else Print(result, cert is not null, ja4, stdout);

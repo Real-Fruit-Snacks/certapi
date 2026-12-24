@@ -1128,7 +1128,7 @@ expire, or talking a colleague into breaking a staging server.
 | Option | Default | What it does |
 |---|---|---|
 | `--routes <file>` | built-in | Serve the routes declared in a JSON scenario file instead of the built-in routes (a miss gets the scenario's fallback, or 404). Each route says what it **matches** (method, path glob or regular expression, required query and headers) and what it **answers** (status, headers, an inline body or a `bodyFile`). Matched top to bottom, first match winning |
-| `--har <file>` | none | Replay a captured HTTP Archive instead: each request is answered with the recorded response for that method and path — query included when it disambiguates — in recorded order |
+| `--har <file>` | none | Replay a captured HTTP Archive instead: each request is answered with the recorded response for that method and path (query included when it disambiguates), in recorded order. A request that got no answer (status 0) is left out |
 | `--no-match-status <code>` | `404` | The status for a request that matches nothing in the archive. Only with `--har` |
 
 With both `--routes` and `--har`, a request the routes miss **falls through to the recording**, so a
@@ -1407,7 +1407,7 @@ profile's as a pair, and sites typed on the command line replace the profile's l
 | `--tls` | off | Serve HTTPS on 127.0.0.1 with a generated gateway certificate. Needed when the page calling it is itself HTTPS, since a secure page cannot call a plain-HTTP origin |
 | `--tls-trust` | off | Also install that certificate into `CurrentUser\Root`, so the browser accepts it without a warning. Only with `--tls` |
 | `--tls-untrust` | — | Remove the current gateway certificate and every earlier one this tool generated from `CurrentUser\Root`, and exit. The HTTP.sys port binding is left in place |
-| `--h2-listener` | off | Serve via the native HTTP/2 + HTTP/1.1 + gRPC trailer-preserving listener (ALPN `h2` with `--tls`, or prior-knowledge `h2c` without `--tls`) instead of `HttpListener`, with no `netsh` URL reservation required. Cross-site browser requests are refused as on the default listener. gRPC calls go to an `http://` site over HTTP/2 and everything else over HTTP/1.1; add `--http2` for a site that speaks only HTTP/2. A request body is held in memory until it is whole, so one over 64 MB is refused with `413` unless `--max-body` sets another limit, up to 2 GB |
+| `--h2-listener` | off | Serve via the native HTTP/2 + HTTP/1.1 + gRPC trailer-preserving listener (ALPN `h2` with `--tls`, or prior-knowledge `h2c` without `--tls`) instead of `HttpListener`, with no `netsh` URL reservation required. Cross-site browser requests are refused as on the default listener. gRPC calls go to an `http://` site over HTTP/2 and everything else over HTTP/1.1; add `--http2` for a site that speaks only HTTP/2. A request body is held in memory until it is whole, so one over 64 MB is refused with `413` unless `--max-body` sets another limit, up to 2 GB. An HTTP/1.1 request with a chunked body gets a `501`: send it with `Content-Length` or over HTTP/2 |
 
 ### Record and replay
 
@@ -1431,7 +1431,7 @@ So a page on another origin can call the upstream through the gateway.
 | Option | Default | What it does |
 |---|---|---|
 | `--browser` | off | The bundle: `--cors`, `--rewrite-cookies`, `--rewrite-location`, `--allow-upgrade`, `--rewrite-origin`, `--strip-csp` and `--referer-fallback` at once. `--cookie-jar` and `--auto-token` stay opt-in |
-| `--cors [<origins>]` | off | Answer CORS preflights at the gateway and add the response headers a browser needs. With no value, for pages on this machine only (`localhost`, `*.localhost`, a loopback address); with a comma-separated list, for exactly those origins. Requests from any other origin are refused with `403` |
+| `--cors [<origins>]` | off | Answer CORS preflights at the gateway and add the response headers a browser needs. With no value, for pages on this machine only (`localhost`, `*.localhost`, a loopback address); with a comma-separated list, for exactly those origins. Requests from any other origin are refused with `403`. A path typed after an origin is dropped; a wildcard or a name without a scheme is a usage error |
 | `--cors-max-age <n>` | `600` | How long a browser may cache a preflight answer, in seconds. Only with `--cors` (or `--browser`) |
 | `--cors-headers <list>` | echo | The request headers every preflight is told it may send, comma-separated (repeatable), instead of echoing whatever it asked for. A header outside the list is then refused by the browser, which is how you find out which ones a front end really needs. Only with `--cors` |
 | `--cors-expose <list>` | every upstream header | The response headers a script may read (`Access-Control-Expose-Headers`), comma-separated (repeatable), instead of all of them. Only with `--cors` |
@@ -1558,7 +1558,8 @@ handshake. The port defaults to 443 (or the STARTTLS protocol's plain port).
 
 Accepts the [certificate](#certificate-options) block without `--insecure` (an untrusted server is
 shown, not refused) and the routing and TLS [transport options](#transport-options) (`--connect-to`,
-`--interface`, `--resolve`, `-4`/`-6`, `--tls-min`, `--ca-file`). A proxy is never used: this is not HTTP. Exit 0 when the handshake
+`--interface`, `--resolve`, `-4`/`-6`, `--tls-min`, `--ca-file`, `--pinnedpubkey`). A server whose key is
+not one of the pins is reported as not trusted. A proxy is never used: this is not HTTP. Exit 0 when the handshake
 completes, 1 when it fails or the certificate offered is refused — the report still says how far
 it got. An untrusted chain is reported,
 not fatal: this command is for looking at it.
@@ -1750,8 +1751,8 @@ URL the way a browser checks a cross-origin request, with your client certificat
 | `-d, --data <body>` | none | A body; `@file` reads one. Its content type is `application/json` unless said otherwise |
 | `--content-type <ct>` | see `-d` | The body's content type — `text/plain` and the form types need no preflight |
 | `--credentials` | off | The page sends credentials (cookies, `fetch(…, {credentials: "include"})`), which tightens every rule |
-| `--actual` | off | Also send the request itself for a method other than GET or HEAD |
-| `--preflight-only` | off | Never send the request itself |
+| `--actual` | off | Also send the request itself for a method other than GET or HEAD. A POST that needs no preflight (a form, plain text, or no body) is not checked at all without it: `cors` says so and exits 1 |
+| `--preflight-only` | off | Never send the request itself. One that needs no preflight is then not checked: exit 1, except in a `--from-openapi` sweep that could check others |
 | `--preflight-without-cert` | off | Send the preflight **without the client certificate**, as the Fetch standard sends it. A server that demands a certificate during the TLS handshake (nginx `ssl_verify_client on`, IIS *Require*) then refuses the preflight before its CORS policy runs — browsers differ on whether they present one for a preflight, so this is the case to make work |
 | `--suggest [<framework>]` | off | After the check, print the **server configuration** that grants exactly what was checked — the origins, the methods and headers that needed a preflight, the response headers a script could not see, credentials, Private Network Access — as an allow-list for `aspnet`, `nginx`, `express`, `spring`, `iis`, `apigateway`, `apim` (Azure API Management), `yarp`, `cloudflare`, `caddy`, `traefik`, `apache`, `fastapi` or `go`, or all of them when none is named. Works with `--audit`, `--from-har`, `--from-openapi`, and `--json` |
 | `--max-age <seconds>` | `600` | Preflight `Access-Control-Max-Age` seconds emitted by `--suggest` |
@@ -1767,7 +1768,8 @@ URL the way a browser checks a cross-origin request, with your client certificat
 
 **Several at once.** `--origin` and `-X` are repeatable (or comma-separated): every combination is
 checked and shown as a table — origin, method, the preflight's status, the response's status, the
-verdict — and the exit code is 1 if any of them is blocked. `--json` gives an array.
+verdict, and the exit code is 1 if any of them is blocked, or could not be checked because it needs no
+preflight and was not sent. `--json` gives an array.
 
 ```powershell
 certapi cors https://api.corp/orders --origin https://app.corp,http://localhost:3000,https://evil.example -X GET,PUT,DELETE
@@ -2156,7 +2158,7 @@ certapi pki list   [--dir <path>] [--json]
 certapi pki serve  [--dir <path>] [--port <n>]
 ```
 
-Self-contained local enterprise PKI lab with Root CA → Intermediate CA → Leaf issuance, signed RFC 5280 CRL generation, live signed RFC 6960 OCSP responder, minimal ACME directory, and EST `cacerts` endpoint.
+Self-contained local enterprise PKI lab with Root CA → Intermediate CA → Leaf issuance, signed RFC 5280 CRL generation, live signed RFC 6960 OCSP responder, EST `cacerts` endpoint, and the ACME directory, nonce, account and order replies (no certificate is issued over ACME).
 
 | Option | Default | What it does |
 |---|---|---|
@@ -2172,7 +2174,7 @@ Self-contained local enterprise PKI lab with Root CA → Intermediate CA → Lea
 | `--client-auth` | off | Include Client Authentication EKU for mTLS |
 | `--days <n>` | `365` | Leaf certificate validity period in days |
 | `--password <pw>` | none | Optional password protecting exported `.pfx` and PKCS#8 `.key` |
-| `--reason <name>` | `unspecified` | CRL revocation reason (`revoke`): `unspecified`, `key-compromise`, `ca-compromise`, `affiliation-changed`, `superseded`, `cessation-of-operation` or `certificate-hold` |
+| `--reason <name>` | `unspecified` | CRL revocation reason (`revoke`): `unspecified`, `key-compromise`, `ca-compromise`, `affiliation-changed`, `superseded`, `cessation-of-operation` or `certificate-hold`. A certificate that is revoked already keeps its reason unless another one is given |
 | `--port <n>` | `8890` | Port for `pki serve` (`0` picks a free port) |
 | `--pkcs11-module <path>` | none | Sign issued certificates, CRLs, or OCSP responses directly via a PKCS#11 hardware CA key |
 | `--pkcs11-slot <id>` | first token | PKCS#11 token slot ID (requires `--pkcs11-module`) |
@@ -2188,7 +2190,7 @@ Self-contained local enterprise PKI lab with Root CA → Intermediate CA → Lea
 certapi audit <url> [options]
 ```
 
-Audits an API endpoint for TLS/mTLS enforcement, legacy TLS 1.0/1.1 acceptance, certificate expiry, security headers, TRACE, CORS reflection/wildcard-with-credentials, JWT integrity (`alg=none` / stripped signature), and BOLA/IDOR identity-swap diffs.
+Audits an API endpoint for TLS/mTLS enforcement, legacy TLS 1.0/1.1 acceptance, certificate expiry, security headers, TRACE, CORS reflection/wildcard-with-credentials, JWT integrity (`alg=none` / stripped signature), and BOLA/IDOR identity-swap diffs. A redirect is not followed: every finding is about the address given, and the output names where it leads.
 
 | Option | Default | What it does |
 |---|---|---|
@@ -2241,13 +2243,13 @@ certapi guard [<url>...] [options]
 
 Continuously monitors one or more mTLS/API endpoints for HTTP status availability, HDR-histogram latency SLOs, and TLS certificate expiry countdowns, optionally serving Prometheus `/metrics` and JSON `/health` plus posting webhook alerts on state transitions.
 
-Every probe opens a new connection with a full TLS handshake, so it sees the certificate a new visitor gets, also after a renewal. The latency it reports includes the connection and the handshake.
+Every probe opens a new connection with a full TLS handshake, so it sees the certificate a new visitor gets, also after a renewal. The latency it reports includes the connection and the handshake. Redirects are followed, and the certificate that expires first on the way is the one reported. With an expected status of 300–399 the first answer is checked instead of where it leads.
 
 Targets whose addresses differ only in what the output hides (the query) are told apart by a number after the name, in the order given: `… #2`.
 
 | Option | Default | What it does |
 |---|---|---|
-| `--targets <file>` | none | JSON file containing an array of target configurations |
+| `--targets <file>` | none | JSON file containing an array of target configurations. One without `MaxLatencyMs` or `CertWarnDays` gets `--slo-ms` and `--cert-warn-days` |
 | `--interval <seconds>` | `30` | Seconds between probe cycles |
 | `--expected-status <code>` | `200` | Expected HTTP status code for positional URLs |
 | `--slo-ms <ms>` | `2000` | Maximum allowed latency in milliseconds before SLO breach. A target that does not answer is given up, and is DOWN, after twice that time, but after 10 s at the least and 30 s at the most (or the limit itself, if that is longer), so it does not hold up the other targets |
@@ -2273,10 +2275,12 @@ Synthesizes a stateful offline digital twin from an OpenAPI 3.x / Swagger 2.0 JS
 
 An item keeps the `id` it was sent with; the ids the twin makes are numbers unless the specification says `string`. Only programs on this machine are answered: a request for a host name that is not `localhost` or a loopback address gets a `421`, and one that a browser sends for a page of another site gets a `403`. Neither changes the stored items or is copied to `--diff`.
 
+A route answers as the first `2xx` response of its specification says, or, without one, as `2XX` or `default` does. The body comes from the response's JSON schema (`application/json`, another JSON type, or `*/*`), or from its example when it has no schema.
+
 | Option | Default | What it does |
 |---|---|---|
 | `--openapi <file>` | none | OpenAPI 3.x / Swagger 2.0 JSON specification file |
-| `--har <file>` | none | HAR 1.2 recording file for response and latency replay. A request gets the recorded answer for its method, path and query (or for the path alone when no query matches), with the recorded headers; a repeated call gets its answers in recorded order and then stays at the last. A body that was recorded compressed is answered decoded |
+| `--har <file>` | none | HAR 1.2 recording file for response and latency replay. A request gets the recorded answer for its method, path and query (or for the path alone when no query matches), with the recorded headers; a repeated call gets its answers in recorded order and then stays at the last. A body that was recorded compressed is answered decoded, and a request that got no answer (status 0) is left out |
 | `--cassette <file>` | none | Time-travel `.certsnap` cassette for HTTP, flushed SSE, and RFC 6455 WebSocket playback |
 | `--port <n>` | `8899` | Local port to listen on (`0` picks a free port) |
 | `--replay-latency` | off | Replay recorded HAR response latency timings |
@@ -2284,12 +2288,14 @@ An item keeps the `id` it was sent with; the ids the twin makes are numbers unle
 | `--chaos-status <code>` | `503` | HTTP status code for injected chaos faults |
 | `--seed <n>` | random | Deterministic PRNG seed for reproducible chaos injection |
 | `--diff <upstream-url>` | none | Compare live twin responses asynchronously against a real upstream URL and report structural drift |
-| `--diff-out <file>` | none | Write JSON drift report on shutdown (requires `--diff`) |
+| `--diff-out <file>` | none | Write JSON drift report on shutdown (requires `--diff`). A file that cannot be written is refused at the start and by `--check` (exit 3) |
 | `--diff-ignore <path>` | none | JSON path to ignore when diffing against upstream (repeatable; requires `--diff`) |
 | `--insecure` | off | Ignore upstream server certificate errors when using `--diff` |
 | `--ca-file <path>` | none | Extra root CA file(s) for `--diff` upstream validation (repeatable) |
 | `--cert <thumb\|subject>` | none | Client certificate for `--diff` mTLS upstream (plus `--cert-file`, `--cert-password`, `--key-file`, `--store`, `-E`) |
 | `--check` | off | Load specs/HAR, print inferred summary, and exit |
+
+A file that cannot be read, or that is of another kind than its option says, is refused at the start (exit 3).
 
 ---
 
@@ -2339,7 +2345,7 @@ The folder of an `--export-har`, `--export-openapi` or `--export-collection` fil
 certapi map <url> [options]
 ```
 
-Crawls an authenticated portal within its same-origin boundary, extracts REST, GraphQL, WebSocket, and SignalR endpoints from HTML forms/links and JavaScript bundles, probes read-only `GET` endpoints to infer OpenAPI 3.1 JSON Schemas and CORS posture, and outputs OpenAPI 3.1, runnable `certapi` collections, and Markdown/Obsidian docs.
+Crawls an authenticated portal within its same-origin boundary, extracts REST, GraphQL, WebSocket, and SignalR endpoints from HTML forms/links and JavaScript bundles, probes read-only `GET` endpoints to infer OpenAPI 3.1 JSON Schemas and CORS posture, and outputs OpenAPI 3.1, runnable `certapi` collections, and Markdown/Obsidian docs. Relative addresses are resolved against a page's `<base href>`, as in a browser.
 
 | Option | Default | What it does |
 |---|---|---|

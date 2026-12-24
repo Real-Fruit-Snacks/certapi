@@ -367,7 +367,8 @@ own drivers. So the gateway keeps what it asks of the machine bounded:
   and are always answered: `/_certapi/health` still answers when the gateway is full.
 - **With `--h2-listener`, a request body is at most 64 MB** unless `--max-body` says otherwise. That
   listener holds each body in memory until it is whole; a larger one is answered `413`. The default
-  listener streams bodies, and has no limit without `--max-body`.
+  listener streams bodies, and has no limit without `--max-body`. An HTTP/1.1 request with a chunked body
+  (`Transfer-Encoding: chunked`) is answered `501` there: send it with `Content-Length` or over HTTP/2.
 - **A caller has to keep its sending side open until the answer has arrived.** One that closes it
   after its request, as `nc -N` does, looks the same as one that has left, and its request is given
   up after about two seconds.

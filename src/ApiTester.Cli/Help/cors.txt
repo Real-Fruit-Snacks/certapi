@@ -27,8 +27,11 @@ headers a script would be able to read.
                           "include"), which tightens every rule
   --actual                Also send the request itself when the method is not GET/HEAD
                           (by default an unsafe method is only preflighted, so the check
-                          changes nothing on the server)
-  --preflight-only        Never send the request itself
+                          changes nothing on the server). A POST that needs no preflight
+                          is not checked at all without it: exit 1
+  --preflight-only        Never send the request itself. One that needs no preflight is
+                          then not checked: exit 1, except in a --from-openapi sweep
+                          that could check others
   --private-network       Check Private Network Access as well: the preflight carries
                           Access-Control-Request-Private-Network: true and the answer
                           must allow it (for a public page calling a private address)
@@ -92,4 +95,5 @@ Examples:
   certapi cors --from-openapi openapi.json --base-url https://staging.example.com --origin https://app.example.com
   certapi cors wss://api.example.com/hub --audit --origin https://app.example.com --cert "CN=svc"
 
-Exit 0 when a browser would allow it (every combination, for a table), 1 when it would block it.
+Exit 0 when a browser would allow it (every combination, for a table), 1 when it would block it
+or nothing could be checked, because the request needs no preflight and was not sent.

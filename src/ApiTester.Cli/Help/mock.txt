@@ -40,7 +40,8 @@ Options:
                     falls through to the recording
   --har <file>      Replay a captured HTTP Archive (HAR) instead of the built-in routes:
                     each request is answered with the recorded response for that method
-                    and path (query included when it disambiguates), in recorded order
+                    and path (query included when it disambiguates), in recorded order.
+                    A request that got no answer (status 0) is left out
   --no-match-status <code>
                     Status for a request that matches nothing in the archive (default 404)
   --cors [<origins>]

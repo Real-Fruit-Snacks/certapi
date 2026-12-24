@@ -35,7 +35,7 @@ public static class LinkExtractor
             if (!css)
             {
                 text = Comments.Replace(text, "");
-                if (Base.Match(text) is { Success: true } b && Uri.TryCreate(page, WebUtility.HtmlDecode(Value(b)), out var declared)) baseUri = declared;
+                baseUri = BaseOf(text, page);
                 foreach (Match m in Attribute.Matches(text)) Add(Value(m));
                 foreach (Match m in SrcSet.Matches(text))
                     AddCandidates(Value(m));
@@ -72,6 +72,14 @@ public static class LinkExtractor
             found.Add(new UriBuilder(abs) { Fragment = "" }.Uri);
         }
     }
+
+    /// <summary>The address the links of a page without comments are relative to: its
+    /// &lt;base href&gt;, or its own.</summary>
+    private static Uri BaseOf(string html, Uri page) =>
+        Base.Match(html) is { Success: true } b && Uri.TryCreate(page, WebUtility.HtmlDecode(Value(b)), out var declared) ? declared : page;
+
+    /// <summary>As above for a page as it came. Throws <see cref="RegexMatchTimeoutException"/>.</summary>
+    internal static Uri BaseOfPage(string html, Uri page) => BaseOf(Comments.Replace(html, ""), page);
 
     private static string Value(Match m) =>
         m.Groups.Cast<Group>().Skip(1).FirstOrDefault(g => g.Success)?.Value ?? "";

@@ -54,8 +54,10 @@ public static class ServeCommand
         bool corsOff = args.Negated("--cors");
         if (corsTyped && corsOff) throw new CliUsageException("--cors and --no-cors contradict each other; give one.");
         if (!corsTyped && !corsOff && sp?.Cors == true) { corsTyped = true; corsOriginList.AddRange(sp.CorsOrigins); }
-        string? corsOrigins = corsOriginList.Count == 0 ? null : string.Join(",", corsOriginList);
+        string? corsOrigins = corsOriginList.Count == 0 ? null : string.Join(",", ParseOrigins(string.Join(",", corsOriginList))!);
         bool cors = corsTyped || (browserBundle && !corsOff);
+        // --no-cors and --no-browser switch off all of a profile's CORS, also what shapes it.
+        var corsProfile = !cors && (corsOff || sp?.Cors == true || sp?.Browser == true) ? null : sp;
         bool rewriteCookies = args.Flag("--rewrite-cookies") || browserBundle;
         bool rewriteLocation = args.Flag("--rewrite-location") || browserBundle;
         bool allowUpgrade = args.Flag("--allow-upgrade") || browserBundle;
@@ -86,14 +88,14 @@ public static class ServeCommand
         if (cookieJar && cookieJarOff) throw new CliUsageException("--cookie-jar and --no-cookie-jar contradict each other; give one.");
         if (!cookieJar && !cookieJarOff && sp?.CookieJar == true) { cookieJar = true; cookieJarFile = sp.CookieJarFile; }
         bool autoToken = args.Switch("--auto-token", sp?.AutoToken);
-        string? corsMaxAgeRaw = args.Value("--cors-max-age") ?? sp?.CorsMaxAge?.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        string? corsMaxAgeRaw = args.Value("--cors-max-age") ?? corsProfile?.CorsMaxAge?.ToString(System.Globalization.CultureInfo.InvariantCulture);
         var corsHeaderSpecs = args.Values("--cors-headers");
-        if (corsHeaderSpecs.Count == 0 && sp?.CorsHeaders is { } profileHeaders) corsHeaderSpecs = profileHeaders.ToList();
+        if (corsHeaderSpecs.Count == 0 && corsProfile?.CorsHeaders is { } profileHeaders) corsHeaderSpecs = profileHeaders.ToList();
         var corsExposeSpecs = args.Values("--cors-expose");
-        if (corsExposeSpecs.Count == 0 && sp?.CorsExpose is { } profileExpose) corsExposeSpecs = profileExpose.ToList();
+        if (corsExposeSpecs.Count == 0 && corsProfile?.CorsExpose is { } profileExpose) corsExposeSpecs = profileExpose.ToList();
         var corsMethodSpecs = args.Values("--cors-methods");
-        if (corsMethodSpecs.Count == 0 && sp?.CorsMethods is { } profileMethods) corsMethodSpecs = profileMethods.ToList();
-        bool corsNoCredentials = args.Flag("--cors-no-credentials") || sp?.CorsCredentials == false;
+        if (corsMethodSpecs.Count == 0 && corsProfile?.CorsMethods is { } profileMethods) corsMethodSpecs = profileMethods.ToList();
+        bool corsNoCredentials = args.Flag("--cors-no-credentials") || corsProfile?.CorsCredentials == false;
         // Header rules are not a browser concern (they work with or without --browser), but they are
         // read alongside the browser flags here so every repeatable option is consumed before
         // Positionals() runs.
@@ -446,7 +448,10 @@ public static class ServeCommand
         VirtualHosts? vhosts = null;
         if (vhost)
         {
-            try { vhosts = new VirtualHosts(routes, vhostSuffix ?? VirtualHosts.DefaultSuffix, scheme, port); }
+            string suffix = vhostSuffix ?? VirtualHosts.DefaultSuffix;
+            if (Uri.CheckHostName(suffix.Trim().TrimStart('.')) == UriHostNameType.Unknown)
+                throw new CliUsageException($"--vhost '{suffix}': give a DNS name such as gw.localhost.");
+            try { vhosts = new VirtualHosts(routes, suffix, scheme, port); }
             catch (ArgumentException ex) { throw new CliUsageException("--vhost: " + ex.Message.Split(" (Parameter")[0]); }
         }
         browser = browser with
@@ -1205,10 +1210,21 @@ public static class ServeCommand
 
     /// <summary>The origins named by --cors, or null when it was given without a value — which means
     /// "echo whoever asks", the loopback-only default.</summary>
-    private static IReadOnlyList<string>? ParseOrigins(string? raw) =>
-        raw is null
-            ? null
-            : raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+    private static IReadOnlyList<string>? ParseOrigins(string? raw)
+    {
+        if (raw is null) return null;
+        var origins = raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        // Compared with the Origin header as it comes, so anything a browser never writes would refuse every page.
+        for (int i = 0; i < origins.Length; i++)
+        {
+            string typed = origins[i];
+            // A page of an app or an extension has a scheme of its own.
+            origins[i] = (typed.Contains('*') ? null : CorsCommand.OriginOf(typed) ??
+                    (typed.IndexOf("://", StringComparison.Ordinal) > 0 && !typed.StartsWith("http", StringComparison.OrdinalIgnoreCase) ? typed.TrimEnd('/') : null))
+                ?? throw new CliUsageException($"--cors '{typed}': give an origin such as https://app.example.com, without a wildcard.");
+        }
+        return origins;
+    }
 
     /// <summary>Relay a WebSocket upgrade to the matched route's upstream. This path never enters
     /// MtlsGateway.ForwardAsync — HttpClient cannot carry an upgrade — so the plain HTTP relay keeps
