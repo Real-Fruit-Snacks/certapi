@@ -165,6 +165,16 @@ sent. Postman, Insomnia and Bruno do fill it in, and so does an import: `base_ur
 `{{scheme}}://{{host}}` arrives as `https://api.example.com`. A warning names each environment and value
 this was done for, since changing `host` afterwards no longer changes `base_url`.
 
+## Imported requests that read your environment
+
+`{{env:NAME}}` in a request is filled in from an
+[environment variable](09-Environments-and-Variables.md#secrets-that-are-never-stored-envname) of your
+computer when the request is sent, and goes to the server that the imported file names. A HAR, OpenAPI or
+WSDL file has no such variables, so a request that holds one is **left out**. In a Postman, Insomnia,
+Bruno or `.http` file and in a cURL command it may be meant, so the request is imported. A warning names
+the request and the variable either way: read it before you run requests from a file that somebody else
+wrote.
+
 ## Import a WSDL (SOAP)
 
 ```powershell

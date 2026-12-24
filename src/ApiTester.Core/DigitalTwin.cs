@@ -447,7 +447,7 @@ public sealed class DigitalTwinEngine : IDisposable
             if (route.SuccessStatus == 204)
                 return new TwinResponse(204, "application/json", Array.Empty<byte>());
             JsonNode? node = route.ResponseSchema is { } sch
-                ? SynthesizeFromSchema(sch, depth: 0)
+                ? SynthesizeFromSchema(sch)
                 : new JsonObject { ["ok"] = true, ["path"] = path };
             return JsonResp(route.SuccessStatus, node?.ToJsonString() ?? "{}");
         }
@@ -516,53 +516,135 @@ public sealed class DigitalTwinEngine : IDisposable
         return null;
     }
 
-    private JsonNode SynthesizeFromSchema(JsonElement schema, int depth)
+    /// <summary>An answer that fits the schema.</summary>
+    private JsonNode SynthesizeFromSchema(JsonElement schema)
     {
-        if (depth > 8) return new JsonObject();
-        if (schema.TryGetProperty("$ref", out var refEl) && refEl.GetString() is { } refStr)
-            return Referred(refStr) is { } resolved ? SynthesizeFromSchema(resolved, depth + 1) : new JsonObject();
-        if (schema.TryGetProperty("example", out var ex))
-            return JsonNode.Parse(ex.GetRawText()) ?? new JsonObject();
-        if (schema.TryGetProperty("enum", out var en) && en.ValueKind == JsonValueKind.Array && en.GetArrayLength() > 0)
-            return JsonNode.Parse(en[0].GetRawText()) ?? JsonValue.Create("value")!;
+        // Schemas that all refer to each other make millions of values at the usual depth.
+        for (int most = 8; ; most -= 2)
+        {
+            int left = 10_000;
+            var node = Synthesize([schema], 0, most, ref left);
+            if (left > 0 || most == 2) return node ?? new JsonObject();
+        }
+    }
 
-        string type = TypeOf(schema) ?? "object";
-        string format = schema.TryGetProperty("format", out var fEl) && fEl.ValueKind == JsonValueKind.String ? (fEl.GetString() ?? "") : "";
+    /// <summary>A value that fits all of <paramref name="schemas"/>. Deeper than <paramref name="most"/> an
+    /// object has only what it requires and a list has no items, so that a schema that refers to itself
+    /// comes to an end. Null where it does not.</summary>
+    /// <param name="left">How many more values the answer may have.</param>
+    private JsonNode? Synthesize(List<JsonElement> schemas, int depth, int most, ref int left)
+    {
+        if (--left < 0) return null;
+        var parts = new List<JsonElement>();
+        int links = 0;
+        foreach (var schema in schemas)
+        {
+            if (Has(schema, "$ref", out _)) links = 1;
+            AddParts(schema, parts, 0);
+        }
+        depth += links;
+        if (depth > most + 8) return null;
+
+        string? type = null, format = null;
+        JsonElement items = default;
+        bool isObject = false;
+        for (int i = 0; i < parts.Count; i++)
+        {
+            var part = parts[i];
+            // The example of one part of an object is no example of the whole.
+            if (Has(part, "example", out var value) && (i == 0 || value.ValueKind != JsonValueKind.Object)) return Copy(value) ?? new JsonObject();
+            // In a choice of several, this is what tells one from the others.
+            if (Has(part, "const", out value) && Copy(value) is { } constant) return constant;
+            if (Has(part, "enum", out value, JsonValueKind.Array) && value.GetArrayLength() > 0) return Copy(value[0]) ?? JsonValue.Create("value");
+            type ??= TypeOf(part);
+            if (format is null && Has(part, "format", out value, JsonValueKind.String)) format = value.GetString();
+            if (items.ValueKind == JsonValueKind.Undefined && Has(part, "items", out value)) items = value;
+            isObject |= Has(part, "properties", out _);
+        }
+
+        type ??= items.ValueKind != JsonValueKind.Undefined && !isObject ? "array" : "object";
         return type switch
         {
-            "string" => format switch
+            "string" => JsonValue.Create(format switch
             {
-                "uuid" => JsonValue.Create("00000000-0000-4000-8000-000000000001")!,
-                "date-time" => JsonValue.Create("2026-01-01T00:00:00Z")!,
-                "date" => JsonValue.Create("2026-01-01")!,
-                "email" => JsonValue.Create("user@example.com")!,
-                "uri" => JsonValue.Create("https://example.com/resource")!,
-                _ => JsonValue.Create("sample")!
-            },
+                "uuid" => "00000000-0000-4000-8000-000000000001",
+                "date-time" => "2026-01-01T00:00:00Z",
+                "date" => "2026-01-01",
+                "email" => "user@example.com",
+                "uri" => "https://example.com/resource",
+                _ => "sample"
+            }),
             "integer" => JsonValue.Create(42)!,
             "number" => JsonValue.Create(12.5)!,
             "boolean" => JsonValue.Create(true)!,
-            "array" => schema.TryGetProperty("items", out var items)
-                ? new JsonArray(SynthesizeFromSchema(items, depth + 1))
+            "array" => items.ValueKind != JsonValueKind.Undefined && depth <= most && Synthesize([items], depth + 1, most, ref left) is { } item
+                ? new JsonArray(item)
                 : new JsonArray(),
-            _ => BuildObjectFromSchema(schema, depth)
+            _ => BuildObject(parts, depth, most, ref left)
         };
     }
 
-    private JsonObject BuildObjectFromSchema(JsonElement schema, int depth)
+    /// <summary>The schema itself, what its allOf puts together with it, and the first choice of its oneOf
+    /// and its anyOf, references followed.</summary>
+    private void AddParts(JsonElement schema, List<JsonElement> parts, int depth)
+    {
+        schema = Resolved(schema);
+        if (schema.ValueKind != JsonValueKind.Object || depth > 8 || parts.Count >= 100) return;
+        parts.Add(schema);
+        foreach (string way in (string[])["allOf", "oneOf", "anyOf"])
+        {
+            if (!Has(schema, way, out var inner, JsonValueKind.Array)) continue;
+            foreach (var part in inner.EnumerateArray())
+            {
+                if (way != "allOf" && TypeOf(Resolved(part)) == "null") continue;   // "X or null", as OpenAPI 3.1 writes it
+                AddParts(part, parts, depth + 1);
+                if (way != "allOf") break;
+            }
+        }
+    }
+
+    private JsonObject BuildObject(List<JsonElement> parts, int depth, int most, ref int left)
     {
         var obj = new JsonObject();
-        if (schema.TryGetProperty("properties", out var props) && props.ValueKind == JsonValueKind.Object)
+        var names = new List<string>();
+        var required = new HashSet<string>();
+        foreach (var part in parts)
         {
-            foreach (var p in props.EnumerateObject())
-                if (!IsWriteOnly(p.Value) && !IsWriteOnly(Resolved(p.Value))) obj[p.Name] = SynthesizeFromSchema(p.Value, depth + 1);
+            if (Has(part, "example", out var inner, JsonValueKind.Object))
+                foreach (var p in inner.EnumerateObject()) obj[p.Name] = Copy(p.Value);
+            if (Has(part, "required", out inner, JsonValueKind.Array))
+                foreach (var name in inner.EnumerateArray())
+                    if (name.ValueKind == JsonValueKind.String) required.Add(name.GetString()!);
+            if (Has(part, "properties", out inner, JsonValueKind.Object))
+                foreach (var p in inner.EnumerateObject())
+                    if (!names.Contains(p.Name)) names.Add(p.Name);
+        }
+        foreach (string name in names)
+        {
+            bool given = obj.ContainsKey(name), needed = required.Contains(name);
+            if (!given && (left < 0 || depth > most && !needed)) continue;
+            // Every part that describes the property has a say in its value.
+            var schemas = new List<JsonElement>();
+            foreach (var part in parts)
+                if (Has(part, "properties", out var properties) && Has(properties, name, out var schema)) schemas.Add(schema);
+            if (schemas.Exists(IsWriteOnly)) obj.Remove(name);
+            else if (!given && (Synthesize(schemas, depth + 1, most, ref left) ?? (needed ? new JsonObject() : null)) is { } value) obj[name] = value;
         }
         return obj;
     }
 
     /// <summary>A password, say: it is sent to the server and never comes back.</summary>
-    private static bool IsWriteOnly(JsonElement schema) =>
-        schema.ValueKind == JsonValueKind.Object && schema.TryGetProperty("writeOnly", out var mark) && mark.ValueKind == JsonValueKind.True;
+    private bool IsWriteOnly(JsonElement schema)
+    {
+        var parts = new List<JsonElement> { schema };   // the mark can be beside a $ref
+        AddParts(schema, parts, 0);
+        return parts.Exists(static part => Has(part, "writeOnly", out _, JsonValueKind.True));
+    }
+
+    private static bool Has(JsonElement schema, string name, out JsonElement value, JsonValueKind kind = JsonValueKind.Undefined) =>
+        SdkSchemaModel.Has(schema, name, out value, kind);
+
+    private static JsonNode? Copy(JsonElement value) => JsonNode.Parse(value.GetRawText());
 
     private static JsonObject ParseOrEmptyObject(ReadOnlySpan<byte> body)
     {

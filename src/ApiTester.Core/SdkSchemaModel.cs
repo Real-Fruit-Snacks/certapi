@@ -43,6 +43,8 @@ public sealed class SdkField
     public bool IsRequired { get; set; }
     /// <summary>The name of the member in the client being written; the generator sets it.</summary>
     internal string Member { get; set; } = "";
+    /// <summary>The server sets it, and a request leaves it out.</summary>
+    internal bool IsReadOnly { get; set; }
     /// <summary>In how many recorded objects the field was there, and whether it was null in one.</summary>
     internal int Seen { get; set; }
     internal bool WasNull { get; set; }
@@ -228,8 +230,38 @@ public static class SdkSchemaModel
             }
         }
 
+        var sent = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var op in schema.Operations)
+            if (op.RequestType is not null) LeaveOutReadOnly(op.RequestType, typeMap, sent);
         schema.Types.AddRange(typeMap.Values.OrderBy(t => t.Name, StringComparer.OrdinalIgnoreCase));
         return schema;
+    }
+
+    /// <summary>Makes the readOnly fields of a type that a request holds, and of the types in it, optional.
+    /// Where answers hold the same type, they are optional there as well.</summary>
+    private static void LeaveOutReadOnly(string typeName, Dictionary<string, SdkType> typeMap, HashSet<string> seen)
+    {
+        while (typeName.StartsWith("list:", StringComparison.Ordinal)) typeName = typeName["list:".Length..];
+        if (!typeMap.TryGetValue(typeName, out var type) || !seen.Add(typeName)) return;
+        foreach (var field in type.Fields)
+        {
+            if (field.IsReadOnly) (field.IsRequired, field.IsNullable) = (false, true);
+            LeaveOutReadOnly(field.TypeName, typeMap, seen);
+        }
+    }
+
+    private static bool IsReadOnly(JsonElement schemaEl, JsonElement root)
+    {
+        var parts = new List<JsonElement> { schemaEl };   // the mark can be beside a $ref
+        AddParts(schemaEl, root, parts, 0);
+        return parts.Exists(static part => Has(part, "readOnly", out _, JsonValueKind.True));
+    }
+
+    /// <summary>The member <paramref name="name"/> of an object, when it is there and of that kind.</summary>
+    internal static bool Has(JsonElement el, string name, out JsonElement value, JsonValueKind kind = JsonValueKind.Undefined)
+    {
+        value = default;
+        return el.ValueKind == JsonValueKind.Object && el.TryGetProperty(name, out value) && (kind == JsonValueKind.Undefined || value.ValueKind == kind);
     }
 
     /// <summary>Whether a documented response is a file: its schema says so, or no type it can have is text.</summary>
@@ -521,7 +553,8 @@ public static class SdkSchemaModel
                     TypeName = ft,
                     IsArray = isArr,
                     IsNullable = nullable || !reqSet.Contains(prop.Name),
-                    IsRequired = reqSet.Contains(prop.Name)
+                    IsRequired = reqSet.Contains(prop.Name),
+                    IsReadOnly = IsReadOnly(prop.Value, root)
                 });
             }
         }
@@ -734,7 +767,7 @@ public static class SdkSchemaModel
         foreach (var field in fields.EnumerateObject())
         {
             var (type, isArray) = ValueType(field.Value, root);
-            op.FormParams.Add(new SdkParam { Name = field.Name, WireName = field.Name, TypeName = type, IsArray = isArray, IsRequired = required.Contains(field.Name) });
+            op.FormParams.Add(new SdkParam { Name = field.Name, WireName = field.Name, TypeName = type, IsArray = isArray, IsRequired = required.Contains(field.Name) && !IsReadOnly(field.Value, root) });
         }
         op.RequestMediaType = media;
     }

@@ -364,7 +364,7 @@ public static class CassetteCommand
                 continue;
             }
 
-            var entryDiff = CassetteArchive.CompareWithLive(e, resp, secretsIncluded: doc.SecretsIncluded);
+            var entryDiff = CassetteArchive.CompareWithLive(e, resp, secretsIncluded: doc.SecretsIncluded, url: targetUrl);
             diffReport.Entries.Add(entryDiff);
             if (entryDiff.Identical) diffReport.IdenticalCount++;
             else diffReport.DifferentCount++;

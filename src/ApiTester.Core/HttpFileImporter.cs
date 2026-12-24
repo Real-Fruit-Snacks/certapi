@@ -180,12 +180,14 @@ public static class HttpFileImporter
         url = ImportText.Fill(WithoutVersion(urlSb.ToString()), vars);
 
         var (baseUrl, path) = SplitBaseAndPath(url);
+        string shown = QueryString.Split(path).Path;
         var req = new ParsedRequest
         {
             Method = method,
             BaseUrl = baseUrl,
             Url = path,
-            Name = string.IsNullOrWhiteSpace(name) ? $"{method} {path}" : name,
+            // Without a query: one can hold a key, and a name is shown everywhere.
+            Name = string.IsNullOrWhiteSpace(name) ? $"{method} {(shown.Length > 0 ? shown : "/")}" : name,
             FollowRedirects = followRedirects
         };
 
