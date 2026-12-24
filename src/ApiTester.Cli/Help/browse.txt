@@ -12,7 +12,8 @@ Output (any combination; with none, a summary of the load is printed):
   --landscape               With --pdf, landscape pages
   --html <file|->           Save the rendered DOM (after scripts ran); - for stdout
   --script <js>             Run JavaScript after the page settles and print its result as
-                            JSON (@file reads the script from a file)
+                            JSON (@file reads the script from a file); a script that ends
+                            with an error prints it on stderr and exits 1
 
 Waiting:
   --wait <ms>               Extra time after the page loads, for late scripts (default 500)

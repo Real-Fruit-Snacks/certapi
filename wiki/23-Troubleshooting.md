@@ -388,6 +388,16 @@ debug: [+0.311s] result: 200 OK · 230 ms · 1.2 KB
 The first offset is the program starting up; a large gap before `result:` is the network or the
 server, which `--timing` breaks down into DNS, connect, TLS and waiting.
 
+## JSON arrives without its double quotes
+
+The server refuses the JSON, or an echo shows `{name:Ada}` for `-d '{"name":"Ada"}'`. Windows PowerShell
+5.1 takes the double quotes out of an argument when it starts a program, so certapi never sees them. Any
+of these helps:
+
+- Write `\"` for each of them: `-d '{\"name\":\"Ada\"}'`. This is for 5.1 only; PowerShell 7.3 and later passes
+  the text on as you typed it.
+- Put the JSON in a file: `-d "@body.json"` or `--data-file body.json`. This works in every shell.
+
 ## Accents come out garbled in PowerShell
 
 certapi reads and writes UTF-8. Windows PowerShell 5.1 does not by default, neither for what it pipes

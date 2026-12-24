@@ -759,6 +759,9 @@ A replay does not follow a redirect the archive recorded: the request it led to 
 own, and following would send it twice. `-L` follows anyway. An archive that lists a redirect without
 its headers is compared by its status there.
 
+Entries that are not `http(s)`, such as a WebSocket or a `data:` address, are left out, and a warning
+counts them.
+
 A replay (a `<file.har>` positional or `--diff-har`) sends the archive's own requests as recorded,
 so it refuses `--har`, `--junit`, `--md`, `--md-vault`, `--cookies`, `--cookie-jar`, `--data`, `--env`,
 `--var`, `--strict-vars`, `--no-auto-token`, `--record`, `--no-record` and `--origin` (exit 2).
@@ -877,7 +880,8 @@ certapi bench "<Collection/Saved request>" [options]
 
 Measure an endpoint's latency under load. A bench **reports numbers rather than passing judgement**:
 an endpoint that answers 503 every time has still been measured, so a high failure rate exits 0.
-Exit 1 only when nothing answered at all.
+Exit 1 when nothing answered at all, and when Ctrl+C ended the run early: the numbers of what was sent are
+printed, with a note that says how much that was.
 
 Accepts the [certificate](#certificate-options), [transport](#transport-options) and
 [variable](#variable-options) blocks.
@@ -1151,8 +1155,8 @@ Bring requests in from somewhere else. See [Import & Export](17-Import-and-Expor
 | Kind | Source | Notes |
 |---|---|---|
 | `curl` | a quoted cURL command | Understands `-X`, `-H`, `-d` (also `@file`), `-u` (also with `--digest` and `--ntlm`), `-k`, `-G`, `--url-query`, `--json`, `-I`, `-F`, `-T`, clusters such as `-XPUT`, bearer headers, quoting (including bash `$'…'`) and line continuations, and Chrome's "Copy as cURL (cmd)" `^"` format. Options that say what to do with the answer (`-o`, `-m`, …) are skipped; one that changes the request and has no place in a saved one (`--cert`, `--proxy`, `--resolve`, …) is named in a warning |
-| `openapi` | a `.json` document (YAML is refused with a message: convert it to JSON first) | One saved request per operation, organised by tag |
-| `har` | a `.har` archive | A captured session becomes saved requests. A binary body, which a saved request cannot hold, is named in a warning |
+| `openapi` | a `.json` document (YAML is refused with a message: convert it to JSON first) | One saved request per operation, organised by tag. A path parameter `{id}` becomes the variable `{{id}}`; other parameters, request bodies and credentials are left out and named in a warning |
+| `har` | a `.har` archive | A captured session becomes saved requests. A binary body, which a saved request cannot hold, is named in a warning, and entries that are not `http(s)` are left out with one |
 | `postman` | a Collection v2.0/v2.1 export | Folders, both URL forms, path variables, query rows, headers (disabled stays disabled), raw/urlencoded/formdata bodies, bearer/basic/apikey auth with request-level beating folder and collection level, and collection variables as an environment (Postman's "secret" type stays secret here) |
 | `insomnia` | a v4 export | Folders rebuilt from the flat resource list, disabled rows preserved, path parameters, text and form bodies, bearer and basic auth, environments with what they inherit, and what a folder sets for its requests. `{{ _.name }}` is translated to `{{name}}` |
 | `wsdl` | a WSDL 1.1 document (or the SOAP 1.2 binding variant) | One POST per operation at the port's address, with the right content type, `SOAPAction`, and an envelope skeleton |
@@ -1577,7 +1581,8 @@ resource reached: status, time, size, and which page linked to it. Broken links 
 answer — are listed at the end and make the exit code 1, so a crawl is a site check for CI. Links
 are read from HTML (`href`, `src`, `srcset`, `action`, `poster`, `data-src`, a `<base>`) and from
 stylesheets (`url(…)`); redirects are reported and their target is followed like a link. Each URL
-is fetched once.
+is fetched once. Ctrl+C ends the crawl early: what was reached is reported, the summary says how many found
+URLs were not visited, and the exit code is 1.
 
 | Option | Default | What it does |
 |---|---|---|
@@ -1618,7 +1623,7 @@ count, time) is printed.
 | `--pdf <file>` | none | Print the page to PDF, backgrounds included |
 | `--landscape` | off | With `--pdf`, landscape pages |
 | `--html <file\|->` | none | Save the rendered DOM — after scripts ran — or `-` for stdout |
-| `--script <js>` | none | Run JavaScript after the page settles and print its result as JSON (`@file` reads it from a file): `--script "document.title"`, `--script "[...document.querySelectorAll('a')].map(a => a.href)"` |
+| `--script <js>` | none | Run JavaScript after the page settles and print its result as JSON (`@file` reads it from a file): `--script "document.title"`, `--script "[...document.querySelectorAll('a')].map(a => a.href)"`. A script that ends with an error prints it on stderr, and the exit code is 1 |
 | `--wait <ms>` | `500` | Extra time after the page loads, for scripts that render late |
 | `--wait-for <selector>` | none | Wait until this CSS selector matches an element — the robust way to wait for a single-page app |
 | `--timeout <seconds>` | `30` | Give up after this long |
@@ -1711,7 +1716,8 @@ Messages print as `topic payload`. A broker that refuses the connection says why
 password, not authorized, client identifier rejected…), as does a refused subscription, and an MQTT 5
 broker that ends the session with an error (exit 1). Subscribing
 keeps listening until `--count`, `--seconds`, the broker disconnecting, or Ctrl+C; publishing only
-exits once the messages are sent (and, at QoS 1, acknowledged). Accepts the
+exits once the messages are sent (and, at QoS 1, acknowledged); Ctrl+C before that says how many went out
+and exits 1. Accepts the
 [certificate](#certificate-options) and [streaming transport](#transport-options-streaming-subset)
 blocks, and `--insecure`. QoS 2 is not supported.
 
@@ -2465,6 +2471,9 @@ Accepts the [certificate](#certificate-options), [transport](#transport-options)
 | `--insecure` | off | Ignore server certificate errors |
 | `--json` | off | Print machine-readable JSON output |
 
+`record` with several `--url` keeps what it has recorded when a request fails, and exits 1. Ctrl+C ends a
+`replay`: the entries it did not reach are counted on stderr, not compared, and the exit code is 1.
+
 `replay` sends the recorded requests in order. When a recorded answer is a redirect, the server's own
 redirect is compared with it and not followed; `-L` follows anyway. An entry that is not `http(s)`,
 such as a `data:` address in a browser's HAR, is named on stderr and left out.
@@ -2541,7 +2550,7 @@ certapi graphql query <url> <query|@file|@-> [--variables <json|@file>] [--opera
 certapi graphql subscribe <url> <subscription|@file|@-> [--variables <json|@file>] [--operation <name>] [--protocol ws|sse] [--max-events <n>] [--timeout <s>] [--json] [options]
 ```
 
-First-class GraphQL client over mutual TLS. `introspect` runs standard `__schema` introspection and prints a summary or GraphQL SDL; `query` executes queries/mutations with variables, explicit operation names, and `--select` JSON path extraction; `subscribe` streams live subscriptions over RFC `graphql-transport-ws` (`connection_init`, `connection_ack`, `ping`/`pong`, `subscribe`, `next`, `error`, `complete`) or GraphQL-over-SSE. Over SSE, `subscribe` follows a redirect only on the same origin (or from http to https on the same host), because the headers and the client certificate would go with it; over a WebSocket it follows none. Under `--safe-mode`, `introspect` and read-only `query` operations are permitted while mutations and subscriptions exit `2`. The exit code is `1` when the request fails, when the answer carries GraphQL errors, and when it is not a GraphQL response at all (a login page).
+First-class GraphQL client over mutual TLS. `introspect` runs standard `__schema` introspection and prints a summary or GraphQL SDL; `query` executes queries/mutations with variables, explicit operation names, and `--select` JSON path extraction; `subscribe` streams live subscriptions over RFC `graphql-transport-ws` (`connection_init`, `connection_ack`, `ping`/`pong`, `subscribe`, `next`, `error`, `complete`) or GraphQL-over-SSE. Over SSE, `subscribe` follows a redirect only on the same origin (or from http to https on the same host), because the headers and the client certificate would go with it; over a WebSocket it follows none. Under `--safe-mode`, `introspect` and read-only `query` operations are permitted while mutations and subscriptions exit `2`. The exit code is `1` when the request fails, when the answer carries GraphQL errors, and when it is not a GraphQL response at all (a login page). With `--select`, the errors go to stderr beside the selected value, and a path that the answer does not have exits `1` too.
 
 Accepts the [certificate](#certificate-options), [transport](#transport-options), and [global](#global-options) option blocks.
 

@@ -19,9 +19,7 @@ public static class PostmanImport
     /// all; anything less total is a warning on the result instead.</summary>
     public static PostmanImportResult Parse(string json)
     {
-        JsonElement root;
-        try { root = JsonDocument.Parse(json).RootElement; }
-        catch (JsonException ex) { throw new FormatException("Not JSON: " + ex.Message); }
+        var root = ImportText.ParseJson(json);
 
         if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("info", out var info) ||
             !root.TryGetProperty("item", out var items) || items.ValueKind != JsonValueKind.Array)
@@ -68,6 +66,7 @@ public static class PostmanImport
             else ImportText.Expand(environment, warnings);
         }
 
+        ImportText.AddScheme(rootNode);
         return new PostmanImportResult(rootNode, environment, warnings);
     }
 
@@ -137,10 +136,10 @@ public static class PostmanImport
                 bool rows = url.TryGetProperty("query", out var query) && query.ValueKind == JsonValueKind.Array && query.GetArrayLength() > 0;
                 int q = rows ? raw.IndexOf('?') : -1;
                 model.Path = q < 0 ? raw : raw[..q];
-                var typed = new List<(string Key, string Value, bool Enabled)>();
+                var typed = new List<(string Key, string? Value, bool Enabled)>();
                 if (rows)
                     foreach (var p in query.EnumerateArray())
-                        typed.Add((ImportText.Text(p, "key") ?? "", ImportText.Text(p, "value") ?? "", Bool(p, "disabled") != true));
+                        typed.Add((ImportText.Text(p, "key") ?? "", ImportText.Text(p, "value"), Bool(p, "disabled") != true));
                 ImportText.AddQuery(model, typed, plusIsSpace: true);
             }
         }

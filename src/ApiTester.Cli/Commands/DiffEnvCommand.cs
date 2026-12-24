@@ -159,7 +159,7 @@ public static class DiffEnvCommand
             }
             catch (Exception ex) when (ex is FormatException or System.Text.Json.JsonException or IOException or UnauthorizedAccessException)
             {
-                throw new CliDataException($"Could not read OpenAPI specification '{openApiPath}': {ex.Message}");
+                throw new CliDataException($"Could not read OpenAPI specification '{openApiPath}': {ImportText.Reason(ex)}");
             }
             // A document has no such variables, and what looks like one would be filled in.
             operations.RemoveAll(op =>
@@ -181,6 +181,11 @@ public static class DiffEnvCommand
 
         if (operations.Count == 0)
             throw new CliDataException("No operations found to compare.");
+        if (services.SafeMode)
+            foreach (var op in operations)
+                if (SafeModePolicy.IsSafeHttpMethod(op.Method) &&   // the others are not sent
+                    (SafeModePolicy.DescribeHttpBlock("GET", extraHeaders) ?? SafeModePolicy.DescribeHttpBlock("GET", op.Headers)) is { } blocked)
+                    throw new CliUsageException(blocked);
 
         bool localMachine = store.Equals("LocalMachine", StringComparison.OrdinalIgnoreCase);
         var leftCert = ResolveSideCert("left", leftCertQuery, leftCertFile, leftCertPw, leftKeyFile, localMachine, sharedCert, services, stderr);

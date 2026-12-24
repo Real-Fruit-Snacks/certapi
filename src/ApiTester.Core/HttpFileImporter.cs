@@ -179,6 +179,7 @@ public static class HttpFileImporter
         var vars = Resolved(fileVars, furtherDown);
         url = ImportText.Fill(WithoutVersion(urlSb.ToString()), vars);
 
+        if (CurlParser.LooksLikeHost(url)) url = CurlParser.WithScheme(url);
         var (baseUrl, path) = SplitBaseAndPath(url);
         string shown = QueryString.Split(path).Path;
         var req = new ParsedRequest
@@ -217,6 +218,15 @@ public static class HttpFileImporter
                 req.Headers.Add(new(hName, hVal));
             }
             i++;
+        }
+
+        // A path goes to the server that the Host header names, over http unless the port is one of https.
+        if (req.BaseUrl is null && req.Url.StartsWith('/'))
+        {
+            string host = req.Headers.LastOrDefault(h => h.Key.Equals("Host", StringComparison.OrdinalIgnoreCase)).Value ?? "";
+            if (host.Length > 0)
+                req.BaseUrl = (host.EndsWith(":443", StringComparison.Ordinal) || host.EndsWith(":8443", StringComparison.Ordinal) ? "https://" : "http://") + host;
+            else notes.Add("it names no server, neither in its address nor in a Host header, so it cannot be sent as it is");
         }
 
         // The body goes up to what belongs to the response.

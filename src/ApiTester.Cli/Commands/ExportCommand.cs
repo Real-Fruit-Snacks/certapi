@@ -87,9 +87,11 @@ public static class ExportCommand
                 CollectionNode wrapper;
                 if (positionals.Count == 2)
                 {
-                    wrapper = state.Collections.FirstOrDefault(n =>
-                            n.IsFolder && n.Name.Equals(positionals[1], StringComparison.OrdinalIgnoreCase))
-                        ?? throw new CliDataException($"No folder named '{positionals[1]}' at the collections root.");
+                    var named = state.Collections.Where(n =>
+                        n.IsFolder && n.Name.Equals(positionals[1], StringComparison.OrdinalIgnoreCase)).ToList();
+                    if (named.Count == 0) throw new CliDataException($"No folder named '{positionals[1]}' at the collections root.");
+                    if (named.Count > 1) throw new CliDataException($"'{positionals[1]}' is ambiguous: more than one folder at the collections root has that name.");
+                    wrapper = named[0];
                 }
                 else
                 {

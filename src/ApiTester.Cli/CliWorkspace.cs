@@ -128,7 +128,7 @@ public static class CliWorkspace
     {
         // Read a recorded response through AppState.KnownGoodOf: this leaves them encrypted.
         try { return light ? WorkspaceStore.LoadLightFrom(path) : WorkspaceStore.LoadFrom(path, responsesAsStored: true); }
-        catch (Exception ex) { throw new CliDataException($"Could not read '{path}': {ex.Message}", ex); }
+        catch (Exception ex) { throw new CliDataException($"Could not read '{path}': {ImportText.Reason(ex)}", ex); }
     }
 
     /// <param name="row">A data row's columns, which win over everything else.</param>

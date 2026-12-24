@@ -109,6 +109,7 @@ Examples:
   certapi bench https://api.example.com/health --cert "CN=My Client" -n 200 --json
 
 Exit codes: 0 whenever the bench measured something — it reports numbers rather than
-passing judgement, so an endpoint that answers 503 or 404 every time still exits 0 · 1 only
-when no request got a response at all (the endpoint was unreachable, so there is nothing to
-report but that) · 2 usage · 3 data error.
+passing judgement, so an endpoint that answers 503 or 404 every time still exits 0 · 1 when
+no request got a response at all (the endpoint was unreachable, so there is nothing to report
+but that), when a threshold failed, and when Ctrl+C ended the bench early · 2 usage ·
+3 data error.

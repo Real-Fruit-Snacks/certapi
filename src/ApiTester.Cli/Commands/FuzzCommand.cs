@@ -142,7 +142,7 @@ public static class FuzzCommand
         }
         if (services.SafeMode && SafeModePolicy.DescribeHttpBlock("GET", headerPairs) is { } overrideBlock)
             throw new CliUsageException(overrideBlock);
-        if (bearer is not null) headerPairs.Add(new("Authorization", "Bearer " + R(bearer)));
+        if (bearer is not null) AddressCredentials.Add(headerPairs, "Bearer " + R(bearer));
         if (unresolved.Count > 0)
         {
             // A wordlist of template expressions ({{7*7}}) has as many of these as it has lines.

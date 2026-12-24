@@ -20,6 +20,7 @@ than the Authorization header.
 
 ```powershell
 # Log in and capture the token into a workspace, then reuse it
+# (in Windows PowerShell 5.1, write \" for each " inside the body)
 certapi send https://api.example.com/login -X POST -d '{"user":"me","pass":"..."}' `
   --capture token=access_token --workspace team.json
 

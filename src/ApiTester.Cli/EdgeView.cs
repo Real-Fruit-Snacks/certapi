@@ -22,12 +22,14 @@ internal sealed class EdgeView
         IidController3 = new("f9614724-5d2b-41dc-aef7-73d62b51543b"),
         IidEnvironment6 = new("e59ee362-acbd-4857-9a8e-d3644d9459a9"),
         IidWebView7 = new("79c24d83-09a3-45ae-9418-487f32a58740"),
+        IidWebView21 = new("c4980dea-587b-43b9-8143-3ef3bf552d95"),
         IidNavigationCompleted2 = new("fdf8b738-ee1e-4db2-a329-8d7d7b74d792"),
         IidEnvironmentCreated = new("4e8a3389-c9d8-4bd2-b6b5-124fee6cc14d"),
         IidControllerCreated = new("6c4819f3-c9b7-4260-8127-c9f5bde7f68c"),
         IidResourceRequested = new("ab00b74c-15f1-4646-80e8-e76341d25d71"),
         IidNavigationCompleted = new("d33a35bf-1c49-4f98-93ab-006e0533fe1c"),
         IidScriptCompleted = new("49511172-cc67-4bca-9923-137112f4c4cc"),
+        IidScriptWithResultCompleted = new("1bb5317b-8238-4c67-a7ff-baf6558f289d"),
         IidCaptureCompleted = new("697e05e9-3d8f-45fa-96f4-8ffe1ededaf5"),
         IidDevToolsCompleted = new("5c4889f0-5ef6-4c5a-952c-d8f1b92d0574"),
         IidPdfCompleted = new("ccf1ef04-fd8e-4d5f-b2de-0983e41b8c36");
@@ -129,9 +131,24 @@ internal sealed class EdgeView
         return done.Task;
     }
 
-    /// <summary>The script's result as JSON.</summary>
-    public Task<string> RunScriptAsync(string script) =>
-        Com.CallbackAsync(IidScriptCompleted, handler => Com.CallString(_view, 29, script, handler), Com.Text);
+    /// <summary>The script's result as JSON. An error the script ends with is thrown, except on a runtime
+    /// too old to report it, where the result is null.</summary>
+    public Task<string> RunScriptAsync(string script)
+    {
+        nint view = Com.Query(_view, IidWebView21);
+        if (view == 0) return Com.CallbackAsync(IidScriptCompleted, handler => Com.CallString(_view, 29, script, handler), Com.Text);
+        try { return Com.CallbackAsync(IidScriptWithResultCompleted, handler => Com.CallString(view, 122, script, handler), ScriptResult); }
+        finally { Com.Release(view); }
+    }
+
+    private static string ScriptResult(nint result)
+    {
+        if (Com.GetInt(result, 3) != 0) return Com.GetString(result, 4);
+        nint thrown = Com.GetPointer(result, 6);
+        string error = thrown == 0 ? "" : Com.GetString(thrown, 6);
+        Com.Release(thrown);
+        throw new CliFailureException("the script failed: " + error);
+    }
 
     /// <summary>A DevTools protocol call's result as JSON.</summary>
     public Task<string> DevToolsAsync(string method, string parameters) =>
@@ -438,7 +455,9 @@ internal sealed class EdgeView
             Listen(id, (result, argument) =>
             {
                 if ((int)result < 0) done.TrySetException(Marshal.GetExceptionForHR((int)result)!);
-                else done.TrySetResult(value(argument));
+                else
+                    try { done.TrySetResult(value(argument)); }
+                    catch (CliFailureException ex) { done.TrySetException(ex); }
             }, start);
             return done.Task;
         }

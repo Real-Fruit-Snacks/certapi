@@ -38,6 +38,17 @@ public static class QueryString
         return System.Net.WebUtility.UrlDecodeToBytes(raw, 0, raw.Length).AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(Decode(query)));
     }
 
+    /// <summary>Whether a raw query has a name without a '=', as in <c>?wsdl</c>, which would be sent as
+    /// <c>?wsdl=</c> from a pair. One with a variable in it is not looked at: only a pair's value is
+    /// percent-encoded when the variable is filled in.</summary>
+    internal static bool HasBareName(string query)
+    {
+        if (query.Contains("{{", StringComparison.Ordinal)) return false;
+        foreach (var part in query.Split('&'))
+            if (part.Length > 0 && !part.Contains('=')) return true;
+        return false;
+    }
+
     /// <summary>Build a raw query string (encoded, no leading '?') from pairs; "" if none.</summary>
     public static string Build(IEnumerable<KeyValuePair<string, string>> pairs) =>
         Build(pairs, Uri.EscapeDataString);

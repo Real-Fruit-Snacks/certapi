@@ -135,6 +135,9 @@ certapi send https://api.example.com/orders -d '{"id":1}' --hmac "{{hmacSecret}}
 certapi send https://api.example.com/orders -d '{"id":1}' --hmac "{{hmacSecret}}" --hmac-key-id key-1 --http-signature rfc9421
 ```
 
+In Windows PowerShell 5.1, write the body as `'{\"id\":1}'`; see
+[Troubleshooting](23-Troubleshooting.md#json-arrives-without-its-double-quotes).
+
 Postman's `awsv4` and `digest` auth, Insomnia's `iam` and `digest`, and Bruno's `awsv4`, `digest`
 and `ntlm` import as these types.
 

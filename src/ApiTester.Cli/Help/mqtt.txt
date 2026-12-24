@@ -51,4 +51,5 @@ Examples:
 
 Messages go to stdout as "topic payload"; notices go to stderr. Exit 0 on success, 1 when the
 broker refuses the connection, a subscription, or a publish, ends the session with an error, or
-disconnects before --count messages have arrived.
+disconnects before --count messages have arrived, and when Ctrl+C ends the command before
+everything was published.

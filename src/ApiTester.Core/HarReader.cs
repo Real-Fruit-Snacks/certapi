@@ -27,7 +27,7 @@ public static class HarReader
         }
         catch (JsonException ex)
         {
-            throw new HarFormatException($"The file is not a valid HAR archive: {ex.Message}", ex);
+            throw new HarFormatException($"The file is not a valid HAR archive: {ImportText.Reason(ex)}", ex);
         }
 
         return FinalizeEnvelope(envelope);
@@ -47,7 +47,7 @@ public static class HarReader
         }
         catch (JsonException ex)
         {
-            throw new HarFormatException($"The file is not a valid HAR archive: {ex.Message}", ex);
+            throw new HarFormatException($"The file is not a valid HAR archive: {ImportText.Reason(ex)}", ex);
         }
         finally
         {

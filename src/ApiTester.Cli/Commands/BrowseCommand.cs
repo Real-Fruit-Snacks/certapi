@@ -64,7 +64,8 @@ public static class BrowseCommand
             if (colon <= 0) throw new CliUsageException($"Header must be \"Name: value\", got '{raw}'.");
             ownHeaders.Add(new(raw[..colon].Trim(), raw[(colon + 1)..].Trim()));
         }
-        if (bearer is not null) ownHeaders.Add(new("Authorization", "Bearer " + bearer));
+        if (bearer is not null) AddressCredentials.Add(ownHeaders, "Bearer " + bearer);
+        if (services.SafeMode && SafeModePolicy.DescribeHttpBlock("GET", ownHeaders) is { } blocked) throw new CliUsageException(blocked);
 
         var state = CliWorkspace.Load(null, services.LiveStatePath, stderr);
         var predicates = new TrustPredicates(state);
@@ -214,7 +215,7 @@ public static class BrowseCommand
             {
                 // Only the web: data:, blob: and the browser's own schemes stay with the browser.
                 if (uri.Scheme is not ("http" or "https")) return;
-                if (services.SafeMode && SafeModePolicy.DescribeHttpBlock(method) is { } safeBlock)
+                if (services.SafeMode && SafeModePolicy.DescribeHttpBlock(method, request.Headers) is { } safeBlock)
                 {
                     byte[] blockedBytes = System.Text.Encoding.UTF8.GetBytes(safeBlock);
                     request.Respond(blockedBytes, 403, "Forbidden",

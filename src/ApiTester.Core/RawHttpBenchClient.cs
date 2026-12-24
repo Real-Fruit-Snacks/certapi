@@ -29,6 +29,7 @@ internal sealed class RawHttpBenchWorker : IDisposable
     private readonly TransportOptions _transport;
     private readonly Func<X509Certificate2?, bool>? _trust;
     private readonly bool _isHead;
+    private readonly bool _mayRepeat;
     private readonly TimeSpan _requestTimeout;
     private readonly byte[] _buf = ArrayPool<byte>.Shared.Rent(65_536);
 
@@ -69,6 +70,7 @@ internal sealed class RawHttpBenchWorker : IDisposable
         _transport = transport;
         _trust = trust;
         _isHead = request.Method == System.Net.Http.HttpMethod.Head;
+        _mayRepeat = SafeModePolicy.IsSafeHttpMethod(request.Method.Method);
         _requestTimeout = request.Timeout;
         _wireRequest = BuildWireRequest(_uri, request);
         _pipelineDepth = Math.Clamp(pipelineDepth, 1, MaxPipelineDepth);
@@ -215,6 +217,9 @@ internal sealed class RawHttpBenchWorker : IDisposable
         CancellationToken opCt = BeginRequestTimeout(ct);
         try
         {
+            // A connection the server has closed in the meantime can be read from. A request that must
+            // not go out twice takes a new one then.
+            if (!_mayRepeat && _socket is { } kept && kept.Poll(0, SelectMode.SelectRead)) CloseConnection();
             for (int attempt = 0; attempt < 2; attempt++)
             {
                 bool reused = _stream is not null;
@@ -243,8 +248,9 @@ internal sealed class RawHttpBenchWorker : IDisposable
                 {
                     CloseConnection();
                     // Only reconnect once if a stale keep-alive socket broke BEFORE sending back any
-                    // response bytes (never replay a request after a partial response was observed).
-                    if (reused && attempt == 0 && !_sawResponseBytes && ex is IOException or SocketException)
+                    // response bytes (never replay a request after a partial response was observed, nor one
+                    // the server may have carried out without an answer).
+                    if (reused && _mayRepeat && attempt == 0 && !_sawResponseBytes && ex is IOException or SocketException)
                         continue;
                     double ms = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
                     return (ms, null, ClassifyError(ex), false, false);

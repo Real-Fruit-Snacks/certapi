@@ -38,7 +38,7 @@ public static class OpenApiImporter
         string start = json.TrimStart('\uFEFF', ' ', '\t', '\r', '\n');
         if (start.Length > 0 && start[0] is not ('{' or '['))
             throw new FormatException("this looks like YAML; certapi imports OpenAPI documents in JSON. Convert it first (for example with a YAML-to-JSON converter, or your API tool's \"export as JSON\").");
-        using var doc = JsonDocument.Parse(json);
+        using var doc = Read(json);
         var root = doc.RootElement;
 
         var collection = new ParsedCollection { Name = Title(root), BaseUrl = ResolveBaseUrl(root) };
@@ -47,6 +47,7 @@ public static class OpenApiImporter
             return collection;
 
         var schemas = new OpenApiSchemas(root);
+        List<string> parameters = new(), bodies = new(), credentials = new();
         var folders = new Dictionary<string, ParsedCollection>(StringComparer.OrdinalIgnoreCase);
         ParsedCollection FolderFor(string tag)
         {
@@ -80,12 +81,59 @@ public static class OpenApiImporter
                                   desc.ValueKind == JsonValueKind.String ? desc.GetString() : null
                 };
                 AddResponseAssertions(req, op, schemas, root);
+                NoteLeftOut(op, pathProp.Value, root, req.Method + " " + path, parameters, bodies, credentials);
                 FolderFor(Tag(op)).Requests.Add(req);
             }
         }
 
+        Warn("the query, header and cookie parameters were not imported: ", parameters);
+        Warn("the request bodies were not imported: ", bodies);
+        Warn("the requests have no credentials, and the document asks for ", credentials);
+        void Warn(string what, List<string> names) { if (names.Count > 0) collection.Warnings.Add(what + ImportText.Listed(names)); }
         foreach (string reference in schemas.Unresolved) collection.Warnings.Add(LeadsNowhere(reference));
         return collection;
+    }
+
+    private static JsonDocument Read(string json)
+    {
+        try { return JsonDocument.Parse(json); }
+        catch (JsonException ex) { throw new JsonException(ImportText.Reason(ex)); }
+    }
+
+    /// <summary>Notes what an operation needs and an imported request does not have.</summary>
+    private static void NoteLeftOut(JsonElement op, JsonElement path, JsonElement root, string operation,
+        List<string> parameters, List<string> bodies, List<string> credentials)
+    {
+        var declared = new List<OpenApiParameter>();
+        AddParameters(path, root, declared);
+        AddParameters(op, root, declared);
+        bool body = op.TryGetProperty("requestBody", out _);
+        foreach (var parameter in declared)
+            if (parameter.In is "body" or "formData") body = true;
+            else if (parameter.In != "path") parameters.Add(parameter.Name + " (" + operation + ")");
+        if (body) bodies.Add(operation);
+        if ((op.TryGetProperty("security", out var security) || root.TryGetProperty("security", out security)) && security.ValueKind == JsonValueKind.Array)
+            foreach (var way in security.EnumerateArray())
+                if (way.ValueKind == JsonValueKind.Object)
+                    foreach (var scheme in way.EnumerateObject())
+                        if (!credentials.Contains(scheme.Name)) credentials.Add(scheme.Name);
+    }
+
+    /// <summary>Adds the parameters a path or an operation declares. True when one is a file to upload.</summary>
+    private static bool AddParameters(JsonElement holder, JsonElement root, List<OpenApiParameter> parameters)
+    {
+        bool uploadsFile = false;
+        if (!holder.TryGetProperty("parameters", out var list) || list.ValueKind != JsonValueKind.Array) return false;
+        foreach (var raw in list.EnumerateArray())
+        {
+            var p = Deref(raw, root);
+            if (p.ValueKind != JsonValueKind.Object || StringOf(p, "name") is not { } name || StringOf(p, "in") is not { } where) continue;
+            bool required = where == "path" || (p.TryGetProperty("required", out var r) && r.ValueKind == JsonValueKind.True);
+            parameters.RemoveAll(x => x.Name == name && x.In == where);   // operation level beats path level
+            parameters.Add(new OpenApiParameter(name, where, required, ListSeparator(p, where, root)));
+            uploadsFile |= StringOf(p, "type") == "file";
+        }
+        return uploadsFile;
     }
 
     private static string LeadsNowhere(string reference) =>
@@ -145,7 +193,7 @@ public static class OpenApiImporter
         string start = json.TrimStart('\uFEFF', ' ', '\t', '\r', '\n');
         if (start.Length > 0 && start[0] is not ('{' or '['))
             throw new FormatException("this looks like YAML; certapi reads OpenAPI documents in JSON. Convert it first.");
-        using var doc = JsonDocument.Parse(json);
+        using var doc = Read(json);
         var root = doc.RootElement;
         if (!root.TryGetProperty("paths", out var paths) || paths.ValueKind != JsonValueKind.Object) return null;
         string want = idOrMethodPath.Trim();
@@ -162,25 +210,7 @@ public static class OpenApiImporter
                 if (!match) continue;
 
                 var parameters = new List<OpenApiParameter>();
-                bool uploadsFile = false;
-                void Collect(JsonElement holder)
-                {
-                    if (!holder.TryGetProperty("parameters", out var list) || list.ValueKind != JsonValueKind.Array) return;
-                    foreach (var raw in list.EnumerateArray())
-                    {
-                        var p = Deref(raw, root);
-                        if (p.ValueKind != JsonValueKind.Object) continue;
-                        string? name = p.TryGetProperty("name", out var n) ? n.GetString() : null;
-                        string? where = p.TryGetProperty("in", out var i) ? i.GetString() : null;
-                        if (name is null || where is null) continue;
-                        bool required = where == "path" || (p.TryGetProperty("required", out var r) && r.ValueKind == JsonValueKind.True);
-                        parameters.RemoveAll(x => x.Name == name && x.In == where);   // operation level beats path level
-                        parameters.Add(new OpenApiParameter(name, where, required, ListSeparator(p, where, root)));
-                        uploadsFile |= StringOf(p, "type") == "file";
-                    }
-                }
-                Collect(pathProp.Value);
-                Collect(op);
+                bool uploadsFile = AddParameters(pathProp.Value, root, parameters) | AddParameters(op, root, parameters);
 
                 var schemas = new OpenApiSchemas(root);
                 var responses = new Dictionary<string, string?>(StringComparer.Ordinal);
@@ -266,6 +296,29 @@ public static class OpenApiImporter
         return first;
     }
 
+    /// <summary>Turns the path parameters of a document, <c>/pet/{petId}</c>, into variables:
+    /// <c>/pet/{{petId}}</c>.</summary>
+    public static void NameThePathParameters(ParsedCollection collection)
+    {
+        foreach (var request in collection.Requests) request.Url = WithVariables(request.Url);
+        foreach (var folder in collection.Folders) NameThePathParameters(folder);
+    }
+
+    private static string WithVariables(string path)
+    {
+        // A path that has variables already is left as it is.
+        if (path.Contains("{{", StringComparison.Ordinal)) return path;
+        for (int open = path.IndexOf('{'); open >= 0; open = path.IndexOf('{', open + 1))
+        {
+            int close = open + 1;
+            while (close < path.Length && (char.IsAsciiLetterOrDigit(path[close]) || path[close] is '_' or '-' or '.')) close++;
+            if (close == open + 1 || close == path.Length || path[close] != '}') continue;
+            path = path.Insert(close, "}").Insert(open, "{");
+            open = close + 2;
+        }
+        return path;
+    }
+
     private static string? StringOf(JsonElement e, string name) =>
         e.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
@@ -303,7 +356,7 @@ public static class OpenApiImporter
     /// <summary>The operations a document has, "operationId  METHOD /path", for an error message.</summary>
     public static IReadOnlyList<string> ListOperations(string json)
     {
-        using var doc = JsonDocument.Parse(json);
+        using var doc = Read(json);
         var list = new List<string>();
         if (!doc.RootElement.TryGetProperty("paths", out var paths) || paths.ValueKind != JsonValueKind.Object) return list;
         foreach (var path in paths.EnumerateObject())

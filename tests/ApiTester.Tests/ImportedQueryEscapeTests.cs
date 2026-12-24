@@ -88,7 +88,7 @@ public class ImportedQueryEscapeTests
     }
 
     [Theory]
-    [InlineData("a=1&b=x%20y&c=%C3%A9&d=100%&e=%zz&f=%2541&g")]
+    [InlineData("a=1&b=x%20y&c=%C3%A9&d=100%&e=%zz&f=%2541&g=")]
     [InlineData("to=/x&s=a+b")]
     public void A_query_of_text_still_becomes_rows(string query)
     {

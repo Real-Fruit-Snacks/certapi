@@ -212,7 +212,9 @@ Output:
 Global: --debug (verbose diagnostics) and --log-file <path> work here too.
 
 Examples:
-  (Examples use PowerShell quoting; in cmd.exe write JSON bodies as "{\"user\":\"me\"}".)
+  (Examples use the quoting of PowerShell 7.3 and later. Write a JSON body as
+  '{\"user\":\"me\"}' in Windows PowerShell 5.1 and as "{\"user\":\"me\"}" in cmd.exe;
+  -d "@body.json" works in every shell.)
 
   # Simple GET with a client certificate picked by subject
   certapi send https://api.example.com/users --cert "CN=My Client"

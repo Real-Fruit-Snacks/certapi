@@ -19,6 +19,14 @@ internal static class AddressCredentials
         return "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes(pair));
     }
 
+    /// <summary>Adds what --bearer or --basic asks for, unless the headers sign in already: a typed
+    /// Authorization header wins, as in curl, and two of them are one that no server accepts.</summary>
+    public static void Add(List<KeyValuePair<string, string>> headers, string authorization)
+    {
+        if (!headers.Exists(h => h.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase)))
+            headers.Add(new("Authorization", authorization));
+    }
+
     /// <summary>The request with the credentials of its address in a header and out of the address.</summary>
     public static ApiRequest Apply(ApiRequest request)
     {

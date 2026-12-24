@@ -17,7 +17,11 @@ saved in the request, so it must be there and be text; the import is refused oth
 option a saved request has no place for (a proxy, --resolve, a cookie file) is named in a
 warning.
 
-har: each entry becomes a request. A form recorded as its fields only is written out as the
+openapi: each operation becomes a request. A path parameter {id} becomes the variable {{id}}.
+Query, header and cookie parameters, request bodies and credentials are left out and named in
+a warning.
+
+har: each http(s) entry becomes a request. A form recorded as its fields only is written out as the
 body it was. A saved request keeps its body as text, so a binary body, and one the archive
 does not hold, is named in a warning; certapi run <file.har> sends a binary one as recorded.
 
@@ -52,6 +56,9 @@ folders are written into the requests that use them; a collection variable that 
 environment sets too goes into the environments. Scripts and tests are JavaScript and are
 named in a warning, as is anything else that cannot carry across.
 
+postman, insomnia, bruno, http: an address without http:// gets it, as in those tools, unless
+it starts with a {{variable}}.
+
 postman, insomnia, bruno: a variable's value is used as it stands, so one built from other
 variables ({{scheme}}://{{host}}) is written out at the import, and a warning names it.
 
@@ -65,8 +72,8 @@ fetched: this reads the one file you name and touches no network.
 
 http: reads a VS Code REST Client or JetBrains .http file: ### blocks, @variables (also ones
 built from others), headers, Basic/Digest/Bearer credentials, bodies, and a body the file
-names (< ./body.json), read from beside it. Scripts, saved responses, and a block that is no
-HTTP request are named in a warning.
+names (< ./body.json), read from beside it. A path goes to the server its Host header names.
+Scripts, saved responses, and a block that is no HTTP request are named in a warning.
 
 {{env:NAME}} in a request is filled in from an environment variable of your computer when the
 request is sent. har, openapi and wsdl files have no such variables, so a request that holds

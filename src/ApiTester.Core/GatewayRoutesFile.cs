@@ -62,7 +62,7 @@ public static class GatewayRoutesFile
         string where = fileName is null ? "--routes" : $"--routes {fileName}";
         JsonDocument doc;
         try { doc = JsonDocument.Parse(json, new JsonDocumentOptions { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip }); }
-        catch (JsonException ex) { throw new InvalidDataException($"{where}: not valid JSON: {ex.Message}"); }
+        catch (JsonException ex) { throw new InvalidDataException($"{where}: not valid JSON: {ImportText.Reason(ex)}"); }
         using (doc)
         {
             var root = doc.RootElement;

@@ -3,6 +3,10 @@
 Move requests in and out — from a cURL command, an OpenAPI/Swagger document, a HAR capture, and
 whole workspaces.
 
+An import never replaces a folder that is there. Importing the same file again adds a second folder of the
+same name, and a warning says so; commands that take the name refuse it until one of the two is renamed or
+removed.
+
 ## Import a cURL command
 
 Paste a `curl` command and get a request. Great for turning a "copy as cURL" from browser dev-tools or
@@ -31,7 +35,11 @@ certapi import openapi .\petstore.json --into "petstore"
 certapi import openapi .\petstore.json --workspace .\suite.json
 ```
 
-Paths, methods, base servers, and operation names come across so you can start sending immediately.
+Paths, methods, base servers, and operation names come across. A path parameter such as `{petId}` becomes
+the variable `{{petId}}`: give it a value with `--var petId=7` or in an environment. Query, header and cookie
+parameters, request bodies and credentials do not come across; a warning names what was left out, for you to
+add to the requests.
+
 Each operation also gets the checks its documented answer implies: a **status assertion** for its
 first 2xx response and, when that response has a JSON schema, a **schema assertion**
 (`body $ schema …`) carrying the schema with only the `components.schemas` (or Swagger 2
@@ -58,8 +66,15 @@ the same name for a parameter that is a list. Every `send` option works too. See
 ## Queries that are not text
 
 An imported query becomes rows that you can edit. An escape that is not UTF-8, such as `%E9` (an é in
-Latin-1) or raw bytes, has no text that a row could hold. A request with one keeps its query in the
-address, and it is sent as it is written there.
+Latin-1) or raw bytes, has no text that a row could hold, and a row cannot say that a name has no `=`, as in
+`?wsdl`. A request with one of these keeps its query in the address, and it is sent as it is written there.
+(A query that also has a `{{variable}}` in it becomes rows, and `?wsdl` is sent as `?wsdl=`.)
+
+## Addresses without http://
+
+`localhost:3000/items` in a Postman, Insomnia, Bruno or `.http` file is imported as
+`http://localhost:3000/items`, which is where those tools send it. An address that starts with a
+`{{variable}}` stays as it is, since the variable may hold the scheme.
 
 ## Import a HAR file
 
@@ -78,7 +93,8 @@ Each entry in the archive becomes one saved request, in order, in a collection n
 file; each is named after its method and path. Headers come across except HTTP/2 pseudo-headers
 (`:authority`, …) and `Host`. A text request body comes across with its content type, and so does a
 form that the archive holds as a list of fields. A saved request keeps its body as text, so an entry
-with a binary body, or one the archive does not hold, is saved without it and named in a warning. A
+with a binary body, or one the archive does not hold, is saved without it and named in a warning. Entries
+that are not `http(s)`, such as a WebSocket or a `data:` address, are left out and counted in a warning. A
 value the capture redacted stays redacted, so put the real credential back before sending. To replay
 the archive as it was recorded instead, binary bodies included, use
 [`certapi run <file.har>`](21-CLI-Reference.md#run).
@@ -219,7 +235,9 @@ Reads standard `###` request blocks, `@variable = value` declarations (filled in
 also when one is built from another; any other `{{name}}` stays, for an environment to set), methods
 including WebDAV's, URLs, headers, `Basic`, `Digest` and `Bearer` credentials, and bodies. A body the file
 names — `< ./body.json`, or `<@ ./body.json` to fill in its variables — is read from beside the `.http`
-file; one outside that folder is not read, and a warning names it. Scripts (`< {% … %}`, `> {% … %}`), saved responses (`<> …`), and a block that is no HTTP request
+file; one outside that folder is not read, and a warning names it. A path, `GET /items`, goes to the server
+its `Host` header names, over https for port 443 or 8443 and over http otherwise. Scripts (`< {% … %}`,
+`> {% … %}`), saved responses (`<> …`), and a block that is no HTTP request
 are named in a warning.
 
 ## Export as code snippets

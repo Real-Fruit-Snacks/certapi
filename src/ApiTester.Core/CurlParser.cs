@@ -289,8 +289,13 @@ public static class CurlParser
 
     /// <summary>The address as curl reads one without a scheme: over http. One that starts with a
     /// variable is left alone, because the variable may hold the scheme.</summary>
-    internal static string WithScheme(string url) =>
-        url.Length == 0 || url.Contains("://", StringComparison.Ordinal) || url.StartsWith("{{", StringComparison.Ordinal) ? url : "http://" + url;
+    internal static string WithScheme(string url)
+    {
+        // A "://" further on is part of an address in the query: localhost/login?to=https://...
+        int scheme = url.IndexOf("://", StringComparison.Ordinal);
+        bool has = scheme > 0 && url.IndexOfAny(['/', '?', '#']) == scheme + 1;
+        return url.Length == 0 || has || url.StartsWith("{{", StringComparison.Ordinal) ? url : "http://" + url;
+    }
 
     /// <summary>Takes the user and password out of an address (<c>https://user:pw@host/</c>) and returns
     /// them as curl uses them, percent-decoded, in the form of <c>-u</c>; null when there are none.</summary>
@@ -378,7 +383,7 @@ public static class CurlParser
         url.Length > 0 && (url[0] is '.' or '/' or '\\' || (url.Length > 2 && char.IsAsciiLetter(url[0]) && url[1] == ':' && url[2] is '/' or '\\'));
 
     /// <summary>An address without a scheme: api.example.com/x, localhost:8080.</summary>
-    private static bool LooksLikeHost(string url)
+    internal static bool LooksLikeHost(string url)
     {
         string host = url.Split('/', '?', '#')[0];
         return !LooksLikePath(url) && (host.Contains('.') || host.Contains(':') || host.Equals("localhost", StringComparison.OrdinalIgnoreCase));
@@ -400,8 +405,8 @@ public static class CurlParser
         int at = v.IndexOf('@');
         if (at >= 0 && (eq < 0 || at < eq))
             return readFile is null ? v : v[..at] + (at == 0 ? "" : "=") + EscapeBytes(readFile(option + " @", v[(at + 1)..]));
-        if (eq < 0) return Uri.EscapeDataString(v);
-        return v[..eq] + (eq == 0 ? "" : "=") + Uri.EscapeDataString(v[(eq + 1)..]);
+        if (eq < 0) return VariableResolver.EscapeOutsideTokens(v, Uri.EscapeDataString);
+        return v[..eq] + (eq == 0 ? "" : "=") + VariableResolver.EscapeOutsideTokens(v[(eq + 1)..], Uri.EscapeDataString);
     }
 
     /// <summary>Percent-encodes bytes that need not be text.</summary>

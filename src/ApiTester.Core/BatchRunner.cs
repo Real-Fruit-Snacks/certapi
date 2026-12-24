@@ -146,7 +146,7 @@ public static class BatchRunner
         // InvalidOperationException: a string with half a surrogate pair, which has no text.
         catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
-            throw new BatchFormatException($"Line {lineNumber}: invalid JSON: {ex.Message}", ex);
+            throw new BatchFormatException($"Line {lineNumber}: invalid JSON: {ImportText.Reason(ex)}", ex);
         }
         return read;
 

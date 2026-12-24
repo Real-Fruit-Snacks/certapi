@@ -35,6 +35,7 @@ a third of the size of the one in 3.3.2, and four to seven times faster to start
 - `certapi send --env <name> --capture` saves the value in that environment. It used to go into the workspace's active one.
 - `workspace import-dir` without `--replace` merges folder by folder, request by request, and variable by variable, and keeps your own secrets where the folder leaves them out. It used to replace a whole top-level folder or environment, with everything only you had in it.
 - `workspace export-dir` refuses to write over another workspace or to delete files that were added to the folder by hand, and `--strip-secrets` refuses to delete an `.env.local`. Add `--force` to do it anyway. What an export deletes, because the source no longer has it, is named.
+- A `certapi.config.json` found by walking up from the working directory is named in a note when it switches off certificate checks, sets a proxy, adds trusted CA certificates or uses environment variables: it can come with a repository that somebody else wrote. `-q` leaves the note out, and `--no-config` the file.
 - `serve --h2-listener` sends only gRPC calls to an `http://` site over HTTP/2. Everything else goes over HTTP/1.1, which such a site can be expected to speak; add `--http2` for one that speaks only HTTP/2.
 
 ### Fixed
@@ -336,6 +337,22 @@ a third of the size of the one in 3.3.2, and four to seven times faster to start
 - `mitm` notes in the recording that a picture or another body that is not text was not kept.
 - `config show` and the start table of `serve` name the settings they left out (`maxConnections`, `maxRequests`, `connectionLifetime`, `retry`, `rewriteBody`, a site's `sni`, and beside `--browser` the origins of `--cors`).
 - A cookie whose value has a comma is kept and sent back whole. It was cut into two, and a session could break by it.
+- An `Authorization` header typed with `-H` wins over `--bearer` and `--basic` in `batch`, `bench`, `browse`, `crawl`, `fuzz` and `graphql` as well.
+- Errors about files that are not valid JSON (imports, configurations, workspaces, routes, cassettes, data files, `.env.local`) no longer repeat the file's text, which could hold secrets.
+- `import openapi` turns the path parameter `{id}` into the variable `{{id}}`, and names the parameters, bodies and credentials it leaves out.
+- `import har`, `run <file.har>` and `--diff-har` leave out WebSocket and `data:` entries with a warning; those made the run fail.
+- Imported addresses without `http://` get it, a path in an `.http` file goes to the server its `Host` header names, `?wsdl` stays `?wsdl`, and `import curl` keeps a `{{variable}}` in `--data-urlencode`.
+- Importing a collection whose folder name exists already gives a warning, and `export openapi` refuses a name that two folders have.
+- `bench`, `crawl`, `mqtt --publish` and `cassette replay` say what was left out when Ctrl+C ends them early, and exit 1. `crawl` also says when `--max-pages` left pages out.
+- `bench` and `fuzz` with `--raw-engine` send a `POST` once; it could go out twice when the server closed the connection.
+- `cassette record` with several `--url` keeps what it recorded when a later request fails, and checks every address first.
+- `browse --script` prints the error a script ends with and exits 1; it printed `null` and exited 0.
+- `graphql query --select` shows the server's errors, `graphql introspect --sdl` writes nested lists and default values as they are, and accents are printed as the server wrote them.
+- `sse` and `graphql subscribe` show an event at once when its lines end with a carriage return only.
+- `mqtt --count` prints no more messages than asked for.
+- `crawl` reads a page in its own charset, and a `robots.txt` that starts with a byte-order mark.
+- `--safe-mode` refuses method-override headers in `browse`, `crawl`, `diff-env`, `graphql` and `sse` too.
+- The warning about a secret missing in `.env.local` says what is sent in its place, and exported Python, C# and PowerShell snippets handle header text outside ASCII or say that they cannot.
 
 ## [3.3.2] - 2026-12-21
 

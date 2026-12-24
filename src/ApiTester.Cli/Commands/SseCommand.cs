@@ -48,6 +48,7 @@ public static class SseCommand
             if (colon <= 0) throw new CliUsageException($"Header must be \"Name: value\", got '{raw}'.");
             headerPairs.Add(new(raw[..colon].Trim(), raw[(colon + 1)..].Trim()));
         }
+        if (services.SafeMode && SafeModePolicy.DescribeHttpBlock("GET", headerPairs) is { } blocked) throw new CliUsageException(blocked);
 
         // Pins and captured tokens come from the same state file every other command reads.
         var state = CliWorkspace.LoadLight(workspace, services.LiveStatePath);

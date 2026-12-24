@@ -86,6 +86,7 @@ public static class CassetteCommand
             stderr.WriteLine("[!] --include-secrets active: credentials will be written unredacted into the cassette archive.");
 
         CassetteDocument doc;
+        string? failed = null;   // a request that failed after others were recorded
         if (hasHar)
         {
             if (!File.Exists(fromHar!))
@@ -110,6 +111,10 @@ public static class CassetteCommand
                     throw new CliUsageException(block);
             }
 
+            foreach (string u in urls)
+                if (!Uri.TryCreate(u, UriKind.Absolute, out var address) || address.Scheme is not ("http" or "https"))
+                    throw new CliUsageException($"--url expects an absolute http(s) URL, got '{u}'.");
+
             int timeoutSec = ParseTimeout(timeoutRaw, services);
             var headers = ParseHeaders(headerLines);
             var transport = transportOverrides.ApplyTo(new TransportOptions { IgnoreServerCertificateErrors = insecure });
@@ -125,9 +130,6 @@ public static class CassetteCommand
             int idx = 0;
             foreach (string u in urls)
             {
-                if (!Uri.TryCreate(u, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
-                    throw new CliUsageException($"--url expects an absolute http(s) URL, got '{u}'.");
-
                 var req = new ApiRequest
                 {
                     Method = new HttpMethod(method),
@@ -140,11 +142,15 @@ public static class CassetteCommand
 
                 var resp = services.Client.SendAsync(
                     req, cert, transport,
-                    trustServerCertificate: trustPredicates?.For(uri.Host),
+                    trustServerCertificate: trustPredicates?.For(new Uri(u).Host),
                     cancellationToken: services.Cancel).GetAwaiter().GetResult();
 
                 if (resp.Error is not null)
-                    throw new CliFailureException($"Request to {HarWriter.RecordedUrl(u, false)} failed: {resp.Error}");
+                {
+                    failed = $"Request to {HarWriter.RecordedUrl(u, false)} failed: {resp.Error}";
+                    if (doc.Entries.Count == 0) throw new CliFailureException(failed);
+                    break;
+                }
 
                 doc.Entries.Add(CassetteArchive.FromExchange(idx++, req, resp, includeSecrets));
             }
@@ -163,6 +169,7 @@ public static class CassetteCommand
             stdout.WriteLine(CassetteArchive.SerializeJson(doc));
         else
             stdout.WriteLine($"[ok] recorded {doc.Entries.Count} entry(ies) to {outPath}");
+        if (failed is not null) throw new CliFailureException(failed);
         return ExitCodes.Ok;
     }
 
@@ -345,6 +352,7 @@ public static class CassetteCommand
                     req, cert, e.StatusCode is >= 300 and < 400 ? redirectAsRecorded : transport,
                     trustServerCertificate: trustPredicates?.For(uri.Host),
                     cancellationToken: services.Cancel).GetAwaiter().GetResult();
+            if (services.Cancel.IsCancellationRequested && resp.Error is { Kind: ApiErrorKind.None }) break;
 
             if (resp.Error is not null)
             {
@@ -381,10 +389,13 @@ public static class CassetteCommand
             }
         }
 
+        int left = selected.Count - diffReport.Entries.Count;
+        diffReport.TotalCompared -= left;
         if (json)
             stdout.WriteLine(CassetteArchive.SerializeDiffJson(diffReport));
+        if (left > 0) stderr.WriteLine($"error: cancelled: {left} of {selected.Count} entries were not replayed");
 
-        if (failures > 0) return ExitCodes.Failure;
+        if (failures > 0 || left > 0) return ExitCodes.Failure;
         if (failOnDiff && !diffReport.Identical) return ExitCodes.Failure;
         return ExitCodes.Ok;
     }
@@ -464,7 +475,7 @@ public static class CassetteCommand
 
     /// <summary>Whether an address names a scheme that is not http(s). A path, which needs --base-url, does
     /// not; "//host/path" reads as a file share here, and is one too.</summary>
-    private static bool IsOtherScheme(string url) =>
+    internal static bool IsOtherScheme(string url) =>
         !url.StartsWith("//", StringComparison.Ordinal) && Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme is not ("http" or "https");
 
     /// <summary>An address for a message: a data: one holds a whole picture.</summary>

@@ -131,7 +131,7 @@ public static class MqttCommand
                 finally { writeLock.Release(); }
             }
 
-            int received = 0;
+            int received = 0, published = 0;
             bool failed = false;
             // What this command still needs from the broker. --seconds running out before it came
             // is a failure, not the end of a session.
@@ -159,6 +159,7 @@ public static class MqttCommand
             {
                 var message = MqttCodec.DecodePublish(version, p, out var id);
                 if (message.Qos == 1) await WriteAsync(MqttCodec.EncodePubAck(id));
+                if (received >= count) return;   // more can arrive while another answer is waited for
                 received++;
                 stdout.WriteLine(json ? Json(message) : message.Topic + " " + Text(message.Payload));
                 stdout.Flush();
@@ -309,7 +310,12 @@ public static class MqttCommand
             {
                 if (services.Cancel.IsCancellationRequested)
                 {
-                    if (!quiet) stderr.WriteLine("cancelled.");
+                    if (publishTopic is not null && !listening)
+                    {
+                        failed = true;
+                        stderr.WriteLine($"error: cancelled before everything was published ({published} message{(published == 1 ? "" : "s")} published)");
+                    }
+                    else if (!quiet) stderr.WriteLine("cancelled.");
                 }
                 else if (unanswered is not null)
                 {
@@ -364,6 +370,7 @@ public static class MqttCommand
                         return true;
                     }
                 }
+                published++;
                 if (!quiet) stderr.WriteLine($"> {topic} ({payload.Length} bytes{(qos > 0 ? ", acknowledged" : "")})");
                 return true;
             }

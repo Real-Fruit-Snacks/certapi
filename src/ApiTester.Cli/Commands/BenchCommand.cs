@@ -166,7 +166,7 @@ public static class BenchCommand
             if (colon <= 0) throw new CliUsageException($"Header must be \"Name: value\", got '{raw}'.");
             headerPairs.Add(new(R(raw[..colon].Trim()), R(raw[(colon + 1)..].Trim())));
         }
-        if (bearer is not null) headerPairs.Add(new("Authorization", "Bearer " + R(bearer)));
+        if (bearer is not null) AddressCredentials.Add(headerPairs, "Bearer " + R(bearer));
         // A Content-Type typed with -H describes the body, as it does on send (and in curl).
         string? typedType = null;
         if (contentType is null && headerPairs.LastOrDefault(h => h.Key.Equals("Content-Type", StringComparison.OrdinalIgnoreCase)) is { Key: not null } typed)
@@ -359,6 +359,9 @@ public static class BenchCommand
             trustServerCertificate: c => c is not null && TrustService.IsTrustedHere(state, host, c))
             .GetAwaiter().GetResult();
         if (!json) stderr.WriteLine();
+        string? cancelled = !services.Cancel.IsCancellationRequested ? null
+            : duration is { } planned ? result.Elapsed < planned ? $"cancelled after {result.Elapsed.TotalSeconds:0.##} of {planned.TotalSeconds:0.##} s" : null
+            : result.Sent < count ? $"cancelled after {result.Sent} of {count} requests" : null;
 
         // Narrowed to the origin benched: the listener is process-wide, and this run had one target.
         var pooled = inspector is null
@@ -370,11 +373,12 @@ public static class BenchCommand
         // --json promises ONE machine-readable document on stdout. Appending the human-readable
         // pool report after it — which is what this did when --pool and --json were combined —
         // makes the whole thing unparseable, so the same facts go INSIDE the envelope instead.
-        if (json) stdout.WriteLine(BuildEnvelope(result, inspector is null ? null : pooled, EngineNote(result, rawPossible)));
+        if (json) stdout.WriteLine(BuildEnvelope(result, inspector is null ? null : pooled, EngineNote(result, rawPossible), cancelled));
         else
         {
             WriteReport(result, request, savedPath, options, stdout);
             if (EngineNote(result, rawPossible) is { } engineNote) stdout.WriteLine("  note: " + engineNote);
+            if (cancelled is not null) stdout.WriteLine("  note: " + cancelled);
         }
 
         if (histogram && !json && result.Sent > 0)
@@ -440,7 +444,7 @@ public static class BenchCommand
         // has still been measured, and its latencies still mean something, so a high failure rate exits 0
         // unless a --threshold / --max-error-rate failed.
         bool anythingAnswered = result.StatusCounts.Count > 0;
-        return result.Sent > 0 && anythingAnswered && !thresholdFailed ? ExitCodes.Ok : ExitCodes.Failure;
+        return result.Sent > 0 && anythingAnswered && !thresholdFailed && cancelled is null ? ExitCodes.Ok : ExitCodes.Failure;
     }
 
     /// <summary>A progress counter on stderr, so a long bench is visibly alive. Suppressed under
@@ -499,7 +503,7 @@ public static class BenchCommand
     /// <param name="connections">The connections this run used, or null when --pool was not asked
     /// for. An empty array is meaningfully different from null: it means the flag was given and
     /// nothing new was opened, which is itself the answer.</param>
-    private static string BuildEnvelope(BenchResult result, IReadOnlyList<ConnectionRecord>? connections, string? engineNote) =>
+    private static string BuildEnvelope(BenchResult result, IReadOnlyList<ConnectionRecord>? connections, string? engineNote, string? cancelled) =>
         CliJson.WriteIndented(w =>
         {
             w.WriteStartObject();
@@ -527,6 +531,7 @@ public static class BenchCommand
             w.WriteStartArray("notes");
             w.WriteStringValue(ConnectionNote(result));
             if (engineNote is not null) w.WriteStringValue(engineNote);
+            if (cancelled is not null) w.WriteStringValue(cancelled);
             w.WriteEndArray();
             if (connections is not null)
             {
