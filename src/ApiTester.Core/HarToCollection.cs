@@ -18,11 +18,12 @@ public sealed record HarGroupOptions
 /// <summary>Group HAR entries into a collection suitable for OpenAPI export: one request per
 /// distinct method+templated path, hosts split into folders when the archive spans several.
 /// Pure — no I/O, no sockets.</summary>
-public static partial class HarToCollection
+public static class HarToCollection
 {
     private static readonly Regex UuidPattern = UuidPatternRegex();
-    [GeneratedRegex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$", RegexOptions.None)]
-    private static partial Regex UuidPatternRegex();
+    // Made at run time: compiled into the program, an expression takes several KB and is no faster here.
+    private static Regex? _uuidPatternRegex;
+    private static Regex UuidPatternRegex() => _uuidPatternRegex ??= new Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$");
 
     private const string RedactedMarker = "[redacted]";
 

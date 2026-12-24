@@ -111,7 +111,7 @@ public sealed class CassetteDiffReport
 /// GZip-compressed, auto-detected by <c>0x1F 0x8B</c> magic bytes) with a hard 64 MiB streaming
 /// decompression cap, full default secret redaction across URLs, headers, bodies, and SSE/WebSocket
 /// frames, golden-master diffing, and HAR 1.2 export.</summary>
-public static partial class CassetteArchive
+public static class CassetteArchive
 {
     public const int CurrentSchemaVersion = 1;
     public const long MaxCassetteBytes = 64L * 1024 * 1024;
@@ -119,14 +119,15 @@ public static partial class CassetteArchive
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
 
-    [GeneratedRegex(@"(?<![A-Za-z0-9_\-])eyJ[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]*(?![A-Za-z0-9_\-\.])", RegexOptions.CultureInvariant)]
-    private static partial Regex JwtRegex();
+    // Made at run time: compiled into the program, an expression takes several KB and is no faster here.
+    private static Regex? _jwtRegex;
+    private static Regex JwtRegex() => _jwtRegex ??= new Regex(@"(?<![A-Za-z0-9_\-])eyJ[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]*(?![A-Za-z0-9_\-\.])", RegexOptions.CultureInvariant);
 
-    [GeneratedRegex(@"(?i)\b(Bearer|Basic|Digest|Negotiate|NTLM|Token|ApiKey|AWS4-HMAC-SHA256)\s+([A-Za-z0-9._~+/=:-]{6,})", RegexOptions.CultureInvariant)]
-    private static partial Regex AuthSchemeRegex();
+    private static Regex? _authSchemeRegex;
+    private static Regex AuthSchemeRegex() => _authSchemeRegex ??= new Regex(@"(?i)\b(Bearer|Basic|Digest|Negotiate|NTLM|Token|ApiKey|AWS4-HMAC-SHA256)\s+([A-Za-z0-9._~+/=:-]{6,})", RegexOptions.CultureInvariant);
 
-    [GeneratedRegex(@"(?:https?|wss?)://[^\s""'<>]+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex UrlTokenRegex();
+    private static Regex? _urlTokenRegex;
+    private static Regex UrlTokenRegex() => _urlTokenRegex ??= new Regex(@"(?:https?|wss?)://[^\s""'<>]+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private static readonly HashSet<string> VolatileHeaders = new(StringComparer.OrdinalIgnoreCase)
     {

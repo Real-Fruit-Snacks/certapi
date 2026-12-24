@@ -7,7 +7,7 @@ namespace ApiTester.Cli.Commands;
 /// <summary><c>certapi wiki</c> — browse, search, and export the offline embedded handbook
 /// compiled into the binary (with optional Obsidian <c>[[wikilink]]</c> + YAML frontmatter
 /// formatting).</summary>
-public static partial class WikiCommand
+public static class WikiCommand
 {
     public static string Help => HelpText.For("wiki");
 
@@ -633,12 +633,13 @@ public static partial class WikiCommand
         return "\"" + escaped + "\"";
     }
 
-    [GeneratedRegex(@"\G\[([^\]]+)\]\(([A-Za-z0-9_.-]+\.md)(#[A-Za-z0-9_-]+)?\)")]
-    private static partial Regex MarkdownChapterLinkAtRegex();
+    // Made at run time: compiled into the program, an expression takes several KB and is no faster here.
+    private static Regex? _markdownChapterLinkAtRegex;
+    private static Regex MarkdownChapterLinkAtRegex() => _markdownChapterLinkAtRegex ??= new Regex(@"\G\[([^\]]+)\]\(([A-Za-z0-9_.-]+\.md)(#[A-Za-z0-9_-]+)?\)");
 
-    [GeneratedRegex(@"-{2,}")]
-    private static partial Regex CollapseHyphensRegex();
+    private static Regex? _collapseHyphensRegex;
+    private static Regex CollapseHyphensRegex() => _collapseHyphensRegex ??= new Regex(@"-{2,}");
 
-    [GeneratedRegex(@"\s{2,}")]
-    private static partial Regex MultiSpaceRegex();
+    private static Regex? _multiSpaceRegex;
+    private static Regex MultiSpaceRegex() => _multiSpaceRegex ??= new Regex(@"\s{2,}");
 }

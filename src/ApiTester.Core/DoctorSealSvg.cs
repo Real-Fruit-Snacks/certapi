@@ -10,13 +10,14 @@ namespace ApiTester.Core;
 /// <c>&lt;style&gt;</c> blocks and zero inline <c>style="..."</c> attributes) so both
 /// <c>&lt;img src="data:image/svg+xml,..."&gt;</c> and inline <c>DOMParser</c> rendering work
 /// identically under strict <c>style-src 'self'</c> CSP policies.</summary>
-public static partial class DoctorSealSvg
+public static class DoctorSealSvg
 {
     private const double ViewSize = 380.0;
     private const double Center = 190.0;
 
-    [GeneratedRegex(@"HTTP(?:/\d(?:\.\d)?)?\s+([1-5]\d{2})\b|^([1-5]\d{2})\s+[A-Za-z]", RegexOptions.CultureInvariant)]
-    private static partial Regex HttpStatusRegex();
+    // Made at run time: compiled into the program, an expression takes several KB and is no faster here.
+    private static Regex? _httpStatusRegex;
+    private static Regex HttpStatusRegex() => _httpStatusRegex ??= new Regex(@"HTTP(?:/\d(?:\.\d)?)?\s+([1-5]\d{2})\b|^([1-5]\d{2})\s+[A-Za-z]", RegexOptions.CultureInvariant);
 
     /// <summary>Renders a complete standalone Cyclorama Dawn diagnostic seal SVG for
     /// <paramref name="report"/>. Handles any stage count (partial/failed &lt; 6 stages,

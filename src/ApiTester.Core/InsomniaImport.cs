@@ -21,11 +21,12 @@ public sealed record InsomniaImportResult(
 /// <para>An environment inherits from its parent and a request from its folders. This product has
 /// neither, so an environment holds its parent's variables too, and a request what its folders
 /// give it.</para></summary>
-public static partial class InsomniaImport
+public static class InsomniaImport
 {
     private static readonly Regex TagTemplate = TagTemplateRegex();
-    [GeneratedRegex(@"\{%.*?%\}", RegexOptions.Singleline)]
-    private static partial Regex TagTemplateRegex();
+    // Made at run time: compiled into the program, an expression takes several KB and is no faster here.
+    private static Regex? _tagTemplateRegex;
+    private static Regex TagTemplateRegex() => _tagTemplateRegex ??= new Regex(@"\{%.*?%\}", RegexOptions.Singleline);
 
     /// <summary>Throws <see cref="FormatException"/> when the text is not an Insomnia export at
     /// all; anything less total is a warning on the result instead.</summary>

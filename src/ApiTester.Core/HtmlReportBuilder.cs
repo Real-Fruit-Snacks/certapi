@@ -20,7 +20,7 @@ public sealed record HtmlReportRow(
 /// zero script JSON islands, <c>http(s)</c>-only hrefs), central secret redaction across every
 /// rendered field, dark mode (<c>LX 263</c>) default with opt-in light (<c>LX 512</c>) toggle,
 /// print-ready styles, and client-side row search/filtering.</summary>
-public static partial class HtmlReportBuilder
+public static class HtmlReportBuilder
 {
     // The icon and fonts travel inside the report, so it looks the same with no network.
     private static string InlineAsset(string name, string mediaType)
@@ -200,27 +200,28 @@ public static partial class HtmlReportBuilder
     public static string ContentSecurityPolicy =>
         $"default-src 'none'; img-src 'self' data:; font-src data:; style-src 'sha256-{CssSha256}'; script-src 'sha256-{JsSha256}'; base-uri 'none'; form-action 'none'";
 
-    [GeneratedRegex(@"(?i)\b(Bearer|Basic|Token|Digest|ApiKey|AWS4-HMAC-SHA256)\s+[A-Za-z0-9\-._~+/=,:=]+", RegexOptions.CultureInvariant)]
-    private static partial Regex AuthSchemeTokenRegex();
+    // Made at run time: compiled into the program, an expression takes several KB and is no faster here.
+    private static Regex? _authSchemeTokenRegex;
+    private static Regex AuthSchemeTokenRegex() => _authSchemeTokenRegex ??= new Regex(@"(?i)\b(Bearer|Basic|Token|Digest|ApiKey|AWS4-HMAC-SHA256)\s+[A-Za-z0-9\-._~+/=,:=]+", RegexOptions.CultureInvariant);
 
     // Covers both signed JWS (3 parts, any base64url payload) and unsigned alg=none JWTs ending with a trailing dot.
-    [GeneratedRegex(@"(?<![A-Za-z0-9_\-])eyJ[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]*(?![A-Za-z0-9_\-\.])", RegexOptions.CultureInvariant)]
-    private static partial Regex JwtRegex();
+    private static Regex? _jwtRegex;
+    private static Regex JwtRegex() => _jwtRegex ??= new Regex(@"(?<![A-Za-z0-9_\-])eyJ[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]*(?![A-Za-z0-9_\-\.])", RegexOptions.CultureInvariant);
 
-    [GeneratedRegex(@"(?:https?|wss?|socks5?|mqtts?|ftp)://[^\s""'<>]+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex EmbeddedUrlRegex();
+    private static Regex? _embeddedUrlRegex;
+    private static Regex EmbeddedUrlRegex() => _embeddedUrlRegex ??= new Regex(@"(?:https?|wss?|socks5?|mqtts?|ftp)://[^\s""'<>]+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-    [GeneratedRegex(@"(?im)^(\s*)([A-Za-z0-9\-_]+)(\s*:\s*)(.+)$", RegexOptions.CultureInvariant)]
-    private static partial Regex HeaderLineRegex();
+    private static Regex? _headerLineRegex;
+    private static Regex HeaderLineRegex() => _headerLineRegex ??= new Regex(@"(?im)^(\s*)([A-Za-z0-9\-_]+)(\s*:\s*)(.+)$", RegexOptions.CultureInvariant);
 
-    [GeneratedRegex(@"(""([^""\\]+)""\s*:\s*"")(?:\\.|[^""\\])*(?:""|$)", RegexOptions.CultureInvariant)]
-    private static partial Regex JsonStringFieldRegex();
+    private static Regex? _jsonStringFieldRegex;
+    private static Regex JsonStringFieldRegex() => _jsonStringFieldRegex ??= new Regex(@"(""([^""\\]+)""\s*:\s*"")(?:\\.|[^""\\])*(?:""|$)", RegexOptions.CultureInvariant);
 
-    [GeneratedRegex(@"(""([^""\\]+)""\s*:\s*)-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?", RegexOptions.CultureInvariant)]
-    private static partial Regex JsonNumberFieldRegex();
+    private static Regex? _jsonNumberFieldRegex;
+    private static Regex JsonNumberFieldRegex() => _jsonNumberFieldRegex ??= new Regex(@"(""([^""\\]+)""\s*:\s*)-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?", RegexOptions.CultureInvariant);
 
-    [GeneratedRegex(@"(?<![A-Za-z0-9_\-])(([A-Za-z0-9_\-]+)\s*=\s*)(?:\\(?!"")|[^\s&;""'<>\\])+", RegexOptions.CultureInvariant)]
-    private static partial Regex PairRegex();
+    private static Regex? _pairRegex;
+    private static Regex PairRegex() => _pairRegex ??= new Regex(@"(?<![A-Za-z0-9_\-])(([A-Za-z0-9_\-]+)\s*=\s*)(?:\\(?!"")|[^\s&;""'<>\\])+", RegexOptions.CultureInvariant);
 
     /// <summary>Renders a ticket-ready HTML diagnostic report for <c>certapi doctor</c>, including
     /// the embedded dark/light Cyclorama Dawn diagnostic seal SVG.</summary>

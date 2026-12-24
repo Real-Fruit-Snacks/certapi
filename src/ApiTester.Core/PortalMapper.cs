@@ -58,7 +58,7 @@ public sealed record PortalMapResult(
 /// extracts REST/GraphQL/WebSocket/SignalR endpoints from HTML forms, links, and JS bundles,
 /// optionally probes safe read-only GET endpoints to infer OpenAPI 3.1 JSON Schemas &amp; CORS
 /// posture, and exports OpenAPI 3.1, AppState-compatible certapi collections, and Markdown docs.</summary>
-public static partial class PortalMapper
+public static class PortalMapper
 {
     private static readonly string[] DefaultUnsafeGetTokens =
     {
@@ -1023,33 +1023,34 @@ public static partial class PortalMapper
     private static string Attribute(Match m) =>
         System.Net.WebUtility.HtmlDecode(m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Success ? m.Groups[2].Value : m.Groups[3].Value);
 
-    [GeneratedRegex(@"<a\b[^>]*[\s""'/]href\s*=\s*(?:""([^""]+)""|'([^']+)'|([^\s""'>]+))", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 1000)]
-    private static partial Regex HrefRegex();
+    // Made at run time: compiled into the program, an expression takes several KB and is no faster here.
+    private static Regex? _hrefRegex;
+    private static Regex HrefRegex() => _hrefRegex ??= new Regex(@"<a\b[^>]*[\s""'/]href\s*=\s*(?:""([^""]+)""|'([^']+)'|([^\s""'>]+))", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(1000));
 
-    [GeneratedRegex(@"<form\b[^>]*>", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 1000)]
-    private static partial Regex FormRegex();
+    private static Regex? _formRegex;
+    private static Regex FormRegex() => _formRegex ??= new Regex(@"<form\b[^>]*>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(1000));
 
-    [GeneratedRegex(@"<script\b[^>]*[\s""'/]src\s*=\s*(?:""([^""]+)""|'([^']+)'|([^\s""'>]+))", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 1000)]
-    private static partial Regex ScriptSrcRegex();
+    private static Regex? _scriptSrcRegex;
+    private static Regex ScriptSrcRegex() => _scriptSrcRegex ??= new Regex(@"<script\b[^>]*[\s""'/]src\s*=\s*(?:""([^""]+)""|'([^']+)'|([^\s""'>]+))", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(1000));
 
-    [GeneratedRegex(@"<script\b(?![^>]*[\s""'/]src\s*=)[^>]*>([\s\S]*?)</script>", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 1000)]
-    private static partial Regex InlineScriptRegex();
+    private static Regex? _inlineScriptRegex;
+    private static Regex InlineScriptRegex() => _inlineScriptRegex ??= new Regex(@"<script\b(?![^>]*[\s""'/]src\s*=)[^>]*>([\s\S]*?)</script>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(1000));
 
-    [GeneratedRegex(@"\bfetch\s*\(\s*[""'`]([^""'`]+)[""'`]", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 1000)]
-    private static partial Regex FetchStartRegex();
+    private static Regex? _fetchStartRegex;
+    private static Regex FetchStartRegex() => _fetchStartRegex ??= new Regex(@"\bfetch\s*\(\s*[""'`]([^""'`]+)[""'`]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(1000));
 
-    [GeneratedRegex(@"\bmethod\s*:\s*[""'](GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|TRACE)[""']", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 500)]
-    private static partial Regex MethodPropRegex();
+    private static Regex? _methodPropRegex;
+    private static Regex MethodPropRegex() => _methodPropRegex ??= new Regex(@"\bmethod\s*:\s*[""'](GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|TRACE)[""']", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(500));
 
-    [GeneratedRegex(@"\baxios\.(get|post|put|patch|delete|head|options)\s*\(\s*[""'`]([^""'`]+)[""'`]", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 1000)]
-    private static partial Regex AxiosRegex();
+    private static Regex? _axiosRegex;
+    private static Regex AxiosRegex() => _axiosRegex ??= new Regex(@"\baxios\.(get|post|put|patch|delete|head|options)\s*\(\s*[""'`]([^""'`]+)[""'`]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(1000));
 
-    [GeneratedRegex(@"\.open\s*\(\s*[""'](GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|TRACE)[""']\s*,\s*[""'`]([^""'`]+)[""'`]", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 1000)]
-    private static partial Regex XhrOpenRegex();
+    private static Regex? _xhrOpenRegex;
+    private static Regex XhrOpenRegex() => _xhrOpenRegex ??= new Regex(@"\.open\s*\(\s*[""'](GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|TRACE)[""']\s*,\s*[""'`]([^""'`]+)[""'`]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(1000));
 
-    [GeneratedRegex(@"new\s+WebSocket\s*\(\s*[""'`]([^""'`]+)[""'`]", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 1000)]
-    private static partial Regex WebSocketRegex();
+    private static Regex? _webSocketRegex;
+    private static Regex WebSocketRegex() => _webSocketRegex ??= new Regex(@"new\s+WebSocket\s*\(\s*[""'`]([^""'`]+)[""'`]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(1000));
 
-    [GeneratedRegex(@"\.withUrl\s*\(\s*[""'`]([^""'`]+)[""'`]", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 1000)]
-    private static partial Regex SignalRRegex();
+    private static Regex? _signalRRegex;
+    private static Regex SignalRRegex() => _signalRRegex ??= new Regex(@"\.withUrl\s*\(\s*[""'`]([^""'`]+)[""'`]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(1000));
 }
