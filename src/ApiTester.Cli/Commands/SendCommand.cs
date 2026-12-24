@@ -1323,7 +1323,7 @@ public static class SendCommand
     /// <summary>The transport configuration in one --debug line, so a support log says how the
     /// request was actually routed rather than only where it was pointed.</summary>
     private static string DescribeTransport(TransportOptions t) =>
-        $"proxy {(t.Proxy switch { ProxyMode.None => "off", ProxyMode.Explicit => t.ProxyUrl is null ? "explicit" : MarkdownSecrets.RedactUrl(t.ProxyUrl), _ => "system" })}"
+        $"proxy {(t.Proxy switch { ProxyMode.None => "off", ProxyMode.Explicit => t.ProxyUrl is null ? "explicit" : MarkdownSecrets.RedactProxy(t.ProxyUrl), _ => "system" })}"
         + $" · redirects {(t.FollowRedirects ? $"follow (max {t.MaxRedirects})" : "off")}"
         + $" · decompress {(t.Decompress ? "on" : "off")}"
         + $" · http {(t.Version switch { HttpVersionMode.Http11 => "1.1", HttpVersionMode.Http2 => "2", _ => "auto" })}"

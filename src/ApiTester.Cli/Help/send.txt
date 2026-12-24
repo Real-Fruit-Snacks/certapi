@@ -182,9 +182,10 @@ Output:
   --watch <seconds>       Repeat the request every <seconds> seconds until Ctrl+C
   --har <file>            Capture the request/response (and every redirect hop) as a
                           HAR file, written once when the command finishes
-  --har-include-secrets   Keep credential header values in the captured HAR (Authorization,
-                          Cookie, Set-Cookie, token, secret and API-key headers;
-                          redacted by default)
+  --har-include-secrets   Keep the credentials in the captured HAR, redacted by default:
+                          credential headers (Authorization, Cookie, Set-Cookie, token,
+                          secret and key headers), and passwords, tokens and keys in
+                          addresses and request bodies
   --cassette <file>       Append this exchange to a redacted .certsnap time-travel cassette
   --wire                  Print the plaintext bytes of the exchange: the request as it was
                           actually framed and the response as it actually arrived, hex and

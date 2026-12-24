@@ -345,7 +345,7 @@ public class QueryVariableCliTests
             await using var api = await LoopbackMtlsServer.StartEchoAsync(server, client.Thumbprint!);
 
             var node = Request("get item", "r1", api.BaseUrl, client.Thumbprint!);
-            node.Request!.QueryParams.Add(new ParamRow { Key = "api_key", Value = "{{tok}}" });
+            node.Request!.QueryParams.Add(new ParamRow { Key = "tag", Value = "{{tok}}" });
 
             var har = Path.Combine(Path.GetTempPath(), $"certapi-queryvar-{Guid.NewGuid():N}.har");
             var ws = Workspace(state =>
@@ -354,7 +354,7 @@ public class QueryVariableCliTests
                 state.Environments.Add(new ApiEnvironment
                 {
                     Id = "e1", Name = "E",
-                    Variables = { new Variable { Key = "tok", Value = "SECRET123" } }
+                    Variables = { new Variable { Key = "tok", Value = "VALUE123" } }
                 });
             });
             try
@@ -373,7 +373,7 @@ public class QueryVariableCliTests
 
                 // The report and the wire must be the same string, not two independently-composed ones.
                 Assert.Equal(requestTarget, new Uri(reportedUrl).PathAndQuery);
-                Assert.Contains("api_key=SECRET123", reportedUrl);
+                Assert.Contains("tag=VALUE123", reportedUrl);
                 Assert.DoesNotContain("%7B%7B", reportedUrl);
             }
             finally { File.Delete(ws); File.Delete(har); }

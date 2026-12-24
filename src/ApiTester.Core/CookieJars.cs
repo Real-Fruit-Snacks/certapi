@@ -88,7 +88,7 @@ public sealed class GatewayCookieJar
     public int Load(string path, ISecretProtector protector)
     {
         if (!File.Exists(path)) return 0;
-        string stored = File.ReadAllText(path);
+        string stored = AppState.ReadSharedText(path);
         if (!SecretProtection.LooksProtected(stored))
             throw new InvalidDataException($"{path} is not an encrypted gateway cookie jar.");
         string json = protector.Unprotect(stored)
@@ -132,7 +132,7 @@ public static class CookieJarFile
     public static int Load(string path, CookieContainer container)
     {
         if (!File.Exists(path)) return 0;
-        try { return Deserialize(File.ReadAllText(path), container); }
+        try { return Deserialize(AppState.ReadSharedText(path), container); }
         catch (Exception ex) when (ex is JsonException or ArgumentException or NullReferenceException or InvalidDataException)
         {
             // A hand-edited jar (an entry without Domain, a null) is a bad file, not a crash.

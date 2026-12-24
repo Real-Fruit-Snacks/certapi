@@ -26,21 +26,29 @@ public static class SecretHeaders
     private static readonly HashSet<string> Words = new(StringComparer.OrdinalIgnoreCase)
     {
         "auth", "authorization", "session", "sessionid", "credential", "credentials", "signature", "sig", "cookie",
+        "jwt", "assertion", "bearer", "pwd", "passphrase", "passcode", "otp", "totp",
     };
 
     /// <summary>True for the standard credential headers and for any name that says it carries a
-    /// token, key, secret, password, session or credential (X-Api-Key, X-Auth-Token, X-CSRF-Token, …).</summary>
+    /// token, key, secret, password, session or credential (X-Api-Key, X-Auth-Token, X-CSRF-Token, …).
+    /// Every name <see cref="MarkdownSecrets.IsSecretField"/> knows is one here as well; only
+    /// <c>code</c>, a sign-in code in an address, is a plain word in a header.</summary>
     public static bool IsSecret(string? name)
     {
         if (string.IsNullOrWhiteSpace(name)) return false;
         string n = name.Trim();
         if (Exact.Contains(n)) return true;
         if (NeverSecret.Contains(n) || n.StartsWith("Access-Control-", StringComparison.OrdinalIgnoreCase)) return false;
+        return SaysSecret(n) || (MarkdownSecrets.IsSecretField(n) && !n.Equals("code", StringComparison.OrdinalIgnoreCase));
+    }
+
+    internal static bool SaysSecret(string n)
+    {
         foreach (var f in Substrings)
             if (n.Contains(f, StringComparison.OrdinalIgnoreCase)) return true;
         foreach (var w in n.Split('-', '_'))
             if (Words.Contains(w)) return true;
-        return false;
+        return n.EndsWith("authentication", StringComparison.OrdinalIgnoreCase) || MarkdownSecrets.IsSecretKey(n, header: true);
     }
 
     /// <summary>A header value safe to show in a log, a dry run or a diagnostics view. An

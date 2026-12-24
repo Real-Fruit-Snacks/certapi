@@ -18,19 +18,36 @@ public static class MarkdownSecrets
     {
         "token", "auth", "authorization", "bearer", "key", "apikey", "pwd", "pass", "passwd", "passphrase",
         "privatekey", "credential", "credentials", "cookie", "set-cookie", "sig", "signature", "code",
-        "session", "sessionid", "pin", "otp", "totp",
+        "session", "sessionid", "pin", "otp", "totp", "passcode", "jwt", "assertion",
         // Presigned cloud URLs and API gateway keys: the signature and credential scope of an S3 or
         // GCS link. (Their session token, and an API key in any spelling, end in one of the words below.)
         "x-amz-signature", "x-amz-credential", "x-goog-signature", "x-goog-credential",
     };
 
     /// <summary>Words that make a name a credential's when it ends in one: <c>refresh_token</c>,
-    /// <c>accessToken</c>, <c>x-api-key</c>. The word has to begin there, so <c>max_tokens</c>,
-    /// <c>tokenCount</c> and <c>author</c> stay as they are.</summary>
+    /// <c>accessToken</c>, <c>client_assertion</c>. The word has to begin there, so <c>max_tokens</c>,
+    /// <c>tokenCount</c> and <c>compass</c> stay as they are.</summary>
     private static readonly string[] SecretEndings =
     [
-        "token", "pwd", "passwd", "passphrase", "credential", "credentials", "cookie", "apikey", "api_key", "api-key",
-        "privatekey", "private_key", "private-key", "sessionid", "session_id", "session-id", "subscription_key", "subscription-key",
+        "token", "pwd", "pass", "passwd", "passphrase", "passcode", "pin", "otp", "jwt", "assertion",
+        "credential", "credentials", "cookie", "sessionid", "session_id", "session-id",
+    ];
+
+    /// <summary>What a key opens when it is a credential: <c>api_key</c>, <c>accessKey</c>,
+    /// <c>Ocp-Apim-Subscription-Key</c>. Other fields named like a key (<c>sort_key</c>,
+    /// <c>primaryKey</c>) say which record is meant.</summary>
+    private static readonly string[] SecretKeys =
+    [
+        "api", "access", "account", "app", "application", "auth", "client", "consumer", "encryption", "function", "functions",
+        "license", "master", "private", "session", "shared", "signing", "subscription",
+    ];
+
+    /// <summary>Keys in names written as headers are, that identify something and open nothing. Any other
+    /// such name with <c>key</c> as its last word is an API's own name for its key: <c>X-Key</c>.</summary>
+    private static readonly string[] PlainKeys =
+    [
+        "idempotency", "idempotent", "dedup", "deduplication", "websocket", "surrogate", "cache", "partition", "routing",
+        "shard", "sharding", "sort", "ordering", "object", "message", "correlation", "trace", "public", "publishable",
     ];
 
     /// <summary>A URL safe to write into a note: credential-bearing query values are replaced, the
@@ -114,14 +131,31 @@ public static class MarkdownSecrets
                n.EndsWith("nextToken", StringComparison.OrdinalIgnoreCase) || n.EndsWith("syncToken", StringComparison.OrdinalIgnoreCase);
     }
 
+    internal static bool IsSecretKey(string name, bool header)
+    {
+        if (!name.EndsWith("key", StringComparison.OrdinalIgnoreCase)) return false;
+        string before = name[..^3];
+        string whose = before.TrimEnd('_', '-', '.', ' ');
+        if (EndsInOneOf(whose, SecretKeys)) return true;
+        return (before.EndsWith('-') || (header && before.EndsWith('_'))) && !EndsInOneOf(whose, PlainKeys);
+    }
+
+    private static bool EndsInOneOf(string text, string[] words)
+    {
+        foreach (string word in words)
+            if (text.EndsWith(word, StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
+
     /// <summary>The one answer to "is the value of this query parameter or body field a credential?",
     /// for every export, report, recording and log, and for what a folder workspace keeps out of its
-    /// tracked files. Headers have <see cref="SecretHeaders.IsSecret"/>.</summary>
+    /// tracked files. <see cref="SecretHeaders.IsSecret"/> asks here too: a name that hides a value in an
+    /// address or a body hides it in a header.</summary>
     public static bool IsSecretField(string name)
     {
         string n = name.Trim();
         if (SecretNames.Contains(n) || n.Contains("password", StringComparison.OrdinalIgnoreCase) ||
-            n.Contains("secret", StringComparison.OrdinalIgnoreCase)) return true;
+            n.Contains("secret", StringComparison.OrdinalIgnoreCase) || IsSecretKey(n, header: false)) return true;
         foreach (string word in SecretEndings)
         {
             if (!n.EndsWith(word, StringComparison.OrdinalIgnoreCase)) continue;
@@ -130,7 +164,8 @@ public static class MarkdownSecrets
             if (start == 0 || n[start - 1] is '_' or '-' or '.' or ' ' ||
                 (char.IsUpper(n[start]) && (char.IsLower(n[start - 1]) || char.IsDigit(n[start - 1])))) return true;
         }
-        return false;
+        // A server that reads X-Auth from a header may take it from the address as well.
+        return n.StartsWith("x-", StringComparison.OrdinalIgnoreCase) && SecretHeaders.SaysSecret(n);
     }
 
     private static readonly System.Text.Json.JsonSerializerOptions RedactedJsonOptions = new()
@@ -471,6 +506,18 @@ public static class MarkdownSecrets
         if (colon < 0) return url;
         string password = with?.Invoke("://", url[(colon + 1)..at]) ?? StandIn;
         return string.Concat(url.AsSpan(0, colon + 1), password, url.AsSpan(at));
+    }
+
+    /// <summary>A proxy's address safe to show. It has no path, so whatever stands before the last
+    /// <c>@</c> is a user and a password, also in one typed without its scheme
+    /// (<c>svc:hunter2@proxy.corp:8080</c>), which is where an error message repeats it.</summary>
+    public static string RedactProxy(string proxy)
+    {
+        int schemeEnd = proxy.IndexOf("://", StringComparison.Ordinal);
+        int start = schemeEnd < 0 ? 0 : schemeEnd + 3;
+        int at = proxy.LastIndexOf('@');
+        int colon = at < start ? -1 : proxy.IndexOf(':', start, at - start);
+        return colon < 0 ? proxy : string.Concat(proxy.AsSpan(0, colon + 1), StandIn, proxy.AsSpan(at));
     }
 
     /// <summary>Whether a header's value is a credential. The name always survives — that a request

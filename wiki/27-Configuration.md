@@ -186,8 +186,9 @@ certapi config profiles                # the names defined, marking the default
 certapi config show --profile corp     # the resolved profile, as a command sees it
 ```
 
-`show` prints `(set)` for a password, a token, a proxy credential, or a header whose value came from
-`${env:…}` or whose name looks like a credential, rather than the value — a diagnostic should never
+`show` prints `(set)` for a password, a token, a proxy user, or a header whose value came from
+`${env:…}` or whose name looks like a credential, rather than the value (a password inside the
+`proxy` address reads `REDACTED`) — a diagnostic should never
 be the thing that leaks a secret. Other fields print as resolved, including ones written as
 `${env:…}`, so keep secrets in the fields meant for them. A `serve` section is shown as its settings and one line per site
 (`serve.site  hr -> https://hr.corp:8443  (cert CN=svc-hr, windows-auth)`), with header values

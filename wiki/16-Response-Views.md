@@ -132,8 +132,8 @@ Three options show what happened on the network, from the outside in:
 
 - **`certapi browse -v`** lists each request a page made.
 - **`certapi send --har <file>`** saves the request, the response and every redirect hop as a HAR (HTTP
-  Archive) file, which any browser's developer tools can open. Credential headers are redacted unless
-  you add `--har-include-secrets`.
+  Archive) file, which any browser's developer tools can open. Credentials in headers, addresses and
+  request bodies are redacted unless you add `--har-include-secrets`.
 - **`--trace`** works on any command and reports what the network stack did: name lookup, connection
   and TLS handshake. For the exact bytes of one exchange, use `--wire`, or `--frames` for HTTP/2 frames.
 

@@ -155,13 +155,9 @@ public static class ConfigCommand
         catch (IOException ex) { throw new CliDataException($"could not read {source.Path}: {ex.Message}"); }
     }
 
+    // Wider than elsewhere: this command shows a whole profile, and a key of any kind can be a credential.
     private static bool IsCredentialHeader(string name) =>
-        name.Equals("Authorization", StringComparison.OrdinalIgnoreCase) ||
-        name.Equals("Proxy-Authorization", StringComparison.OrdinalIgnoreCase) ||
-        name.Equals("Cookie", StringComparison.OrdinalIgnoreCase) ||
-        name.Contains("key", StringComparison.OrdinalIgnoreCase) ||
-        name.Contains("token", StringComparison.OrdinalIgnoreCase) ||
-        name.Contains("secret", StringComparison.OrdinalIgnoreCase);
+        SecretHeaders.IsSecret(name) || name.Contains("key", StringComparison.OrdinalIgnoreCase);
 
     private static void Render(ConfigProfile p, TextWriter stdout, bool effectiveSafeMode = false)
     {
@@ -178,7 +174,7 @@ public static class ConfigCommand
         Line("certFile", p.CertFile);
         Line("certPassword", p.CertPassword is null ? null : "(set)");
         Line("keyFile", p.KeyFile);
-        Line("proxy", p.Proxy is null ? null : MarkdownSecrets.RedactUrl(p.Proxy));
+        Line("proxy", p.Proxy is null ? null : MarkdownSecrets.RedactProxy(p.Proxy));
         Line("proxyUser", p.ProxyUser is null ? null : "(set)");
         Line("noProxy", p.NoProxy?.ToString().ToLowerInvariant());
         Line("noProxyList", p.NoProxyList);

@@ -19,6 +19,9 @@ public sealed class StateSaveResult
     /// <summary>False when at least one secret had to be written in the clear because per-user
     /// encryption is unavailable on this system — losing the value would be worse than storing it.</summary>
     public bool SecretsEncrypted { get; init; } = true;
+
+    /// <summary>Requests whose body mixes line ends, which a folder workspace keeps as LF.</summary>
+    public IReadOnlyList<string> MixedLineEnds { get; init; } = [];
 }
 
 /// <summary>Encrypts and decrypts the secret-bearing fields of a workspace, leaving every other

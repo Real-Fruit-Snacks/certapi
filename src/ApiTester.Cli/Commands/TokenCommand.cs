@@ -222,7 +222,7 @@ public static class TokenCommand
         if (!result.Success)
         {
             stderr.WriteLine("error: " + result.FailureMessage);
-            services.Log.Debug("token endpoint response: " + result.RawResponse);
+            services.Log.Debug("token endpoint response: " + MarkdownSecrets.RedactBody(result.RawResponse ?? "", "application/json"));
             return ExitCodes.Failure;
         }
 

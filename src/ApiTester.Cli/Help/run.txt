@@ -31,14 +31,16 @@ Options:
                           so a run's login carries to the next run (or to certapi send)
   --cookies               Keep a cookie jar for the run, so a login's Set-Cookie is sent
                           on later requests (cookie-based sessions)
-  --json                  JSON results instead of the table
+  --json                  JSON results instead of the table. Credentials in an address are
+                          redacted; a failed assertion shows the value that arrived
   --har <file>            Capture the whole suite (every request, and every redirect hop)
                           as one HAR file, written once when the run finishes. If it
                           cannot be written, the results and the other reports still come
                           out and the run exits 1
-  --har-include-secrets   Keep credential header values in the captured HAR (Authorization,
-                          Cookie, Set-Cookie, token, secret and API-key headers;
-                          redacted by default)
+  --har-include-secrets   Keep the credentials in the captured HAR, redacted by default:
+                          credential headers (Authorization, Cookie, Set-Cookie, token,
+                          secret and key headers), and passwords, tokens and keys in
+                          addresses and request bodies
   --origin <origin>       Check every request the way a browser on this origin would:
                           each is sent with Origin: <origin> and gets a CORS check
                           (allowed) alongside its own assertions, so a suite, its JUnit

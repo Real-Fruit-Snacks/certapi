@@ -350,8 +350,8 @@ public static class FuzzCommand
             {
                 w.WriteStartObject();
                 w.WriteString("method", r.Method);
-                w.WriteString("path", r.Path);
-                w.WriteString("url", r.Url);
+                w.WriteString("path", MarkdownSecrets.RedactUrl(r.Path));
+                w.WriteString("url", MarkdownSecrets.RedactUrl(r.Url));
                 CliJson.WriteNullableInt(w, "status", r.StatusCode);
                 w.WriteString("outcome", r.Outcome.ToString());
                 w.WriteBoolean("discovered", FuzzClassifier.IsDiscovery(r.Outcome));

@@ -2,6 +2,7 @@ using System;
 using System.Buffers;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -182,10 +183,19 @@ public sealed class AppState
         }
     }
 
-    /// <summary>Deterministic per-file cross-process named mutex identifier for <paramref name="path"/>.</summary>
+    /// <summary>The text of a file that another program may have open for a moment (see
+    /// <see cref="OpenSharedRead"/>).</summary>
+    internal static string ReadSharedText(string path, System.Text.Encoding? encoding = null)
+    {
+        using var reader = new StreamReader(OpenSharedRead(path), encoding ?? System.Text.Encoding.UTF8);
+        return reader.ReadToEnd();
+    }
+
+    /// <summary>Deterministic per-file cross-process named mutex identifier for <paramref name="path"/>:
+    /// one name for every way to its folder.</summary>
     internal static string StateLockMutexName(string path)
     {
-        string fullPath = Path.GetFullPath(path);
+        string fullPath = FinalPath(Path.GetFullPath(path));
         string canonical = OperatingSystem.IsWindows() ? fullPath.ToLowerInvariant() : fullPath;
         byte[] pathHash = System.Security.Cryptography.SHA256.HashData(
             System.Text.Encoding.UTF8.GetBytes(canonical));
@@ -194,6 +204,41 @@ public sealed class AppState
             ? @"Local\CertApiTester.StateLock." + hex
             : "CertApiTester.StateLock." + hex;
     }
+
+    /// <summary>The path with its folder as Windows knows it, without the junction, link, short name or
+    /// substituted drive it was reached through. A file is not looked up itself: while another process
+    /// replaces it, it can go by the name of what is being deleted.</summary>
+    private static string FinalPath(string full)
+    {
+        if (!OperatingSystem.IsWindows()) return full;
+        for (string? folder = full; folder is not null; folder = Path.GetDirectoryName(folder))
+        {
+            if (!Directory.Exists(folder)) continue;
+            var handle = CreateFileW(folder, 0, 7 /* share everything */, IntPtr.Zero, 3 /* existing */, 0x02000000 /* a folder */, IntPtr.Zero);
+            if (handle == new IntPtr(-1)) break;
+            var name = new char[1024];
+            uint length = GetFinalPathNameByHandleW(handle, name, (uint)name.Length, 0);
+            CloseHandle(handle);
+            if (length == 0 || length >= name.Length) break;
+            string real = new(name, 0, (int)length);
+            real = real.StartsWith(@"\\?\UNC\", StringComparison.Ordinal) ? @"\\" + real[8..]
+                 : real.StartsWith(@"\\?\", StringComparison.Ordinal) ? real[4..] : real;
+            return Path.Join(real, full[folder.Length..]);
+        }
+        return full;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern IntPtr CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern uint GetFinalPathNameByHandleW(IntPtr file, [Out] char[] name, uint size, uint flags);
+
+    [DllImport("kernel32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern bool CloseHandle(IntPtr handle);
 
     [ThreadStatic]
     private static HashSet<string>? t_heldLockFiles;
@@ -206,6 +251,7 @@ public sealed class AppState
         Mutex? mutex = null;
         bool acquiredMutex = false;
         bool useFileFallback = false;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
 
         try
         {
@@ -227,12 +273,19 @@ public sealed class AppState
 
         if (!useFileFallback)
         {
+            FileStream? lockFile = null;
             try
             {
+                if (OperatingSystem.IsWindows()) lockFile = HoldLockFile(path, mutexName, wait - sw.Elapsed, lockKind);
                 return action();
             }
             finally
             {
+                if (lockFile is not null)
+                {
+                    lockFile.Dispose();
+                    t_heldLockFiles?.Remove(mutexName);
+                }
                 if (acquiredMutex && mutex is not null)
                 {
                     try { mutex.ReleaseMutex(); } catch { }
@@ -242,6 +295,40 @@ public sealed class AppState
         }
 
         return RunWithFileLock(path, mutexName, action, wait, lockKind);
+    }
+
+    /// <summary>The mutex is seen by one logon session only, so a scheduled task or an SSH session is kept
+    /// out by a file that one process at a time can have open. Windows deletes it when it is closed, also
+    /// when the process is killed. Null where none can be made (a folder that is read-only or not there
+    /// yet), or where this thread holds it already.</summary>
+    private static FileStream? HoldLockFile(string path, string mutexName, TimeSpan wait, string lockKind)
+    {
+        var held = t_heldLockFiles ??= new HashSet<string>(StringComparer.Ordinal);
+        if (held.Contains(mutexName)) return null;
+        string full = Path.GetFullPath(path);
+        // In a folder workspace, a name that its .gitignore covers.
+        string file = Directory.Exists(full) ? Path.Combine(full, ".certapi.history.lock") : full + ".certapi-lock";
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        for (int refused = 0; ;)
+        {
+            try
+            {
+                if (ExportFiles.IsLink(file)) return null;
+                var lockFile = new FileStream(file, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
+                held.Add(mutexName);
+                return lockFile;
+            }
+            catch (IOException ex) when ((ex.HResult & 0xFFFF) is 32 or 33)
+            {
+                refused = 0;
+                if (sw.Elapsed >= wait)
+                    throw new TimeoutException($"Timed out waiting for {lockKind} lock on '{full}'.");
+            }
+            // For a moment while the last holder's file is being deleted, and for good in a read-only folder.
+            catch (UnauthorizedAccessException) { if (++refused == 10) return null; }
+            catch (IOException) { return null; }
+            Thread.Sleep(15);
+        }
     }
 
     private static T RunWithFileLock<T>(string path, string mutexName, Func<T> action, TimeSpan wait, string lockKind)

@@ -106,7 +106,7 @@ public static class WorkspaceCommand
             var removed = WorkspaceStore.IsFolderWorkspace(dirPath)
                 ? RefuseLosses(state, dirPath, stripSecrets, isSource: SameFolder(workspace ?? services.LiveStatePath, dirPath), force)
                 : [];
-            FolderWorkspace.Save(state, dirPath, SecretProtection.Default, stripSecrets);
+            CliWorkspace.ReportSaveResult(FolderWorkspace.Save(state, dirPath, SecretProtection.Default, stripSecrets), dirPath, stderr);
             if (removed.Count > 0)
                 stderr.WriteLine($"[i] deleted from the folder, because the source does not have them: {Names(removed)}");
         }
@@ -332,7 +332,7 @@ public static class WorkspaceCommand
         return WorkspaceMerge.Into(target, imported);
     }
 
-    private static string Names(List<string> names) =>
+    internal static string Names(IReadOnlyList<string> names) =>
         string.Join(", ", names.Take(8)) + (names.Count > 8 ? $" and {names.Count - 8} more" : "");
 
     private static int CountRequests(IEnumerable<CollectionNode> nodes)

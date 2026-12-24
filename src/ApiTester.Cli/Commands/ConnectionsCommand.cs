@@ -74,7 +74,7 @@ public static class ConnectionsCommand
 
         if (sent == 0)
         {
-            stderr.WriteLine($"could not send any request to {url}"
+            stderr.WriteLine($"could not send any request to {MarkdownSecrets.RedactUrl(url)}"
                            + (firstError is null ? "" : $": {firstError}"));
             return 3;
         }
@@ -91,7 +91,7 @@ public static class ConnectionsCommand
             stdout.WriteLine(CliJson.WriteIndented(w =>
             {
                 w.WriteStartObject();
-                w.WriteString("url", url);
+                w.WriteString("url", MarkdownSecrets.RedactUrl(url));
                 w.WriteNumber("requested", count);
                 w.WriteNumber("sent", sent);
                 w.WriteNumber("failed", failed);

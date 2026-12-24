@@ -65,9 +65,10 @@ Output:
   -q, --quiet              No progress counter on stderr
   --har <file>             Capture every probe as a HAR file, written once when the run
                            finishes
-  --har-include-secrets    Keep credential header values in the captured HAR (Authorization,
-                           Cookie, Set-Cookie, token, secret and API-key headers;
-                           redacted by default)
+  --har-include-secrets    Keep the credentials in the captured HAR, redacted by default:
+                           credential headers (Authorization, Cookie, Set-Cookie, token,
+                           secret and key headers), and passwords, tokens and keys in
+                           addresses and request bodies
 
 Ctrl+C ends the scan early; what was found until then is still shown and saved.
 
