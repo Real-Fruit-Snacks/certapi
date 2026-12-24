@@ -126,9 +126,9 @@ Testing:
   --assert "<expr>"       Check the response and exit 1 if it fails (repeatable). Syntax:
                             status == 200 | status < 300 | time < 500
                             header <name> contains <v> | body <jsonpath> exists
-                            body-text matches <regex>
+                            body-text matches <regex> | body <jsonpath> schema @<file>
                             cors <origin> allowed|credentials|blocked (sent with that Origin)
-                          ops: == != contains matches exists !exists < >
+                          ops: == != contains matches exists !exists < > schema
 
 Diff:
   --diff <baseline>       Compare the response against a baseline and print what changed:

@@ -150,6 +150,22 @@ a third of the size of the one in 3.3.2, and four to seven times faster to start
 - `export code powershell` sends cookies with Windows PowerShell 5.1, which leaves a Cookie header out without a word, and says when a header needs PowerShell 7.
 - `audit --sarif` gives each result a relative path, which GitHub code scanning needs, and keeps the address beside it.
 - `crawl` no longer reports a broken link for an image that is written into the page, and `map` follows links with `&amp;` in them to the right address.
+- A request put before others in a folder workspace is run before them. It could be given the same place as the one after it and run in the order of the file names.
+- `workspace import-dir` keeps two chains, or two environments, that have the same name. One of them was dropped.
+- `certFile`, `keyFile`, and `workspace` in a configuration file are relative to that file, as `caFile` was. They used to be looked for in the folder certapi was started in, so a profile worked from one folder only.
+- `config path` and `config profiles` work when the default profile needs an environment variable that is not set.
+- `fuzz --safe-mode` sends nothing that writes: a wordlist that names such a method is refused, and the built-in list goes without them. It sent them all.
+- `fuzz` shows and saves what it found when Ctrl+C ends it, and exits 1. Everything used to be lost, with exit code 0.
+- `fuzz -o` writes the method of an endpoint that was found with another one than GET, so that the next run asks the same way.
+- `fuzz` and `crawl --mirror` exit 1 when a result could not be saved. They only warned.
+- `mqtt --publish` sends each piped line as it arrives. It used to wait for the end of the input, and did not heed `--seconds` or Ctrl+C until then.
+- Two certapi commands in one pipeline no longer switch the console's code page under each other, which damaged accents and could leave the console changed. The code page is not touched any more.
+- A second Ctrl+C ends `curl -d @-` while it waits for input.
+- `daemon start` works when the TEMP folder does not exist, and gives the reason when it fails.
+- `import openapi` adds the schema check for an answer the document describes by reference or under `*/*`, which is what some generators write.
+- `import wsdl` puts an RPC operation in the namespace its binding gives. The server refused the request otherwise.
+- `diff-env` shows the method of an operation without a name once.
+- `trust add --from-url --ca` no longer calls a certificate self-signed when the server only left its issuer out.
 
 ## [3.3.2] - 2026-12-21
 

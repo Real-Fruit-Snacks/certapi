@@ -49,6 +49,8 @@ public sealed class FuzzPlan
 
 public sealed record FuzzReport(IReadOnlyList<FuzzResult> Results)
 {
+    /// <summary>How many probes there were to make: more than <see cref="Total"/> when the scan was cancelled.</summary>
+    public int Planned { get; init; }
     public int Total => Results.Count;
     public int Discovered => Results.Count(r => FuzzClassifier.IsDiscovery(r.Outcome));
     public bool AllErrored => Results.Count > 0 && Results.All(r => r.Outcome == FuzzOutcome.Error);
@@ -111,6 +113,8 @@ public static class EndpointFuzzer
                             DiscardBody = plan.DiscardBody
                         };
                         var response = await send(request, ct);
+                        // Cut off by the cancellation: that says nothing about the endpoint.
+                        if (response.Error is not null && ct.IsCancellationRequested) return;
                         var result = new FuzzResult(method, path, url, response.StatusCode, response.ReasonPhrase,
                             response.BodyLength, response.Elapsed, FuzzClassifier.Classify(response), response.Error?.Message);
                         results[index] = result;
@@ -132,12 +136,11 @@ public static class EndpointFuzzer
         }
 
         await Task.WhenAll(workers);
-        ct.ThrowIfCancellationRequested();
 
         var finalResults = new List<FuzzResult>(probes.Count);
         foreach (var r in results)
             if (r is not null) finalResults.Add(r);
-        return new FuzzReport(finalResults);
+        return new FuzzReport(finalResults) { Planned = probes.Count };
     }
 
     private static HttpMethod ParseMethod(string method) => method switch

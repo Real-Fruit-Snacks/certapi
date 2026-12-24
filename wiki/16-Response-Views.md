@@ -91,7 +91,7 @@ The baseline is one of these:
 - **`known-good`** — the last 2xx response of the matching saved request. `certapi run` records it
   automatically (and caps it at 1 MiB, so the workspace doesn't grow without limit).
 - **A `.har` file** — a response recorded in an HTTP (Hypertext Transfer Protocol) Archive.
-- **A `.json` file** — a response body you saved.
+- **A `.json` file** — a response saved with `certapi send … --json > before.json`.
 
 How the body is compared depends on what the body is:
 

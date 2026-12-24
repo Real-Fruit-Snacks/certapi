@@ -821,7 +821,7 @@ public static class EnvironmentDriftRunner
         {
             if (op.Skipped)
             {
-                sb.AppendLine($"  [i] SKIP     {op.Method,-7} {Redact(op.Name)} — {op.SkipReason}");
+                sb.AppendLine($"  [i] SKIP     {op.Method,-7} {Label(op)} — {op.SkipReason}");
                 continue;
             }
             string tok = op.HighestSeverity switch
@@ -835,7 +835,7 @@ public static class EnvironmentDriftRunner
             string timing = op.Samples >= 3
                 ? $"p99 {op.LeftP99Ms:0.#}ms->{op.RightP99Ms:0.#}ms"
                 : $"{op.LeftP50Ms:0.#}ms->{op.RightP50Ms:0.#}ms";
-            sb.AppendLine($"  {tok} {op.Method,-7} {Redact(op.Name)} ({statusPair}, {timing})");
+            sb.AppendLine($"  {tok} {op.Method,-7} {Label(op)} ({statusPair}, {timing})");
             foreach (var f in op.Findings)
                 sb.AppendLine($"      - [{f.Severity}] ({f.Category}) {Redact(f.Message)}");
         }
@@ -858,7 +858,7 @@ public static class EnvironmentDriftRunner
 
         foreach (var op in report.Operations)
         {
-            xml.Start("testcase").Attribute("name", CleanXml($"{op.Method} {Redact(op.Name)}"))
+            xml.Start("testcase").Attribute("name", CleanXml($"{op.Method} {Label(op)}"))
                 .Attribute("classname", CleanXml($"certapi.diff_env.{SanitizeClass(Redact(report.RightName))}"))
                 .Attribute("time", (op.RightP50Ms / 1000.0).ToString("0.###", CultureInfo.InvariantCulture));
 
@@ -903,7 +903,7 @@ public static class EnvironmentDriftRunner
                     "warning" => "warning",
                     _ => "notice"
                 };
-                string title = EscapeGhProp($"diff-env [{f.Category}] {op.Method} {Redact(op.Name)}");
+                string title = EscapeGhProp($"diff-env [{f.Category}] {op.Method} {Label(op)}");
                 string msg = EscapeGhData($"{Redact(f.Message)} ({op.LeftUrl} -> {op.RightUrl})");
                 sb.Append("::").Append(level).Append(" title=").Append(title).Append("::").AppendLine(msg);
             }
@@ -928,7 +928,7 @@ public static class EnvironmentDriftRunner
             if (op.Skipped)
             {
                 rows.Add(new HtmlReportRow("[i]", true, "pass",
-                    [op.Method, Redact(op.Name), "SKIP", "-", op.SkipReason ?? "mutating skipped"]));
+                    [op.Method, Label(op), "SKIP", "-", op.SkipReason ?? "mutating skipped"]));
                 continue;
             }
             string tok = op.HighestSeverity switch
@@ -951,7 +951,7 @@ public static class EnvironmentDriftRunner
                 ? null
                 : string.Join("\n", op.Findings.Select(f => $"[{f.Severity}] ({f.Category}) {Redact(f.Message)}"));
             rows.Add(new HtmlReportRow(tok, passed, bucket,
-                [op.Method, Redact(op.Name), statusText, latencyText, summary], detail));
+                [op.Method, Label(op), statusText, latencyText, summary], detail));
         }
 
         return HtmlReportBuilder.RenderCustom(
@@ -1536,6 +1536,11 @@ public static class EnvironmentDriftRunner
     };
 
     private static string Redact(string? s) => HtmlReportBuilder.RedactFreeText(s);
+
+    /// <summary>An operation's name where its method already stands before it: an operation without a
+    /// name of its own is called "GET /path".</summary>
+    private static string Label(DriftOperationResult op) => Redact(
+        op.Name.StartsWith(op.Method + " ", StringComparison.Ordinal) ? op.Name[(op.Method.Length + 1)..] : op.Name);
 
     private static bool IsSecretJsonPath(string path)
     {

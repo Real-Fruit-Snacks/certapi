@@ -22,12 +22,20 @@ public static class WorkspaceMerge
         var placed = new HashSet<CollectionNode>();
         Nodes(target.Collections, incoming.Collections);
 
+        // Two environments or chains of one name are two: each of the target's takes one incoming one.
+        var taken = new HashSet<object>();
         foreach (var env in incoming.Environments)
         {
-            var there = target.Environments.Find(e => Same(e.Id, env.Id)) ??
-                        target.Environments.Find(e => e.Name.Equals(env.Name, StringComparison.OrdinalIgnoreCase) &&
+            var there = target.Environments.Find(e => Same(e.Id, env.Id) && !taken.Contains(e)) ??
+                        target.Environments.Find(e => e.Name.Equals(env.Name, StringComparison.OrdinalIgnoreCase) && !taken.Contains(e) &&
                                                       !incoming.Environments.Exists(i => Same(i.Id, e.Id)));
-            if (there is null) { target.Environments.Add(env); continue; }
+            taken.Add(there ?? env);
+            if (there is null)
+            {
+                if (target.Environments.Exists(e => Same(e.Id, env.Id))) env.Id = Guid.NewGuid().ToString("N");
+                target.Environments.Add(env);
+                continue;
+            }
             ids[env.Id] = there.Id;
             if (env.Name.Length > 0) there.Name = env.Name;
             foreach (var v in env.Variables)
@@ -49,9 +57,16 @@ public static class WorkspaceMerge
         {
             foreach (var step in chain.Steps)
                 if (ids.TryGetValue(step.RequestId, out string? id)) step.RequestId = id;
-            int at = target.Chains.FindIndex(c => Same(c.Id, chain.Id));
-            if (at < 0) at = target.Chains.FindIndex(c => c.Name.Equals(chain.Name, StringComparison.OrdinalIgnoreCase));
-            if (at < 0) { target.Chains.Add(chain); continue; }
+            int at = target.Chains.FindIndex(c => Same(c.Id, chain.Id) && !taken.Contains(c));
+            if (at < 0) at = target.Chains.FindIndex(c => c.Name.Equals(chain.Name, StringComparison.OrdinalIgnoreCase) && !taken.Contains(c) &&
+                                                          !incoming.Chains.Exists(i => Same(i.Id, c.Id)));
+            taken.Add(chain);
+            if (at < 0)
+            {
+                if (target.Chains.Exists(c => Same(c.Id, chain.Id))) chain.Id = Guid.NewGuid().ToString("N");
+                target.Chains.Add(chain);
+                continue;
+            }
             chain.Id = target.Chains[at].Id;
             target.Chains[at] = chain;
         }
@@ -83,7 +98,7 @@ public static class WorkspaceMerge
                 {
                     // Its children are added one by one: the target may have some of them elsewhere.
                     node.Children = new();
-                    if (node.Id is { } taken && known.ContainsKey(taken)) ids[taken] = node.Id = Guid.NewGuid().ToString("N");
+                    if (node.Id is { } used && known.ContainsKey(used)) ids[used] = node.Id = Guid.NewGuid().ToString("N");
                     into.Add(node);
                     there = node;
                 }

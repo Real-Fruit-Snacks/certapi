@@ -297,15 +297,25 @@ public static class FolderWorkspace
 
     private const string ChainsParent = "chains/", EnvironmentsParent = "environments/", CollectionsParent = "collections/";
 
-    /// <summary>The place to give the next sibling: the one its file states when that still sorts after
-    /// the sibling before it, otherwise its index, or the first free place after that sibling. Siblings
-    /// that state no place are sorted by file name, and so is what follows them.</summary>
-    private static int NextOrder(ref int previous, int index, int? stated)
+    /// <summary>The places of siblings, given out one after the other. The place its file states stays when
+    /// the sibling is then read back after the one before it: files with the same place are read in the order
+    /// of their names. Otherwise it is the sibling's index, or the first free place after that sibling.
+    /// Siblings that state no place are sorted by file name, and so is what follows them.</summary>
+    private sealed class Places
     {
-        previous = stated is { } s && s >= previous ? s
-            : index > previous ? index
-            : previous == int.MaxValue ? int.MaxValue : previous + 1;
-        return previous;
+        private int _last = int.MinValue;
+        private string _lastName = "";
+
+        public int Next(int index, int? stated, string fileName)
+        {
+            bool stays = stated > _last || stated == int.MaxValue ||
+                (stated == _last && StringComparer.OrdinalIgnoreCase.Compare(_lastName, fileName) < 0);
+            _last = stays ? stated!.Value
+                : index > _last ? index
+                : _last == int.MaxValue ? int.MaxValue : _last + 1;
+            _lastName = fileName;
+            return _last;
+        }
     }
 
     /// <summary>Whether an entry of .env.local belongs to something in the workspace.</summary>
@@ -861,7 +871,7 @@ public static class FolderWorkspace
             baseKeys.Add((n, safeName, baseSlug, entryKey, onDisk));
         }
 
-        int previousOrder = int.MinValue;
+        var places = new Places();
 
         for (int i = 0; i < baseKeys.Count; i++)
         {
@@ -915,7 +925,7 @@ public static class FolderWorkspace
                     Path = relPath,
                     Id = nodeId,
                     Name = safeName,
-                    Order = NextOrder(ref previousOrder, i, onDisk?.Order) is var place and not int.MaxValue ? place : null,
+                    Order = places.Next(i, onDisk?.Order, slug) is var place and not int.MaxValue ? place : null,
                     DefaultBaseUrl = safeDefaultBase,
                     DefaultCertThumbprint = node.DefaultCertThumbprint
                 });
@@ -938,7 +948,7 @@ public static class FolderWorkspace
                 expectedFiles.Add(filePath);
                 bool same = onDisk?.Item is CollectionNode { Request: { } was } wasNode &&
                     SameRequest(wasNode, was, node, req, safeName, onDisk.Text);
-                int order = NextOrder(ref previousOrder, i, same ? onDisk!.Order : null);
+                int order = places.Next(i, same ? onDisk!.Order : null, candidateName);
                 string httpContent = SerializeRequestHttp(node, safeName, order, req, localSecrets);
                 if (same)
                 {
@@ -1304,7 +1314,7 @@ public static class FolderWorkspace
             else counts[baseSlugs[i]] = counts.TryGetValue(baseSlugs[i], out int n) ? n + 1 : 1;
         }
 
-        int previousOrder = int.MinValue;
+        var places = new Places();
         for (int i = 0; i < chains.Count; i++)
         {
             var chain = chains[i];
@@ -1320,7 +1330,7 @@ public static class FolderWorkspace
             bool same = onDisk[i]?.Item is RequestChain was &&
                 SerializeChain(was, safeName, 0) == SerializeChain(chain, safeName, 0) &&
                 (safeName == (chain.Name ?? "") || disk.Secrets.Values.ContainsKey($"chain/{chain.Id}/name"));
-            int order = NextOrder(ref previousOrder, i, same ? onDisk[i]!.Order : null);
+            int order = places.Next(i, same ? onDisk[i]!.Order : null, fileName);
             if (!same || order != onDisk[i]!.Order) pendingWrites.Add((filePath, SerializeChain(chain, safeName, order)));
         }
     }
@@ -1363,7 +1373,7 @@ public static class FolderWorkspace
             else counts[baseSlugs[i]] = counts.TryGetValue(baseSlugs[i], out int n) ? n + 1 : 1;
         }
 
-        int previousOrder = int.MinValue;
+        var places = new Places();
         for (int i = 0; i < environments.Count; i++)
         {
             var env = environments[i];
@@ -1378,7 +1388,7 @@ public static class FolderWorkspace
                 DisambiguateSlug(baseSlugs[i], counts[baseSlugs[i]] > 1, env.Id, ".env", allocated) + ".env";
             string filePath = EnsureWithinRoot(root, Path.Combine(envsRoot, fileName));
             expectedFiles.Add(filePath);
-            int order = NextOrder(ref previousOrder, i, onDisk[i]?.Order);
+            int order = places.Next(i, onDisk[i]?.Order, fileName);
 
             var sb = new StringBuilder();
             sb.Append("# @certapi.id ").AppendLine(SanitizeDirectiveValue(env.Id));

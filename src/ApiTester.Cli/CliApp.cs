@@ -413,11 +413,13 @@ public static class CliApp
             // Before the profile is resolved: help must work even when the configuration is broken.
             if (PrintedHelp(command, rest, stdout)) return ExitCodes.Ok;
             // `config init` writes a configuration, so it must work when the current one is broken.
-            bool writesConfig = command == "config" &&
-                rest.FirstOrDefault(a => !a.StartsWith('-'))?.Equals("init", StringComparison.OrdinalIgnoreCase) == true;
+            string? configAction = command == "config" ? rest.FirstOrDefault(a => !a.StartsWith('-'))?.ToLowerInvariant() : null;
+            bool writesConfig = configAction == "init";
             if (g.SafeMode) services.SafeMode = true;
-            if (!writesConfig) services.Profile = ResolveProfile(g.Config, g.Profile, g.NoConfig, services, log);
-            else services.ExplicitConfigPath = g.Config;
+            if (writesConfig) services.ExplicitConfigPath = g.Config;
+            // `config path` names the file and `config profiles` the profiles to choose from: neither
+            // needs a default profile that works.
+            else services.Profile = ResolveProfile(g.Config, g.Profile, g.NoConfig, services, log, useDefault: configAction is not ("path" or "profiles"));
             return command switch
             {
                 "--version" or "-v" => Version(stdout),
@@ -518,7 +520,7 @@ public static class CliApp
     /// to apply. <c>--no-config</c> short-circuits every discovery rule, which is what makes a run
     /// reproducible regardless of what happens to sit in the working directory.</summary>
     internal static ConfigProfile? ResolveProfile(
-        string? configPath, string? profileName, bool noConfig, CliServices services, CliLog log, bool walkUp = true)
+        string? configPath, string? profileName, bool noConfig, CliServices services, CliLog log, bool walkUp = true, bool useDefault = true)
     {
         if (noConfig) return null;
 
@@ -550,6 +552,7 @@ public static class CliApp
             // Propagate top-level safeMode before profile resolution so corporate lockdown holds even
             // when no defaultProfile is set or a profile writes "safeMode": false.
             if (config.SafeMode == true) services.SafeMode = true;
+            if (profileName is null && !useDefault) return null;
             var profile = config.Resolve(profileName);
             if (profile?.SafeMode == true) services.SafeMode = true;
             if (profile is not null)

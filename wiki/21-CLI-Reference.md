@@ -451,11 +451,11 @@ Assertion syntax:
 ```
 status == 200          status < 300           time < 500
 header <name> contains <value>                body <jsonpath> exists
-body-text matches <regex>
+body-text matches <regex>                     body <jsonpath> schema @<file>
 cors <origin> allowed     cors <origin> credentials     cors <origin> blocked
 ```
 
-Operators: `==` `!=` `contains` `matches` `exists` `!exists` `<` `>`.
+Operators: `==` `!=` `contains` `matches` `exists` `!exists` `<` `>` `schema` (`body $ schema …` checks the whole body).
 
 `cors <origin> …` judges the response the way a browser on that origin would: `allowed` (a page
 there can read it), `credentials` (also when sent with cookies or the client certificate — what a
@@ -776,7 +776,7 @@ Accepts the [certificate](#certificate-options), [transport](#transport-options)
 
 | Option | Default | What it does |
 |---|---|---|
-| `-w, --wordlist <file>` | built-in | Paths to probe, one per line: `PATH`, or `METHOD PATH`; a full `https://` URL on a line overrides the base URL; blank lines and `#` comments are ignored. `-` reads from stdin, so it composes with any tool that produces a list (a second Ctrl+C then quits at once). Omit it entirely for the built-in starter list |
+| `-w, --wordlist <file>` | built-in | Paths to probe, one per line: `PATH`, or `METHOD PATH`; a full `https://` URL on a line overrides the base URL; blank lines and `#` comments are ignored. `-` reads from stdin, so it composes with any tool that produces a list (a second Ctrl+C then quits at once). Omit it entirely for the built-in starter list. Under `--safe-mode` a list that names a writing method is refused (exit 2), and the built-in list goes without its few |
 | `-X, --methods <list>` | `GET` | Comma-separated methods to try against each path. `GET,POST,OPTIONS` finds endpoints that exist but reject a GET |
 
 ### Request
@@ -813,12 +813,16 @@ effect here.
 | Option | Default | What it does |
 |---|---|---|
 | `--json` | off | A JSON `{ results, summary }` document instead of the table |
-| `-o, --output <file>` | none | Write the discovered paths out as a wordlist — or the JSON report, with `--json`. Feeds the next run |
+| `-o, --output <file>` | none | Write what was found out as a wordlist (`PATH`, or `METHOD PATH` for a method other than GET) — or the JSON report, with `--json`. Feeds the next run |
 | `--save-collection <name>` | none | Save what was found as saved requests in a collection, ready to send |
 | `--workspace <file>` | live state | Use a workspace file instead of the live state |
 | `-q, --quiet` | off | No progress counter on stderr |
 | `--har <file>` | none | Capture every probe as one HTTP Archive |
 | `--har-include-secrets` | off | Keep credential header values in it (the same credential headers [`send --har`](#capturing-the-exchange) redacts) |
+
+Ctrl+C ends the scan early: what was found until then is shown and saved like the results of a whole
+one, the JSON summary carries `cancelledOf` (how many probes there were to make), and the exit code is 1.
+It is also 1 when no probe could connect, and when a file or a collection you asked for could not be saved.
 
 ---
 
@@ -1457,7 +1461,7 @@ Swagger 2's `formData` parameters are `--param`s too, and make up the form.
 
 After the call, unless `--no-validate`: the status must be one the operation lists (an exact code,
 a range such as `4XX`, or `default`), and the body must match the JSON Schema documented for that
-status — the same checks as [`--assert-schema`](#testing), with `$ref`s resolved within the
+status — the same check as [`--assert "body $ schema @<file>"`](#testing), with `$ref`s resolved within the
 document. A mismatch is exit 1 and names the failing rule.
 
 | Option | Default | What it does |
@@ -1536,7 +1540,7 @@ is fetched once.
 | `--parallel <n>` | `4` | Requests at once, at most 32 |
 | `--delay <ms>` | `0` | Wait this long between requests on each worker, to go easy on a fragile server |
 | `--no-robots` | off | Ignore `robots.txt`, which is otherwise read and obeyed (the `*` group, longest match wins) |
-| `--mirror <dir>` | none | Save every body under `<dir>/<host>/<path>` — a folder's page as `index.html`, a non-default port as `host_port` — for an offline copy of an internal site. Links are left as written. Names are cleaned so nothing can be written outside `<dir>` |
+| `--mirror <dir>` | none | Save every body under `<dir>/<host>/<path>` — a folder's page as `index.html`, a non-default port as `host_port` — for an offline copy of an internal site. Links are left as written. Names are cleaned so nothing can be written outside `<dir>`. A page that could not be saved is named, and the exit code is 1 |
 | `--json` | off | One JSON object per URL (JSON Lines) instead of the table |
 | `-H, --header "k: v"` | none | Send this header with every request. Repeatable |
 | `--bearer <token>`, `-u, --basic <user:password>`, `-b, --cookie <cookies>` | none | Authentication, as on [`send`](#send) |
@@ -1639,7 +1643,7 @@ kind is refused.
 | Option | Default | What it does |
 |---|---|---|
 | `-t, --topic <filter>` | none | Subscribe to a topic filter; `+` and `#` wildcards. Repeatable |
-| `--publish <topic>` | none | Publish to this topic: each `-m`, or each line piped on stdin |
+| `--publish <topic>` | none | Publish to this topic: each `-m`, or each line piped on stdin, as it arrives |
 | `-m, --message <text>` | none | A message to publish; `@file` reads a file byte for byte. Repeatable |
 | `--retain` | off | Ask the broker to retain the published messages |
 | `--qos <0\|1>` | `0` | Quality of service for publishing and subscribing. QoS 1 waits for the broker's acknowledgement of each publish, so a refusal is seen (exit 1) |

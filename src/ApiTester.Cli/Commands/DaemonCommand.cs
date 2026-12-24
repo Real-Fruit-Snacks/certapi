@@ -145,7 +145,8 @@ public static class DaemonCommand
                 }
                 if (!TryStartDetached(exe, childArgs, out int childPid))
                 {
-                    stderr.WriteLine("error: could not start background daemon process.");
+                    int why = Marshal.GetLastWin32Error();
+                    stderr.WriteLine("error: could not start background daemon process" + (why == 0 ? "." : ": " + new System.ComponentModel.Win32Exception(why).Message));
                     return ExitCodes.Failure;
                 }
 
@@ -216,7 +217,7 @@ public static class DaemonCommand
                 bInheritHandles: false,
                 dwCreationFlags: DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW,
                 lpEnvironment: IntPtr.Zero,
-                lpCurrentDirectory: Path.GetTempPath(),
+                lpCurrentDirectory: Environment.SystemDirectory,   // always there, and nobody has to delete it
                 ref si,
                 out var pi);
             if (!ok) return false;
