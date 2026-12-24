@@ -320,6 +320,17 @@ a third of the size of the one in 3.3.2, and four to seven times faster to start
 - `call` refuses a path parameter that is empty, `.` or `..`, which called another address, such as the whole collection. It checks no body after `HEAD`, 204 and 304.
 - HAR files have every field HAR 1.2 requires, so browser tools open them. Files from earlier versions are still read.
 - `send --warm --trace` prints the trace, `token` takes an empty `access_token` as a failure, and `token --safe-mode inspect` works.
+- `audit` judges the address it is given and names where it redirects to; it reported on the target of the redirect. Something that is not a web address is refused.
+- `guard` checks the first answer when a status of 300 to 399 is expected, and reports the certificate that expires first on the way through redirects. Targets from a file without limits of their own get the typed `--slo-ms` and `--cert-warn-days`.
+- `cors` says that nothing was checked, and exits 1, when a request needs no preflight and was not sent. It said that the request was allowed.
+- `tls --pinnedpubkey` reports a server whose key is not one of the pins; the option had no effect.
+- `mock --har`, `serve --replay` and `twin` find a recorded request whose address has encoded characters, and leave out recorded requests that got no answer.
+- `twin` answers as the specification describes with `2XX`, `default`, other JSON types and examples, and refuses a file of another kind, an empty cassette and a `--diff-out` it cannot write at the start.
+- `map` resolves relative addresses against a page's `<base href>`.
+- `serve --cors` takes an origin as a browser writes it (a path is dropped, capitals and a default port are fine) and refuses a wildcard; such values matched no page. `--no-cors` and `--no-browser` work with a profile that sets other CORS options, and `--vhost` names a suffix that is not a host name.
+- `serve` keeps the `#fragment` of a redirect it rewrites, compares compressed answers of a shadowed site by their content, and its HTTP/2 listener no longer refuses a caller that keeps to the announced number of streams.
+- `pki` files end with a line break, so they can be joined into one, and revoking a certificate again without a reason keeps the reason it has.
+- MCP: `export_sdk` returns a client that works when redaction is on, `diff_known_good` and `security_audit` are no longer announced as read-only, and `callsInLastMinute` counts without `--rate-limit`.
 
 ## [3.3.2] - 2026-12-21
 

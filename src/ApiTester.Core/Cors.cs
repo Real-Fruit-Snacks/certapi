@@ -407,6 +407,8 @@ public sealed record CorsProbeResult
     public ApiResponse? Response { get; init; }
     /// <summary>Why the request itself was not sent (an unsafe method without --actual, or a failed preflight).</summary>
     public string? NotSent { get; init; }
+    /// <summary>No preflight was needed and the request was held back: there is no answer to judge.</summary>
+    public bool NothingChecked { get; init; }
     public IReadOnlyList<CorsHop> Hops { get; init; } = Array.Empty<CorsHop>();
 }
 
@@ -457,6 +459,7 @@ public static class CorsProbe
         var readable = new List<string>();
         var hidden = new List<string>();
         string? notSent = null;
+        bool nothingChecked = false;
         var current = new Uri(url);
         var hopRequest = request;
         string? hopBody = body;
@@ -492,9 +495,15 @@ public static class CorsProbe
             string method = hopRequest.Method.ToUpperInvariant();
             if (problems.Count > 0) notSent = "a browser stops at the failed preflight";
             else if (hop == 0 && sendActual == false) notSent = "not asked for";
-            else if (hop == 0 && sendActual != true && !Safe.Contains(method)) notSent = $"{method} may change something on the server, so only its preflight was checked (--actual sends it)";
+            else if (hop == 0 && sendActual != true && !Safe.Contains(method)) notSent = $"{method} may change something on the server{(preflight is null ? "" : ", so only its preflight was checked")} (--actual sends it)";
             if (notSent is not null)
             {
+                if (preflight is null && problems.Count == 0)
+                {
+                    nothingChecked = true;
+                    problems.Add("nothing was checked: a request like this needs no preflight, and it was not sent" +
+                        (sendActual == false ? "" : " (--actual sends it)"));
+                }
                 hops.Add(new CorsHop(current.AbsoluteUri, hopRequest.Origin, method, preflight, null, null));
                 break;
             }
@@ -596,6 +605,7 @@ public static class CorsProbe
             Preflight = firstPreflight,
             Response = response,
             NotSent = notSent,
+            NothingChecked = nothingChecked,
             Hops = hops,
             Verdict = new CorsVerdict
             {
@@ -640,7 +650,8 @@ public static class CorsProbe
                 sb.AppendLine(hop.Response is { Error: null } r ? $" → {r.StatusCode}" : " → no answer");
             }
         foreach (var ok in v.Passed) sb.Append("  ok       ").AppendLine(ok);
-        foreach (var problem in v.Problems) sb.Append("  BLOCKED  ").AppendLine(problem);
+        if (!result.NothingChecked)
+            foreach (var problem in v.Problems) sb.Append("  BLOCKED  ").AppendLine(problem);
         foreach (var note in v.Notes) sb.Append("  note     ").AppendLine(note);
         if (result.Response is { Error: null })
         {
@@ -652,7 +663,9 @@ public static class CorsProbe
     }
 
     public static string Verdict(CorsProbeResult result, CorsRequest request) =>
-        !result.Verdict.Allowed
+        result.NothingChecked
+            ? result.Verdict.Problems[0]
+            : !result.Verdict.Allowed
             ? $"blocked: a browser on {request.Origin} would refuse this{(request.Credentials ? " (with credentials)" : "")}"
             : result.Response is null
                 ? $"the preflight allows it: a page on {request.Origin} may send this request{(request.Credentials ? " with credentials" : "")}; whether it may read the answer depends on the response, which sending the request checks (--actual)"
@@ -1368,6 +1381,9 @@ public static class CorsDiff
                 diffs.Add(new CorsDiffEntry(request.Origin, request.Method, field, a, b));
         }
 
+        // Two sides that were never asked are not two sides that agree.
+        if (left.NothingChecked && right.NothingChecked)
+            diffs.Add(new CorsDiffEntry(request.Origin, request.Method, "verdict", "not checked", "not checked"));
         Add("verdict", left.Verdict.Allowed ? "allowed" : "blocked", right.Verdict.Allowed ? "allowed" : "blocked");
         if (left.Preflight is not null || right.Preflight is not null)
         {

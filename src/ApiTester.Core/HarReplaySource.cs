@@ -49,11 +49,14 @@ public sealed class HarReplaySource
         int count = 0;
         foreach (var entry in har.Log.Entries)
         {
+            // A request that was blocked or cancelled is recorded with status 0: it has no answer to give.
+            if (entry.Response.Status < 100) continue;
             var (path, rawQuery) = SplitUrl(entry.Request.Url);
             string method = NormalizeMethod(entry.Request.Method);
-            string normalizedQuery = NormalizeQuery(entry.Request.QueryString.Count > 0
-                ? entry.Request.QueryString.Select(q => new KeyValuePair<string, string>(q.Name, q.Value))
-                : QueryString.Parse(rawQuery));
+            // The address first: some recordings list the query's values decoded, others as they were sent.
+            string normalizedQuery = NormalizeQuery(rawQuery.Length > 0
+                ? QueryString.Parse(rawQuery)
+                : entry.Request.QueryString.Select(q => new KeyValuePair<string, string>(q.Name, q.Value)));
 
             var recorded = BuildRecordedResponse(entry.Response);
 
@@ -112,9 +115,12 @@ public sealed class HarReplaySource
         return bucket;
     }
 
+    /// <summary>The recorded address and the one asked for both go through <see cref="Uri"/>, which writes
+    /// a path in one way only (<c>%7E</c> as <c>~</c>, no dot segments), so the same request matches itself.</summary>
     private static (string Path, string RawQuery) SplitUrl(string url)
     {
         url ??= "";
+        if (url.StartsWith('/')) url = "http://localhost" + url;
         string path, rawQuery;
         if (Uri.TryCreate(url, UriKind.Absolute, out var uri) && !uri.IsFile)
         {

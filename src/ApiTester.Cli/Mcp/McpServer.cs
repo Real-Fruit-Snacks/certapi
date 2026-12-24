@@ -6,7 +6,11 @@ using ApiTester.Core;
 namespace ApiTester.Cli.Mcp;
 
 /// <summary>The JSON text a tool returns and whether it represents an error.</summary>
-public sealed record ToolResult(string Json, bool IsError);
+public sealed record ToolResult(string Json, bool IsError)
+{
+    /// <summary>The redaction was done where the meaning of each field is known, and is not done again.</summary>
+    internal bool IsRedacted { get; init; }
+}
 
 /// <summary>The behavioral hints the 2025-03-26 protocol revision added to a tool listing. Every
 /// hint is optional and advisory — a host uses them for permission decisions, so a tool that
@@ -781,7 +785,7 @@ public sealed class McpServer
             catch (Exception ex) { tr = new ToolResult(CliJson.Error(ex.Message), IsError: true); }
         }
 
-        string outJson = _outputTransform is not null ? _outputTransform(tr.Json) : tr.Json;
+        string outJson = _outputTransform is not null && !tr.IsRedacted ? _outputTransform(tr.Json) : tr.Json;
         var result = new JsonObject
         {
             ["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = outJson }),

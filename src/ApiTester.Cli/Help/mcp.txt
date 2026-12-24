@@ -86,6 +86,7 @@ Configure your MCP host to launch this command.
                           --http-token) are refused: use their environment variables
 
 The transport options apply to every call the tools make, with the same rules as `send`.
+Only cert_health always connects directly, never through the proxy.
 
 <<transport options>>
 

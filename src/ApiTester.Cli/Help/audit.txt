@@ -2,6 +2,7 @@ Usage: certapi audit <url> [options]
 
 Audits an API endpoint for TLS/mTLS, security header, CORS, JWT, and BOLA/IDOR posture,
 emitting human-readable output, JSON (--json), or GitHub Code Scanning SARIF 2.1.0 (--sarif).
+A redirect is not followed: the address given is audited, and the output names where it leads.
 
   <url>                    Target URL to audit
   -X, --method <METHOD>    HTTP method (default: GET)

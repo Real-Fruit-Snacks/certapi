@@ -5,13 +5,16 @@ and server certificate expiry countdowns, optionally serving Prometheus /metrics
 /health plus firing webhook alerts on state transitions.
 
 Every probe opens a new connection, so it sees the certificate a new visitor gets, and its
-latency includes the connection and the TLS handshake.
+latency includes the connection and the TLS handshake. Redirects are followed, and the
+certificate that expires first on the way is the one reported; with an expected status of
+300-399 the first answer is checked instead.
 
 Targets whose addresses differ only in what is hidden here (the query) are told apart by a
 number after the name, in the order given: "… #2".
 
   <url>...                 One or more target URLs to monitor
-  --targets <file>         JSON file describing an array of GuardTargetConfig objects
+  --targets <file>         JSON file describing an array of GuardTargetConfig objects. One without
+                           MaxLatencyMs or CertWarnDays gets --slo-ms and --cert-warn-days
   --interval <seconds>     Seconds between probe cycles (default: 30)
   --expected-status <code> Expected HTTP status code for positional URLs (default: 200)
   --slo-ms <ms>            Maximum allowed latency in ms before SLO breach (default: 2000). A target

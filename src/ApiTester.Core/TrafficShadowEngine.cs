@@ -299,6 +299,16 @@ public sealed class TrafficShadowEngine : IAsyncDisposable
         catch (OperationCanceledException) { }
     }
 
+    /// <summary>The answer with its body as it was before compression, so JSON is compared as JSON. A
+    /// body that cannot be decoded is compared by its bytes.</summary>
+    private static ResponseSnapshot Decoded(ResponseSnapshot answer)
+    {
+        foreach (var h in answer.Headers)
+            if (h.Key.Equals("Content-Encoding", StringComparison.OrdinalIgnoreCase))
+                return RecordedBody.Decode(answer.Body, h.Value) is { } plain ? answer with { Body = plain } : answer;
+        return answer;
+    }
+
     private async Task ExecuteJobAsync(ShadowJob job, CancellationToken ct)
     {
         var targetUri = ResolveShadowUri(_options.ShadowBaseUri, job.PathAndQuery);
@@ -371,7 +381,7 @@ public sealed class TrafficShadowEngine : IAsyncDisposable
 
             string? shadowCt = resp.Content.Headers.ContentType?.ToString();
             var shadowSnap = new ResponseSnapshot((int)resp.StatusCode, shadowHeaders, shadowBody, shadowCt);
-            var diff = ResponseDiff.Compare(job.PrimaryResponse, shadowSnap, _diffOptions);
+            var diff = ResponseDiff.Compare(Decoded(job.PrimaryResponse), Decoded(shadowSnap), _diffOptions);
 
             var safeHeaderDiffs = RedactHeaderDiffs(diff.Headers, _options.IncludeSecrets);
             var safeBodyDiffs = _options.IncludeSecrets ? diff.Body : ResponseDiff.WithoutSecrets(diff.Body, job.PrimaryResponse.ContentType ?? shadowCt);

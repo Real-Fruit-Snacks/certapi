@@ -29,7 +29,7 @@ public static class PkiCommand
         bool clientAuthFlag = args.Flag("--client-auth");
         string? daysRaw = args.Value("--days");
         string? password = args.Value("--password");
-        string reason = args.Value("--reason") ?? "unspecified";
+        string? reason = args.Value("--reason");
         string? portRaw = args.Value("--port");
         string? pkcs11Module = args.Value("--pkcs11-module");
         string? pkcs11SlotRaw = args.Value("--pkcs11-slot");
@@ -85,7 +85,7 @@ public static class PkiCommand
         string? rootCn, string? caCn, string? baseUrl, bool force, string? cn,
         IReadOnlyList<string> sanValues, IReadOnlyList<string> ipValues,
         bool serverAuthFlag, bool clientAuthFlag, string? daysRaw, string? password,
-        string reason, string? portRaw, string? pkcs11Module, ulong? pkcs11Slot,
+        string? reason, string? portRaw, string? pkcs11Module, ulong? pkcs11Slot,
         string? pkcs11Label, string? certPin, bool json, TextWriter stdout, TextWriter stderr, CliServices services)
     {
         switch (sub)
@@ -152,13 +152,17 @@ public static class PkiCommand
             {
                 if (positionals.Count < 2)
                     throw new CliUsageException("pki revoke requires <serial>.");
-                if (!RevocationReasons.Any(r => reason.Equals(r, StringComparison.OrdinalIgnoreCase) ||
+                if (reason is not null &&
+                    !RevocationReasons.Any(r => reason.Equals(r, StringComparison.OrdinalIgnoreCase) ||
                                                 reason.Equals(r.Replace("-", ""), StringComparison.OrdinalIgnoreCase)))
                     throw new CliUsageException($"--reason '{reason}' is not a revocation reason. It takes: {string.Join(", ", RevocationReasons)}.");
                 using var pkcs11 = OpenOptionalPkcs11(pkcs11Module, pkcs11Slot, pkcs11Label, certPin);
+                var asked = DateTime.UtcNow;
                 var rec = LocalPki.Revoke(dir, positionals[1], reason, pkcs11?.PublicCertificate, pkcs11?.Signer);
                 if (json)
                     stdout.WriteLine(LocalPki.SerializeJson(rec));
+                else if (reason is null && rec.RevokedUtc < asked)
+                    stdout.WriteLine($"Serial {rec.SerialHex} (CN={rec.CommonName}) was already revoked on {rec.RevokedUtc:yyyy-MM-dd} (reason={rec.RevocationReason}); nothing changed.");
                 else
                     stdout.WriteLine($"Revoked serial {rec.SerialHex} (CN={rec.CommonName}, reason={rec.RevocationReason}); CRL updated.");
                 return ExitCodes.Ok;

@@ -83,8 +83,22 @@ public static class TwinCommand
         }
         if (!string.IsNullOrWhiteSpace(cassettePath))
         {
-            try { engine.LoadCassette(CassetteArchive.Load(cassettePath)); }
+            try
+            {
+                var cassette = CassetteArchive.Load(cassettePath);
+                // Any other JSON object reads as a cassette without entries.
+                if (cassette.Entries.Count == 0) throw new FormatException("it is not a cassette, or nothing was recorded in it.");
+                engine.LoadCassette(cassette);
+            }
             catch (Exception ex) { throw new CliDataException($"Could not load --cassette '{cassettePath}': {ex.Message}"); }
+        }
+
+        // Written when the twin stops, so made sure of now.
+        if (diffOut is not null)
+        {
+            try { GatewayRecorder.EnsureWritable(diffOut, createFolder: !check); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            { throw new CliDataException($"--diff-out: cannot write to {diffOut}: {ex.Message}"); }
         }
 
         if (check)

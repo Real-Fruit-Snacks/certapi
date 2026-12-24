@@ -217,7 +217,7 @@ public static class CorsCommand
                 var v = result.Verdict;
                 string preflight = !v.PreflightNeeded ? "-" : result.Preflight is { Error: null } p ? p.StatusCode.ToString()! : "failed";
                 string status = result.Response is { Error: null } r ? r.StatusCode.ToString()! : result.NotSent is not null ? "unsent" : "-";
-                string verdict = v.Allowed ? (result.Response is null ? "preflight ok" : "allowed") : "BLOCKED: " + v.Problems[0];
+                string verdict = v.Allowed ? (result.Response is null ? "preflight ok" : "allowed") : (result.NothingChecked ? "" : "BLOCKED: ") + v.Problems[0];
                 stdout.WriteLine($"{request.Origin.PadRight(width)}  {request.Method,-7} {preflight,-9} {status,-6} {verdict}");
             }
             if (!quiet && results.Any(r => r.Result.NotSent is not null && r.Result.Verdict.Allowed))
@@ -370,14 +370,15 @@ public static class CorsCommand
                 stdout.WriteLine("live re-check:");
                 foreach (var l in liveResults)
                 {
-                    stdout.WriteLine($"{(l.Result.Verdict.Allowed ? "ok     " : "BLOCKED")}  {l.Request.Method,-7} {MarkdownSecrets.RedactUrl(l.Url)}  (from {l.Request.Origin})");
+                    stdout.WriteLine($"{(l.Result.Verdict.Allowed ? "ok     " : l.Result.NothingChecked ? "unsent " : "BLOCKED")}  {l.Request.Method,-7} {MarkdownSecrets.RedactUrl(l.Url)}  (from {l.Request.Origin})");
                     foreach (var p in l.Result.Verdict.Problems) stdout.WriteLine("           " + p);
                 }
             }
             if (suggestion is not null)
                 stdout.WriteLine("\n" + suggestion);
         }
-        bool ok = rows.All(r => r.Allowed) && liveResults.All(l => l.Result.Verdict.Allowed);
+        // A recorded request that is never sent again keeps the verdict of its recording.
+        bool ok = rows.All(r => r.Allowed) && liveResults.All(l => l.Result.Verdict.Allowed || l.Result.NothingChecked);
         return ok ? ExitCodes.Ok : ExitCodes.Failure;
     }
 
@@ -471,13 +472,15 @@ public static class CorsCommand
                 if (quiet && res.Verdict.Allowed) continue;
                 string verdict = res.Verdict.Allowed
                     ? (res.Response is null ? "preflight ok" : "allowed")
-                    : "BLOCKED: " + res.Verdict.Problems[0];
+                    : (res.NothingChecked ? "" : "BLOCKED: ") + res.Verdict.Problems[0];
                 stdout.WriteLine($"{req.Method,-7} {MarkdownSecrets.RedactUrl(u).PadRight(uWidth)}  {req.Origin.PadRight(oWidth)}  {verdict}");
             }
             stdout.WriteLine($"{checks.Count(c => c.Result.Verdict.Allowed)} of {checks.Count} operation check(s) allowed");
             if (suggestion is not null) stdout.WriteLine("\n" + suggestion);
         }
-        return checks.All(c => c.Result.Verdict.Allowed) ? ExitCodes.Ok : ExitCodes.Failure;
+        // With --preflight-only a sweep judges the operations that have a preflight.
+        return checks.All(c => c.Result.Verdict.Allowed || preflightOnly && c.Result.NothingChecked) && checks.Any(c => c.Result.Verdict.Allowed)
+            ? ExitCodes.Ok : ExitCodes.Failure;
     }
 
     private static int RunDiff(string leftUrl, string rightUrl, List<string> origins, List<string> methods,
@@ -630,13 +633,14 @@ public static class CorsCommand
 
     /// <summary>An origin is scheme://host[:port] with nothing after it; a trailing slash or a path
     /// typed by habit is dropped, because a browser never sends one.</summary>
-    internal static string NormalizeOrigin(string raw)
-    {
-        if (raw == "null") return raw;
-        if (!Uri.TryCreate(raw, UriKind.Absolute, out var u) || u.Scheme is not ("http" or "https") || u.Host.Length == 0)
-            throw new CliUsageException($"--origin expects scheme://host[:port] (or null), got '{raw}'.");
-        return u.GetLeftPart(UriPartial.Authority);
-    }
+    internal static string NormalizeOrigin(string raw) =>
+        OriginOf(raw) ?? throw new CliUsageException($"--origin expects scheme://host[:port] (or null), got '{raw}'.");
+
+    /// <summary>As above, and null for anything that is not an http(s) origin or <c>null</c>.</summary>
+    internal static string? OriginOf(string raw) =>
+        raw == "null" ? raw :
+        Uri.TryCreate(raw, UriKind.Absolute, out var u) && u.Scheme is "http" or "https" && u.Host.Length > 0
+            ? u.GetLeftPart(UriPartial.Authority) : null;
 
     internal static string Json(CorsProbeResult result, CorsRequest request, string url, string? suggestion = null)
     {

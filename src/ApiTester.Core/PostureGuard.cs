@@ -14,8 +14,18 @@ public sealed class GuardTargetConfig
     public string Url { get; set; } = "";
     public string Method { get; set; } = "GET";
     public int ExpectedStatus { get; set; } = 200;
-    public double MaxLatencyMs { get; set; } = 2000;
-    public int CertWarnDays { get; set; } = 30;
+    public double MaxLatencyMs { get => _maxLatencyMs ?? 2000; set => _maxLatencyMs = value; }
+    public int CertWarnDays { get => _certWarnDays ?? 30; set => _certWarnDays = value; }
+
+    private double? _maxLatencyMs;
+    private int? _certWarnDays;
+
+    /// <summary>The limits of a target that has none of its own.</summary>
+    internal void UseUnlessGiven(double maxLatencyMs, int certWarnDays)
+    {
+        _maxLatencyMs ??= maxLatencyMs;
+        _certWarnDays ??= certWarnDays;
+    }
 }
 
 public sealed class GuardTargetSnapshot
@@ -139,9 +149,15 @@ public sealed class PostureGuard : IAsyncDisposable
         // certificate it began with, long after the server has another. _transport sees to the same
         // for a TLS session.
         using var visitor = new ApiClient();
-        var resp = await visitor.SendAsync(req, _clientCert, _transport, _trustForHost?.Invoke(host), cancellationToken: ct).ConfigureAwait(false);
+        // A target that is to answer with a redirect is asked for that answer, not for where it leads.
+        var transport = cfg.ExpectedStatus is >= 300 and < 400 ? _transport with { FollowRedirects = false } : _transport;
+        var resp = await visitor.SendAsync(req, _clientCert, transport, _trustForHost?.Invoke(host), cancellationToken: ct).ConfigureAwait(false);
         double ms = resp.Elapsed.TotalMilliseconds;
-        double? certDays = resp.Connection?.ServerCertificateNotAfter is { } na
+        // A visitor needs every certificate on the way, so the one that ends first counts.
+        DateTime? certEnd = resp.Connection?.ServerCertificateNotAfter;
+        foreach (var hop in resp.Redirects)
+            if (hop.ServerCertificateNotAfter is { } end && (certEnd is null || end < certEnd)) certEnd = end;
+        double? certDays = certEnd is { } na
             ? (na.ToUniversalTime() - DateTime.UtcNow).TotalDays
             : null;
         bool certSoon = certDays is { } d && d <= cfg.CertWarnDays;

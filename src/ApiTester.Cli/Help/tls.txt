@@ -26,6 +26,7 @@ handshake.
                           --cert-serial, --cert-pin, --store, and curl's -E <file[:password]>)
   --connect-to / --interface / --resolve / -4 / -6 / --tls-min / --ca-file
                           As on send. A proxy is never used: this is not HTTP
+  --pinnedpubkey <pins>   Report a server whose key is not one of these as not trusted
 
 Global: --debug (verbose diagnostics) and --log-file <path> work here too.
 

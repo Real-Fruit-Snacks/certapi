@@ -171,9 +171,12 @@ public static class PortalMapper
                 text.Contains("<html", StringComparison.OrdinalIgnoreCase) ||
                 text.Contains("<script", StringComparison.OrdinalIgnoreCase))
             {
+                Uri pageBase = current;
+                try { pageBase = LinkExtractor.BaseOfPage(text, current); }
+                catch (RegexMatchTimeoutException) { }
                 try
                 {
-                    ExtractFromHtml(startUri, current, text, depth, maxDepth, options.ExcludePatterns, queue, endpoints);
+                    ExtractFromHtml(startUri, current, pageBase, text, depth, maxDepth, options.ExcludePatterns, queue, endpoints);
                     foreach (Match m in InlineScriptRegex().Matches(text))
                         ExtractFromScript(startUri, m.Groups[1].Value, endpoints);
                 }
@@ -185,7 +188,7 @@ public static class PortalMapper
                 foreach (Match m in scriptMatches)
                 {
                     string src = Attribute(m).Trim();
-                    if (!TryResolveSameOrigin(startUri, current, src, out var scriptUri)) continue;
+                    if (!TryResolveSameOrigin(startUri, pageBase, src, out var scriptUri)) continue;
                     string sKey = scriptUri.GetLeftPart(UriPartial.Path);
                     if (!visitedScripts.Add(sKey)) continue;
                     if (scriptsScanned >= maxPages * 2) break;
@@ -703,7 +706,7 @@ public static class PortalMapper
     }
 
     private static void ExtractFromHtml(
-        Uri startUri, Uri current, string html, int depth, int maxDepth,
+        Uri startUri, Uri current, Uri pageBase, string html, int depth, int maxDepth,
         IReadOnlyList<string>? excludePatterns,
         Queue<(Uri, int)> queue,
         Dictionary<string, DiscoveredEndpoint> endpoints)
@@ -715,7 +718,7 @@ public static class PortalMapper
                 string href = Attribute(m).Trim();
                 if (href.StartsWith('#') || href.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase) ||
                     href.StartsWith("javascript:", StringComparison.OrdinalIgnoreCase)) continue;
-                if (!TryResolveSameOrigin(startUri, current, href, out var next)) continue;
+                if (!TryResolveSameOrigin(startUri, pageBase, href, out var next)) continue;
                 if (IsStaticAsset(next.AbsolutePath) || IsExcludedPath(next.PathAndQuery, excludePatterns)) continue;
                 queue.Enqueue((StripFragment(next), depth + 1));
             }
@@ -727,7 +730,7 @@ public static class PortalMapper
             string action = AttrValue(tag, "action") ?? current.AbsolutePath;
             // Per HTML spec, <form> defaults to GET when method attribute is omitted.
             string method = (AttrValue(tag, "method") ?? "GET").ToUpperInvariant();
-            if (TryResolveSameOrigin(startUri, current, action, out var formUri))
+            if (TryResolveSameOrigin(startUri, pageBase, action, out var formUri))
                 RecordEndpoint(endpoints, method, formUri.AbsolutePath, "http", "form");
         }
     }

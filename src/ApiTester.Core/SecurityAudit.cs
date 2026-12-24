@@ -45,6 +45,9 @@ public sealed record SecurityAuditReport(
     DateTime? CertNotAfterUtc,
     IReadOnlyList<AuditFinding> Findings)
 {
+    /// <summary>Where the address redirects to. That address was not audited.</summary>
+    public string? RedirectsTo { get; init; }
+
     public bool HasSeverityAtOrAbove(AuditSeverity threshold) =>
         Findings.Any(f => f.Severity >= threshold);
 }
@@ -75,6 +78,7 @@ public static class SecurityAudit
             w.WriteEndObject();
         }
         w.WriteEndArray();
+        w.WriteString("redirectsTo", report.RedirectsTo);
         w.WriteEndObject();
     });
 
@@ -101,6 +105,8 @@ public static class SecurityAudit
         }
 
         var req = baselineRequest with { Headers = headers };
+        // Every finding is about the address that was given, not about where it redirects to.
+        transport = transport with { FollowRedirects = false };
         var baseline = await client.SendAsync(req, clientCert, transport, trustServerCertificate, cancellationToken: ct).ConfigureAwait(false);
 
         if (baseline.Error is { } baseErr)
@@ -355,7 +361,12 @@ public static class SecurityAudit
             baseline.StatusCode,
             baseline.Connection?.TlsProtocol,
             baseline.Connection?.ServerCertificateNotAfter,
-            findings);
+            findings)
+        {
+            RedirectsTo = baseline.StatusCode is >= 300 and < 400 && uri is not null &&
+                          HeaderValue(baseline.Headers, "Location") is { } location && Uri.TryCreate(uri, location, out var target)
+                ? RedactUrl(target.AbsoluteUri) : null
+        };
     }
 
     private static void InspectJwt(string jwt, string url, List<AuditFinding> findings)

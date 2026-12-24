@@ -13,7 +13,8 @@ certificates**), signs RFC 5280 CRLs, and runs a live local responder serving:
 - **RFC 6960 OCSP** (signed online revocation status)
 - **RFC 5280 CRL** (DER and PEM revocation lists)
 - **RFC 7030 EST** (`/cacerts` PKCS#7 trust bundle)
-- **Minimal RFC 8555 ACME** (directory/nonce/issuance endpoints for local lab automation)
+- **RFC 8555 ACME** directory, nonce, account and order replies, to try a client's first steps against; no
+  certificate is issued over ACME (`certapi pki issue` does that)
 
 ```powershell
 # 1. Initialize Root CA and Intermediate CA with embedded AIA/CDP URLs

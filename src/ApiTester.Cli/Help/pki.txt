@@ -7,7 +7,8 @@ Usage: certapi pki init   [--dir <path>] [--root-cn <cn>] [--ca-cn <cn>] [--url 
 
 Runs a self-contained local enterprise PKI lab with Root CA, Intermediate CA, leaf issuance,
 signed RFC 5280 DER/PEM CRL, live signed RFC 6960 OCSP responder, RFC 7030 PKCS#7 EST
-cacerts, and minimal RFC 8555 ACME endpoints — zero external dependencies.
+cacerts, and the RFC 8555 ACME directory, nonce, account and order replies (no certificate
+is issued over ACME). Zero external dependencies.
 
   --dir <path>         PKI directory (default: ./pki)
   --root-cn <cn>       Root CA Common Name (init)
@@ -23,7 +24,8 @@ cacerts, and minimal RFC 8555 ACME endpoints — zero external dependencies.
   --password <pw>      Encrypt exported .pfx and PKCS#8 .key with this password
   --reason <name>      CRL revocation reason (revoke): unspecified (default), key-compromise,
                        ca-compromise, affiliation-changed, superseded,
-                       cessation-of-operation or certificate-hold
+                       cessation-of-operation or certificate-hold. A certificate that is
+                       revoked already keeps its reason unless another one is given
   --port <n>           Port for 'pki serve' (default: 8890; 0 picks a free port)
   --pkcs11-module <p>  Sign issued certs, CRLs, or OCSP via a PKCS#11 hardware CA key
   --pkcs11-slot <id>   PKCS#11 token slot ID (requires --pkcs11-module)

@@ -332,7 +332,7 @@ public static class BrowserRewriter
         if (!absolute.Contains("://", StringComparison.Ordinal) ||
             !Uri.TryCreate(absolute, UriKind.Absolute, out var target)) return location;
 
-        if (GatewayUrlFor(target, route, options) is { } through) return through;
+        if (GatewayUrlFor(target, route, options) is { } through) return through + target.Fragment;
         notes.Add($"Redirect to '{escaped}' leaves the gateway; the browser will follow it " +
                   "directly and without the client certificate.");
         return location;
@@ -381,7 +381,7 @@ public static class BrowserRewriter
         string absolute = escaped.StartsWith("//", StringComparison.Ordinal) ? route.Upstream.Scheme + ":" + escaped : escaped;
         if (!absolute.Contains("://", StringComparison.Ordinal) || !Uri.TryCreate(absolute, UriKind.Absolute, out var target))
             return value;
-        return GatewayUrlFor(target, route, options) ?? value;
+        return GatewayUrlFor(target, route, options) is { } through ? through + target.Fragment : value;
     }
 
     /// <summary>The URL a browser should use for <paramref name="target"/>: this route's own

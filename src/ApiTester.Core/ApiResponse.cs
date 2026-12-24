@@ -58,6 +58,9 @@ public sealed record RedirectHop(
 
     /// <summary>The body the redirect came with. Null when it was not read, or not kept.</summary>
     public byte[]? Body { get; init; }
+
+    /// <summary>When the certificate of the server that redirected ends. Null when it was not asked over TLS.</summary>
+    public DateTime? ServerCertificateNotAfter { get; init; }
 }
 
 public sealed record ApiResponse
