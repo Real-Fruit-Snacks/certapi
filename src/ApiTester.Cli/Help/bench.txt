@@ -62,6 +62,7 @@ TLS / certificates:
 Variables:
   --env <name>            Environment ({{var}} values) from your workspace
   --var k=v               Override/add a variable (repeatable)
+  --strict-vars           Unresolved {{tokens}} become an error instead of a warning
   --workspace <file>      Read environments and saved requests from a workspace file
                           instead of the live state
 

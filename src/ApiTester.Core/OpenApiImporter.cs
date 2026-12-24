@@ -5,8 +5,10 @@ namespace ApiTester.Core;
 /// <summary>Builds a <see cref="ParsedCollection"/> from a JSON OpenAPI/Swagger document.
 /// Supports OpenAPI 3.x (<c>servers</c>) and Swagger 2.0 (<c>host</c>/<c>basePath</c>/<c>schemes</c>);
 /// operations are grouped into folders by their first tag.</summary>
-/// <summary>One parameter of an operation: query, path, header or cookie.</summary>
-public sealed record OpenApiParameter(string Name, string In, bool Required);
+/// <summary>One parameter of an operation: query, path, header, cookie or (Swagger 2) formData.</summary>
+/// <param name="ListSeparator">How several values are written when the parameter is a list: "" for one
+/// name=value pair each, otherwise what goes between them in a single value. Null when it is not a list.</param>
+public sealed record OpenApiParameter(string Name, string In, bool Required, string? ListSeparator = null);
 
 /// <summary>An operation found by <see cref="OpenApiImporter.FindOperation"/>. <see cref="ResponseSchemas"/>
 /// maps each documented status (or "default", "2XX") to its JSON body schema, null when it has none.</summary>
@@ -149,6 +151,7 @@ public static class OpenApiImporter
                 if (!match) continue;
 
                 var parameters = new List<OpenApiParameter>();
+                bool uploadsFile = false;
                 void Collect(JsonElement holder)
                 {
                     if (!holder.TryGetProperty("parameters", out var list) || list.ValueKind != JsonValueKind.Array) return;
@@ -161,7 +164,8 @@ public static class OpenApiImporter
                         if (name is null || where is null) continue;
                         bool required = where == "path" || (p.TryGetProperty("required", out var r) && r.ValueKind == JsonValueKind.True);
                         parameters.RemoveAll(x => x.Name == name && x.In == where);   // operation level beats path level
-                        parameters.Add(new OpenApiParameter(name, where, required));
+                        parameters.Add(new OpenApiParameter(name, where, required, ListSeparator(p, where, root)));
+                        uploadsFile |= StringOf(p, "type") == "file";
                     }
                 }
                 Collect(pathProp.Value);
@@ -179,15 +183,83 @@ public static class OpenApiImporter
                 {
                     bodyRequired = body.TryGetProperty("required", out var req) && req.ValueKind == JsonValueKind.True;
                     if (body.TryGetProperty("content", out var bc) && bc.ValueKind == JsonValueKind.Object)
-                        bodyType = bc.EnumerateObject().Select(c => c.Name).OrderBy(c => c.Contains("json") ? 0 : 1).FirstOrDefault();
+                        bodyType = PreferredBodyType(bc.EnumerateObject().Select(c => c.Name));
                 }
-                else if (parameters.Any(p => p.In == "body")) { bodyType = "application/json"; bodyRequired = parameters.First(p => p.In == "body").Required; }
+                else if (parameters.FirstOrDefault(p => p.In == "body") is { } bodyParameter)
+                {
+                    bodyType = PreferredBodyType(Consumes(op, root)) ?? "application/json";
+                    bodyRequired = bodyParameter.Required;
+                }
+                else if (parameters.Any(p => p.In == "formData"))
+                    bodyType = uploadsFile || PreferredBodyType(Consumes(op, root))?.StartsWith("multipart/", StringComparison.OrdinalIgnoreCase) == true
+                        ? "multipart/form-data" : "application/x-www-form-urlencoded";
 
-                return new OpenApiOperation(id, opProp.Name.ToUpperInvariant(), pathProp.Name, ResolveBaseUrl(root),
+                return new OpenApiOperation(id, opProp.Name.ToUpperInvariant(), pathProp.Name, NearestServer(op, pathProp.Value, root),
                     parameters.Where(p => p.In != "body").ToList(), bodyType, bodyRequired, responses);
             }
         }
         return null;
+    }
+
+    /// <summary>JSON when the operation takes it, and multipart only when it takes nothing else: a
+    /// body given as text or as a file is not multipart.</summary>
+    private static string? PreferredBodyType(IEnumerable<string> types) =>
+        types.OrderBy(t => t.Contains("json", StringComparison.OrdinalIgnoreCase) ? 0
+            : t.StartsWith("multipart/", StringComparison.OrdinalIgnoreCase) ? 2 : 1).FirstOrDefault();
+
+    /// <summary>Swagger 2's body types: the operation's own list, or else the document's.</summary>
+    private static IEnumerable<string> Consumes(JsonElement op, JsonElement root) =>
+        (op.TryGetProperty("consumes", out var types) || root.TryGetProperty("consumes", out types)) && types.ValueKind == JsonValueKind.Array
+            ? types.EnumerateArray().Where(t => t.ValueKind == JsonValueKind.String).Select(t => t.GetString()!)
+            : [];
+
+    /// <summary>The operation's server, or else its path's, or else the document's.</summary>
+    private static string? NearestServer(JsonElement op, JsonElement path, JsonElement root)
+    {
+        string? shared = ResolveBaseUrl(root);
+        string? own = FirstServer(op) ?? FirstServer(path);
+        if (own is null) return shared;
+        // A relative one ("/admin") is on the document's own server.
+        return !own.Contains("://", StringComparison.Ordinal) && Uri.TryCreate(shared, UriKind.Absolute, out var origin) &&
+               Uri.TryCreate(origin, own, out var onOrigin) ? onOrigin.ToString() : own;
+    }
+
+    private static string? FirstServer(JsonElement holder) =>
+        holder.TryGetProperty("servers", out var servers) && servers.ValueKind == JsonValueKind.Array &&
+        servers.GetArrayLength() > 0 && servers[0].ValueKind == JsonValueKind.Object ? StringOf(servers[0], "url") : null;
+
+    private static string? StringOf(JsonElement e, string name) =>
+        e.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
+    /// <summary>See <see cref="OpenApiParameter.ListSeparator"/>.</summary>
+    private static string? ListSeparator(JsonElement parameter, string where, JsonElement root)
+    {
+        // Swagger 2 describes the value on the parameter itself.
+        if (!parameter.TryGetProperty("schema", out var schema))
+            return !IsArray(parameter, root, 0) ? null : StringOf(parameter, "collectionFormat") switch
+            {
+                "multi" => "", "ssv" => " ", "tsv" => "\t", "pipes" => "|", _ => ","
+            };
+        if (!IsArray(schema, root, 0)) return null;
+        if (where is "path" or "header") return ",";
+        string style = StringOf(parameter, "style") ?? "form";
+        bool pairs = parameter.TryGetProperty("explode", out var explode) ? explode.ValueKind == JsonValueKind.True : style == "form";
+        return pairs ? "" : style switch { "spaceDelimited" => " ", "pipeDelimited" => "|", _ => "," };
+    }
+
+    private static bool IsArray(JsonElement schema, JsonElement root, int depth)
+    {
+        schema = Deref(schema, root);
+        if (schema.ValueKind != JsonValueKind.Object || depth > 8) return false;
+        if (schema.TryGetProperty("type", out var type))
+            return type.ValueKind == JsonValueKind.Array
+                ? type.EnumerateArray().Any(t => t.ValueKind == JsonValueKind.String && t.GetString() == "array")
+                : type.ValueKind == JsonValueKind.String && type.GetString() == "array";
+        if (schema.TryGetProperty("items", out _)) return true;
+        foreach (var name in new[] { "allOf", "anyOf", "oneOf" })
+            if (schema.TryGetProperty(name, out var choices) && choices.ValueKind == JsonValueKind.Array &&
+                choices.EnumerateArray().Any(c => IsArray(c, root, depth + 1))) return true;
+        return false;
     }
 
     /// <summary>The operations a document has, "operationId  METHOD /path", for an error message.</summary>

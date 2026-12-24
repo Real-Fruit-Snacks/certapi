@@ -5,8 +5,8 @@ namespace ApiTester.Core;
 /// <summary>Renders a run as JUnit XML, the test-report format CI systems (Azure DevOps, GitHub
 /// Actions reporters, GitLab, Jenkins) show as a test tab without any plugin of certapi's own.
 /// One test case per request, a failure per failed request naming each failed assertion with what
-/// arrived instead, and a skipped case for each chain step an earlier failure stopped. URLs are
-/// redacted the way every other export redacts them. Pure over the report.</summary>
+/// arrived instead, and a skipped case for each chain step an earlier failure stopped. URLs and
+/// what arrived are redacted the way every other export redacts them. Pure over the report.</summary>
 public static class RunReportJunit
 {
     public static string Render(RunReport report, DateTimeOffset when, bool includeSecrets = false)
@@ -37,7 +37,8 @@ public static class RunReportJunit
             }
             else if (!row.Passed)
             {
-                var failed = row.Assertions.Where(a => !a.Passed).ToList();
+                var failed = row.Assertions.Where(a => !a.Passed)
+                    .Select(a => includeSecrets ? a : RunReportMarkdown.WithoutSecrets(a)).ToList();
                 string message = failed.Count == 0
                     ? $"status {row.Status?.ToString(CultureInfo.InvariantCulture) ?? "none"}"
                     : string.Join("; ", failed.Select(a => a.Description));

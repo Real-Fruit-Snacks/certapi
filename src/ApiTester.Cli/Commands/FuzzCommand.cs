@@ -20,6 +20,7 @@ public static class FuzzCommand
         string? timeoutRaw = args.Value("--timeout");
         string? envName = args.Value("--env");
         var varOverrides = args.Values("--var");
+        bool strictVars = args.Flag("--strict-vars");
         bool noAutoToken = args.Flag("--no-auto-token");
         string? concurrencyRaw = args.Value("--concurrency");
         string? delayRaw = args.Value("--delay");
@@ -77,7 +78,13 @@ public static class FuzzCommand
         // unlike a fresh lambda per probe, lets probes to the same host share a pooled connection.
         var predicates = new TrustPredicates(state);
         var vars = CliWorkspace.BuildVars(state, envName, varOverrides);
-        string R(string s) => VariableResolver.Resolve(s ?? "", vars).Result;   // (Result, Unresolved) tuple
+        var unresolved = new List<string>();
+        string R(string s, Func<string, string?>? environment = null)
+        {
+            var (resolved, missing) = VariableResolver.Resolve(s ?? "", vars, environment);
+            foreach (var m in missing) if (!unresolved.Contains(m)) unresolved.Add(m);
+            return resolved;
+        }
         baseUrl = R(baseUrl);
 
         // Probes never follow redirects — a 3xx is a discovery signal, not something to chase — so
@@ -96,6 +103,10 @@ public static class FuzzCommand
         else listText = File.ReadAllText(wordlist);
         var entries = EndpointList.Parse(listText);
         if (entries.Count == 0) throw new CliDataException("The wordlist has no endpoints (only blanks/comments).");
+        // {{env:NAME}} stays as written here: wordlists are downloaded, and a line of one must not
+        // be able to send this machine's environment variables to the server.
+        if (listText.Contains("{{", StringComparison.Ordinal))
+            entries = entries.Select(e => e with { Path = R(e.Path, environment: _ => null) }).ToList();
         if (wordlist is null && !quiet)
             stderr.WriteLine($"note: no wordlist given — using the built-in starter list ({entries.Count} endpoints; pass -w <file> for a thorough sweep)");
 
@@ -108,6 +119,14 @@ public static class FuzzCommand
             headerPairs.Add(new(R(raw[..colon].Trim()), R(raw[(colon + 1)..].Trim())));
         }
         if (bearer is not null) headerPairs.Add(new("Authorization", "Bearer " + R(bearer)));
+        if (unresolved.Count > 0)
+        {
+            // A wordlist of template expressions ({{7*7}}) has as many of these as it has lines.
+            string tokens = string.Join(", ", unresolved.Take(10).Select(u => "{{" + u + "}}")) +
+                            (unresolved.Count > 10 ? $" and {unresolved.Count - 10} more" : "");
+            if (strictVars) throw new CliDataException($"Unresolved variables: {tokens}");
+            stderr.WriteLine($"warning: unresolved variables: {tokens}");
+        }
 
         RawHttpProbeClient? rawProbe = null;
         if (rawEngine)

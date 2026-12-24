@@ -47,6 +47,16 @@ a third of the size of the one in 3.3.2, and four to seven times faster to start
 - `run`, `workspace status`, and the other commands name the secrets a folder workspace lacks, for example in a fresh clone. The placeholder used to be left out without a word.
 - A password in a JSON body that is sent as a form, which is what `curl -d` does, and one in an XML body are left out of folder workspaces, exports, and notes. They used to be written there in plain text.
 - `export workspace --include-secrets` says how many credentials in the file are plain text. It used to say that all of them were encrypted, which was not true of those typed into headers, addresses, parameters, and bodies.
+- `batch` reports every request it sent. After `--fail-fast`, a malformed line, or Ctrl+C, those that were on their way used to be missing from the output and the counts. It also ends at once now when its input stays open.
+- `batch --cassette` records whole exchanges, adds them to an existing cassette, and saves them when the batch stops early. It used to cut bodies at 256 KB, damage text that was not UTF-8, replace the file, and save nothing after an early stop.
+- An addition that would take a cassette past 64 MiB is refused. The file could never be opened again after one.
+- A `batch` object with a body and no method is sent as a POST. It used to be a GET. Names a request does not have are warned about.
+- The first line of `--debug` and `--log-file` names only the command. For `ws`, `sse`, `token`, and similar commands it could hold a token or a password from the URL.
+- `call` sends every value of a list parameter, the way the document says, and forms and XML as the type the document gives. It used to send only the last value, and forms as JSON. It also uses a server set on a path or an operation, sends the form fields of Swagger 2 documents, and accepts `--data-raw`, `-XPUT`, and `-I`.
+- `--md`, `--junit`, and `--html-report` leave out cookies, keys, and tokens that a failed assertion found.
+- Piped input that starts with a byte-order mark works in `batch` and `fuzz`.
+- `fuzz` fills in `{{variables}}` in wordlist paths, and `fuzz` and `bench` accept `--strict-vars`.
+- `pki revoke` refuses a `--reason` that does not exist. It used to record "unspecified".
 - Secrets that this Windows user cannot decrypt are no longer lost on a save. In a folder workspace they stay in `.env.local`; for a workspace file, the previous file is kept as a `.bak`. A damaged `.env.local` stops the save instead of being replaced.
 - A `.http` file in a folder workspace with a second `###` request is refused with its line number. The second request used to be sent as part of the first one's body.
 - `workspace import-dir` refuses a folder that is not a folder workspace, and `import curl` refuses text that is not a curl command. Both used to report success.

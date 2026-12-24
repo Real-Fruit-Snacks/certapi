@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Net.Http;
-using System.Runtime.ExceptionServices;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
@@ -23,16 +22,6 @@ public sealed class BatchInputException : Exception
 public sealed class BatchSafeModeException : Exception
 {
     public BatchSafeModeException(string message) : base(message) { }
-}
-
-internal sealed class BatchJsonLine
-{
-    public string? Id { get; set; }
-    public string? Method { get; set; }
-    public string? Url { get; set; }
-    public Dictionary<string, string>? Headers { get; set; }
-    public string? Body { get; set; }
-    public string? ContentType { get; set; }
 }
 
 public sealed record BatchItem(
@@ -81,14 +70,21 @@ public sealed record BatchSummary(
     double P50Ms,
     double P90Ms,
     double P99Ms,
-    double MaxMs);
+    double MaxMs)
+{
+    /// <summary>What ended the batch before its input did: a line that cannot be read or that safe
+    /// mode blocks, input that fails, or output that cannot be written. Null when nothing did. The
+    /// results emitted before it, and the counts here, stand.</summary>
+    public Exception? StoppedBy { get; init; }
 
-[JsonSerializable(typeof(BatchJsonLine))]
+    /// <summary>True when the caller cancelled the batch.</summary>
+    public bool Cancelled { get; init; }
+}
+
 [JsonSerializable(typeof(BatchResult))]
 [JsonSourceGenerationOptions(
     GenerationMode = JsonSourceGenerationMode.Metadata,
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
-    PropertyNameCaseInsensitive = true,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 internal sealed partial class BatchJsonContext : JsonSerializerContext { }
 
@@ -116,9 +112,64 @@ public static class BatchRunner
             $"{prefix} {idPart} {result.Method} {result.Url} -> {result.StatusCode} {reason} ({result.ElapsedMs:0.0} ms, {result.BodyBytes} B)");
     }
 
+    /// <summary>What a request object in the input may say.</summary>
+    private sealed class RequestObject
+    {
+        public string? Id, Method, Url, Body, ContentType;
+        public Dictionary<string, string>? Headers;
+    }
+
+    private const string RequestProperties = "id, method, url, headers, body, contentType";
+
+    /// <summary>Reads one NDJSON request object. Property names are matched in any case; one that means
+    /// nothing here is passed to <paramref name="unknownProperty"/>, because a misspelled or unsupported
+    /// name (<c>bodyFile</c>) otherwise sends a request without what it was meant to carry.</summary>
+    private static RequestObject ReadObject(string json, int lineNumber, Action<string>? unknownProperty)
+    {
+        var read = new RequestObject();
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            foreach (var p in doc.RootElement.EnumerateObject())
+            {
+                switch (p.Name.ToLowerInvariant())
+                {
+                    case "id": read.Id = Text(p, lineNumber); break;
+                    case "method": read.Method = Text(p, lineNumber); break;
+                    case "url": read.Url = Text(p, lineNumber); break;
+                    case "body": read.Body = Text(p, lineNumber); break;
+                    case "contenttype": read.ContentType = Text(p, lineNumber); break;
+                    case "headers":
+                        read.Headers = null;
+                        if (p.Value.ValueKind == JsonValueKind.Null) break;
+                        if (p.Value.ValueKind != JsonValueKind.Object)
+                            throw new BatchFormatException($"Line {lineNumber}: \"headers\" must be an object of names and string values.");
+                        read.Headers = new Dictionary<string, string>();
+                        foreach (var h in p.Value.EnumerateObject()) read.Headers[h.Name] = Text(h, lineNumber) ?? "";
+                        break;
+                    default: unknownProperty?.Invoke(p.Name); break;
+                }
+            }
+        }
+        // InvalidOperationException: a string with half a surrogate pair, which has no text.
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+        {
+            throw new BatchFormatException($"Line {lineNumber}: invalid JSON: {ex.Message}", ex);
+        }
+        return read;
+
+        static string? Text(JsonProperty p, int lineNumber) => p.Value.ValueKind switch
+        {
+            JsonValueKind.String => p.Value.GetString(),
+            JsonValueKind.Null => null,
+            _ => throw new BatchFormatException($"Line {lineNumber}: \"{SanitizeSingleLine(p.Name)}\" must be a string.")
+        };
+    }
+
     /// <summary>Parses a single non-empty, non-comment input line as either NDJSON
     /// (<c>{"method":"POST","url":"..."}</c>) or plain text (<c>URL</c> / <c>METHOD URL</c>).</summary>
-    public static BatchItem ParseLine(string rawLine, int index, int lineNumber, IReadOnlyList<KeyValuePair<string, string>>? defaultHeaders = null)
+    public static BatchItem ParseLine(string rawLine, int index, int lineNumber,
+        IReadOnlyList<KeyValuePair<string, string>>? defaultHeaders = null, Action<string>? unknownProperty = null)
     {
         string trimmed = rawLine.Trim();
         string? id = null;
@@ -130,22 +181,16 @@ public static class BatchRunner
 
         if (trimmed.StartsWith('{'))
         {
-            BatchJsonLine? obj;
-            try
-            {
-                obj = JsonSerializer.Deserialize(trimmed, BatchJsonContext.Default.BatchJsonLine);
-            }
-            catch (JsonException ex)
-            {
-                throw new BatchFormatException($"Line {lineNumber}: invalid JSON: {ex.Message}", ex);
-            }
-            if (obj is null || string.IsNullOrWhiteSpace(obj.Url))
+            var obj = ReadObject(trimmed, lineNumber, unknownProperty);
+            if (string.IsNullOrWhiteSpace(obj.Url))
                 throw new BatchFormatException($"Line {lineNumber}: JSON object must include a non-empty \"url\" property.");
 
             id = string.IsNullOrWhiteSpace(obj.Id) ? null : obj.Id.Trim();
             if (id is not null && HeaderValues.HasLineBreak(id))
                 throw new BatchFormatException($"Line {lineNumber}: id contains a line break or NUL character.");
-            methodRaw = string.IsNullOrWhiteSpace(obj.Method) ? "GET" : obj.Method.Trim().ToUpperInvariant();
+            // A body with no method makes it a POST, as on send and in curl.
+            methodRaw = !string.IsNullOrWhiteSpace(obj.Method) ? obj.Method.Trim().ToUpperInvariant()
+                : string.IsNullOrEmpty(obj.Body) ? "GET" : "POST";
             url = obj.Url.Trim();
             if (HeaderValues.HasLineBreak(url))
                 throw new BatchFormatException($"Line {lineNumber}: url contains a line break or NUL character.");
@@ -160,7 +205,7 @@ public static class BatchRunner
                 foreach (var kv in obj.Headers)
                 {
                     string name = kv.Key.Trim();
-                    string val = kv.Value ?? "";
+                    string val = kv.Value;
                     if (!IsValidToken(name))
                         throw new BatchFormatException($"Line {lineNumber}: invalid header name '{kv.Key}'.");
                     if (HeaderValues.HasLineBreak(val))
@@ -229,6 +274,19 @@ public static class BatchRunner
             ContentType: contentType ?? (string.IsNullOrEmpty(body) ? null : "application/json"));
     }
 
+    /// <summary>What a request aborted by the caller's cancellation reports: it went out, so a script
+    /// that sends the unanswered lines again has to know that this one may have been handled.</summary>
+    internal const string CancelledMessage = "cancelled before the response arrived; the server may have handled the request";
+
+    /// <summary>Sends every request of <paramref name="input"/> and reports each one that was sent
+    /// through <paramref name="onResult"/>, whatever ends the batch: a failure under
+    /// <see cref="BatchOptions.FailFast"/> or an unreadable line stops the scheduling, and the requests
+    /// already sent finish. Only the caller's cancellation, or output that can no longer be written,
+    /// aborts those. How it ended is in the summary; nothing is thrown for it.</summary>
+    /// <param name="onExchange">Called with every response that arrived, before its result, from the
+    /// worker that received it. When set, bodies are read whole whatever
+    /// <see cref="BatchOptions.MaxBodyBytes"/> says, which then only limits the preview.</param>
+    /// <param name="warn">Called for something in the input that has no effect.</param>
     public static async Task<BatchSummary> RunAsync(
         TextReader input,
         ApiClient client,
@@ -237,6 +295,8 @@ public static class BatchRunner
         BatchOptions options,
         Action<BatchResult> onResult,
         Func<string, Func<X509Certificate2?, bool>?>? trustForHost = null,
+        Action<BatchItem, ApiRequest, ApiResponse>? onExchange = null,
+        Action<string>? warn = null,
         CancellationToken ct = default)
     {
         int concurrency = Math.Clamp(options.Concurrency, 1, MaxConcurrency);
@@ -244,7 +304,7 @@ public static class BatchRunner
         TimeSpan timeout = options.RequestTimeout ?? TimeSpan.FromSeconds(100);
         int reorderLimit = Math.Max(concurrency * 4, 1024);
 
-        var effectiveTransport = maxBody > 0
+        var effectiveTransport = maxBody > 0 && onExchange is null
             ? transport with { MaxResponseBytes = maxBody }
             : transport;
 
@@ -255,11 +315,14 @@ public static class BatchRunner
             FullMode = BoundedChannelFullMode.Wait
         });
 
-        using var runCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        var runToken = runCts.Token;
+        // Two ways to end early. "stop" ends the reading and the scheduling; "abort" also gives up on
+        // requests in flight, which only the caller (Ctrl+C) or broken output asks for.
+        var stopCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var stopToken = stopCts.Token;
+        using var abortCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
 
         // Bounded reorder window when --ordered is active so workers stall instead of growing RAM unboundedly.
-        using var reorderSlots = options.Ordered ? new SemaphoreSlim(reorderLimit, reorderLimit) : null;
+        var reorderSlots = options.Ordered ? new SemaphoreSlim(reorderLimit, reorderLimit) : null;
         var reorderBuffer = options.Ordered ? new Dictionary<int, BatchResult>() : null;
         int nextEmitIndex = 0;
 
@@ -298,46 +361,45 @@ public static class BatchRunner
                 lock (emitLock) onResult(result);
             }
 
-            if (options.FailFast && !result.Ok)
-            {
-                try { runCts.Cancel(); } catch (ObjectDisposedException) { }
-            }
+            if (options.FailFast && !result.Ok) stopCts.Cancel();
         }
 
         var producer = Task.Run(async () =>
         {
             int lineNo = 0;
             int idx = 0;
+            HashSet<string>? unknown = null;
+            Action<string>? unknownProperty = warn is null ? null : name =>
+            {
+                // Once per name: every line of a generated file has the same ones.
+                if ((unknown ??= new(StringComparer.OrdinalIgnoreCase)).Add(name))
+                    warn($"line {lineNo}: \"{SanitizeSingleLine(name)}\" is not something a batch request has, so it is ignored (known: {RequestProperties})");
+            };
             try
             {
-                while (!runToken.IsCancellationRequested)
+                while (!stopToken.IsCancellationRequested)
                 {
-                    string? line = await input.ReadLineAsync(runToken).AsTask().WaitAsync(runToken).ConfigureAwait(false);
+                    string? line = await input.ReadLineAsync(stopToken).AsTask().WaitAsync(stopToken).ConfigureAwait(false);
                     if (line is null) break;
                     lineNo++;
                     string trimmed = line.Trim();
                     if (trimmed.Length == 0 || trimmed.StartsWith('#')) continue;
 
-                    var item = ParseLine(trimmed, idx, lineNo, options.DefaultHeaders);
+                    var item = ParseLine(trimmed, idx, lineNo, options.DefaultHeaders, unknownProperty);
                     if (options.SafeMode && SafeModePolicy.DescribeHttpBlock(item.Method.Method) is { } safeBlock)
                         throw new BatchSafeModeException($"Line {lineNo}: {safeBlock}");
                     if (reorderSlots is not null)
-                        await reorderSlots.WaitAsync(runToken).ConfigureAwait(false);
-                    await channel.Writer.WriteAsync(item, runToken).ConfigureAwait(false);
+                        await reorderSlots.WaitAsync(stopToken).ConfigureAwait(false);
+                    await channel.Writer.WriteAsync(item, stopToken).ConfigureAwait(false);
                     idx++;
                 }
             }
             catch (OperationCanceledException) { /* fail-fast, worker fault, or user cancel */ }
-            catch (ChannelClosedException) when (runToken.IsCancellationRequested) { /* worker fault cancelled run */ }
-            catch (IOException ex)
-            {
-                producerError = new BatchInputException($"Failed reading batch input: {ex.Message}", ex);
-                try { runCts.Cancel(); } catch (ObjectDisposedException) { }
-            }
+            catch (ChannelClosedException) when (stopToken.IsCancellationRequested) { /* worker fault cancelled run */ }
             catch (Exception ex)
             {
-                producerError = ex;
-                try { runCts.Cancel(); } catch (ObjectDisposedException) { }
+                producerError = ex is IOException ? new BatchInputException($"Failed reading batch input: {ex.Message}", ex) : ex;
+                stopCts.Cancel();
             }
             finally
             {
@@ -353,49 +415,47 @@ public static class BatchRunner
                 var reader = channel.Reader;
                 try
                 {
-                    while (await reader.WaitToReadAsync(runToken).ConfigureAwait(false))
+                    while (await reader.WaitToReadAsync(stopToken).ConfigureAwait(false))
                     {
                         while (reader.TryRead(out var item))
                         {
-                            if (runToken.IsCancellationRequested) return;
-                            var result = await ExecuteOneAsync(
+                            if (stopToken.IsCancellationRequested) return;
+                            var (result, request, response) = await ExecuteOneAsync(
                                 item, client, clientCertificate, effectiveTransport, timeout,
-                                maxBody, options.IncludeSecrets, trustForHost, runToken).ConfigureAwait(false);
-                            if (result is not null)
-                                EmitResult(result);
+                                maxBody, keepBody: onExchange is not null, options.IncludeSecrets, trustForHost, abortCts.Token).ConfigureAwait(false);
+                            if (response is not null) onExchange?.Invoke(item, request, response);
+                            EmitResult(result);
                         }
                     }
                 }
-                catch (OperationCanceledException) when (runToken.IsCancellationRequested) { /* fail-fast or cancel */ }
+                catch (OperationCanceledException) when (stopToken.IsCancellationRequested) { /* fail-fast or cancel */ }
                 catch (Exception ex)
                 {
                     Interlocked.CompareExchange(ref workerError, ex, null);
-                    try { runCts.Cancel(); } catch (ObjectDisposedException) { }
+                    stopCts.Cancel();
+                    abortCts.Cancel();
                 }
             }, CancellationToken.None);
         }
 
-        await Task.WhenAll(workers.Append(producer)).ConfigureAwait(false);
+        await Task.WhenAll(workers).ConfigureAwait(false);
+        // A read of piped input cannot be interrupted, and its writer may never write again, so once
+        // the batch has stopped the reader is left behind instead of waited for.
+        if (!stopToken.IsCancellationRequested) await producer.ConfigureAwait(false);
+        _ = producer.ContinueWith(_ => { stopCts.Dispose(); reorderSlots?.Dispose(); }, TaskScheduler.Default);
         totalSw.Stop();
 
         // If --fail-fast or cancellation stopped mid-stream with --ordered (and no output fault occurred),
         // flush any buffered completed results in order.
         if (workerError is null && options.Ordered && reorderBuffer is { Count: > 0 })
         {
-            lock (emitLock)
+            try
             {
                 foreach (var key in reorderBuffer.Keys.OrderBy(k => k))
                     onResult(reorderBuffer[key]);
-                reorderBuffer.Clear();
             }
+            catch (Exception ex) { workerError = ex; }
         }
-
-        if (workerError is not null)
-            ExceptionDispatchInfo.Capture(workerError).Throw();
-        if (producerError is not null)
-            ExceptionDispatchInfo.Capture(producerError).Throw();
-
-        ct.ThrowIfCancellationRequested();
 
         int completed = succeeded + failed;
         double rps = totalSw.Elapsed.TotalSeconds > 0 ? completed / totalSw.Elapsed.TotalSeconds : 0;
@@ -409,16 +469,22 @@ public static class BatchRunner
             P50Ms: histogram.TotalCount > 0 ? histogram.PercentileMs(50) : 0,
             P90Ms: histogram.TotalCount > 0 ? histogram.PercentileMs(90) : 0,
             P99Ms: histogram.TotalCount > 0 ? histogram.PercentileMs(99) : 0,
-            MaxMs: histogram.TotalCount > 0 ? histogram.MaxMs : 0);
+            MaxMs: histogram.TotalCount > 0 ? histogram.MaxMs : 0)
+        {
+            StoppedBy = workerError ?? producerError,
+            Cancelled = ct.IsCancellationRequested
+        };
     }
 
-    private static async Task<BatchResult?> ExecuteOneAsync(
+    /// <summary>Sends one request. The response is null when none arrived.</summary>
+    private static async Task<(BatchResult Result, ApiRequest Request, ApiResponse? Response)> ExecuteOneAsync(
         BatchItem item,
         ApiClient client,
         X509Certificate2? cert,
         TransportOptions transport,
         TimeSpan timeout,
         int maxBody,
+        bool keepBody,
         bool includeSecrets,
         Func<string, Func<X509Certificate2?, bool>?>? trustForHost,
         CancellationToken ct)
@@ -431,7 +497,7 @@ public static class BatchRunner
             Body = item.Body,
             ContentType = item.ContentType,
             Timeout = timeout,
-            DiscardBody = maxBody == 0
+            DiscardBody = maxBody == 0 && !keepBody
         };
 
         string displayUrl = includeSecrets ? item.Url : MarkdownSecrets.RedactUrl(item.Url);
@@ -443,9 +509,6 @@ public static class BatchRunner
                 trust = trustForHost(u.Host);
 
             var resp = await client.SendAsync(req, cert, transport, trust, cookies: null, wireLog: null, ct).ConfigureAwait(false);
-            if (ct.IsCancellationRequested && resp.Error is { Kind: ApiErrorKind.None })
-                return null;
-
             double ms = resp.Elapsed > TimeSpan.Zero
                 ? resp.Elapsed.TotalMilliseconds
                 : Stopwatch.GetElapsedTime(started).TotalMilliseconds;
@@ -458,11 +521,16 @@ public static class BatchRunner
                 preview = Encoding.UTF8.GetString(resp.Body, 0, take);
             }
 
-            string? errText = resp.Error?.Message;
+            // The client reports a cancelled request as an error of no kind.
+            string? errText = resp.Error is { Kind: ApiErrorKind.None } && ct.IsCancellationRequested
+                ? CancelledMessage : resp.Error?.Message;
             if (errText is not null && !includeSecrets)
                 errText = MarkdownSecrets.RedactUrl(errText);
 
-            return new BatchResult
+            // A body kept whole is reported as --max-body reports it, so recording a batch does not
+            // change its output.
+            bool cut = maxBody > 0 && resp.BodyLength > maxBody;
+            return (new BatchResult
             {
                 Index = item.Index,
                 Id = item.Id,
@@ -471,21 +539,18 @@ public static class BatchRunner
                 StatusCode = resp.StatusCode,
                 ReasonPhrase = resp.ReasonPhrase,
                 ElapsedMs = Math.Round(ms, 3),
-                BodyBytes = resp.BodyLength,
-                BodyTruncated = resp.BodyTruncated,
+                BodyBytes = cut ? maxBody : resp.BodyLength,
+                BodyTruncated = cut || resp.BodyTruncated,
                 BodyPreview = preview,
                 Ok = ok,
                 Error = errText
-            };
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            return null;
+            }, req, resp.Error is null ? resp : null);
         }
         catch (Exception ex)
         {
-            string errText = includeSecrets ? ex.Message : MarkdownSecrets.RedactUrl(ex.Message);
-            return new BatchResult
+            string errText = ex is OperationCanceledException && ct.IsCancellationRequested ? CancelledMessage
+                : includeSecrets ? ex.Message : MarkdownSecrets.RedactUrl(ex.Message);
+            return (new BatchResult
             {
                 Index = item.Index,
                 Id = item.Id,
@@ -494,7 +559,7 @@ public static class BatchRunner
                 ElapsedMs = Math.Round(Stopwatch.GetElapsedTime(started).TotalMilliseconds, 3),
                 Ok = false,
                 Error = errText
-            };
+            }, req, null);
         }
     }
 

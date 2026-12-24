@@ -25,14 +25,14 @@ certapi pki issue --dir .\pki --cn api.internal --san localhost,api.internal --i
 # 3. List issued certificates and serial numbers
 certapi pki list --dir .\pki --json
 
-# 4. Revoke a leaf certificate by serial hex (updates the signed CRL and OCSP responder)
-certapi pki revoke 01A2B3C4 --dir .\pki --reason key-compromise
+# 4. Revoke a leaf certificate by its full serial, as step 3 lists it (updates the signed CRL and OCSP responder)
+certapi pki revoke 27A035DA3410B18CD47944D17F372A75 --dir .\pki --reason key-compromise
 
 # 5. Serve OCSP, CRL, EST, and ACME locally on port 8890
 certapi pki serve --dir .\pki --port 8890
 ```
 
-Point `certapi doctor --ca-file .\pki\root-ca.pem --check-revocation` at a service using that issued
+Point `certapi doctor --ca-file .\pki\root.pem --check-revocation` at a service using that issued
 leaf to test live OCSP/CRL revocation failures end to end on localhost with zero external network
 access.
 

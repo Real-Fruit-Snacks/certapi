@@ -307,7 +307,7 @@ public static partial class HtmlReportBuilder
             var detailSb = new StringBuilder();
             if (!string.IsNullOrWhiteSpace(r.Error))
                 detailSb.Append("Error: ").Append(r.Error).Append('\n');
-            foreach (var a in r.Assertions)
+            foreach (var a in r.Assertions.Select(RunReportMarkdown.WithoutSecrets))
             {
                 detailSb.Append(a.Passed ? "[ok] " : "[x] ").Append(a.Description);
                 if (!a.Passed && !string.IsNullOrWhiteSpace(a.Actual))
