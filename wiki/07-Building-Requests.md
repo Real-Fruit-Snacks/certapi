@@ -56,7 +56,7 @@ the `-X POST` above is optional. `-d @file` reads the body from a file. A file t
 or UTF-16/32 with a byte-order mark — is sent as text, with `{{variables}}` resolved; any other file
 is sent byte for byte as `application/octet-stream` unless `--content-type` says otherwise. A
 `-H "Content-Type: …"` sets the body's type too, as in curl (`--content-type` wins if both are
-given):
+given), and is sent without a body as well:
 
 ```powershell
 certapi send https://api.example.com/upload -d "@.\logo.png" --content-type image/png

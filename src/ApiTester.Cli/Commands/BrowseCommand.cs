@@ -236,24 +236,22 @@ public static class BrowseCommand
                         message.Headers.Remove(h.Key);
                         message.Headers.TryAddWithoutValidation(h.Key, h.Value);
                     }
-                if (body is not null)
+                if (body is not null || ContentHeaders.NeedContent(contentHeaders))
                 {
-                    message.Content = new ByteArrayContent(body);
+                    message.Content = new ByteArrayContent(body ?? []);
                     foreach (var h in contentHeaders) message.Content.Headers.TryAddWithoutValidation(h.Key, h.Value);
                 }
 
-                using var response = await http.SendAsync(message, cts.Token);
+                using var response = await http.SendAsync(ApiClient.SentOnce(message), cts.Token);
+                var answered = MtlsGateway.HeadersAsSent(response);
                 byte[] bytes = await response.Content.ReadAsByteArrayAsync(cts.Token);
                 requests++;
                 if ((int)response.StatusCode >= 400) failures++;
                 if (listRequests) stderr.WriteLine($"{(int)response.StatusCode} {method} {uri}");
 
                 var lines = new List<string>();
-                foreach (var h in response.Headers.Concat(response.Content.Headers))
-                {
-                    if (h.Key is "Content-Length" or "Content-Encoding" or "Transfer-Encoding" or "Connection") continue;
-                    foreach (var v in h.Value) lines.Add($"{h.Key}: {v}");
-                }
+                foreach (var h in answered)
+                    if (h.Key is not ("Content-Length" or "Content-Encoding")) lines.Add($"{h.Key}: {h.Value}");
                 request.Respond(bytes, (int)response.StatusCode,
                     string.IsNullOrEmpty(response.ReasonPhrase) ? response.StatusCode.ToString() : response.ReasonPhrase,
                     string.Join("\r\n", lines));

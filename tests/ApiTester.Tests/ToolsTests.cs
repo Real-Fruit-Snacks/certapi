@@ -229,19 +229,19 @@ public static class ToolsTests
 
         private static ValueTask Send(Stream s, string text, CancellationToken ct) => s.WriteAsync(Encoding.UTF8.GetBytes(text), ct);
 
-        private static HttpClient Through(MitmProxy proxy) => new(new SocketsHttpHandler
+        private static HttpClient Through(MitmProxy proxy, TimeSpan? limit = null) => new(new SocketsHttpHandler
         {
             Proxy = new WebProxy(proxy.ProxyUrl),
             UseProxy = true,
             SslOptions = { RemoteCertificateValidationCallback = (_, _, _, _) => true }
-        }) { Timeout = Limit };
+        }) { Timeout = limit ?? Limit };
 
-        private static MitmProxy Start(MitmOptions? options, out Task<MitmExchange> recorded)
+        private static MitmProxy Start(MitmOptions? options, out Task<MitmExchange> recorded, TimeSpan? limit = null)
         {
             var done = new TaskCompletionSource<MitmExchange>(TaskCreationOptions.RunContinuationsAsynchronously);
             var proxy = new MitmProxy(options, e => done.TrySetResult(e));
             proxy.Start();
-            recorded = done.Task.WaitAsync(Limit);
+            recorded = done.Task.WaitAsync(limit ?? Limit);
             return proxy;
         }
 
@@ -321,19 +321,23 @@ public static class ToolsTests
             byte[] body = new byte[33 * 1024 * 1024 + 7];
             Random.Shared.NextBytes(body);
             byte[] expected = SHA256.HashData(body);
+            // The size is what matters here, not how long a busy machine takes over it.
+            var limit = TimeSpan.FromMinutes(2);
             using var listener = new HttpListener();
             int port = Cli.ServeFixture.FreePort();
             listener.Prefixes.Add($"http://127.0.0.1:{port}/");
             listener.Start();
             var served = Task.Run(async () =>
             {
-                var ctx = await listener.GetContextAsync().WaitAsync(Limit);
-                byte[] hash = await SHA256.HashDataAsync(ctx.Request.InputStream);
+                var ctx = await listener.GetContextAsync().WaitAsync(limit);
+                // In large pieces: each read of an HttpListener is a call to the system.
+                using var upload = new BufferedStream(ctx.Request.InputStream, 1024 * 1024);
+                byte[] hash = await SHA256.HashDataAsync(upload);
                 await ctx.Response.OutputStream.WriteAsync(hash);
                 ctx.Response.Close();
             });
-            await using var proxy = Start(null, out var recorded);
-            using var http = Through(proxy);
+            await using var proxy = Start(null, out var recorded, limit);
+            using var http = Through(proxy, limit);
 
             using var request = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{port}/upload") { Content = new ByteArrayContent(body) };
             request.Headers.TransferEncodingChunked = chunked;

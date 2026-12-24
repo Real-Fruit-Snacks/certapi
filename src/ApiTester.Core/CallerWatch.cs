@@ -9,8 +9,8 @@ namespace ApiTester.Core;
 /// on, and a quiet event stream may never send one: each abandoned page would keep one of the site's
 /// connections until none is left. The answer is in the machine's own TCP table, which knows the
 /// connection behind every request, whichever listener accepted it.
-/// <para>The table is read only while a request has been quiet for a whole interval, so ordinary
-/// traffic never pays for it, and once for all of them.</para></summary>
+/// <para>The table is read only while a request has been quiet for a whole interval, and once for all
+/// of them. Ordinary traffic pays for it only until the address it arrives on has been found there.</para></summary>
 internal sealed class CallerWatch : IDisposable
 {
     internal readonly record struct Connection(IPEndPoint Local, IPEndPoint Remote, TcpState State);
@@ -24,7 +24,10 @@ internal sealed class CallerWatch : IDisposable
     private int _armed;
     // Addresses under which a request's connection has been found in the table. Only there does a
     // connection's absence mean that it was reset; anywhere else the two may not be comparable.
-    private readonly HashSet<IPAddress> _comparable = new();
+    private readonly ConcurrentDictionary<IPAddress, byte> _comparable = new();
+    // When an address was last looked for outside the regular looks, so that one the table never has
+    // costs a read for each interval and not for each request.
+    private long _lookedFor = long.MinValue;
 
     public CallerWatch(TimeSpan? interval = null, Func<IEnumerable<Connection>>? table = null)
     {
@@ -40,9 +43,20 @@ internal sealed class CallerWatch : IDisposable
         if (caller.Local is not null && caller.Remote is not null)
         {
             _callers[caller] = 0;
+            // At once, while the caller is surely there: one that resets its connection before the first
+            // look would leave nothing to learn from.
+            if (!_comparable.ContainsKey(caller.Local.Address) && LookForAddress())
+                ThreadPool.QueueUserWorkItem(_ => Try(Learn));
             Arm();
         }
         return caller;
+    }
+
+    private bool LookForAddress()
+    {
+        long now = Environment.TickCount64, last = Volatile.Read(ref _lookedFor);
+        return (last == long.MinValue || now - last >= _interval.TotalMilliseconds) &&
+               Interlocked.CompareExchange(ref _lookedFor, now, last) == last;
     }
 
     private void Arm()
@@ -54,11 +68,16 @@ internal sealed class CallerWatch : IDisposable
 
     private void Tick()
     {
-        try { Look(); }
-        catch (Exception ex) when (ex is NetworkInformationException or PlatformNotSupportedException or IOException or UnauthorizedAccessException)
-        { /* no table this time: a caller that left is noticed at the next look, or by a failed write */ }
+        Try(Look);
         Volatile.Write(ref _armed, 0);
         if (!_callers.IsEmpty) Arm();
+    }
+
+    private static void Try(Action look)
+    {
+        try { look(); }
+        catch (Exception ex) when (ex is NetworkInformationException or PlatformNotSupportedException or IOException or UnauthorizedAccessException)
+        { /* no table this time: a caller that left is noticed at the next look, or by a failed write */ }
     }
 
     private void Look()
@@ -66,25 +85,48 @@ internal sealed class CallerWatch : IDisposable
         var quiet = new List<Caller>();
         foreach (var caller in _callers.Keys)
             if (caller.QuietSinceLastLook()) quiet.Add(caller);
-        if (quiet.Count == 0) return;
+        var asked = Unknown();
+        asked.AddRange(quiet);
+        if (asked.Count == 0) return;
 
-        var ports = quiet.Select(c => c.Local!.Port).ToHashSet();
-        var states = new Dictionary<(IPEndPoint, IPEndPoint), TcpState>();
-        foreach (var c in _table())
-            if (ports.Contains(c.Local.Port)) states[(Plain(c.Local)!, Plain(c.Remote)!)] = c.State;
-
-        foreach (var caller in quiet)
-            if (states.TryGetValue((caller.Local!, caller.Remote!), out var state) &&
-                state is TcpState.Established or TcpState.SynReceived)
-                _comparable.Add(caller.Local!.Address);
+        var states = StatesOf(asked);
         foreach (var caller in quiet)
         {
             bool gone = states.TryGetValue((caller.Local!, caller.Remote!), out var state)
                 // Its end is closed: a caller waiting for more would have kept it open.
                 ? state is not (TcpState.Established or TcpState.SynReceived)
-                : _comparable.Contains(caller.Local!.Address);
+                : _comparable.ContainsKey(caller.Local!.Address);
             if (gone) caller.Leave();
         }
+    }
+
+    private void Learn()
+    {
+        if (Unknown() is { Count: > 0 } asked) StatesOf(asked);
+    }
+
+    /// <summary>The callers on an address that has not been found in the table yet.</summary>
+    private List<Caller> Unknown()
+    {
+        var unknown = new List<Caller>();
+        foreach (var caller in _callers.Keys)
+            if (!_comparable.ContainsKey(caller.Local!.Address)) unknown.Add(caller);
+        return unknown;
+    }
+
+    /// <summary>Reads the table, and keeps the addresses these callers are found under.</summary>
+    private Dictionary<(IPEndPoint, IPEndPoint), TcpState> StatesOf(List<Caller> callers)
+    {
+        var ports = callers.Select(c => c.Local!.Port).ToHashSet();
+        var states = new Dictionary<(IPEndPoint, IPEndPoint), TcpState>();
+        foreach (var c in _table())
+            if (ports.Contains(c.Local.Port)) states[(Plain(c.Local)!, Plain(c.Remote)!)] = c.State;
+
+        foreach (var caller in callers)
+            if (states.TryGetValue((caller.Local!, caller.Remote!), out var state) &&
+                state is TcpState.Established or TcpState.SynReceived)
+                _comparable.TryAdd(caller.Local!.Address, 0);
+        return states;
     }
 
     private static IEnumerable<Connection> MachineTable()

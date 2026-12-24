@@ -272,12 +272,11 @@ public sealed class ApiClient : IDisposable
         // The cost, stated rather than hidden: an H3 send reports the server certificate (the
         // SslOptions callback still runs under QUIC) but not the cipher or negotiated protocol,
         // which only the hand-driven path can observe.
-        // A hand-made tunnel (--proxy-header) is proxied but dialled on the direct path, whose
-        // ConnectCallback can write the CONNECT itself.
-        bool handTunnel = viaProxy && Uri.TryCreate(request.Url, UriKind.Absolute, out var tunnelTarget) &&
-                          tunnelTarget.Scheme == Uri.UriSchemeHttps &&
-                          ConnectionDialer.TunnelProxy(transport, new DnsEndPoint(tunnelTarget.Host, tunnelTarget.Port)) is not null;
-        bool handlerDrivesTls = (viaProxy && !handTunnel) || transport.Version is HttpVersionMode.Http3;
+        // With --proxy-header a proxied send is dialled on the direct path, whose ConnectCallback can
+        // write the CONNECT itself, for whichever hop of a redirect needs one.
+        bool ownProxyHeaders = viaProxy && Uri.TryCreate(request.Url, UriKind.Absolute, out var asked) &&
+                               ConnectionDialer.TunnelProxy(transport, asked) is not null;
+        bool handlerDrivesTls = (viaProxy && !ownProxyHeaders) || transport.Version is HttpVersionMode.Http3;
 
         // The two paths differ only in which handler answers the send, whether this call owns it
         // outright, and where its handshake diagnostics can be found. Everything else below — the
@@ -463,6 +462,11 @@ public sealed class ApiClient : IDisposable
                         };
                     }
                 }
+
+                // An http URL is asked for at the proxy itself, without a CONNECT to put them in. Added
+                // after the signatures, which are for the site: it never sees these.
+                if (hopUri.Scheme == Uri.UriSchemeHttp && ConnectionDialer.TunnelProxy(transport, hopUri) is not null)
+                    foreach (var h in transport.ProxyHeaders) message.Headers.TryAddWithoutValidation(h.Key, h.Value);
 
                 // The body is read here rather than by HttpClient, which buffers it and then copies
                 // it — twice its size in memory at the end of a large download. With a cap it is
@@ -1082,10 +1086,12 @@ public sealed class ApiClient : IDisposable
         WireLog? wireLog = null)
     {
         var handler = BuildCommonHandler(transport, windowsAuth);
-        // A named pipe or Unix socket has no proxy in front of it, and with --proxy-header the
-        // dialler opens the tunnel itself: the stack's own proxy would get in the way of both.
-        if (transport.NamedPipe is not null || transport.UnixSocket is not null || transport.ProxyHeaders.Count > 0)
+        // A named pipe or Unix socket has no proxy in front of it. With --proxy-header the dialler
+        // opens the tunnels itself, so the stack's own proxy is left with the http requests.
+        if (transport.NamedPipe is not null || transport.UnixSocket is not null)
             handler.UseProxy = false;
+        else if (transport.ProxyHeaders.Count > 0)
+            handler.Proxy = new PlainHttpProxy(transport, handler.Proxy?.Credentials);
 
         var certificateCopy = clientCertificate is null ? null : new X509Certificate2(clientCertificate);
 
@@ -1102,8 +1108,12 @@ public sealed class ApiClient : IDisposable
             // TargetHost (SNI) below and the Host header the handler wrote both keep the original
             // name, so the server sees an ordinary request for the hostname the user typed. A named
             // pipe, a Unix socket, --interface and a hand-made proxy tunnel are dialled here too.
-            var network = await ConnectionDialer.DialAsync(transport, context.DnsEndPoint, ct);
-            if (context.InitialRequestMessage.RequestUri!.Scheme != Uri.UriSchemeHttps)
+            var target = context.InitialRequestMessage.RequestUri!;
+            bool toProxy = target.Scheme == Uri.UriSchemeHttp && ConnectionDialer.TunnelProxy(transport, target) is not null;
+            var network = toProxy
+                ? new NetworkStream(await ConnectionDialer.ConnectTcpAsync(transport, context.DnsEndPoint.Host, context.DnsEndPoint.Port, null, ct), ownsSocket: true)
+                : await ConnectionDialer.DialAsync(transport, context.DnsEndPoint, ct);
+            if (target.Scheme != Uri.UriSchemeHttps)
                 return wireLog is null ? network : new TappedStream(network, wireLog);
 
             // Declared inside the callback rather than in the method that builds the handler: this
@@ -1256,6 +1266,16 @@ public sealed class ApiClient : IDisposable
         var entry = new HandlerEntry(handler, certificateCopy);
         self = entry;
         return entry;
+    }
+
+    /// <summary>The proxy of <c>--proxy-header</c> for http URLs. An https one looks direct to the
+    /// handler, because <see cref="ConnectionDialer"/> opens its tunnel.</summary>
+    private sealed class PlainHttpProxy(TransportOptions transport, ICredentials? credentials) : IWebProxy
+    {
+        public ICredentials? Credentials { get => credentials; set => credentials = value; }
+        public Uri? GetProxy(Uri destination) =>
+            destination.Scheme == Uri.UriSchemeHttp ? ConnectionDialer.TunnelProxy(transport, destination) : null;
+        public bool IsBypassed(Uri host) => GetProxy(host) is null;
     }
 
     /// <summary>Sends the client certificate, or none, as without a callback, and reports the server
@@ -1687,6 +1707,10 @@ public sealed class ApiClient : IDisposable
                 message.Content.Headers.ContentType = request.ContentType is "" ? null : MediaTypeHeaderValue.Parse(request.ContentType);
         }
 
+        // Without a body there is still something to say about one when the user typed it: the stack
+        // sends these headers only with a content, so it gets an empty one.
+        if (message.Content is null && ContentHeaders.NeedContent(bodyHeaders)) message.Content = new ByteArrayContent([]);
+
         // A typed Content-Type header names the body's type when nothing else did; a multipart
         // body's own type (it carries the boundary) is never replaced.
         ContentHeaders.ApplyTo(message.Content, bodyHeaders,
@@ -1697,7 +1721,7 @@ public sealed class ApiClient : IDisposable
     /// <summary>The HTTP stack sends a request again by itself, up to three times, when the connection
     /// ends before an answer and the request has no content. For a method that may change something
     /// that is not its decision, so such a request has an empty body.</summary>
-    private static HttpRequestMessage SentOnce(HttpRequestMessage message)
+    internal static HttpRequestMessage SentOnce(HttpRequestMessage message)
     {
         if (message.Content is null && message.Method.Method.ToUpperInvariant() is not ("GET" or "HEAD" or "OPTIONS" or "TRACE" or "CONNECT"))
             message.Content = new ByteArrayContent([]);
@@ -1818,7 +1842,7 @@ public sealed class ApiClient : IDisposable
             return "--http3 connects inside the HTTP stack, so --connect-to, --interface, --named-pipe, --unix-socket and --proxy-header cannot apply to it.";
         if (transport.ProxyHeaders.Count > 0 &&
             (transport.Proxy != ProxyMode.Explicit || !Uri.TryCreate(transport.ProxyUrl, UriKind.Absolute, out var headerProxy) || headerProxy.Scheme != Uri.UriSchemeHttp))
-            return "--proxy-header needs an explicit http:// proxy (--proxy http://host:port): the headers go into its CONNECT.";
+            return "--proxy-header needs an explicit http:// proxy (--proxy http://host:port): the headers are for that proxy alone.";
         if (transport.CustomDial && ProxyWillBeUsed(url, transport))
             return $"--connect-to and --interface choose the connection, which a proxy ({ProxyUriFor(url, transport) ?? "one applies to this URL"}) makes for you. Use --no-proxy to send it direct.";
 

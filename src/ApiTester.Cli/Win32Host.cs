@@ -67,18 +67,20 @@ internal sealed class Win32Host
     private static IntPtr CreateHostWindow(int width, int height, bool visible, string title)
     {
         var module = GetModuleHandleW(null);
-        if (_class == 0)
-        {
-            var wc = new WNDCLASSEXW
+        // Windows refuses a second registration, so two windows opened at once must not both try.
+        lock (Proc)
+            if (_class == 0)
             {
-                cbSize = (uint)Marshal.SizeOf<WNDCLASSEXW>(),
-                lpfnWndProc = Marshal.GetFunctionPointerForDelegate(Proc),
-                hInstance = module,
-                lpszClassName = "certapi.browse"
-            };
-            _class = RegisterClassExW(ref wc);
-            if (_class == 0) throw new Win32Exception(Marshal.GetLastWin32Error(), "could not register the browser window class");
-        }
+                var wc = new WNDCLASSEXW
+                {
+                    cbSize = (uint)Marshal.SizeOf<WNDCLASSEXW>(),
+                    lpfnWndProc = Marshal.GetFunctionPointerForDelegate(Proc),
+                    hInstance = module,
+                    lpszClassName = "certapi.browse"
+                };
+                _class = RegisterClassExW(ref wc);
+                if (_class == 0) throw new Win32Exception(Marshal.GetLastWin32Error(), "could not register the browser window class");
+            }
         // Hidden runs sit off-screen rather than unshown: a window that was never shown does not
         // paint, and a screenshot of it would come back blank.
         IntPtr hwnd = visible

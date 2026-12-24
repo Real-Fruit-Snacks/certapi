@@ -178,12 +178,25 @@ public sealed class MtlsGateway : IDisposable
         return escaped.ToString();
     }
 
-    /// <summary>The address a site sent in <c>Location</c> or <c>Content-Location</c>, when it has
-    /// bytes outside ASCII in it. Those two are read as a <see cref="Uri"/> when the headers are
-    /// listed, with the effect described at <see cref="EscapeBytes"/>: ask before listing them.</summary>
-    internal static string? AddressAsSent(HttpHeaders headers, string name) =>
-        headers.NonValidated.TryGetValues(name, out var sent) && sent.ToString() is var address && !System.Text.Ascii.IsValid(address)
-            ? address : null;
+    /// <summary>The lines of a response's head as the site sent them, less the ones that belong to the
+    /// connection. For the first look at a response: once a header is asked for by name, the HTTP stack
+    /// has only what it made of it, with lists split and dates and addresses written its own way.</summary>
+    internal static List<KeyValuePair<string, string>> HeadersAsSent(HttpResponseMessage response)
+    {
+        var headers = new List<KeyValuePair<string, string>>();
+        AddAsSent(headers, response.Headers);
+        AddAsSent(headers, response.Content.Headers);
+        return headers;
+    }
+
+    private static void AddAsSent(List<KeyValuePair<string, string>> lines, HttpHeaders headers)
+    {
+        foreach (var h in headers.NonValidated)
+            // Content-Length is hop-by-hop for the forwarded *request* (HttpClient sets it), but on
+            // the *response* it frames the body the caller receives, so relay it through.
+            if (!HopByHop.Is(h.Key) || h.Key.Equals("Content-Length", StringComparison.OrdinalIgnoreCase))
+                foreach (var v in h.Value) lines.Add(new(h.Key, v));
+    }
 
     private readonly GatewayRoutes _routes;
     private readonly X509Certificate2? _clientCertificate;
@@ -574,7 +587,7 @@ public sealed class MtlsGateway : IDisposable
         // A CONNECT with the user's own headers in it (--proxy-header) is written by the dialer. The
         // handler asks a proxy for a tunnel only to an https site, and for a WebSocket.
         bool ownTunnel = destination is not null && (webSocket || destination.Scheme == Uri.UriSchemeHttps) &&
-                         ConnectionDialer.TunnelProxy(transport, new DnsEndPoint(destination.IdnHost, destination.Port)) is not null;
+                         ConnectionDialer.TunnelProxy(transport, destination) is not null;
         // No proxy stands in front of a pipe or a socket file, nor of a tunnel opened here.
         if (transport.NamedPipe is not null || transport.UnixSocket is not null || ownTunnel) handler.UseProxy = false;
 
@@ -788,7 +801,7 @@ public sealed class MtlsGateway : IDisposable
         // An http:// site is asked for through the proxy without a CONNECT, so --proxy-header goes on
         // the request itself.
         if (siteTransport is not null && route.Upstream.Scheme == Uri.UriSchemeHttp &&
-            ConnectionDialer.TunnelProxy(siteTransport, new DnsEndPoint(route.Upstream.IdnHost, route.Upstream.Port)) is not null)
+            ConnectionDialer.TunnelProxy(siteTransport, route.Upstream) is not null)
             forwarded.AddRange(siteTransport.ProxyHeaders);
 
         // --retry: a body held in memory (small ones are) is sent again from its start; a streamed
@@ -856,8 +869,9 @@ public sealed class MtlsGateway : IDisposable
             // Content-Encoding, Content-Language, Content-Disposition … travel with the body.
             var bodyHeaders = ContentHeaders.AddRequestHeaders(message, forwarded);
             // A GET or HEAD has a body when the caller sent one (a search with its query in it), and
-            // goes out without any framing when not.
-            if (UsuallyHasBody(request.Method) || (body is not null && request.ContentLength != 0))
+            // goes out without any framing when not, unless it has headers that need a content.
+            if (UsuallyHasBody(request.Method) || (body is not null && request.ContentLength != 0) ||
+                !string.IsNullOrEmpty(contentType) || ContentHeaders.NeedContent(bodyHeaders))
             {
                 if (body is not null)
                 {
@@ -945,6 +959,8 @@ public sealed class MtlsGateway : IDisposable
                 throw;
             }
 
+            var headers = HeadersAsSent(response);
+
             // A status the site asked to be retried on (--retry-on: 429, 502, 503, 504 by default):
             // this answer is let go and the request sent again, as long as there is time for it.
             if (mayRetry && siteTransport!.RetryOn.Contains((int)response.StatusCode) &&
@@ -956,18 +972,6 @@ public sealed class MtlsGateway : IDisposable
 
             try
             {
-                var headers = new List<KeyValuePair<string, string>>();
-                string? location = AddressAsSent(response.Headers, "Location");
-                string? contentLocation = AddressAsSent(response.Content.Headers, "Content-Location");
-                foreach (var h in response.Headers)
-                    if (!HopByHop.Is(h.Key))
-                        foreach (var v in h.Value) headers.Add(new(h.Key, h.Key == "Location" ? location ?? v : v));
-                foreach (var h in response.Content.Headers)
-                    // Content-Length is hop-by-hop for the forwarded *request* (HttpClient sets it), but on
-                    // the *response* it frames the body the caller receives, so relay it through.
-                    if (!HopByHop.Is(h.Key) || h.Key.Equals("Content-Length", StringComparison.OrdinalIgnoreCase))
-                        foreach (var v in h.Value) headers.Add(new(h.Key, h.Key == "Content-Location" ? contentLocation ?? v : v));
-
                 var bodyStream = await response.Content.ReadAsStreamAsync(ct);
                 IDisposable lifetime = new Both(response, message);
                 if (reqTee is not null)
@@ -1028,9 +1032,7 @@ public sealed class MtlsGateway : IDisposable
                     ReadTrailers = () =>
                     {
                         var trailers = new List<KeyValuePair<string, string>>();
-                        foreach (var h in response.TrailingHeaders)
-                            if (!HopByHop.Is(h.Key))
-                                foreach (var v in h.Value) trailers.Add(new(h.Key, v));
+                        AddAsSent(trailers, response.TrailingHeaders);
                         return trailers;
                     }
                 };

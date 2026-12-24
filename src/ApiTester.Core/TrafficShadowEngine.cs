@@ -342,10 +342,7 @@ public sealed class TrafficShadowEngine : IAsyncDisposable
                     bodyHeaders.Add(h);
             }
 
-            bool allowsBody = job.Method.Equals("POST", StringComparison.OrdinalIgnoreCase)
-                || job.Method.Equals("PUT", StringComparison.OrdinalIgnoreCase)
-                || job.Method.Equals("PATCH", StringComparison.OrdinalIgnoreCase);
-            if (job.RequestBody.Length > 0 || allowsBody)
+            if (job.RequestBody.Length > 0 || !string.IsNullOrEmpty(job.RequestContentType) || ContentHeaders.NeedContent(bodyHeaders))
             {
                 req.Content = new ByteArrayContent(job.RequestBody);
                 if (!string.IsNullOrEmpty(job.RequestContentType) && MediaTypeHeaderValue.TryParse(job.RequestContentType, out var mt))
@@ -354,17 +351,9 @@ public sealed class TrafficShadowEngine : IAsyncDisposable
                     req.Content.Headers.TryAddWithoutValidation(bh.Key, bh.Value);
             }
 
-            using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            using var resp = await _http.SendAsync(ApiClient.SentOnce(req), HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             _notes.CertificateWanted = false;   // it answers without one
-            var shadowHeaders = new List<KeyValuePair<string, string>>();
-            string? location = MtlsGateway.AddressAsSent(resp.Headers, "Location");
-            string? contentLocation = MtlsGateway.AddressAsSent(resp.Content.Headers, "Content-Location");
-            foreach (var h in resp.Headers)
-                if (!HopByHop.Is(h.Key))
-                    foreach (var v in h.Value) shadowHeaders.Add(new(h.Key, h.Key == "Location" ? location ?? v : v));
-            foreach (var h in resp.Content.Headers)
-                if (!HopByHop.Is(h.Key))
-                    foreach (var v in h.Value) shadowHeaders.Add(new(h.Key, h.Key == "Content-Location" ? contentLocation ?? v : v));
+            var shadowHeaders = MtlsGateway.HeadersAsSent(resp);
 
             if (IsStreamingResponse(shadowHeaders))
             {
