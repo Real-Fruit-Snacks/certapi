@@ -47,4 +47,5 @@ Examples:
   certapi signalr https://api.example.com/hubs/feed --stream 'Counter [5, 100]'
 
 Events go to stdout as "Event arg1 arg2" (each argument as JSON); notices go to stderr. Exit 0
-when every call succeeded and the connection closed cleanly, 1 otherwise.
+when every call succeeded and the connection closed cleanly, even with fewer events than --count,
+1 otherwise.

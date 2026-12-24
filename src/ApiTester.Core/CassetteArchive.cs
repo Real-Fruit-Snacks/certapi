@@ -766,7 +766,8 @@ public static partial class CassetteArchive
         {
             if (!rightHdrs.TryGetValue(k, out string? rv))
                 diffs.Add($"Response header removed: {k}");
-            else if (!string.Equals(lv, rv, StringComparison.Ordinal))
+            else if (!string.Equals(lv, rv, StringComparison.Ordinal) &&
+                     !ResponseDiff.SameAsParsed(k, ValuesOf(left.ResponseHeaders, k), ValuesOf(right.ResponseHeaders, k)))
                 diffs.Add($"Response header '{k}' changed: {lv} -> {rv}");
         }
         foreach (var k in rightHdrs.Keys)
@@ -1360,6 +1361,14 @@ public static partial class CassetteArchive
             map[h.Name] = map.TryGetValue(h.Name, out var prev) ? prev + ", " + cleanVal : cleanVal;
         }
         return map;
+    }
+
+    private static List<string> ValuesOf(List<CassetteHeader> headers, string name)
+    {
+        var values = new List<string>();
+        foreach (var h in headers)
+            if (h.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) values.Add(RedactHeaderValue(h.Name, h.Value));
+        return values;
     }
 
     private static string Truncate(string s, int max) =>

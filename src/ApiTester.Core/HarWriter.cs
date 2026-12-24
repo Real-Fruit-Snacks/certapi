@@ -248,7 +248,11 @@ public static class HarWriter
             });
             started += hop.Elapsed;
             bool isSafe = method.Equals("GET", StringComparison.OrdinalIgnoreCase) || method.Equals("HEAD", StringComparison.OrdinalIgnoreCase);
-            if ((hop.StatusCode == 303 && !isSafe) ||
+            if (request.KeepMethodOnRedirect)
+            {
+                if (hop.StatusCode is 303 || hop.StatusCode is 301 or 302 && !request.KeepBodyOnRedirect) postData = null;
+            }
+            else if ((hop.StatusCode == 303 && !isSafe) ||
                 (hop.StatusCode is 301 or 302 && method.Equals("POST", StringComparison.OrdinalIgnoreCase)))
             {
                 method = "GET";

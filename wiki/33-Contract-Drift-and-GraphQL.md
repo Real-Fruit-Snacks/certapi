@@ -90,6 +90,11 @@ certapi graphql subscribe https://api.corp/graphql "subscription { ticks { price
   --protocol sse --cert "CN=My Client" --max-events 3 --timeout 30
 ```
 
+Over SSE a redirect is followed only on the same origin (scheme, host and port), or from http to https
+on the same host; one to another origin is refused, because the headers and the client certificate
+would go with it. `--no-redirect`, `--max-redirs` and `--show-redirects` apply. Over a WebSocket no
+redirect is followed.
+
 Under `--safe-mode`, `introspect` and read-only `query` operations succeed, while GraphQL mutations
 and subscriptions are blocked with exit code `2`.
 

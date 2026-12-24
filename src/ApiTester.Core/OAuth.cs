@@ -427,8 +427,10 @@ public static class OAuthAuthorization
 public sealed record OAuthRedirectResult(string? Code, string? State, string? Error, string? ErrorDescription);
 
 /// <summary>A tiny loopback listener for the authorization-code redirect. It waits on
-/// 127.0.0.1:&lt;port&gt; for the single browser callback, reads the <c>code</c>/<c>state</c> (or an
-/// <c>error</c>) from the query, and serves a plain "you can close this tab" page.</summary>
+/// 127.0.0.1:&lt;port&gt; for the browser callback, reads the <c>code</c>/<c>state</c> (or an
+/// <c>error</c>) from the query, and serves a plain "you can close this tab" page. A browser also
+/// opens connections it does not use and asks for an icon, before or after: what has neither a code
+/// nor an error is not the callback, and does not end the wait.</summary>
 public static class OAuthRedirect
 {
     /// <summary>Reserve a free loopback port for a redirect URI before the browser is launched.</summary>
@@ -445,10 +447,32 @@ public static class OAuthRedirect
     {
         var listener = new TcpListener(IPAddress.Loopback, port);
         listener.Start();
-        await using var reg = ct.Register(() => { try { listener.Stop(); } catch { /* ignore */ } });
+        // Also ends the connections still open when the callback has been answered.
+        using var over = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var callback = new TaskCompletionSource<OAuthRedirectResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         try
         {
-            using var client = await listener.AcceptTcpClientAsync(ct);
+            while (true)
+            {
+                var accepted = listener.AcceptTcpClientAsync(over.Token).AsTask();
+                if (await Task.WhenAny(callback.Task, accepted) == callback.Task) return await callback.Task;
+                _ = AnswerAsync(await accepted, callback, over.Token);
+            }
+        }
+        finally
+        {
+            over.Cancel();
+            try { listener.Stop(); } catch { /* ignore */ }
+        }
+    }
+
+    /// <summary>Answers one connection, and hands over its request when that is the callback.</summary>
+    private static async Task AnswerAsync(TcpClient client, TaskCompletionSource<OAuthRedirectResult> callback, CancellationToken ct)
+    {
+        OAuthRedirectResult? result = null;
+        try
+        {
+            using var _ = client;
             await using var stream = client.GetStream();
 
             var buffer = new byte[8192];
@@ -460,35 +484,41 @@ public static class OAuthRedirect
                 sb.Append(Encoding.ASCII.GetString(buffer, 0, n));
                 if (sb.Length > 65536) break;   // a redirect line is small; guard against a flood
             }
+            if (sb.Length == 0) return;
 
             string requestLine = sb.ToString().Split("\r\n")[0];
-            var result = ParseRedirect(requestLine);
+            result = ParseRedirect(requestLine);
 
-            string body = result.Error is null
+            string body = result is null ? ""
+                : result.Error is null
                 ? "<!doctype html><html><body style='font-family:sans-serif;padding:2rem'>" +
                   "<h2>Authorization complete</h2><p>You can close this tab and return to certapi.</p></body></html>"
                 : "<!doctype html><html><body style='font-family:sans-serif;padding:2rem'>" +
                   $"<h2>Authorization failed</h2><p>{WebUtility.HtmlEncode(result.ErrorDescription ?? result.Error)}</p></body></html>";
             var bytes = Encoding.UTF8.GetBytes(body);
             string head =
-                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n" +
+                $"HTTP/1.1 {(result is null ? "404 Not Found" : "200 OK")}\r\nContent-Type: text/html; charset=utf-8\r\n" +
                 $"Content-Length: {bytes.Length}\r\nConnection: close\r\n\r\n";
             await stream.WriteAsync(Encoding.ASCII.GetBytes(head), ct);
             await stream.WriteAsync(bytes, ct);
             await stream.FlushAsync(ct);
-            return result;
         }
-        finally { try { listener.Stop(); } catch { /* ignore */ } }
+        catch (Exception ex) when (ex is IOException or SocketException or OperationCanceledException or ObjectDisposedException)
+        {
+            // A connection that broke. One that had brought the code by then has done its part.
+        }
+        finally { if (result is not null) callback.TrySetResult(result); }
     }
 
-    private static OAuthRedirectResult ParseRedirect(string requestLine)
+    /// <summary>What a request carries of the answer to the sign-in; null when it is some other request.</summary>
+    private static OAuthRedirectResult? ParseRedirect(string requestLine)
     {
         // e.g. "GET /callback?code=abc&state=xyz HTTP/1.1"
         var parts = requestLine.Split(' ');
-        if (parts.Length < 2) return new(null, null, "invalid_request", "No request target on the redirect.");
+        if (parts.Length < 2) return null;
         string target = parts[1];
         int q = target.IndexOf('?');
-        if (q < 0) return new(null, null, "invalid_request", "The redirect had no query string.");
+        if (q < 0) return null;
 
         string? code = null, state = null, error = null, desc = null;
         foreach (var pair in target[(q + 1)..].Split('&', StringSplitOptions.RemoveEmptyEntries))
@@ -504,8 +534,7 @@ public static class OAuthRedirect
                 case "error_description": desc = val; break;
             }
         }
-        if (error is null && code is null) error = "invalid_request";
-        return new(code, state, error, desc);
+        return error is null && code is null ? null : new(code, state, error, desc);
     }
 }
 

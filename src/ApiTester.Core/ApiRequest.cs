@@ -34,6 +34,14 @@ public sealed record ApiRequest
     /// draft-cavage — on every hop to the origin it was made to, never on a hop elsewhere.</summary>
     public HmacOptions? Hmac { get; init; }
 
+    /// <summary>The method was given as curl's -X. A 301, 302 or 303 then keeps it and drops only the
+    /// body, where a method that follows from the request turns into GET.</summary>
+    public bool KeepMethodOnRedirect { get; init; }
+
+    /// <summary>With <see cref="KeepMethodOnRedirect"/>: the body is curl's -T, which a 301 or 302 keeps
+    /// as well.</summary>
+    public bool KeepBodyOnRedirect { get; init; }
+
     public TimeSpan Timeout { get; init; } = TimeSpan.FromSeconds(100);
 
     /// <summary>When true (used by <see cref="Bench"/>), the response body is drained through a

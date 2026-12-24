@@ -52,16 +52,10 @@ public static class SseClient
             ConnectWithin = connectWithin ?? WebSocketSession.DefaultAnswerWithin,
             AnswerHint = answerHint
         };
-        var handler = connection.Handler;
-        handler.PooledConnectionIdleTimeout = Timeout.InfiniteTimeSpan;
-
-        // Redirects are followed here, by hand, and only within the origin asked for: the handler's
-        // own following would carry every typed header (an X-Api-Key, a Cookie) and present the
-        // client certificate to whatever host a 302 names.
-        handler.AllowAutoRedirect = false;
-        handler.RequestHeaderEncodingSelector = ApiClient.HeaderEncoding;
-        using var http = new HttpClient(handler, disposeHandler: true) { Timeout = Timeout.InfiniteTimeSpan };
-        var current = new Uri(url);
+        using var http = new HttpClient(connection.Handler, disposeHandler: true) { Timeout = Timeout.InfiniteTimeSpan };
+        // Redirects are followed here, by hand, and only within the origin asked for.
+        var asked = new Uri(url);
+        var current = asked;
         HttpResponseMessage response;
         for (int hops = 0; ; hops++)
         {
@@ -69,7 +63,8 @@ public static class SseClient
             message.Headers.TryAddWithoutValidation("Accept", EventStream);
             message.Headers.TryAddWithoutValidation("Cache-Control", "no-cache");
             if (headers is not null)
-                foreach (var h in headers) message.Headers.TryAddWithoutValidation(h.Key, h.Value);
+                foreach (var h in headers)
+                    if (!IsHostOfAnother(h.Key, asked, current)) message.Headers.TryAddWithoutValidation(h.Key, h.Value);
             if (AddressCredentials.Authorization(url, headers) is { } signIn)
                 message.Headers.TryAddWithoutValidation("Authorization", signIn);
 
@@ -187,6 +182,12 @@ public static class SseClient
         if (string.Equals(from.Scheme, to.Scheme, StringComparison.OrdinalIgnoreCase)) return from.Port == to.Port;
         return from.Scheme == Uri.UriSchemeHttp && to.Scheme == Uri.UriSchemeHttps && (to.Port == 443 || to.Port == from.Port);
     }
+
+    /// <summary>Whether this is the Host header typed for the address asked for, and a redirect has led
+    /// to another: that server is known by its own name.</summary>
+    internal static bool IsHostOfAnother(string header, Uri asked, Uri current) =>
+        header.Equals("Host", StringComparison.OrdinalIgnoreCase) &&
+        !string.Equals(ApiClient.OriginKeyOf(asked), ApiClient.OriginKeyOf(current), StringComparison.Ordinal);
 }
 
 /// <summary>A message received over a WebSocket: text or binary payload, or a close notification.</summary>
@@ -295,8 +296,6 @@ public sealed class WebSocketSession : IAsyncDisposable
         // the invoker's handler, so disposing it here would tear down the socket under the session.
         // A WebSocket handshake answered with a redirect is a failed handshake, never a hop to
         // wherever the Location names with this request's headers and certificate.
-        _connection.Handler.AllowAutoRedirect = false;
-        _connection.Handler.RequestHeaderEncodingSelector = ApiClient.HeaderEncoding;
         _invoker = new HttpMessageInvoker(_connection.Handler, disposeHandler: true);
         try
         {

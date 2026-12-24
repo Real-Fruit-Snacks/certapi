@@ -33,7 +33,7 @@ public static class GraphQlCommand
         bool insecure = args.Switch("--insecure", services.Profile?.Insecure);
         bool json = args.Flag("--json");
 
-        var transportOverrides = TransportFlags.Parse(args, out _, environment: services.Environment, services.Profile);
+        var transportOverrides = TransportFlags.Parse(args, out bool showRedirects, environment: services.Environment, services.Profile);
         var cert = CliCert.Resolve(args, store, services, stderr);
         var positionals = args.Positionals();
         if (positionals.Count == 0) throw new CliUsageException(Help);
@@ -65,7 +65,7 @@ public static class GraphQlCommand
         {
             "introspect" => RunIntrospect(positionals, sdl, outFile, json, headers, cert, transport, trustPredicates, timeoutSec, stdout, stderr, services),
             "query" => RunQuery(positionals, varsArg, operationName, selectPath, json, headers, cert, transport, trustPredicates, timeoutSec, input, stdout, stderr, services),
-            "subscribe" => RunSubscribe(positionals, varsArg, operationName, protocolArg, maxEventsRaw, json, headers, cert, transport, trustPredicates, timeoutSec, input, stdout, stderr, services),
+            "subscribe" => RunSubscribe(positionals, varsArg, operationName, protocolArg, maxEventsRaw, json, headers, cert, transport, showRedirects, trustPredicates, timeoutSec, input, stdout, stderr, services),
             _ => throw new CliUsageException($"Unknown graphql subcommand '{positionals[0]}'. Use: introspect, query, subscribe.\n\n{Help}")
         };
     }
@@ -241,7 +241,7 @@ public static class GraphQlCommand
     private static int RunSubscribe(
         IReadOnlyList<string> positionals, string? varsArg, string? operationName, string? protocolArg,
         string? maxEventsRaw, bool json, List<KeyValuePair<string, string>> headers, X509Certificate2? cert,
-        TransportOptions transport, TrustPredicates? trustPredicates, int timeoutSec,
+        TransportOptions transport, bool showRedirects, TrustPredicates? trustPredicates, int timeoutSec,
         TextReader input, TextWriter stdout, TextWriter stderr, CliServices services)
     {
         if (positionals.Count != 3)
@@ -290,7 +290,7 @@ public static class GraphQlCommand
         return protocol == "ws"
             ? RunSubscribeWsAsync(uri, payloadJson, maxEvents, json, headers, cert, transport, trustPredicates, services.StreamAnswerWithin, stdout, stderr, cts.Token)
                 .GetAwaiter().GetResult()
-            : RunSubscribeSseAsync(uri, payloadJson, maxEvents, json, headers, cert, transport, trustPredicates, services.StreamAnswerWithin, stdout, stderr, cts.Token)
+            : RunSubscribeSseAsync(uri, payloadJson, maxEvents, json, headers, cert, transport, showRedirects, trustPredicates, services.StreamAnswerWithin, stdout, stderr, cts.Token)
                 .GetAwaiter().GetResult();
     }
 
@@ -487,11 +487,12 @@ public static class GraphQlCommand
         catch { }
     }
 
-    /// <summary>Implements GraphQL-over-SSE (<c>POST</c> with <c>Accept: text/event-stream</c>).</summary>
+    /// <summary>Implements GraphQL-over-SSE (<c>POST</c> with <c>Accept: text/event-stream</c>). A
+    /// redirect is followed as far as <c>sse</c> follows one: within the origin asked for.</summary>
     private static async Task<int> RunSubscribeSseAsync(
         Uri uri, string payloadJson, int? maxEvents, bool json,
         List<KeyValuePair<string, string>> headers, X509Certificate2? cert, TransportOptions transport,
-        TrustPredicates? trustPredicates, TimeSpan answerWithin, TextWriter stdout, TextWriter stderr, CancellationToken ct)
+        bool showRedirects, TrustPredicates? trustPredicates, TimeSpan answerWithin, TextWriter stdout, TextWriter stderr, CancellationToken ct)
     {
         if (uri.Scheme is "ws" or "wss")
             throw new CliUsageException("--protocol sse requires an http:// or https:// URL.");
@@ -502,24 +503,54 @@ public static class GraphQlCommand
             AnswerWithin = Timeout.InfiniteTimeSpan   // --timeout covers it, as it covers the whole subscription
         };
         using var http = new HttpClient(connection.Handler, disposeHandler: false) { Timeout = Timeout.InfiniteTimeSpan };
-        using var req = new HttpRequestMessage(HttpMethod.Post, uri);
-        req.Headers.TryAddWithoutValidation("Accept", "text/event-stream");
-        foreach (var h in headers)
-            req.Headers.TryAddWithoutValidation(h.Key, h.Value);
-        if (AddressCredentials.Authorization(uri.OriginalString, headers) is { } signIn)
-            req.Headers.TryAddWithoutValidation("Authorization", signIn);
-        req.Content = new StringContent(payloadJson, Encoding.UTF8, "application/json");
-
+        var current = uri;
+        var method = HttpMethod.Post;
         HttpResponseMessage resp;
-        try
+        for (int hops = 0; ; hops++)
         {
-            resp = await connection.AskAsync("the subscription",
-                () => http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct), ct).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or InvalidOperationException)
-        {
-            stderr.WriteLine($"[x] graphql SSE subscribe failed: {ex.Message}");
-            return ExitCodes.Failure;
+            using var req = new HttpRequestMessage(method, current);
+            req.Headers.TryAddWithoutValidation("Accept", "text/event-stream");
+            foreach (var h in headers)
+                if (!SseClient.IsHostOfAnother(h.Key, uri, current)) req.Headers.TryAddWithoutValidation(h.Key, h.Value);
+            if (AddressCredentials.Authorization(uri.OriginalString, headers) is { } signIn)
+                req.Headers.TryAddWithoutValidation("Authorization", signIn);
+            if (method == HttpMethod.Post)
+                req.Content = new StringContent(payloadJson, Encoding.UTF8, "application/json");
+
+            Uri next;
+            int status;
+            try
+            {
+                resp = await connection.AskAsync("the subscription",
+                    () => http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct), ct).ConfigureAwait(false);
+                status = (int)resp.StatusCode;
+                if (status is not (301 or 302 or 303 or 307 or 308) || resp.Headers.Location is not { } location) break;
+                next = new Uri(current, location);
+            }
+            catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or InvalidOperationException or UriFormatException)
+            {
+                stderr.WriteLine($"[x] graphql SSE subscribe failed: {ex.Message}");
+                return ExitCodes.Failure;
+            }
+
+            resp.Dispose();
+            string to = MarkdownSecrets.RedactUrl(next.AbsoluteUri);
+            string? refused =
+                !transport.FollowRedirects ? $"to {to} was not followed (--no-redirect)."
+                : !SseClient.SameOriginOrUpgrade(current, next)
+                    ? $"to another origin ({to}) is not followed, because the subscription, the request's headers and the client " +
+                      "certificate would go with it. Subscribe at that URL directly if it is the right one."
+                : hops >= transport.MaxRedirects ? $"to {to} was not followed: it is more than {transport.MaxRedirects} (--max-redirs)."
+                : null;
+            if (refused is not null)
+            {
+                stderr.WriteLine($"[x] graphql SSE subscribe: the redirect ({status}) {refused}");
+                return ExitCodes.Failure;
+            }
+            if (showRedirects)
+                stderr.WriteLine(OutputText.RedirectLines([new RedirectHop(status, current.AbsoluteUri, next.AbsoluteUri, false, false)]));
+            if (status is 301 or 302 or 303) method = HttpMethod.Get;
+            current = next;
         }
 
         using (resp)

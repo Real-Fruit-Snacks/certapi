@@ -73,7 +73,9 @@ public static class BatchCommand
         Func<string, Func<System.Security.Cryptography.X509Certificates.X509Certificate2?, bool>?>? trustForHost =
             state.TrustedServerCerts.Count == 0
                 ? null
-                : host => TrustService.HasPinsForHost(state, host) ? predicates.For(host) : null;
+                // A redirect can lead to a host that has a pin from one that has none. Those without
+                // share one predicate, and with it their connections.
+                : host => predicates.For(TrustService.HasPinsForHost(state, host) ? host : "");
         var transport = transportOverrides.ApplyTo(
             new TransportOptions { IgnoreServerCertificateErrors = insecure });
         if (ApiClient.ValidateTransport(transport, "") is { } transportProblem)

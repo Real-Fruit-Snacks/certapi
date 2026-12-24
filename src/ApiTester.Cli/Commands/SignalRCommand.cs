@@ -115,7 +115,7 @@ public static class SignalRCommand
             try
             {
                 if (!quiet) stderr.WriteLine($"connecting to {Redact(wsUri)} …");
-                await session.ConnectAsync(wsUri.ToString(), cert, wsHeaders, insecure, transport,
+                await session.ConnectAsync(wsUri.AbsoluteUri, cert, wsHeaders, insecure, transport,
                     predicates.For(wsUri.Host), cts.Token);
             }
             catch (Exception ex) when (ex is System.Net.WebSockets.WebSocketException or HttpRequestException
@@ -309,7 +309,6 @@ public static class SignalRCommand
                     ConnectWithin = services.StreamAnswerWithin,
                     AnswerWithin = services.StreamAnswerWithin
                 };
-                connection.Handler.AllowAutoRedirect = false;
                 using var client = new HttpClient(connection.Handler, disposeHandler: false) { Timeout = TimeSpan.FromSeconds(100) };
                 using var request = new HttpRequestMessage(HttpMethod.Post, SignalRProtocol.NegotiateUri(current))
                 {

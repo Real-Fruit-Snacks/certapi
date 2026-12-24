@@ -123,8 +123,10 @@ public static class DiffBaseline
         for (int followed = 0; followRedirects && followed < entries.Count && match.Response.Status is 301 or 302 or 303 or 307 or 308; followed++)
         {
             string to = match.Response.RedirectUrl;
-            if (Uri.TryCreate(match.Request.Url, UriKind.Absolute, out var from) && Uri.TryCreate(from, to, out var target)) to = target.ToString();
-            var next = entries.Skip(entries.IndexOf(match) + 1).FirstOrDefault(e => string.Equals(e.Request.Url, to, StringComparison.OrdinalIgnoreCase));
+            if (Uri.TryCreate(match.Request.Url, UriKind.Absolute, out var from) && Uri.TryCreate(from, to, out var target)) to = target.AbsoluteUri;
+            // An archive may hold an address with its spaces and accents written out.
+            var next = entries.Skip(entries.IndexOf(match) + 1).FirstOrDefault(e => string.Equals(
+                Uri.TryCreate(e.Request.Url, UriKind.Absolute, out var recorded) ? recorded.AbsoluteUri : e.Request.Url, to, StringComparison.OrdinalIgnoreCase));
             if (to.Length == 0 || next is null) break;
             match = next;
         }

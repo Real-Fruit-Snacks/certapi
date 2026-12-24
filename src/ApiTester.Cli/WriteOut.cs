@@ -88,7 +88,7 @@ public sealed partial class WriteOut
         string finalUrl = r.FinalUrl(f.Url);
         bool isRedirect = r.StatusCode is >= 300 and < 400;
         string? location = isRedirect ? r.Headers.FirstOrDefault(h => h.Key.Equals("Location", StringComparison.OrdinalIgnoreCase)).Value : null;
-        string? redirectUrl = location is not null && Uri.TryCreate(new Uri(finalUrl), location, out var abs) ? abs.ToString() : null;
+        string? redirectUrl = location is not null && Uri.TryCreate(new Uri(finalUrl), location, out var abs) ? abs.AbsoluteUri : null;
         long headerBytes = r.Headers.Sum(h => (long)h.Key.Length + h.Value.Length + 4) + 2;
         return new Dictionary<string, object?>(StringComparer.Ordinal)
         {

@@ -594,7 +594,9 @@ public static class SendCommand
                        : digestAuth,
             AwsSigV4 = awsAuth,
             Hmac = hmacAuth,
-            Timeout = timeout
+            Timeout = timeout,
+            KeepMethodOnRedirect = curl is { MethodGiven: true },
+            KeepBodyOnRedirect = curl is { IsUpload: true }
         };
         services.Log.Debug($"{request.Method} {MarkdownSecrets.RedactUrl(request.Url)}");
         foreach (var h in headerPairs)
@@ -715,7 +717,7 @@ public static class SendCommand
                 certOrigin?.File is null &&
                 certOrigin?.Pin is null &&
                 !TrustService.HasPinsForHost(state, host) &&
-                !(transport.FollowRedirects && state.TrustedServerCerts.Count > 0) &&
+                !(transport.FollowRedirects && (state.TrustedServerCerts.Count > 0 || request.KeepMethodOnRedirect)) &&
                 transport.Proxy == ProxyMode.System &&
                 string.IsNullOrEmpty(transport.ProxyUrl) &&
                 string.IsNullOrEmpty(transport.PacUrl) &&

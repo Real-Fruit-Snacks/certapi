@@ -40,5 +40,6 @@ Examples:
   certapi sse https://api.example.com/events --cert "CN=My Client"
   certapi sse https://api.example.com/stream --max-events 5 --json
 
-Events go to stdout; notices go to stderr. Exit 0 when the stream ends, 1 on
-transport errors and when the answer is not an event stream (a login page, a JSON error).
+Events go to stdout; notices go to stderr. Exit 0 when the stream ends, even with fewer
+events than --max-events, 1 on transport errors and when the answer is not an event stream
+(a login page, a JSON error).

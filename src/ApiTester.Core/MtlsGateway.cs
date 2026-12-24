@@ -534,6 +534,7 @@ public sealed class MtlsGateway : IDisposable
         if (options.Sni is { } sni && destination is { } dest && dest.Scheme is "https" or "wss")
             SendServerName(handler, sni, dest, connectLimit);
 
+        Http10Connections.Install(handler);
         return handler;
     }
 

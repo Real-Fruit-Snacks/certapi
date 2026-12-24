@@ -94,3 +94,5 @@ Retries:
   --retry-unsafe          Also retry POST/PATCH (only GET/HEAD/OPTIONS/PUT/DELETE by default,
                           because re-sending a POST nobody confirmed can charge a card twice)
   --no-retry-transport    Don't retry connection failures and timeouts
+  With or without these, a GET, HEAD, OPTIONS or TRACE may go out again (up to three times)
+  when the server closes the connection without answering. Any other method is sent once.
