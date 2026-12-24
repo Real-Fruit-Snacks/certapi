@@ -27,6 +27,8 @@ Where curl and certapi send differ, curl's meaning is kept:
                           LocalMachine\MY\<thumbprint> picks one from the Windows store,
                           as curl's Windows build does, and anything that is not a file
                           is looked up in the store by thumbprint or subject
+  -f, --fail              leaves out the body of a response with a status of 400 or more;
+                          --fail-with-body prints it (send -f does too)
   -c, --cookie-jar <file> cookies are saved to the file (and, as with send, read from it)
   -v, --verbose           certapi's diagnostics on stderr (--debug)
 

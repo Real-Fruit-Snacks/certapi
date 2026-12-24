@@ -99,6 +99,8 @@ public static class AuditCommand
 
         var state = CliWorkspace.LoadLight(null, services.LiveStatePath);
         var trust = new TrustPredicates(state).For(TokenService.HostOf(positionals[0]));
+        if (services.SafeMode && SafeModePolicy.DescribeHttpBlock(method, headers) is { } overrideBlock)
+            throw new CliUsageException(overrideBlock);
         var req = new ApiRequest { Method = new HttpMethod(method), Url = positionals[0], Headers = headers };
         var transport = new TransportOptions { IgnoreServerCertificateErrors = insecure, Retries = 0 };
         var auditOpts = new SecurityAuditOptions(

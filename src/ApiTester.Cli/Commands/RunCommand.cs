@@ -202,12 +202,12 @@ public static class RunCommand
         {
             foreach (var (tPath, tNode) in targets)
             {
-                if (tNode.Request is { } rm && SafeModePolicy.DescribeHttpBlock(rm.Method) is { } safeBlock)
+                if (tNode.Request is { } rm && SafeModePolicy.DescribeHttpBlock(rm.Method, rm.Headers.Where(h => h.Enabled).Select(h => new KeyValuePair<string, string>(h.Name, h.Value))) is { } safeBlock)
                     throw new CliUsageException($"{tPath}: {safeBlock}");
             }
             foreach (var step in chainSteps)
             {
-                if (step.Node.Request is { } rm && SafeModePolicy.DescribeHttpBlock(rm.Method) is { } safeBlock)
+                if (step.Node.Request is { } rm && SafeModePolicy.DescribeHttpBlock(rm.Method, rm.Headers.Where(h => h.Enabled).Select(h => new KeyValuePair<string, string>(h.Name, h.Value))) is { } safeBlock)
                     throw new CliUsageException($"{step.Label}: {safeBlock}");
             }
         }
@@ -668,7 +668,7 @@ public static class RunCommand
             for (int hi = 0; hi < har.Log.Entries.Count; hi++)
             {
                 var hpr = HarReader.ToParsedRequest(har.Log.Entries[hi]);
-                if (SafeModePolicy.DescribeHttpBlock(hpr.Method) is { } safeBlock)
+                if (SafeModePolicy.DescribeHttpBlock(hpr.Method, hpr.Headers) is { } safeBlock)
                     throw new CliUsageException($"HAR entry {hi + 1} ({hpr.Url}): {safeBlock}");
             }
         }

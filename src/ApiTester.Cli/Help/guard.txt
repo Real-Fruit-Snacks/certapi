@@ -4,17 +4,24 @@ Continuously probes one or more endpoints for HTTP availability, HDR-histogram l
 and server certificate expiry countdowns, optionally serving Prometheus /metrics and JSON
 /health plus firing webhook alerts on state transitions.
 
+Targets whose addresses differ only in what is hidden here (the query) are told apart by a
+number after the name, in the order given: "… #2".
+
   <url>...                 One or more target URLs to monitor
   --targets <file>         JSON file describing an array of GuardTargetConfig objects
   --interval <seconds>     Seconds between probe cycles (default: 30)
   --expected-status <code> Expected HTTP status code for positional URLs (default: 200)
-  --slo-ms <ms>            Maximum allowed latency in ms before SLO breach (default: 2000)
+  --slo-ms <ms>            Maximum allowed latency in ms before SLO breach (default: 2000). A target
+                           that does not answer is given up, and is DOWN, after twice that time,
+                           but after 10 s at the least and 30 s at the most (or the limit itself,
+                           if that is longer)
   --cert-warn-days <n>     Warn when server TLS cert expires within N days (default: 30)
   --cert <thumb|subject>   Client certificate from the Windows store
   --store <location>       CurrentUser (default) or LocalMachine
   --insecure               Ignore upstream server certificate errors
   --listen-port <n>        Start local HTTP /metrics (Prometheus) and /health server on port N
-  --webhook <url>          POST JSON alert payload on target health transitions
+  --webhook <url>          POST JSON alert payload on target health transitions. An alert that is
+                           not delivered is reported on stderr and tried again the next cycle
   --once                   Run one probe pass, print summary, and exit (0 if all healthy, 1 otherwise)
   --prometheus             Print Prometheus text exposition metrics to stdout (with --once)
   --json                   Print JSON summary to stdout (with --once)

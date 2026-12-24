@@ -133,6 +133,47 @@ public class DoctorVerdictTests
         Assert.Contains("The server asked for a client certificate and none was supplied. Pass --cert (or --cert-file).", text);
     }
 
+    [Fact]
+    public async Task What_the_server_asks_for_is_seen_however_often_it_was_visited_before()
+    {
+        // A server that asks for a certificate and also serves those who have none: its sessions can be
+        // resumed, and in a resumed one it does not ask.
+        using var folder = new CliFolder();
+        var made = MockCertificates.Generate(MockTlsMode.Mtls, folder.File("certs"), MockTlsDefect.None);
+        var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        listener.Start();
+        var serving = Task.Run(async () =>
+        {
+            while (true)
+            {
+                using var client = await listener.AcceptTcpClientAsync();
+                try
+                {
+                    using var tls = new System.Net.Security.SslStream(client.GetStream(), false, (_, _, _, _) => true);
+                    await tls.AuthenticateAsServerAsync(made.ServerCertificate!, clientCertificateRequired: true, checkCertificateRevocation: false);
+                    if (await tls.ReadAsync(new byte[8192]) == 0) continue;
+                    await tls.WriteAsync("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8.ToArray());
+                    await tls.ShutdownAsync();
+                    while (await tls.ReadAsync(new byte[8192]) > 0) { }
+                }
+                catch (IOException) { }
+            }
+        });
+        try
+        {
+            int port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+            for (int visit = 1; visit <= 4; visit++)
+            {
+                folder.Run("send", $"https://localhost:{port}/", "--no-proxy", "--insecure");
+                var doctor = folder.Run("doctor", $"https://localhost:{port}/", "--no-proxy", "--insecure");
+                Assert.True(doctor.Out.Contains("the server asked for one"), $"visit {visit}: {doctor.Out}");
+                var tls = folder.Run("tls", $"localhost:{port}");
+                Assert.True(tls.Out.Contains("client certificate requested"), $"visit {visit}: {tls.Out}{tls.Err}");
+            }
+        }
+        finally { listener.Stop(); try { await serving; } catch (Exception) { /* stopped */ } }
+    }
+
     [Theory]
     [InlineData("", "without an HTTP answer")]
     [InlineData("SSH-2.0-OpenSSH_9.6\r\n\r\n", "the answer is not HTTP: SSH-2.0-OpenSSH_9.6")]

@@ -42,7 +42,8 @@ public sealed record MitmExchange(
     string? ResponseBodyPreview,
     string? DecodedRequestProtobuf = null,
     string? DecodedResponseProtobuf = null,
-    string? BodyNote = null);
+    string? BodyNote = null,
+    HarPostData? RequestBody = null);
 
 /// <summary>Transparent explicit HTTP/HTTPS CONNECT mTLS interceptor with dynamic per-host leaf
 /// certificate minting (full intermediate chain sent in <c>--ca-dir</c> mode), live TLS
@@ -67,6 +68,7 @@ public sealed class MitmProxy : IAsyncDisposable
 
     private readonly MitmOptions _options;
     private readonly Action<MitmExchange>? _onExchange;
+    private readonly Action<string>? _onRefused;
     private readonly TcpListener _listener;
     private readonly SemaphoreSlim _connSlots;
     private readonly ConcurrentDictionary<long, Task> _inFlight = new();
@@ -97,10 +99,13 @@ public sealed class MitmProxy : IAsyncDisposable
     public long InterceptedCount => Interlocked.Read(ref _interceptedCount);
     public long TunneledCount => Interlocked.Read(ref _tunneledCount);
 
-    public MitmProxy(MitmOptions? options = null, Action<MitmExchange>? onExchange = null)
+    /// <param name="onRefused">Gets a line about each tunnel whose site this proxy could not make a TLS
+    /// connection with. There is no exchange to report then.</param>
+    public MitmProxy(MitmOptions? options = null, Action<MitmExchange>? onExchange = null, Action<string>? onRefused = null)
     {
         _options = options ?? new MitmOptions();
         _onExchange = onExchange;
+        _onRefused = onRefused;
         _idleTimeout = _options.IdleReadTimeout is { Ticks: > 0 } t ? t : DefaultIdleTimeout;
         int cap = Math.Max(1, _options.MaxConcurrentConnections);
         _connSlots = new SemaphoreSlim(cap, cap);
@@ -150,13 +155,22 @@ public sealed class MitmProxy : IAsyncDisposable
                 {
                     w.WriteStartObject();
                     w.WriteString("name", h.Key);
-                    w.WriteString("value", h.Value);
+                    w.WriteString("value", ApiClient.HeaderText(h.Value));
                     w.WriteEndObject();
                 }
                 w.WriteEndArray();
                 w.WriteStartArray("queryString");
                 WriteQueryParams(w, ex.Url);
                 w.WriteEndArray();
+                if (ex.RequestBody is { } sent)
+                {
+                    w.WriteStartObject("postData");
+                    w.WriteString("mimeType", sent.MimeType);
+                    w.WriteString("text", sent.Text);
+                    if (sent.Encoding is not null) w.WriteString("encoding", sent.Encoding);
+                    if (sent.Comment is not null) w.WriteString("comment", sent.Comment);
+                    w.WriteEndObject();
+                }
                 w.WriteNumber("headersSize", -1);
                 w.WriteNumber("bodySize", ex.RequestBytes);
                 w.WriteEndObject();
@@ -178,7 +192,7 @@ public sealed class MitmProxy : IAsyncDisposable
                 {
                     w.WriteStartObject();
                     w.WriteString("name", h.Key);
-                    w.WriteString("value", h.Value);
+                    w.WriteString("value", ApiClient.HeaderText(h.Value));
                     w.WriteEndObject();
                 }
                 w.WriteEndArray();
@@ -480,7 +494,7 @@ public sealed class MitmProxy : IAsyncDisposable
         }
 
         // Plain HTTP proxy request: GET http://host[:port]/path HTTP/1.1
-        if (!Uri.TryCreate(target, UriKind.Absolute, out var uri) ||
+        if (!Uri.TryCreate(EncodeTarget(target), UriKind.Absolute, out var uri) ||
             !uri.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase))
         {
             await WriteSimpleAsync(clientNet, 400, "Bad Request", "Expected absolute http:// URL or CONNECT.", ct).ConfigureAwait(false);
@@ -602,14 +616,22 @@ public sealed class MitmProxy : IAsyncDisposable
             {
                 serverAuthOpts.ServerCertificate = leafCert;
             }
-            await clientSsl.AuthenticateAsServerAsync(serverAuthOpts, ct).ConfigureAwait(false);
+            using (var limit = HandshakeLimit(ct))
+                await clientSsl.AuthenticateAsServerAsync(serverAuthOpts, limit.Token).ConfigureAwait(false);
 
             string? matchedCaHint = null;
             string? selectedThumb = null;
+            string? untrusted = null;
             using var upSsl = new SslStream(
                 upNet,
                 leaveInnerStreamOpen: true,
-                (_, _, _, errors) => _options.IgnoreUpstreamCertificateErrors || errors == SslPolicyErrors.None);
+                (_, certificate, chain, errors) =>
+                {
+                    if (_options.IgnoreUpstreamCertificateErrors || errors == SslPolicyErrors.None) return true;
+                    untrusted = UntrustedServer.Describe(certificate, RevocationCheck.ChainFlagsOf(chain), errors, host,
+                        acceptWith: "certapi mitm --insecure")(host, port);
+                    return false;
+                });
 
             var upAuthOpts = new SslClientAuthenticationOptions
             {
@@ -635,7 +657,19 @@ public sealed class MitmProxy : IAsyncDisposable
             if (_options.ClientCertificate is not null)
                 upAuthOpts.ClientCertificates = new X509CertificateCollection { _options.ClientCertificate };
 
-            await upSsl.AuthenticateAsClientAsync(upAuthOpts, ct).ConfigureAwait(false);
+            try
+            {
+                using var limit = HandshakeLimit(ct);
+                await upSsl.AuthenticateAsClientAsync(upAuthOpts, limit.Token).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is AuthenticationException or IOException or OperationCanceledException && !ct.IsCancellationRequested)
+            {
+                string reason = untrusted ?? "No TLS connection to the site: " +
+                    (ex is OperationCanceledException ? $"it did not finish the handshake within {_idleTimeout.TotalSeconds:0.#} seconds." : ApiClient.WithCause(ex));
+                _onRefused?.Invoke($"CONNECT {FormatAuthority(host, port, 0)} -> 502 ({reason})");
+                await AnswerRefusedAsync(clientSsl, reason, ct).ConfigureAwait(false);
+                return;
+            }
 
             await RelayRequestAsync(clientSsl, upSsl, "https", FormatAuthority(host, port, 443), selectedThumb, matchedCaHint, ct).ConfigureAwait(false);
         }
@@ -643,6 +677,29 @@ public sealed class MitmProxy : IAsyncDisposable
         {
             if (ownsLeaf) leafCert.Dispose();
         }
+    }
+
+    /// <summary>A handshake with somebody who says nothing must not hold the connection's place for ever.</summary>
+    private CancellationTokenSource HandshakeLimit(CancellationToken ct)
+    {
+        var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(_idleTimeout);
+        return limit;
+    }
+
+    /// <summary>Answers the request a client sends inside a tunnel with 502 and the reason.</summary>
+    private async Task AnswerRefusedAsync(Stream client, string reason, CancellationToken ct)
+    {
+        var head = await ReadHttpHeaderBlockAsync(dst => ReadWithTimeoutAsync(client, dst, ct)).ConfigureAwait(false);
+        if (head is null) return;
+        await WriteSimpleAsync(client, 502, "Bad Gateway", reason, ct).ConfigureAwait(false);
+        await EndSendingAsync(client).ConfigureAwait(false);
+        // A body may still be on its way. Closing on bytes nobody read resets the connection, and the
+        // client loses the answer.
+        using var grace = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        grace.CancelAfter(TunnelGrace);
+        byte[] rest = new byte[RelayBufferBytes];
+        while (await client.ReadAsync(rest, grace.Token).ConfigureAwait(false) > 0) { }
     }
 
     /// <summary>Reads the request a client sends inside a tunnel and relays it. The proxy answers
@@ -662,8 +719,20 @@ public sealed class MitmProxy : IAsyncDisposable
         if (parts.Length < 2) return;
         await RelaySingleHttpExchangeAsync(
             client, upstream, scheme, authority,
-            parts[0].ToUpperInvariant(), parts[1], TakesChunks(parts), headers, extraBody,
+            parts[0].ToUpperInvariant(), EncodeTarget(parts[1]), TakesChunks(parts), headers, extraBody,
             usedCertThumb, matchedCaHint, capture: true, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>A request target may only hold ASCII, and some clients send the raw bytes of an address:
+    /// each byte above it is percent-encoded, so the site is asked for the resource that was named.</summary>
+    private static string EncodeTarget(string target)
+    {
+        if (Ascii.IsValid(target)) return target;
+        var encoded = new StringBuilder();
+        foreach (char c in target)
+            if (c > 0x7F) encoded.Append('%').Append(((int)c).ToString("X2", CultureInfo.InvariantCulture));
+            else encoded.Append(c);
+        return encoded.ToString();
     }
 
     private static bool TakesChunks(string[] requestLine) => requestLine.Length == 3 && requestLine[2] != "HTTP/1.0";
@@ -804,7 +873,7 @@ public sealed class MitmProxy : IAsyncDisposable
         // agreed to switch protocols, its half of the conversation. Ends when the client has finished.
         async Task SendRequestAsync()
         {
-            await upstreamStream.WriteAsync(Encoding.ASCII.GetBytes(reqSb.ToString()), exchange.Token).ConfigureAwait(false);
+            await upstreamStream.WriteAsync(Encoding.Latin1.GetBytes(reqSb.ToString()), exchange.Token).ConfigureAwait(false);
             if (reqBodyMs.Length > 0)
             {
                 bool asChunk = streamRequest && reqChunked;
@@ -944,7 +1013,7 @@ public sealed class MitmProxy : IAsyncDisposable
             int n;
             try
             {
-                await clientStream.WriteAsync(Encoding.ASCII.GetBytes(outSb.ToString()), exchange.Token).ConfigureAwait(false);
+                await clientStream.WriteAsync(Encoding.Latin1.GetBytes(outSb.ToString()), exchange.Token).ConfigureAwait(false);
                 if (!bodiless)
                 {
                     var body = new BodyReader(extraRespBytes, length, respChunked, ReadResponseAsync);
@@ -1029,10 +1098,37 @@ public sealed class MitmProxy : IAsyncDisposable
                     bodyPreview,
                     decodedReqProto,
                     decodedRespProto,
-                    note);
+                    note,
+                    RecordedRequestBody());
+            }
+
+            // What was sent, or why it is left out: half a body is one a replay must not send.
+            HarPostData? RecordedRequestBody()
+            {
+                long size = Math.Max(requestBytes, reqContentLen ?? 0);
+                if (size == 0) return null;
+                string? type = reqHeaders.FirstOrDefault(h => h.Key.Equals("Content-Type", StringComparison.OrdinalIgnoreCase)).Value;
+                if (streamRequest || size > _options.MaxBodyCaptureBytes)
+                    return new HarPostData
+                    {
+                        MimeType = type ?? "",
+                        Comment = $"body not kept: {size:N0} bytes is over the {_options.MaxBodyCaptureBytes:N0} that --max-body keeps"
+                    };
+                var sent = HarPostData.From(reqBodyMs.ToArray(), type);
+                if (sent.Encoding is null) sent.Text = MarkdownSecrets.RedactBody(sent.Text, type, _options.IncludeSecrets);
+                return sent;
             }
         }
     }
+
+    /// <summary>The characters of all recorded bodies together, 256 MB of memory. What comes after is
+    /// recorded without its bodies.</summary>
+    internal long MaxKeptText { get; init; } = 128 * 1024 * 1024;
+    private long _keptText;
+
+    private static long TextOf(MitmExchange exchange) =>
+        (exchange.ResponseBodyPreview?.Length ?? 0L) + (exchange.RequestBody?.Text?.Length ?? 0) +
+        (exchange.DecodedRequestProtobuf?.Length ?? 0) + (exchange.DecodedResponseProtobuf?.Length ?? 0);
 
     private void Record(Func<string?, MitmExchange> describe, string? cut)
     {
@@ -1040,7 +1136,18 @@ public sealed class MitmProxy : IAsyncDisposable
         lock (_open)
         {
             _open.Remove(describe);
-            while (_exchanges.Count >= MaxCapturedExchanges) _exchanges.TryDequeue(out _);
+            while (_exchanges.Count >= MaxCapturedExchanges && _exchanges.TryDequeue(out var oldest)) _keptText -= TextOf(oldest);
+            if (_keptText + TextOf(exchange) > MaxKeptText)
+            {
+                const string note = "body not kept: the recording reached its limit for bodies";
+                exchange = exchange with
+                {
+                    ResponseBodyPreview = null, DecodedRequestProtobuf = null, DecodedResponseProtobuf = null,
+                    BodyNote = exchange.ResponseBytes > 0 ? note : exchange.BodyNote,
+                    RequestBody = exchange.RequestBody is { } sent ? new HarPostData { MimeType = sent.MimeType, Comment = sent.Comment ?? note } : null
+                };
+            }
+            _keptText += TextOf(exchange);
             _exchanges.Enqueue(exchange);
         }
         _onExchange?.Invoke(exchange);
@@ -1279,7 +1386,8 @@ public sealed class MitmProxy : IAsyncDisposable
             endIdx = FindHeaderEnd(ms.GetBuffer().AsSpan(0, (int)ms.Length));
         }
 
-        string headerText = Encoding.ASCII.GetString(ms.GetBuffer(), 0, endIdx);
+        // One character for each byte, so a head goes out as it came, whatever text its bytes are.
+        string headerText = Encoding.Latin1.GetString(ms.GetBuffer(), 0, endIdx);
         string[] lines = headerText.Split("\r\n");
         if (lines.Length == 0 || string.IsNullOrWhiteSpace(lines[0]) || HasBareCrOrLf(lines[0]))
             return ("", new List<KeyValuePair<string, string>>(), Array.Empty<byte>(), false);
@@ -1292,8 +1400,8 @@ public sealed class MitmProxy : IAsyncDisposable
             int colon = lines[i].IndexOf(':');
             if (colon <= 0)
                 return ("", new List<KeyValuePair<string, string>>(), Array.Empty<byte>(), false);
-            string k = lines[i][..colon].Trim();
-            string v = lines[i][(colon + 1)..].Trim();
+            string k = lines[i][..colon].Trim(' ', '\t');
+            string v = lines[i][(colon + 1)..].Trim(' ', '\t');
             if (k.Length == 0 || k.IndexOfAny([' ', '\t', '\r', '\n', '\0']) >= 0 || v.IndexOf('\0') >= 0)
                 return ("", new List<KeyValuePair<string, string>>(), Array.Empty<byte>(), false);
             headers.Add(new(k, v));

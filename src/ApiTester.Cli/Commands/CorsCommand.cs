@@ -128,7 +128,7 @@ public static class CorsCommand
         // standard sends it — the test for a server that demands one during the handshake.
         Task<ApiResponse> Send(ApiRequest r)
         {
-            if (services.SafeMode && SafeModePolicy.DescribeHttpBlock(r.Method.Method) is { } safeBlock)
+            if (services.SafeMode && SafeModePolicy.DescribeHttpBlock(r.Method.Method, r.Headers) is { } safeBlock)
                 throw new CliUsageException(safeBlock);
             bool isPreflight = r.Method == HttpMethod.Options && r.Headers.Any(h => h.Key.Equals("Access-Control-Request-Method", StringComparison.OrdinalIgnoreCase));
             return services.Client.SendAsync(r, preflightWithoutCert && isPreflight ? null : cert, transport,

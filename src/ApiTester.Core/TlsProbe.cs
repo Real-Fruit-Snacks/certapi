@@ -125,6 +125,8 @@ public static class TlsProbe
         var options = new SslClientAuthenticationOptions
         {
             TargetHost = sni ?? host,
+            // In a resumed session the server does not ask for a client certificate again.
+            AllowTlsResume = false,
             RemoteCertificateValidationCallback = Validate,
             CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
             ApplicationProtocols = alpn.Count == 0 ? null : alpn.Select(a => new SslApplicationProtocol(a)).ToList()

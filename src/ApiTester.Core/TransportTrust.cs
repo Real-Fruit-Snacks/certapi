@@ -168,9 +168,11 @@ internal static class UntrustedServer
 {
     /// <param name="name">The name the certificate had to be issued for; null when the callback was not
     /// told it.</param>
+    /// <param name="acceptWith">What accepts the certificate, for a command that has other ways to.</param>
     /// <returns>The text, for the host and port the user would look at. The certificate is read here
     /// and now: the handshake takes it back.</returns>
-    public static Func<string, int, string> Describe(X509Certificate? certificate, X509ChainStatusFlags flags, SslPolicyErrors errors, string? name)
+    public static Func<string, int, string> Describe(X509Certificate? certificate, X509ChainStatusFlags flags, SslPolicyErrors errors, string? name,
+        string? acceptWith = null)
     {
         if (certificate is null) return (_, _) => "The server presented no certificate.";
         using var c = new X509Certificate2(certificate);
@@ -192,7 +194,7 @@ internal static class UntrustedServer
         if (why.Count == 0) why.Add(flags == X509ChainStatusFlags.NoError ? "it was refused" : flags.ToString());
         string reasons = string.Join("; ", why);
         return (host, port) => $"The server certificate is not trusted: {reasons}. " +
-               $"`certapi tls {Address(host, port)}` shows it; to accept it use {(rootHelps ? "--ca-file, " : "")}`certapi trust add` or --insecure.";
+               $"`certapi tls {Address(host, port)}` shows it; to accept it use {acceptWith ?? (rootHelps ? "--ca-file, " : "") + "`certapi trust add` or --insecure"}.";
     }
 
     /// <summary>The server as `certapi tls` takes it: with its port when that is not the default.</summary>

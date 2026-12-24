@@ -378,7 +378,7 @@ public static class BatchRunner
                     if (trimmed.Length == 0 || trimmed.StartsWith('#')) continue;
 
                     var item = ParseLine(trimmed, idx, lineNo, options.DefaultHeaders, unknownProperty);
-                    if (options.SafeMode && SafeModePolicy.DescribeHttpBlock(item.Method.Method) is { } safeBlock)
+                    if (options.SafeMode && SafeModePolicy.DescribeHttpBlock(item.Method.Method, item.Headers) is { } safeBlock)
                         throw new BatchSafeModeException($"Line {lineNo}: {safeBlock}");
                     if (reorderSlots is not null)
                         await reorderSlots.WaitAsync(stopToken).ConfigureAwait(false);

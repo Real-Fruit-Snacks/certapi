@@ -36,10 +36,13 @@ Configure your MCP host to launch this command.
   --read-only             Enforce read-only mode across all MCP tools: permits GET/HEAD/OPTIONS
                           and read-only GraphQL queries; blocks mutating HTTP, GraphQL mutations,
                           ws_exchange outbound writes, mutating cors_check, and diff_env
-                          mutations (also enabled automatically under --safe-mode)
+                          mutations (also enabled automatically under --safe-mode). A header
+                          that asks for another method (X-HTTP-Method-Override, X-HTTP-Method,
+                          X-Method-Override) is judged as that method
   --allow-path <glob>     Allow only canonical URL paths matching this glob (repeatable; e.g. /v1/**)
   --deny-path <glob>      Deny canonical URL paths matching this glob (repeatable; deny wins;
-                          e.g. /admin/**). Encoded slashes (%2f/%5c) and '..' segments are rejected
+                          e.g. /admin/**). Encoded slashes (%2f/%5c) and '..' segments are rejected.
+                          A path is also compared without ;parameters: /admin;a=1/x is /admin/x
   --redact-pii            Apply pre-LLM DLP redaction across all MCP tool outputs and resources
                           (Authorization, Cookie, Set-Cookie, JWTs, SSNs, Luhn-valid cards, emails)
   --redact-regex <regex>  Additional pre-LLM redaction regex compiled with NonBacktracking

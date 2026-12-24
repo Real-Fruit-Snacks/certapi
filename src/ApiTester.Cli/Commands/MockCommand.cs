@@ -178,6 +178,10 @@ public static class MockCommand
             log.Write($"replaying {replay.Count} recorded responses from {harFile}");
             log.Write($"built-in routes are not served in replay mode; a request matching nothing answers {noMatchStatus}");
         }
+        else if (scenario is not null)
+        {
+            log.Write($"built-in routes are not served with --routes; a request matching nothing answers {scenario.Fallback?.Status ?? 404} (WebSocket on any path)");
+        }
         else
         {
             log.Write("routes: /  /status/<code>  /sse  /token  /windows-auth  /cookie-auth  (WebSocket on any path)");

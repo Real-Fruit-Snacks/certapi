@@ -5,8 +5,15 @@ recording, and/or a .certsnap time-travel cassette: infers in-memory CRUD collec
 (POST/GET/PUT/PATCH/DELETE), generates schema-aware JSON responses for unrecorded routes,
 replays HAR/cassette HTTP, SSE, and WebSocket streams, and injects chaos faults.
 
+An item keeps the id it was sent with; the ids the twin makes are numbers unless the
+specification says string. Only programs on this machine are answered: a request for a host
+name that is not localhost or a loopback address gets 421, and one that a browser sends for a
+page of another site gets 403. Neither changes the stored items or is copied to --diff.
+
   --openapi <file>       OpenAPI 3.x / Swagger 2.0 JSON specification file
-  --har <file>           HAR 1.2 recording file for response & latency replay
+  --har <file>           HAR 1.2 recording file for response & latency replay: the recorded
+                         answer for the method, path and query (or the path alone when no
+                         query matches) with its headers, a repeated call in recorded order
   --cassette <file>      Time-travel .certsnap cassette for HTTP/SSE/WebSocket replay
   --port <n>             Local port to listen on (default: 8899; 0 picks a free port)
   --replay-latency       Replay recorded HAR response latency timings

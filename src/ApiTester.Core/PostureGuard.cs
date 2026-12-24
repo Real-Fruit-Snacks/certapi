@@ -69,6 +69,9 @@ public sealed class PostureGuard : IAsyncDisposable
     private readonly TransportOptions _transport;
     private readonly Func<string, Func<X509Certificate2?, bool>>? _trustForHost;
     private readonly string? _webhookUrl;
+    private readonly Action<string>? _onWebhook;
+    private readonly object _webhookSync = new();
+    private bool _webhookFailing;
     private readonly List<TargetState> _targets;
     private HttpListener? _metricsListener;
     private CancellationTokenSource? _metricsCts;
@@ -76,23 +79,32 @@ public sealed class PostureGuard : IAsyncDisposable
 
     public int MetricsPort { get; private set; }
 
+    /// <param name="onWebhook">Told when alerts stop reaching the webhook, with the reason, and when they
+    /// arrive again: once for each change, not for each attempt.</param>
     public PostureGuard(
         ApiClient client,
         IReadOnlyList<GuardTargetConfig> targets,
         X509Certificate2? clientCert = null,
         TransportOptions? transport = null,
         Func<string, Func<X509Certificate2?, bool>>? trustForHost = null,
-        string? webhookUrl = null)
+        string? webhookUrl = null,
+        Action<string>? onWebhook = null)
     {
         _client = client;
         _clientCert = clientCert;
         _transport = transport ?? new TransportOptions { Retries = 0 };
         _trustForHost = trustForHost;
         _webhookUrl = webhookUrl;
+        _onWebhook = onWebhook;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
         _targets = targets.Select(t =>
         {
             string safeUrl = RedactUrl(t.Url);
-            string safeName = string.IsNullOrWhiteSpace(t.Name) ? safeUrl : RedactUrl(t.Name);
+            string plainName = string.IsNullOrWhiteSpace(t.Name) ? safeUrl : RedactUrl(t.Name);
+            // Targets that differ only in what is left out here get a number in the order given: two
+            // series with the same labels make Prometheus refuse the whole page.
+            string safeName = plainName;
+            for (int n = 2; !seen.Add(safeName + "\n" + safeUrl); n++) safeName = $"{plainName} #{n}";
             return new TargetState
             {
                 Config = t,
@@ -120,6 +132,7 @@ public sealed class PostureGuard : IAsyncDisposable
         {
             Method = method,
             Url = cfg.Url,
+            Timeout = ProbeTimeout(cfg.MaxLatencyMs),
             DiscardBody = true
         };
         var resp = await _client.SendAsync(req, _clientCert, _transport, _trustForHost?.Invoke(host), cancellationToken: ct).ConfigureAwait(false);
@@ -169,6 +182,7 @@ public sealed class PostureGuard : IAsyncDisposable
             bool delivered = string.IsNullOrWhiteSpace(_webhookUrl);
             if (!delivered)
             {
+                string? reason = null;
                 try
                 {
                     string body = ReportWriter.Write(snapCopy, ReportJson.GuardTarget, indented: true);
@@ -183,11 +197,43 @@ public sealed class PostureGuard : IAsyncDisposable
                     };
                     var alertResp = await _client.SendAsync(alertReq, null, new TransportOptions { Retries = 0 }, cancellationToken: ct).ConfigureAwait(false);
                     delivered = alertResp.IsSuccess;
+                    if (!delivered) reason = alertResp.Error?.Message ?? $"it answered HTTP {alertResp.StatusCode}";
                 }
-                catch { delivered = false; }
+                catch (Exception ex) { delivered = false; reason = ex.Message; }
+                if (!ct.IsCancellationRequested) TellAboutWebhook(reason);
             }
             if (delivered)
                 lock (state.Sync) state.LastAlertedHealthy = healthy;
+        }
+    }
+
+    /// <summary>What a probe gets however low the latency its target is allowed.</summary>
+    internal TimeSpan ShortestProbe { get; init; } = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan LongestProbe = TimeSpan.FromSeconds(30);
+
+    /// <summary>How long one probe may take. The round waits for its slowest target, so one that never
+    /// answers must not hold it up for long; a target may still take all of the latency it is allowed.</summary>
+    internal TimeSpan ProbeTimeout(double maxLatencyMs)
+    {
+        if (maxLatencyMs <= 0) return LongestProbe;
+        var allowed = TimeSpan.FromMilliseconds(Math.Min(maxLatencyMs, TimeSpan.MillisecondsPerDay));
+        if (allowed >= LongestProbe) return allowed;
+        var twice = 2 * allowed;
+        return twice < ShortestProbe ? ShortestProbe : twice > LongestProbe ? LongestProbe : twice;
+    }
+
+    /// <param name="failure">Why an alert did not arrive; null when it did.</param>
+    private void TellAboutWebhook(string? failure)
+    {
+        lock (_webhookSync)
+        {
+            if (_webhookFailing == (failure is not null)) return;
+            _webhookFailing = failure is not null;
+            // The host only: many services put the token in the path of the address.
+            string to = Uri.TryCreate(_webhookUrl, UriKind.Absolute, out var u) && u.Host.Length > 0 ? $"{u.Scheme}://{u.Authority}" : "its address";
+            _onWebhook?.Invoke(failure is null
+                ? $"the webhook at {to} takes alerts again."
+                : $"warning: an alert was not delivered to the webhook at {to}: {failure}");
         }
     }
 
@@ -338,7 +384,9 @@ public sealed class PostureGuard : IAsyncDisposable
             ctx.Response.StatusCode = status;
             ctx.Response.ContentType = contentType;
             ctx.Response.ContentLength64 = body.Length;
-            await ctx.Response.OutputStream.WriteAsync(body, ct).ConfigureAwait(false);
+            // The answer to a HEAD has the length of the body and no body.
+            if (!ctx.Request.HttpMethod.Equals("HEAD", StringComparison.OrdinalIgnoreCase))
+                await ctx.Response.OutputStream.WriteAsync(body, ct).ConfigureAwait(false);
             ctx.Response.Close();
         }
         catch { try { ctx.Response.Close(); } catch { } }

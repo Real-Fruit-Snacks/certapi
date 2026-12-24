@@ -994,7 +994,9 @@ public sealed class LocalPkiServer : IAsyncDisposable
         ctx.Response.StatusCode = status;
         ctx.Response.ContentType = contentType;
         ctx.Response.ContentLength64 = bytes.Length;
-        await ctx.Response.OutputStream.WriteAsync(bytes).ConfigureAwait(false);
+        // The answer to a HEAD has the length of the body and no body.
+        if (!ctx.Request.HttpMethod.Equals("HEAD", StringComparison.OrdinalIgnoreCase))
+            await ctx.Response.OutputStream.WriteAsync(bytes).ConfigureAwait(false);
         ctx.Response.Close();
     }
 

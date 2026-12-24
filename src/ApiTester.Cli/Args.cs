@@ -198,19 +198,25 @@ public sealed class Args
     private bool IsOptionShaped(int index, string token) =>
         index < _literalFrom && token.StartsWith('-') && token.Length > 1 && !char.IsDigit(token[1]);
 
+    /// <summary>A switch may be there more than once, as curl allows (<c>-s -sS</c>).</summary>
+    public bool SwitchesRepeat { get; init; }
+
     /// <summary>Consume one occurrence of a flag (name match is case-insensitive). A repeated,
-    /// unconsumed occurrence is later rejected by <see cref="Positionals"/> as an unknown option.</summary>
+    /// unconsumed occurrence is later rejected by <see cref="Positionals"/> as an unknown option,
+    /// unless <see cref="SwitchesRepeat"/>.</summary>
     public bool Flag(params string[] names)
     {
         names = Expand(names);
+        bool given = false;
         for (int i = 0; i < OptionEnd; i++)
             if (!_attached.Contains(i) && _tokens[i] is { } t && AnyMatches(t, names))
             {
                 _tokens[i] = null;
                 _seen.Add(t);
-                return true;
+                given = true;
+                if (!SwitchesRepeat) break;
             }
-        return false;
+        return given;
     }
 
     /// <summary>As <see cref="Flag"/>, but distinguishing "not given" (null) from "given" (true).

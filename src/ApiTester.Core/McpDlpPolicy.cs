@@ -139,6 +139,19 @@ public sealed partial class McpDlpPolicy
         return $"Blocked by --read-only policy: HTTP method '{m}' is not permitted.";
     }
 
+    /// <summary>Checks for a header that asks the server to carry out another method than the one the
+    /// request is sent with.</summary>
+    public string? CheckMethodOverride(IEnumerable<KeyValuePair<string, string>> headers)
+    {
+        if (!_readOnly) return null;
+        foreach (var h in headers)
+        {
+            if (SafeModePolicy.IsMethodOverride(h.Key) && CheckHttpMethod(h.Value) is not null)
+                return $"Blocked by --read-only policy: the {h.Key} header asks for HTTP method '{h.Value.Trim().ToUpperInvariant()}', which is not permitted.";
+        }
+        return null;
+    }
+
     /// <summary>Checks whether a non-HTTP action (such as <c>ws_exchange</c>
     /// outbound writes, mutating <c>cors_check</c>, or <c>diff_env --include-mutations</c>) is
     /// permitted under <c>--read-only</c>.</summary>
@@ -156,9 +169,10 @@ public sealed partial class McpDlpPolicy
         if (!TryExtractAndCanonicalizePath(url, out string canonical, out string? error))
             return error ?? "URL path rejected by path policy.";
 
+        string withoutParameters = CutPathParameters(canonical);
         foreach (string deny in _denyPaths)
         {
-            if (GlobMatches(deny, canonical))
+            if (GlobMatches(deny, canonical) || GlobMatches(deny, withoutParameters))
                 return $"Path '{canonical}' is blocked by --deny-path '{deny}'.";
         }
 
@@ -322,11 +336,27 @@ public sealed partial class McpDlpPolicy
 
     private static bool HasDotSegment(string path)
     {
-        foreach (string seg in path.Split('/'))
+        foreach (string seg in CutPathParameters(path).Split('/'))
         {
             if (seg is "." or "..") return true;
         }
         return false;
+    }
+
+    /// <summary>The path as a server reads it that takes <c>;name=value</c> in a segment for parameters
+    /// and not for part of the name: <c>/admin;a=1/x</c> is <c>/admin/x</c> there.</summary>
+    private static string CutPathParameters(string path)
+    {
+        if (!path.Contains(';')) return path;
+        var kept = new StringBuilder(path.Length);
+        bool inParameters = false;
+        foreach (char c in path)
+        {
+            if (c == '/') inParameters = false;
+            else if (c == ';') inParameters = true;
+            if (!inParameters) kept.Append(c);
+        }
+        return CollapseSlashes(kept.ToString());
     }
 
     private static string CollapseSlashes(string path)

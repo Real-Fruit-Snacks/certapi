@@ -267,7 +267,7 @@ public static class BenchCommand
         }
 
         // ---- transport ----
-        if (services.SafeMode && SafeModePolicy.DescribeHttpBlock(request.Method.Method) is { } safeBlock)
+        if (services.SafeMode && SafeModePolicy.DescribeHttpBlock(request.Method.Method, request.Headers) is { } safeBlock)
             throw new CliUsageException(safeBlock);
         var transport = transportOverrides.ApplyTo(baseline);
         if (streamsRaw is not null)

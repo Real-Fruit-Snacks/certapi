@@ -260,6 +260,8 @@ public static class MqttCommand
                         if (p is null) cts.Token.ThrowIfCancellationRequested();
                         if (p is null || p.Type == MqttCodec.Disconnect)
                         {
+                            // The end of the input may be there as well, and only not be read yet.
+                            if (await Task.WhenAny(line, Task.Delay(250)) == line && await line is null) break;
                             stderr.WriteLine("error: the broker closed the connection before the input ended" + Why(p));
                             return ExitCodes.Failure;
                         }

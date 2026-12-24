@@ -141,6 +141,11 @@ public static class SelfSignedCertificateFactory
             req.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(ekus, false));
 
         req.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(req.PublicKey, false));
+        // Clients that check strictly (Python 3.13 and later) refuse a certificate that does not name
+        // its issuer's key. An issuer that does not name its own key gives nothing to repeat.
+        foreach (var extension in issuer.Extensions)
+            if (extension is X509SubjectKeyIdentifierExtension)
+                req.CertificateExtensions.Add(X509AuthorityKeyIdentifierExtension.CreateFromCertificate(issuer, true, false));
 
         if (dnsNames is not null || ipAddresses is not null)
         {

@@ -11,6 +11,9 @@ internal sealed class CurlBody
     public byte[]? Bytes { get; set; }
     public List<MultipartPart>? Parts { get; set; }
     public bool NoContentType { get; set; }
+
+    /// <summary>curl's -f: the body of a response that says it failed is left out.</summary>
+    public bool NoErrorBody { get; set; }
     public bool HasBody => Bytes is not null || Parts is not null;
 
     /// <summary>What curl leaves out of the request with a warning of its own.</summary>
@@ -55,7 +58,7 @@ public static class CurlCommand
                 (body.Bytes is { } bytes ? $" (with a body of {bytes.Length} bytes)" : "") +
                 (body.Parts is { } parts ? $" (with {parts.Count} form field(s))" : "") +
                 (body.NoContentType ? " (without a Content-Type)" : ""));
-            return SendCommand.Run(new Args(sendArgs, "send"), stdout, stderr, bodyOut, services, responseChecks: null, body);
+            return SendCommand.Run(new Args(sendArgs, "send") { SwitchesRepeat = true }, stdout, stderr, bodyOut, services, responseChecks: null, body);
         }
         finally
         {
@@ -227,6 +230,8 @@ public static class CurlCommand
                 case "--cert-type": case "--key-type": Value(); break;   // certapi reads the format from the file
                 case "-c": case "--cookie-jar": output.Add("--cookie-jar=" + Value()); break;
                 case "-v": case "--verbose": verbose = true; break;
+                case "-f": case "--fail": body.NoErrorBody = true; output.Add(t); break;
+                case "--fail-with-body": body.NoErrorBody = false; output.Add(t); break;
                 default:
                     output.Add(t);
                     passedOn = t;
