@@ -106,6 +106,7 @@
 
 <span class="rfs-tok-cm"># RFC 9421</span>
 <span class="rfs-tok-fn">certapi</span> send <span class="rfs-tok-str">https://api.example.com/orders</span> <span class="rfs-tok-kw">-d</span> <span class="rfs-tok-str">&#x27;{&quot;id&quot;:1}&#x27;</span> <span class="rfs-tok-kw">--hmac</span> <span class="rfs-tok-str">&quot;{{hmacSecret}}&quot;</span> <span class="rfs-tok-kw">--hmac-key-id</span> key-1 <span class="rfs-tok-kw">--http-signature</span> rfc9421</code></pre></div>
+<p>In Windows PowerShell 5.1, write the body as <code>&#x27;{\&quot;id\&quot;:1}&#x27;</code>; see <a href="23-Troubleshooting.html#json-arrives-without-its-double-quotes">Troubleshooting</a>.</p>
 <p>Postman&#x27;s <code>awsv4</code> and <code>digest</code> auth, Insomnia&#x27;s <code>iam</code> and <code>digest</code>, and Bruno&#x27;s <code>awsv4</code>, <code>digest</code> and <code>ntlm</code> import as these types.</p>
 <h2 id="oauth-20">OAuth 2.0</h2>
 <p><code>certapi token</code> fetches an OAuth token. Supported grants:</p>
