@@ -119,6 +119,13 @@ a third of the size of the one in 3.3.2, and four to seven times faster to start
 - `certapi curl` uses credentials in the URL, reads `;type=`, `;filename=` and `<file` in `-F`, adds the file name to a folder address with `-T`, and sends the bytes of a `-d @file` as they are.
 - `send -F` accepts `;filename=` to set the name a file is sent under.
 - A saved request with the content type "(none)" is sent without a Content-Type. It used to be sent as text/plain.
+- `export code` writes snippets that run. A client certificate no longer breaks the curl and Python code. Form parts, Digest, Windows and AWS sign-in, the proxy, the HTTP version and the timeout are carried over or named in a warning. PowerShell files are written so that Windows PowerShell 5.1 reads text outside ASCII correctly.
+- `export sdk` clients use the API's own field names, enum values, arrays and 64-bit numbers, and support Swagger 2 bodies, form fields and server addresses.
+- `export openapi` keeps the server of every request, declares path parameters, counts what it really wrote and names what it left out. It no longer writes `user:password@` or secret query values into the server address.
+- `doctor` fails, with the reason, on a certificate that `send` would refuse, and honours `--ca-file`, `--insecure` and `certapi trust`. It used to exit 0. It also fails when the server gives no HTTP answer, says when a client certificate is missing, and hides keys in URLs.
+- Schema checks no longer reject valid amounts, such as 294169.09 for `multipleOf: 0.01`, and tell large whole numbers apart.
+- `map` reports a start page that cannot be read, exits 1 and leaves existing files alone. Path parts that a script fills in become variables, and scripts and links written without quotes are found.
+- `certs --inspect-file` says whether a password is missing or wrong, and shows a `.pfx` that has no private key.
 
 ## [3.3.2] - 2026-12-21
 

@@ -84,7 +84,7 @@ public static class JsonSchemaCheck
                 if (CheckString(s, v.GetString()!, at) is { } stringError) return stringError;
                 break;
             case JsonValueKind.Number:
-                if (CheckNumber(s, v.GetDouble(), at) is { } numberError) return numberError;
+                if (CheckNumber(s, v, at) is { } numberError) return numberError;
                 break;
         }
 
@@ -197,28 +197,50 @@ public static class JsonSchemaCheck
         return null;
     }
 
-    private static string? CheckNumber(JsonElement s, double x, string at)
+    private static string? CheckNumber(JsonElement s, JsonElement x, string at)
     {
-        if (Num(s, "minimum") is { } min && x < min) return $"at {at}: {x.ToString(CultureInfo.InvariantCulture)} is less than {min.ToString(CultureInfo.InvariantCulture)}";
-        if (Num(s, "maximum") is { } max && x > max) return $"at {at}: {x.ToString(CultureInfo.InvariantCulture)} is more than {max.ToString(CultureInfo.InvariantCulture)}";
+        if (Num(s, "minimum") is { } min && Compare(x, min) < 0) return $"at {at}: {Text(x)} is less than {Text(min)}";
+        if (Num(s, "maximum") is { } max && Compare(x, max) > 0) return $"at {at}: {Text(x)} is more than {Text(max)}";
         // Draft 2020-12 writes exclusive bounds as numbers; OpenAPI 3.0 as booleans beside minimum/maximum.
         if (s.TryGetProperty("exclusiveMinimum", out var exMin))
         {
-            if (exMin.ValueKind == JsonValueKind.Number && x <= exMin.GetDouble()) return $"at {at}: must be more than {exMin.GetRawText()}";
-            if (exMin.ValueKind == JsonValueKind.True && Num(s, "minimum") is { } m && x <= m) return $"at {at}: must be more than {m.ToString(CultureInfo.InvariantCulture)}";
+            if (exMin.ValueKind == JsonValueKind.Number && Compare(x, exMin) <= 0) return $"at {at}: must be more than {exMin.GetRawText()}";
+            if (exMin.ValueKind == JsonValueKind.True && Num(s, "minimum") is { } m && Compare(x, m) <= 0) return $"at {at}: must be more than {Text(m)}";
         }
         if (s.TryGetProperty("exclusiveMaximum", out var exMax))
         {
-            if (exMax.ValueKind == JsonValueKind.Number && x >= exMax.GetDouble()) return $"at {at}: must be less than {exMax.GetRawText()}";
-            if (exMax.ValueKind == JsonValueKind.True && Num(s, "maximum") is { } m && x >= m) return $"at {at}: must be less than {m.ToString(CultureInfo.InvariantCulture)}";
+            if (exMax.ValueKind == JsonValueKind.Number && Compare(x, exMax) >= 0) return $"at {at}: must be less than {exMax.GetRawText()}";
+            if (exMax.ValueKind == JsonValueKind.True && Num(s, "maximum") is { } m && Compare(x, m) >= 0) return $"at {at}: must be less than {Text(m)}";
         }
-        if (Num(s, "multipleOf") is { } step && step > 0)
-        {
-            double q = x / step;
-            if (Math.Abs(q - Math.Round(q)) > 1e-9) return $"at {at}: is not a multiple of {step.ToString(CultureInfo.InvariantCulture)}";
-        }
+        if (Num(s, "multipleOf") is { } step && step.GetDouble() > 0 && !IsMultiple(x, step))
+            return $"at {at}: is not a multiple of {Text(step)}";
         return null;
     }
+
+    /// <summary>In decimal, where 294169.09 and 0.01 are exactly what the JSON says. In binary neither
+    /// is, and the error of the quotient grows with it, so there the tolerance does too.</summary>
+    private static bool IsMultiple(JsonElement value, JsonElement step)
+    {
+        if (Exact(value) is { } v && Exact(step) is { } d && d != 0) return v % d == 0;
+        double quotient = value.GetDouble() / step.GetDouble();
+        return Math.Abs(quotient - Math.Round(quotient)) <= Math.Abs(quotient) * 2e-15;
+    }
+
+    /// <summary>Compares two JSON numbers in decimal where both fit, because a double takes
+    /// 9007199254740993 for 9007199254740992.</summary>
+    private static int Compare(JsonElement a, JsonElement b) =>
+        Exact(a) is { } x && Exact(b) is { } y ? x.CompareTo(y) : a.GetDouble().CompareTo(b.GetDouble());
+
+    /// <summary>The number as a decimal, or null when a decimal cannot hold it: one too large, or so
+    /// small that it is rounded, down to zero at worst.</summary>
+    private static decimal? Exact(JsonElement number)
+    {
+        double d = number.GetDouble();
+        return number.TryGetDecimal(out var m) && Math.Abs((double)m - d) <= Math.Abs(d) * 1e-15 ? m : null;
+    }
+
+    private static string Text(JsonElement number) =>
+        Exact(number)?.ToString(CultureInfo.InvariantCulture) ?? number.GetDouble().ToString(CultureInfo.InvariantCulture);
 
     private static JsonElement? Resolve(JsonElement root, string reference)
     {
@@ -256,7 +278,7 @@ public static class JsonSchemaCheck
 
     private static bool JsonEqual(JsonElement a, JsonElement b)
     {
-        if (a.ValueKind == JsonValueKind.Number && b.ValueKind == JsonValueKind.Number) return a.GetDouble() == b.GetDouble();
+        if (a.ValueKind == JsonValueKind.Number && b.ValueKind == JsonValueKind.Number) return Compare(a, b) == 0;
         if (a.ValueKind != b.ValueKind) return false;
         switch (a.ValueKind)
         {
@@ -282,8 +304,8 @@ public static class JsonSchemaCheck
     private static long? Int(JsonElement s, string name) =>
         s.TryGetProperty(name, out var e) && e.ValueKind == JsonValueKind.Number && e.TryGetInt64(out var n) ? n : null;
 
-    private static double? Num(JsonElement s, string name) =>
-        s.TryGetProperty(name, out var e) && e.ValueKind == JsonValueKind.Number ? e.GetDouble() : null;
+    private static JsonElement? Num(JsonElement s, string name) =>
+        s.TryGetProperty(name, out var e) && e.ValueKind == JsonValueKind.Number ? e : null;
 
     private static string Short(JsonElement e)
     {

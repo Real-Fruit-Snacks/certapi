@@ -86,6 +86,18 @@ public static class MapCommand
         var result = PortalMapper.MapAsync(services.Client, url, cert, transport, mapOpts, trust, services.Cancel)
             .GetAwaiter().GetResult();
 
+        // Nothing was mapped, so no file is written: an empty description must not replace a good one.
+        if (result.StartProblem is { } problem && result.Endpoints.Count == 0)
+        {
+            stderr.WriteLine($"error {problem}");
+            stderr.WriteLine($"The start page {MarkdownSecrets.RedactUrl(url)} gave nothing to map; no file was written.");
+            return ExitCodes.Failure;
+        }
+        if (result.StartProblem is { } partial)
+            stderr.WriteLine($"warning: the start page {MarkdownSecrets.RedactUrl(url)} was not read as a page {partial}");
+        foreach (string missed in result.Unfetched)
+            stderr.WriteLine($"warning: could not fetch {missed}");
+
         if (!string.IsNullOrWhiteSpace(openApiPath))
         {
             File.WriteAllText(openApiPath, PortalMapper.BuildOpenApi31Json($"Mapped Portal ({uri.Host})", result.BaseOrigin, result.Endpoints));
@@ -95,6 +107,9 @@ public static class MapCommand
         {
             File.WriteAllText(collectionPath, PortalMapper.BuildCollectionJson($"Mapped {uri.Host}", result.BaseOrigin, result.Endpoints));
             stderr.WriteLine($"Wrote certapi collection to {collectionPath}");
+            if (PortalMapper.CollectionVariables(result.Endpoints) is { Count: > 0 } names)
+                stderr.WriteLine($"note: the pages fill in parts of some paths, which are variables in the collection: {string.Join(", ", names)}. " +
+                    $"Give them values with `certapi run --var {names[0]}=<value>` or an environment.");
         }
         if (!string.IsNullOrWhiteSpace(docsPath))
         {

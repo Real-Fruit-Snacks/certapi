@@ -168,7 +168,7 @@ public static class CertsCommand
             {
                 if (inspectFile is not null)
                 {
-                    target = LoadInspectFile(inspectFile, certPassword, keyFile);
+                    target = LoadInspectFile(inspectFile, certPassword, keyFile, stderr);
                     owned = target;
                 }
                 else
@@ -241,25 +241,15 @@ public static class CertsCommand
         return fail && certs.Count > 0 ? ExitCodes.Failure : ExitCodes.Ok;
     }
 
-    private static X509Certificate2 LoadInspectFile(string path, string? password, string? keyFile)
+    private static X509Certificate2 LoadInspectFile(string path, string? password, string? keyFile, TextWriter stderr)
     {
-        if (!File.Exists(path)) throw new CliDataException($"Certificate file not found: {path}");
         try
         {
-            return CertificateFileLoader.Load(path, password, keyFile);
+            var certificate = CertificateFileLoader.LoadForInspection(path, password, keyFile, out string? note);
+            if (note is not null) stderr.WriteLine("warning: " + note);
+            return certificate;
         }
-        catch (CertificateFileException)
-        {
-            // Fall back to loading public-only certificates (.cer/.crt/.pem without private key).
-            try
-            {
-                return X509CertificateLoader.LoadCertificateFromFile(path);
-            }
-            catch (Exception ex)
-            {
-                throw new CliDataException($"Could not read certificate '{path}': {ex.Message}");
-            }
-        }
+        catch (CertificateFileException ex) { throw new CliDataException(ex.Message, ex); }
     }
 
     private static AppState PeekWorkspacePins(string? workspace, CliServices services, TextWriter stderr)

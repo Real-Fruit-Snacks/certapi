@@ -13,6 +13,9 @@ Usage: certapi export openapi [<folder>] -o <file> [--workspace <file>]
 
 openapi: writes collections (optionally one root folder) as an OpenAPI 3.0
 document — auth is exported as a security scheme only, never the secrets.
+An operation on another host than the document's gets a server of its own, a {{variable}} in a
+path becomes a declared path parameter, and a request OpenAPI has no place for (a second one
+with the same method and path) is named in a warning.
 --from-har turns a captured HTTP Archive (HAR) session into an OpenAPI document instead of
 reading saved collections: repeated calls to the same endpoint collapse into one operation,
 identifier-looking path segments become {id}, responses of 400 and above are skipped, and
@@ -42,8 +45,13 @@ lives in its own subfolder.
   --include-secrets   Keep credential values. Off by default, and the default matters here
                        more than anywhere else: vaults sync (Obsidian Sync, iCloud,
                        OneDrive, git), so a note is likely to leave the machine
+code: writes a snippet that sends what `run` sends: address, headers, body or form parts with
+their files, sign-in (its password included), client certificate, proxy, HTTP version and
+timeout. What a language cannot do is named in a warning and in a comment in the snippet.
+A PowerShell file starts with a byte order mark, which Windows PowerShell 5.1 needs.
 sdk: generates a strongly-typed, mTLS-ready client in csharp, typescript, or python from
 an OpenAPI 3.x / Swagger 2.0 JSON spec, HAR archive, or .certsnap cassette, with strict identifier and string-literal escaping.
+What the client has no argument for, such as a cookie, is named in a warning.
   --from-openapi <f>  OpenAPI 3.x or Swagger 2.0 JSON specification file
   --from-cassette <f> .certsnap session cassette file
 proto: infers a clean, compilable proto3 schema directly from binary Protocol Buffers,

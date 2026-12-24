@@ -209,6 +209,9 @@ certapi export code python "Orders/Create order"
 certapi export code csharp "Orders/Create order"
 ```
 
+The snippet sends what `run` sends; see [Copy the request as code](07-Building-Requests.md#copy-the-request-as-code)
+for what it carries and what it names instead.
+
 ## Export as OpenAPI
 
 Export your collections (or a folder) as an OpenAPI document — useful for sharing the shape of an
@@ -220,6 +223,11 @@ certapi export openapi "petstore" -o petstore.json # one folder
 ```
 
 Auth is exported as a **security scheme** description only — **never the secrets**.
+
+Requests may go to several hosts: an operation whose host is not the document's gets a `servers` entry
+of its own. A `{{variable}}` in a path becomes a declared `{parameter}`. OpenAPI holds one operation per
+method and path, so a second request with the same two is left out, and the command names it in a
+warning.
 
 ## Export a whole workspace
 

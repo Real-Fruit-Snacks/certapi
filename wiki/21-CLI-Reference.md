@@ -970,7 +970,7 @@ List the client certificates available to you.
 | `--fail` | off | With `--expiring-within`, exit 1 when any matching certificate is found |
 | `--inspect <thumb\|subject>` | none | Show full X.509 details (SANs, EKUs, key algorithm/size, CNG/hardware provider, chain status) for one store certificate |
 | `--inspect-file <path>` | none | Show full X.509 details for a `.pfx`/`.p12`/`.pem`/`.crt`/`.cer` file on disk |
-| `--cert-password <pw>` | none | Password for an encrypted `.pfx`/`.p12` file with `--inspect-file` |
+| `--cert-password <pw>` | none | Password for an encrypted `.pfx`/`.p12` file or PEM key with `--inspect-file` |
 | `--key-file <path>` | none | Separate private key file for a PEM file with `--inspect-file` |
 | `--check-revocation` | off | With `--inspect` or `--inspect-file`, perform online OCSP/CRL revocation checking |
 | `--providers` | off | Probe and list available OS and hardware PKI providers (Windows Store, PKCS#11, macOS Keychain, TPM 2.0) |
@@ -1156,7 +1156,18 @@ certapi export proto (--from-har <file> | --from-cassette <file> | --from-bin <f
 ### openapi
 
 Writes collections — optionally one root folder — as an OpenAPI 3.0 document. **Auth is exported as
-a security scheme description only, never the secrets.**
+a security scheme description only, never the secrets.** An operation on another host than the
+document's gets a `servers` entry of its own, a `{{variable}}` in a path becomes a declared path
+parameter, and a request the document has no place for (a second one with the same method and path, or a
+method OpenAPI does not know) is named in a warning.
+
+### code
+
+Writes a snippet that sends what `run` sends: address, headers, body or form parts with their files,
+sign-in **with its password**, client certificate, proxy, HTTP version and timeout. What a language
+cannot do is named in a warning and in a comment in the snippet. A PowerShell file starts with a byte
+order mark, which Windows PowerShell 5.1 needs. See
+[Copy the request as code](07-Building-Requests.md#copy-the-request-as-code).
 
 ### workspace
 
@@ -1886,6 +1897,11 @@ Accepts the [certificate](#certificate-options) and
 TLS is reported as such rather than waited on. `--tls-min` applies to the handshake as it would to
 a send.
 
+**The server certificate is judged as [`send`](#send) judges it** with the same options: `--ca-file`,
+`--insecure`, `--check-revocation` and the certificates pinned with [`trust`](#trust) all count, and the
+report says which of them vouched for it. A certificate that `send` would refuse fails the tls stage,
+with the reason. Only the given address is checked: redirects are not followed.
+
 A note that cannot be written warns without changing the exit code. Exit 0 when every stage passed,
 1 when one failed.
 
@@ -2274,6 +2290,14 @@ Crawls an authenticated portal within its same-origin boundary, extracts REST, G
 | `--collection <file>` | none | Write runnable `certapi` collection JSON with baseline assertions |
 | `--docs <file>` | none | Write Obsidian/Markdown API inventory and Mermaid diagram |
 | `--json` | off | Print machine-readable `PortalMapResult` JSON |
+
+A part of a path that a script fills in, such as `/users/${id}`, becomes a `{{variable}}` in the
+collection. The command names these variables; give them values with `certapi run --var id=<value>` or an
+environment.
+
+Exit 1, with no file written, when the start page cannot be fetched (no connection, a refused
+certificate, a status of 400 or above, a redirect to another site) and nothing was found. Any other page that cannot be fetched is
+named in a warning.
 
 ---
 

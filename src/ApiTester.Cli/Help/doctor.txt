@@ -4,6 +4,11 @@ Diagnoses a connection one stage at a time — URL, DNS, proxy decision, TCP, th
 tunnel, the TLS handshake, and finally an HTTP GET — and reports the stage that broke
 rather than a single error line. Every stage is timed.
 
+The server certificate is judged as `send` judges it with the same options: --ca-file,
+--insecure, --check-revocation and the certificates pinned with `certapi trust` all count,
+and one that `send` would refuse fails the tls stage. Only the given address is checked:
+redirects are not followed.
+
 What it can tell you that a normal request cannot:
   * the certificate authorities the server accepts client certificates from, matched
     against the certificates you actually have ("none of yours are issued by those")
@@ -25,7 +30,8 @@ Options:
   --cert-pin <pin>        Smart-card / HSM PIN for the key, supplied ahead of time so a
                           headless job is not stopped by the prompt. Prefer CERTAPI_CERT_PIN,
                           which keeps it out of the shell history. Windows (CNG) only
-  --insecure              Ignore server certificate errors while probing
+  --insecure              Accept a server certificate that is not trusted, as with `send`;
+                          the report still says what is wrong with it
   --json                  Print the whole report as JSON instead of text
   --origin <origin>       Add a cors stage: once the request gets through, check it the
                           way a browser on this origin would (preflight-free GET, with

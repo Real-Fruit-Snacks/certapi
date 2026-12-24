@@ -23,7 +23,7 @@ the Fleet Certificate Health Radar (--health) across your store and remote TLS e
   --fail                     With --expiring-within: exit 1 when any matching certificate is found
   --inspect <thumb|subject>  Show full X.509 details for one store certificate
   --inspect-file <path>      Show full X.509 details for a .pfx/.p12/.pem/.crt/.cer file
-  --cert-password <pw>       Password for an encrypted .pfx/.p12 file with --inspect-file
+  --cert-password <pw>       Password for an encrypted .pfx/.p12 file or PEM key with --inspect-file
   --key-file <path>          Separate private key file for a PEM file with --inspect-file
   --check-revocation         Check online OCSP/CRL revocation when inspecting or auditing health
   --providers                List available OS and hardware PKI providers (Windows Store, PKCS#11, Keychain, TPM 2.0)
