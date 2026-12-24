@@ -3,7 +3,6 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
 namespace ApiTester.Core;
@@ -50,11 +49,6 @@ public sealed record PortalMapResult(
     internal IReadOnlyList<string> Unfetched { get; init; } = Array.Empty<string>();
 }
 
-[JsonSerializable(typeof(PortalMapResult))]
-[JsonSerializable(typeof(DiscoveredEndpoint))]
-[JsonSourceGenerationOptions(GenerationMode = JsonSourceGenerationMode.Metadata, WriteIndented = true, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
-internal sealed partial class PortalMapJsonContext : JsonSerializerContext { }
-
 /// <summary>Autonomous legacy-portal reverse engineer: crawls an authenticated (mTLS/bearer) portal
 /// strictly within its same-origin boundary (no off-origin redirects or protocol-relative escapes),
 /// extracts REST/GraphQL/WebSocket/SignalR endpoints from HTML forms, links, and JS bundles,
@@ -69,7 +63,7 @@ public static partial class PortalMapper
     };
 
     public static string SerializeJson(PortalMapResult result) =>
-        JsonSerializer.Serialize(result, PortalMapJsonContext.Default.PortalMapResult);
+        ReportWriter.Write(result, ReportJson.PortalMap, indented: true);
 
     public static async Task<PortalMapResult> MapAsync(
         ApiClient client,

@@ -1058,7 +1058,7 @@ public sealed class MockServer : IAsyncDisposable
                     require.OnFail,
                     new[] { challenge, new KeyValuePair<string, string>("Content-Type", "application/json") },
                     Encoding.UTF8.GetBytes(
-                        $"{{\"server\":\"certapi mock\",\"refused\":{JsonSerializer.Serialize(reason, CoreJsonContext.Default.String)}}}"),
+                        $"{{\"server\":\"certapi mock\",\"refused\":{Utf8Json.Quote(reason)}}}"),
                     "application/json");
                 await WriteMockResponseAsync(stream, method, refusal, client, ct);
                 _onRequest?.Invoke(new MockRequestLog(method, path, require.OnFail, clientCertSubject)

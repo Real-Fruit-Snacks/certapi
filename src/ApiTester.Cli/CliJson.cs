@@ -1,58 +1,34 @@
-using System.Text;
 using System.Text.Json;
-using System.Text.Json.Serialization;
-using ApiTester.Cli.Commands;
 using ApiTester.Core;
 
 namespace ApiTester.Cli;
 
-internal sealed record CliErrorDto(string error);
-internal sealed record CliPassedDto(bool passed, string detail);
-
-[JsonSourceGenerationOptions(GenerationMode = JsonSourceGenerationMode.Metadata)]
-[JsonSerializable(typeof(string))]
-[JsonSerializable(typeof(JsonElement))]
-[JsonSerializable(typeof(CliErrorDto))]
-[JsonSerializable(typeof(CliPassedDto))]
-[JsonSerializable(typeof(CertificateDetails))]
-[JsonSerializable(typeof(JwtInfo))]
-[JsonSerializable(typeof(ResponseSnapshot))]
-[JsonSerializable(typeof(AssertionRule))]
-[JsonSerializable(typeof(CaptureRule))]
-[JsonSerializable(typeof(CrawlCommand.Visit))]
-[JsonSerializable(typeof(TlsProbeResult))]
-internal sealed partial class CliJsonContext : JsonSerializerContext
-{
-    /// <summary>As Default, indented. The same generated code with different options, so the exe holds it once.</summary>
-    internal static CliJsonContext Indented => field ??= new(new JsonSerializerOptions(Default.Options) { WriteIndented = true });
-}
-
 internal static class CliJson
 {
     public static string Error(string message) =>
-        JsonSerializer.Serialize(new CliErrorDto(message), CliJsonContext.Default.CliErrorDto);
+        WriteCompact(w => { w.WriteStartObject(); w.WriteString("error", message); w.WriteEndObject(); });
 
-    public static string Quote(string value) =>
-        JsonSerializer.Serialize(value, CliJsonContext.Default.String);
-
-    public static string? Unquote(string json) =>
-        JsonSerializer.Deserialize(json, CliJsonContext.Default.String);
-
-    public static string WriteCompact(Action<Utf8JsonWriter> write)
+    /// <summary>What a self-test found, for <c>selftest --json</c> and the MCP tool.</summary>
+    public static string Passed(bool passed, string detail, bool indented) => ReportWriter.Text(w =>
     {
-        using var ms = new MemoryStream();
-        using (var w = new Utf8JsonWriter(ms))
-            write(w);
-        return Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
+        w.WriteStartObject();
+        w.WriteBoolean("passed", passed);
+        w.WriteString("detail", detail);
+        w.WriteEndObject();
+    }, indented);
+
+    public static string Quote(string value) => Utf8Json.Quote(value);
+
+    public static string? Unquote(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        return doc.RootElement.ValueKind is JsonValueKind.String or JsonValueKind.Null
+            ? doc.RootElement.GetString() : throw new JsonException("The value is not a JSON string.");
     }
 
-    public static string WriteIndented(Action<Utf8JsonWriter> write)
-    {
-        using var ms = new MemoryStream();
-        using (var w = new Utf8JsonWriter(ms, new JsonWriterOptions { Indented = true }))
-            write(w);
-        return Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
-    }
+    public static string WriteCompact(Action<Utf8JsonWriter> write) => ReportWriter.Text(write, indented: false);
+
+    public static string WriteIndented(Action<Utf8JsonWriter> write) => ReportWriter.Text(write, indented: true);
 
     public static byte[] WriteIndentedUtf8(Action<Utf8JsonWriter> write)
     {

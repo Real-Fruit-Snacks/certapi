@@ -4,8 +4,6 @@ using System.Text.Json.Serialization;
 namespace ApiTester.Core;
 
 [JsonSourceGenerationOptions(GenerationMode = JsonSourceGenerationMode.Metadata)]
-[JsonSerializable(typeof(string))]
-[JsonSerializable(typeof(JsonElement))]
 [JsonSerializable(typeof(List<CookieJarFile.StoredCookie>))]
 internal sealed partial class CoreJsonContext : JsonSerializerContext
 {

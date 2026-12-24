@@ -41,13 +41,17 @@ public static class DaemonCommand
                 }
                 if (json)
                 {
-                    stdout.WriteLine(JsonSerializer.Serialize(new DaemonStatusDto(
-                        Running: true,
-                        Pipe: pipeName ?? WarmDaemonServer.DefaultPipeName(),
-                        Pid: resp.Pid,
-                        UptimeSeconds: resp.UptimeSeconds,
-                        ServedRequests: resp.ServedRequests,
-                        CachedCertificates: resp.CachedCertificates), DaemonCliJsonContext.Default.DaemonStatusDto));
+                    stdout.WriteLine(CliJson.WriteIndented(w =>
+                    {
+                        w.WriteStartObject();
+                        w.WriteBoolean("running", true);
+                        w.WriteString("pipe", pipeName ?? WarmDaemonServer.DefaultPipeName());
+                        w.WriteNumber("pid", resp.Pid);
+                        w.WriteNumber("uptimeSeconds", resp.UptimeSeconds);
+                        w.WriteNumber("servedRequests", resp.ServedRequests);
+                        w.WriteNumber("cachedCertificates", resp.CachedCertificates);
+                        w.WriteEndObject();
+                    }));
                 }
                 else
                 {
@@ -304,9 +308,3 @@ public static class DaemonCommand
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool CloseHandle(IntPtr hObject);
 }
-
-internal sealed record DaemonStatusDto(bool Running, string Pipe, int Pid, double UptimeSeconds, long ServedRequests, int CachedCertificates);
-
-[System.Text.Json.Serialization.JsonSerializable(typeof(DaemonStatusDto))]
-[System.Text.Json.Serialization.JsonSourceGenerationOptions(GenerationMode = System.Text.Json.Serialization.JsonSourceGenerationMode.Metadata, WriteIndented = true, PropertyNamingPolicy = System.Text.Json.Serialization.JsonKnownNamingPolicy.CamelCase)]
-internal sealed partial class DaemonCliJsonContext : System.Text.Json.Serialization.JsonSerializerContext { }

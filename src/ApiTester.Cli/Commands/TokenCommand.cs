@@ -272,7 +272,7 @@ public static class TokenCommand
         {
             if (!JwtInspector.TryParse(arg, out var jwt, out var err))
                 throw new CliDataException(err ?? "Could not parse JWT.");
-            if (json) stdout.WriteLine(JsonSerializer.Serialize(jwt!, CliJsonContext.Indented.JwtInfo));
+            if (json) stdout.WriteLine(ReportWriter.Write(jwt!, ReportJson.Jwt, indented: true));
             else stdout.WriteLine(JwtInspector.FormatText(jwt!));
             return ExitCodes.Ok;
         }
@@ -297,7 +297,7 @@ public static class TokenCommand
                     w.WriteString("origin", match.Origin);
                     w.WriteString("source", match.Source);
                     w.WritePropertyName("jwt");
-                    JsonSerializer.Serialize(w, jwt!, CliJsonContext.Indented.JwtInfo);
+                    ReportWriter.Write(w, jwt!, ReportJson.Jwt);
                     w.WriteEndObject();
                 }));
             else
@@ -328,7 +328,7 @@ public static class TokenCommand
                     CliJson.WriteNullableDateTime(w, "expiresUtc", t.ExpiresUtc);
                     w.WritePropertyName("jwt");
                     if (JwtInspector.TryParse(t.Token, out var info, out _) && info is not null)
-                        JsonSerializer.Serialize(w, info, CliJsonContext.Indented.JwtInfo);
+                        ReportWriter.Write(w, info, ReportJson.Jwt);
                     else
                         w.WriteNullValue();
                     w.WriteEndObject();

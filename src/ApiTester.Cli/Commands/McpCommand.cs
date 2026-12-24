@@ -1161,7 +1161,7 @@ public static class McpCommand
                 if (budget.DryRun)
                     return DryRunResult("self_test", "TLS", "https://127.0.0.1/", null, null, cert);
                 var result = new SelfTestRunner().RunAsync().GetAwaiter().GetResult();
-                return new ToolResult(JsonSerializer.Serialize(new CliPassedDto(result.Passed, result.Detail), CliJsonContext.Default.CliPassedDto), false);
+                return new ToolResult(CliJson.Passed(result.Passed, result.Detail, indented: false), false);
             })
         {
             Annotations = new ToolAnnotations(ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: false),
@@ -1224,7 +1224,7 @@ public static class McpCommand
                     if (budget.DryRun && checkRev)
                         return DryRunResult("inspect_cert", "OCSP/CRL", $"revocation://{picked.Certificate.Thumbprint}", null, null, picked.Certificate);
                     var details = CertificateInspector.Inspect(picked.Certificate, checkRev);
-                    return new ToolResult(JsonSerializer.Serialize(details, CliJsonContext.Default.CertificateDetails), false);
+                    return new ToolResult(ReportWriter.Write(details, ReportJson.Certificate), false);
                 }
                 catch (CliDataException ex) { return Err(ex.Message); }
             })
@@ -1253,7 +1253,7 @@ public static class McpCommand
                 }
                 if (!JwtInspector.TryParse(toParse, out var info, out var err))
                     return Err(err ?? "Could not parse JWT.");
-                return new ToolResult(JsonSerializer.Serialize(info!, CliJsonContext.Default.JwtInfo), false);
+                return new ToolResult(ReportWriter.Write(info!, ReportJson.Jwt), false);
             })
         { Annotations = new ToolAnnotations(ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: false) };
 
@@ -2150,9 +2150,9 @@ public static class McpCommand
                         ["authSecret"] = string.IsNullOrEmpty(m.AuthSecret) ? null : "(redacted)",
                         ["timeoutSeconds"] = m.TimeoutSeconds,
                         ["assertions"] = new JsonArray(m.Assertions
-                            .Select(x => JsonNode.Parse(JsonSerializer.Serialize(x, CliJsonContext.Default.AssertionRule))!).ToArray()),
+                            .Select(x => JsonNode.Parse(ReportWriter.Write(x, ReportJson.Assertion))!).ToArray()),
                         ["captures"] = new JsonArray(m.Captures
-                            .Select(x => JsonNode.Parse(JsonSerializer.Serialize(x, CliJsonContext.Default.CaptureRule))!).ToArray())
+                            .Select(x => JsonNode.Parse(ReportWriter.Write(x, ReportJson.Capture))!).ToArray())
                     };
                     return request.ToJsonString();
                 }));

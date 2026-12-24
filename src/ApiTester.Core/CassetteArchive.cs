@@ -13,7 +13,6 @@ namespace ApiTester.Core;
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(CassetteDocument))]
-[JsonSerializable(typeof(CassetteDiffReport))]
 internal sealed partial class CassetteJson : JsonSerializerContext
 {
     /// <summary>As Default, indented. The same generated code with different options, so the exe holds it once.</summary>
@@ -960,7 +959,7 @@ public static partial class CassetteArchive
         JsonSerializer.Serialize(doc, CassetteJson.Indented.CassetteDocument);
 
     public static string SerializeDiffJson(CassetteDiffReport report) =>
-        JsonSerializer.Serialize(report, CassetteJson.Indented.CassetteDiffReport);
+        ReportWriter.Write(report, ReportJson.CassetteDiff, indented: true, skipNulls: true);
 
     public static string RenderDiffHtml(CassetteDiffReport report, string? version = null)
     {

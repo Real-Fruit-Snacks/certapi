@@ -276,6 +276,126 @@ public class OwnWritersMatchDotNetTests
         }
     }
 
+    private static readonly JsonSerializerOptions AsDeclared = new(), AsDeclaredIndented = new() { WriteIndented = true };
+    private static readonly JsonSerializerOptions Camel = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true };
+    private static readonly JsonSerializerOptions CamelNoNulls = new(Camel) { DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull };
+    private static readonly JsonSerializerOptions CamelNoNullsLine = new(CamelNoNulls) { WriteIndented = false };
+
+    /// <summary>Every report type with values in all of its properties, with none, and with a random
+    /// mixture: a property that is added to a type and not to its writer fails here.</summary>
+    [Fact]
+    public void A_report_is_what_the_serializer_writes()
+    {
+        Check<CertificateDetails>(AsDeclared, d => ReportWriter.Write(d, ReportJson.Certificate));
+        Check<CertificateDetails>(AsDeclaredIndented, d => ReportWriter.Write(d, ReportJson.Certificate, indented: true));
+        Check<JwtInfo>(AsDeclared, j => ReportWriter.Write(j, ReportJson.Jwt));
+        Check<JwtInfo>(AsDeclaredIndented, j => ReportWriter.Write(j, ReportJson.Jwt, indented: true));
+        Check<TlsProbeResult>(AsDeclaredIndented, r => ReportWriter.Write(r, ReportJson.TlsProbe, indented: true));
+        Check<AssertionRule>(AsDeclared, a => ReportWriter.Write(a, ReportJson.Assertion));
+        Check<CaptureRule>(AsDeclared, c => ReportWriter.Write(c, ReportJson.Capture));
+        Check<ApiTester.Cli.Commands.CrawlCommand.Visit>(AsDeclared, ApiTester.Cli.Commands.CrawlCommand.JsonLine);
+        Check<AuthInspectResult>(CamelNoNulls, AuthTokenInspector.SerializeJson);
+        Check<BatchResult>(CamelNoNullsLine, BatchRunner.SerializeResultLine);
+        Check<CassetteDiffReport>(CamelNoNulls, CassetteArchive.SerializeDiffJson);
+        Check<CertHealthReport>(CamelNoNulls, CertHealthRadar.SerializeJson);
+        Check<List<CertificateProviderInfo>>(Camel, CertificateProviderRegistry.SerializeJson);
+        Check<DriftReport>(CamelNoNulls, EnvironmentDriftRunner.SerializeJson);
+        Check<TlsTraceEvent>(CamelNoNullsLine, EtwTlsTracer.SerializeEventJsonLine);
+        Check<EtwTraceSummary>(CamelNoNulls, EtwTlsTracer.SerializeSummaryJson);
+        Check<PortalMapResult>(Camel, PortalMapper.SerializeJson);
+        Check<GuardSummary>(Camel, s => ReportWriter.Write(s, ReportJson.Guard, indented: true));
+        Check<GuardTargetSnapshot>(Camel, t => ReportWriter.Write(t, ReportJson.GuardTarget, indented: true));
+
+        static void Check<T>(JsonSerializerOptions options, Func<T, string> written) where T : class
+        {
+            var r = new Random(11);
+            for (int i = 0; i < 300; i++)
+            {
+                // 0: every property has a value; 1: none that can do without has one; then either.
+                var value = (T)Made(typeof(T), r, i switch { 0 => 0, 1 => 100, _ => 30 }, new NullabilityInfoContext())!;
+                Assert.Equal(JsonSerializer.Serialize(value, options), written(value));
+            }
+        }
+    }
+
+    /// <summary>A value of a type, made through its constructor with the most parameters and then every
+    /// property that can be set, internal ones too.</summary>
+    private static object? Made(Type type, Random r, int nullPercent, NullabilityInfoContext nullability)
+    {
+        if (type == typeof(string)) return Texts[r.Next(Texts.Length)];
+        if (type == typeof(bool)) return r.Next(2) == 0;
+        if (type == typeof(int)) return r.Next(4) == 0 ? r.Next(int.MinValue, int.MaxValue) : r.Next(1000);
+        if (type == typeof(long)) return r.NextInt64(long.MinValue, long.MaxValue);
+        if (type == typeof(double)) return r.Next(3) switch { 0 => r.Next(100), 1 => r.NextDouble() * 1e-7, _ => (r.NextDouble() - 0.5) * 1e18 };
+        if (type == typeof(TimeSpan)) return new TimeSpan(r.NextInt64(-TimeSpan.TicksPerDay * 3, TimeSpan.TicksPerDay * 3));
+        if (type == typeof(DateTime)) return new DateTime(r.NextInt64(DateTime.MaxValue.Ticks), (DateTimeKind)r.Next(3));
+        if (type == typeof(DateTimeOffset)) return new DateTimeOffset(r.NextInt64(TimeSpan.TicksPerDay, DateTime.MaxValue.Ticks - TimeSpan.TicksPerDay), TimeSpan.FromMinutes(r.Next(-600, 600)));
+        if (type.IsEnum) return Enum.GetValues(type).GetValue(r.Next(Enum.GetValues(type).Length));
+        if (Nullable.GetUnderlyingType(type) is { } inner) return Made(inner, r, nullPercent, nullability);
+        if (type.IsGenericType && type.GetGenericArguments() is [var key, _] && key == typeof(string))
+        {
+            var map = new Dictionary<string, string>();
+            for (int i = r.Next(4); i > 0; i--) map[Texts[r.Next(Texts.Length)]] = Texts[r.Next(Texts.Length)];
+            return map;
+        }
+        if (type.IsGenericType && type.GetGenericArguments() is [var item])
+        {
+            var list = (System.Collections.IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(item))!;
+            for (int i = nullPercent == 0 ? 2 : r.Next(3); i > 0; i--) list.Add(Made(item, r, nullPercent, nullability));
+            return list;
+        }
+
+        var constructor = Enumerable.First(Enumerable.OrderByDescending(
+            Enumerable.Where(type.GetConstructors(), c => !(c.GetParameters() is [var only] && only.ParameterType == type)), c => c.GetParameters().Length));
+        object? Value(Type wanted, NullabilityInfo can) =>
+            can.WriteState == NullabilityState.Nullable && r.Next(100) < nullPercent ? null : Made(wanted, r, nullPercent, nullability);
+        object made = constructor.Invoke(Enumerable.ToArray(Enumerable.Select(constructor.GetParameters(), p => Value(p.ParameterType, nullability.Create(p)))));
+        foreach (var p in type.GetProperties(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
+        {
+            if (p.SetMethod is { } set && p.Name != "EqualityContract") set.Invoke(made, new[] { Value(p.PropertyType, nullability.Create(p)) });
+            else if (p.GetValue(made) is System.Collections.IList { IsReadOnly: false, IsFixedSize: false, Count: 0 } filled)
+                foreach (object? x in (System.Collections.IList)Made(p.PropertyType, r, nullPercent, nullability)!) filled.Add(x);
+        }
+        return made;
+    }
+
+    /// <summary>A trace file is read back as it was written, and a line that is not an event is refused
+    /// with its number.</summary>
+    [Fact]
+    public async Task A_trace_file_reads_back_as_it_was_written()
+    {
+        string file = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName() + ".jsonl");
+        async Task<IReadOnlyList<TlsTraceEvent>> Read(params string[] lines)
+        {
+            File.WriteAllLines(file, lines);
+            return (await EtwTlsTracer.ReplayJsonlAsync(file, new EtwTraceFilter(IncludeCapi2: true))).Events;
+        }
+        try
+        {
+            var r = new Random(12);
+            var events = Enumerable.ToList(Enumerable.Select(Enumerable.Range(0, 200), _ => (TlsTraceEvent)Made(typeof(TlsTraceEvent), r, 30, new NullabilityInfoContext())!));
+            string[] lines = Enumerable.ToArray(Enumerable.Select(events, EtwTlsTracer.SerializeEventJsonLine));
+            Assert.Equal(lines, Enumerable.Select(await Read(lines), EtwTlsTracer.SerializeEventJsonLine));
+
+            // What a line leaves out is empty; the last of two properties with one name counts.
+            foreach (string line in new[] { "{}", "{\"provider\":\"p\",\"processId\":7,\"other\":[1],\"properties\":{\"a\":\"b\",\"a\":\"c\"}}", "{\"eventId\":1,\"eventId\":2,\"level\":null}" })
+            {
+                var e = JsonSerializer.Deserialize<TlsTraceEvent>(line, CamelNoNullsLine)!;
+                e = e with { Provider = e.Provider ?? "", EventName = e.EventName ?? "", Level = e.Level ?? "", Message = e.Message ?? "" };
+                Assert.Equal(EtwTlsTracer.SerializeEventJsonLine(e), EtwTlsTracer.SerializeEventJsonLine(Assert.Single(await Read(line))));
+            }
+            Assert.Empty(await Read("null", ""));
+
+            foreach (string line in new[] { "[]", "5", "{", "{\"provider\":1}", "{\"eventId\":\"1\"}", "{\"eventId\":null}", "{\"eventId\":1.5}", "{\"processId\":99999999999}",
+                "{\"timestampUtc\":\"yesterday\"}", "{\"timestampUtc\":null}", "{\"properties\":[]}", "{\"properties\":{\"a\":1}}" })
+            {
+                Assert.ThrowsAny<JsonException>(() => JsonSerializer.Deserialize<TlsTraceEvent>(line, CamelNoNullsLine));
+                Assert.StartsWith("Invalid JSONL event at line 2: ", (await Assert.ThrowsAsync<InvalidDataException>(() => Read("{}", line))).Message);
+            }
+        }
+        finally { File.Delete(file); }
+    }
+
     /// <summary>The words and numbers saved files have held since 3.3.2.</summary>
     [Fact]
     public void Saved_enums_keep_their_form()

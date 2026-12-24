@@ -111,8 +111,8 @@ public static class JwtInspector
                 .ToList();
 
             info = new JwtInfo(
-                RawHeaderJson: JsonSerializer.Serialize(h, CoreJsonContext.Indented.JsonElement),
-                RawPayloadJson: JsonSerializer.Serialize(p, CoreJsonContext.Indented.JsonElement),
+                RawHeaderJson: Utf8Json.WriteIndented(h.WriteTo),
+                RawPayloadJson: Utf8Json.WriteIndented(p.WriteTo),
                 Algorithm: ReadString(h, "alg"),
                 Type: ReadString(h, "typ"),
                 KeyId: ReadString(h, "kid"),

@@ -45,8 +45,6 @@ public sealed class GuardSummary
     public List<GuardTargetSnapshot> Targets { get; set; } = new();
 }
 
-[JsonSerializable(typeof(GuardSummary))]
-[JsonSerializable(typeof(GuardTargetSnapshot))]
 [JsonSerializable(typeof(List<GuardTargetConfig>))]
 [JsonSourceGenerationOptions(GenerationMode = JsonSourceGenerationMode.Metadata, WriteIndented = true, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, PropertyNameCaseInsensitive = true)]
 internal sealed partial class PostureGuardJsonContext : JsonSerializerContext { }
@@ -173,7 +171,7 @@ public sealed class PostureGuard : IAsyncDisposable
             {
                 try
                 {
-                    string body = JsonSerializer.Serialize(snapCopy, PostureGuardJsonContext.Default.GuardTargetSnapshot);
+                    string body = ReportWriter.Write(snapCopy, ReportJson.GuardTarget, indented: true);
                     var alertReq = new ApiRequest
                     {
                         Method = HttpMethod.Post,
@@ -207,7 +205,7 @@ public sealed class PostureGuard : IAsyncDisposable
     }
 
     public string FormatSummaryJson() =>
-        JsonSerializer.Serialize(GetSummary(), PostureGuardJsonContext.Default.GuardSummary);
+        ReportWriter.Write(GetSummary(), ReportJson.Guard, indented: true);
 
     /// <summary>Formats all target posture metrics in strict Prometheus text exposition format 0.0.4:
     /// LF-only newlines, grouped strictly by metric family, with query strings redacted.</summary>
@@ -328,7 +326,7 @@ public sealed class PostureGuard : IAsyncDisposable
             {
                 var summary = GetSummary();
                 status = summary.AllHealthy ? 200 : 503;
-                body = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(summary, PostureGuardJsonContext.Default.GuardSummary));
+                body = Encoding.UTF8.GetBytes(ReportWriter.Write(summary, ReportJson.Guard, indented: true));
                 contentType = "application/json";
             }
             else
