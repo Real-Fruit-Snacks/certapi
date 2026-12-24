@@ -17,7 +17,7 @@ public static class NetscapeCookies
             var jar = CookieJarFile.NewContainer();
             try { CookieJarFile.Load(path, jar); }
             catch (InvalidDataException) { throw new CliDataException($"-b/--cookie: '{path}' is not a cookie file."); }
-            return jar.GetCookieHeader(uri);
+            return CookieJarFile.HeaderFor(jar, uri);
         }
         // A file curl made without any cookie to keep holds comments only.
         if (lines.Any(l => l.Trim().Length > 0 && !l.StartsWith('#')) && !lines.Any(l => l.Split('\t').Length >= 7))

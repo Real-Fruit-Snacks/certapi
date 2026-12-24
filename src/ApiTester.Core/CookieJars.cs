@@ -27,8 +27,7 @@ public sealed class GatewayCookieJar
         {
             foreach (var value in setCookieValues)
             {
-                // One header per call: SetCookies splits on commas, and an Expires date carries one.
-                try { _container.SetCookies(upstreamRequest, value); stored++; }
+                try { CookieJarFile.Take(_container, upstreamRequest, value); stored++; }
                 catch (CookieException) { /* a cookie the container refuses is one the browser would too */ }
             }
         }
@@ -40,7 +39,7 @@ public sealed class GatewayCookieJar
     public string? Merge(Uri upstreamRequest, string? browserCookieHeader)
     {
         string jarHeader;
-        lock (_gate) jarHeader = _container.GetCookieHeader(upstreamRequest);
+        lock (_gate) jarHeader = CookieJarFile.HeaderFor(_container, upstreamRequest);
         if (jarHeader.Length == 0) return browserCookieHeader;
         if (string.IsNullOrEmpty(browserCookieHeader)) return jarHeader;
 
@@ -109,6 +108,24 @@ public static class CookieJarFile
     /// file was cut down to 20 on its next save.</summary>
     public static CookieContainer NewContainer() => new(capacity: 3000, perDomainCapacity: 180, maxCookieSize: CookieContainer.DefaultCookieLengthLimit);
 
+    // .NET takes a comma for the end of one cookie and the start of the next, and refuses it in a value.
+    // Every browser and curl keep it, so inside a container this character stands for it.
+    private const char Comma = '\uE02C';
+
+    /// <summary>A cookie's value as a container takes it.</summary>
+    internal static string ForContainer(string value) => value.Replace(',', Comma);
+
+    /// <summary>Puts the cookie of one Set-Cookie line into the jar. Throws <see cref="CookieException"/>
+    /// for one that is malformed.</summary>
+    internal static void Take(CookieContainer jar, Uri uri, string setCookie)
+    {
+        int end = setCookie.IndexOf(';');   // an Expires date behind it has a comma of its own
+        jar.SetCookies(uri, end < 0 ? ForContainer(setCookie) : string.Concat(ForContainer(setCookie[..end]), setCookie.AsSpan(end)));
+    }
+
+    /// <summary>The Cookie header for a request to this address, empty when there is none.</summary>
+    public static string HeaderFor(CookieContainer jar, Uri uri) => jar.GetCookieHeader(uri).Replace(Comma, ',');
+
     internal sealed record StoredCookie(
         string Name, string Value, string Domain, string Path,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTime? Expires,
@@ -169,8 +186,8 @@ public static class CookieJarFile
             // leading dot): it is read as it always was, as a domain cookie.
             bool hostOnly = c.HostOnly ?? false;
             var cookie = hostOnly
-                ? new Cookie(c.Name, c.Value, c.Path) { Secure = c.Secure, HttpOnly = c.HttpOnly }
-                : new Cookie(c.Name, c.Value, c.Path, c.Domain) { Secure = c.Secure, HttpOnly = c.HttpOnly };
+                ? new Cookie(ForContainer(c.Name), ForContainer(c.Value ?? ""), c.Path) { Secure = c.Secure, HttpOnly = c.HttpOnly }
+                : new Cookie(ForContainer(c.Name), ForContainer(c.Value ?? ""), c.Path, c.Domain) { Secure = c.Secure, HttpOnly = c.HttpOnly };
             if (c.Expires is { } e) cookie.Expires = e;
             try
             {
@@ -252,7 +269,7 @@ public static class CookieJarFile
         foreach (Cookie c in container.GetAllCookies())
         {
             if (c.Expired) continue;
-            all.Add(new StoredCookie(c.Name, c.Value, c.Domain, c.Path,
+            all.Add(new StoredCookie(c.Name.Replace(Comma, ','), c.Value.Replace(Comma, ','), c.Domain, c.Path,
                 c.Expires == DateTime.MinValue ? null : c.Expires.ToUniversalTime(), c.Secure, c.HttpOnly, IsHostOnly(c)));
         }
         return all;
