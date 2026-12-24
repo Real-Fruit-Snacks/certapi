@@ -273,19 +273,51 @@ public sealed class WorkspaceMergeTests : IDisposable
     }
 
     [Fact]
-    public void Export_dir_does_not_delete_what_only_the_folder_has()
+    public void Export_dir_does_not_delete_files_added_by_hand()
     {
-        Export(State(Request("a", "login"), Request("b", "added-by-hand")));
+        var state = State(Request("a", "login"));
+        Export(state);
+        string request = Path.Combine(Folder, "collections", "added.http"), environment = Path.Combine(Folder, "environments", "qa.env");
+        File.WriteAllText(request, "GET https://api.example/added\n");
+        Directory.CreateDirectory(Path.GetDirectoryName(environment)!);
+        File.WriteAllText(environment, "base=https://qa.example\n");
+        state.SaveTo(Mine);
+
+        var refused = Run("workspace", "export-dir", Folder, "--workspace", Mine);
+        Assert.Equal(ExitCodes.Data, refused.Code);
+        Assert.Contains("request 'added', environment 'qa'", refused.Err);
+        Assert.Contains("--force", refused.Err);
+        Assert.True(File.Exists(request) && File.Exists(environment));
+
+        var forced = Run("workspace", "export-dir", Folder, "--workspace", Mine, "--force");
+        Assert.Equal(0, forced.Code);
+        Assert.Contains("[i] deleted from the folder, because the source does not have them: request 'added', environment 'qa'", forced.Err);
+        Assert.False(File.Exists(request) || File.Exists(environment));
+    }
+
+    [Fact]
+    public void Export_dir_does_not_write_over_another_workspace()
+    {
+        Export(State(Request("x", "theirs")));
         State(Request("a", "login")).SaveTo(Mine);
 
         var refused = Run("workspace", "export-dir", Folder, "--workspace", Mine);
         Assert.Equal(ExitCodes.Data, refused.Code);
-        Assert.Contains("request 'added-by-hand'", refused.Err);
-        Assert.Contains("--force", refused.Err);
-        Assert.True(File.Exists(Path.Combine(Folder, "collections", "added-by-hand.http")));
+        Assert.Contains("already holds another workspace", refused.Err);
+        Assert.Contains("request 'theirs'", refused.Err);
+        Assert.True(File.Exists(Path.Combine(Folder, "collections", "theirs.http")));
+    }
 
-        Assert.Equal(0, Run("workspace", "export-dir", Folder, "--workspace", Mine, "--force").Code);
-        Assert.False(File.Exists(Path.Combine(Folder, "collections", "added-by-hand.http")));
+    [Fact]
+    public void A_request_deleted_in_the_source_leaves_the_folder_and_is_named()
+    {
+        Export(State(Request("a", "login"), Request("b", "old")));
+        State(Request("a", "login")).SaveTo(Mine);
+
+        var r = Run("workspace", "export-dir", Folder, "--workspace", Mine);
+        Assert.Equal(0, r.Code);
+        Assert.Contains("[i] deleted from the folder, because the source does not have them: request 'old'", r.Err);
+        Assert.False(File.Exists(Path.Combine(Folder, "collections", "old.http")));
     }
 
     [Fact]

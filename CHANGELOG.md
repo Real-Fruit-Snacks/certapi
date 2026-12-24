@@ -34,7 +34,7 @@ a third of the size of the one in 3.3.2, and four to seven times faster to start
 - If `ApiTester.App.exe` sits beside a 3.x `certapi.exe`, that copy refuses to update to a release without a desktop app. Run `certapi update --no-app` once. Plain `certapi update` works after that. Close and delete `ApiTester.App.exe`: if it is open while certapi saves a change to the workspace, it overwrites that change when it closes.
 - `certapi send --env <name> --capture` saves the value in that environment. It used to go into the workspace's active one.
 - `workspace import-dir` without `--replace` merges folder by folder, request by request, and variable by variable, and keeps your own secrets where the folder leaves them out. It used to replace a whole top-level folder or environment, with everything only you had in it.
-- `workspace export-dir` refuses to delete requests, chains, or environments that only the folder has, and `--strip-secrets` refuses to delete an `.env.local`. Add `--force` to do it anyway.
+- `workspace export-dir` refuses to write over another workspace or to delete files that were added to the folder by hand, and `--strip-secrets` refuses to delete an `.env.local`. Add `--force` to do it anyway. What an export deletes, because the source no longer has it, is named.
 - `serve --h2-listener` sends only gRPC calls to an `http://` site over HTTP/2. Everything else goes over HTTP/1.1, which such a site can be expected to speak; add `--http2` for one that speaks only HTTP/2.
 
 ### Fixed

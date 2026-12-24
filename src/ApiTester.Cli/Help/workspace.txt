@@ -20,7 +20,8 @@ Options:
   --strip-secrets    Omit .env.local and export only redacted/placeholder tracked files
   --replace          import-dir: replace the target's collections, chains, and environments
   --force            init: overwrite an existing certapi-workspace.json.
-                     export-dir: delete what the folder has and the source does not
+                     export-dir: write over another workspace, delete files that
+                     were added by hand, or (--strip-secrets) an .env.local
   --json             Print machine-readable JSON output
 
 Global: --debug (verbose diagnostics), --log-file <path>, --safe-mode (permits status only).
