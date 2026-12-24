@@ -35,7 +35,7 @@ Request:
                           cookies for this URL are sent. Repeatable; --cookie-jar still
                           keeps the cookies a server sets
   --bearer <token>        Authorization: Bearer …
-  -u, --basic <user:pass> Authorization: Basic …
+  -u, --basic <user:pass> Authorization: Basic … (also from https://user:pass@host/)
   --digest                Answer the server's Digest challenge with the --basic user and
                           password instead (MD5 or SHA-256; the password is never sent)
   --aws-sigv4 <aws:amz[:region[:service]]>

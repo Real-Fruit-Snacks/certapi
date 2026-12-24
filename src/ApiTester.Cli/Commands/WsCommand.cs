@@ -74,7 +74,7 @@ public static class WsCommand
             await using var session = new WebSocketSession { AnswerWithin = services.StreamAnswerWithin };
             try
             {
-                if (!quiet) stderr.WriteLine($"connecting to {url} …");
+                if (!quiet) stderr.WriteLine($"connecting to {MarkdownSecrets.RedactUrl(url)} …");
                 await session.ConnectAsync(url, cert, headerPairs, insecure, transport,
                     predicates.For(new Uri(url).Host), services.Cancel);
                 if (!quiet) stderr.WriteLine("connected.");

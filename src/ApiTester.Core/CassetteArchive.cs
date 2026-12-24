@@ -299,7 +299,16 @@ public static partial class CassetteArchive
 
         string? reqBody = null;
         string? reqEnc = null;
-        if (request.BodyBytes is { Length: > 0 } rawReq)
+        string? reqType = request.ContentType;
+        if (request.Parts is { Count: > 0 } parts)
+        {
+            // Kept as the body it is sent as; one that is not (too large, a file gone by now) stays out,
+            // and a replay then says so.
+            var form = HarWriter.FromParts(parts, includeSecrets);
+            reqType = form.MimeType;
+            if (form.Text.Length > 0) (reqBody, reqEnc) = (form.Text, form.Encoding);
+        }
+        else if (request.BodyBytes is { Length: > 0 } rawReq)
         {
             EncodeBody(rawReq, request.ContentType, includeSecrets, out reqBody, out reqEnc);
         }
@@ -335,7 +344,7 @@ public static partial class CassetteArchive
             RequestHeaders = reqHeaders,
             RequestBody = reqBody,
             RequestBodyEncoding = reqEnc,
-            RequestContentType = request.ContentType,
+            RequestContentType = reqType,
             StatusCode = response.StatusCode ?? 0,
             StatusText = response.ReasonPhrase,
             ResponseHeaders = respHeaders,

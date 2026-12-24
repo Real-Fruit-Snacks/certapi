@@ -187,13 +187,14 @@ public static class TokenService
     }
 
     /// <summary>Attach "Authorization: Bearer …" for the URL's origin when no explicit
-    /// Authorization header is present and a live token exists. Returns the token used
+    /// Authorization header is present, the address holds no credentials, and a live token exists. Returns the token used
     /// (null otherwise), surfacing an expired token for messaging.</summary>
     public static SessionToken? AutoAttach(AppState state, string url,
         List<KeyValuePair<string, string>> headers, out SessionToken? expired)
     {
         expired = null;
-        if (headers.Any(h => h.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase))) return null;
+        if (headers.Any(h => h.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase)) ||
+            AddressCredentials.In(url)) return null;
         if (TokenFor(state, url) is { } live)
         {
             headers.Add(new("Authorization", "Bearer " + live.Token));

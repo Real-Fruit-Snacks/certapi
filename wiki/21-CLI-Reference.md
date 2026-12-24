@@ -404,7 +404,7 @@ A body file that is text — UTF-8, or UTF-16/32 with a byte-order mark — is s
 | Option | Default | What it does |
 |---|---|---|
 | `--bearer <token>` | none | Send `Authorization: Bearer <token>` |
-| `-u, --basic <user:password>` | none | Send `Authorization: Basic …`, encoded for you |
+| `-u, --basic <user:password>` | none | Send `Authorization: Basic …`, encoded for you. Credentials in the address (`https://user:password@host/`) do the same when no other sign-in is given |
 | `--digest` | off | Answer the server's HTTP Digest challenge (RFC 7616, MD5 or SHA-256) with the `--basic` user and password, instead of sending them as Basic. The password never travels, only the origin you named is answered, and a Basic challenge is never answered with it. curl's spelling |
 | `--aws-sigv4 <aws:amz[:region[:service]]>` | none | Sign the request with AWS Signature Version 4, curl's spelling. The access key id and secret come from `-u key-id:secret`, or from `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (with `AWS_SESSION_TOKEN` for temporary credentials); a typed `X-Amz-Security-Token` header is signed too. A region or service left out is read from an `*.amazonaws.com` host. Only the origin you named is signed: a redirect elsewhere goes unsigned |
 | `--hmac <secret>` | none | Sign the request with an HMAC: a template you describe with `--hmac-sign`, or a standard format with `--http-signature`. Only the origin you named is signed. `{{variables}}` resolve in the secret, so it can come from an environment |
@@ -1646,7 +1646,7 @@ kind is refused.
 | `--count <n>` | none | Stop after *n* messages |
 | `--seconds <n>` | none | Stop after *n* seconds |
 | `--client-id <id>` | `certapi-` + random | The client identifier. AWS IoT policies often allow only the thing's name |
-| `--username <name>` / `--password <secret>` | none | MQTT credentials; the password can come from `CERTAPI_MQTT_PASSWORD` instead. Azure IoT Hub with a certificate wants `--username {hub}.azure-devices.net/{device}/?api-version=2021-04-12` and no password |
+| `--username <name>` / `--password <secret>` | none | MQTT credentials; the password can come from `CERTAPI_MQTT_PASSWORD` instead, and both from the address (`mqtts://user:password@host`). Azure IoT Hub with a certificate wants `--username {hub}.azure-devices.net/{device}/?api-version=2021-04-12` and no password |
 | `--mqtt-version <v>` | `3.1.1` | `3.1.1` or `5` |
 | `--keepalive <seconds>` | `60` | Pings are sent at three quarters of it |
 | `--alpn <protocol>` | none | TLS ALPN on `mqtts://` — AWS IoT on port 443 needs `x-amzn-mqtt-ca` |
@@ -2261,8 +2261,8 @@ Responses reach the client as they arrive, so event streams and downloads of any
 | `--include-secrets` | off | Retain Authorization, Cookie, and query secrets in exported files |
 | `--max-body <bytes>` | `1048576` | Maximum response body bytes recorded per exchange; the client always gets the whole body |
 | `--export-har <file>` | none | Export captured exchanges as HAR 1.2 JSON on shutdown |
-| `--export-openapi <file>` | none | Export inferred OpenAPI 3.1.0 JSON on shutdown |
-| `--export-collection <file>` | none | Export captured endpoints as a `certapi` collection JSON on shutdown |
+| `--export-openapi <file>` | none | Export inferred OpenAPI 3.1.0 JSON on shutdown. An operation seen on another site than the first names its own server |
+| `--export-collection <file>` | none | Export captured endpoints as a `certapi` collection JSON on shutdown, with a folder for each site when there are several |
 | `--check` | off | Validate configuration and certificate resolution without binding a port |
 
 ---

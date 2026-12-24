@@ -74,7 +74,7 @@ public static class HarWriter
     /// <summary>A multipart form as the body it is sent as, its boundary in the type, so a replay sends
     /// the same parts. The value of a field that names a credential is replaced as a header's is. A body
     /// the archive has no room for, or a file that is gone by now, leaves the reason in its place.</summary>
-    private static HarPostData FromParts(IReadOnlyList<MultipartPart> parts, bool includeSecrets)
+    internal static HarPostData FromParts(IReadOnlyList<MultipartPart> parts, bool includeSecrets)
     {
         string boundary = "certapi-" + Guid.NewGuid().ToString("N");
         string type = "multipart/form-data; boundary=" + boundary;

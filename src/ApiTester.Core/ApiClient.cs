@@ -61,6 +61,7 @@ public sealed class ApiClient : IDisposable
                 Error = new ApiError(ApiErrorKind.Unknown,
                     $"Invalid request: only http:// and https:// URLs can be sent, got '{(request.Url.Length > 80 ? request.Url[..80] + "…" : request.Url)}'.")
             };
+        request = AddressCredentials.Apply(request);
 
         int attempt = 0;
         while (true)

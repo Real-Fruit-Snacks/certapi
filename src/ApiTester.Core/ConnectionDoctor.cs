@@ -848,10 +848,12 @@ public static class ConnectionDoctor
         // this class owns, not a pooled request, and closing keeps the socket's lifetime obvious.
         // Plain http through a forward proxy is written in absolute form, which is what a proxy
         // expects on that socket; origin form there is answered 400 by most of them.
-        string target = viaProxy ? uri.AbsoluteUri : uri.PathAndQuery;
+        string target = viaProxy ? uri.GetComponents(UriComponents.HttpRequestUrl, UriFormat.UriEscaped) : uri.PathAndQuery;
         string request =
             $"GET {target} HTTP/1.1\r\nHost: {Authority(uri)}\r\n" +
             "User-Agent: certapi-doctor\r\nAccept: */*\r\nConnection: close\r\n";
+        if (AddressCredentials.Authorization(uri.OriginalString, null) is { } signIn)
+            request += $"Authorization: {signIn}\r\n";
         if (viaProxy && options.ProxyUser is { Length: > 0 })
             request += "Proxy-Authorization: Basic " +
                 Convert.ToBase64String(Encoding.UTF8.GetBytes($"{options.ProxyUser}:{options.ProxyPassword}")) + "\r\n";
