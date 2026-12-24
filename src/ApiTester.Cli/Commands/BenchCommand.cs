@@ -168,9 +168,10 @@ public static class BenchCommand
         }
         if (bearer is not null) headerPairs.Add(new("Authorization", "Bearer " + R(bearer)));
         // A Content-Type typed with -H describes the body, as it does on send (and in curl).
-        if (contentType is null && headerPairs.LastOrDefault(h => h.Key.Equals("Content-Type", StringComparison.OrdinalIgnoreCase)) is { Key: not null } typedType)
+        string? typedType = null;
+        if (contentType is null && headerPairs.LastOrDefault(h => h.Key.Equals("Content-Type", StringComparison.OrdinalIgnoreCase)) is { Key: not null } typed)
         {
-            contentType = typedType.Value;
+            contentType = typedType = typed.Value;
             headerPairs.RemoveAll(h => h.Key.Equals("Content-Type", StringComparison.OrdinalIgnoreCase));
         }
 
@@ -258,6 +259,10 @@ public static class BenchCommand
                     ?? throw new CliDataException(
                         $"The certificate saved on '{path}' ({model.CertThumbprint}) is not in the store.");
         }
+
+        // Without a body it stays a header.
+        if (typedType is { Length: > 0 } && request.Body is null && request.BodyBytes is null)
+            request = request with { Headers = [.. request.Headers, new("Content-Type", typedType)] };
 
         if (unresolved.Count > 0)
         {
