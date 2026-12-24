@@ -180,7 +180,8 @@ Security controls enforced by `--http`:
 - Supports both `application/json` and `Accept: text/event-stream` SSE responses, `Mcp-Session-Id`
   tracking, `202 Accepted` notifications, and `GET /mcp/health`.
 
-Several clients can share one server. Tool calls take turns, because they share the workspace and the
+Several clients can share one server. Each gets a session of its own, and one that ends its session ends
+no other. Tool calls take turns, because they share the workspace and the
 certificate; `initialize`, `ping`, `tools/list` and `notifications/cancelled` are answered at once, also
 while a tool runs. Cancelling a call, or closing the connection it was sent on, ends that call and lets the
 next one start. A cancellation counts for the client program (`User-Agent`) that sent the call.

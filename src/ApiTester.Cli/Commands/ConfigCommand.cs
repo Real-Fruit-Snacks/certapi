@@ -219,6 +219,11 @@ public static class ConfigCommand
         Line("serve.forwarded", B(s.Forwarded));
         Line("serve.maxBody", s.MaxBody);
         Line("serve.timeout", s.Timeout?.ToString());
+        Line("serve.connectionLifetime", s.ConnectionLifetime?.ToString());
+        Line("serve.retry", s.Retry?.ToString());
+        Line("serve.maxConnections", s.MaxConnections?.ToString());
+        Line("serve.maxRequests", s.MaxRequests?.ToString());
+        Line("serve.rewriteBody", B(s.RewriteBody));
         Line("serve.tls", B(s.Tls));
         // One line per site, in the startup table's words: where it goes and what it changes.
         // Header values, passwords and certificate passwords are never shown.
@@ -229,6 +234,7 @@ public static class ConfigCommand
             if (site.CertFile is not null) notes.Add("certFile " + site.CertFile);
             if (site.Insecure is { } i) notes.Add(i ? "insecure" : "verify");
             foreach (var ca in site.CaFiles) notes.Add("ca " + ca);
+            if (site.Sni is not null) notes.Add("sni " + site.Sni);
             if (site.Revocation is not null) notes.Add("revocation " + site.Revocation);
             if (site.WindowsAuth == false) notes.Add("no windows-auth");
             else if (site.WindowsUser is not null) notes.Add("windows-auth " + site.WindowsUser);

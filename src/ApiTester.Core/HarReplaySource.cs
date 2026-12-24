@@ -164,7 +164,9 @@ public sealed class HarReplaySource
         }
         else
         {
-            body = string.IsNullOrEmpty(response.Content.Text) ? Array.Empty<byte>() : Encoding.UTF8.GetBytes(response.Content.Text);
+            // Read with the charset of the header that is sent beside it.
+            body = string.IsNullOrEmpty(response.Content.Text) ? Array.Empty<byte>() : ResponseCharset.FromText(response.Content.Text,
+                headers.FirstOrDefault(h => string.Equals(h.Key, "Content-Type", StringComparison.OrdinalIgnoreCase)).Value ?? response.Content.MimeType);
         }
         // The header stays only with bytes that are in that encoding. Text is a decoded body, and so is
         // some base64: browsers save a picture or a font that way. A body left out (too large to keep)

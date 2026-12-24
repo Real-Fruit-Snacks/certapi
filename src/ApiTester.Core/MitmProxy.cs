@@ -1100,6 +1100,8 @@ public sealed class MitmProxy : IAsyncDisposable
                     cutBecause is not null ? $"{cutBecause}; {respBytes} bytes had arrived." :
                     tunnel ? "The connection switched protocols; what was sent over it is not recorded." :
                     unread ? $"body not kept: its encoding ({contentEncoding}) is not read here" :
+                    respBytes > 0 && _options.MaxBodyCaptureBytes > 0 && decodedRespProto is null && !IsTextLike(contentType)
+                        ? $"body not kept: only text is recorded, and this is {contentType ?? "of no stated type"}" :
                     respBytes <= MaxRelayBodyBytes ? null :
                     bodyPreview is null ? $"The body of this response ({respBytes} bytes) is not recorded." :
                     $"The body is cut: the response has {respBytes} bytes, and only the start of it is recorded.";

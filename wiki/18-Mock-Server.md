@@ -76,6 +76,8 @@ Rules worth knowing:
   warning; the route is kept and answers with an empty body.
 - **With `--routes` the built-in routes are not served.** A request matching no route gets your
   `fallback`, or a 404 with `{"scenario":"no route"}`.
+- **A header given as a list is sent once for each value**: `"Set-Cookie": ["a=1", "b=2"]` sets two
+  cookies.
 - **The mock writes `Content-Length` itself.** A `Content-Length` or `Transfer-Encoding` among a
   route's `headers`, copied from a real answer say, is left out, with a warning unless it was right.
 - **A route that cannot be used is dropped and named** — an uncompilable `pathRegex`, a missing

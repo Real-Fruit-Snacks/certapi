@@ -10,9 +10,10 @@ certificate minting and automatic Windows-store mTLS client certificate injectio
 to each server's TLS CertificateRequest CA hints.
 
 Responses reach the client as they arrive, so event streams and downloads of any size work.
-The recording keeps the first --max-body bytes of each. A response larger than 32 MB is marked
-in the HAR as cut (response.content.comment), and so is one that broke off. WebSockets pass in
-both directions; only their handshake is recorded.
+The recording keeps the first --max-body bytes of each that is text (JSON, XML, text/*). The
+HAR says in response.content.comment when a body was left out, when a response was larger than
+32 MB, and when it broke off. WebSockets pass in both directions; only their handshake is
+recorded.
 
 The recording holds the last 10000 exchanges. In a longer session the oldest make room, and a
 warning at the end says how many are missing from the exports.

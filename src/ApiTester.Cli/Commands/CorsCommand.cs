@@ -72,7 +72,7 @@ public static class CorsCommand
         if (webSocket && (methodSpecs.Count > 0 || data is not null || credentials || actual || preflightOnly || privateNetwork || suggest || preflightWithoutCert || diffUrl is not null))
             throw new CliUsageException("A WebSocket handshake has no CORS: -X, -d, --credentials, --actual, --preflight-only, --private-network, --suggest, --diff and --preflight-without-cert do not apply to a ws:// or wss:// URL.");
         var origins = originSpecs.SelectMany(o => o.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-            .Select(NormalizeOrigin).Distinct(StringComparer.Ordinal).ToList();
+            .Select(o => NormalizeOrigin(o)).Distinct(StringComparer.Ordinal).ToList();
         var methods = methodSpecs.SelectMany(m => m.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
             .Select(m => m.ToUpperInvariant()).Distinct(StringComparer.Ordinal).ToList();
         if (methods.Count == 0) methods.Add("GET");
@@ -633,8 +633,8 @@ public static class CorsCommand
 
     /// <summary>An origin is scheme://host[:port] with nothing after it; a trailing slash or a path
     /// typed by habit is dropped, because a browser never sends one.</summary>
-    internal static string NormalizeOrigin(string raw) =>
-        OriginOf(raw) ?? throw new CliUsageException($"--origin expects scheme://host[:port] (or null), got '{raw}'.");
+    internal static string NormalizeOrigin(string raw, string option = "--origin") =>
+        OriginOf(raw) ?? throw new CliUsageException($"{option} expects scheme://host[:port] (or null), got '{raw}'.");
 
     /// <summary>As above, and null for anything that is not an http(s) origin or <c>null</c>.</summary>
     internal static string? OriginOf(string raw) =>

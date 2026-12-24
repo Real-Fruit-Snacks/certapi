@@ -1287,11 +1287,11 @@ public sealed class MockServer : IAsyncDisposable
             if (!_headDone)
             {
                 _headDone = true;
-                string text = Encoding.ASCII.GetString(buffer.Span);
+                string text = Encoding.Latin1.GetString(buffer.Span);
                 int end = text.IndexOf("\r\n\r\n", StringComparison.Ordinal);
                 if (end >= 0 && text.StartsWith("HTTP/", StringComparison.Ordinal))
                 {
-                    var head = Encoding.ASCII.GetBytes(_rewrite(text[..(end + 4)]));
+                    var head = Encoding.Latin1.GetBytes(_rewrite(text[..(end + 4)]));
                     await _inner.WriteAsync(head, ct);
                     if (end + 4 < buffer.Length) await _inner.WriteAsync(buffer[(end + 4)..], ct);
                     return;
@@ -1363,7 +1363,7 @@ public sealed class MockServer : IAsyncDisposable
         sb.Append(LengthLine(recorded.Status, recorded.Body.Length));
         sb.Append("Connection: close\r\n\r\n");
 
-        await stream.WriteAsync(Encoding.ASCII.GetBytes(sb.ToString()), ct);
+        await stream.WriteAsync(Encoding.UTF8.GetBytes(sb.ToString()), ct);
         if (!EndsWithItsHead(method, recorded.Status)) await stream.WriteAsync(recorded.Body, ct);
         await stream.FlushAsync(ct);
     }
@@ -1403,7 +1403,7 @@ public sealed class MockServer : IAsyncDisposable
         sb.Append(LengthLine(response.Status, response.Body.Length));
         sb.Append("Connection: close\r\n\r\n");
 
-        await stream.WriteAsync(Encoding.ASCII.GetBytes(sb.ToString()), ct);
+        await stream.WriteAsync(Encoding.UTF8.GetBytes(sb.ToString()), ct);
         await stream.FlushAsync(ct);
 
         if (response.Fault == MockFault.Abort)
@@ -1590,7 +1590,7 @@ public sealed class MockServer : IAsyncDisposable
         }
         if (headerEnd < 0) return null;
 
-        string headerText = Encoding.ASCII.GetString(acc.ToArray(), 0, headerEnd);
+        string headerText = Encoding.UTF8.GetString(acc.ToArray(), 0, headerEnd);
         var lines = headerText.Split("\r\n");
         var requestLine = lines[0].Split(' ');
         if (requestLine.Length < 2) return null;
