@@ -475,21 +475,7 @@ public sealed class MtlsGateway : IDisposable
             if (!context.DnsEndPoint.Host.Equals(destination.Host, StringComparison.OrdinalIgnoreCase) ||
                 context.DnsEndPoint.Port != port)
                 return network;
-            var ssl = new SslStream(network, leaveInnerStreamOpen: false);
-            var options = new SslClientAuthenticationOptions
-            {
-                TargetHost = sni,
-                RemoteCertificateValidationCallback = tls.RemoteCertificateValidationCallback,
-                ClientCertificates = tls.ClientCertificates,
-                EnabledSslProtocols = tls.EnabledSslProtocols,
-                CertificateRevocationCheckMode = tls.CertificateRevocationCheckMode,
-                CertificateChainPolicy = tls.CertificateChainPolicy,
-                // The relay speaks HTTP/1.1 to upstreams; offering only that keeps ALPN honest.
-                ApplicationProtocols = [SslApplicationProtocol.Http11],
-            };
-            try { await ssl.AuthenticateAsClientAsync(options, ct); }
-            catch { await ssl.DisposeAsync(); throw; }
-            return ssl;
+            return await StreamTransport.HandshakeAsync(network, sni, tls, ct);
         };
     }
 

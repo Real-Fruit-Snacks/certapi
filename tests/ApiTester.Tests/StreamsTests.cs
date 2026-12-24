@@ -155,6 +155,93 @@ public class StreamsTests
         Assert.Equal(1, r.Code);
     }
 
+    /// <summary>MQTT is no HTTP, so a proxy takes it only through a CONNECT that certapi writes. It used
+    /// to connect directly and say nothing.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Mqtt_goes_through_the_proxy_it_is_given(bool tls)
+    {
+        using var certificate = ServerCertificate();
+        using var broker = new Peer(async (stream, ct) => { await MqttAsync(stream, 4, ct); await DrainAsync(stream, ct); }, tls ? certificate : null);
+        await using var proxy = await LoopbackConnectProxy.StartRequiringBasicAuthAsync("u", "p");
+        string url = $"{(tls ? "mqtts" : "mqtt")}://127.0.0.1:{broker.Port}";
+        string signedIn = proxy.Url.Replace("//", "//u:p@");
+
+        Assert.Equal(0, Run(5, "mqtt", url, "-t", "a", "--seconds", "1", "--insecure", "--proxy", signedIn).Code);
+        Assert.Equal($"127.0.0.1:{broker.Port}", Assert.Single(proxy.Targets));
+
+        Assert.Equal(0, Run(5, "mqtt", url, "-t", "a", "--seconds", "1", "--insecure", "--proxy", signedIn, "--noproxy", "127.0.0.1").Code);
+        Assert.Single(proxy.Targets);
+
+        var refused = Run(5, "mqtt", url, "-t", "a", "--insecure", "--proxy", proxy.Url);
+        Assert.Contains("error: The proxy refused the tunnel: HTTP/1.1 407", refused.Err);
+        Assert.Equal(1, refused.Code);
+
+        var socks = Run(5, "mqtt", url, "-t", "a", "--proxy", "socks5://127.0.0.1:9");
+        Assert.Contains("can go through an http:// proxy only, not socks5://", socks.Err);
+        Assert.Equal(2, socks.Code);
+    }
+
+    [Fact]
+    public void Mqtt_does_not_wait_forever_for_a_silent_proxy()
+    {
+        using var silent = Peer.Silent();
+        var r = Run(1, "mqtt", "mqtt://127.0.0.1:9", "-t", "a", "--proxy", silent.Http());
+        Assert.Contains($"error: no answer from the proxy 127.0.0.1:{silent.Port} within 1 s", r.Err);
+        Assert.Equal(1, r.Code);
+    }
+
+    /// <summary>A subscription takes every option of `send` that says where to connect and what name to
+    /// ask for. It used to ignore them.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_subscription_connects_where_and_as_it_is_told(bool ws)
+    {
+        using var certificate = ServerCertificate();
+        var names = new ConcurrentQueue<string>();
+        using var server = new Peer(async (stream, ct) =>
+        {
+            names.Enqueue(((SslStream)stream).TargetHostName);
+            if (ws)
+            {
+                using var socket = await UpgradeAsync(stream, ct);
+                await ReceiveAsync(socket, ct);
+                await SendAsync(socket, "{\"type\":\"connection_ack\"}", ct);
+                await ReceiveAsync(socket, ct);
+                await SendAsync(socket, "{\"id\":\"1\",\"type\":\"next\",\"payload\":{\"data\":{\"t\":1}}}", ct);
+                await SendAsync(socket, "{\"id\":\"1\",\"type\":\"complete\"}", ct);
+                await ReceiveAsync(socket, ct);
+            }
+            else
+            {
+                await HeadAsync(stream, ct);
+                await stream.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\nevent: next\ndata: {\"data\":{\"t\":1}}\n\nevent: complete\n\n"), ct);
+            }
+        }, certificate);
+
+        string scheme = ws ? "wss" : "https";
+        string[] rest = ["subscription{t}", "--insecure", "--no-proxy"];
+        foreach (string[] args in new string[][]
+        {
+            [$"{scheme}://api.test:{server.Port}/", .. rest, "--resolve", $"api.test:{server.Port}:127.0.0.1"],
+            [$"{scheme}://api.test/", .. rest, "--connect-to", $"api.test:443:127.0.0.1:{server.Port}"],
+            [$"{scheme}://localhost:{server.Port}/", .. rest, "--sni", "inner.test", "-4"],
+        })
+        {
+            var r = Run(5, ["graphql", "subscribe", .. args]);
+            Assert.True(r.Code == 0, r.Err);
+            Assert.Contains("\"t\":1", r.Out.Replace(" ", ""));
+        }
+        Assert.Equal("api.test|api.test|inner.test", string.Join('|', names));
+
+        var refused = Run(5, "graphql", "subscribe", $"{scheme}://api.test:{server.Port}/", "subscription{t}",
+            "--resolve", $"api.test:{server.Port}:127.0.0.1", "--proxy", "http://127.0.0.1:9");
+        Assert.Contains("--resolve cannot be used together with a proxy", refused.Err);
+        Assert.Equal(2, refused.Code);
+    }
+
     [Fact]
     public void Signalr_on_filters_the_json_records_too()
     {

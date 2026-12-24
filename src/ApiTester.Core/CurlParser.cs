@@ -360,6 +360,8 @@ public static class CurlParser
         string url = parsed.Url.Trim();
         if (url.Length == 0) return false;
         if (Tokenize(curl) is [var first, ..] && IsCurlProgram(first)) return true;
+        // The path of a file, which the other importers take: C:\curl.txt, .\curl.txt, /tmp/curl.txt.
+        if (url[0] is '.' or '/' or '\\' || (url.Length > 2 && char.IsAsciiLetter(url[0]) && url[1] == ':' && url[2] is '/' or '\\')) return false;
         string host = url.Split('/', '?', '#')[0];
         return url.Contains("://", StringComparison.Ordinal) || url.StartsWith("{{", StringComparison.Ordinal) ||
                host.Contains('.') || host.Contains(':') || host.Equals("localhost", StringComparison.OrdinalIgnoreCase);

@@ -90,8 +90,14 @@ public static class ConnectionDialer
     /// <c>--proxy-header</c> asks for headers the HTTP stack cannot put into a CONNECT.</summary>
     internal static Uri? TunnelProxy(TransportOptions transport, DnsEndPoint target)
     {
-        if (transport.ProxyHeaders.Count == 0 || transport.Proxy != ProxyMode.Explicit) return null;
-        if (!Uri.TryCreate(transport.ProxyUrl, UriKind.Absolute, out var proxy) || proxy.Scheme != Uri.UriSchemeHttp) return null;
+        if (transport.ProxyHeaders.Count == 0) return null;
+        return ExplicitProxy(transport, target) is { } proxy && proxy.Scheme == Uri.UriSchemeHttp ? proxy : null;
+    }
+
+    /// <summary>The proxy named by <c>--proxy</c>, unless the bypass list takes this destination out.</summary>
+    public static Uri? ExplicitProxy(TransportOptions transport, DnsEndPoint target)
+    {
+        if (transport.Proxy != ProxyMode.Explicit || !Uri.TryCreate(transport.ProxyUrl, UriKind.Absolute, out var proxy)) return null;
         var asUri = new UriBuilder(Uri.UriSchemeHttps, target.Host, target.Port).Uri;
         // Only the user's own bypass list: WebProxy.IsBypassed would also skip every loopback
         // address, which the handler's proxied path does not do.
@@ -99,7 +105,8 @@ public static class ConnectionDialer
         return proxy;
     }
 
-    private static async Task<Stream> TunnelAsync(TransportOptions transport, Uri proxy, DnsEndPoint target, CancellationToken ct)
+    /// <summary>A connection to <paramref name="target"/> through an http:// proxy's CONNECT.</summary>
+    internal static async Task<Stream> TunnelAsync(TransportOptions transport, Uri proxy, DnsEndPoint target, CancellationToken ct)
     {
         var socket = await ConnectTcpAsync(transport, proxy.Host, proxy.Port, ct);
         var stream = new NetworkStream(socket, ownsSocket: true);

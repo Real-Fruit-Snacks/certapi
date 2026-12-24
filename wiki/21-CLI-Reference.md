@@ -1632,7 +1632,9 @@ authenticate a device (AWS IoT Core, Azure IoT Hub and Event Grid, HiveMQ, EMQX,
 
 The URL chooses the wire: `mqtts://host[:8883]` is MQTT over TLS; `wss://host[:443]/path` is MQTT
 over a secure WebSocket (subprotocol `mqtt`, path `/mqtt` when none is given); `mqtt://` (1883) and
-`ws://` are the plain forms, for a test broker.
+`ws://` are the plain forms, for a test broker. The WebSocket forms go through any proxy, the system's
+included. `mqtts://` and `mqtt://` connect directly unless `--proxy` names an `http://` proxy; any other
+kind is refused.
 
 | Option | Default | What it does |
 |---|---|---|

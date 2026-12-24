@@ -74,12 +74,30 @@ public sealed class CommandResultCliTests : IDisposable
     [InlineData("wget something")]
     [InlineData("curl")]
     [InlineData("just some text")]
+    [InlineData("./login.txt")]
+    [InlineData("C:\\requests\\login.txt")]
+    [InlineData("\\\\server\\share\\login.txt")]
     public void Import_curl_refuses_what_is_not_a_curl_command(string text)
     {
         var r = Run("import", "curl", text, "--workspace", Workspace);
         Assert.NotEqual(0, r.Code);
         Assert.Contains("curl", r.Err);
         Assert.False(File.Exists(Workspace));
+    }
+
+    [Fact]
+    public void Import_curl_of_a_file_says_that_it_takes_the_command()
+    {
+        string file = Path.GetFullPath("login.example.txt", Path.GetDirectoryName(Workspace)!);
+        File.WriteAllText(file, "curl https://api.example.com/items");
+        try
+        {
+            var r = Run("import", "curl", file, "--workspace", Workspace);
+            Assert.NotEqual(0, r.Code);
+            Assert.Contains("is a file. import curl takes the command itself", r.Err);
+            Assert.False(File.Exists(Workspace));
+        }
+        finally { File.Delete(file); }
     }
 
     [Fact]

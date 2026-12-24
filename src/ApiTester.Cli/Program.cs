@@ -1,4 +1,9 @@
+using System.Globalization;
 using ApiTester.Cli;
+
+// Dates and numbers are written the same way on every Windows: a script that reads "1.5" or
+// "2026-12-31" must not get "1,5", or a year of another calendar, from a machine set to another region.
+CultureInfo.CurrentCulture = CultureInfo.DefaultThreadCurrentCulture = CultureInfo.InvariantCulture;
 
 var argv0 = Environment.GetCommandLineArgs().FirstOrDefault();
 var effectiveArgs = CliApp.ResolveMultiCallArgs(Environment.ProcessPath, args, argv0);

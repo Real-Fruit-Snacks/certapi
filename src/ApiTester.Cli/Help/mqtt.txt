@@ -7,6 +7,8 @@ messages, publish messages, or both. The broker URL picks the wire:
   wss://host[:443]/path     MQTT over a secure WebSocket (subprotocol "mqtt"; the path
                             defaults to /mqtt)
   mqtt://host[:1883]        Plain TCP, and ws://host/path, for a test broker
+mqtts:// and mqtt:// connect directly unless --proxy names an http:// proxy; wss:// and ws://
+go through any proxy, the system's included.
 
 Subscribe:
   -t, --topic <filter>      Subscribe to a topic filter (repeatable; + and # wildcards)
