@@ -13,13 +13,15 @@ public sealed class ResponseFormatter
             return new FormattedResponse(BodyKind.Empty, string.Empty);
 
         var ct = response.ContentType?.ToLowerInvariant() ?? string.Empty;
+        var received = body;
+        body = ResponseCharset.ToUtf8(received, ct);
 
         // Trust a matching content-type first, but fall through if the body doesn't parse.
         if (ct.Contains("json") && TryJson(body, out var cj)) return new(BodyKind.Json, cj);
         bool xmlTried = false;
         if (ct.Contains("xml"))
         {
-            if (TryXml(body, out var cx)) return new(BodyKind.Xml, cx);
+            if (TryXml(received, body, out var cx)) return new(BodyKind.Xml, cx);
             xmlTried = true;   // the same bytes would fail the same way again below
         }
         if (ct.Contains("html") && IsPrintable(body)) return new(BodyKind.Html, Encoding.UTF8.GetString(body));
@@ -27,9 +29,9 @@ public sealed class ResponseFormatter
 
         // Content-type missing or misleading: sniff.
         if (TryJson(body, out var sj)) return new(BodyKind.Json, sj);
-        if (!xmlTried && TryXml(body, out var sx)) return new(BodyKind.Xml, sx);
+        if (!xmlTried && TryXml(received, body, out var sx)) return new(BodyKind.Xml, sx);
         if (IsPrintable(body)) return new(BodyKind.Text, Encoding.UTF8.GetString(body));
-        return new(BodyKind.Binary, HexDump(body));
+        return new(BodyKind.Binary, HexDump(received));
     }
 
     private static bool TryJson(byte[] body, out string pretty)
@@ -195,16 +197,17 @@ public sealed class ResponseFormatter
         ConformanceLevel = ConformanceLevel.Document
     };
 
-    private static bool TryXml(byte[] body, out string pretty)
+    /// <summary>XML can name its encoding itself, so the bytes as received are read first.</summary>
+    private static bool TryXml(byte[] received, byte[] utf8, out string pretty)
     {
-        if (TryStreamXml(body, useTextReaderFallback: false, out pretty, out bool tooLarge))
+        if (TryStreamXml(received, useTextReaderFallback: false, out pretty, out bool tooLarge))
             return true;
         // Too large to indent is a property of the body, not of how it was decoded.
         if (tooLarge) return false;
         // UTF-8 HTTP XML bodies that declare encoding="utf-16" (e.g. .NET StringWriter + XmlSerializer)
         // or unregistered codepages fail XmlReader(Stream)'s BOM/encoding switch; retry streaming via
         // StreamReader(UTF-8) with zero full-body string or XDocument allocation.
-        return TryStreamXml(body, useTextReaderFallback: true, out pretty, out _);
+        return TryStreamXml(utf8, useTextReaderFallback: true, out pretty, out _);
     }
 
     private static bool TryStreamXml(byte[] body, bool useTextReaderFallback, out string pretty, out bool tooLarge)

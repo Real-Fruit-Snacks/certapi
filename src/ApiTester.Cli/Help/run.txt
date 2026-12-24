@@ -21,7 +21,8 @@ Options:
   --data <file>           Data-driven run: repeat the request(s) once per row of a CSV or
                           JSON file, the row's columns overriding {{variables}}
   --record / --no-record  Write known-good results back (default: on for live state,
-                          off for workspace files)
+                          off for workspace files; a folder workspace has no place for
+                          them). With --record, results that cannot be saved exit 1
   --strict-vars           Unresolved {{tokens}} fail the request
   --no-auto-token         Don't attach captured session tokens or cookies during this run
   --cookie-jar <file>     Like --cookies, but the jar is loaded from and saved to this file,

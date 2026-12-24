@@ -13,14 +13,7 @@ namespace ApiTester.Tests.Cli;
 /// success case) a real HTTP response from the mock server that `--http` started.</summary>
 public class MockTlsModeCliTests
 {
-    private static int FreePort()
-    {
-        var l = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
-        l.Start();
-        int p = ((IPEndPoint)l.LocalEndpoint).Port;
-        l.Stop();
-        return p;
-    }
+    private static int FreePort() => ServeFixture.FreePort();
 
     private static (CancellationTokenSource Cts, Task<int> Run, StringWriter Stderr) StartMock(params string[] args)
     {

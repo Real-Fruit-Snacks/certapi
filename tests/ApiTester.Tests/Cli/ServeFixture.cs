@@ -17,14 +17,27 @@ internal static class ServeFixture
     /// than hanging the suite.</summary>
     public static readonly TimeSpan Limit = TimeSpan.FromSeconds(20);
 
+    /// <summary>A port nothing listens on, from below the range Windows hands out by itself (49152 and up).
+    /// A port from that range can go to any connection the machine makes between this check and the
+    /// moment the test binds it. The counter keeps tests of one process apart, and its start by process
+    /// ID keeps the processes of a split run apart.</summary>
     public static int FreePort()
     {
-        var l = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
-        l.Start();
-        int p = ((IPEndPoint)l.LocalEndpoint).Port;
-        l.Stop();
-        return p;
+        while (true)
+        {
+            int port = 20000 + (int)((uint)Interlocked.Increment(ref _nextPort) % 28000);
+            try
+            {
+                var l = new System.Net.Sockets.TcpListener(IPAddress.Loopback, port) { ExclusiveAddressUse = true };
+                l.Start();
+                l.Stop();
+                return port;
+            }
+            catch (System.Net.Sockets.SocketException) { }   // taken, or in a range Windows keeps back
+        }
     }
+
+    private static int _nextPort = Environment.ProcessId * 397;
 
     public static (X509Certificate2 ca, X509Certificate2 server, X509Certificate2 client) Certs()
     {

@@ -46,14 +46,14 @@ public static class RunReportMarkdown
         sb.AppendLine($"failed: {failed}");
         if (report.Skipped.Count > 0) sb.AppendLine($"skipped: {report.Skipped.Count}");
         sb.AppendLine($"outcome: {(failed == 0 ? "pass" : "fail")}");
-        sb.AppendLine($"ran: {when.ToUniversalTime():yyyy-MM-ddTHH:mm:ssZ}");
+        sb.AppendLine($"ran: {when.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture)}");
         sb.AppendLine($"elapsedMs: {report.Elapsed.TotalMilliseconds:F0}");
         sb.AppendLine("---").AppendLine();
 
         string title = chain ? $"Chain: {report.ChainName}" : "Run";
         sb.AppendLine($"# {MarkdownExport.Escape(title)} — {(failed == 0 ? "passed" : $"{failed} failed")}")
           .AppendLine();
-        sb.AppendLine($"{when.ToUniversalTime():yyyy-MM-dd HH:mm} UTC · "
+        sb.AppendLine($"{when.ToUniversalTime().ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture)} UTC · "
                     + $"{report.Rows.Count} request(s) in {report.Elapsed.TotalMilliseconds:F0} ms")
           .AppendLine();
 
@@ -188,7 +188,7 @@ public static class RunReportMarkdown
     public static string VaultPath(RunReport report, DateTimeOffset when, string into = "certapi")
     {
         string name = report.ChainName ?? "run";
-        string stamp = when.ToUniversalTime().ToString("yyyyMMdd-HHmmss");
+        string stamp = when.ToUniversalTime().ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture);
         return $"{MarkdownExport.Sanitize(into, "certapi")}/runs/"
              + $"{MarkdownExport.Sanitize($"{name}-{stamp}", "run")}.md";
     }

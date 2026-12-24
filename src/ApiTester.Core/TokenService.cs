@@ -130,7 +130,8 @@ public static class TokenService
         double seconds = el.ValueKind switch
         {
             JsonValueKind.Number when el.TryGetDouble(out var d) => d,
-            JsonValueKind.String when double.TryParse(el.GetString(), out var d) => d,
+            JsonValueKind.String when double.TryParse(el.GetString(), System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out var d) => d,
             _ => 0
         };
         return seconds > 0 ? DateTime.UtcNow.AddSeconds(Math.Min(seconds, 315_360_000)) : null;   // 10-year cap
@@ -159,8 +160,11 @@ public static class TokenService
         IReadOnlyList<KeyValuePair<string, string>> headers)
     {
         if (Detect(url, body, contentType, headers) is not { } found) return null;
-        state.SessionTokens.RemoveAll(t => t.Origin == found.Origin);
-        state.SessionTokens.Add(found);
+        lock (state.SessionTokens)   // requests that go out side by side share the list
+        {
+            state.SessionTokens.RemoveAll(t => t.Origin == found.Origin);
+            state.SessionTokens.Add(found);
+        }
         return found;
     }
 
@@ -169,16 +173,18 @@ public static class TokenService
     public static SessionToken? TokenFor(AppState state, string url)
     {
         if (!state.AutoTokens || OriginOf(url) is not { } origin) return null;
-        var t = state.SessionTokens.FirstOrDefault(x => x.Origin == origin);
+        SessionToken? t;
+        lock (state.SessionTokens) t = state.SessionTokens.FirstOrDefault(x => x.Origin == origin);
         return t is { IsExpired: false } ? t : null;
     }
 
     /// <summary>The expired token for a URL's origin, if any — lets callers explain why no
     /// auth went out.</summary>
-    public static SessionToken? ExpiredTokenFor(AppState state, string url) =>
-        OriginOf(url) is { } origin
-            ? state.SessionTokens.FirstOrDefault(t => t.Origin == origin && t.IsExpired)
-            : null;
+    public static SessionToken? ExpiredTokenFor(AppState state, string url)
+    {
+        if (OriginOf(url) is not { } origin) return null;
+        lock (state.SessionTokens) return state.SessionTokens.FirstOrDefault(t => t.Origin == origin && t.IsExpired);
+    }
 
     /// <summary>Attach "Authorization: Bearer …" for the URL's origin when no explicit
     /// Authorization header is present and a live token exists. Returns the token used

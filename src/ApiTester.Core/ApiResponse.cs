@@ -117,6 +117,9 @@ public sealed record ConnectionInfo
     public string? HttpVersion { get; init; }
     public bool ClientCertificateSent { get; init; }
     public string? ClientCertificateSubject { get; init; }
+    /// <summary>The server asked for a client certificate and the one given was not sent, because no
+    /// issuer the server accepts is in its chain.</summary>
+    public bool ClientCertificateWithheld { get; init; }
     public string? ServerCertificateSubject { get; init; }
     public string? ServerCertificateIssuer { get; init; }
     public string? ServerCertificateThumbprint { get; init; }

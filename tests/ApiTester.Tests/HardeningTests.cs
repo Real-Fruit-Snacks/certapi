@@ -824,12 +824,7 @@ public class HardeningTests
 
     // ---- Helpers ----
 
-    internal static int FreePort()
-    {
-        using var l = new TcpListener(IPAddress.Loopback, 0);
-        l.Start();
-        return ((IPEndPoint)l.LocalEndpoint).Port;
-    }
+    internal static int FreePort() => Cli.ServeFixture.FreePort();
 
     internal static async Task<string> SendRawHttp11Async(int port, string rawRequest)
     {

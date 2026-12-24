@@ -1,4 +1,5 @@
 using System.Net.Security;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography.X509Certificates;
 
 namespace ApiTester.Core;
@@ -74,6 +75,12 @@ public static class RevocationCheck
         "The certificate's revocation status could not be determined, and --revocation-strict " +
         "makes an unknown status fatal. Drop --revocation-strict to continue on an unknown status.";
 
+    /// <summary>Said when a server is accepted although nobody could tell whether its certificate was
+    /// revoked.</summary>
+    internal const string UnknownNote =
+        "whether the server's certificate has been revoked could not be determined, so it was accepted " +
+        "without that answer (--revocation-strict refuses it).";
+
     /// <summary>Shown when <c>--revocation-strict</c> was given without a revocation mode that could
     /// ever produce an unknown status. Shared by both the command-line validation and the saved-
     /// request validation so the two paths can never drift on the wording.</summary>
@@ -141,6 +148,74 @@ public static class RevocationCheck
         }
     }
 
+    /// <summary>The flags that are about revocation; every other one is about trust, dates or names.</summary>
+    internal const X509ChainStatusFlags Flags =
+        X509ChainStatusFlags.Revoked | X509ChainStatusFlags.RevocationStatusUnknown | X509ChainStatusFlags.OfflineRevocation;
+
+    /// <summary>The check the handshake that built this chain asked for.</summary>
+    internal static X509RevocationMode ModeOf(X509Chain? chain)
+    {
+        try { return chain?.ChainPolicy.RevocationMode ?? X509RevocationMode.NoCheck; }
+        catch (Exception) { return X509RevocationMode.NoCheck; }   // a disposed chain asks for nothing
+    }
+
+    /// <summary>What the issuers say about a chain that a pin vouches for. Windows asks nobody about a
+    /// chain whose root it does not trust, and a server seldom sends its root, so there may be none to
+    /// rebuild it on: each certificate is looked up by itself, with the one above it as its issuer. The
+    /// one at the top is what the others are measured by, as a root is. Null when that leaves nothing to
+    /// ask about, a self-signed certificate for one.</summary>
+    internal static X509ChainStatusFlags? IssuersSay(X509Chain chain)
+    {
+        var mode = ModeOf(chain);
+        if (mode == X509RevocationMode.NoCheck || !OperatingSystem.IsWindows()) return null;
+        try
+        {
+            var elements = chain.ChainElements;
+            if (elements.Count < 2) return null;
+            var flags = X509ChainStatusFlags.NoError;
+            for (int i = 0; i + 1 < elements.Count; i++)
+            {
+                X509Certificate2 certificate = elements[i].Certificate, issuer = elements[i + 1].Certificate;
+                var para = new CERT_REVOCATION_PARA { cbSize = (uint)Marshal.SizeOf<CERT_REVOCATION_PARA>(), pIssuerCert = issuer.Handle };
+                var status = new CERT_REVOCATION_STATUS { cbSize = (uint)Marshal.SizeOf<CERT_REVOCATION_STATUS>() };
+                bool good = CertVerifyRevocation(CertAndMessageEncoding, CertContextRevocationType, 1, [certificate.Handle],
+                    mode == X509RevocationMode.Offline ? CacheOnly : 0, ref para, ref status);
+                GC.KeepAlive(certificate);
+                GC.KeepAlive(issuer);
+                if (!good) flags |= status.dwError == CryptERevoked ? X509ChainStatusFlags.Revoked : X509ChainStatusFlags.RevocationStatusUnknown;
+            }
+            return flags;
+        }
+        catch (Exception ex) when (ex is System.Security.Cryptography.CryptographicException or ObjectDisposedException)
+        {
+            return null;
+        }
+    }
+
+    private const uint CertAndMessageEncoding = 0x10001, CertContextRevocationType = 1, CacheOnly = 2, CryptERevoked = 0x80092010;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CERT_REVOCATION_PARA
+    {
+        public uint cbSize;
+        public IntPtr pIssuerCert;
+        public uint cCertStore;
+        public IntPtr rgCertStore, hCrlStore, pftTimeToUse;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CERT_REVOCATION_STATUS
+    {
+        public uint cbSize, dwIndex, dwError, dwReason;
+        public int fHasFreshnessTime;
+        public uint dwFreshnessTime;
+    }
+
+    [DllImport("crypt32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CertVerifyRevocation(uint dwEncodingType, uint dwRevType, uint cContext, IntPtr[] rgpvContext,
+        uint dwFlags, ref CERT_REVOCATION_PARA pRevPara, ref CERT_REVOCATION_STATUS pRevStatus);
+
     /// <summary>The table every server-certificate validation callback in this product consults.
     /// Pure and side-effect free so every interesting revocation scenario — revoked beating a pin,
     /// an unknown status being swallowed by default but fatal under <c>--revocation-strict</c>,
@@ -194,6 +269,17 @@ public static class RevocationCheck
             return new ServerCertificateDecision(accepted, RevocationStatus.Checked, null);
         }
 
+        // "Unknown" for a chain nothing on this machine trusts only means that nobody was asked. When a
+        // pin vouches for it, its issuers are asked before that word is taken for their answer.
+        var otherChainProblems = chainFlags & ~(X509ChainStatusFlags.RevocationStatusUnknown | X509ChainStatusFlags.OfflineRevocation);
+        var otherPolicyProblems = policyErrors & ~SslPolicyErrors.RemoteCertificateChainErrors;
+        var onlyRevocationUnknown = otherChainProblems == X509ChainStatusFlags.NoError && otherPolicyProblems == SslPolicyErrors.None;
+        var pinned = !onlyRevocationUnknown && TrustContext.Vouches(pinnedThumbprintMatches, out chainFlags);
+        if (pinned && chainFlags.HasFlag(X509ChainStatusFlags.Revoked))
+            return new ServerCertificateDecision(false, RevocationStatus.Revoked, RevocationStatus.Revoked);
+        if (pinned && chainFlags == X509ChainStatusFlags.NoError)
+            return new ServerCertificateDecision(true, RevocationStatus.Checked, null);
+
         if (strict)
         {
             // A pin does not rescue this: the user explicitly asked that an indeterminate answer be
@@ -206,11 +292,7 @@ public static class RevocationCheck
         // otherwise perfectly good chain, or the tool would be unusable on the networks it targets.
         // But when the chain ALSO has a real problem outside the revocation flags, the ordinary
         // rules -- including the pin -- still decide it, and it was not revocation that refused it,
-        // so RefusedByRevocation stays null in every branch below.
-        var otherChainProblems = chainFlags & ~(X509ChainStatusFlags.RevocationStatusUnknown | X509ChainStatusFlags.OfflineRevocation);
-        var otherPolicyProblems = policyErrors & ~SslPolicyErrors.RemoteCertificateChainErrors;
-        var onlyRevocationUnknown = otherChainProblems == X509ChainStatusFlags.NoError && otherPolicyProblems == SslPolicyErrors.None;
-        var acceptedDespiteUnknown = onlyRevocationUnknown || (pinnedThumbprintMatches?.Invoke() ?? false);
-        return new ServerCertificateDecision(acceptedDespiteUnknown, RevocationStatus.Unknown, null);
+        // so RefusedByRevocation stays null here.
+        return new ServerCertificateDecision(onlyRevocationUnknown || pinned, RevocationStatus.Unknown, null);
     }
 }

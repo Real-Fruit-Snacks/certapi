@@ -81,12 +81,7 @@ public sealed class MoonshotPhaseTwentyTwoTests
         }
         """;
 
-    private static int FreePort()
-    {
-        using var l = new TcpListener(IPAddress.Loopback, 0);
-        l.Start();
-        return ((IPEndPoint)l.LocalEndpoint).Port;
-    }
+    private static int FreePort() => Cli.ServeFixture.FreePort();
 
     private static (int Code, string Out, string Err) RunCli(string? stdinText, params string[] args)
     {

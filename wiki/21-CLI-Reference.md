@@ -206,7 +206,7 @@ only to `--from-url`.
 |---|---|---|
 | `--cert <thumbprint or subject>` | none | Client certificate from the Windows certificate store. Matches a full thumbprint, or part of the subject (`"CN=My Client"`, or just `my client`). Several matches that are all one subject from one issuer are a renewal beside the certificate it replaced: the newest is used (valid now, made for client authentication, latest expiry) and a note says which. Matches from different issuers need `--cert-issuer` or `--cert-serial` |
 | `--store <location>` | `CurrentUser` | Which store to search. `LocalMachine` searches **both** the machine store and your own, because a machine certificate is normally used alongside personal ones |
-| `--cert-file <path>` | none | Load the certificate from a file instead of the store: `.pfx`/`.p12`, or `.pem`/`.crt`. Mutually exclusive with `--cert` |
+| `--cert-file <path>` | none | Load the certificate from a file instead of the store: `.pfx`/`.p12`, or `.pem`/`.crt`. Mutually exclusive with `--cert`. An intermediate certificate in the file is not sent with it unless the Windows CA store has it too; a note names one that is missing and the command that imports it |
 | `-E <file[:password]>` | none | curl's spelling: a certificate file with its password after the last colon (a drive letter's colon is not taken for one), or `CurrentUser\MY\<thumbprint>` / `LocalMachine\MY\<thumbprint>` for a store certificate, as curl's Windows build reads it. Not with `--cert` or `--cert-file` |
 | `--cert-password <password>` | none | Password for a `.pfx`/`.p12`. Not used for PEM |
 | `--key-file <path>` | none | The private key for a PEM certificate whose key is in a separate file |
@@ -385,7 +385,7 @@ Accepts the [certificate](#certificate-options), [transport](#transport-options)
 | `--origin <origin>` | none | Send `Origin: <origin>`, as a page on that origin would (a path typed after it is dropped), and print on stderr whether a browser there could read this response — without credentials and with them — which headers a script could read, and whether a preflight would come first. The exit code is not affected; [`cors`](#cors) checks the preflight too and makes the verdict the exit code |
 | `--query name=value` | none | Add a query parameter to the URL, percent-encoded, after any query the URL already has. Repeatable; `name` alone sends `name=` |
 | `-d, --data <body>` | none | Request body; `-d @file` reads it from a file. Implies POST unless `-X` says otherwise (as in curl) |
-| `--data-urlencode <part>` | none | One form field, percent-encoded for you, as curl does: `content`, `=content` (both just the encoded content), `name=content` (the name as written, the content encoded), `@file` and `name@file` (the file's text, encoded). Repeatable, joined with `&` after any `-d`; implies POST and `application/x-www-form-urlencoded`. With `-X GET` and no body, use `--query` instead |
+| `--data-urlencode <part>` | none | One form field, percent-encoded for you, as curl does: `content`, `=content` (both just the encoded content), `name=content` (the name as written, the content encoded; of a `{{variable}}`, its value is), `@file` and `name@file` (the file's text, encoded). Repeatable, joined with `&` after any `-d`; implies POST and `application/x-www-form-urlencoded`. With `-X GET` and no body, use `--query` instead |
 | `-b, --cookie <cookies\|file>` | none | Send cookies: a `name=value; name2=value2` string, or the path of a **Netscape cookie file** (what `curl -c`, browser exporters and `yt-dlp` write), from which the cookies for this URL's host, path and scheme that have not expired are sent, `#HttpOnly_` lines included. Read-only: to save what the server sets as well, use `--cookie-jar` |
 | `--data-file <path>` | none | Read the body from a file instead, without interpreting a leading `@` — for a body too large or too awkward to quote on a command line. Implies POST unless `-X` says otherwise. curl's `--data-binary @file` is the same |
 | `--data-raw <body>` | none | A body taken as written: a leading `@` is part of it, not a file. Not with `-d` |
@@ -437,7 +437,7 @@ always wins. Captured tokens are encrypted at rest for your Windows user.
 
 | Option | Default | What it does |
 |---|---|---|
-| `--capture var=path` | none | Save a value out of the response into an environment variable. `path` is a JSON body path (`access_token`, `data.token`) or `header:Name` for a response header. It is saved in the environment `--env` names, or the workspace's active one. Repeatable. See [Capturing Values](12-Capturing-Values.md) |
+| `--capture var=path` | none | Save a value out of the response into an environment variable. `path` is a JSON body path (`access_token`, `data.token`) or `header:Name` for a response header. It is saved in the environment `--env` names, or the workspace's active one. Exits 1 when it could not be saved. Repeatable. See [Capturing Values](12-Capturing-Values.md) |
 | `--cookie-jar <file>` | none | Load cookies from this file before the send and save every cookie the response (and each redirect hop) set back into it — a scripted multi-step login carries across invocations, like curl's `-b`/`-c` in one flag. Plain JSON; created on first use; session cookies kept, expired ones dropped |
 
 ### Testing
@@ -488,7 +488,7 @@ size and equality only.
 | `-w, --write-out <format>` | none | After the transfer, print `format` to stdout with curl's `%{variables}` filled in: `http_code` (`response_code`), `http_connect`, `method`, `scheme`, `url`, `url_effective`, `redirect_url`, `num_redirects`, `num_retries`, `content_type`, `size_download`, `size_header`, `size_request`, `speed_download`, `time_namelookup`, `time_connect`, `time_appconnect`, `time_pretransfer`, `time_starttransfer`, `time_total` (seconds, six decimals), `ssl_verify_result`, `tls_version`, `filename_effective`, `errormsg`, `exitcode`, `%{header{Name}}` for a response header, and `%{json}` for all of them as one object. `\n`, `\t` and `\r` are escapes; `@file` reads the format from a file. A variable it does not know is a usage error that lists the ones it does. `-w '%{http_code}\n' -o /dev/null`-style status checks work as in curl |
 | `--max-filesize <size>` | none | Refuse a response body larger than this — `500k`, `10m`, `1g` or bytes. Nothing is kept or written; the send fails (exit 1) with a message giving the cap. For the endpoint that sometimes answers with a gigabyte you did not want |
 | `-r, --range <range>` | none | Ask for part of the body: `0-499`, `500-`, `-500` (the last 500 bytes), or several, comma-separated. Sent as `Range: bytes=…`; the server answers 206 with the part, or 200 with all of it if it ignores ranges |
-| `-C, --continue-at <offset\|->` | none | Resume a download into the `-o` file: `-` continues from the file's current size, a number from that byte. A 206 appends the rest; a 200 (the server ignored the range) rewrites the file from the start, saying so; a 416 for a file that is already whole leaves it alone. Needs `-o <file>` |
+| `-C, --continue-at <offset\|->` | none | Resume a download into the `-o` file: `-` continues from the file's current size, a number from that byte. A 206 appends the rest; a 200 (the server ignored the range) rewrites the file from the start, saying so; a 416 for a file that is already whole leaves it alone. Any other answer, or a 206 for another part than the one asked for, leaves the file as it is and exits 1. Needs `-o <file>` |
 | `--pretty` | off | Pretty-print the body: JSON and XML reformatted, binary as hex |
 | `--json` | off | Print a JSON result envelope — status, headers, timing, body — instead of the raw body |
 | `-f, --fail` | off | Exit 1 when the HTTP status is 400 or higher |
@@ -501,7 +501,7 @@ size and equality only.
 | `--interval <seconds>` | `2` | Delay in seconds between `--until` or `--watch` attempts |
 | `--max-wait <seconds>` | `60` | Maximum total wait time for `--until` before failing with exit 1 |
 | `--watch <seconds>` | none | Repeat the request every `<seconds>` seconds until Ctrl+C |
-| `--warm` | off | Route the request through a running `certapi daemon` over a user-scoped Windows named pipe to reuse warm HTTP/2+3 connections and unlocked certificates (also enabled by `CERTAPI_WARM=1`) |
+| `--warm` | off | Route the request through a running `certapi daemon` over a user-scoped Windows named pipe to reuse warm HTTP/2+3 connections and unlocked certificates (also enabled by `CERTAPI_WARM=1`). The request takes the route it would take without `--warm`: when the daemon was started with other proxy variables than this shell has, or the request body is larger than about 50 MB, it is sent directly and a note says so |
 | `--warm-pipe <name>` | per-user default | Override the named pipe name used with `--warm` |
 | `-q, -s, --quiet` | off | No metadata line on stderr |
 | `-S, --show-error`, `-#, --progress-bar` | — | Accepted for curl habits and change nothing: errors are always shown, and no progress meter is drawn |
@@ -664,7 +664,7 @@ the command fails and names where the redirect pointed.
 | Option | Default | What it does |
 |---|---|---|
 | `--save` | off | Store the access token for reuse by later sends |
-| `--for <api-url>` | none | The API origin the saved token applies to. **Required with `--save`**, and repeatable, because a token is scoped to what it is for — storing one without saying where it belongs would attach it to hosts it was never meant for |
+| `--for <api-url>` | none | The API origin the saved token applies to. **Required with `--save`**, and repeatable, because a token is scoped to what it is for — storing one without saying where it belongs would attach it to hosts it was never meant for. Anything but an `http(s)` URL is refused before a token is asked for |
 | `--workspace <file>` | live state | Save into a workspace file instead of your live workspace |
 
 ### Output
@@ -720,7 +720,7 @@ so it refuses `--har`, `--junit`, `--md`, `--md-vault`, `--cookies`, `--cookie-j
 
 | Option | Default | What it does |
 |---|---|---|
-| `--record` / `--no-record` | on for live state | Write each request's result back as its known-good state. On by default against the live workspace, off against a `--workspace` file — a file someone handed you is not yours to modify |
+| `--record` / `--no-record` | on for live state | Write each request's result back as its known-good state. On by default against the live workspace, off against a `--workspace` file — a file someone handed you is not yours to modify. A folder workspace has no place for responses, and `--record` says so there; elsewhere, results `--record` could not save exit 1 |
 | `--cookies` | off | Keep one cookie jar for the whole run, so a login's `Set-Cookie` carries to later requests |
 | `--cookie-jar <file>` | none | Like `--cookies`, with the jar loaded from and saved to this file, so a run's login carries to the next run or to `certapi send --cookie-jar` |
 | `--no-auto-token` | off | Do not attach captured session tokens **or** captured session cookies |
@@ -1991,7 +1991,9 @@ certapi daemon stop [--pipe <name>]
 
 Manages a lightweight, user-scoped background daemon over a Windows named pipe (`PipeSecurity`
 restricted to the current user SID) that keeps pooled HTTP/2 + HTTP/3 connections and unlocked
-Windows-store client certificates warm across CLI invocations.
+Windows-store client certificates warm across CLI invocations. It keeps the proxy variables
+(`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, …) of the shell it was started from; a `send --warm` from a
+shell with others is sent directly, with a note, so restart the daemon there to use it.
 
 | Option | Default | What it does |
 |---|---|---|

@@ -395,6 +395,7 @@ public class StreamsCertificateTests
         using var server = new Peer(DrainAsync, certificate);
         var r = Run(5, string.Format(command, server.Port).Split(' '));
         Assert.Contains("The server certificate is not trusted: it is self-signed.", r.Err);
+        Assert.Contains($"`certapi tls 127.0.0.1:{server.Port}` shows it", r.Err);
         Assert.Contains("`certapi trust add`", r.Err);
         Assert.Equal(1, r.Code);
     }

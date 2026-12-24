@@ -11,14 +11,7 @@ public class MockHarCliTests
         {"log":{"version":"1.2","entries":[{"startedDateTime":"2026-01-01T00:00:00Z","time":1,"request":{"method":"GET","url":"https://api.example.com/orders","headers":[],"queryString":[]},"response":{"status":201,"statusText":"Created","headers":[{"name":"X-Order-Source","value":"har-fixture"}],"content":{"size":0,"mimeType":"application/json","text":"{\"id\":42}"}},"timings":{"send":-1,"wait":1,"receive":-1}}]}}
         """;
 
-    private static int FreePort()
-    {
-        var l = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
-        l.Start();
-        int p = ((IPEndPoint)l.LocalEndpoint).Port;
-        l.Stop();
-        return p;
-    }
+    private static int FreePort() => ServeFixture.FreePort();
 
     private static (CancellationTokenSource Cts, Task<int> Run, StringWriter Stderr) StartMock(params string[] args)
     {

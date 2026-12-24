@@ -231,7 +231,11 @@ public static class OAuthClient
         var options = transport ?? new TransportOptions();
         if (ignoreServerCertificateErrors) options = options with { IgnoreServerCertificateErrors = true };
         string? refused = null;
-        var handler = StreamTransport.CreateHandler(clientCertificate, options, trustServerCertificate, refused: why => refused = why);
+        // Both endpoints are nearly always on one server; when they are not, there is no one destination.
+        var handler = StreamTransport.CreateHandler(clientCertificate, options, trustServerCertificate,
+            Uri.TryCreate(req.DeviceAuthorizationEndpoint, UriKind.Absolute, out var deviceUrl) &&
+            Uri.TryCreate(req.TokenEndpoint, UriKind.Absolute, out var tokenUrl) && deviceUrl.Authority == tokenUrl.Authority ? deviceUrl : null,
+            why => refused = why);
         // Never followed: a token request's body is the client secret or the user's password, and
         // a 307 would replay it — and present the client certificate — wherever Location points.
         handler.AllowAutoRedirect = false;

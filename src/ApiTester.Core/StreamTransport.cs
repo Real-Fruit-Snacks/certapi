@@ -46,7 +46,13 @@ public static class StreamTransport
             // flag, and no pin, Decide accepts exactly when the ordinary rules would have, so the
             // default path is behaviorally the platform's own validation.
             RemoteCertificateValidationCallback = (sender, cert, chain, errors) =>
-                Judge(options, TrustContext.HostOf(sender, options.Sni), cert, chain, errors, trustServerCertificate, refused)
+            {
+                string? host = TrustContext.HostOf(sender, options.Sni);
+                // After a redirect to another host the port is not known here; most use the default one.
+                var server = destination is not null && (host is null || host.Equals(destination.IdnHost, StringComparison.OrdinalIgnoreCase))
+                    ? (destination.IdnHost, destination.Port) : (host ?? "<host>", 443);
+                return Judge(options, host, server, cert, chain, errors, trustServerCertificate, refused);
+            }
         };
         RevocationCheck.Apply(ssl, options);
         TlsPolicy.Apply(ssl, options with { Sni = null });
@@ -122,7 +128,7 @@ public static class StreamTransport
         {
             TargetHost = options.Sni ?? host,
             RemoteCertificateValidationCallback = (_, cert, chain, errors) =>
-                Judge(options, options.Sni ?? host, cert, chain, errors, trustServerCertificate, why => refused = why)
+                Judge(options, options.Sni ?? host, (host, port), cert, chain, errors, trustServerCertificate, why => refused = why)
         };
         if (alpn is not null)
             auth.ApplicationProtocols = alpn.Select(a => new SslApplicationProtocol(a)).ToList();
@@ -147,7 +153,9 @@ public static class StreamTransport
     /// <summary>One validation for every stream: the user's extra roots (--ca-file) reconsidered
     /// first, then the shared revocation/pin table, then <c>--pinnedpubkey</c>. A refusal is put
     /// into words for <paramref name="refused"/>.</summary>
-    private static bool Judge(TransportOptions options, string? host, X509Certificate? cert, X509Chain? chain,
+    /// <param name="host">The name the certificate has to be for.</param>
+    /// <param name="server">Where the user would look at the certificate.</param>
+    private static bool Judge(TransportOptions options, string? host, (string Host, int Port) server, X509Certificate? cert, X509Chain? chain,
         SslPolicyErrors errors, Func<X509Certificate2?, bool>? trustServerCertificate, Action<string>? refused)
     {
         var (judgedErrors, judgedFlags) = ExtraRoots.Reconsider(
@@ -163,7 +171,7 @@ public static class StreamTransport
             decision.Accepted ? ApiClient.PinRefusedMessage
             : decision.RefusedByRevocation is { } status
                 ? status == RevocationStatus.Revoked ? RevocationCheck.RevokedMessage : RevocationCheck.StrictUnknownMessage
-            : UntrustedServer.Describe(cert, judgedFlags, judgedErrors, host));
+            : UntrustedServer.Describe(cert, judgedFlags, judgedErrors, host)(server.Host, server.Port));
         return false;
     }
 

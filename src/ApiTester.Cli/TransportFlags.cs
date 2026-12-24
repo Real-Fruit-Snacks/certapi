@@ -26,8 +26,7 @@ public static class TransportFlags
     /// names cleared without losing its own environment.</summary>
     internal static Action<string>? clearEnvironment;
 
-    internal static readonly string[] EnvironmentProxyVariables =
-        { "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy" };
+    internal static readonly string[] EnvironmentProxyVariables = ProxyEnvironment.Variables;
 
     internal static void ClearEnvironmentProxy(Action<string>? clear)
     {
@@ -61,7 +60,9 @@ public static class TransportFlags
         // follow). Only when neither was typed does the profile decide.
         string? proxyUrl = proxyFlag ?? (noProxyFlag ? null : profile?.Proxy);
         bool noProxy = noProxyFlag || (proxyFlag is null && profile?.NoProxy == true);
-        string? proxyUser = args.Value("--proxy-user") ?? profile?.ProxyUser;
+        // --no-proxy leaves the profile's credentials nothing to authenticate to, so they go with its proxy.
+        string? typedProxyUser = args.Value("--proxy-user");
+        string? proxyUser = typedProxyUser ?? (noProxyFlag ? null : profile?.ProxyUser);
         bool noRedirect = args.Flag("--no-redirect");
         // curl's spellings of what is already the default here: accepted, so a pasted command runs.
         bool location = args.Flag("-L", "--location");
@@ -115,7 +116,7 @@ public static class TransportFlags
         if (proxyUser is not null)
         {
             if (proxyUrl is null)
-                throw new CliUsageException("--proxy-user needs --proxy (there is no proxy to authenticate to).");
+                throw new CliUsageException(ProxyUserWithoutProxy(typedProxyUser is not null));
             // First colon only: a proxy password is allowed to contain colons, and often does.
             int colon = proxyUser.IndexOf(':');
             if (colon < 0)
@@ -268,6 +269,10 @@ public static class TransportFlags
         return address.ToString();
     }
 
+    private static string ProxyUserWithoutProxy(bool typed) => typed
+        ? "--proxy-user needs --proxy (there is no proxy to authenticate to)."
+        : "The profile's proxyUser needs a proxy to authenticate to: set proxy in the profile too, or give --proxy.";
+
     /// <summary>user:password out of an http://user:password@host URL, and the URL without them.
     /// A password may contain ':' (first colon splits) and both halves are percent-decoded, since
     /// that is how they had to be written to fit in a URL.</summary>
@@ -322,7 +327,8 @@ public static class TransportFlags
         bool noProxyFlag = args.Flag("--no-proxy");
         string? proxyUrl = proxyFlag ?? (noProxyFlag ? null : profile?.Proxy);
         bool noProxy = noProxyFlag || (proxyFlag is null && profile?.NoProxy == true);
-        string? proxyUser = args.Value("--proxy-user") ?? profile?.ProxyUser;
+        string? typedProxyUser = args.Value("--proxy-user");
+        string? proxyUser = typedProxyUser ?? (noProxyFlag ? null : profile?.ProxyUser);
         string? noProxySpec = args.ListValue("--noproxy") ?? (noProxyFlag ? null : profile?.NoProxyList);
         string? revocationRaw = args.Value("--revocation") ?? profile?.Revocation;
         bool revocationStrict = args.Switch("--revocation-strict", profile?.RevocationStrict);
@@ -344,7 +350,7 @@ public static class TransportFlags
         if (proxyUser is not null)
         {
             if (proxyUrl is null)
-                throw new CliUsageException("--proxy-user needs --proxy (there is no proxy to authenticate to).");
+                throw new CliUsageException(ProxyUserWithoutProxy(typedProxyUser is not null));
             int colon = proxyUser.IndexOf(':');
             if (colon < 0)
                 throw new CliUsageException($"--proxy-user expects user:password, got '{proxyUser}'.");

@@ -83,7 +83,7 @@ public static class CliCert
         {
             try { cert = services.Own(CertificateFileLoader.Load(certFile, certPassword, keyFile)); }
             catch (CertificateFileException ex) { throw new CliDataException(ex.Message); }
-            NoteMissingIntermediates(certFile, cert.Thumbprint!, stderr);
+            NoteMissingIntermediates(certFile, cert.Thumbprint!, stderr, certPassword);
         }
         else if (certQuery is null) return null;
         else if (services.UsesDefaultListCertificates && certIssuer is null && certSerial is null &&
@@ -174,13 +174,13 @@ public static class CliCert
         return (null, value, null, null);
     }
 
-    /// <summary>A PEM that ships its intermediates is a trap: the TLS stack builds the client chain
+    /// <summary>A file that ships its intermediates is a trap: the TLS stack builds the client chain
     /// from the Windows stores, so an intermediate that lives only in the file never reaches the
     /// server, and the server refuses a chain it cannot build. Said once, with the command that
     /// fixes it, rather than left to be diagnosed from the far end.</summary>
-    internal static void NoteMissingIntermediates(string certFile, string leafThumbprint, TextWriter stderr)
+    internal static void NoteMissingIntermediates(string certFile, string leafThumbprint, TextWriter stderr, string? password = null)
     {
-        var intermediates = CertificateFileLoader.LoadIntermediates(certFile, leafThumbprint);
+        var intermediates = CertificateFileLoader.LoadIntermediates(certFile, leafThumbprint, password);
         if (intermediates.Count == 0) return;
         var missing = CertificateFileLoader.MissingFromStore(intermediates);
         foreach (var c in intermediates) if (!missing.Contains(c)) c.Dispose();
@@ -188,8 +188,14 @@ public static class CliCert
         stderr.WriteLine($"note: {Path.GetFileName(certFile)} carries {missing.Count} intermediate certificate(s) that are not in the Windows CA store, " +
                          "so the server will not receive them with the client certificate:");
         foreach (var c in missing) stderr.WriteLine($"      {c.Subject}");
-        stderr.WriteLine("      If the server refuses the chain, import them once: " +
-                         $"certutil -user -addstore CA \"{certFile}\"");
+        // certutil takes a .pfx only whole, its key included; PowerShell can pick out the others.
+        stderr.WriteLine("      If the server refuses the chain, import them once" +
+                         (CertificateFileLoader.IsPkcs12(certFile)
+                             ? ", in PowerShell: $ca = Get-Item Cert:\\CurrentUser\\CA; $ca.Open('ReadWrite'); " +
+                               $"(Get-PfxData '{Path.GetFullPath(certFile).Replace("'", "''")}'" +
+                               (string.IsNullOrEmpty(password) ? "" : " -Password (Read-Host Password -AsSecureString)") +
+                               ").OtherCertificates | ForEach-Object { $ca.Add($_) }"
+                             : $": certutil -user -addstore CA \"{certFile}\""));
         foreach (var c in missing) c.Dispose();
     }
 

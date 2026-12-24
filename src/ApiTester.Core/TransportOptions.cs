@@ -46,7 +46,22 @@ public enum HttpVersionMode
 /// <summary>Pin <paramref name="Host"/>:<paramref name="Port"/> to <paramref name="Address"/> so the
 /// connection is dialled at a chosen address while the TLS server name and the Host header still
 /// carry the original hostname — the only way to test one node of a load-balanced endpoint.</summary>
-public sealed record ResolveOverride(string Host, int Port, string Address);
+public sealed record ResolveOverride(string Host, int Port, string Address)
+{
+    /// <summary>As the connection names it: xn-- for bücher.example.</summary>
+    public string Host { get; init; } = HostNames.Ascii(Host);
+}
+
+/// <summary>A URL may spell a host in its own script; a connection always names it in ASCII.</summary>
+internal static class HostNames
+{
+    public static string Ascii(string host)
+    {
+        if (System.Text.Ascii.IsValid(host)) return host;
+        try { return new System.Globalization.IdnMapping().GetAscii(host); }
+        catch (ArgumentException) { return host; }   // not a host name at all: it matches nothing
+    }
+}
 
 /// <summary>*How* to send a request, as opposed to <see cref="ApiRequest"/>, which is *what* to send.
 /// Every default reproduces the behavior this client had before transport control existed, apart
@@ -213,7 +228,8 @@ public sealed record ConnectToOverride(string FromHost, int? FromPort, string To
         int? Port(string p) => p.Length == 0 ? null : int.TryParse(p, out int n) && n is > 0 and < 65536 ? n : -1;
         int? fromPort = Port(parts[1]), toPort = Port(parts[3]);
         if (fromPort == -1 || toPort == -1) return null;
-        return new ConnectToOverride(parts[0].Trim('[', ']'), fromPort, parts[2].Trim('[', ']'), toPort);
+        return new ConnectToOverride(
+            HostNames.Ascii(parts[0].Trim('[', ']')), fromPort, HostNames.Ascii(parts[2].Trim('[', ']')), toPort);
     }
 
     public override string ToString() => $"{FromHost}:{FromPort}:{ToHost}:{ToPort}";

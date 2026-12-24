@@ -363,8 +363,13 @@ public sealed class ApiClient : IDisposable
             for (int i = visitedOrigins.Count - 1; i >= 0 && info is null; i--)
                 info = sendTransport.LookupHandshake(visitedOrigins[i]);
 
-            if (httpVersion is not null && visitedOrigins.Count > 0)
-                sendTransport.Entry.CertificateNotNeeded(sendTransport.CertificateKey(visitedOrigins[^1]));
+            bool withheld = false;
+            if (visitedOrigins.Count > 0)
+            {
+                string key = sendTransport.CertificateKey(visitedOrigins[^1]);
+                if (clientCertificate is not null) withheld = sendTransport.Entry.CertificateWanted(key);
+                else if (httpVersion is not null) sendTransport.Entry.CertificateNotNeeded(key);
+            }
 
             return new()
             {
@@ -377,6 +382,7 @@ public sealed class ApiClient : IDisposable
                 HttpVersion = httpVersion,
                 ClientCertificateSent = info?.ClientCertificateSent ?? false,
                 ClientCertificateSubject = clientCertificate?.Subject,
+                ClientCertificateWithheld = withheld,
                 ServerCertificateSubject = info?.ServerCertificateSubject,
                 ServerCertificateIssuer = info?.ServerCertificateIssuer,
                 ServerCertificateThumbprint = info?.ServerCertificateThumbprint,
@@ -695,7 +701,7 @@ public sealed class ApiClient : IDisposable
             {
                 serverUntrusted = true;
                 pinRefused = recorded.PinMismatch;
-                untrustedReason = recorded.Reason;
+                untrustedReason = recorded.Reason?.Invoke(HostOfOriginKey(visitedOrigins[^1]), PortOfOriginKey(visitedOrigins[^1]));
                 proxiedRefusal = recorded.RevocationRefusal;
                 revocationStatus = recorded.Status;
             }
@@ -753,7 +759,9 @@ public sealed class ApiClient : IDisposable
                 // certificate can drop a connection for reasons of its own.
                 : kind is ApiErrorKind.Network or ApiErrorKind.ConnectionReset or ApiErrorKind.CertificateRefused
                     ? visitedOrigins.Count > 0 && sendTransport.Entry.CertificateWanted(sendTransport.CertificateKey(visitedOrigins[^1]))
-                        ? CertificateWantedMessage
+                        ? clientCertificate is null
+                            ? CertificateWantedMessage
+                            : "The connection was closed: " + CertificateWithheldMessage(clientCertificate.Subject)
                         : WithCause(ex)
                 : ex.Message;
             return new ApiResponse
@@ -898,6 +906,9 @@ public sealed class ApiClient : IDisposable
     /// <summary>The record key for a handshake whose host the callback could not see (QUIC).</summary>
     private const string AnyHost = "*";
 
+    private static int PortOfOriginKey(string origin) =>
+        int.Parse(origin.AsSpan(origin.LastIndexOf(':') + 1), System.Globalization.CultureInfo.InvariantCulture);
+
     private static string HostOfOriginKey(string origin)
     {
         int colon = origin.LastIndexOf(':');
@@ -992,9 +1003,8 @@ public sealed class ApiClient : IDisposable
         TlsPolicy.Apply(handler.SslOptions, transport with { Sni = null });   // a tunnel's SNI is the handler's
         if (certificateCopy is not null)
             handler.SslOptions.ClientCertificates = new X509CertificateCollection { certificateCopy };
-        else
-            handler.SslOptions.LocalCertificateSelectionCallback = NoticeRequest((_, target) =>
-                self!.WantCertificate(target.Trim('[', ']').ToLowerInvariant()));
+        handler.SslOptions.LocalCertificateSelectionCallback = NoticeRequest(certificateCopy, (_, target) =>
+            self!.WantCertificate(target.Trim('[', ']').ToLowerInvariant()));
 
         self = new HandlerEntry(handler, certificateCopy);
         return self;
@@ -1097,7 +1107,8 @@ public sealed class ApiClient : IDisposable
                 if (decision.Accepted && PinAllows(transport, cert)) return true;
                 pinMismatch = decision.Accepted;
                 revocationRefusal = decision.Accepted ? null : decision.RefusedByRevocation;
-                untrustedReason = UntrustedServer.Describe(cert, judgedFlags, judgedErrors, transport.Sni ?? context.DnsEndPoint.Host);
+                untrustedReason = UntrustedServer.Describe(cert, judgedFlags, judgedErrors, transport.Sni ?? context.DnsEndPoint.Host)
+                    (context.DnsEndPoint.Host, context.DnsEndPoint.Port);
                 untrusted = true;
                 return false;
             }
@@ -1123,11 +1134,8 @@ public sealed class ApiClient : IDisposable
             // alive or undisposed (see certificateCopy's own remarks above).
             if (certificateCopy is not null)
                 sslOptions.ClientCertificates = new X509CertificateCollection { certificateCopy };
-            else
-            {
-                string origin = OriginKey(context.InitialRequestMessage.RequestUri!);
-                sslOptions.LocalCertificateSelectionCallback = NoticeRequest((_, _) => self!.WantCertificate(origin));
-            }
+            string origin = OriginKey(context.InitialRequestMessage.RequestUri!);
+            sslOptions.LocalCertificateSelectionCallback = NoticeRequest(certificateCopy, (_, _) => self!.WantCertificate(origin));
 
             try { await ssl.AuthenticateAsClientAsync(sslOptions, ct); }
             catch (Exception ex)
@@ -1156,7 +1164,7 @@ public sealed class ApiClient : IDisposable
                 ssl.LocalCertificate is not null,
                 srvSubject, srvIssuer, srvThumb, srvNotAfter, chain, revocationStatus)
                 { ServerCertificateSpkiSha256 = srvSpki, ServerCertificateIssuerThumbprint = srvIssuerThumb };
-            self!.RecordHandshake(OriginKey(context.InitialRequestMessage.RequestUri!), info);
+            self!.RecordHandshake(origin, info);
 
             return ssl;
         };
@@ -1194,15 +1202,42 @@ public sealed class ApiClient : IDisposable
         return entry;
     }
 
-    /// <summary>Sends no client certificate, as without a callback, and reports the server asking
-    /// for one. The platform also calls this before the handshake, when nothing has been asked yet:
-    /// only a call that knows the server's certificate or its accepted issuers is the request.</summary>
-    private static LocalCertificateSelectionCallback NoticeRequest(Action<object, string> asked) =>
+    /// <summary>Sends the client certificate, or none, as without a callback, and reports the server
+    /// asking for one it does not get. The platform also calls this before the handshake, when nothing
+    /// has been asked yet: only a call that knows the server's certificate or its accepted issuers is
+    /// the request. With a certificate that second call comes only when Windows did not find it to be
+    /// from one of those issuers.</summary>
+    internal static LocalCertificateSelectionCallback NoticeRequest(X509Certificate2? certificate, Action<object, string> notSent) =>
         (sender, target, _, remote, issuers) =>
         {
-            if (issuers.Length > 0 || remote is not null) asked(sender, target);
+            if (certificate is not null && (issuers.Length == 0 || IsIssuedUnder(certificate, issuers))) return certificate;
+            if (issuers.Length > 0 || remote is not null) notSent(sender, target);
             return null!;
         };
+
+    /// <summary>The platform's own test for a certificate it was given without a callback: one of the
+    /// issuers the server names is in the chain Windows builds.</summary>
+    private static bool IsIssuedUnder(X509Certificate2 certificate, string[] issuers)
+    {
+        using var chain = new X509Chain();
+        chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+        chain.ChainPolicy.VerificationFlags = X509VerificationFlags.IgnoreInvalidName;
+        chain.Build(certificate);
+        return chain.ChainElements.Any(e => issuers.Contains(e.Certificate.Issuer));
+    }
+
+    /// <summary>Names a part of a form as curl and browsers do: UTF-8, with only what would end the
+    /// value escaped, and quoted unless it is a plain word. The typed header offers mail encodings
+    /// instead, which RFC 7578 rules out.</summary>
+    private static HttpContent FormPart(HttpContent content, string name, string? fileName)
+    {
+        static string Quoted(string value) =>
+            value.Length > 0 && value.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '.' or '_') ? value
+            : '"' + value.Replace("\"", "%22").Replace("\r", "%0D").Replace("\n", "%0A") + '"';
+        content.Headers.TryAddWithoutValidation("Content-Disposition",
+            "form-data; name=" + Quoted(name) + (fileName is null ? "" : "; filename=" + Quoted(fileName)));
+        return content;
+    }
 
     private static bool IsBase64Sha256(string value)
     {
@@ -1212,6 +1247,11 @@ public sealed class ApiClient : IDisposable
 
     internal const string CertificateWantedMessage =
         "The server asked for a client certificate, none was given, and it closed the connection. Use --cert or --cert-file to send one.";
+
+    /// <summary>Why a certificate the user named stayed here.</summary>
+    internal static string CertificateWithheldMessage(string subject) =>
+        $"the server asked for a client certificate, and {subject} was not sent: no issuer the server accepts is in its chain. " +
+        "Either it is from another issuer, or an intermediate certificate is missing from the Windows CA store.";
 
     /// <summary>The failure with what caused it: the outer text of a broken connection is often only
     /// "An error occurred while sending the request."</summary>
@@ -1472,7 +1512,7 @@ public sealed class ApiClient : IDisposable
         }
     }
 
-    private static string OriginKey(Uri uri) => uri.Host.Trim('[', ']').ToLowerInvariant() + ":" + uri.Port;
+    private static string OriginKey(Uri uri) => uri.IdnHost.Trim('[', ']').ToLowerInvariant() + ":" + uri.Port;
 
     private static bool IsTokenChar(char c) =>
         c is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' ||
@@ -1515,7 +1555,9 @@ public sealed class ApiClient : IDisposable
 
         if (request.Parts is { Count: > 0 } parts)
         {
-            var form = new MultipartFormDataContent();
+            // The plain multipart class, told its subtype: the form-data one rewrites names it cannot
+            // write in ASCII as mail headers do, and a form parser takes those for the name itself.
+            var form = new MultipartContent("form-data") { HeaderEncodingSelector = static (_, _) => Encoding.UTF8 };
             try
             {
                 foreach (var part in parts)
@@ -1531,7 +1573,7 @@ public sealed class ApiClient : IDisposable
                             fileContent = new StreamContent(fileStream, PooledPipeRelay.DefaultBufferSize);
                             if (part.ContentType is { Length: > 0 })
                                 fileContent.Headers.ContentType = MediaTypeHeaderValue.Parse(part.ContentType);
-                            form.Add(fileContent, part.Name, Path.GetFileName(part.FilePath));
+                            form.Add(FormPart(fileContent, part.Name, Path.GetFileName(part.FilePath)));
                             ownedByForm = true;
                         }
                         finally
@@ -1545,10 +1587,10 @@ public sealed class ApiClient : IDisposable
                     }
                     else
                     {
-                        form.Add(new StringContent(part.Value ?? "", Encoding.UTF8), part.Name);
+                        form.Add(FormPart(new StringContent(part.Value ?? "", Encoding.UTF8), part.Name, null));
                     }
                 }
-                message.Content = form;   // boundary + Content-Type are set by MultipartFormDataContent
+                message.Content = form;   // boundary + Content-Type are set by MultipartContent
             }
             catch
             {

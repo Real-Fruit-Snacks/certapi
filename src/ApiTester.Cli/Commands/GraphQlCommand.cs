@@ -492,7 +492,7 @@ public static class GraphQlCommand
         if (uri.Scheme is "ws" or "wss")
             throw new CliUsageException("--protocol sse requires an http:// or https:// URL.");
 
-        using var connection = new StreamConnection(cert, transport, trustPredicates?.For(uri.Host), destination: null)
+        using var connection = new StreamConnection(cert, transport, trustPredicates?.For(uri.Host), uri)
         {
             ConnectWithin = answerWithin,
             AnswerWithin = Timeout.InfiniteTimeSpan   // --timeout covers it, as it covers the whole subscription

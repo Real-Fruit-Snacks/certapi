@@ -9,14 +9,7 @@ namespace ApiTester.Tests.Cli;
 
 public class ServeCommandTests
 {
-    private static int FreePort()
-    {
-        var l = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
-        l.Start();
-        int p = ((IPEndPoint)l.LocalEndpoint).Port;
-        l.Stop();
-        return p;
-    }
+    private static int FreePort() => ServeFixture.FreePort();
 
     // Runs `serve` on a background thread with a gateway pointed at the given loopback mTLS server,
     // returns a cancel action + the completion task so the test can stop it.

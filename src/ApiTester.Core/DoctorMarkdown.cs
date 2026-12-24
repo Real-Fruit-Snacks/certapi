@@ -34,13 +34,13 @@ public static class DoctorMarkdown
         sb.AppendLine($"url: {Quote(url)}");
         sb.AppendLine($"outcome: {(report.Ok ? "ok" : "failed")}");
         if (failure is not null) sb.AppendLine($"failedStage: {failure.Name}");
-        sb.AppendLine($"ran: {when.ToUniversalTime():yyyy-MM-ddTHH:mm:ssZ}");
+        sb.AppendLine($"ran: {when.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture)}");
         sb.AppendLine($"elapsedMs: {report.Stages.Sum(s => s.Elapsed.TotalMilliseconds):F0}");
         sb.AppendLine("---").AppendLine();
 
         sb.AppendLine($"# {MarkdownExport.Escape(host)} — {(report.Ok ? "all stages passed" : Headline(failure!))}")
           .AppendLine();
-        sb.AppendLine($"`certapi doctor {url}` · {when.ToUniversalTime():yyyy-MM-dd HH:mm} UTC").AppendLine();
+        sb.AppendLine($"`certapi doctor {url}` · {when.ToUniversalTime().ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture)} UTC").AppendLine();
 
         if (report.Stages.Count == 0)
         {
@@ -92,7 +92,7 @@ public static class DoctorMarkdown
     public static string VaultPath(DoctorReport report, DateTimeOffset when, string into = "certapi")
     {
         string host = Uri.TryCreate(report.Url, UriKind.Absolute, out var parsed) ? parsed.Host : "unknown-host";
-        string stamp = when.ToUniversalTime().ToString("yyyyMMdd-HHmmss");
+        string stamp = when.ToUniversalTime().ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture);
         return $"{MarkdownExport.Sanitize(into, "certapi")}/investigations/"
              + $"{MarkdownExport.Sanitize($"{host}-{stamp}", "investigation")}.md";
     }

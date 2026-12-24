@@ -47,6 +47,7 @@ public static class TrustContext
     [ThreadStatic] private static X509Chain? _chain;
     [ThreadStatic] private static System.Net.Security.SslPolicyErrors _errors;
     [ThreadStatic] private static string? _host;
+    [ThreadStatic] private static X509Chain? _vouchedFor;
 
     public static X509Chain? CurrentChain => _chain;
 
@@ -65,8 +66,28 @@ public static class TrustContext
     {
         var (previousChain, previousErrors, previousHost) = (_chain, _errors, _host);
         (_chain, _errors, _host) = (chain, errors, host);
-        try { return predicate(); }
+        try
+        {
+            bool vouched = predicate();
+            if (vouched) _vouchedFor = chain;
+            return vouched;
+        }
         finally { (_chain, _errors, _host) = (previousChain, previousErrors, previousHost); }
+    }
+
+    /// <summary>Whether a pin matches, and what the issuers of the chain it vouches for say about its
+    /// revocation (<see cref="RevocationCheck.IssuersSay"/>): unknown when nobody can be asked.</summary>
+    internal static bool Vouches(Func<bool>? pinMatches, out X509ChainStatusFlags revocation)
+    {
+        revocation = X509ChainStatusFlags.RevocationStatusUnknown;
+        _vouchedFor = null;
+        try
+        {
+            if (pinMatches?.Invoke() != true) return false;
+            if (_vouchedFor is { } chain && RevocationCheck.IssuersSay(chain) is { } said) revocation = said;
+            return true;
+        }
+        finally { _vouchedFor = null; }
     }
 
     /// <summary>The host a TLS validation callback's <paramref name="sender"/> was connecting to —

@@ -116,27 +116,40 @@ public static class CliWorkspace
         catch (Exception ex) { throw new CliDataException($"Could not read '{path}': {ex.Message}", ex); }
     }
 
-    public static Dictionary<string, string> BuildVars(
-        AppState state, string? envName, IReadOnlyList<string> varOverrides)
+    /// <param name="row">A data row's columns, which win over everything else.</param>
+    public static VariableSet BuildVars(
+        AppState state, string? envName, IReadOnlyList<string> varOverrides, IReadOnlyDictionary<string, string>? row = null)
     {
-        var vars = new Dictionary<string, string>(StringComparer.Ordinal);
+        var vars = new VariableSet();
+        void Set(string key, string value, bool secretWithoutValue = false)
+        {
+            vars[key] = value;
+            if (secretWithoutValue) vars.SecretsWithoutValue.Add(key);
+            else vars.SecretsWithoutValue.Remove(key);
+        }
+
         if (envName is not null)
         {
-            var env = state.Environments.FirstOrDefault(
-                e => e.Name.Equals(envName, StringComparison.OrdinalIgnoreCase))
-                ?? throw new CliDataException(
+            // Requests of one run that go out side by side capture into these lists.
+            ApiEnvironment? env;
+            lock (state.Environments)
+                env = state.Environments.FirstOrDefault(e => e.Name.Equals(envName, StringComparison.OrdinalIgnoreCase));
+            if (env is null) throw new CliDataException(
                     $"No environment named '{envName}'. Available: " +
                     (state.Environments.Count == 0 ? "(none)" : string.Join(", ", state.Environments.Select(e => e.Name))));
-            foreach (var v in env.Variables)
-                if (!string.IsNullOrWhiteSpace(v.Key)) vars[v.Key.Trim()] = v.Value ?? "";
+            lock (env.Variables)
+                foreach (var v in env.Variables)
+                    if (!string.IsNullOrWhiteSpace(v.Key)) Set(v.Key.Trim(), v.Value ?? "", v.Secret && string.IsNullOrEmpty(v.Value));
         }
         foreach (var kv in varOverrides)
         {
             int eq = kv.IndexOf('=');
             string key = eq > 0 ? kv[..eq].Trim() : "";
             if (key.Length == 0) throw new CliUsageException($"--var expects key=value, got '{kv}'.");
-            vars[key] = kv[(eq + 1)..];
+            Set(key, kv[(eq + 1)..]);
         }
+        if (row is not null)
+            foreach (var kv in row) Set(kv.Key, kv.Value);
         return vars;
     }
 

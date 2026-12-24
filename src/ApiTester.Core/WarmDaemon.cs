@@ -5,6 +5,7 @@ using System.IO.Pipes;
 using System.Net.Http;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
+using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Security.Principal;
 using System.Text;
@@ -16,7 +17,11 @@ public enum WarmDaemonCallStatus
 {
     Ok,
     NotRunning,
-    Failed
+    Failed,
+
+    /// <summary>The daemon is there but sent nothing: this request is not one it can carry the way
+    /// the command itself would. Safe to send directly.</summary>
+    Declined
 }
 
 public sealed record WarmDaemonCallResult(
@@ -26,6 +31,12 @@ public sealed record WarmDaemonCallResult(
 
 public sealed class WarmDaemonRequest
 {
+    /// <summary>A send that must take the route of the process asking: it names that process's proxy
+    /// variables (<see cref="ProxyEnvironment"/>), and the response body follows the JSON as it is.
+    /// The older "send" has neither, so it is kept for clients that only know that one, and a daemon
+    /// that only knows that one answers this with an unknown op, before anything is sent.</summary>
+    public const string SendOp = "send2";
+
     public string Op { get; set; } = "";
     public string? Method { get; set; }
     public string? Url { get; set; }
@@ -53,6 +64,27 @@ public sealed class WarmDaemonRequest
     public bool RetryUnsafeMethods { get; set; }
     public bool RetryOnTransportError { get; set; } = true;
     public long? MaxResponseBytes { get; set; }
+
+    /// <summary><see cref="Core.ProxyEnvironment.Fingerprint"/> of the process asking.</summary>
+    public string? ProxyEnvironment { get; set; }
+}
+
+/// <summary>The environment variables .NET takes a proxy from. It reads them once and keeps the answer
+/// for the life of the process, so a daemon has the ones of the shell that started it.</summary>
+internal static class ProxyEnvironment
+{
+    internal static readonly string[] Variables =
+        { "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy" };
+
+    /// <summary>What two processes compare to know that they choose the same proxy: empty when no
+    /// variable is set. A hash, because a proxy URL can hold a password.</summary>
+    internal static string Fingerprint(Func<string, string?> read)
+    {
+        var set = new StringBuilder();
+        foreach (string name in Variables)
+            if (read(name) is { Length: > 0 } value) set.Append(name).Append('=').Append(value).Append('\n');
+        return set.Length == 0 ? "" : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(set.ToString())));
+    }
 }
 
 public sealed class WarmHeader
@@ -87,6 +119,7 @@ public sealed class WarmDaemonResponse
     public bool HasConnection { get; set; }
     public string? TlsProtocol { get; set; }
     public bool ClientCertificateSent { get; set; }
+    public bool ClientCertificateWithheld { get; set; }
     public string? ServerSubject { get; set; }
     public int RevocationMode { get; set; }
     public int RevocationStatus { get; set; }
@@ -95,6 +128,16 @@ public sealed class WarmDaemonResponse
     public double UptimeSeconds { get; set; }
     public long ServedRequests { get; set; }
     public int CachedCertificates { get; set; }
+
+    /// <summary>The daemon did not send the request, and <see cref="Error"/> says why.</summary>
+    public bool NotSent { get; set; }
+
+    /// <summary>How many bytes of body follow this message on the pipe, as they are.</summary>
+    public long? BodyLength { get; set; }
+
+    /// <summary>Those bytes. They are not in the JSON, where Base64 makes a body a third larger and
+    /// a message has a size limit.</summary>
+    internal byte[]? RawBody;
 }
 
 /// <summary>User-scoped named-pipe background daemon that holds warm pooled HTTP/2 + HTTP/3
@@ -115,6 +158,9 @@ public sealed class WarmDaemonServer : IAsyncDisposable
     private readonly SemaphoreSlim _concurrency = new(MaxConcurrentClients, MaxConcurrentClients);
     private readonly Stopwatch _uptime = Stopwatch.StartNew();
     private readonly CancellationTokenSource _cts = new();
+    private readonly CancellationTokenSource _accepting = new();
+    private readonly string _proxyEnvironment;
+    private volatile bool _stopping;
     private long _servedRequests;
     private long _handlerSeq;
     private int _activeHandlers;
@@ -135,7 +181,12 @@ public sealed class WarmDaemonServer : IAsyncDisposable
     }
 
     public WarmDaemonServer(string? pipeName = null, TimeSpan? idleTimeout = null)
+        : this(pipeName, idleTimeout, ProxyEnvironment.Fingerprint(Environment.GetEnvironmentVariable)) { }
+
+    /// <param name="proxyEnvironment">The fingerprint of the proxy variables this process has.</param>
+    internal WarmDaemonServer(string? pipeName, TimeSpan? idleTimeout, string proxyEnvironment)
     {
+        _proxyEnvironment = proxyEnvironment;
         _pipeName = string.IsNullOrWhiteSpace(pipeName) ? DefaultPipeName() : pipeName;
         _idleTimeout = idleTimeout is { } t && t > TimeSpan.Zero ? t : TimeSpan.FromMinutes(10);
     }
@@ -173,8 +224,11 @@ public sealed class WarmDaemonServer : IAsyncDisposable
             catch (OperationCanceledException) { }
         }, CancellationToken.None);
 
+        // Told to stop, the daemon stops listening first and answers after, so that nobody who has
+        // the answer still finds it listening.
+        using var accept = CancellationTokenSource.CreateLinkedTokenSource(ct, _accepting.Token);
         NamedPipeServerStream? pending = initialPipe;
-        while (!ct.IsCancellationRequested)
+        while (!accept.IsCancellationRequested)
         {
             NamedPipeServerStream? server = null;
             try
@@ -189,7 +243,7 @@ public sealed class WarmDaemonServer : IAsyncDisposable
                     server = CreateSecuredPipe(_pipeName, firstInstance: false);
                 }
 
-                await server.WaitForConnectionAsync(ct).ConfigureAwait(false);
+                await server.WaitForConnectionAsync(accept.Token).ConfigureAwait(false);
                 Interlocked.Exchange(ref _lastActivityTicks, Stopwatch.GetTimestamp());
                 var accepted = server;
                 server = null;
@@ -211,8 +265,8 @@ public sealed class WarmDaemonServer : IAsyncDisposable
             catch
             {
                 server?.Dispose();
-                if (!ct.IsCancellationRequested)
-                    try { await Task.Delay(50, ct).ConfigureAwait(false); } catch { break; }
+                if (!accept.IsCancellationRequested)
+                    try { await Task.Delay(50, accept.Token).ConfigureAwait(false); } catch { break; }
             }
         }
         pending?.Dispose();
@@ -266,14 +320,39 @@ public sealed class WarmDaemonServer : IAsyncDisposable
         readCts.CancelAfter(RequestReadTimeout);
         if (await WarmDaemonClient.ReadRequestAsync(pipe, readCts.Token).ConfigureAwait(false) is not { } req) return;
         Interlocked.Exchange(ref _lastActivityTicks, Stopwatch.GetTimestamp());
-        var resp = await DispatchAsync(req, ct).ConfigureAwait(false);
-        await WarmDaemonClient.WritePayloadAsync(pipe, WarmDaemonJson.Write(resp), ct).ConfigureAwait(false);
-        await pipe.FlushAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var resp = await DispatchAsync(req, ct).ConfigureAwait(false);
+            byte[] payload = WarmDaemonJson.Write(resp);
+            if (payload.Length > WarmDaemonClient.MaxFrameBytes) payload = WarmDaemonJson.Write(TooLargeToReturn(resp.StatusCode));
+            await WarmDaemonClient.WritePayloadAsync(pipe, payload, ct).ConfigureAwait(false);
+            if (resp.RawBody is { Length: > 0 } body) await pipe.WriteAsync(body, ct).ConfigureAwait(false);
+            await pipe.FlushAsync(ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (IsStop(req)) _cts.Cancel();
+        }
     }
+
+    private static bool IsStop(WarmDaemonRequest req) => string.Equals(req.Op, "stop", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>For a client that takes the body inside the message. It has to hear that the server was
+    /// reached: sending the request again is not harmless.</summary>
+    private static WarmDaemonResponse TooLargeToReturn(int? status) => new()
+    {
+        Ok = false,
+        ErrorKind = (int)ApiErrorKind.Unknown,
+        Error = $"The request reached the server, which answered {status}, but the response is too large to come back through " +
+                $"the daemon (the limit is about {WarmDaemonClient.MaxBase64BodyBytes / 1_000_000} MB). Send it without --warm."
+    };
 
     private async Task<WarmDaemonResponse> DispatchAsync(WarmDaemonRequest req, CancellationToken ct)
     {
-        switch (req.Op.ToLowerInvariant())
+        string op = req.Op.ToLowerInvariant();
+        if (_stopping && !IsStop(req))
+            return new WarmDaemonResponse { Ok = false, NotSent = true, Pid = Environment.ProcessId, Error = "the daemon is stopping" };
+        switch (op)
         {
             case "ping":
             case "status":
@@ -287,18 +366,29 @@ public sealed class WarmDaemonServer : IAsyncDisposable
                 };
 
             case "stop":
-                _ = Task.Run(async () => { await Task.Delay(30).ConfigureAwait(false); _cts.Cancel(); });
+                _stopping = true;
+                _accepting.Cancel();
                 return new WarmDaemonResponse { Ok = true, Pid = Environment.ProcessId };
 
             case "send":
-                return await HandleSendAsync(req, ct).ConfigureAwait(false);
+                return await HandleSendAsync(req, rawBody: false, ct).ConfigureAwait(false);
+
+            case WarmDaemonRequest.SendOp:
+                if (!string.Equals(req.ProxyEnvironment ?? "", _proxyEnvironment, StringComparison.Ordinal))
+                    return new WarmDaemonResponse
+                    {
+                        Ok = false,
+                        NotSent = true,
+                        Error = "the daemon was started with other proxy variables (HTTP_PROXY, HTTPS_PROXY, ALL_PROXY, NO_PROXY) than this command has"
+                    };
+                return await HandleSendAsync(req, rawBody: true, ct).ConfigureAwait(false);
 
             default:
                 return new WarmDaemonResponse { Ok = false, Error = $"unknown daemon op '{req.Op}'" };
         }
     }
 
-    private async Task<WarmDaemonResponse> HandleSendAsync(WarmDaemonRequest req, CancellationToken ct)
+    private async Task<WarmDaemonResponse> HandleSendAsync(WarmDaemonRequest req, bool rawBody, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(req.Url))
             return new WarmDaemonResponse { Ok = false, Error = "url is required" };
@@ -392,19 +482,23 @@ public sealed class WarmDaemonServer : IAsyncDisposable
                 HasConnection = resp.Connection is not null,
                 TlsProtocol = resp.Connection?.TlsProtocol,
                 ClientCertificateSent = resp.Connection?.ClientCertificateSent ?? false,
+                ClientCertificateWithheld = resp.Connection?.ClientCertificateWithheld ?? false,
                 ServerSubject = resp.Connection?.ServerCertificateSubject,
                 RevocationMode = (int)(resp.Connection?.RevocationMode ?? Core.RevocationMode.None),
                 RevocationStatus = (int)(resp.Connection?.RevocationStatus ?? Core.RevocationStatus.NotChecked),
                 Redirects = hops
             };
         }
+        if (!rawBody && resp.Body.LongLength > WarmDaemonClient.MaxBase64BodyBytes) return TooLargeToReturn(resp.StatusCode);
         return new WarmDaemonResponse
         {
             Ok = true,
             StatusCode = resp.StatusCode,
             ReasonPhrase = resp.ReasonPhrase,
             Headers = resp.Headers.Select(h => new WarmHeader { Key = h.Key, Value = h.Value }).ToList(),
-            BodyBase64 = resp.Body.Length == 0 ? "" : Convert.ToBase64String(resp.Body),
+            BodyBase64 = rawBody ? null : resp.Body.Length == 0 ? "" : Convert.ToBase64String(resp.Body),
+            BodyLength = rawBody ? resp.Body.LongLength : null,
+            RawBody = rawBody ? resp.Body : null,
             ContentType = resp.ContentType,
             BodyTruncated = resp.BodyTruncated,
             Attempts = resp.Attempts,
@@ -412,6 +506,7 @@ public sealed class WarmDaemonServer : IAsyncDisposable
             HasConnection = resp.Connection is not null,
             TlsProtocol = resp.Connection?.TlsProtocol,
             ClientCertificateSent = resp.Connection?.ClientCertificateSent ?? false,
+            ClientCertificateWithheld = resp.Connection?.ClientCertificateWithheld ?? false,
             ServerSubject = resp.Connection?.ServerCertificateSubject,
             RevocationMode = (int)(resp.Connection?.RevocationMode ?? Core.RevocationMode.None),
             RevocationStatus = (int)(resp.Connection?.RevocationStatus ?? Core.RevocationStatus.NotChecked),
@@ -441,6 +536,7 @@ public sealed class WarmDaemonServer : IAsyncDisposable
         }
         _certCache.Clear();
         _concurrency.Dispose();
+        _accepting.Dispose();
         _cts.Dispose();
     }
 }
@@ -450,6 +546,13 @@ public sealed class WarmDaemonServer : IAsyncDisposable
 public static class WarmDaemonClient
 {
     internal const int MaxFrameBytes = 64 * 1024 * 1024;
+
+    /// <summary>The largest body whose Base64 form can fit in one message.</summary>
+    internal const int MaxBase64BodyBytes = MaxFrameBytes / 4 * 3;
+
+    /// <summary>Why a request with a body this large goes out directly.</summary>
+    internal static readonly string BodyTooLarge =
+        $"the request body is larger than the daemon takes (about {MaxBase64BodyBytes / 1_000_000} MB)";
     private const int ErrorFileNotFound = 2;
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
@@ -486,6 +589,10 @@ public static class WarmDaemonClient
         if (!PipeExists(name))
             return new WarmDaemonCallResult(WarmDaemonCallStatus.NotRunning, null);
 
+        // Known before a byte of it is on the pipe, while sending directly is still harmless.
+        byte[] payload = WarmDaemonJson.Write(request);
+        if (payload.Length > MaxFrameBytes) return new WarmDaemonCallResult(WarmDaemonCallStatus.Declined, null, BodyTooLarge);
+
         using var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
         try
         {
@@ -500,11 +607,22 @@ public static class WarmDaemonClient
 
         try
         {
-            await WritePayloadAsync(pipe, WarmDaemonJson.Write(request), ct).ConfigureAwait(false);
+            await WritePayloadAsync(pipe, payload, ct).ConfigureAwait(false);
             await pipe.FlushAsync(ct).ConfigureAwait(false);
             var resp = await ReadPayloadAsync(pipe, ct).ConfigureAwait(false) is { } json ? WarmDaemonJson.ReadResponse(json) : null;
             if (resp is null)
                 return new WarmDaemonCallResult(WarmDaemonCallStatus.Failed, null, "Warm daemon closed the pipe or returned an oversized/malformed response.");
+            if (resp.NotSent)
+                return new WarmDaemonCallResult(WarmDaemonCallStatus.Declined, resp, resp.Error);
+            if (!resp.Ok && resp.ErrorKind is null && resp.Error?.StartsWith("unknown daemon op", StringComparison.Ordinal) == true)
+                return new WarmDaemonCallResult(WarmDaemonCallStatus.Declined, resp,
+                    "the running daemon is an older certapi, which does not say which proxy it uses (certapi daemon stop, then start, replaces it)");
+            if (resp.BodyLength is { } length)
+            {
+                if (length < 0 || length > Array.MaxLength || await ReadBodyAsync(pipe, length, ct).ConfigureAwait(false) is not { } body)
+                    return new WarmDaemonCallResult(WarmDaemonCallStatus.Failed, null, "Warm daemon closed the pipe before the whole response had arrived.");
+                resp.RawBody = body;
+            }
             return new WarmDaemonCallResult(WarmDaemonCallStatus.Ok, resp);
         }
         catch (OperationCanceledException) { throw; }
@@ -523,6 +641,12 @@ public static class WarmDaemonClient
     {
         var result = await CallDetailedAsync(request, pipeName, connectTimeoutMs, ct).ConfigureAwait(false);
         return result.Status == WarmDaemonCallStatus.Ok ? result.Response : null;
+    }
+
+    private static async Task<byte[]?> ReadBodyAsync(Stream stream, long length, CancellationToken ct)
+    {
+        byte[] body = new byte[length];
+        return await ReadExactAsync(stream, body, ct).ConfigureAwait(false) ? body : null;
     }
 
     internal static async Task WritePayloadAsync(Stream stream, byte[] payload, CancellationToken ct)
@@ -618,6 +742,7 @@ internal static class WarmDaemonJson
             w.WriteBoolean("retryUnsafeMethods", r.RetryUnsafeMethods);
             w.WriteBoolean("retryOnTransportError", r.RetryOnTransportError);
             if (r.MaxResponseBytes is { } most) w.WriteNumber("maxResponseBytes", most);
+            Text(w, "proxyEnvironment", r.ProxyEnvironment);
             w.WriteEndObject();
         }
         return ms.ToArray();
@@ -643,6 +768,7 @@ internal static class WarmDaemonJson
             w.WriteBoolean("hasConnection", r.HasConnection);
             Text(w, "tlsProtocol", r.TlsProtocol);
             w.WriteBoolean("clientCertificateSent", r.ClientCertificateSent);
+            w.WriteBoolean("clientCertificateWithheld", r.ClientCertificateWithheld);
             Text(w, "serverSubject", r.ServerSubject);
             w.WriteNumber("revocationMode", r.RevocationMode);
             w.WriteNumber("revocationStatus", r.RevocationStatus);
@@ -666,6 +792,8 @@ internal static class WarmDaemonJson
             w.WriteNumber("uptimeSeconds", r.UptimeSeconds);
             w.WriteNumber("servedRequests", r.ServedRequests);
             w.WriteNumber("cachedCertificates", r.CachedCertificates);
+            w.WriteBoolean("notSent", r.NotSent);
+            if (r.BodyLength is { } length) w.WriteNumber("bodyLength", length);
             w.WriteEndObject();
         }
         return ms.ToArray();
@@ -729,6 +857,7 @@ internal static class WarmDaemonJson
                 case "retryUnsafeMethods": r.RetryUnsafeMethods = v.GetBoolean(); break;
                 case "retryOnTransportError": r.RetryOnTransportError = v.GetBoolean(); break;
                 case "maxResponseBytes": r.MaxResponseBytes = v.ValueKind == JsonValueKind.Null ? null : v.GetInt64(); break;
+                case "proxyEnvironment": r.ProxyEnvironment = v.GetString(); break;
             }
         }
         return r;
@@ -760,6 +889,7 @@ internal static class WarmDaemonJson
                 case "hasConnection": r.HasConnection = v.GetBoolean(); break;
                 case "tlsProtocol": r.TlsProtocol = v.GetString(); break;
                 case "clientCertificateSent": r.ClientCertificateSent = v.GetBoolean(); break;
+                case "clientCertificateWithheld": r.ClientCertificateWithheld = v.GetBoolean(); break;
                 case "serverSubject": r.ServerSubject = v.GetString(); break;
                 case "revocationMode": r.RevocationMode = v.GetInt32(); break;
                 case "revocationStatus": r.RevocationStatus = v.GetInt32(); break;
@@ -768,6 +898,8 @@ internal static class WarmDaemonJson
                 case "uptimeSeconds": r.UptimeSeconds = v.GetDouble(); break;
                 case "servedRequests": r.ServedRequests = v.GetInt64(); break;
                 case "cachedCertificates": r.CachedCertificates = v.GetInt32(); break;
+                case "notSent": r.NotSent = v.GetBoolean(); break;
+                case "bodyLength": r.BodyLength = v.ValueKind == JsonValueKind.Null ? null : v.GetInt64(); break;
             }
         }
         return r;

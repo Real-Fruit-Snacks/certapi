@@ -25,7 +25,7 @@ public static class CertificateFileLoader
         // Decided by content, not only by extension: a DER-encoded .crt, or a .pem that is really a
         // PKCS#12, each gets the loader that can read it rather than a misleading PEM error.
         bool looksPem = LooksLikePem(certPath);
-        bool pkcs12 = ext is ".pfx" or ".p12" || (!looksPem && LooksLikePkcs12(certPath));
+        bool pkcs12 = ext is ".pfx" or ".p12" || (!looksPem && IsPkcs12(certPath));
         if (pkcs12 && keyPath is { Length: > 0 })
             throw new CertificateFileException(
                 $"'{Path.GetFileName(certPath)}' is a PKCS#12 file and carries its own key; --key-file does not apply to it.");
@@ -70,18 +70,25 @@ public static class CertificateFileLoader
         return result;
     }
 
-    /// <summary>The certificates in a PEM file other than the leaf — the intermediates a CA bundle
+    /// <summary>The certificates in a PEM or PKCS#12 file other than the leaf — the intermediates a CA
     /// ships alongside it. SChannel builds the client chain from the Windows stores, not from the
     /// file, so an intermediate that is only in the file is one the server never receives; this is
     /// what lets a caller say so, and say which store to put it in.</summary>
     /// <param name="leafThumbprint">The certificate <see cref="Load"/> chose — the one the private
     /// key belongs to. Everything else in the file is an intermediate (or the root, which the store
     /// needs too), however the file is ordered.</param>
-    public static IReadOnlyList<X509Certificate2> LoadIntermediates(string certPath, string leafThumbprint)
+    /// <param name="password">A PKCS#12 file's password. Without the right one it holds nothing.</param>
+    public static IReadOnlyList<X509Certificate2> LoadIntermediates(string certPath, string leafThumbprint, string? password = null)
     {
-        if (!File.Exists(certPath) || !LooksLikePem(certPath)) return Array.Empty<X509Certificate2>();
+        if (!File.Exists(certPath)) return Array.Empty<X509Certificate2>();
         var all = new X509Certificate2Collection();
-        try { all.ImportFromPemFile(certPath); }
+        try
+        {
+            if (LooksLikePem(certPath)) all.ImportFromPemFile(certPath);
+            // Ephemeral: the key that comes along is not needed, and leaves no file behind.
+            else if (IsPkcs12(certPath))
+                all = X509CertificateLoader.LoadPkcs12CollectionFromFile(certPath, password, X509KeyStorageFlags.EphemeralKeySet);
+        }
         catch (CryptographicException) { return Array.Empty<X509Certificate2>(); }
         var extras = new List<X509Certificate2>();
         foreach (var c in all)
@@ -130,7 +137,7 @@ public static class CertificateFileLoader
     }
 
     /// <summary>A PKCS#12 file is a DER SEQUENCE whose first element is the INTEGER version 3.</summary>
-    private static bool LooksLikePkcs12(string path)
+    public static bool IsPkcs12(string path)
     {
         try
         {

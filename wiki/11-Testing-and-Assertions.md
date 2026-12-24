@@ -37,7 +37,9 @@ Either way, an assertion has these parts:
 - **Value** — the expected value (not needed for `exists`/`!exists`)
 
 A path or value can hold `{{variables}}`, filled in as they are in the request: `body id == {{id}}`. A
-JSON Schema is used as written.
+JSON Schema is used as written. A variable without a value (not defined, or a secret that is not on
+this machine) fails the assertion, which names it. One that is set to an empty plain value is an empty
+string.
 
 A failed assertion is printed with the value that arrived instead.
 
