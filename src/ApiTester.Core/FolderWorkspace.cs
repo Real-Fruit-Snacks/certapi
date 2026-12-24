@@ -487,31 +487,52 @@ public static class FolderWorkspace
             .Replace("\r\n", "\n") + "\n");
     }
 
-    /// <summary>What saving <paramref name="state"/> into a folder that holds a workspace already would
-    /// delete: its requests, chains and environments that <paramref name="state"/> does not have, by
-    /// name.</summary>
-    public static List<string> RemovedBySaving(AppState state, string directoryPath)
-    {
-        var kept = new HashSet<string>(Items(state), StringComparer.OrdinalIgnoreCase);
-        return Items(Peek(directoryPath)).Chunk(2).Where(i => !kept.Contains(i[0]) && !kept.Contains(i[1])).Select(i => i[1]).ToList();
+    /// <summary>What a save into a folder that holds a workspace already deletes there, by name.</summary>
+    /// <param name="Removed">The requests, chains and environments the saved workspace does not have.</param>
+    /// <param name="HandWritten">Those among them that never came from certapi: their file states no id.</param>
+    /// <param name="Related">Whether the two have anything in common. If not, they are two workspaces
+    /// rather than two states of one.</param>
+    public sealed record Losses(List<string> Removed, List<string> HandWritten, bool Related);
 
-        // Each item by its id, then by its place and name.
-        static List<string> Items(AppState s)
+    /// <summary>What saving <paramref name="state"/> into the folder would delete.</summary>
+    public static Losses LossesOnSave(AppState state, string directoryPath)
+    {
+        var files = new FolderDisk { IgnoreUnreadableSecrets = true };
+        string root = ValidateRootPath(directoryPath);
+        AssertNoReparsePointsUnder(root);
+        var there = Items(LoadCore(root, protector: null, decryptSecrets: false, light: false, files));
+        var saved = Items(state);
+        var names = new HashSet<string>(saved.Select(i => i.Name), StringComparer.OrdinalIgnoreCase);
+        var ids = new HashSet<string>(saved.Select(i => i.Id), StringComparer.Ordinal);
+
+        string collections = Path.Combine(root, CollectionsDirName);
+        var derived = new HashSet<string>(StringComparer.Ordinal);
+        foreach (string file in files.Files)
         {
-            var items = new List<string>();
+            derived.Add("request #" + DeterministicId($"req/{NormalizeRelativePath(Path.GetRelativePath(collections, file))}"));
+            derived.Add("chain #" + DeterministicId($"chain/{Path.GetFileName(file)}"));
+        }
+
+        var removed = there.Where(i => !ids.Contains(i.Id) && !names.Contains(i.Name)).ToList();
+        return new(removed.Select(i => i.Name).ToList(), removed.Where(i => derived.Contains(i.Id) || i.Derived).Select(i => i.Name).ToList(),
+            there.Count == 0 || there.Exists(i => ids.Contains(i.Id)));
+
+        static List<(string Id, string Name, bool Derived)> Items(AppState s)
+        {
+            var items = new List<(string, string, bool)>();
             void Walk(IEnumerable<CollectionNode> nodes, string parent)
             {
                 foreach (var n in nodes)
                 {
                     string name = parent + MarkdownSecrets.RedactUrl(n.Name ?? "");
                     if (n.IsFolder) Walk(n.Children, name + "/");
-                    else if (n.Request is not null) Add("request", n.Id, name);
+                    else if (n.Request is not null) items.Add(($"request #{n.Id}", $"request '{name}'", false));
                 }
             }
-            void Add(string kind, string? id, string name) { items.Add($"{kind} #{id}"); items.Add($"{kind} '{name}'"); }
             Walk(s.Collections, "");
-            foreach (var c in s.Chains) Add("chain", c.Id, MarkdownSecrets.RedactUrl(c.Name ?? ""));
-            foreach (var e in s.Environments) Add("environment", e.Id, MarkdownSecrets.RedactUrl(e.Name ?? ""));
+            foreach (var c in s.Chains) items.Add(($"chain #{c.Id}", $"chain '{MarkdownSecrets.RedactUrl(c.Name ?? "")}'", false));
+            foreach (var e in s.Environments)
+                items.Add(($"environment #{e.Id}", $"environment '{MarkdownSecrets.RedactUrl(e.Name ?? "")}'", e.Id == DeterministicId($"env/{e.Name}")));
             return items;
         }
     }

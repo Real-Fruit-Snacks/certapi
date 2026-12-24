@@ -103,9 +103,12 @@ public static class WorkspaceCommand
 
         try
         {
-            if (WorkspaceStore.IsFolderWorkspace(dirPath) && !force)
-                RefuseLosses(state, dirPath, stripSecrets, isSource: SameFolder(workspace ?? services.LiveStatePath, dirPath));
+            var removed = WorkspaceStore.IsFolderWorkspace(dirPath)
+                ? RefuseLosses(state, dirPath, stripSecrets, isSource: SameFolder(workspace ?? services.LiveStatePath, dirPath), force)
+                : [];
             FolderWorkspace.Save(state, dirPath, SecretProtection.Default, stripSecrets);
+            if (removed.Count > 0)
+                stderr.WriteLine($"[i] deleted from the folder, because the source does not have them: {Names(removed)}");
         }
         catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException or FormatException or System.Text.Json.JsonException)
         {
@@ -143,23 +146,26 @@ public static class WorkspaceCommand
         return ExitCodes.Ok;
     }
 
-    /// <summary>An export makes the folder hold what the source holds, so what only the folder has would
-    /// be deleted: a request somebody added there by hand, or another workspace altogether.</summary>
-    private static void RefuseLosses(AppState state, string dirPath, bool stripSecrets, bool isSource)
+    /// <summary>An export makes the folder hold what the source holds, so what only the folder has is
+    /// deleted. That is how a request deleted in the source leaves the folder; but it must not take
+    /// files somebody wrote there by hand, another workspace, or the only copy of a secret.</summary>
+    private static List<string> RefuseLosses(AppState state, string dirPath, bool stripSecrets, bool isSource, bool force)
     {
-        if (stripSecrets && File.Exists(Path.Combine(dirPath, FolderWorkspace.LocalSecretsFileName)))
+        if (!force && stripSecrets && File.Exists(Path.Combine(dirPath, FolderWorkspace.LocalSecretsFileName)))
             throw new CliDataException(
                 $"'{dirPath}' has a {FolderWorkspace.LocalSecretsFileName}, which --strip-secrets would delete" +
                 (isSource ? ", and it is the only copy of this workspace's secrets" : "") +
                 ". Export to another folder, or pass --force to delete it.");
-        if (isSource) return;
+        if (isSource) return [];
 
-        var removed = FolderWorkspace.RemovedBySaving(state, dirPath);
-        if (removed.Count > 0)
-            throw new CliDataException(
-                $"'{dirPath}' already holds a workspace with {removed.Count} item(s) that the source does not have: " +
-                Names(removed) +
-                ". Export to another folder, take them over first with 'certapi workspace import-dir', or pass --force to delete them.");
+        var losses = FolderWorkspace.LossesOnSave(state, dirPath);
+        if (force || losses.Removed.Count == 0) return losses.Removed;
+        const string Ways = ". Export to another folder, take them over first with 'certapi workspace import-dir', or pass --force to delete them.";
+        if (!losses.Related)
+            throw new CliDataException($"'{dirPath}' already holds another workspace, and the export would delete what is in it: {Names(losses.Removed)}{Ways}");
+        if (losses.HandWritten.Count > 0)
+            throw new CliDataException($"'{dirPath}' has files that were added by hand, and the export would delete them: {Names(losses.HandWritten)}{Ways}");
+        return losses.Removed;
     }
 
     private static bool SameFolder(string a, string b) =>

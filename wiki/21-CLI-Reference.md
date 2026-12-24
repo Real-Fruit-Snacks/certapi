@@ -1193,7 +1193,7 @@ Manage Git-native plain-text folder workspaces (`certapi-workspace.json`, `colle
 | `--workspace <path>` | `export-dir`, `import-dir` | live state | Source workspace for `export-dir` or target workspace for `import-dir` |
 | `--strip-secrets` | `export-dir` | off | Omit `.env.local` and write only redacted/placeholder tracked files (required when per-user encryption is unavailable and secrets exist) |
 | `--replace` | `import-dir` | off | Replace target collections, chains, and environments instead of [merging](32-Git-Workspaces-and-Cassettes.md#exporting-and-importing) |
-| `--force` | `init`, `export-dir` | off | `init`: overwrite an existing `certapi-workspace.json`. `export-dir`: delete what the folder has and the source does not; without it, such an export is refused (exit `3`) |
+| `--force` | `init`, `export-dir` | off | `init`: overwrite an existing `certapi-workspace.json`. `export-dir`: write over another workspace, delete files added by hand, or with `--strip-secrets` delete an `.env.local`; without it, such an export is refused (exit `3`) |
 | `--json` | all | off | Print machine-readable JSON output |
 
 In `--safe-mode`, read-only `status` is permitted while `init`, `export-dir`, and `import-dir` are refused (exit `2`).

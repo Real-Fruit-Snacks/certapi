@@ -63,10 +63,11 @@ secrets: where the folder leaves one out, your own value is kept, and the comman
 did that for. If such a request now goes to another host, a warning says so. `--replace` throws your
 collections, chains, and environments away first.
 
-`export-dir` makes the folder hold what the source holds. When the folder already has requests, chains,
-or environments that the source does not have, for example one you added there by hand, the export is
-refused and names them. Take them over first with `import-dir`, export to another folder, or pass
-`--force` to delete them. `--strip-secrets` needs `--force` too where it would delete an `.env.local`.
+`export-dir` makes the folder hold what the source holds: a request you deleted in the source is deleted
+from the folder too, and the command names it. The export is refused when it would write over another
+workspace, or delete a file that somebody added to the folder by hand. Take those over first with
+`import-dir`, export to another folder, or pass `--force`. `--strip-secrets` needs `--force` where it
+would delete an `.env.local`.
 
 ### The request file
 
