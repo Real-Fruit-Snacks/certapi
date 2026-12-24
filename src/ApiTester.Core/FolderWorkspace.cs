@@ -169,6 +169,18 @@ public static class FolderWorkspace
     public const string SecretPlaceholder = "{{secret}}";
 
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+
+    /// <summary>A file somebody may have written by hand. One in another encoding is refused: its accents
+    /// would be sent as replacement characters, and lost from the file on the next save.</summary>
+    private static string ReadText(string file)
+    {
+        try { return File.ReadAllText(file, StrictUtf8); }
+        catch (DecoderFallbackException)
+        {
+            throw new FormatException($"'{Path.GetFileName(file)}' is not UTF-8 text. Save it as UTF-8 (in Windows PowerShell: Set-Content -Encoding utf8).");
+        }
+    }
 
     private static readonly HashSet<string> WindowsReservedNames = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -1474,7 +1486,7 @@ public static class FolderWorkspace
         {
             EnsureWithinRoot(root, file);
             AssertNoReparsePointsBetween(root, file);
-            string text = File.ReadAllText(file, Encoding.UTF8);
+            string text = ReadText(file);
             var (order, env) = ParseEnvFile(Path.GetFileNameWithoutExtension(file), text, secrets);
             loaded.Add((order, Path.GetFileName(file), env, text));
             disk?.Files.Add(file);
@@ -1666,7 +1678,7 @@ public static class FolderWorkspace
             EnsureWithinRoot(root, file);
             AssertPathNotReparsePoint(file);
             string relFile = NormalizeRelativePath(Path.GetRelativePath(collectionsRoot, file));
-            string text = File.ReadAllText(file, Encoding.UTF8);
+            string text = ReadText(file);
             var (order, reqNode) = ParseRequestHttp(relFile, Path.GetFileNameWithoutExtension(file), text, secrets);
             addChild(currentRel, order, relFile, reqNode, text);
         }
@@ -1934,7 +1946,7 @@ public static class FolderWorkspace
                 {
                     Enabled = true,
                     Key = key,
-                    Value = value == MarkdownSecrets.StandIn && MarkdownSecrets.IsSecretParameter(key) ? SecretPlaceholder : value
+                    Value = value == MarkdownSecrets.StandIn && MarkdownSecrets.IsSecretField(key) ? SecretPlaceholder : value
                 });
         }
         if (!string.IsNullOrEmpty(finalBaseUrl)) finalBaseUrl = secrets.Url($"{file} (address)", finalBaseUrl, baseKey);
@@ -2036,7 +2048,7 @@ public static class FolderWorkspace
         {
             EnsureWithinRoot(root, file);
             AssertNoReparsePointsBetween(root, file);
-            string json = File.ReadAllText(file, Encoding.UTF8);
+            string json = ReadText(file);
             var dto = JsonSerializer.Deserialize(json, FolderWorkspaceJson.Indented.FolderChainFile)
                 ?? throw new FormatException($"Could not parse chain file '{Path.GetFileName(file)}'.");
             string chainId = string.IsNullOrWhiteSpace(dto.Id) ? DeterministicId($"chain/{Path.GetFileName(file)}") : dto.Id;

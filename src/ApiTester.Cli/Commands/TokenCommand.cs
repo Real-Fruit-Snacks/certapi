@@ -128,8 +128,6 @@ public static class TokenCommand
         // only one a one-time code or refresh token gives.
         if (save && forUrls.FirstOrDefault(url => TokenService.OriginOf(url) is null) is { } notAUrl)
             throw new CliUsageException($"--for expects an http(s) URL such as https://api.example.com, got '{notAUrl}'.");
-        if (save && workspace is not null && WorkspaceStore.IsFolder(workspace))
-            throw new CliUsageException("--save: a folder workspace has no place for tokens. Save to a workspace file, or leave --workspace out.");
 
         var extra = new List<KeyValuePair<string, string>>();
         foreach (var raw in paramSpecs)
@@ -173,7 +171,7 @@ public static class TokenCommand
         var effectiveCert = pkcs11?.PublicCertificate ?? cert;
 
         services.Log.Debug($"OAuth {grant} → {MarkdownSecrets.RedactUrl(tokenUrl)} · client {clientId ?? "—"} · auth {clientAuth} · cert {(effectiveCert is null ? "none" : effectiveCert.Subject)}");
-        if (!quiet) stderr.WriteLine($"requesting a token ({GrantLabel(grant)}) from {tokenUrl} …");
+        if (!quiet) stderr.WriteLine($"requesting a token ({GrantLabel(grant)}) from {MarkdownSecrets.RedactUrl(tokenUrl)} …");
 
         if (grant == OAuthGrant.AuthorizationCode)
         {

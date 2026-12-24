@@ -134,6 +134,14 @@ a third of the size of the one in 3.3.2, and four to seven times faster to start
 - Schema checks no longer reject valid amounts, such as 294169.09 for `multipleOf: 0.01`, and tell large whole numbers apart.
 - `map` reports a start page that cannot be read, exits 1 and leaves existing files alone. Path parts that a script fills in become variables, and scripts and links written without quotes are found.
 - `certs --inspect-file` says whether a password is missing or wrong, and shows a `.pfx` that has no private key.
+- Exports, notes, reports and `mcp` recognize the same names of secrets, `clientSecret`, `apiToken`, `X-Auth-Key` and `sessionid` among them. A value under such a name could be written in plain text by one of them and masked by another.
+- `certapi curl --debug` shows the options it was given, not their values. A password, a token or a body used to appear in the log.
+- `export workspace -o` refuses to write over the workspace it exports. The exported copy, without the secrets, used to replace it.
+- `--cookie-jar` keeps the cookies of commands that run at the same time, and `send` and `run` exit 1 when the jar could not be saved. They used to report success.
+- Two `mcp` servers can write to one `--audit-log`. Each used to number its own entries, and `--verify-audit` then called the log tampered with.
+- Folders that OneDrive keeps in the cloud can be exported to. They were refused as links.
+- A `.env`, `.http` or `.chain.json` file in a folder workspace that is not UTF-8 is refused with its name. Its accented letters used to be replaced, and saved that way.
+- `token` masks a key in the address it says it is asking.
 
 ## [3.3.2] - 2026-12-21
 

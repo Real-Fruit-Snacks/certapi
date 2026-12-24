@@ -702,8 +702,6 @@ public sealed class SendingTests : IDisposable
         var notAUrl = Run(Services(), [.. token, "https://api.test", "--for", "api.example"]);
         Assert.Equal(ExitCodes.Usage, notAUrl.Code);
         Assert.Contains("'api.example'", notAUrl.Err);
-        string folder = Directory.CreateDirectory(At("folder")).FullName;
-        Assert.Equal(ExitCodes.Usage, Run(Services(), [.. token, "https://api.test", "--workspace", folder]).Code);
         Assert.Empty(server.Requests);
 
         string ws = Workspace("w.json", _ => { });

@@ -47,7 +47,7 @@ public static class CurlCommand
         if (verbose && !log.DebugEnabled) services.Log = own = CliLog.Create(true, null, stderr);
         try
         {
-            services.Log.Debug("curl as send: " + string.Join(" ", sendArgs.Select(Quote)) +
+            services.Log.Debug("curl as send: " + string.Join(" ", sendArgs.Select(Shown)) +
                 (body.Bytes is { } bytes ? $" (with a body of {bytes.Length} bytes)" : "") +
                 (body.Parts is { } parts ? $" (with {parts.Count} form field(s))" : "") +
                 (body.NoContentType ? " (without a Content-Type)" : ""));
@@ -411,5 +411,9 @@ public static class CurlCommand
         !value.EndsWith(".pfx", StringComparison.OrdinalIgnoreCase) && !value.EndsWith(".p12", StringComparison.OrdinalIgnoreCase) &&
         !value.EndsWith(".crt", StringComparison.OrdinalIgnoreCase);
 
-    private static string Quote(string s) => s.Length == 0 || s.Any(char.IsWhiteSpace) || s.Contains('"') ? "\"" + s.Replace("\"", "\\\"") + "\"" : s;
+    /// <summary>An argument as the log shows it: the option, or an address without its credentials. Any
+    /// other value can be a password, a cookie or a body, and what of it may be shown is logged by send.</summary>
+    private static string Shown(string arg) =>
+        arg.StartsWith('-') ? arg.IndexOf('=') is > 0 and var equals ? arg[..(equals + 1)] + "…" : arg
+        : Uri.TryCreate(arg, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" ? MarkdownSecrets.RedactUrl(arg) : "…";
 }

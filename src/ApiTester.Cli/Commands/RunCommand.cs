@@ -243,9 +243,10 @@ public static class RunCommand
 
         // One cookie jar for the whole run, so a login's Set-Cookie carries to later requests.
         var jar = useCookies ? CookieJarFile.NewContainer() : null;
+        List<CookieJarFile.StoredCookie> jarWas = [];
         if (cookieJarPath is not null && jar is not null)
         {
-            try { CookieJarFile.Load(cookieJarPath, jar); }
+            try { CookieJarFile.Load(cookieJarPath, jar, out jarWas); }
             catch (InvalidDataException ex) { throw new CliDataException(ex.Message); }
         }
         bool capturedAny = false;
@@ -401,7 +402,7 @@ public static class RunCommand
         }
         clock.Stop();
 
-        bool recordingLost = false;
+        bool recordingLost = false, jarLost = false;
         if (record || capturedAny || tokensCaptured)
         {
             // Applied to the workspace as it is now, read and written under the workspace lock: a run
@@ -424,8 +425,12 @@ public static class RunCommand
 
         if (cookieJarPath is not null && jar is not null)
         {
-            try { CookieJarFile.Save(cookieJarPath, jar); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { stderr.WriteLine($"warning: could not write --cookie-jar {cookieJarPath}: {ex.Message}"); }
+            try { CookieJarFile.Save(cookieJarPath, jar, jarWas); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or TimeoutException)
+            {
+                jarLost = true;
+                stderr.WriteLine($"error: could not write --cookie-jar {cookieJarPath}: {ex.Message}");
+            }
         }
         if (harPath is not null && harEntries is not null)
         {
@@ -526,7 +531,7 @@ public static class RunCommand
         if (!string.IsNullOrWhiteSpace(htmlReport))
             HtmlReportOutput.Write(htmlReport, HtmlReportBuilder.RenderRun(BuildReport(outcomes, skippedSteps, chainName, clock.Elapsed), DateTimeOffset.UtcNow, CliApp.ProductVersion), stderr);
 
-        return failed == 0 && !recordingLost ? ExitCodes.Ok : ExitCodes.Failure;
+        return failed == 0 && !recordingLost && !jarLost ? ExitCodes.Ok : ExitCodes.Failure;
     }
 
     private static System.Text.RegularExpressions.Regex CompileGlob(string glob)

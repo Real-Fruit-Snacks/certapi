@@ -11,20 +11,27 @@ public static class MarkdownSecrets
 {
     public const string Redacted = "*(redacted)*";
 
-    /// <summary>Query-string parameters whose *value* is a credential. Matching is on the whole
-    /// parameter name, case-insensitively — a substring rule would redact <c>keyword</c> and
-    /// <c>tokenCount</c>, and a note full of spurious redactions teaches people to pass
-    /// <c>--include-secrets</c> reflexively, which is worse than the risk it addresses.</summary>
-    private static readonly string[] SecretParameters =
+    /// <summary>Names whose value is a credential, as a whole name. A rule for parts of a name would
+    /// redact <c>keyword</c> and <c>tokenCount</c>, and a note full of spurious redactions teaches people
+    /// to pass <c>--include-secrets</c> reflexively, which is worse than the risk it addresses.</summary>
+    private static readonly HashSet<string> SecretNames = new(StringComparer.OrdinalIgnoreCase)
     {
-        "token", "access_token", "refresh_token", "id_token", "auth", "authorization",
-        "key", "api_key", "apikey", "api-key", "secret", "client_secret", "password", "pwd",
-        "sig", "signature", "code", "session", "sessionid", "session_id",
-        // Presigned cloud URLs and API gateway keys: the signature, credential scope and session
-        // token of an S3 or GCS link, and an Azure API Management subscription key.
-        "x-amz-signature", "x-amz-credential", "x-amz-security-token",
-        "x-goog-signature", "x-goog-credential", "subscription-key",
+        "token", "auth", "authorization", "bearer", "key", "apikey", "pwd", "pass", "passwd", "passphrase",
+        "privatekey", "credential", "credentials", "cookie", "set-cookie", "sig", "signature", "code",
+        "session", "sessionid", "pin", "otp", "totp",
+        // Presigned cloud URLs and API gateway keys: the signature and credential scope of an S3 or
+        // GCS link. (Their session token, and an API key in any spelling, end in one of the words below.)
+        "x-amz-signature", "x-amz-credential", "x-goog-signature", "x-goog-credential",
     };
+
+    /// <summary>Words that make a name a credential's when it ends in one: <c>refresh_token</c>,
+    /// <c>accessToken</c>, <c>x-api-key</c>. The word has to begin there, so <c>max_tokens</c>,
+    /// <c>tokenCount</c> and <c>author</c> stay as they are.</summary>
+    private static readonly string[] SecretEndings =
+    [
+        "token", "pwd", "passwd", "passphrase", "credential", "credentials", "cookie", "apikey", "api_key", "api-key",
+        "privatekey", "private_key", "private-key", "sessionid", "session_id", "session-id", "subscription_key", "subscription-key",
+    ];
 
     /// <summary>A URL safe to write into a note: credential-bearing query values are replaced, the
     /// rest is untouched.
@@ -93,20 +100,28 @@ public static class MarkdownSecrets
             string value = pair[(equals + 1)..];
             // api_key={{my_key}} names a variable, not the secret, exactly as in a body.
             rebuilt.Append(name).Append('=')
-                   .Append(IsSecretParameter(name) && !IsVariableReference(value) ? with?.Invoke(name.Trim().ToLowerInvariant(), value) ?? StandIn : value);
+                   .Append(IsSecretField(name) && !IsVariableReference(value) ? with?.Invoke(name.Trim().ToLowerInvariant(), value) ?? StandIn : value);
         }
         return rebuilt.ToString();
     }
 
-    public static bool IsSecretParameter(string name) =>
-        SecretParameters.Contains(name.Trim(), StringComparer.OrdinalIgnoreCase);
-
-    /// <summary>A body field whose value is a credential: a secret parameter name, or any name
-    /// that says password or secret (newPassword, client_secret, x_secret_key).</summary>
-    public static bool IsSecretField(string name) =>
-        IsSecretParameter(name) ||
-        name.Contains("password", StringComparison.OrdinalIgnoreCase) ||
-        name.Contains("secret", StringComparison.OrdinalIgnoreCase);
+    /// <summary>The one answer to "is the value of this query parameter or body field a credential?",
+    /// for every export, report, recording and log, and for what a folder workspace keeps out of its
+    /// tracked files. Headers have <see cref="SecretHeaders.IsSecret"/>.</summary>
+    public static bool IsSecretField(string name)
+    {
+        string n = name.Trim();
+        if (SecretNames.Contains(n) || n.Contains("password", StringComparison.OrdinalIgnoreCase) ||
+            n.Contains("secret", StringComparison.OrdinalIgnoreCase)) return true;
+        foreach (string word in SecretEndings)
+        {
+            if (!n.EndsWith(word, StringComparison.OrdinalIgnoreCase)) continue;
+            int start = n.Length - word.Length;
+            if (start == 0 || n[start - 1] is '_' or '-' or '.' or ' ' ||
+                (char.IsUpper(n[start]) && (char.IsLower(n[start - 1]) || char.IsDigit(n[start - 1])))) return true;
+        }
+        return false;
+    }
 
     private static readonly System.Text.Json.JsonSerializerOptions RedactedJsonOptions = new()
     {
