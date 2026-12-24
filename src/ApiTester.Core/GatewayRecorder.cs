@@ -77,15 +77,24 @@ public sealed class GatewayRecorder
     /// <para><paramref name="requestBodySize"/> and <paramref name="responseBodySize"/> are the full
     /// sizes when the bytes passed are not the whole body (it was larger than the capture limit);
     /// null means the bytes are all of it.</para></summary>
+    /// <param name="brokeOff">The response ended before its end: the caller left, the gateway was
+    /// stopped or the site broke off. What came of an event stream is kept, because every event is
+    /// whole by itself; a part of any other body would be replayed as if it were all of it.</param>
     public void Record(
         string method, string url,
         IReadOnlyList<KeyValuePair<string, string>> requestHeaders, byte[] requestBody, string? requestContentType,
         int status, string? reasonPhrase,
         IReadOnlyList<KeyValuePair<string, string>> responseHeaders, byte[] responseBody,
-        double elapsedMs, long? requestBodySize = null, long? responseBodySize = null, long heldReservation = 0)
+        double elapsedMs, long? requestBodySize = null, long? responseBodySize = null, long heldReservation = 0, bool brokeOff = false)
     {
         string? requestOmitted = TooLarge(requestBody.LongLength, requestBodySize);
         string? responseOmitted = TooLarge(responseBody.LongLength, responseBodySize);
+        string? ended = !brokeOff ? null : $"the response broke off after {responseBodySize ?? responseBody.LongLength:N0} bytes";
+        if (ended is not null && responseOmitted is null && ContentTypeOf(responseHeaders)?.StartsWith("text/event-stream", StringComparison.OrdinalIgnoreCase) != true)
+        {
+            lock (_lock) _omitted++;
+            responseOmitted = "body not kept: " + ended;
+        }
         if (!_includeSecrets)
         {
             requestOmitted ??= Uncover(ref requestBody, ref requestHeaders, requestContentType);
@@ -93,6 +102,7 @@ public sealed class GatewayRecorder
         }
         HarPostData? postData = requestOmitted is null && requestBody.Length > 0 ? HarPostData.From(requestBody, requestContentType) : null;
         HarContent? content = responseOmitted is null ? BuildContent(responseBody, ContentTypeOf(responseHeaders)) : null;
+        if (content is not null) content.Comment = ended;
         // A recorded login holds the password it sent and the tokens it got back: credential fields
         // in JSON and form bodies are redacted unless --record-include-secrets keeps them.
         if (!_includeSecrets)
