@@ -20,26 +20,17 @@ Console.CancelKeyPress += (_, e) =>
     cts.Cancel();
 };
 
-// UTF-8 on Windows, whose console otherwise reads and writes the OEM code page: an MCP client's
-// {"name":"Zoë"} arrived as "Zo├½", and `send --pretty > out.json` wrote cp437 bytes. Input is
-// switched only when it is piped: typed input through the UTF-8 code page turns non-ASCII keys
-// into NULs on older Windows 10 consoles. The code pages belong to the console window, not to
-// this process, so they are put back after.
-var (inputBefore, outputBefore) = (Console.InputEncoding, Console.OutputEncoding);
-bool inputSwitched = false, outputSwitched = false;
+// Text is UTF-8 wherever it is redirected, and goes to a console as characters. The console's code page
+// (437 or 850 on most machines) would damage it, and it cannot be switched for a while either: it belongs
+// to the window, so two certapi commands in one pipeline would switch it under each other's output.
+// UTF-16 is the encoding with which .NET writes characters to a console, and it leaves the code page alone.
+var utf8 = new System.Text.UTF8Encoding(false);
 if (OperatingSystem.IsWindows())
 {
-    var utf8 = new System.Text.UTF8Encoding(false);
-    if (Console.IsInputRedirected && (inputBefore.CodePage != 65001 || inputBefore.GetPreamble().Length != 0))
-    {
-        try { Console.InputEncoding = utf8; inputSwitched = true; }
+    if (Console.IsInputRedirected) Console.SetIn(new StreamReader(Console.OpenStandardInput(), utf8, detectEncodingFromByteOrderMarks: false));
+    if (!Console.IsOutputRedirected || !Console.IsErrorRedirected)
+        try { Console.OutputEncoding = System.Text.Encoding.Unicode; }
         catch (IOException) { /* no console to configure */ }
-    }
-    if (outputBefore.CodePage != 65001 || outputBefore.GetPreamble().Length != 0)
-    {
-        try { Console.OutputEncoding = utf8; outputSwitched = true; }
-        catch (IOException) { /* no console to configure */ }
-    }
 }
 // Console.Out writes through a 256-byte buffer and flushes after every write, and on Windows each
 // flush is a system call: a 60 MB formatted body (--pretty, --json) going to a file or a pipe took
@@ -48,20 +39,21 @@ if (OperatingSystem.IsWindows())
 // log, an MCP reply) appears as it happens. A console keeps the console's own writer.
 TextWriter stdout = Console.Out;
 if (Console.IsOutputRedirected)
-    stdout = TextWriter.Synchronized(new StreamWriter(Console.OpenStandardOutput(), Console.Out.Encoding, bufferSize: 64 * 1024)
+    stdout = TextWriter.Synchronized(new StreamWriter(Console.OpenStandardOutput(), utf8, bufferSize: 64 * 1024)
     {
         AutoFlush = true
     });
 // The same for stderr, which carries --trace-verbose and --debug's full output when redirected.
 TextWriter stderr = Console.Error;
 if (Console.IsErrorRedirected)
-    stderr = TextWriter.Synchronized(new StreamWriter(Console.OpenStandardError(), Console.Error.Encoding, bufferSize: 64 * 1024)
+    stderr = TextWriter.Synchronized(new StreamWriter(Console.OpenStandardError(), utf8, bufferSize: 64 * 1024)
     {
         AutoFlush = true
     });
 try
 {
-    return CliApp.Run(effectiveArgs, Console.In, stdout, stderr, Console.OpenStandardOutput(),
+    return CliApp.Run(effectiveArgs, Console.In, stdout, stderr,
+                      Console.IsOutputRedirected || !OperatingSystem.IsWindows() ? Console.OpenStandardOutput() : new Utf8TextStream(stdout),
                       new CliServices
                       {
                           Cancel = cts.Token,
@@ -74,9 +66,4 @@ finally
     try { stdout.Flush(); } catch (IOException) { /* the reader went away */ }
     try { stderr.Flush(); } catch (IOException) { /* the reader went away */ }
     ApiTester.Core.WarmUp.Finish();
-    if (OperatingSystem.IsWindows())
-    {
-        try { if (inputSwitched) Console.InputEncoding = inputBefore; } catch (IOException) { }
-        try { if (outputSwitched) Console.OutputEncoding = outputBefore; } catch (IOException) { }
-    }
 }

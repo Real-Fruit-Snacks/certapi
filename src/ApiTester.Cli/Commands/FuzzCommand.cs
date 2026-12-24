@@ -103,6 +103,18 @@ public static class FuzzCommand
         else listText = File.ReadAllText(wordlist);
         var entries = EndpointList.Parse(listText);
         if (entries.Count == 0) throw new CliDataException("The wordlist has no endpoints (only blanks/comments).");
+        if (services.SafeMode)
+        {
+            // A line of a wordlist can name a method of its own.
+            var refused = entries.Where(e => e.Method is not null && SafeModePolicy.DescribeHttpBlock(e.Method) is not null).ToList();
+            if (refused.Count > 0 && wordlist is not null)
+                throw new CliUsageException($"The wordlist has '{refused[0].Method} {refused[0].Path}'{(refused.Count > 1 ? $" and {refused.Count - 1} more like it" : "")}. {SafeModePolicy.DescribeHttpBlock(refused[0].Method!)}");
+            if (refused.Count > 0)
+            {
+                entries = entries.Except(refused).ToList();
+                if (!quiet) stderr.WriteLine($"note: safe mode leaves out {refused.Count} entries of the built-in list that are not read-only");
+            }
+        }
         // {{env:NAME}} stays as written here: wordlists are downloaded, and a line of one must not
         // be able to send this machine's environment variables to the server.
         if (listText.Contains("{{", StringComparison.Ordinal))
@@ -199,19 +211,17 @@ public static class FuzzCommand
 
         services.Log.Debug($"fuzz {MarkdownSecrets.RedactUrl(baseUrl)} · {entries.Count} entries × {methods.Length} method(s) · concurrency {concurrency}" + (rawProbe is not null ? " · raw-engine" : ""));
         FuzzReport report;
-        try
+        using (rawProbe)
         {
-            using (rawProbe)
-            {
-                report = EndpointFuzzer.RunAsync(plan, Send, progress, services.Cancel).GetAwaiter().GetResult();
-            }
-        }
-        catch (OperationCanceledException)
-        {
-            stderr.WriteLine("\ncancelled.");
-            return ExitCodes.Ok;
+            report = EndpointFuzzer.RunAsync(plan, Send, progress, services.Cancel).GetAwaiter().GetResult();
         }
         if (!quiet) stderr.WriteLine();
+        bool failed = report.AllErrored;
+        if (report.Total < report.Planned)
+        {
+            stderr.WriteLine($"cancelled after {report.Total} of {report.Planned} probes; what they found is below.");
+            failed = true;
+        }
 
         // ---- persist the discovered collection, and the tokens the probes captured ----
         // Into the workspace as it is now: a scan takes minutes, and anything another process saved
@@ -227,13 +237,23 @@ public static class FuzzCommand
                         CliWorkspace.ApplyNewTokens(state, fresh, tokensAtLoad);
                     }, stderr, createIfMissing: true);
             }
-            catch (Exception ex) { stderr.WriteLine($"warning: could not save: {ex.Message}"); }
+            catch (Exception ex)
+            {
+                stderr.WriteLine($"error: could not save the collection '{saveCollection}': {ex.Message}");
+                failed = true;
+            }
         }
 
-        if (harPath is not null && harEntries is not null)
+        // The scan is done, so a file that cannot be written must not take the results with it.
+        bool Write(string path, Func<string> text)
         {
-            File.WriteAllText(harPath, HarWriter.Write(harEntries, HarCreatorVersion()));
-            if (!quiet) stderr.WriteLine($"wrote HAR to {harPath} ({harEntries.Count} entr{(harEntries.Count == 1 ? "y" : "ies")})");
+            try { File.WriteAllText(path, text()); return true; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
+            {
+                stderr.WriteLine($"error: could not write {path}: {ex.Message}");
+                failed = true;
+                return false;
+            }
         }
 
         // ---- output ----
@@ -241,7 +261,7 @@ public static class FuzzCommand
         if (json)
         {
             string js = BuildJson(report, shown);
-            if (outFile is not null) { File.WriteAllText(outFile, js); stderr.WriteLine($"wrote {outFile}"); }
+            if (outFile is not null && Write(outFile, () => js)) stderr.WriteLine($"wrote {outFile}");
             else stdout.WriteLine(js);
         }
         else
@@ -253,13 +273,16 @@ public static class FuzzCommand
                 string.Join(" · ", report.CountsByOutcome.OrderBy(k => k.Key).Select(k => $"{Label(k.Key)} {k.Value}")));
             if (outFile is not null)
             {
-                var paths = report.Results.Where(r => FuzzClassifier.IsDiscovery(r.Outcome)).Select(r => r.Path).Distinct();
-                File.WriteAllLines(outFile, paths);
-                stderr.WriteLine($"wrote discovered paths to {outFile}");
+                // A line without a method is probed with GET, or with -X, the next time.
+                var lines = report.Results.Where(r => FuzzClassifier.IsDiscovery(r.Outcome)).Select(r => r.Method == "GET" ? r.Path : r.Method + " " + r.Path).Distinct();
+                if (Write(outFile, () => string.Concat(lines.Select(line => line + Environment.NewLine)))) stderr.WriteLine($"wrote discovered paths to {outFile}");
             }
         }
 
-        return report.AllErrored ? ExitCodes.Failure : ExitCodes.Ok;
+        if (harPath is not null && harEntries is not null && Write(harPath, () => HarWriter.Write(harEntries, HarCreatorVersion())) && !quiet)
+            stderr.WriteLine($"wrote HAR to {harPath} ({harEntries.Count} entr{(harEntries.Count == 1 ? "y" : "ies")})");
+
+        return failed ? ExitCodes.Failure : ExitCodes.Ok;
     }
 
     private static AppState LoadState(string? workspace, CliServices services, TextWriter stderr) =>
@@ -323,6 +346,7 @@ public static class FuzzCommand
             w.WriteStartObject("summary");
             w.WriteNumber("total", report.Total);
             w.WriteNumber("discovered", report.Discovered);
+            if (report.Total < report.Planned) w.WriteNumber("cancelledOf", report.Planned);
             w.WriteStartObject("byOutcome");
             foreach (var kv in report.CountsByOutcome)
                 w.WriteNumber(kv.Key.ToString(), kv.Value);

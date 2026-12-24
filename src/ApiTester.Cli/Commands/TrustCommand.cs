@@ -158,7 +158,9 @@ public static class TrustCommand
                 case PinKind.Issuer:
                     // The issuer directly above the leaf, which the connection reports by thumbprint.
                     if (response.Connection.ServerCertificateIssuerThumbprint is not { } issuerThumb)
-                        return Refuse(stderr, $"The chain {fromUrl} presented has no issuer above the leaf to pin (a self-signed certificate); pin it with --thumbprint instead.");
+                        return Refuse(stderr, response.Connection.ServerCertificateIssuer == response.Connection.ServerCertificateSubject
+                            ? $"The chain {fromUrl} presented has no issuer above the leaf to pin (a self-signed certificate); pin it with --thumbprint instead."
+                            : $"{fromUrl} sent only its own certificate, and its issuer ({response.Connection.ServerCertificateIssuer}) is not on this machine, so there is no issuer certificate to pin; pin the server's own with --thumbprint instead.");
                     finalThumbprint = issuerThumb;
                     subject = response.Connection.ServerCertificateIssuer;
                     break;

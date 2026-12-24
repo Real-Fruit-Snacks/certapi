@@ -64,7 +64,7 @@ check a gateway profile with `certapi config show`.
 | Field | The flag it stands for |
 |---|---|
 | `cert`, `store` | `--cert`, `--store` |
-| `certFile`, `certPassword`, `keyFile` | `--cert-file`, `--cert-password`, `--key-file` |
+| `certFile`, `certPassword`, `keyFile` | `--cert-file`, `--cert-password`, `--key-file` — the files relative to this file |
 | `proxy`, `proxyUser` | `--proxy`, `--proxy-user` |
 | `noProxy` | `--no-proxy` (`true`) |
 | `noProxyList` | `--noproxy` |
@@ -75,7 +75,7 @@ check a gateway profile with `certapi config show`.
 | `retry` | `--retry` |
 | `timeout` | `--timeout`, in seconds. Read only by `send` (`serve` takes `serve.timeout`) |
 | `insecure` | `--insecure` |
-| `workspace` | `--workspace`. Read only by `send` and `run` |
+| `workspace` | `--workspace`, relative to this file. Read by `send`, `curl`, `call`, `run`, `batch`, `cassette`, `certs`, `diff-env`, `doctor` and `workspace` |
 | `safeMode` | `--safe-mode` (`true`) — enforces corporate read-only mode (also accepted at the top level of `certapi.config.json`, where it applies across every profile and cannot be turned off by a profile) |
 | `headers` | Standing headers added to every request `send` and `run` make (collections and HAR replay), unless the command line or the saved request sets the same name. Read only by `send` and `run` |
 | `serve` | A whole gateway for `certapi serve` — [below](#a-gateway-in-a-profile) |

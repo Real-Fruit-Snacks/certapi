@@ -288,6 +288,81 @@ public class StreamsTests
         Assert.Equal(0, r.Code);
         Assert.Equal("hello", await published.Task.WaitAsync(TimeSpan.FromSeconds(10)));
     }
+
+    /// <summary>Input that has some lines, and then neither another nor an end until the test is over.</summary>
+    private sealed class OpenPipe(params string[] lines) : TextReader
+    {
+        private readonly Queue<string> _lines = new(lines);
+        private readonly ManualResetEventSlim _closed = new();
+
+        public override string? ReadLine()
+        {
+            if (_lines.TryDequeue(out var line)) return line;
+            _closed.Wait(TimeSpan.FromSeconds(30));
+            return null;
+        }
+
+        protected override void Dispose(bool disposing) => _closed.Set();
+    }
+
+    private static async Task<(int Code, string Out, string Err)> WithInput(TextReader input, params string[] args)
+    {
+        var so = new StringWriter();
+        var se = new StringWriter();
+        var task = Task.Run(() => CliApp.Run([.. args, "--no-config"], input, so, se, new MemoryStream(), new CliServices
+        {
+            LiveStatePath = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName() + ".json"), UserConfigPath = null
+        }));
+        return (await task.WaitAsync(TimeSpan.FromSeconds(15)), so.ToString(), se.ToString());
+    }
+
+    [Theory]
+    [InlineData("one", "two")]
+    [InlineData]
+    public async Task Mqtt_publishes_each_line_as_it_comes_and_ends_on_time_with_the_input_still_open(params string[] lines)
+    {
+        var published = new ConcurrentQueue<string>();
+        using var broker = new Peer(async (stream, ct) =>
+        {
+            await PacketAsync(stream, ct);
+            await stream.WriteAsync(new byte[] { 0x20, 0x02, 0x00, 0x00 }, ct);
+            while (true)
+            {
+                var (first, body) = await PacketAsync(stream, ct);
+                if (first == 0x30) published.Enqueue(Encoding.UTF8.GetString(body, 3, body.Length - 3));
+            }
+        });
+        using var pipe = new OpenPipe(lines);
+        var r = await WithInput(pipe, "mqtt", $"mqtt://127.0.0.1:{broker.Port}", "--publish", "a", "--seconds", "1");
+        Assert.True(r.Code == 0, r.Err);
+        Assert.Equal(lines, published);
+    }
+
+    [Fact]
+    public async Task Mqtt_shows_what_arrives_while_the_input_is_open_and_stops_at_the_count()
+    {
+        using var broker = new Peer(async (stream, ct) =>
+        {
+            await MqttAsync(stream, 4, ct);
+            await stream.WriteAsync(Published("a", "one"), ct);
+            await Task.Delay(50, ct);
+            await stream.WriteAsync(Published("a", "two"), ct);
+            await Task.Delay(Timeout.Infinite, ct);
+        });
+        using var pipe = new OpenPipe("mine");
+        var r = await WithInput(pipe, "mqtt", $"mqtt://127.0.0.1:{broker.Port}", "-t", "a", "--publish", "b", "--count", "2");
+        Assert.True(r.Code == 0, r.Err);
+        Assert.Contains("one", r.Out);
+        Assert.Contains("two", r.Out);
+    }
+
+    [Fact]
+    public async Task Mqtt_with_nothing_to_publish_does_not_connect()
+    {
+        var r = await WithInput(new StringReader(""), "mqtt", "mqtt://127.0.0.1:9", "--publish", "a");
+        Assert.Equal(ExitCodes.Usage, r.Code);
+        Assert.Contains("nothing to send", r.Err);
+    }
 }
 
 /// <summary>The streaming commands when the server falls silent: given up where it never answered,

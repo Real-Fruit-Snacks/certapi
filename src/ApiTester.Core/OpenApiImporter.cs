@@ -79,7 +79,7 @@ public static class OpenApiImporter
                     Description = op.TryGetProperty("description", out var desc) &&
                                   desc.ValueKind == JsonValueKind.String ? desc.GetString() : null
                 };
-                AddResponseAssertions(req, op, schemas);
+                AddResponseAssertions(req, op, schemas, root);
                 FolderFor(Tag(op)).Requests.Add(req);
             }
         }
@@ -92,7 +92,7 @@ public static class OpenApiImporter
     /// against its own spec from its first run. The schema carries the document's
     /// components/definitions so its $refs resolve. Nothing is added when the spec documents no
     /// success response.</summary>
-    private static void AddResponseAssertions(ParsedRequest req, JsonElement op, OpenApiSchemas schemas)
+    private static void AddResponseAssertions(ParsedRequest req, JsonElement op, OpenApiSchemas schemas, JsonElement root)
     {
         if (!op.TryGetProperty("responses", out var responses) || responses.ValueKind != JsonValueKind.Object) return;
         var success = responses.EnumerateObject()
@@ -101,7 +101,7 @@ public static class OpenApiImporter
         if (success.Value.ValueKind != JsonValueKind.Object) return;
         req.Assertions.Add(new AssertionRule { Target = AssertTarget.Status, Op = AssertOp.Equals, Value = success.Name });
 
-        if (SchemaFor(success.Value, schemas, OpenApiSchemas.RequestLimit) is not { } schemaText) return;
+        if (SchemaFor(Deref(success.Value, root), schemas, root, OpenApiSchemas.RequestLimit) is not { } schemaText) return;
         req.Assertions.Add(new AssertionRule
         {
             Target = AssertTarget.Body, Path = "$", Op = AssertOp.MatchesSchema, Value = schemaText
@@ -110,7 +110,7 @@ public static class OpenApiImporter
 
     /// <summary>A response's JSON body schema as standalone JSON (with the components it reaches),
     /// or null when it documents none.</summary>
-    private static string? SchemaFor(JsonElement response, OpenApiSchemas schemas, int? limit = null)
+    private static string? SchemaFor(JsonElement response, OpenApiSchemas schemas, JsonElement root, int? limit = null)
     {
         JsonElement? schema = null;
         if (response.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.Object)
@@ -119,6 +119,12 @@ public static class OpenApiImporter
             var json = content.EnumerateObject().FirstOrDefault(c =>
                 c.Name.StartsWith("application/json", StringComparison.OrdinalIgnoreCase) ||
                 c.Name.EndsWith("+json", StringComparison.OrdinalIgnoreCase));
+            // "Any type" says JSON only when its schema can be nothing else: a string may be plain text.
+            if (json.Value.ValueKind == JsonValueKind.Undefined)
+                json = content.EnumerateObject().FirstOrDefault(c => c.Name is "*/*" or "application/*" &&
+                    c.Value.ValueKind == JsonValueKind.Object && c.Value.TryGetProperty("schema", out var any) &&
+                    Deref(any, root) is { ValueKind: JsonValueKind.Object } shape &&
+                    (StringOf(shape, "type") is "object" or "array" || shape.TryGetProperty("properties", out _)));
             if (json.Value.ValueKind == JsonValueKind.Object && json.Value.TryGetProperty("schema", out var s3)) schema = s3;
         }
         else if (response.TryGetProperty("schema", out var s2)) schema = s2;   // Swagger 2
@@ -175,7 +181,7 @@ public static class OpenApiImporter
                 var responses = new Dictionary<string, string?>(StringComparer.Ordinal);
                 if (op.TryGetProperty("responses", out var resp) && resp.ValueKind == JsonValueKind.Object)
                     foreach (var r in resp.EnumerateObject())
-                        responses[r.Name] = SchemaFor(Deref(r.Value, root), schemas);
+                        responses[r.Name] = SchemaFor(Deref(r.Value, root), schemas, root);
 
                 string? bodyType = null;
                 bool bodyRequired = false;

@@ -80,13 +80,16 @@ public static class MqttCommand
         foreach (var m in messages)
             payloads.Add(m.StartsWith('@') ? File.ReadAllBytes(m[1..]) : Encoding.UTF8.GetBytes(m));
         bool interactive = ReferenceEquals(input, Console.In) && !Console.IsInputRedirected;
-        if (publishTopic is not null && messages.Count == 0 && !interactive)
-        {
-            string? line;
-            while ((line = input.ReadLine()) is not null) payloads.Add(Encoding.UTF8.GetBytes(line));
-        }
+        const string nothingToSend = "--publish has nothing to send: give -m or pipe lines on stdin.";
+        // Each piped line is published as it arrives. A pipe that nobody closes (a log being followed, a CI
+        // step) would otherwise hold back the connection, and what came through it, for ever.
+        Task<string?>? line = null;
         if (publishTopic is not null && payloads.Count == 0)
-            throw new CliUsageException("--publish has nothing to send: give -m or pipe lines on stdin.");
+        {
+            if (interactive) throw new CliUsageException(nothingToSend);
+            line = Task.Run(input.ReadLine);
+            if (line.Wait(TimeSpan.FromMilliseconds(250)) && line.Result is null) throw new CliUsageException(nothingToSend);
+        }
 
         var state = CliWorkspace.Load(workspace, services.LiveStatePath, stderr);
         var predicates = new TrustPredicates(state);
@@ -143,7 +146,14 @@ public static class MqttCommand
             string Why(MqttPacket? p) =>
                 p is { Type: MqttCodec.Disconnect } && MqttCodec.DisconnectError(version, p) is { } why ? ": " + why : "";
 
-            async Task<MqttPacket?> NextAsync() => await MqttCodec.ReadAsync(stream, cts.Token);
+            // One packet at a time is read ahead, while the next line of stdin is waited for.
+            Task<MqttPacket?>? ahead = null;
+            async Task<MqttPacket?> NextAsync()
+            {
+                var packet = ahead ?? MqttCodec.ReadAsync(stream, cts.Token);
+                ahead = null;
+                return await packet;
+            }
 
             async Task OnPublishAsync(MqttPacket p)
             {
@@ -235,31 +245,38 @@ public static class MqttCommand
                 }
 
                 unanswered = publishTopic is not null ? "the publish" : null;
-                if (publishTopic is not null)
-                    foreach (var payload in payloads)
-                    {
-                        ushort id = qos > 0 ? NextId() : (ushort)0;
-                        await WriteAsync(MqttCodec.EncodePublish(version, publishTopic, payload, qos, retain, id));
-                        if (qos > 0)
-                        {
-                            var ack = await WaitForAsync(MqttCodec.PubAck, id);
-                            if (ack?.Type != MqttCodec.PubAck)
-                            {
-                                stderr.WriteLine("error: the broker closed the connection instead of acknowledging the publish" + Why(ack));
-                                return ExitCodes.Failure;
-                            }
-                            // MQTT 5 puts a reason code after the packet id; 0x80 and above is a refusal.
-                            if (version == 5 && ack.Body.Length >= 3 && ack.Body[2] >= 0x80)
-                            {
-                                failed = true;
-                                stderr.WriteLine($"error: the broker refused the publish to {publishTopic} (code 0x{ack.Body[2]:X2})");
-                                continue;
-                            }
-                        }
-                        if (!quiet) stderr.WriteLine($"> {publishTopic} ({payload.Length} bytes{(qos > 0 ? ", acknowledged" : "")})");
-                    }
+                foreach (var payload in payloads)
+                    if (!await PublishAsync(publishTopic!, payload)) return ExitCodes.Failure;
 
                 unanswered = null;
+                bool any = false;
+                while (line is not null)
+                {
+                    while (!line.IsCompleted && (count is null || received < count))
+                    {
+                        ahead ??= MqttCodec.ReadAsync(stream, cts.Token);
+                        if (await Task.WhenAny(line, ahead) == line) break;
+                        var p = await NextAsync();
+                        if (p is null) cts.Token.ThrowIfCancellationRequested();
+                        if (p is null || p.Type == MqttCodec.Disconnect)
+                        {
+                            stderr.WriteLine("error: the broker closed the connection before the input ended" + Why(p));
+                            return ExitCodes.Failure;
+                        }
+                        if (p.Type == MqttCodec.Publish) await OnPublishAsync(p);
+                    }
+                    if (!line.IsCompleted || await line is not { } text) break;
+                    unanswered = "the publish";
+                    if (!await PublishAsync(publishTopic!, Encoding.UTF8.GetBytes(text))) return ExitCodes.Failure;
+                    unanswered = null;
+                    any = true;
+                    line = Task.Run(input.ReadLine);
+                }
+                if (line is { IsCompleted: true } && !any)
+                {
+                    stderr.WriteLine(nothingToSend);
+                    return ExitCodes.Usage;
+                }
                 if (topics.Count > 0)
                 {
                     listening = true;
@@ -310,6 +327,31 @@ public static class MqttCommand
             if (!quiet && topics.Count > 0)
                 stderr.WriteLine($"done after {watch.Elapsed.TotalSeconds:F1} s ({received} message{(received == 1 ? "" : "s")}).");
             return failed ? ExitCodes.Failure : ExitCodes.Ok;
+
+            // False when the connection ended. A refusal by the broker is reported, and the next message goes out.
+            async Task<bool> PublishAsync(string topic, byte[] payload)
+            {
+                ushort id = qos > 0 ? NextId() : (ushort)0;
+                await WriteAsync(MqttCodec.EncodePublish(version, topic, payload, qos, retain, id));
+                if (qos > 0)
+                {
+                    var ack = await WaitForAsync(MqttCodec.PubAck, id);
+                    if (ack?.Type != MqttCodec.PubAck)
+                    {
+                        stderr.WriteLine("error: the broker closed the connection instead of acknowledging the publish" + Why(ack));
+                        return false;
+                    }
+                    // MQTT 5 puts a reason code after the packet id; 0x80 and above is a refusal.
+                    if (version == 5 && ack.Body.Length >= 3 && ack.Body[2] >= 0x80)
+                    {
+                        failed = true;
+                        stderr.WriteLine($"error: the broker refused the publish to {topic} (code 0x{ack.Body[2]:X2})");
+                        return true;
+                    }
+                }
+                if (!quiet) stderr.WriteLine($"> {topic} ({payload.Length} bytes{(qos > 0 ? ", acknowledged" : "")})");
+                return true;
+            }
 
             async Task<Stream> OpenAsync()
             {

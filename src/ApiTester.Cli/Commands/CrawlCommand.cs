@@ -55,6 +55,7 @@ public static class CrawlCommand
         if (!Uri.TryCreate(positionals[0], UriKind.Absolute, out var start) || start.Scheme is not ("http" or "https"))
             throw new CliUsageException($"crawl needs an http(s) URL, got '{positionals[0]}'.");
 
+        if (mirror is not null && File.Exists(mirror)) throw new CliDataException($"--mirror {mirror} is a file; name a folder.");
         int depth = Int(depthRaw, 3, "--depth", 0), maxPages = Int(maxRaw, 500, "--max-pages", 1);
         int parallel = Int(parallelRaw, 4, "--parallel", 1), delay = Int(delayRaw, 0, "--delay", 0);
         if (parallel > 32) throw new CliUsageException("--parallel is at most 32: a crawl should not become a load test.");
@@ -114,7 +115,7 @@ public static class CrawlCommand
         var visits = new ConcurrentBag<Visit>();
         var level = new List<Found> { new(start, null, 0) };
         seen[start.ToString()] = true;
-        int fetched = 0;
+        int fetched = 0, unsaved = 0;
         var output = TextWriter.Synchronized(stdout);
         if (!json) stderr.WriteLine($"crawling {MarkdownSecrets.RedactUrl(start.ToString())} (depth {depth}, scope {scope}{(noRobots ? ", robots.txt ignored" : "")}) …");
 
@@ -139,8 +140,9 @@ public static class CrawlCommand
                     var visit = new Visit(item.Url.ToString(), item.From?.ToString(), response.StatusCode, response.Body.LongLength,
                         Math.Round(clock.Elapsed.TotalMilliseconds), response.ContentType, location, response.Error?.Message);
                     Report(visit);
-                    if (mirror is not null && response.Error is null && response.StatusCode is >= 200 and < 300)
-                        Save(mirror, item.Url, response, stderr);
+                    if (mirror is not null && response.Error is null && response.StatusCode is >= 200 and < 300 &&
+                        !Save(mirror, item.Url, response, stderr))
+                        Interlocked.Increment(ref unsaved);
 
                     var links = new List<Uri>();
                     if (location is not null && Uri.TryCreate(item.Url, location, out var target)) links.Add(target);
@@ -174,25 +176,28 @@ public static class CrawlCommand
             stderr.WriteLine();
             stderr.WriteLine($"{visits.Count} URL(s): {visits.Count(v => v.Status is >= 200 and < 300)} ok, " +
                              $"{visits.Count(v => v.Status is >= 300 and < 400)} redirected, {broken.Count} broken" +
+                             (unsaved > 0 ? $", {unsaved} not saved" : "") +
                              (fetched > maxPages ? $" — stopped at --max-pages {maxPages}" : ""));
             foreach (var b in broken)
                 stderr.WriteLine($"  {(b.Status?.ToString() ?? "ERR")}  {MarkdownSecrets.RedactUrl(b.Url)}" + (b.From is not null ? $"  (linked from {MarkdownSecrets.RedactUrl(b.From)})" : "") +
                                  (b.Error is not null ? $"  {b.Error}" : ""));
         }
-        return broken.Count == 0 ? ExitCodes.Ok : ExitCodes.Failure;
+        return broken.Count == 0 && unsaved == 0 ? ExitCodes.Ok : ExitCodes.Failure;
     }
 
-    private static void Save(string root, Uri url, ApiResponse response, TextWriter stderr)
+    private static bool Save(string root, Uri url, ApiResponse response, TextWriter stderr)
     {
         try
         {
             string path = MirrorPath.For(root, url, response.ContentType);
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             File.WriteAllBytes(path, response.Body);
+            return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
-            stderr.WriteLine($"warning: could not save {MarkdownSecrets.RedactUrl(url.ToString())}: {ex.Message}");
+            stderr.WriteLine($"error: could not save {MarkdownSecrets.RedactUrl(url.ToString())}: {ex.Message}");
+            return false;
         }
     }
 

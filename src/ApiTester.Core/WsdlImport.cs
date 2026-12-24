@@ -1,3 +1,4 @@
+using System.Security;
 using System.Xml;
 
 namespace ApiTester.Core;
@@ -102,12 +103,15 @@ public static class WsdlImport
                     .FirstOrDefault(o => o.Attribute("name") == operationName);
                 string soapAction = bindingOperation?.Elements(soapNs, "operation").FirstOrDefault()
                     ?.Attribute("soapAction") ?? "";
+                // An RPC operation's element is in the namespace its binding gives, not in the document's.
+                string? rpcNamespace = bindingOperation?.Elements(Wsdl, "input").FirstOrDefault()
+                    ?.Elements(soapNs, "body").FirstOrDefault()?.Attribute("namespace");
 
                 var model = new RequestModel
                 {
                     Method = "POST",
                     Path = address,
-                    Body = BuildEnvelope(operation, messages, targetNamespace, soap12, operationName)
+                    Body = BuildEnvelope(operation, messages, targetNamespace, rpcNamespace, soap12, operationName)
                 };
 
                 if (soap12)
@@ -145,7 +149,7 @@ public static class WsdlImport
     /// where a fabricated instance would look authoritative and be wrong.</summary>
     private static string BuildEnvelope(
         Element operation, IReadOnlyDictionary<string, Element> messages,
-        string targetNamespace, bool soap12, string operationName)
+        string targetNamespace, string? rpcNamespace, bool soap12, string operationName)
     {
         string envelopeNs = soap12
             ? "http://www.w3.org/2003/05/soap-envelope"
@@ -204,14 +208,17 @@ public static class WsdlImport
             </soap:Envelope>
             """;
 
+        bool ownNamespace = !string.IsNullOrEmpty(rpcNamespace) && rpcNamespace != targetNamespace;
+        string wrapper = ownNamespace ? $"op:{operationName}" : $"tns:{operationName}";
+        string declared = ownNamespace ? $" xmlns:op=\"{SecurityElement.Escape(rpcNamespace)}\"" : "";
         return $"""
             <?xml version="1.0" encoding="UTF-8"?>
             <soap:Envelope xmlns:soap="{envelopeNs}" xmlns:tns="{targetNamespace}">
               <soap:Header/>
               <soap:Body>
-                <tns:{operationName}>
+                <{wrapper}{declared}>
             {body}
-                </tns:{operationName}>
+                </{wrapper}>
               </soap:Body>
             </soap:Envelope>
             """;

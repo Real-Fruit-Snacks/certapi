@@ -36,4 +36,4 @@ Examples:
   certapi crawl https://docs.internal/guide/ --depth 5 --mirror .\docs-copy
   certapi crawl https://app.corp/ --exclude logout --json > crawl.jsonl
 
-Exit 0 when nothing is broken, 1 when something is, 2/3 usage/data errors.
+Exit 0 when nothing is broken, 1 when something is or could not be saved, 2/3 usage/data errors.

@@ -19,6 +19,7 @@ Subscribe:
 
 Publish:
   --publish <topic>         Publish to this topic: each -m value, or each line on stdin
+                            as it arrives
   -m, --message <text>      A message to publish (repeatable; @file reads a file)
   --retain                  Ask the broker to retain the published messages
 

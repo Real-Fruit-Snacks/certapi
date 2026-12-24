@@ -383,7 +383,9 @@ public static class CurlCommand
             if (path != "-") return File.ReadAllBytes(path);
             using var stdin = Console.OpenStandardInput();
             using var copy = new MemoryStream();
-            stdin.CopyTo(copy);
+            CliApp.SecondCtrlCQuits = true;
+            try { stdin.CopyTo(copy); }
+            finally { CliApp.SecondCtrlCQuits = false; }
             return copy.ToArray();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

@@ -56,7 +56,8 @@ By default (no --all, --match, or --hide) the table hides 404s and connection er
 
 Output:
   --json                   JSON { results, summary } instead of the table
-  -o, --output <file>      Write discovered paths as a wordlist (or the JSON report)
+  -o, --output <file>      Write what was found as a wordlist, "METHOD PATH" where the method
+                           is not GET (or the JSON report)
   --save-collection <name> Save discovered endpoints as requests in a collection
   --workspace <file>       Use a workspace file instead of the saved workspace
   -q, --quiet              No progress counter on stderr
@@ -66,7 +67,10 @@ Output:
                            Cookie, Set-Cookie, token, secret and API-key headers;
                            redacted by default)
 
-Global: --debug (verbose diagnostics) and --log-file <path> work here too.
+Ctrl+C ends the scan early; what was found until then is still shown and saved.
+
+Global: --debug (verbose diagnostics), --log-file <path>, --safe-mode (refuses a wordlist
+that names POST, PUT, PATCH or DELETE, and leaves them out of the built-in list).
 
 Examples:
   # Quick look with the built-in starter list — no wordlist needed
@@ -91,4 +95,5 @@ Examples:
   # Capture every probe as a HAR file for later replay or review
   certapi fuzz https://api.example.com -w .\endpoints.txt --har probes.har
 
-Exit 0 on completion, 1 if every probe failed to connect, 2 usage, 3 data error.
+Exit 0 on completion, 1 if every probe failed to connect, the scan was cancelled or a result
+could not be saved, 2 usage, 3 data error.

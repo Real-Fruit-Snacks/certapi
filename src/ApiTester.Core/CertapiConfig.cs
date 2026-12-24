@@ -301,8 +301,14 @@ public static class ConfigLoader
             return n;
         }
 
-        // Accepts one path or a list; relative paths are resolved against the configuration file,
-        // which is where a committed PEM bundle naturally lives.
+        // A relative path is one from the configuration file, so that the profile means the same in every
+        // folder the file is found from.
+        string? FromFile(string? path) =>
+            string.IsNullOrWhiteSpace(path) || source is null || Path.IsPathRooted(path)
+                ? path
+                : Path.GetFullPath(Path.Combine(Path.GetDirectoryName(source.Path) ?? ".", path));
+
+        // Accepts one path or a list.
         var caFiles = new List<string>();
         if (element.TryGetProperty("caFile", out var caElement))
         {
@@ -311,9 +317,7 @@ public static class ConfigLoader
             foreach (var item in items)
                 if (item.ValueKind == JsonValueKind.String &&
                     Expand(item.GetString(), "caFile", profileName, source, environment) is { Length: > 0 } raw)
-                    caFiles.Add(source is null || Path.IsPathRooted(raw)
-                        ? raw
-                        : Path.GetFullPath(Path.Combine(Path.GetDirectoryName(source.Path) ?? ".", raw)));
+                    caFiles.Add(FromFile(raw)!);
         }
 
         var headers = new List<KeyValuePair<string, string>>();
@@ -345,9 +349,9 @@ public static class ConfigLoader
             Serve = serve,
             Cert = Str("cert"),
             Store = Str("store"),
-            CertFile = Str("certFile"),
+            CertFile = FromFile(Str("certFile")),
             CertPassword = Str("certPassword"),
-            KeyFile = Str("keyFile"),
+            KeyFile = FromFile(Str("keyFile")),
             Proxy = Str("proxy"),
             ProxyUser = Str("proxyUser"),
             NoProxy = Bool("noProxy"),
@@ -360,7 +364,7 @@ public static class ConfigLoader
             CaFiles = caFiles,
             TlsMin = Str("tlsMin"),
             ConnectTimeout = Int("connectTimeout"),
-            Workspace = Str("workspace"),
+            Workspace = FromFile(Str("workspace")),
             SafeMode = Bool("safeMode"),
             Headers = headers,
             SecretHeaderNames = secretHeaders

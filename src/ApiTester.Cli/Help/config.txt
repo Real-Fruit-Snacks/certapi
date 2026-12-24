@@ -35,6 +35,9 @@ cookieJar, windows auth, and "sites" — each site with its own certificate and 
 the same form as a `serve --routes` file. `certapi serve --profile corp` then needs nothing
 else; sites typed on the command line replace the profile's list.
 
+Files a profile names (caFile, certFile, keyFile, workspace) are relative to the
+configuration file, so a profile means the same in every folder below it.
+
 A value may contain ${env:NAME}, read from the environment when the profile is used, so a
 password or a token lives in the environment and the file stays safe to commit. An unset
 variable is an error naming the profile, the field and the variable. `show` prints

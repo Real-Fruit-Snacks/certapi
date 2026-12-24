@@ -177,7 +177,10 @@ public class EndpointFuzzerTests
             await Task.Delay(5, ct);
             return Resp(200);
         }, null, cts.Token);
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await task);
+        var report = await task;   // what was found so far, and nothing about the probes that were cut off
         Assert.True(calls < 200);
+        Assert.Equal(200, report.Planned);
+        Assert.InRange(report.Total, 1, 4);
+        Assert.All(report.Results, r => Assert.Equal(FuzzOutcome.Found, r.Outcome));
     }
 }
