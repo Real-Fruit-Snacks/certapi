@@ -313,7 +313,9 @@ and a `--cert-file mock-client.pfx` in a script keep working as well. Starting i
 They are made again — with a new `mock-ca.cer`, which the start says — when a file is missing or
 unreadable, when the authority has less than about 400 days left or a certificate less than a day,
 when the authority is one from 1.100.0 or 1.100.1 (made before it was constrained), and when
-`--new-certs` asks for it. Two mocks starting at once in the same `--cert-dir` take turns, so the
+`--new-certs` asks for it. A kept server or client certificate that does not name its issuer's key,
+which Python 3.13 and other strict clients refuse, is issued again by the same authority, so
+`mock-ca.cer` stays as it is. Two mocks starting at once in the same `--cert-dir` take turns, so the
 second uses the first's certificates rather than writing its own over them. A `--tls-mode` certificate is made new every time and not
 kept; the next ordinary start serves the kept good one again. Where the keys cannot be encrypted
 (not Windows), nothing is kept and every start makes new certificates.

@@ -131,8 +131,11 @@ keys, mutations, or data exfiltration**:
 - **Read-only mode (`--read-only` / `--safe-mode`)** — Allows `GET`, `HEAD`, `OPTIONS`, and read-only
   GraphQL `query` / introspection operations; refuses mutating HTTP methods, outbound
   `ws_exchange` writes, mutating `cors_check`, `diff_env` mutations, and active `security_audit` probes.
+  A header that asks the server for another method (`X-HTTP-Method-Override`, `X-HTTP-Method`,
+  `X-Method-Override`) is judged as that method, in saved requests too.
 - **Canonical path globs (`--allow-path`, `--deny-path`)** — Enforces `*`, `**`, and `?` path globs
   after rejecting `..` dot segments, encoded slashes (`%2f`/`%5c`), and control characters. Deny wins.
+  A denied path is also compared without its `;parameters`, so `/admin/**` covers `/admin;a=1/x`.
 - **Pre-LLM DLP redaction (`--redact-pii`, `--redact-regex`)** — Centrally scrubs `Authorization`,
   `Cookie`, `Set-Cookie`, JWTs, SSNs, Luhn-valid payment cards, emails, and custom linear-time
   `NonBacktracking` regex matches across every tool response, resource, prompt, completion, and log

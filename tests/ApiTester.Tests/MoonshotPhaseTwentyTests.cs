@@ -243,7 +243,8 @@ public class MoonshotPhaseTwentyTests
             CliApp.Run(
                 ["diff-env", "--openapi", specPath, "--left-url", leftSrv.BaseUrl, "--right-url", rightSrv.BaseUrl, "--include-mutations"],
                 new StringWriter(), new StringWriter(), services: CreateServices(dir));
-            Assert.Equal(2, postCalls); // 1 Left + 1 Right
+            await Servers.ServersTests.WaitUntil(() => postCalls == 2); // 1 Left + 1 Right; told of just after the answer
+            Assert.Equal(2, postCalls);
         }
         finally { try { Directory.Delete(dir, true); } catch { } }
     }

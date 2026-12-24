@@ -449,6 +449,10 @@ public static class McpCommand
                 return $"host '{RequestGuards.DescribeHost(url)}' is not allowed";
             return dlp.CheckPath(url);
         }
+        // A saved request is sent with its headers, and one of them may ask for another method.
+        string? SavedMethodBlock(RequestModel request) =>
+            dlp.CheckHttpMethod(request.Method) ??
+            dlp.CheckMethodOverride(request.Headers.Where(h => h.Enabled).Select(h => new KeyValuePair<string, string>(h.Name, h.Value)));
         string? TrackedGate(string url)
         {
             var r = Gate(url);
@@ -498,10 +502,12 @@ public static class McpCommand
                 return PolicyErr(safeBlock);
             if (dlp.CheckHttpMethod(method, graphQlDocument, graphQlOperationName) is { } roBlock)
                 return PolicyErr(roBlock);
+            var headerList = headers.ToList();
+            if (dlp.CheckMethodOverride(headerList) is { } overrideBlock)
+                return PolicyErr(overrideBlock);
             if (Gate(url) is { } refused)
                 return PolicyErr(refused);
 
-            var headerList = headers.ToList();
             if (RequestGuards.HostHeaderMismatch(url, headerList) is { } hostProblem) return Err(hostProblem);
             foreach (var h in headerList)
                 if (HeaderValues.Problem(h.Key, h.Value) is { } valueProblem) return Err(valueProblem);
@@ -696,7 +702,7 @@ public static class McpCommand
                     SafeModePolicy.DescribeHttpBlock(savedReq.Method) is { } safeBlock)
                     return PolicyErr(safeBlock);
                 if (leaves[0].Node.Request is { } savedReq2 &&
-                    dlp.CheckHttpMethod(savedReq2.Method) is { } roBlock)
+                    SavedMethodBlock(savedReq2) is { } roBlock)
                     return PolicyErr(roBlock);
 
                 var notes = new List<string>();
@@ -769,7 +775,7 @@ public static class McpCommand
                         if (step.Node.Request is not { } stepReq) continue;
                         if (services.SafeMode && SafeModePolicy.DescribeHttpBlock(stepReq.Method) is { } safeBlock)
                             return PolicyErr($"{step.Label}: {safeBlock}");
-                        if (dlp.CheckHttpMethod(stepReq.Method) is { } roBlock)
+                        if (SavedMethodBlock(stepReq) is { } roBlock)
                             return PolicyErr($"{step.Label}: {roBlock}");
                     }
                 }
@@ -893,6 +899,7 @@ public static class McpCommand
                             ? SafeModePolicy.DescribeBlockedAction("ws_exchange send-only mode (maxMessages=0)")
                             : dlp.CheckAction("ws_exchange send-only mode (maxMessages=0)")!);
                 }
+                if (dlp.CheckMethodOverride(ObjPairs(a, "headers")) is { } overrideBlock) return PolicyErr(overrideBlock);
                 if (budget.DryRun)
                 {
                     string? wsUrl = Str(a, "url");
@@ -920,6 +927,7 @@ public static class McpCommand
                 """)!,
             a =>
             {
+                if (dlp.CheckMethodOverride(ObjPairs(a, "headers")) is { } overrideBlock) return PolicyErr(overrideBlock);
                 if (budget.DryRun)
                 {
                     string? sseUrl = Str(a, "url");
@@ -1006,6 +1014,7 @@ public static class McpCommand
                     if (m.Length == 0 || m.Any(char.IsWhiteSpace)) return Err(MethodOption.Describe("method", m));
 
                 var headerList = ObjPairs(a, "headers").ToList();
+                if (dlp.CheckMethodOverride(headerList) is { } overrideBlock) return PolicyErr(overrideBlock);
                 if (!webSocket && RequestGuards.HostHeaderMismatch(url!, headerList) is { } hostProblem) return Err(hostProblem);
                 foreach (var h in headerList)
                     if (HeaderValues.Problem(h.Key, h.Value) is { } valueProblem) return Err(valueProblem);
@@ -1282,7 +1291,7 @@ public static class McpCommand
                     if (services.SafeMode && node.Request is { } kgReq &&
                         SafeModePolicy.DescribeHttpBlock(kgReq.Method) is { } safeBlock)
                         return PolicyErr(safeBlock);
-                    if (node.Request is { } kgReq2 && dlp.CheckHttpMethod(kgReq2.Method) is { } roBlock)
+                    if (node.Request is { } kgReq2 && SavedMethodBlock(kgReq2) is { } roBlock)
                         return PolicyErr(roBlock);
                     var envName = Str(a, "env");
                     var vars = new RunVariables(() => CliWorkspace.BuildVars(state, envName, Array.Empty<string>()));
@@ -1516,6 +1525,10 @@ public static class McpCommand
                         }
                     }
                 }
+
+                foreach (var op in ops)
+                    if (EnvironmentDriftRunner.IsSafeMethod(op.Method) && dlp.CheckMethodOverride(op.Headers) is { } overrideBlock)
+                        return PolicyErr($"{op.Name}: {overrideBlock}");
 
                 var transport = McpTransport(new TransportOptions { IgnoreServerCertificateErrors = insecure });
                 var leftSide = new DriftSideConfig
@@ -1834,6 +1847,7 @@ public static class McpCommand
                     return Err(originProb);
 
                 var headerList = ObjPairs(a, "headers").ToList();
+                if (dlp.CheckMethodOverride(headerList) is { } overrideBlock) return PolicyErr(overrideBlock);
                 if (RequestGuards.HostHeaderMismatch(url!, headerList) is { } hostProb) return Err(hostProb);
                 foreach (var h in headerList)
                     if (HeaderValues.Problem(h.Key, h.Value) is { } valProb) return Err(valProb);

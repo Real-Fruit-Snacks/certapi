@@ -105,7 +105,7 @@ public static class CassetteCommand
         {
             if (services.SafeMode)
             {
-                string? block = SafeModePolicy.DescribeHttpBlock(method, null);
+                string? block = SafeModePolicy.DescribeHttpBlock(method, ParseHeaders(headerLines));
                 if (block is not null)
                     throw new CliUsageException(block);
             }
@@ -260,7 +260,7 @@ public static class CassetteCommand
         {
             foreach (var e in selected)
             {
-                string? block = SafeModePolicy.DescribeHttpBlock(e.Method, null);
+                string? block = SafeModePolicy.DescribeHttpBlock(e.Method, e.RequestHeaders.Select(h => new KeyValuePair<string, string>(h.Name, h.Value)));
                 if (block is not null)
                     throw new CliUsageException(block);
             }

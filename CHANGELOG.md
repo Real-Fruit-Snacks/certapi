@@ -180,6 +180,23 @@ a third of the size of the one in 3.3.2, and four to seven times faster to start
 - When a `--har` file cannot be written, the results, reports, and assertions still come out, and the exit code is 1.
 - A body too large for a JSON string is left out of `--har` and `send --json` with a note. The command used to fail.
 - Commands that run at the same time can share one `--log-file`. Only the first one could write to it.
+- `twin` answers only programs on this machine. A web page or another host name gets a 403 or 421; before, any page open in a browser could read and change its data.
+- `twin --har` answers by method, path, and query, in the order they were recorded, and with the recorded headers. It used to give one answer for every query.
+- `twin` keeps the type the specification gives an id, and a new item never takes the place of one that is there.
+- `guard` gives up on a target that does not answer after 10 to 30 seconds, says when a webhook fails and when it works again, and gives each target a series of its own in `/metrics`. One silent server used to stop every check.
+- `guard` and `pki serve` answer a HEAD request without a body.
+- `mitm` answers a site whose certificate it does not trust, or one that never finishes the handshake, with a 502 that gives the reason. The connection used to close without a word.
+- `mitm --export-har` keeps request bodies, with passwords and tokens masked, so `run <file.har>` can send them again. It keeps up to about 128 MB of bodies and notes the ones it leaves out.
+- `mitm` passes header text and addresses outside ASCII on as they came.
+- `mitm` makes a missing folder for its export files, refuses a file it cannot write before it starts, and exits 1 when a save fails.
+- Certificates from `mock --tls` and `pki issue` name their issuer's key, which Python 3.13 and other strict clients need. The certificate of `mock --tls` is made anew once, so a pin on the old one has to be renewed.
+- `mock --routes` no longer lists built-in routes that it does not serve.
+- `--safe-mode` and `mcp --read-only` refuse a `GET` with a header such as `X-HTTP-Method-Override: DELETE`, which many servers treat as the method it names.
+- `mcp --deny-path` also covers a path with `;parameters` in it.
+- Response headers outside ASCII are shown and saved as the text the server sent. They came out as `Ã«` and the like.
+- `curl -f` leaves the body of a failed response out, as curl does; `--fail-with-body` prints it. A switch given twice, as in `curl -s -sS`, is accepted.
+- `doctor`, `tls`, and `audit` always see whether a server asks for a client certificate. After an earlier connection to the same server in the same run, they could report that it did not.
+- `mqtt --publish` no longer fails when the broker closes the connection just as the piped input ends.
 
 ## [3.3.2] - 2026-12-21
 

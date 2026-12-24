@@ -322,7 +322,7 @@ public static class MockCertificates
             {
                 var kept = reused ? LoadKey(certDir, ServerKeyFile, protector) : null;
                 if (kept is not null && kept.HasPrivateKey && kept.Subject == "CN=localhost" && NamesLoopback(kept) &&
-                    Lasts(kept, TimeSpan.FromDays(1)) && IssuedBy(kept, ca))
+                    Lasts(kept, TimeSpan.FromDays(1)) && IssuedBy(kept, ca) && NamesIssuerKey(kept))
                     serverCert = kept;
                 else
                 {
@@ -376,7 +376,7 @@ public static class MockCertificates
                     try
                     {
                         using var client = X509CertificateLoader.LoadPkcs12FromFile(clientPath, (string?)null, X509KeyStorageFlags.EphemeralKeySet);
-                        clientGood = client.HasPrivateKey && Lasts(client, TimeSpan.FromDays(1)) && IssuedBy(client, ca);
+                        clientGood = client.HasPrivateKey && Lasts(client, TimeSpan.FromDays(1)) && IssuedBy(client, ca) && NamesIssuerKey(client);
                     }
                     catch (CryptographicException) { }
                 }
@@ -495,6 +495,14 @@ public static class MockCertificates
     private static bool NamesLoopback(X509Certificate2 cert) =>
         cert.Extensions.OfType<X509SubjectAlternativeNameExtension>().FirstOrDefault() is { } san &&
         LoopbackAddresses.All(a => san.EnumerateIPAddresses().Contains(a));
+
+    /// <summary>A leaf kept from before it carried this is refused by clients that check strictly.</summary>
+    private static bool NamesIssuerKey(X509Certificate2 leaf)
+    {
+        foreach (var extension in leaf.Extensions)
+            if (extension is X509AuthorityKeyIdentifierExtension) return true;
+        return false;
+    }
 
     private static bool Lasts(X509Certificate2 cert, TimeSpan margin) =>
         cert.NotBefore.ToUniversalTime() <= DateTime.UtcNow && cert.NotAfter.ToUniversalTime() > DateTime.UtcNow + margin;

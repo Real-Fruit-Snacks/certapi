@@ -49,6 +49,22 @@ public static class SafeModePolicy
         return $"Safe mode is enabled: HTTP {normalized} is blocked (only GET, HEAD, OPTIONS, and read-only GraphQL queries are permitted).";
     }
 
+    /// <summary>The same for a request with its headers: one of them may ask the server to carry out
+    /// another method than the one it is sent with.</summary>
+    public static string? DescribeHttpBlock(string? method, IEnumerable<KeyValuePair<string, string>> headers)
+    {
+        if (DescribeHttpBlock(method) is { } block) return block;
+        foreach (var h in headers)
+            if (IsMethodOverride(h.Key) && !IsSafeHttpMethod(h.Value))
+                return $"Safe mode is enabled: the {h.Key} header asks for HTTP {h.Value.Trim().ToUpperInvariant()}, which is blocked.";
+        return null;
+    }
+
+    /// <summary>Whether servers take a header of this name for the method to carry out: a GET that means
+    /// DELETE is a DELETE. Many read a header's _ and - as the same character.</summary>
+    internal static bool IsMethodOverride(string header) =>
+        header.Trim().Replace('_', '-').ToUpperInvariant() is "X-HTTP-METHOD-OVERRIDE" or "X-HTTP-METHOD" or "X-METHOD-OVERRIDE";
+
     /// <summary>Returns a plain safe-mode refusal message for non-HTTP mutating operations
     /// (WebSocket sends, MQTT publish, SignalR invoke/stream, active audit probes, gateways,
     /// PKI/trust/binary mutations, or system proxy changes).</summary>

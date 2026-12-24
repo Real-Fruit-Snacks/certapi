@@ -372,6 +372,8 @@ public static class ConnectionDoctor
                 {
                     // The ASCII form, which is what a certificate and SNI carry and what `send` uses.
                     TargetHost = uri.IdnHost,
+                    // A resumed session is one in which the server does not ask for a certificate again.
+                    AllowTlsResume = false,
                     RemoteCertificateValidationCallback = (_, remoteCert, chain, errors) =>
                     {
                         seenChain = ChainSnapshot.Of(chain);

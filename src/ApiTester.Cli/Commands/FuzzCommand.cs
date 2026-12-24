@@ -130,6 +130,8 @@ public static class FuzzCommand
             if (colon <= 0) throw new CliUsageException($"Header must be \"Name: value\", got '{raw}'.");
             headerPairs.Add(new(R(raw[..colon].Trim()), R(raw[(colon + 1)..].Trim())));
         }
+        if (services.SafeMode && SafeModePolicy.DescribeHttpBlock("GET", headerPairs) is { } overrideBlock)
+            throw new CliUsageException(overrideBlock);
         if (bearer is not null) headerPairs.Add(new("Authorization", "Bearer " + R(bearer)));
         if (unresolved.Count > 0)
         {

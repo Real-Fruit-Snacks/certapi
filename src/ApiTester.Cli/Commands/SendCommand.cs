@@ -512,7 +512,7 @@ public static class SendCommand
             catch (System.Text.Json.JsonException ex)
             { throw new CliDataException($"--gql-variables must be a JSON object: {ex.Message}"); }
         }
-        if (services.SafeMode && SafeModePolicy.DescribeHttpBlock(method, resolvedGraphql) is { } safeBlock)
+        if (services.SafeMode && (SafeModePolicy.DescribeHttpBlock(method, resolvedGraphql) ?? SafeModePolicy.DescribeHttpBlock("GET", headerPairs)) is { } safeBlock)
             throw new CliUsageException(safeBlock);
 
         if (unresolved.Count > 0)
@@ -1051,7 +1051,12 @@ public static class SendCommand
                 foreach (var h in response.Headers) stdout.WriteLine($"{h.Key}: {h.Value}");
                 stdout.WriteLine();
             }
-            if (bodyFile is not null && continueAt is not null)
+            if (curl is { NoErrorBody: true } && response.StatusCode >= 400)
+            {
+                // The line with the status is there already without --quiet.
+                if (quiet) stderr.WriteLine($"error: the server answered {response.StatusCode} {response.ReasonPhrase}".TrimEnd() + "; -f leaves its body out (--fail-with-body prints it).");
+            }
+            else if (bodyFile is not null && continueAt is not null)
                 notResumed = !WriteResumed(bodyFile, resumeFrom, response, quiet, stderr);
             else if (bodyFile is not null)
             {

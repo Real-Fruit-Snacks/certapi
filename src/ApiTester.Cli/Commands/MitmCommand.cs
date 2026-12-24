@@ -87,6 +87,10 @@ public static class MitmCommand
             .SelectMany(h => h.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
             .ToList();
 
+        RequireWritable("--export-har", exportHar);
+        RequireWritable("--export-openapi", exportOpenApi);
+        RequireWritable("--export-collection", exportCollection);
+
         if (check)
         {
             stdout.WriteLine($"MITM proxy configuration valid: 127.0.0.1:{port}, hosts={(patterns.Count == 0 ? "*" : string.Join(", ", patterns))}, auto-cert={!noAutoCert && pinnedCert is null} ({candidateCerts.Count} candidate(s)).");
@@ -122,7 +126,7 @@ public static class MitmCommand
         {
             string certTag = ex.ClientCertThumbprint is { Length: >= 8 } t ? $" [mTLS:{t[..8]}]" : "";
             log.WriteRequest($"[MITM] {ex.Method,-6} {ex.Url} -> {ex.StatusCode} ({ex.DurationMs:F1} ms, {ex.ResponseBytes} B){certTag}");
-        });
+        }, line => log.WriteRequest("[MITM] " + line));
 
         WinInetSystemProxy? sysProxy = null;
         // The proxy setting first: Windows gives a closed console window seconds, and an export of a
@@ -130,6 +134,7 @@ public static class MitmCommand
         using var console = new ConsoleClose(services.Cancel, first: () => sysProxy?.Dispose());
         using var quickEdit = ConsoleQuickEdit.SuspendWhile(services.StdoutIsTerminal || services.StderrIsTerminal);
         bool ran = false;
+        bool saved = true;
         try
         {
             proxy.Start();
@@ -169,9 +174,9 @@ public static class MitmCommand
                 // replace an earlier capture with an empty file.
                 if (ran)
                 {
-                    WriteExportSafe(exportHar, () => proxy.ExportHarJson(), $"HAR 1.2 ({proxy.InterceptedCount} exchange(s))", stderr);
-                    WriteExportSafe(exportOpenApi, () => proxy.ExportOpenApiJson(), "OpenAPI 3.1.0 spec", stderr);
-                    WriteExportSafe(exportCollection, () => proxy.ExportCollectionJson(), "certapi collection", stderr);
+                    saved &= WriteExport(exportHar, () => proxy.ExportHarJson(), $"HAR 1.2 ({proxy.InterceptedCount} exchange(s))", stderr);
+                    saved &= WriteExport(exportOpenApi, () => proxy.ExportOpenApiJson(), "OpenAPI 3.1.0 spec", stderr);
+                    saved &= WriteExport(exportCollection, () => proxy.ExportCollectionJson(), "certapi collection", stderr);
                 }
             }
             finally
@@ -181,21 +186,45 @@ public static class MitmCommand
                 log.Drain(TimeSpan.FromSeconds(console.Closing ? 0.5 : 2));
             }
         }
-        return ExitCodes.Ok;
+        return saved ? ExitCodes.Ok : ExitCodes.Failure;
     }
 
-    private static void WriteExportSafe(string? path, Func<string> generate, string label, TextWriter stderr)
+    /// <summary>Makes sure of an export's file before there is anything to lose: the exports are written
+    /// when the proxy stops, and what it captured is gone if they cannot be.</summary>
+    private static void RequireWritable(string option, string? path)
     {
         if (string.IsNullOrWhiteSpace(path)) return;
+        try
+        {
+            string full = Path.GetFullPath(path);
+            if (Directory.Exists(full)) throw new IOException("It is a folder.");
+            if (Path.GetDirectoryName(full) is { Length: > 0 } folder) Directory.CreateDirectory(folder);
+            if (File.Exists(full))
+                using (new FileStream(full, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete)) { }
+            // An export is written beside the file and then takes its place.
+            using (new FileStream($"{full}.{Guid.NewGuid():N}.tmp", FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose)) { }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            throw new CliDataException($"{option} cannot write to '{path}': {ex.Message}");
+        }
+    }
+
+    /// <returns>False when there was something to save and it could not be.</returns>
+    private static bool WriteExport(string? path, Func<string> generate, string label, TextWriter stderr)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return true;
         try
         {
             // Beside it first: a run that is ended while it writes leaves the earlier file whole.
             CookieJarFile.WriteAtomically(path, generate());
             stderr.WriteLine($"Exported {label} to {path}");
+            return true;
         }
         catch (Exception ex)
         {
-            stderr.WriteLine($"warning: could not write {label} to '{path}': {ex.Message}");
+            stderr.WriteLine($"error: could not write {label} to '{path}': {ex.Message}");
+            return false;
         }
     }
 

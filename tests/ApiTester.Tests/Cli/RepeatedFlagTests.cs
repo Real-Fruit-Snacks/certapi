@@ -19,6 +19,16 @@ public class RepeatedFlagTests
         Assert.Null(new Args(Array.Empty<string>()).ListValue("--noproxy"));
     }
 
+    [Fact]
+    public void A_switch_given_twice_in_a_curl_command_says_the_same_thing()
+    {
+        var args = new Args(new[] { "-s", "-sSk", "--insecure", "url" }, "send") { SwitchesRepeat = true };
+        Assert.True(args.Flag("--quiet"));
+        Assert.True(args.Flag("--insecure"));
+        Assert.True(args.Flag("-S"));
+        Assert.Equal(new[] { "url" }, args.Positionals());
+    }
+
     [Theory]
     [InlineData("--cert")]
     [InlineData("--timeout")]

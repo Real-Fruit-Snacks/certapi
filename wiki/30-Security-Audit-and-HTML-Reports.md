@@ -80,6 +80,8 @@ level or inside a profile) — to lock `certapi` into strict read-only inspectio
 - Refuses mutating HTTP methods (`POST`, `PUT`, `PATCH`, `DELETE`), WebSocket/MQTT/SignalR
   writes, active security probes (`--probe-jwt`, `--swap-token`, `--swap-cert`, `--probe-pq`),
   host trust-store edits, and proxy mutations with exit code `2`.
+- Refuses a `GET` that asks the server to treat it as one of those, with a header such as
+  `X-HTTP-Method-Override: DELETE`.
 - Automatically enables `--read-only` when starting `certapi mcp`.
 - Can only tighten: once enabled in config, there is no command-line flag to disable it.
 

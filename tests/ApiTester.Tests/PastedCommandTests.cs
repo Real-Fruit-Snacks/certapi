@@ -1,4 +1,5 @@
 using System.Text.Json;
+using ApiTester.Cli;
 using ApiTester.Core;
 
 namespace ApiTester.Tests;
@@ -47,6 +48,33 @@ public sealed class PastedCommandTests : IDisposable
         var parsed = CurlParser.Parse(command);
         Assert.Equal(address, parsed.Url);
         Assert.Empty(parsed.Warnings);
+    }
+
+    [Fact]
+    public async Task With_f_the_body_of_a_failure_is_left_out_as_curl_does()
+    {
+        await using var server = new RawHttpServer(r => r.Path == "/ok"
+            ? RawHttpServer.Response(200, "OK", "fine") : RawHttpServer.Response(404, "Not Found", "no such page"));
+        (int Code, string Out, string Err) Curl(string path, params string[] options)
+        {
+            using var body = new MemoryStream();
+            var stdout = new StringWriter();
+            var stderr = new StringWriter();
+            int code = CliApp.Run(["curl", .. options, server.BaseUrl + path, "--no-config"], TextReader.Null, stdout, stderr, body,
+                new CliServices { LiveStatePath = At("state.json"), UserConfigPath = null });
+            return (code, stdout + System.Text.Encoding.UTF8.GetString(body.ToArray()), stderr.ToString());
+        }
+
+        foreach (string[] options in new string[][] { ["-f"], ["-f", "-s", "-fsS"], ["--fail", "-s"], ["--fail-with-body", "-sf"], ["-f", "-o", At("page.txt")] })
+        {
+            var r = Curl("/gone", options);
+            Assert.True((r.Code, r.Out) == (1, ""), string.Join(" ", options) + ": " + r);
+            Assert.Contains("404 Not Found", r.Err);
+        }
+        Assert.False(File.Exists(At("page.txt")));
+        Assert.Equal((1, "no such page"), Curl("/gone", "-sf", "--fail-with-body") is var kept ? (kept.Code, kept.Out) : default);
+        Assert.Equal((0, "no such page"), Curl("/gone", "-s") is var plain ? (plain.Code, plain.Out) : default);
+        Assert.Equal((0, "fine"), Curl("/ok", "-sf") is var fine ? (fine.Code, fine.Out) : default);
     }
 
     [Fact]

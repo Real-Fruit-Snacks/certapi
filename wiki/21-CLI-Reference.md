@@ -600,6 +600,7 @@ Where curl and `send` differ, curl's meaning is kept:
 | `--json <data>` | The data, with `Content-Type: application/json` and, unless one was given, `Accept: application/json` |
 | `-G` / `--get` | The data in the query, `GET` |
 | `-E` / `--cert <value>` | A file (`.pfx`/`.p12`/`.pem`, `file:password`), `CurrentUser\MY\<thumbprint>` / `LocalMachine\MY\<thumbprint>` as curl's Windows build reads it, or — when it is not a file — a store lookup by thumbprint or subject. `--pass` is the password; `--cert-type` and `--key-type` are ignored (the file says what it is) |
+| `-f` / `--fail` | Exit 1 on a status of 400 or more, and the body of that response is left out; `--fail-with-body` prints it, as `send -f` does |
 | `-c` / `--cookie-jar <file>` | Cookies saved to the file (read from it as well, as `send` does) |
 | `-v` / `--verbose` | certapi's diagnostics on stderr (`--debug`) |
 
@@ -1822,9 +1823,9 @@ Accepts the [certificate](#certificate-options) and [transport](#transport-optio
 | `--cert <thumbprint or subject>` | none | The certificate every tool uses. **Pinned at startup — the agent cannot change it**, which is the security model: the agent chooses requests, you choose the identity |
 | `--allow <host>` | any host, with a warning | An allowed upstream host. **Repeatable, and the allowlist is the boundary**: a URL must match one of these or be a subdomain of it, so an agent cannot be talked into calling somewhere else. Without `--allow` every host is allowed and the startup line says so |
 | `--allow-any` | off | Allow every host on purpose: the start-up warning becomes a plain note. Refused beside `--allow` |
-| `--read-only` | off | Enforce read-only policy across all MCP tools (allows `GET`/`HEAD`/`OPTIONS` and read-only GraphQL `query`; blocks mutating HTTP, GraphQL mutations, outbound `ws_exchange`, mutating `cors_check`, and `diff_env` mutations). Also enabled automatically under `--safe-mode` |
+| `--read-only` | off | Enforce read-only policy across all MCP tools (allows `GET`/`HEAD`/`OPTIONS` and read-only GraphQL `query`; blocks mutating HTTP, GraphQL mutations, outbound `ws_exchange`, mutating `cors_check`, and `diff_env` mutations). A header that asks for another method (`X-HTTP-Method-Override`, `X-HTTP-Method`, `X-Method-Override`) is judged as that method. Also enabled automatically under `--safe-mode` |
 | `--allow-path <glob>` | all paths | Allow only canonical URL paths matching this glob (repeatable, e.g. `/v1/**`). Rejects encoded slashes (`%2f`/`%5c`) and `..` traversals |
-| `--deny-path <glob>` | none | Deny canonical URL paths matching this glob (repeatable; deny wins over allow, e.g. `/admin/**`). Rejects encoded slashes (`%2f`/`%5c`) and `..` traversals |
+| `--deny-path <glob>` | none | Deny canonical URL paths matching this glob (repeatable; deny wins over allow, e.g. `/admin/**`). Rejects encoded slashes (`%2f`/`%5c`) and `..` traversals. A path is also compared without its `;parameters`: `/admin;a=1/x` is denied as `/admin/x` |
 | `--redact-pii` | off | Centrally redact `Authorization`, `Cookie`, `Set-Cookie`, signed/unsigned JWTs, SSNs, Luhn-validated payment cards, and emails across all tool outputs and `resources/read` before caching or stdout |
 | `--redact-regex <pattern>` | none | Additional pre-LLM redaction regex compiled with `RegexOptions.NonBacktracking` (repeatable; validated at startup — lookarounds/backreferences exit `2`) |
 | `--summarize-above <size>` | off | Distill valid non-truncated JSON response bodies larger than this size (e.g. `16k`) into a bounded per-session LRU handle (`max 16 entries / 32 MiB`) queryable via `query_response` |
@@ -2197,18 +2198,20 @@ certapi guard [<url>...] [options]
 
 Continuously monitors one or more mTLS/API endpoints for HTTP status availability, HDR-histogram latency SLOs, and TLS certificate expiry countdowns, optionally serving Prometheus `/metrics` and JSON `/health` plus posting webhook alerts on state transitions.
 
+Targets whose addresses differ only in what the output hides (the query) are told apart by a number after the name, in the order given: `… #2`.
+
 | Option | Default | What it does |
 |---|---|---|
 | `--targets <file>` | none | JSON file containing an array of target configurations |
 | `--interval <seconds>` | `30` | Seconds between probe cycles |
 | `--expected-status <code>` | `200` | Expected HTTP status code for positional URLs |
-| `--slo-ms <ms>` | `2000` | Maximum allowed latency in milliseconds before SLO breach |
+| `--slo-ms <ms>` | `2000` | Maximum allowed latency in milliseconds before SLO breach. A target that does not answer is given up, and is DOWN, after twice that time, but after 10 s at the least and 30 s at the most (or the limit itself, if that is longer), so it does not hold up the other targets |
 | `--cert-warn-days <n>` | `30` | Warn when server TLS cert expires within N days |
 | `--cert <thumb\|subject>` | none | Client certificate from the Windows store |
 | `--store <location>` | `CurrentUser` | Certificate store (`CurrentUser` or `LocalMachine`) |
 | `--insecure` | off | Ignore upstream server certificate errors |
 | `--listen-port <n>` | none | Serve Prometheus `/metrics` and JSON `/health` on local port N |
-| `--webhook <url>` | none | POST JSON alert payload on target health transitions |
+| `--webhook <url>` | none | POST JSON alert payload on target health transitions. An alert that is not delivered is tried again the next cycle; stderr says when deliveries start to fail, with the reason, and when they work again |
 | `--once` | off | Run one probe cycle and exit (`0` if all healthy, `1` otherwise) |
 | `--prometheus` | off | Print Prometheus text exposition metrics to stdout (with `--once`) |
 | `--json` | off | Print JSON summary to stdout (with `--once`) |
@@ -2223,10 +2226,12 @@ certapi twin [--openapi <file>] [--har <file>] [--cassette <file>] [options]
 
 Synthesizes a stateful offline digital twin from an OpenAPI 3.x / Swagger 2.0 JSON specification, a HAR 1.2 recording, and/or a `.certsnap` time-travel cassette, supporting inferred CRUD collections, schema-aware response generation, HTTP/SSE/WebSocket cassette playback, latency replay, and deterministic chaos faults.
 
+An item keeps the `id` it was sent with; the ids the twin makes are numbers unless the specification says `string`. Only programs on this machine are answered: a request for a host name that is not `localhost` or a loopback address gets a `421`, and one that a browser sends for a page of another site gets a `403`. Neither changes the stored items or is copied to `--diff`.
+
 | Option | Default | What it does |
 |---|---|---|
 | `--openapi <file>` | none | OpenAPI 3.x / Swagger 2.0 JSON specification file |
-| `--har <file>` | none | HAR 1.2 recording file for response and latency replay |
+| `--har <file>` | none | HAR 1.2 recording file for response and latency replay. A request gets the recorded answer for its method, path and query (or for the path alone when no query matches), with the recorded headers; a repeated call gets its answers in recorded order and then stays at the last |
 | `--cassette <file>` | none | Time-travel `.certsnap` cassette for HTTP, flushed SSE, and RFC 6455 WebSocket playback |
 | `--port <n>` | `8899` | Local port to listen on (`0` picks a free port) |
 | `--replay-latency` | off | Replay recorded HAR response latency timings |
@@ -2251,7 +2256,13 @@ certapi mitm [options]
 
 Runs a loopback explicit HTTP/HTTPS `CONNECT` intercepting proxy with dynamic per-host leaf certificate minting, automatic TLS `CertificateRequest` CA-hint client-certificate selection from the Windows store, wildcard host passthrough tunneling, optional reversible WinINET system proxy toggle, and direct HAR 1.2 / OpenAPI 3.1 / collection export.
 
-Responses reach the client as they arrive, so event streams and downloads of any size work through the proxy. The recording keeps the first `--max-body` bytes of each body. The HAR says so in `response.content.comment` when a response was larger than 32 MB, broke off, or was still arriving at the time of the export. WebSockets (`ws://` and `wss://`) pass in both directions; only their handshake is recorded.
+Responses reach the client as they arrive, so event streams and downloads of any size work through the proxy. The recording keeps the first `--max-body` bytes of each response body. The HAR says so in `response.content.comment` when a response was larger than 32 MB, broke off, or was still arriving at the time of the export. WebSockets (`ws://` and `wss://`) pass in both directions; only their handshake is recorded.
+
+A request body is recorded whole in `request.postData`, as text or, for binary data, as base64, so that [`certapi run`](#run) can send the recorded requests again. One over `--max-body` is left out with the reason in `request.postData.comment`, and `run` refuses to replay that request. Passwords and other credential fields in JSON and URL-encoded form bodies are redacted unless `--include-secrets` is given; the fields of a multipart form are not.
+
+A site whose certificate is not trusted, such as one from an internal CA that Windows does not know, is answered with a `502` that says why, and the log has a line about it. `--insecure` accepts such certificates.
+
+The folder of an `--export-har`, `--export-openapi` or `--export-collection` file is created if it is missing. A file that cannot be written is refused at the start, also with `--check` (exit `3`), and if an export still fails on shutdown the exit code is `1`.
 
 | Option | Default | What it does |
 |---|---|---|
@@ -2266,8 +2277,8 @@ Responses reach the client as they arrive, so event streams and downloads of any
 | `--no-auto-cert` | off | Disable automatic CA-hint client certificate matching |
 | `--system-proxy` | off | Temporarily set Windows per-user WinINET proxy (restored on exit, also when the console window is closed; if `mitm` is killed, the next `certapi mitm` restores it) |
 | `--insecure` | off | Accept untrusted upstream server certificates |
-| `--include-secrets` | off | Retain Authorization, Cookie, and query secrets in exported files |
-| `--max-body <bytes>` | `1048576` | Maximum response body bytes recorded per exchange; the client always gets the whole body |
+| `--include-secrets` | off | Retain Authorization, Cookie, query, and body secrets in exported files |
+| `--max-body <bytes>` | `1048576` | Maximum bytes recorded of a response body, and the size up to which a request body is recorded; the client and the site always get the whole body |
 | `--export-har <file>` | none | Export captured exchanges as HAR 1.2 JSON on shutdown |
 | `--export-openapi <file>` | none | Export inferred OpenAPI 3.1.0 JSON on shutdown. An operation seen on another site than the first names its own server |
 | `--export-collection <file>` | none | Export captured endpoints as a `certapi` collection JSON on shutdown, with a folder for each site when there are several |

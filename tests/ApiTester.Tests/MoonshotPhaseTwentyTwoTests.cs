@@ -582,6 +582,7 @@ public sealed class MoonshotPhaseTwentyTwoTests
             string head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n50\r\ndata: partial";
             await s.WriteAsync(Encoding.ASCII.GetBytes(head), dropCts.Token);
             await s.FlushAsync(dropCts.Token);
+            await Task.Delay(300, dropCts.Token);   // a reset throws away what the client has not read yet
             c.Client.LingerState = new LingerOption(true, 0);
         }, dropCts.Token);
         var sseDrop = RunCli(null, "graphql", "subscribe", $"http://127.0.0.1:{dropPort}/graphql",

@@ -29,7 +29,7 @@ public sealed record TwinOptions(
 /// generation, HAR/cassette HTTP + SSE + WebSocket replay, and deterministic chaos fault injection.</summary>
 public sealed class DigitalTwinEngine : IDisposable
 {
-    private sealed record HarEntryData(string Method, string Path, int Status, string ContentType, byte[] Body, int TimeMs);
+    /// <summary>One recorded HTTP answer, from a cassette or from a HAR file.</summary>
     private sealed record CassetteHttpData(
         string Method,
         string Path,
@@ -44,7 +44,7 @@ public sealed class DigitalTwinEngine : IDisposable
     private readonly object _storeSync = new();
     private readonly Dictionary<string, Dictionary<string, JsonObject>> _collections = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<OpenApiRoute> _routes = new();
-    private readonly List<HarEntryData> _harEntries = new();
+    private readonly List<CassetteHttpData> _harEntries = new();
     private readonly List<CassetteHttpData> _cassetteHttp = new();
     private readonly List<(string Path, string PathAndQuery, CassetteEntry Entry)> _cassetteSse = new();
     private readonly List<(string Path, string PathAndQuery, CassetteEntry Entry)> _cassetteWs = new();
@@ -154,8 +154,7 @@ public sealed class DigitalTwinEngine : IDisposable
         {
             if (!e.TryGetProperty("request", out var req) || !e.TryGetProperty("response", out var resp)) continue;
             string method = req.TryGetProperty("method", out var mEl) ? (mEl.GetString() ?? "GET").ToUpperInvariant() : "GET";
-            string rawUrl = req.TryGetProperty("url", out var uEl) ? (uEl.GetString() ?? "/") : "/";
-            string path = Uri.TryCreate(rawUrl, UriKind.Absolute, out var u) ? NormalizePath(u.AbsolutePath) : NormalizePath(rawUrl);
+            SplitUrl(req.TryGetProperty("url", out var uEl) ? (uEl.GetString() ?? "/") : "/", out string path, out string pathAndQuery);
             int status = resp.TryGetProperty("status", out var sEl) && sEl.TryGetInt32(out int sc) ? sc : 200;
             int timeMs = e.TryGetProperty("time", out var tEl) && tEl.TryGetDouble(out double tm) ? Math.Clamp((int)tm, 0, 10_000) : 0;
 
@@ -172,29 +171,44 @@ public sealed class DigitalTwinEngine : IDisposable
                     body = isB64 ? Convert.FromBase64String(txt) : Encoding.UTF8.GetBytes(txt);
                 }
             }
-            _harEntries.Add(new HarEntryData(method, path, status, contentType, body, timeMs));
+            var headers = new List<KeyValuePair<string, string>>();
+            if (resp.TryGetProperty("headers", out var hs) && hs.ValueKind == JsonValueKind.Array)
+                foreach (var h in hs.EnumerateArray())
+                    // A name that starts with a colon is one of HTTP/2's own fields, which some browsers list too.
+                    if (h.TryGetProperty("name", out var hName) && hName.GetString() is { Length: > 0 } name && name[0] != ':' && IsReplayed(name) &&
+                        h.TryGetProperty("value", out var hValue) && hValue.GetString() is { } value)
+                        headers.Add(new(name, value));
+            _harEntries.Add(new CassetteHttpData(method, path, pathAndQuery, status, contentType, body, timeMs, headers));
         }
     }
+
+    private static void SplitUrl(string rawUrl, out string path, out string pathAndQuery)
+    {
+        if (Uri.TryCreate(rawUrl, UriKind.Absolute, out var u))
+        {
+            path = NormalizePath(u.AbsolutePath);
+            pathAndQuery = NormalizePathAndQuery(u.PathAndQuery);
+            return;
+        }
+        int qi = rawUrl.IndexOf('?');
+        path = NormalizePath(qi >= 0 ? rawUrl[..qi] : rawUrl);
+        pathAndQuery = NormalizePathAndQuery(rawUrl);
+    }
+
+    /// <summary>Whether a recorded header is sent again: not the ones that describe the connection, nor
+    /// those of an encoded body, since the recording holds the decoded one.</summary>
+    private static bool IsReplayed(string name) =>
+        !IsHopByHopHeader(name) &&
+        !name.Equals("Content-Type", StringComparison.OrdinalIgnoreCase) &&
+        !name.Equals("Content-Encoding", StringComparison.OrdinalIgnoreCase) &&
+        !name.Equals("Content-MD5", StringComparison.OrdinalIgnoreCase);
 
     public void LoadCassette(CassetteDocument cassette)
     {
         ArgumentNullException.ThrowIfNull(cassette);
         foreach (var e in cassette.Entries)
         {
-            string rawUrl = e.Url ?? "/";
-            string path;
-            string pathAndQuery;
-            if (Uri.TryCreate(rawUrl, UriKind.Absolute, out var u))
-            {
-                path = NormalizePath(u.AbsolutePath);
-                pathAndQuery = NormalizePathAndQuery(u.PathAndQuery);
-            }
-            else
-            {
-                int qi = rawUrl.IndexOf('?');
-                path = NormalizePath(qi >= 0 ? rawUrl[..qi] : rawUrl);
-                pathAndQuery = NormalizePathAndQuery(rawUrl);
-            }
+            SplitUrl(e.Url ?? "/", out string path, out string pathAndQuery);
 
             string proto = (e.Protocol ?? "http1").Trim().ToLowerInvariant();
             if (proto == "sse")
@@ -213,10 +227,7 @@ public sealed class DigitalTwinEngine : IDisposable
             byte[] body = CassetteArchive.DecodeResponseBodyBytes(e, includeSecrets: true);
             int timeMs = Math.Clamp((int)Math.Round(e.ElapsedMs), 0, 10_000);
             var headers = e.ResponseHeaders
-                .Where(h => !IsHopByHopHeader(h.Name) &&
-                    !h.Name.Equals("Content-Type", StringComparison.OrdinalIgnoreCase) &&
-                    !h.Name.Equals("Content-Encoding", StringComparison.OrdinalIgnoreCase) &&
-                    !h.Name.Equals("Content-MD5", StringComparison.OrdinalIgnoreCase))
+                .Where(h => IsReplayed(h.Name))
                 .Select(h => new KeyValuePair<string, string>(h.Name, h.Value))
                 .ToList();
             _cassetteHttp.Add(new CassetteHttpData(method, path, pathAndQuery, e.StatusCode > 0 ? e.StatusCode : 200, ct, body, timeMs, headers));
@@ -251,28 +262,41 @@ public sealed class DigitalTwinEngine : IDisposable
         return null;
     }
 
-    private CassetteHttpData? MatchCassetteHttp(string method, string path, string pathAndQuery)
+    /// <summary>The recorded answer to this request, the cassette's before the HAR's, or null. Asking for it
+    /// moves a repeated call on to its next answer.</summary>
+    private TwinResponse? Recorded(string method, string path, string pathAndQuery)
     {
-        if (_cassetteHttp.Count == 0) return null;
-        string normPq = NormalizePathAndQuery(pathAndQuery);
-        var exactPq = _cassetteHttp.Where(c => c.Method == method && c.PathAndQuery.Equals(normPq, StringComparison.OrdinalIgnoreCase)).ToList();
-        if (exactPq.Count > 0)
-            return NextSequential($"pq|{method}|{normPq}", exactPq);
+        var found = MatchHttp(_cassetteHttp, method, path, pathAndQuery) ?? MatchHttp(_harEntries, method, path, pathAndQuery);
+        return found is null ? null
+            : new TwinResponse(found.Status, found.ContentType, found.Body, _options.ReplayLatency ? found.TimeMs : 0, found.Headers);
+    }
 
-        var exactPath = _cassetteHttp.Where(c => c.Method == method && c.Path.Equals(path, StringComparison.OrdinalIgnoreCase)).ToList();
+    private CassetteHttpData? MatchHttp(List<CassetteHttpData> entries, string method, string path, string pathAndQuery)
+    {
+        if (entries.Count == 0) return null;
+        string normPq = NormalizePathAndQuery(pathAndQuery);
+        var exactPq = entries.Where(c => c.Method == method && c.PathAndQuery.Equals(normPq, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (exactPq.Count > 0)
+            return NextSequential(entries, $"pq|{method}|{normPq}", exactPq);
+
+        var exactPath = entries.Where(c => c.Method == method && c.Path.Equals(path, StringComparison.OrdinalIgnoreCase)).ToList();
         if (exactPath.Count > 0)
-            return NextSequential($"p|{method}|{path}", exactPath);
+            return NextSequential(entries, $"p|{method}|{path}", exactPath);
 
         return null;
     }
 
-    private CassetteHttpData NextSequential(string key, List<CassetteHttpData> matches)
+    private CassetteHttpData NextSequential(List<CassetteHttpData> entries, string key, List<CassetteHttpData> matches)
     {
         if (matches.Count == 1) return matches[0];
+        // A HAR stays at its last answer, as `mock --har` does with the same file: a job that was
+        // recorded as done does not become pending again. A cassette starts over.
+        bool har = ReferenceEquals(entries, _harEntries);
+        if (har) key = "har|" + key;
         lock (_storeSync)
         {
             int idx = _cassetteCursors.TryGetValue(key, out int cur) ? cur : 0;
-            _cassetteCursors[key] = (idx + 1) % matches.Count;
+            _cassetteCursors[key] = idx + 1 < matches.Count ? idx + 1 : har ? idx : 0;
             return matches[idx];
         }
     }
@@ -306,26 +330,22 @@ public sealed class DigitalTwinEngine : IDisposable
 
     private TwinResponse? TryHandleCore(string m, string path, string pathAndQuery, ReadOnlySpan<byte> requestBody)
     {
-        // 1. Exact static OpenAPI routes (non-parameterized), cassette matches, & exact HAR matches
-        //    take precedence over parameterized collection lookups (e.g. GET /orders/summary vs /orders/{id}).
+        // 1. Exact static OpenAPI routes (non-parameterized) take precedence over parameterized
+        //    collection lookups (e.g. GET /orders/summary vs /orders/{id}).
         var segs = SplitSegments(path);
         var exactStaticRoute = _routes.FirstOrDefault(r => r.Method == m && !r.Segments.Any(IsParam) &&
             r.Template.Equals(path, StringComparison.OrdinalIgnoreCase));
-        var harExact = _harEntries.FirstOrDefault(h => h.Method == m && h.Path.Equals(path, StringComparison.OrdinalIgnoreCase));
 
         // 2. Stateful CRUD collection routes (exact /collection or /collection/{id}).
-        // Only consume sequential cassette cursors when a fallback actually serves the response.
+        // Only move a recorded sequence on when a fallback actually serves the response.
         lock (_storeSync)
         {
             if (_collections.TryGetValue(path, out var items))
             {
                 if (m == "GET")
                 {
-                    if (items.Count == 0 && MatchCassetteHttp(m, path, pathAndQuery) is { } cmEmpty)
-                        return new TwinResponse(cmEmpty.Status, cmEmpty.ContentType, cmEmpty.Body,
-                            _options.ReplayLatency ? cmEmpty.TimeMs : 0, cmEmpty.Headers);
-                    if (items.Count == 0 && harExact is not null)
-                        return new TwinResponse(harExact.Status, harExact.ContentType, harExact.Body, _options.ReplayLatency ? harExact.TimeMs : 0);
+                    if (items.Count == 0 && Recorded(m, path, pathAndQuery) is { } recordedList)
+                        return recordedList;
                     var arr = new JsonArray();
                     foreach (var item in items.Values) arr.Add(item.DeepClone());
                     return JsonResp(200, arr.ToJsonString());
@@ -333,8 +353,14 @@ public sealed class DigitalTwinEngine : IDisposable
                 if (m == "POST")
                 {
                     JsonObject obj = ParseOrEmptyObject(requestBody);
-                    string id = obj["id"]?.ToString() ?? Interlocked.Increment(ref _nextId).ToString(CultureInfo.InvariantCulture);
-                    obj["id"] = id;
+                    string? id = obj["id"]?.ToString();
+                    if (id is null)
+                    {
+                        // An item that was posted with an id of its own may have the next one.
+                        do id = Interlocked.Increment(ref _nextId).ToString(CultureInfo.InvariantCulture);
+                        while (items.ContainsKey(id));
+                        obj["id"] = IdNode(id, numeric: IdType(path) is not "string");
+                    }
                     items[id] = (JsonObject)obj.DeepClone();
                     return JsonResp(201, obj.ToJsonString());
                 }
@@ -351,25 +377,24 @@ public sealed class DigitalTwinEngine : IDisposable
                     {
                         if (parentItems.TryGetValue(id, out var found))
                             return JsonResp(200, found.ToJsonString());
-                        if (MatchCassetteHttp(m, path, pathAndQuery) is { } cmItem)
-                            return new TwinResponse(cmItem.Status, cmItem.ContentType, cmItem.Body,
-                                _options.ReplayLatency ? cmItem.TimeMs : 0, cmItem.Headers);
-                        if (harExact is not null)
-                            return new TwinResponse(harExact.Status, harExact.ContentType, harExact.Body, _options.ReplayLatency ? harExact.TimeMs : 0);
+                        if (Recorded(m, path, pathAndQuery) is { } recordedItem)
+                            return recordedItem;
                         return JsonResp(404, $"{{\"error\":\"not found\",\"id\":{JsonValue.Create(id)!.ToJsonString()}}}");
                     }
                     if (m is "PUT" or "PATCH")
                     {
                         JsonObject incoming = ParseOrEmptyObject(requestBody);
-                        if (m == "PATCH" && parentItems.TryGetValue(id, out var existing))
+                        parentItems.TryGetValue(id, out var existing);
+                        // The id in the address names the item. It keeps the type it was sent or stored with.
+                        if (incoming["id"]?.ToString() != id)
+                            incoming["id"] = existing?["id"]?.DeepClone() ?? IdNode(id, numeric: IdType(parent) is "integer" or "number");
+                        if (m == "PATCH" && existing is not null)
                         {
                             var merged = (JsonObject)existing.DeepClone();
                             foreach (var kv in incoming) merged[kv.Key] = kv.Value?.DeepClone();
-                            merged["id"] = id;
                             parentItems[id] = merged;
                             return JsonResp(200, merged.ToJsonString());
                         }
-                        incoming["id"] = id;
                         parentItems[id] = (JsonObject)incoming.DeepClone();
                         return JsonResp(200, incoming.ToJsonString());
                     }
@@ -383,12 +408,9 @@ public sealed class DigitalTwinEngine : IDisposable
             }
         }
 
-        // 3. Cassette match (method + path[+query]) then HAR exact match.
-        if (MatchCassetteHttp(m, path, pathAndQuery) is { } cassetteMatch)
-            return new TwinResponse(cassetteMatch.Status, cassetteMatch.ContentType, cassetteMatch.Body,
-                _options.ReplayLatency ? cassetteMatch.TimeMs : 0, cassetteMatch.Headers);
-        if (harExact is not null)
-            return new TwinResponse(harExact.Status, harExact.ContentType, harExact.Body, _options.ReplayLatency ? harExact.TimeMs : 0);
+        // 3. Cassette match (method + path[+query]), then HAR match.
+        if (Recorded(m, path, pathAndQuery) is { } recorded)
+            return recorded;
 
         // 4. OpenAPI schema-synthesized response (static routes preferred over parameterized).
         var route = exactStaticRoute ?? _routes.FirstOrDefault(r => r.Method == m && SegmentsMatch(r.Segments, segs));
@@ -402,6 +424,57 @@ public sealed class DigitalTwinEngine : IDisposable
             return JsonResp(route.SuccessStatus, node?.ToJsonString() ?? "{}");
         }
 
+        return null;
+    }
+
+    private static JsonNode IdNode(string id, bool numeric) =>
+        numeric && long.TryParse(id, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out long n) &&
+        n.ToString(CultureInfo.InvariantCulture) == id ? JsonValue.Create(n) : JsonValue.Create(id)!;
+
+    /// <summary>The type the specification gives the <c>id</c> of a collection's items, or null when it
+    /// gives none. Any route of the collection or of its items may be the one that says it.</summary>
+    private string? IdType(string collection)
+    {
+        foreach (var r in _routes)
+        {
+            if (r.ResponseSchema is not { } schema || r.Segments.Length == 0) continue;
+            var owner = IsParam(r.Segments[^1]) ? r.Segments[..^1] : r.Segments;
+            if (("/" + string.Join('/', owner)).Equals(collection, StringComparison.OrdinalIgnoreCase) && IdType(schema, 0) is { } type)
+                return type;
+        }
+        return null;
+    }
+
+    private string? IdType(JsonElement schema, int depth)
+    {
+        schema = Resolved(schema);
+        if (depth > 8 || schema.ValueKind != JsonValueKind.Object) return null;
+        if (schema.TryGetProperty("properties", out var props) && props.ValueKind == JsonValueKind.Object && props.TryGetProperty("id", out var id))
+            return TypeOf(Resolved(id));
+        if (schema.TryGetProperty("items", out var items)) return IdType(items, depth + 1);
+        if (schema.TryGetProperty("allOf", out var parts) && parts.ValueKind == JsonValueKind.Array)
+            foreach (var part in parts.EnumerateArray())
+                if (IdType(part, depth + 1) is { } type) return type;
+        return null;
+    }
+
+    private JsonElement Resolved(JsonElement schema)
+    {
+        for (int i = 0; i < 8 && schema.ValueKind == JsonValueKind.Object && schema.TryGetProperty("$ref", out var r) &&
+             r.GetString() is { } name && _schemas.TryGetValue(name.Split('/')[^1], out var target); i++)
+            schema = target;
+        return schema;
+    }
+
+    private static string? TypeOf(JsonElement schema)
+    {
+        if (schema.ValueKind != JsonValueKind.Object || !schema.TryGetProperty("type", out var t)) return null;
+        if (t.ValueKind == JsonValueKind.String) return t.GetString();
+        // OpenAPI 3.1 supports type arrays like ["string", "null"].
+        if (t.ValueKind == JsonValueKind.Array)
+            foreach (var item in t.EnumerateArray())
+                if (item.ValueKind == JsonValueKind.String && !string.Equals(item.GetString(), "null", StringComparison.OrdinalIgnoreCase))
+                    return item.GetString();
         return null;
     }
 
@@ -420,24 +493,7 @@ public sealed class DigitalTwinEngine : IDisposable
         if (schema.TryGetProperty("enum", out var en) && en.ValueKind == JsonValueKind.Array && en.GetArrayLength() > 0)
             return JsonNode.Parse(en[0].GetRawText()) ?? JsonValue.Create("value")!;
 
-        // OpenAPI 3.1 supports type arrays like ["string", "null"].
-        string type = "object";
-        if (schema.TryGetProperty("type", out var tEl))
-        {
-            if (tEl.ValueKind == JsonValueKind.String)
-                type = tEl.GetString() ?? "object";
-            else if (tEl.ValueKind == JsonValueKind.Array)
-            {
-                foreach (var item in tEl.EnumerateArray())
-                {
-                    if (item.ValueKind == JsonValueKind.String && !string.Equals(item.GetString(), "null", StringComparison.OrdinalIgnoreCase))
-                    {
-                        type = item.GetString()!;
-                        break;
-                    }
-                }
-            }
-        }
+        string type = TypeOf(schema) ?? "object";
         string format = schema.TryGetProperty("format", out var fEl) && fEl.ValueKind == JsonValueKind.String ? (fEl.GetString() ?? "") : "";
         return type switch
         {
@@ -609,6 +665,18 @@ public sealed class DigitalTwinServer : IAsyncDisposable
                     return;
                 }
 
+                // A page of another site can send a form POST to a loopback port without asking, and a
+                // name of its own can lead here. Neither may change what the twin holds, and with
+                // --diff each request goes on to the real site with the user's client certificate.
+                var (refusedStatus, refused) = Refuse(parsed);
+                if (refused is not null)
+                {
+                    headersWritten = true;
+                    await WriteSimpleResponseAsync(stream, refusedStatus, "application/json",
+                        Encoding.UTF8.GetBytes($"{{\"error\":{JsonValue.Create(refused)!.ToJsonString()}}}"), null, false, ct).ConfigureAwait(false);
+                    return;
+                }
+
                 // 1. RFC 6455 WebSocket cassette playback (RFC 6455 §4.1 requires GET)
                 if (parsed.Method.Equals("GET", StringComparison.OrdinalIgnoreCase) &&
                     IsWebSocketUpgrade(parsed.Headers, out string? wsKey) &&
@@ -678,6 +746,22 @@ public sealed class DigitalTwinServer : IAsyncDisposable
         }
     }
 
+    /// <summary>Why a request is not answered, as `certapi serve` decides it: 421 for a Host that is not
+    /// this machine, 403 for a request a browser sent on behalf of another site.</summary>
+    private (int Status, string? Reason) Refuse(ParsedTwinRequest request)
+    {
+        foreach (var h in request.Headers)
+        {
+            if (!h.Key.Equals("Host", StringComparison.OrdinalIgnoreCase) || h.Value.Length == 0) continue;
+            string host = h.Value;
+            int end = host.StartsWith('[') ? host.IndexOf(']') + 1 : host.LastIndexOf(':');
+            if (end > 0) host = host[..end];
+            if (!BrowserRewriter.IsLocalHostName(host)) return (421, $"Host '{host}' is not a name of this machine");
+        }
+        var browser = new BrowserOptions(false, null, false, false, false, new Uri(BaseUrl));
+        return (403, BrowserRewriter.RefuseCrossSite(request.Method, request.Headers, browser));
+    }
+
     private async Task ServeSseCassetteAsync(NetworkStream stream, CassetteEntry entry, CancellationToken ct)
     {
         var head = new StringBuilder();
@@ -699,7 +783,7 @@ public sealed class DigitalTwinServer : IAsyncDisposable
         }
         head.Append("Connection: close\r\n");
         head.Append("\r\n");
-        await stream.WriteAsync(Encoding.ASCII.GetBytes(head.ToString()), ct).ConfigureAwait(false);
+        await stream.WriteAsync(Encoding.UTF8.GetBytes(head.ToString()), ct).ConfigureAwait(false);
         await stream.FlushAsync(ct).ConfigureAwait(false);
 
         long lastOffset = 0;
@@ -1084,7 +1168,7 @@ public sealed class DigitalTwinServer : IAsyncDisposable
             }
         }
         sb.Append("Connection: close\r\n\r\n");
-        await stream.WriteAsync(Encoding.ASCII.GetBytes(sb.ToString()), ct).ConfigureAwait(false);
+        await stream.WriteAsync(Encoding.UTF8.GetBytes(sb.ToString()), ct).ConfigureAwait(false);
         if (!suppressBody && body.Length > 0)
             await stream.WriteAsync(body, ct).ConfigureAwait(false);
         await stream.FlushAsync(ct).ConfigureAwait(false);
@@ -1108,6 +1192,7 @@ public sealed class DigitalTwinServer : IAsyncDisposable
         405 => "Method Not Allowed",
         409 => "Conflict",
         413 => "Payload Too Large",
+        421 => "Misdirected Request",
         429 => "Too Many Requests",
         431 => "Request Header Fields Too Large",
         500 => "Internal Server Error",

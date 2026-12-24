@@ -102,7 +102,7 @@ public static class GuardCommand
         var trust = new TrustPredicates(state);
         var transport = new TransportOptions { IgnoreServerCertificateErrors = insecure, Retries = 0 };
 
-        var guard = new PostureGuard(services.Client, targets, cert, transport, host => trust.For(host), webhook);
+        var guard = new PostureGuard(services.Client, targets, cert, transport, host => trust.For(host), webhook, stderr.WriteLine);
         try
         {
             if (listenPort is { } port)

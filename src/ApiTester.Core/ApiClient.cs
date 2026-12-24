@@ -431,7 +431,7 @@ public sealed class ApiClient : IDisposable
                 // Composed by hand rather than left to the handler (see BuildCommonHandler's
                 // UseCookies = false): added even if the caller set a Cookie header themselves,
                 // because .NET's own cookie layer appends rather than replaces, and this has to match.
-                string cookieHeader = CookieText(jar.GetCookieHeader(hopUri));
+                string cookieHeader = HeaderText(jar.GetCookieHeader(hopUri));
                 if (!string.IsNullOrEmpty(cookieHeader))
                     message.Headers.TryAddWithoutValidation("Cookie", cookieHeader);
 
@@ -841,28 +841,28 @@ public sealed class ApiClient : IDisposable
     /// anything but ASCII.</summary>
     internal static readonly HeaderEncodingSelector<HttpRequestMessage> HeaderEncoding = static (_, _) => Encoding.UTF8;
 
-    /// <summary>The jar's cookies as text. .NET reads a response header as Latin-1, so a cookie the server
-    /// set in UTF-8 is in the jar one character per byte; read back as UTF-8, the same bytes go out.</summary>
-    private static string CookieText(string cookies)
+    /// <summary>A header value that was read as Latin-1, one character for each byte, as the text it is in
+    /// UTF-8; unchanged when it is not UTF-8. A cookie from the jar goes back in the bytes the server set.</summary>
+    internal static string HeaderText(string value)
     {
         bool ascii = true;
-        foreach (char c in cookies)
+        foreach (char c in value)
         {
-            if (c > 0xFF) return cookies;
+            if (c > 0xFF) return value;
             ascii &= c < 0x80;
         }
-        if (ascii) return cookies;
-        byte[] bytes = Encoding.Latin1.GetBytes(cookies);
-        return System.Text.Unicode.Utf8.IsValid(bytes) ? Encoding.UTF8.GetString(bytes) : cookies;
+        if (ascii) return value;
+        byte[] bytes = Encoding.Latin1.GetBytes(value);
+        return System.Text.Unicode.Utf8.IsValid(bytes) ? Encoding.UTF8.GetString(bytes) : value;
     }
 
     private static List<KeyValuePair<string, string>> HeadersOf(HttpResponseMessage response)
     {
         var headers = new List<KeyValuePair<string, string>>();
         foreach (var h in response.Headers)
-            foreach (var v in h.Value) headers.Add(new(h.Key, v));
+            foreach (var v in h.Value) headers.Add(new(h.Key, HeaderText(v)));
         foreach (var h in response.Content.Headers)
-            foreach (var v in h.Value) headers.Add(new(h.Key, v));
+            foreach (var v in h.Value) headers.Add(new(h.Key, HeaderText(v)));
         return headers;
     }
 
@@ -1299,7 +1299,7 @@ public sealed class ApiClient : IDisposable
 
     /// <summary>The failure with what caused it: the outer text of a broken connection is often only
     /// "An error occurred while sending the request."</summary>
-    private static string WithCause(Exception ex)
+    internal static string WithCause(Exception ex)
     {
         var cause = ex;
         while (cause.InnerException is { } inner) cause = inner;

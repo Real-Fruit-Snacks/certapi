@@ -486,7 +486,7 @@ public class MoonshotPhaseThreeTests
             new StringContent("{\"item\":\"widget\",\"qty\":3}", Encoding.UTF8, "application/json"));
         Assert.Equal(HttpStatusCode.Created, postResp.StatusCode);
         using var created = JsonDocument.Parse(await postResp.Content.ReadAsStringAsync());
-        string id = created.RootElement.GetProperty("id").GetString()!;
+        string id = created.RootElement.GetProperty("id").GetRawText();
 
         string listJson = await http.GetStringAsync($"{server.BaseUrl}/orders");
         Assert.Contains("widget", listJson);
