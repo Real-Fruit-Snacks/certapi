@@ -156,7 +156,10 @@ public static class CliApp
             Environment.GetEnvironmentVariable("CERTAPI_WARM") == "1") return;
         bool https = args.Any(a => a.StartsWith("https://", StringComparison.OrdinalIgnoreCase));
         if (https) WarmUp.Certificates();
-        if (https || args.Any(a => a.StartsWith("http://", StringComparison.OrdinalIgnoreCase))) WarmUp.SystemProxy();
+        // .NET keeps the proxy it finds first, variables and all, so with --no-env-proxy it is not asked
+        // before the command has cleared them. No profile and no configuration file can set that option.
+        if (!args.Contains("--no-env-proxy", StringComparer.OrdinalIgnoreCase) &&
+            (https || args.Any(a => a.StartsWith("http://", StringComparison.OrdinalIgnoreCase)))) WarmUp.SystemProxy();
     }
 
     public static int Run(string[] args, TextReader input, TextWriter stdout, TextWriter stderr,

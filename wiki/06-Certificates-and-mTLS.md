@@ -103,6 +103,10 @@ networks it targets. Add **`--revocation-strict`** to treat an undeterminable st
 it's a usage error (exit 2) if you pass it without `--revocation offline` or `--revocation online`,
 since with checking off there's no unknown status for it to make fatal.
 
+A certificate that only you vouch for, with `--ca-file` or a pin, is checked the same way: its issuers
+are asked, up to the root or to the highest certificate the server sent. A self-signed certificate has
+no issuer to ask, so its status is always unknown.
+
 `--insecure` still overrides all of this — it means "trust anything" — but the diagnostics say so
 plainly (a `note:` on stderr, `--debug`, and `--json`) rather than leaving you to assume a clean check
 happened.

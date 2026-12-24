@@ -163,7 +163,7 @@ public static class MarkdownExport
             front.Add(("auth", request.AuthType));
         if (node.LastStatusCode is { } status) front.Add(("lastStatus", status.ToString()));
         if (node.LastCheckedUtc is { } checkedAt)
-            front.Add(("lastChecked", checkedAt.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")));
+            front.Add(("lastChecked", checkedAt.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture)));
 
         var tags = new List<string> { "certapi/request" };
         foreach (var folder in exported.Folders) tags.Add($"certapi/collection/{Tag(folder)}");
@@ -241,7 +241,7 @@ public static class MarkdownExport
         {
             sb.AppendLine("## Known good").AppendLine();
             string verdict = node.LastStatusCode is { } code ? $"**{code}**" : "no response";
-            sb.AppendLine($"Last checked {when.ToUniversalTime():yyyy-MM-dd} — {verdict}.");
+            sb.AppendLine($"Last checked {when.ToUniversalTime().ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)} — {verdict}.");
             sb.AppendLine();
         }
 

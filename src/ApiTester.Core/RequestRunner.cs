@@ -53,7 +53,8 @@ public sealed class RequestRunContext
     public string? CorsPreflightOrigin { get; init; }
     /// <summary>Whether the CORS preflight check requires <c>Access-Control-Allow-Credentials: true</c>.</summary>
     public bool CorsPreflightCredentials { get; init; }
-    public List<HarEntry>? HarEntries { get; init; }
+    /// <summary>Keep every exchange for a HAR file, in <see cref="RequestOutcome.HarEntries"/>.</summary>
+    public bool Har { get; init; }
     /// <summary>Per-request notes, already formatted, delivered synchronously at the moment they
     /// happen so a caller writing them to a stream keeps them in the order they occurred.</summary>
     public Action<string>? Note { get; init; }
@@ -87,6 +88,11 @@ public sealed record RequestOutcome(
     /// a caller uses to decide the run changed saved state.</summary>
     public bool CapturedValues => Captures.Count > 0;
 
+    /// <summary>The request and every redirect hop, when the run keeps a HAR. Each request has its own
+    /// list, so requests that go out side by side do not share one, and the archive is in the order of
+    /// the run whatever order they ended in.</summary>
+    public IReadOnlyList<HarEntry>? HarEntries { get; init; }
+
     /// <summary>The size of the response body, kept by <see cref="WithoutBody"/>.</summary>
     public long BodyBytes { get; init; } = Response.Body.LongLength;
 
@@ -110,8 +116,9 @@ public static class RequestRunner
     public static async Task<RequestOutcome> RunAsync(
         string label, CollectionNode node, RequestRunContext ctx, RunVariables vars, CancellationToken ct)
     {
-        var rules = AssertionEvaluator.Resolve(node.Request!.Assertions, s => VariableResolver.Resolve(s, vars.Current).Result);
-        var (response, url, preflightCheck, extraCorsResponses) = await ExecuteAsync(label, node.Request!, rules, ctx, vars.Current, ct).ConfigureAwait(false);
+        var rules = AssertionEvaluator.Resolve(node.Request!.Assertions, vars.Current);
+        var har = ctx.Har ? new List<HarEntry>() : null;
+        var (response, url, preflightCheck, extraCorsResponses) = await ExecuteAsync(label, node.Request!, rules, ctx, vars.Current, har, ct).ConfigureAwait(false);
         bool tokensCaptured = false;
         if (!ctx.NoAutoToken && response.Error is null &&
             TokenService.Capture(ctx.State, response.FinalUrl(url), response.Body, response.ContentType, response.Headers) is { } captured)
@@ -151,11 +158,11 @@ public static class RequestRunner
             ? response.Error is null && evaluated.All(a => a.Passed)
             : response.Error is null && response.StatusCode is >= 200 and < 300;
         return new RequestOutcome(label, node, node.Request!, url, response,
-            passed, captures, tokensCaptured, evaluated);
+            passed, captures, tokensCaptured, evaluated) { HarEntries = har };
     }
 
     private static async Task<(ApiResponse Response, string Url, AssertionResult? PreflightCheck, Dictionary<string, ApiResponse>? ExtraCors)> ExecuteAsync(
-        string path, RequestModel m, List<AssertionRule> rules, RequestRunContext ctx, Dictionary<string, string> vars, CancellationToken ct)
+        string path, RequestModel m, List<AssertionRule> rules, RequestRunContext ctx, Dictionary<string, string> vars, List<HarEntry>? har, CancellationToken ct)
     {
         var unresolved = new List<string>();
         string R(string s)
@@ -310,7 +317,11 @@ public static class RequestRunner
         if (response.Error is null && response.Connection?.ServerCertificateThumbprint is { } thumb &&
             TrustService.IsTrusted(ctx.State, host, thumb))
             ctx.Note?.Invoke($"{path}: trusting pinned certificate for {host}");
-        ctx.HarEntries?.AddRange(HarWriter.FromExchangeWithRedirects(request, response, ctx.HarIncludeSecrets));
+        if (response.Error is null && response.Connection?.RevocationStatus == RevocationStatus.Unknown)
+            ctx.Note?.Invoke($"{path}: {RevocationCheck.UnknownNote}");
+        if (response.Error is null && response.Connection is { ClientCertificateWithheld: true, ClientCertificateSubject: { } unsent })
+            ctx.Note?.Invoke($"{path}: {ApiClient.CertificateWithheldMessage(unsent)}");
+        har?.AddRange(HarWriter.FromExchangeWithRedirects(request, response, ctx.HarIncludeSecrets));
         // Each hop line already starts with two spaces, so the request path prefixes it the way the
         // other per-request notes on stderr do.
         if (ctx.ShowRedirects && response.Redirects.Count > 0)

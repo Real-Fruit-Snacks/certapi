@@ -162,8 +162,9 @@ internal sealed record HandshakeInfo(
 /// failure (neither), with what the revocation check observed.</summary>
 internal sealed record HandshakeRefusal(bool PinMismatch, RevocationStatus? RevocationRefusal, RevocationStatus Status)
 {
-    /// <summary>What to tell the user about an ordinary trust failure.</summary>
-    public string? Reason { get; init; }
+    /// <summary>What to tell the user about an ordinary trust failure, given the host and port the
+    /// send was for: the callback that records this sees no port.</summary>
+    public Func<string, int, string>? Reason { get; init; }
 }
 
 /// <summary>Carried by every server-certificate refusal so the classification in ApiClient's catch
@@ -284,8 +285,8 @@ internal sealed class HandlerEntry : IDisposable
 
     private readonly ConcurrentDictionary<string, bool> _certificateWanted = new();
 
-    /// <summary>The server asked for a client certificate and this handler has none to give. Kept
-    /// until a response arrives, so that a connection the server then drops can be explained: in
+    /// <summary>The server asked for a client certificate and this handler has none to give, or one that
+    /// is not from an issuer the server accepts. Kept, when there is none, until a response arrives, so that a connection the server then drops can be explained: in
     /// TLS 1.3 the handshake succeeds first, and the refusal looks like any broken connection.</summary>
     public void WantCertificate(string origin)
     {

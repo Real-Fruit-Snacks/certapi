@@ -56,6 +56,21 @@ a third of the size of the one in 3.3.2, and four to seven times faster to start
 - `--md`, `--junit`, and `--html-report` leave out cookies, keys, and tokens that a failed assertion found.
 - Piped input that starts with a byte-order mark works in `batch` and `fuzz`.
 - `fuzz` fills in `{{variables}}` in wordlist paths, and `fuzz` and `bench` accept `--strict-vars`.
+- `--no-env-proxy` works. The request still went through the proxy the environment names.
+- `send --warm` takes the route it would take without `--warm`. When the daemon was started with other proxy variables, or the upload is over about 50 MB, the request is sent directly and a note says so. Large responses come through the daemon now.
+- `daemon stop` returns once the daemon is gone. A `daemon start` right after it could leave none running.
+- `--revocation` also works for servers that are trusted through `--ca-file` or a pin. A revoked certificate was accepted there. When nobody could answer, a note says so.
+- `-C` leaves the partial file alone when the server does not continue the download, and exits 1. It used to write the error page into the file.
+- `run --parallel` keeps every request in the HAR file, in the order of the run. It could crash or lose entries, and lose tokens.
+- When a client certificate is not sent because the server asks for other issuers, a note says so. So does one about a `.pfx` file whose intermediate certificate Windows does not have.
+- `-F` sends names and file names with accents or in other scripts as UTF-8, as curl does.
+- An assertion on a variable without a value fails and names the variable.
+- `send --capture`, `token --save` and `run --record` exit 1 when the value could not be saved. They used to report success. `token --save` checks that it can save before it asks for a token.
+- `--no-proxy` works with a profile that has a proxy user.
+- `--data-urlencode` encodes the value of a `{{variable}}`.
+- Responses in ISO-8859-1, Windows-1252, and UTF-16 are read as such by assertions, captures, `--pretty`, and `--select`.
+- `--resolve`, `--connect-to`, `--noproxy`, and `--all-ips` match host names that are not written in ASCII.
+- Notes, logs, and token expiry times have the right dates on a Windows with a Thai, Arabic, or Persian calendar.
 - `pki revoke` refuses a `--reason` that does not exist. It used to record "unspecified".
 - `pki issue` commands that run at the same time take turns, so every issued certificate is in the ledger and can be revoked. They used to overwrite each other's entries.
 - Secrets that this Windows user cannot decrypt are no longer lost on a save. In a folder workspace they stay in `.env.local`; for a workspace file, the previous file is kept as a `.bak`. A damaged `.env.local` stops the save instead of being replaced.
@@ -69,11 +84,11 @@ a third of the size of the one in 3.3.2, and four to seven times faster to start
 - `sse`, `ws`, `mqtt`, `signalr`, `graphql subscribe` and `send --watch` end when the program that reads their output has gone, as in `| head`. They used to run on for nobody.
 - `connections` accepts servers pinned with `certapi trust add`.
 - `signalr --on` filters the output of `--json` too, `ws` and `mqtt --publish` leave out the byte-order mark Windows PowerShell puts in front of piped text, and `ws` ends within 5 seconds when the server does not answer its close.
-- An untrusted server certificate is explained, by every command that connects: expired, issued for another name, self-signed or from an unknown issuer, with what to do about it. A server that drops the connection because it got no client certificate is reported as that.
+- An untrusted server certificate is explained, by every command that connects: expired, issued for another name, self-signed or from an unknown issuer, with the command that shows it and what to do about it. A server that drops the connection because it got no client certificate is reported as that.
 - `--wire`, `--wire-file` and `--frames` work for `http://` addresses. They used to show nothing.
 - `{{variables}}` in assertions are filled in, for `run`, `send --assert` and `send --until`.
 - `certapi run` finds a saved request whose name contains slashes, such as one made by `import curl`.
-- `curl -o /dev/null` discards the body on Windows. `-w` is read when it is quoted inside a whole curl command.
+- `-o /dev/null` and `-D /dev/null` discard the output on Windows. `-w` is read when it is quoted inside a whole curl command.
 - `certapi serve` keeps running when a client with large headers disconnects early. So do the `/metrics` page of `guard`, the `pki` server and `twin`.
 - `serve --h2-listener` and `bench --raw-engine --http2` read Huffman-coded headers, which Node, browsers and most other HTTP/2 programs send.
 - A response whose `Content-Encoding` is wrong keeps its status, and the error says so. `fuzz` no longer hides such pages.

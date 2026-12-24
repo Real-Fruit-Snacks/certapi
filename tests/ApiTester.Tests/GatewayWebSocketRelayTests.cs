@@ -12,14 +12,7 @@ public class GatewayWebSocketRelayTests
     /// hanging the suite.</summary>
     private static readonly TimeSpan Limit = TimeSpan.FromSeconds(15);
 
-    private static int FreePort()
-    {
-        var l = new TcpListener(IPAddress.Loopback, 0);
-        l.Start();
-        int p = ((IPEndPoint)l.LocalEndpoint).Port;
-        l.Stop();
-        return p;
-    }
+    private static int FreePort() => Cli.ServeFixture.FreePort();
 
     /// <summary>Stands in for the gateway's own listener: accepts one browser WebSocket and hands it
     /// to the relay, which is how ServeCommand reaches this code. The relay's outcome — the

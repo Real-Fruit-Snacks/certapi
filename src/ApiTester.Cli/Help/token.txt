@@ -41,7 +41,8 @@ Endpoint & client:
   --param k=v                  Extra form parameter (audience, resource, …); repeatable
 
 Reuse:
-  --save                       Store the access token for reuse by `certapi send`
+  --save                       Store the access token for reuse by `certapi send`. Exits 1,
+                               the token still printed, when it could not be stored
   --for <api-url>              API origin the saved token applies to (repeatable; required
                                with --save). e.g. --for https://api.example.com
   --workspace <file>           Save into a workspace file instead of the live state

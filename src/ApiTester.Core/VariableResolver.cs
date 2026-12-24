@@ -69,7 +69,11 @@ public static partial class VariableResolver
     /// <summary>Apply <paramref name="escape"/> to every span *outside* a <c>{{variable}}</c> token,
     /// leaving the tokens themselves verbatim. Exports use this: an exported artifact is a template
     /// someone fills in later, so its tokens must survive escaping intact.</summary>
-    public static string EscapeOutsideTokens(string value, Func<string, string> escape)
+    public static string EscapeOutsideTokens(string value, Func<string, string> escape) =>
+        EscapeOutsideTokens(value, escape, token: null);
+
+    /// <param name="token">What to write for the variable of this name; null leaves the token verbatim.</param>
+    internal static string EscapeOutsideTokens(string value, Func<string, string> escape, Func<string, string>? token)
     {
         if (string.IsNullOrEmpty(value)) return value ?? "";
 
@@ -77,11 +81,31 @@ public static partial class VariableResolver
         int last = 0;
         foreach (Match m in Token.Matches(value))
         {
+            if (token is not null && m.Groups[1].Length == 0) continue;   // "{{}}" names nothing: it is text
             sb.Append(escape(value[last..m.Index]));
-            sb.Append(m.Value);
+            sb.Append(token is null ? m.Value : token(m.Groups[1].Value));
             last = m.Index + m.Length;
         }
         sb.Append(escape(value[last..]));
         return sb.ToString();
     }
+
+    /// <summary>The variables <paramref name="template"/> names that have no value: undefined ones, and
+    /// secrets that are only a name here (<see cref="VariableSet"/>).</summary>
+    internal static IEnumerable<string> WithoutValue(string template, IReadOnlyDictionary<string, string> vars)
+    {
+        if (!template.Contains("{{", StringComparison.Ordinal)) yield break;
+        foreach (string name in Resolve(template, vars).Unresolved) yield return name;
+        if (vars is not VariableSet { SecretsWithoutValue: { Count: > 0 } names }) yield break;
+        foreach (Match m in Token.Matches(template))
+            if (names.Contains(m.Groups[1].Value)) yield return m.Groups[1].Value;
+    }
+}
+
+/// <summary>The variables a request is resolved with, and which of the empty ones are secrets whose
+/// value is not here: a workspace checked out without its secrets, or one another Windows user
+/// encrypted. A request sends those empty; an assertion must not pass on one.</summary>
+public sealed class VariableSet() : Dictionary<string, string>(StringComparer.Ordinal)
+{
+    public HashSet<string> SecretsWithoutValue { get; } = new(StringComparer.Ordinal);
 }

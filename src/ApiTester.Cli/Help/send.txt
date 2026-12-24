@@ -73,7 +73,10 @@ Request:
   --windows-password <p>  the password
   --timeout <seconds>     Default 100
   --warm                  Route through the running `certapi daemon` over a user-scoped
-                          named pipe to reuse warm HTTP/2+3 connections and unlocked certs
+                          named pipe to reuse warm HTTP/2+3 connections and unlocked certs.
+                          Sent directly, with a note, when the daemon was started with other
+                          proxy variables than this shell has, or the request body is larger
+                          than about 50 MB
   --warm-pipe <name>      Override the named pipe used with --warm
 
 TLS / certificates:
@@ -115,7 +118,8 @@ Variables:
   --strict-vars           Unresolved {{tokens}} become an error instead of a warning
   --capture var=path      Save a response value into an environment variable after the
                           send (repeatable). path is a JSON body path (access_token,
-                          data.token) or header:Name for a response header.
+                          data.token) or header:Name for a response header. Exits 1
+                          when the value could not be saved.
 
 Testing:
   --assert "<expr>"       Check the response and exit 1 if it fails (repeatable). Syntax:
@@ -160,7 +164,8 @@ Output:
   -r, --range <a-b>       Ask for part of the body (bytes=a-b; 500- from 500 on, -500 the
                           last 500)
   -C, --continue-at <n|-> Resume a download into -o's file from byte n, or - for where the
-                          file ends. A server that ignores ranges gets the file rewritten
+                          file ends. A server that ignores ranges gets the file rewritten;
+                          any other answer than the rest leaves it as it is and exits 1
   --timing                Where the time went: DNS, connect, TLS, wait for the server,
                           first byte, download, total (stderr; in the envelope with --json)
   --dry-run               Resolve variables, profile, cert, headers, and URL and print the

@@ -160,7 +160,7 @@ public sealed record ProxyBypassRule
             return false;
         }
 
-        rule = new ProxyBypassRule(normalized, Kind.Domain, port, null, null, suffix);
+        rule = new ProxyBypassRule(normalized, Kind.Domain, port, null, null, HostNames.Ascii(suffix));
         return true;
     }
 
@@ -185,7 +185,7 @@ public sealed record ProxyBypassRule
 
     private bool DomainMatches(string host)
     {
-        string trimmedHost = host.TrimEnd('.');
+        string trimmedHost = HostNames.Ascii(host.TrimEnd('.'));
         return trimmedHost.Equals(_suffix, StringComparison.OrdinalIgnoreCase)
             || trimmedHost.EndsWith("." + _suffix, StringComparison.OrdinalIgnoreCase);
     }

@@ -87,7 +87,7 @@ public sealed class CliLog : IDisposable
         if (_file is null) return;
         lock (_lock)
         {
-            try { _file.WriteLine($"{DateTime.UtcNow:yyyy-MM-dd'T'HH:mm:ss.fff'Z'} [{level}] {stamp} {message}"); }
+            try { _file.WriteLine($"{DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", System.Globalization.CultureInfo.InvariantCulture)} [{level}] {stamp} {message}"); }
             catch { /* never break the command over logging */ }
         }
     }

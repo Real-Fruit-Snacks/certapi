@@ -111,8 +111,8 @@ public static class SendCommand
         bool strictVars = args.Flag("--strict-vars");
         bool warm = args.Flag("--warm") || string.Equals(services.Environment("CERTAPI_WARM"), "1", StringComparison.Ordinal);
         string? warmPipe = args.Value("--warm-pipe");
-        string? outFile = args.Value("-o", "--output");
-        string? dumpHeaderFile = args.Value("-D", "--dump-header");
+        string? outFile = Discarded(args.Value("-o", "--output"));
+        string? dumpHeaderFile = Discarded(args.Value("-D", "--dump-header"));
         bool include = args.Flag("--include") || head;
         bool pretty = args.Flag("--pretty");
         string? selectPath = args.Value("--select");
@@ -227,6 +227,8 @@ public static class SendCommand
             throw new CliUsageException("--data-urlencode builds a form body; it cannot be combined with --data-file, -F or --graphql (it can join -d, as in curl).");
         if (continueAt is not null && (outFile is null || outFile == "-"))
             throw new CliUsageException("-C/--continue-at resumes a download into a file: give -o <file>.");
+        if (continueAt is not null && selectPath is not null)
+            throw new CliUsageException("-C/--continue-at continues the file with the response itself, and --select writes one value of it: give one.");
         if (continueAt is not null && rangeSpec is not null)
             throw new CliUsageException("-C/--continue-at and --range both set the Range header: give one.");
         long? maxFilesize = null;
@@ -401,11 +403,12 @@ public static class SendCommand
             return resolved;
         }
 
-        string Known(string s) => VariableResolver.Resolve(s, vars).Result;
-        assertRules = AssertionEvaluator.Resolve(assertRules, Known);
-        if (untilRule is not null) untilRule = AssertionEvaluator.Resolve([untilRule], Known)[0];
+        assertRules = AssertionEvaluator.Resolve(assertRules, vars);
+        if (untilRule is not null) untilRule = AssertionEvaluator.Resolve([untilRule], vars)[0];
+        // It can never pass, so there is nothing to poll for.
+        if (untilRule?.WithoutValue is { } untilMissing) throw new CliDataException($"--until: {untilMissing}.");
 
-        url = R(url);
+        url = R(FillEncoded(url, R));
         if (querySpecs.Count > 0) url = RequestUrl.AppendQuery(url, ParseQuery(querySpecs).Select(kv => new KeyValuePair<string, string>(R(kv.Key), R(kv.Value))));
         var headerPairs = new List<KeyValuePair<string, string>>();
         // A Content-Type typed with -H describes the body, as in curl; the HTTP stack only takes it
@@ -492,7 +495,7 @@ public static class SendCommand
         // The profile's standing headers fill in behind whatever was typed: a name set here wins.
         if (services.Profile is { } sendProfile)
             headerPairs = new List<KeyValuePair<string, string>>(sendProfile.WithStandingHeaders(headerPairs));
-        if (body is not null) body = R(body);
+        if (body is not null) body = R(FillEncoded(body, R));
         string? resolvedGraphql = null;
         if (graphql is not null)
         {
@@ -713,13 +716,21 @@ public static class SendCommand
                 transport.LocalAddress is null &&
                 transport.UnixSocket is null &&
                 transport.NamedPipe is null;
+            var warmBodyBytes = !warmEligible ? null
+                : request.BodyBytes ?? (request.Body is not null ? Encoding.UTF8.GetBytes(request.Body) : null);
+            string? withoutDaemon = null;
+            if (warmBodyBytes?.Length > WarmDaemonClient.MaxBase64BodyBytes)
+            {
+                warmEligible = false;
+                if (WarmDaemonClient.PipeExists(warmPipe)) withoutDaemon = WarmDaemonClient.BodyTooLarge;
+            }
 
             if (warmEligible)
             {
-                var warmBodyBytes = request.BodyBytes ?? (request.Body is not null ? Encoding.UTF8.GetBytes(request.Body) : null);
                 var callResult = WarmDaemonClient.CallDetailedAsync(new WarmDaemonRequest
                 {
-                    Op = "send",
+                    Op = WarmDaemonRequest.SendOp,
+                    ProxyEnvironment = ProxyEnvironment.Fingerprint(services.Environment),
                     Method = request.Method.Method,
                     Url = request.Url,
                     Headers = request.Headers.Select(h => new WarmHeader { Key = h.Key, Value = h.Value }).ToList(),
@@ -759,6 +770,7 @@ public static class SendCommand
                         {
                             TlsProtocol = daemonResp.TlsProtocol,
                             ClientCertificateSent = daemonResp.ClientCertificateSent,
+                            ClientCertificateWithheld = daemonResp.ClientCertificateWithheld,
                             ServerCertificateSubject = daemonResp.ServerSubject,
                             RevocationMode = (RevocationMode)daemonResp.RevocationMode,
                             RevocationStatus = (RevocationStatus)daemonResp.RevocationStatus
@@ -771,7 +783,7 @@ public static class SendCommand
                             ReasonPhrase = daemonResp.ReasonPhrase,
                             Headers = daemonResp.Headers?.Select(h => new KeyValuePair<string, string>(h.Key, h.Value)).ToList()
                                 ?? new List<KeyValuePair<string, string>>(),
-                            Body = string.IsNullOrEmpty(daemonResp.BodyBase64) ? Array.Empty<byte>() : Convert.FromBase64String(daemonResp.BodyBase64),
+                            Body = daemonResp.RawBody ?? Array.Empty<byte>(),
                             ContentType = daemonResp.ContentType,
                             BodyTruncated = daemonResp.BodyTruncated,
                             Attempts = Math.Max(1, daemonResp.Attempts),
@@ -788,6 +800,7 @@ public static class SendCommand
                             Error = new ApiError((ApiErrorKind)(daemonResp.ErrorKind ?? (int)ApiErrorKind.Unknown), daemonResp.Error ?? "daemon send failed")
                         };
                 }
+                else if (callResult.Status == WarmDaemonCallStatus.Declined) withoutDaemon = callResult.Error;
                 else if (callResult.Status == WarmDaemonCallStatus.Failed)
                 {
                     // Never fall back to direct send after the daemon accepted the pipe connection,
@@ -799,6 +812,11 @@ public static class SendCommand
                 }
             }
 
+            if (withoutDaemon is not null)
+            {
+                services.Log.Debug($"warm daemon: not used, {withoutDaemon}");
+                if (!quiet) stderr.WriteLine($"note: sent directly, not through the daemon: {withoutDaemon}.");
+            }
             if (warmResp is not null)
             {
                 response = warmResp;
@@ -890,6 +908,10 @@ public static class SendCommand
         if (!quiet && response.Connection?.RevocationStatus == RevocationStatus.NotEnforced)
             stderr.WriteLine(
                 "note: revocation checking was requested but not enforced, because --insecure accepts any certificate.");
+        if (!quiet && response.Error is null && response.Connection?.RevocationStatus == RevocationStatus.Unknown)
+            stderr.WriteLine("note: " + RevocationCheck.UnknownNote);
+        if (!quiet && response.Error is null && response.Connection?.ClientCertificateWithheld == true && cert is not null)
+            stderr.WriteLine("note: " + ApiClient.CertificateWithheldMessage(cert.Subject));
 
         // ---- diff ----
         // Computed here so the JSON envelope below can carry it. A transport failure produced no
@@ -904,14 +926,13 @@ public static class SendCommand
             stderr.WriteLine(DiffText.Format(diff));
         }
 
-        bool stateDirty = false;
+        bool stateDirty = false, captureLost = false;
+        string? capturedNames = null;
         if (captureRules.Count > 0 && response.Error is null)
         {
             var outcome = CaptureApplier.Apply(state, captureRules, response.Body, response.ContentType, response.Headers, envName);
             var ok = outcome.Where(o => o.Ok).Select(o => o.Variable).ToList();
-            if (ok.Count > 0)
-                stderr.WriteLine($"captured {string.Join(", ", ok)} (environment " +
-                                 $"{envName ?? state.Environments.First(e => e.Id == state.ActiveEnvironmentId).Name})");
+            if (ok.Count > 0) capturedNames = string.Join(", ", ok);
             foreach (var b in outcome.Where(o => !o.Ok)) stderr.WriteLine($"capture '{b.Variable}' failed: {b.Error}");
             stateDirty |= outcome.Count > 0;
         }
@@ -946,11 +967,22 @@ public static class SendCommand
                         CaptureApplier.Apply(fresh, captureRules, response.Body, response.ContentType, response.Headers, envName);
                     if (tokenCaptured)
                         TokenService.Capture(fresh, response.FinalUrl(url), response.Body, response.ContentType, response.Headers);
-                    SaveState(fresh, workspace, services, stderr);
+                    string path = workspace ?? services.LiveStatePath;
+                    CliWorkspace.ReportSaveResult(WorkspaceStore.SaveTo(fresh, path), path, stderr);
                 });
+                if (capturedNames is not null)
+                    stderr.WriteLine($"captured {capturedNames} (environment " +
+                                     $"{envName ?? state.Environments.First(e => e.Id == state.ActiveEnvironmentId).Name})");
             }
-            catch (Exception ex) when (ex is TimeoutException or CliDataException)
-            { stderr.WriteLine($"warning: could not save captured values: {ex.Message}"); }
+            catch (Exception ex)
+            {
+                // --capture asked for the value to be kept, and the next command counts on it. A token
+                // that is picked up without being asked for is a convenience, and only worth a warning.
+                captureLost = capturedNames is not null;
+                stderr.WriteLine(captureLost
+                    ? $"error: could not save captured values ({capturedNames}): {ex.Message}"
+                    : $"warning: could not save captured values: {ex.Message}");
+            }
         }
 
         if (dumpHeaderFile is not null && response.Error is null)
@@ -966,10 +998,10 @@ public static class SendCommand
         // gets what it can draw (ConsoleBody); a file or a pipe gets every byte.
         string? bodyFile = outFile == "-" ? null : outFile;
         bool consoleLimits = services.StdoutIsTerminal && outFile is null;
-        bool selectMissed = false;
+        bool selectMissed = false, notResumed = false;
         if (selectPath is not null && response.Error is null)
         {
-            if (TrySelectJsonPath(response.Body, selectPath, rawSelect, out string selected, out string? selErr))
+            if (TrySelectJsonPath(ResponseCharset.ToUtf8(response.Body, response.ContentType), selectPath, rawSelect, out string selected, out string? selErr))
             {
                 if (bodyFile is not null) File.WriteAllText(bodyFile, selected + "\n", new UTF8Encoding(false));
                 else stdout.WriteLine(selected);
@@ -982,7 +1014,11 @@ public static class SendCommand
         }
         else if (json)
         {
-            if (bodyFile is not null && response.Error is null) File.WriteAllBytes(bodyFile, response.Body);
+            if (bodyFile is not null && response.Error is null)
+            {
+                if (continueAt is not null) notResumed = !WriteResumed(bodyFile, resumeFrom, response, quiet, stderr);
+                else File.WriteAllBytes(bodyFile, response.Body);
+            }
             stdout.WriteLine(BuildEnvelope(response, includeBody: bodyFile is null, diff: diff, timing: timing ? phases : null));
         }
         else if (response.Error is null)
@@ -994,7 +1030,7 @@ public static class SendCommand
                 stdout.WriteLine();
             }
             if (bodyFile is not null && continueAt is not null)
-                WriteResumed(bodyFile, resumeFrom, response, quiet, stderr);
+                notResumed = !WriteResumed(bodyFile, resumeFrom, response, quiet, stderr);
             else if (bodyFile is not null)
             {
                 File.WriteAllBytes(bodyFile, response.Body);
@@ -1050,7 +1086,7 @@ public static class SendCommand
             foreach (var line in CorsLines(corsOrigin, request, response)) stderr.WriteLine(line);
 
         if (response.Error is not null) return ExitCodes.Failure;
-        if (untilTimedOut || selectMissed) return ExitCodes.Failure;
+        if (untilTimedOut || selectMissed || notResumed) return ExitCodes.Failure;
         if (maxSizeBytes is { } sizeLimit && response.Body.LongLength > sizeLimit)
         {
             stderr.WriteLine($"response body ({response.Body.LongLength} bytes) exceeded --max-size {sizeLimit} bytes.");
@@ -1102,7 +1138,7 @@ public static class SendCommand
         // into an exit code, and it is folded in after the assertions so a send with both has
         // reported both before either decides the result.
         if (assertionsFailed || (diffFail && diff is { Identical: false })) return ExitCodes.Failure;
-        if (fail && response.StatusCode is >= 400) return ExitCodes.Failure;
+        if (captureLost || (fail && response.StatusCode is >= 400)) return ExitCodes.Failure;
         return ExitCodes.Ok;
     }
 
@@ -1128,6 +1164,35 @@ public static class SendCommand
             yield return $"cors: a browser would send a preflight first ({reason}); `certapi cors` checks it";
     }
 
+    /// <summary>Where a command written for another system throws the body or the headers away.</summary>
+    private static string? Discarded(string? file) =>
+        file == "/dev/null" && OperatingSystem.IsWindows() ? "NUL" : file;
+
+    // Around the name of a {{variable}} inside --data-urlencode content, whose value is what has to be
+    // encoded and is not known yet. These two characters are reserved, so no text contains them.
+    private const char EncodedStart = '\uFDD0', EncodedEnd = '\uFDD1';
+
+    private static string Encoded(string content) =>
+        !content.Contains("{{", StringComparison.Ordinal) ? Uri.EscapeDataString(content)
+            : VariableResolver.EscapeOutsideTokens(content, Uri.EscapeDataString, name => EncodedStart + name + EncodedEnd);
+
+    /// <summary>The variables <see cref="Encoded"/> left open, filled in with their encoded values.
+    /// One without a value stays as it was typed, encoded like the text around it.</summary>
+    private static string FillEncoded(string text, Func<string, string> resolve)
+    {
+        if (!text.Contains(EncodedStart)) return text;
+        var sb = new StringBuilder(text.Length);
+        int at = 0;
+        for (int start; (start = text.IndexOf(EncodedStart, at)) >= 0;)
+        {
+            int end = text.IndexOf(EncodedEnd, start);
+            if (end < 0) break;
+            sb.Append(text, at, start - at).Append(Uri.EscapeDataString(resolve("{{" + text[(start + 1)..end] + "}}")));
+            at = end + 1;
+        }
+        return sb.Append(text, at, text.Length - at).ToString();
+    }
+
     /// <summary>curl's --data-urlencode forms: "content", "=content", "name=content", "@file" and
     /// "name@file" — the content (or the file's text) percent-encoded, the name as written.</summary>
     internal static string UrlEncodedPart(string spec)
@@ -1139,36 +1204,53 @@ public static class SendCommand
             string name = spec[..at];
             string path = spec[(at + 1)..];
             if (!File.Exists(path)) throw new CliDataException($"--data-urlencode: file not found: {path}");
-            string encodedFile = Uri.EscapeDataString(File.ReadAllText(path));
+            string encodedFile = Encoded(File.ReadAllText(path));
             return name.Length == 0 ? encodedFile : name + "=" + encodedFile;
         }
-        if (eq < 0) return Uri.EscapeDataString(spec);
-        if (eq == 0) return Uri.EscapeDataString(spec[1..]);
-        return spec[..eq] + "=" + Uri.EscapeDataString(spec[(eq + 1)..]);
+        if (eq < 0) return Encoded(spec);
+        if (eq == 0) return Encoded(spec[1..]);
+        return spec[..eq] + "=" + Encoded(spec[(eq + 1)..]);
     }
 
     /// <summary>-C: a 206 continues the file from where it stopped; a 200 means the server ignored
     /// the range and sent everything, so the file is replaced; a 416 for a file that is already
-    /// whole leaves it alone.</summary>
-    private static void WriteResumed(string file, long from, ApiResponse response, bool quiet, TextWriter stderr)
+    /// whole leaves it alone. Any other answer is not the download, an error page for one: the file
+    /// keeps what it has, and the result is false.</summary>
+    private static bool WriteResumed(string file, long from, ApiResponse response, bool quiet, TextWriter stderr)
     {
+        bool NotResumed(string why)
+        {
+            stderr.WriteLine($"error: {file} was not continued: {why}.{(File.Exists(file) ? " It is as it was." : "")}");
+            return false;
+        }
+
+        var range = response.Headers.FirstOrDefault(h => h.Key.Equals("Content-Range", StringComparison.OrdinalIgnoreCase)).Value is { } sent &&
+                    System.Net.Http.Headers.ContentRangeHeaderValue.TryParse(sent, out var parsed) ? parsed : null;
         if (response.StatusCode == 206 && from > 0)
         {
+            if (range?.From is { } start && start != from)
+                return NotResumed($"byte {from} was asked for, and the server sent from byte {start}");
             using var stream = new FileStream(file, FileMode.OpenOrCreate, FileAccess.Write);
             stream.SetLength(from);
             stream.Seek(from, SeekOrigin.Begin);
             stream.Write(response.Body);
             if (!quiet) stderr.WriteLine($"resumed {file} at {OutputText.Size(from)}; now {OutputText.Size(stream.Length)}");
-            return;
+            return true;
         }
         if (response.StatusCode == 416 && from > 0)
         {
+            if (range?.Length is { } whole && whole != from)
+                return NotResumed($"byte {from} was asked for, and the server's file has {whole} bytes");
             if (!quiet) stderr.WriteLine($"note: {file} is already complete ({OutputText.Size(from)}); nothing was downloaded.");
-            return;
+            return true;
         }
-        if (from > 0 && response.StatusCode is >= 200 and < 300 && !quiet)
+        // 201 to 205 say that something else happened, and carry no file to replace this one with.
+        if (response.StatusCode is not (>= 200 and < 300) || (from > 0 && response.StatusCode is not (200 or 203)))
+            return NotResumed($"the server answered {response.StatusCode} {response.ReasonPhrase}".TrimEnd());
+        if (from > 0 && !quiet)
             stderr.WriteLine("note: the server ignored the range and sent the whole file, so it was written from the start.");
         File.WriteAllBytes(file, response.Body);
+        return true;
     }
 
     /// <summary>curl's <c>--aws-sigv4 "aws:amz[:region[:service]]"</c>. Only the AWS provider
@@ -1338,10 +1420,11 @@ public static class SendCommand
         }
         // A JSON body that is not going to a console is written as it is formatted, in chunks,
         // rather than built into one string first — several times the body's size for a big one.
-        if (!consoleLimits && ResponseFormatter.TriesJsonFirst(response) && ResponseFormatter.IsWellFormedJson(response.Body))
+        byte[] utf8 = ResponseCharset.ToUtf8(response.Body, response.ContentType);
+        if (!consoleLimits && ResponseFormatter.TriesJsonFirst(response) && ResponseFormatter.IsWellFormedJson(utf8))
         {
             using (var chunks = new TextWriterBufferWriter(stdout))
-                ResponseFormatter.TryWriteJson(response.Body, chunks);
+                ResponseFormatter.TryWriteJson(utf8, chunks);
             stdout.WriteLine();
             return;
         }
@@ -1476,9 +1559,9 @@ public static class SendCommand
                 transport: transport,
                 trustServerCertificate: trustCert,
                 cookies: cookieJar, wireLog: null, cancellationToken: services.Cancel).GetAwaiter().GetResult();
-            string stamp = DateTime.Now.ToString("HH:mm:ss");
+            string stamp = DateTime.Now.ToString("HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
             if (selectPath is not null && response.Error is null &&
-                TrySelectJsonPath(response.Body, selectPath, rawSelect, out string val, out _))
+                TrySelectJsonPath(ResponseCharset.ToUtf8(response.Body, response.ContentType), selectPath, rawSelect, out string val, out _))
             {
                 stdout.WriteLine($"[{stamp}] {OutputText.MetaLine(response)}  =>  {val}");
             }
@@ -1544,13 +1627,6 @@ public static class SendCommand
             }
         }
         return CliWorkspace.Load(workspace, services.LiveStatePath, warn);
-    }
-
-    private static void SaveState(AppState state, string? workspace, CliServices services, TextWriter stderr)
-    {
-        string path = workspace ?? services.LiveStatePath;
-        try { CliWorkspace.ReportSaveResult(WorkspaceStore.SaveTo(state, path), path, stderr); }
-        catch (Exception ex) { stderr.WriteLine($"warning: could not save captured values: {ex.Message}"); }
     }
 
     /// <summary>--query name=value pairs; a pair without '=' is a name with an empty value.</summary>

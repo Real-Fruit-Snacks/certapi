@@ -65,6 +65,18 @@ public static class DaemonCommand
                     stdout.WriteLine("daemon: not running");
                     return ExitCodes.Ok;
                 }
+                // The daemon answers before it is gone, and until it is, a start right after this finds it.
+                var waited = Stopwatch.StartNew();
+                while (WarmDaemonClient.PipeExists(pipeName))
+                {
+                    services.Cancel.ThrowIfCancellationRequested();
+                    if (waited.Elapsed > TimeSpan.FromSeconds(10))
+                    {
+                        stderr.WriteLine($"error: the daemon (pid {resp.Pid}) was told to stop, but is still there.");
+                        return ExitCodes.Failure;
+                    }
+                    Thread.Sleep(5);
+                }
                 stdout.WriteLine($"daemon: stopped (pid {resp.Pid})");
                 return ExitCodes.Ok;
             }
@@ -73,6 +85,15 @@ public static class DaemonCommand
             {
                 var existing = WarmDaemonClient.CallAsync(new WarmDaemonRequest { Op = "ping" }, pipeName, 250, services.Cancel)
                     .GetAwaiter().GetResult();
+                // A daemon that is stopping keeps its pipe for a moment, and a second one cannot start
+                // until it is gone.
+                for (var waited = Stopwatch.StartNew();
+                     existing is not { Ok: true } && waited.Elapsed < TimeSpan.FromSeconds(2) && WarmDaemonClient.PipeExists(pipeName);)
+                {
+                    Thread.Sleep(10);
+                    existing = WarmDaemonClient.CallAsync(new WarmDaemonRequest { Op = "ping" }, pipeName, 250, services.Cancel)
+                        .GetAwaiter().GetResult();
+                }
                 if (existing is { Ok: true })
                 {
                     stdout.WriteLine($"daemon: already running (pid {existing.Pid})");

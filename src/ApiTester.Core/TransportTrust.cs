@@ -68,16 +68,23 @@ public sealed class ExtraRootSet
 
     /// <summary>Build a chain for <paramref name="leaf"/> that trusts <em>these</em> roots (and
     /// only these: the machine store already had its say in the chain the handshake built). True
-    /// when the chain is valid under them. Revocation is deliberately not checked here — the
-    /// handshake's own chain carries the revocation flags <see cref="RevocationCheck.Decide"/> reads,
-    /// and this rebuild answers one question only: is the root a root the user named?</summary>
-    public bool Trusts(X509Certificate2 leaf, X509Chain? original)
+    /// when the chain is valid under them, whatever revocation says about it.</summary>
+    public bool Trusts(X509Certificate2 leaf, X509Chain? original) => Trusts(leaf, original, out _);
+
+    /// <param name="revocation">What the issuers say, when the handshake asked for that check: Windows
+    /// asks nobody about a chain whose root it does not trust, so the handshake's own chain only says
+    /// that the answer is unknown, and this chain is where it can be had. Null when nothing was asked
+    /// for.</param>
+    internal bool Trusts(X509Certificate2 leaf, X509Chain? original, out X509ChainStatusFlags? revocation)
     {
+        revocation = null;
+        var mode = RevocationCheck.ModeOf(original);
         using var chain = new X509Chain();
         chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
         chain.ChainPolicy.CustomTrustStore.AddRange(_roots);
-        chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
-        chain.ChainPolicy.DisableCertificateDownloads = true;
+        chain.ChainPolicy.RevocationMode = mode;
+        chain.ChainPolicy.RevocationFlag = X509RevocationFlag.ExcludeRoot;
+        chain.ChainPolicy.DisableCertificateDownloads = true;   // of certificates; the check above is not one
         // The intermediates the server actually sent, so a chain that is complete on the wire is
         // complete here too without an AIA fetch a restricted network would block.
         if (original is not null)
@@ -89,7 +96,14 @@ public sealed class ExtraRootSet
             }
             catch { /* a disposed chain contributes nothing */ }
         }
-        try { return chain.Build(leaf); }
+        try
+        {
+            bool valid = chain.Build(leaf);
+            if (mode == X509RevocationMode.NoCheck) return valid;
+            var flags = RevocationCheck.ChainFlagsOf(chain);
+            revocation = flags & RevocationCheck.Flags;
+            return (flags & ~RevocationCheck.Flags) == X509ChainStatusFlags.NoError;
+        }
         catch (CryptographicException) { return false; }
     }
 }
@@ -116,13 +130,14 @@ public static class ExtraRoots
             return (errors, flags);
 
         using var leaf = new X509Certificate2(certificate);
-        if (!roots.Trusts(leaf, chain)) return (errors, flags);
+        if (!roots.Trusts(leaf, chain, out var revocation)) return (errors, flags);
 
         var remaining = flags & ~TrustFlags;
+        if (revocation is { } found) remaining = remaining & ~RevocationCheck.Flags | found;
         var remainingErrors = errors & ~SslPolicyErrors.RemoteCertificateChainErrors;
-        // The revocation-unknown flags survive on purpose: the user's root vouches for the chain,
-        // and RevocationCheck.Decide still owns whether an unverifiable status is acceptable.
-        if ((remaining & (X509ChainStatusFlags.RevocationStatusUnknown | X509ChainStatusFlags.OfflineRevocation)) != 0)
+        // Revoked and unknown stay on purpose: the user's root vouches for the chain, and
+        // RevocationCheck.Decide owns what either of them means for the connection.
+        if ((remaining & RevocationCheck.Flags) != 0)
             remainingErrors |= SslPolicyErrors.RemoteCertificateChainErrors;
         return (remainingErrors, remaining);
     }
@@ -132,9 +147,13 @@ public static class ExtraRoots
 /// platform's own text names a .NET callback and says neither what is wrong nor what helps.</summary>
 internal static class UntrustedServer
 {
-    public static string Describe(X509Certificate? certificate, X509ChainStatusFlags flags, SslPolicyErrors errors, string? host)
+    /// <param name="name">The name the certificate had to be issued for; null when the callback was not
+    /// told it.</param>
+    /// <returns>The text, for the host and port the user would look at. The certificate is read here
+    /// and now: the handshake takes it back.</returns>
+    public static Func<string, int, string> Describe(X509Certificate? certificate, X509ChainStatusFlags flags, SslPolicyErrors errors, string? name)
     {
-        if (certificate is null) return "The server presented no certificate.";
+        if (certificate is null) return (_, _) => "The server presented no certificate.";
         using var c = new X509Certificate2(certificate);
         var why = new List<string>();
         var now = DateTime.Now;
@@ -142,14 +161,22 @@ internal static class UntrustedServer
         else if (now < c.NotBefore) why.Add("it is not valid before " + Day(c.NotBefore));
         else if (flags.HasFlag(X509ChainStatusFlags.NotTimeValid)) why.Add("a certificate above it is out of date");
         if (errors.HasFlag(SslPolicyErrors.RemoteCertificateNameMismatch))
-            why.Add(host is null ? "it was issued for another name" : "it was not issued for " + host);
+            why.Add(name is null ? "it was issued for another name" : "it was not issued for " + name);
         if ((flags & (X509ChainStatusFlags.UntrustedRoot | X509ChainStatusFlags.PartialChain)) != 0)
             why.Add(c.Subject == c.Issuer
                 ? "it is self-signed"
                 : $"its issuer is not trusted here ({Printable(c.GetNameInfo(X509NameType.SimpleName, forIssuer: true))})");
         if (why.Count == 0) why.Add(flags == X509ChainStatusFlags.NoError ? "it was refused" : flags.ToString());
-        return $"The server certificate is not trusted: {string.Join("; ", why)}. " +
-               $"`certapi tls {host ?? "<host>"}` shows it; to accept it use --ca-file, `certapi trust add` or --insecure.";
+        string reasons = string.Join("; ", why);
+        return (host, port) => $"The server certificate is not trusted: {reasons}. " +
+               $"`certapi tls {Address(host, port)}` shows it; to accept it use --ca-file, `certapi trust add` or --insecure.";
+    }
+
+    /// <summary>The server as `certapi tls` takes it: with its port when that is not the default.</summary>
+    private static string Address(string host, int port)
+    {
+        if (host.Contains(':')) host = $"[{host.Trim('[', ']')}]";
+        return port == 443 ? host : $"{host}:{port}";
     }
 
     private static string Day(DateTime when) =>

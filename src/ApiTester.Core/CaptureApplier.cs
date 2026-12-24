@@ -34,7 +34,7 @@ public static class CaptureApplier
                     if (!jsonAttempted)
                     {
                         jsonAttempted = true;
-                        try { parsedJson = JsonDocument.Parse(Utf8Json.Body(body)); }
+                        try { parsedJson = JsonDocument.Parse(Utf8Json.Body(ResponseCharset.ToUtf8(body, contentType))); }
                         catch (JsonException) { parsedJson = null; }
                     }
                     extracted = parsedJson is null
@@ -43,8 +43,10 @@ public static class CaptureApplier
                 }
 
                 if (extracted.value is null) { results.Add((rule.Variable.Trim(), false, extracted.error)); continue; }
-                env ??= state.Environments.FirstOrDefault(e => e.Name.Equals(environmentName, StringComparison.OrdinalIgnoreCase))
-                    ?? ActiveEnvironment(state);
+                if (env is null)
+                    lock (state.Environments)
+                        env = state.Environments.FirstOrDefault(e => e.Name.Equals(environmentName, StringComparison.OrdinalIgnoreCase))
+                            ?? ActiveEnvironment(state);
                 Upsert(env, rule.Variable.Trim(), extracted.value);
                 results.Add((rule.Variable.Trim(), true, null));
             }
@@ -61,11 +63,15 @@ public static class CaptureApplier
     /// has no environment with that id.</summary>
     public static void Store(AppState state, string variable, string value, string? environmentId = null)
     {
-        var env = (environmentId is null ? null : state.Environments.FirstOrDefault(e => e.Id == environmentId))
+        ApiEnvironment env;
+        lock (state.Environments)
+            env = (environmentId is null ? null : state.Environments.FirstOrDefault(e => e.Id == environmentId))
                   ?? ActiveEnvironment(state);
         Upsert(env, variable, value);
     }
 
+    /// <summary>Called with the list of environments locked: of two requests running side by side that
+    /// both find none active, one creates it and the other uses it.</summary>
     private static ApiEnvironment ActiveEnvironment(AppState state)
     {
         if (state.ActiveEnvironmentId is { } id &&

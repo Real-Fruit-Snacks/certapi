@@ -503,10 +503,5 @@ public class MoonshotPhaseFourTests
         Assert.Contains("pkcs11", cliText.Out);
     }
 
-    private static int FreePort()
-    {
-        using var l = new TcpListener(IPAddress.Loopback, 0);
-        l.Start();
-        return ((IPEndPoint)l.LocalEndpoint).Port;
-    }
+    private static int FreePort() => Cli.ServeFixture.FreePort();
 }

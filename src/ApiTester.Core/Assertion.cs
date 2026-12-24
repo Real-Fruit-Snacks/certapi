@@ -35,6 +35,10 @@ public sealed class AssertionRule
     /// <summary>How a copy with its variables filled in is described: as the rule was written, so that
     /// a report names the variable and not what a secret one holds.</summary>
     internal string? WrittenAs { get; init; }
+
+    /// <summary>In such a copy: that a variable in it has no value, named. The rule then fails, whatever
+    /// it compares: every text contains an empty one, and nothing equals a <c>{{name}}</c> left as it was.</summary>
+    internal string? WithoutValue { get; init; }
 }
 
 /// <summary>The outcome of evaluating one assertion.</summary>
@@ -43,15 +47,23 @@ public sealed record AssertionResult(bool Passed, string Description, string? Ac
 /// <summary>Checks a response against a request's assertion rules.</summary>
 public static class AssertionEvaluator
 {
-    /// <summary>Copies of the rules with <c>{{variables}}</c> in their path and value filled in by
-    /// <paramref name="resolve"/>. A JSON Schema is left as it is.</summary>
-    public static List<AssertionRule> Resolve(IEnumerable<AssertionRule> rules, Func<string, string> resolve) =>
+    /// <summary>Copies of the rules with the <c>{{variables}}</c> in their path and value filled in from
+    /// <paramref name="vars"/>. A JSON Schema is left as it is.</summary>
+    public static List<AssertionRule> Resolve(IEnumerable<AssertionRule> rules, IReadOnlyDictionary<string, string> vars) =>
         rules.Select(r => r.Op == AssertOp.MatchesSchema || !(r.Path + r.Value).Contains("{{", StringComparison.Ordinal) ? r
             : new AssertionRule
             {
                 Enabled = r.Enabled, Target = r.Target, Op = r.Op,
-                Path = resolve(r.Path), Value = resolve(r.Value), WrittenAs = Describe(r)
+                Path = VariableResolver.Resolve(r.Path, vars).Result, Value = VariableResolver.Resolve(r.Value, vars).Result,
+                WrittenAs = Describe(r), WithoutValue = WithoutValue(r, vars)
             }).ToList();
+
+    private static string? WithoutValue(AssertionRule rule, IReadOnlyDictionary<string, string> vars)
+    {
+        var names = VariableResolver.WithoutValue(rule.Path, vars).Concat(VariableResolver.WithoutValue(rule.Value, vars))
+            .Distinct(StringComparer.Ordinal).Select(name => "{{" + name + "}}").ToList();
+        return names.Count == 0 ? null : string.Join(", ", names) + (names.Count == 1 ? " has no value" : " have no value");
+    }
 
     /// <summary>Evaluate every enabled rule against the response, in order.</summary>
     public static IReadOnlyList<AssertionResult> Evaluate(IEnumerable<AssertionRule> rules, ApiResponse response) =>
@@ -82,7 +94,7 @@ public static class AssertionEvaluator
     /// <summary>Distinct origins named by enabled <see cref="AssertTarget.Cors"/> rules beyond
     /// <paramref name="sentOrigin"/>, for probing additional origins on safe requests.</summary>
     public static IReadOnlyList<string> ExtraCorsOrigins(IEnumerable<AssertionRule> rules, string? sentOrigin) =>
-        rules.Where(r => r.Enabled && r.Target == AssertTarget.Cors && r.Path.Trim().Length > 0)
+        rules.Where(r => r.Enabled && r.WithoutValue is null && r.Target == AssertTarget.Cors && r.Path.Trim().Length > 0)
             .Select(r => r.Path.Trim())
             .Where(o => !string.Equals(o, sentOrigin, StringComparison.Ordinal))
             .Distinct(StringComparer.Ordinal)
@@ -94,6 +106,7 @@ public static class AssertionEvaluator
 
     private static AssertionResult EvaluateOne(AssertionRule rule, ApiResponse response)
     {
+        if (rule.WithoutValue is not null) return new AssertionResult(false, Describe(rule), rule.WithoutValue);
         if (rule.Op == AssertOp.MatchesSchema) return EvaluateSchema(rule, response);
         if (rule.Target == AssertTarget.Cors) return EvaluateCors(rule, response);
         string? actual = ActualValue(rule, response);
@@ -107,8 +120,8 @@ public static class AssertionEvaluator
         AssertTarget.Time => ((long)response.Elapsed.TotalMilliseconds).ToString(),
         AssertTarget.Header => response.Headers
             .FirstOrDefault(h => h.Key.Equals(rule.Path.Trim(), StringComparison.OrdinalIgnoreCase)).Value,
-        AssertTarget.Body => JsonValue(response.Body, rule.Path.Trim()),
-        AssertTarget.BodyText => Encoding.UTF8.GetString(response.Body),
+        AssertTarget.Body => JsonValue(ResponseCharset.ToUtf8(response.Body, response.ContentType), rule.Path.Trim()),
+        AssertTarget.BodyText => Encoding.UTF8.GetString(ResponseCharset.ToUtf8(response.Body, response.ContentType)),
         _ => null
     };
 
@@ -153,7 +166,7 @@ public static class AssertionEvaluator
     /// enabled CORS rule's, when the request does not already carry an Origin header.</summary>
     public static string? CorsOrigin(IEnumerable<AssertionRule> rules, IEnumerable<KeyValuePair<string, string>> headers) =>
         headers.Any(h => h.Key.Equals("Origin", StringComparison.OrdinalIgnoreCase)) ? null
-            : rules.FirstOrDefault(r => r.Enabled && r.Target == AssertTarget.Cors && r.Path.Trim().Length > 0)?.Path.Trim();
+            : rules.FirstOrDefault(r => r.Enabled && r.WithoutValue is null && r.Target == AssertTarget.Cors && r.Path.Trim().Length > 0)?.Path.Trim();
 
     /// <summary>How a browser on <paramref name="origin"/> would take this response.</summary>
     public static string CorsOutcome(string origin, ApiResponse response)
@@ -215,7 +228,7 @@ public static class AssertionEvaluator
         string describe = Describe(rule);
         if (response.Body.Length == 0) return new AssertionResult(false, describe, "(empty body)");
         JsonDocument doc;
-        try { doc = JsonDocument.Parse(Utf8Json.Body(response.Body)); }
+        try { doc = JsonDocument.Parse(Utf8Json.Body(ResponseCharset.ToUtf8(response.Body, response.ContentType))); }
         catch (JsonException) { return new AssertionResult(false, describe, "(the body is not JSON)"); }
         using (doc)
         {

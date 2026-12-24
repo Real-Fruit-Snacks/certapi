@@ -1149,12 +1149,7 @@ public class MoonshotPhaseThreeTests
         return single.PeekTag().TagValue; // 0 = good, 1 = revoked, 2 = unknown
     }
 
-    private static int FreePort()
-    {
-        using var l = new TcpListener(IPAddress.Loopback, 0);
-        l.Start();
-        return ((IPEndPoint)l.LocalEndpoint).Port;
-    }
+    private static int FreePort() => Cli.ServeFixture.FreePort();
 
     private static async Task<bool> ReadFullAsync(Stream s, byte[] buf, CancellationToken ct)
     {

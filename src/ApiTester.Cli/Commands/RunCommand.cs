@@ -223,12 +223,8 @@ public static class RunCommand
             if (rows.Count == 0) throw new CliDataException($"The data file '{dataFile}' has no rows.");
         }
 
-        Dictionary<string, string> BuildIterVars(IReadOnlyDictionary<string, string>? row)
-        {
-            var v = CliWorkspace.BuildVars(state, envName, varOverrides);
-            if (row is not null) foreach (var kv in row) v[kv.Key] = kv.Value;
-            return v;
-        }
+        Dictionary<string, string> BuildIterVars(IReadOnlyDictionary<string, string>? row) =>
+            CliWorkspace.BuildVars(state, envName, varOverrides, row);
 
         // If --env names an existing environment, make it the capture target so a token captured
         // by one request in this run is reusable by later requests via {{var}}.
@@ -241,6 +237,9 @@ public static class RunCommand
         if (envName is null && chain is not null) envName = ChainRunner.PrepareCaptureEnvironment(state, chain);
 
         bool record = !noRecord && (workspace is null || recordFlag);
+        if (record && workspace is not null && WorkspaceStore.IsFolder(workspace))
+            stderr.WriteLine("warning: --record: a folder workspace has no place for recorded responses, so none are kept. " +
+                             "Record in a workspace file, or compare with a saved response file.");
 
         // One cookie jar for the whole run, so a login's Set-Cookie carries to later requests.
         var jar = useCookies ? CookieJarFile.NewContainer() : null;
@@ -291,7 +290,7 @@ public static class RunCommand
             StandingHeaders = services.Profile?.Headers ?? Array.Empty<KeyValuePair<string, string>>(),
             CorsPreflightOrigin = corsPreflight ? corsOrigin : null,
             CorsPreflightCredentials = corsCredentials,
-            HarEntries = harEntries,
+            Har = harEntries is not null,
             Note = line => stderr.WriteLine(line),
             Debug = line => services.Log.Debug(line)
         };
@@ -306,6 +305,7 @@ public static class RunCommand
         void Collect(RequestOutcome outcome)
         {
             outcomes.Add(outcome);
+            if (outcome.HarEntries is { } exchanges) harEntries?.AddRange(exchanges);
             capturedAny |= outcome.CapturedValues;
             tokensCaptured |= outcome.CapturedTokens;
         }
@@ -401,6 +401,7 @@ public static class RunCommand
         }
         clock.Stop();
 
+        bool recordingLost = false;
         if (record || capturedAny || tokensCaptured)
         {
             // Applied to the workspace as it is now, read and written under the workspace lock: a run
@@ -413,7 +414,12 @@ public static class RunCommand
                     fresh => ApplyRunChanges(state, fresh, activeEnvironmentAtLoad, tokensAtLoad, runStartUtc, captured, record),
                     stderr);
             }
-            catch (Exception ex) { stderr.WriteLine($"warning: could not save results: {ex.Message}"); }
+            catch (Exception ex)
+            {
+                // Recording is what an explicit --record is for; without it a run only reports.
+                recordingLost = record && recordFlag;
+                stderr.WriteLine($"{(recordingLost ? "error" : "warning")}: could not save results: {ex.Message}");
+            }
         }
 
         if (cookieJarPath is not null && jar is not null)
@@ -520,7 +526,7 @@ public static class RunCommand
         if (!string.IsNullOrWhiteSpace(htmlReport))
             HtmlReportOutput.Write(htmlReport, HtmlReportBuilder.RenderRun(BuildReport(outcomes, skippedSteps, chainName, clock.Elapsed), DateTimeOffset.UtcNow, CliApp.ProductVersion), stderr);
 
-        return failed == 0 ? ExitCodes.Ok : ExitCodes.Failure;
+        return failed == 0 && !recordingLost ? ExitCodes.Ok : ExitCodes.Failure;
     }
 
     private static System.Text.RegularExpressions.Regex CompileGlob(string glob)

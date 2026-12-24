@@ -124,6 +124,12 @@ public static class TokenCommand
             throw new CliUsageException("--authorize-url, --redirect-port and --no-browser are for --grant code.");
         if (save && forUrls.Count == 0)
             throw new CliUsageException("--save needs at least one --for <api-url> so the token can be scoped to an origin.");
+        // Checked before anything is asked of the server: a token that then cannot be kept may be the
+        // only one a one-time code or refresh token gives.
+        if (save && forUrls.FirstOrDefault(url => TokenService.OriginOf(url) is null) is { } notAUrl)
+            throw new CliUsageException($"--for expects an http(s) URL such as https://api.example.com, got '{notAUrl}'.");
+        if (save && workspace is not null && WorkspaceStore.IsFolder(workspace))
+            throw new CliUsageException("--save: a folder workspace has no place for tokens. Save to a workspace file, or leave --workspace out.");
 
         var extra = new List<KeyValuePair<string, string>>();
         foreach (var raw in paramSpecs)
@@ -234,10 +240,7 @@ public static class TokenCommand
                     : "warning: the token is bound to a different certificate than --cert");
         }
 
-        if (save)
-        {
-            SaveToken(result, forUrls, workspace, services, stderr);
-        }
+        bool saved = !save || SaveToken(result, forUrls, workspace, services, stderr);
 
         if (json)
             stdout.WriteLine(CliJson.WriteIndented(w =>
@@ -254,7 +257,7 @@ public static class TokenCommand
         else
             stdout.WriteLine(result.AccessToken);
 
-        return ExitCodes.Ok;
+        return saved ? ExitCodes.Ok : ExitCodes.Failure;
     }
 
     private static int RunInspect(
@@ -343,26 +346,15 @@ public static class TokenCommand
             if (JwtInspector.TryParse(t.Token, out var info, out _))
                 stdout.WriteLine(JwtInspector.FormatText(info!));
             else
-                stdout.WriteLine($"Opaque token ({t.Token.Length} chars), captured {t.CapturedUtc:yyyy-MM-dd HH:mm:ss} UTC");
+                stdout.WriteLine($"Opaque token ({t.Token.Length} chars), captured {t.CapturedUtc.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture)} UTC");
         }
         return ExitCodes.Ok;
     }
 
-    private static void SaveToken(OAuthTokenResult result, IReadOnlyList<string> forUrls,
+    private static bool SaveToken(OAuthTokenResult result, IReadOnlyList<string> forUrls,
         string? workspace, CliServices services, TextWriter stderr)
     {
-        var origins = new List<string>();
-        foreach (var url in forUrls)
-        {
-            if (TokenService.OriginOf(url) is not { } origin)
-            {
-                stderr.WriteLine($"warning: --for '{url}' is not an http(s) URL — skipped");
-                continue;
-            }
-            origins.Add(origin);
-        }
-
-        if (origins.Count == 0) return;
+        var origins = forUrls.Select(TokenService.OriginOf).OfType<string>().ToList();
         DateTime capturedUtc = DateTime.UtcNow;
         try
         {
@@ -385,9 +377,11 @@ public static class TokenCommand
                 }
             }, stderr, createIfMissing: workspace is not null);
             stderr.WriteLine("saved the token for " + string.Join(", ", origins));
+            return true;
         }
-        catch (CliDataException ex) { stderr.WriteLine($"warning: could not load state to save the token ({ex.Message})"); }
-        catch (Exception ex) { stderr.WriteLine($"warning: could not save the token: {ex.Message}"); }
+        catch (CliDataException ex) { stderr.WriteLine($"error: could not load state to save the token ({ex.Message})"); }
+        catch (Exception ex) { stderr.WriteLine($"error: could not save the token: {ex.Message}"); }
+        return false;
     }
 
     private static OAuthGrant ParseGrant(string? raw) => raw?.ToLowerInvariant() switch

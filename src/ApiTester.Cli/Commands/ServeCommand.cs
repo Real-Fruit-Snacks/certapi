@@ -1009,7 +1009,7 @@ public static class ServeCommand
             {
                 try { cert = services.Own(CertificateFileLoader.Load(spec.CertFile, spec.CertPassword, spec.KeyFile)); }
                 catch (CertificateFileException ex) { throw new CliDataException($"{label}: {ex.Message}"); }
-                CliCert.NoteMissingIntermediates(spec.CertFile, cert.Thumbprint!, stderr);
+                CliCert.NoteMissingIntermediates(spec.CertFile, cert.Thumbprint!, stderr, spec.CertPassword);
                 origins?.Add((cert, new CertificateOrigin { File = spec.CertFile, Password = spec.CertPassword, KeyFile = spec.KeyFile }));
             }
             else if (spec.Cert is not null)
