@@ -1071,14 +1071,33 @@ public static class EnvironmentDriftRunner
         {
             // Expand single-brace OpenAPI {param} placeholders using side variables first (per-side env overrides!),
             // then op defaults (--var / OpenAPI example), then "1". Avoid touching double-brace {{var}} tokens.
-            pathOrUrl = ReplaceSingleBracePathParams(pathOrUrl, key =>
+            string Value(string key)
             {
                 if (side.Variables.TryGetValue(key, out string? sideVal) && !string.IsNullOrEmpty(sideVal))
                     return Uri.EscapeDataString(sideVal);
                 if (op.DefaultPathParams is not null && op.DefaultPathParams.TryGetValue(key, out string? defVal) && !string.IsNullOrEmpty(defVal))
                     return Uri.EscapeDataString(defVal);
                 return "1";
-            });
+            }
+            pathOrUrl = ReplaceSingleBracePathParams(pathOrUrl, Value);
+
+            // import openapi writes the path parameter {id} as the variable {{id}}. Without a value on this side
+            // it gets the same, in a request that only reads: both servers would answer "{{id}}" with the same
+            // error, and that is no parity.
+            if (IsSafeMethod(op.Method))
+            {
+                int scheme = pathOrUrl.IndexOf("://", StringComparison.Ordinal);
+                int path = scheme < 0 && (pathOrUrl.StartsWith('/') || !string.IsNullOrWhiteSpace(op.BaseUrlTemplate))
+                    ? 0 : pathOrUrl.IndexOf('/', scheme < 0 ? 0 : scheme + 3);
+                if (path >= 0)
+                {
+                    int end = pathOrUrl.IndexOfAny(['?', '#'], path) is >= 0 and int query ? query : pathOrUrl.Length;
+                    string filled = pathOrUrl[path..end];
+                    foreach (string name in VariableResolver.Resolve(filled, side.Variables, envLookup).Unresolved)
+                        if (IsPathParamName(name)) filled = filled.Replace("{{" + name + "}}", Value(name), StringComparison.Ordinal);
+                    pathOrUrl = pathOrUrl[..path] + filled + pathOrUrl[end..];
+                }
+            }
         }
 
         string expandedPath = Resolve(pathOrUrl).Trim();
@@ -1122,6 +1141,8 @@ public static class EnvironmentDriftRunner
         return ResolveSideUrl(combined, side);
     }
 
+    private static bool IsPathParamName(string name) => name.All(c => char.IsLetterOrDigit(c) || c is '_' or '.' or '-');
+
     private static string ReplaceSingleBracePathParams(string template, Func<string, string> lookup)
     {
         if (!template.Contains('{', StringComparison.Ordinal)) return template;
@@ -1146,7 +1167,7 @@ public static class EnvironmentDriftRunner
                 if (end > i + 1)
                 {
                     string key = template[(i + 1)..end];
-                    if (key.All(c => char.IsLetterOrDigit(c) || c is '_' or '.' or '-'))
+                    if (IsPathParamName(key))
                     {
                         sb.Append(lookup(key));
                         i = end + 1;

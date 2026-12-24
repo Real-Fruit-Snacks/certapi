@@ -185,15 +185,22 @@ public static class MarkdownSecrets
     /// <summary>The body with every credential replaced by what <paramref name="with"/> returns for its
     /// name and its text (a JSON value with its quotes), or by the stand-in. With a function, JSON keeps
     /// the text it is written in; without one, it is written out indented.</summary>
-    internal static string ReplaceInBody(string body, string? contentType, Func<string, string, string>? with)
+    internal static string ReplaceInBody(string body, string? contentType, Func<string, string, string>? with, int depth = 0)
     {
         if (string.IsNullOrWhiteSpace(body)) return body;
-        // A byte order mark, and the line that some servers put before JSON so that no page can run it as a script.
-        int start = body[0] == '\uFEFF' ? 1 : 0;
+        // Byte order marks, and the line that some servers put before JSON so that no page can run it as a script.
+        int start = 0;
+        while (start < body.Length && body[start] == '\uFEFF') start++;
         if (string.CompareOrdinal(body, start, ")]}'", 0, 4) == 0) start = body.IndexOfAny(['{', '['], start + 4) is > 0 and int first ? first : body.Length;
-        if (start > 0) return body[..start] + ReplaceInBody(body[start..], contentType, with);
-        if (contentType?.TrimStart().StartsWith("multipart/", StringComparison.OrdinalIgnoreCase) == true) return ReplaceInParts(body, with);
+        if (start > 0) return body[..start] + ReplaceInBody(body[start..], contentType, with, depth);
         string trimmed = body.TrimStart();
+        if (contentType?.TrimStart().StartsWith("multipart/", StringComparison.OrdinalIgnoreCase) == true)
+        {
+            // Nobody nests parts this deep but to exhaust the stack.
+            if (depth > 16) return with?.Invoke("part", body) ?? StandIn;
+            if (trimmed[0] is not ('{' or '[' or '<') && ReplaceInParts(body, with, depth) is { } parts) return parts;
+            contentType = null;   // JSON, XML or a form under the wrong type
+        }
         bool form = contentType?.Contains("x-www-form-urlencoded", StringComparison.OrdinalIgnoreCase) == true;
         if (trimmed[0] == '<') return ReplaceInXml(body, with);
         // curl -d sends JSON as a form unless a header says otherwise, so the text decides.
@@ -253,14 +260,14 @@ public static class MarkdownSecrets
     }
 
     /// <summary>A multipart body with the text of every part that is named like a credential replaced, and
-    /// the text of every other part treated as a body of its own.</summary>
-    private static string ReplaceInParts(string text, Func<string, string, string>? with)
+    /// the text of every other part treated as a body of its own; null when the text has no boundary.</summary>
+    private static string? ReplaceInParts(string text, Func<string, string, string>? with, int depth)
     {
         // Its first line that starts with "--" is the boundary, whatever became of the Content-Type.
         int at = text.StartsWith("--", StringComparison.Ordinal) ? 0 : text.IndexOf("\n--", StringComparison.Ordinal) + 1;
-        if (at == 0 && !text.StartsWith("--", StringComparison.Ordinal)) return text;
+        if (at == 0 && !text.StartsWith("--", StringComparison.Ordinal)) return null;
         string boundary = text[at..LineEnd(text, at)].TrimEnd();
-        if (boundary.Length < 3) return text;
+        if (boundary.Length < 3) return null;
 
         var rebuilt = new StringBuilder(text.Length);
         int copied = 0;
@@ -285,7 +292,7 @@ public static class MarkdownSecrets
             if (end > content && text[end - 1] == '\r') end--;
             string value = text[content..end];
             rebuilt.Append(text, copied, content - copied).Append(
-                name is null || file || !IsSecretField(name) ? ReplaceInBody(value, type ?? "text/plain", with)
+                name is null || file || !IsSecretField(name) ? ReplaceInBody(value, type ?? "text/plain", with, depth + 1)
                 : value.Trim().Length == 0 || IsVariableReference(value) ? value : with?.Invoke(name, value) ?? StandIn);
             copied = end;
             if (next < 0) break;

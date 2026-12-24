@@ -356,6 +356,33 @@ public class StreamsTests
         Assert.Contains("two", r.Out);
     }
 
+    /// <summary>The answers to the first lines can meet --count before the last line is read.</summary>
+    [Theory]
+    [InlineData("0")]
+    [InlineData("1")]
+    public async Task Mqtt_publishes_every_line_that_is_there_also_when_the_count_is_met_first(string qos)
+    {
+        var published = new ConcurrentQueue<string>();
+        using var broker = new Peer(async (stream, ct) =>
+        {
+            await MqttAsync(stream, 4, ct);
+            for (int i = 0; i < 5; i++) await stream.WriteAsync(Published("a", "hello"), ct);
+            while (true)
+            {
+                var (first, body) = await PacketAsync(stream, ct);
+                if (first >> 4 != 3) continue;
+                published.Enqueue(Encoding.UTF8.GetString(body, qos == "1" ? 5 : 3, body.Length - (qos == "1" ? 5 : 3)));
+                if (qos == "1") await stream.WriteAsync(new byte[] { 0x40, 0x02, body[3], body[4] }, ct);
+            }
+        });
+        string[] lines = [.. Enumerable.Range(1, 20).Select(i => "line" + i)];
+        var r = await WithInput(new StringReader(string.Join('\n', lines)), "mqtt", $"mqtt://127.0.0.1:{broker.Port}",
+            "-t", "a", "--publish", "b", "--count", "5", "--qos", qos);
+        Assert.True(r.Code == 0, r.Err);
+        for (int wait = 0; wait < 100 && published.Count < lines.Length; wait++) await Task.Delay(20);
+        Assert.Equal(lines, published);
+    }
+
     [Fact]
     public async Task Mqtt_with_nothing_to_publish_does_not_connect()
     {

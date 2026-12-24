@@ -587,7 +587,6 @@ public static class GraphQlCommand
             try { stream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false); }
             catch (OperationCanceledException) { return ExitCodes.Ok; }
             using (stream)
-            using (var reader = new StreamReader(stream, Encoding.UTF8))
             {
                 string? curEvent = null;
                 var dataLines = new List<string>();
@@ -597,15 +596,15 @@ public static class GraphQlCommand
 
                 if (!resp.IsSuccessStatusCode)
                 {
-                    stderr.WriteLine($"[x] graphql SSE subscribe returned HTTP {(int)resp.StatusCode}{await RefusalAsync(reader, ct).ConfigureAwait(false)}");
+                    stderr.WriteLine($"[x] graphql SSE subscribe returned HTTP {(int)resp.StatusCode}{await RefusalAsync(stream, ct).ConfigureAwait(false)}");
                     return ExitCodes.Failure;
                 }
 
-                var lines = new EventStreamLines();
+                var lines = new EventStreamLines(stream);
                 while (!ct.IsCancellationRequested)
                 {
                     string? line;
-                    try { while (!lines.Next(out line)) lines.Take(await reader.ReadAsync(lines.Buffer.AsMemory(), ct).ConfigureAwait(false)); }
+                    try { line = await lines.NextAsync(ct).ConfigureAwait(false); }
                     catch (OperationCanceledException) { break; }
                     catch (Exception ex) when (ex is IOException or HttpRequestException)
                     {
@@ -691,8 +690,9 @@ public static class GraphQlCommand
 
     /// <summary>Why a server refused, from the body of an error status. The status is the news, so a
     /// body that is slow to come holds it up for a few seconds at most.</summary>
-    private static async Task<string> RefusalAsync(StreamReader body, CancellationToken ct)
+    private static async Task<string> RefusalAsync(Stream stream, CancellationToken ct)
     {
+        using var body = new StreamReader(stream, Encoding.UTF8);
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
         limit.CancelAfter(TimeSpan.FromSeconds(3));
         var start = new char[MaxRefusal];

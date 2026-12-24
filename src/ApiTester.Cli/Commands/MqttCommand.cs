@@ -268,7 +268,9 @@ public static class MqttCommand
                         }
                         if (p.Type == MqttCodec.Publish) await OnPublishAsync(p);
                     }
-                    if (!line.IsCompleted || await line is not { } text) break;
+                    // With --count met, the lines that are there still go out, and an input that is only
+                    // open does not hold the command up.
+                    if (await Task.WhenAny(line, Task.Delay(250)) != line || await line is not { } text) break;
                     unanswered = "the publish";
                     if (!await PublishAsync(publishTopic!, InputText.ToBytes(text))) return ExitCodes.Failure;
                     unanswered = null;

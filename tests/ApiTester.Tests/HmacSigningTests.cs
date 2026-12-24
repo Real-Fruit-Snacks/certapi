@@ -89,7 +89,7 @@ public class HmacSigningTests
             Scheme = scheme switch { "rfc9421" => HmacScheme.Rfc9421, "cavage" => HmacScheme.Cavage, _ => HmacScheme.Template },
             Components = components,
             StringToSign = scheme == "template" ? "{method} {host}{path}" : null,
-            Header = scheme == "template" ? "Authorization: {signature}" : null
+            Header = scheme == "template" ? "Authorization: {signature}" : null!
         }, "secret", "k");
         string header = scheme == "template" ? "Authorization" : "Signature";
         // What the server at api.test works out, whichever address the request was sent to.

@@ -727,7 +727,8 @@ public static class PortalMapper
         foreach (Match m in FormRegex().Matches(html))
         {
             string tag = m.Value;
-            string action = AttrValue(tag, "action") ?? current.AbsolutePath;
+            // Without an action a form goes to the page itself, whatever its base address is.
+            string action = AttrValue(tag, "action") is { } given && given.Trim().Length > 0 ? given : current.AbsoluteUri;
             // Per HTML spec, <form> defaults to GET when method attribute is omitted.
             string method = (AttrValue(tag, "method") ?? "GET").ToUpperInvariant();
             if (TryResolveSameOrigin(startUri, pageBase, action, out var formUri))

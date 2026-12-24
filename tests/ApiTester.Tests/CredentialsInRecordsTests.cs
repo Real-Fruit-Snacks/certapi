@@ -30,6 +30,35 @@ public class CredentialsInRecordsTests
         Assert.Equal(body, MarkdownSecrets.RedactBody(body, type, includeSecrets: true));
     }
 
+    /// <summary>A Content-Type that says multipart above a body that is none hides nothing.</summary>
+    [Theory]
+    [InlineData("{\"user\":\"bob\",\"password\":\"CANARY\"}")]
+    [InlineData("  [{\"user\":\"bob\",\"token\":\"CANARY\"}]")]
+    [InlineData("<login>\n<!--\n--><user>bob</user><password>CANARY</password></login>")]
+    [InlineData("user=bob&password=CANARY")]
+    public void A_body_under_a_multipart_type_that_it_is_not_loses_its_password_too(string body)
+    {
+        string kept = MarkdownSecrets.RedactBody(body, "multipart/form-data");
+
+        Assert.DoesNotContain("CANARY", kept);
+        Assert.Contains("bob", kept);
+    }
+
+    /// <summary>Whoever sends a body must not be able to end `serve --record` or `mitm` with it: a stack that
+    /// runs out ends the process, and the recording with it.</summary>
+    [Fact]
+    public void A_body_made_to_exhaust_the_stack_is_only_a_body()
+    {
+        string marks = new('\uFEFF', 200_000);
+        Assert.Equal(marks, MarkdownSecrets.RedactBody(marks, "application/json"));
+        Assert.DoesNotContain("CANARY", MarkdownSecrets.RedactBody(marks + "{\"password\":\"CANARY\"}", "application/json"));
+
+        var nested = new System.Text.StringBuilder();
+        for (int i = 0; i < 20_000; i++) nested.Append("--b").Append(i).Append("\r\nContent-Type: multipart/mixed\r\n\r\n");
+        nested.Append("{\"password\":\"CANARY\"}");
+        Assert.DoesNotContain("CANARY", MarkdownSecrets.RedactBody(nested.ToString(), "multipart/mixed"));
+    }
+
     [Fact]
     public void A_folder_workspace_keeps_the_password_of_a_multipart_body_out_of_the_tracked_file_and_brings_it_back()
     {
