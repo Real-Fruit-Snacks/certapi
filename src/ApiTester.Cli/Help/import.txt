@@ -68,6 +68,11 @@ built from others), headers, Basic/Digest/Bearer credentials, bodies, and a body
 names (< ./body.json), read from beside it. Scripts, saved responses, and a block that is no
 HTTP request are named in a warning.
 
+{{env:NAME}} in a request is filled in from an environment variable of your computer when the
+request is sent. har, openapi and wsdl files have no such variables, so a request that holds
+one is left out. The other kinds import it. A warning names the request and the variable
+either way: read it before you run requests from a file that somebody else wrote.
+
 Global: --debug (verbose diagnostics) and --log-file <path> work here too.
 
 Examples:

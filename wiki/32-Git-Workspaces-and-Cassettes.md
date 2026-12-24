@@ -271,7 +271,8 @@ certapi cassette export-har smoke.certsnap -o smoke.har
 
 `cassette diff` compares exchanges with the same method, path and query, whatever their host, and lists
 the ones that only one cassette has. `cassette replay` works for a browser's HAR too: it leaves out
-entries that are not `http(s)`, and compares a recorded redirect with the redirect the server sends. See
+entries that are not `http(s)`, and compares a recorded redirect with the redirect the server sends. With
+`--base-url`, a redirect to the recorded host counts as the same when it leads to the new host instead. See
 the [CLI Reference](21-CLI-Reference.md#cassette).
 
 ## Offline digital twin replay (`certapi twin --cassette`)

@@ -23,7 +23,11 @@ public static class ImportCommand
         // What the import adds, applied when it saves to the workspace as it is then: parsing a large
         // file takes a while, and a save another process made meanwhile is kept.
         var changes = new List<Action<AppState>>();
-        void add(CollectionNode node) => changes.Add(s => Target(s, into)(node));
+        void add(CollectionNode node, bool hasVariables = true)
+        {
+            CheckEnvironmentTokens(node, leaveOut: !hasVariables, stderr);
+            changes.Add(s => Target(s, into)(node));
+        }
         void warn(IEnumerable<string> warnings)
         {
             foreach (var warning in warnings) stderr.WriteLine("warning: " + warning);
@@ -65,7 +69,7 @@ public static class ImportCommand
                 if (OpenApiImporter.NameTheServer(pc) is { } start)
                     warn([$"the document names no server{(start.Trim('/').Length > 0 ? $" beyond '{start}'" : "")}, so the requests start with {OpenApiImporter.ServerVariable}. Give it a value in an environment, or with --var baseUrl=https://…"]);
                 var node = CollectionNode.FromParsed(pc);
-                add(node);
+                add(node, hasVariables: false);
                 warn(pc.Warnings);
                 added = CountRequests(node); what = node.Name;
                 break;
@@ -87,7 +91,7 @@ public static class ImportCommand
                     if (lost is not null) warn([$"entry {i + 1}, {request.Method} {MarkdownSecrets.RedactUrl(request.Url)}, is saved without its body: {lost}."]);
                 }
                 var node = CollectionNode.FromParsed(pc);
-                add(node);
+                add(node, hasVariables: false);
                 added = CountRequests(node); what = node.Name;
                 break;
             }
@@ -142,7 +146,7 @@ public static class ImportCommand
                 WsdlImportResult result;
                 try { result = WsdlImport.Parse(InputFile.ReadXml(positionals[1])); }
                 catch (FormatException ex) { throw new CliDataException($"Could not parse '{positionals[1]}': {ex.Message}"); }
-                add(result.Root);
+                add(result.Root, hasVariables: false);
                 warn(result.Warnings);
                 added = CountRequests(result.Root); what = result.Root.Name;
                 break;
@@ -223,6 +227,55 @@ public static class ImportCommand
             state.Collections.Add(folder);
         }
         return n => folder.Children.Add(n);
+    }
+
+    /// <summary>Names the requests that hold an <c>{{env:NAME}}</c>: it is read from the environment of whoever
+    /// runs the request, and goes to the host that the imported file names. A person who writes Postman or .http
+    /// files may mean that; in a format without such variables it is text that would not stay text, so the
+    /// request is left out.</summary>
+    internal static void CheckEnvironmentTokens(CollectionNode node, bool leaveOut, TextWriter stderr)
+    {
+        if (!node.IsFolder) { Uses(node.Name, Texts(node.Request!)); return; }
+        if (Uses(node.Name, [node.DefaultBaseUrl], "the address of ") && leaveOut) node.DefaultBaseUrl = null;
+        for (int i = 0; i < node.Children.Count; i++)
+        {
+            var child = node.Children[i];
+            if (child.IsFolder) CheckEnvironmentTokens(child, leaveOut, stderr);
+            else if (Uses(child.Name, Texts(child.Request!)) && leaveOut) node.Children.RemoveAt(i--);
+        }
+
+        bool Uses(string name, List<string?> texts, string what = "")
+        {
+            var found = new List<string>();
+            foreach (var text in texts)
+                VariableResolver.Resolve(text ?? "", NoVariables, variable =>
+                {
+                    variable = "{{" + VariableResolver.EnvironmentPrefix + variable + "}}";
+                    if (!found.Contains(variable, StringComparer.OrdinalIgnoreCase)) found.Add(variable);
+                    return null;
+                });
+            if (found.Count == 0) return false;
+            string said = what + "'" + name + (leaveOut ? "' was not imported: it holds " : "' holds ") + string.Join(", ", found) +
+                          (leaveOut ? ". Running it would send the value of " : ". Running it sends the value of ") +
+                          (found.Count == 1 ? "that environment variable" : "those environment variables") + " to the server.";
+            // The names are the file's, and go to a terminal.
+            stderr.WriteLine("warning: " + string.Concat(said.Select(ch => char.IsControl(ch) ? '?' : ch)));
+            return true;
+        }
+    }
+
+    private static readonly Dictionary<string, string> NoVariables = new();
+
+    /// <summary>The texts of a request in which variables are filled in when it is run.</summary>
+    private static List<string?> Texts(RequestModel m)
+    {
+        List<string?> texts = [m.BaseUrl, m.Path, m.Body, m.AuthUser, m.AuthSecret, m.AuthScope];
+        foreach (var p in m.QueryParams) texts.AddRange([p.Key, p.Value]);
+        foreach (var h in m.Headers) texts.AddRange([h.Name, h.Value]);
+        foreach (var f in m.FormParts) texts.AddRange([f.Name, f.Value, f.FileName]);
+        // Nothing is filled in in a schema.
+        foreach (var a in m.Assertions) if (a.Op != AssertOp.MatchesSchema) texts.AddRange([a.Path, a.Value]);
+        return texts;
     }
 
     private static int CountRequests(CollectionNode n) =>

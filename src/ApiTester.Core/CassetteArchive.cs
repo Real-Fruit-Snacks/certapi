@@ -317,7 +317,7 @@ public static class CassetteArchive
         }
         else if (request.BodyBytes is { Length: > 0 } rawReq)
         {
-            EncodeBody(rawReq, request.ContentType, includeSecrets, out reqBody, out reqEnc);
+            EncodeBody(Uncompressed(rawReq, reqHeaders), request.ContentType, includeSecrets, out reqBody, out reqEnc);
         }
         else if (!string.IsNullOrEmpty(request.Body))
         {
@@ -327,7 +327,7 @@ public static class CassetteArchive
         string? respBody = null;
         string? respEnc = null;
         if (response.Body is { Length: > 0 })
-            EncodeBody(response.Body, response.ContentType, includeSecrets, out respBody, out respEnc);
+            EncodeBody(Uncompressed(response.Body, respHeaders), response.ContentType, includeSecrets, out respBody, out respEnc);
 
         string resolvedProto = protocol ?? InferProtocol(response);
         CassetteTlsMetadata? tls = response.Connection is { } conn
@@ -441,7 +441,7 @@ public static class CassetteArchive
                 {
                     try
                     {
-                        byte[] raw = Convert.FromBase64String(pd.Text);
+                        byte[] raw = Uncompressed(Convert.FromBase64String(pd.Text), reqHeaders);
                         EncodeBody(raw, reqCt, includeSecrets, out reqBody, out reqEnc);
                     }
                     catch (FormatException)
@@ -465,7 +465,7 @@ public static class CassetteArchive
                 {
                     try
                     {
-                        byte[] raw = Convert.FromBase64String(e.Response.Content.Text);
+                        byte[] raw = Uncompressed(Convert.FromBase64String(e.Response.Content.Text), respHeaders);
                         EncodeBody(raw, respCt, includeSecrets, out respBody, out respEnc);
                     }
                     catch (FormatException)
@@ -476,6 +476,8 @@ public static class CassetteArchive
                 }
                 else
                 {
+                    // Text is a decoded body, whatever its headers still say.
+                    if (EncodingOf(respHeaders) is not null) DropEncoding(respHeaders);
                     respBody = includeSecrets ? e.Response.Content.Text : RedactTextPayload(e.Response.Content.Text, respCt);
                 }
             }
@@ -525,6 +527,7 @@ public static class CassetteArchive
     public static Har ExportHar(CassetteDocument document, bool includeSecrets = false, string? version = null)
     {
         ArgumentNullException.ThrowIfNull(document);
+        if (!includeSecrets) document = RedactDocument(document);
         var har = new Har
         {
             Log = new HarLog
@@ -712,14 +715,15 @@ public static class CassetteArchive
 
     /// <summary>Compare a recorded golden-master <see cref="CassetteEntry"/> against a live
     /// <see cref="ApiResponse"/>.</summary>
-    public static CassetteEntryDiff CompareWithLive(CassetteEntry expected, ApiResponse actual, bool secretsIncluded = false)
+    /// <param name="url">The address the request went to, when that is not the recorded one.</param>
+    public static CassetteEntryDiff CompareWithLive(CassetteEntry expected, ApiResponse actual, bool secretsIncluded = false, string? url = null)
     {
         var syntheticRight = new CassetteEntry
         {
             Index = expected.Index,
             Protocol = expected.Protocol,
             Method = expected.Method,
-            Url = expected.Url,
+            Url = url ?? expected.Url,
             StatusCode = actual.StatusCode ?? 0,
             StatusText = actual.ReasonPhrase,
             ResponseHeaders = RedactHeaders(actual.Headers, includeSecrets: false),
@@ -760,15 +764,21 @@ public static class CassetteArchive
         if (left.StatusCode != right.StatusCode)
             diffs.Add($"Status changed: {left.StatusCode} -> {right.StatusCode}");
 
+        // One of the two may hold the body as it was sent, compressed, and the other without that.
+        var (leftHeaders, leftBody, leftEncoding) = (AsAnsweredAt(left.ResponseHeaders, left.Url, right).ToList(), left.ResponseBody, left.ResponseBodyEncoding);
+        var (rightHeaders, rightBody, rightEncoding) = (right.ResponseHeaders.ToList(), right.ResponseBody, right.ResponseBodyEncoding);
+        Uncompress(ref leftBody, ref leftEncoding, left.ResponseContentType, leftHeaders, includeSecrets: true);
+        Uncompress(ref rightBody, ref rightEncoding, right.ResponseContentType, rightHeaders, includeSecrets: true);
+
         // Compare non-volatile, non-secret response headers
-        var leftHdrs = ToHeaderMap(left.ResponseHeaders);
-        var rightHdrs = ToHeaderMap(right.ResponseHeaders);
+        var leftHdrs = ToHeaderMap(leftHeaders);
+        var rightHdrs = ToHeaderMap(rightHeaders);
         foreach (var (k, lv) in leftHdrs)
         {
             if (!rightHdrs.TryGetValue(k, out string? rv))
                 diffs.Add($"Response header removed: {k}");
             else if (!string.Equals(lv, rv, StringComparison.Ordinal) &&
-                     !ResponseDiff.SameAsParsed(k, ValuesOf(left.ResponseHeaders, k), ValuesOf(right.ResponseHeaders, k)))
+                     !ResponseDiff.SameAsParsed(k, ValuesOf(leftHeaders, k), ValuesOf(rightHeaders, k)))
                 diffs.Add($"Response header '{k}' changed: {lv} -> {rv}");
         }
         foreach (var k in rightHdrs.Keys)
@@ -779,12 +789,12 @@ public static class CassetteArchive
 
         // Compare response bodies (JSON semantic diff when both are JSON, else canonical text/byte diff),
         // redacting both sides symmetrically so `diff` never leaks secrets from SecretsIncluded cassettes.
-        string lb = left.ResponseBody is null ? "" : (left.ResponseBodyEncoding is null ? RedactTextPayload(left.ResponseBody, left.ResponseContentType, preserveNumericType) : left.ResponseBody);
-        string rb = right.ResponseBody is null ? "" : (right.ResponseBodyEncoding is null ? RedactTextPayload(right.ResponseBody, right.ResponseContentType, preserveNumericType) : right.ResponseBody);
+        string lb = leftBody is null ? "" : (leftEncoding is null ? RedactTextPayload(leftBody, left.ResponseContentType, preserveNumericType) : leftBody);
+        string rb = rightBody is null ? "" : (rightEncoding is null ? RedactTextPayload(rightBody, right.ResponseContentType, preserveNumericType) : rightBody);
         if (!string.Equals(lb, rb, StringComparison.Ordinal) ||
-            !string.Equals(left.ResponseBodyEncoding, right.ResponseBodyEncoding, StringComparison.OrdinalIgnoreCase))
+            !string.Equals(leftEncoding, rightEncoding, StringComparison.OrdinalIgnoreCase))
         {
-            if (left.ResponseBodyEncoding is null && right.ResponseBodyEncoding is null &&
+            if (leftEncoding is null && rightEncoding is null &&
                 TryDiffJson(lb, rb, diffs))
             {
                 // JSON structural diffs appended
@@ -823,6 +833,48 @@ public static class CassetteArchive
             RightStatus = right.StatusCode,
             Differences = diffs
         };
+    }
+
+    /// <summary>The headers of an answer as the same server gives them at another address: a
+    /// <c>Location</c> on the host that was asked is on the other host there. One that the answer from there
+    /// has as well stays: some servers name their public address wherever they run.</summary>
+    private static List<CassetteHeader> AsAnsweredAt(List<CassetteHeader> headers, string from, CassetteEntry there)
+    {
+        if (!Uri.TryCreate(from, UriKind.Absolute, out var asked) || !Uri.TryCreate(there.Url, UriKind.Absolute, out var other) ||
+            asked.Host.Length == 0 || other.Host.Length == 0) return headers;
+        // A --base-url with a path of its own puts it in front of the recorded one.
+        string path = asked.AbsolutePath, otherPath = other.AbsolutePath;
+        string prefix = otherPath.Length > path.Length && otherPath.EndsWith(path, StringComparison.Ordinal) ? otherPath[..^path.Length] : "";
+        if (prefix.Length == 0 && asked.Scheme == other.Scheme && asked.Authority.Equals(other.Authority, StringComparison.OrdinalIgnoreCase)) return headers;
+
+        var mapped = new List<CassetteHeader>(headers.Count);
+        foreach (var h in headers)
+        {
+            bool isAddress = h.Name.Equals("Location", StringComparison.OrdinalIgnoreCase) || h.Name.Equals("Content-Location", StringComparison.OrdinalIgnoreCase);
+            mapped.Add(isAddress && !there.ResponseHeaders.Exists(o => o.Value == h.Value && o.Name.Equals(h.Name, StringComparison.OrdinalIgnoreCase))
+                ? new CassetteHeader(h.Name, OnOtherHost(h.Value, asked, other, prefix)) : h);
+        }
+        return mapped;
+    }
+
+    private static string OnOtherHost(string location, Uri asked, Uri other, string prefix)
+    {
+        if (!Uri.TryCreate(asked, location, out var target) || !target.Host.Equals(asked.Host, StringComparison.OrdinalIgnoreCase)) return location;
+        bool schemeLess = location.StartsWith("//", StringComparison.Ordinal);
+        if (!schemeLess && !location.StartsWith(target.Scheme + "://", StringComparison.OrdinalIgnoreCase)) return location;   // a path alone
+
+        string scheme = other.Scheme, authority = other.Authority;
+        if (target.Scheme != asked.Scheme || target.Port != asked.Port)
+        {
+            // From http to https on the ports of their own; where another port leads there, nothing says.
+            if (!target.IsDefaultPort || !asked.IsDefaultPort || !other.IsDefaultPort) return location;
+            scheme = target.Scheme;
+        }
+        int end = location.IndexOfAny(['/', '?', '#'], schemeLess ? 2 : target.Scheme.Length + 3);
+        string rest = end < 0 ? "" : location[end..];
+        if (prefix.Length > 0 && !(rest.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && (rest.Length == prefix.Length || rest[prefix.Length] is '/' or '?' or '#')))
+            rest = prefix + rest;
+        return (schemeLess ? "//" : scheme + "://") + authority + rest;
     }
 
     private static bool TryDiffJson(string leftText, string rightText, List<string> diffs)
@@ -902,6 +954,11 @@ public static class CassetteArchive
         };
         foreach (var e in doc.Entries)
         {
+            var reqHeaders = RedactHeaders(e.RequestHeaders.Select(h => new KeyValuePair<string, string>(h.Name, h.Value)), false);
+            var respHeaders = RedactHeaders(e.ResponseHeaders.Select(h => new KeyValuePair<string, string>(h.Name, h.Value)), false);
+            var (reqBody, reqEnc, respBody, respEnc) = (e.RequestBody, e.RequestBodyEncoding, e.ResponseBody, e.ResponseBodyEncoding);
+            RedactRecorded(ref reqBody, ref reqEnc, e.RequestContentType, reqHeaders);
+            RedactRecorded(ref respBody, ref respEnc, e.ResponseContentType, respHeaders);
             var ce = new CassetteEntry
             {
                 Index = e.Index,
@@ -909,20 +966,16 @@ public static class CassetteArchive
                 Protocol = e.Protocol,
                 Method = e.Method,
                 Url = RedactUrlOrRelative(e.Url),
-                RequestHeaders = RedactHeaders(e.RequestHeaders.Select(h => new KeyValuePair<string, string>(h.Name, h.Value)), false),
+                RequestHeaders = reqHeaders,
                 RequestContentType = e.RequestContentType,
-                RequestBody = e.RequestBody is null || string.Equals(e.RequestBodyEncoding, "base64", StringComparison.OrdinalIgnoreCase)
-                    ? e.RequestBody
-                    : RedactTextPayload(e.RequestBody, e.RequestContentType),
-                RequestBodyEncoding = e.RequestBodyEncoding,
+                RequestBody = reqBody,
+                RequestBodyEncoding = reqEnc,
                 StatusCode = e.StatusCode,
                 StatusText = e.StatusText,
-                ResponseHeaders = RedactHeaders(e.ResponseHeaders.Select(h => new KeyValuePair<string, string>(h.Name, h.Value)), false),
+                ResponseHeaders = respHeaders,
                 ResponseContentType = e.ResponseContentType,
-                ResponseBody = e.ResponseBody is null || string.Equals(e.ResponseBodyEncoding, "base64", StringComparison.OrdinalIgnoreCase)
-                    ? e.ResponseBody
-                    : RedactTextPayload(e.ResponseBody, e.ResponseContentType),
-                ResponseBodyEncoding = e.ResponseBodyEncoding,
+                ResponseBody = respBody,
+                ResponseBodyEncoding = respEnc,
                 ElapsedMs = e.ElapsedMs,
                 Tls = e.Tls
             };
@@ -1318,6 +1371,46 @@ public static class CassetteArchive
             }
         }
         return changed ? string.Join("\n", lines) : text;
+    }
+
+    /// <summary>A body without the compression its headers name, and the headers without what describes it.
+    /// Compressed, it would be kept as bytes, with every credential in it. One that is not in that encoding,
+    /// or in one that is not decoded here, stays as it is.</summary>
+    private static byte[] Uncompressed(byte[] body, List<CassetteHeader> headers)
+    {
+        if (EncodingOf(headers) is not { } encoding || RecordedBody.Decode(body, encoding) is not { } decoded) return body;
+        DropEncoding(headers);
+        return decoded;
+    }
+
+    private static string? EncodingOf(List<CassetteHeader> headers)
+    {
+        string? encoding = null;
+        foreach (var h in headers)
+            if (h.Name.Equals("Content-Encoding", StringComparison.OrdinalIgnoreCase)) encoding = encoding is null ? h.Value : encoding + "," + h.Value;
+        return encoding;
+    }
+
+    private static void DropEncoding(List<CassetteHeader> headers) =>
+        headers.RemoveAll(static h => h.Name.Equals("Content-Encoding", StringComparison.OrdinalIgnoreCase) ||
+                                      h.Name.Equals("Content-Length", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary><see cref="Uncompressed"/> for a body as an entry holds it.</summary>
+    private static void Uncompress(ref string? body, ref string? encoding, string? contentType, List<CassetteHeader> headers, bool includeSecrets)
+    {
+        if (string.IsNullOrEmpty(body) || !string.Equals(encoding, "base64", StringComparison.OrdinalIgnoreCase)) return;
+        byte[] raw;
+        try { raw = Convert.FromBase64String(body); }
+        catch (FormatException) { return; }
+        byte[] plain = Uncompressed(raw, headers);
+        if (!ReferenceEquals(plain, raw)) EncodeBody(plain, contentType, includeSecrets, out body, out encoding);
+    }
+
+    /// <summary>A recorded body without its credentials, those in a compressed one included.</summary>
+    private static void RedactRecorded(ref string? body, ref string? encoding, string? contentType, List<CassetteHeader> headers)
+    {
+        if (string.Equals(encoding, "base64", StringComparison.OrdinalIgnoreCase)) Uncompress(ref body, ref encoding, contentType, headers, includeSecrets: false);
+        else if (body is not null) body = RedactTextPayload(body, contentType);
     }
 
     private static void EncodeBody(byte[] raw, string? contentType, bool includeSecrets, out string? body, out string? encoding)
