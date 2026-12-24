@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using ApiTester.Core;
 
 namespace ApiTester.Cli.Mcp;
 
@@ -25,12 +26,14 @@ public sealed class McpAuditLog
     private readonly string _path;
     private int _seq;
     private string _prevHash;
+    private long _end;   // the size of the file when it ended in the entry _prevHash belongs to
 
-    private McpAuditLog(string fullPath, int startSeq, string headHash)
+    private McpAuditLog(string fullPath, int startSeq, string headHash, long end)
     {
         _path = fullPath;
         _seq = startSeq;
         _prevHash = headHash;
+        _end = end;
     }
 
     public string Path => _path;
@@ -46,15 +49,39 @@ public sealed class McpAuditLog
         string? dir = System.IO.Path.GetDirectoryName(full);
         if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
 
-        if (File.Exists(full) && new FileInfo(full).Length > 0)
-        {
-            var verify = VerifyFile(full);
-            if (!verify.Valid)
-                throw new InvalidDataException($"Existing audit log '{full}' failed integrity check at line {verify.FailedLine}: {verify.Error}");
-            return new McpAuditLog(full, verify.Entries, verify.HeadHash);
-        }
+        if (!File.Exists(full)) return new McpAuditLog(full, 0, GenesisHash, 0);
+        using var file = OpenAlone(full);
+        using var reader = new StreamReader(file, Encoding.UTF8);
+        var verify = Verify(reader, GenesisHash, 1);
+        if (!verify.Valid)
+            throw new InvalidDataException($"Existing audit log '{full}' failed integrity check at line {verify.FailedLine}: {verify.Error}");
+        return new McpAuditLog(full, verify.Entries, verify.HeadHash, file.Length);
+    }
 
-        return new McpAuditLog(full, 0, GenesisHash);
+    /// <summary>The log, with nobody else writing to it. Another server that shares it has it open only
+    /// for the moment of an entry, so that is waited for.</summary>
+    private static FileStream OpenAlone(string path)
+    {
+        FileStream? file = null;
+        AppState.Retry(() => file = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read), () => true);
+        return file!;
+    }
+
+    /// <summary>Takes in what other servers have added to the log since this one's last entry.</summary>
+    private void CatchUp(FileStream file)
+    {
+        if (file.Length == _end) return;
+        if (file.Length == 0) (_seq, _prevHash, _end) = (0, GenesisHash, 0);   // moved away: a new log begins
+        else if (file.Length < _end) throw new InvalidDataException($"The audit log '{_path}' was cut short while this server was running.");
+        else
+        {
+            file.Position = _end;
+            using var reader = new StreamReader(file, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, leaveOpen: true);
+            var added = Verify(reader, _prevHash, _seq + 1);
+            if (!added.Valid)
+                throw new InvalidDataException($"The audit log '{_path}' was changed while this server was running: {added.Error}");
+            (_seq, _prevHash, _end) = (added.Entries, added.HeadHash, file.Length);
+        }
     }
 
     /// <summary>Appends one tamper-evident entry and returns its sequence number and hash.</summary>
@@ -76,6 +103,8 @@ public sealed class McpAuditLog
 
         lock (_sync)
         {
+            using var file = OpenAlone(_path);
+            CatchUp(file);
             int nextSeq = _seq + 1;
             string prev = _prevHash;
             string hash = ComputeEntryHash(prev, nextSeq, ts, tool, argsSha256, allowed, isError, dryRun, elapsedMs, outputBytes, redacted, thumb);
@@ -97,8 +126,10 @@ public sealed class McpAuditLog
                 ["entryHash"] = hash
             };
 
-            string line = obj.ToJsonString() + "\n";
-            File.AppendAllText(_path, line, Utf8NoBom);
+            file.Seek(0, SeekOrigin.End);
+            file.Write(Utf8NoBom.GetBytes(obj.ToJsonString() + "\n"));
+            file.Flush();
+            _end = file.Length;
             _seq = nextSeq;
             _prevHash = hash;
             return (nextSeq, hash);
@@ -111,12 +142,16 @@ public sealed class McpAuditLog
     {
         if (!File.Exists(path))
             return new McpAuditVerification(false, 0, GenesisHash, 0, $"Audit log file not found: {path}");
+        using var reader = new StreamReader(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite), Encoding.UTF8);
+        return Verify(reader, GenesisHash, 1);
+    }
 
-        string expectedPrev = GenesisHash;
-        int expectedSeq = 1;
+    /// <summary>Checks the entries that follow the one with this hash.</summary>
+    private static McpAuditVerification Verify(StreamReader reader, string expectedPrev, int expectedSeq)
+    {
         int lineNo = 0;
 
-        foreach (string rawLine in File.ReadLines(path, Encoding.UTF8))
+        while (reader.ReadLine() is { } rawLine)
         {
             lineNo++;
             if (string.IsNullOrWhiteSpace(rawLine)) continue;

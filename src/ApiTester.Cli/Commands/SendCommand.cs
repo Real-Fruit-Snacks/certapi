@@ -607,9 +607,11 @@ public static class SendCommand
         // and the workspace's AutoCookies switch).
         var cookieJar = CookieJarFile.NewContainer();
         if (!noAutoToken) CookieService.SeedContainer(state, url, cookieJar);
+        List<CookieJarFile.StoredCookie> jarWas = [];
+        bool jarLost = false;
         if (cookieJarPath is not null)
         {
-            try { services.Log.Debug($"cookie jar: loaded {CookieJarFile.Load(cookieJarPath, cookieJar)} cookie(s) from {cookieJarPath}"); }
+            try { services.Log.Debug($"cookie jar: loaded {CookieJarFile.Load(cookieJarPath, cookieJar, out jarWas)} cookie(s) from {cookieJarPath}"); }
             catch (InvalidDataException ex) { throw new CliDataException(ex.Message); }
         }
 
@@ -854,8 +856,12 @@ public static class SendCommand
         if (wireLog is not null) WriteWire(wireLog, wireFile, wireIncludeSecrets, frames, stdout, stderr);
         if (cookieJarPath is not null)
         {
-            try { services.Log.Debug($"cookie jar: saved {CookieJarFile.Save(cookieJarPath, cookieJar)} cookie(s) to {cookieJarPath}"); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { stderr.WriteLine($"warning: could not write --cookie-jar {cookieJarPath}: {ex.Message}"); }
+            try { services.Log.Debug($"cookie jar: saved {CookieJarFile.Save(cookieJarPath, cookieJar, jarWas)} cookie(s) to {cookieJarPath}"); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or TimeoutException)
+            {
+                jarLost = true;
+                stderr.WriteLine($"error: could not write --cookie-jar {cookieJarPath}: {ex.Message}");
+            }
         }
         services.Log.Debug("result: " + (response.Error is null
             ? $"{response.StatusCode} {response.ReasonPhrase}".Trim()
@@ -1148,7 +1154,7 @@ public static class SendCommand
         // into an exit code, and it is folded in after the assertions so a send with both has
         // reported both before either decides the result.
         if (assertionsFailed || (diffFail && diff is { Identical: false })) return ExitCodes.Failure;
-        if (captureLost || (fail && response.StatusCode is >= 400)) return ExitCodes.Failure;
+        if (captureLost || jarLost || (fail && response.StatusCode is >= 400)) return ExitCodes.Failure;
         return ExitCodes.Ok;
     }
 

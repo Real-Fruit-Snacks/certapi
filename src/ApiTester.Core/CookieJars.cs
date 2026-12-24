@@ -140,9 +140,22 @@ public static class CookieJarFile
         }
     }
 
-    internal static int Deserialize(string json, CookieContainer container)
+    /// <summary>Like <see cref="Load(string, CookieContainer)"/>, and gives back what the file held, so that
+    /// the save at the end knows what this command changed.</summary>
+    internal static int Load(string path, CookieContainer container, out List<StoredCookie> was)
     {
-        var cookies = JsonSerializer.Deserialize(json, CoreJsonContext.Indented.ListStoredCookie);
+        var alone = NewContainer();
+        int loaded = Load(path, alone);
+        was = Stored(alone);
+        Restore(was, container);
+        return loaded;
+    }
+
+    internal static int Deserialize(string json, CookieContainer container) =>
+        Restore(JsonSerializer.Deserialize(json, CoreJsonContext.Indented.ListStoredCookie), container);
+
+    private static int Restore(List<StoredCookie>? cookies, CookieContainer container)
+    {
         int loaded = 0;
         foreach (var c in cookies ?? new())
         {
@@ -185,13 +198,37 @@ public static class CookieJarFile
         return count;
     }
 
+    /// <summary>Puts what this command added, changed and removed since it read the jar (<paramref name="was"/>)
+    /// into the file as it is now. Another command that used the same jar meanwhile keeps its cookies.</summary>
+    internal static int Save(string path, CookieContainer container, List<StoredCookie> was) =>
+        AppState.RunWithCrossProcessLock(path, AppState.StateLockMutexName(path), () =>
+        {
+            var current = NewContainer();
+            try { Load(path, current); }
+            catch (InvalidDataException) { }   // not a jar any more: this command's own takes its place
+            var merged = Stored(current).ToDictionary(Key);
+            var before = was.ToDictionary(Key);
+            var mine = Stored(container).ToDictionary(Key);
+            foreach (var (key, cookie) in mine)
+                if (!before.TryGetValue(key, out var old) || old != cookie) merged[key] = cookie;
+            foreach (var key in before.Keys)
+                if (!mine.ContainsKey(key)) merged.Remove(key);
+
+            string? dir = Path.GetDirectoryName(Path.GetFullPath(path));
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            WriteAtomically(path, JsonSerializer.Serialize(merged.Values.ToList(), CoreJsonContext.Indented.ListStoredCookie));
+            return merged.Count;
+        }, TimeSpan.FromSeconds(10), "cookie jar");
+
+    private static string Key(StoredCookie c) => $"{c.Name}\n{c.Domain.ToLowerInvariant()}\n{c.Path}";
+
     internal static void WriteAtomically(string path, string text)
     {
-        string temp = path + ".tmp";
+        string temp = $"{path}.{Guid.NewGuid():N}.tmp";
         try
         {
             File.WriteAllText(temp, text);
-            File.Move(temp, path, overwrite: true);
+            AppState.ReplaceWithRetry(temp, path);
         }
         catch
         {
@@ -204,6 +241,13 @@ public static class CookieJarFile
 
     internal static string Serialize(CookieContainer container, out int count)
     {
+        var all = Stored(container);
+        count = all.Count;
+        return JsonSerializer.Serialize(all, CoreJsonContext.Indented.ListStoredCookie);
+    }
+
+    private static List<StoredCookie> Stored(CookieContainer container)
+    {
         var all = new List<StoredCookie>();
         foreach (Cookie c in container.GetAllCookies())
         {
@@ -211,7 +255,6 @@ public static class CookieJarFile
             all.Add(new StoredCookie(c.Name, c.Value, c.Domain, c.Path,
                 c.Expires == DateTime.MinValue ? null : c.Expires.ToUniversalTime(), c.Secure, c.HttpOnly, IsHostOnly(c)));
         }
-        count = all.Count;
-        return JsonSerializer.Serialize(all, CoreJsonContext.Indented.ListStoredCookie);
+        return all;
     }
 }

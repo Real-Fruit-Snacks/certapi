@@ -76,6 +76,8 @@ public static class ExportCommand
         if (host is not null || noTemplateIds)
             throw new CliUsageException("--host and --no-template-ids only apply together with --from-har.");
 
+        if (CliWorkspace.SameFile(outFile, workspace ?? services.LiveStatePath))
+            throw new CliDataException($"-o {outFile} is the workspace that is being exported. Nothing was written; name another file.");
         var state = CliWorkspace.Load(workspace, services.LiveStatePath, stderr);
 
         switch (kind)

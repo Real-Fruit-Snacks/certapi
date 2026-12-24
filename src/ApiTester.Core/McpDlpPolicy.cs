@@ -519,7 +519,7 @@ public sealed partial class McpDlpPolicy
                 foreach (string key in obj.Select(p => p.Key).ToList())
                 {
                     var child = obj[key];
-                    bool isSecretKey = inSecretContext || SecretHeaders.IsSecret(key) || CassetteArchive.IsSecretJsonKey(key);
+                    bool isSecretKey = inSecretContext || SecretHeaders.IsSecret(key) || MarkdownSecrets.IsSecretField(key);
 
                     // Scrub PII / custom regex matches in JSON object property names too.
                     string activeKey = key;

@@ -1076,53 +1076,6 @@ public static partial class CassetteArchive
         return HtmlReportBuilder.RedactFreeText(s);
     }
 
-    public static bool IsSecretJsonKey(string key)
-    {
-        if (string.IsNullOrWhiteSpace(key)) return false;
-        string k = key.Trim();
-        if (MarkdownSecrets.IsSecretField(k)) return true;
-        if (k.Equals("passwd", StringComparison.OrdinalIgnoreCase) ||
-            k.Equals("private_key", StringComparison.OrdinalIgnoreCase) ||
-            k.Equals("private-key", StringComparison.OrdinalIgnoreCase) ||
-            k.Equals("privatekey", StringComparison.OrdinalIgnoreCase) ||
-            k.Equals("passphrase", StringComparison.OrdinalIgnoreCase) ||
-            k.Equals("credential", StringComparison.OrdinalIgnoreCase) ||
-            k.Equals("credentials", StringComparison.OrdinalIgnoreCase) ||
-            k.Equals("cookie", StringComparison.OrdinalIgnoreCase) ||
-            k.Equals("set-cookie", StringComparison.OrdinalIgnoreCase) ||
-            k.Equals("subscription_key", StringComparison.OrdinalIgnoreCase) ||
-            k.Equals("pin", StringComparison.OrdinalIgnoreCase) ||
-            k.Equals("otp", StringComparison.OrdinalIgnoreCase) ||
-            k.Equals("totp", StringComparison.OrdinalIgnoreCase) ||
-            k.Equals("bearer", StringComparison.OrdinalIgnoreCase))
-            return true;
-
-        // Suffix checks with clear word/delimiter boundaries (so 'author', 'design', 'signal',
-        // 'max_tokens', 'tokenCount', 'sessionCount', 'signatureAlgorithm' are never false-matched).
-        if (EndsWithToken(k, "token") || EndsWithToken(k, "secret") || EndsWithToken(k, "password") ||
-            EndsWithToken(k, "passwd") || EndsWithToken(k, "pwd") || EndsWithToken(k, "passphrase") ||
-            EndsWithToken(k, "credential") || EndsWithToken(k, "credentials") || EndsWithToken(k, "cookie") ||
-            EndsWithToken(k, "api_key") || EndsWithToken(k, "api-key") || EndsWithToken(k, "apikey") ||
-            EndsWithToken(k, "private_key") || EndsWithToken(k, "private-key") || EndsWithToken(k, "privatekey") ||
-            EndsWithToken(k, "session_id") || EndsWithToken(k, "session-id") || EndsWithToken(k, "sessionid") ||
-            EndsWithToken(k, "subscription_key") || EndsWithToken(k, "subscription-key"))
-            return true;
-
-        return false;
-    }
-
-    private static bool EndsWithToken(string key, string suffix)
-    {
-        if (key.Length <= suffix.Length) return false;
-        if (!key.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)) return false;
-        int boundaryIdx = key.Length - suffix.Length - 1;
-        char prev = key[boundaryIdx];
-        if (prev is '_' or '-' or '.' or ' ') return true;
-        // camelCase boundary: lowercase or digit followed by uppercase start of suffix (e.g. accessToken, oauth2Token)
-        char first = key[boundaryIdx + 1];
-        return (char.IsLower(prev) || char.IsDigit(prev)) && char.IsUpper(first);
-    }
-
     public static string RedactTextPayload(string text, string? contentType, bool preserveNumericType = false)
     {
         if (string.IsNullOrEmpty(text)) return text;
@@ -1193,7 +1146,7 @@ public static partial class CassetteArchive
                 {
                     var child = obj[key];
                     if (child is null) continue;
-                    if (IsSecretJsonKey(key) && child is JsonValue v)
+                    if (MarkdownSecrets.IsSecretField(key) && child is JsonValue v)
                     {
                         var kind = v.GetValueKind();
                         if (kind == JsonValueKind.String)

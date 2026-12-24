@@ -2064,7 +2064,7 @@ public static class McpCommand
     }
 
     private static bool IsSecretQueryName(string key) =>
-        SecretHeaders.IsSecret(key) || CassetteArchive.IsSecretJsonKey(key);
+        SecretHeaders.IsSecret(key) || MarkdownSecrets.IsSecretField(key);
 
     private static string StripSecretQueryParams(string urlTemplate)
     {

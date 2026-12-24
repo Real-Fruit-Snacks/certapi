@@ -149,7 +149,7 @@ public static class OpenApiExporter
             var values = new List<string>();
             foreach (var p in query) if (p.Key == q.Key) values.Add(p.Value);
             // A spec is shared; an api_key's value is not part of the contract.
-            JsonNode? example = MarkdownSecrets.IsSecretParameter(q.Key) ? null
+            JsonNode? example = MarkdownSecrets.IsSecretField(q.Key) ? null
                 : values.Count == 1 ? JsonValue.Create(values[0]) : new JsonArray([.. values.Select(v => (JsonNode)JsonValue.Create(v)!)]);
             parameters.Add((JsonNode)new JsonObject
             {
@@ -204,7 +204,7 @@ public static class OpenApiExporter
                 // A file is described, not named: where it lies on this machine is nobody else's business.
                 var field = TextSchema();
                 if (part.IsFile) field["format"] = "binary";
-                else if (!MarkdownSecrets.IsSecretParameter(part.Name)) field["example"] = part.Value;
+                else if (!MarkdownSecrets.IsSecretField(part.Name)) field["example"] = part.Value;
                 fields[part.Name] = field;
             }
             op["requestBody"] = new JsonObject

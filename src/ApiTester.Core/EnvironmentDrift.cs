@@ -1544,7 +1544,7 @@ public static class EnvironmentDriftRunner
         {
             if (seg.Length == 0) continue;
             string s = seg.Trim('\'', '"', '$');
-            if (s.Length > 0 && CassetteArchive.IsSecretJsonKey(s))
+            if (s.Length > 0 && MarkdownSecrets.IsSecretField(s))
                 return true;
         }
         return false;

@@ -8,16 +8,21 @@ public static class ExportFiles
 {
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
 
-    /// <summary>Whether something exists at <paramref name="path"/> and is a symbolic link, junction
-    /// or other reparse point, dangling or not. The link itself is looked at, never its target.</summary>
+    /// <summary>Whether something exists at <paramref name="path"/> and is a symbolic link or a junction,
+    /// dangling or not. The link itself is looked at, never its target. Files and folders that OneDrive
+    /// keeps in sync are marked in a similar way but lead nowhere else, so they are none.</summary>
     public static bool IsLink(string path)
     {
         var info = new FileInfo(path);
-        // One query on Windows, where every kind of link carries the attribute. LinkTarget would open
-        // the path as well, which costs several times as much for each folder above each file.
-        if (!OperatingSystem.IsWindows() && info.LinkTarget is not null) return true;
-        var attributes = info.Attributes;   // -1 when nothing is there
-        return (int)attributes != -1 && (attributes & FileAttributes.ReparsePoint) != 0;
+        // One query on Windows, where every kind of link carries the attribute. LinkTarget opens the path
+        // as well, which costs several times as much for each folder above each file.
+        if (OperatingSystem.IsWindows())
+        {
+            var attributes = info.Attributes;   // -1 when nothing is there
+            if ((int)attributes == -1 || (attributes & FileAttributes.ReparsePoint) == 0) return false;
+        }
+        try { return info.LinkTarget is not null; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return true; }   // unknown: the safe answer
     }
 
     /// <summary>Writes <paramref name="content"/> as UTF-8 through <paramref name="temporary"/>, so a

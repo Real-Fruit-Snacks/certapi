@@ -98,6 +98,19 @@ public static class CliWorkspace
         }
     }
 
+    /// <summary>Whether two paths lead to one file, through links too.</summary>
+    public static bool SameFile(string a, string b)
+    {
+        return Resolved(a).Equals(Resolved(b), StringComparison.OrdinalIgnoreCase);
+
+        static string Resolved(string path)
+        {
+            string full = Path.GetFullPath(path);
+            try { return File.Exists(full) ? File.ResolveLinkTarget(full, returnFinalTarget: true)?.FullName ?? full : full; }
+            catch (IOException) { return full; }
+        }
+    }
+
     public static void ReportSaveResult(StateSaveResult result, string path, TextWriter? warn)
     {
         if (warn is null) return;
