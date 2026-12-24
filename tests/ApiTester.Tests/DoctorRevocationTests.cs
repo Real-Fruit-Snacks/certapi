@@ -19,6 +19,8 @@ public class DoctorRevocationTests
         string dir = folder.File("pki"), tag = Guid.NewGuid().ToString("N")[..8];
         int port = Cli.ServeFixture.FreePort();
         LocalPki.Init(dir, "Doctor root " + tag, "Doctor CA " + tag, $"http://127.0.0.1:{port}");
+        using var intermediate = X509CertificateLoader.LoadCertificateFromFile(Path.Combine(dir, "intermediate.pem"));
+        using var storeCleanup = new IntermediateStoreCleanup(intermediate);
         var good = LocalPki.Issue(dir, "good", ["localhost"]);
         var revoked = LocalPki.Issue(dir, "revoked", ["localhost"]);
         LocalPki.Revoke(dir, revoked.SerialHex, "key-compromise");
@@ -51,6 +53,8 @@ public class DoctorRevocationTests
         using var folder = new CliFolder();
         string dir = folder.File("pki"), tag = Guid.NewGuid().ToString("N")[..8];
         LocalPki.Init(dir, "Doctor root " + tag, "Doctor CA " + tag, $"http://127.0.0.1:{Cli.ServeFixture.FreePort()}");
+        using var intermediate = X509CertificateLoader.LoadCertificateFromFile(Path.Combine(dir, "intermediate.pem"));
+        using var storeCleanup = new IntermediateStoreCleanup(intermediate);
         using var server = Serve(LocalPki.Issue(dir, "leaf", ["localhost"]), Path.Combine(dir, "intermediate.pem"), out int at);
 
         string text = folder.Run("doctor", $"https://localhost:{at}/x", "--no-proxy", "--ca-file", Path.Combine(dir, "root.pem"), "--revocation", "offline").Out;
