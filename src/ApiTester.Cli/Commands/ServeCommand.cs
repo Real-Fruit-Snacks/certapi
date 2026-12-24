@@ -882,7 +882,7 @@ public static class ServeCommand
                     {
                         recorder.Save(recordPath!);
                         Log($"recorded {recorder.Count} exchange(s) to {recordPath}." +
-                            (recorder.OmittedBodies > 0 ? $" {recorder.OmittedBodies} bod{(recorder.OmittedBodies == 1 ? "y was" : "ies were")} too large to keep; their entries say so." : ""));
+                            (recorder.OmittedBodies > 0 ? $" {recorder.OmittedBodies} bod{(recorder.OmittedBodies == 1 ? "y was" : "ies were")} not kept; their entries say why." : ""));
                     }
                     catch (Exception ex)
                     {

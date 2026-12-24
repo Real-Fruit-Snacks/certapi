@@ -86,6 +86,11 @@ public sealed class GatewayRecorder
     {
         string? requestOmitted = TooLarge(requestBody.LongLength, requestBodySize);
         string? responseOmitted = TooLarge(responseBody.LongLength, responseBodySize);
+        if (!_includeSecrets)
+        {
+            requestOmitted ??= Uncover(ref requestBody, ref requestHeaders, requestContentType);
+            responseOmitted ??= Uncover(ref responseBody, ref responseHeaders, ContentTypeOf(responseHeaders));
+        }
         HarPostData? postData = requestOmitted is null && requestBody.Length > 0 ? HarPostData.From(requestBody, requestContentType) : null;
         HarContent? content = responseOmitted is null ? BuildContent(responseBody, ContentTypeOf(responseHeaders)) : null;
         // A recorded login holds the password it sent and the tokens it got back: credential fields
@@ -134,6 +139,32 @@ public sealed class GatewayRecorder
         };
         lock (_lock) _entries.Add(entry);
     }
+
+    /// <summary>Takes the compression off a body that has a credential in it, and off its headers, so that
+    /// it can be redacted; any other body stays as it was sent. Returns why the body is left out, when it
+    /// is of a kind that holds credentials and cannot be read here.</summary>
+    private string? Uncover(ref byte[] body, ref IReadOnlyList<KeyValuePair<string, string>> headers, string? contentType)
+    {
+        string? encoding = null;
+        foreach (var h in headers)
+            if (h.Key.Equals("Content-Encoding", StringComparison.OrdinalIgnoreCase)) encoding = h.Value;
+        if (body.Length == 0 || string.IsNullOrWhiteSpace(encoding) || encoding.Trim().Equals("identity", StringComparison.OrdinalIgnoreCase)) return null;
+        if (RecordedBody.Decode(body, encoding) is { } decoded)
+        {
+            string text = Encoding.UTF8.GetString(decoded);
+            if (text.Contains('\uFFFD') || MarkdownSecrets.RedactBody(text, contentType) == text) return null;
+            body = decoded;
+            headers = headers.Where(h => !h.Key.Equals("Content-Encoding", StringComparison.OrdinalIgnoreCase)).ToList();
+            return null;
+        }
+        // Text after all, whatever the header says: it is redacted as such.
+        if (!Encoding.UTF8.GetString(body).Contains('\uFFFD')) return null;
+        if (contentType is { Length: > 0 } && !CredentialTypes.Any(t => contentType.Contains(t, StringComparison.OrdinalIgnoreCase))) return null;
+        lock (_lock) _omitted++;
+        return $"body not kept: credentials in it could not be looked for, because its encoding ({encoding}) is not read here; --record-include-secrets keeps it";
+    }
+
+    private static readonly string[] CredentialTypes = { "json", "xml", "x-www-form-urlencoded", "text/plain" };
 
     /// <summary>Why a body that was not captured whole (<paramref name="fullSize"/> is more than
     /// the <paramref name="captured"/> bytes) is left out, or null when it was.</summary>

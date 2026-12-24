@@ -218,6 +218,19 @@ a third of the size of the one in 3.3.2, and four to seven times faster to start
 - `certapi --version`, `help`, `completion` and `wiki` work in a folder whose configuration file is broken.
 - `token inspect` reads an unsigned token, which ends in a dot; `inspect` says so when a file it was given is not there.
 - `schema` assertions and `--openapi` checks look at `dependentRequired`, `dependentSchemas`, `dependencies`, `propertyNames`, `additionalItems`, `minContains`, `maxContains`, `unevaluatedProperties` and `unevaluatedItems`; a schema that used one of them passed whatever it said. `minLength` and `maxLength` count characters as the specification does.
+- `mock --har`, `serve --replay` and `twin` answer with a recorded compressed body so that clients can read it; many arrived with a `Content-Encoding` that did not match the body, or without the one they needed.
+- `mitm` says how many exchanges its HAR file holds and warns when older ones were left out; it counted all of them although only the last 10,000 were written.
+- `mitm` closes a tunnel on which nothing is sent for 30 seconds; such tunnels could use up every place and block the proxy.
+- `guard` sees a renewed certificate at the next probe; it could go on reporting the old one.
+- `mock` routes with `"then": "reset"` really reset the connection.
+- `mock` leaves out a route's own `Content-Length` and `Transfer-Encoding`, with a warning when they are wrong; both versions were sent, and clients rejected the answer.
+- `mock` says so the first time it closes a connection because 256 are open.
+- The warm daemon stops a request when the command that asked for it is gone.
+- `crawl --mirror` gives every page a file of its own; pages with long names, or names that differ only in case, overwrote each other.
+- **`fuzz --save-collection` and `map --collection` save no path that reads an environment variable.** A wordlist line or a page with `{{env:NAME}}` in an address made `run` send that variable to the server.
+- `serve --record` redacts credentials in compressed bodies too. A body whose encoding cannot be read here is left out of the recording, with the reason, when it is of a kind that holds credentials.
+- `browse` closes its browser and deletes its temporary folder when it is stopped while the browser starts.
+- `tui` draws properly in a classic console window; it printed raw escape codes there.
 
 ## [3.3.2] - 2026-12-21
 
