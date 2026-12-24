@@ -279,7 +279,7 @@ public static class HmacSigner
                 "sortedQuery" => string.Join("&", uri.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries).OrderBy(p => p, StringComparer.Ordinal)),
                 "pathAndQuery" => uri.PathAndQuery,
                 "url" => uri.AbsoluteUri,
-                "host" => Authority(uri),
+                "host" => Authority(input),
                 "scheme" => uri.Scheme,
                 "timestamp" => now.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture),
                 "timestampMs" => now.ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture),
@@ -308,7 +308,10 @@ public static class HmacSigner
         return values.Count == 0 ? null : string.Join(", ", values);
     }
 
-    private static string Authority(Uri uri) => (uri.IsDefaultPort ? uri.IdnHost : $"{uri.IdnHost}:{uri.Port}").ToLowerInvariant();
+    /// <summary>The host the server is told: a typed Host header, else the address's own.</summary>
+    private static string Authority(SignInput input) =>
+        (HeaderValue(input.Headers, "Host") is { Length: > 0 } typed ? typed
+            : input.Uri.IsDefaultPort ? input.Uri.IdnHost : $"{input.Uri.IdnHost}:{input.Uri.Port}").ToLowerInvariant();
 
     // ------------------------------------------------------------------ RFC 9421
 
@@ -383,13 +386,13 @@ public static class HmacSigner
             string value = c switch
             {
                 "@method" => input.Method.ToUpperInvariant(),
-                "@target-uri" => uri.AbsoluteUri,
-                "@authority" => Authority(uri),
+                "@target-uri" => $"{uri.Scheme}://{Authority(input)}{uri.PathAndQuery}",
+                "@authority" => Authority(input),
                 "@scheme" => uri.Scheme.ToLowerInvariant(),
                 "@request-target" => uri.PathAndQuery,
                 "@path" => uri.AbsolutePath.Length == 0 ? "/" : uri.AbsolutePath,
                 "@query" => uri.Query.Length == 0 ? "?" : uri.Query,
-                _ => (c == "host" ? Authority(uri) : HeaderValue(headers, c))
+                _ => (c == "host" ? Authority(input) : HeaderValue(headers, c))
                      ?? throw new HmacSigningException($"The signature covers '{c}', but the request has no such header.")
             };
             sb.Append('"').Append(c).Append("\": ").Append(value).Append('\n');
@@ -431,7 +434,7 @@ public static class HmacSigner
         var lines = covered.Select(c => c switch
         {
             "(request-target)" => $"(request-target): {input.Method.ToLowerInvariant()} {input.Uri.PathAndQuery}",
-            "host" => "host: " + Authority(input.Uri),
+            "host" => "host: " + Authority(input),
             _ => $"{c}: " + (HeaderValue(headers, c) ?? throw new HmacSigningException($"The signature covers '{c}', but the request has no such header."))
         });
         string signingString = string.Join("\n", lines);

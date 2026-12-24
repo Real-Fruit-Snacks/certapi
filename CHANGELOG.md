@@ -307,6 +307,7 @@ a third of the size of the one in 3.3.2, and four to seven times faster to start
 - `import postman`, `import insomnia` and `import bruno` add to an environment of the same name. They used to replace it, along with your own variables and secrets in it.
 - The MCP server's `diff_env` no longer fills in environment variables of this machine in the paths an agent gives it.
 - Tab completion in Bash takes the names of saved requests and environments as plain text. A name with `$(...)` in it was run as a command. Names with spaces and quotes complete now, and so do the severities of `audit --fail-on`.
+- An AWS or HMAC signature covers the `Host` header you typed. It covered the address's own host instead, so a private endpoint reached by its own address answered that the signature did not match. A signed `x-amz-` header given twice is signed as it is sent.
 
 ## [3.3.2] - 2026-12-21
 

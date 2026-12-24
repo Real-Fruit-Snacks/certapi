@@ -51,9 +51,10 @@ public static class AwsSigV4
             message.Headers.Remove(h);
 
         var headers = new List<KeyValuePair<string, string>>();
-        foreach (var h in message.Headers) headers.Add(new(h.Key, string.Join(",", h.Value)));
+        // Joined the way they go on the wire: the server signs the line it reads.
+        foreach (var h in message.Headers) headers.Add(new(h.Key, string.Join(", ", h.Value)));
         if (message.Content is not null)
-            foreach (var h in message.Content.Headers) headers.Add(new(h.Key, string.Join(",", h.Value)));
+            foreach (var h in message.Content.Headers) headers.Add(new(h.Key, string.Join(", ", h.Value)));
 
         foreach (var h in Sign(message.Method.Method, message.RequestUri!, headers, body, options, now))
             message.Headers.TryAddWithoutValidation(h.Key, h.Value);
@@ -78,7 +79,9 @@ public static class AwsSigV4
         // stack may change (User-Agent, Accept-Encoding) is not, so it cannot break the signature.
         var signed = new SortedDictionary<string, List<string>>(StringComparer.Ordinal)
         {
-            ["host"] = new() { HostValue(uri) }
+            // A typed Host is the one that is sent, so it is the one signed (a private endpoint
+            // reached by its own address).
+            ["host"] = new() { headers.FirstOrDefault(h => h.Key.Trim().Equals("Host", StringComparison.OrdinalIgnoreCase)).Value?.Trim() is { Length: > 0 } typed ? typed : HostValue(uri) }
         };
         foreach (var h in headers.Concat(added))
         {

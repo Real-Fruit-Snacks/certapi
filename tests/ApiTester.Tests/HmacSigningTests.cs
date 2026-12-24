@@ -78,6 +78,25 @@ public class HmacSigningTests
             Header(added, "Signature"));
     }
 
+    [Theory]
+    [InlineData("rfc9421", "@authority host @target-uri")]
+    [InlineData("cavage", null)]
+    [InlineData("template", null)]
+    public void A_typed_host_is_the_one_signed(string scheme, string? components)
+    {
+        var options = new HmacOptions(new HmacSettings
+        {
+            Scheme = scheme switch { "rfc9421" => HmacScheme.Rfc9421, "cavage" => HmacScheme.Cavage, _ => HmacScheme.Template },
+            Components = components,
+            StringToSign = scheme == "template" ? "{method} {host}{path}" : null,
+            Header = scheme == "template" ? "Authorization: {signature}" : null
+        }, "secret", "k");
+        string header = scheme == "template" ? "Authorization" : "Signature";
+        // What the server at api.test works out, whichever address the request was sent to.
+        Assert.Equal(Header(HmacSigner.Sign(Input(), options, Now, "n"), header),
+            Header(HmacSigner.Sign(Input(url: "https://10.0.0.7:8443/orders?b=2&a=1", headers: ("Host", "API.test")), options, Now, "n"), header));
+    }
+
     [Fact]
     public void A_template_signs_what_it_describes_and_extra_headers_share_the_clock()
     {
