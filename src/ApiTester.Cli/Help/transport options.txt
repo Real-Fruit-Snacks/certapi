@@ -16,7 +16,8 @@ Transport:
   --no-redirect           Do not follow 3xx redirects (-L, --location: follow them, the
                           default, accepted for curl habits)
   --max-redirs <n>        Redirect limit (default 20)
-  --show-redirects        Print the redirect hop chain to stderr
+  --show-redirects        Print the redirect hop chain to stderr (send, call, curl, run and
+                          graphql; it changes nothing elsewhere)
   --no-decompress         Relay compressed bytes exactly as received (--compressed:
                           decompress, the default, accepted for curl habits)
   --http1.1 / --http2 / --http3   Pin the HTTP version. --http3 is QUIC (UDP): it needs
