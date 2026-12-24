@@ -23,7 +23,9 @@ Get-Content requests.ndjson | certapi batch - -c 32 --ndjson --ordered --cert "C
 certapi batch urls.txt -c 8 --fail-fast --max-body 4096 --cassette batch.certsnap
 ```
 
-Input lines accept plain URLs, `METHOD URL` pairs, or NDJSON objects (`{"id":"...","method":"POST","url":"...","headers":{...},"body":"..."}`). Blank lines and `#` comments are ignored. By default `--max-body` is `0` (zero-allocation body drain).
+Input lines accept plain URLs, `METHOD URL` pairs, or NDJSON objects (`{"id":"...","method":"POST","url":"...","headers":{...},"body":"..."}`). Blank lines and `#` comments are ignored. An object with a `body` and no `method` is a `POST`. By default `--max-body` is `0` (zero-allocation body drain).
+
+A batch that stops early — `--fail-fast`, a malformed line, Ctrl+C — still reports every request it had sent, so the lines without a result are the ones that never went out. After Ctrl+C, a request that was waiting for its answer is reported as cancelled: the server may have handled it. `--cassette` keeps whole bodies whatever `--max-body` says, adds to a cassette that exists, and is written on an early stop too.
 
 ## Raw-socket pipelined & HTTP/2 load testing (`certapi bench` + `mock --fast`)
 

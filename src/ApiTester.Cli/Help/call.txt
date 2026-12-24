@@ -6,12 +6,15 @@ you never assemble the URL by hand, and a required one that is missing stops the
 response is then checked against the document: its status must be one the operation lists,
 and its body must match the JSON schema documented for that status.
 
-  --param <name=value>    A parameter, by its name in the document. Repeatable
-  --server <url>          The base URL, instead of the document's first server
+  --param <name=value>    A parameter, by its name in the document. Repeatable; the same name
+                          again adds a value to a parameter the document makes a list
+  --server <url>          The base URL, instead of the one the document gives: the operation's
+                          server, else its path's, else the document's first
   --no-validate           Send only; do not check the response against the document
   --list                  List the document's operations and exit
 
-Everything `send` takes works here too: -d/--data or --data-file for the body, --cert and the
+Everything `send` takes works here too: -d/--data or --data-file for the body, sent as the
+type the document gives (-F and --data-urlencode build a form instead), --cert and the
 other certificate options, --bearer and the other auth options, -H, --json, -o, --fail,
 -w, --assert, the transport options. See `certapi help send`.
 

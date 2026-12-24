@@ -56,6 +56,7 @@ public static class BenchCommand
         bool insecure = args.Switch("--insecure", services.Profile?.Insecure);
         string? envName = args.Value("--env");
         var varOverrides = args.Values("--var");
+        bool strictVars = args.Flag("--strict-vars");
         string? workspace = args.Value("--workspace");
         string? methodOpt = args.Value("-X", "--method");
         MethodOption.Require(methodOpt, "-X/--method");
@@ -259,8 +260,11 @@ public static class BenchCommand
         }
 
         if (unresolved.Count > 0)
-            stderr.WriteLine("warning: unresolved variables: " +
-                             string.Join(", ", unresolved.Select(u => "{{" + u + "}}")));
+        {
+            string tokens = string.Join(", ", unresolved.Select(u => "{{" + u + "}}"));
+            if (strictVars) throw new CliDataException($"Unresolved variables: {tokens}");
+            stderr.WriteLine($"warning: unresolved variables: {tokens}");
+        }
 
         // ---- transport ----
         if (services.SafeMode && SafeModePolicy.DescribeHttpBlock(request.Method.Method) is { } safeBlock)

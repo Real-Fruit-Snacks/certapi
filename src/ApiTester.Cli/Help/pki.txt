@@ -21,7 +21,9 @@ cacerts, and minimal RFC 8555 ACME endpoints — zero external dependencies.
   --client-auth        Include Client Authentication EKU (for mTLS client certificates)
   --days <n>           Validity period in days (default: 365)
   --password <pw>      Encrypt exported .pfx and PKCS#8 .key with this password
-  --reason <name>      CRL revocation reason (unspecified, key-compromise, superseded, ...)
+  --reason <name>      CRL revocation reason (revoke): unspecified (default), key-compromise,
+                       ca-compromise, affiliation-changed, superseded,
+                       cessation-of-operation or certificate-hold
   --port <n>           Port for 'pki serve' (default: 8890; 0 picks a free port)
   --pkcs11-module <p>  Sign issued certs, CRLs, or OCSP via a PKCS#11 hardware CA key
   --pkcs11-slot <id>   PKCS#11 token slot ID (requires --pkcs11-module)

@@ -131,7 +131,10 @@ public static partial class CassetteArchive
     };
 
     /// <summary>Write <paramref name="document"/> atomically to <paramref name="path"/> (GZip-compressed
-    /// by default, or indented JSON when <paramref name="compress"/> is false).</summary>
+    /// by default, or indented JSON when <paramref name="compress"/> is false). A document that
+    /// <see cref="Load(string, long)"/> would refuse for its size is not written: the file at
+    /// <paramref name="path"/> stays as it was.</summary>
+    /// <exception cref="InvalidDataException">The document is over <see cref="MaxCassetteBytes"/>.</exception>
     public static void Save(CassetteDocument document, string path, bool compress = true)
     {
         ArgumentNullException.ThrowIfNull(document);
@@ -147,11 +150,11 @@ public static partial class CassetteArchive
                 if (compress)
                 {
                     using var gz = new GZipStream(fs, CompressionLevel.Optimal, leaveOpen: false);
-                    JsonSerializer.Serialize(gz, document, CassetteJson.Default.CassetteDocument);
+                    JsonSerializer.Serialize(new CountingStream(gz, MaxCassetteBytes), document, CassetteJson.Default.CassetteDocument);
                 }
                 else
                 {
-                    JsonSerializer.Serialize(fs, document, CassetteJson.Indented.CassetteDocument);
+                    JsonSerializer.Serialize(new CountingStream(fs, MaxCassetteBytes), document, CassetteJson.Indented.CassetteDocument);
                 }
             }
             File.Move(tmp, full, overwrite: true);
@@ -226,15 +229,58 @@ public static partial class CassetteArchive
         string full = Path.GetFullPath(path);
         WorkspaceStore.RunWithLock(full, () =>
         {
-            CassetteDocument doc = File.Exists(full)
-                ? Load(full)
-                : new CassetteDocument { ToolVersion = toolVersion, SecretsIncluded = includeSecrets };
-
+            var doc = OpenToAppend(full, includeSecrets, toolVersion);
             entry.Index = doc.Entries.Count;
-            if (includeSecrets) doc.SecretsIncluded = true;
             doc.Entries.Add(entry);
             Save(doc, full, compress);
         });
+    }
+
+    /// <summary>Append <paramref name="entries"/> in order, reading and writing the file once. An entry
+    /// that would take the cassette past <see cref="MaxCassetteBytes"/> is left out and returned, so
+    /// that a long recording keeps everything that fits.</summary>
+    public static IReadOnlyList<CassetteEntry> AppendEntries(
+        string path, IReadOnlyList<CassetteEntry> entries, bool includeSecrets = false, string? toolVersion = null)
+    {
+        ArgumentNullException.ThrowIfNull(entries);
+        string full = Path.GetFullPath(path);
+        var leftOut = new List<CassetteEntry>();
+        WorkspaceStore.RunWithLock(full, () =>
+        {
+            bool exists = File.Exists(full);
+            var doc = OpenToAppend(full, includeSecrets, toolVersion);
+            int before = doc.Entries.Count;
+            var counter = new CountingStream(Stream.Null, long.MaxValue);
+            JsonSerializer.Serialize(counter, doc, CassetteJson.Default.CassetteDocument);
+            long size = counter.Written;
+            foreach (var entry in entries)
+            {
+                entry.Index = doc.Entries.Count;
+                long more = SizeOf(entry) + 1;   // and the comma before it
+                if (size + more > MaxCassetteBytes) { leftOut.Add(entry); continue; }
+                size += more;
+                doc.Entries.Add(entry);
+            }
+            if (doc.Entries.Count > before || !exists) Save(doc, full);
+        });
+        return leftOut;
+    }
+
+    private static CassetteDocument OpenToAppend(string path, bool includeSecrets, string? toolVersion)
+    {
+        if (!File.Exists(path)) return new CassetteDocument { ToolVersion = toolVersion, SecretsIncluded = includeSecrets };
+        var doc = Load(path);
+        if (includeSecrets) doc.SecretsIncluded = true;
+        return doc;
+    }
+
+    /// <summary>The bytes an entry takes in a cassette before compression, which is what
+    /// <see cref="MaxCassetteBytes"/> limits.</summary>
+    internal static long SizeOf(CassetteEntry entry)
+    {
+        var counter = new CountingStream(Stream.Null, long.MaxValue);
+        JsonSerializer.Serialize(counter, entry, CassetteJson.Default.CassetteEntry);
+        return counter.Written;
     }
 
     /// <summary>Create a redacted (or opt-in raw) <see cref="CassetteEntry"/> from an HTTP exchange.</summary>
@@ -1360,6 +1406,31 @@ public static partial class CassetteArchive
                 return copy;
             }
             return _inner.Read(buffer, offset, count);
+        }
+    }
+
+    /// <summary>Counts what is written to a stream and refuses more than a reader accepts.</summary>
+    private sealed class CountingStream(Stream inner, long maxBytes) : Stream
+    {
+        public long Written { get; private set; }
+
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() => inner.Flush();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            Written += buffer.Length;
+            if (Written > maxBytes)
+                throw new InvalidDataException($"it would hold more than {maxBytes / (1024 * 1024)} MiB before compression, the most a cassette can be read back with, so nothing was written. Record into a new file.");
+            inner.Write(buffer);
         }
     }
 

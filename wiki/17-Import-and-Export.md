@@ -43,8 +43,8 @@ certapi call .\petstore.json addPet -d '@pet.json' --server https://staging.exam
 certapi call .\petstore.json --list
 ```
 
-A required parameter that is missing stops the call before anything is sent. Every `send` option
-works too. See the [CLI Reference](21-CLI-Reference.md#call).
+A required parameter that is missing stops the call before anything is sent. Repeat `--param` with
+the same name for a parameter that is a list. Every `send` option works too. See the [CLI Reference](21-CLI-Reference.md#call).
 
 ## Import a HAR file
 
@@ -277,8 +277,8 @@ hand is overwritten, which is why the tree lives in its own subfolder; change it
 
 ## Where imports go
 
-Imports land in the live workspace, or in the file you name with `--workspace`, so `certapi list`
-shows them and `certapi run` can run them straight away. See
+Imports land in the live workspace, or in the file you name with `--workspace`, so `certapi run`
+can run them straight away. See
 [Collections & Workspaces](10-Collections-and-History.md).
 
 Next: [Mock Server](18-Mock-Server.md).

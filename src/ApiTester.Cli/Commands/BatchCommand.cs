@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.ExceptionServices;
 using System.Text;
 using ApiTester.Core;
 
@@ -114,18 +115,17 @@ public static class BatchCommand
             }
         }
 
-        int effectiveMaxBody = cassettePath is not null && maxBody == 0 ? 262_144 : maxBody;
+        Recording? recording = cassettePath is null ? null : Recording.Open(cassettePath, includeSecrets);
         var options = new BatchOptions(
             Concurrency: concurrency,
             Ordered: ordered,
             FailFast: failFast,
-            MaxBodyBytes: effectiveMaxBody,
+            MaxBodyBytes: maxBody,
             IncludeSecrets: includeSecrets,
             RequestTimeout: TimeSpan.FromSeconds(timeoutSeconds),
             DefaultHeaders: defaultHeaders,
             SafeMode: services.SafeMode);
 
-        var recordedBatch = cassettePath is not null ? new List<BatchResult>() : null;
         BatchSummary summary;
         bool prevSecondCtrlC = CliApp.SecondCtrlCQuits;
         CliApp.SecondCtrlCQuits = inputPath is null;
@@ -139,89 +139,21 @@ public static class BatchCommand
                     cert,
                     transport,
                     options,
-                    onResult: r =>
-                    {
-                        var emitted = maxBody == 0 && r.BodyPreview is not null
-                            ? new BatchResult
-                            {
-                                Index = r.Index,
-                                Id = r.Id,
-                                Method = r.Method,
-                                Url = r.Url,
-                                StatusCode = r.StatusCode,
-                                ReasonPhrase = r.ReasonPhrase,
-                                ElapsedMs = r.ElapsedMs,
-                                BodyBytes = r.BodyBytes,
-                                BodyTruncated = false,
-                                BodyPreview = null,
-                                Ok = r.Ok,
-                                Error = r.Error
-                            }
-                            : r;
-                        stdout.WriteLine(ndjson ? BatchRunner.SerializeResultLine(emitted) : BatchRunner.FormatResultText(emitted));
-                        if (recordedBatch is not null)
-                            lock (recordedBatch) recordedBatch.Add(r);
-                    },
+                    onResult: r => stdout.WriteLine(ndjson ? BatchRunner.SerializeResultLine(r) : BatchRunner.FormatResultText(r)),
                     trustForHost: trustForHost,
+                    onExchange: recording is null ? null : recording.Add,
+                    warn: message => stderr.WriteLine("warning: " + message),
                     ct: services.Cancel).GetAwaiter().GetResult();
             }
-        }
-        catch (BatchSafeModeException ex)
-        {
-            throw new CliUsageException(ex.Message);
-        }
-        catch (BatchFormatException ex)
-        {
-            throw new CliDataException(ex.Message);
-        }
-        catch (BatchInputException ex)
-        {
-            throw new CliDataException(ex.Message);
-        }
-        catch (IOException ex)
-        {
-            throw new CliFailureException($"Output write failed: {ex.Message}");
-        }
-        catch (OperationCanceledException) when (services.Cancel.IsCancellationRequested)
-        {
-            stderr.WriteLine("[!] batch cancelled");
-            return ExitCodes.Failure;
         }
         finally
         {
             CliApp.SecondCtrlCQuits = prevSecondCtrlC;
         }
 
-        if (cassettePath is not null && recordedBatch is not null)
-        {
-            var doc = new CassetteDocument
-            {
-                ToolVersion = CliApp.ProductVersion,
-                SecretsIncluded = includeSecrets
-            };
-            int idx = 0;
-            foreach (var r in recordedBatch.OrderBy(x => x.Index))
-            {
-                if (r.Error is not null) continue;
-                string? body = r.BodyPreview is null
-                    ? null
-                    : (includeSecrets ? r.BodyPreview : CassetteArchive.RedactTextPayload(r.BodyPreview, null));
-                doc.Entries.Add(new CassetteEntry
-                {
-                    Index = idx++,
-                    Protocol = "http1",
-                    Method = r.Method,
-                    Url = HarWriter.RecordedUrl(r.Url, includeSecrets),
-                    StatusCode = r.StatusCode ?? 0,
-                    StatusText = r.ReasonPhrase,
-                    ResponseBody = body,
-                    ElapsedMs = Math.Round(r.ElapsedMs, 2)
-                });
-            }
-            CassetteArchive.Save(doc, cassettePath, compress: true);
-            stderr.WriteLine($"[ok] recorded {doc.Entries.Count} batch entry(ies) to {cassettePath}");
-        }
-
+        // However the batch ended, what it did is told first: the recording and the counts cover every
+        // request that went out.
+        bool recorded = recording is null || recording.Save(stderr);
         if (stats)
         {
             string tag = summary.Failed == 0 ? "[ok]" : "[!]";
@@ -230,7 +162,90 @@ public static class BatchCommand
                 $"{tag} batch {summary.Total} total ({summary.Succeeded} ok, {summary.Failed} failed) in {summary.Elapsed.TotalSeconds:0.000}s ({summary.RequestsPerSecond:0.0} req/s) p50={summary.P50Ms:0.0}ms p90={summary.P90Ms:0.0}ms p99={summary.P99Ms:0.0}ms"));
         }
 
+        switch (summary.StoppedBy)
+        {
+            case null: break;
+            case BatchSafeModeException ex: throw new CliUsageException(ex.Message + SentBefore(summary));
+            case BatchFormatException or BatchInputException: throw new CliDataException(summary.StoppedBy.Message + SentBefore(summary));
+            case IOException ex: throw new CliFailureException($"Output write failed: {ex.Message}");
+            default: ExceptionDispatchInfo.Throw(summary.StoppedBy); break;
+        }
+        if (summary.Cancelled)
+        {
+            stderr.WriteLine("[!] batch cancelled");
+            return ExitCodes.Failure;
+        }
+        if (!recorded) return ExitCodes.Data;
         return summary.Failed == 0 ? ExitCodes.Ok : ExitCodes.Failure;
+    }
+
+    /// <summary>Tells a script what it may send again after correcting the input.</summary>
+    private static string SentBefore(BatchSummary summary) => summary.Total == 0 ? "" :
+        $"\n{summary.Total} request(s) were sent before this, each with a result above. No other line was sent.";
+
+    /// <summary>The exchanges of a <c>--cassette</c> batch. They are kept in memory and written once at
+    /// the end, because writing a cassette means writing all of it.</summary>
+    private sealed class Recording(string path, bool includeSecrets)
+    {
+        private readonly object _lock = new();
+        private readonly List<CassetteEntry> _entries = new();
+        private readonly List<CassetteEntry> _leftOut = new();
+        private long _size;
+
+        /// <summary>Checks an existing cassette before anything is sent, so that a file which cannot be
+        /// added to does not cost the batch its recording.</summary>
+        public static Recording Open(string path, bool includeSecrets)
+        {
+            try
+            {
+                if (File.Exists(path)) CassetteArchive.Load(path);
+            }
+            catch (Exception ex) when (IsFileProblem(ex))
+            {
+                throw new CliDataException($"Could not read cassette '{path}', so nothing was sent: {ex.Message}");
+            }
+            return new Recording(path, includeSecrets);
+        }
+
+        public void Add(BatchItem item, ApiRequest request, ApiResponse response)
+        {
+            var entry = CassetteArchive.FromExchange(item.Index, request, response, includeSecrets);
+            long size = CassetteArchive.SizeOf(entry);
+            lock (_lock)
+            {
+                if (_size + size > CassetteArchive.MaxCassetteBytes)
+                {
+                    // Only its name is needed from here on.
+                    _leftOut.Add(new CassetteEntry { Index = entry.Index, Method = entry.Method, Url = entry.Url });
+                    return;
+                }
+                _size += size;
+                _entries.Add(entry);
+            }
+        }
+
+        /// <summary>Adds the exchanges to the cassette in input order. False when some are not in it.</summary>
+        public bool Save(TextWriter stderr)
+        {
+            _entries.Sort((a, b) => a.Index.CompareTo(b.Index));
+            try
+            {
+                var noRoom = CassetteArchive.AppendEntries(path, _entries, includeSecrets, CliApp.ProductVersion);
+                stderr.WriteLine($"[ok] recorded {_entries.Count - noRoom.Count} batch entry(ies) to {path}");
+                _leftOut.AddRange(noRoom);
+            }
+            catch (Exception ex) when (IsFileProblem(ex))
+            {
+                stderr.WriteLine($"Could not update cassette '{path}': {ex.Message}");
+                return false;
+            }
+            if (_leftOut.Count == 0) return true;
+            stderr.WriteLine($"warning: {_leftOut.Count} response(s) are not in the cassette, which can hold {CassetteArchive.MaxCassetteBytes / (1024 * 1024)} MiB before compression, among them {_leftOut[0].Method} {_leftOut[0].Url}. Record them into another file.");
+            return false;
+        }
+
+        private static bool IsFileProblem(Exception ex) =>
+            ex is FormatException or InvalidDataException or IOException or UnauthorizedAccessException;
     }
 
     private static AppState LoadState(string? workspace, CliServices services, TextWriter stderr)

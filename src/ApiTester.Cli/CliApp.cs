@@ -187,11 +187,15 @@ public static class CliApp
         {
             string cmd = g.Remaining[0].ToLowerInvariant();
             g.Remaining = g.Remaining[1..];
+            // Typed input is left alone, and so is ws, which looks at the reader it is given.
+            if (cmd != "ws" && !(ReferenceEquals(input, Console.In) && !Console.IsInputRedirected))
+                input = new PipedText(input);
 
             using var log = CliLog.Create(g.Debug, g.LogFile, stderr);
             services.Log = log;
             CliWorkspace.Debug = log.Active ? log.Debug : null;
-            LogStart(log, g.Remaining);
+            // The command only: what follows it can be a token or a URL with a password in it.
+            LogStart(log, [cmd]);
             var err = log.WrapStderr(stderr);
             TransportFlags.Warn = err.WriteLine;
             // The streaming commands trace too: a hanging WebSocket handshake is exactly the case
@@ -234,6 +238,37 @@ public static class CliApp
             }
         }
         return RunNonStreaming(g, stdout, stderr, bodyOut, services);
+    }
+
+    /// <summary>Piped text without the byte-order mark some programs start it with: Windows PowerShell
+    /// 5.1 does when <c>$OutputEncoding</c> is UTF-8. The mark is not part of the first line.</summary>
+    private sealed class PipedText(TextReader inner) : TextReader
+    {
+        private const char ByteOrderMark = '\uFEFF';
+        private bool _started;
+
+        public override int Peek() { Start(); return inner.Peek(); }
+        public override int Read() { Start(); return inner.Read(); }
+        public override int Read(char[] buffer, int index, int count) { Start(); return inner.Read(buffer, index, count); }
+        public override string ReadToEnd() { Start(); return inner.ReadToEnd(); }
+        public override string? ReadLine() => Line(inner.ReadLine());
+        public override Task<string?> ReadLineAsync() => ReadLineAsync(CancellationToken.None).AsTask();
+        public override async ValueTask<string?> ReadLineAsync(CancellationToken cancellationToken) =>
+            Line(await inner.ReadLineAsync(cancellationToken).ConfigureAwait(false));
+
+        private void Start()
+        {
+            if (_started) return;
+            _started = true;
+            if (inner.Peek() == ByteOrderMark) inner.Read();
+        }
+
+        private string? Line(string? line)
+        {
+            if (_started) return line;
+            _started = true;
+            return line is [ByteOrderMark, ..] ? line[1..] : line;
+        }
     }
 
     /// <summary>The first diagnostic line: what is running, on what, and — through its timestamp —

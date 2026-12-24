@@ -1211,7 +1211,7 @@ public sealed class ApiClient : IDisposable
     }
 
     internal const string CertificateWantedMessage =
-        "The server asked for a client certificate, none was given, and it closed the connection. Use --cert, --cert-file or --pick to send one.";
+        "The server asked for a client certificate, none was given, and it closed the connection. Use --cert or --cert-file to send one.";
 
     /// <summary>The failure with what caused it: the outer text of a broken connection is often only
     /// "An error occurred while sending the request."</summary>

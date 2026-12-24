@@ -103,7 +103,8 @@ public static class RunReportMarkdown
                     continue;
                 }
 
-                var broken = row.Assertions.Where(a => !a.Passed).ToList();
+                var broken = row.Assertions.Where(a => !a.Passed)
+                    .Select(a => includeSecrets ? a : WithoutSecrets(a)).ToList();
                 if (broken.Count == 0)
                 {
                     sb.AppendLine($"Returned {row.Status?.ToString() ?? "no status"}.").AppendLine();
@@ -139,6 +140,47 @@ public static class RunReportMarkdown
         sb.AppendLine($" · {report.Elapsed.TotalMilliseconds:F0} ms.");
         return sb.ToString();
     }
+
+    private static readonly string[] RuleOperators = [" == ", " != ", " contains ", " matches ", " exists", " is absent", " < ", " > "];
+
+    /// <summary>An assertion as a report may show it: a credential that arrived — the value of a
+    /// secret header or of a body field named like one, or a token inside a larger value — is taken
+    /// out, as it is from a HAR. The rest of the description is the rule as its author wrote it.</summary>
+    internal static AssertionResult WithoutSecrets(AssertionResult assertion)
+    {
+        string text = assertion.Description;
+        bool header = text.StartsWith("Header ", StringComparison.Ordinal);
+        if (assertion.Actual is not { Length: > 0 } actual || (!header && !text.StartsWith("Body ", StringComparison.Ordinal)))
+            return assertion;   // nothing arrived, or it is a status, a time or a CORS verdict
+        int start = header ? "Header ".Length : "Body ".Length;
+        int end = RuleOperators.Select(o => text.IndexOf(o, start, StringComparison.Ordinal)).Where(i => i > 0)
+            .DefaultIfEmpty(text.Length).Min();
+        string name = text[start..end];
+
+        string shown = header ? CassetteArchive.RedactHeaderValue(name.Trim(), actual)
+            : text.AsSpan(end).StartsWith(" matches schema") && actual.StartsWith("at $", StringComparison.Ordinal) ? MismatchWithoutSecrets(name, actual)
+            : NamesSecret(name) && actual is not ("true" or "false") ? "[redacted]"
+            : CassetteArchive.RedactTextPayload(actual, null);
+        return shown == actual ? assertion
+            : assertion with { Description = text[..end] + text[end..].Replace(actual, shown, StringComparison.Ordinal), Actual = shown };
+    }
+
+    /// <summary>A schema mismatch reads "at PATH: VALUE is not one of …" where it quotes the value.</summary>
+    private static string MismatchWithoutSecrets(string path, string mismatch)
+    {
+        int colon = mismatch.IndexOf(": ", StringComparison.Ordinal);
+        if (colon > 0 && NamesSecret(path + "." + mismatch["at ".Length..colon]))
+            foreach (var verdict in new[] { " is not one of ", " is less than ", " is more than " })
+                if (mismatch.IndexOf(verdict, colon, StringComparison.Ordinal) is > 0 and var at)
+                    return mismatch[..(colon + 2)] + "[redacted]" + mismatch[at..];
+        return CassetteArchive.RedactTextPayload(mismatch, null);
+    }
+
+    /// <summary>Whether the last name in a JSON path (<c>user.tokens[0]</c>) is a credential's.</summary>
+    private static bool NamesSecret(string path) =>
+        path.Split('.', '[', ']', '\'', '"').Select(p => p.Trim())
+            .LastOrDefault(p => p.Length > 0 && p is not ("$" or "*") && !p.All(char.IsAsciiDigit)) is { } last &&
+        MarkdownSecrets.IsSecretField(last);
 
     /// <summary>Where a vault note goes. Append-only like the investigation notes, and for the same
     /// reason: a run is history, and a suite's health over time is exactly what a vault of these is

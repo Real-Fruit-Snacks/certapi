@@ -154,7 +154,7 @@ public static class CassetteCommand
         {
             CassetteArchive.Save(doc, outPath, compress: !noCompress);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
         {
             throw new CliFailureException($"Could not write cassette '{outPath}': {ex.Message}");
         }

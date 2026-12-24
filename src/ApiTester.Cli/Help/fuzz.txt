@@ -29,7 +29,9 @@ TLS / certificates:
 Auth & variables:
   -H, --header "k: v"      Add a header to every probe (repeatable)
   --bearer <token>         Authorization: Bearer … on every probe
-  --env <name> / --var k=v Resolve {{variables}} in the base URL and paths
+  --env <name> / --var k=v Resolve {{variables}} in the base URL, headers and wordlist paths
+                           ({{env:NAME}} is not resolved in a wordlist)
+  --strict-vars            Unresolved {{tokens}} become an error instead of a warning
   --no-auto-token          Don't attach or capture session tokens
 
 <<transport options>>

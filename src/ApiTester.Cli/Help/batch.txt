@@ -8,6 +8,8 @@ Input formats (blank lines and # comments are ignored):
   https://api.example.com/health
   POST https://api.example.com/items
   {"id":"req-1","method":"POST","url":"https://api.example.com/items","headers":{"X-Trace":"1"},"body":"{\"ok\":true}"}
+An object takes id, method, url, headers, body and contentType. Without a method it is a GET,
+or a POST when it has a body.
 
 Batch:
   -c, --concurrency <n>   Parallel workers (default 16; range 1..256)
@@ -15,14 +17,17 @@ Batch:
   --bearer <token>        Default Authorization: Bearer header for every request
   --json, --ndjson        Emit one NDJSON result object per completed request
   --ordered               Emit results in input line order (bounded reorder window)
-  --fail-fast             Stop scheduling new requests after the first error or non-2xx/3xx
+  --fail-fast             Stop scheduling new requests after the first error or non-2xx/3xx;
+                          those already sent finish and are reported
   --max-body <bytes>      Capture up to N response body bytes into bodyPreview (default 0:
                           zero-allocation body drain; max 4194304)
   --stats                 Write summary totals, RPS, and p50/p90/p99 latency to stderr
   --include-secrets       Keep query-string secrets and credentials in emitted URLs
   --timeout <seconds>     Per-request timeout (default 100)
   --workspace <file>      Read pinned server certificates from a workspace file
-  --cassette <file>       Record batch responses into a redacted .certsnap cassette
+  --cassette <file>       Record the exchanges into a redacted .certsnap cassette, with whole
+                          bodies whatever --max-body says; an existing cassette is added to.
+                          Written when the batch ends, also one that is stopped early
 
 TLS / certificates:
 <<certificate options>>
@@ -41,4 +46,6 @@ Examples:
   Get-Content requests.ndjson | certapi batch - -c 32 --ndjson --ordered
 
 Exit codes: 0 when all requests succeeded (2xx/3xx), 1 when any request failed or was
-cancelled, 2 usage error, 3 unreadable input file or malformed input line.
+cancelled, 2 usage error, 3 unreadable input file, malformed input line, or a cassette that
+cannot be read or does not hold every response. A malformed line stops the batch: requests
+already sent finish and are reported first.

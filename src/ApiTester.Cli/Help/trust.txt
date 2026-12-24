@@ -25,7 +25,11 @@ remove:
 
 The certificate options below only matter for --from-url, in case <https-url> itself
 requires a client certificate (mTLS):
-<<certificate options>><<stream transport options>>  (--from-url only. A proxy tunnels the TLS session, so the certificate can only be
+<<certificate options>>
+
+<<stream transport options>>
+
+  (--from-url only. A proxy tunnels the TLS session, so the certificate can only be
   captured on a direct connection; --no-proxy or --noproxy <host> when the host is
   reachable without one.)
 

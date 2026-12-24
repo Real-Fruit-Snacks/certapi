@@ -351,7 +351,7 @@ Accepted by [`send`](#send), [`run`](#run), [`fuzz`](#fuzz) and [`bench`](#bench
 
 | Option | Default | What it does |
 |---|---|---|
-| `--env <name>` | active | The environment whose `{{variable}}` values apply |
+| `--env <name>` | none | The environment whose `{{variable}}` values apply. Without it no environment does, the active one included (a [chain](#run) uses the one it was saved with) |
 | `--var k=v` | none | Override or add one variable. Repeatable, and beats the environment |
 | `--workspace <file>` | live state | Read environments and saved requests from a workspace file instead of your own live workspace. Lets a machine with nothing saved run someone else's suite |
 | `--strict-vars` | off | An unresolved `{{token}}` becomes an error instead of a warning. What CI wants: a typo should fail the build, not silently send the literal text `{{token}}` |
@@ -741,8 +741,8 @@ so it refuses `--har`, `--junit`, `--md`, `--md-vault`, `--cookies`, `--cookie-j
 | `--json` | off | A JSON envelope of results instead of the table |
 | `--har <file>` | none | Capture the whole suite — every request and every redirect hop — as one HTTP Archive |
 | `--har-include-secrets` | off | Keep credential header values in that archive (the same credential headers [`send --har`](#capturing-the-exchange) redacts) |
-| `--junit <file>` | none | Also write the results as JUnit XML for a CI test report (Azure DevOps, GitLab, Jenkins, GitHub test reporters): one `<testcase>` per request, named by its label and classed by its folder; failed assertions are `<failure>`s with what arrived instead, a request that never got an answer is an `<error>`, and skipped chain steps are `<skipped>`. URLs are redacted as in `--md` |
-| `--md <file>` | none | Write the run as a markdown note: a pass/fail table with per-request timings, each failed assertion **and what arrived instead**, and `total`/`passed`/`failed` in frontmatter so a vault can chart a suite's health over time. A chain's report is numbered in step order, shows skipped steps, and links each step back to its request note from [`export markdown`](#export). Captured variables are listed **by name only** — a captured value is usually the credential the next step authenticates with |
+| `--junit <file>` | none | Also write the results as JUnit XML for a CI test report (Azure DevOps, GitLab, Jenkins, GitHub test reporters): one `<testcase>` per request, named by its label and classed by its folder; failed assertions are `<failure>`s with what arrived instead, a request that never got an answer is an `<error>`, and skipped chain steps are `<skipped>`. URLs and credentials are redacted as in `--md` |
+| `--md <file>` | none | Write the run as a markdown note: a pass/fail table with per-request timings, each failed assertion **and what arrived instead** (the value of a credential header or field is shown as redacted), and `total`/`passed`/`failed` in frontmatter so a vault can chart a suite's health over time. A chain's report is numbered in step order, shows skipped steps, and links each step back to its request note from [`export markdown`](#export). Captured variables are listed **by name only** — a captured value is usually the credential the next step authenticates with |
 | `--md-vault <folder>` | none | File that report as `certapi/runs/<name>-<timestamp>.md` instead: a new note per run, so the history a trend needs is never overwritten. A second run in the same second gets `-2`, `-3`, … |
 | `--md-include-secrets` | off | Keep credential-looking query values in the report |
 | `--html-report <file>` | none | Write a self-contained offline Cyclorama Dawn HTML5 report with pass/fail cards, searchable rows, and redacted URLs and assertions |
@@ -782,6 +782,9 @@ Accepts the [certificate](#certificate-options), [transport](#transport-options)
 | `--bearer <token>` | none | `Authorization: Bearer …` on every probe |
 | `--timeout <seconds>` | `100` | Per-probe timeout |
 | `--no-auto-token` | off | Do not attach or capture session tokens |
+
+`{{variables}}` resolve in the base URL, the headers and the wordlist's paths. `{{env:NAME}}` does not
+resolve in a wordlist: a downloaded list must not be able to send your environment variables.
 
 ### Discovery
 
@@ -1423,9 +1426,15 @@ assembling the URL by hand, and check the response against what the document pro
 
 Each `--param name=value` goes where the document puts that parameter — substituted into the path,
 added to the query, sent as a header or a cookie — and a **required** parameter that is missing
-stops the call (exit 2) before anything is sent. The base URL is the document's first `servers`
-entry (or Swagger 2's `schemes`/`host`/`basePath`); `--server` replaces it. A `{{variable}}` in
-the base URL resolves like any other.
+stops the call (exit 2) before anything is sent. A name given again adds a value to a parameter
+the document makes a list, written the way it says (`tags=a&tags=b` by default, `tags=a,b` with
+`explode: false`); for any other parameter it is refused. The base URL is the operation's `servers`
+entry, else its path's, else the document's first (or Swagger 2's `schemes`/`host`/`basePath`);
+`--server` replaces it. A `{{variable}}` in the base URL resolves like any other.
+
+A body given with `-d` or `--data-file` is sent as the type the document gives, unless
+`--content-type` or a `Content-Type` header says otherwise; `--data-urlencode` and `-F` build a form.
+Swagger 2's `formData` parameters are `--param`s too, and make up the form.
 
 After the call, unless `--no-validate`: the status must be one the operation lists (an exact code,
 a range such as `4XX`, or `default`), and the body must match the JSON Schema documented for that
@@ -1434,8 +1443,8 @@ document. A mismatch is exit 1 and names the failing rule.
 
 | Option | Default | What it does |
 |---|---|---|
-| `--param <name=value>` | none | A parameter, by its name in the document. Repeatable |
-| `--server <url>` | the document's | The base URL to call instead of the document's first server |
+| `--param <name=value>` | none | A parameter, by its name in the document. Repeatable; the same name again adds a value to a list |
+| `--server <url>` | the document's | The base URL to call instead of the one the document gives |
 | `--no-validate` | off | Send only; do not check the status and body against the document |
 | `--list` | off | List the document's operations (`operationId  METHOD /path`) and exit |
 
@@ -1865,8 +1874,8 @@ Accepts the [certificate](#certificate-options) and
 
 **Every stage is bounded.** TCP gets `--connect-timeout`, the TLS handshake 30 s (or
 `--connect-timeout` when that is longer), the HTTP answer 100 s: a port that accepts the connection and never speaks
-TLS is reported as such rather than waited on. `--tls-min` and `--sni` apply to the handshake as
-they would to a send.
+TLS is reported as such rather than waited on. `--tls-min` applies to the handshake as it would to
+a send.
 
 A note that cannot be written warns without changing the exit code. Exit 0 when every stage passed,
 1 when one failed.
@@ -2082,7 +2091,7 @@ Self-contained local enterprise PKI lab with Root CA → Intermediate CA → Lea
 | `--client-auth` | off | Include Client Authentication EKU for mTLS |
 | `--days <n>` | `365` | Leaf certificate validity period in days |
 | `--password <pw>` | none | Optional password protecting exported `.pfx` and PKCS#8 `.key` |
-| `--reason <name>` | `unspecified` | CRL revocation reason (`revoke`) |
+| `--reason <name>` | `unspecified` | CRL revocation reason (`revoke`): `unspecified`, `key-compromise`, `ca-compromise`, `affiliation-changed`, `superseded`, `cessation-of-operation` or `certificate-hold` |
 | `--port <n>` | `8890` | Port for `pki serve` (`0` picks a free port) |
 | `--pkcs11-module <path>` | none | Sign issued certificates, CRLs, or OCSP responses directly via a PKCS#11 hardware CA key |
 | `--pkcs11-slot <id>` | first token | PKCS#11 token slot ID (requires `--pkcs11-module`) |
@@ -2294,13 +2303,19 @@ Accepts the [certificate](#certificate-options), [transport](#transport-options)
 | `--bearer <token>` | none | Default `Authorization: Bearer` header for every request |
 | `--json`, `--ndjson` | off | Emit one NDJSON result object per completed request |
 | `--ordered` | off | Emit results in input line order using a bounded reorder window |
-| `--fail-fast` | off | Stop scheduling new requests after the first error or non-2xx/3xx status |
+| `--fail-fast` | off | Stop scheduling new requests after the first error or non-2xx/3xx status. Those already sent finish and are reported |
 | `--max-body <bytes>` | `0` | Capture up to N response body bytes into `bodyPreview` (`0` drains with zero allocation; max `4194304`) |
 | `--stats` | off | Print summary totals, RPS, and p50/p90/p99 latency to stderr |
 | `--include-secrets` | off | Keep query-string secrets and credentials in emitted URLs instead of redacting |
 | `--timeout <seconds>` | `100` | Per-request timeout |
 | `--workspace <file>` | live state | Read pinned server certificates from a workspace file |
-| `--cassette <file>` | none | Record batch responses into a redacted `.certsnap` time-travel cassette |
+| `--cassette <file>` | none | Record the exchanges into a redacted `.certsnap` time-travel cassette: whole bodies whatever `--max-body` says, added to a cassette that exists, and written when the batch ends — also one stopped by `--fail-fast`, a malformed line or Ctrl+C. Responses past the 64 MiB a cassette can hold are named on stderr and make the exit code 3 |
+
+A request object takes `id`, `method`, `url`, `headers`, `body` and `contentType`; any other name is
+ignored with a warning. Without a `method` it is a `GET`, or a `POST` when it has a `body`. However a
+batch ends, every request it sent has a result: a malformed line stops it with exit 3 after those in
+flight are reported, and Ctrl+C reports each one it cut off as cancelled, which the server may have
+handled.
 
 ---
 

@@ -10,6 +10,11 @@ public static class PkiCommand
 {
     public static string Help => HelpText.For("pki");
 
+    /// <summary>The reasons a revocation list can state (RFC 5280), which <see cref="LocalPki"/> also
+    /// reads without the hyphens. It would write any other word as "unspecified".</summary>
+    private static readonly string[] RevocationReasons =
+        ["unspecified", "key-compromise", "ca-compromise", "affiliation-changed", "superseded", "cessation-of-operation", "certificate-hold"];
+
     public static int Run(Args args, TextWriter stdout, TextWriter stderr, CliServices services)
     {
         string dir = args.Value("--dir") ?? Path.Combine(services.WorkingDirectory, "pki");
@@ -147,6 +152,9 @@ public static class PkiCommand
             {
                 if (positionals.Count < 2)
                     throw new CliUsageException("pki revoke requires <serial>.");
+                if (!RevocationReasons.Any(r => reason.Equals(r, StringComparison.OrdinalIgnoreCase) ||
+                                                reason.Equals(r.Replace("-", ""), StringComparison.OrdinalIgnoreCase)))
+                    throw new CliUsageException($"--reason '{reason}' is not a revocation reason. It takes: {string.Join(", ", RevocationReasons)}.");
                 using var pkcs11 = OpenOptionalPkcs11(pkcs11Module, pkcs11Slot, pkcs11Label, certPin);
                 var rec = LocalPki.Revoke(dir, positionals[1], reason, pkcs11?.PublicCertificate, pkcs11?.Signer);
                 if (json)

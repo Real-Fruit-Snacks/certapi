@@ -39,39 +39,76 @@ public static class CallCommand
             throw new CliUsageException($"'{wanted}' is not an operation in {specPath}. It has:\n  " +
                 string.Join("\n  ", OpenApiImporter.ListOperations(json).Take(60)));
 
+        // What remains of the command line goes to send. It is looked at the way send reads it, so a
+        // body counts however it is written (-da=1, --data-raw=x).
+        var rest = StripCallOptions(tokens.Where((t, i) => i != spec && i != opIndex).ToList()).ToList();
+        var typed = new Args(rest, "send");
+        bool methodTyped = typed.Flag("--head") | typed.Value("-X", "--method") is not null;
+        bool typeTyped = typed.Value("--content-type") is not null |
+            typed.Values("-H", "--header").Any(h => h.TrimStart().StartsWith("Content-Type:", StringComparison.OrdinalIgnoreCase));
+        bool wholeBody = typed.Value("-d", "--data", "--data-binary") is not null | typed.Value("--data-raw") is not null |
+            typed.Value("--data-file") is not null | typed.Value("-T", "--upload-file") is not null;
+        bool graphql = typed.Value("--graphql") is not null;
+        bool fields = typed.Values("--data-urlencode").Count > 0, parts = typed.Values("-F", "--form").Count > 0;
+        bool hasBody = wholeBody || graphql || fields || parts;
+        bool multipart = op.RequestContentType?.StartsWith("multipart/", StringComparison.OrdinalIgnoreCase) == true;
+
         // Each --param to where the document puts it.
-        var given = new Dictionary<string, string>(StringComparer.Ordinal);
+        var given = new Dictionary<string, List<string>>(StringComparer.Ordinal);
         foreach (var raw in paramSpecs)
         {
             int eq = raw.IndexOf('=');
             if (eq <= 0) throw new CliUsageException($"--param expects name=value, got '{raw}'.");
-            given[raw[..eq]] = raw[(eq + 1)..];
+            if (!given.TryGetValue(raw[..eq], out var values)) given[raw[..eq]] = values = new List<string>();
+            values.Add(raw[(eq + 1)..]);
         }
         foreach (var name in given.Keys)
             if (!op.Parameters.Any(p => p.Name == name))
                 throw new CliUsageException($"'{name}' is not a parameter of {wanted}. It takes: " +
                     (op.Parameters.Count == 0 ? "none" : string.Join(", ", op.Parameters.Select(p => $"{p.Name} ({p.In}{(p.Required ? ", required" : "")})"))) + ".");
-        var missing = op.Parameters.Where(p => p.Required && !given.ContainsKey(p.Name)).Select(p => $"{p.Name} ({p.In})").ToList();
+        var missing = op.Parameters.Where(p => p.Required && !given.ContainsKey(p.Name) && !(p.In == "formData" && hasBody))
+            .Select(p => $"{p.Name} ({p.In})").ToList();
         if (missing.Count > 0) throw new CliUsageException($"{wanted} needs --param for: {string.Join(", ", missing)}.");
 
         string path = op.PathTemplate;
         var forward = new List<string>();
+        var joinedQuery = new List<string>();
         foreach (var p in op.Parameters.Where(p => given.ContainsKey(p.Name)))
         {
-            string value = given[p.Name];
+            var values = given[p.Name];
+            if (values.Count > 1 && p.ListSeparator is null)
+                throw new CliUsageException($"--param {p.Name} is given {values.Count} times, but the document does not make it a list. Give it once.");
+            string separator = p.ListSeparator ?? "";
+            void Forward(string option, Func<string, string> write)
+            {
+                foreach (var value in separator.Length == 0 ? values : [string.Join(separator, values)])
+                { forward.Add(option); forward.Add(write(value)); }
+            }
             switch (p.In)
             {
                 case "path":
-                    path = path.Replace("{" + p.Name + "}", Uri.EscapeDataString(value), StringComparison.Ordinal);
+                    path = path.Replace("{" + p.Name + "}", string.Join(separator, values.Select(Escape)), StringComparison.Ordinal);
+                    break;
+                // Between the values of one pair the separator stands for itself, so a comma inside
+                // a value has to look different: send's --query would encode both.
+                case "query" when separator.Length > 0 && values.Count > 1:
+                    joinedQuery.Add(Escape(p.Name) + "=" + string.Join(separator == "," ? separator : Escape(separator), values.Select(Escape)));
                     break;
                 case "query":
-                    forward.Add("--query"); forward.Add($"{p.Name}={value}");
+                    Forward("--query", value => $"{p.Name}={value}");
                     break;
                 case "header":
-                    forward.Add("-H"); forward.Add($"{p.Name}: {value}");
+                    Forward("-H", value => $"{p.Name}: {value}");
                     break;
                 case "cookie":
-                    forward.Add("--cookie"); forward.Add($"{p.Name}={Uri.EscapeDataString(value)}");
+                    Forward("--cookie", value => $"{p.Name}={Uri.EscapeDataString(value)}");
+                    break;
+                case "formData" when wholeBody || graphql:
+                    stderr.WriteLine($"warning: --param {p.Name} is a field of the request body, and is not sent because the command line gives the whole body.");
+                    break;
+                case "formData":
+                    Forward(multipart ? "-F" : "--data-urlencode", value => $"{p.Name}={value}");
+                    hasBody = true;
                     break;
             }
         }
@@ -80,19 +117,22 @@ public static class CallCommand
         if (string.IsNullOrWhiteSpace(baseUrl) || !Uri.TryCreate(baseUrl, UriKind.Absolute, out _))
             throw new CliUsageException($"{specPath} names no absolute server URL{(baseUrl is null ? "" : $" ('{baseUrl}')")}: give --server <url>.");
         string url = baseUrl.TrimEnd('/') + "/" + path.TrimStart('/');
+        if (joinedQuery.Count > 0) url += (url.Contains('?') ? "&" : "?") + string.Join("&", joinedQuery);
 
-        // What remains of the command line goes to send, with the method and the body's type
-        // the document gives.
-        var rest = tokens.Where((t, i) => i != spec && i != opIndex).ToList();
+        // The method and the body's type are the document's unless the command line gives them.
         var sendArgs = new List<string> { url };
-        if (!HasAny(rest, "-X", "--method")) { sendArgs.Add("-X"); sendArgs.Add(op.Method); }
-        bool hasBody = HasAny(rest, "-d", "--data", "--data-file", "-F", "--form", "--data-urlencode", "--graphql");
+        if (!methodTyped) { sendArgs.Add("-X"); sendArgs.Add(op.Method); }
         if (op.RequestBodyRequired && !hasBody)
             throw new CliUsageException($"{wanted} needs a request body: give -d/--data or --data-file.");
-        if (hasBody && op.RequestContentType is { } type && !HasAny(rest, "--content-type") && !type.Contains("multipart") && !type.Contains("form-urlencoded"))
-        { sendArgs.Add("--content-type"); sendArgs.Add(type); }
+        // send names the type of a form it builds itself (--data-urlencode, -F) and of --graphql.
+        if (wholeBody && !fields && !typeTyped && op.RequestContentType is { } type)
+        {
+            if (multipart)
+                stderr.WriteLine($"warning: {wanted} takes {type}, which -F name=value builds. This body is not sent as that.");
+            else if (!type.Contains('*')) { sendArgs.Add("--content-type"); sendArgs.Add(type); }
+        }
         sendArgs.AddRange(forward);
-        sendArgs.AddRange(StripCallOptions(rest));
+        sendArgs.AddRange(rest);
 
         services.Log.Debug($"call {wanted} → {op.Method} {url}");
         Func<ApiResponse, IEnumerable<AssertionRule>>? checks = noValidate ? null : response => Checks(op, response);
@@ -115,8 +155,8 @@ public static class CallCommand
             yield return new AssertionRule { Target = AssertTarget.Body, Path = "$", Op = AssertOp.MatchesSchema, Value = schema };
     }
 
-    private static bool HasAny(List<string> tokens, params string[] names) =>
-        tokens.Any(t => names.Any(n => t == n || t.StartsWith(n + "=", StringComparison.Ordinal)));
+    /// <summary>Percent-encoded for a URL, with a {{variable}} left for send to fill in.</summary>
+    private static string Escape(string value) => VariableResolver.EscapeOutsideTokens(value, Uri.EscapeDataString);
 
     /// <summary>call's own options, which send would not know.</summary>
     private static IEnumerable<string> StripCallOptions(List<string> tokens)

@@ -114,6 +114,14 @@ public static class AuditCommand
 
         var report = SecurityAudit.RunAsync(services.Client, req, cert, transport, auditOpts, trust, services.Cancel)
             .GetAwaiter().GetResult();
+        // The advice for an untrusted server names every option there is, and audit has no --ca-file.
+        report = report with
+        {
+            Findings = report.Findings.Select(f => f with
+            {
+                Detail = f.Detail.Replace("use --ca-file, `certapi trust add`", "use `certapi trust add`", StringComparison.Ordinal)
+            }).ToList()
+        };
 
         if (!string.IsNullOrWhiteSpace(sarifPath))
         {
