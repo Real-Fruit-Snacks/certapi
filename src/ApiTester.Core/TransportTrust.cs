@@ -233,6 +233,7 @@ public static class TlsPolicy
             _ => SslProtocols.None
         };
         if (transport.Sni is { } sni) options.TargetHost = sni;
+        if (transport.FullHandshake) options.AllowTlsResume = false;
     }
 
     public static TlsFloor ParseFloor(string raw) => raw.Trim().ToLowerInvariant() switch

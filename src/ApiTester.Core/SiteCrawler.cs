@@ -1,4 +1,5 @@
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -150,12 +151,24 @@ public static class MirrorPath
         return full;
     }
 
+    /// <summary>The file for a page whose own one another page of the same crawl has: two addresses can
+    /// differ only in case, or in characters a file name cannot have.</summary>
+    internal static string Beside(string taken, Uri uri)
+    {
+        string ext = Path.GetExtension(taken);
+        return taken[..^ext.Length] + "_" + Hash(uri.AbsoluteUri) + ext;
+    }
+
+    private static string Hash(string s) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(s)), 0, 4).ToLowerInvariant();
+
     private static string Safe(string s)
     {
         var sb = new StringBuilder(s.Length);
         foreach (char c in s) sb.Append(Path.GetInvalidFileNameChars().Contains(c) || c is ':' or '?' or '*' ? '_' : c);
         string r = sb.ToString().Trim('.', ' ');
         if (r.Length == 0 || r is "." or "..") r = "_";
-        return r.Length > 120 ? r[..120] : r;
+        // The part that tells two long names apart may be the part that is cut.
+        return r.Length > 120 ? r[..111] + "_" + Hash(s) : r;
     }
 }

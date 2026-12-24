@@ -4,6 +4,9 @@ Continuously probes one or more endpoints for HTTP availability, HDR-histogram l
 and server certificate expiry countdowns, optionally serving Prometheus /metrics and JSON
 /health plus firing webhook alerts on state transitions.
 
+Every probe opens a new connection, so it sees the certificate a new visitor gets, and its
+latency includes the connection and the TLS handshake.
+
 Targets whose addresses differ only in what is hidden here (the query) are told apart by a
 number after the name, in the order given: "… #2".
 

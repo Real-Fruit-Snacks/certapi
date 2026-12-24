@@ -65,20 +65,28 @@ internal sealed class EdgeView
         }, Com.Keep);
         nint controller = await Com.CallbackAsync(IidControllerCreated, handler => Com.Call(environment, 3, window, handler), Com.Keep);
 
-        var view = new EdgeView(environment, controller);
-        if (Com.Query(controller, IidController3) is var scaled and not 0)
+        try
         {
-            Com.Check(Com.Call(scaled, 31, 0));   // put_ShouldDetectMonitorScaleChanges
-            Com.Check(Com.CallDouble(scaled, 29, 1.0));   // put_RasterizationScale
-            Com.Release(scaled);
+            var view = new EdgeView(environment, controller);
+            if (Com.Query(controller, IidController3) is var scaled and not 0)
+            {
+                Com.Check(Com.Call(scaled, 31, 0));   // put_ShouldDetectMonitorScaleChanges
+                Com.Check(Com.CallDouble(scaled, 29, 1.0));   // put_RasterizationScale
+                Com.Release(scaled);
+            }
+            Com.Check(Com.CallRect(controller, 6, new Com.Rect { Right = width, Bottom = height }));   // put_Bounds
+            Com.Check(Com.Call(controller, 4, 1));   // put_IsVisible
+            nint settings = Com.GetPointer(view._view, 3);
+            Com.Check(Com.Call(settings, 8, 0));   // put_AreDefaultScriptDialogsEnabled
+            Com.Check(Com.Call(settings, 10, 0));   // put_IsStatusBarEnabled
+            Com.Release(settings);
+            return view;
         }
-        Com.Check(Com.CallRect(controller, 6, new Com.Rect { Right = width, Bottom = height }));   // put_Bounds
-        Com.Check(Com.Call(controller, 4, 1));   // put_IsVisible
-        nint settings = Com.GetPointer(view._view, 3);
-        Com.Check(Com.Call(settings, 8, 0));   // put_AreDefaultScriptDialogsEnabled
-        Com.Check(Com.Call(settings, 10, 0));   // put_IsStatusBarEnabled
-        Com.Release(settings);
-        return view;
+        catch
+        {
+            Com.Call(controller, 24);   // Close: nobody else can end the browser
+            throw;
+        }
     }
 
     public string Address => Com.GetString(_view, 4);

@@ -322,7 +322,18 @@ public sealed class WarmDaemonServer : IAsyncDisposable
         Interlocked.Exchange(ref _lastActivityTicks, Stopwatch.GetTimestamp());
         try
         {
-            var resp = await DispatchAsync(req, ct).ConfigureAwait(false);
+            WarmDaemonResponse resp;
+            using (var request = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            using (var answered = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                var watching = CancelWhenClosedAsync(pipe, request, answered.Token);
+                try { resp = await DispatchAsync(req, request.Token).ConfigureAwait(false); }
+                finally
+                {
+                    answered.Cancel();
+                    await watching.ConfigureAwait(false);
+                }
+            }
             byte[] payload = WarmDaemonJson.Write(resp);
             if (payload.Length > WarmDaemonClient.MaxFrameBytes) payload = WarmDaemonJson.Write(TooLargeToReturn(resp.StatusCode));
             await WarmDaemonClient.WritePayloadAsync(pipe, payload, ct).ConfigureAwait(false);
@@ -333,6 +344,20 @@ public sealed class WarmDaemonServer : IAsyncDisposable
         {
             if (IsStop(req)) _cts.Cancel();
         }
+    }
+
+    /// <summary>A client sends its request and then only waits, so when its end of the pipe closes there
+    /// is nobody left to answer.</summary>
+    private static async Task CancelWhenClosedAsync(NamedPipeServerStream pipe, CancellationTokenSource request, CancellationToken answered)
+    {
+        try
+        {
+            var one = new byte[1];
+            while (await pipe.ReadAsync(one, answered).ConfigureAwait(false) > 0) { }
+        }
+        catch (OperationCanceledException) { return; }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException) { }
+        request.Cancel();
     }
 
     private static bool IsStop(WarmDaemonRequest req) => string.Equals(req.Op, "stop", StringComparison.OrdinalIgnoreCase);

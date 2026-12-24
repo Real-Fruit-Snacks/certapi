@@ -58,7 +58,9 @@ Output:
   --json                   JSON { results, summary } instead of the table
   -o, --output <file>      Write what was found as a wordlist, "METHOD PATH" where the method
                            is not GET (or the JSON report)
-  --save-collection <name> Save discovered endpoints as requests in a collection
+  --save-collection <name> Save discovered endpoints as requests in a collection; a path
+                           with an {{env:NAME}} in it is named and left out, because
+                           running it would send that environment variable
   --workspace <file>       Use a workspace file instead of the saved workspace
   -q, --quiet              No progress counter on stderr
   --har <file>             Capture every probe as a HAR file, written once when the run

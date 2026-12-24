@@ -596,9 +596,10 @@ public sealed class MockServer : IAsyncDisposable
 
     private MockServer(TcpListener listener, TcpListener? listener6, int port, MockTlsMode tls,
         X509Certificate2? serverCert, Action<MockRequestLog>? onRequest, HarReplaySource? replay,
-        MockScenario? scenario, MockCors? cors, bool keepAlive, bool fastMode)
+        MockScenario? scenario, MockCors? cors, bool keepAlive, bool fastMode, Action? onFull)
     {
         _keepAlive = keepAlive;   // before the accept loop starts, so the first connection sees it
+        _onFull = onFull;
         _fastMode = fastMode;
         _cors = cors;
         _listener = listener;
@@ -620,10 +621,12 @@ public sealed class MockServer : IAsyncDisposable
     /// then a recorded <paramref name="replay"/> session, then the built-in echo routes. Supplying
     /// both a scenario and a replay is deliberate and useful — the scenario states the handful of
     /// routes you care about, and the recording covers everything else.</para></summary>
+    /// <param name="onFull">Told the first time a connection is closed because
+    /// <see cref="MaxConnections"/> are open.</param>
     public static MockServer Start(int port, MockTlsMode tls,
         X509Certificate2? serverCert = null, Action<MockRequestLog>? onRequest = null,
         HarReplaySource? replay = null, MockScenario? scenario = null, MockCors? cors = null,
-        bool keepAlive = true, bool fastMode = false)
+        bool keepAlive = true, bool fastMode = false, Action? onFull = null)
     {
         if (tls != MockTlsMode.Http && serverCert is null)
             throw new ArgumentException("A server certificate is required for HTTPS/mTLS.", nameof(serverCert));
@@ -646,7 +649,7 @@ public sealed class MockServer : IAsyncDisposable
                 listener6 = null;
             }
         }
-        return new MockServer(listener, listener6, actualPort, tls, serverCert, onRequest, replay, scenario, cors, keepAlive, fastMode);
+        return new MockServer(listener, listener6, actualPort, tls, serverCert, onRequest, replay, scenario, cors, keepAlive, fastMode, onFull);
     }
 
     /// <summary>The largest request body the mock reads; a larger one closes the connection.</summary>
@@ -660,6 +663,8 @@ public sealed class MockServer : IAsyncDisposable
     internal const int MaxConnections = 256;
 
     private readonly SemaphoreSlim _connectionSlots = new(MaxConnections, MaxConnections);
+    private readonly Action? _onFull;
+    private int _toldFull;
 
     /// <summary>How long a kept-alive connection may sit idle between requests before the mock
     /// closes it — shorter than the first request's allowance, so idle clients free their slot.</summary>
@@ -686,7 +691,12 @@ public sealed class MockServer : IAsyncDisposable
                         await Task.Delay(100, _cts.Token);
                     continue;
                 }
-                if (!_connectionSlots.Wait(0)) { client.Dispose(); continue; }
+                if (!_connectionSlots.Wait(0))
+                {
+                    client.Dispose();
+                    if (Interlocked.Exchange(ref _toldFull, 1) == 0) _onFull?.Invoke();
+                    continue;
+                }
                 // Responses go out as a head write and a body write: with Nagle on, the body waits
                 // for an ACK the peer may delay by 40 ms, on every response of a kept-alive
                 // connection. Each write here is a complete piece, so send it at once.
@@ -1370,11 +1380,12 @@ public sealed class MockServer : IAsyncDisposable
         if (delay > 0) await Task.Delay(delay, ct);
 
         // A reset must not be preceded by a graceful close, so it is decided before anything is
-        // written: LingerState with a zero timeout makes Dispose send RST rather than FIN.
+        // written: LingerState with a zero timeout makes Dispose send RST rather than FIN. The socket
+        // itself, since closing the client shuts its stream down first, and that sends the FIN.
         if (response.Fault == MockFault.Reset)
         {
-            client.LingerState = new LingerOption(true, 0);
-            client.Close();
+            client.Client.LingerState = new LingerOption(true, 0);
+            client.Client.Dispose();
             return;
         }
 

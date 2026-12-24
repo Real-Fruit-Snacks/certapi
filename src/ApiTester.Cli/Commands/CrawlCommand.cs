@@ -112,6 +112,7 @@ public static class CrawlCommand
         }, cert, transport, predicates.For(u.Host), cancellationToken: services.Cancel);
 
         var seen = new ConcurrentDictionary<string, bool>(StringComparer.Ordinal);
+        var mirrored = new ConcurrentDictionary<string, bool>(StringComparer.OrdinalIgnoreCase);   // as Windows compares file names
         var visits = new ConcurrentBag<Visit>();
         var level = new List<Found> { new(start, null, 0) };
         seen[start.ToString()] = true;
@@ -141,7 +142,7 @@ public static class CrawlCommand
                         Math.Round(clock.Elapsed.TotalMilliseconds), response.ContentType, location, response.Error?.Message);
                     Report(visit);
                     if (mirror is not null && response.Error is null && response.StatusCode is >= 200 and < 300 &&
-                        !Save(mirror, item.Url, response, stderr))
+                        !Save(mirror, item.Url, response, mirrored, stderr))
                         Interlocked.Increment(ref unsaved);
 
                     var links = new List<Uri>();
@@ -185,11 +186,13 @@ public static class CrawlCommand
         return broken.Count == 0 && unsaved == 0 ? ExitCodes.Ok : ExitCodes.Failure;
     }
 
-    private static bool Save(string root, Uri url, ApiResponse response, TextWriter stderr)
+    private static bool Save(string root, Uri url, ApiResponse response, ConcurrentDictionary<string, bool> taken, TextWriter stderr)
     {
         try
         {
             string path = MirrorPath.For(root, url, response.ContentType);
+            if (!taken.TryAdd(path, true) && !taken.TryAdd(path = MirrorPath.Beside(path, url), true))
+                throw new IOException($"another page was saved as '{path}'.");
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             File.WriteAllBytes(path, response.Body);
             return true;

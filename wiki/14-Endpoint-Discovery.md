@@ -61,7 +61,9 @@ paths. `--no-auto-token` opts out of token capture/attach.
 ## Saving what you find
 
 - `--save-collection <name>` — save discovered endpoints as requests in a
-  [collection](10-Collections-and-History.md) that `certapi run` can run.
+  [collection](10-Collections-and-History.md) that `certapi run` can run. A path from the wordlist
+  that has an `{{env:NAME}}` in it is left out, with a warning, since running it would send that
+  environment variable.
 - `-o <file>` — write discovered paths as a wordlist (or the full JSON (JavaScript Object Notation)
   report with `--json`).
 - `--json` — emit `{ results, summary }` instead of the table.

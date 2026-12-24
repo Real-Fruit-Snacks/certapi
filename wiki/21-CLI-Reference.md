@@ -836,7 +836,7 @@ effect here.
 |---|---|---|
 | `--json` | off | A JSON `{ results, summary }` document instead of the table |
 | `-o, --output <file>` | none | Write what was found out as a wordlist (`PATH`, or `METHOD PATH` for a method other than GET) — or the JSON report, with `--json`. Feeds the next run |
-| `--save-collection <name>` | none | Save what was found as saved requests in a collection, ready to send |
+| `--save-collection <name>` | none | Save what was found as saved requests in a collection, ready to send. A path with an `{{env:NAME}}` from the wordlist is left out and named in a warning: a saved request would resolve it when it is run |
 | `--workspace <file>` | live state | Use a workspace file instead of the live state |
 | `-q, --quiet` | off | No progress counter on stderr |
 | `--har <file>` | none | Capture every probe as one HTTP Archive |
@@ -1562,7 +1562,7 @@ is fetched once.
 | `--parallel <n>` | `4` | Requests at once, at most 32 |
 | `--delay <ms>` | `0` | Wait this long between requests on each worker, to go easy on a fragile server |
 | `--no-robots` | off | Ignore `robots.txt`, which is otherwise read and obeyed (the `*` group, longest match wins) |
-| `--mirror <dir>` | none | Save every body under `<dir>/<host>/<path>` — a folder's page as `index.html`, a non-default port as `host_port` — for an offline copy of an internal site. Links are left as written. Names are cleaned so nothing can be written outside `<dir>`. A page that could not be saved is named, and the exit code is 1 |
+| `--mirror <dir>` | none | Save every body under `<dir>/<host>/<path>` — a folder's page as `index.html`, a non-default port as `host_port` — for an offline copy of an internal site. Links are left as written. Names are cleaned so nothing can be written outside `<dir>`. Every page gets a file of its own: a name longer than 120 characters is cut and gets a short hash, and so does one that another page already has, since Windows ignores case. A page that could not be saved is named, and the exit code is 1 |
 | `--json` | off | One JSON object per URL (JSON Lines) instead of the table |
 | `-H, --header "k: v"` | none | Send this header with every request. Repeatable |
 | `--bearer <token>`, `-u, --basic <user:password>`, `-b, --cookie <cookies>` | none | Authentication, as on [`send`](#send) |
@@ -2215,6 +2215,8 @@ certapi guard [<url>...] [options]
 
 Continuously monitors one or more mTLS/API endpoints for HTTP status availability, HDR-histogram latency SLOs, and TLS certificate expiry countdowns, optionally serving Prometheus `/metrics` and JSON `/health` plus posting webhook alerts on state transitions.
 
+Every probe opens a new connection with a full TLS handshake, so it sees the certificate a new visitor gets, also after a renewal. The latency it reports includes the connection and the handshake.
+
 Targets whose addresses differ only in what the output hides (the query) are told apart by a number after the name, in the order given: `… #2`.
 
 | Option | Default | What it does |
@@ -2248,7 +2250,7 @@ An item keeps the `id` it was sent with; the ids the twin makes are numbers unle
 | Option | Default | What it does |
 |---|---|---|
 | `--openapi <file>` | none | OpenAPI 3.x / Swagger 2.0 JSON specification file |
-| `--har <file>` | none | HAR 1.2 recording file for response and latency replay. A request gets the recorded answer for its method, path and query (or for the path alone when no query matches), with the recorded headers; a repeated call gets its answers in recorded order and then stays at the last |
+| `--har <file>` | none | HAR 1.2 recording file for response and latency replay. A request gets the recorded answer for its method, path and query (or for the path alone when no query matches), with the recorded headers; a repeated call gets its answers in recorded order and then stays at the last. A body that was recorded compressed is answered decoded |
 | `--cassette <file>` | none | Time-travel `.certsnap` cassette for HTTP, flushed SSE, and RFC 6455 WebSocket playback |
 | `--port <n>` | `8899` | Local port to listen on (`0` picks a free port) |
 | `--replay-latency` | off | Replay recorded HAR response latency timings |
@@ -2274,6 +2276,8 @@ certapi mitm [options]
 Runs a loopback explicit HTTP/HTTPS `CONNECT` intercepting proxy with dynamic per-host leaf certificate minting, automatic TLS `CertificateRequest` CA-hint client-certificate selection from the Windows store, wildcard host passthrough tunneling, optional reversible WinINET system proxy toggle, and direct HAR 1.2 / OpenAPI 3.1 / collection export.
 
 Responses reach the client as they arrive, so event streams and downloads of any size work through the proxy. The recording keeps the first `--max-body` bytes of each response body. The HAR says so in `response.content.comment` when a response was larger than 32 MB, broke off, or was still arriving at the time of the export. WebSockets (`ws://` and `wss://`) pass in both directions; only their handshake is recorded.
+
+The recording holds the last 10,000 exchanges. In a longer session the oldest make room, and a warning at the end says how many are missing from the exports.
 
 A request body is recorded whole in `request.postData`, as text or, for binary data, as base64, so that [`certapi run`](#run) can send the recorded requests again. One over `--max-body` is left out with the reason in `request.postData.comment`, and `run` refuses to replay that request. Passwords and other credential fields in JSON and URL-encoded form bodies are redacted unless `--include-secrets` is given; the fields of a multipart form are not.
 

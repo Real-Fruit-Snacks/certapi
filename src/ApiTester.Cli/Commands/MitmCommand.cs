@@ -14,8 +14,9 @@ public static class MitmCommand
         Run(args, stdout, stderr, services, proxyValues: null, SystemProxyRecord.DefaultPath);
 
     /// <param name="proxyValues">Stands in for the Windows proxy setting in a test; null is the real one.</param>
+    /// <param name="keptExchanges">How many exchanges the recording holds.</param>
     internal static int Run(Args args, TextWriter stdout, TextWriter stderr, CliServices services,
-        ISystemProxyValues? proxyValues, string proxyRecordPath)
+        ISystemProxyValues? proxyValues, string proxyRecordPath, int keptExchanges = MitmProxy.DefaultKeptExchanges)
     {
         string? portRaw = args.Value("--port");
         string? caDir = args.Value("--ca-dir");
@@ -126,7 +127,7 @@ public static class MitmCommand
         {
             string certTag = ex.ClientCertThumbprint is { Length: >= 8 } t ? $" [mTLS:{t[..8]}]" : "";
             log.WriteRequest($"[MITM] {ex.Method,-6} {ex.Url} -> {ex.StatusCode} ({ex.DurationMs:F1} ms, {ex.ResponseBytes} B){certTag}");
-        }, line => log.WriteRequest("[MITM] " + line));
+        }, line => log.WriteRequest("[MITM] " + line)) { MaxKeptExchanges = keptExchanges };
 
         WinInetSystemProxy? sysProxy = null;
         // The proxy setting first: Windows gives a closed console window seconds, and an export of a
@@ -174,9 +175,13 @@ public static class MitmCommand
                 // replace an earlier capture with an empty file.
                 if (ran)
                 {
-                    saved &= WriteExport(exportHar, () => proxy.ExportHarJson(), $"HAR 1.2 ({proxy.InterceptedCount} exchange(s))", stderr);
-                    saved &= WriteExport(exportOpenApi, () => proxy.ExportOpenApiJson(), "OpenAPI 3.1.0 spec", stderr);
-                    saved &= WriteExport(exportCollection, () => proxy.ExportCollectionJson(), "certapi collection", stderr);
+                    int written = 0;
+                    saved &= WriteExport(exportHar, () => proxy.ExportHarJson(out written), () => $"HAR 1.2 ({written} exchange(s))", stderr);
+                    saved &= WriteExport(exportOpenApi, () => proxy.ExportOpenApiJson(), () => "OpenAPI 3.1.0 spec", stderr);
+                    saved &= WriteExport(exportCollection, () => proxy.ExportCollectionJson(), () => "certapi collection", stderr);
+                    if (proxy.LeftOutCount > 0 &&
+                        !(string.IsNullOrWhiteSpace(exportHar) && string.IsNullOrWhiteSpace(exportOpenApi) && string.IsNullOrWhiteSpace(exportCollection)))
+                        stderr.WriteLine($"warning: mitm keeps the last {keptExchanges} exchanges, so the {proxy.LeftOutCount} before them were left out of what was exported.");
                 }
             }
             finally
@@ -211,19 +216,19 @@ public static class MitmCommand
     }
 
     /// <returns>False when there was something to save and it could not be.</returns>
-    private static bool WriteExport(string? path, Func<string> generate, string label, TextWriter stderr)
+    private static bool WriteExport(string? path, Func<string> generate, Func<string> label, TextWriter stderr)
     {
         if (string.IsNullOrWhiteSpace(path)) return true;
         try
         {
             // Beside it first: a run that is ended while it writes leaves the earlier file whole.
             CookieJarFile.WriteAtomically(path, generate());
-            stderr.WriteLine($"Exported {label} to {path}");
+            stderr.WriteLine($"Exported {label()} to {path}");
             return true;
         }
         catch (Exception ex)
         {
-            stderr.WriteLine($"error: could not write {label} to '{path}': {ex.Message}");
+            stderr.WriteLine($"error: could not write {label()} to '{path}': {ex.Message}");
             return false;
         }
     }
