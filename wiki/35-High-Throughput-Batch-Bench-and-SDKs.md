@@ -64,6 +64,11 @@ certapi export sdk typescript --from-har .\capture.har -o client.ts
 certapi export sdk python --from-cassette .\smoke.certsnap -o client.py
 ```
 
+The client's default address is the one in the specification, with server variables filled in from their
+defaults (Swagger 2.0: `host` and `basePath`). Path, query and header parameters, request bodies and
+Swagger 2.0 form fields are arguments. What the client has no argument for (a cookie), or a
+specification without a server address, is named in a warning.
+
 ## Schemaless `.proto` inference (`certapi export proto`)
 
 When you have binary Protocol Buffers or gRPC wire traffic without the original `.proto` schema,

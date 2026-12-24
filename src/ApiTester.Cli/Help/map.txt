@@ -7,6 +7,9 @@ Crawls an authenticated portal within its same-origin boundary, discovers REST, 
 WebSocket, and SignalR endpoints from HTML forms/links and JavaScript bundles, infers
 OpenAPI 3.1 JSON Schemas from live GET responses, and emits runnable test suites and docs.
 
+A part of a path that a script fills in (/users/${id}) becomes a {{variable}} in the
+collection; the command names them, and `certapi run --var id=<value>` gives them a value.
+
   --cert <thumb|subject>   Client certificate from the Windows store
   --cert-file <path>       Client certificate from a .pfx/.p12/.pem file
   --cert-password <pw>     Password for --cert-file
@@ -22,6 +25,9 @@ OpenAPI 3.1 JSON Schemas from live GET responses, and emits runnable test suites
   --collection <file>      Write runnable certapi collection JSON with baseline assertions
   --docs <file>            Write Obsidian/Markdown API inventory + Mermaid diagram
   --json                   Print full PortalMapResult JSON to stdout
+
+Exit 1, with no file written, when the start page cannot be fetched and nothing was found.
+Any other page that cannot be fetched is named in a warning.
 
 Global: --debug (verbose diagnostics) and --log-file <path> work here too.
 

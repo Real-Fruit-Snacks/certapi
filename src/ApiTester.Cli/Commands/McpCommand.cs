@@ -1189,6 +1189,7 @@ public static class McpCommand
                 var opts = McpTransport(new TransportOptions { IgnoreServerCertificateErrors = insecure });
                 if (a.TryGetProperty("checkRevocation", out var revEl) && revEl.ValueKind == JsonValueKind.True && opts.Revocation == RevocationMode.None)
                     opts = opts with { Revocation = RevocationMode.Online };
+                if (ApiClient.ValidateTransport(opts, url!) is { } transportProblem) return Err(transportProblem);
                 var storeCerts = new List<X509Certificate2>();
                 try
                 {
@@ -1197,7 +1198,8 @@ public static class McpCommand
                 }
                 catch { }
                 notifier?.Progress(1, 3, "Running URL, proxy, DNS, TCP, TLS, and HTTP stages");
-                var report = ConnectionDoctor.RunAsync(url!, cert, storeCerts, opts, probe: null, CallCt()).GetAwaiter().GetResult();
+                var report = ConnectionDoctor.RunAsync(url!, cert, storeCerts, opts, probe: null, CallCt(),
+                    trustServerCertificate: predicates.For(TokenService.HostOf(url!))).GetAwaiter().GetResult();
                 notifier?.Progress(3, 3, "Doctor complete");
                 return new ToolResult(DoctorCommand.ToJson(report), !report.Ok);
             })
@@ -1735,6 +1737,8 @@ public static class McpCommand
                     ["operations"] = schema.Operations.Count,
                     ["code"] = code
                 };
+                if (schema.Warnings.Count > 0)
+                    payload["warnings"] = new JsonArray([.. schema.Warnings.Select(w => (JsonNode)JsonValue.Create(w)!)]);
                 return new ToolResult(payload.ToJsonString(), IsError: false);
             })
         { Annotations = new ToolAnnotations(ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: false) };

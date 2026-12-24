@@ -168,8 +168,11 @@ internal static class UntrustedServer
                 : $"its issuer is not trusted here ({Printable(c.GetNameInfo(X509NameType.SimpleName, forIssuer: true))})");
         if (why.Count == 0) why.Add(flags == X509ChainStatusFlags.NoError ? "it was refused" : flags.ToString());
         string reasons = string.Join("; ", why);
+        // A root of the user's own vouches for the issuer, not for a name or a date.
+        bool rootHelps = !errors.HasFlag(SslPolicyErrors.RemoteCertificateNameMismatch) && !flags.HasFlag(X509ChainStatusFlags.NotTimeValid) &&
+                         now >= c.NotBefore && now <= c.NotAfter;
         return (host, port) => $"The server certificate is not trusted: {reasons}. " +
-               $"`certapi tls {Address(host, port)}` shows it; to accept it use --ca-file, `certapi trust add` or --insecure.";
+               $"`certapi tls {Address(host, port)}` shows it; to accept it use {(rootHelps ? "--ca-file, " : "")}`certapi trust add` or --insecure.";
     }
 
     /// <summary>The server as `certapi tls` takes it: with its port when that is not the default.</summary>

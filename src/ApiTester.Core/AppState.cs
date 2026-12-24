@@ -934,10 +934,13 @@ public sealed class CollectionNode
             Url = QueryString.ComposeTemplate(path, pairs),
             Name = Name,
             Description = HasResult ? StatusSummary : null,
-            Body = string.IsNullOrEmpty(r.Body) ? null : r.Body,
+            Body = r.IsMultipart || string.IsNullOrEmpty(r.Body) ? null : r.Body,
             ContentType = r.ContentType == "(none)" ? null : r.ContentType,
             InsecureSkipVerify = r.IgnoreServerCert
         };
+        if (r.IsMultipart)
+            foreach (var p in r.EnabledParts())
+                req.FormParts.Add(new ParsedFormPart(p.Name, p.FilePath ?? p.Value ?? "", p.FilePath is not null, p.ContentType, p.FileName));
         foreach (var h in r.Headers)
             if (h.Enabled && !string.IsNullOrWhiteSpace(h.Name))
                 req.Headers.Add(new(h.Name.Trim(), h.Value ?? ""));

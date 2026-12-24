@@ -74,7 +74,7 @@ public static class DoctorMarkdown
                 if (stage.Detail.Count > 0) sb.AppendLine();
 
                 if (stage.Advice is not null)
-                    sb.AppendLine($"> {MarkdownExport.Escape(stage.Advice)}").AppendLine();
+                    sb.AppendLine($"> {MarkdownExport.Escape(Redact(stage.Advice, includeSecrets))}").AppendLine();
             }
         }
 
@@ -104,7 +104,10 @@ public static class DoctorMarkdown
             "dns" => "DNS lookup failed",
             "tcp" => "could not connect",
             "connect" => "the proxy refused the tunnel",
-            "tls" => "TLS handshake failed",
+            // A handshake that finished reports its protocol; what failed then is the certificate.
+            "tls" => failure.Detail.Any(d => d.StartsWith("protocol: ", StringComparison.Ordinal))
+                ? "the server certificate is not accepted"
+                : "TLS handshake failed",
             "http" => "the HTTP request failed",
             "url" => "the URL is not usable",
             _ => $"{failure.Name} failed"
@@ -113,7 +116,7 @@ public static class DoctorMarkdown
     /// <summary>A stage line may quote the URL it was working on, so the same redaction applies
     /// here as to the URL itself — otherwise the address would be cleaned in the frontmatter and
     /// leak two lines further down.</summary>
-    private static string Redact(string text, bool includeSecrets)
+    internal static string Redact(string text, bool includeSecrets = false)
     {
         // The cheap way out is "no URL here at all". It used to be "no '?' here", which was right
         // when a query string was the only way a credential rode along in a URL — and wrong once

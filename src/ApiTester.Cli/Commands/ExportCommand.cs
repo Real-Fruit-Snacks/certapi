@@ -97,8 +97,10 @@ public static class ExportCommand
                 var pc = wrapper.ToParsed();
                 if (pc.Requests.Count == 0 && pc.Folders.Count == 0)
                     throw new CliDataException("Nothing to export — no saved requests found.");
-                File.WriteAllText(outFile, OpenApiExporter.ToJson(pc));
+                var export = OpenApiExporter.Export(pc);
+                File.WriteAllText(outFile, export.Json);
                 stderr.WriteLine($"Exported OpenAPI to {outFile}.");
+                ReportLeftOut(export, "export one folder at a time: certapi export openapi <folder> -o <file>", stderr);
                 return ExitCodes.Ok;
             }
             case "workspace":
@@ -202,8 +204,7 @@ public static class ExportCommand
         }
 
         var pc = HarToCollection.Group(har, new HarGroupOptions { Host = host, TemplateIds = templateIds });
-        int count = CountRequests(pc);
-        if (count == 0)
+        if (CountRequests(pc) == 0)
         {
             string reason = host is not null
                 ? $"the --host '{host}' filter matched nothing, and/or every matching entry had a response status of 400 or above (those are skipped)."
@@ -211,9 +212,20 @@ public static class ExportCommand
             throw new CliDataException($"Nothing to export from {Path.GetFileName(harFile)} — {reason}");
         }
 
-        File.WriteAllText(outFile, OpenApiExporter.ToJson(pc));
-        stderr.WriteLine($"Exported {count} operation(s) from {Path.GetFileName(harFile)} to {outFile}.");
+        var export = OpenApiExporter.Export(pc);
+        File.WriteAllText(outFile, export.Json);
+        stderr.WriteLine($"Exported {export.Operations} operation(s) from {Path.GetFileName(harFile)} to {outFile}.");
+        ReportLeftOut(export, "export one host at a time with --host <h>", stderr);
         return ExitCodes.Ok;
+    }
+
+    /// <summary>Names every request the document has no place for. The way out is suggested only where
+    /// it is one: a request that shares its method and path with another.</summary>
+    private static void ReportLeftOut(OpenApiExport export, string wayOut, TextWriter stderr)
+    {
+        foreach (var request in export.LeftOut) stderr.WriteLine($"warning: left out {request}.");
+        if (export.LeftOut.Any(l => l.Contains(": the document already has ", StringComparison.Ordinal)))
+            stderr.WriteLine($"note: an OpenAPI document holds one operation per method and path; to get them all, {wayOut}.");
     }
 
     private static int ExportCode(
@@ -242,19 +254,45 @@ public static class ExportCommand
                     System.Text.Encoding.UTF8.GetBytes($"{R(model.AuthUser ?? "")}:{R(model.AuthSecret ?? "")}"))));
                 break;
         }
-        string? body = string.IsNullOrEmpty(model.Body) ? null : R(model.Body!);
-        string? contentType = model.ContentType == "(none)" ? null : model.ContentType;
-        var codeReq = new CodeRequest(model.Method, url, headers, body, model.IgnoreServerCert, model.CertThumbprint, contentType);
-        string snippet;
-        try { snippet = CodeGenerator.Generate(language, codeReq); }
+        string? body = model.IsMultipart || string.IsNullOrEmpty(model.Body) ? null : R(model.Body!);
+        string? contentType = model.ContentType == "(none)" ? "" : model.ContentType;   // "" sends none
+
+        var limits = new List<string>();
+        var (signIn, aws, hmac) = SavedAuth.For(model, R, url, out var authProblem);
+        if (authProblem is not null) limits.Add($"does not carry the saved auth, which cannot be used as it is ({authProblem.TrimEnd('.')})");
+        if (hmac is not null) limits.Add("does not carry the HMAC signature: it is computed anew for every request, by certapi run");
+        // What a run adds from the workspace belongs to this machine's sessions, not to the request,
+        // so the snippet names it rather than handing a live session on.
+        if (model.AuthType == "Auto" && TokenService.AutoAttach(state, url, [.. headers], out _) is not null)
+            limits.Add($"does not carry the captured token for {TokenService.HostOf(url)}, which certapi run adds");
+        if (CookieService.CookiesFor(state, url).Any())
+            limits.Add($"does not carry the captured session cookies for {TokenService.HostOf(url)}, which certapi run adds");
+
+        var codeReq = new CodeRequest(model.Method, url, headers, body, model.IgnoreServerCert, model.CertThumbprint, contentType)
+        {
+            Parts = model.IsMultipart
+                ? model.EnabledParts().Select(p => p with { Name = R(p.Name), Value = p.Value is null ? null : R(p.Value) }).ToList()
+                : null,
+            SignIn = signIn,
+            Aws = aws,
+            Transport = model.Transport.ToOptions(model.IgnoreServerCert),
+            TimeoutSeconds = model.TimeoutSeconds,
+            Limits = limits
+        };
+        CodeSnippet snippet;
+        try { snippet = CodeGenerator.Snippet(language, codeReq); }
         catch (ArgumentException ex) { throw new CliUsageException(ex.Message); }
+        foreach (var limit in snippet.Limits) stderr.WriteLine($"warning: this {language} snippet {limit}");
 
         if (outFile is not null)
         {
-            File.WriteAllText(outFile, snippet + "\n");
+            // Windows PowerShell 5.1 reads a script without a byte order mark in the machine's own
+            // code page, which turns every letter outside ASCII into two others.
+            bool mark = language.ToLowerInvariant() is "powershell" or "ps";
+            File.WriteAllText(outFile, snippet.Text + "\n", new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: mark));
             stderr.WriteLine($"Exported {language} snippet to {outFile}.");
         }
-        else stdout.WriteLine(snippet);
+        else stdout.WriteLine(snippet.Text);
         return ExitCodes.Ok;
     }
 
@@ -300,6 +338,7 @@ public static class ExportCommand
             throw new CliDataException($"Could not load schema source: {ex.Message}");
         }
 
+        foreach (var warning in schema.Warnings) stderr.WriteLine($"warning: {warning}.");
         string code = SdkGenerator.Generate(normLang, schema);
         if (outFile is not null)
         {

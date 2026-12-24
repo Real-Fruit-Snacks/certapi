@@ -177,7 +177,7 @@ hard to *reproduce*. `--tls-mode` makes each one happen on demand:
 ```powershell
 certapi mock --tls --tls-mode expired --port 8443
 certapi send https://localhost:8443/api/x          # refuses, as it should
-certapi doctor https://localhost:8443/api/x        # and doctor explains why
+certapi doctor https://localhost:8443/api/x        # fails at the tls stage and explains why
 certapi send https://localhost:8443/api/x --insecure   # the escape hatch still works
 ```
 

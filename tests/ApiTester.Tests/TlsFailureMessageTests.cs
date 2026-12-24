@@ -26,7 +26,9 @@ public class TlsFailureMessageTests
         Assert.Equal(ApiErrorKind.ServerCertificateUntrusted, response.Error!.Kind);
         Assert.Contains(why, response.Error.Message);
         Assert.Contains("certapi tls 127.0.0.1", response.Error.Message);
-        Assert.Contains("--ca-file", response.Error.Message);
+        Assert.Contains("certapi trust add", response.Error.Message);
+        // Another root vouches for neither a name nor a date, and each of these is wrong in one of them.
+        Assert.DoesNotContain("--ca-file", response.Error.Message);
         Assert.DoesNotContain("Callback", response.Error.Message);
     }
 

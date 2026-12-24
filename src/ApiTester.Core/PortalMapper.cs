@@ -29,6 +29,10 @@ public sealed class DiscoveredEndpoint
     public string? CorsAllowOrigin { get; set; }
     public bool CorsAllowCredentials { get; set; }
     public List<string> SampleResponseBodies { get; } = new();
+
+    /// <summary>The sample path is as a script writes it, with a placeholder where the running page
+    /// puts a value, so it is no address by itself.</summary>
+    internal bool SampleHasPlaceholders { get; set; }
 }
 
 public sealed record PortalMapResult(
@@ -36,7 +40,15 @@ public sealed record PortalMapResult(
     DateTime MappedUtc,
     int PagesVisited,
     int ScriptsScanned,
-    List<DiscoveredEndpoint> Endpoints);
+    List<DiscoveredEndpoint> Endpoints)
+{
+    /// <summary>Why the start page itself gave nothing to map: it could not be fetched, answered with
+    /// an error, or redirects to where the crawl does not go. Null when it was read.</summary>
+    internal string? StartProblem { get; init; }
+
+    /// <summary>Further pages and scripts that could not be fetched, each with the reason.</summary>
+    internal IReadOnlyList<string> Unfetched { get; init; } = Array.Empty<string>();
+}
 
 [JsonSerializable(typeof(PortalMapResult))]
 [JsonSerializable(typeof(DiscoveredEndpoint))]
@@ -101,6 +113,8 @@ public static partial class PortalMapper
         var endpoints = new Dictionary<string, DiscoveredEndpoint>(StringComparer.OrdinalIgnoreCase);
         int pagesVisited = 0;
         int scriptsScanned = 0;
+        string? startProblem = null;
+        var unfetched = new List<string>();
 
         while (queue.Count > 0 && pagesVisited < maxPages && !ct.IsCancellationRequested)
         {
@@ -113,8 +127,15 @@ public static partial class PortalMapper
             var resp = await client.SendAsync(
                 new ApiRequest { Method = HttpMethod.Get, Url = current.AbsoluteUri, Headers = baseHeaders },
                 clientCert, safeTransport, trustServerCertificate, cancellationToken: ct).ConfigureAwait(false);
-            if (resp.Error is not null) continue;
+            if (resp.Error is not null)
+            {
+                if (depth == 0) startProblem = $"[{resp.Error.Kind}]: {resp.Error.Message}";
+                else unfetched.Add($"{current.AbsolutePath}: {resp.Error.Message}");
+                continue;
+            }
             pagesVisited++;
+            if (depth == 0 && resp.StatusCode >= 400)
+                startProblem = $"[HttpStatus]: the server answered {resp.StatusCode} {resp.ReasonPhrase}".TrimEnd();
 
             // Follow redirects ONLY when Location resolves to the exact same origin!
             if (resp.StatusCode is >= 300 and < 400)
@@ -125,6 +146,14 @@ public static partial class PortalMapper
                     !IsExcludedPath(redirectUri.PathAndQuery, options.ExcludePatterns))
                 {
                     queue.Enqueue((StripFragment(redirectUri), depth + 1));
+                }
+                else if (depth == 0)
+                {
+                    startProblem = "[Redirect]: it redirects to " +
+                        (string.IsNullOrWhiteSpace(loc) ? "nowhere (no Location)"
+                            : MarkdownSecrets.RedactUrl(loc) + (maxDepth == 0
+                                ? ", which --depth 0 does not follow"
+                                : ", which is not followed: only pages of the same origin are, and none that look like a sign-out or an excluded path"));
                 }
                 continue;
             }
@@ -157,7 +186,7 @@ public static partial class PortalMapper
                 catch (RegexMatchTimeoutException) { continue; }
                 foreach (Match m in scriptMatches)
                 {
-                    string src = m.Groups[1].Value.Trim();
+                    string src = Attribute(m).Trim();
                     if (!TryResolveSameOrigin(startUri, current, src, out var scriptUri)) continue;
                     string sKey = scriptUri.GetLeftPart(UriPartial.Path);
                     if (!visitedScripts.Add(sKey)) continue;
@@ -166,6 +195,7 @@ public static partial class PortalMapper
                     var jsResp = await client.SendAsync(
                         new ApiRequest { Method = HttpMethod.Get, Url = scriptUri.AbsoluteUri, Headers = baseHeaders },
                         clientCert, safeTransport, trustServerCertificate, cancellationToken: ct).ConfigureAwait(false);
+                    if (jsResp.Error is not null) unfetched.Add($"{scriptUri.AbsolutePath}: {jsResp.Error.Message}");
                     if (jsResp.Error is null && jsResp.IsSuccess)
                     {
                         scriptsScanned++;
@@ -189,7 +219,7 @@ public static partial class PortalMapper
         {
             var probeTargets = endpoints.Values
                 .Where(e => e.Protocol == "http" && e.Method == "GET" &&
-                            e.ObservedStatus is null && !e.SamplePath.Contains('{') &&
+                            e.ObservedStatus is null && !e.SampleHasPlaceholders && !e.SamplePath.Contains('{') &&
                             !IsExcludedPath(e.SamplePath, options.ExcludePatterns))
                 .Take(maxPages)
                 .ToList();
@@ -222,7 +252,11 @@ public static partial class PortalMapper
             .ThenBy(e => e.Method, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-        return new PortalMapResult(RedactOrigin(origin), DateTime.UtcNow, pagesVisited, scriptsScanned, ordered);
+        return new PortalMapResult(RedactOrigin(origin), DateTime.UtcNow, pagesVisited, scriptsScanned, ordered)
+        {
+            StartProblem = startProblem,
+            Unfetched = unfetched
+        };
     }
 
     /// <summary>Builds a valid OpenAPI 3.1.0 JSON specification from discovered endpoints and their
@@ -332,7 +366,7 @@ public static partial class PortalMapper
             {
                 Method = ep.Method,
                 BaseUrl = cleanOrigin,
-                Path = ep.SamplePath
+                Path = ep.SampleHasPlaceholders ? RequestPath(ep.SamplePath) : ep.SamplePath
             };
             if (ep.ObservedStatus is { } sc)
             {
@@ -408,25 +442,98 @@ public static partial class PortalMapper
     public static string NormalizePathTemplate(string rawPath)
     {
         if (string.IsNullOrWhiteSpace(rawPath)) return "/";
-        string path = rawPath.Split('?', '#')[0].Trim();
+        string path = WithoutQuery(rawPath).Trim();
         if (!path.StartsWith('/')) path = "/" + path;
-        string[] segs = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
-        if (segs.Length == 0) return "/";
+        string[] segs = SplitSegments(path);
+        return segs.Length == 0 ? "/" : "/" + string.Join('/', Parameterize(segs, "{", "}", concreteToo: true));
+    }
 
-        int paramCount = 0;
-        for (int i = 0; i < segs.Length; i++)
+    /// <summary>A path from a script as a saved request sends it: what the page fills in becomes a
+    /// variable with the name the OpenAPI template gives it, and everything else stays as written.</summary>
+    internal static string RequestPath(string samplePath)
+    {
+        string[] segs = SplitSegments(samplePath);
+        string path = "/" + string.Join('/', Parameterize(segs, "{{", "}}", concreteToo: false));
+        return samplePath.EndsWith('/') && segs.Length > 0 ? path + "/" : path;
+    }
+
+    /// <summary>The variables in the requests <see cref="BuildCollectionJson"/> writes.</summary>
+    internal static IReadOnlyList<string> CollectionVariables(IReadOnlyList<DiscoveredEndpoint> endpoints) =>
+        endpoints.Where(e => e.SampleHasPlaceholders && e.Protocol is "http" or "graphql")
+            .SelectMany(e => VariableResolver.Resolve(RequestPath(e.SamplePath), new Dictionary<string, string>()).Unresolved)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+
+    /// <summary>Segments with each dynamic part replaced by a numbered parameter. The numbers count
+    /// every dynamic segment, so the same path gets the same names with and without
+    /// <paramref name="concreteToo"/>, which also replaces real identifiers.</summary>
+    private static string[] Parameterize(string[] segments, string open, string close, bool concreteToo)
+    {
+        int count = 0;
+        string Next() => open + (++count == 1 ? "id" : "id" + count) + close;
+        var result = new string[segments.Length];
+        for (int i = 0; i < segments.Length; i++)
         {
-            string s = segs[i];
-            if (s.StartsWith('{') && s.EndsWith('}')) continue;
-            if ((s.StartsWith("${", StringComparison.Ordinal) && s.EndsWith('}')) ||
-                (s.Length > 1 && s[0] == ':') ||
-                IsDynamicSegment(s))
+            string s = segments[i];
+            if (s.StartsWith('{') && s.IndexOf('}') == s.Length - 1) result[i] = open + s[1..^1] + close;
+            else if (s.Length > 1 && s[0] == ':') result[i] = Next();
+            else if (IsDynamicSegment(s))
             {
-                paramCount++;
-                segs[i] = paramCount == 1 ? "{id}" : $"{{id{paramCount}}}";
+                string name = Next();
+                result[i] = concreteToo ? name : s;
+            }
+            else
+            {
+                var sb = new StringBuilder();
+                int at = 0;
+                for (int start; (start = s.IndexOf("${", at, StringComparison.Ordinal)) >= 0;)
+                {
+                    sb.Append(s, at, start - at).Append(Next());
+                    at = EndOfExpression(s, start);
+                }
+                result[i] = sb.Append(s, at, s.Length - at).ToString();
             }
         }
-        return "/" + string.Join('/', segs);
+        return result;
+    }
+
+    /// <summary>The path without its query and fragment. A '?' inside <c>${a ? b : c}</c> belongs to
+    /// the expression.</summary>
+    private static string WithoutQuery(string raw)
+    {
+        for (int i = 0; i < raw.Length; i++)
+        {
+            if (raw[i] == '$' && i + 1 < raw.Length && raw[i + 1] == '{') i = EndOfExpression(raw, i) - 1;
+            else if (raw[i] is '?' or '#') return raw[..i];
+        }
+        return raw;
+    }
+
+    private static string[] SplitSegments(string path)
+    {
+        var segments = new List<string>();
+        int from = 0;
+        for (int i = 0; i <= path.Length; i++)
+        {
+            if (i < path.Length && path[i] == '$' && i + 1 < path.Length && path[i + 1] == '{') { i = EndOfExpression(path, i) - 1; continue; }
+            if (i < path.Length && path[i] != '/') continue;
+            if (i > from) segments.Add(path[from..i]);
+            from = i + 1;
+        }
+        return segments.ToArray();
+    }
+
+    /// <summary>Just past the '}' that closes the <c>${</c> at <paramref name="start"/>, or the end of
+    /// the text when nothing does.</summary>
+    private static int EndOfExpression(string text, int start)
+    {
+        int depth = 0;
+        for (int i = start + 1; i < text.Length; i++)
+        {
+            if (text[i] == '{') depth++;
+            else if (text[i] == '}' && --depth == 0) return i + 1;
+        }
+        return text.Length;
     }
 
     /// <summary>Infers an OpenAPI 3.1 JSON Schema from one or more JSON response bodies, including
@@ -565,7 +672,7 @@ public static partial class PortalMapper
         {
             foreach (Match m in HrefRegex().Matches(html))
             {
-                string href = m.Groups[1].Value.Trim();
+                string href = Attribute(m).Trim();
                 if (href.StartsWith('#') || href.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase) ||
                     href.StartsWith("javascript:", StringComparison.OrdinalIgnoreCase)) continue;
                 if (!TryResolveSameOrigin(startUri, current, href, out var next)) continue;
@@ -667,18 +774,30 @@ public static partial class PortalMapper
         IReadOnlyList<KeyValuePair<string, string>>? headers = null)
     {
         string normMethod = string.IsNullOrWhiteSpace(method) ? "GET" : method.Trim().ToUpperInvariant();
-        string cleanSample = samplePath.Split('?', '#')[0].Trim();
+        string cleanSample = WithoutQuery(samplePath).Trim();
         if (cleanSample.StartsWith("//", StringComparison.Ordinal) || cleanSample.Contains('\\')) return;
         if (!cleanSample.StartsWith('/')) cleanSample = "/" + cleanSample;
         string template = NormalizePathTemplate(cleanSample);
+        // Only a script writes a path with placeholders; ':batch' in a real request's path is itself.
+        bool placeholders = source == "js" && !RequestPath(cleanSample).Equals(cleanSample, StringComparison.Ordinal);
         string key = $"{normMethod} {template}";
-        if (!endpoints.TryGetValue(key, out var ep))
+        if (endpoints.TryGetValue(key, out var ep))
+        {
+            // A path with a real identifier in it can be sent as it is, so it is the better sample.
+            if (ep.SampleHasPlaceholders && !placeholders)
+            {
+                ep.SamplePath = cleanSample;
+                ep.SampleHasPlaceholders = false;
+            }
+        }
+        else
         {
             ep = new DiscoveredEndpoint
             {
                 Method = normMethod,
                 PathTemplate = template,
                 SamplePath = cleanSample,
+                SampleHasPlaceholders = placeholders,
                 Protocol = protocol,
                 Source = source
             };
@@ -713,7 +832,7 @@ public static partial class PortalMapper
             return false;
         if (trimmed.StartsWith('/'))
         {
-            path = trimmed.Split('?', '#')[0];
+            path = WithoutQuery(trimmed);
             return path.Length > 1 || path == "/";
         }
         if (Uri.TryCreate(trimmed, UriKind.Absolute, out var u))
@@ -721,19 +840,28 @@ public static partial class PortalMapper
             if (u.Scheme is "http" or "https")
             {
                 if (!IsSameOrigin(startUri, u)) return false;
-                path = u.AbsolutePath;
+                path = PathAsWritten(trimmed, u);
                 return true;
             }
             if (allowWs && u.Scheme is "ws" or "wss")
             {
                 bool sameHost = u.Host.Equals(startUri.Host, StringComparison.OrdinalIgnoreCase);
                 if (!sameHost) return false;
-                path = u.AbsolutePath;
+                path = PathAsWritten(trimmed, u);
                 return true;
             }
             return false;
         }
         return false;
+    }
+
+    /// <summary>The path of an absolute URL. <see cref="Uri"/> escapes the braces of a
+    /// <c>${id}</c>, which would hide the placeholder.</summary>
+    private static string PathAsWritten(string url, Uri parsed)
+    {
+        if (!url.Contains("${", StringComparison.Ordinal)) return parsed.AbsolutePath;
+        int slash = url.IndexOf('/', url.IndexOf("//", StringComparison.Ordinal) + 2);
+        return slash < 0 ? "/" : WithoutQuery(url[slash..]);
     }
 
     internal static bool TryResolveSameOrigin(Uri startUri, Uri current, string href, out Uri resolved)
@@ -831,30 +959,39 @@ public static partial class PortalMapper
     private static List<string> ExtractTemplateParams(string template)
     {
         var list = new List<string>();
-        foreach (string seg in template.Split('/', StringSplitOptions.RemoveEmptyEntries))
-            if (seg.Length > 2 && seg[0] == '{' && seg[^1] == '}')
-                list.Add(seg[1..^1]);
+        for (int open; (open = template.IndexOf('{')) >= 0;)
+        {
+            int close = template.IndexOf('}', open);
+            if (close < 0) break;
+            string name = template[(open + 1)..close];
+            if (name.Length > 0 && !list.Contains(name)) list.Add(name);
+            template = template[(close + 1)..];
+        }
         return list;
     }
 
     private static string? AttrValue(string tag, string attr)
     {
-        var m = Regex.Match(tag, $@"\b{attr}\s*=\s*(?:""([^""]*)""|'([^']*)'|([^\s>]+))",
+        // Not \b before the name: data-action is another attribute.
+        var m = Regex.Match(tag, $@"[\s""'/]{attr}\s*=\s*(?:""([^""]*)""|'([^']*)'|([^\s>]+))",
             RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(500));
-        if (!m.Success) return null;
-        return m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Success ? m.Groups[2].Value : m.Groups[3].Value;
+        return m.Success ? Attribute(m) : null;
     }
 
-    [GeneratedRegex(@"<a\b[^>]*\bhref\s*=\s*[""']([^""']+)[""']", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 1000)]
+    /// <summary>The value of an attribute matched in double quotes, in single quotes or bare.</summary>
+    private static string Attribute(Match m) =>
+        m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Success ? m.Groups[2].Value : m.Groups[3].Value;
+
+    [GeneratedRegex(@"<a\b[^>]*[\s""'/]href\s*=\s*(?:""([^""]+)""|'([^']+)'|([^\s""'>]+))", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 1000)]
     private static partial Regex HrefRegex();
 
     [GeneratedRegex(@"<form\b[^>]*>", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 1000)]
     private static partial Regex FormRegex();
 
-    [GeneratedRegex(@"<script\b[^>]*\bsrc\s*=\s*[""']([^""']+)[""']", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 1000)]
+    [GeneratedRegex(@"<script\b[^>]*[\s""'/]src\s*=\s*(?:""([^""]+)""|'([^']+)'|([^\s""'>]+))", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 1000)]
     private static partial Regex ScriptSrcRegex();
 
-    [GeneratedRegex(@"<script\b(?![^>]*\bsrc\s*=)[^>]*>([\s\S]*?)</script>", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 1000)]
+    [GeneratedRegex(@"<script\b(?![^>]*[\s""'/]src\s*=)[^>]*>([\s\S]*?)</script>", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 1000)]
     private static partial Regex InlineScriptRegex();
 
     [GeneratedRegex(@"\bfetch\s*\(\s*[""'`]([^""'`]+)[""'`]", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 1000)]

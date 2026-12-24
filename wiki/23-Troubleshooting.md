@@ -37,6 +37,13 @@ Four things it can tell you that an ordinary request never will:
 - **Whether the internet is reachable at all**, or a captive portal (hotel or guest Wi-Fi
   sign-in page) is in the way, or the host simply needs the VPN (virtual private network).
 
+The server certificate is judged as `send` judges it with the same options, so a certificate that is
+expired, issued for another host or not trusted **fails the tls stage** and the report gives the reason.
+`--ca-file` (for an unknown issuer, not for another host's name), `--insecure` and a certificate pinned
+with `certapi trust add` make it pass where they do for `send`, and the report names what vouched for
+it. Doctor looks at the address you give it and does not
+follow redirects.
+
 `--json` prints the whole report for scripts; `-q` shows only what failed or carries advice.
 Exit 0 when every stage passed, 1 when one failed.
 

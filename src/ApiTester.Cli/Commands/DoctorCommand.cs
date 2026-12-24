@@ -42,6 +42,9 @@ public static class DoctorCommand
         }
         if (checkRevocation && transport.Revocation == RevocationMode.None)
             transport = transport with { Revocation = RevocationMode.Online };
+        // Over QUIC the availability of msquic is a finding of its own stage.
+        if (!http3 && ApiClient.ValidateTransport(transport, "") is { } transportProblem)
+            throw new CliUsageException(transportProblem);
         var cert = CliCert.Resolve(args, store, services, stderr);
 
         var positionals = args.Positionals();
@@ -60,7 +63,8 @@ public static class DoctorCommand
         catch (Exception ex) { services.Log.Debug("could not enumerate the certificate store: " + ex.Message); }
 
         var report = ConnectionDoctor
-            .RunAsync(url, cert, storeCerts, transport, probe: null, services.Cancel, includeJa4: ja4, probePostQuantum: !services.SafeMode)
+            .RunAsync(url, cert, storeCerts, transport, probe: null, services.Cancel, includeJa4: ja4, probePostQuantum: !services.SafeMode,
+                trustServerCertificate: PinsFor(url, services, stderr))
             .GetAwaiter().GetResult();
         if (corsOrigin is not null && report.Ok)
             report = report with { Stages = report.Stages.Append(CorsStage(url, corsOrigin, cert, transport, services)).ToList() };
@@ -79,6 +83,20 @@ public static class DoctorCommand
             HtmlReportOutput.Write(htmlReport, HtmlReportBuilder.RenderDoctor(report, DateTimeOffset.UtcNow, CliApp.ProductVersion), stderr);
 
         return report.Ok ? ExitCodes.Ok : ExitCodes.Failure;
+    }
+
+    /// <summary>The certificates trusted with `certapi trust`, which `send` accepts too. A workspace
+    /// that cannot be read is no reason to leave a connection undiagnosed.</summary>
+    private static Func<System.Security.Cryptography.X509Certificates.X509Certificate2?, bool>? PinsFor(
+        string url, CliServices services, TextWriter stderr)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps) return null;
+        try { return new TrustPredicates(CliWorkspace.LoadLight(services.Profile?.Workspace, services.LiveStatePath)).For(uri.IdnHost); }
+        catch (CliDataException ex)
+        {
+            stderr.WriteLine($"warning: certificates trusted with `certapi trust` are not considered: {ex.Message}");
+            return null;
+        }
     }
 
     private static void WriteServerPem(DoctorReport report, string path, bool fullChain, TextWriter stderr)
@@ -113,7 +131,7 @@ public static class DoctorCommand
     {
         var clock = System.Diagnostics.Stopwatch.StartNew();
         var request = new CorsRequest(origin, "GET", Array.Empty<KeyValuePair<string, string>>(), Credentials: cert is not null);
-        var state = CliWorkspace.LoadLight(null, services.LiveStatePath);
+        var state = CliWorkspace.LoadLight(services.Profile?.Workspace, services.LiveStatePath);
         var predicates = new TrustPredicates(state);
         var noRedirects = transport with { FollowRedirects = false };
         var result = CorsProbe.RunAsync(url, request, null, null, sendActual: true,
@@ -142,15 +160,15 @@ public static class DoctorCommand
             if (quiet && !interesting) continue;
 
             string mark = stage.Ok ? "ok  " : "FAIL";
-            stdout.WriteLine($"  [{mark}] {stage.Name,-8} {stage.Summary}  ({stage.Elapsed.TotalMilliseconds:F0} ms)");
+            stdout.WriteLine($"  [{mark}] {stage.Name,-8} {DoctorMarkdown.Redact(stage.Summary)}  ({stage.Elapsed.TotalMilliseconds:F0} ms)");
             if (!quiet)
-                foreach (var line in stage.Detail) stdout.WriteLine($"           {line}");
-            if (stage.Advice is not null) stdout.WriteLine($"           → {stage.Advice}");
+                foreach (var line in stage.Detail) stdout.WriteLine($"           {DoctorMarkdown.Redact(line)}");
+            if (stage.Advice is not null) stdout.WriteLine($"           → {DoctorMarkdown.Redact(stage.Advice)}");
         }
         stdout.WriteLine();
         stdout.WriteLine(report.Ok
             ? $"All stages passed in {report.Stages.Sum(s => s.Elapsed.TotalMilliseconds):F0} ms."
-            : $"Stopped at '{report.FirstFailure!.Name}': {report.FirstFailure.Summary}");
+            : $"Stopped at '{report.FirstFailure!.Name}': {DoctorMarkdown.Redact(report.FirstFailure.Summary)}");
     }
 
     /// <summary>Write the note, then say where it went. A failure to write must not change the
@@ -204,9 +222,9 @@ public static class DoctorCommand
                 w.WriteStartObject();
                 w.WriteString("name", s.Name);
                 w.WriteBoolean("ok", s.Ok);
-                w.WriteString("summary", s.Summary);
-                CliJson.WriteStringArray(w, "detail", s.Detail);
-                CliJson.WriteNullableString(w, "advice", s.Advice);
+                w.WriteString("summary", DoctorMarkdown.Redact(s.Summary));
+                CliJson.WriteStringArray(w, "detail", s.Detail.Select(d => DoctorMarkdown.Redact(d)).ToList());
+                CliJson.WriteNullableString(w, "advice", s.Advice is null ? null : DoctorMarkdown.Redact(s.Advice));
                 w.WriteNumber("elapsedMs", (int)s.Elapsed.TotalMilliseconds);
                 w.WriteEndObject();
             }

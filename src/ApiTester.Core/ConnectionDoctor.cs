@@ -149,7 +149,8 @@ public static class ConnectionDoctor
         Func<string, Task<string?>>? probe = null,
         CancellationToken ct = default,
         bool includeJa4 = false,
-        bool probePostQuantum = true)
+        bool probePostQuantum = true,
+        Func<X509Certificate2?, bool>? trustServerCertificate = null)
     {
         var stages = new List<DoctorStage>();
         var clock = Stopwatch.StartNew();
@@ -159,7 +160,7 @@ public static class ConnectionDoctor
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
             (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
         {
-            stages.Add(DoctorStage.Fail("url", $"'{url}' is not an absolute http(s) URL", clock.Elapsed - start,
+            stages.Add(DoctorStage.Fail("url", $"'{MarkdownSecrets.RedactUrl(url)}' is not an absolute http(s) URL", clock.Elapsed - start,
                 advice: "Write the whole address, scheme included: https://host/path"));
             return new DoctorReport(url, stages);
         }
@@ -234,8 +235,8 @@ public static class ConnectionDoctor
             start = clock.Elapsed;
             var quicTimeout = options.ConnectTimeout ?? TimeSpan.FromSeconds(15);
             var quic = await TlsProbe.ProbeQuicAsync(
-                uri.Host.Trim('[', ']'), uri.Port, options.Sni ?? uri.Host.Trim('[', ']'),
-                clientCertificate, new[] { "h3" }, options, quicTimeout, ct).ConfigureAwait(false);
+                uri.Host.Trim('[', ']'), uri.Port, options.Sni ?? uri.IdnHost,
+                clientCertificate, new[] { "h3" }, options, quicTimeout, ct, trustServerCertificate).ConfigureAwait(false);
             if (quic.ChainPems is { Count: > 0 })
                 serverChainPems = quic.ChainPems.ToList();
             var quicDetail = new List<string>();
@@ -276,7 +277,7 @@ public static class ConnectionDoctor
             using var h3Client = new ApiClient();
             var h3Resp = await h3Client.SendAsync(
                 new ApiRequest { Method = System.Net.Http.HttpMethod.Get, Url = url, Timeout = TimeSpan.FromSeconds(30) },
-                clientCertificate, options, trustServerCertificate: null, cookies: null, cancellationToken: ct).ConfigureAwait(false);
+                clientCertificate, options, trustServerCertificate, cookies: null, cancellationToken: ct).ConfigureAwait(false);
             if (h3Resp.Error is not null)
             {
                 stages.Add(DoctorStage.Fail("http", $"HTTP/3 GET failed — {h3Resp.Error.Message}", clock.Elapsed - start));
@@ -355,6 +356,7 @@ public static class ConnectionDoctor
             string[] acceptableIssuers = Array.Empty<string>();
             bool handshakeAskedForCertificate = false;
             bool seenChainNotTimeValid = false;
+            string? certificateAdvice = null;
             if (uri.Scheme == Uri.UriSchemeHttps)
             {
                 start = clock.Elapsed;
@@ -363,20 +365,28 @@ public static class ConnectionDoctor
                 var detail = new List<string>();
                 acceptableIssuers = Array.Empty<string>();
                 ChainSnapshot? seenChain = null;
-                SslPolicyErrors seenErrors = SslPolicyErrors.None;
+                CertificateVerdict verdict = default;
+                bool certificateRequested = false;
 
                 var sslOptions = new SslClientAuthenticationOptions
                 {
-                    TargetHost = uri.Host,
+                    // The ASCII form, which is what a certificate and SNI carry and what `send` uses.
+                    TargetHost = uri.IdnHost,
                     RemoteCertificateValidationCallback = (_, remoteCert, chain, errors) =>
                     {
-                        seenChain = ChainSnapshot.Of(chain); seenErrors = errors;
+                        seenChain = ChainSnapshot.Of(chain);
                         serverChainPems = CaptureChainPems(remoteCert, chain);
+                        verdict = Judge(options, uri, remoteCert, chain, errors, trustServerCertificate);
+                        // The handshake is finished either way, so that a refused certificate can be
+                        // described; the stage fails on the verdict.
                         return true;
                     },
-                    LocalCertificateSelectionCallback = (_, _, _, _, issuers) =>
+                    LocalCertificateSelectionCallback = (_, _, _, remote, issuers) =>
                     {
                         acceptableIssuers = issuers ?? Array.Empty<string>();
+                        // The platform also calls this before the handshake: only a call that knows
+                        // the server's certificate or its issuers is the server asking.
+                        if (acceptableIssuers.Length > 0 || remote is not null) certificateRequested = true;
                         return clientCertificate!;
                     }
                 };
@@ -409,12 +419,14 @@ public static class ConnectionDoctor
                             detail.AddRange(DescribeRevocation(presented, options.Revocation));
                     }
                     detail.AddRange(DescribeChain(seenChain));
-                    handshakeAskedForCertificate = ssl.LocalCertificate is not null;
+                    handshakeAskedForCertificate = certificateRequested || ssl.LocalCertificate is not null;
                     detail.Add(ssl.LocalCertificate is not null
                         ? $"client certificate presented: {ssl.LocalCertificate.Subject}"
                         : "client certificate presented: none");
                     detail.AddRange(DescribeIssuerRequest(acceptableIssuers, storeCertificates, clientCertificate,
-                        asked: handshakeAskedForCertificate ? true : clientCertificate is not null ? false : null));
+                        asked: handshakeAskedForCertificate));
+                    if (handshakeAskedForCertificate)
+                        certificateAdvice = AdviseOnCertificateRequest(acceptableIssuers, clientCertificate);
 
                     string? note = InterceptionNoteFor(seenChain);
                     if (tlsCapture is not null)
@@ -427,8 +439,8 @@ public static class ConnectionDoctor
                                 e.Issuer,
                                 DateTime.MinValue, DateTime.MaxValue, e.Thumbprint, "", "", 0, Array.Empty<string>())).ToList();
                         var fp = TlsWireFingerprint.ComputeFromCaptured(
-                            tlsCapture.OutboundBytes, tlsCapture.InboundBytes, chainInfos, seenErrors == SslPolicyErrors.None,
-                            seenErrors == SslPolicyErrors.None ? null : seenErrors.ToString());
+                            tlsCapture.OutboundBytes, tlsCapture.InboundBytes, chainInfos, verdict.Errors == SslPolicyErrors.None,
+                            verdict.Errors == SslPolicyErrors.None ? null : verdict.Errors.ToString());
                         if (fp is not null)
                         {
                             if (fp.Ja3 is not null) detail.Add($"ja3: {fp.Ja3}");
@@ -451,9 +463,23 @@ public static class ConnectionDoctor
                         }
                     }
                     seenChainNotTimeValid = seenChain?.NotTimeValid == true;
-                    string summary = seenErrors == SslPolicyErrors.None
-                        ? $"handshake succeeded ({ssl.SslProtocol})"
-                        : $"handshake succeeded, but the certificate has problems: {seenErrors}";
+                    if (!verdict.Accepted)
+                    {
+                        var (reason, remedy) = SplitRemedy(verdict.Problem ?? "The server certificate is not trusted.");
+                        // Out of date by whose clock? The server's own answers that. It is asked for
+                        // nothing but its headers: this server is not one to send the URL to.
+                        if (seenChainNotTimeValid && await ServerClockAsync(ssl, uri, ct) is { } serverClock &&
+                            DoctorReport.ClockSkewNote(DateTimeOffset.UtcNow, serverClock, chainNotTimeValid: true) is { } skew)
+                            remedy = skew;
+                        stages.Add(DoctorStage.Fail("tls", reason, clock.Elapsed - start, detail,
+                            string.Join(" ", new[] { note, remedy }.Where(s => s is not null)) is { Length: > 0 } advice ? advice : null));
+                        ssl.Dispose();
+                        return new DoctorReport(url, stages, serverChainPems);
+                    }
+                    if (verdict.Basis is not null) detail.Add(verdict.Basis);
+                    string summary = verdict.IgnoredByInsecure
+                        ? $"handshake succeeded ({ssl.SslProtocol}); the certificate is not trusted, which --insecure ignores"
+                        : $"handshake succeeded ({ssl.SslProtocol})";
                     stages.Add(DoctorStage.Pass("tls", summary, clock.Elapsed - start, detail, note));
                     stream = ssl;
                 }
@@ -468,10 +494,13 @@ public static class ConnectionDoctor
                         if (fpFail?.Ja4 is not null) detail.Add($"ja4: {fpFail.Ja4}");
                         if (fpFail?.Ja4S is not null) detail.Add($"ja4s: {fpFail.Ja4S}");
                     }
-                    detail.AddRange(DescribeIssuerRequest(acceptableIssuers, storeCertificates, clientCertificate, asked: null));
+                    detail.AddRange(DescribeIssuerRequest(acceptableIssuers, storeCertificates, clientCertificate,
+                        asked: certificateRequested ? true : null));
                     detail.AddRange(DescribeChain(seenChain));
                     stages.Add(DoctorStage.Fail("tls", "handshake failed — " + ex.Message, clock.Elapsed - start,
-                        detail, AdviseOnHandshake(acceptableIssuers, storeCertificates, clientCertificate)));
+                        detail, certificateRequested
+                            ? AdviseOnCertificateRequest(acceptableIssuers, clientCertificate)
+                            : "The handshake failed before HTTP. If this network inspects TLS, a client certificate cannot survive the middle."));
                     ssl.Dispose();
                     return new DoctorReport(url, stages, serverChainPems);
                 }
@@ -486,7 +515,7 @@ public static class ConnectionDoctor
                 using var httpDeadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 httpDeadline.CancelAfter(TimeSpan.FromSeconds(100));
                 (int status, string line, DateTimeOffset? serverDate) answer;
-                try { answer = await GetAsync(stream, uri, viaProxy: proxyUri is not null && uri.Scheme == Uri.UriSchemeHttp, httpDeadline.Token); }
+                try { answer = await GetAsync(stream, uri, viaProxy: proxyUri is not null && uri.Scheme == Uri.UriSchemeHttp, options, httpDeadline.Token); }
                 catch (OperationCanceledException) when (!ct.IsCancellationRequested)
                 {
                     throw new TimeoutException("no HTTP answer within 100 s");
@@ -496,7 +525,14 @@ public static class ConnectionDoctor
                 // local clock from a genuinely expired certificate.
                 string? skewNote = serverDate is { } date ? DoctorReport.ClockSkewNote(DateTimeOffset.UtcNow, date, seenChainNotTimeValid) : null;
                 var httpDetail = skewNote is null ? null : new List<string> { skewNote };
-                stages.Add(status is >= 200 and < 400
+                stages.Add(status == 0
+                    // Over TLS 1.3 this is also how a server refuses a missing client certificate:
+                    // the client's handshake is finished by the time the server has judged it.
+                    ? DoctorStage.Fail("http", line.Length == 0
+                            ? "the server closed the connection without an HTTP answer"
+                            : $"the answer is not HTTP: {Printable(line)}",
+                        clock.Elapsed - start, httpDetail, line.Length == 0 ? certificateAdvice : null)
+                    : status is >= 200 and < 400
                     ? DoctorStage.Pass("http", line, clock.Elapsed - start, httpDetail, advice: skewNote)
                     : DoctorStage.Pass("http", line, clock.Elapsed - start, httpDetail,
                         advice: status == 407
@@ -504,12 +540,15 @@ public static class ConnectionDoctor
                             : status is 401 or 403
                                 ? (clientCertificate is not null && uri.Scheme == Uri.UriSchemeHttps && !handshakeAskedForCertificate
                                     ? DoctorReport.PerPathCertificateAdvice
+                                    : clientCertificate is null && certificateAdvice is not null
+                                    ? certificateAdvice
                                     : "The connection is fine; the server refused the request itself. Check the client certificate and any token.")
                                 : skewNote));
             }
             catch (Exception ex)
             {
-                stages.Add(DoctorStage.Fail("http", "request failed — " + ex.Message, clock.Elapsed - start));
+                stages.Add(DoctorStage.Fail("http", "request failed — " + ex.Message, clock.Elapsed - start,
+                    advice: ex is IOException ? certificateAdvice : null));
             }
             finally { stream.Dispose(); }
         }
@@ -519,6 +558,81 @@ public static class ConnectionDoctor
         }
 
         return new DoctorReport(url, stages, serverChainPems);
+    }
+
+    /// <summary>What `send` makes of the server's certificate with the same options.</summary>
+    /// <param name="Accepted">Whether the connection would go ahead.</param>
+    /// <param name="Errors">What is wrong with the certificate once --ca-file has had its say.</param>
+    /// <param name="Problem">Why it is refused, or what --insecure ignores, in the words `send` uses.</param>
+    /// <param name="Basis">The line that says what vouches for a certificate this machine does not trust.</param>
+    private readonly record struct CertificateVerdict(
+        bool Accepted, SslPolicyErrors Errors, string? Problem, string? Basis, bool IgnoredByInsecure);
+
+    /// <summary>The same steps as <see cref="ApiClient"/>'s validation callback: the user's roots,
+    /// then the shared table with the workspace's pins, then --pinnedpubkey.</summary>
+    private static CertificateVerdict Judge(TransportOptions options, Uri uri, X509Certificate? certificate,
+        X509Chain? chain, SslPolicyErrors errors, Func<X509Certificate2?, bool>? trustServerCertificate)
+    {
+        var (judged, flags) = ExtraRoots.Reconsider(
+            errors, RevocationCheck.ChainFlagsOf(chain), certificate, chain, options.ExtraRoots);
+        bool pinned = false;
+        var decision = RevocationCheck.Decide(
+            options.Revocation, options.RevocationStrict, options.IgnoreServerCertificateErrors, judged, flags,
+            trustServerCertificate is null ? null : () => pinned = TrustContext.Run(chain, judged, uri.IdnHost, () =>
+            {
+                using var c = certificate is null ? null : new X509Certificate2(certificate);
+                return trustServerCertificate(c);
+            }));
+        bool keyAllowed = ApiClient.PinAllows(options, certificate);
+        string? untrusted = judged == SslPolicyErrors.None ? null
+            : UntrustedServer.Describe(certificate, flags, judged, options.Sni ?? uri.IdnHost)(uri.IdnHost, uri.Port);
+        string? problem = decision.RefusedByRevocation switch
+        {
+            RevocationStatus.Revoked => RevocationCheck.RevokedMessage,
+            RevocationStatus.Unknown => RevocationCheck.StrictUnknownMessage,
+            _ => decision.Accepted && !keyAllowed ? ApiClient.PinRefusedMessage : untrusted
+        };
+        bool ignored = options.IgnoreServerCertificateErrors && untrusted is not null;
+        string? basis = ignored ? SplitRemedy(untrusted!).Reason
+            : pinned ? "trusted by a pin in this workspace (certapi trust list)"
+            : errors != SslPolicyErrors.None && judged == SslPolicyErrors.None ? "trusted by --ca-file"
+            : null;
+        return new CertificateVerdict(decision.Accepted && keyAllowed, judged, problem, basis, ignored);
+    }
+
+    /// <summary>A refusal text as the finding and what to do about it, which `send` prints as one.</summary>
+    private static (string Reason, string? Remedy) SplitRemedy(string text)
+    {
+        int end = text.IndexOf(". `", StringComparison.Ordinal);
+        return end < 0 ? (text, null) : (text[..(end + 1)], text[(end + 2)..]);
+    }
+
+    /// <summary>The server's Date header, asked of its root, or null when it does not say in time.</summary>
+    private static async Task<DateTimeOffset?> ServerClockAsync(Stream stream, Uri uri, CancellationToken ct)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(TimeSpan.FromSeconds(5));
+        try
+        {
+            string request = $"HEAD / HTTP/1.1\r\nHost: {Authority(uri)}\r\nUser-Agent: certapi-doctor\r\nConnection: close\r\n\r\n";
+            await stream.WriteAsync(Encoding.ASCII.GetBytes(request), limit.Token);
+            return DateOf(await ReadHeadAsync(stream, limit.Token));
+        }
+        catch (Exception) when (!ct.IsCancellationRequested) { return null; }
+    }
+
+    /// <summary>host[:port] in the ASCII form that goes on the wire.</summary>
+    private static string Authority(Uri uri, bool withPort = false) =>
+        (uri.HostNameType == UriHostNameType.IPv6 ? uri.Host : uri.IdnHost) +
+        (withPort || !uri.IsDefaultPort ? ":" + uri.Port : "");
+
+    /// <summary>What a server said that is not HTTP goes to a terminal: short and without control
+    /// characters.</summary>
+    private static string Printable(string text)
+    {
+        var sb = new StringBuilder();
+        foreach (char ch in text.Length > 80 ? text[..80] + "…" : text) sb.Append(char.IsControl(ch) ? '?' : ch);
+        return sb.ToString();
     }
 
     private static List<string>? CaptureChainPems(X509Certificate? remoteCert, X509Chain? chain)
@@ -606,7 +720,7 @@ public static class ConnectionDoctor
         TunnelAsync(Stream stream, Uri uri, Uri proxy, TransportOptions options, CancellationToken ct)
     {
         var detail = new List<string>();
-        string request = $"CONNECT {uri.Host}:{uri.Port} HTTP/1.1\r\nHost: {uri.Host}:{uri.Port}\r\n";
+        string request = $"CONNECT {Authority(uri, withPort: true)} HTTP/1.1\r\nHost: {Authority(uri, withPort: true)}\r\n";
         if (options.ProxyUser is { Length: > 0 })
         {
             string basic = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{options.ProxyUser}:{options.ProxyPassword}"));
@@ -689,7 +803,7 @@ public static class ConnectionDoctor
                 if (outgoing is null && status == System.Net.Security.NegotiateAuthenticationStatusCode.Completed) return (true, null);
 
                 string request =
-                    $"CONNECT {uri.Host}:{uri.Port} HTTP/1.1\r\nHost: {uri.Host}:{uri.Port}\r\n" +
+                    $"CONNECT {Authority(uri, withPort: true)} HTTP/1.1\r\nHost: {Authority(uri, withPort: true)}\r\n" +
                     $"Proxy-Authorization: {package} {Convert.ToBase64String(outgoing ?? Array.Empty<byte>())}\r\n" +
                     "Proxy-Connection: Keep-Alive\r\n\r\n";
                 await stream.WriteAsync(Encoding.ASCII.GetBytes(request), ct);
@@ -728,7 +842,7 @@ public static class ConnectionDoctor
         }
     }
 
-    private static async Task<(int Status, string Line, DateTimeOffset? Date)> GetAsync(Stream stream, Uri uri, bool viaProxy, CancellationToken ct)
+    private static async Task<(int Status, string Line, DateTimeOffset? Date)> GetAsync(Stream stream, Uri uri, bool viaProxy, TransportOptions options, CancellationToken ct)
     {
         // Deliberately HTTP/1.1 with Connection: close — this is a diagnostic exchange on a socket
         // this class owns, not a pooled request, and closing keeps the socket's lifetime obvious.
@@ -736,20 +850,36 @@ public static class ConnectionDoctor
         // expects on that socket; origin form there is answered 400 by most of them.
         string target = viaProxy ? uri.AbsoluteUri : uri.PathAndQuery;
         string request =
-            $"GET {target} HTTP/1.1\r\nHost: {uri.Authority}\r\n" +
-            "User-Agent: certapi-doctor\r\nAccept: */*\r\nConnection: close\r\n\r\n";
-        await stream.WriteAsync(Encoding.ASCII.GetBytes(request), ct);
-        string head = await ReadHeadAsync(stream, ct);
-        string first = head.Split('\r', '\n').FirstOrDefault() ?? "";
-        var parts = first.Split(' ');
-        int status = parts.Length > 1 && int.TryParse(parts[1], out var s) ? s : 0;
+            $"GET {target} HTTP/1.1\r\nHost: {Authority(uri)}\r\n" +
+            "User-Agent: certapi-doctor\r\nAccept: */*\r\nConnection: close\r\n";
+        if (viaProxy && options.ProxyUser is { Length: > 0 })
+            request += "Proxy-Authorization: Basic " +
+                Convert.ToBase64String(Encoding.UTF8.GetBytes($"{options.ProxyUser}:{options.ProxyPassword}")) + "\r\n";
+        await stream.WriteAsync(Encoding.ASCII.GetBytes(request + "\r\n"), ct);
+        string head, first;
+        int status;
+        do
+        {
+            head = await ReadHeadAsync(stream, ct);
+            first = head.Split('\r', '\n').FirstOrDefault() ?? "";
+            var parts = first.Split(' ');
+            // Zero is no HTTP answer at all: nothing came, or something that is not a status line.
+            status = parts.Length > 1 && parts[0].StartsWith("HTTP/", StringComparison.OrdinalIgnoreCase) &&
+                     parts[1].Length == 3 && int.TryParse(parts[1], out var s) ? s : 0;
+        }
+        while (status is >= 100 and < 200 and not 101);   // an interim answer comes before the real one
+        return (status, first, DateOf(head));
+    }
+
+    private static DateTimeOffset? DateOf(string head)
+    {
         DateTimeOffset? date = null;
         foreach (var headerLine in head.Split("\r\n"))
             if (headerLine.StartsWith("Date:", StringComparison.OrdinalIgnoreCase) &&
                 DateTimeOffset.TryParse(headerLine[5..].Trim(), System.Globalization.CultureInfo.InvariantCulture,
                     System.Globalization.DateTimeStyles.AssumeUniversal, out var parsed))
                 date = parsed;
-        return (status, first.Length > 0 ? first : "(no status line)", date);
+        return date;
     }
 
     private static async Task<string> ReadHeadAsync(Stream stream, CancellationToken ct)
@@ -861,16 +991,17 @@ public static class ConnectionDoctor
         return lines;
     }
 
-    private static string? AdviseOnHandshake(
-        string[] acceptableIssuers, IReadOnlyList<X509Certificate2> store, X509Certificate2? chosen)
+    /// <summary>What to say when a server that asked for a client certificate then ended the
+    /// connection.</summary>
+    private static string AdviseOnCertificateRequest(string[] acceptableIssuers, X509Certificate2? chosen)
     {
-        if (acceptableIssuers.Length > 0 && chosen is not null &&
-            DoctorReport.MatchIssuers(new[] { chosen }, acceptableIssuers).Count == 0)
+        if (chosen is null)
+            return "The server asked for a client certificate and none was supplied. Pass --cert (or --cert-file).";
+        if (acceptableIssuers.Length > 0 && DoctorReport.MatchIssuers(new[] { chosen }, acceptableIssuers).Count == 0)
             return "The server refused the handshake and does not accept your certificate's issuer — " +
                    "that is very likely the cause. The authorities it does accept are listed above.";
-        if (acceptableIssuers.Length > 0 && chosen is null)
-            return "The server asked for a client certificate and none was supplied. Pass --cert (or --cert-file).";
-        return "The handshake failed before HTTP. If this network inspects TLS, a client certificate cannot survive the middle.";
+        return $"The server asked for a client certificate, got yours (issued by {chosen.Issuer}) and ended the " +
+               "connection: it very likely does not accept this certificate.";
     }
 
     /// <summary>What to say when the host could not be reached at all: is anything reachable?

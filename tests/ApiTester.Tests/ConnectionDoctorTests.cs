@@ -201,8 +201,9 @@ public class ConnectionDoctorTests
         using var clientCert = SelfSignedCertificateFactory.CreateSignedCertificate("Client", ca, false, true);
         await using var server = await LoopbackMtlsServer.StartAsync(serverCert, clientCert.Thumbprint!, "{\"ok\":true}");
 
+        // The CA is made for this test, so no send reaches this server without --insecure or --ca-file.
         var report = await ConnectionDoctor.RunAsync(
-            server.BaseUrl, clientCert, new[] { clientCert }, new TransportOptions());
+            server.BaseUrl, clientCert, new[] { clientCert }, new TransportOptions { IgnoreServerCertificateErrors = true });
 
         Assert.True(report.Ok, report.FirstFailure?.Summary);
         var tls = Stage(report, "tls");

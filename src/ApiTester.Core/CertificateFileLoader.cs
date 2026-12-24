@@ -56,7 +56,8 @@ public static class CertificateFileLoader
         }
         catch (Exception ex) when (ex is CryptographicException or ArgumentException)
         {
-            throw new CertificateFileException(Hint(ext, certPath, password, ex.Message), ex);
+            throw new CertificateFileException(
+                pkcs12 && ex is CryptographicException unreadable ? Pkcs12Problem(certPath, password, unreadable) : Hint(ext, certPath, ex.Message), ex);
         }
 
         // A client certificate is useless without its private key — fail clearly rather than
@@ -64,10 +65,39 @@ public static class CertificateFileLoader
         if (!result.HasPrivateKey)
         {
             result.Dispose();
-            throw new CertificateFileException(Hint(ext, certPath, password,
-                "the file has no usable private key"));
+            throw new CertificateFileException(Hint(ext, certPath, "the file has no usable private key"));
         }
         return result;
+    }
+
+    /// <summary>The certificate in a file for looking at, which needs no private key: a public
+    /// <c>.cer</c>, a PKCS#12 that holds certificates only, or a PEM whose key cannot be read. In
+    /// that last case <paramref name="note"/> says why the key is missing from what is shown.</summary>
+    public static X509Certificate2 LoadForInspection(string certPath, string? password, string? keyPath, out string? note)
+    {
+        note = null;
+        if (!File.Exists(certPath)) throw new CertificateFileException($"Certificate file not found: {certPath}");
+        bool pem = LooksLikePem(certPath);
+        bool pkcs12 = !pem && (Path.GetExtension(certPath).ToLowerInvariant() is ".pfx" or ".p12" || IsPkcs12(certPath));
+        try { return Load(certPath, password, keyPath); }
+        catch (CertificateFileException ex)
+        {
+            if (pkcs12)
+            {
+                if (keyPath is { Length: > 0 } || ex.InnerException is not null) throw;
+                return X509CertificateLoader.LoadPkcs12FromFile(certPath, password);   // it opened, without a key
+            }
+            X509Certificate2 shown;
+            try { shown = X509CertificateLoader.LoadCertificateFromFile(certPath); }
+            catch (CryptographicException unreadable)
+            {
+                throw new CertificateFileException(
+                    $"'{Path.GetFileName(certPath)}' holds no certificate that can be read here (PEM, DER or PKCS#12): {unreadable.Message}", unreadable);
+            }
+            if (keyPath is { Length: > 0 } || pem && File.ReadAllText(certPath).Contains("PRIVATE KEY-----", StringComparison.Ordinal))
+                note = "The private key was not read: " + ex.Message;
+            return shown;
+        }
     }
 
     /// <summary>The certificates in a PEM or PKCS#12 file other than the leaf — the intermediates a CA
@@ -152,11 +182,23 @@ public static class CertificateFileLoader
         catch (IOException) { return false; }
     }
 
-    private static string Hint(string ext, string certPath, string? password, string message)
+    /// <summary>What Windows and .NET report for a PKCS#12 that does not open with this password.</summary>
+    private const int WrongPassword = unchecked((int)0x80070056);
+
+    private static string Pkcs12Problem(string certPath, string? password, CryptographicException ex)
+    {
+        string name = Path.GetFileName(certPath);
+        if (ex.HResult != WrongPassword) return $"'{name}' could not be read as a PKCS#12 (.pfx/.p12) file: {ex.Message}";
+        return password is null
+            ? $"'{name}' is protected by a password; pass it with --cert-password."
+            : $"The password given for '{name}' is wrong.";
+    }
+
+    private static string Hint(string ext, string certPath, string message)
     {
         string baseMsg = $"Could not load certificate '{Path.GetFileName(certPath)}': {message}";
         return ext is ".pfx" or ".p12"
-            ? baseMsg + (password is null ? " (a password may be required — pass one)" : "")
+            ? baseMsg
             : baseMsg + ". A client certificate needs its private key — use a .pfx, a PEM containing the key, or a separate key file.";
     }
 }

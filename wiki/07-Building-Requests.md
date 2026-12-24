@@ -93,7 +93,7 @@ subscriptions, use [`certapi graphql`](33-Contract-Drift-and-GraphQL.md).
 
 `certapi export code` turns a [saved request](10-Collections-and-History.md) into a ready-to-run
 snippet — **cURL**, **PowerShell** (`Invoke-RestMethod`), **Python** (`requests`), or **C#**
-(`HttpClient`) — with its headers and body included, and `{{variables}}` filled in from `--env`:
+(`HttpClient`) — that sends what `run` sends, with `{{variables}}` filled in from `--env`:
 
 ```powershell
 certapi export code curl "petstore/Get pet by id"
@@ -103,6 +103,14 @@ certapi export code python "petstore/Get pet by id" --env Staging -o get-pet.py
 A variable the environment can't resolve stays literal (`{{tok}}`) instead of arriving
 percent-escaped, so the snippet is a fillable template rather than a silently broken URL. Handy for
 sharing a repro or moving a call into code.
+
+The snippet carries the address, headers, the body or the form parts with their files, the sign-in
+(Basic, Bearer, Digest, Windows, and AWS in curl), the client certificate, the proxy, the HTTP
+version and the timeout. **That includes the password**, so look before you share one. What a language
+cannot do (an HTTP version, a signature) is named in a warning and again in a comment at the top of
+the snippet. A PowerShell file written with `-o` starts with a byte order mark, because Windows
+PowerShell 5.1 misreads text outside ASCII without one. curl does not follow redirects unless you add
+`-L`; `run` does.
 
 ## Timeout
 

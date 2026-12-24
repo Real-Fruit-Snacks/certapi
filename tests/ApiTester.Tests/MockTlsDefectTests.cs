@@ -118,8 +118,9 @@ public class MockTlsDefectTests : IDisposable
             new TransportOptions());
 
         var tls = report.Stages.Single(s => s.Name == "tls");
-        // Doctor deliberately accepts the certificate so it can describe it; the problem shows up
-        // in the summary rather than as a refusal, which is exactly what a diagnosis should do.
+        // The handshake is finished so that the certificate can be described, and the stage fails all
+        // the same: `send` refuses this server.
+        Assert.False(tls.Ok);
         Assert.Contains("certificate", tls.Summary, StringComparison.OrdinalIgnoreCase);
         Assert.Contains(tls.Detail, d => d.Contains("server certificate", StringComparison.OrdinalIgnoreCase));
     }
