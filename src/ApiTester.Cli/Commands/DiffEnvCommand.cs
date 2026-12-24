@@ -29,6 +29,8 @@ public static class DiffEnvCommand
         string? rightCertPw = args.Value("--right-cert-password");
         string? leftKeyFile = args.Value("--left-key-file");
         string? rightKeyFile = args.Value("--right-key-file");
+        CertificateFileOptions.Require(leftCertFile, leftCertPw, leftKeyFile, "left-");
+        CertificateFileOptions.Require(rightCertFile, rightCertPw, rightKeyFile, "right-");
         var leftCaFiles = args.Values("--left-ca-file");
         var rightCaFiles = args.Values("--right-ca-file");
         bool leftInsecure = args.Flag("--left-insecure");

@@ -642,8 +642,6 @@ public static class RunCommand
         public int Recorded => recorded;
     }
 
-    private static string? Hidden(string? value) => value is null ? null : "[redacted]";
-
     /// <summary>Replay a captured HAR's entries, in file order, as an ordered suite — WITH the
     /// selected client certificate attached, which is the entire point: a session captured in a
     /// browser replays authenticated. A HAR entry carries no assertions, so it passes on any 2xx
@@ -726,11 +724,8 @@ public static class RunCommand
                 cancellationToken: services.Cancel).GetAwaiter().GetResult();
             // A transport failure produced no response to compare; it fails on its own terms below.
             DiffResult? diff = diffOptions is not null && response.Error is null
-                ? ResponseDiff.Compare(DiffBaseline.FromEntry(entry), DiffBaseline.AsRecorded(entry, response), diffOptions)
+                ? ResponseDiff.WithoutCredentials(ResponseDiff.Compare(DiffBaseline.FromEntry(entry), DiffBaseline.AsRecorded(entry, response), diffOptions))
                 : null;
-            // The archive has "[redacted]" there, and the answer the real value.
-            if (diff is not null)
-                diff = diff with { Headers = diff.Headers.Select(h => SecretHeaders.IsSecret(h.Name) ? new HeaderDiff(h.Name, Hidden(h.Before), Hidden(h.After)) : h).ToList() };
             results.Add(new(label, pr.Method, pr.Url, response, diff, recorded));
             if (diff is { Identical: false })
                 foreach (var line in DiffText.Format(diff).Split('\n'))

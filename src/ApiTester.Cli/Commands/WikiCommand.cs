@@ -544,7 +544,8 @@ public static partial class WikiCommand
             File.WriteAllText(tmpPath, content, Utf8NoBom);
             if (IsReparsePointOrLink(fullPath))
                 throw new CliDataException($"Refusing to overwrite symlink or reparse point '{fileName}'.");
-            File.Move(tmpPath, fullPath, overwrite: overwrite);
+            if (overwrite) AppState.ReplaceWithRetry(tmpPath, fullPath);
+            else File.Move(tmpPath, fullPath);
         }
         catch (IOException) when (!overwrite && File.Exists(fullPath))
         {

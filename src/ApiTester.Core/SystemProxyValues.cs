@@ -99,7 +99,7 @@ internal sealed record SystemProxyRecord(int Port, int? Enable, string? Server, 
         }
         string temporary = path + ".tmp";
         File.WriteAllBytes(temporary, buffer.ToArray());
-        File.Move(temporary, path, overwrite: true);
+        AppState.ReplaceWithRetry(temporary, path);
     }
 
     /// <summary>The record at <paramref name="path"/>, or null when there is none that can be used.</summary>

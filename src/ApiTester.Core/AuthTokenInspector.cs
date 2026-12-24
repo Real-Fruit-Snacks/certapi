@@ -136,7 +136,7 @@ public static class AuthTokenInspector
             "oidc" => InspectOidc(trimmed),
             "ntlm" => InspectNtlm(DecodeAuthTokenBytes(trimmed, "NTLM")),
             "spnego" => InspectSpnego(DecodeAuthTokenBytes(trimmed, "Negotiate")),
-            "x509" => InspectX509(DecodePemOrBase64(trimmed, out _)),
+            "x509" => InspectX509(DecodePemOrBase64(trimmed, out _), trimmed),
             "crl" => InspectCrl(DecodePemOrBase64(trimmed, out _)),
             "ocsp" => InspectOcsp(DecodePemOrBase64(trimmed, out _)),
             "asn1" => InspectAsn1(DecodePemOrBase64(trimmed, out string? pemLabel), pemLabel),
@@ -241,7 +241,7 @@ public static class AuthTokenInspector
             byte[] der = DecodePemOrBase64(trimmed, out string? label);
             if (label is not null)
             {
-                if (label.Equals("CERTIFICATE", StringComparison.OrdinalIgnoreCase)) return InspectX509(der);
+                if (label.Equals("CERTIFICATE", StringComparison.OrdinalIgnoreCase)) return InspectX509(der, trimmed);
                 if (label.Contains("CRL", StringComparison.OrdinalIgnoreCase)) return InspectCrl(der);
                 if (label.Contains("OCSP", StringComparison.OrdinalIgnoreCase)) return InspectOcsp(der);
             }
@@ -876,7 +876,8 @@ public static class AuthTokenInspector
         }
     }
 
-    private static AuthInspectResult InspectX509(byte[] bytes)
+    /// <param name="pem">The text the certificate was read from, which can hold more of them.</param>
+    private static AuthInspectResult InspectX509(byte[] bytes, string pem = "")
     {
         using var cert = X509CertificateLoader.LoadCertificate(bytes);
         var details = CertificateInspector.Inspect(cert, checkRevocation: false);
@@ -898,6 +899,11 @@ public static class AuthTokenInspector
             fields.Add(new("eku", string.Join(", ", details.EnhancedKeyUsages)));
 
         var warnings = new List<string>();
+        const string Begin = "-----BEGIN CERTIFICATE-----";
+        int certificates = 0;
+        for (int at = 0; (at = pem.IndexOf(Begin, at, StringComparison.Ordinal)) >= 0; at += Begin.Length) certificates++;
+        if (certificates > 1)
+            warnings.Add($"The input holds {certificates} certificates, and only the first is shown. 'certapi certs --inspect-file' shows the chain they form.");
         DateTime now = DateTime.UtcNow;
         if (cert.NotAfter.ToUniversalTime() <= now) warnings.Add("Certificate is expired.");
         else if ((cert.NotAfter.ToUniversalTime() - now).TotalDays <= 30) warnings.Add($"Certificate expires within {(cert.NotAfter.ToUniversalTime() - now).TotalDays:0} day(s).");

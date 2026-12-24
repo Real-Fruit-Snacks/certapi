@@ -943,7 +943,7 @@ public static class SendCommand
         DiffResult? diff = null;
         if (baseline is not null && response.Error is null)
         {
-            diff = ResponseDiff.Compare(baseline, ResponseSnapshot.From(response), diffOptions);
+            diff = ResponseDiff.WithoutCredentials(ResponseDiff.Compare(baseline, ResponseSnapshot.From(response), diffOptions));
             // Printed even under --quiet, the way --show-redirects is: it was asked for explicitly,
             // and the body still owns stdout.
             stderr.WriteLine($"diff vs {diffBaseline}:");

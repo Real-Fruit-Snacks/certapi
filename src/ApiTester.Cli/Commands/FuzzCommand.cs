@@ -282,7 +282,7 @@ public static class FuzzCommand
         {
             foreach (var r in shown.OrderByDescending(r => FuzzClassifier.IsDiscovery(r.Outcome)).ThenBy(r => r.StatusCode ?? 999))
                 stdout.WriteLine(
-                    $"{Label(r.Outcome),-8} {(r.StatusCode?.ToString() ?? "ERR"),4}  {r.Method,-6} {OutputText.Size(r.SizeBytes),9}  {r.Path}{(r.Error is not null ? $"  ({r.Error})" : "")}");
+                    $"{Label(r.Outcome),-8} {(r.StatusCode?.ToString() ?? "ERR"),4}  {r.Method,-6} {OutputText.Size(r.SizeBytes),9}  {MarkdownSecrets.RedactUrl(r.Path)}{(r.Error is not null ? $"  ({r.Error})" : "")}");
             stdout.WriteLine($"----\n{report.Total} probed · {report.Discovered} discovered · " +
                 string.Join(" · ", report.CountsByOutcome.OrderBy(k => k.Key).Select(k => $"{Label(k.Key)} {k.Value}")));
             if (outFile is not null)

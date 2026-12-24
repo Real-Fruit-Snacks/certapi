@@ -101,4 +101,13 @@ public class GuardRoundsTests
         Assert.Equal(3, series.Count(s => s.StartsWith("certapi_guard_up{")));
         Assert.Equal(series.Distinct(), series);
     }
+
+    [Fact]
+    public async Task The_time_of_a_line_says_that_it_is_utc()
+    {
+        await using var site = new RawHttpServer(_ => RawHttpServer.Response(200, "OK"));
+        var r = StreamsKit.Run(5, "guard", site.BaseUrl + "/", "--once");
+        Assert.True(r.Code == 0, r.Err);
+        Assert.Matches(@"^\[\d\d:\d\d:\d\dZ\] UP", r.Out);
+    }
 }

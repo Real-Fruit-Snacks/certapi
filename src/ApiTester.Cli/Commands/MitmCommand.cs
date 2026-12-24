@@ -62,6 +62,7 @@ public static class MitmCommand
             throw new CliUsageException(SafeModePolicy.DescribeBlockedAction("mitm live proxy (forwards arbitrary methods upstream)"));
 
         bool includeMachine = store.Equals("LocalMachine", StringComparison.OrdinalIgnoreCase);
+        CertificateFileOptions.Require(certFile, certPass);
         X509Certificate2? pinnedCert = null;
         if (!string.IsNullOrWhiteSpace(certFile))
         {

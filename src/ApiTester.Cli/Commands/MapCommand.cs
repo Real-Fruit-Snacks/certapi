@@ -43,6 +43,7 @@ public static class MapCommand
 
         if (!string.IsNullOrWhiteSpace(certFile) && !string.IsNullOrWhiteSpace(certSelector))
             throw new CliUsageException("Pass either --cert or --cert-file, not both.");
+        CertificateFileOptions.Require(certFile, certPass);
 
         int depth = 2;
         if (depthRaw is not null && (!int.TryParse(depthRaw, out depth) || depth < 0 || depth > 5))

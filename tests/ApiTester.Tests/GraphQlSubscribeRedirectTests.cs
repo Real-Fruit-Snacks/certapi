@@ -42,6 +42,31 @@ public class GraphQlSubscribeRedirectTests
         Assert.Equal("SECRETKEY", sent[1].Header("X-Api-Key"));
     }
 
+    [Theory]
+    [InlineData("query", "{ a }")]
+    [InlineData("introspect", null)]
+    public async Task A_query_shows_the_redirects_it_followed(string command, string? query)
+    {
+        await using var server = new RawHttpServer(r => r.Path == "/from"
+            ? RawHttpServer.Response(307, "Moved", "", "Location: /to")
+            : RawHttpServer.Response(200, "OK", "{\"data\":{\"__schema\":{\"queryType\":{\"name\":\"Q\"},\"types\":[]}}}", "Content-Type: application/json"));
+        var r = Run(5, [.. new[] { "graphql", command, server.BaseUrl + "/from", query, "-L", "--show-redirects" }.OfType<string>()]);
+        Assert.True(r.Code == 0, r.Err);
+        Assert.Contains($"{server.BaseUrl}/to", r.Err);
+    }
+
+    [Theory]
+    [InlineData("--http2")]
+    [InlineData("--http3")]
+    public async Task A_version_that_a_subscription_cannot_use_is_refused(string version)
+    {
+        await using var server = Server("/to");
+        var r = Subscribe(server, version);
+        Assert.Equal(2, r.Code);
+        Assert.Contains("read over HTTP/1.1", r.Err);
+        Assert.Empty(server.Requests);
+    }
+
     [Fact]
     public async Task No_redirect_is_followed_when_none_is_wanted()
     {

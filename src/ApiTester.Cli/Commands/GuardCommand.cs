@@ -146,7 +146,7 @@ public static class GuardCommand
             string stateLabel = t.Healthy ? "UP  " : "DOWN";
             string certInfo = t.CertExpiryDays is { } d ? $" cert={d:F0}d" : "";
             string errInfo = t.LastError is not null ? $" err={t.LastError}" : "";
-            stdout.WriteLine($"[{summary.GeneratedUtc:HH:mm:ss}] {stateLabel} {t.Name}  http={t.LastStatusCode?.ToString() ?? "-"}  p50={t.P50Ms:F1}ms p95={t.P95Ms:F1}ms{certInfo}{errInfo}");
+            stdout.WriteLine($"[{summary.GeneratedUtc:HH:mm:ss}Z] {stateLabel} {t.Name}  http={t.LastStatusCode?.ToString() ?? "-"}  p50={t.P50Ms:F1}ms p95={t.P95Ms:F1}ms{certInfo}{errInfo}");
         }
     }
 }

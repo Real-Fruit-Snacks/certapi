@@ -159,6 +159,10 @@ public static class CertsCommand
 
         if (inspectQuery is not null && inspectFile is not null)
             throw new CliUsageException("--inspect and --inspect-file are mutually exclusive.");
+        if (inspectFile is null && (certPassword is not null || keyFile is not null))
+            throw new CliUsageException("--cert-password and --key-file belong to a certificate file: name it with --inspect-file.");
+        if (checkRevocation && inspectQuery is null && inspectFile is null)
+            throw new CliUsageException("--check-revocation checks one certificate: name it with --inspect or --inspect-file.");
 
         if (inspectQuery is not null || inspectFile is not null)
         {

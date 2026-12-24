@@ -83,6 +83,7 @@ public static class AuditCommand
 
         if (!string.IsNullOrWhiteSpace(certFile) && !string.IsNullOrWhiteSpace(certSelector))
             throw new CliUsageException("Pass either --cert or --cert-file, not both.");
+        CertificateFileOptions.Require(certFile, certPass);
 
         X509Certificate2? cert = null;
         if (!string.IsNullOrWhiteSpace(certFile))

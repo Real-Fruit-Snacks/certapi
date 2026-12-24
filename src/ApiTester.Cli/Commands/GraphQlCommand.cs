@@ -63,8 +63,8 @@ public static class GraphQlCommand
 
         return sub switch
         {
-            "introspect" => RunIntrospect(positionals, sdl, outFile, json, headers, cert, transport, trustPredicates, timeoutSec, stdout, stderr, services),
-            "query" => RunQuery(positionals, varsArg, operationName, selectPath, json, headers, cert, transport, trustPredicates, timeoutSec, input, stdout, stderr, services),
+            "introspect" => RunIntrospect(positionals, sdl, outFile, json, headers, cert, transport, showRedirects, trustPredicates, timeoutSec, stdout, stderr, services),
+            "query" => RunQuery(positionals, varsArg, operationName, selectPath, json, headers, cert, transport, showRedirects, trustPredicates, timeoutSec, input, stdout, stderr, services),
             "subscribe" => RunSubscribe(positionals, varsArg, operationName, protocolArg, maxEventsRaw, json, headers, cert, transport, showRedirects, trustPredicates, timeoutSec, input, stdout, stderr, services),
             _ => throw new CliUsageException($"Unknown graphql subcommand '{positionals[0]}'. Use: introspect, query, subscribe.\n\n{Help}")
         };
@@ -73,7 +73,7 @@ public static class GraphQlCommand
     private static int RunIntrospect(
         IReadOnlyList<string> positionals, bool sdl, string? outFile, bool json,
         List<KeyValuePair<string, string>> headers, X509Certificate2? cert, TransportOptions transport,
-        TrustPredicates? trustPredicates, int timeoutSec, TextWriter stdout, TextWriter stderr, CliServices services)
+        bool showRedirects, TrustPredicates? trustPredicates, int timeoutSec, TextWriter stdout, TextWriter stderr, CliServices services)
     {
         if (positionals.Count != 2)
             throw new CliUsageException("Usage: certapi graphql introspect <url> [--sdl] [--out <file>] [--json]");
@@ -94,6 +94,7 @@ public static class GraphQlCommand
 
         var resp = services.Client.SendAsync(req, cert, transport, trustPredicates?.For(uri.Host), cancellationToken: services.Cancel)
             .GetAwaiter().GetResult();
+        if (showRedirects && resp.Redirects.Count > 0) stderr.WriteLine(OutputText.RedirectLines(resp.Redirects));
         if (resp.Error is not null)
         {
             stderr.WriteLine($"[x] graphql introspect failed: {resp.Error.Message}");
@@ -158,7 +159,7 @@ public static class GraphQlCommand
     private static int RunQuery(
         IReadOnlyList<string> positionals, string? varsArg, string? operationName, string? selectPath, bool json,
         List<KeyValuePair<string, string>> headers, X509Certificate2? cert, TransportOptions transport,
-        TrustPredicates? trustPredicates, int timeoutSec, TextReader input, TextWriter stdout, TextWriter stderr, CliServices services)
+        bool showRedirects, TrustPredicates? trustPredicates, int timeoutSec, TextReader input, TextWriter stdout, TextWriter stderr, CliServices services)
     {
         if (positionals.Count != 3)
             throw new CliUsageException("Usage: certapi graphql query <url> <query|@file|@-> [--variables <json|@file>] [--operation <name>] [--select <path>] [--json]");
@@ -189,6 +190,7 @@ public static class GraphQlCommand
 
         var resp = services.Client.SendAsync(req, cert, transport, trustPredicates?.For(uri.Host), cancellationToken: services.Cancel)
             .GetAwaiter().GetResult();
+        if (showRedirects && resp.Redirects.Count > 0) stderr.WriteLine(OutputText.RedirectLines(resp.Redirects));
         if (resp.Error is not null)
         {
             stderr.WriteLine($"[x] graphql query failed: {resp.Error.Message}");
@@ -254,6 +256,8 @@ public static class GraphQlCommand
         var httpForm = new UriBuilder(uri) { Scheme = uri.Scheme is "https" or "wss" ? "https" : "http", Port = uri.Port }.Uri;
         if (ApiClient.ValidateTransport(transport, httpForm.AbsoluteUri) is { } problem) throw new CliUsageException(problem);
         if (transport.ProxyHeaders.Count > 0) throw new CliUsageException("--proxy-header applies to 'graphql introspect' and 'graphql query' only.");
+        if (transport.Version is HttpVersionMode.Http2 or HttpVersionMode.Http3)
+            throw new CliUsageException("A subscription is read over HTTP/1.1: --http2 and --http3 apply to 'graphql introspect' and 'graphql query' only.");
 
         string subDoc = ReadTextOrAtFile(positionals[2], input, allowStdin: true, "subscription");
         string? varsJson = varsArg is null ? null : ReadTextOrAtFile(varsArg, input, allowStdin: false, "--variables");

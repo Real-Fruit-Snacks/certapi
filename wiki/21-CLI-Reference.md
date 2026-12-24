@@ -232,6 +232,9 @@ only to `--from-url`.
 | `--cert-pin <pin>` | `CERTAPI_CERT_PIN` | Unlock a smart-card or HSM key ahead of the provider's prompt, so a headless job (CI, a scheduled task) is not stopped by a PIN dialog. CNG key-storage providers on Windows; the PIN is never stored or logged. A provider that refuses the property is noted and may prompt instead |
 | `--insecure` | off | Accept any server certificate: expired, self-signed, wrong hostname. **This turns off the check that makes TLS meaningful** — prefer [`trust add`](#trust), which pins one host and leaves every other host verified |
 
+`--cert-password` and `--key-file` belong to a certificate file, and `--cert-pin` to a certificate:
+without one they are refused with a usage error.
+
 **No certificate is a valid choice.** Every command here works without one; `certapi` is a general
 API client that happens to be very good at mutual TLS. See
 [Certificates & mTLS](06-Certificates-and-mTLS.md).
@@ -491,7 +494,7 @@ also checks the preflight.
 
 | Option | Default | What it does |
 |---|---|---|
-| `--diff <baseline>` | none | Compare the response against a baseline and print what changed. The baseline is a `.har` file, a `.json` response file (the envelope `--json` writes), or the literal `known-good` — the stored response of the matching saved request |
+| `--diff <baseline>` | none | Compare the response against a baseline and print what changed. The baseline is a `.har` file, a `.json` response file (the envelope `--json` writes), or the literal `known-good` — the stored response of the matching saved request. The values of credential headers are hidden, and one that the baseline holds only as `[redacted]` is not compared |
 | `--diff-fail` | off | Exit 1 when anything differs. The CI form |
 | `--diff-ignore <path>` | none | A JSON path to ignore, e.g. `data.timestamp`. Repeatable; a trailing `*` on a segment matches by prefix |
 | `--diff-ignore-header <name>` | none | One more header to ignore, on top of the volatile defaults. Repeatable |
@@ -1568,13 +1571,13 @@ is fetched once.
 | `--depth <n>` | `3` | How many links away from `<url>` to go |
 | `--max-pages <n>` | `500` | Stop after this many URLs |
 | `--scope <s>` | `path` | What may be fetched: `path` — under `<url>`'s folder; `origin` — the same scheme, host and port; `host` — the host on any port or scheme. A link outside the scope is not followed, so the client certificate never goes anywhere the scope does not name, and links to other sites are not checked |
-| `--include <regex>` | none | Only fetch URLs matching this. Repeatable |
+| `--include <regex>` | none | Only fetch URLs matching this, as the crawl shows them (`/a%20b`) or decoded (`/a b`). Repeatable |
 | `--exclude <regex>` | none | Never fetch URLs matching this — `logout` first of all. Repeatable |
 | `--parallel <n>` | `4` | Requests at once, at most 32 |
 | `--delay <ms>` | `0` | Wait this long between requests on each worker, to go easy on a fragile server |
 | `--no-robots` | off | Ignore `robots.txt`, which is otherwise read and obeyed (the `*` group, longest match wins) |
 | `--mirror <dir>` | none | Save every body under `<dir>/<host>/<path>` — a folder's page as `index.html`, a non-default port as `host_port` — for an offline copy of an internal site. Links are left as written. Names are cleaned so nothing can be written outside `<dir>`. Every page gets a file of its own: a name longer than 120 characters is cut and gets a short hash, and so does one that another page already has, since Windows ignores case. A page that could not be saved is named, and the exit code is 1 |
-| `--json` | off | One JSON object per URL (JSON Lines) instead of the table |
+| `--json` | off | One JSON object per URL (JSON Lines) instead of the table. The password of a `user:password@` address is left out; a query is kept as it is |
 | `-H, --header "k: v"` | none | Send this header with every request. Repeatable |
 | `--bearer <token>`, `-u, --basic <user:password>`, `-b, --cookie <cookies>` | none | Authentication, as on [`send`](#send) |
 

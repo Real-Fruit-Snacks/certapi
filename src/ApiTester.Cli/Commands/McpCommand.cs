@@ -1315,7 +1315,7 @@ public static class McpCommand
                         ? ip.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()!).ToList()
                         : new List<string>();
                     var diffOpts = new DiffOptions { IgnorePaths = ignorePaths, CompareHeaderValues = true };
-                    var diff = ResponseDiff.Compare(recorded, ResponseSnapshot.From(outcome.Response), diffOpts);
+                    var diff = ResponseDiff.WithoutCredentials(ResponseDiff.Compare(recorded, ResponseSnapshot.From(outcome.Response), diffOpts));
                     return new ToolResult(CliJson.WriteCompact(w =>
                     {
                         w.WriteStartObject();

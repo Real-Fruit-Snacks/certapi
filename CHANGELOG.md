@@ -232,6 +232,57 @@ a third of the size of the one in 3.3.2, and four to seven times faster to start
 - `browse` closes its browser and deletes its temporary folder when it is stopped while the browser starts.
 - `tui` draws properly in a classic console window; it printed raw escape codes there.
 - `twin`, `mcp --http` and `mitm` get a refusal across while the client is still sending; it could be lost in a reset connection.
+- `serve` follows `--connect-to`, `--interface`, `--unix-socket`, `--named-pipe` and `--proxy-header`, for WebSockets and `--h2-listener` too; it accepted them and connected to the original address.
+- `serve` checks `--pinnedpubkey`; it relayed to a server with any key.
+- `serve --http2-prior-knowledge` speaks HTTP/2 to `http://` sites, and `--pac` decides for WebSockets too; both were ignored.
+- `serve` refuses options that cannot apply to it, such as `--http3`, `-L`, `--compressed`, or `--retry-on` without `--retry`; it accepted them without a word.
+- When `serve` cannot reach a site, the 502 says why, for example that the certificate's issuer is not trusted; it said "see inner exception".
+- A HEAD request that `serve` answers itself gets a proper answer; the connection was reset.
+- `serve --allow-upgrade` tells the client the sub-protocol the upstream chose; it always named the first one offered.
+- `serve --h2-listener` delivers a refusal to a caller that is still sending, and answers `Expect: 100-continue`; the refusal could be lost, and uploads waited.
+- `serve --replay` applies the browser options and the response header rules to recorded answers; it ignored them.
+- `serve --shadow` reports say how many exchanges they leave out, and drop identical ones first; older ones were dropped without a word, drifted ones included.
+- `serve --record` keeps an event stream whichever side ended it, and leaves out a body that broke off, with a note; the stream could be missing, and the part of a body that had arrived was recorded as the whole answer.
+- `doctor`, also as an MCP tool, follows the routing options; it diagnosed another connection than the one `send` makes.
+- `doctor --check-revocation` gives the right answer for a private CA named with `--ca-file`; it said the status was unknown.
+- A POST, PUT, PATCH or DELETE without a body is sent once; it could go out four times when the server closed the connection without answering.
+- `graphql subscribe` over SSE follows redirects only on the same origin, or from http to https on the same host, and honours `--no-redirect`, `--max-redirs` and `--show-redirects`; it took the headers, the body and the client certificate to any host.
+- A typed `Host` header no longer changes the name in the TLS handshake or the certificate check through a proxy, over HTTP/3, or in `sse`, `ws` and `graphql subscribe`; it replaced the address's own name there.
+- A typed `Host` header is dropped when a redirect leads to another origin; the new server was asked for the old name.
+- A redirect address that ends in `%20` is followed as given; the space was lost.
+- `certapi curl -L -X POST` keeps the method after a 301, 302 or 303 and drops the body, as curl does; it went on with GET.
+- `token --grant code` waits for the real sign-in redirect; any first connection to the port ended the wait.
+- `mqtt --count` exits 1 when the broker disconnects before that many messages; it exited 0.
+- `batch` and `diff-env` accept a pinned certificate on a host reached by a redirect; the pin was ignored when the first host had none.
+- A connection that an HTTP/1.0 server is about to close is not used again; the next request could fail.
+- Header assertions see every value of a header, and headers are shown as the server sent them; only the first value was checked, and lists were taken apart.
+- **A HAR file has the passwords, tokens and keys in request bodies redacted, also in a body sent from a file.** Only `access_token` and `password` at the top of a typed JSON body were left out.
+- Headers such as `Ocp-Apim-Subscription-Key`, `X-Functions-Key`, `X-JWT` and `X-PIN` count as credentials everywhere; their values were shown in files and reports.
+- `config show` hides every header that counts as a credential, and the password of a proxy written without `http://`; some were shown.
+- `token --debug` logs the server's answer without its tokens; it logged the raw answer.
+- `run --json`, `fuzz`, `connections`, `crawl --json` and `--show-redirects` show addresses without their passwords and keys; they showed them in full. (`crawl --json` keeps the query as it is.)
+- `run --diff-har`, `send --diff` and the MCP tool `diff_known_good` show credential headers as `[redacted]`; they printed the live value. A value that the recording left out no longer counts as a difference.
+- A locked `.env.local` is waited for, and then stops the command with exit code 3; the request was sent without its secrets.
+- Two commands that reach one workspace by different paths, or from different logon sessions, no longer overwrite each other's values.
+- Commands that run at the same time on a folder workspace with an empty collection no longer fail.
+- A folder workspace keeps the CRLF line ends of a body, and says so when it cannot; they became LF.
+- A cookie jar can be read while another command saves it; the read could fail.
+- `cassette diff` compares exchanges with the same method, path and query, and lists added and missing ones; it went by position, so one extra request made everything after it differ, and recordings of different addresses could count as identical.
+- `cassette replay` works with a browser's HAR file: it names and leaves out entries that are not http(s), drops the pseudo-headers of HTTP/2, and compares a recorded redirect with the redirect; it stopped, or reported differences that were none.
+- Saving a cassette waits a moment when another program has the file open; the save failed.
+- OpenAPI checks follow a `$ref` to any place in the document, and a warning names one that leads nowhere; a correct answer failed the check.
+- A required property marked `writeOnly`, such as a password, is no longer demanded of an answer, and `twin` leaves it out of the answers it makes up.
+- `export sdk` gives each schema that is referenced by its place in the document a type of its own; two of them could end up as one.
+- `--starttls` reads SMTP and FTP greetings of several lines and LDAP answers in several pieces; it reported that the server refused TLS.
+- `certs --inspect-file` uses the other certificates in the file to build the chain; it reported an incomplete chain.
+- Imported requests keep query escapes that are not UTF-8, such as `%E9`; they were sent as `%25E9`.
+- curl snippets follow redirects (`-L`, `--max-redirs`) when the request does; they stopped at the redirect.
+- `--cert-password`, `--key-file` and `--cert-pin` without a certificate are refused; the request went out without one, and nothing said so.
+- `crawl` asks for a link that ends in `%20` as it is written, and shows addresses as they are sent; the space was lost.
+- `graphql query` and `graphql introspect` honour `--show-redirects`, and `graphql subscribe` refuses `--http2` and `--http3`, which a subscription cannot use; they were ignored.
+- After a redirect to another origin, a HAR file lists the request there without the credentials that were not sent to it; a replay sent them.
+- `token inspect` says so when a file holds more certificates than the one it shows.
+- The times that `guard` prints say that they are UTC.
 
 ## [3.3.2] - 2026-12-21
 
