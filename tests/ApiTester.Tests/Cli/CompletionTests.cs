@@ -171,7 +171,7 @@ public class CompletionTests
 
         var bash = new StringWriter();
         Assert.Equal(0, CliApp.Run(new[] { "completion", "bash" }, bash, new StringWriter(), null, Services()));
-        Assert.Contains("complete -F _certapi_complete", bash.ToString());
+        Assert.Contains("-F _certapi_complete certapi", bash.ToString());
 
         var zsh = new StringWriter();
         Assert.Equal(0, CliApp.Run(new[] { "completion", "zsh" }, zsh, new StringWriter(), null, Services()));

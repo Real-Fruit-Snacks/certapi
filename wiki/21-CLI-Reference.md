@@ -265,7 +265,7 @@ and `--http3` with a usage error.
 |---|---|---|
 | `--proxy <url>` | system/PAC | Route through this proxy: `http://`, `https://`, `socks4://`, `socks4a://` or `socks5://`. **An SSH jump host works here** — `ssh -D 1080 user@jump`, then `--proxy socks5://127.0.0.1:1080` reaches whatever the jump host can reach with mutual TLS intact, because SOCKS relays bytes and never terminates TLS |
 | `--no-proxy` | off | Ignore the system and PAC proxy and connect directly. **Also restores the full TLS diagnostics** — see the note below |
-| `--proxy-user <user:password>` | none | Credentials for a proxy that authenticates. Credentials written into the `--proxy` URL (`http://user:pass@proxy:8080`) are used the same way, and the URL is never logged with them |
+| `--proxy-user <user:password>` | none | Credentials for a proxy that authenticates. Credentials written into the `--proxy` URL (`http://user:pass@proxy:8080`) are used the same way, and the URL is never logged with them. Credentials that a profile or a saved request holds for its own proxy are not sent to a different one given with `--proxy` |
 | `--noproxy <list>` | `NO_PROXY` | Hosts that bypass the proxy, comma-separated, `NO_PROXY`-style: `internal.corp`, `.corp`, `*.corp`, `10.0.0.0/8`, or `*` for everything; append `:port` to pin one port. This **narrows** `--proxy` or the system proxy, so it is not valid with `--no-proxy`, which already bypasses everything. Defaults to the `NO_PROXY` environment variable, which an explicit list overrides |
 
 **Why a proxy changes what you can see.** Through a proxy the HTTP handler owns the tunnel's TLS, so
@@ -810,7 +810,7 @@ Accepts the [certificate](#certificate-options), [transport](#transport-options)
 
 | Option | Default | What it does |
 |---|---|---|
-| `-w, --wordlist <file>` | built-in | Paths to probe, one per line: `PATH`, or `METHOD PATH`; a full `https://` URL on a line overrides the base URL; blank lines and `#` comments are ignored. `-` reads from stdin, so it composes with any tool that produces a list (a second Ctrl+C then quits at once). Omit it entirely for the built-in starter list. Under `--safe-mode` a list that names a writing method is refused (exit 2), and the built-in list goes without its few |
+| `-w, --wordlist <file>` | built-in | Paths to probe, one per line: `PATH`, or `METHOD PATH`; a full `https://` URL on a line overrides the base URL (another server gets neither the client certificate nor headers that hold credentials, and no variables are filled in); blank lines and `#` comments are ignored. `-` reads from stdin, so it composes with any tool that produces a list (a second Ctrl+C then quits at once). Omit it entirely for the built-in starter list. Under `--safe-mode` a list that names a writing method is refused (exit 2), and the built-in list goes without its few |
 | `-X, --methods <list>` | `GET` | Comma-separated methods to try against each path. `GET,POST,OPTIONS` finds endpoints that exist but reject a GET |
 
 ### Request
@@ -986,7 +986,8 @@ back, and `-m … --expect 1` there still finishes. With `--expect 0`, everythin
 before the command ends. At a terminal, each line you type is sent as it is entered. Received text messages print to stdout as they arrive, and a binary
 frame prints as `[binary N bytes]`. Runs until the server closes, `--expect` is reached, or Ctrl+C.
 Exit 0 on a clean close; exit 1 when the connection fails or breaks, when the server closes it with an
-error code (1008, 1011, …), and when it closes before the messages `--expect` waits for have arrived.
+error code (1008, 1011, …), and when it closes before the messages `--expect` waits for have arrived,
+or with `--expect 0` before all of the input was sent.
 
 ---
 
@@ -1275,7 +1276,7 @@ verification off everywhere.
 | Option | Applies to | Default | What it does |
 |---|---|---|---|
 | `--thumbprint <t>` | `add` | — | Pin this exact SHA-1 thumbprint for the host. Colons, spaces and lower case are fine; it is stored as the 40 upper-case hex digits a certificate reports. Anything that is not a SHA-1 thumbprint (a SHA-256 fingerprint, say) is refused rather than stored as a pin that can never match |
-| `--ca <thumbprint>` | `add` | — | Pin the **issuer** instead of the leaf: any certificate for the host that chains to this CA is accepted. The certificate must still name the host, and every link up to the CA must be validly signed. Survives the routine renewal that keeps the issuer. With `--from-url` and no value, the issuer the server presented is pinned |
+| `--ca <thumbprint>` | `add` | — | Pin the **issuer** instead of the leaf: any certificate for the host that chains to this CA is accepted. The certificate must still name the host, must be valid now and meant for servers, and every link up to the CA must be validly signed. Survives the routine renewal that keeps the issuer. With `--from-url` and no value, the issuer the server presented is pinned |
 | `--spki <b64>` | `add` | — | Pin the **public key** instead of the leaf: base64 of the SHA-256 of its SubjectPublicKeyInfo (44 characters; hex is refused). Survives a renewal that keeps the key. With `--from-url` and no value, the key the server presented is pinned |
 | `--from-url <https-url>` | `add` | — | Connect once, capture what the server actually presented, and pin its thumbprint — so you do not transcribe forty hex characters by hand. The URL's host must be the host being pinned. Takes the [streaming transport subset](#transport-options-streaming-subset); through a proxy the TLS session is tunnelled and the certificate cannot be observed, which the command says plainly |
 | `--thumbprint <t>` | `remove` | all | Remove only this pin; omit it to remove every pin for the host |
@@ -2289,11 +2290,11 @@ certapi mitm [options]
 
 Runs a loopback explicit HTTP/HTTPS `CONNECT` intercepting proxy with dynamic per-host leaf certificate minting, automatic TLS `CertificateRequest` CA-hint client-certificate selection from the Windows store, wildcard host passthrough tunneling, optional reversible WinINET system proxy toggle, and direct HAR 1.2 / OpenAPI 3.1 / collection export.
 
-Responses reach the client as they arrive, so event streams and downloads of any size work through the proxy. The recording keeps the first `--max-body` bytes of each response body. The HAR says so in `response.content.comment` when a response was larger than 32 MB, broke off, or was still arriving at the time of the export. WebSockets (`ws://` and `wss://`) pass in both directions; only their handshake is recorded.
+Responses reach the client as they arrive, so event streams and downloads of any size work through the proxy. The recording keeps the first `--max-body` bytes of each response body that is text: JSON, XML or `text/*`. One in an encoding certapi does not read (zstd, say) is left out, and `response.content.comment` says so. The comment also says so when a response was larger than 32 MB, broke off, or was still arriving at the time of the export. WebSockets (`ws://` and `wss://`) pass in both directions; only their handshake is recorded.
 
 The recording holds the last 10,000 exchanges. In a longer session the oldest make room, and a warning at the end says how many are missing from the exports.
 
-A request body is recorded whole in `request.postData`, as text or, for binary data, as base64, so that [`certapi run`](#run) can send the recorded requests again. One over `--max-body` is left out with the reason in `request.postData.comment`, and `run` refuses to replay that request. Passwords and other credential fields in JSON and URL-encoded form bodies are redacted unless `--include-secrets` is given; the fields of a multipart form are not.
+A request body is recorded whole in `request.postData`, as text or, for binary data, as base64, so that [`certapi run`](#run) can send the recorded requests again. One over `--max-body` is left out with the reason in `request.postData.comment`, and `run` refuses to replay that request. Passwords and other credential fields in JSON, XML, form and multipart text bodies are redacted unless `--include-secrets` is given.
 
 A site whose certificate is not trusted, such as one from an internal CA that Windows does not know, is answered with a `502` that says why, and the log has a line about it. `--insecure` accepts such certificates.
 
@@ -2304,7 +2305,7 @@ The folder of an `--export-har`, `--export-openapi` or `--export-collection` fil
 | `--port <n>` | `8888` | Loopback listen port (`0` picks a free port) |
 | `--ca-dir <path>` | ephemeral | PKI CA directory (auto-initialized if absent). The proxy sends its issuing CA with each certificate, and to do that Windows keeps a copy of that CA in your Intermediate Certification Authorities store (`Cert:\CurrentUser\CA`); it is not trusted for anything there, and you can delete it |
 | `--export-ca <file>` | none | Export the active Root CA certificate PEM to `<file>` on startup |
-| `--host <pattern>` | `*` | Wildcard host pattern(s) to MITM-intercept; non-matching hosts tunnel transparently (repeatable) |
+| `--host <pattern>` | `*` | Host(s) to MITM-intercept: a name, `*.example.com`, or `*`; non-matching hosts tunnel transparently (repeatable) |
 | `--cert <thumb\|subject>` | none | Pin a specific Windows store client certificate for upstream mTLS |
 | `--cert-file <path>` | none | Pin a client certificate from a `.pfx`/`.p12`/`.pem` file |
 | `--cert-password <pw>` | none | Password for `--cert-file` |

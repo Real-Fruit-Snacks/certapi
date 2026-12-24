@@ -122,8 +122,13 @@ public static class FuzzCommand
         }
         // {{env:NAME}} stays as written here: wordlists are downloaded, and a line of one must not
         // be able to send this machine's environment variables to the server.
+        // Nor does a line that names another server get anything meant for this one: the workspace's
+        // variables, the headers that sign in, or the client certificate.
+        bool Elsewhere(string path) => path.StartsWith("http", StringComparison.OrdinalIgnoreCase) &&
+            RequestGuards.OriginChanged(baseUrl, UrlHelper.Combine(baseUrl, path)) is not null;
         if (listText.Contains("{{", StringComparison.Ordinal))
-            entries = entries.Select(e => e with { Path = R(e.Path, environment: _ => null) }).ToList();
+            entries = entries.Select(e => Elsewhere(e.Path) ? e : e with { Path = R(e.Path, environment: _ => null) }).ToList();
+        int elsewhere = entries.Count(e => Elsewhere(e.Path));
         if (wordlist is null && !quiet)
             stderr.WriteLine($"note: no wordlist given — using the built-in starter list ({entries.Count} endpoints; pass -w <file> for a thorough sweep)");
 
@@ -146,6 +151,8 @@ public static class FuzzCommand
             if (strictVars) throw new CliDataException($"Unresolved variables: {tokens}");
             stderr.WriteLine($"warning: unresolved variables: {tokens}");
         }
+        if (elsewhere > 0 && !quiet && (cert is not null || headerPairs.Any(h => SecretHeaders.IsSecret(h.Key))))
+            stderr.WriteLine($"note: {elsewhere} line{(elsewhere == 1 ? " of the wordlist names" : "s of the wordlist name")} another server; the credentials given for the base URL are not sent there");
 
         RawHttpProbeClient? rawProbe = null;
         if (rawEngine)
@@ -180,17 +187,18 @@ public static class FuzzCommand
         var harEntries = harPath is not null ? new List<HarEntry>() : null;
         async Task<ApiResponse> Send(ApiRequest request, CancellationToken ct)
         {
-            var reqHeaders = request.Headers.ToList();
+            bool away = elsewhere > 0 && Elsewhere(request.Url);
+            var reqHeaders = request.Headers.Where(h => !away || !SecretHeaders.IsSecret(h.Key)).ToList();
             if (!noAutoToken) { lock (captureLock) TokenService.AutoAttach(state, request.Url, reqHeaders, out _); }
             var probe = request with { Headers = reqHeaders, Timeout = TimeSpan.FromSeconds(timeout) };
             ApiResponse response;
-            if (rawProbe is not null && rawProbe.CanHandleProbe(probe))
+            if (rawProbe is not null && !away && rawProbe.CanHandleProbe(probe))
             {
                 response = await rawProbe.ProbeAsync(probe, ct);
             }
             else
             {
-                response = await services.Client.SendAsync(probe, cert,
+                response = await services.Client.SendAsync(probe, away ? null : cert,
                     transport: transport,
                     trustServerCertificate: predicates.For(TokenService.HostOf(request.Url)),
                     cancellationToken: ct);
@@ -235,19 +243,20 @@ public static class FuzzCommand
         // meanwhile is kept.
         if (saveCollection is not null)
         {
-            // A saved request resolves {{env:NAME}} when it is run, which a line of a wordlist must not
-            // bring about any more than the scan itself.
+            // A saved request resolves {{env:NAME}} when it is run, and {{name}} for any host, which a line
+            // of a wordlist must not bring about any more than the scan itself.
+            bool FillsIn(FuzzResult r) => ReadsEnvironment(r.Path) || (r.Path.Contains("{{", StringComparison.Ordinal) && Elsewhere(r.Path));
             var found = report.Results.Where(r => FuzzClassifier.IsDiscovery(r.Outcome)).ToList();
-            var left = found.Where(r => ReadsEnvironment(r.Path)).ToList();
+            var left = found.Where(FillsIn).ToList();
             if (left.Count > 0)
-                stderr.WriteLine($"warning: not saved in '{saveCollection}', because running it would send an environment variable: " +
+                stderr.WriteLine($"warning: not saved in '{saveCollection}', because running it would send an environment variable, or a variable to another host: " +
                     string.Join(", ", left.Take(10).Select(r => $"{r.Method} {r.Path}")) + (left.Count > 10 ? $" and {left.Count - 10} more" : ""));
             try
             {
                 CliWorkspace.Update(workspace, services.LiveStatePath,
                     fresh =>
                     {
-                        SaveDiscovered(fresh, found.Where(r => !ReadsEnvironment(r.Path)), baseUrl, cert, saveCollection);
+                        SaveDiscovered(fresh, found.Where(r => !FillsIn(r)), baseUrl, r => Elsewhere(r.Path) ? null : cert?.Thumbprint, saveCollection);
                         CliWorkspace.ApplyNewTokens(state, fresh, tokensAtLoad);
                     }, stderr, createIfMissing: true);
             }
@@ -308,13 +317,13 @@ public static class FuzzCommand
         VariableResolver.EnvironmentTokens([path]).Count > 0;
 
     private static void SaveDiscovered(AppState state, IEnumerable<FuzzResult> found, string baseUrl,
-        System.Security.Cryptography.X509Certificates.X509Certificate2? cert, string name)
+        Func<FuzzResult, string?> certThumbprint, string name)
     {
         var folder = state.Collections.FirstOrDefault(c => c.IsFolder && c.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
         if (folder is null) { folder = new CollectionNode { Name = name, IsFolder = true }; state.Collections.Add(folder); }
         foreach (var r in found)
         {
-            var model = new RequestModel { Method = r.Method, BaseUrl = baseUrl, Path = r.Path, CertThumbprint = cert?.Thumbprint };
+            var model = new RequestModel { Method = r.Method, BaseUrl = baseUrl, Path = r.Path, CertThumbprint = certThumbprint(r) };
             folder.Children.Add(new CollectionNode { Name = $"{r.Method} {r.Path}", IsFolder = false, Request = model });
         }
     }

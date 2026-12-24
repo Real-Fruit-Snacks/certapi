@@ -142,6 +142,25 @@ public static class Http2FrameReader
         return new Http2Read(preface, frames, bytes.Length - at);
     }
 
+    /// <summary>Overwrites the value of every credential in the header blocks of these frames, and of every
+    /// field whose name cannot be read here. What cannot be followed is overwritten whole.</summary>
+    internal static void MaskSecrets(Span<byte> bytes)
+    {
+        for (int at = 0; at < bytes.Length;)
+        {
+            var rest = bytes[at..];
+            int length = rest.Length < 9 ? int.MaxValue : (rest[0] << 16) | (rest[1] << 8) | rest[2];
+            if (length > rest.Length - 9)
+            {
+                // Cut short by the capture limit: data stays, as in a body that is whole.
+                if (rest.Length > 9 && rest[3] != 0) rest[9..].Fill((byte)'*');
+                return;
+            }
+            if (rest[3] is 1 or 5 or 9) Hpack.MaskSecrets(rest.Slice(9, length), rest[3], rest[4]);
+            at += 9 + length;
+        }
+    }
+
     private static TimeSpan TimeAt(IReadOnlyList<(int Offset, TimeSpan At)>? offsets, int position, ref int idx)
     {
         if (offsets is null || offsets.Count == 0) return TimeSpan.Zero;
@@ -309,6 +328,37 @@ internal static class Hpack
         if (fields.Count > 0) sb.Append("  ").Append(string.Join("; ", fields));
         if (undecodable > 0) sb.Append($"  (+{undecodable} needing the connection's HPACK history)");
         return sb.ToString();
+    }
+
+    /// <summary>Overwrites the values of a HEADERS, PUSH_PROMISE or CONTINUATION payload that are secret,
+    /// or whose name is compressed or comes from the connection's own table.</summary>
+    internal static void MaskSecrets(Span<byte> payload, byte type, byte flags)
+    {
+        const byte Star = (byte)'*';
+        // A field can go on in the next frame, so a block in parts is not read.
+        if (type == 9 || (flags & 0x04) == 0) { payload.Fill(Star); return; }
+        int at = 0, end = payload.Length;
+        if ((flags & 0x08) != 0 && end > 0) { end = Math.Max(1, end - payload[0]); at = 1; }
+        if (type == 1 && (flags & 0x20) != 0) at += 5;
+        if (type == 5) at += 4;
+        if (at > end) { payload.Fill(Star); return; }
+        var block = payload[at..end];
+
+        for (at = 0; at < block.Length;)
+        {
+            byte first = block[at];
+            if ((first & 0x80) != 0) { ReadInteger(block, ref at, 7); continue; }                      // all in a table
+            if ((first & 0xe0) == 0x20) { ReadInteger(block, ref at, 5); continue; }                   // the table's size
+            int index = ReadInteger(block, ref at, (first & 0x40) != 0 ? 6 : 4);
+            string? name = null;
+            bool compressed = index == 0 && at < block.Length && (block[at] & 0x80) != 0;
+            int before = at;
+            if (index < 0 || index == 0 && !ReadString(block, ref at, out name)) { block[before..].Fill(Star); return; }
+            if (index > 0 && StaticTable.TryGetValue(index, out var entry)) name = entry.Name;
+            before = at;
+            if (!ReadString(block, ref at, out _)) { block[before..].Fill(Star); return; }
+            if (name is null || compressed || IsSecret(name)) block[Math.Min(before + 1, at)..at].Fill(Star);
+        }
     }
 
     /// <summary>Read one literal field's name and value. Returns false if the block is malformed or

@@ -263,7 +263,9 @@ public static class MarkdownExport
         {
             // A variable the user marked secret is redacted on its own say-so, which is the whole
             // point of the flag; the escape hatch still opens it, as it does everywhere else.
-            string value = variable.Secret && !options.IncludeSecrets ? Redacted : Cell(variable.Value ?? "");
+            string text = variable.Value ?? "";
+            if (text.Contains("://", StringComparison.Ordinal)) text = MarkdownSecrets.RedactUrl(text, options.IncludeSecrets);
+            string value = variable.Secret && !options.IncludeSecrets ? Redacted : Cell(text);
             sb.AppendLine($"| {Cell(variable.Key)} | {value} |");
         }
         return sb.ToString();

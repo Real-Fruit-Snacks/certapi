@@ -44,4 +44,5 @@ Examples:
 
 Received messages go to stdout; notices go to stderr. Exit 0 on a clean close; 1
 when the connection fails or breaks, when the server closes it with an error code (1008, 1011),
-and when it closes before the messages --expect waits for have arrived.
+and when it closes before the messages --expect waits for have arrived, or with --expect 0
+before all of the input was sent.

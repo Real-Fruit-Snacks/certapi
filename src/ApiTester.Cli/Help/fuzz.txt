@@ -3,7 +3,7 @@ Usage: certapi fuzz <base-url> [-w <wordlist>] [options]
 Probes candidate endpoints against <base-url> and reports which ones exist — the fastest
 way to map an undocumented API. With no -w it uses a built-in starter list; a line is
 "PATH" or "METHOD PATH"; blank lines and #comments are ignored; a full https:// line
-overrides the base URL.
+overrides the base URL, and gets no credentials when it names another server.
 
 Wordlist:
   -w, --wordlist <file|->  Endpoints to probe (omit for the built-in starter list — a

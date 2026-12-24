@@ -266,7 +266,7 @@ public static class HttpFileImporter
                 {
                     // Text that only looks like it, "< 5 items", stays what it is.
                     if (lines.Count > 1 && !Path.HasExtension(path)) read = ImportText.Fill(line, vars);
-                    else problem = "could not be read";
+                    else problem = "could not be read, or is outside the folder of the .http file";
                 }
                 else
                 {

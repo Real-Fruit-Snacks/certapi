@@ -35,11 +35,23 @@ public static class ImportCommand
         void addEnvironment(ApiEnvironment env) => changes.Add(s =>
         {
             // Merged by name, not duplicated: re-importing the same collection updates the
-            // environment it created rather than growing a second copy.
+            // environment it created rather than growing a second copy. What the environment holds
+            // besides is the user's own, and so is a value filled in where the file has none.
             var existing = s.Environments.FirstOrDefault(
                 e => e.Name.Equals(env.Name, StringComparison.OrdinalIgnoreCase));
-            if (existing is not null) s.Environments.Remove(existing);
-            s.Environments.Add(env);
+            if (existing is null) { s.Environments.Add(env); return; }
+            var changed = new List<string>();
+            foreach (var incoming in env.Variables)
+            {
+                var own = existing.Variables.FirstOrDefault(v => v.Key.Trim().Equals(incoming.Key.Trim(), StringComparison.OrdinalIgnoreCase));
+                if (own is null) { existing.Variables.Add(incoming); continue; }
+                own.Secret |= incoming.Secret;
+                if (incoming.Value.Length == 0 || incoming.Value == own.Value) continue;
+                if (own.Value.Length > 0) changed.Add(own.Key);
+                own.Value = incoming.Value;
+            }
+            stderr.WriteLine($"Merged into your environment '{existing.Name}'" +
+                (changed.Count == 0 ? "." : $"; replaced the value of {string.Join(", ", changed)}."));
         });
         switch (positionals[0].ToLowerInvariant())
         {
@@ -156,11 +168,17 @@ public static class ImportCommand
                 if (!File.Exists(positionals[1])) throw new CliDataException($"File not found: {positionals[1]}");
                 ParsedCollection pc;
                 // As the editors that run such files do: a file a request names is looked for beside it.
+                // One elsewhere on this machine is not for a file that came from someone else to send.
                 string folder = Path.GetDirectoryName(Path.GetFullPath(positionals[1])) ?? ".";
+                byte[]? ReadBeside(string path)
+                {
+                    try { path = Path.GetFullPath(Path.Combine(folder, path)); }
+                    catch (Exception ex) when (ex is ArgumentException or IOException or NotSupportedException) { return null; }
+                    return path.StartsWith(folder.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase) ? ReadNamedFile(path) : null;
+                }
                 try
                 {
-                    pc = HttpFileImporter.Parse(InputFile.ReadText(positionals[1]), Path.GetFileNameWithoutExtension(positionals[1]),
-                        path => ReadNamedFile(Path.Combine(folder, path)));
+                    pc = HttpFileImporter.Parse(InputFile.ReadText(positionals[1]), Path.GetFileNameWithoutExtension(positionals[1]), ReadBeside);
                 }
                 catch (FormatException ex) { throw new CliDataException($"Could not parse '{positionals[1]}': {ex.Message}"); }
                 var node = CollectionNode.FromParsed(pc);

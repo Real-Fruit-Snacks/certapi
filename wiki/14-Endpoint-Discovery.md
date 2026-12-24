@@ -21,8 +21,9 @@ certapi fuzz https://api.example.com -w .\paths.txt -X GET,POST --cert "CN=My Cl
   use the built-in starter list — a curated ~270 paths organized by category (operational, API roots &
   docs, authentication, common resources, debug, and commonly-exposed sensitive paths). Handy for a
   fast first pass, but bring your own larger list for exhaustive mapping. A line is `PATH` or
-  `METHOD PATH`, and a full `https://` URL on a line overrides the base URL. Lines starting with `#`
-  are comments. With `-w -`, a second Ctrl+C quits at once.
+  `METHOD PATH`, and a full `https://` URL on a line overrides the base URL. When that is another
+  server, it gets neither the client certificate nor headers that hold credentials, and no
+  `{{variables}}` are filled in. Lines starting with `#` are comments. With `-w -`, a second Ctrl+C quits at once.
 - **`-X, --methods <list>`** — comma-separated methods per path (default `GET`).
 
 ## Reading the results

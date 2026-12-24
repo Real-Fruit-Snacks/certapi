@@ -16,16 +16,26 @@ public static class CompletionCommand
         # certapi tab completion for Bash (Git Bash / WSL).
         # Load with: source <(certapi completion bash)
         _certapi_complete() {
-            local cur="${COMP_WORDS[COMP_CWORD]}"
-            local words=("${COMP_WORDS[@]:1:COMP_CWORD}")
-            local flag="--word"
+            local cur="${COMP_WORDS[COMP_CWORD]}" quote="" flag="--word" line
+            # The word as it was typed: Shop\ A or "Shop A.
+            case "$cur" in
+                [\"\']*) quote="${cur:0:1}"; cur="${cur:1}" ;;
+                *) cur="${cur//\\/}" ;;
+            esac
             if [[ -z "$cur" ]]; then flag="--empty"; fi
-            local IFS=$'\n'
-            local lines
-            lines=$("${COMP_WORDS[0]}" __complete "$flag" -- "${words[@]}" 2>/dev/null | cut -f1)
-            COMPREPLY=($(compgen -W "$lines" -- "$cur"))
+            COMPREPLY=()
+            # What comes back holds names out of files that others wrote. They are only text: nothing
+            # here may expand them, which compgen -W would do.
+            while IFS= read -r line; do
+                line="${line%$'\r'}"
+                line="${line%%$'\t'*}"
+                [[ -z "$line" ]] && continue
+                if [[ -z "$quote" ]]; then printf -v line '%q' "$line"
+                elif [[ "$line" == *[\"\'\`\$\\!]* ]]; then continue; fi
+                COMPREPLY+=("$line")
+            done < <("${COMP_WORDS[0]}" __complete "$flag" -- "${COMP_WORDS[@]:1:COMP_CWORD-1}" "$cur" 2>/dev/null)
         }
-        complete -F _certapi_complete certapi certapi.exe
+        complete -o default -F _certapi_complete certapi certapi.exe
         """;
 
     public const string ZshScript = """
@@ -86,7 +96,8 @@ public static class CompletionCommand
                 # A line may carry a description after a tab: shown as the tooltip.
                 $r, $tip = $line -split "`t", 2
                 if (-not $tip) { $tip = $r }
-                $text = if ($r -match '[\s''"`$;,(){}@&|<>]') { "'" + ($r -replace "'", "''") + "'" } else { $r }
+                # PowerShell takes the curly quotes for quotes as well.
+                $text = if ($r -match '[\s''"`$;,(){}@&|<>#\u2018-\u201e]') { "'" + ($r -replace "(['\u2018-\u201b])", '$1$1') + "'" } else { $r }
                 $kind = if ($r.StartsWith('-')) { 'ParameterName' } else { 'ParameterValue' }
                 [System.Management.Automation.CompletionResult]::new($text, $r, $kind, $tip)
             }
@@ -122,7 +133,8 @@ public static class CompletionCommand
         int dashes = Array.IndexOf(raw, "--");
         bool empty = raw.Take(dashes < 0 ? raw.Length : dashes).Contains("--empty");
         var words = (dashes < 0 ? Array.Empty<string>() : raw[(dashes + 1)..]).ToList();
-        if (empty || words.Count == 0) words.Add("");
+        // The Bash and Zsh scripts pass the empty word as well as the flag.
+        if (words.Count == 0 || (empty && words[^1].Length > 0)) words.Add("");
         try
         {
             foreach (var c in Complete(words, services))
@@ -173,7 +185,7 @@ public static class CompletionCommand
 
         string? previous = prior.Count > 1 ? prior[^1] : null;
         if (previous is not null && previous.StartsWith('-') && TakesValue(help, Canonical(previous)))
-            return Filter(ValuesFor(Canonical(previous), services), current);
+            return Filter(ValuesFor(command, Canonical(previous), services), current);
 
         if (current.StartsWith('-'))
             return Filter(OptionsOf(help).Concat(GlobalValueOptions).Concat(GlobalFlags), current);
@@ -255,7 +267,7 @@ public static class CompletionCommand
     private static readonly string[] KnownChoices =
         ["-X", "--method", "--store", "--revocation", "--tls-min", "--grant", "--client-auth", "--tls-mode", "--cert", "--ca", "--profile", "--env", "--suggest", "--cors-fault", "--fail-on", "--left", "--right"];
 
-    private static IEnumerable<string> ValuesFor(string option, CliServices services) => option.ToLowerInvariant() switch
+    private static IEnumerable<string> ValuesFor(string command, string option, CliServices services) => option.ToLowerInvariant() switch
     {
         "-x" or "--method" => ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"],
         "--store" => ["CurrentUser", "LocalMachine"],
@@ -266,7 +278,7 @@ public static class CompletionCommand
         "--tls-mode" => ["valid", "expired", "wrong-host", "self-signed"],
         "--suggest" => CorsSuggest.Frameworks,
         "--cors-fault" => MockCors.FaultNames,
-        "--fail-on" => ["breaking", "warning", "any"],
+        "--fail-on" => command == "audit" ? ["info", "low", "medium", "high", "critical"] : ["breaking", "warning", "any"],
         "--cert" or "--ca" => Certificates(services),
         "--profile" => ProfileNames(services),
         "--env" or "--left" or "--right" => Safe(() => WorkspaceStore.PeekFrom(services.LiveStatePath).Environments.Select(e => e.Name)),

@@ -130,7 +130,12 @@ public static class SignalRProtocol
     {
         var sb = new StringBuilder(m.Target ?? "");
         if (m.Arguments is { } args)
-            foreach (var a in args) sb.Append(' ').Append(a?.ToJsonString() ?? "null");
+            foreach (var a in args) sb.Append(' ').Append(Shown(a));
         return sb.ToString();
     }
+
+    private static readonly JsonSerializerOptions Readable = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+
+    /// <summary>A value as compact JSON to read, with its letters as they are.</summary>
+    public static string Shown(JsonNode? value) => value?.ToJsonString(Readable) ?? "null";
 }

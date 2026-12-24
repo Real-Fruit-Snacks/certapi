@@ -175,7 +175,7 @@ public static class MarkdownSecrets
     };
 
     /// <summary>A request body safe to write into a note or a spec: in a JSON body or a form
-    /// (application/x-www-form-urlencoded) body, every credential field's value is replaced. A
+    /// (application/x-www-form-urlencoded or multipart) body, every credential field's value is replaced. A
     /// value that is only a <c>{{variable}}</c> is a reference, not a secret, and stays. JSON-looking
     /// text that does not parse has its credential string values replaced in place. Any other body
     /// is returned unchanged.</summary>
@@ -188,6 +188,11 @@ public static class MarkdownSecrets
     internal static string ReplaceInBody(string body, string? contentType, Func<string, string, string>? with)
     {
         if (string.IsNullOrWhiteSpace(body)) return body;
+        // A byte order mark, and the line that some servers put before JSON so that no page can run it as a script.
+        int start = body[0] == '\uFEFF' ? 1 : 0;
+        if (string.CompareOrdinal(body, start, ")]}'", 0, 4) == 0) start = body.IndexOfAny(['{', '['], start + 4) is > 0 and int first ? first : body.Length;
+        if (start > 0) return body[..start] + ReplaceInBody(body[start..], contentType, with);
+        if (contentType?.TrimStart().StartsWith("multipart/", StringComparison.OrdinalIgnoreCase) == true) return ReplaceInParts(body, with);
         string trimmed = body.TrimStart();
         bool form = contentType?.Contains("x-www-form-urlencoded", StringComparison.OrdinalIgnoreCase) == true;
         if (trimmed[0] == '<') return ReplaceInXml(body, with);
@@ -247,6 +252,62 @@ public static class MarkdownSecrets
         return json ? RedactJsonText(body, with) : body;
     }
 
+    /// <summary>A multipart body with the text of every part that is named like a credential replaced, and
+    /// the text of every other part treated as a body of its own.</summary>
+    private static string ReplaceInParts(string text, Func<string, string, string>? with)
+    {
+        // Its first line that starts with "--" is the boundary, whatever became of the Content-Type.
+        int at = text.StartsWith("--", StringComparison.Ordinal) ? 0 : text.IndexOf("\n--", StringComparison.Ordinal) + 1;
+        if (at == 0 && !text.StartsWith("--", StringComparison.Ordinal)) return text;
+        string boundary = text[at..LineEnd(text, at)].TrimEnd();
+        if (boundary.Length < 3) return text;
+
+        var rebuilt = new StringBuilder(text.Length);
+        int copied = 0;
+        while (true)
+        {
+            string? name = null, type = null;
+            bool file = false;
+            int line = NextLine(text, at);
+            for (; line < text.Length; line = NextLine(text, line))
+            {
+                string header = text[line..LineEnd(text, line)].Trim();
+                if (header.Length == 0) break;
+                if (header.StartsWith("Content-Type:", StringComparison.OrdinalIgnoreCase)) type = header[13..].Trim();
+                if (!header.StartsWith("Content-Disposition:", StringComparison.OrdinalIgnoreCase)) continue;
+                name = Parameter(header, "name");
+                file = Parameter(header, "filename") is not null;
+            }
+            int content = NextLine(text, line);
+            if (content >= text.Length) break;
+            int next = text.IndexOf("\n" + boundary, content - 1, StringComparison.Ordinal);
+            int end = next < 0 ? text.Length : Math.Max(next, content);
+            if (end > content && text[end - 1] == '\r') end--;
+            string value = text[content..end];
+            rebuilt.Append(text, copied, content - copied).Append(
+                name is null || file || !IsSecretField(name) ? ReplaceInBody(value, type ?? "text/plain", with)
+                : value.Trim().Length == 0 || IsVariableReference(value) ? value : with?.Invoke(name, value) ?? StandIn);
+            copied = end;
+            if (next < 0) break;
+            at = next + 1;
+        }
+        return rebuilt.Append(text, copied, text.Length - copied).ToString();
+
+        static int LineEnd(string s, int from) => s.IndexOf('\n', from) is >= 0 and int end ? end : s.Length;
+        static int NextLine(string s, int from) => from >= s.Length ? s.Length : Math.Min(LineEnd(s, from) + 1, s.Length);
+
+        // name="x" or name=x, and not the end of another word, as "filename" is.
+        static string? Parameter(string header, string name)
+        {
+            foreach (string part in header.Split(';'))
+            {
+                string p = part.Trim();
+                if (p.StartsWith(name, StringComparison.OrdinalIgnoreCase) && p[name.Length..].TrimStart() is ['=', .. var value]) return value.Trim().Trim('"');
+            }
+            return null;
+        }
+    }
+
     private static bool IsJson(string text)
     {
         try { using var doc = System.Text.Json.JsonDocument.Parse(text); return true; }
@@ -291,7 +352,8 @@ public static class MarkdownSecrets
                         text.IndexOf(text[value], value + 1) is > 0 and int close)
                     {
                         rebuilt.Append(text, i, value + 1 - i).Append(Replaced(attribute, text[(value + 1)..close]));
-                        i = j = close;
+                        i = close;
+                        j = close + 1;   // the closing quote is copied, and does not open another value
                     }
                     continue;
                 }
