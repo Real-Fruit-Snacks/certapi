@@ -148,5 +148,6 @@
 
   <Import Project="..\PackText.targets" />
   <Import Project="..\MsQuicBesideExe.targets" />
+  <Import Project="..\NoRecordPrinting.targets" />
 
 </Project>
