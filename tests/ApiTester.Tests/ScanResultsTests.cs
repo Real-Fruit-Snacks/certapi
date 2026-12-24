@@ -85,6 +85,7 @@ public sealed class ScanResultsTests : IDisposable
         Assert.Equal(2, server.Requests.Count(r => r.RequestLine.StartsWith("POST /count")));
     }
 
+    [Trait("Category", "WindowsOnly")]
     [Fact]
     public async Task A_result_that_could_not_be_saved_fails_the_scan_and_is_still_shown()
     {

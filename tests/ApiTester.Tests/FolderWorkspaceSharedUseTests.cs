@@ -22,6 +22,7 @@ public sealed class FolderWorkspaceSharedUseTests : IDisposable
         return state;
     }
 
+    [Trait("Category", "WindowsOnly")]
     [Theory]
     [InlineData(".env.local")]
     [InlineData("environments/dev.env")]
@@ -37,6 +38,7 @@ public sealed class FolderWorkspaceSharedUseTests : IDisposable
         Assert.Equal("VALUE", state.Environments.Single().Variables.Single().Value);
     }
 
+    [Trait("Category", "WindowsOnly")]
     [Fact]
     public async Task A_request_is_not_sent_without_the_secrets_that_cannot_be_read()
     {
@@ -57,6 +59,7 @@ public sealed class FolderWorkspaceSharedUseTests : IDisposable
         Assert.Contains("warning: Could not read .env.local", damaged.Err);
     }
 
+    [Trait("Category", "WindowsOnly")]
     [Fact]
     public void A_save_does_not_make_and_remove_the_folder_of_an_empty_collection()
     {
@@ -75,6 +78,7 @@ public sealed class FolderWorkspaceSharedUseTests : IDisposable
         Assert.Equal("r2", FolderWorkspace.Load(_root).Collections.Single(c => c.IsFolder).Children.Single().Name);
     }
 
+    [Trait("Category", "WindowsOnly")]
     [Fact]
     public async Task A_folder_that_goes_away_while_the_workspace_is_read_is_empty()
     {
@@ -98,6 +102,7 @@ public sealed class FolderWorkspaceSharedUseTests : IDisposable
         await other;
     }
 
+    [Trait("Category", "WindowsOnly")]
     [Fact]
     public void Line_ends_of_a_body_are_kept_or_the_change_is_told()
     {

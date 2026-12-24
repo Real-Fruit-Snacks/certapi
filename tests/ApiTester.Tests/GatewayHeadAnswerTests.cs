@@ -7,6 +7,7 @@ namespace ApiTester.Tests;
 /// headers a GET would get, and no body.</summary>
 public class GatewayHeadAnswerTests
 {
+    [Trait("Category", "WindowsOnly")]
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

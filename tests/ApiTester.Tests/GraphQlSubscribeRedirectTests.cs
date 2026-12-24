@@ -55,6 +55,7 @@ public class GraphQlSubscribeRedirectTests
         Assert.Contains($"{server.BaseUrl}/to", r.Err);
     }
 
+    [Trait("Category", "WindowsOnly")]
     [Theory]
     [InlineData("--http2")]
     [InlineData("--http3")]

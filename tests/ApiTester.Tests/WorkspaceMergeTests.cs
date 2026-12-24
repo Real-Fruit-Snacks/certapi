@@ -330,6 +330,7 @@ public sealed class WorkspaceMergeTests : IDisposable
         Assert.True(File.Exists(Path.Combine(Folder, "collections", "new.http")));
     }
 
+    [Trait("Category", "WindowsOnly")]
     [Fact]
     public void Strip_secrets_does_not_delete_the_only_copy_of_the_secrets()
     {
@@ -360,6 +361,7 @@ public sealed class WorkspaceMergeTests : IDisposable
     public void Credentials_are_found_in_a_body_whatever_it_is_sent_as(string body, string contentType, string expected) =>
         Assert.Equal(expected, MarkdownSecrets.RedactBody(body, contentType).Replace("\r\n", "\n"));
 
+    [Trait("Category", "WindowsOnly")]
     [Fact]
     public void Json_sent_by_curl_d_leaves_no_password_in_an_export()
     {

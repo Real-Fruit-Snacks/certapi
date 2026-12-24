@@ -23,6 +23,7 @@ public class ServerDroppedClientTests
             $"GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: a={new string('x', 12_000)}\r\n\r\n"));
     }
 
+    [Trait("Category", "WindowsOnly")]
     [Fact]
     public async Task Clients_that_disconnect_early_do_not_end_the_accept_loop()
     {

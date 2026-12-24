@@ -104,6 +104,7 @@ public sealed class SharedFilesTests : IDisposable
         Assert.DoesNotContain("UTF-8", Run(5, "run", "--all", "--workspace", In("ws")).Err);
     }
 
+    [Trait("Category", "WindowsOnly")]
     [Fact]
     public async Task A_token_is_saved_in_a_folder_workspace()
     {
@@ -121,6 +122,7 @@ public sealed class SharedFilesTests : IDisposable
     }
 
     /// <summary>OneDrive marks the folders it keeps in sync as reparse points. They are not links.</summary>
+    [Trait("Category", "WindowsOnly")]
     [Fact]
     public void A_folder_that_OneDrive_keeps_in_sync_is_not_a_link()
     {

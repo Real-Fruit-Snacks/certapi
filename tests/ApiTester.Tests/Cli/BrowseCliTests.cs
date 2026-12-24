@@ -50,6 +50,7 @@ public class BrowseCliTests
         return se.ToString().Contains("WebView2 Runtime is not installed") ? null : (code, so.ToString(), se.ToString());
     }
 
+    [Trait("Category", "WindowsOnly")]
     [Fact]
     public void A_page_and_the_requests_its_scripts_make_go_through_certapi()
     {
@@ -60,6 +61,7 @@ public class BrowseCliTests
         Assert.Contains("200 POST http://127.0.0.1", error);
     }
 
+    [Trait("Category", "WindowsOnly")]
     [Fact]
     public void What_the_page_rendered_is_saved_in_each_format()
     {

@@ -9,6 +9,7 @@ public sealed class SharedLogFileTests : IDisposable
     private readonly string _path = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName() + ".log");
     public void Dispose() => File.Delete(_path);
 
+    [Trait("Category", "WindowsOnly")]
     [Fact]
     public void Every_line_of_every_command_is_there_and_whole()
     {

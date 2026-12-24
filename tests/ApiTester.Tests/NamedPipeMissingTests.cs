@@ -6,6 +6,7 @@ namespace ApiTester.Tests;
 /// <summary>A named pipe that does not exist is said to be missing; one that is only busy is waited for.</summary>
 public class NamedPipeMissingTests
 {
+    [Trait("Category", "WindowsOnly")]
     [Theory]
     [InlineData("certapi-test-none")]
     [InlineData(@"\\.\pipe\certapi-test-none")]

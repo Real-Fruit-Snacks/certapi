@@ -109,6 +109,7 @@ public sealed class ExportedShapesTests
             """).Operations.Single().ResponseIsBinary);
     }
 
+    [Trait("Category", "WindowsOnly")]
     [Fact]
     public async Task A_powershell_snippet_sends_its_cookies_and_headers_with_windows_powershell()
     {

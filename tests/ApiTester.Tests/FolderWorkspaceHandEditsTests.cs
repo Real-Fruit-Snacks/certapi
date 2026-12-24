@@ -392,6 +392,7 @@ public sealed class FolderWorkspaceHandEditsTests : IDisposable
         Assert.Equal("TYPED", Header("two", "X-Api-Key"));
     }
 
+    [Trait("Category", "WindowsOnly")]
     [Fact]
     public void A_save_that_cannot_store_the_secrets_leaves_them_in_the_files()
     {

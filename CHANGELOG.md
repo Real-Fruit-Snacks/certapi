@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.0.0] - 2026-12-24
+
 CertAPI is now a command-line tool only. There is one Windows build, `certapi.exe`. It is a little over
 a third of the size of the one in 3.3.2, and four to seven times faster to start and send a request.
 
@@ -21,7 +23,7 @@ a third of the size of the one in 3.3.2, and four to seven times faster to start
 
 ### Changed
 
-- `certapi.exe` is a Native AOT build with every command, `browse` included. It is 19.7 MiB; the one in 3.3.2 was 54.9 MiB.
+- `certapi.exe` is a Native AOT build with every command, `browse` included. It is 19.97 MiB; the one in 3.3.2 was 54.9 MiB.
 - Commands start sooner. On the machine used for timing, `certapi --version` went from 47 ms to 8 ms, listing certificates from 59 ms to 11 ms, a plain HTTP request from 115 ms to 17 ms, and an HTTPS request with a client certificate file from 163 ms to 41 ms. An HTTPS request through a running daemon (`send --warm`) went from 103 ms to 9 ms.
 - `certapi import openapi` saves only the parts of a response schema that the schema check reads, and at most 32 KB for each request. Where a schema is larger, the parts furthest from the response are left out and accept any value. Importing Stripe's API description went from 11.4 s to 0.35 s, and the workspace it writes from 564 MB to 15 MB.
 - Commands read and decrypt only the parts of the workspace they use. A known-good response is decrypted when `--diff known-good` asks for it.
@@ -4304,7 +4306,8 @@ Initial release.
 - Save any response (including binary) to a file.
 - Self-contained single-file executable — no installer, no admin rights, no runtime dependency.
 
-[Unreleased]: https://github.com/Real-Fruit-Snacks/certapi/compare/v3.3.2...HEAD
+[Unreleased]: https://github.com/Real-Fruit-Snacks/certapi/compare/v4.0.0...HEAD
+[4.0.0]: https://github.com/Real-Fruit-Snacks/certapi/compare/v3.3.2...v4.0.0
 [3.3.2]: https://github.com/Real-Fruit-Snacks/certapi/compare/v3.3.1...v3.3.2
 [3.3.1]: https://github.com/Real-Fruit-Snacks/certapi/compare/v3.3.0...v3.3.1
 [3.3.0]: https://github.com/Real-Fruit-Snacks/certapi/compare/v3.2.0...v3.3.0

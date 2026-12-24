@@ -63,7 +63,9 @@ public sealed class McpAuditLog
     private static FileStream OpenAlone(string path)
     {
         FileStream? file = null;
-        AppState.Retry(() => file = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read), () => true);
+        // Outside Windows only FileShare.None keeps other writers out.
+        AppState.Retry(() => file = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite,
+            OperatingSystem.IsWindows() ? FileShare.Read : FileShare.None), () => true);
         return file!;
     }
 

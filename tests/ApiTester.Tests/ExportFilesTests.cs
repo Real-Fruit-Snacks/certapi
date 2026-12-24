@@ -24,6 +24,7 @@ public class ExportFilesTests : IDisposable
     }
 
     /// <summary>A junction needs no special right on Windows, so this always runs there.</summary>
+    [Trait("Category", "WindowsOnly")]
     [Fact]
     public void A_link_is_found_even_after_its_target_is_gone()
     {

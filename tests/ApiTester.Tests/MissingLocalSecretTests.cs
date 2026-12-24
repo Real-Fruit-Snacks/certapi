@@ -7,6 +7,7 @@ namespace ApiTester.Tests;
 /// server gets in their place.</summary>
 public class MissingLocalSecretTests
 {
+    [Trait("Category", "WindowsOnly")]
     [Fact]
     public async Task The_warning_says_what_is_sent_instead()
     {

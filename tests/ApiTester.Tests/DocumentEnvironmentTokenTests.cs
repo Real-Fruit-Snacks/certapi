@@ -46,6 +46,7 @@ public class DocumentEnvironmentTokenTests
         Assert.Single(server.Requests);
     }
 
+    [Trait("Category", "WindowsOnly")]
     [Fact]
     public async Task Call_fills_in_what_the_command_line_gives()
     {

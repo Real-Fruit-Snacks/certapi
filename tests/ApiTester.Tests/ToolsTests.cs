@@ -58,6 +58,7 @@ public static class ToolsTests
         private FileStream HoldDirectory() =>
             new(Path.Combine(_dir, "pki.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
 
+        [Trait("Category", "WindowsOnly")]
         [Fact]
         public async Task Certificates_issued_by_processes_at_the_same_time_are_all_in_the_ledger_and_can_be_revoked()
         {

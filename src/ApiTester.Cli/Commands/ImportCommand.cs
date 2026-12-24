@@ -185,7 +185,8 @@ public static class ImportCommand
                 {
                     try { path = Path.GetFullPath(Path.Combine(folder, path)); }
                     catch (Exception ex) when (ex is ArgumentException or IOException or NotSupportedException) { return null; }
-                    return path.StartsWith(folder.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase) ? ReadNamedFile(path) : null;
+                    return path.StartsWith(Path.TrimEndingDirectorySeparator(folder) + Path.DirectorySeparatorChar,
+                        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) ? ReadNamedFile(path) : null;
                 }
                 try
                 {

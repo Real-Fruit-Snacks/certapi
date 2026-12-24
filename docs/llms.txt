@@ -1,6 +1,6 @@
 # CertAPI
 
-> mTLS API client for the Windows certificate store (v3.3.2). One native command-line program, `certapi.exe`.
+> mTLS API client for the Windows certificate store (v4.0.0). One native command-line program, `certapi.exe`.
 
 ## Core Links
 - [Project Page](https://real-fruit-snacks.github.io/certapi/): Common commands, recorded connection examples and downloads
