@@ -59,6 +59,7 @@ public static class SseClient
         // own following would carry every typed header (an X-Api-Key, a Cookie) and present the
         // client certificate to whatever host a 302 names.
         handler.AllowAutoRedirect = false;
+        handler.RequestHeaderEncodingSelector = ApiClient.HeaderEncoding;
         using var http = new HttpClient(handler, disposeHandler: true) { Timeout = Timeout.InfiniteTimeSpan };
         var current = new Uri(url);
         HttpResponseMessage response;
@@ -255,11 +256,25 @@ public sealed class WebSocketSession : IAsyncDisposable
         CancellationToken ct = default,
         IEnumerable<string>? subProtocols = null)
     {
-        if (headers is not null)
-            foreach (var h in headers) _ws.Options.SetRequestHeader(h.Key, h.Value);
-        if (AddressCredentials.Authorization(url, headers) is { } signIn) _ws.Options.SetRequestHeader("Authorization", signIn);
+        // A sub-protocol typed as a header is offered the way .NET offers one: it refuses a server that
+        // accepts a sub-protocol it does not know was asked for.
+        var offered = new List<string>();
+        void Offer(string protocols)
+        {
+            foreach (var p in protocols.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                if (!offered.Contains(p, StringComparer.OrdinalIgnoreCase)) offered.Add(p);
+        }
         if (subProtocols is not null)
-            foreach (var p in subProtocols) _ws.Options.AddSubProtocol(p);
+            foreach (var p in subProtocols) Offer(p);
+        if (headers is not null)
+            foreach (var h in headers)
+            {
+                if (h.Key.Equals("Sec-WebSocket-Protocol", StringComparison.OrdinalIgnoreCase)) Offer(h.Value);
+                else _ws.Options.SetRequestHeader(h.Key, h.Value);
+            }
+        if (AddressCredentials.Authorization(url, headers) is { } signIn) _ws.Options.SetRequestHeader("Authorization", signIn);
+        try { foreach (var p in offered) _ws.Options.AddSubProtocol(p); }
+        catch (ArgumentException ex) { throw new WebSocketException(WebSocketError.UnsupportedProtocol, "Sec-WebSocket-Protocol: " + ex.Message, ex); }
         // So a refused handshake can say what the server answered instead of 101.
         _ws.Options.CollectHttpResponseDetails = true;
 
@@ -281,6 +296,7 @@ public sealed class WebSocketSession : IAsyncDisposable
         // A WebSocket handshake answered with a redirect is a failed handshake, never a hop to
         // wherever the Location names with this request's headers and certificate.
         _connection.Handler.AllowAutoRedirect = false;
+        _connection.Handler.RequestHeaderEncodingSelector = ApiClient.HeaderEncoding;
         _invoker = new HttpMessageInvoker(_connection.Handler, disposeHandler: true);
         try
         {

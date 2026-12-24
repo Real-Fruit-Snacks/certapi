@@ -17,6 +17,7 @@ public static class ConnectionDialer
         if (transport.NamedPipe is { } pipe)
         {
             var (server, name) = PipeName(pipe);
+            if (OperatingSystem.IsWindows()) await RequirePipeAsync(pipe, $@"\\{server}\pipe\{name}", ct);
             var stream = new NamedPipeClientStream(server, name, PipeDirection.InOut, PipeOptions.Asynchronous);
             try { await stream.ConnectAsync(ct); }
             catch { await stream.DisposeAsync(); throw; }
@@ -35,6 +36,18 @@ public static class ConnectionDialer
 
         var (host, port) = Destination(transport, target.Host, target.Port);
         return new NetworkStream(await ConnectTcpAsync(transport, host, port, ct), ownsSocket: true);
+    }
+
+    /// <summary>Fails when there is no such pipe: connecting would wait for one to appear until the whole
+    /// time limit is over. Asked a few times, because a server that takes one connection at a time has
+    /// no pipe for a moment after each.</summary>
+    private static async Task RequirePipeAsync(string asGiven, string path, CancellationToken ct)
+    {
+        for (int asked = 1; !await Task.Run(() => WarmDaemonClient.NamedPipeExists(path), ct).WaitAsync(ct); asked++)
+        {
+            if (asked == 5) throw new IOException($"no such named pipe: {asGiven}");
+            await Task.Delay(50, ct);
+        }
     }
 
     /// <summary>Where a TCP connection for <paramref name="host"/>:<paramref name="port"/> really

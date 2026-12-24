@@ -72,12 +72,12 @@ Request:
                           account (aliases: --ntlm, --negotiate)
   --windows-user <u>      Explicit Windows creds instead of SSO (DOMAIN\user); pair with
   --windows-password <p>  the password
-  --timeout <seconds>     Default 100
+  --timeout <seconds>     Default 100; decimals are fine (1.5)
   --warm                  Route through the running `certapi daemon` over a user-scoped
                           named pipe to reuse warm HTTP/2+3 connections and unlocked certs.
                           Sent directly, with a note, when the daemon was started with other
-                          proxy variables than this shell has, or the request body is larger
-                          than about 50 MB
+                          proxy variables than this shell has, the request body is larger
+                          than about 50 MB, or --timeout is not in whole seconds
   --warm-pipe <name>      Override the named pipe used with --warm
 
 TLS / certificates:
@@ -148,7 +148,9 @@ Output:
   --pretty                Pretty-print the body (JSON/XML; hex for binary)
   --select <path>         Extract a JSON value by path (e.g. data.items[0].id); exits 1 if missing
   --raw                   With --select: print JSON strings without surrounding quotes
-  --json                  Print a JSON result envelope instead of the raw body
+  --json                  Print a JSON result envelope instead of the raw body. A body too
+                          large for one JSON string (166 million characters; binary is
+                          written as base64) is left out with a note, exit 1
   -f, --fail              Exit 1 when the HTTP status is 400 or higher
   --max-size <bytes>      Fail (exit 1) when the response body exceeds this many bytes
   -q, -s, --quiet         No metadata line on stderr

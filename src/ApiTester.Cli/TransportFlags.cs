@@ -130,9 +130,7 @@ public static class TransportFlags
         TimeSpan? connectTimeout = null;
         if (connectTimeoutRaw is not null)
         {
-            if (!int.TryParse(connectTimeoutRaw, out var seconds) || seconds <= 0)
-                throw new CliUsageException($"--connect-timeout expects a positive number of seconds, got '{connectTimeoutRaw}'.");
-            connectTimeout = TimeSpan.FromSeconds(seconds);
+            connectTimeout = Seconds(connectTimeoutRaw, "--connect-timeout");
         }
         if (sni is not null)
         {
@@ -220,6 +218,7 @@ public static class TransportFlags
             ProxyUser = user,
             ProxyPassword = password,
             FollowRedirects = noRedirect ? false : null,
+            FollowAsked = location,
             MaxRedirects = maxRedirects,
             Decompress = noDecompress ? false : null,
             Version = http11 ? HttpVersionMode.Http11 : http2 ? HttpVersionMode.Http2 : http3 ? HttpVersionMode.Http3 : null,
@@ -364,9 +363,7 @@ public static class TransportFlags
         TimeSpan? connectTimeout = null;
         if (connectTimeoutRaw is not null)
         {
-            if (!int.TryParse(connectTimeoutRaw, out var seconds) || seconds <= 0)
-                throw new CliUsageException($"--connect-timeout expects a positive number of seconds, got '{connectTimeoutRaw}'.");
-            connectTimeout = TimeSpan.FromSeconds(seconds);
+            connectTimeout = Seconds(connectTimeoutRaw, "--connect-timeout");
         }
 
         var revocation = revocationRaw is null ? RevocationMode.None : ParseRevocation(revocationRaw);
@@ -393,6 +390,18 @@ public static class TransportFlags
             ConnectTimeout = connectTimeout,
             Offline = offlineStream
         };
+    }
+
+    /// <summary>A time limit in seconds, with decimals as curl takes them ("1.5"; "1,5" is refused
+    /// whatever the machine's language), to the millisecond.</summary>
+    internal static TimeSpan Seconds(string raw, string option)
+    {
+        if (!double.TryParse(raw, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double seconds) || !(seconds > 0))
+            throw new CliUsageException($"{option} expects a positive number of seconds, got '{raw}'.");
+        // The longest time .NET's timers take.
+        if (seconds * 1000 > int.MaxValue)
+            throw new CliUsageException($"{option} takes at most {int.MaxValue / 1000} seconds, got '{raw}'.");
+        return TimeSpan.FromMilliseconds(Math.Max(1, Math.Round(seconds * 1000)));
     }
 
     /// <summary>Parses --revocation strictly — none/offline/online, case-insensitively, or a usage
@@ -534,6 +543,9 @@ public sealed record TransportOverrides
     public string? ProxyUser { get; init; }
     public string? ProxyPassword { get; init; }
     public bool? FollowRedirects { get; init; }
+    /// <summary>-L was typed. Following is the default, so only a replay, which sends a recorded redirect
+    /// without following it, has to know.</summary>
+    public bool FollowAsked { get; init; }
     public int? MaxRedirects { get; init; }
     public bool? Decompress { get; init; }
     public HttpVersionMode? Version { get; init; }

@@ -159,7 +159,7 @@ internal sealed class RawHttpBenchWorker : IDisposable
             if (!hasContentLength) sb.Append("Content-Length: 0\r\n");
         }
         sb.Append("\r\n");
-        byte[] head = Encoding.ASCII.GetBytes(sb.ToString());
+        byte[] head = Encoding.UTF8.GetBytes(sb.ToString());
         if (bodyBytes.Length == 0) return head;
         byte[] full = new byte[head.Length + bodyBytes.Length];
         Buffer.BlockCopy(head, 0, full, 0, head.Length);

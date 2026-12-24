@@ -79,7 +79,33 @@ public sealed class ExtraRootSet
     {
         revocation = null;
         var mode = RevocationCheck.ModeOf(original);
-        using var chain = new X509Chain();
+        using var chain = NewChain(original, mode);
+        try
+        {
+            bool valid = chain.Build(leaf);
+            if (mode == X509RevocationMode.NoCheck) return valid;
+            var flags = RevocationCheck.ChainFlagsOf(chain);
+            revocation = flags & RevocationCheck.Flags;
+            return (flags & ~RevocationCheck.Flags) == X509ChainStatusFlags.NoError;
+        }
+        catch (CryptographicException) { return false; }
+    }
+
+    /// <summary>Whether the chain of <paramref name="leaf"/> ends at one of these roots, whatever else is
+    /// wrong with it.</summary>
+    internal bool Issued(X509Certificate2 leaf, X509Chain? original)
+    {
+        using var chain = NewChain(original, X509RevocationMode.NoCheck);
+        try
+        {
+            return chain.Build(leaf) || (chain.ChainElements.Count > 0 && (RevocationCheck.ChainFlagsOf(chain) & ExtraRoots.TrustFlags) == 0);
+        }
+        catch (CryptographicException) { return false; }
+    }
+
+    private X509Chain NewChain(X509Chain? original, X509RevocationMode mode)
+    {
+        var chain = new X509Chain();
         chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
         chain.ChainPolicy.CustomTrustStore.AddRange(_roots);
         chain.ChainPolicy.RevocationMode = mode;
@@ -96,15 +122,7 @@ public sealed class ExtraRootSet
             }
             catch { /* a disposed chain contributes nothing */ }
         }
-        try
-        {
-            bool valid = chain.Build(leaf);
-            if (mode == X509RevocationMode.NoCheck) return valid;
-            var flags = RevocationCheck.ChainFlagsOf(chain);
-            revocation = flags & RevocationCheck.Flags;
-            return (flags & ~RevocationCheck.Flags) == X509ChainStatusFlags.NoError;
-        }
-        catch (CryptographicException) { return false; }
+        return chain;
     }
 }
 
@@ -115,7 +133,7 @@ public sealed class ExtraRootSet
 /// <c>serve</c> and the streams too.</summary>
 public static class ExtraRoots
 {
-    private const X509ChainStatusFlags TrustFlags =
+    internal const X509ChainStatusFlags TrustFlags =
         X509ChainStatusFlags.UntrustedRoot | X509ChainStatusFlags.PartialChain;
 
     public static (SslPolicyErrors Errors, X509ChainStatusFlags Flags) Reconsider(
@@ -124,12 +142,13 @@ public static class ExtraRoots
     {
         if (roots is null || roots.Count == 0 || certificate is null) return (errors, flags);
         if (!errors.HasFlag(SslPolicyErrors.RemoteCertificateChainErrors)) return (errors, flags);
-        // Only a trust problem is ours to reconsider; a chain that is also expired, revoked or
-        // otherwise broken keeps those flags and is judged on them.
-        if ((flags & ~(TrustFlags | X509ChainStatusFlags.RevocationStatusUnknown | X509ChainStatusFlags.OfflineRevocation)) != X509ChainStatusFlags.NoError)
-            return (errors, flags);
-
         using var leaf = new X509Certificate2(certificate);
+        // Only a trust problem is ours to reconsider; a chain that is also expired, revoked or
+        // otherwise broken keeps those flags and is judged on them, without a word about its issuer
+        // when that is one of the user's own.
+        if ((flags & ~(TrustFlags | X509ChainStatusFlags.RevocationStatusUnknown | X509ChainStatusFlags.OfflineRevocation)) != X509ChainStatusFlags.NoError)
+            return (errors, (flags & TrustFlags) != 0 && roots.Issued(leaf, chain) ? flags & ~TrustFlags : flags);
+
         if (!roots.Trusts(leaf, chain, out var revocation)) return (errors, flags);
 
         var remaining = flags & ~TrustFlags;
@@ -162,15 +181,16 @@ internal static class UntrustedServer
         else if (flags.HasFlag(X509ChainStatusFlags.NotTimeValid)) why.Add("a certificate above it is out of date");
         if (errors.HasFlag(SslPolicyErrors.RemoteCertificateNameMismatch))
             why.Add(name is null ? "it was issued for another name" : "it was not issued for " + name);
-        if ((flags & (X509ChainStatusFlags.UntrustedRoot | X509ChainStatusFlags.PartialChain)) != 0)
+        if (flags.HasFlag(X509ChainStatusFlags.NotValidForUsage)) why.Add("it is not meant for servers");
+        bool unknownIssuer = (flags & ExtraRoots.TrustFlags) != 0;
+        // A root of the user's own vouches for the issuer, not for a name, a date or a purpose.
+        bool rootHelps = unknownIssuer && why.Count == 0 && (flags & ~(ExtraRoots.TrustFlags | RevocationCheck.Flags)) == 0;
+        if (unknownIssuer)
             why.Add(c.Subject == c.Issuer
                 ? "it is self-signed"
                 : $"its issuer is not trusted here ({Printable(c.GetNameInfo(X509NameType.SimpleName, forIssuer: true))})");
         if (why.Count == 0) why.Add(flags == X509ChainStatusFlags.NoError ? "it was refused" : flags.ToString());
         string reasons = string.Join("; ", why);
-        // A root of the user's own vouches for the issuer, not for a name or a date.
-        bool rootHelps = !errors.HasFlag(SslPolicyErrors.RemoteCertificateNameMismatch) && !flags.HasFlag(X509ChainStatusFlags.NotTimeValid) &&
-                         now >= c.NotBefore && now <= c.NotAfter;
         return (host, port) => $"The server certificate is not trusted: {reasons}. " +
                $"`certapi tls {Address(host, port)}` shows it; to accept it use {(rootHelps ? "--ca-file, " : "")}`certapi trust add` or --insecure.";
     }

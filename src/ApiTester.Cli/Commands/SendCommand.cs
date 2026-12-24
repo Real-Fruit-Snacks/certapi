@@ -103,9 +103,7 @@ public static class SendCommand
         // typed, and --no-insecure undoes it for one run.
         bool insecure = args.Switch("--insecure", services.Profile?.Insecure);
         string? timeoutRaw = args.Value("--timeout") ?? services.Profile?.Timeout?.ToString();
-        int timeout = 100;
-        if (timeoutRaw is not null && (!int.TryParse(timeoutRaw, out timeout) || timeout <= 0))
-            throw new CliUsageException($"--timeout expects a positive number of seconds, got '{timeoutRaw}'.");
+        var timeout = timeoutRaw is null ? TimeSpan.FromSeconds(100) : TransportFlags.Seconds(timeoutRaw, "--timeout");
         string? envName = args.Value("--env");
         var varOverrides = args.Values("--var");
         string? workspace = args.Value("--workspace") ?? services.Profile?.Workspace;
@@ -554,7 +552,7 @@ public static class SendCommand
                 : DiffOptions.DefaultIgnoredHeaders.Concat(diffIgnoreHeaders).ToList(),
             CompareHeaderValues = true
         };
-        var baseline = diffBaseline is null ? null : DiffBaseline.Resolve(diffBaseline, method, url, state, vars);
+        var baseline = diffBaseline is null ? null : DiffBaseline.Resolve(diffBaseline, method, url, state, vars, transport.FollowRedirects);
 
         if (!noAutoToken) state.DecryptFor(url);
         if (lightLoad) CliWorkspace.ReportSecretWarnings(state, stderr);
@@ -593,13 +591,13 @@ public static class SendCommand
                        : digestAuth,
             AwsSigV4 = awsAuth,
             Hmac = hmacAuth,
-            Timeout = TimeSpan.FromSeconds(timeout)
+            Timeout = timeout
         };
         services.Log.Debug($"{request.Method} {MarkdownSecrets.RedactUrl(request.Url)}");
         foreach (var h in headerPairs)
             services.Log.Debug($"header: {h.Key}: {SecretHeaders.MaskValue(h.Key, h.Value)}");
         services.Log.Debug(cert is null ? "certificate: none" : $"certificate: {cert.Subject} ({cert.Thumbprint})");
-        services.Log.Debug($"timeout: {timeout} s · insecure: {insecure} · store: {store}");
+        services.Log.Debug($"timeout: {timeout.TotalSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture)} s · insecure: {insecure} · store: {store}");
         services.Log.Debug($"transport: {DescribeTransport(transport)}");
         foreach (var pin in transport.Resolve)
             services.Log.Debug($"resolve: {pin.Host}:{pin.Port} -> {pin.Address}");
@@ -674,7 +672,7 @@ public static class SendCommand
                         transport: transport,
                         trustServerCertificate: trustCert,
                         cookies: cookieJar, wireLog: wireLog, cancellationToken: services.Cancel).GetAwaiter().GetResult();
-                    phases = timer?.Result();
+                    phases = timer?.Result(response.BodyElapsed);
                 }
                 var check = AssertionEvaluator.Evaluate(new[] { untilRule }, response);
                 if (check[0].Passed)
@@ -736,6 +734,11 @@ public static class SendCommand
                 warmEligible = false;
                 if (WarmDaemonClient.PipeExists(warmPipe)) withoutDaemon = WarmDaemonClient.BodyTooLarge;
             }
+            if (warmEligible && timeout.Ticks % TimeSpan.TicksPerSecond != 0)
+            {
+                warmEligible = false;
+                if (WarmDaemonClient.PipeExists(warmPipe)) withoutDaemon = "it takes --timeout in whole seconds only";
+            }
 
             if (warmEligible)
             {
@@ -753,7 +756,7 @@ public static class SendCommand
                     IgnoreServerCert = transport.IgnoreServerCertificateErrors,
                     FollowRedirects = transport.FollowRedirects,
                     MaxRedirects = transport.MaxRedirects,
-                    TimeoutSeconds = timeout,
+                    TimeoutSeconds = (int)timeout.TotalSeconds,
                     MinTls = (int)transport.MinTls,
                     HttpVersion = (int)transport.Version,
                     Decompress = transport.Decompress,
@@ -842,7 +845,7 @@ public static class SendCommand
                         transport: transport,
                         trustServerCertificate: trustCert,
                         cookies: cookieJar, wireLog: wireLog, cancellationToken: services.Cancel).GetAwaiter().GetResult();
-                    phases = timer?.Result();
+                    phases = timer?.Result(response.BodyElapsed);
                 }
             }
         }
@@ -1014,7 +1017,7 @@ public static class SendCommand
         // gets what it can draw (ConsoleBody); a file or a pipe gets every byte.
         string? bodyFile = outFile == "-" ? null : outFile;
         bool consoleLimits = services.StdoutIsTerminal && outFile is null;
-        bool selectMissed = false, notResumed = false;
+        bool selectMissed = false, notResumed = false, bodyLeftOut = false;
         if (selectPath is not null && response.Error is null)
         {
             if (TrySelectJsonPath(ResponseCharset.ToUtf8(response.Body, response.ContentType), selectPath, rawSelect, out string selected, out string? selErr))
@@ -1035,7 +1038,10 @@ public static class SendCommand
                 if (continueAt is not null) notResumed = !WriteResumed(bodyFile, resumeFrom, response, quiet, stderr);
                 else File.WriteAllBytes(bodyFile, response.Body);
             }
-            stdout.WriteLine(BuildEnvelope(response, includeBody: bodyFile is null, diff: diff, timing: timing ? phases : null));
+            bodyLeftOut = bodyFile is null && response.Error is null && !HarWriter.FitsJson(response.Body);
+            string tooLarge = $"the body ({OutputText.Size(response.Body.LongLength)}) is not in the JSON: it is more than one JSON string can hold. -o <file> saves it.";
+            stdout.WriteLine(BuildEnvelope(response, includeBody: bodyFile is null && !bodyLeftOut, bodyLeftOut ? [tooLarge] : null, diff, timing ? phases : null));
+            if (bodyLeftOut) stderr.WriteLine("error: " + tooLarge);
         }
         else if (response.Error is null)
         {
@@ -1072,11 +1078,7 @@ public static class SendCommand
 
         // The archive is written once here — before any of the returns below — so it captures
         // this send whether it succeeded, failed assertions, or came back with a transport error.
-        if (harPath is not null && harEntries is not null)
-        {
-            File.WriteAllText(harPath, HarWriter.Write(harEntries, harVersion));
-            if (!quiet) stderr.WriteLine($"wrote HAR to {harPath} ({harEntries.Count} entr{(harEntries.Count == 1 ? "y" : "ies")})");
-        }
+        bool harLost = harPath is not null && harEntries is not null && !HarOutput.Write(harPath, harEntries, harVersion, stderr, quiet);
         if (cassettePath is not null && response.Error is null)
         {
             try
@@ -1154,7 +1156,7 @@ public static class SendCommand
         // into an exit code, and it is folded in after the assertions so a send with both has
         // reported both before either decides the result.
         if (assertionsFailed || (diffFail && diff is { Identical: false })) return ExitCodes.Failure;
-        if (captureLost || jarLost || (fail && response.StatusCode is >= 400)) return ExitCodes.Failure;
+        if (captureLost || jarLost || harLost || bodyLeftOut || (fail && response.StatusCode is >= 400)) return ExitCodes.Failure;
         return ExitCodes.Ok;
     }
 
@@ -1374,14 +1376,10 @@ public static class SendCommand
         stdout.WriteLine($"----\n{rows.Count} address{(rows.Count == 1 ? "" : "es")} · " +
                          $"{responded} responded · {rows.Count - responded} failed");
 
-        if (harPath is not null && harEntries is not null)
-        {
-            File.WriteAllText(harPath, HarWriter.Write(harEntries, harVersion));
-            if (!quiet) stderr.WriteLine($"wrote HAR to {harPath} ({harEntries.Count} entr{(harEntries.Count == 1 ? "y" : "ies")})");
-        }
+        bool harLost = harPath is not null && harEntries is not null && !HarOutput.Write(harPath, harEntries, harVersion, stderr, quiet);
 
         // A comparison run succeeds when any address answered; --fail keeps its own meaning on top.
-        if (responded == 0) return ExitCodes.Failure;
+        if (responded == 0 || harLost) return ExitCodes.Failure;
         if (fail && rows.Any(r => r.Response.StatusCode is >= 400)) return ExitCodes.Failure;
         return ExitCodes.Ok;
     }

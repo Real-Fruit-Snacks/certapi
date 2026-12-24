@@ -20,7 +20,7 @@ public sealed record PhaseTimings
     public TimeSpan? Download { get; init; }
     /// <summary>From the start of the request to the response headers (time to first byte).</summary>
     public TimeSpan? FirstByte { get; init; }
-    /// <summary>The whole request, as the HTTP stack measured it.</summary>
+    /// <summary>The whole request, up to the last byte of its body.</summary>
     public TimeSpan? Total { get; init; }
     /// <summary>True when the request went out on a connection that already existed.</summary>
     public bool Reused { get; init; }
@@ -140,12 +140,16 @@ public sealed class PhaseTimer : EventListener
     }
 
     /// <summary>The phases of the last request seen, or null when none was.</summary>
-    public PhaseTimings? Result()
+    /// <param name="body">How long its body took to arrive (<see cref="ApiResponse.BodyElapsed"/>). The
+    /// events cannot say: the engine reads the body itself, and for .NET the request is over once the
+    /// headers are in.</param>
+    public PhaseTimings? Result(TimeSpan? body)
     {
         lock (_gate)
         {
             if (_current is not { } r) return null;
             TimeSpan? Span(DateTime? a, DateTime? b) => a is { } x && b is { } y && y >= x ? y - x : null;
+            var end = body is { } reading && r.HeadersIn is { } headers ? headers + reading : r.End;
             return new PhaseTimings
             {
                 Dns = Span(r.DnsStart, r.DnsStop),
@@ -153,8 +157,8 @@ public sealed class PhaseTimer : EventListener
                 Tls = r.TlsStop is null ? null : r.Tls,
                 Wait = Span(r.Sent, r.HeadersIn),
                 FirstByte = Span(r.Start, r.HeadersIn),
-                Download = Span(r.HeadersIn, r.End),
-                Total = Span(r.Start, r.End ?? r.HeadersIn),
+                Download = Span(r.HeadersIn, end),
+                Total = Span(r.Start, end ?? r.HeadersIn),
                 Reused = !r.NewConnection,
                 Requests = _requests,
             };

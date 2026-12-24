@@ -378,9 +378,9 @@ public sealed class RawHttpProbeClient : IDisposable
                 sb.Append("Content-Length: 0\r\n");
             sb.Append("\r\n");
 
-            int maxBytes = Encoding.ASCII.GetMaxByteCount(sb.Length);
+            int maxBytes = Encoding.UTF8.GetMaxByteCount(sb.Length);
             byte[] buf = ArrayPool<byte>.Shared.Rent(maxBytes);
-            length = Encoding.ASCII.GetBytes(sb.ToString(), buf);
+            length = Encoding.UTF8.GetBytes(sb.ToString(), buf);
             return buf;
         }
 
