@@ -1,0 +1,67 @@
+Usage: certapi doctor <url> [options]
+
+Diagnoses a connection one stage at a time — URL, DNS, proxy decision, TCP, the proxy
+tunnel, the TLS handshake, and finally an HTTP GET — and reports the stage that broke
+rather than a single error line. Every stage is timed.
+
+What it can tell you that a normal request cannot:
+  * the certificate authorities the server accepts client certificates from, matched
+    against the certificates you actually have ("none of yours are issued by those")
+  * whether this network is decrypting TLS in the middle, which is why a client
+    certificate cannot reach the server through it
+  * which proxy the machine picks for this URL, including one chosen by a PAC script,
+    and what the proxy said if it refused
+  * whether the internet is reachable at all, or a captive portal is in the way
+
+Options:
+  --cert <thumb|subject>  Client certificate from the Windows store
+  --store <location>      CurrentUser (default); LocalMachine searches both stores
+  --cert-file <path>      Client certificate from a file (.pfx/.p12 or .pem/.crt) instead
+  -E <file[:password]>    curl's spelling of --cert-file (and --cert-password)
+  --cert-password <pw>    Password for a .pfx/.p12 certificate file
+  --key-file <path>       Private-key file for a PEM certificate whose key is separate
+  --cert-issuer <substr>  Narrow --cert to certificates issued by a matching CA (or use alone)
+  --cert-serial <hex>     Pick the certificate with this serial number (or use alone)
+  --cert-pin <pin>        Smart-card / HSM PIN for the key, supplied ahead of time so a
+                          headless job is not stopped by the prompt. Prefer CERTAPI_CERT_PIN,
+                          which keeps it out of the shell history. Windows (CNG) only
+  --insecure              Ignore server certificate errors while probing
+  --json                  Print the whole report as JSON instead of text
+  --origin <origin>       Add a cors stage: once the request gets through, check it the
+                          way a browser on this origin would (preflight-free GET, with
+                          credentials when a certificate is given: a browser presents a
+                          client certificate only on a credentialed request)
+  -q, --quiet             Only print stages that failed or carry advice
+  --md <file>             Also write the diagnosis as a markdown note — the stage table,
+                          every detail line, the advice, and (the part worth keeping) the
+                          server's acceptable client-certificate authorities and any
+                          TLS-interception finding, verbatim
+  --md-vault <folder>     Write that note into a vault instead, as
+                          certapi/investigations/<host>-<timestamp>.md. A new note per run:
+                          a diagnosis is history, so nothing overwrites a past one
+  --md-open               Open the written note in the default application for it
+  --include-secrets       Keep credential-looking query values in the note (redacted by
+                          default — a vault syncs, so the note is likely to leave the
+                          machine)
+  --server-cert-out <p>   Save the server's leaf certificate to a PEM file
+  --chain-out <p>         Save the server's full presented certificate chain to a PEM file
+  --check-revocation      Run an online OCSP/CRL revocation check on the server certificate
+  --ja4                   Include JA3/JA4/JA4S TLS fingerprints, Post-Quantum X25519MLKEM768
+                          probe, and middlebox inspection heuristics in the tls stage
+  --http3                 Diagnose over QUIC / HTTP/3 (UDP, ALPN h3) using msquic instead
+                          of TCP TLS (cannot be combined with a proxy)
+  --html-report <file>    Write a self-contained offline Cyclorama Dawn HTML5 diagnostic
+                          report (with live concentric SVG seal and secret redaction)
+
+<<stream transport options>>
+
+Global: --debug (verbose diagnostics) and --log-file <path> work here too.
+
+Examples:
+  certapi doctor https://api.example.com/health
+  certapi doctor https://api.example.com --cert "CN=My Client"
+  certapi doctor https://api.example.com --proxy http://proxy.corp:8080 --json
+  certapi doctor https://api.example.com/health --md investigation.md
+  certapi doctor https://api.example.com/health --md-vault C:\Users\me\Vault
+
+Exit 0 when every stage passed, 1 when one failed, 2 usage, 3 data errors.

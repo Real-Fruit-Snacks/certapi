@@ -4,12 +4,14 @@ Prefer to compile it yourself, or want to contribute? Here's the layout and the 
 
 ## Prerequisites
 
-- **.NET 10 SDK** (software development kit), 10.0.404 or later (Windows). `global.json` asks for
+- **.NET 10 SDK** (software development kit), 10.0.404 or later. `global.json` asks for
   it, so a machine that has only an older or newer major version says so instead of building. The
-  exes are self-contained and carry the runtime of the SDK that built them, so build releases
-  with the newest 10.0 SDK: that is what gives them the runtime's latest security fixes.
-- Windows 10 / 11 (the app is WPF — Windows Presentation Foundation; the tests use the Windows
-  certificate APIs — application programming interfaces).
+  published exe carries the runtime of the SDK that built it, so build releases
+  with the newest 10.0 SDK: that is what gives it the runtime's latest security fixes.
+- **Windows 10 or 11.** The tests use the Windows certificate APIs (application programming
+  interfaces).
+- **The Visual Studio C++ build tools**, only to publish `certapi.exe` the way a release does.
+- **Python 3**, only for the release script, which builds the single-file handbook with it.
 
 ## Solution layout
 
@@ -17,19 +19,17 @@ Prefer to compile it yourself, or want to contribute? Here's the layout and the 
 ApiTester.sln
 ├─ src/
 │  ├─ ApiTester.Core/   # the engine: HTTP/mTLS, model, state, parsing, streaming, OAuth, mock…
-│  ├─ ApiTester.Cli/    # certapi — the command-line client (Commands/*)
-│  ├─ ApiTester.Grpc/   # gRPC calls: reflection, descriptor sets, Protobuf JSON
-│  └─ ApiTester.App/    # the WPF desktop app
+│  └─ ApiTester.Cli/    # certapi — the commands (Commands/*) and their help (Help/*)
 ├─ tests/
-│  └─ ApiTester.Tests/  # xUnit tests (Core + CLI + a few WPF load smokes)
+│  └─ ApiTester.Tests/  # xUnit tests
 ├─ docs/                # the GitHub Pages site
+├─ scripts/             # the release script and the brand check
+├─ tools/               # handbook generator, package manifests, Windows checks
 ├─ wiki/                # this handbook
 └─ wordlists/           # the starter endpoint list
 ```
 
-The **Core** library holds all the logic; the **CLI** (command-line interface) and **App** are thin
-front ends over it. Most
-behavior is testable without the GUI (graphical user interface).
+The **Core** library holds all the logic; the commands in **Cli** are thin layers over it.
 
 ## Build and test
 
@@ -49,46 +49,70 @@ The virtual-host tests (`serve --vhost`) bind every interface, which Windows all
 elevated prompt or with a URL reservation. In an ordinary prompt they are reported as **skipped**,
 with that reason; run `dotnet test` elevated to include them. CI always runs them.
 
-## Run the two front ends
+## Run it from source
 
 ```powershell
-dotnet run --project src/ApiTester.App     # the desktop app
 dotnet run --project src/ApiTester.Cli -- send https://api.github.com/zen
+dotnet run --project src/ApiTester.Cli -- tui https://api.github.com/zen
 ```
 
 (Everything after `--` is passed to `certapi`.)
 
-## Publish self-contained executables
+## Publish certapi.exe
 
 ```powershell
-dotnet publish src/ApiTester.App -c Release -r win-x64 --self-contained -o publish
-dotnet publish src/ApiTester.Cli -c Release -r win-x64 --self-contained -o publish-cli
-# -> publish/ApiTester.App.exe   and   publish-cli/certapi.exe
+dotnet publish src/ApiTester.Cli -c Release -r win-x64 -p:CertapiAot=true -o publish
+# -> publish/certapi.exe and publish/msquic.dll
 ```
 
-These bundle the .NET runtime, so they run on any Windows 10/11 x64 machine with nothing installed.
+This is a native build (.NET Native AOT, ahead-of-time compilation), the same one a release has. It
+runs on any 64-bit Windows 10 or 11 machine with no .NET runtime installed. Keep `msquic.dll` beside
+the exe if you use HTTP/3.
 
-## Build offline
+A native build can't use everything .NET offers, such as some reflection. The checks publish it with
+`-warnaserror`, so do the same after a change that uses reflection, serialization or native calls.
+Then run every command of the exe against servers on your own machine, which takes a few seconds:
 
-Each release has `certapi-<version>-dev-windows-x64.zip`: the source at the tag and every package
-a build fetches, with a setup script that needs no network. Install the .NET SDK (and, for the
-seal, Python) that its `offline\README.md` names, run
-`powershell -ExecutionPolicy Bypass -File offline\setup.ps1` in the unzipped folder, then the
-commands above. [Developing offline](../CONTRIBUTING.md#developing-offline) has the details.
+```powershell
+python scripts/check-exe.py publish\certapi.exe
+```
+
+## Build the release files
+
+```powershell
+.\scripts\package-release.ps1
+```
+
+This publishes `certapi.exe` as above and writes every download to `dist\release`: the exe and
+`msquic.dll`, the zip of both with the `certapi-<command>.cmd` shortcuts, the wordlist, the handbook as
+a zip and as one HTML (Hypertext Markup Language) file, the Scoop and WinGet manifests, an SBOM
+(software bill of materials) and `SHA256SUMS.txt`. `-OutputDir` writes them somewhere else and
+`-Version` sets the version number.
+
+## Linux and macOS
+
+There is no download for these, but the command line builds for them, without `certapi browse`:
+
+```powershell
+dotnet build src/ApiTester.Cli/ApiTester.Cli.csproj -c Release -p:CertapiPortable=true
+```
+
+The checks build and test this version on Linux.
 
 ## Releases
 
-The maintainer runs the Windows and Linux checks, link checks and **Stage release** workflow
-on one commit. All four projects share the same version. The workflow also builds and tests
-the developer kit offline and checks the packaged .NET runtime.
+The maintainer runs the **CI** (continuous integration), **Links** and **Stage release** workflows on
+one commit. All three projects under `src` share the same version, and **Stage release** stops if they
+don't, or if the .NET runtime inside `certapi.exe` isn't the newest 10.0 patch. It then runs the tests,
+builds the files with `scripts/package-release.ps1`, adds a source archive (`.tar.gz`), and signs a
+statement of where the files were built.
 
 The workflow saves the verified files for review. The maintainer publishes the release from
-that commit after checking the executables, handbook and checksums. Each release includes
-a source archive (`.tar.gz`) and the offline developer kit (`.zip`).
+that commit after checking the executable, handbook and checksums.
 
 ## Contributing
 
-- Keep logic in **Core** with tests; the front ends stay thin.
+- Keep logic in **Core** with tests; the commands stay thin.
 - The tests avoid the network and real certificates — follow the existing loopback-server pattern.
 - Run `dotnet test` before opening a pull request.
 

@@ -5,8 +5,7 @@ namespace ApiTester.Core;
 
 /// <summary>Package-free intermediate representation of an API schema (services, operations, DTO types,
 /// fields, enums) shared by <see cref="SdkGenerator"/> in <c>ApiTester.Core</c> and populated from
-/// OpenAPI 3.x / Swagger 2.0, HAR 1.2, <c>.certsnap</c> cassettes, or <c>.proto</c> via
-/// <c>ApiTester.Grpc.ProtoSdkAdapter</c> without introducing any circular project dependency.</summary>
+/// OpenAPI 3.x / Swagger 2.0, HAR 1.2, or <c>.certsnap</c> cassettes.</summary>
 public sealed class SdkSchema
 {
     public string Title { get; set; } = "ApiClient";
@@ -48,7 +47,6 @@ public sealed class SdkParam
 public sealed class SdkOperation
 {
     public string Name { get; set; } = "";
-    public string? ServiceName { get; set; }
     public string HttpMethod { get; set; } = "GET";
     public string PathTemplate { get; set; } = "/";
     public List<SdkParam> PathParams { get; set; } = new();
@@ -56,9 +54,6 @@ public sealed class SdkOperation
     public string? RequestType { get; set; }
     public string? ResponseType { get; set; }
     public bool ResponseIsArray { get; set; }
-    public bool IsGrpc { get; set; }
-    public bool ClientStreaming { get; set; }
-    public bool ServerStreaming { get; set; }
     public string? Summary { get; set; }
 }
 

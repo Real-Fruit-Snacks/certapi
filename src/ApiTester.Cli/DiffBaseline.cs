@@ -45,10 +45,14 @@ public static class DiffBaseline
                 $"--diff known-good found no saved request matching {method} {url}. " +
                 "Save the request and run it once so a known-good response is recorded.");
 
-        return node.KnownGood
-            ?? throw new CliDataException(
-                $"--diff known-good: the saved request '{node.Name}' has no recorded known-good response yet " +
-                "(run it once with 'certapi run' so one is stored).");
+        try
+        {
+            return state.KnownGoodOf(node)
+                ?? throw new CliDataException(
+                    $"--diff known-good: the saved request '{node.Name}' has no recorded known-good response yet " +
+                    "(run it once with 'certapi run' so one is stored).");
+        }
+        catch (InvalidDataException ex) { throw new CliDataException("--diff known-good: " + ex.Message); }
     }
 
     /// <summary>Depth-first, first match wins. Two saved requests can legitimately point at the same

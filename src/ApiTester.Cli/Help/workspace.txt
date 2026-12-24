@@ -1,0 +1,33 @@
+Usage: certapi workspace init <dir> [--force] [--json]
+       certapi workspace export-dir <dir> [--workspace <file|dir>] [--strip-secrets] [--json]
+       certapi workspace import-dir <dir> [--workspace <file|dir>] [--replace] [--json]
+       certapi workspace status <dir> [--json]
+
+Manage Git-native plain-text folder workspaces where collections live as .http files,
+chains as .chain.json files, environments as .env files, and local secrets stay encrypted
+in gitignored .env.local. Tracked files never contain plaintext secrets, response baselines
+(KnownGood), or captured session tokens/cookies.
+
+Subcommands:
+  init <dir>         Create an initialized empty Git-native folder workspace and .gitignore
+  export-dir <dir>   Export a workspace file (or folder) into a plain-text Git folder
+  import-dir <dir>   Import a plain-text Git folder into a workspace file (or live state)
+  status <dir>       Inspect folder workspace health, counts, secrets, and .gitignore safety
+
+Options:
+  --workspace <path> Source workspace (for export-dir) or target workspace (for import-dir)
+  --strip-secrets    Omit .env.local and export only redacted/placeholder tracked files
+  --replace          Replace target collections, chains, and environments on import-dir
+  --force            Overwrite an existing certapi-workspace.json during init
+  --json             Print machine-readable JSON output
+
+Global: --debug (verbose diagnostics), --log-file <path>, --safe-mode (permits status only).
+
+Examples:
+  certapi workspace init .\api-workspace
+  certapi workspace export-dir .\api-workspace --workspace .\suite.json
+  certapi workspace export-dir .\api-workspace --strip-secrets
+  certapi workspace import-dir .\api-workspace --workspace .\suite.json --replace
+  certapi workspace status .\api-workspace --json
+
+Exit 0 on success, 2 on bad options or --safe-mode block, 3 on unreadable/refused workspace.

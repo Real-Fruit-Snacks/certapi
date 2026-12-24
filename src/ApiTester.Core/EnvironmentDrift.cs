@@ -5,7 +5,6 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using System.Xml.Linq;
 
 namespace ApiTester.Core;
 
@@ -144,6 +143,7 @@ public sealed class DriftRunOptions
 [JsonSerializable(typeof(DriftOperationResult))]
 [JsonSerializable(typeof(DriftFinding))]
 [JsonSourceGenerationOptions(
+    GenerationMode = JsonSourceGenerationMode.Metadata,
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     WriteIndented = true)]
@@ -855,28 +855,30 @@ public static class EnvironmentDriftRunner
 
     public static string RenderJUnit(DriftReport report, DriftFailThreshold threshold)
     {
-        int failures = 0;
-        var suite = new XElement("testsuite",
-            new XAttribute("name", CleanXml($"certapi diff-env: {Redact(report.LeftName)} -> {Redact(report.RightName)}")),
-            new XAttribute("tests", report.Operations.Count),
-            new XAttribute("skipped", report.SkippedCount),
-            new XAttribute("time", (report.ElapsedMs / 1000.0).ToString("0.###", CultureInfo.InvariantCulture)),
-            new XAttribute("timestamp", report.GeneratedUtc.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture)));
+        int failures = report.Operations.Count(op => !op.Skipped && OperationFails(op, threshold));
+        string total = (report.ElapsedMs / 1000.0).ToString("0.###", CultureInfo.InvariantCulture);
+
+        var text = new StringWriter();
+        var xml = new IndentedXml(text).Declaration();
+        xml.Start("testsuites").Attribute("name", "certapi diff-env").Attribute("tests", report.Operations.Count)
+            .Attribute("failures", failures).Attribute("errors", 0).Attribute("time", total);
+        xml.Start("testsuite").Attribute("name", CleanXml($"certapi diff-env: {Redact(report.LeftName)} -> {Redact(report.RightName)}"))
+            .Attribute("tests", report.Operations.Count).Attribute("skipped", report.SkippedCount).Attribute("time", total)
+            .Attribute("timestamp", report.GeneratedUtc.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture))
+            .Attribute("failures", failures).Attribute("errors", 0);
 
         foreach (var op in report.Operations)
         {
-            var tc = new XElement("testcase",
-                new XAttribute("name", CleanXml($"{op.Method} {Redact(op.Name)}")),
-                new XAttribute("classname", CleanXml($"certapi.diff_env.{SanitizeClass(Redact(report.RightName))}")),
-                new XAttribute("time", (op.RightP50Ms / 1000.0).ToString("0.###", CultureInfo.InvariantCulture)));
+            xml.Start("testcase").Attribute("name", CleanXml($"{op.Method} {Redact(op.Name)}"))
+                .Attribute("classname", CleanXml($"certapi.diff_env.{SanitizeClass(Redact(report.RightName))}"))
+                .Attribute("time", (op.RightP50Ms / 1000.0).ToString("0.###", CultureInfo.InvariantCulture));
 
             if (op.Skipped)
             {
-                tc.Add(new XElement("skipped", new XAttribute("message", CleanXml(op.SkipReason ?? "skipped"))));
+                xml.Start("skipped").Attribute("message", CleanXml(op.SkipReason ?? "skipped")).End();
             }
             else if (OperationFails(op, threshold))
             {
-                failures++;
                 string msg = op.Findings.Count > 0
                     ? string.Join("; ", op.Findings.Take(5).Select(f => $"[{f.Severity}] {Redact(f.Message)}"))
                     : $"Drift severity: {op.HighestSeverity}";
@@ -885,33 +887,17 @@ public static class EnvironmentDriftRunner
                 detail.AppendLine($"Right: {op.Method} {op.RightUrl} -> {op.RightStatus?.ToString(CultureInfo.InvariantCulture) ?? "ERR"}");
                 foreach (var f in op.Findings)
                     detail.AppendLine($"- [{f.Severity}] ({f.Category}) {Redact(f.Message)}");
-                tc.Add(new XElement("failure",
-                    new XAttribute("message", CleanXml(msg)),
-                    new XAttribute("type", CleanXml(op.HighestSeverity)),
-                    CleanXml(detail.ToString().TrimEnd())));
+                xml.Start("failure").Attribute("message", CleanXml(msg)).Attribute("type", CleanXml(op.HighestSeverity))
+                    .Text(CleanXml(detail.ToString().TrimEnd())).End();
             }
 
-            tc.Add(new XElement("system-out", CleanXml(
-                $"Left {op.LeftUrl} ({op.LeftStatus?.ToString(CultureInfo.InvariantCulture) ?? "ERR"}) vs Right {op.RightUrl} ({op.RightStatus?.ToString(CultureInfo.InvariantCulture) ?? "ERR"})")));
-            suite.Add(tc);
+            xml.Start("system-out").Text(CleanXml(
+                $"Left {op.LeftUrl} ({op.LeftStatus?.ToString(CultureInfo.InvariantCulture) ?? "ERR"}) vs Right {op.RightUrl} ({op.RightStatus?.ToString(CultureInfo.InvariantCulture) ?? "ERR"})")).End();
+            xml.End();
         }
 
-        suite.SetAttributeValue("failures", failures);
-        suite.SetAttributeValue("errors", 0);
-
-        var doc = new XDocument(
-            new XDeclaration("1.0", "utf-8", null),
-            new XElement("testsuites",
-                new XAttribute("name", "certapi diff-env"),
-                new XAttribute("tests", report.Operations.Count),
-                new XAttribute("failures", failures),
-                new XAttribute("errors", 0),
-                new XAttribute("time", (report.ElapsedMs / 1000.0).ToString("0.###", CultureInfo.InvariantCulture)),
-                suite));
-
-        using var sw = new Utf8StringWriter();
-        doc.Save(sw);
-        return sw.ToString();
+        xml.End().End();
+        return text.ToString();
     }
 
     public static string RenderGitHubAnnotations(DriftReport report)
@@ -1591,24 +1577,5 @@ public static class EnvironmentDriftRunner
     private static string EscapeGhData(string s) =>
         s.Replace("%", "%25").Replace("\r", "%0D").Replace("\n", "%0A");
 
-    private static string CleanXml(string s)
-    {
-        var sb = new StringBuilder(s.Length);
-        for (int i = 0; i < s.Length; i++)
-        {
-            char c = s[i];
-            if (char.IsHighSurrogate(c) && i + 1 < s.Length && char.IsLowSurrogate(s[i + 1]))
-            {
-                sb.Append(c).Append(s[++i]);
-                continue;
-            }
-            if (System.Xml.XmlConvert.IsXmlChar(c)) sb.Append(c);
-        }
-        return sb.ToString();
-    }
-
-    private sealed class Utf8StringWriter : StringWriter
-    {
-        public override Encoding Encoding => new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
-    }
+    private static string CleanXml(string s) => IndentedXml.Clean(s);
 }

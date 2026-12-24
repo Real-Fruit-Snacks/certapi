@@ -56,8 +56,6 @@ certapi import har .\session.har
 certapi import har .\session.har --into "captured" --workspace .\suite.json
 ```
 
-In the app: **Import ▾ › Import HAR file…** on the request-tab strip.
-
 A HAR file may be UTF-8 or UTF-16 with a byte-order mark, which is what Windows PowerShell 5.1's `>`
 and `Out-File` write.
 
@@ -167,9 +165,6 @@ certapi import http .\api.http
 certapi import http .\api.http --into "orders" --workspace .\suite.json
 ```
 
-In the app: **Import ▾ › Import .http file…** (Postman, Insomnia v4, and WSDL imports are also
-available directly under **Import ▾**).
-
 Reads standard `###` request blocks, `@variable = value` declarations (converting `{{var}}`
 references into an environment), methods, URLs, headers, and bodies.
 
@@ -198,20 +193,26 @@ Auth is exported as a **security scheme** description only — **never the secre
 
 ## Export a whole workspace
 
-Bundle your requests, collections, environments, and history into a portable file:
+Bundle your collections, chains, environments and settings into a portable file:
 
 ```powershell
 certapi export workspace -o team-setup.json
 ```
 
-Hand it to a teammate (or check it into source control) and they import it, or point their tools at it
-with `--workspace team-setup.json`.
+Hand it to a teammate (or check it into source control) and they point any command at it with
+`--workspace team-setup.json`. To edit it as text, or to merge it into a live workspace, turn it into a
+[folder workspace](32-Git-Workspaces-and-Cassettes.md) first:
+
+```powershell
+certapi workspace export-dir .\team-setup --workspace team-setup.json
+certapi workspace import-dir .\team-setup
+```
 
 Secrets — captured tokens and cookies, a saved request's auth secret, **a saved proxy password**,
 any variable marked **secret**, history response bodies, credential response headers in history,
 and known-good snapshots — are **stripped by default**, since an exported workspace is a file people
-end up emailing to each other. So are credentials typed straight into a request, in its tabs,
-history and collections: the value of a credential header (`Authorization`, `Cookie`, `X-Api-Key`,
+end up emailing to each other. So are credentials typed straight into a request, wherever the
+workspace keeps it: the value of a credential header (`Authorization`, `Cookie`, `X-Api-Key`,
 …), of a credential query parameter (`api_key=`, `access_token=`, …) in the address or the query
 rows, of a password or secret field in a JSON, form or multipart body, and a `user:password@` in a
 request, proxy or saved base address. The name stays and the value goes. A value that only refers
@@ -272,10 +273,10 @@ overrides it, and says so on stderr.
 hand is overwritten, which is why the tree lives in its own subfolder; change it with
 `--into <name>` if `certapi` clashes with something in your vault.
 
-## Round-tripping with the app
+## Where imports go
 
-Imports land in the live workspace (or a `--workspace` file) that the app reads, so anything you
-import on the CLI (command-line interface) shows up in the app, and vice versa. See
-[Collections & History](10-Collections-and-History.md).
+Imports land in the live workspace, or in the file you name with `--workspace`, so `certapi list`
+shows them and `certapi run` can run them straight away. See
+[Collections & Workspaces](10-Collections-and-History.md).
 
 Next: [Mock Server](18-Mock-Server.md).

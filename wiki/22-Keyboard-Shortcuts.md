@@ -1,26 +1,31 @@
 # 22. Keyboard Shortcuts
 
-Shortcuts in the desktop app.
+Keys in the [terminal interface](05-The-Interface.md#the-terminal-interface-certapi-tui),
+`certapi tui`.
 
-| Shortcut | Action |
+## Sending and reading
+
+| Key | Action |
 |---|---|
-| `Ctrl+Enter` / `Enter` | Send the request (Enter works in the URL (Uniform Resource Locator) box) |
-| `Esc` | Cancel an in-flight request |
-| `Ctrl+K` | Open **Quick Jump** command palette (tabs, collections, environments, tools) |
-| `Ctrl+F` | Focus the response **find** box |
-| `Ctrl+L` | Focus the URL box |
-| `Ctrl+S` | Save the response to a file |
-| `Ctrl+H` | Toggle the sidebar (collections / history) |
-| `Ctrl+T` | New request tab |
-| `Ctrl+W` | Close the current tab |
-| `F5` | Refresh the certificate list |
-| `F1` | Open Help & Reference |
+| `Enter` / `Ctrl+R` | Send the request |
+| `Ctrl+K` | Open the picker: saved requests and client certificates |
+| `1` | **Pretty** view |
+| `2` | **Raw** view |
+| `3` | **Headers** view |
+| `4` | **Diagnostics** view |
+| `j` / `↓` | Scroll down one line |
+| `k` / `↑` | Scroll up one line |
+| `PgDn` / `PgUp` | Scroll ten lines |
+| `q` / `Ctrl+C` | Quit |
 
-## Also worth knowing
+## In the picker
 
-- **Middle-click** a request tab to close it.
-- The **theme toggle** (☀ / ☾) and **Help** (`?`) live in the title bar.
-- **Copy as ▾** (in the response toolbar, next to Copy body) copies the request as cURL / PowerShell / Python / C#.
-- The response **find** box searches the body — Enter jumps to the next match and wraps around.
+| Key | Action |
+|---|---|
+| Any letter | Filter the list |
+| `Backspace` | Delete the last letter of the filter |
+| `↓` / `↑` | Move through the list |
+| `Enter` | Use the selected request or certificate |
+| `Esc` | Close the picker |
 
 Next: [Troubleshooting](23-Troubleshooting.md).

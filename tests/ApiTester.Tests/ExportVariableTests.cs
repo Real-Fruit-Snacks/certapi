@@ -103,7 +103,7 @@ public class ExportVariableTests
             int code = CliApp.Run(
                 new[] { "export", "openapi", "-o", outFile, "--workspace", ws },
                 new StringWriter(), new StringWriter(),
-                services: new CliServices { LiveStatePath = live, IsGuiRunning = () => false });
+                services: new CliServices { LiveStatePath = live });
             Assert.Equal(0, code);
 
             string json = File.ReadAllText(outFile);

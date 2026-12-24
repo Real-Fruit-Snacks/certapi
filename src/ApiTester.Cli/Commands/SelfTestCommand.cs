@@ -5,18 +5,7 @@ namespace ApiTester.Cli.Commands;
 
 public static class SelfTestCommand
 {
-    public const string Help = """
-        Usage: certapi selftest [--json]
-
-        Stands up a local mutual-TLS server with generated certificates and proves the
-        whole client-certificate path end to end — no real endpoint needed.
-
-        Global: --debug (verbose diagnostics) and --log-file <path> work here too.
-
-        Examples:
-          certapi selftest
-          certapi selftest --debug
-        """;
+    public static string Help => HelpText.For("selftest");
 
     public static int Run(Args args, TextWriter stdout, TextWriter stderr)
     {
@@ -27,7 +16,7 @@ public static class SelfTestCommand
         if (json)
             stdout.WriteLine(JsonSerializer.Serialize(
                 new CliPassedDto(result.Passed, result.Detail),
-                CliIndentedJsonContext.Default.CliPassedDto));
+                CliJsonContext.Indented.CliPassedDto));
         else
             stdout.WriteLine(result.Detail);
         return result.Passed ? ExitCodes.Ok : ExitCodes.Failure;

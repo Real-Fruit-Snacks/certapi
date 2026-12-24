@@ -61,6 +61,40 @@ public static class StreamTransport
         string host, int port, X509Certificate2? clientCertificate, TransportOptions options,
         Func<X509Certificate2?, bool>? trustServerCertificate, IEnumerable<string>? alpn, CancellationToken ct)
     {
+        using var limit = ConnectLimit(options, ct);
+        try { return await OpenTlsCoreAsync(host, port, clientCertificate, options, trustServerCertificate, alpn, limit?.Token ?? ct); }
+        catch (OperationCanceledException) when (limit is not null && !ct.IsCancellationRequested)
+        {
+            throw NotConnected(host, port, options);
+        }
+    }
+
+    /// <summary>A plain connection under the same rules, <c>--connect-timeout</c> included.</summary>
+    public static async Task<Stream> OpenPlainAsync(string host, int port, TransportOptions options, CancellationToken ct)
+    {
+        using var limit = ConnectLimit(options, ct);
+        try { return await ConnectionDialer.DialAsync(options, new DnsEndPoint(host, port), limit?.Token ?? ct); }
+        catch (OperationCanceledException) when (limit is not null && !ct.IsCancellationRequested)
+        {
+            throw NotConnected(host, port, options);
+        }
+    }
+
+    private static CancellationTokenSource? ConnectLimit(TransportOptions options, CancellationToken ct)
+    {
+        if (options.ConnectTimeout is not { } within) return null;
+        var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(within);
+        return limit;
+    }
+
+    private static IOException NotConnected(string host, int port, TransportOptions options) =>
+        new($"no connection to {host}:{port} within {options.ConnectTimeout!.Value.TotalSeconds:0.###} s (--connect-timeout)");
+
+    private static async Task<Stream> OpenTlsCoreAsync(
+        string host, int port, X509Certificate2? clientCertificate, TransportOptions options,
+        Func<X509Certificate2?, bool>? trustServerCertificate, IEnumerable<string>? alpn, CancellationToken ct)
+    {
         var network = await ConnectionDialer.DialAsync(options, new DnsEndPoint(host, port), ct);
         var ssl = new SslStream(network, leaveInnerStreamOpen: false);
         var auth = new SslClientAuthenticationOptions

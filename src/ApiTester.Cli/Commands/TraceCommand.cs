@@ -9,34 +9,7 @@ namespace ApiTester.Cli.Commands;
 /// <c>Microsoft-Windows-CAPI2</c>) with deterministic offline JSONL replay.</summary>
 public static class TraceCommand
 {
-    public const string Help = """
-        Usage: certapi trace [options]
-
-        Streams Windows ETW kernel Schannel, Microsoft-Windows-Schannel-Events, and .NET
-        System.Net.Security TLS handshake events across processes without configuring a proxy or
-        modifying certificates. Requires either an elevated prompt or membership in the Windows
-        'Performance Log Users' group for live capture; --replay-events replays recorded JSONL
-        traces offline with no special privileges.
-
-          --pid <n>                   Filter events to a single Process ID
-          --process <name>            Filter events by process name substring (case-insensitive)
-          --host <substr>             Filter events by target hostname or message substring
-          --duration <seconds>        Stop live capture automatically after this many seconds
-          --errors-only               Show only warnings, alerts, and TLS/handshake failures
-          --capi2                     Also subscribe to Microsoft-Windows-CAPI2 chain/cert events
-          --replay-events <file>      Replay recorded JSONL TlsTraceEvent lines offline
-          --out <file.jsonl>          Write matched events as newline-delimited JSON (JSONL)
-          --json                      Print a single structured JSON summary + events envelope
-
-        Global: --debug (verbose diagnostics) and --log-file <path> work here too.
-
-        Examples:
-          certapi trace --process dotnet --duration 15
-          certapi trace --pid 1234 --errors-only --out tls-errors.jsonl
-          certapi trace --replay-events ./captured.jsonl --host api.corp --json
-
-        Exit 0 on clean completion, 1 on privilege/runtime error, 2 on bad options, 3 on bad data.
-        """;
+    public static string Help => HelpText.For("trace");
 
     public static int Run(Args args, TextWriter stdout, TextWriter stderr, CliServices services)
     {

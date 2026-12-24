@@ -41,7 +41,7 @@ public class RunPoolingCliTests
         var ws = WriteTwoRequestSuite(server, clientCert.Thumbprint!);
         try
         {
-            var svc = new CliServices { LiveStatePath = ws, IsGuiRunning = () => false, FindCertificate = _ => clientCert };
+            var svc = new CliServices { LiveStatePath = ws, FindCertificate = _ => clientCert };
 
             int code = CliApp.Run(new[] { "run", "--all", "--workspace", ws, "--no-record" }, new StringWriter(), new StringWriter(), services: svc);
 
@@ -65,7 +65,7 @@ public class RunPoolingCliTests
         var ws = WriteTwoRequestSuite(server, clientCert.Thumbprint!);
         try
         {
-            var svc1 = new CliServices { LiveStatePath = ws, IsGuiRunning = () => false, FindCertificate = _ => clientCert };
+            var svc1 = new CliServices { LiveStatePath = ws, FindCertificate = _ => clientCert };
             int code1 = CliApp.Run(new[] { "run", "--all", "--workspace", ws, "--no-record" }, new StringWriter(), new StringWriter(), services: svc1);
             Assert.Equal(0, code1);
             Assert.Equal(1, server.ConnectionCount);
@@ -73,7 +73,7 @@ public class RunPoolingCliTests
             // A second, separate CliServices/ApiClient running the identical suite must open its own
             // connection rather than reusing the first client's pool -- proof that the memoized
             // predicate is scoped per run, not accidentally shared across runs.
-            var svc2 = new CliServices { LiveStatePath = ws, IsGuiRunning = () => false, FindCertificate = _ => clientCert };
+            var svc2 = new CliServices { LiveStatePath = ws, FindCertificate = _ => clientCert };
             int code2 = CliApp.Run(new[] { "run", "--all", "--workspace", ws, "--no-record" }, new StringWriter(), new StringWriter(), services: svc2);
             Assert.Equal(0, code2);
             Assert.Equal(2, server.ConnectionCount);

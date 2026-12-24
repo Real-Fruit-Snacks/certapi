@@ -31,8 +31,7 @@ public sealed record ChainRunResult(
 
 /// <summary>Runs a saved <see cref="RequestChain"/>: its requests, in the order the chain names
 /// them, as one unit — so a token captured by one step is usable by the next through its
-/// <c>{{variable}}</c>. UI-free and cancellable, so both the command line and the desktop
-/// application's chain window funnel through the exact same engine.</summary>
+/// <c>{{variable}}</c>. Cancellable.</summary>
 public static class ChainRunner
 {
     /// <summary>The saved chain of that name. Throws <see cref="ChainRunException"/> naming the

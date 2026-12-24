@@ -9,7 +9,7 @@ namespace ApiTester.Cli;
 internal sealed record CliErrorDto(string error);
 internal sealed record CliPassedDto(bool passed, string detail);
 
-[JsonSourceGenerationOptions]
+[JsonSourceGenerationOptions(GenerationMode = JsonSourceGenerationMode.Metadata)]
 [JsonSerializable(typeof(string))]
 [JsonSerializable(typeof(JsonElement))]
 [JsonSerializable(typeof(CliErrorDto))]
@@ -20,14 +20,12 @@ internal sealed record CliPassedDto(bool passed, string detail);
 [JsonSerializable(typeof(AssertionRule))]
 [JsonSerializable(typeof(CaptureRule))]
 [JsonSerializable(typeof(CrawlCommand.Visit))]
-internal sealed partial class CliJsonContext : JsonSerializerContext { }
-
-[JsonSourceGenerationOptions(WriteIndented = true)]
-[JsonSerializable(typeof(CliPassedDto))]
-[JsonSerializable(typeof(CertificateDetails))]
 [JsonSerializable(typeof(TlsProbeResult))]
-[JsonSerializable(typeof(JwtInfo))]
-internal sealed partial class CliIndentedJsonContext : JsonSerializerContext { }
+internal sealed partial class CliJsonContext : JsonSerializerContext
+{
+    /// <summary>As Default, indented. The same generated code with different options, so the exe holds it once.</summary>
+    internal static CliJsonContext Indented => field ??= new(new JsonSerializerOptions(Default.Options) { WriteIndented = true });
+}
 
 internal static class CliJson
 {

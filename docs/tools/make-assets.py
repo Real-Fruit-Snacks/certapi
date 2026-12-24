@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Regenerate all certapi web favicons and WPF desktop icon from docs/icon.svg
+"""Regenerate all certapi web favicons and the certapi.exe icon from docs/icon.svg
 using Real-Fruit-Snacks/rfs-brand tools/make-app-icon.py ([dwg] rfs-06).
 
 usage: python3 docs/tools/make-assets.py [path/to/rfs-brand]
 
 Writes:
   docs/{favicon.ico, favicon-{16,32,48}.png, icon-192.png, icon-512.png, icon-maskable-512.png, apple-touch-icon.png}
-  src/ApiTester.App/icon.ico   (multi-size 16..256px Windows WPF executable & window icon)
+  src/ApiTester.Cli/icon.ico   (multi-size 16..256px Windows executable icon)
 
 Requires: resvg-py, pillow.
 """
@@ -24,9 +24,9 @@ def main():
     if not os.path.isfile(cli):
         sys.exit(f"rfs-brand tools/make-app-icon.py not found at {cli}")
     svg = os.path.join(DOCS, "icon.svg")
-    app_ico = os.path.join(ROOT, "src", "ApiTester.App", "icon.ico")
+    exe_ico = os.path.join(ROOT, "src", "ApiTester.Cli", "icon.ico")
     subprocess.run(
-        [sys.executable, cli, "--svg", svg, "--out", DOCS, "--favicon-pngs", "--desktop-ico", app_ico],
+        [sys.executable, cli, "--svg", svg, "--out", DOCS, "--favicon-pngs", "--desktop-ico", exe_ico],
         check=True,
     )
 

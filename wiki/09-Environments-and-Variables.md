@@ -6,8 +6,8 @@ variables instead of editing every URL (Uniform Resource Locator).
 ## The idea
 
 An **environment** is a named collection of `{{variable}}` values. Anywhere you write `{{name}}` — in
-a URL, a header, or a body — it's replaced with the active environment's value when you send. Switch
-the active environment and the whole workspace retargets.
+a URL, a header, or a body — it's replaced with the value from the environment you name with `--env`.
+Name another environment and the same requests go somewhere else.
 
 Example: an environment **Staging** with
 
@@ -19,13 +19,26 @@ apiKey = abc123
 lets a request to `https://{{host}}/v1/things` with header `X-Api-Key: {{apiKey}}` hit staging, and a
 **Prod** environment retargets it without touching the request.
 
-## Managing environments (app)
+## Creating and editing environments
 
-- The **Environment** picker in the title bar selects the active environment.
-- **Edit** opens the environments manager: add/rename environments, and edit each one's variables as a
-  key/value grid.
+Environments are part of the workspace. The way to write one by hand is a
+[folder workspace](32-Git-Workspaces-and-Cassettes.md), where each environment is a text file with one
+`name=value` per line:
 
-## Using variables (CLI)
+```powershell
+certapi workspace init .\api-workspace
+Set-Content .\api-workspace\environments\staging.env "host=staging-api.corp"
+certapi send "https://{{host}}/v1/things" --env staging --workspace .\api-workspace
+```
+
+The file's name is the environment's name, unless a `# @certapi.name` line gives another. To edit the
+environments you already have, write your workspace out as a folder with `certapi workspace
+export-dir`, change the files, and read them back with `certapi workspace import-dir`.
+
+Environments also arrive with an imported [Postman, Insomnia, or Bruno](17-Import-and-Export.md)
+collection, and [capturing a value](12-Capturing-Values.md) writes into one.
+
+## Using variables
 
 Pick an environment and override individual variables per run:
 
@@ -41,7 +54,7 @@ certapi send "https://{{host}}/v1/things" --env Staging --var host=localhost:808
 If a `{{token}}` has no value:
 
 - By default you get a **warning** and the literal `{{token}}` is sent as-is.
-- Add `--strict-vars` (CLI — command-line interface) to make an unresolved variable a **hard error**
+- Add `--strict-vars` to make an unresolved variable a **hard error**
   instead — useful in CI (continuous integration) so
   a typo fails the run rather than sending a malformed request. In a
   [data-driven run](13-Data-Driven-Runs.md), this is how a request that needs a per-row value fails
@@ -51,11 +64,13 @@ If a `{{token}}` has no value:
 
 At send time the variable map is built from:
 
-1. The **active environment**'s variables, plus
+1. The variables of the environment named with `--env` (a [chain](12-Capturing-Values.md) can name its
+   own), including values **captured** into it from earlier responses — a login can save `{{token}}`
+   that later requests use, plus
 2. any `--var` **overrides**, plus
-3. values **captured** from earlier responses (see [Capturing Values](12-Capturing-Values.md)) — a
-   login can save `{{token}}` that later requests use, plus
-4. the **environment of the process itself**, through the `env:` namespace — see below.
+3. the **environment of the process itself**, through the `env:` namespace — see below.
+
+Without `--env`, only `--var` and `{{env:NAME}}` fill anything in.
 
 ## Secrets that are never stored: `{{env:NAME}}`
 
@@ -71,7 +86,7 @@ control. That makes it the right way to hold a credential in a continuous-integr
 shared repository: the request text says *which* secret it needs, and the secret itself lives
 wherever your pipeline keeps secrets.
 
-It works anywhere `{{variables}}` do — the app, `send`, `run`, chains, and the MCP server — because
+It works anywhere `{{variables}}` do — `send`, `run`, chains, and the MCP server — because
 they all resolve through the same seam.
 
 Three rules worth knowing:
@@ -86,22 +101,23 @@ Three rules worth knowing:
 
 ## Marking a variable secret
 
-Tick **secret** next to a variable in the environments manager when its value is a credential — an
-API key, a password, a token you pasted in by hand. A secret variable is encrypted in the workspace
-file with the Windows Data Protection API (DPAPI), scoped to the Windows user who saved it, instead of
-sitting in plain text like an ordinary value; a value written by [capture](12-Capturing-Values.md)
-gets the flag automatically, since that's exactly the path that lands a token in an environment.
-Everything else about the variable — its key, and where `{{name}}` is used — works the same either
-way.
+Mark a variable **secret** when its value is a credential — an API key, a password, a token you pasted
+in by hand. A secret variable is encrypted in the workspace with the Windows Data Protection API
+(DPAPI), scoped to the Windows user who saved it, instead of sitting in plain text like an ordinary
+value; a value written by [capture](12-Capturing-Values.md) is marked automatically, since that's
+exactly the path that lands a token in an environment. Everything else about the variable — its key,
+and where `{{name}}` is used — works the same either way.
+
+In a folder workspace, a variable is secret when its value in the `.env` file is the placeholder
+`{{secret}}`; the real value lives in `.env.local`, which Git ignores. See
+[Secrets in a folder workspace](32-Git-Workspaces-and-Cassettes.md#secrets-in-a-folder-workspace).
 
 ## Workspaces vs. environments
 
 An environment lives inside a **workspace** (`state.json` or a `--workspace` file). Export a workspace
 to share both the requests and the environments; `certapi export workspace` strips a secret variable's
 value by default (its key and its **secret** flag still travel), so a shared workspace doesn't hand
-out credentials by accident — `--include-secrets` keeps it, encrypted for whoever exported it. The
-app's own **Export workspace…** always keeps secrets, encrypted for your Windows user, so a variable
-you marked secret only travels to someone who can decrypt it. See
+out credentials by accident — `--include-secrets` keeps it, encrypted for whoever exported it. See
 [Import & Export](17-Import-and-Export.md).
 
-Next: [Collections & History](10-Collections-and-History.md).
+Next: [Collections & Workspaces](10-Collections-and-History.md).

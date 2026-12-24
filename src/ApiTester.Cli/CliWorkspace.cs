@@ -27,18 +27,25 @@ public static class CliWorkspace
         return state;
     }
 
-    private static AppState LoadCore(string? workspacePath, string liveStatePath)
+    /// <summary>What a command given a URL needs of the workspace: certificate pins, environments and
+    /// captured tokens, without the saved requests and their recorded responses. Secrets stay
+    /// encrypted until <see cref="AppState.DecryptEnvironment"/> or <see cref="AppState.DecryptFor"/>.
+    /// Never save the result.</summary>
+    public static AppState LoadLight(string? workspacePath, string liveStatePath) =>
+        LoadCore(workspacePath, liveStatePath, light: true);
+
+    private static AppState LoadCore(string? workspacePath, string liveStatePath, bool light = false)
     {
         AppState state;
         if (workspacePath is null)
         {
-            state = WorkspaceStore.Exists(liveStatePath) ? SafeLoad(liveStatePath) : new AppState();
+            state = WorkspaceStore.Exists(liveStatePath) ? SafeLoad(liveStatePath, light) : new AppState();
         }
         else
         {
             if (!WorkspaceStore.Exists(workspacePath))
                 throw new CliDataException($"Workspace not found: {workspacePath}");
-            state = SafeLoad(workspacePath);
+            state = SafeLoad(workspacePath, light);
         }
         return state;
     }
@@ -94,16 +101,19 @@ public static class CliWorkspace
     public static void ReportSaveResult(StateSaveResult result, string path, TextWriter? warn)
     {
         if (warn is null) return;
-        if (result.BackupPath is not null)
+        if (result.DroppedSecrets)
+            warn.WriteLine($"warning: {path} held secrets this Windows user cannot decrypt, and they are not in the saved file — the previous file was kept as {Path.GetFileName(result.BackupPath)}.");
+        else if (result.BackupPath is not null)
             warn.WriteLine($"note: secrets in {path} are now encrypted — the previous file was copied to {Path.GetFileName(result.BackupPath)} first.");
         if (!result.SecretsEncrypted)
             warn.WriteLine($"warning: per-user encryption is unavailable on this system — secrets in {path} were saved in the clear.");
     }
 
-    private static AppState SafeLoad(string path)
+    private static AppState SafeLoad(string path, bool light)
     {
-        try { return WorkspaceStore.LoadFrom(path); }
-        catch (Exception ex) { throw new CliDataException($"Could not read '{path}': {ex.Message}"); }
+        // Read a recorded response through AppState.KnownGoodOf: this leaves them encrypted.
+        try { return light ? WorkspaceStore.LoadLightFrom(path) : WorkspaceStore.LoadFrom(path, responsesAsStored: true); }
+        catch (Exception ex) { throw new CliDataException($"Could not read '{path}': {ex.Message}", ex); }
     }
 
     public static Dictionary<string, string> BuildVars(
@@ -139,9 +149,23 @@ public static class CliWorkspace
         var prefix = "";
         if (!all)
         {
-            foreach (var segment in path!.Split('/', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+            var segments = Segments(path!);
+            for (int i = 0; i < segments.Length; i++)
             {
+                string segment = segments[i];
                 var matches = scope.Where(n => n.Name.Equals(segment, StringComparison.OrdinalIgnoreCase)).ToList();
+                // A name can hold slashes itself ("GET /v1/orders", the address of an imported curl
+                // command): then as many segments as possible are taken as one name.
+                for (int count = segments.Length - i; matches.Count == 0 && count > 0; count--)
+                {
+                    string joined = string.Join('/', segments, i, count);
+                    matches = scope.Where(n => string.Join('/', Segments(n.Name)).Equals(joined, StringComparison.OrdinalIgnoreCase)).ToList();
+                    if (matches.Count == 0) continue;
+                    if (matches.Count > 1 && matches.Where(n => path!.EndsWith(n.Name, StringComparison.OrdinalIgnoreCase)).ToList() is { Count: > 0 } exact)
+                        matches = exact;   // "GET /a" and "GET /a/" differ only in what the split drops
+                    segment = joined;
+                    i += count - 1;
+                }
                 if (matches.Count == 0)
                     throw new CliDataException($"Nothing named '{segment}' under '{(prefix.Length == 0 ? "collections" : prefix.TrimEnd('/'))}'.");
                 if (matches.Count > 1)
@@ -152,9 +176,9 @@ public static class CliWorkspace
                 prefix += node.Name + "/";
                 if (!node.IsFolder)
                 {
-                    var leaf = Leaves(node, prefix.TrimEnd('/'));
+                    var leaf = Leaves(node, prefix[..^1]);
                     if (leaf.Count == 0)
-                        throw new CliDataException($"'{prefix.TrimEnd('/')}' has no runnable request.");
+                        throw new CliDataException($"'{prefix[..^1]}' has no runnable request.");
                     return leaf;
                 }
                 scope = node.Children;
@@ -166,6 +190,9 @@ public static class CliWorkspace
         if (result.Count == 0) throw new CliDataException("No saved requests found to run.");
         return result;
     }
+
+    private static string[] Segments(string path) =>
+        path.Split('/', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
 
     private static List<(string, CollectionNode)> Leaves(CollectionNode node, string path)
     {

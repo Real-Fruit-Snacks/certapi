@@ -624,7 +624,7 @@ public sealed class TrafficShadowEngine : IAsyncDisposable
             SchemaVersion = AppState.CurrentSchemaVersion,
             Collections = new List<CollectionNode> { folder }
         };
-        return JsonSerializer.Serialize(state, AppStateJsonIndented.Default.AppState);
+        return JsonSerializer.Serialize(state, AppStateJson.Indented.AppState);
     }
 
     public async ValueTask DisposeAsync()

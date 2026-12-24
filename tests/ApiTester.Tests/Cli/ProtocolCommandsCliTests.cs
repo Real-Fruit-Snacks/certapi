@@ -410,16 +410,6 @@ public class ProtocolCommandsCliTests
         Assert.Equal(OAuthAuthorization.CodeChallenge(verifier), challenge);
     }
 
-    // ---- gRPC-Web ----
-
-    [Fact]
-    public void Grpc_web_without_a_descriptor_set_is_a_usage_error()
-    {
-        var r = RunStreaming("grpc", "call", "http://127.0.0.1:9", "certapi.test.Echo/Unary", "--grpc-web");
-        Assert.Equal(2, r.Code);
-        Assert.Contains("--protoset", r.Err);
-    }
-
     // ---- signalr ----
 
     public sealed class TestHub : Hub

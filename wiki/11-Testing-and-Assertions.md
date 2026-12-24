@@ -3,47 +3,61 @@
 Turn a request into a pass/fail check. Assertions run against the response; a request with any failing
 assertion **fails**, which drives exit codes and known-good markers.
 
-## Adding assertions (app)
+## Adding assertions
 
-On the **Tests** tab, add one or more assertion rows. Each has:
+For a one-off request, `certapi send --assert` takes one assertion as text, and is repeatable. The
+command exits 1 if any fails:
+
+```powershell
+certapi send https://api.example.com/health --assert "status == 200" --assert "body status == ok"
+certapi send https://api.example.com/health --assert "time < 500" --assert "header Content-Type contains json"
+```
+
+A saved request keeps its assertions with it, and `certapi run` checks them. They come from
+[importing an OpenAPI document or a Bruno collection](17-Import-and-Export.md), or you write them on
+the request's `# @certapi.assertion` lines in a
+[folder workspace](32-Git-Workspaces-and-Cassettes.md#assertions-and-captures).
+
+Either way, an assertion has these parts:
 
 - **Target** — what to check:
   - **Status** — the HTTP (Hypertext Transfer Protocol) status code
   - **Time** — the elapsed time in milliseconds
-  - **Header** — a response header (name in **Path**)
-  - **Body** — a value in the JSON (JavaScript Object Notation) body at a **Path** (e.g. `data.id`)
+  - **Header** — a response header (its name is the **path**)
+  - **Body** — a value in the JSON (JavaScript Object Notation) body at a **path** (e.g. `data.id`)
   - **Body-text** — the raw body as text
-  - **CORS** — how a browser page on the origin in **Path** would take the response: Value
-    `allowed`, `credentials` (also with cookies or the client certificate), `blocked`, or
-    `exposes <Header-Name>` (and `!exposes <Header-Name>` on the CLI) to assert whether a response
-    header is readable by scripts, with `Equals` or `NotEquals`. The request is sent with that
-    `Origin` header unless it already has one, multiple distinct CORS origins on a `GET`/`HEAD`
-    request are probed individually so reflecting servers are caught, and the Diagnostics view
-    shows the CORS verdict for any request that carries an `Origin`
-- **Operator** — `Equals`, `NotEquals`, `Contains`, `Matches` (regex), `Exists`, `NotExists`,
-  `LessThan`, `GreaterThan`, and `schema` (the JSON at the Path matches a JSON Schema — see below)
-- **Value** — the expected value (not needed for `Exists`/`NotExists`)
-- **Enabled** — tick to include the rule
+  - **CORS** — how a browser page on the origin in the **path** would take the response: `allowed`,
+    `credentials` (also with cookies or the client certificate), `blocked`, or
+    `exposes <Header-Name>` (and `!exposes <Header-Name>`) to assert whether a response
+    header is readable by scripts. The request is sent with that
+    `Origin` header unless it already has one, and multiple distinct CORS origins on a `GET`/`HEAD`
+    request are probed individually so reflecting servers are caught
+- **Operator** — `==`, `!=`, `contains`, `matches` (regex), `exists`, `!exists`, `<`, `>`, and
+  `schema` (the JSON at the path matches a JSON Schema — see below)
+- **Value** — the expected value (not needed for `exists`/`!exists`)
 
-After a send, the Tests tab shows each rule's pass/fail and the actual value.
+A path or value can hold `{{variables}}`, filled in as they are in the request: `body id == {{id}}`. A
+JSON Schema is used as written.
+
+A failed assertion is printed with the value that arrived instead.
 
 ## Examples
 
-| Target | Op | Path | Value | Checks |
-|---|---|---|---|---|
-| Status | Equals | | `200` | the call returned 200 |
-| Status | LessThan | | `300` | any 2xx |
-| Time | LessThan | | `500` | responded within 500 ms |
-| Header | Contains | `Content-Type` | `json` | JSON response |
-| Body | Equals | `data.ok` | `true` | a JSON field's value |
-| Body-text | Matches | | `"id":\s*\d+` | a regex over the whole body |
-| CORS | Equals | `https://app.example.com` | `credentials` | a page there can read it, with credentials |
-| CORS | Equals | `https://app.example.com` | `exposes X-Correlation-Id` | a script there can read `X-Correlation-Id` |
+| Assertion | Checks |
+|---|---|
+| `status == 200` | the call returned 200 |
+| `status < 300` | any 2xx |
+| `time < 500` | responded within 500 ms |
+| `header Content-Type contains json` | JSON response |
+| `body data.ok == true` | a JSON field's value |
+| `body-text matches "id":\s*\d+` | a regex over the whole body |
+| `cors https://app.example.com credentials` | a page there can read it, with credentials |
+| `cors https://app.example.com exposes X-Correlation-Id` | a script there can read `X-Correlation-Id` |
 
 ## JSON Schema assertions
 
-A **Body** rule with the `schema` operator checks the JSON at its Path (`$` for the whole body)
-against a JSON Schema given as the Value. One rule catches what a dozen field checks would: a
+A **Body** rule with the `schema` operator checks the JSON at its path (`$` for the whole body)
+against a JSON Schema given as the value. One rule catches what a dozen field checks would: a
 missing required field, a number where a string belongs, an extra property, an empty array.
 
 ```powershell
@@ -70,8 +84,8 @@ it runs.
 
 Assertions are designed to **fail cleanly**, never crash the run:
 
-- A malformed regex simply doesn't match (fails a `Matches`).
-- A non-JSON body fails any Body-path check rather than erroring.
+- A malformed regex simply doesn't match (fails a `matches`).
+- A non-JSON body fails any body-path check rather than erroring.
 - A regex is **time-bounded** (2 seconds) so a catastrophic-backtracking pattern fails the assertion
   instead of hanging the run.
 

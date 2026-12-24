@@ -10,252 +10,7 @@ namespace ApiTester.Cli.Commands;
 
 public static class SendCommand
 {
-    public const string Help = """
-        Usage: certapi send <url> [options]
-               (or --url <url>)
-
-        Request:
-          -X, --method <m>        HTTP method (default GET)
-          -I, --head              Send HEAD and print the status line and headers
-          -H, --header "k: v"     Add a header (repeatable)
-          -e, --referer <url>     Set the Referer header
-          -A, --user-agent <ua>   Set the User-Agent header
-          --origin <origin>       Send Origin: <origin>, as a page on that origin would, and say on
-                                  stderr whether a browser there could read the response (with and
-                                  without credentials). `certapi cors` also checks the preflight
-          --query name=value      Add a query parameter to the URL, percent-encoded (repeatable)
-          -d, --data <body>       Request body (implies POST unless -X); -d @file reads it from a file, as in curl
-                                  ( --data-file <file> reads a file without interpreting @ ).
-                                  A file that is not UTF-8 text is sent byte for byte, with
-                                  Content-Type application/octet-stream unless --content-type
-          --data-raw <body>       A body taken as written: a leading @ is not a file
-          --data-binary @file     The file's bytes (curl's spelling of --data-file)
-          -T, --upload-file <f>   PUT the file (another -X still wins)
-          -G, --get               Put the -d / --data-urlencode data in the URL's query and send
-                                  GET, as curl does
-          -F, --form name=value   multipart/form-data field; name=@path uploads a file
-                                  (name=@path;type=<ct> sets its content type). Repeatable;
-                                  implies POST. Mutually exclusive with -d.
-          --graphql <query>       Send a GraphQL query (POST, application/json)
-          --gql-variables <json>  A JSON object of GraphQL variables
-          --data-urlencode <d>    A form field, percent-encoded for you (curl's forms: content,
-                                  =content, name=content, @file, name@file). Repeatable; joins
-                                  -d with &; implies POST and application/x-www-form-urlencoded
-          --content-type <ct>     Body content type (default application/json)
-          -b, --cookie <c>        Send cookies: "name=value; other=value" as written, or a
-                                  Netscape cookie file (curl -c's format, browser exports) whose
-                                  cookies for this URL are sent. Repeatable; --cookie-jar still
-                                  keeps the cookies a server sets
-          --bearer <token>        Authorization: Bearer …
-          -u, --basic <user:pass> Authorization: Basic …
-          --digest                Answer the server's Digest challenge with the --basic user and
-                                  password instead (MD5 or SHA-256; the password is never sent)
-          --aws-sigv4 <aws:amz[:region[:service]]>
-                                  Sign with AWS Signature Version 4, curl's spelling. The key id
-                                  and secret come from --basic <key:secret> or AWS_ACCESS_KEY_ID /
-                                  AWS_SECRET_ACCESS_KEY (and AWS_SESSION_TOKEN); region and service
-                                  left out are read from an *.amazonaws.com host
-          --hmac <secret>         Sign with an HMAC. With --hmac-sign it is a template you
-                                  describe; with --http-signature, the standard formats
-          --hmac-sign <template>  The string to sign. Placeholders: {method} {path} {query}
-                                  {sortedQuery} {pathAndQuery} {url} {host} {scheme} {timestamp}
-                                  {timestampMs} {isoTimestamp} {httpDate} {nonce} {uuid} {body}
-                                  {bodySha256} {bodySha256Base64} {bodySha512} {bodyMd5}
-                                  {bodyMd5Base64} {contentType} {contentLength} {keyId}
-                                  {header:Name}; \n \t \\ are escapes
-          --hmac-header <Name: value>
-                                  Where the signature goes (default "X-Signature: {signature}");
-                                  the value may also use {keyId} {timestamp} {nonce}
-          --hmac-set <Name: value>
-                                  Another header to send, filled before signing so the template
-                                  can refer to it (e.g. "X-Timestamp: {timestamp}"). Repeatable
-          --hmac-alg <alg>        sha256 (default), sha384, sha512, sha1
-          --hmac-encoding <enc>   The signature as hex (default), base64 or base64url
-          --hmac-key-id <id>      The key id ({keyId}; required for --http-signature)
-          --hmac-secret-encoding <enc>
-                                  How the secret is written: utf8 (default), base64, hex
-          --http-signature <rfc9421|cavage>
-                                  Sign as HTTP Message Signatures (RFC 9421, hmac-sha256) or the
-                                  older HTTP Signatures draft, with --hmac and --hmac-key-id
-          --hmac-components "<c> …"
-                                  What the signature covers (default: method, authority, path,
-                                  query, and content-type and a body digest when there is a body)
-          --windows-auth          Windows Integrated Auth (Negotiate/NTLM) with your signed-in
-                                  account (aliases: --ntlm, --negotiate)
-          --windows-user <u>      Explicit Windows creds instead of SSO (DOMAIN\user); pair with
-          --windows-password <p>  the password
-          --timeout <seconds>     Default 100
-          --warm                  Route through the running `certapi daemon` over a user-scoped
-                                  named pipe to reuse warm HTTP/2+3 connections and unlocked certs
-          --warm-pipe <name>      Override the named pipe used with --warm
-
-        TLS / certificates:
-          --cert <thumb|subject>  Client certificate from the Windows store
-          --store <location>      CurrentUser (default); LocalMachine searches both stores
-          --cert-file <path>      Client certificate from a file (.pfx/.p12 or .pem/.crt) instead
-          -E <file[:password]>    curl's spelling of --cert-file (and --cert-password)
-          --cert-password <pw>    Password for a .pfx/.p12 certificate file
-          --key-file <path>       Private-key file for a PEM cert whose key is in a separate file
-          --cert-issuer <substr>  Narrow --cert to certificates issued by a matching CA (or use alone)
-          --cert-serial <hex>     Pick the certificate with this serial number (or use alone)
-          --cert-pin <pin>        Smart-card / HSM PIN for the key, supplied ahead of time so a
-                                  headless job is not stopped by the prompt. Prefer CERTAPI_CERT_PIN,
-                                  which keeps it out of the shell history. Windows (CNG) only
-          -k, --insecure          Ignore server certificate errors
-
-
-        """ + TransportFlags.Help + """
-
-
-        Addresses:
-          --all-ips               Send once per address the host resolves to and compare the
-                                  results (one row each; not with --json/-o/--capture/--assert/
-                                  --diff)
-
-        Automatic tokens:
-          A bearer token found in a response (access_token, id_token, token, accessToken, jwt,
-          or an X-Auth-Token / X-Access-Token header) is captured and scoped to that host.
-          Later sends to the same host attach it automatically — unless you pass explicit auth
-          (--bearer / --basic / an Authorization header).
-          --no-auto-token         Disable token capture/reuse and captured-cookie attach for this send
-          --cookie-jar <file>     Load cookies from this file before the send and save every cookie
-                                  the response (and each redirect hop) set back into it, so a
-                                  scripted multi-step login carries across invocations. Plain JSON,
-                                  like curl's -b/-c in one flag; created on first use
-
-        Variables:
-          --env <name>            Environment ({{var}} values) from your workspace
-          --var k=v               Override/add a variable (repeatable)
-          --workspace <file>      Load environments from a workspace file instead of the live state
-          --strict-vars           Unresolved {{tokens}} become an error instead of a warning
-          --capture var=path      Save a response value into an environment variable after the
-                                  send (repeatable). path is a JSON body path (access_token,
-                                  data.token) or header:Name for a response header.
-
-        Testing:
-          --assert "<expr>"       Check the response and exit 1 if it fails (repeatable). Syntax:
-                                    status == 200 | status < 300 | time < 500
-                                    header <name> contains <v> | body <jsonpath> exists
-                                    body-text matches <regex>
-                                    cors <origin> allowed|credentials|blocked (sent with that Origin)
-                                  ops: == != contains matches exists !exists < >
-
-        Diff:
-          --diff <baseline>       Compare the response against a baseline and print what changed:
-                                  a .har file, a .json response file, or 'known-good' (the stored
-                                  response for the matching saved request)
-          --diff-fail             Exit 1 when anything differs (the CI form)
-          --diff-ignore <path>    JSON path to ignore, e.g. data.timestamp (repeatable; a trailing
-                                  * on a segment matches by prefix)
-          --diff-ignore-header <n>  Header to ignore on top of the volatile defaults (repeatable)
-
-        Output:
-          -o, --output <file>     Write the body to a file instead of stdout (-o - writes all of
-                                  it to stdout, even to a console)
-          -D, --dump-header <f>   Write response status line and headers to a file
-          -O, --remote-name       Write it to a file named as the URL's last path segment
-          -i, --include           Print status line and headers before the body
-          --pretty                Pretty-print the body (JSON/XML; hex for binary)
-          --select <path>         Extract a JSON value by path (e.g. data.items[0].id); exits 1 if missing
-          --raw                   With --select: print JSON strings without surrounding quotes
-          --json                  Print a JSON result envelope instead of the raw body
-          -f, --fail              Exit 1 when the HTTP status is 400 or higher
-          --max-size <bytes>      Fail (exit 1) when the response body exceeds this many bytes
-          -q, -s, --quiet         No metadata line on stderr
-          -S, --show-error, -#, --progress-bar
-                                  Accepted for curl habits; errors are always shown, and no
-                                  progress meter is drawn
-          -w, --write-out <fmt>   Print this after the response, curl's way: %{http_code}
-                                  %{time_total} %{size_download} %{url_effective}
-                                  %{redirect_url} %{num_redirects} %{content_type}
-                                  %{header{Name}} %{json} and more; @file reads the template.
-                                  \n and \t are escapes
-          --max-filesize <size>   Refuse a response body larger than this (500k, 10m): nothing is
-                                  kept, exit 1
-          -r, --range <a-b>       Ask for part of the body (bytes=a-b; 500- from 500 on, -500 the
-                                  last 500)
-          -C, --continue-at <n|-> Resume a download into -o's file from byte n, or - for where the
-                                  file ends. A server that ignores ranges gets the file rewritten
-          --timing                Where the time went: DNS, connect, TLS, wait for the server,
-                                  first byte, download, total (stderr; in the envelope with --json)
-          --dry-run               Resolve variables, profile, cert, headers, and URL and print the
-                                  request without sending it (credential headers masked,
-                                  credential query values redacted)
-          --until <expr>          Poll until this assertion passes (same syntax as --assert)
-          --interval <seconds>    Delay between --until or --watch attempts (default 2)
-          --max-wait <seconds>    Max total wait time for --until before failing (default 60)
-          --watch <seconds>       Repeat the request every <seconds> seconds until Ctrl+C
-          --har <file>            Capture the request/response (and every redirect hop) as a
-                                  HAR file, written once when the command finishes
-          --har-include-secrets   Keep credential header values in the captured HAR (Authorization,
-                                  Cookie, Set-Cookie, token, secret and API-key headers;
-                                  redacted by default)
-          --cassette <file>       Append this exchange to a redacted .certsnap time-travel cassette
-          --wire                  Print the plaintext bytes of the exchange: the request as it was
-                                  actually framed and the response as it actually arrived, hex and
-                                  ASCII for anything that isn't text. Direct connections only —
-                                  through a proxy or on HTTP/3 the TLS belongs to the handler, and
-                                  it says so instead of printing nothing
-          --wire-file <path>      Write that transcript to a file instead of stdout
-          --wire-include-secrets  Keep credential header values in it (redacted by default)
-          --frames                Read the same exchange as HTTP/2 frames instead of bytes: type,
-                                  stream, flags, SETTINGS values, window updates and GOAWAY error
-                                  codes — the layer that explains a stalled or refused h2 request.
-                                  Implies --wire; needs --http2
-
-        Global: --debug (verbose diagnostics) and --log-file <path> work here too.
-
-        Examples:
-          (Examples use PowerShell quoting; in cmd.exe write JSON bodies as "{\"user\":\"me\"}".)
-
-          # Simple GET with a client certificate picked by subject
-          certapi send https://api.example.com/users --cert "CN=My Client"
-
-          # POST JSON, pretty-print the response
-          certapi send https://api.example.com/users -X POST -d '{"name":"Ada"}' --pretty
-
-          # Log in once, then call the API — the token is captured and reused automatically
-          certapi send https://api.example.com/login -X POST -d '{"user":"me","pass":"..."}'
-          # the follow-on call sends Authorization: Bearer … automatically
-          certapi send https://api.example.com/orders
-
-          # Headers, query strings, and a file body
-          certapi send "https://api.example.com/search?q=abc" -H "Accept: application/json"
-          certapi send https://api.example.com/upload -X PUT --data-file .\payload.json
-
-          # Upload a file (and a text field) as multipart/form-data (implies POST)
-          certapi send https://api.example.com/upload -F "notes=cover page" -F "file=@.\report.pdf"
-
-          # A GraphQL query with variables
-          certapi send https://api.example.com/graphql --graphql "query($id:ID!){ user(id:$id){ name } }" --gql-variables "{\"id\":1}"
-
-          # Environments and capture rules
-          certapi send "https://{{host}}/login" --env Staging --capture session=data.session_id
-
-          # Save a binary body, keep stderr clean, fail the build on HTTP errors
-          certapi send https://api.example.com/report.pdf -o report.pdf -q --fail
-
-          # A one-line CI smoke test: assert the status and a JSON field, exit 1 if either fails
-          certapi send https://api.example.com/health --assert "status == 200" --assert "body status == ok"
-
-          # Through the corporate proxy, showing every redirect it takes on the way
-          certapi send https://api.example.com/health --proxy http://proxy.corp:8080 --show-redirects
-
-          # Troubleshoot a failing endpoint with full diagnostics in a file
-          certapi send https://api.example.com/broken --debug --log-file broken.log
-
-          # Capture the request/response (and every redirect hop) as a HAR file
-          certapi send https://api.example.com/health --har session.har
-
-          # Record a baseline once, then fail CI when the response stops matching it
-          certapi send https://api.example.com/users --har baseline.har
-          certapi send https://api.example.com/users --diff baseline.har --diff-fail --diff-ignore data.generatedAt
-
-        The body goes to stdout; everything else goes to stderr. To a console window, a binary
-        body is not printed and a text body stops after 1 MB, with a note saying so; a file, a
-        pipe or -o - gets every byte. Exit 0 on a delivered response (any status unless --fail),
-        1 on transport errors, 2/3 on usage/data errors.
-        """;
+    public static string Help => HelpText.For("send");
 
     public static int Run(Args args, TextWriter stdout, TextWriter stderr, Stream bodyOut, CliServices services) =>
         Run(args, stdout, stderr, bodyOut, services, responseChecks: null);
@@ -402,9 +157,17 @@ public static class SendCommand
         if (frames) wire = true;                 // the frame view is a reading of the same capture
         if (wireIncludeSecrets && !wire)
             throw new CliUsageException("--wire-include-secrets only applies together with --wire.");
+        // Windows' slow first-time work starts now, beside the steps below. The URL may still come from
+        // the workspace; then the request itself starts what applies to it. With --warm the daemon has
+        // done this work already, and starting it here would only delay the exit.
+        bool https = !warm && args.Original.Any(a => a.StartsWith("https://", StringComparison.OrdinalIgnoreCase));
+        if (https) WarmUp.Certificates();
+        if (https || (!warm && args.Original.Any(a => a.StartsWith("http://", StringComparison.OrdinalIgnoreCase)))) WarmUp.SystemProxy();
         // Resolve the certificate here (Windows store or a file) so its options are consumed
         // before Positionals() rejects anything option-shaped that's left over.
         var cert = CliCert.Resolve(args, store, services, stderr, services.Environment, out var certOrigin);
+        // The daemon does not take a certificate from a file, so that request is sent from here.
+        if (cert is not null && (https || (warm && certOrigin?.File is not null))) WarmUp.Certificates(cert);
 
         var positionals = args.Positionals();
         if (urlOption is not null && positionals.Count == 0) positionals = new List<string> { urlOption };
@@ -619,7 +382,7 @@ public static class SendCommand
         // ---- variables ----
         // Skip loading/decrypting the workspace when nothing in this send reads or writes it.
         // When we only read tokens/cookies/trust/environments (no capture rules and no known-good
-        // diff), use LoadLightFrom so large History/Collections bodies skip DPAPI decryption.
+        // diff), only those parts are read, and only this request's secrets are decrypted.
         bool needsWorkspace = workspace is not null || envName is not null || captureRules.Count > 0 ||
             !noAutoToken || !insecure ||
             string.Equals(diffBaseline, "known-good", StringComparison.OrdinalIgnoreCase);
@@ -628,6 +391,7 @@ public static class SendCommand
         var state = !needsWorkspace ? new AppState()
                   : lightLoad ? LoadWorkspaceLightOrEmpty(workspace, services, stderr)
                   : LoadWorkspaceOrEmpty(workspace, services, stderr);
+        state.DecryptEnvironment(envName);
         var vars = CliWorkspace.BuildVars(state, envName, varOverrides);
         var unresolved = new List<string>();
         string R(string s)
@@ -636,6 +400,10 @@ public static class SendCommand
             foreach (var m in missing) if (!unresolved.Contains(m)) unresolved.Add(m);
             return resolved;
         }
+
+        string Known(string s) => VariableResolver.Resolve(s, vars).Result;
+        assertRules = AssertionEvaluator.Resolve(assertRules, Known);
+        if (untilRule is not null) untilRule = AssertionEvaluator.Resolve([untilRule], Known)[0];
 
         url = R(url);
         if (querySpecs.Count > 0) url = RequestUrl.AppendQuery(url, ParseQuery(querySpecs).Select(kv => new KeyValuePair<string, string>(R(kv.Key), R(kv.Value))));
@@ -774,6 +542,9 @@ public static class SendCommand
             CompareHeaderValues = true
         };
         var baseline = diffBaseline is null ? null : DiffBaseline.Resolve(diffBaseline, method, url, state, vars);
+
+        if (!noAutoToken) state.DecryptFor(url);
+        if (lightLoad) CliWorkspace.ReportSecretWarnings(state, stderr);
 
         // ---- automatic session token ----
         if (!noAutoToken)
@@ -1094,7 +865,9 @@ public static class SendCommand
         // body owns stdout.
         if (showRedirects && response.Redirects.Count > 0)
             stderr.WriteLine(OutputText.RedirectLines(response.Redirects));
-        if (!quiet) stderr.WriteLine(OutputText.MetaLine(response));
+        // An error is reported even under --quiet (with --json it is in the envelope): a failure that
+        // says nothing leaves a script's author guessing.
+        if (!quiet || (response.Error is not null && !json)) stderr.WriteLine(OutputText.MetaLine(response));
         // Asked for by name, so printed even with --quiet; with --json it is in the envelope instead.
         if (timing && !json)
             stderr.WriteLine("timing: " + (phases?.Render() ?? "no request reached the network"));
@@ -1134,9 +907,11 @@ public static class SendCommand
         bool stateDirty = false;
         if (captureRules.Count > 0 && response.Error is null)
         {
-            var outcome = CaptureApplier.Apply(state, captureRules, response.Body, response.ContentType, response.Headers);
+            var outcome = CaptureApplier.Apply(state, captureRules, response.Body, response.ContentType, response.Headers, envName);
             var ok = outcome.Where(o => o.Ok).Select(o => o.Variable).ToList();
-            if (ok.Count > 0) stderr.WriteLine("captured " + string.Join(", ", ok));
+            if (ok.Count > 0)
+                stderr.WriteLine($"captured {string.Join(", ", ok)} (environment " +
+                                 $"{envName ?? state.Environments.First(e => e.Id == state.ActiveEnvironmentId).Name})");
             foreach (var b in outcome.Where(o => !o.Ok)) stderr.WriteLine($"capture '{b.Variable}' failed: {b.Error}");
             stateDirty |= outcome.Count > 0;
         }
@@ -1161,26 +936,21 @@ public static class SendCommand
             // History/Collections secrets a light load skipped.)
             bool capturesApplied = captureRules.Count > 0 && response.Error is null;
             bool tokenCaptured = !noAutoToken && response.Error is null;
-            if (workspace is null && services.IsGuiRunning())
-                SaveState(state, workspace, services, stderr);   // says why nothing is saved
-            else
+            string statePath = Path.GetFullPath(workspace ?? services.LiveStatePath);
+            try
             {
-                string statePath = Path.GetFullPath(workspace ?? services.LiveStatePath);
-                try
+                WorkspaceStore.RunWithLock(statePath, () =>
                 {
-                    WorkspaceStore.RunWithLock(statePath, () =>
-                    {
-                        var fresh = LoadWorkspaceOrEmpty(workspace, services, stderr);
-                        if (capturesApplied)
-                            CaptureApplier.Apply(fresh, captureRules, response.Body, response.ContentType, response.Headers);
-                        if (tokenCaptured)
-                            TokenService.Capture(fresh, response.FinalUrl(url), response.Body, response.ContentType, response.Headers);
-                        SaveState(fresh, workspace, services, stderr);
-                    });
-                }
-                catch (Exception ex) when (ex is TimeoutException or CliDataException)
-                { stderr.WriteLine($"warning: could not save captured values: {ex.Message}"); }
+                    var fresh = LoadWorkspaceOrEmpty(workspace, services, stderr, toSave: true);
+                    if (capturesApplied)
+                        CaptureApplier.Apply(fresh, captureRules, response.Body, response.ContentType, response.Headers, envName);
+                    if (tokenCaptured)
+                        TokenService.Capture(fresh, response.FinalUrl(url), response.Body, response.ContentType, response.Headers);
+                    SaveState(fresh, workspace, services, stderr);
+                });
             }
+            catch (Exception ex) when (ex is TimeoutException or CliDataException)
+            { stderr.WriteLine($"warning: could not save captured values: {ex.Message}"); }
         }
 
         if (dumpHeaderFile is not null && response.Error is null)
@@ -1521,6 +1291,11 @@ public static class SendCommand
     private static void WriteWire(WireLog log, string? file, bool includeSecrets, bool frames,
                                   TextWriter stdout, TextWriter stderr)
     {
+        if (log.Chunks.Count == 0)
+        {
+            stderr.WriteLine("note: there is no wire transcript: no connection was made, so no bytes were exchanged");
+            return;
+        }
         string rendered = frames ? log.RenderFrames(includeSecrets) : log.Render(includeSecrets);
         if (file is null) { stdout.Write(rendered); return; }
         try
@@ -1597,7 +1372,7 @@ public static class SendCommand
 
     /// <summary>Like <see cref="CliWorkspace.Load"/>, but a missing explicit workspace file yields an
     /// empty workspace instead of an error — --capture is allowed to create the file on save. A
-    /// corrupt *live* state (no --workspace given) is tolerated the same way the GUI tolerates it:
+    /// corrupt *live* state (no --workspace given) is tolerated:
     /// warn on stderr and start fresh, rather than failing every plain send. An explicit --workspace
     /// keeps its current behavior — a corrupt file the caller named is a data error.</summary>
     private static readonly JsonSerializerOptions IndentedJson = new() { WriteIndented = true };
@@ -1608,9 +1383,7 @@ public static class SendCommand
         if (!WorkspaceStore.Exists(path)) return new AppState();
         try
         {
-            var state = WorkspaceStore.LoadLightFrom(path);
-            CliWorkspace.ReportSecretWarnings(state, stderr);
-            return state;
+            return WorkspaceStore.LoadLightFrom(path);
         }
         catch (Exception ex)
         {
@@ -1748,13 +1521,19 @@ public static class SendCommand
         }
     }
 
-    private static AppState LoadWorkspaceOrEmpty(string? workspace, CliServices services, TextWriter stderr)
+    /// <summary>The workspace, or an empty one when there is none. A live state whose contents cannot
+    /// be parsed also becomes an empty one, after a copy is kept. <paramref name="toSave"/>: the result
+    /// will be written over the file, so a file that is only out of reach for now (another program
+    /// holds it open, or access was denied) is an error. An empty workspace saved over it would
+    /// erase everything it holds.</summary>
+    private static AppState LoadWorkspaceOrEmpty(string? workspace, CliServices services, TextWriter stderr, bool toSave = false)
     {
         if (workspace is not null && !WorkspaceStore.Exists(workspace)) return new AppState();
+        TextWriter? warn = toSave ? null : stderr;   // the load at the start of the send has said it
         if (workspace is null)
         {
-            try { return CliWorkspace.Load(null, services.LiveStatePath, stderr); }
-            catch (CliDataException ex)
+            try { return CliWorkspace.Load(null, services.LiveStatePath, warn); }
+            catch (CliDataException ex) when (!toSave || ex.InnerException is not (IOException or UnauthorizedAccessException))
             {
                 // A captured token is saved back after the send; that save must not replace the
                 // workspace it could not read, so a copy of it is kept first.
@@ -1764,16 +1543,11 @@ public static class SendCommand
                 return new AppState();
             }
         }
-        return CliWorkspace.Load(workspace, services.LiveStatePath, stderr);
+        return CliWorkspace.Load(workspace, services.LiveStatePath, warn);
     }
 
     private static void SaveState(AppState state, string? workspace, CliServices services, TextWriter stderr)
     {
-        if (workspace is null && services.IsGuiRunning())
-        {
-            stderr.WriteLine("note: the GUI is running — captured values were not saved (it would overwrite them on close).");
-            return;
-        }
         string path = workspace ?? services.LiveStatePath;
         try { CliWorkspace.ReportSaveResult(WorkspaceStore.SaveTo(state, path), path, stderr); }
         catch (Exception ex) { stderr.WriteLine($"warning: could not save captured values: {ex.Message}"); }

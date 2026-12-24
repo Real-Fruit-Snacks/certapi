@@ -88,7 +88,9 @@ public sealed class DpapiSecretProtector : ISecretProtector
 
     /// <inheritdoc />
     public string? Unprotect(string stored) =>
-        IsAvailable && SecretProtection.LooksProtected(stored) ? UnprotectCore(stored) : null;
+        // Not gated on IsAvailable: its probe is two more calls into lsass, and where DPAPI does not
+        // work this one fails the same way.
+        OperatingSystem.IsWindows() && SecretProtection.LooksProtected(stored) ? UnprotectCore(stored) : null;
 
     // Never throws: any P/Invoke failure, bad Base64, or marshaling error returns null.
     private static string? ProtectCore(string plaintext)

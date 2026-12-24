@@ -1,0 +1,40 @@
+Usage: certapi graphql introspect <url> [--sdl] [--out <file>] [--json] [options]
+       certapi graphql query <url> <query|@file|@-> [--variables <json|@file>]
+                             [--operation <name>] [--select <path>] [--json] [options]
+       certapi graphql subscribe <url> <subscription|@file|@-> [--variables <json|@file>]
+                                 [--operation <name>] [--protocol ws|sse]
+                                 [--max-events <n>] [--timeout <s>] [--json] [options]
+
+First-class GraphQL client over mutual TLS: introspect schemas (summary or GraphQL SDL),
+execute queries/mutations with typed variables and JSON field selection, and stream live
+subscriptions over RFC graphql-transport-ws (WebSocket) or GraphQL-over-SSE.
+
+Options:
+  --sdl                   Render introspection result as GraphQL SDL (introspect)
+  --out <file>            Write introspection SDL or JSON to this file (introspect)
+  --variables <json|@f>   JSON object of GraphQL variables (or @file path)
+  --operation <name>      Explicit GraphQL operationName when document has multiple ops
+  --select <path>         Extract a dot/bracket JSON path from the query response (e.g. data.user.id)
+  --protocol <ws|sse>     Subscription transport: ws (graphql-transport-ws) or sse (default: auto)
+  --max-events <n>        Stop subscription after receiving N 'next' events (default: unlimited)
+  --timeout <seconds>     Request or subscription timeout in seconds (default: 100)
+  -H, --header "k: v"     Custom request header (repeatable)
+  --bearer <token>        Shorthand for -H "Authorization: Bearer <token>"
+  --workspace <path>      Read pinned server certs from a workspace file or folder
+  --insecure              Ignore server certificate errors
+  --json                  Emit machine-readable JSON (NDJSON for subscribe)
+
+TLS / certificates:
+<<certificate options>>
+<<transport options>>
+Safe mode (--safe-mode): allows introspect and read-only query operations; blocks mutations
+and subscriptions with exit 2.
+
+Global: --debug, --log-file, --profile, --config, --no-config, --trace, --safe-mode.
+
+Examples:
+  certapi graphql introspect https://api.corp/graphql --sdl --out schema.graphql
+  certapi graphql query https://api.corp/graphql "query { me { id name } }" --select data.me.name
+  certapi graphql query https://api.corp/graphql @query.graphql --variables @vars.json --json
+  certapi graphql subscribe wss://api.corp/graphql "subscription { alerts { id } }" --protocol ws --max-events 5
+  certapi graphql subscribe https://api.corp/graphql "subscription { ticks }" --protocol sse --max-events 3

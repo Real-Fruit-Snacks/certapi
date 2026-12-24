@@ -3,12 +3,14 @@ using System.Text.Json;
 namespace ApiTester.Core;
 
 /// <summary>Applies a request's capture rules to a response, writing extracted values into the
-/// active environment (auto-creating one named "Captured" when none is active).</summary>
+/// environment asked for, or the active one (auto-creating one named "Captured" when none is
+/// active).</summary>
 public static class CaptureApplier
 {
     public static IReadOnlyList<(string Variable, bool Ok, string? Error)> Apply(
         AppState state, IEnumerable<CaptureRule> rules,
-        byte[] body, string? contentType, IReadOnlyList<KeyValuePair<string, string>> headers)
+        byte[] body, string? contentType, IReadOnlyList<KeyValuePair<string, string>> headers,
+        string? environmentName = null)
     {
         var results = new List<(string, bool, string?)>();
         var applicable = rules.Where(r => r.Enabled && !string.IsNullOrWhiteSpace(r.Variable)).ToList();
@@ -41,7 +43,8 @@ public static class CaptureApplier
                 }
 
                 if (extracted.value is null) { results.Add((rule.Variable.Trim(), false, extracted.error)); continue; }
-                env ??= ActiveEnvironment(state);
+                env ??= state.Environments.FirstOrDefault(e => e.Name.Equals(environmentName, StringComparison.OrdinalIgnoreCase))
+                    ?? ActiveEnvironment(state);
                 Upsert(env, rule.Variable.Trim(), extracted.value);
                 results.Add((rule.Variable.Trim(), true, null));
             }
@@ -81,8 +84,7 @@ public static class CaptureApplier
         // a session id - and this is precisely the path that lands credentials in an environment
         // file, so what a capture writes is treated as a secret whether or not the variable existed
         // before.
-        // Locked on the collection itself: the desktop app registers that same object with WPF's
-        // collection synchronization, so a list bound to it reads safely while a run writes.
+        // Locked on the list itself, which requests running side by side share.
         lock (env.Variables)
         {
             var existing = env.Variables.FirstOrDefault(v => v.Key == key);

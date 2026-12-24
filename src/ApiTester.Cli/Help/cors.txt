@@ -1,0 +1,95 @@
+Usage: certapi cors <url> --origin <origin> [options]
+       certapi cors <url> --audit [--origin <trusted origin>] [options]
+       certapi cors <url> --diff <other-url> --origin <origin> [options]
+       certapi cors --from-har <file> [--origin <origin>] [options]
+       certapi cors --from-openapi <spec.json> --origin <origin> [options]
+
+Checks a URL the way a browser checks a cross-origin request from a page on <origin>, with
+your client certificate: it works out whether the browser would send a preflight first and
+why, sends that preflight (OPTIONS, with no cookies or Authorization, as a browser does),
+then the request itself with the Origin header, and judges both against the CORS rules —
+Access-Control-Allow-Origin, -Credentials, -Methods, -Headers, -Max-Age, -Expose-Headers,
+cross-site Set-Cookie attributes, CORP/COEP/COOP, and Timing-Allow-Origin.
+Each rule that passed or failed is listed in words, then the verdict, and which response
+headers a script would be able to read.
+
+  --origin <origin>       The page's origin, e.g. https://app.example.com (required).
+                          Repeatable, or comma-separated: several origins are checked
+                          in turn and shown as a table
+  -X, --method <m>        The method the page's script uses (default GET). Repeatable
+                          or comma-separated, like --origin
+  -H, --header "k: v"     A header the script sets (repeatable). Headers a page cannot set
+                          (Cookie, Host, Origin, Sec-*, …) are left out, as a browser would
+  -d, --data <body>       A body; its Content-Type is application/json unless
+                          --content-type or -H "Content-Type: …" says otherwise
+  --content-type <ct>     The body's content type
+  --credentials           The page sends credentials (cookies, fetch credentials:
+                          "include"), which tightens every rule
+  --actual                Also send the request itself when the method is not GET/HEAD
+                          (by default an unsafe method is only preflighted, so the check
+                          changes nothing on the server)
+  --preflight-only        Never send the request itself
+  --private-network       Check Private Network Access as well: the preflight carries
+                          Access-Control-Request-Private-Network: true and the answer
+                          must allow it (for a public page calling a private address)
+  --audit                 Probe for misconfigurations instead: an arbitrary origin, null,
+                          look-alikes (prefix, suffix, port, userinfo, underscore, backtick,
+                          unescaped dot), plain http, localhost dev origins (for public
+                          targets), missing Vary: Origin, and preflight reflection, each
+                          graded by what it can read. Only GET and OPTIONS are sent.
+                          Exit 1 on a high or medium finding
+  --preflight-without-cert  Send the preflight without the client certificate, as the
+                          Fetch standard does: a server that demands one in the TLS
+                          handshake then refuses the preflight before CORS is reached
+                          (with --audit, also flags if an unauthenticated OPTIONS fails)
+  --suggest [<framework>] Also print the server configuration that grants what was
+                          checked: aspnet, nginx, express, spring, iis, apigateway, apim,
+                          yarp, cloudflare, caddy, traefik, apache, fastapi or go
+                          (all of them when none is named; included in --json output too)
+  --max-age <seconds>     Preflight Access-Control-Max-Age used in --suggest (default 600)
+  --diff <other-url>      Compare the CORS policy of <url> against <other-url> for every
+                          --origin and -X combination (e.g. staging vs production).
+                          Exit 0 when identical, 1 when they differ
+  --from-har <file>       Check every cross-origin request in a browser capture instead
+                          of a URL: the recorded preflight and response of each request
+                          that carried an Origin, judged as the browser judged them
+                          (--origin judges them all as if from that page)
+  --from-openapi <file>   Sweep every operation in an OpenAPI 3.x / Swagger 2.0 JSON spec
+                          against --origin (GET/HEAD in full, unsafe methods preflighted
+                          unless --actual). Use --base-url to override the spec's server
+  --base-url <url>        With --from-openapi, override the spec's base server URL
+  --live                  With --from-har, also re-check each distinct request now
+                          (GET and HEAD in full, anything else by its preflight)
+  --json                  The result as JSON
+  -q, --quiet             Only the verdict line (with --from-har, only blocked requests)
+
+TLS / certificates:
+<<certificate options>>
+  --insecure              Ignore server certificate errors
+
+<<transport options>>
+
+A ws:// or wss:// URL is a WebSocket: CORS does not apply to it, and a browser sends cookies
+and the client certificate on the handshake from any page, so the server's own Origin check
+is what matters. --origin tries a handshake from each origin (accepted or refused), and
+--audit tries the audit's origins and grades cross-site WebSocket hijacking.
+
+Redirects are followed one hop at a time, as a browser follows them: each hop is checked,
+a new preflight is sent where the new address needs one, and after a redirect to another
+origin the request carries Origin: null. --max-redirs and --no-redirect apply.
+
+Global: --debug (verbose diagnostics) and --log-file <path> work here too.
+
+Examples:
+  certapi cors https://api.example.com/orders --origin https://app.example.com --cert "CN=svc"
+  certapi cors https://api.example.com/orders --origin http://localhost:3000 -X PUT -H "X-Api-Key: k" --credentials
+  certapi cors https://api.example.com/orders --origin https://app.example.com -X DELETE --actual --json
+  certapi cors https://api.example.com/orders --origin https://app.example.com,http://localhost:3000 -X GET,PUT
+  certapi cors https://api.example.com/me --audit --origin https://app.example.com --cert "CN=svc"
+  certapi cors https://api.example.com/orders --origin https://app.example.com -X PUT --suggest apim --max-age 3600
+  certapi cors https://staging.example.com/orders --diff https://api.example.com/orders --origin https://app.example.com -X GET,PUT
+  certapi cors --from-har portal.har --live --cert "CN=svc"
+  certapi cors --from-openapi openapi.json --base-url https://staging.example.com --origin https://app.example.com
+  certapi cors wss://api.example.com/hub --audit --origin https://app.example.com --cert "CN=svc"
+
+Exit 0 when a browser would allow it (every combination, for a table), 1 when it would block it.

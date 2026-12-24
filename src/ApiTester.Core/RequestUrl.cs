@@ -44,7 +44,7 @@ public static class RequestUrl
         return head + sep + q + fragment;
     }
 
-    // Mirror of the App's UrlHelper.Combine, kept here so Core stays self-contained and testable.
+    // As UrlHelper.Combine.
     private static string UrlCombine(string? baseUrl, string? path)
     {
         path = (path ?? "").Trim();

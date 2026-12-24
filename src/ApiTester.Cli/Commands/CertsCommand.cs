@@ -6,62 +6,11 @@ namespace ApiTester.Cli.Commands;
 
 public static class CertsCommand
 {
-    public const string Help = """
-        Usage: certapi certs [--filter <text>] [--store CurrentUser|LocalMachine]
-                             [--valid-only] [--client-auth-only]
-                             [--expiring-within <days> [--fail]] [--json]
-               certapi certs --inspect <thumb|subject> [--store CurrentUser|LocalMachine]
-                             [--check-revocation] [--json]
-               certapi certs --inspect-file <path> [--cert-password <pw>] [--key-file <path>]
-                             [--check-revocation] [--json]
-               certapi certs --providers [--pkcs11-module <path>] [--json]
-               certapi certs --health [--target <url|@file>]... [--store CurrentUser|LocalMachine]
-                             [--warn-days <n>] [--fail-days <n>] [--concurrency <n>]
-                             [--check-revocation] [--ca-file <pem>] [--insecure]
-                             [--workspace <file>] [--json | --prometheus] [--html-report <file>]
-
-        Lists client certificates from the Windows store (subject, thumbprint, expiry,
-        client-auth EKU), inspects one certificate in detail without needing openssl, or runs
-        the Fleet Certificate Health Radar (--health) across your store and remote TLS endpoints.
-
-          --filter <text>            Substring-match subject, issuer, or thumbprint
-          --store <location>         CurrentUser (default); LocalMachine searches both stores
-          --valid-only               Hide already-expired certificates
-          --client-auth-only         Show only certificates carrying the Client Authentication EKU
-          --expiring-within <days>   Show only certificates expired or expiring within <days> days
-          --fail                     With --expiring-within: exit 1 when any matching certificate is found
-          --inspect <thumb|subject>  Show full X.509 details for one store certificate
-          --inspect-file <path>      Show full X.509 details for a .pfx/.p12/.pem/.crt/.cer file
-          --cert-password <pw>       Password for an encrypted .pfx/.p12 file with --inspect-file
-          --key-file <path>          Separate private key file for a PEM file with --inspect-file
-          --check-revocation         Check online OCSP/CRL revocation when inspecting or auditing health
-          --providers                List available OS and hardware PKI providers (Windows Store, PKCS#11, Keychain, TPM 2.0)
-          --pkcs11-module <path>     Probe an explicit local PKCS#11 module path with --providers
-          --health                   Run the Fleet Certificate Health Radar on store certs and any --target URLs
-          --target <url|@file>       Remote TLS endpoint URL or @file list for --health (repeatable)
-          --warn-days <n>            Warn threshold in days for --health (default: 30)
-          --fail-days <n>            Fail threshold in days for --health (default: 14; exits 1 on violation)
-          --concurrency <n>          Max parallel endpoint probes for --health (default: 8)
-          --ca-file <pem>            Extra trusted root CA PEM/DER file for --health (repeatable)
-          --insecure                 Ignore server trust chain errors for --health endpoint probes
-          --workspace <file>         Workspace file supplying pinned TrustedServerCerts for --health
-          --prometheus               Emit Prometheus exposition metrics for --health
-          --html-report <file>       Write a self-contained Cyclorama Dawn HTML5 health report for --health
-          --json                     Emit JSON instead of text
-
-        Global: --debug (verbose diagnostics) and --log-file <path> work here too.
-
-        Examples:
-          certapi certs
-          certapi certs --store LocalMachine --valid-only
-          certapi certs --expiring-within 30 --fail
-          certapi certs --inspect "CN=My Client"
-          certapi certs --inspect-file .\client.pfx --cert-password secret
-          certapi certs --json
-        """;
+    public static string Help => HelpText.For("certs");
 
     public static int Run(Args args, TextWriter stdout, TextWriter stderr, CliServices services)
     {
+        WarmUp.CertificateNames();
         string? filter = args.Value("--filter");
         string store = args.Value("--store") ?? services.Profile?.Store ?? "CurrentUser";
         bool json = args.Flag("--json");
@@ -229,7 +178,7 @@ public static class CertsCommand
                 }
 
                 var details = CertificateInspector.Inspect(target, checkRevocation);
-                if (json) stdout.WriteLine(JsonSerializer.Serialize(details, CliIndentedJsonContext.Default.CertificateDetails));
+                if (json) stdout.WriteLine(JsonSerializer.Serialize(details, CliJsonContext.Indented.CertificateDetails));
                 else stdout.WriteLine(CertificateInspector.FormatText(details));
                 return ExitCodes.Ok;
             }

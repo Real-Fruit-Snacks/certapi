@@ -10,7 +10,6 @@ using System.Text;
 using System.Text.Json;
 using ApiTester.Cli;
 using ApiTester.Core;
-using ApiTester.Grpc;
 using Xunit;
 
 namespace ApiTester.Tests;
@@ -27,110 +26,6 @@ public class MoonshotPhaseFiveTests
     }
 
     // ---- 1. Built-In .proto Lexer/Parser + WKT Auto-Resolution ----
-
-    [Fact]
-    public void ProtoSourceCompiler_compiles_proto3_maps_oneofs_optional_enums_imports_and_wkts()
-    {
-        string tmp = Path.Combine(Path.GetTempPath(), "certapi-proto-" + Guid.NewGuid().ToString("N")[..8]);
-        string incDir = Path.Combine(tmp, "inc");
-        Directory.CreateDirectory(incDir);
-        try
-        {
-            File.WriteAllText(Path.Combine(incDir, "common.proto"), """
-                syntax = "proto3";
-                package acme.common;
-                enum Status {
-                  option allow_alias = true;
-                  STATUS_UNSPECIFIED = 0;
-                  STATUS_OK = 1;
-                  STATUS_ACTIVE = 1;
-                }
-                message Tag {
-                  string key = 1;
-                  optional string note = 2;
-                }
-                """);
-
-            string mainProto = Path.Combine(tmp, "orders.proto");
-            File.WriteAllText(mainProto, """
-                syntax = "proto3";
-                package acme.orders;
-                import "common.proto";
-                import "google/protobuf/timestamp.proto";
-                import "google/protobuf/empty.proto";
-
-                message OrderRequest {
-                  string id = 1 [json_name = "orderId"];
-                  map<string, int32> counts = 2;
-                  repeated acme.common.Tag tags = 3;
-                  oneof target {
-                    string email = 4;
-                    int64 account_id = 5;
-                  }
-                  optional bool dry_run = 6;
-                }
-
-                message OrderReply {
-                  acme.common.Status status = 1;
-                  google.protobuf.Timestamp created_at = 2;
-                }
-
-                service OrderService {
-                  rpc GetOrder (OrderRequest) returns (OrderReply);
-                  rpc WatchOrders (google.protobuf.Empty) returns (stream OrderReply);
-                  rpc Upload (stream OrderRequest) returns (OrderReply);
-                  rpc Chat (stream OrderRequest) returns (stream OrderReply);
-                }
-                """);
-
-            var set = GrpcDescriptorSet.LoadProtoFiles(new[] { mainProto }, new[] { incDir });
-            var svc = Assert.Single(set.Services);
-            Assert.Equal("acme.orders.OrderService", svc.Name);
-            Assert.Equal(4, svc.Methods.Count);
-            Assert.Contains(svc.Methods, m => m.Name == "GetOrder" && !m.ClientStreaming && !m.ServerStreaming);
-            Assert.Contains(svc.Methods, m => m.Name == "WatchOrders" && !m.ClientStreaming && m.ServerStreaming);
-            Assert.Contains(svc.Methods, m => m.Name == "Upload" && m.ClientStreaming && !m.ServerStreaming);
-            Assert.Contains(svc.Methods, m => m.Name == "Chat" && m.ClientStreaming && m.ServerStreaming);
-
-            // Offline CLI `grpc list --proto` works with zero network.
-            var cli = RunCli(null, "grpc", "list", "--proto", mainProto, "--proto-path", incDir, "--json");
-            Assert.Equal(ExitCodes.Ok, cli.Code);
-            using var doc = JsonDocument.Parse(cli.Out);
-            Assert.Equal("acme.orders.OrderService", doc.RootElement[0].GetProperty("service").GetString());
-        }
-        finally
-        {
-            if (Directory.Exists(tmp)) Directory.Delete(tmp, recursive: true);
-        }
-    }
-
-    [Fact]
-    public void ProtoSourceCompiler_rejects_unsupported_edition_and_extend_with_line_diagnostics()
-    {
-        var ex1 = Assert.Throws<GrpcDescriptorSetException>(() =>
-            GrpcDescriptorSet.LoadProtoSource("edition = \"2023\";\nmessage A { string x = 1; }\n", "ed.proto"));
-        Assert.Contains("ed.proto:1:1", ex1.Message);
-
-        var ex2 = Assert.Throws<GrpcDescriptorSetException>(() =>
-            GrpcDescriptorSet.LoadProtoSource("syntax = \"proto2\";\nmessage A { optional string x = 1; }\nextend A { optional int32 y = 2; }\n", "ext.proto"));
-        Assert.Contains("ext.proto:3:1", ex2.Message);
-    }
-
-    [Fact]
-    public void GrpcCommand_rejects_conflicting_proto_flags_and_accepts_grpc_web_with_proto()
-    {
-        var r1 = RunCli(null, "grpc", "list", "--protoset", "a.pb", "--proto", "a.proto");
-        Assert.Equal(ExitCodes.Usage, r1.Code);
-
-        var r2 = RunCli(null, "grpc", "list", "--proto-path", ".");
-        Assert.Equal(ExitCodes.Usage, r2.Code);
-
-        var r3 = RunCli(null, "grpc", "list", "--wire", "https://127.0.0.1:5001");
-        Assert.Equal(ExitCodes.Usage, r3.Code);
-
-        var r4 = RunCli(null, "grpc", "call", "https://127.0.0.1:5001", "a.S/M", "--server-streaming");
-        Assert.Equal(ExitCodes.Usage, r4.Code);
-    }
 
     // ---- 2. Schemaless Protobuf Wire Decoder + MITM Decoding ----
 
@@ -175,86 +70,6 @@ public class MoonshotPhaseFiveTests
         byte[] b64 = Encoding.ASCII.GetBytes(Convert.ToBase64String(framed));
         Assert.True(ProtobufWireDecoder.TryDecodeHttpPayload("application/grpc-web-text", b64, out var webTextJson));
         Assert.Contains("\"Ada\"", webTextJson);
-
-        // ParseRawWireInput accepts hex: and base64:
-        Assert.Equal(msg, ProtobufWireDecoder.ParseRawWireInput("hex:" + Convert.ToHexString(msg)));
-        Assert.Equal(msg, ProtobufWireDecoder.ParseRawWireInput("base64:" + Convert.ToBase64String(msg)));
-    }
-
-    [Fact]
-    public async Task GrpcCommand_wire_and_proto_call_loopback_grpc_web_server()
-    {
-        // Response payload: field 1 string "Hi Ada"
-        byte[] respMsg = [0x0a, 0x06, (byte)'H', (byte)'i', (byte)' ', (byte)'A', (byte)'d', (byte)'a'];
-        byte[] trailer = Encoding.ASCII.GetBytes("grpc-status: 0\r\n");
-        byte[] framed = new byte[5 + respMsg.Length + 5 + trailer.Length];
-        framed[0] = 0x00;
-        BinaryPrimitives.WriteUInt32BigEndian(framed.AsSpan(1, 4), (uint)respMsg.Length);
-        respMsg.CopyTo(framed, 5);
-        int tOff = 5 + respMsg.Length;
-        framed[tOff] = 0x80;
-        BinaryPrimitives.WriteUInt32BigEndian(framed.AsSpan(tOff + 1, 4), (uint)trailer.Length);
-        trailer.CopyTo(framed, tOff + 5);
-
-        using var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        var serverTask = Task.Run(async () =>
-        {
-            for (int hit = 0; hit < 2; hit++)
-            {
-                using var tcp = await listener.AcceptTcpClientAsync(cts.Token);
-                using var ns = tcp.GetStream();
-                byte[] buf = new byte[4096];
-                _ = await ns.ReadAsync(buf, cts.Token);
-                byte[] hdr = Encoding.ASCII.GetBytes(
-                    $"HTTP/1.1 200 OK\r\nContent-Type: application/grpc-web+proto\r\nContent-Length: {framed.Length}\r\nConnection: close\r\n\r\n");
-                await ns.WriteAsync(hdr, cts.Token);
-                await ns.WriteAsync(framed, cts.Token);
-                await ns.FlushAsync(cts.Token);
-            }
-        });
-
-        string tmp = Path.Combine(Path.GetTempPath(), "certapi-p5-grpc-" + Guid.NewGuid().ToString("N")[..8]);
-        Directory.CreateDirectory(tmp);
-        try
-        {
-            string protoFile = Path.Combine(tmp, "greet.proto");
-            File.WriteAllText(protoFile, """
-                syntax = "proto3";
-                package demo;
-                message HelloReq { string name = 1; }
-                message HelloReply { string message = 1; }
-                service Greeter { rpc SayHello (HelloReq) returns (HelloReply); }
-                """);
-
-            // 1) --wire mode with hex: payload (assert canonical BuildCallEnvelope JSON shape)
-            var rWire = RunCli(null, "grpc", "call", $"http://127.0.0.1:{port}", "demo.Greeter/SayHello",
-                "--wire", "--grpc-web", "-d", "hex:0a03416461", "--json");
-            Assert.Equal(ExitCodes.Ok, rWire.Code);
-            using (var doc = JsonDocument.Parse(rWire.Out))
-            {
-                Assert.Equal(0, doc.RootElement.GetProperty("status").GetInt32());
-                Assert.Equal("OK", doc.RootElement.GetProperty("statusName").GetString());
-                Assert.True(doc.RootElement.TryGetProperty("trailers", out _));
-                Assert.Equal("Hi Ada", doc.RootElement.GetProperty("message").GetProperty("1").GetString());
-            }
-
-            // 2) --proto mode with JSON payload
-            var rProto = RunCli(null, "grpc", "call", $"http://127.0.0.1:{port}", "demo.Greeter/SayHello",
-                "--proto", protoFile, "--grpc-web", "-d", "{\"name\":\"Ada\"}", "--json");
-            Assert.Equal(ExitCodes.Ok, rProto.Code);
-            Assert.Contains("Hi Ada", rProto.Out);
-
-            await serverTask;
-        }
-        finally
-        {
-            cts.Cancel();
-            listener.Stop();
-            if (Directory.Exists(tmp)) Directory.Delete(tmp, true);
-        }
     }
 
     [Fact]
@@ -446,63 +261,6 @@ public class MoonshotPhaseFiveTests
         };
         var (suspectedBurp, _, _) = TlsWireFingerprint.DetectMiddlebox(burpChain, serverTrusted: true, trustProblem: null, new[] { "h2" }, "h2", "TLS 1.3");
         Assert.True(suspectedBurp);
-    }
-
-    [Fact]
-    public void ProtoSourceCompiler_hardening_rejects_path_traversal_deep_nesting_bad_map_keys_and_supports_proto2_floats_packed()
-    {
-        string tmp = Path.Combine(Path.GetTempPath(), "certapi-proto-sec-" + Guid.NewGuid().ToString("N")[..8]);
-        Directory.CreateDirectory(tmp);
-        try
-        {
-            // 1. Path traversal / rooted / UNC imports rejected cleanly.
-            foreach (string badImport in new[] { "../secret.proto", "/etc/passwd", @"C:\Windows\win.ini", @"\\server\share\x.proto" })
-            {
-                string f = Path.Combine(tmp, "bad_" + Guid.NewGuid().ToString("N")[..6] + ".proto");
-                File.WriteAllText(f, $"syntax = \"proto3\"; import \"{badImport.Replace("\\", "\\\\")}\"; message X {{}}");
-                Assert.Throws<GrpcDescriptorSetException>(() => ProtoSourceCompiler.CompileFiles(new[] { f }, new[] { tmp }));
-            }
-
-            // 2. Deep nesting throws GrpcDescriptorSetException instead of StackOverflowException.
-            var deepSb = new StringBuilder("syntax = \"proto3\"; ");
-            for (int i = 0; i < 80; i++) deepSb.Append($"message M{i} {{ ");
-            for (int i = 0; i < 80; i++) deepSb.Append("} ");
-            Assert.Throws<GrpcDescriptorSetException>(() => ProtoSourceCompiler.CompileSource(deepSb.ToString()));
-
-            // 3. Invalid map key types (double / bytes) and overflow field numbers throw GrpcDescriptorSetException.
-            Assert.Throws<GrpcDescriptorSetException>(() => ProtoSourceCompiler.CompileSource("syntax = \"proto3\"; message M { map<bytes, string> x = 1; }"));
-            Assert.Throws<GrpcDescriptorSetException>(() => ProtoSourceCompiler.CompileSource("syntax = \"proto3\"; message M { string x = 999999999999999; }"));
-            Assert.Throws<GrpcDescriptorSetException>(() => ProtoSourceCompiler.CompileSource("syntax = \"proto3\"; message M { required string x = 1; }"));
-
-            // 4. Proto2 required, default floats (1.5e-3, .5), [packed = true], contextual enum value names, and json_name on map.
-            string proto2 = """
-                syntax = "proto2";
-                package legacy;
-                enum Mode {
-                  MODE_UNSPECIFIED = 0;
-                  option = 1;
-                  reserved = 2;
-                }
-                message Item {
-                  required string id = 1;
-                  optional double ratio = 2 [default = 1.5e-3];
-                  optional float bias = 3 [default = .5];
-                  repeated int32 nums = 4 [packed = true];
-                  optional Mode mode = 5 [default = option];
-                  map<string, int32> tags = 6 [json_name = "tagMap"];
-                }
-                """;
-            var files = ProtoSourceCompiler.CompileSource(proto2, "legacy.proto");
-            var msg = Assert.Single(files[0].MessageType);
-            Assert.Equal("1.5e-3", msg.Field[1].DefaultValue);
-            Assert.Equal(".5", msg.Field[2].DefaultValue);
-            Assert.True(msg.Field[3].Options.Packed);
-            Assert.Equal("tagMap", msg.Field[5].JsonName);
-        }
-        finally
-        {
-            if (Directory.Exists(tmp)) Directory.Delete(tmp, true);
-        }
     }
 
     [Fact]

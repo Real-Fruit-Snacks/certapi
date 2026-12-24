@@ -150,7 +150,7 @@ public class DocsTests
         ["BenchCommand.cs"] = "bench", ["SseCommand.cs"] = "sse", ["WsCommand.cs"] = "ws",
         ["CertsCommand.cs"] = "certs", ["SelfTestCommand.cs"] = "selftest", ["MockCommand.cs"] = "mock",
         ["ImportCommand.cs"] = "import", ["ExportCommand.cs"] = "export", ["TrustCommand.cs"] = "trust",
-        ["ServeCommand.cs"] = "serve", ["GrpcCommand.cs"] = "grpc", ["McpCommand.cs"] = "mcp",
+        ["ServeCommand.cs"] = "serve", ["McpCommand.cs"] = "mcp",
         ["DoctorCommand.cs"] = "doctor", ["ProxyCommand.cs"] = "proxy",
         ["ConnectionsCommand.cs"] = "connections", ["TokenCommand.cs"] = "token",
         ["ConfigCommand.cs"] = "config", ["CompletionCommand.cs"] = "completion",
@@ -160,7 +160,7 @@ public class DocsTests
         ["CorsCommand.cs"] = "cors", ["DaemonCommand.cs"] = "daemon",
         ["PkiCommand.cs"] = "pki", ["AuditCommand.cs"] = "audit", ["TuiCommand.cs"] = "tui",
         ["GuardCommand.cs"] = "guard", ["TwinCommand.cs"] = "twin",
-        ["MitmCommand.cs"] = "mitm", ["MapCommand.cs"] = "map", ["TraceCommand.cs"] = "trace", ["UiCommand.cs"] = "ui",
+        ["MitmCommand.cs"] = "mitm", ["MapCommand.cs"] = "map", ["TraceCommand.cs"] = "trace",
         ["BatchCommand.cs"] = "batch", ["InspectCommand.cs"] = "inspect", ["WorkspaceCommand.cs"] = "workspace", ["CassetteCommand.cs"] = "cassette", ["DiffEnvCommand.cs"] = "diff-env", ["GraphQlCommand.cs"] = "graphql", ["WikiCommand.cs"] = "wiki",
     };
 
@@ -259,7 +259,7 @@ public class DocsTests
         }
         string transportText = File.ReadAllText(Path.Combine(root, "src", "ApiTester.Cli", "TransportFlags.cs"));
         int full = transportText.IndexOf("public static TransportOverrides Parse(", StringComparison.Ordinal);
-        int streamHelp = transportText.IndexOf("public const string StreamHelp", StringComparison.Ordinal);
+        int streamHelp = transportText.IndexOf("public static string StreamHelp", StringComparison.Ordinal);
         int stream = transportText.IndexOf("public static TransportOptions ParseStreamSubset(", StringComparison.Ordinal);
         Assert.True(full >= 0 && streamHelp > full && stream > streamHelp, "TransportFlags.cs no longer has the layout this test reads");
         var transport = Options(transportText[full..streamHelp]);

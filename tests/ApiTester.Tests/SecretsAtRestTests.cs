@@ -877,31 +877,6 @@ public class SecretsAtRestTests
     }
 
     [Fact]
-    public void PeekTheme_reads_theme_streaming_including_bom_missing_and_corrupt_files()
-    {
-        var path = TempPath("peek-theme");
-        try
-        {
-            Assert.Null(AppState.PeekTheme(path));
-
-            // Large nested collections before Theme to force multi-chunk scanning.
-            var state = BuildLegacyWorkspace();
-            state.Theme = "Light";
-            for (int i = 0; i < 40; i++)
-                state.History.Add(new HistoryEntry { Method = "GET", Url = $"/items/{i}", Body = new string('a', 512) });
-            var json = JsonSerializer.Serialize(state);
-            File.WriteAllBytes(path, Encoding.UTF8.GetPreamble().Concat(Encoding.UTF8.GetBytes(json)).ToArray());
-
-            Assert.Equal("Light", AppState.PeekTheme(path));
-
-            // Corrupt JSON falls back cleanly to null without throwing.
-            File.WriteAllText(path, "{ \"Theme\": ");
-            Assert.Null(AppState.PeekTheme(path));
-        }
-        finally { DeleteWithBackups(path); }
-    }
-
-    [Fact]
     public void NeedsSecretUpgrade_handles_empty_non_object_and_trailing_whitespace()
     {
         var path = TempPath("upgrade-edge");

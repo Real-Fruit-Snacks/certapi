@@ -1,0 +1,28 @@
+Usage: certapi completion powershell
+       certapi completion bash
+       certapi completion zsh
+
+Prints a shell completion script that adds tab completion for certapi: commands,
+subcommands, every option of the command being typed, and values where they can be known —
+methods, certificates in your store (thumbprint or subject), profile names from your
+configuration, environment and collection names from your workspace, and the fixed choices
+of options such as --store, --revocation, --tls-min and --grant. Works in Windows
+PowerShell 5.1, PowerShell 7, Git Bash, and Zsh.
+
+Load in PowerShell:
+  certapi completion powershell | Out-String | Invoke-Expression
+
+Load in Bash (Git Bash / WSL):
+  source <(certapi completion bash)
+
+Load in Zsh:
+  source <(certapi completion zsh)
+
+The script calls certapi to work out each completion, so it stays right after an update.
+
+Global: --debug (verbose diagnostics) and --log-file <path> work here too.
+
+Examples:
+  certapi completion powershell | Out-String | Invoke-Expression
+  certapi completion bash >> ~/.bashrc
+  certapi send https://api.example.com --cert <Tab>   # certificates in your store

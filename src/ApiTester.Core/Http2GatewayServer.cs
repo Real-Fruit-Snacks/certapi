@@ -37,6 +37,7 @@ public sealed class Http2GatewayServer : IAsyncDisposable
     private readonly TimeSpan _idleReadTimeout;
     private readonly TcpListener _listener;
     private readonly SemaphoreSlim _connSlots;
+    private readonly int _connCap;
     private readonly ConcurrentDictionary<long, Task> _inFlightConns = new();
     private readonly object _connLock = new();
     private long _nextConnId;
@@ -69,8 +70,8 @@ public sealed class Http2GatewayServer : IAsyncDisposable
         _enforceLoopbackHost = enforceLoopbackHost;
         _maxRequestBodyBytes = maxRequestBodyBytes is > 0 ? maxRequestBodyBytes.Value : DefaultMaxRequestBodyBytes;
         _idleReadTimeout = idleReadTimeout is { Ticks: > 0 } ? idleReadTimeout.Value : DefaultIdleReadTimeout;
-        int connCap = Math.Max(1, maxConcurrentConnections);
-        _connSlots = new SemaphoreSlim(connCap, connCap);
+        _connCap = Math.Max(1, maxConcurrentConnections);
+        _connSlots = new SemaphoreSlim(_connCap, _connCap);
         _listener = new TcpListener(bindAddress ?? IPAddress.Loopback, port);
     }
 
@@ -1022,7 +1023,17 @@ public sealed class Http2GatewayServer : IAsyncDisposable
 
     // ---- HTTP/1.1 Fallback Handler (same TLS/TCP port, streaming response) ----
 
+    /// <summary>Requests one after another on one connection, as HTTP/1.1 clients expect: a new
+    /// connection for each would cost them a TLS handshake every time.</summary>
     private async Task ServeHttp11Async(Stream stream, ReadOnlyMemory<byte> prefetched, CancellationToken ct)
+    {
+        while (await ServeHttp11RequestAsync(stream, prefetched, ct).ConfigureAwait(false))
+            prefetched = ReadOnlyMemory<byte>.Empty;
+    }
+
+    /// <summary>One request and its response. True when the connection can carry another: only after a
+    /// plain, complete exchange whose end both sides agree on; anything unusual closes it.</summary>
+    private async Task<bool> ServeHttp11RequestAsync(Stream stream, ReadOnlyMemory<byte> prefetched, CancellationToken ct)
     {
         using var headerMs = new MemoryStream();
         if (!prefetched.IsEmpty) headerMs.Write(prefetched.Span);
@@ -1033,18 +1044,18 @@ public sealed class Http2GatewayServer : IAsyncDisposable
             if (headerMs.Length > MaxInboundHeaderBlockBytes)
             {
                 await WriteHttp11SimpleAsync(stream, 431, "Request Header Fields Too Large", "Headers exceed limit.", ct).ConfigureAwait(false);
-                return;
+                return false;
             }
             int n = await ReadChunkWithTimeoutAsync(stream, tmp, ct).ConfigureAwait(false);
-            if (n == 0) return;
+            if (n == 0) return false;
             headerMs.Write(tmp, 0, n);
         }
 
         string headText = Encoding.ASCII.GetString(headerMs.GetBuffer(), 0, headerEnd);
         string[] lines = headText.Split("\r\n");
-        if (lines.Length == 0) return;
+        if (lines.Length == 0) return false;
         string[] parts = lines[0].Split(' ');
-        if (parts.Length < 2) return;
+        if (parts.Length < 2) return false;
         string method = parts[0];
         string path = parts[1];
 
@@ -1053,9 +1064,11 @@ public sealed class Http2GatewayServer : IAsyncDisposable
         string? hostHeader = null;
         long? contentLength = null;
         bool hasChunkedTe = false;
+        bool keepAlive = parts.Length == 3 && parts[2] == "HTTP/1.1";
         for (int i = 1; i < lines.Length; i++)
         {
             int colon = lines[i].IndexOf(':');
+            if (colon <= 0 || lines[i][0] is ' ' or '\t') keepAlive = false;
             if (colon <= 0) continue;
             string k = lines[i][..colon].Trim();
             string v = lines[i][(colon + 1)..].Trim();
@@ -1064,7 +1077,7 @@ public sealed class Http2GatewayServer : IAsyncDisposable
                 if (hostHeader is not null)
                 {
                     await WriteHttp11SimpleAsync(stream, 400, "Bad Request", "Duplicate Host header.", ct).ConfigureAwait(false);
-                    return;
+                    return false;
                 }
                 hostHeader = v;
             }
@@ -1077,56 +1090,60 @@ public sealed class Http2GatewayServer : IAsyncDisposable
                 if (!long.TryParse(v, NumberStyles.None, CultureInfo.InvariantCulture, out long parsedCl) || parsedCl < 0)
                 {
                     await WriteHttp11SimpleAsync(stream, 400, "Bad Request", "Invalid Content-Length.", ct).ConfigureAwait(false);
-                    return;
+                    return false;
                 }
                 if (contentLength is { } prevCl && prevCl != parsedCl)
                 {
                     await WriteHttp11SimpleAsync(stream, 400, "Bad Request", "Conflicting Content-Length.", ct).ConfigureAwait(false);
-                    return;
+                    return false;
                 }
                 contentLength = parsedCl;
             }
+            if (k.Equals("Transfer-Encoding", StringComparison.OrdinalIgnoreCase) || k.Equals("Upgrade", StringComparison.OrdinalIgnoreCase) ||
+                (k.Equals("Connection", StringComparison.OrdinalIgnoreCase) && !v.Equals("keep-alive", StringComparison.OrdinalIgnoreCase)))
+                keepAlive = false;
             headers.Add(new(k, v));
         }
 
         if (!IsAllowedHostHeader(hostHeader))
         {
             await WriteHttp11SimpleAsync(stream, 421, "Misdirected Request", "Misdirected Request: loopback Host required.", ct).ConfigureAwait(false);
-            return;
+            return false;
         }
         if (!AuthorizeToken(headers))
         {
             await WriteHttp11SimpleAsync(stream, 401, "Unauthorized", "Unauthorized: gateway token required.", ct).ConfigureAwait(false);
-            return;
+            return false;
         }
         if (RefuseCrossSite(method, headers) is { } crossSite)
         {
             await WriteHttp11SimpleAsync(stream, 403, "Forbidden", $"Forbidden: {crossSite}.", ct).ConfigureAwait(false);
-            return;
+            return false;
         }
         if (hasChunkedTe)
         {
             await WriteHttp11SimpleAsync(stream, 501, "Not Implemented", "Chunked HTTP/1.1 request bodies are not supported on the HTTP/2 listener; send Content-Length or use HTTP/2.", ct).ConfigureAwait(false);
-            return;
+            return false;
         }
 
         long expectedLen = contentLength ?? 0;
         if (expectedLen > _maxRequestBodyBytes)
         {
             await WriteHttp11SimpleAsync(stream, 413, "Payload Too Large", "Request body too large.", ct).ConfigureAwait(false);
-            return;
+            return false;
         }
 
         using var bodyMs = new MemoryStream();
         int bodyStart = headerEnd + 4;
         int extra = (int)headerMs.Length - bodyStart;
+        if (extra > expectedLen) keepAlive = false;   // sent ahead of the response: dropped, as before
         if (extra > 0 && expectedLen > 0)
             bodyMs.Write(headerMs.GetBuffer(), bodyStart, (int)Math.Min(extra, expectedLen));
         while (bodyMs.Length < expectedLen)
         {
             int toRead = (int)Math.Min(tmp.Length, expectedLen - bodyMs.Length);
             int n = await ReadChunkWithTimeoutAsync(stream, tmp.AsMemory(0, toRead), ct).ConfigureAwait(false);
-            if (n == 0) return; // Client disconnected mid-body; do not forward truncated payload.
+            if (n == 0) return false; // Client disconnected mid-body; do not forward truncated payload.
             bodyMs.Write(tmp, 0, n);
         }
         bodyMs.Position = 0;
@@ -1139,15 +1156,23 @@ public sealed class Http2GatewayServer : IAsyncDisposable
 
         GatewayResponse resp;
         try { resp = await _gateway.ForwardAsync(gwReq, ct).ConfigureAwait(false); }
-        catch (GatewayRouteNotFoundException ex) { await WriteHttp11SimpleAsync(stream, 404, "Not Found", ex.Message, ct).ConfigureAwait(false); return; }
-        catch (GatewayHostNotAllowedException ex) { await WriteHttp11SimpleAsync(stream, 403, "Forbidden", ex.Message, ct).ConfigureAwait(false); return; }
-        catch (GatewayTargetException ex) { await WriteHttp11SimpleAsync(stream, 400, "Bad Request", ex.Message, ct).ConfigureAwait(false); return; }
-        catch (Exception ex) { await WriteHttp11SimpleAsync(stream, 502, "Bad Gateway", ex.Message, ct).ConfigureAwait(false); return; }
+        catch (GatewayRouteNotFoundException ex) { await WriteHttp11SimpleAsync(stream, 404, "Not Found", ex.Message, ct).ConfigureAwait(false); return false; }
+        catch (GatewayHostNotAllowedException ex) { await WriteHttp11SimpleAsync(stream, 403, "Forbidden", ex.Message, ct).ConfigureAwait(false); return false; }
+        catch (GatewayTargetException ex) { await WriteHttp11SimpleAsync(stream, 400, "Bad Request", ex.Message, ct).ConfigureAwait(false); return false; }
+        catch (Exception ex) { await WriteHttp11SimpleAsync(stream, 502, "Bad Gateway", ex.Message, ct).ConfigureAwait(false); return false; }
 
         using (resp.Lifetime)
         {
             string? declaredCl = resp.Headers.FirstOrDefault(h => h.Key.Equals("Content-Length", StringComparison.OrdinalIgnoreCase)).Value;
             bool useChunked = declaredCl is null && !method.Equals("HEAD", StringComparison.OrdinalIgnoreCase) && resp.StatusCode is not (204 or 304);
+
+            bool noBody = method.Equals("HEAD", StringComparison.OrdinalIgnoreCase) || resp.StatusCode is 204 or 304;
+            long declared = -1, sent = 0;
+            // An open connection keeps its slot while it waits for the next request: past half of them,
+            // each is closed after its response, so idle ones never keep a new caller out.
+            if (_connSlots.CurrentCount <= _connCap / 2) keepAlive = false;
+            if (resp.StatusCode < 200 || (!noBody && !useChunked && !long.TryParse(declaredCl, NumberStyles.None, CultureInfo.InvariantCulture, out declared)))
+                keepAlive = false;
 
             var sb = new StringBuilder();
             sb.Append("HTTP/1.1 ").Append(resp.StatusCode).Append(' ').Append(resp.ReasonPhrase ?? "OK").Append("\r\n");
@@ -1159,7 +1184,7 @@ public sealed class Http2GatewayServer : IAsyncDisposable
                 sb.Append(h.Key).Append(": ").Append(h.Value).Append("\r\n");
             }
             if (useChunked) sb.Append("Transfer-Encoding: chunked\r\n");
-            sb.Append("Connection: close\r\n\r\n");
+            sb.Append(keepAlive ? "\r\n" : "Connection: close\r\n\r\n");
             await stream.WriteAsync(Encoding.ASCII.GetBytes(sb.ToString()), ct).ConfigureAwait(false);
 
             if (!method.Equals("HEAD", StringComparison.OrdinalIgnoreCase) && resp.StatusCode is not (204 or 304))
@@ -1180,6 +1205,7 @@ public sealed class Http2GatewayServer : IAsyncDisposable
                         else
                         {
                             await stream.WriteAsync(copyBuf.AsMemory(0, n), ct).ConfigureAwait(false);
+                            sent += n;
                         }
                         await stream.FlushAsync(ct).ConfigureAwait(false);
                     }
@@ -1195,6 +1221,7 @@ public sealed class Http2GatewayServer : IAsyncDisposable
             {
                 await stream.FlushAsync(ct).ConfigureAwait(false);
             }
+            return keepAlive && (noBody || useChunked || sent == declared);
         }
     }
 
@@ -1499,10 +1526,9 @@ public sealed class Http2GatewayServer : IAsyncDisposable
         };
     }
 
-    private static class HpackHuffman
+    internal static class HpackHuffman
     {
         private sealed class Node { public Node? Zero; public Node? One; public int Symbol = -1; }
-        private static readonly Node Root = BuildTree();
 
         private static Node BuildTree()
         {
@@ -1609,5 +1635,8 @@ public sealed class Http2GatewayServer : IAsyncDisposable
             26,27,26,26,27,27,27,27,27,28,27,27,27,27,27,26,
             30
         };
+
+        // Below both tables: static fields are set in the order they are written.
+        private static readonly Node Root = BuildTree();
     }
 }

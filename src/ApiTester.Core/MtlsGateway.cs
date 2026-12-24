@@ -73,8 +73,9 @@ public sealed record GatewayRequest(
 {
     public long? ContentLength { get; init; }
 
-    /// <summary>When true and the upstream uses <see cref="HttpVersionMode.Http2"/> over plain HTTP,
-    /// request prior-knowledge HTTP/2 (<c>h2c</c>) so gRPC and trailing headers pass through intact.</summary>
+    /// <summary>The request arrived over HTTP/2. When it is gRPC (or <see cref="MtlsGateway.PlainHttp2"/>
+    /// is set) and the upstream uses <see cref="HttpVersionMode.Http2"/> over plain HTTP, it is sent on with
+    /// prior-knowledge HTTP/2 (<c>h2c</c>) so gRPC and trailing headers pass through intact.</summary>
     public bool PreferHttp2 { get; init; }
 }
 
@@ -367,9 +368,13 @@ public sealed class MtlsGateway : IDisposable
             AllowAutoRedirect = false,                       // the caller's app decides on 3xx
             AutomaticDecompression = DecompressionMethods.None, // relay bytes exactly as received
             DefaultProxyCredentials = ProxyConfiguration.SignedInUser,
+            // A caller that left (a page navigated away from) leaves its response unread. Reading it
+            // to the end to keep the connection holds one of the site's connections meanwhile, and
+            // the next page then waits for a free one. Closing it costs a new connection at most.
+            MaxResponseDrainSize = 0,
             SslOptions = new SslClientAuthenticationOptions
             {
-                // The same shared table ApiClient and GrpcChannelFactory use: a revocation setting
+                // The same shared table ApiClient uses: a revocation setting
                 // honored on `send` but ignored on `serve` would be exactly the inconsistency the
                 // previous release's proxy unification (ProxyConfiguration) fixed for the proxy
                 // switch. The gateway relays bytes rather than reporting diagnostics, so it enforces
@@ -653,6 +658,10 @@ public sealed class MtlsGateway : IDisposable
     /// contacting any upstream.</summary>
     public bool SafeMode { get; set; }
 
+    /// <summary>The user asked for HTTP/2 (--http2): a request that arrived over HTTP/2 is forwarded
+    /// to an http:// site in HTTP/2 as well, whatever it carries.</summary>
+    public bool PlainHttp2 { get; set; }
+
     public async Task<GatewayResponse> ForwardAsync(GatewayRequest request, CancellationToken ct)
     {
         if (SafeMode && SafeModePolicy.DescribeHttpBlock(request.Method) is { } safeBlock)
@@ -671,8 +680,12 @@ public sealed class MtlsGateway : IDisposable
         var http = ClientFor(route);
         var (_, _, siteTransport, siteWindowsAuth) = Effective(route);
         bool http2 = UsesHttp2(route.Upstream, siteTransport, siteWindowsAuth);
+        // Over http there is no handshake in which to agree on a version, and an ordinary HTTP/1.1
+        // server answers prior-knowledge HTTP/2 with an error: only gRPC, which needs it, or a user
+        // who asked for it.
         bool h2c = !http2 && request.PreferHttp2 && siteTransport?.Version == HttpVersionMode.Http2 &&
-            route.Upstream.Scheme == Uri.UriSchemeHttp && siteWindowsAuth is null;
+            route.Upstream.Scheme == Uri.UriSchemeHttp && siteWindowsAuth is null &&
+            (PlainHttp2 || request.ContentType?.StartsWith("application/grpc", StringComparison.OrdinalIgnoreCase) == true);
 
         string? contentType = request.ContentType;
         var forwarded = new List<KeyValuePair<string, string>>();

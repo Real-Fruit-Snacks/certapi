@@ -98,7 +98,7 @@ public sealed class ExtraRootSet
 /// clear the chain-trust errors when the user's own roots vouch for the certificate, and leave
 /// everything else — name mismatch, expiry, revocation flags — exactly as the handshake reported it.
 /// Called from every callback in the product, so a root honoured by <c>send</c> is honoured by
-/// <c>serve</c>, <c>grpc</c> and the streams too.</summary>
+/// <c>serve</c> and the streams too.</summary>
 public static class ExtraRoots
 {
     private const X509ChainStatusFlags TrustFlags =
@@ -126,6 +126,38 @@ public static class ExtraRoots
             remainingErrors |= SslPolicyErrors.RemoteCertificateChainErrors;
         return (remainingErrors, remaining);
     }
+}
+
+/// <summary>Why this client refused a server certificate, in words, with what to do about it. The
+/// platform's own text names a .NET callback and says neither what is wrong nor what helps.</summary>
+internal static class UntrustedServer
+{
+    public static string Describe(X509Certificate? certificate, X509ChainStatusFlags flags, SslPolicyErrors errors, string? host)
+    {
+        if (certificate is null) return "The server presented no certificate.";
+        using var c = new X509Certificate2(certificate);
+        var why = new List<string>();
+        var now = DateTime.Now;
+        if (now > c.NotAfter) why.Add("it expired on " + Day(c.NotAfter));
+        else if (now < c.NotBefore) why.Add("it is not valid before " + Day(c.NotBefore));
+        else if (flags.HasFlag(X509ChainStatusFlags.NotTimeValid)) why.Add("a certificate above it is out of date");
+        if (errors.HasFlag(SslPolicyErrors.RemoteCertificateNameMismatch))
+            why.Add(host is null ? "it was issued for another name" : "it was not issued for " + host);
+        if ((flags & (X509ChainStatusFlags.UntrustedRoot | X509ChainStatusFlags.PartialChain)) != 0)
+            why.Add(c.Subject == c.Issuer
+                ? "it is self-signed"
+                : $"its issuer is not trusted here ({Printable(c.GetNameInfo(X509NameType.SimpleName, forIssuer: true))})");
+        if (why.Count == 0) why.Add(flags == X509ChainStatusFlags.NoError ? "it was refused" : flags.ToString());
+        return $"The server certificate is not trusted: {string.Join("; ", why)}. " +
+               $"`certapi tls {host ?? "<host>"}` shows it; to accept it use --ca-file, `certapi trust add` or --insecure.";
+    }
+
+    private static string Day(DateTime when) =>
+        when.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+
+    /// <summary>The name comes from a certificate nothing vouches for, and goes to a terminal.</summary>
+    private static string Printable(string name) =>
+        string.Concat(name.Select(ch => char.IsControl(ch) ? '?' : ch));
 }
 
 /// <summary>The TLS version floor — <c>--tls-min</c>. Default is whatever the OS allows, which is

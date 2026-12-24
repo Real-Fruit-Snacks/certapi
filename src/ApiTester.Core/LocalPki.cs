@@ -46,7 +46,7 @@ public sealed class PkiLedger
 [JsonSerializable(typeof(PkiLedger))]
 [JsonSerializable(typeof(PkiCertRecord))]
 [JsonSerializable(typeof(List<PkiCertRecord>))]
-[JsonSourceGenerationOptions(WriteIndented = true, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+[JsonSourceGenerationOptions(GenerationMode = JsonSourceGenerationMode.Metadata, WriteIndented = true, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 internal sealed partial class LocalPkiJsonContext : JsonSerializerContext { }
 
 /// <summary>Zero-dependency local enterprise PKI lab: Root CA → Intermediate CA → Leaf issuance
@@ -771,9 +771,10 @@ public sealed class LocalPkiServer : IAsyncDisposable
     {
         while (!ct.IsCancellationRequested)
         {
-            HttpListenerContext ctx;
-            try { ctx = await _listener.GetContextAsync().WaitAsync(ct).ConfigureAwait(false); }
-            catch { break; }
+            HttpListenerContext? ctx;
+            try { ctx = await ListenerAccept.NextAsync(_listener, ct).WaitAsync(ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) { break; }
+            if (ctx is null) break;
             _ = Task.Run(() => HandleAsync(ctx), CancellationToken.None);
         }
     }

@@ -616,18 +616,6 @@ public class ResponseDiffTests
     }
 
     [Fact]
-    public void Recording_a_result_notifies_that_the_baseline_may_have_moved()
-    {
-        var node = new CollectionNode { Name = "ping" };
-        var notified = new List<string?>();
-        node.PropertyChanged += (_, e) => notified.Add(e.PropertyName);
-
-        node.RecordResult(200, DateTime.UtcNow, Snap(200, """{"ok":true}"""));
-
-        Assert.Contains(nameof(CollectionNode.KnownGood), notified);
-    }
-
-    [Fact]
     public void Snapshot_from_a_transport_failure_has_status_zero()
     {
         var failed = new ApiResponse { Error = new ApiError(ApiErrorKind.Network, "down") };

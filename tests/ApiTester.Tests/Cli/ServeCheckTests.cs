@@ -11,7 +11,6 @@ public class ServeCheckTests
 {
     private static CliServices Services(System.Security.Cryptography.X509Certificates.X509Certificate2 cert) => new()
     {
-        IsGuiRunning = () => false,
         LiveStatePath = Path.Combine(Path.GetTempPath(), $"certapi-check-{Guid.NewGuid():N}.json"),
         ListCertificates = _ => new[]
         {
@@ -71,7 +70,7 @@ public class ServeCheckTests
     {
         var stdout = new StringWriter();
         int code = CliApp.Run(new[] { "serve", "--check", "--port", "8819", "--tls", "--no-proxy", "https://portal.corp" }, stdout, new StringWriter(),
-            services: new CliServices { IsGuiRunning = () => false, LiveStatePath = Path.Combine(Path.GetTempPath(), $"certapi-check-{Guid.NewGuid():N}.json") });
+            services: new CliServices { LiveStatePath = Path.Combine(Path.GetTempPath(), $"certapi-check-{Guid.NewGuid():N}.json") });
         Assert.Equal(ExitCodes.Ok, code);
         Assert.Contains("https://127.0.0.1:8819/", stdout.ToString());
         Assert.Contains("--tls: the certificate binding", stdout.ToString());
@@ -85,7 +84,7 @@ public class ServeUpstreamPathNoteTests
     {
         var err = new StringWriter();
         int code = CliApp.Run(new[] { "serve", "--check", "--port", "8819", "--no-proxy", "--upstream", "api=https://api.corp/v1", "--upstream", "web=https://web.corp/" },
-            new StringWriter(), err, services: new CliServices { IsGuiRunning = () => false, LiveStatePath = Path.Combine(Path.GetTempPath(), $"certapi-pn-{Guid.NewGuid():N}.json") });
+            new StringWriter(), err, services: new CliServices { LiveStatePath = Path.Combine(Path.GetTempPath(), $"certapi-pn-{Guid.NewGuid():N}.json") });
         Assert.Equal(ExitCodes.Ok, code);
         Assert.Contains("request /api/v1/… to reach /v1/…", err.ToString());
         Assert.DoesNotContain("web=", err.ToString());   // a bare "/" is not a path worth a note

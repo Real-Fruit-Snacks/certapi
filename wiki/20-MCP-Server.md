@@ -46,11 +46,11 @@ Supported `--print-config` hosts: `claude` (`claude-desktop`, `claude-code`), `v
 `cursor`, `windsurf`, `zed`, `antigravity`, and `codex` (emits TOML for `~/.codex/config.toml`).
 When `--http <port>` is present, `--print-config` emits a Streamable HTTP block pointing at
 `http://127.0.0.1:<port>/mcp` referencing `CERTAPI_MCP_TOKEN`. File paths (`--workspace`, `--cert-file`,
-`--protoset`, `--cassette`, `--openapi`, `--audit-log`, `--record-cassette`) are expanded to full paths.
+`--cassette`, `--openapi`, `--audit-log`, `--record-cassette`) are expanded to full paths.
 Secrets (`--cert-pin`, `--cert-password`, `--proxy-user`, `--http-token`) are refused — pass them via
 environment variables (`CERTAPI_CERT_PIN`, `CERTAPI_MCP_TOKEN`) instead.
 
-## Tools exposed (27 tools)
+## Tools exposed (25 tools)
 
 | Tool | Does |
 |---|---|
@@ -60,8 +60,6 @@ environment variables (`CERTAPI_CERT_PIN`, `CERTAPI_MCP_TOKEN`) instead.
 | `list_saved` | List saved requests from the workspace (credential query params redacted) |
 | `list_environments` | List environment names for `run_saved`/`run_chain`'s `env` argument — variable values are never returned |
 | `list_certificates` | List available client certificates in the Windows store |
-| `grpc_list` | List a gRPC server's services and methods via reflection or a launch-pinned `--protoset` |
-| `grpc_call` | Invoke a unary, server-streaming, client-streaming, or duplex gRPC method with the pinned certificate (blocked under `--read-only`) |
 | `ws_exchange` | Open a WebSocket on an allowed host, send messages (blocked under `--read-only`), and return replies |
 | `sse_read` | Read a Server-Sent Events stream on an allowed host and return events plus `lastEventId` |
 | `cors_check` | Check browser CORS preflight/actual rules, WebSocket `Origin`, policy diffs (`diffUrl`), audits, and server config suggestions |
@@ -128,10 +126,10 @@ updates.
 keys, mutations, or data exfiltration**:
 
 - **Pinned certificate & host allowlist** — `--cert` (or `--cert-file`) pins the client identity and
-  `--allow <host>` restricts every upstream URL (including every chain step, gRPC call, and stream).
+  `--allow <host>` restricts every upstream URL (including every chain step and stream).
   Redirects are never followed. Pass `--allow-any` to acknowledge an unrestricted allowlist explicitly.
 - **Read-only mode (`--read-only` / `--safe-mode`)** — Allows `GET`, `HEAD`, `OPTIONS`, and read-only
-  GraphQL `query` / introspection operations; refuses mutating HTTP methods, `grpc_call`, outbound
+  GraphQL `query` / introspection operations; refuses mutating HTTP methods, outbound
   `ws_exchange` writes, mutating `cors_check`, `diff_env` mutations, and active `security_audit` probes.
 - **Canonical path globs (`--allow-path`, `--deny-path`)** — Enforces `*`, `**`, and `?` path globs
   after rejecting `..` dot segments, encoded slashes (`%2f`/`%5c`), and control characters. Deny wins.
@@ -199,7 +197,7 @@ Security controls enforced by `--http`:
 | `--record-cassette <file>` | Operator-pinned `.certsnap` replay cassette capturing redacted exchanges |
 | `--http <port>` / `--http-token <tok>` | Loopback Streamable HTTP transport (`127.0.0.1:<port>/mcp`, `CERTAPI_MCP_TOKEN`) |
 | `--self-check` | Verify cert, allowlist, policy, embedded handbook, and local JSON-RPC round-trip |
-| `--cassette <file>` / `--openapi <file>` / `--protoset <file>` | Launch-pinned offline inputs for `cassette_inspect`, `export_sdk`, and `grpc_*` |
+| `--cassette <file>` / `--openapi <file>` | Launch-pinned offline inputs for `cassette_inspect` and `export_sdk` |
 | `--workspace <file>` / `--no-auto-token` | Read-only workspace snapshot and session token behavior |
 | `--timeout <seconds>` / `--max-body <size>` / `--insecure` | Per-call deadline (default `100`), body cap (default `1m`), and TLS override |
 | `--print-config <host>` | Emit host config for `claude`, `vscode`, `cursor`, `windsurf`, `zed`, `antigravity`, or `codex` |

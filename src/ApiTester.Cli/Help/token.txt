@@ -1,0 +1,78 @@
+Usage: certapi token [options]
+       certapi token inspect [<jwt-or-origin>] [--workspace <file>] [--json]
+
+Fetch an OAuth 2.0 access token from a token endpoint, or inspect a JWT offline without
+sending it to an external decoder. By default the fetched access token is printed to
+stdout; --save stores it so later `certapi send` calls attach it automatically.
+
+Grant (default client_credentials):
+  --grant client_credentials   Machine-to-machine (client id + secret)
+  --grant password             Resource-owner password (--username / --password)
+  --grant refresh              Exchange a --refresh-token for a new access token
+  --grant device               Device-code flow (RFC 8628): prints a verification URL and
+                               code, then polls until you approve in a browser anywhere.
+                               Needs --device-url and --client-id; Ctrl+C abandons it.
+  --grant code                 Browser sign-in (authorization code with PKCE): opens the
+                               browser at --authorize-url, catches the redirect on
+                               http://127.0.0.1:<port>/ and exchanges the code. Needs
+                               --authorize-url and --client-id
+
+Endpoint & client:
+  --token-url <url>            The token endpoint (required)
+  --device-url <url>           The device-authorization endpoint (device grant only)
+  --client-id <id>
+  --client-secret <secret>
+  --client-auth <how>          How the client proves who it is:
+                                 body (default)   client_id and client_secret in the form
+                                 basic            client_id:client_secret as HTTP Basic
+                                 private_key_jwt  a JWT signed with --cert's private key
+                                                  (RFC 7523; no secret — Entra ID, Okta,
+                                                  Ping and Keycloak "certificate credentials")
+                                 tls_client_auth  the TLS client certificate itself
+                                                  (RFC 8705); only client_id is sent
+  --assertion-aud <aud>        private_key_jwt's audience, when not the token endpoint
+  --authorize-url <url>        The authorization endpoint (code grant)
+  --redirect-port <n>          Loopback port for the code grant's redirect (default: any
+                               free port; register http://127.0.0.1:<n>/ with the server)
+  --no-browser                 Print the sign-in URL instead of opening the browser
+  --scope "<a b c>"            Space-separated scopes
+  --username <u> / --password <p>   For the password grant
+  --refresh-token <t>          For the refresh grant
+  --param k=v                  Extra form parameter (audience, resource, …); repeatable
+
+Reuse:
+  --save                       Store the access token for reuse by `certapi send`
+  --for <api-url>              API origin the saved token applies to (repeatable; required
+                               with --save). e.g. --for https://api.example.com
+  --workspace <file>           Save into a workspace file instead of the live state
+
+TLS / certificates (the token endpoint itself may require mTLS):
+  --cert <thumb|subject>  --cert-file <path>  --cert-password <pw>  --key-file <path>
+  -E <file[:password]>
+  --cert-issuer <substr>  --cert-serial <hex>  --cert-pin <pin> (or CERTAPI_CERT_PIN)
+  --store <location>      --insecure
+  --pkcs11-module <path>  Sign private_key_jwt assertions directly via PKCS#11 C_Sign
+                          (YubiKey PIV, OpenSC, SoftHSM2 — private key stays on token)
+  --pkcs11-slot <id>      PKCS#11 token slot ID (requires --pkcs11-module)
+  --pkcs11-label <label>  PKCS#11 CKA_LABEL / ID / thumbprint selector (requires --pkcs11-module)
+A token endpoint pinned with `certapi trust add` needs no --insecure.
+
+<<stream transport options>>
+
+Output:
+  --json                       Print the full token result (access/refresh/expiry/scope)
+  -q, --quiet                  No notes on stderr
+
+Global: --debug and --log-file <path> work here too.
+
+Examples:
+  # Client-credentials, print the token
+  certapi token --token-url https://auth.example.com/token \
+      --client-id app --client-secret s3cret --scope "api.read api.write"
+
+  # Fetch and store it so subsequent sends to the API attach it automatically
+  certapi token --token-url https://auth.example.com/token --client-id app \
+      --client-secret s3cret --save --for https://api.example.com
+  certapi send https://api.example.com/orders
+
+Exit 0 on a token, 1 if the endpoint returned an error, 2/3 on usage/data errors.

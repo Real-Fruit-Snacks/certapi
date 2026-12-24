@@ -8,43 +8,7 @@ namespace ApiTester.Cli.Commands;
 /// reversible WinINET system proxy toggle, and HAR / OpenAPI 3.1 / AppState collection export.</summary>
 public static class MitmCommand
 {
-    public const string Help = """
-        Usage: certapi mitm [--port <n>] [--ca-dir <path>] [--export-ca <file>] [--host <pattern>]
-                            [--cert <thumb|subject> | --cert-file <path> [--cert-password <pw>]]
-                            [--store CurrentUser|LocalMachine] [--no-auto-cert]
-                            [--system-proxy] [--insecure] [--include-secrets]
-                            [--max-body <bytes>] [--export-har <file>]
-                            [--export-openapi <file>] [--export-collection <file>] [--check]
-
-        Runs a loopback HTTP/HTTPS CONNECT intercepting proxy with on-the-fly per-host leaf
-        certificate minting and automatic Windows-store mTLS client certificate injection matched
-        to each server's TLS CertificateRequest CA hints.
-
-          --port <n>                 Loopback listen port (default: 8888; 0 picks a free port)
-          --ca-dir <path>            PKI CA directory (auto-initializes if absent; ephemeral CA if omitted)
-          --export-ca <file>         Write the active Root CA certificate PEM to <file> on startup
-          --host <pattern>           Only MITM-intercept matching host(s), e.g. *.corp.local (repeatable;
-                                     non-matching CONNECT hosts tunnel transparently)
-          --cert <thumb|subject>     Pin a specific Windows store client certificate for upstream mTLS
-          --cert-file <path>         Pin a client certificate from a .pfx/.p12/.pem file
-          --cert-password <pw>       Password for --cert-file
-          --store <location>         CurrentUser (default) or LocalMachine
-          --no-auto-cert             Disable automatic CA-hint client certificate matching from the store
-          --system-proxy             Temporarily configure Windows per-user WinINET proxy (restored on exit)
-          --insecure                 Accept untrusted upstream server certificates
-          --include-secrets          Keep Authorization, Cookie, and query credentials in exported artifacts
-          --max-body <bytes>         Max response body bytes captured per exchange (default: 1048576)
-          --export-har <file>        Write captured traffic as HAR 1.2 JSON on shutdown
-          --export-openapi <file>    Write inferred OpenAPI 3.1.0 JSON spec on shutdown
-          --export-collection <file> Write captured endpoints as a certapi collection JSON on shutdown
-          --check                    Validate flags and CA/certificate selection without binding a port
-
-        Global: --debug (verbose diagnostics) and --log-file <path> work here too.
-
-        Examples:
-          certapi mitm --port 8888 --export-ca mitm-ca.pem --host *.corp.local --export-har session.har
-          certapi mitm --port 8888 --ca-dir ./pki --system-proxy --export-openapi api.json
-        """;
+    public static string Help => HelpText.For("mitm");
 
     public static int Run(Args args, TextWriter stdout, TextWriter stderr, CliServices services)
     {

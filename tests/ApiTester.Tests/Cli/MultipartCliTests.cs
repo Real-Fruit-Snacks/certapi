@@ -12,7 +12,6 @@ public class MultipartCliTests
     private static CliServices Services(System.Security.Cryptography.X509Certificates.X509Certificate2 client, string state) => new()
     {
         LiveStatePath = state,
-        IsGuiRunning = () => false,
         ListCertificates = _ => new[]
         {
             new CertificateInfo
@@ -88,7 +87,7 @@ public class MultipartCliTests
 
         try
         {
-            var services = new CliServices { LiveStatePath = ws, IsGuiRunning = () => false, FindCertificate = _ => clientCert };
+            var services = new CliServices { LiveStatePath = ws, FindCertificate = _ => clientCert };
             var so = new StringWriter();
             var se = new StringWriter();
             int code = CliApp.Run(new[] { "run", "--all", "--workspace", ws, "--no-record" }, so, se, services: services);

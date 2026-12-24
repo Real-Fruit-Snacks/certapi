@@ -1,91 +1,18 @@
 using System.Text.Json;
 using ApiTester.Core;
-using ApiTester.Grpc;
 
 namespace ApiTester.Cli.Commands;
 
 public static class ExportCommand
 {
-    public const string Help = """
-        Usage: certapi export openapi [<folder>] -o <file> [--workspace <file>]
-               certapi export openapi --from-har <file.har> -o <file> [--host <h>] [--no-template-ids]
-               certapi export workspace -o <file> [--workspace <file>] [--include-secrets]
-               certapi export markdown -o <folder> [--workspace <file>] [--into <name>]
-                                       [--index] [--include-secrets]
-               certapi export code <curl|powershell|python|csharp> <Collection/Request>
-                                   [-o <file>] [--env <name>] [--workspace <file>]
-               certapi export sdk <csharp|typescript|python>
-                                  (--from-openapi <file> | --from-proto <file> | --from-har <file> | --from-cassette <file>)
-                                  [--proto-path <dir>] [--host <h>] [-o <file>]
-               certapi export proto (--from-har <file> | --from-cassette <file> | --from-bin <file>)
-                                    [--package <pkg>] [--message <name>] [--host <h>] [-o <file.proto>]
-
-        openapi: writes collections (optionally one root folder) as an OpenAPI 3.0
-        document — auth is exported as a security scheme only, never the secrets.
-        --from-har turns a captured HTTP Archive (HAR) session into an OpenAPI document instead of
-        reading saved collections: repeated calls to the same endpoint collapse into one operation,
-        identifier-looking path segments become {id}, responses of 400 and above are skipped, and
-        redacted header values are never written.
-          --host <h>          keep only entries for this host (case-insensitive)
-          --no-template-ids   keep identifier-looking path segments literal instead of {id}
-        -o (long form --output) names the file to write in every form above (optional for code/sdk).
-        workspace: writes the whole workspace as a portable JSON file (window geometry stripped).
-        Secrets — captured tokens and cookies, saved auth values, secret environment
-        variables, stored response bodies (history and known-good), and credentials typed into
-        requests (secret header values, secret query values, password and secret fields in
-        JSON, form and multipart bodies, user:password@ in addresses) — are stripped by default,
-        since an exported workspace is a file people email to each other.
-          --include-secrets   Keep secrets in the export instead of stripping them; they are
-                               written encrypted for the current Windows user, same as a saved
-                               workspace, so another user or machine still cannot read them.
-        markdown: writes the workspace as a folder of linked markdown notes — one note per saved
-        request, plus environments and chains, with YAML frontmatter and [[wikilinks]]. An Obsidian
-        vault is just a folder of markdown, so -o can point straight at one; the same output works
-        in Logseq, Foam, a docs repository or a plain wiki. Re-exporting overwrites the same notes
-        in place, so a note you edited by hand is overwritten too — that is why the generated tree
-        lives in its own subfolder.
-          --into <name>       Subfolder to write into (default "certapi")
-          --index             Also write index.md, a table of every request
-          --include-secrets   Keep credential values. Off by default, and the default matters here
-                               more than anywhere else: vaults sync (Obsidian Sync, iCloud,
-                               OneDrive, git), so a note is likely to leave the machine
-        sdk: generates a strongly-typed, mTLS-ready client in csharp, typescript, or python from
-        an OpenAPI 3.x / Swagger 2.0 JSON spec, .proto file/directory, HAR archive, or .certsnap
-        cassette, with strict identifier and string-literal escaping.
-          --from-openapi <f>  OpenAPI 3.x or Swagger 2.0 JSON specification file
-          --from-proto <f>    .proto source file or directory (repeatable --proto-path for imports)
-          --from-cassette <f> .certsnap session cassette file
-          --proto-path <dir>  Import search directory for --from-proto (repeatable)
-        proto: infers a clean, compilable proto3 schema directly from binary Protocol Buffers,
-        gRPC, or gRPC-Web wire frames captured in a raw binary file, HAR archive, or .certsnap
-        cassette — no existing .proto schema required.
-          --from-bin <file>   Raw binary protobuf or gRPC-framed file
-          --package <pkg>     Package name for the inferred proto3 file (default "inferred.v1")
-          --message <name>    Root message name (default "InferredMessage")
-
-        Global: --debug (verbose diagnostics) and --log-file <path> work here too.
-
-        Examples:
-          certapi export openapi -o api.json
-          certapi export openapi --from-har session.har -o api.json
-          certapi export workspace -o workspace.json
-          certapi export workspace -o workspace.json --include-secrets
-          certapi export markdown -o C:\Users\me\Vault --index
-          certapi export sdk csharp --from-openapi api.json -o ApiClient.cs
-          certapi export sdk typescript --from-proto .\service.proto -o client.ts
-          certapi export sdk python --from-cassette session.certsnap -o client.py
-          certapi export proto --from-bin response.bin --package acme.v1 --message Order -o order.proto
-          certapi export proto --from-cassette grpc.certsnap -o inferred.proto
-        """;
+    public static string Help => HelpText.For("export");
 
     public static int Run(Args args, TextWriter stdout, TextWriter stderr, CliServices services)
     {
         string? fromHar = args.Value("--from-har");
         string? fromOpenApi = args.Value("--from-openapi");
-        string? fromProto = args.Value("--from-proto");
         string? fromCassette = args.Value("--from-cassette");
         string? fromBin = args.Value("--from-bin");
-        var protoPaths = args.Values("--proto-path");
         string? protoPackage = args.Value("--package");
         string? protoMessage = args.Value("--message");
         string? host = args.Value("--host");
@@ -102,8 +29,8 @@ public static class ExportCommand
         if (kind == "code")
         {
             if (positionals.Count != 3) throw new CliUsageException(Help);
-            if (fromHar is not null || fromOpenApi is not null || fromProto is not null || fromCassette is not null ||
-                fromBin is not null || protoPaths.Count > 0 || protoPackage is not null || protoMessage is not null ||
+            if (fromHar is not null || fromOpenApi is not null || fromCassette is not null ||
+                fromBin is not null || protoPackage is not null || protoMessage is not null ||
                 host is not null || noTemplateIds || includeSecrets || into is not null || index)
                 throw new CliUsageException("Those options do not apply to 'export code'.");
             var codeState = CliWorkspace.Load(workspace, services.LiveStatePath, stderr);
@@ -115,19 +42,19 @@ public static class ExportCommand
             if (envName is not null || workspace is not null || includeSecrets || into is not null || index || noTemplateIds ||
                 fromBin is not null || protoPackage is not null || protoMessage is not null)
                 throw new CliUsageException("Those options do not apply to 'export sdk'.");
-            return ExportSdk(positionals[1], fromOpenApi, fromProto, fromHar, fromCassette, protoPaths, host, outFile, stdout, stderr);
+            return ExportSdk(positionals[1], fromOpenApi, fromHar, fromCassette, host, outFile, stdout, stderr);
         }
         if (kind == "proto")
         {
             if (positionals.Count != 1) throw new CliUsageException(Help);
             if (envName is not null || workspace is not null || includeSecrets || into is not null || index || noTemplateIds ||
-                fromOpenApi is not null || fromProto is not null || protoPaths.Count > 0)
+                fromOpenApi is not null)
                 throw new CliUsageException("Those options do not apply to 'export proto'.");
             return ExportProto(fromHar, fromCassette, fromBin, protoPackage, protoMessage, host, outFile, stdout, stderr);
         }
-        if (fromOpenApi is not null || fromProto is not null || fromCassette is not null || fromBin is not null ||
-            protoPaths.Count > 0 || protoPackage is not null || protoMessage is not null)
-            throw new CliUsageException("--from-openapi, --from-proto, --from-cassette, --from-bin, --proto-path, --package, and --message only apply to 'export sdk' or 'export proto'.");
+        if (fromOpenApi is not null || fromCassette is not null || fromBin is not null ||
+            protoPackage is not null || protoMessage is not null)
+            throw new CliUsageException("--from-openapi, --from-cassette, --from-bin, --package, and --message only apply to 'export sdk' or 'export proto'.");
         if (envName is not null)
             throw new CliUsageException("--env only applies to 'export code'.");
         if (positionals.Count is < 1 or > 2 || outFile is null) throw new CliUsageException(Help);
@@ -214,7 +141,8 @@ public static class ExportCommand
                     : baseDir + Path.DirectorySeparatorChar;
                 WikiCommand.AssertNoReparsePointAncestors(baseDir);
 
-                var resolvedWrites = new List<(string FullPath, string ParentDir, string Content)>(files.Count);
+                var resolvedWrites = new Dictionary<string, (string ParentDir, string Content)>(files.Count, StringComparer.OrdinalIgnoreCase);
+                var checkedDirs = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var file in files)
                 {
                     // The builder returns forward-slash relative paths; validate containment and every
@@ -223,29 +151,24 @@ public static class ExportCommand
                     if (!fullPath.StartsWith(basePrefix, StringComparison.OrdinalIgnoreCase))
                         throw new CliDataException($"Refusing to write exported note outside '{baseDir}': '{file.RelativePath}'.");
                     string parentDir = Path.GetDirectoryName(fullPath)!;
-                    WikiCommand.AssertNoReparsePointAncestors(parentDir);
+                    if (checkedDirs.Add(parentDir)) WikiCommand.AssertNoReparsePointAncestors(parentDir);
                     if (WikiCommand.IsReparsePointOrLink(fullPath))
                         throw new CliDataException($"Refusing to overwrite symlink or reparse point '{file.RelativePath}'.");
-                    resolvedWrites.Add((fullPath, parentDir, file.Content));
+                    resolvedWrites[fullPath] = (parentDir, file.Content);
                 }
 
-                foreach (var (fullPath, parentDir, content) in resolvedWrites)
+                checkedDirs.Clear();   // each folder is checked again, once, just before the first write into it
+                foreach (var (fullPath, (parentDir, content)) in resolvedWrites)
                 {
-                    WikiCommand.AssertNoReparsePointAncestors(parentDir);
-                    Directory.CreateDirectory(parentDir);
+                    if (checkedDirs.Add(parentDir))
+                    {
+                        WikiCommand.AssertNoReparsePointAncestors(parentDir);
+                        Directory.CreateDirectory(parentDir);
+                    }
                     if (WikiCommand.IsReparsePointOrLink(fullPath))
                         throw new CliDataException($"Refusing to overwrite symlink or reparse point '{fullPath}'.");
                     string tmpPath = Path.Combine(parentDir, $".certapi-md-{Guid.NewGuid():N}.tmp");
-                    try
-                    {
-                        File.WriteAllText(tmpPath, content);
-                        File.Move(tmpPath, fullPath, overwrite: true);
-                    }
-                    catch
-                    {
-                        try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
-                        throw;
-                    }
+                    ExportFiles.WriteText(fullPath, tmpPath, content);
                 }
 
                 stderr.WriteLine($"Exported {files.Count} note(s) to {outFile}"
@@ -334,19 +257,16 @@ public static class ExportCommand
     }
 
     private static int ExportSdk(
-        string language, string? fromOpenApi, string? fromProto, string? fromHar, string? fromCassette,
-        IReadOnlyList<string> protoPaths, string? host, string? outFile, TextWriter stdout, TextWriter stderr)
+        string language, string? fromOpenApi, string? fromHar, string? fromCassette,
+        string? host, string? outFile, TextWriter stdout, TextWriter stderr)
     {
         string normLang;
         try { normLang = SdkGenerator.NormalizeLanguage(language); }
         catch (ArgumentException ex) { throw new CliUsageException(ex.Message); }
 
-        int sources = (fromOpenApi is not null ? 1 : 0) + (fromProto is not null ? 1 : 0)
-            + (fromHar is not null ? 1 : 0) + (fromCassette is not null ? 1 : 0);
+        int sources = (fromOpenApi is not null ? 1 : 0) + (fromHar is not null ? 1 : 0) + (fromCassette is not null ? 1 : 0);
         if (sources != 1)
-            throw new CliUsageException("export sdk requires exactly one of --from-openapi, --from-proto, --from-har, or --from-cassette.");
-        if (protoPaths.Count > 0 && fromProto is null)
-            throw new CliUsageException("--proto-path only applies with --from-proto.");
+            throw new CliUsageException("export sdk requires exactly one of --from-openapi, --from-har, or --from-cassette.");
         if (host is not null && fromHar is null)
             throw new CliUsageException("--host only applies with --from-har.");
 
@@ -357,10 +277,6 @@ public static class ExportCommand
             {
                 if (!File.Exists(fromOpenApi)) throw new CliDataException($"No such file: {fromOpenApi}");
                 schema = SdkSchemaModel.FromOpenApi(File.ReadAllText(fromOpenApi));
-            }
-            else if (fromProto is not null)
-            {
-                schema = ProtoSdkAdapter.FromProtoFiles([fromProto], protoPaths);
             }
             else if (fromHar is not null)
             {
@@ -377,7 +293,7 @@ public static class ExportCommand
             }
         }
         catch (CliDataException) { throw; }
-        catch (Exception ex) when (ex is FormatException or JsonException or HarFormatException or InvalidDataException or GrpcDescriptorSetException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is FormatException or JsonException or HarFormatException or InvalidDataException or IOException or UnauthorizedAccessException)
         {
             throw new CliDataException($"Could not load schema source: {ex.Message}");
         }

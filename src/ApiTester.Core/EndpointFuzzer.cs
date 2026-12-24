@@ -9,7 +9,8 @@ public static class FuzzClassifier
 {
     public static FuzzOutcome Classify(ApiResponse r)
     {
-        if (r.Error is not null) return FuzzOutcome.Error;
+        // A server that answered, with a body that does not decode, still has something there.
+        if (r.Error is not null && r.StatusCode is null) return FuzzOutcome.Error;
         return r.StatusCode switch
         {
             >= 200 and < 300 => FuzzOutcome.Found,

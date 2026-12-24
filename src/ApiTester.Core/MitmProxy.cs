@@ -966,6 +966,9 @@ public sealed class MitmProxy : IAsyncDisposable
             using Stream decomp = enc switch
             {
                 "gzip" => new GZipStream(src, CompressionMode.Decompress),
+                // HTTP's deflate is zlib data; some servers send it without the zlib header.
+                "deflate" when body.Length > 1 && (body[0] & 0x0F) == 8 && ((body[0] << 8) | body[1]) % 31 == 0 =>
+                    new ZLibStream(src, CompressionMode.Decompress),
                 "deflate" => new DeflateStream(src, CompressionMode.Decompress),
                 _ => new BrotliStream(src, CompressionMode.Decompress)
             };

@@ -1,24 +1,11 @@
 # 15. Live Streaming (WebSocket, SSE, SignalR & MQTT)
 
-Beyond request/response: connect to a **WebSocket** and exchange messages, or watch a **Server-Sent
-Events (SSE)** stream arrive — and, on the command line, talk to a **SignalR** hub or an **MQTT**
-broker the same way. Both reuse your selected client certificate and the insecure toggle, so
+Beyond request/response: connect to a **WebSocket** and exchange messages, watch a **Server-Sent
+Events (SSE)** stream arrive, or talk to a **SignalR** hub or an **MQTT** broker. Every one of them
+takes `--cert` and `--insecure` like `certapi send`, so
 they work against mTLS (mutual Transport Layer Security) endpoints.
 
-## In the app
-
-The **Stream** button on the request line opens a live console. It picks the protocol from the URL
-(Uniform Resource Locator) scheme:
-
-- `ws://` or `wss://` → **WebSocket** — type a message and press Enter (or **Send**); every message
-  the server sends back appears in the transcript, tagged with time and direction.
-- `http://` or `https://` → **Server-Sent Events** — each event is appended as it arrives, with its
-  event name (if any) and data.
-
-**Connect** / **Disconnect** control the session; **Clear** empties the transcript. Closing the window
-disconnects. A live indicator shows which mode the current URL will use.
-
-## WebSocket on the CLI (command-line interface)
+## WebSocket
 
 ```powershell
 # Send messages and wait for a set number of replies (good for scripts)
@@ -44,7 +31,7 @@ echo '{"ping":1}' | certapi ws wss://api.example.com/socket --expect 1
 Received messages go to **stdout**, a binary frame as `[binary N bytes]`; notices go to **stderr**.
 Exit 0 on a clean close; exit 1 when the connection fails or breaks, including under `--expect`.
 
-## Server-Sent Events on the CLI
+## Server-Sent Events
 
 ```powershell
 certapi sse https://api.example.com/events --cert "CN=My Client"
@@ -68,7 +55,7 @@ same host, and refuses one to another origin, because the request's headers and 
 URL directly if it is the right one. `ws` does not follow redirects: a handshake answered with one
 fails. Neither has redirect options.
 
-## SignalR hubs on the CLI
+## SignalR hubs
 
 `certapi signalr` speaks ASP.NET Core SignalR's JSON hub protocol over a WebSocket, with your client
 certificate: it negotiates (following an Azure SignalR Service redirect), does the handshake, keeps
@@ -96,7 +83,7 @@ certapi signalr https://api.example.com/hubs/feed --stream 'Counter [10, 500]'
   a token captured for the host is used otherwise.
 - A `HubException` from a method is printed and makes the exit code 1.
 
-## MQTT brokers on the CLI
+## MQTT brokers
 
 IoT brokers usually authenticate a device by its client certificate. `certapi mqtt` is a small MQTT
 3.1.1 / 5.0 client that presents it, over TLS (`mqtts://`, port 8883) or a secure WebSocket
@@ -118,6 +105,10 @@ Messages print as `topic payload`. A broker that refuses the connection or a sub
 which is most of what goes wrong with a new device certificate. AWS IoT on port 443 needs
 `--alpn x-amzn-mqtt-ca`; Azure IoT Hub wants `--username {hub}.azure-devices.net/{device}/?api-version=2021-04-12`.
 See the [CLI Reference](21-CLI-Reference.md#mqtt) for every option.
+
+`ws`, `signalr` and `mqtt` give a server that accepted the connection 30 seconds to answer the
+handshake, then stop with exit code 1. `mqtt --seconds` also exits 1 when the time runs out before the
+broker accepted the session, the subscription or a message sent with `--qos 1`.
 
 ## Try it locally
 

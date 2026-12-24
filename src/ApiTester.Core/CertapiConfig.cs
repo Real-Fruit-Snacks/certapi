@@ -215,7 +215,7 @@ public static class ConfigLoader
     /// <summary>The conventional per-user location, or null on a platform without one.</summary>
     public static string? DefaultUserConfigPath()
     {
-        string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        string appData = AppState.AppDataFolder;
         return string.IsNullOrEmpty(appData) ? null : Path.Combine(appData, "certapi", "config.json");
     }
 

@@ -51,7 +51,6 @@ public class SecretsCliTests
             var services = new CliServices
             {
                 LiveStatePath = TempState(),
-                IsGuiRunning = () => false,
                 ListCertificates = _ => new[]
                 {
                     new CertificateInfo
@@ -90,7 +89,6 @@ public class SecretsCliTests
             var services = new CliServices
             {
                 LiveStatePath = TempState(),
-                IsGuiRunning = () => false,
                 ListCertificates = _ => new[]
                 {
                     new CertificateInfo
@@ -160,7 +158,6 @@ public class SecretsCliTests
             var services = new CliServices
             {
                 LiveStatePath = TempState(),
-                IsGuiRunning = () => false,
                 ListCertificates = _ => new[]
                 {
                     new CertificateInfo
@@ -220,7 +217,6 @@ public class SecretsCliTests
             var services = new CliServices
             {
                 FindCertificate = _ => clientCert,
-                IsGuiRunning = () => false,
                 LiveStatePath = TempState()
             };
             var so = new StringWriter();
@@ -261,7 +257,6 @@ public class SecretsCliTests
             var services = new CliServices
             {
                 LiveStatePath = TempState(),
-                IsGuiRunning = () => false,
                 ListCertificates = _ => new[]
                 {
                     new CertificateInfo
@@ -319,7 +314,6 @@ public class SecretsCliTests
             var services = new CliServices
             {
                 LiveStatePath = TempState(),
-                IsGuiRunning = () => false,
                 ListCertificates = _ => new[]
                 {
                     new CertificateInfo

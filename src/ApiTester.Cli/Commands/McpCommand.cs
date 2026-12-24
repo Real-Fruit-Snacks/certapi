@@ -7,131 +7,12 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using ApiTester.Cli.Mcp;
 using ApiTester.Core;
-using ApiTester.Grpc;
 
 namespace ApiTester.Cli.Commands;
 
 public static class McpCommand
 {
-    public const string Help = """
-        Usage: certapi mcp [options]
-
-        Runs a Model Context Protocol server on stdio (or loopback Streamable HTTP with --http) so
-        an AI agent can make mutual-TLS calls with a pinned Windows-store client certificate.
-        Tools: send_request, run_saved, run_chain, list_saved, list_environments, list_certificates,
-        grpc_list, grpc_call, ws_exchange, sse_read, cors_check, self_test, doctor, inspect_cert,
-        inspect_token, diff_known_good, inspect_auth, cert_health, diff_env, graphql_introspect,
-        graphql_query, export_sdk, cassette_inspect, query_response, security_audit, wiki_search,
-        session_summary. Built-in prompt runbooks (prompts/list), URI resource templates
-        (resources/templates/list), completions (completion/complete), progress notifications,
-        offline handbook resources (certapi://wiki/*), live sandbox resources (certapi://session/*,
-        certapi://certs/health), and saved requests, environments, and chains are published as
-        read-only MCP resources.
-        Configure your MCP host to launch this command.
-
-          --cert <thumb|subject>  Certificate the tools use (pinned; the agent can't change it). A saved
-                                  request that names its own certificate presents that one instead
-          --store <location>      CurrentUser (default); LocalMachine searches both stores
-          --cert-file <path>      Pin a certificate from a file (.pfx/.p12 or .pem/.crt) instead
-          -E <file[:password]>    curl's spelling of --cert-file (and --cert-password)
-          --cert-password <pw>    Password for a .pfx/.p12 certificate file
-          --key-file <path>       Private-key file for a PEM certificate whose key is separate
-          --cert-issuer <substr>  Narrow --cert to certificates issued by a matching CA (or use alone)
-          --cert-serial <hex>     Pick the certificate with this serial number (or use alone)
-          --cert-pin <pin>        Smart-card / HSM PIN for the key, supplied ahead of time so a
-                                  headless job is not stopped by the prompt. Prefer CERTAPI_CERT_PIN,
-                                  which keeps it out of the shell history. Windows (CNG) only
-          --allow <host>          Allowed upstream host (repeatable); a URL must match or be a
-                                  subdomain of one. A bare host name or IP address only: an empty
-                                  value, a scheme, port, path, wildcard or comma is refused. Omit
-                                  to allow any host (the start-up line says so; set it for anything
-                                  but local experiments). Enforced per request — a chain step whose
-                                  URL comes from an earlier capture is still checked.
-          --allow-any             Allow every host, on purpose: the start-up warning becomes a note.
-                                  Cannot be combined with --allow
-          --read-only             Enforce read-only mode across all MCP tools: permits GET/HEAD/OPTIONS
-                                  and read-only GraphQL queries; blocks mutating HTTP, GraphQL mutations,
-                                  grpc_call, ws_exchange outbound writes, mutating cors_check, and
-                                  diff_env mutations (also enabled automatically under --safe-mode)
-          --allow-path <glob>     Allow only canonical URL paths matching this glob (repeatable; e.g. /v1/**)
-          --deny-path <glob>      Deny canonical URL paths matching this glob (repeatable; deny wins;
-                                  e.g. /admin/**). Encoded slashes (%2f/%5c) and '..' segments are rejected
-          --redact-pii            Apply pre-LLM DLP redaction across all MCP tool outputs and resources
-                                  (Authorization, Cookie, Set-Cookie, JWTs, SSNs, Luhn-valid cards, emails)
-          --redact-regex <regex>  Additional pre-LLM redaction regex compiled with NonBacktracking
-                                  (repeatable; validated at startup — lookarounds/backrefs exit 2)
-          --summarize-above <sz>  Distill valid non-truncated JSON bodies larger than this size (e.g. 16k)
-                                  into a bounded per-session LRU handle queryable via query_response
-          --preset <name>         Apply a named guardrail preset: safe (--read-only --redact-pii
-                                  --summarize-above 16k --max-calls 100)
-          --max-calls <n>         Hard cap on tool calls for this session (circuit breaker; session_summary exempt)
-          --rate-limit <n>        Maximum tool calls allowed per sliding 60-second window
-          --budget-bytes <size>   Cumulative tool response byte budget for this session (e.g. 512k, 2m)
-          --dry-run               Evaluate host, path, read-only, cert, and variable policies and return
-                                  a redacted request preview without opening a network socket
-          --audit-log <file>      Operator-pinned append-only SHA-256 hash-chained JSONL audit log
-                                  (arguments are SHA-256 hashed; raw secrets are never written)
-          --verify-audit <file>   Verify an audit JSONL file offline and exit (0 intact, 1 tampered, 3 unreadable)
-          --record-cassette <f>   Operator-pinned .certsnap replay cassette capturing redacted HTTP exchanges
-          --http <port>           Serve loopback-only Streamable HTTP (http://127.0.0.1:<port>/mcp) instead
-                                  of stdio; requires no admin rights; blocks non-loopback Host/Origin
-          --http-token <tok>      Bearer token for --http (prefer CERTAPI_MCP_TOKEN env var; auto-generated
-                                  when omitted; refused by --print-config)
-          --self-check            Verify pinned cert, allowlist, DLP policy, embedded handbook, and run an
-                                  in-memory JSON-RPC round-trip, then exit (0 ok, 1 failed)
-          --cassette <file>       Pin a .certsnap cassette at launch for cassette_inspect / export_sdk
-                                  (agents cannot pass arbitrary host file paths)
-          --openapi <file>        Pin an OpenAPI JSON spec at launch for export_sdk (max 16 MiB)
-          --insecure              Ignore upstream server-certificate errors (internal CAs)
-          --timeout <seconds>     send_request and gRPC call deadline (default 100; a saved
-                                  request keeps its own saved timeout)
-          --workspace <file>      Load saved requests / environments / chains from a workspace
-                                  file. The workspace is read once at launch; captures and tokens
-                                  live in memory for the session and are never written back.
-          --no-auto-token         Don't capture/reuse bearer tokens across the session's calls, and
-                                  don't attach the workspace's stored tokens or browser cookies
-          --max-body <size>       Most of a response body a tool returns (default 1m; e.g. 64k,
-                                  8m). The rest is not read; the result says "truncated": true
-          --protoset <file>       Compiled descriptor set for grpc_list/grpc_call against a
-                                  server without reflection (produce it with protoc's
-                                  descriptor_set_out and include_imports options). Pinned at
-                                  launch; the agent cannot name files.
-          --print-config <host>   Print the configuration block that launches this server (or connects to
-                                  --http) with the other options given, for claude, vscode, cursor,
-                                  windsurf, zed, antigravity, or codex (TOML), and exit. Nothing is
-                                  started. Secrets (--cert-password, --cert-pin, --proxy-user,
-                                  --http-token) are refused: use their environment variables
-
-        The transport options apply to every call the tools make, with the same rules as `send`.
-        """ + "\n\n" + TransportFlags.Help + "\n\n" + """
-        Redirects are never followed (the redirect options above are accepted and change nothing): a 3xx comes back as itself, so every hop an agent takes is
-        an explicit call checked against the allowlist. A host pinned with `certapi trust add`
-        is reachable without --insecure, exactly as it is for send/run.
-
-        Tokens returned by one tool call (e.g. a login via send_request) are captured in
-        memory for this session and attached to later calls to the same host. Values captured
-        by run_saved / run_chain resolve {{variables}} in later calls the same way. The vars
-        argument of run_saved / run_chain fills values into a saved request but cannot change
-        its scheme, host or port. Response bodies and headers go to the agent as received.
-
-        Configuration: a certapi.config.json found by walking up from the working directory is
-        NOT read by mcp — an MCP host chooses that directory. Use --config, CERTAPI_CONFIG or the
-        per-user file; the start-up line names the file in use.
-
-        Global: --debug (verbose diagnostics) and --log-file <path> work here too.
-
-        Examples:
-          certapi mcp --cert "CN=Agent Client" --allow api.example.com
-          certapi mcp --cert "CN=Agent Client" --allow api.example.com --print-config claude
-          certapi mcp --cert 4A8823… --allow api.example.com --allow auth.example.com --insecure
-          certapi mcp --cert "CN=Agent Client" --allow api.example.com --workspace .\suite.json
-          certapi mcp --cert "CN=Agent Client" --allow grpc.internal --protoset .\contracts.protoset
-
-        Speaks JSON-RPC 2.0 over stdin/stdout: protocol revisions 2024-11-05 through 2025-11-25
-        after an initialize handshake, and 2026-07-28 per request (server/discover). Diagnostics
-        go to stderr. Stop with Ctrl+C or by closing stdin. Exit 0 clean shutdown, 2 usage, 3 data
-        error.
-        """;
+    public static string Help => HelpText.For("mcp");
 
     public static int Run(Args args, TextReader input, TextWriter stdout, TextWriter stderr, CliServices services)
     {
@@ -158,7 +39,6 @@ public static class McpCommand
         string? workspace = args.Value("--workspace");
         bool noAutoToken = args.Flag("--no-auto-token");
         string? maxBodyRaw = args.Value("--max-body");
-        string? protosetPath = args.Value("--protoset");
         string? cassettePath = args.Value("--cassette");
         string? openApiPath = args.Value("--openapi");
         string? preset = args.Value("--preset");
@@ -270,13 +150,6 @@ public static class McpCommand
             throw new CliUsageException(ex.Message);
         }
 
-        GrpcDescriptorSet? protoset = null;
-        if (protosetPath is not null)
-        {
-            try { protoset = GrpcDescriptorSet.Load(protosetPath); }
-            catch (GrpcDescriptorSetException ex) { throw new CliDataException(ex.Message); }
-        }
-
         CassetteDocument? pinnedCassette = null;
         if (cassettePath is not null)
         {
@@ -351,7 +224,7 @@ public static class McpCommand
         string transportMode = httpPort is not null ? "streamable-http" : "stdio";
         var notifier = new McpNotifier();
         var built = BuildFull(cert, allow, insecure, timeout, localMachine, workspace,
-            noAutoToken, services, stderr, overrides, protoset, notifier, maxBody,
+            noAutoToken, services, stderr, overrides, notifier, maxBody,
             dlpPolicy, pinnedCassette, pinnedOpenApiJson, budgetOptions, auditLog, recordCassettePath,
             allowAny, transportMode);
         var server = new McpServer(
@@ -440,7 +313,7 @@ public static class McpCommand
         string? toolsResp = server.HandleLine("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""");
         int toolCount = 0;
         if (toolsResp is not null && JsonNode.Parse(toolsResp)?["result"]?["tools"] is JsonArray ta) toolCount = ta.Count;
-        Check("rpc-tools", toolCount >= 27, $"{toolCount} tools registered");
+        Check("rpc-tools", toolCount >= 25, $"{toolCount} tools registered");
 
         string? promptsResp = server.HandleLine("""{"jsonrpc":"2.0","id":3,"method":"prompts/list"}""");
         int promptCount = 0;
@@ -485,13 +358,13 @@ public static class McpCommand
         return plus > 0 ? v[..plus] : v;
     }
 
-    /// <summary>The original test seam: tools only, default transport, no protoset.</summary>
+    /// <summary>The original test seam: tools only, default transport.</summary>
     internal static IReadOnlyList<ToolDef> BuildTools(
         X509Certificate2? cert, HostAllowlist allow, bool insecure, int timeout,
         bool includeLocalMachine, string? workspace, bool noAutoToken, CliServices services,
         TextWriter? stderr = null) =>
         Build(cert, allow, insecure, timeout, includeLocalMachine, workspace, noAutoToken,
-              services, stderr, new TransportOverrides(), null, null).Tools;
+              services, stderr, new TransportOverrides(), null).Tools;
 
     /// <summary>The body a tool result carries at most, unless --max-body says otherwise: enough
     /// for any API answer, small enough that one large download cannot exhaust memory or an
@@ -509,19 +382,19 @@ public static class McpCommand
     internal static (IReadOnlyList<ToolDef> Tools, IReadOnlyList<ResourceDef> Resources) Build(
         X509Certificate2? cert, HostAllowlist allow, bool insecure, int timeout,
         bool includeLocalMachine, string? workspace, bool noAutoToken, CliServices services,
-        TextWriter? stderr, TransportOverrides overrides, GrpcDescriptorSet? protoset,
+        TextWriter? stderr, TransportOverrides overrides,
         McpNotifier? notifier, long maxBody = DefaultMaxBody,
         McpDlpPolicy? dlpPolicy = null, CassetteDocument? pinnedCassette = null, string? pinnedOpenApiJson = null)
     {
         var full = BuildFull(cert, allow, insecure, timeout, includeLocalMachine, workspace, noAutoToken,
-            services, stderr, overrides, protoset, notifier, maxBody, dlpPolicy, pinnedCassette, pinnedOpenApiJson);
+            services, stderr, overrides, notifier, maxBody, dlpPolicy, pinnedCassette, pinnedOpenApiJson);
         return (full.Tools, full.Resources);
     }
 
     internal static BuiltMcpServer BuildFull(
         X509Certificate2? cert, HostAllowlist allow, bool insecure, int timeout,
         bool includeLocalMachine, string? workspace, bool noAutoToken, CliServices services,
-        TextWriter? stderr, TransportOverrides overrides, GrpcDescriptorSet? protoset,
+        TextWriter? stderr, TransportOverrides overrides,
         McpNotifier? notifier, long maxBody = DefaultMaxBody,
         McpDlpPolicy? dlpPolicy = null, CassetteDocument? pinnedCassette = null, string? pinnedOpenApiJson = null,
         McpBudgetOptions? budgetOptions = null, McpAuditLog? auditLog = null, string? recordCassettePath = null,
@@ -575,12 +448,6 @@ public static class McpCommand
             if (!allow.IsAllowed(url))
                 return $"host '{RequestGuards.DescribeHost(url)}' is not allowed";
             return dlp.CheckPath(url);
-        }
-        string? TrackedHostGate(string url)
-        {
-            var r = HostGate(url);
-            if (r is not null) MarkPolicyBlock(r);
-            return r;
         }
         string? TrackedGate(string url)
         {
@@ -981,98 +848,6 @@ public static class McpCommand
                 };
                 return new ToolResult(payload.ToJsonString(), IsError: false);
             })
-        { Annotations = new ToolAnnotations(ReadOnlyHint: false, DestructiveHint: true, IdempotentHint: false, OpenWorldHint: true) };
-
-        // ---- grpc_list ----
-        var grpcList = new ToolDef("grpc_list",
-            "List the services and methods a gRPC server advertises via reflection — or, when the operator pinned a descriptor set at launch, exactly what that set declares (no address needed then).",
-            JsonNode.Parse("""{"type":"object","additionalProperties":false,"properties":{"address":{"type":"string","description":"https:// or http:// gRPC endpoint on an allowed host"}}}""")!,
-            a =>
-            {
-                string? address = Str(a, "address");
-                try
-                {
-                    IReadOnlyList<GrpcServiceInfo> discovered;
-                    if (protoset is not null && address is null)
-                        discovered = protoset.Services;
-                    else
-                    {
-                        if (string.IsNullOrWhiteSpace(address))
-                            return Err("address is required (no descriptor set was pinned at launch)");
-                        if (!Uri.TryCreate(address, UriKind.Absolute, out var addrUri) || addrUri.Scheme is not ("http" or "https"))
-                            return Err("address must be an absolute http:// or https:// URL");
-                        if ((addrUri.AbsolutePath is not ("" or "/")) || !string.IsNullOrEmpty(addrUri.Query) || !string.IsNullOrEmpty(addrUri.Fragment))
-                            return Err("gRPC address must be an origin URL without a path, query, or fragment");
-                        if (HostGate(address!) is { } refused) return PolicyErr(refused);
-                        string reflUrl = addrUri.GetLeftPart(UriPartial.Authority) + "/grpc.reflection.v1alpha.ServerReflection/ServerReflectionInfo";
-                        if (protoset is null && Gate(reflUrl) is { } reflRefused) return PolicyErr(reflRefused);
-                        if (budget.DryRun)
-                            return DryRunResult("grpc_list", "POST", reflUrl, null, null, cert);
-                        var caller = new GrpcCaller(addrUri, cert, McpTransport(new TransportOptions()),
-                            predicates.For(addrUri.Host), protoset);
-                        var callCt = CallCt();
-                        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(callCt);
-                        deadline.CancelAfter(TimeSpan.FromSeconds(timeout));
-                        try { discovered = caller.DiscoverAsync(deadline.Token).GetAwaiter().GetResult(); }
-                        catch (OperationCanceledException) when (deadline.IsCancellationRequested && !callCt.IsCancellationRequested)
-                        { return Err($"the server did not answer within {timeout} s (--timeout)"); }
-                        finally { caller.DisposeAsync().AsTask().GetAwaiter().GetResult(); }
-                    }
-                    return new ToolResult(CliJson.WriteCompact(w =>
-                    {
-                        w.WriteStartObject();
-                        w.WriteStartArray("services");
-                        foreach (var s in discovered)
-                        {
-                            w.WriteStartObject();
-                            w.WriteString("name", s.Name);
-                            w.WriteStartArray("methods");
-                            foreach (var m in s.Methods)
-                            {
-                                w.WriteStartObject();
-                                w.WriteString("name", m.Name);
-                                w.WriteString("kind", GrpcCommand.KindName(m.ClientStreaming, m.ServerStreaming));
-                                w.WriteString("inputType", m.InputType);
-                                w.WriteString("outputType", m.OutputType);
-                                w.WriteEndObject();
-                            }
-                            w.WriteEndArray();
-                            w.WriteEndObject();
-                        }
-                        w.WriteEndArray();
-                        w.WriteEndObject();
-                    }), false);
-                }
-                catch (GrpcReflectionUnavailableException ex) { return Err(ex.Message); }
-                catch (GrpcStatusException ex) { return Err(ex.Message); }
-            })
-        {
-            Annotations = new ToolAnnotations(ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: true),
-            OutputSchema = JsonNode.Parse("""
-                {"type":"object","properties":{"services":{"type":"array","items":{"type":"object","properties":{
-                  "name":{"type":"string"},"methods":{"type":"array","items":{"type":"object","properties":{
-                  "name":{"type":"string"},"kind":{"type":"string"},"inputType":{"type":"string"},"outputType":{"type":"string"}}}}}}}}}
-                """)!
-        };
-
-        // ---- grpc_call ----
-        var grpcCall = new ToolDef("grpc_call",
-            "Invoke a gRPC method — unary, server-streaming, client-streaming, or bidirectional, chosen from the method's own definition — with the pinned certificate. `data` is one JSON message, or an array of them for a streaming request.",
-            JsonNode.Parse("""
-                {"type":"object","additionalProperties":false,"required":["address","method"],"properties":{
-                  "address":{"type":"string","description":"https:// or http:// gRPC endpoint on an allowed host"},
-                  "method":{"type":"string","description":"Service/Method; a short service name resolves when unambiguous"},
-                  "data":{"description":"The request message as JSON, or an array of messages for a streaming request (default {})"},
-                  "metadata":{"type":"object","additionalProperties":{"type":"string"}},
-                  "maxMessages":{"type":"integer","description":"Stop a streaming response after this many messages (default 100)"}}}
-                """)!,
-            a => services.SafeMode
-                ? PolicyErr(SafeModePolicy.DescribeBlockedAction("grpc_call"))
-                : dlp.CheckAction("grpc_call") is { } roBlock
-                    ? PolicyErr(roBlock)
-                    : budget.DryRun
-                        ? DryRunGrpc(a, TrackedHostGate, TrackedGate, cert)
-                        : GrpcCallTool(a, cert, protoset, predicates, HostGate, Gate, dlp, McpTransport, CallCt(), timeout, MarkPolicyBlock))
         { Annotations = new ToolAnnotations(ReadOnlyHint: false, DestructiveHint: true, IdempotentHint: false, OpenWorldHint: true) };
 
         // ---- ws_exchange / sse_read ----
@@ -1498,7 +1273,10 @@ public static class McpCommand
                     var targets = CliWorkspace.ResolveTargets(state, path, all: false);
                     if (targets.Count != 1) return Err($"'{path}' matched {targets.Count} requests; name one saved request.");
                     var (label, node) = targets[0];
-                    if (node.KnownGood is null) return Err($"'{label}' has no stored known-good baseline.");
+                    ResponseSnapshot? recorded;
+                    try { recorded = state.KnownGoodOf(node); }
+                    catch (InvalidDataException ex) { return Err(ex.Message); }
+                    if (recorded is null) return Err($"'{label}' has no stored known-good baseline.");
                     if (services.SafeMode && node.Request is { } kgReq &&
                         SafeModePolicy.DescribeHttpBlock(kgReq.Method) is { } safeBlock)
                         return PolicyErr(safeBlock);
@@ -1526,7 +1304,7 @@ public static class McpCommand
                         ? ip.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()!).ToList()
                         : new List<string>();
                     var diffOpts = new DiffOptions { IgnorePaths = ignorePaths, CompareHeaderValues = true };
-                    var diff = ResponseDiff.Compare(node.KnownGood, ResponseSnapshot.From(outcome.Response), diffOpts);
+                    var diff = ResponseDiff.Compare(recorded, ResponseSnapshot.From(outcome.Response), diffOpts);
                     return new ToolResult(CliJson.WriteCompact(w =>
                     {
                         w.WriteStartObject();
@@ -1902,12 +1680,12 @@ public static class McpCommand
 
         // ---- export_sdk ----
         var exportSdk = new ToolDef("export_sdk",
-            "Generate a typed mTLS-ready client SDK (csharp, typescript, or python) from the launch-pinned --openapi / --cassette source or inline OpenAPI JSON / inline .proto text. Never reads host files on behalf of the agent.",
+            "Generate a typed mTLS-ready client SDK (csharp, typescript, or python) from the launch-pinned --openapi / --cassette source or inline OpenAPI JSON. Never reads host files on behalf of the agent.",
             JsonNode.Parse("""
                 {"type":"object","additionalProperties":false,"required":["language","source"],"properties":{
                   "language":{"type":"string","description":"csharp, typescript, or python"},
-                  "source":{"type":"string","description":"pinned_openapi, pinned_cassette, inline_openapi, or inline_proto"},
-                  "content":{"type":"string","description":"Inline OpenAPI JSON or .proto source text (required for inline_* sources; max 2 MiB)"}}}
+                  "source":{"type":"string","description":"pinned_openapi, pinned_cassette, or inline_openapi"},
+                  "content":{"type":"string","description":"Inline OpenAPI JSON (required for inline_openapi; max 2 MiB)"}}}
                 """)!,
             a =>
             {
@@ -1940,17 +1718,11 @@ public static class McpCommand
                             if (content!.Length > 2 * 1024 * 1024) return Err("inline content exceeds 2 MiB limit");
                             schema = SdkSchemaModel.FromOpenApi(content);
                             break;
-                        case "inline_proto":
-                            if (string.IsNullOrWhiteSpace(content)) return Err("content is required for inline_proto");
-                            if (content!.Length > 2 * 1024 * 1024) return Err("inline content exceeds 2 MiB limit");
-                            // Strictly in-memory CompileSource (Well-Known Types only, ZERO host disk reads!)
-                            schema = ProtoSdkAdapter.FromProtoSource(content, "inline.proto");
-                            break;
                         default:
-                            return Err("source must be pinned_openapi, pinned_cassette, inline_openapi, or inline_proto");
+                            return Err("source must be pinned_openapi, pinned_cassette, or inline_openapi");
                     }
                 }
-                catch (Exception ex) when (ex is FormatException or JsonException or GrpcDescriptorSetException)
+                catch (Exception ex) when (ex is FormatException or JsonException)
                 {
                     return Err(ex.Message);
                 }
@@ -2133,7 +1905,7 @@ public static class McpCommand
         var rawTools = new[]
         {
             sendRequest, runSaved, runChain, listSaved, listEnvironments, listCerts,
-            grpcList, grpcCall, wsExchange, sseRead, corsCheck, selfTest,
+            wsExchange, sseRead, corsCheck, selfTest,
             doctorTool, inspectCert, inspectToken, diffKnownGood,
             inspectAuth, certHealth, diffEnv, graphqlIntrospect, graphqlQuery,
             exportSdk, cassetteInspect, queryResponse,
@@ -2231,7 +2003,6 @@ public static class McpCommand
                 maxBody, timeout, noAutoToken, insecure,
                 hasPinnedCassette: pinnedCassette is not null,
                 hasPinnedOpenApi: pinnedOpenApiJson is not null,
-                hasProtoset: protoset is not null,
                 auditLogActive: auditLog is not null,
                 recordCassetteActive: recordCassettePath is not null,
                 transportMode: transportMode).ToJsonString()));
@@ -2324,225 +2095,6 @@ public static class McpCommand
                 return bAbs.AbsoluteUri;
         }
         return null;
-    }
-
-    private static ToolResult GrpcCallTool(
-        JsonElement a, X509Certificate2? cert, GrpcDescriptorSet? protoset, TrustPredicates predicates,
-        Func<string, string?> hostGate, Func<string, string?> gate, McpDlpPolicy dlp,
-        Func<TransportOptions, TransportOptions> transport, CancellationToken callCt, int timeout,
-        Action<string>? onPolicyBlock = null)
-    {
-        ToolResult BlockErr(string reason)
-        {
-            onPolicyBlock?.Invoke(reason);
-            return Err(reason);
-        }
-        string? address = Str(a, "address");
-        string? methodSpec = Str(a, "method");
-        if (string.IsNullOrWhiteSpace(address)) return Err("address is required");
-        if (string.IsNullOrWhiteSpace(methodSpec)) return Err("method is required (Service/Method)");
-        if (!Uri.TryCreate(address, UriKind.Absolute, out var addrUri) || addrUri.Scheme is not ("http" or "https"))
-            return Err("address must be an absolute http:// or https:// URL");
-        if ((addrUri.AbsolutePath is not ("" or "/")) || !string.IsNullOrEmpty(addrUri.Query) || !string.IsNullOrEmpty(addrUri.Fragment))
-            return Err("gRPC address must be an origin URL without a path, query, or fragment");
-        if (hostGate(address!) is { } refused) return BlockErr(refused);
-
-        int slash = methodSpec!.LastIndexOf('/');
-        if (slash <= 0 || slash == methodSpec.Length - 1)
-            return Err($"method expects Service/Method, got '{methodSpec}'");
-        string servicePart = methodSpec[..slash], methodPart = methodSpec[(slash + 1)..];
-        if (servicePart.Contains('/') || methodPart.Contains('/'))
-            return Err($"method expects Service/Method without extra slashes, got '{methodSpec}'");
-
-        string origin = addrUri.GetLeftPart(UriPartial.Authority);
-        // When service is already qualified (contains '.'), enforce --allow-path/--deny-path BEFORE any network reflection.
-        if (servicePart.Contains('.'))
-        {
-            if (gate($"{origin}/{servicePart}/{methodPart}") is { } preRefused) return BlockErr(preRefused);
-        }
-        else if (dlp.CheckDenyOnly($"{origin}/{servicePart}/{methodPart}") is { } preDeny)
-        {
-            return BlockErr(preDeny);
-        }
-        if (protoset is null && dlp.CheckDenyOnly($"{origin}/grpc.reflection.v1alpha.ServerReflection/ServerReflectionInfo") is { } reflDeny)
-            return BlockErr(reflDeny);
-
-        var messages = new List<string>();
-        if (a.ValueKind == JsonValueKind.Object && a.TryGetProperty("data", out var data))
-        {
-            if (data.ValueKind == JsonValueKind.String) messages.Add(data.GetString()!);
-            else if (data.ValueKind == JsonValueKind.Array)
-                foreach (var item in data.EnumerateArray())
-                {
-                    if (item.ValueKind == JsonValueKind.String) messages.Add(item.GetString()!);
-                    else messages.Add(item.GetRawText());
-                }
-            else if (data.ValueKind == JsonValueKind.Object) messages.Add(data.GetRawText());
-            else return Err("data must be a JSON message (string or object) or an array of them");
-        }
-
-        int maxMessages = 100;
-        if (a.ValueKind == JsonValueKind.Object && a.TryGetProperty("maxMessages", out var mm))
-        {
-            if (mm.ValueKind != JsonValueKind.Number || !mm.TryGetInt32(out maxMessages) || maxMessages < 1)
-                return Err("maxMessages expects a positive integer");
-        }
-        var metadata = ObjPairs(a, "metadata");
-        foreach (var m in metadata)
-        {
-            if (m.Key.Equals("host", StringComparison.OrdinalIgnoreCase))
-                return Err("metadata may not set 'host': the allow-list judges the address");
-            if (HeaderValues.Problem(m.Key, m.Value) is { } valueProblem) return Err(valueProblem);
-        }
-
-        // The MCP server answers one call at a time: a gRPC server that accepts and never answers
-        // would freeze every later call too, so each call has the --timeout deadline.
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(callCt);
-        deadline.CancelAfter(TimeSpan.FromSeconds(timeout));
-        bool DeadlinePassed() => deadline.IsCancellationRequested && !callCt.IsCancellationRequested;
-        // A stream cut off by the deadline still returns what it delivered, marked as cut off.
-        ToolResult DeadlineWithPartial(IReadOnlyList<string> received) => new(
-            GrpcStreamPayload(received, 4, "DEADLINE_EXCEEDED", $"stopped after {timeout} s (--timeout); the messages received until then are listed"),
-            IsError: true);
-        try
-        {
-            var caller = new GrpcCaller(new Uri(address!), cert, transport(new TransportOptions()),
-                predicates.For(new Uri(address!).Host), protoset);
-            try
-            {
-                var discovered = caller.DiscoverAsync(deadline.Token).GetAwaiter().GetResult();
-                string sourceLabel = protoset is not null ? "the descriptor set declares" : "the server advertises";
-                // Never enumerate denied / non-allowlisted services in not-found or ambiguous-match errors!
-                var directMatches = discovered.Where(s =>
-                    s.Name.Equals(servicePart, StringComparison.Ordinal) ||
-                    s.Name.EndsWith("." + servicePart, StringComparison.Ordinal)).ToList();
-                if (directMatches.Count == 1 && gate($"{origin}/{directMatches[0].Name}/{methodPart}") is { } singleRefused)
-                    return BlockErr(singleRefused);
-                var permittedServices = discovered.Where(s => gate($"{origin}/{s.Name}/{methodPart}") is null).ToList();
-                if (directMatches.Count > 1 && permittedServices.Count == 0 &&
-                    gate($"{origin}/{directMatches[0].Name}/{methodPart}") is { } multiRefused)
-                    return BlockErr(multiRefused);
-                string service = GrpcCommand.ResolveServiceName(permittedServices, servicePart, sourceLabel);
-                // Enforce --allow-path / --deny-path on the resolved HTTP/2 :path /{service}/{method} BEFORE
-                // revealing available methods or invoking the RPC.
-                if (gate($"{origin}/{service}/{methodPart}") is { } resolvedRefused)
-                    return BlockErr(resolvedRefused);
-
-                var svc = permittedServices.First(s => s.Name == service);
-                var methodInfo = svc.Methods.FirstOrDefault(m => m.Name == methodPart);
-                if (methodInfo is null)
-                    return Err($"Method '{methodPart}' was not found on {service}. Methods: " +
-                               (svc.Methods.Count == 0 ? "(none)" : string.Join(", ", svc.Methods.Select(m => m.Name))) + ".");
-
-                if (!methodInfo.ClientStreaming && messages.Count > 1)
-                    return Err($"{service}/{methodPart} is {GrpcCommand.KindName(false, methodInfo.ServerStreaming)} — it takes a single request message, but data carried {messages.Count}.");
-
-                var ct = deadline.Token;
-                if (!methodInfo.ClientStreaming && !methodInfo.ServerStreaming)
-                {
-                    var result = caller.InvokeAsync(service, methodPart, messages.Count == 1 ? messages[0] : "{}", metadata, ct)
-                        .GetAwaiter().GetResult();
-                    return GrpcResult(result, null);
-                }
-                if (!methodInfo.ClientStreaming)
-                {
-                    var received = new List<string>();
-                    try
-                    {
-                        var stream = caller.InvokeStreamingAsync(service, methodPart, messages.Count == 1 ? messages[0] : "{}", metadata, ct);
-                        var e = stream.GetAsyncEnumerator(ct);
-                        try
-                        {
-                            while (received.Count < maxMessages && e.MoveNextAsync().AsTask().GetAwaiter().GetResult())
-                                received.Add(e.Current);
-                        }
-                        finally { e.DisposeAsync().AsTask().GetAwaiter().GetResult(); }
-                    }
-                    catch (GrpcStatusException ex)
-                    {
-                        return new ToolResult(GrpcStreamPayload(received, ex.StatusCode, ex.StatusName, ex.StatusDetail), IsError: true);
-                    }
-                    catch (OperationCanceledException) when (DeadlinePassed() && received.Count > 0)
-                    {
-                        return DeadlineWithPartial(received);
-                    }
-                    return new ToolResult(GrpcStreamPayload(received, 0, "OK", ""), IsError: false);
-                }
-                if (!methodInfo.ServerStreaming)
-                {
-                    var result = caller.InvokeClientStreamingAsync(service, methodPart, ToAsync(messages), metadata, ct)
-                        .GetAwaiter().GetResult();
-                    return GrpcResult(result, null);
-                }
-                var responses = new List<string>();
-                try
-                {
-                    var duplex = caller.InvokeDuplexAsync(service, methodPart, ToAsync(messages), metadata,
-                            onResponse: s => { lock (responses) responses.Add(s); return responses.Count < maxMessages; }, ct)
-                        .GetAwaiter().GetResult();
-                    return GrpcResult(duplex, responses);
-                }
-                catch (OperationCanceledException) when (DeadlinePassed() && responses.Count > 0)
-                {
-                    lock (responses) return DeadlineWithPartial(responses.ToList());
-                }
-            }
-            finally { caller.DisposeAsync().AsTask().GetAwaiter().GetResult(); }
-        }
-        catch (OperationCanceledException) when (DeadlinePassed())
-        { return Err($"the gRPC call did not finish within {timeout} s (--timeout)"); }
-        catch (CliDataException ex) { return Err(ex.Message); }
-        catch (GrpcReflectionUnavailableException ex) { return Err(ex.Message); }
-        catch (GrpcMethodNotFoundException ex) { return Err(ex.Message); }
-        catch (GrpcUnsupportedMethodException ex) { return Err(ex.Message); }
-        catch (GrpcJsonException ex) { return Err(ex.Message); }
-        catch (GrpcStatusException ex) { return Err(ex.Message); }
-    }
-
-    private static ToolResult GrpcResult(GrpcCallResult result, IReadOnlyList<string>? streamed)
-    {
-        var payload = new JsonObject
-        {
-            ["statusCode"] = result.StatusCode,
-            ["statusName"] = result.StatusName,
-            ["elapsedMs"] = (int)result.Elapsed.TotalMilliseconds
-        };
-        if (result.StatusDetail.Length > 0) payload["statusDetail"] = result.StatusDetail;
-        if (streamed is not null)
-            payload["messages"] = new JsonArray(streamed.Select(s => ParseOrString(s)).ToArray());
-        else if (result.ResponseJson.Length > 0)
-            payload["message"] = ParseOrString(result.ResponseJson);
-        if (result.Trailers.Count > 0)
-        {
-            var trailers = new JsonObject();
-            foreach (var t in result.Trailers) trailers[t.Key] = t.Value;
-            payload["trailers"] = trailers;
-        }
-        return new ToolResult(payload.ToJsonString(), IsError: result.StatusCode != 0);
-    }
-
-    private static string GrpcStreamPayload(IReadOnlyList<string> received, int statusCode, string statusName, string statusDetail)
-    {
-        var payload = new JsonObject
-        {
-            ["statusCode"] = statusCode,
-            ["statusName"] = statusName,
-            ["messages"] = new JsonArray(received.Select(s => ParseOrString(s)).ToArray())
-        };
-        if (statusDetail.Length > 0) payload["statusDetail"] = statusDetail;
-        return payload.ToJsonString();
-    }
-
-    private static JsonNode ParseOrString(string json)
-    {
-        try { return JsonNode.Parse(json) ?? (JsonNode)json; }
-        catch (JsonException) { return json; }
-    }
-
-    private static async IAsyncEnumerable<string> ToAsync(IReadOnlyList<string> messages)
-    {
-        foreach (var m in messages) yield return m;
-        await Task.CompletedTask;
     }
 
     /// <summary>"{{token}}" names a variable; it is not itself a secret.</summary>
@@ -2642,7 +2194,9 @@ public static class McpCommand
                     return payload.ToJsonString();
                 }));
 
-        return resources;
+        // Two saved requests, or two environments, can have the same path. An address names one
+        // resource, so the first keeps it, as it does when a path is run.
+        return resources.DistinctBy(r => r.Uri).ToList();
     }
 
     private static IReadOnlyList<ResourceTemplateDef> BuildResourceTemplates(AppState state, IReadOnlyList<ResourceDef> staticResources)
@@ -2874,20 +2428,6 @@ public static class McpCommand
             }
         };
         return new ToolResult(payload.ToJsonString(), IsError: false);
-    }
-
-    private static ToolResult DryRunGrpc(JsonElement a, Func<string, string?> hostGate, Func<string, string?> gate, X509Certificate2? cert)
-    {
-        string? address = Str(a, "address");
-        string? methodSpec = Str(a, "method");
-        if (string.IsNullOrWhiteSpace(address)) return Err("address is required");
-        if (string.IsNullOrWhiteSpace(methodSpec)) return Err("method is required (Service/Method)");
-        if (!Uri.TryCreate(address, UriKind.Absolute, out var addrUri) || addrUri.Scheme is not ("http" or "https"))
-            return Err("address must be an absolute http:// or https:// URL");
-        if (hostGate(address!) is { } refused) return Err(refused);
-        string fullUrl = $"{addrUri.GetLeftPart(UriPartial.Authority)}/{methodSpec!.TrimStart('/')}";
-        if (gate(fullUrl) is { } pathRefused) return Err(pathRefused);
-        return DryRunResult("grpc_call", "POST", fullUrl, ObjPairs(a, "metadata"), null, cert);
     }
 
     private sealed class CallTelemetry

@@ -666,7 +666,8 @@ public sealed class RawHttpProbeClient : IDisposable
                     return decoded;
                 }
             }
-            catch (InvalidDataException)
+            // Brotli reports corrupt data as an InvalidOperationException.
+            catch (Exception ex) when (ex is InvalidDataException or InvalidOperationException)
             {
                 // Fallback to raw wire length if the server mislabeled Content-Encoding.
                 return compressed.Total;

@@ -171,20 +171,4 @@ public class BinaryBodyTests
         Assert.Equal(Png, Convert.FromBase64String(bin.Text));
         Assert.Null(bin.TextOrNull());   // no faithful text form for a saved request
     }
-
-    [Fact]
-    public void A_grpc_message_file_must_be_text()
-    {
-        var file = TempFile(Png);
-        try
-        {
-            var se = new StringWriter();
-            int code = CliApp.Run(new[] { "grpc", "call", "http://127.0.0.1:9", "Svc/Method", "-d", "@" + file, "--no-config" },
-                TextReader.Null, new StringWriter(), se,
-                services: new CliServices { UserConfigPath = null, LiveStatePath = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName() + ".json") });
-            Assert.Equal(3, code);
-            Assert.Contains("not UTF-8 text", se.ToString());
-        }
-        finally { File.Delete(file); }
-    }
 }

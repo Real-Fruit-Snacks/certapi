@@ -146,7 +146,6 @@ public class HarCaptureCliTests
             var services = new CliServices
             {
                 LiveStatePath = TempState(),
-                IsGuiRunning = () => false,
                 ListCertificates = _ => new[]
                 {
                     new CertificateInfo

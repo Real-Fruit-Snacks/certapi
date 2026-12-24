@@ -19,7 +19,7 @@ public class TrustCliTests
     }
 
     private static CliServices Services(string live) =>
-        new() { LiveStatePath = live, IsGuiRunning = () => false, Client = new ApiClient(), Cancel = default };
+        new() { LiveStatePath = live, Client = new ApiClient(), Cancel = default };
 
     [Fact]
     public void Add_with_thumbprint_persists_the_pin_and_list_shows_it()

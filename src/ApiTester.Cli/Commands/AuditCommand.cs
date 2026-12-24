@@ -9,39 +9,7 @@ namespace ApiTester.Cli.Commands;
 /// identity-swap diffs, outputting human reports, JSON, or SARIF 2.1.0.</summary>
 public static class AuditCommand
 {
-    public const string Help = """
-        Usage: certapi audit <url> [options]
-
-        Audits an API endpoint for TLS/mTLS, security header, CORS, JWT, and BOLA/IDOR posture,
-        emitting human-readable output, JSON (--json), or GitHub Code Scanning SARIF 2.1.0 (--sarif).
-
-          <url>                    Target URL to audit
-          -X, --method <METHOD>    HTTP method (default: GET)
-          -H, --header <K: V>      Extra request header (repeatable)
-          --cert <thumb|subject>   Client certificate from the Windows store
-          --store <location>       CurrentUser (default) or LocalMachine
-          --cert-file <path>       Client certificate from a file (.pfx/.pem)
-          --cert-password <pw>     Password for --cert-file
-          --insecure               Ignore upstream server certificate errors
-          --origin <origin>        Test CORS reflection / wildcard-with-credentials for this Origin
-          --token <jwt>            Bearer JWT to inspect (and test with --probe-jwt)
-          --probe-jwt              Actively probe alg=none and stripped-signature JWT acceptance
-          --swap-token <jwt>       BOLA/IDOR diff: replay with this second bearer token
-          --swap-cert <sel>        BOLA/IDOR diff: replay with this second client certificate
-          --cert-warn-days <n>     Flag server certificates expiring within N days (default: 30)
-          --no-legacy-tls-probe    Skip active TLS 1.0/1.1 downgrade probe
-          --probe-pq               Actively probe TLS 1.3 Post-Quantum X25519MLKEM768 (0x11ec) support
-          --sarif <file>           Write SARIF 2.1.0 report to this file
-          --html-report <file>     Write a self-contained offline Cyclorama Dawn HTML5 security report
-          --fail-on <severity>     Exit non-zero if any finding is at or above: info, low, medium, high, critical
-          --json                   Print machine-readable JSON report to stdout
-
-        Global: --debug (verbose diagnostics) and --log-file <path> work here too.
-
-        Examples:
-          certapi audit https://api.example.com/v1/orders --cert "CN=svc" --sarif audit.sarif --fail-on high
-          certapi audit https://api.example.com/v1/profile --token "$JWT_A" --swap-token "$JWT_B"
-        """;
+    public static string Help => HelpText.For("audit");
 
     public static int Run(Args args, TextWriter stdout, TextWriter stderr, CliServices services)
     {
@@ -129,7 +97,7 @@ public static class AuditCommand
             ? services.Own(ResolveStoreCertRequired(swapCertSel, "--swap-cert", store, services))
             : null;
 
-        var state = CliWorkspace.Load(null, services.LiveStatePath);
+        var state = CliWorkspace.LoadLight(null, services.LiveStatePath);
         var trust = new TrustPredicates(state).For(TokenService.HostOf(positionals[0]));
         var req = new ApiRequest { Method = new HttpMethod(method), Url = positionals[0], Headers = headers };
         var transport = new TransportOptions { IgnoreServerCertificateErrors = insecure, Retries = 0 };
@@ -178,7 +146,8 @@ public static class AuditCommand
             }
         }
 
-        if (failOn is { } threshold && report.HasSeverityAtOrAbove(threshold))
+        // Whatever the level: when the endpoint did not answer, nothing was audited.
+        if (failOn is { } threshold && (report.BaselineStatus is null || report.HasSeverityAtOrAbove(threshold)))
             return ExitCodes.Failure;
         return ExitCodes.Ok;
     }

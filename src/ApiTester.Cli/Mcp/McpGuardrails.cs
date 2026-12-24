@@ -190,7 +190,6 @@ public sealed class McpSessionTracker
         bool insecure,
         bool hasPinnedCassette,
         bool hasPinnedOpenApi,
-        bool hasProtoset,
         bool auditLogActive,
         bool recordCassetteActive,
         string transportMode)
@@ -231,8 +230,7 @@ public sealed class McpSessionTracker
             ["pinnedSources"] = new JsonObject
             {
                 ["cassette"] = hasPinnedCassette,
-                ["openApi"] = hasPinnedOpenApi,
-                ["protoset"] = hasProtoset
+                ["openApi"] = hasPinnedOpenApi
             },
             ["flightRecorder"] = new JsonObject
             {

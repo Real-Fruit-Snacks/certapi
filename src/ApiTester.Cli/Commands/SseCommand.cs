@@ -4,48 +4,7 @@ namespace ApiTester.Cli.Commands;
 
 public static class SseCommand
 {
-    public const string Help = """
-        Usage: certapi sse <url> [options]
-
-        Streams Server-Sent Events (text/event-stream) from <url>, printing each event as it
-        arrives. Runs until the server ends the stream, --max-events is reached, or Ctrl+C.
-
-        Options:
-          -H, --header "k: v"     Add a request header (repeatable)
-          --max-events <n>        Stop after n events
-          --json                  Print one JSON object per event (ndjson): {event,data,id,retry}
-          -q, --quiet             Don't print the connecting/ended notices on stderr
-
-        TLS / certificates:
-          --cert <thumb|subject>  Client certificate from the Windows store
-          --store <location>      CurrentUser (default); LocalMachine searches both stores
-          --cert-file <path>      Client certificate from a file (.pfx/.p12 or .pem/.crt)
-          -E <file[:password]>    curl's spelling of --cert-file (and --cert-password)
-          --cert-password <pw>    Password for a .pfx/.p12 certificate file
-          --key-file <path>       Private-key file for a PEM cert whose key is in a separate file
-          --cert-issuer <substr>  Narrow --cert to certificates issued by a matching CA (or use alone)
-          --cert-serial <hex>     Pick the certificate with this serial number (or use alone)
-          --cert-pin <pin>        Smart-card / HSM PIN for the key, supplied ahead of time so a
-                                  headless job is not stopped by the prompt. Prefer CERTAPI_CERT_PIN,
-                                  which keeps it out of the shell history. Windows (CNG) only
-          --insecure              Ignore server certificate errors; a host pinned with
-                                  `certapi trust add` needs no --insecure
-
-        """ + "\n" + TransportFlags.StreamHelp + "\n" + """
-
-        Session:
-          --workspace <file>      Read trust pins and captured tokens from a workspace file
-                                  instead of the live state
-          --no-auto-token         Don't attach a captured bearer token to the request
-
-        Global: --debug and --log-file <path> work here too.
-
-        Examples:
-          certapi sse https://api.example.com/events --cert "CN=My Client"
-          certapi sse https://api.example.com/stream --max-events 5 --json
-
-        Events go to stdout; notices go to stderr. Exit 0 when the stream ends, 1 on transport errors.
-        """;
+    public static string Help => HelpText.For("sse");
 
     public static int Run(Args args, TextWriter stdout, TextWriter stderr, CliServices services)
     {
@@ -81,7 +40,9 @@ public static class SseCommand
         }
 
         // Pins and captured tokens come from the same state file every other command reads.
-        var state = CliWorkspace.Load(workspace, services.LiveStatePath, stderr);
+        var state = CliWorkspace.LoadLight(workspace, services.LiveStatePath);
+        if (!noAutoToken) state.DecryptFor(url);
+        CliWorkspace.ReportSecretWarnings(state, stderr);
         var predicates = new TrustPredicates(state);
         if (!noAutoToken && TokenService.AutoAttach(state, url, headerPairs, out _) is not null && !quiet)
             stderr.WriteLine($"using captured token for {TokenService.HostOf(url)}");

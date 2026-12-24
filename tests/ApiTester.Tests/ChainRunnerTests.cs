@@ -4,7 +4,7 @@ using ApiTester.Core;
 namespace ApiTester.Tests;
 
 /// <summary>Drives <see cref="ChainRunner"/> directly — no <c>ApiTester.Cli</c> types at all — since
-/// this is the exact contract the desktop application's chain window will depend on next slice.
+/// this is the exact contract <c>certapi run --chain</c> depends on.
 /// <c>certapi run --chain</c>'s observable behavior is already pinned by
 /// <c>Cli/ChainCharacterizationTests.cs</c>; these tests cover only the new public Core surface.</summary>
 public class ChainRunnerTests

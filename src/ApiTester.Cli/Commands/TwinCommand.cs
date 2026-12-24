@@ -8,42 +8,7 @@ namespace ApiTester.Cli.Commands;
 /// latency replay, and deterministic chaos faults.</summary>
 public static class TwinCommand
 {
-    public const string Help = """
-        Usage: certapi twin [--openapi <file>] [--har <file>] [--cassette <file>] [options]
-
-        Synthesizes a stateful local mock backend from an OpenAPI JSON specification, a HAR
-        recording, and/or a .certsnap time-travel cassette: infers in-memory CRUD collections
-        (POST/GET/PUT/PATCH/DELETE), generates schema-aware JSON responses for unrecorded routes,
-        replays HAR/cassette HTTP, SSE, and WebSocket streams, and injects chaos faults.
-
-          --openapi <file>       OpenAPI 3.x / Swagger 2.0 JSON specification file
-          --har <file>           HAR 1.2 recording file for response & latency replay
-          --cassette <file>      Time-travel .certsnap cassette for HTTP/SSE/WebSocket replay
-          --port <n>             Local port to listen on (default: 8899; 0 picks a free port)
-          --replay-latency       Replay recorded HAR response latency timings
-          --chaos-rate <0..1>    Probability (0.0–1.0) of injecting a synthetic fault response
-          --chaos-status <code>  HTTP status code for injected chaos faults (default: 503)
-          --seed <n>             Deterministic PRNG seed for reproducible chaos injection
-          --diff <upstream-url>  Compare live twin responses asynchronously against a real upstream
-                                 URL and log structural status/header/JSON drift
-          --diff-out <file>      Write JSON diff report on shutdown (requires --diff)
-          --diff-ignore <path>   JSON path to ignore when diffing (repeatable; requires --diff)
-          --insecure             Ignore upstream server certificate errors when using --diff
-          --ca-file, --cacert <path>  Extra root CA file(s) for --diff upstream validation (repeatable)
-          --check                Load specs/HAR, print inferred route/collection summary, and exit
-
-        TLS / certificates (for --diff mTLS upstreams):
-
-        """ + CliCert.HelpLines + """
-
-        Global: --debug (verbose diagnostics) and --log-file <path> work here too.
-        Exit 0 when stopped cleanly or --check succeeds; 1 on runtime/data error; 2 on bad options.
-
-        Examples:
-          certapi twin --openapi ./orders-openapi.json --port 8899
-          certapi twin --openapi ./api.json --har ./session.har --replay-latency --chaos-rate 0.05
-          certapi twin --openapi ./api.json --diff https://staging.corp --cert "CN=svc" --diff-out drift.json
-        """;
+    public static string Help => HelpText.For("twin");
 
     public static int Run(Args args, TextWriter stdout, TextWriter stderr, CliServices services)
     {

@@ -20,7 +20,6 @@ public class MoonshotPhaseTwentyTests
         WorkingDirectory = dir,
         LiveStatePath = Path.Combine(dir, "live.json"),
         UserConfigPath = null,
-        IsGuiRunning = () => false
     };
 
     [Fact]
@@ -265,7 +264,7 @@ public class MoonshotPhaseTwentyTests
             var slowScenario = MockScenario.Parse("""
                 {
                   "routes": [
-                    { "match": { "method": "GET", "path": "/v1/ping" }, "respond": { "status": 200, "delayMs": 45, "headers": { "Content-Type": "application/json" }, "body": "{\"pong\":true}" } }
+                    { "match": { "method": "GET", "path": "/v1/ping" }, "respond": { "status": 200, "delayMs": 400, "headers": { "Content-Type": "application/json" }, "body": "{\"pong\":true}" } }
                   ]
                 }
                 """);
@@ -898,7 +897,6 @@ public class MoonshotPhaseTwentyTests
                 WorkingDirectory = dir,
                 LiveStatePath = Path.Combine(dir, "env-ws.json"),
                 UserConfigPath = null,
-                IsGuiRunning = () => false,
                 Environment = name => name.Equals("NO_PROXY", StringComparison.OrdinalIgnoreCase) ? "127.0.0.1" : null
             };
             var noProxyOut = new StringWriter();

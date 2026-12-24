@@ -7,57 +7,7 @@ namespace ApiTester.Cli.Commands;
 
 public static class SignalRCommand
 {
-    public const string Help = """
-        Usage: certapi signalr <hub-url> [options]
-
-        Connects to an ASP.NET Core SignalR hub (or Azure SignalR Service) over WebSockets with the
-        client certificate: negotiates, completes the JSON hub-protocol handshake, calls hub methods,
-        and prints the events the hub sends. An Azure SignalR redirect (negotiate answering with a
-        url and accessToken) is followed automatically.
-
-        Calls:
-          --invoke "Method [args]"  Call a hub method and wait for its result, which is printed as
-                                    JSON (repeatable; run in order). Args are a JSON array, or one
-                                    JSON value for a single argument: --invoke 'Send ["ann","hi"]'
-          --send "Method [args]"    Call a hub method without waiting for a result (repeatable)
-          --stream "Method [args]"  Call a streaming hub method; each item is printed as it arrives
-
-        Listening:
-          --on <event>              Print only these client events (repeatable; default: all)
-          --count <n>               Stop after n events
-          --seconds <n>             Stop after n seconds
-          With --on, --count or --seconds, or with no calls at all, the command keeps listening until
-          the limit, the hub closes, or Ctrl+C; otherwise it exits once every call has finished.
-
-        Connection:
-          --access-token <token>    Bearer token for negotiate and the WebSocket (what a browser
-                                    client passes as accessTokenFactory)
-          -H, --header "k: v"       Extra header on negotiate and the WebSocket handshake (repeatable)
-          --skip-negotiation        Open the WebSocket straight away (a hub configured with
-                                    SkipNegotiation, or a ws:// / wss:// hub URL)
-          --json                    Print each hub record as raw JSON instead
-          -q, --quiet               No connect/close notices on stderr
-
-        TLS / certificates:
-        """ + "\n" + CliCert.HelpLines + "\n" + """
-          --insecure                Ignore server certificate errors
-
-        """ + "\n" + TransportFlags.StreamHelp + "\n" + """
-
-        Session:
-          --workspace <file>        Read trust pins and captured tokens from a workspace file
-          --no-auto-token           Don't attach a captured bearer token
-
-        Global: --debug (verbose diagnostics) and --log-file <path> work here too.
-
-        Examples:
-          certapi signalr https://api.example.com/hubs/chat --cert "CN=My Client" --invoke 'SendMessage ["ann","hello"]' --on ReceiveMessage --count 1
-          certapi signalr https://api.example.com/hubs/prices --on PriceChanged --seconds 30
-          certapi signalr https://api.example.com/hubs/feed --stream 'Counter [5, 100]'
-
-        Events go to stdout as "Event arg1 arg2" (each argument as JSON); notices go to stderr. Exit 0
-        when every call succeeded and the connection closed cleanly, 1 otherwise.
-        """;
+    public static string Help => HelpText.For("signalr");
 
     public static int Run(Args args, TextReader input, TextWriter stdout, TextWriter stderr, CliServices services)
     {
@@ -161,7 +111,7 @@ public static class SignalRCommand
             var wsHeaders = new List<KeyValuePair<string, string>>(headerPairs);
             if (accessToken is not null) wsHeaders.Add(new("Authorization", "Bearer " + accessToken));
 
-            await using var session = new WebSocketSession();
+            await using var session = new WebSocketSession { AnswerWithin = services.StreamAnswerWithin };
             try
             {
                 if (!quiet) stderr.WriteLine($"connecting to {Redact(wsUri)} …");
@@ -215,9 +165,13 @@ public static class SignalRCommand
 
             bool Done() => handshaken && pending.Count == 0 && (!listen || (count is { } c && events >= c));
 
+            // Ends the receive loop when the hub never answers the handshake; lifted once it has.
+            using var answer = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
+            answer.CancelAfter(services.StreamAnswerWithin);
+
             try
             {
-                await foreach (var message in session.ReceiveAllAsync(cts.Token))
+                await foreach (var message in session.ReceiveAllAsync(answer.Token))
                 {
                     if (message.IsClose)
                     {
@@ -230,6 +184,7 @@ public static class SignalRCommand
                         if (!handshaken)
                         {
                             handshaken = true;
+                            answer.CancelAfter(Timeout.InfiniteTimeSpan);
                             if (SignalRProtocol.HandshakeError(record) is { } refused)
                             {
                                 stderr.WriteLine("error: the hub refused the handshake: " + refused);
@@ -294,6 +249,13 @@ public static class SignalRCommand
                 if (!quiet && services.Cancel.IsCancellationRequested) stderr.WriteLine("cancelled.");
             }
 
+            if (!handshaken && !services.Cancel.IsCancellationRequested)
+            {
+                stderr.WriteLine(answer.IsCancellationRequested
+                    ? $"error: no answer to the SignalR handshake within {watch.Elapsed.TotalSeconds:0} s"
+                    : "error: the connection closed before the hub answered the SignalR handshake");
+                return ExitCodes.Failure;
+            }
             if (pending.Count > 0)
             {
                 failed = true;

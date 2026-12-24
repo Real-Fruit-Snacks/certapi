@@ -19,7 +19,6 @@ public sealed class MoonshotPhaseFifteenTests
         LiveStatePath = Path.Combine(Path.GetTempPath(), "certapi-p15-" + Guid.NewGuid().ToString("N") + ".json"),
         ListCertificates = _ => [],
         FindCertificate = _ => null,
-        IsGuiRunning = () => false
     };
 
     [Theory]
@@ -116,7 +115,7 @@ public sealed class MoonshotPhaseFifteenTests
     }
 
     [Fact]
-    public async Task Safe_mode_blocks_batch_fuzz_bench_run_audit_grpc_ws_mqtt_signalr_mitm_and_serve()
+    public async Task Safe_mode_blocks_batch_fuzz_bench_run_audit_ws_mqtt_signalr_mitm_and_serve()
     {
         await using var mock = MockServer.Start(0, MockTlsMode.Http);
         using var client = new ApiClient();
@@ -196,15 +195,6 @@ public sealed class MoonshotPhaseFifteenTests
         {
             var stderr = new StringWriter();
             int exit = CliApp.Run(auditArgs, new StringWriter(), stderr, services: CreateServices(client));
-            Assert.Equal(ExitCodes.Usage, exit);
-        }
-
-        // grpc call blocked
-        {
-            var stderr = new StringWriter();
-            int exit = CliApp.Run(
-                ["--safe-mode", "grpc", "call", mock.BaseUrl, "pkg.Svc/Do"],
-                TextReader.Null, new StringWriter(), stderr, services: CreateServices(client));
             Assert.Equal(ExitCodes.Usage, exit);
         }
 
@@ -323,96 +313,6 @@ public sealed class MoonshotPhaseFifteenTests
             // Multi-call dispatch recognizes --safe-mode as a leading global flag.
             string[] resolved = CliApp.ResolveMultiCallArgs("certapi-audit.exe", ["--safe-mode", "https://example.com"]);
             Assert.Equal(["--safe-mode", "audit", "https://example.com"], resolved);
-        }
-        finally { try { Directory.Delete(tempDir, true); } catch { } }
-    }
-
-    [Fact]
-    public async Task LocalUiServer_safe_mode_blocks_mutating_api_endpoints()
-    {
-        await using var mock = MockServer.Start(0, MockTlsMode.Http);
-        string tempDir = Path.Combine(Path.GetTempPath(), "certapi-p15-ui-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(tempDir);
-        try
-        {
-            await using var server = new LocalUiServer(new LocalUiServerOptions
-            {
-                Port = 0,
-                WorkspacePath = Path.Combine(tempDir, "state.json"),
-                BaseDirectory = tempDir,
-                ListCertificates = _ => [],
-                FindCertificate = _ => null,
-                SafeMode = true
-            });
-
-            var handler = new HttpClientHandler { UseCookies = true, CookieContainer = new CookieContainer() };
-            using var http = new HttpClient(handler) { BaseAddress = new Uri(server.BaseUrl) };
-
-            using var authResp = await http.PostAsync("/api/auth/session",
-                new StringContent($"{{\"token\":\"{server.BootstrapToken}\"}}", Encoding.UTF8, "application/json"));
-            Assert.Equal(HttpStatusCode.OK, authResp.StatusCode);
-            using var authDoc = JsonDocument.Parse(await authResp.Content.ReadAsStringAsync());
-            string csrf = authDoc.RootElement.GetProperty("csrfToken").GetString()!;
-
-            // POST /api/send with GET -> 200 OK
-            using (var req = new HttpRequestMessage(HttpMethod.Post, "/api/send"))
-            {
-                req.Headers.Add("X-Certapi-Token", csrf);
-                req.Content = new StringContent($"{{\"method\":\"GET\",\"url\":\"{mock.BaseUrl}ok\"}}", Encoding.UTF8, "application/json");
-                using var resp = await http.SendAsync(req);
-                Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
-            }
-
-            // POST /api/send with POST -> 403 Forbidden
-            using (var req = new HttpRequestMessage(HttpMethod.Post, "/api/send"))
-            {
-                req.Headers.Add("X-Certapi-Token", csrf);
-                req.Content = new StringContent($"{{\"method\":\"POST\",\"url\":\"{mock.BaseUrl}ok\"}}", Encoding.UTF8, "application/json");
-                using var resp = await http.SendAsync(req);
-                Assert.Equal(HttpStatusCode.Forbidden, resp.StatusCode);
-            }
-
-            // DELETE /api/workspace/history -> 403 Forbidden
-            using (var req = new HttpRequestMessage(HttpMethod.Delete, "/api/workspace/history"))
-            {
-                req.Headers.Add("X-Certapi-Token", csrf);
-                using var resp = await http.SendAsync(req);
-                Assert.Equal(HttpStatusCode.Forbidden, resp.StatusCode);
-            }
-
-            // POST /api/pki/init -> 403 Forbidden
-            using (var req = new HttpRequestMessage(HttpMethod.Post, "/api/pki/init"))
-            {
-                req.Headers.Add("X-Certapi-Token", csrf);
-                req.Content = new StringContent("{\"directory\":\"./pki\"}", Encoding.UTF8, "application/json");
-                using var resp = await http.SendAsync(req);
-                Assert.Equal(HttpStatusCode.Forbidden, resp.StatusCode);
-            }
-
-            // POST /api/pki/issue & /api/pki/revoke -> 403 Forbidden
-            using (var req = new HttpRequestMessage(HttpMethod.Post, "/api/pki/issue"))
-            {
-                req.Headers.Add("X-Certapi-Token", csrf);
-                req.Content = new StringContent("{\"directory\":\"./pki\",\"commonName\":\"svc\"}", Encoding.UTF8, "application/json");
-                using var resp = await http.SendAsync(req);
-                Assert.Equal(HttpStatusCode.Forbidden, resp.StatusCode);
-            }
-            using (var req = new HttpRequestMessage(HttpMethod.Post, "/api/pki/revoke"))
-            {
-                req.Headers.Add("X-Certapi-Token", csrf);
-                req.Content = new StringContent("{\"directory\":\"./pki\",\"serialHex\":\"01\"}", Encoding.UTF8, "application/json");
-                using var resp = await http.SendAsync(req);
-                Assert.Equal(HttpStatusCode.Forbidden, resp.StatusCode);
-            }
-
-            // POST /api/audit with probePq -> 403 Forbidden
-            using (var req = new HttpRequestMessage(HttpMethod.Post, "/api/audit"))
-            {
-                req.Headers.Add("X-Certapi-Token", csrf);
-                req.Content = new StringContent($"{{\"url\":\"{mock.BaseUrl}ok\",\"probePq\":true}}", Encoding.UTF8, "application/json");
-                using var resp = await http.SendAsync(req);
-                Assert.Equal(HttpStatusCode.Forbidden, resp.StatusCode);
-            }
         }
         finally { try { Directory.Delete(tempDir, true); } catch { } }
     }
@@ -542,7 +442,6 @@ public sealed class MoonshotPhaseFifteenTests
             """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}""",
             $$$$"""{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"send_request","arguments":{"method":"POST","url":"{{{{mock.BaseUrl}}}}ok"}}}""",
             $$$$"""{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"send_request","arguments":{"method":"GET","url":"{{{{mock.BaseUrl}}}}ok"}}}""",
-            $$$$"""{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"grpc_call","arguments":{"address":"{{{{mock.BaseUrl}}}}","method":"S/M"}}}""",
             $$$$"""{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"ws_exchange","arguments":{"url":"ws://127.0.0.1:{{{{mock.Port}}}}/ws","messages":["hi"]}}}"""
         ) + "\n";
 
@@ -566,9 +465,6 @@ public sealed class MoonshotPhaseFifteenTests
 
             var r3 = responses.Single(d => d.RootElement.GetProperty("id").GetInt32() == 3).RootElement.GetProperty("result");
             Assert.False(r3.TryGetProperty("isError", out var isErr3) && isErr3.GetBoolean());
-
-            var r4 = responses.Single(d => d.RootElement.GetProperty("id").GetInt32() == 4).RootElement.GetProperty("result");
-            Assert.True(r4.GetProperty("isError").GetBoolean());
 
             var r5 = responses.Single(d => d.RootElement.GetProperty("id").GetInt32() == 5).RootElement.GetProperty("result");
             Assert.True(r5.GetProperty("isError").GetBoolean());

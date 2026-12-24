@@ -2,10 +2,6 @@ using System.Numerics;
 
 namespace ApiTester.Core;
 
-/// <summary>One linear latency histogram bucket exported from <see cref="HdrHistogram"/> for
-/// Studio percentile charts and machine-readable benchmark telemetry.</summary>
-public sealed record HdrHistogramBucket(double LowerMs, double UpperMs, long Count);
-
 /// <summary>Fixed-memory logarithmic latency histogram (HDR-style) storing sub-millisecond
 /// timings in microseconds from 1 µs up to ~268.4 seconds (or clamped above) with ~3 significant
 /// digits of precision in ~152 KB regardless of sample count.</summary>
@@ -76,30 +72,6 @@ public sealed class HdrHistogram
             }
         }
         return MaxMs;
-    }
-
-    /// <summary>Exports linear-bucket latency distribution directly from the HDR counts for visual charts.</summary>
-    public List<HdrHistogramBucket> ToLinearBuckets(int buckets = 12)
-    {
-        var result = new List<HdrHistogramBucket>();
-        if (_totalCount == 0) return result;
-        double min = MinMs, max = MaxMs;
-        double span = max - min;
-        if (span <= 0)
-        {
-            result.Add(new HdrHistogramBucket(Math.Round(min, 3), Math.Round(max, 3), _totalCount));
-            return result;
-        }
-        buckets = Math.Clamp(buckets, 1, 24);
-        long[] binCounts = BuildLinearBinCounts(min, max, buckets);
-        double step = span / buckets;
-        for (int i = 0; i < buckets; i++)
-        {
-            double lo = min + i * step;
-            double hi = i == buckets - 1 ? max : min + (i + 1) * step;
-            result.Add(new HdrHistogramBucket(Math.Round(lo, 3), Math.Round(hi, 3), binCounts[i]));
-        }
-        return result;
     }
 
     /// <summary>Format a compact linear-bucket ASCII histogram directly from the HDR counts

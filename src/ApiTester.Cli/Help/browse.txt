@@ -1,0 +1,49 @@
+Usage: certapi browse <url> [options]
+
+Loads a page in a real browser engine (Microsoft Edge WebView2) with every request — the
+document, scripts, styles, images, fetch/XHR — sent by certapi with the client certificate,
+then saves what the page rendered. For a page or single-page app that only works with a
+client certificate, where send shows only the HTML shell.
+
+Output (any combination; with none, a summary of the load is printed):
+  --screenshot <file>       Save a PNG (or .jpg) of the viewport
+  --full-page               With --screenshot, capture the whole page, not just the viewport
+  --pdf <file>              Print the page to PDF
+  --landscape               With --pdf, landscape pages
+  --html <file|->           Save the rendered DOM (after scripts ran); - for stdout
+  --script <js>             Run JavaScript after the page settles and print its result as
+                            JSON (@file reads the script from a file)
+
+Waiting:
+  --wait <ms>               Extra time after the page loads, for late scripts (default 500)
+  --wait-for <selector>     Wait until this CSS selector matches an element
+  --timeout <seconds>       Give up after this long (default 30)
+
+Page:
+  --width <px>              Viewport width (default 1280)
+  --height <px>             Viewport height (default 800)
+  --user-agent <ua>         Replace the browser's user agent
+  -H, --header "k: v"       Add a header to requests to the page's own origin (repeatable;
+                            not sent to third-party origins)
+  --bearer <token>          Shorthand for -H "Authorization: Bearer <token>" (own origin only)
+  --show                    Show the browser window instead of rendering off-screen
+  --profile <dir>           Keep cookies and storage in this folder between runs (default:
+                            a fresh, temporary profile every run)
+  -v, --requests            List each request the page made on stderr
+  -q, --quiet               No progress notices on stderr
+
+TLS / certificates:
+<<certificate options>>
+  --insecure                Ignore server certificate errors
+
+<<stream transport options>>
+
+Needs the WebView2 Runtime, which Windows 10 and 11 include. Exit 0 when the page loaded
+with a status below 400, 1 otherwise.
+
+Global: --debug (verbose diagnostics) and --log-file <path> work here too.
+
+Examples:
+  certapi browse https://portal.example.com/dashboard --cert "CN=My Client" --screenshot dash.png --full-page
+  certapi browse https://portal.example.com/report --cert-file me.pfx --wait-for "#chart svg" --pdf report.pdf
+  certapi browse https://app.example.com --cert "CN=My Client" --script "document.title"

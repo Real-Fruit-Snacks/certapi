@@ -8,7 +8,6 @@ using System.Text;
 using System.Text.Json;
 using ApiTester.Cli;
 using ApiTester.Core;
-using ApiTester.Grpc;
 
 namespace ApiTester.Tests;
 
@@ -94,7 +93,7 @@ public sealed class MoonshotPhaseTwentyTwoTests
         var so = new StringWriter();
         var se = new StringWriter();
         using var sr = new StringReader(stdinText ?? "");
-        int code = CliApp.Run(args, sr, so, se, services: new CliServices { IsGuiRunning = () => false, UserConfigPath = null });
+        int code = CliApp.Run(args, sr, so, se, services: new CliServices { UserConfigPath = null });
         return (code, so.ToString(), se.ToString());
     }
 
@@ -354,14 +353,6 @@ public sealed class MoonshotPhaseTwentyTwoTests
         Assert.Contains("repeated string field_6 = 6;", proto);
         Assert.Contains("repeated int64 field_7 = 7;", proto);
         Assert.Contains("bytes field_8 = 8;", proto);
-
-        // Round-trip proof: the inferred .proto MUST compile cleanly through ApiTester.Grpc's ProtoSourceCompiler!
-        var compiled = ProtoSourceCompiler.CompileSource(proto, "inferred.proto");
-        var fileDesc = Assert.Single(compiled);
-        Assert.Equal("acme.orders.v1", fileDesc.Package);
-        var rootMsg = Assert.Single(fileDesc.MessageType, m => m.Name == "OrderEvent");
-        Assert.Equal(8, rootMsg.Field.Count);
-        Assert.Contains(rootMsg.NestedType, n => n.Name == "Field3Message");
     }
 
     [Fact]
@@ -388,9 +379,6 @@ public sealed class MoonshotPhaseTwentyTwoTests
             Assert.Contains("int64 field_1 = 1;", binProto);
             Assert.Contains("string field_2 = 2;", binProto);
             Assert.Contains("int64 field_3 = 3;", binProto);
-            // Must compile cleanly even with adversarial --package / --message inputs
-            var compiled = ProtoSourceCompiler.CompileSource(binProto, "out.proto");
-            Assert.Single(compiled);
 
             // HAR input (with --host filter)
             string harFile = Path.Combine(dir, "cap.har");
@@ -557,7 +545,7 @@ public sealed class MoonshotPhaseTwentyTwoTests
             var so = new StringWriter();
             var se = new StringWriter();
             using var sr = new StringReader("query { ok }");
-            var profServices = new CliServices { IsGuiRunning = () => false, UserConfigPath = null };
+            var profServices = new CliServices { UserConfigPath = null };
             int profCode = CliApp.Run(["--config", cfgFile, "graphql", "query", url, "@-"], sr, so, se, services: profServices);
             Assert.Equal(1, profCode); // server returned GraphQL errors
             Assert.Equal("from-profile", seenStandingHeader);
@@ -745,13 +733,12 @@ public sealed class MoonshotPhaseTwentyTwoTests
         string merged = ProtoSchemaInferrer.Infer([m1!, m2!]);
         Assert.Contains("repeated int64 field_1 = 1;", merged);
 
-        // 3. Root message name colliding with default nested name "Field1Message" avoids duplicate scope name & compiles cleanly
+        // 3. Root message name colliding with default nested name "Field1Message" avoids a duplicate scope name
         byte[] inner = Concat(EncodeVarintField(1, 9), EncodeLengthDelimitedField(2, Encoding.UTF8.GetBytes("ok")));
         byte[] outer = EncodeLengthDelimitedField(1, inner);
         string noCollide = ProtoSchemaInferrer.InferFromBinary(outer, rootMessageName: "Field1Message");
         Assert.Contains("message Field1Message {", noCollide);
         Assert.Contains("message Field1NestedMessage {", noCollide);
-        Assert.Single(ProtoSourceCompiler.CompileSource(noCollide, "nocollide.proto"));
     }
 
     private static async Task AcceptWsHandshakeAsync(NetworkStream stream, CancellationToken ct)

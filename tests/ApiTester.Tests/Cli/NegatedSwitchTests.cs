@@ -44,7 +44,6 @@ public class NegatedSwitchTests
 
     private static CliServices Services(System.Security.Cryptography.X509Certificates.X509Certificate2 cert) => new()
     {
-        IsGuiRunning = () => false,
         UserConfigPath = null,
         LiveStatePath = Path.Combine(Path.GetTempPath(), $"certapi-neg-{Guid.NewGuid():N}.json"),
         ListCertificates = _ => new[]
@@ -99,7 +98,7 @@ public class NegatedSwitchTests
     {
         var se = new StringWriter();
         Assert.Equal(ExitCodes.Usage, CliApp.Run(new[] { "serve", "--check", "--port", "8819", "--cors", "--no-cors", "https://x.corp" },
-            new StringWriter(), se, services: new CliServices { IsGuiRunning = () => false, UserConfigPath = null }));
+            new StringWriter(), se, services: new CliServices { UserConfigPath = null }));
         Assert.Contains("contradict", se.ToString());
     }
 }

@@ -36,7 +36,7 @@ public class CookieCliTests
         var ws = WriteTwoRequestSuite(server, clientCert.Thumbprint!);
         try
         {
-            var svc = new CliServices { LiveStatePath = ws, IsGuiRunning = () => false, FindCertificate = _ => clientCert };
+            var svc = new CliServices { LiveStatePath = ws, FindCertificate = _ => clientCert };
 
             // With --cookies: request b receives srv=ok set by request a → its assertion passes.
             var so = new StringWriter();
@@ -45,7 +45,7 @@ public class CookieCliTests
 
             // Without --cookies: each request gets a fresh jar → no cookie sent → b's assertion fails.
             int code2 = CliApp.Run(new[] { "run", "--all", "--workspace", ws, "--no-record" },
-                new StringWriter(), new StringWriter(), services: new CliServices { LiveStatePath = ws, IsGuiRunning = () => false, FindCertificate = _ => clientCert });
+                new StringWriter(), new StringWriter(), services: new CliServices { LiveStatePath = ws, FindCertificate = _ => clientCert });
             Assert.Equal(1, code2);
         }
         finally { File.Delete(ws); }

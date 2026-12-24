@@ -45,14 +45,13 @@ public sealed class ReleaseUpdateException(ReleaseProblem problem, string messag
 }
 
 /// <summary>Finds certapi releases on GitHub, downloads their files and checks each one against the
-/// SHA-256 GitHub publishes for it, and swaps a program file for a new one — the parts the command
-/// line's <c>update</c> and the desktop app's update share.</summary>
+/// SHA-256 GitHub publishes for it, and swaps a program file for a new one: what <c>certapi update</c>
+/// is made of.</summary>
 public sealed class ReleaseUpdater
 {
     public const string Repository = "Real-Fruit-Snacks/certapi";
     public const string DefaultFeed = "https://api.github.com/repos/" + Repository + "/releases";
     public const string CliAsset = "certapi.exe";
-    public const string AppAsset = "ApiTester.App.exe";
     /// <summary>The QUIC library a single-file build loads HTTP/3 from, shipped beside the exes
     /// (the .NET runtime leaves it out of a single-file publish). Older releases do not have it.</summary>
     public const string QuicAsset = "msquic.dll";
@@ -205,17 +204,17 @@ public sealed class ReleaseUpdater
     internal static readonly TimeSpan StaleDownload = TimeSpan.FromMinutes(10);
 
     /// <summary>Removes what an earlier update left beside <paramref name="exe"/>. Called on every
-    /// start of either program, so it must cost nothing when there is nothing to do and never fail.</summary>
+    /// start, so it must cost nothing when there is nothing to do and never fail.</summary>
     public static void CleanUpPrevious(string? exe)
     {
         if (exe is null) return;
         string? dir = Path.GetDirectoryName(exe);
         if (dir is null) return;
-        foreach (var asset in new[] { CliAsset, AppAsset, QuicAsset })
+        foreach (var asset in new[] { CliAsset, QuicAsset })
         {
             // .old, the .old-<id> copies moved aside while still running, and a .new left by an
             // update that stopped half way — only a stale one: a fresh .new may be an update in
-            // progress in the other program, between writing the download and moving it into place.
+            // progress in another certapi, between writing the download and moving it into place.
             string[] leftovers;
             try { leftovers = Directory.GetFiles(dir, asset + ".old*"); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { continue; }

@@ -39,8 +39,8 @@ public sealed record CertificateInfo
         return DaysUntilExpiry(n) <= ExpiryWarningDays;
     }
 
-    /// <summary>The one wording for both cases, so every caller — the command line, the desktop
-    /// certificate row, and anything added later — says the same thing about the same certificate.
+    /// <summary>The one wording for both cases, so every caller says the
+    /// same thing about the same certificate.
     /// Null when there is nothing worth saying.</summary>
     public string? ExpiryWarning(DateTime? now = null)
     {

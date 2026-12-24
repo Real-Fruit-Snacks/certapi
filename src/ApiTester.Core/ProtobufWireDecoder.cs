@@ -363,23 +363,6 @@ public static class ProtobufWireDecoder
         return false;
     }
 
-    /// <summary>Parses a raw wire payload supplied on the CLI: accepts <c>hex:...</c>,
-    /// <c>base64:...</c>, plain hex bytes (even-length hex digits / whitespace), or empty string.</summary>
-    public static byte[] ParseRawWireInput(string? raw)
-    {
-        if (string.IsNullOrWhiteSpace(raw)) return Array.Empty<byte>();
-        string trimmed = raw.Trim();
-        if (trimmed.StartsWith("base64:", StringComparison.OrdinalIgnoreCase))
-            return Convert.FromBase64String(trimmed["base64:".Length..].Trim());
-        if (trimmed.StartsWith("hex:", StringComparison.OrdinalIgnoreCase))
-            trimmed = trimmed["hex:".Length..];
-        string compact = new string(trimmed.Where(c => !char.IsWhiteSpace(c) && c != ':' && c != '-').ToArray());
-        if (compact.Length == 0) return Array.Empty<byte>();
-        if (compact.Length % 2 != 0)
-            throw new FormatException("Wire input must be hex bytes (e.g. '0a03416461' or 'hex:0a 03 41 64 61') or 'base64:<...>'.");
-        return Convert.FromHexString(compact);
-    }
-
     // ---- Raw Wire-Tag AST (for zero-schema .proto inference) ------------------------------------
 
     public sealed record WireField(

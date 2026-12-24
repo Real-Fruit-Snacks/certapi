@@ -23,7 +23,13 @@ public enum HmacScheme
 /// keeps in its encrypted secret and its user field. Stored as JSON in the request's auth scope.</summary>
 public sealed record HmacSettings
 {
-    public HmacScheme Scheme { get; set; } = HmacScheme.Template;
+    [JsonIgnore] public HmacScheme Scheme { get; set; } = HmacScheme.Template;
+    /// <summary>The scheme as saved requests hold it.</summary>
+    [JsonPropertyName("Scheme")] public string SchemeName
+    {
+        get => Scheme.ToString();
+        set => Scheme = Enum.TryParse(value, ignoreCase: true, out HmacScheme scheme) ? scheme : throw new JsonException($"'{value}' is no HMAC scheme.");
+    }
     /// <summary>sha256 (default), sha384, sha512 or sha1. RFC 9421 defines hmac-sha256 only.</summary>
     public string Algorithm { get; set; } = "sha256";
     /// <summary>How the secret is written: utf8 (default), base64 or hex.</summary>

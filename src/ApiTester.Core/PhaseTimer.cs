@@ -76,6 +76,7 @@ public sealed class PhaseTimer : EventListener
 
     public PhaseTimer()
     {
+        NetworkEvents.Require();
         _ready = true;
         // As in NetworkTrace: sources that already exist were offered before this constructor ran.
         foreach (var source in EventSource.GetSources()) Enable(source);

@@ -258,6 +258,8 @@ public sealed class ApiClient : IDisposable
             }
         }
 
+        if (request.Url.StartsWith("https:", StringComparison.OrdinalIgnoreCase)) WarmUp.Certificates(clientCertificate);
+        WarmUp.Sockets();
         var (disposition, bypassRule) = DecideProxy(request.Url, transport);
         bool viaProxy = disposition == ProxyDisposition.Proxied;
 
@@ -303,7 +305,9 @@ public sealed class ApiClient : IDisposable
                 lookupHandshake: origin => entry.Lookup(HostOfOriginKey(origin)) ?? entry.Lookup(AnyHost),
                 release: () => _handlerCache.Return(entry))
             {
-                LookupRefusal = origin => entry.LookupRefusal(HostOfOriginKey(origin)) ?? entry.LookupRefusal(AnyHost)
+                LookupRefusal = origin => entry.LookupRefusal(HostOfOriginKey(origin)) ?? entry.LookupRefusal(AnyHost),
+                Entry = entry,
+                CertificateKey = HostOfOriginKey
             };
         }
         else if (wireLog is not null)
@@ -319,7 +323,7 @@ public sealed class ApiClient : IDisposable
             // The entry owns a copy of the client certificate as well as the handler, so it is the
             // entry that is disposed when the send is over — not only the handler inside it.
             sendTransport = new SendTransport(
-                entry.Handler, disposeHandler: false, lookupHandshake: entry.Lookup, release: entry.Dispose);
+                entry.Handler, disposeHandler: false, lookupHandshake: entry.Lookup, release: entry.Dispose) { Entry = entry };
         }
         else
         {
@@ -330,7 +334,7 @@ public sealed class ApiClient : IDisposable
                 entry.Handler,
                 disposeHandler: false,
                 lookupHandshake: entry.Lookup,
-                release: () => _handlerCache.Return(entry));
+                release: () => _handlerCache.Return(entry)) { Entry = entry };
         }
 
         // Declared outside the try so a failure part-way along a chain still reports the hops that
@@ -358,6 +362,9 @@ public sealed class ApiClient : IDisposable
             HandshakeInfo? info = null;
             for (int i = visitedOrigins.Count - 1; i >= 0 && info is null; i--)
                 info = sendTransport.LookupHandshake(visitedOrigins[i]);
+
+            if (httpVersion is not null && visitedOrigins.Count > 0)
+                sendTransport.Entry.CertificateNotNeeded(sendTransport.CertificateKey(visitedOrigins[^1]));
 
             return new()
             {
@@ -388,6 +395,8 @@ public sealed class ApiClient : IDisposable
         using var handlerLease = sendTransport;
         using var http = new HttpClient(sendTransport.Handler, sendTransport.DisposeHandler) { Timeout = request.Timeout };
         var stopwatch = Stopwatch.StartNew();
+        // The response being read: its status and headers stay readable after it is disposed.
+        HttpResponseMessage? answered = null;
         try
         {
             string currentUrl = request.Url;
@@ -399,6 +408,7 @@ public sealed class ApiClient : IDisposable
 
             while (true)
             {
+                answered = null;
                 var hopUri = new Uri(currentUrl);
                 visitedOrigins.Add(OriginKey(hopUri));
                 // Where THIS hop began, so a recorded redirect can carry its own duration rather
@@ -443,6 +453,7 @@ public sealed class ApiClient : IDisposable
                 // also cut as it streams, so it is never buffered whole first.
                 long hopSent = Stopwatch.GetTimestamp();
                 using var response = await http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+                answered = response;
                 // Read before anything else looks at the response, as HttpClient did: a redirect's
                 // body too, so its connection goes back to the pool and its hop time includes it.
                 bool willRedirect = transport.FollowRedirects && RedirectTarget(response, currentUrl) is not null;
@@ -635,17 +646,11 @@ public sealed class ApiClient : IDisposable
                     bytes = body!;
                     stopwatch.Stop();
                 }
-                var headers = new List<KeyValuePair<string, string>>();
-                foreach (var h in response.Headers)
-                    foreach (var v in h.Value) headers.Add(new(h.Key, v));
-                foreach (var h in response.Content.Headers)
-                    foreach (var v in h.Value) headers.Add(new(h.Key, v));
-
                 return new ApiResponse
                 {
                     StatusCode = (int)response.StatusCode,
                     ReasonPhrase = response.ReasonPhrase,
-                    Headers = headers,
+                    Headers = HeadersOf(response),
                     Body = bytes,
                     StreamedBytes = streamedBytes,
                     BodyTruncated = truncated,
@@ -681,6 +686,7 @@ public sealed class ApiClient : IDisposable
         {
             stopwatch.Stop();
             var socketError = FirstSocketError(ex);
+            string? untrustedReason = null;
             // A handler-driven handshake (proxy tunnel, QUIC) records its refusal on the shared
             // entry, per host: read back here for the hop that failed, and only for a failure that
             // is a TLS authentication failure, so an unrelated error is never reported as one.
@@ -689,6 +695,7 @@ public sealed class ApiClient : IDisposable
             {
                 serverUntrusted = true;
                 pinRefused = recorded.PinMismatch;
+                untrustedReason = recorded.Reason;
                 proxiedRefusal = recorded.RevocationRefusal;
                 revocationStatus = recorded.Status;
             }
@@ -740,6 +747,14 @@ public sealed class ApiClient : IDisposable
                 : kind == ApiErrorKind.ServerCertificateUntrusted && refusedByRevocation == RevocationStatus.Unknown
                     ? RevocationCheck.StrictUnknownMessage
                 : kind == ApiErrorKind.ServerCertificateUntrusted && pinRefused ? PinRefusedMessage
+                : kind == ApiErrorKind.ServerCertificateUntrusted
+                    ? untrustedReason ?? FirstInner<ServerCertificateUntrustedException>(ex)?.Message ?? ex.Message
+                // The kind stays what the failure was: a server that only offers to take a
+                // certificate can drop a connection for reasons of its own.
+                : kind is ApiErrorKind.Network or ApiErrorKind.ConnectionReset or ApiErrorKind.CertificateRefused
+                    ? visitedOrigins.Count > 0 && sendTransport.Entry.CertificateWanted(sendTransport.CertificateKey(visitedOrigins[^1]))
+                        ? CertificateWantedMessage
+                        : WithCause(ex)
                 : ex.Message;
             return new ApiResponse
             {
@@ -759,6 +774,24 @@ public sealed class ApiClient : IDisposable
                 Redirects = hops
             };
         }
+        // Corrupt gzip and deflate data is an InvalidDataException, corrupt Brotli an
+        // InvalidOperationException. The server did answer, so its status is kept.
+        catch (Exception ex) when (answered is not null && ex is InvalidDataException or InvalidOperationException)
+        {
+            stopwatch.Stop();
+            return new ApiResponse
+            {
+                StatusCode = (int)answered!.StatusCode,
+                ReasonPhrase = answered.ReasonPhrase,
+                Headers = HeadersOf(answered),
+                Elapsed = stopwatch.Elapsed,
+                Error = new ApiError(ApiErrorKind.Unknown,
+                    "The server answered, but its body does not decompress: " + ex.Message.TrimEnd('.') +
+                    ". Its Content-Encoding may be wrong; --no-decompress returns the bytes as they were sent.", Flatten(ex)),
+                Redirects = hops,
+                Connection = BuildConnection(httpVersion: answered.Version?.ToString())
+            };
+        }
         catch (Exception ex) when (ex is UriFormatException or FormatException or InvalidOperationException
                                        or NotSupportedException or ArgumentException)
         {
@@ -770,6 +803,16 @@ public sealed class ApiClient : IDisposable
                 Redirects = hops
             };
         }
+    }
+
+    private static List<KeyValuePair<string, string>> HeadersOf(HttpResponseMessage response)
+    {
+        var headers = new List<KeyValuePair<string, string>>();
+        foreach (var h in response.Headers)
+            foreach (var v in h.Value) headers.Add(new(h.Key, v));
+        foreach (var h in response.Content.Headers)
+            foreach (var v in h.Value) headers.Add(new(h.Key, v));
+        return headers;
     }
 
     /// <summary>The one difference between the proxied and direct send paths: which handler answers
@@ -784,6 +827,10 @@ public sealed class ApiClient : IDisposable
         public Func<string, HandshakeInfo?> LookupHandshake { get; }
         /// <summary>The handler-driven path's record of a refused handshake, per origin.</summary>
         public Func<string, HandshakeRefusal?>? LookupRefusal { get; init; }
+        /// <summary>Where the server's request for a client certificate nobody gave is recorded:
+        /// asked about when a send fails, forgotten once one is answered.</summary>
+        public required HandlerEntry Entry { get; init; }
+        public Func<string, string> CertificateKey { get; init; } = origin => origin;
         private readonly Action? _release;
 
         public SendTransport(
@@ -934,7 +981,8 @@ public sealed class ApiClient : IDisposable
             self!.RecordRefusal(host, new HandshakeRefusal(
                 PinMismatch: decision.Accepted,
                 RevocationRefusal: decision.Accepted ? null : decision.RefusedByRevocation,
-                Status: decision.Status));
+                Status: decision.Status)
+                { Reason = UntrustedServer.Describe(cert, judgedFlags, judgedErrors, host == AnyHost ? null : host) });
             return false;
         }
 
@@ -944,6 +992,9 @@ public sealed class ApiClient : IDisposable
         TlsPolicy.Apply(handler.SslOptions, transport with { Sni = null });   // a tunnel's SNI is the handler's
         if (certificateCopy is not null)
             handler.SslOptions.ClientCertificates = new X509CertificateCollection { certificateCopy };
+        else
+            handler.SslOptions.LocalCertificateSelectionCallback = NoticeRequest((_, target) =>
+                self!.WantCertificate(target.Trim('[', ']').ToLowerInvariant()));
 
         self = new HandlerEntry(handler, certificateCopy);
         return self;
@@ -987,7 +1038,7 @@ public sealed class ApiClient : IDisposable
             // pipe, a Unix socket, --interface and a hand-made proxy tunnel are dialled here too.
             var network = await ConnectionDialer.DialAsync(transport, context.DnsEndPoint, ct);
             if (context.InitialRequestMessage.RequestUri!.Scheme != Uri.UriSchemeHttps)
-                return network;
+                return wireLog is null ? network : new TappedStream(network, wireLog);
 
             // Declared inside the callback rather than in the method that builds the handler: this
             // callback runs once per connection, so these locals are per-connection even though the
@@ -1006,6 +1057,7 @@ public sealed class ApiClient : IDisposable
             // refusal) — read by the catch below to decide which exception type to throw.
             RevocationStatus revocationStatus = RevocationStatus.NotChecked;
             RevocationStatus? revocationRefusal = null;
+            string? untrustedReason = null;
 
             bool Validate(object sender, X509Certificate? cert, X509Chain? certChain, SslPolicyErrors errors)
             {
@@ -1045,6 +1097,7 @@ public sealed class ApiClient : IDisposable
                 if (decision.Accepted && PinAllows(transport, cert)) return true;
                 pinMismatch = decision.Accepted;
                 revocationRefusal = decision.Accepted ? null : decision.RefusedByRevocation;
+                untrustedReason = UntrustedServer.Describe(cert, judgedFlags, judgedErrors, transport.Sni ?? context.DnsEndPoint.Host);
                 untrusted = true;
                 return false;
             }
@@ -1070,6 +1123,11 @@ public sealed class ApiClient : IDisposable
             // alive or undisposed (see certificateCopy's own remarks above).
             if (certificateCopy is not null)
                 sslOptions.ClientCertificates = new X509CertificateCollection { certificateCopy };
+            else
+            {
+                string origin = OriginKey(context.InitialRequestMessage.RequestUri!);
+                sslOptions.LocalCertificateSelectionCallback = NoticeRequest((_, _) => self!.WantCertificate(origin));
+            }
 
             try { await ssl.AuthenticateAsClientAsync(sslOptions, ct); }
             catch (Exception ex)
@@ -1088,7 +1146,7 @@ public sealed class ApiClient : IDisposable
                 // (protocol mismatch, no certificate presented, and so on) keeps its own
                 // classification. The observed status travels with it either way, so a plain trust
                 // failure under e.g. --revocation online still reports what revocation found.
-                if (untrusted) throw new ServerCertificateUntrustedException(revocationStatus, pinMismatch ? PinRefusedMessage : ex.Message, ex);
+                if (untrusted) throw new ServerCertificateUntrustedException(revocationStatus, pinMismatch ? PinRefusedMessage : untrustedReason ?? ex.Message, ex);
                 throw;
             }
 
@@ -1136,10 +1194,34 @@ public sealed class ApiClient : IDisposable
         return entry;
     }
 
+    /// <summary>Sends no client certificate, as without a callback, and reports the server asking
+    /// for one. The platform also calls this before the handshake, when nothing has been asked yet:
+    /// only a call that knows the server's certificate or its accepted issuers is the request.</summary>
+    private static LocalCertificateSelectionCallback NoticeRequest(Action<object, string> asked) =>
+        (sender, target, _, remote, issuers) =>
+        {
+            if (issuers.Length > 0 || remote is not null) asked(sender, target);
+            return null!;
+        };
+
     private static bool IsBase64Sha256(string value)
     {
         try { return Convert.FromBase64String(value).Length == 32; }
         catch (FormatException) { return false; }
+    }
+
+    internal const string CertificateWantedMessage =
+        "The server asked for a client certificate, none was given, and it closed the connection. Use --cert, --cert-file or --pick to send one.";
+
+    /// <summary>The failure with what caused it: the outer text of a broken connection is often only
+    /// "An error occurred while sending the request."</summary>
+    private static string WithCause(Exception ex)
+    {
+        var cause = ex;
+        while (cause.InnerException is { } inner) cause = inner;
+        return ex.Message.Contains(cause.Message, StringComparison.Ordinal)
+            ? ex.Message
+            : $"{ex.Message.TrimEnd('.')}: {cause.Message}";
     }
 
     internal const string PinRefusedMessage =
@@ -1686,8 +1768,8 @@ public sealed class ApiClient : IDisposable
         catch { return (ProxyDisposition.Direct, null); }
     }
 
-    // Per send, not cached for the process: the desktop app lives for days, and a script edited
-    // in that time must be read again.
+    // Per send, not cached for the process: a gateway runs for days, and a script edited in that
+    // time must be read again.
     private static ProxyConfiguration.PacWebProxy PacProxyFor(string pac) => new(pac);
 
     /// <summary>Whether this request will actually be tunnelled through a proxy. The answer decides
@@ -1701,7 +1783,7 @@ public sealed class ApiClient : IDisposable
     {
         try
         {
-            // Never with credentials: this string ends up in diagnostics, logs and the app.
+            // Never with credentials: this string ends up in diagnostics and logs.
             if (transport.Proxy is ProxyMode.Explicit)
                 return transport.ProxyUrl is null ? null : MarkdownSecrets.RedactUrl(transport.ProxyUrl);
             if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return null;

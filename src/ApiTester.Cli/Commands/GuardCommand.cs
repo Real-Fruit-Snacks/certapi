@@ -9,34 +9,7 @@ namespace ApiTester.Cli.Commands;
 /// and webhook notifications.</summary>
 public static class GuardCommand
 {
-    public const string Help = """
-        Usage: certapi guard [<url>...] [options]
-
-        Continuously probes one or more endpoints for HTTP availability, HDR-histogram latency SLOs,
-        and server certificate expiry countdowns, optionally serving Prometheus /metrics and JSON
-        /health plus firing webhook alerts on state transitions.
-
-          <url>...                 One or more target URLs to monitor
-          --targets <file>         JSON file describing an array of GuardTargetConfig objects
-          --interval <seconds>     Seconds between probe cycles (default: 30)
-          --expected-status <code> Expected HTTP status code for positional URLs (default: 200)
-          --slo-ms <ms>            Maximum allowed latency in ms before SLO breach (default: 2000)
-          --cert-warn-days <n>     Warn when server TLS cert expires within N days (default: 30)
-          --cert <thumb|subject>   Client certificate from the Windows store
-          --store <location>       CurrentUser (default) or LocalMachine
-          --insecure               Ignore upstream server certificate errors
-          --listen-port <n>        Start local HTTP /metrics (Prometheus) and /health server on port N
-          --webhook <url>          POST JSON alert payload on target health transitions
-          --once                   Run one probe pass, print summary, and exit (0 if all healthy, 1 otherwise)
-          --prometheus             Print Prometheus text exposition metrics to stdout (with --once)
-          --json                   Print JSON summary to stdout (with --once)
-
-        Global: --debug (verbose diagnostics) and --log-file <path> work here too.
-
-        Examples:
-          certapi guard https://api.example.com/health --once --json
-          certapi guard https://api.example.com/health --interval 15 --listen-port 9108 --webhook https://hooks.corp/alert
-        """;
+    public static string Help => HelpText.For("guard");
 
     public static int Run(Args args, TextWriter stdout, TextWriter stderr, CliServices services)
     {
@@ -125,7 +98,7 @@ public static class GuardCommand
             finally { foreach (var c in certs) c.Certificate?.Dispose(); }
         }
 
-        var state = CliWorkspace.Load(null, services.LiveStatePath);
+        var state = CliWorkspace.LoadLight(null, services.LiveStatePath);
         var trust = new TrustPredicates(state);
         var transport = new TransportOptions { IgnoreServerCertificateErrors = insecure, Retries = 0 };
 

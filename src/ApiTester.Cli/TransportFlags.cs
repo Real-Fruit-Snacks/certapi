@@ -8,103 +8,7 @@ public static class TransportFlags
 {
     /// <summary>The one description of these flags, spliced into send/run/fuzz help at compile time
     /// so the three cannot drift apart.</summary>
-    public const string Help = """
-        Transport:
-          --proxy <url>           Route through this proxy: http(s), or socks4/socks4a/socks5.
-                                  An SSH jump host works here: `ssh -D 1080 user@jump` then
-                                  socks5://127.0.0.1:1080 reaches what the jump host can reach,
-                                  mutual TLS intact (SOCKS relays bytes, it never ends TLS)
-          --no-proxy              Ignore the system/PAC proxy — also restores TLS diagnostics
-          --no-env-proxy          Ignore HTTP_PROXY / HTTPS_PROXY / ALL_PROXY / NO_PROXY from the
-                                  environment and use the machine's own settings (Internet
-                                  Options, WPAD, PAC) — the .NET rule is environment first, which
-                                  a stale variable in a shell profile quietly overrides
-          --pac <url|file>        Decide the proxy with this PAC script instead of the machine's
-                                  settings, run through Windows' own engine (WinHttpGetProxyForUrl)
-                                  — test a script before IT rolls it out, or use one on a machine
-                                  whose Internet Options name none. Windows only
-          --proxy-user <u:pass>   Proxy credentials
-          --no-redirect           Do not follow 3xx redirects (-L, --location: follow them, the
-                                  default, accepted for curl habits)
-          --max-redirs <n>        Redirect limit (default 20)
-          --show-redirects        Print the redirect hop chain to stderr
-          --no-decompress         Relay compressed bytes exactly as received (--compressed:
-                                  decompress, the default, accepted for curl habits)
-          --http1.1 / --http2 / --http3   Pin the HTTP version. --http3 is QUIC (UDP): it needs
-                                  Windows 11 / Server 2022 or later, and cannot go through a
-                                  proxy or a --resolve pin
-          --resolve <host:port:ip>  Pin a host to an address (repeatable; not valid with a proxy)
-          --connect-to <h1:p1:h2:p2>  Connect to h2:p2 whenever h1:p1 is asked for, keeping h1 for
-                                  SNI, Host and the certificate check — one node behind a load
-                                  balancer, a blue/green slot. Empty parts match any / keep the
-                                  original. Repeatable; direct connections only
-          --interface <ip|adapter>  Connect from this local address, or the first one of the named
-                                  adapter (ipconfig's name or description). Direct only
-          --unix-socket <path>    Connect to this Unix domain socket instead of the URL's host
-          --named-pipe <name>     Connect to this Windows named pipe instead: docker_engine,
-                                  \\.\pipe\docker_engine or \\server\pipe\name. The URL still
-                                  names the path and Host, e.g. http://localhost/v1.47/info
-          --pinnedpubkey <sha256//b64>  The server's public key must be one of these (separate
-                                  several with ;), on top of every other check. The value
-                                  `certapi trust` and doctor print as the key's SHA-256
-          --proxy-header <H: v>   A header for the proxy's CONNECT only, never the origin
-                                  (repeatable; needs an explicit http:// --proxy)
-          --http2-prior-knowledge HTTP/2 from the first byte on a plain http:// URL (h2c), as
-                                  internal gRPC and h2c services speak it. Same as --http2
-          --noproxy <list>        Hosts that bypass the proxy, comma-separated (repeatable), NO_PROXY-style:
-                                  internal.corp, .corp, *.corp, 10.0.0.0/8, or * for everything
-                                  (append :port to pin one port). Narrows --proxy or the system
-                                  proxy; not valid with --no-proxy. Defaults to the NO_PROXY
-                                  environment variable, which an explicit --noproxy overrides.
-          --revocation <mode>     Check whether the server's certificate has been revoked by its
-                                  issuer: none (the default — no checking, as before), offline
-                                  (cached certificate revocation lists (CRLs) only), or online (may
-                                  fetch a fresh list or query an Online Certificate Status Protocol
-                                  (OCSP) responder). A status that cannot be determined is reported
-                                  and is not fatal, because a blocked revocation endpoint is the
-                                  ordinary case on a corporate network.
-          --revocation-strict     Make an undeterminable revocation status fatal (needs --revocation
-                                  offline or online). --insecure still overrides both, and says so.
-          --ca-file <pem>         Trust the root(s) in this file for this run, on top of the Windows
-                                  store (repeatable; a PEM bundle is fine). For a network whose
-                                  TLS-intercepting proxy re-signs every site with a private CA that
-                                  is handed out as a file: narrower than --insecure, which trusts
-                                  anything. Name and expiry problems are still refused, and a
-                                  revoked certificate is when --revocation is on
-          --tls-min <1.2|1.3>     Refuse to negotiate below this TLS version (default: whatever the
-                                  OS allows). --tlsv1.2 / --tlsv1.3 are curl's spelling of it
-          --connect-timeout <s>   Give up on connecting (the TCP connect, a proxy tunnel and the
-                                  TLS handshake) after this many seconds, separately from
-                                  --timeout. On a network that blackholes unknown hosts this tells
-                                  "unreachable" from "slow" quickly
-          --offline               Touch nothing on the network but the request: no certificate
-                                  downloads while building the chain, no online revocation (so
-                                  --revocation online is refused), and doctor skips its
-                                  internet probe. The proxy decision is unchanged — add
-                                  --no-proxy or --proxy when WPAD must not run either
-          -4 / -6                 (--ipv4 / --ipv6) Dial only IPv4 / only IPv6 addresses (direct; a
-                                  proxy resolves the target itself). For the dual-stack host whose
-                                  IPv6 route is advertised but blackholed
-          --sni <name>            Send this server name in the TLS handshake instead of the URL's
-                                  host. Direct connections only (refused through any proxy). The
-                                  certificate is checked against the name sent, so one naming only
-                                  the URL's host needs a pin or --insecure
-
-          A proxy URL may carry credentials — http://user:pass@proxy:8080 — which are used exactly
-          as --proxy-user would be and never written to a log. Set HTTPS_PROXY / NO_PROXY in the
-          environment and .NET honours them before the system (WinINet/PAC) proxy; --no-proxy
-          ignores both.
-
-        Retries:
-          --retry <n>             Retry a failed request up to n times (default 0 = off)
-          --retry-on <codes>      Comma-separated statuses that earn a retry, repeatable
-                                  (default 429,502,503,504)
-          --retry-delay <ms>      First backoff delay (default 500); doubles each attempt with
-                                  ±10% jitter, capped at 30s. A Retry-After header overrides it.
-          --retry-unsafe          Also retry POST/PATCH (only GET/HEAD/OPTIONS/PUT/DELETE by default,
-                                  because re-sending a POST nobody confirmed can charge a card twice)
-          --no-retry-transport    Don't retry connection failures and timeouts
-        """;
+    public static string Help => HelpText.For("transport options");
 
     /// <summary>Consume the shared transport flags. <paramref name="showRedirects"/> comes back
     /// separately because printing the hop chain is an output choice, not a transport one.
@@ -396,26 +300,7 @@ public static class TransportFlags
     /// <summary>The help block for the stream-transport subset — what `ws`, `sse`, and `token`
     /// carry. Spliced into their help the way <see cref="Help"/> is spliced into send/run/fuzz, so
     /// the three cannot drift from each other or from this parser.</summary>
-    public const string StreamHelp = """
-        Transport:
-          --proxy <url>           Route through this proxy: http(s), or socks4/socks4a/socks5
-                                  (an `ssh -D` tunnel is a socks5 proxy)
-          --no-proxy              Ignore the system/PAC proxy
-          --proxy-user <u:pass>   Proxy credentials
-          --noproxy <list>        Hosts that bypass the proxy, comma-separated (repeatable), NO_PROXY-style
-                                  (an explicit list overrides the NO_PROXY environment variable)
-          --revocation <mode>     Check whether the server's certificate has been revoked:
-                                  none (default), offline, or online — same rules as `send`
-          --revocation-strict     Make an undeterminable revocation status fatal (needs
-                                  --revocation offline or online)
-          --ca-file <pem>         Trust the root(s) in this file for this run (repeatable)
-          --tls-min <1.2|1.3>     Refuse to negotiate below this TLS version (--tlsv1.2 /
-                                  --tlsv1.3, curl's spelling)
-          --connect-timeout <s>   Separate budget for connecting: TCP, proxy tunnel, TLS (doctor
-                                  gives its TLS stage at least 30 s)
-          --no-env-proxy          Ignore HTTP(S)_PROXY / NO_PROXY from the environment
-          --offline               No certificate downloads, no online revocation
-        """;
+    public static string StreamHelp => HelpText.For("stream transport options");
 
     /// <summary>The subset for connections outside <c>ApiClient</c>'s request pipeline — SSE
     /// streams, WebSocket handshakes, OAuth token fetches: proxy, bypass, and revocation. Retries,
@@ -505,10 +390,7 @@ public static class TransportFlags
     }
 
     /// <summary>Parses --revocation strictly — none/offline/online, case-insensitively, or a usage
-    /// error naming the offending value. Shared by <see cref="Parse"/> (send/run/fuzz/serve) and
-    /// <c>certapi grpc</c> directly, which builds its own <see cref="TransportOptions"/> and has no
-    /// saved request to consult, so the two entry points can never drift on what a mode string
-    /// means.</summary>
+    /// error naming the offending value.</summary>
     internal static RevocationMode ParseRevocation(string raw) => raw.Trim().ToLowerInvariant() switch
     {
         "none" => RevocationMode.None,
@@ -521,8 +403,7 @@ public static class TransportFlags
     /// apply the right precedence: an explicit <paramref name="spec"/> (--noproxy) always wins over
     /// the NO_PROXY environment variable, and the environment is not consulted at all when
     /// <paramref name="proxyOff"/> (--no-proxy) is set. Shared by every command that binds this flag —
-    /// <see cref="Parse"/> for send/run/fuzz/serve, and <c>certapi grpc</c> directly, since it has no
-    /// saved request to consult and so builds its own <c>TransportOptions</c> — so the blank-value
+    /// <see cref="Parse"/> for send/run/fuzz/serve among them — so the blank-value
     /// check, the --no-proxy conflict, the strict parse, and the environment fallback can never drift
     /// between them.</summary>
     /// <summary>Where a parse-time warning goes — the one line about NO_PROXY entries that were

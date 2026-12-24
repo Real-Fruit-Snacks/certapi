@@ -5,13 +5,7 @@ server-cert errors, checking for revocation, and reading the connection diagnost
 
 ## Picking a certificate from the Windows store
 
-In the app, the **Client cert** dropdown on the request line lists the client-auth certificates in
-your store. Only certificates whose Extended Key Usage allows *Client Authentication* (and that have
-a usable private key) are offered. Pick one and it's presented on every send until you change it.
-
-Press **F5** to refresh the list if you've just imported a certificate.
-
-On the CLI (command-line interface), pick by **subject** or **thumbprint**:
+Pick by **subject** or **thumbprint**:
 
 ```powershell
 certapi send https://internal.corp/api --cert "CN=My Client"
@@ -36,8 +30,7 @@ stderr, without blocking the command:
 warning: certificate 'CN=My Client' expires in 7 days (not after 2026-08-04).
 ```
 
-The desktop application badges the same rows in the certificate list — `[EXPIRES IN 7d]` beside
-the existing `[EXPIRED]`. The point is lead time: fourteen days is usually enough to get a
+The point is lead time: fourteen days is usually enough to get a
 renewal through a ticket queue, so the notice arrives while it is still an errand rather than an
 outage. An already-expired certificate keeps its own, louder warning, and one that is not valid
 *yet* says that instead.
@@ -62,11 +55,9 @@ No store entry? Point at a file instead.
   certapi send https://internal.corp/api --cert-file client.crt --key-file client.key
   ```
 
-In the app, use the **From file…** button next to the certificate dropdown.
-
 > **Why files are re-imported internally:** on Windows, SChannel — the TLS (Transport Layer Security)
 > stack — can't use *ephemeral*
-> private keys. The app loads file-based keys through a temporary, exportable PKCS#12 (Public-Key
+> private keys. certapi loads file-based keys through a temporary, exportable PKCS#12 (Public-Key
 > Cryptography Standards #12) container so the
 > handshake works, then discards it. You don't have to do anything — it just means a PEM whose key is
 > missing will fail with a clear "no private key" message rather than a cryptic handshake error.
@@ -76,12 +67,15 @@ In the app, use the **From file…** button next to the certificate dropdown.
 Presenting your certificate and **trusting the server's** certificate are two separate things. Internal
 APIs (application programming interfaces) sit behind private CAs (certificate authorities) your
 machine may not trust, which fails the handshake with
-*"the server's own certificate isn't trusted."* To proceed anyway:
+*"the server's own certificate isn't trusted."* To proceed anyway, add `--insecure`:
 
-- **App:** tick **Ignore server certificate errors** (clearly labelled insecure).
-- **CLI:** add `--insecure`.
+```powershell
+certapi send https://internal.corp/api --cert "CN=My Client" --insecure
+```
 
-Use it for internal/self-signed servers you already trust — not the public internet.
+Use it for internal/self-signed servers you already trust — not the public internet. To accept one
+server's certificate and no other, pin it with [`certapi trust add`](21-CLI-Reference.md#trust)
+instead.
 
 ## Checking for revocation
 
@@ -110,23 +104,29 @@ it's a usage error (exit 2) if you pass it without `--revocation offline` or `--
 since with checking off there's no unknown status for it to make fatal.
 
 `--insecure` still overrides all of this — it means "trust anything" — but the diagnostics say so
-plainly (a `note:` on stderr, `--debug`, `--json`, and the app's Diagnostics panel) rather than leaving
-you to assume a clean check happened.
+plainly (a `note:` on stderr, `--debug`, and `--json`) rather than leaving you to assume a clean check
+happened.
 
-In the app, the request editor's **Transport** tab has a matching **REVOCATION** row: the same
-three-way mode choice, plus a **Fail when the status can't be determined** checkbox for
-`--revocation-strict`. See [Building Requests](07-Building-Requests.md#the-transport-tab).
+A saved request can carry its own revocation setting: see
+[Transport settings](07-Building-Requests.md#transport-settings).
 
 ## Reading the diagnostics
 
-After a send, the **Diagnostics** tab (app) shows what actually happened in the handshake:
+`certapi send <url> --debug` prints what actually happened on the connection to stderr, and `--json`
+puts the same facts in its result:
 
-- **TLS protocol** and **cipher suite** negotiated.
-- **Client certificate** — whether yours was *presented to the server* (the real test that mTLS —
-  mutual TLS — worked), or whether the server didn't ask for one.
-- **Server certificate** — subject, issuer, thumbprint, expiry, and the chain.
-- **Revocation** — which mode was requested and what came back: checked-and-good, revoked, unknown, or
-  not checked. Always present, whether or not checking ran.
+- **TLS protocol** — the version negotiated (`tlsProtocol`).
+- **Client certificate** — whether yours was *presented to the server* (`clientCertPresented`), the
+  real test that mTLS (mutual TLS) worked.
+- **Revocation** — what came back: checked and good, revoked, unknown, or not checked
+  (`revocationStatus`). Always present, whether or not checking ran.
+
+`certapi doctor <url>` goes further. It makes the connection one stage at a time and names the stage
+that failed, the server's certificate, and the certificate authorities the server accepts client
+certificates from. See [Troubleshooting](23-Troubleshooting.md#start-here-certapi-doctor).
+
+In `certapi tui`, view **4** (Diagnostics) shows the TLS version and cipher, whether your client
+certificate was sent, and the server's certificate.
 
 Connections are pooled and reused, so these diagnostics describe the handshake that established the
 connection your request used, not necessarily a handshake that just happened — a second send to the
@@ -134,8 +134,6 @@ same host over a reused connection shows the same protocol, cipher, and client-c
 values as the first, because there was no new handshake to observe. A connection is only ever reused
 by a request presenting the same client certificate and the same trust policy, so what you're shown is
 still true of the request in front of you.
-
-On the CLI, add `--debug` to print the same TLS details (and much more) to stderr.
 
 ## Proving the whole path works
 
@@ -147,7 +145,7 @@ certapi selftest
 
 It generates a CA, a server certificate, and a client certificate in memory, stands up a loopback
 mTLS server, and makes one authenticated round-trip — proving certificate loading, presentation, and
-validation all work on this machine. In the app, click **Run Self-Test**.
+validation all work on this machine.
 
 Want a **standing** server to test against (not just a one-shot)? See the
 [Mock Server](18-Mock-Server.md), which can require mTLS and even hands you a ready-to-use client

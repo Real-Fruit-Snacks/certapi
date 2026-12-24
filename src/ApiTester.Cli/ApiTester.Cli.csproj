@@ -6,15 +6,23 @@
 
   <ItemGroup>
     <ProjectReference Include="..\ApiTester.Core\ApiTester.Core.csproj" />
-    <ProjectReference Include="..\ApiTester.Grpc\ApiTester.Grpc.csproj" />
   </ItemGroup>
 
-  <ItemGroup Condition="'$(CertapiAot)' != 'true' and '$(_IsPortable)' != 'true'">
-    <!-- certapi browse: renders a page in WebView2 hosted on a plain Win32 window (no WinForms or
-         WPF, so the command line keeps needing only the base .NET runtime). Omitted in the Native
-         AOT build (-p:CertapiAot=true) because Microsoft.Web.WebView2.Core relies on built-in COM,
-         and omitted in the portable net10.0 Linux/macOS build (-p:CertapiPortable=true). -->
-    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4078.44" />
+  <!-- certapi browse: renders a page in WebView2 hosted on a plain Win32 window. Only the native
+       loader comes from the package: EdgeView calls the runtime's COM interfaces itself, because the
+       package's .NET wrapper needs built-in COM, which Native AOT does not have. The AOT build links
+       the loader into the exe; the others carry WebView2Loader.dll. Omitted in the portable net10.0
+       Linux/macOS build (-p:CertapiPortable=true). -->
+  <ItemGroup Condition="'$(_IsPortable)' != 'true'">
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4078.44" GeneratePathProperty="true"
+                      IncludeAssets="native" PrivateAssets="none" Condition="'$(CertapiAot)' != 'true'" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4078.44" GeneratePathProperty="true"
+                      ExcludeAssets="all" PrivateAssets="all" Condition="'$(CertapiAot)' == 'true'" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(CertapiAot)' == 'true' and '$(_IsPortable)' != 'true'">
+    <DirectPInvoke Include="WebView2Loader" />
+    <NativeLibrary Include="$(PkgMicrosoft_Web_WebView2)\build\native\x64\WebView2LoaderStatic.lib" Condition="'$(RuntimeIdentifier)' == 'win-x64'" />
+    <NativeLibrary Include="$(PkgMicrosoft_Web_WebView2)\build\native\arm64\WebView2LoaderStatic.lib" Condition="'$(RuntimeIdentifier)' == 'win-arm64'" />
   </ItemGroup>
 
   <ItemGroup>
@@ -33,13 +41,16 @@
     <Product>CertAPI</Product>
     <AssemblyTitle>CertAPI CLI</AssemblyTitle>
     <Company>Real-Fruit-Snacks</Company>
-    <ApplicationIcon>..\ApiTester.App\icon.ico</ApplicationIcon>
+    <ApplicationIcon>icon.ico</ApplicationIcon>
     <Description>mTLS API client for the Windows certificate store</Description>
     <Authors>RFS</Authors>
     <Copyright>MIT</Copyright>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
     <EnableAotAnalyzer>true</EnableAotAnalyzer>
     <HttpActivityPropagationSupport>false</HttpActivityPropagationSupport>
+    <!-- Trimming turns this off by default, and then no request with the http3 option can succeed. -->
+    <Http3Support>true</Http3Support>
     <DefineConstants Condition="'$(_IsPortable)' == 'true'">$(DefineConstants);CERTAPI_PORTABLE</DefineConstants>
   </PropertyGroup>
 
@@ -48,11 +59,9 @@
     <MetadataUpdaterSupport>false</MetadataUpdaterSupport>
   </PropertyGroup>
 
-  <!-- Standard self-contained single-file ReadyToRun build with ILLink trimming (~46 MB vs 96 MB
-       untrimmed). BuiltInComInteropSupport keeps WebView2 working for `certapi browse` on Windows.
-       Roslyn trim/AOT analyzers remain strictly enforced on our own code via EnableTrimAnalyzer /
-       EnableAotAnalyzer; only ILLink's external warnings on Microsoft.Web.WebView2.Core / built-in
-       COM are quieted during publish so -warnaserror publishes cleanly. -->
+  <!-- Without CertapiAot: a self-contained single-file build with the .NET runtime inside, for Linux
+       and macOS (CertapiPortable). It is trimmed, but still several times the size and start-up time of
+       the native build that is released. -->
   <PropertyGroup Condition="'$(CertapiAot)' != 'true'">
     <PublishSingleFile>true</PublishSingleFile>
     <EnableCompressionInSingleFile>false</EnableCompressionInSingleFile>
@@ -64,17 +73,66 @@
     <_ExtraTrimmerArgs Condition="'$(_IsPortable)' != 'true'">$(_ExtraTrimmerArgs) --nowarn IL2026 --nowarn IL2104</_ExtraTrimmerArgs>
   </PropertyGroup>
 
-  <!-- Native AOT build (`dotnet publish -c Release -r win-x64 -p:CertapiAot=true`): ~21 MiB native
-       binary with sub-20 ms cold start and zero external runtime or WebView2 DLLs. -->
+  <!-- Native AOT build (`dotnet publish -c Release -r win-x64 -p:CertapiAot=true`): the certapi.exe
+       that is released, which needs no .NET runtime and no DLLs but msquic.dll, for HTTP/3. -->
   <PropertyGroup Condition="'$(CertapiAot)' == 'true'">
     <PublishAot>true</PublishAot>
     <OptimizationPreference>Size</OptimizationPreference>
     <StackTraceSupport>false</StackTraceSupport>
+    <!-- The size preference stores type tables compressed and rebuilds them on every start: 12 ms and
+         12 MB of memory per command, to save 4.8 MB on disk. -->
+    <IlcDehydrate>false</IlcDehydrate>
+    <!-- Off by default in Native AOT, where the trace option then printed nothing and
+         `connections` reported that no connection was opened: both read the runtime's own
+         networking events. -->
+    <EventSourceSupport>true</EventSourceSupport>
+    <!-- .NET's own counters (System.Diagnostics.Metrics), which nothing here reads. -->
+    <MetricsSupport>false</MetricsSupport>
     <PublishSingleFile>false</PublishSingleFile>
     <PublishReadyToRun>false</PublishReadyToRun>
     <IncludeNativeLibrariesForSelfExtract>false</IncludeNativeLibrariesForSelfExtract>
     <DefineConstants>$(DefineConstants);CERTAPI_AOT</DefineConstants>
+    <!-- The .xml files below name methods inside .NET. One that a .NET update renamed is only a
+         warning to the compiler, and what it left out would quietly come back. -->
+    <IlcTreatWarningsAsErrors>true</IlcTreatWarningsAsErrors>
   </PropertyGroup>
+
+  <!-- Event tracing stays compiled in, but is switched on per run (EventTracing.cs): it adds
+       about 10 ms to a send, and only the trace and timing options read it. Left as the SDK sets it,
+       the switch would be a constant in the exe. -->
+  <ItemGroup Condition="'$(CertapiAot)' == 'true'">
+    <IlcArg Include="--substitution:$(MSBuildProjectDirectory)\EventTracing.xml" />
+    <IlcArg Include="--substitution:$(MSBuildProjectDirectory)\Unused.xml" />
+    <IlcArg Include="--substitution:$(MSBuildProjectDirectory)\NoEventPipe.xml" />
+  </ItemGroup>
+  <!-- See NoEventPipe.xml. The SDK links the library that implements EventPipe whenever
+       EventSourceSupport is on; EventPipeName is its own property for the choice. -->
+  <Target Name="NoEventPipe" BeforeTargets="SetupOSSpecificProps" Condition="'$(CertapiAot)' == 'true'">
+    <PropertyGroup>
+      <EventPipeName>eventpipe-disabled</EventPipeName>
+    </PropertyGroup>
+  </Target>
+  <Target Name="KeepEventTracingSwitchable" BeforeTargets="PrepareForILLink" Condition="'$(CertapiAot)' == 'true'">
+    <ItemGroup>
+      <RuntimeHostConfigurationOption Condition="'%(Identity)' == 'System.Diagnostics.Tracing.EventSource.IsSupported'">
+        <Trim>false</Trim>
+      </RuntimeHostConfigurationOption>
+    </ItemGroup>
+  </Target>
+
+  <!-- Start-up on Windows: load only the system DLLs a command uses.
+       .NET needs seven COM functions and LoadString. Linked from ole32.lib and user32.lib, they make
+       every start load those two DLLs and five more behind them. mincore.lib has the same functions
+       under their API set names, which the DLLs already in every process answer. A command that opens
+       a window (browse) loads user32 when it calls it.
+       The network and certificate DLLs load at the first call into them, not at the start. -->
+  <Target Name="LoadWindowsDllsWhenUsed" AfterTargets="SetupOSSpecificProps" Condition="'$(CertapiAot)' == 'true' and $(RuntimeIdentifier.StartsWith('win-'))">
+    <ItemGroup>
+      <LinkerArg Remove="@(LinkerArg)" Condition="'%(Identity)' == '&quot;ole32.lib&quot;' or '%(Identity)' == '&quot;user32.lib&quot;'" />
+      <LinkerArg Include="mincore.lib;delayimp.lib" />
+      <LinkerArg Include="/DELAYLOAD:crypt32.dll;/DELAYLOAD:ncrypt.dll;/DELAYLOAD:iphlpapi.dll;/DELAYLOAD:secur32.dll;/DELAYLOAD:ws2_32.dll" />
+    </ItemGroup>
+  </Target>
 
   <!-- Culture data from Windows itself (NLS) rather than ICU on Windows builds: loading ICU costs
        every command that formats a number or a date about 10 ms (measured on Windows x64: send
@@ -84,14 +142,11 @@
     <RuntimeHostConfigurationOption Include="System.Globalization.UseNls" Value="true" />
   </ItemGroup>
 
-  <!-- The WebView2 package also references its WinForms and WPF controls, which would make the
-       command line depend on the Windows Desktop runtime. Only the core API is used here. -->
-  <Target Name="DropWebView2UiControls" BeforeTargets="ResolveAssemblyReferences">
-    <ItemGroup>
-      <Reference Remove="@(Reference)" Condition="'%(Filename)' == 'Microsoft.Web.WebView2.WinForms' or '%(Filename)' == 'Microsoft.Web.WebView2.Wpf'" />
-    </ItemGroup>
-  </Target>
+  <ItemGroup>
+    <PackedText Include="Help\*.txt" Pack="help" />
+  </ItemGroup>
 
+  <Import Project="..\PackText.targets" />
   <Import Project="..\MsQuicBesideExe.targets" />
 
 </Project>

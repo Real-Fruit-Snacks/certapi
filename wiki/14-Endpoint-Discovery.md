@@ -7,13 +7,7 @@ like any other request, so it works against APIs protected by mTLS (mutual Trans
 
 > Use this only against systems you're authorized to test.
 
-## In the app
-
-Open the discovery window with the **Discover…** button at the right of the request-tab strip, pick
-a base website and certificate, choose (or accept the built-in) wordlist, and run. Results are a filterable grid of paths and outcomes; promising
-ones can be opened as requests or saved into a collection.
-
-## On the command line
+## Run a discovery
 
 ```powershell
 # Probe with the built-in starter list
@@ -66,8 +60,8 @@ paths. `--no-auto-token` opts out of token capture/attach.
 
 ## Saving what you find
 
-- `--save-collection <name>` — save discovered endpoints as requests in a collection you can open in
-  the app.
+- `--save-collection <name>` — save discovered endpoints as requests in a
+  [collection](10-Collections-and-History.md) that `certapi run` can run.
 - `-o <file>` — write discovered paths as a wordlist (or the full JSON (JavaScript Object Notation)
   report with `--json`).
 - `--json` — emit `{ results, summary }` instead of the table.

@@ -159,6 +159,19 @@ public static class CurlParser
         return req;
     }
 
+    /// <summary>Whether <paramref name="parsed"/>, read from <paramref name="curl"/>, is a request at all.
+    /// The word "curl" may be left out, and any text then parses with its last word as the address, so
+    /// without it the address has to look like one.</summary>
+    public static bool IsRequest(string curl, ParsedRequest parsed)
+    {
+        string url = parsed.Url.Trim();
+        if (url.Length == 0) return false;
+        if (Tokenize(curl) is [var first, ..] && IsCurlProgram(first)) return true;
+        string host = url.Split('/', '?', '#')[0];
+        return url.Contains("://", StringComparison.Ordinal) || url.StartsWith("{{", StringComparison.Ordinal) ||
+               host.Contains('.') || host.Contains(':') || host.Equals("localhost", StringComparison.OrdinalIgnoreCase);
+    }
+
     private static bool IsCurlProgram(string t)
     {
         string name = t.Replace('\\', '/');

@@ -75,7 +75,7 @@ public class ServeProfileTests
         var all = new List<string> { "serve", "--check", "--config", configFile };
         all.AddRange(args);
         int code = CliApp.Run(all.ToArray(), o, e,
-            services: new CliServices { IsGuiRunning = () => false, LiveStatePath = Path.Combine(Path.GetTempPath(), $"certapi-sp-{Guid.NewGuid():N}.json") });
+            services: new CliServices { LiveStatePath = Path.Combine(Path.GetTempPath(), $"certapi-sp-{Guid.NewGuid():N}.json") });
         return (code, o.ToString(), e.ToString());
     }
 

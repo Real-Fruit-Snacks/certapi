@@ -122,7 +122,7 @@ public class McpCommandTests
         await using var server = await LoopbackMtlsServer.StartAsync(
             serverCert, clientCert.Thumbprint!, "{\"access_token\":\"mcp-tok\"}");
 
-        var services = new CliServices { IsGuiRunning = () => false };
+        var services = new CliServices ();
         var tools = McpCommand.BuildTools(clientCert, new HostAllowlist(new List<string>()),
             insecure: true, timeout: 30, includeLocalMachine: false, workspace: null,
             noAutoToken: false, services);
@@ -151,7 +151,7 @@ public class McpCommandTests
         await using var server = await LoopbackMtlsServer.StartAsync(
             serverCert, clientCert.Thumbprint!, "{\"access_token\":\"mcp-tok\"}");
 
-        var services = new CliServices { IsGuiRunning = () => false };
+        var services = new CliServices ();
         var tools = McpCommand.BuildTools(clientCert, new HostAllowlist(new List<string>()),
             insecure: true, timeout: 30, includeLocalMachine: false, workspace: null,
             noAutoToken: true, services);
@@ -534,52 +534,5 @@ public class McpCommandTests
 
         var chains = resources.Single(r => r.Uri == "certapi://chains");
         Assert.Contains("sess", chains.Read());
-    }
-
-    [Fact]
-    public async Task Grpc_list_and_a_unary_call_work_through_the_allowlist()
-    {
-        await using var server = await ApiTester.Tests.Grpc.GrpcTestServer.StartAsync();
-        var host = server.Uri.Host;
-        var ws = SaveWorkspace(new AppState(), "grpc");
-        try
-        {
-            var tools = McpCommand.BuildTools(null, new HostAllowlist(new[] { host }),
-                insecure: false, timeout: 30, includeLocalMachine: false, workspace: ws,
-                noAutoToken: false, new CliServices { LiveStatePath = ws });
-
-            var list = Tool(tools, "grpc_list").Handler(Args($"{{\"address\":\"{server.Address}\"}}"));
-            Assert.False(list.IsError);
-            Assert.Contains("certapi.test.Echo", list.Json);
-            Assert.Contains("\"kind\":\"unary\"", list.Json);
-            Assert.Contains("bidirectional", list.Json);
-
-            var call = Tool(tools, "grpc_call").Handler(Args(
-                $"{{\"address\":\"{server.Address}\",\"method\":\"Echo/Unary\",\"data\":\"{{\\\"text\\\":\\\"hi\\\",\\\"count\\\":2}}\"}}"));
-            Assert.False(call.IsError);
-            using var doc = JsonDocument.Parse(call.Json);
-            Assert.Equal(0, doc.RootElement.GetProperty("statusCode").GetInt32());
-            Assert.Equal("hi", doc.RootElement.GetProperty("message").GetProperty("text").GetString());
-        }
-        finally { File.Delete(ws); }
-    }
-
-    [Fact]
-    public void Grpc_call_refuses_an_address_off_the_allowlist()
-    {
-        var ws = SaveWorkspace(new AppState(), "grpcgate");
-        try
-        {
-            var tools = McpCommand.BuildTools(null, new HostAllowlist(new[] { "allowed.invalid" }),
-                insecure: false, timeout: 5, includeLocalMachine: false, workspace: ws,
-                noAutoToken: false, new CliServices { LiveStatePath = ws });
-
-            var result = Tool(tools, "grpc_call").Handler(Args(
-                "{\"address\":\"http://127.0.0.1:5000\",\"method\":\"Echo/Unary\"}"));
-
-            Assert.True(result.IsError);
-            Assert.Contains("not allowed", result.Json);
-        }
-        finally { File.Delete(ws); }
     }
 }

@@ -24,7 +24,6 @@ public class QueryVariableCliTests
     private static CliServices Services(X509Certificate2 client, string livePath) => new()
     {
         FindCertificate = _ => client,
-        IsGuiRunning = () => false,
         LiveStatePath = livePath
     };
 

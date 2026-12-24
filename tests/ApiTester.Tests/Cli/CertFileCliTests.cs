@@ -22,7 +22,7 @@ public class CertFileCliTests
         var state = TempState();
         try
         {
-            var services = new CliServices { LiveStatePath = state, IsGuiRunning = () => false };
+            var services = new CliServices { LiveStatePath = state };
             var so = new StringWriter();
             var se = new StringWriter();
             int code = CliApp.Run(

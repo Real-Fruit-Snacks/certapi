@@ -7,41 +7,7 @@ namespace ApiTester.Cli.Commands;
 /// <c>environments/*.env</c>, and gitignored DPAPI-encrypted <c>.env.local</c>).</summary>
 public static class WorkspaceCommand
 {
-    public const string Help = """
-        Usage: certapi workspace init <dir> [--force] [--json]
-               certapi workspace export-dir <dir> [--workspace <file|dir>] [--strip-secrets] [--json]
-               certapi workspace import-dir <dir> [--workspace <file|dir>] [--replace] [--json]
-               certapi workspace status <dir> [--json]
-
-        Manage Git-native plain-text folder workspaces where collections live as .http files,
-        chains as .chain.json files, environments as .env files, and local secrets stay encrypted
-        in gitignored .env.local. Tracked files never contain plaintext secrets, response baselines
-        (KnownGood), or captured session tokens/cookies.
-
-        Subcommands:
-          init <dir>         Create an initialized empty Git-native folder workspace and .gitignore
-          export-dir <dir>   Export a workspace file (or folder) into a plain-text Git folder
-          import-dir <dir>   Import a plain-text Git folder into a workspace file (or live state)
-          status <dir>       Inspect folder workspace health, counts, secrets, and .gitignore safety
-
-        Options:
-          --workspace <path> Source workspace (for export-dir) or target workspace (for import-dir)
-          --strip-secrets    Omit .env.local and export only redacted/placeholder tracked files
-          --replace          Replace target collections, chains, and environments on import-dir
-          --force            Overwrite an existing certapi-workspace.json during init
-          --json             Print machine-readable JSON output
-
-        Global: --debug (verbose diagnostics), --log-file <path>, --safe-mode (permits status only).
-
-        Examples:
-          certapi workspace init .\api-workspace
-          certapi workspace export-dir .\api-workspace --workspace .\suite.json
-          certapi workspace export-dir .\api-workspace --strip-secrets
-          certapi workspace import-dir .\api-workspace --workspace .\suite.json --replace
-          certapi workspace status .\api-workspace --json
-
-        Exit 0 on success, 2 on bad options or --safe-mode block, 3 on unreadable/refused workspace.
-        """;
+    public static string Help => HelpText.For("workspace");
 
     public static int Run(Args args, TextWriter stdout, TextWriter stderr, CliServices services)
     {
@@ -191,10 +157,6 @@ public static class WorkspaceCommand
         if (services.SafeMode)
             throw new CliUsageException(SafeModePolicy.DescribeBlockedAction("workspace import-dir"));
 
-        if (workspace is null && services.IsGuiRunning())
-            throw new CliDataException(
-                "The GUI is running and would overwrite this change when it closes — close the app, or pass --workspace <file>.");
-
         AppState imported;
         try
         {
@@ -204,6 +166,11 @@ public static class WorkspaceCommand
         {
             throw new CliDataException($"Could not read folder workspace '{dirPath}': {ex.Message}");
         }
+        // Any folder loads, as an empty workspace; with --replace that would empty the target.
+        if (!WorkspaceStore.IsFolderWorkspace(dirPath))
+            throw new CliDataException(
+                $"'{dirPath}' is not a folder workspace: it has no {FolderWorkspace.ManifestFileName} and no " +
+                $"{FolderWorkspace.CollectionsDirName}, {FolderWorkspace.ChainsDirName} or {FolderWorkspace.EnvironmentsDirName} folder.");
 
         CliWorkspace.ReportSecretWarnings(imported, stderr);
 
@@ -365,7 +332,7 @@ public static class WorkspaceCommand
             bool exists = target.TrustedServerCerts.Any(t =>
                 t.Host.Equals(pin.Host, StringComparison.OrdinalIgnoreCase) &&
                 t.Thumbprint.Equals(pin.Thumbprint, StringComparison.OrdinalIgnoreCase) &&
-                t.EffectiveKind == pin.EffectiveKind);
+                t.PinKind == pin.PinKind);
             if (!exists) target.TrustedServerCerts.Add(pin);
         }
 

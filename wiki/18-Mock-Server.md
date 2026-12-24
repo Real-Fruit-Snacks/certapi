@@ -4,16 +4,10 @@ A standing local server you can fire requests at — the persistent counterpart 
 [self-test](23-Troubleshooting.md#self-test). It echoes each request back as JSON (JavaScript Object
 Notation) and serves a handful
 of fixed routes, over plain HTTP (Hypertext Transfer Protocol), HTTPS (HTTP Secure), or **mutual TLS
-(mTLS — Transport Layer Security)**. Point the app at itself to exercise nearly
+(mTLS — Transport Layer Security)**. Point `certapi` at it to exercise nearly
 every feature without a real API (application programming interface).
 
 ## Start it
-
-**App:** click **Mock server…** in the status bar. Pick a mode (Plain HTTP / HTTPS / Mutual TLS) and a
-port, press **Start**, and watch a live request log. **Copy URL** drops the address into a request;
-**Open certs** reveals the generated certificates (TLS modes).
-
-**CLI (command-line interface):**
 
 ```powershell
 certapi mock                       # plain HTTP on 8770
@@ -287,7 +281,7 @@ certapi bench http://127.0.0.1:8770/ok -n 100000 -c 16 --pipeline 16
 
 ## Modes and certificates
 
-- **`--http`** (default) — plain HTTP; hit it with anything (curl, a browser, the app), no
+- **`--http`** (default) — plain HTTP; hit it with anything (`certapi`, curl, a browser), no
   certificates.
 - **`--tls`** — HTTPS with a generated server certificate for `localhost`, issued by the mock's own
   certificate authority (`mock-ca.cer`), not self-signed. It names `127.0.0.1` and `::1` too, and
@@ -324,10 +318,10 @@ second uses the first's certificates rather than writing its own over them. A `-
 kept; the next ordinary start serves the kept good one again. Where the keys cannot be encrypted
 (not Windows), nothing is kept and every start makes new certificates.
 
-## Dogfood the whole app
+## Try every command against it
 
-Because the mock speaks the app's own protocols, you can drive `send`, `sse`, `ws`, and `token`
-against it:
+The mock answers the same protocols `certapi` speaks, so you can drive `send`, `sse`, `ws`, and
+`token` against it:
 
 ```powershell
 certapi mock --port 8770

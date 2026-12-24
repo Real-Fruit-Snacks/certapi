@@ -21,6 +21,7 @@ internal sealed class HarEnvelope
 }
 
 [JsonSourceGenerationOptions(
+    GenerationMode = JsonSourceGenerationMode.Metadata,
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     IncludeFields = true,
     WriteIndented = true,
@@ -224,9 +225,9 @@ public static class HarWriter
     /// object is left as-is.</summary>
     /// <summary>A URL as it should be written into an archive: credentials in the query string and
     /// in a <c>user:password@host</c> prefix masked, unless the caller asked to keep them.
-    /// <para>Public because three different places build archives — a send, the gateway's recorder,
-    /// and the desktop application's network export — and a redaction rule that only one of them
-    /// applied is the shape of every leak found so far.</para>
+    /// <para>Public because two different places build archives — a send and the gateway's
+    /// recorder — and a redaction rule that only one of them applied is the shape of every leak found
+    /// so far.</para>
     /// <para>One consequence, stated because it is a real trade: an archive replayed with
     /// <c>mock --har</c> or <c>serve --replay</c> matches on the recorded URL, so a request that is
     /// distinguished <em>only</em> by a secret query value can no longer be told apart from its

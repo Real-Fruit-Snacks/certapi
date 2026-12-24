@@ -520,33 +520,6 @@ public class HardeningTests
 
     // ---- WAL: a frame orphaned by a crash is recovered even when an append comes first ----
 
-    [Fact]
-    public void Wal_recovers_an_orphaned_frame_followed_by_a_later_append()
-    {
-        string dir = Path.Combine(Path.GetTempPath(), "certapi-hardening-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(dir);
-        try
-        {
-            var wal = WorkspaceWal.ForWorkspace(Path.Combine(dir, "state.json"));
-            HistoryEntry Entry(int i) => new() { Timestamp = new DateTime(2026, 1, 1, 0, 0, i, DateTimeKind.Utc), Method = "GET", Url = $"https://api.example/{i}", StatusCode = 200 };
-            for (int i = 0; i < 4; i++) wal.Append(Entry(i), new PassThroughProtector());
-            var first = wal.ReadIndex()[0];
-
-            // A crash between the WAL write and the index write: a whole frame, never indexed.
-            byte[] walBytes = File.ReadAllBytes(wal.WalPath);
-            using (var fs = new FileStream(wal.WalPath, FileMode.Append, FileAccess.Write))
-                fs.Write(walBytes, (int)first.WalOffset, first.WalLength);
-
-            wal.Append(Entry(9), new PassThroughProtector());
-
-            Assert.Equal(6, wal.ReadIndex().Count);
-        }
-        finally
-        {
-            try { Directory.Delete(dir, recursive: true); } catch { }
-        }
-    }
-
     private sealed class PassThroughProtector : ISecretProtector
     {
         public bool IsAvailable => true;
@@ -746,99 +719,6 @@ public class HardeningTests
         Assert.Equal(kept ? value : "", state.Tabs[0].Headers[0].Value);
     }
 
-    [Fact]
-    public async Task Grpc_debug_and_dry_run_json_mask_credential_headers()
-    {
-        string dir = Path.Combine(Path.GetTempPath(), "certapi-hardening-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(dir);
-        string log = Path.Combine(dir, "grpc.log");
-        string ws = Path.Combine(dir, "ws.json");
-        new AppState().SaveTo(ws);
-        try
-        {
-            // Nothing listens on the port: the metadata is logged before the connection is tried.
-            await Task.Run(() => ApiTester.Cli.CliApp.Run(new[]
-            {
-                "--debug", "--log-file", log, "grpc", "list", $"http://127.0.0.1:{FreePort()}", "--workspace", ws, "--timeout", "2",
-                "-H", "x-api-key: GRPC_KEY_111", "-H", "cookie: sid=GRPC_COOKIE_222; theme=dark"
-            }, new StringWriter(), new StringWriter()));
-            string text = File.ReadAllText(log);
-            Assert.Contains("metadata: x-api-key:", text);
-            Assert.DoesNotContain("GRPC_KEY_111", text);
-            Assert.DoesNotContain("GRPC_COOKIE_222", text);
-
-            var dry = new StringWriter();
-            ApiTester.Cli.CliApp.Run(new[]
-            {
-                "send", "http://127.0.0.1:9/ok", "--workspace", ws, "--dry-run", "--json",
-                "-H", "Cookie: sid=JSON_COOKIE_333; theme=dark"
-            }, dry, new StringWriter());
-            Assert.Contains("\"dryRun\"", dry.ToString());
-            Assert.DoesNotContain("JSON_COOKIE_333", dry.ToString());
-
-            var dryUrl = new StringWriter();
-            ApiTester.Cli.CliApp.Run(new[] { "send", "http://127.0.0.1:9/ok?api_key=DRY_URL_444", "--workspace", ws, "--dry-run" },
-                                     dryUrl, new StringWriter());
-            Assert.Contains("api_key=REDACTED", dryUrl.ToString());
-
-            var dryJsonUrl = new StringWriter();
-            ApiTester.Cli.CliApp.Run(new[] { "send", "http://127.0.0.1:9/ok?api_key=DRY_URL_555", "--workspace", ws, "--dry-run", "--json" },
-                                     dryJsonUrl, new StringWriter());
-            Assert.Contains("\"dryRun\"", dryJsonUrl.ToString());
-            Assert.DoesNotContain("DRY_URL_555", dryJsonUrl.ToString());
-        }
-        finally
-        {
-            try { Directory.Delete(dir, recursive: true); } catch { }
-        }
-    }
-
-#if !CERTAPI_PORTABLE
-    [Fact]
-    public void Redirect_rows_in_the_network_view_mask_credential_headers()
-    {
-        var request = new ApiRequest
-        {
-            Method = HttpMethod.Get, Url = "https://a.example/",
-            Headers = new[] { new KeyValuePair<string, string>("Cookie", "sid=REDIRECT_COOKIE_111; theme=dark") }
-        };
-        var response = new ApiResponse { Redirects = [new RedirectHop(302, "https://a.example/", "https://b.example/", false, false)] };
-
-        var row = Assert.Single(ApiTester.App.TransportDiagnostics.RedirectEntries(request, response));
-
-        Assert.DoesNotContain(row.RequestHeaders, h => h.Value.Contains("REDIRECT_COOKIE_111"));
-    }
-#endif
-
-    [Fact]
-    public void Wal_gap_scan_finds_a_frame_whose_marker_straddles_two_read_chunks()
-    {
-        string dir = Path.Combine(Path.GetTempPath(), "certapi-hardening-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(dir);
-        try
-        {
-            var wal = WorkspaceWal.ForWorkspace(Path.Combine(dir, "state.json"));
-            HistoryEntry Entry(int i) => new() { Timestamp = new DateTime(2026, 1, 1, 0, 0, i, DateTimeKind.Utc), Method = "GET", Url = $"https://api.example/{i}", StatusCode = 200 };
-            wal.Append(Entry(1), new PassThroughProtector());
-            var first = wal.ReadIndex()[0];
-            byte[] walBytes = File.ReadAllBytes(wal.WalPath);
-            // Torn bytes up to two bytes before the 64 KiB read boundary, then a whole frame that
-            // was never indexed, then a later append: the frame's marker spans the boundary.
-            using (var fs = new FileStream(wal.WalPath, FileMode.Append, FileAccess.Write))
-            {
-                fs.Write(new byte[64 * 1024 - 2]);
-                fs.Write(walBytes, (int)first.WalOffset, first.WalLength);
-            }
-            wal.Append(Entry(2), new PassThroughProtector());
-
-            Assert.Equal(3, wal.ReadIndex().Count);
-        }
-        finally
-        {
-            try { Directory.Delete(dir, recursive: true); } catch { }
-        }
-    }
-
     [Theory]
     [InlineData("{\n // a 12\" pipe\n \"password\": \"CMT_SECRET\",\n \"n\": {{n}}\n}", "CMT_SECRET")]
     [InlineData("{\n /* \"quoted\" note */ \"password\": \"BLOCK_SECRET\", \"n\": {{n}}\n}", "BLOCK_SECRET")]
@@ -921,32 +801,6 @@ public class HardeningTests
     [InlineData("https://app/docs#what?", "https://app/docs#what?")]
     public void Url_redaction_covers_hash_routes_and_keeps_variable_references(string url, string expected) =>
         Assert.Equal(expected, MarkdownSecrets.RedactUrl(url));
-
-    [Fact]
-    public void Wal_index_reads_stay_fast_when_a_gap_holds_torn_bytes()
-    {
-        string dir = Path.Combine(Path.GetTempPath(), "certapi-hardening-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(dir);
-        try
-        {
-            var wal = WorkspaceWal.ForWorkspace(Path.Combine(dir, "state.json"));
-            HistoryEntry Entry(int i) => new() { Timestamp = new DateTime(2026, 1, 1, 0, 0, i, DateTimeKind.Utc), Method = "GET", Url = $"https://api.example/{i}", StatusCode = 200 };
-            wal.Append(Entry(1), new PassThroughProtector());
-            // A torn write left 4 MiB of bytes that are not a frame; a later append comes after it.
-            using (var fs = new FileStream(wal.WalPath, FileMode.Append, FileAccess.Write))
-                fs.Write(new byte[4 * 1024 * 1024]);
-            wal.Append(Entry(2), new PassThroughProtector());
-
-            Assert.Equal(2, wal.ReadIndex().Count);
-            var sw = System.Diagnostics.Stopwatch.StartNew();
-            Assert.Equal(2, wal.ReadIndex().Count);
-            Assert.True(sw.ElapsedMilliseconds < 2000, $"ReadIndex took {sw.ElapsedMilliseconds} ms");
-        }
-        finally
-        {
-            try { Directory.Delete(dir, recursive: true); } catch { }
-        }
-    }
 
     // ---- Built assemblies do not carry the folder they were built in ----
     // Release builds only (CI and the release script build Release); Debug keeps real paths.

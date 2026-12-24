@@ -11,20 +11,20 @@ mTLS API client for the Windows certificate store
 
 ## Get started
 
-Download the [desktop app](https://github.com/Real-Fruit-Snacks/certapi/releases/latest/download/ApiTester.App.exe)
-for Windows x64. Run `ApiTester.App.exe` from a writable folder. The .NET runtime is included.
-
-Enter your API URL, choose a client certificate if the server requires one, then select **Send**.
-The response pane shows the status, headers and body.
-
-Prefer the command line? Download [certapi.exe](https://github.com/Real-Fruit-Snacks/certapi/releases/latest/download/certapi.exe)
-and open PowerShell in the download folder.
+Download [certapi.exe](https://github.com/Real-Fruit-Snacks/certapi/releases/latest/download/certapi.exe)
+for Windows x64 and open PowerShell in the download folder. It is one native executable. It needs no
+installer and no .NET runtime.
 
 ```powershell
-.\certapi.exe --help
+.\certapi.exe certs
+.\certapi.exe send https://api.example.com/health --cert "CN=My Client"
+.\certapi.exe doctor https://api.example.com/health --cert "CN=My Client"
 ```
 
-Or install both apps with [Scoop](https://scoop.sh/).
+`certs` lists your client certificates. `send` prints the status and the response body.
+`doctor` shows each stage of the connection and names the one that failed.
+
+Or install it with [Scoop](https://scoop.sh/).
 
 ```powershell
 scoop install https://github.com/Real-Fruit-Snacks/certapi/releases/latest/download/certapi.json
@@ -33,14 +33,14 @@ scoop install https://github.com/Real-Fruit-Snacks/certapi/releases/latest/downl
 ## What you can do
 
 - Use a certificate from the Windows Personal store without exporting its private key.
-- Save requests in collections and switch environments without retyping the URL.
+- Import requests from cURL, Postman or OpenAPI, then run them against any environment.
 - See which stage of a connection took the longest or failed.
-- Open CertAPI Studio in your browser and save reports you can read offline.
-- Run executable mTLS blocks, live Doctor seals, and offline auth inspection inside [Obsidian](wiki/36-Obsidian-Plugin.md).
+- Save a diagnosis, an audit or a benchmark as an HTML report you can read offline.
+- Point a browser or another program at a local gateway that adds the certificate for it.
 
 ## Documentation
 
-[See the desktop app and shortcuts](https://real-fruit-snacks.github.io/certapi/) · [Read the handbook](https://real-fruit-snacks.github.io/certapi/wiki/) · [Choose a download](wiki/02-Installation.md)
+[See the project page](https://real-fruit-snacks.github.io/certapi/) · [Read the handbook](https://real-fruit-snacks.github.io/certapi/wiki/) · [Choose a download](wiki/02-Installation.md)
 
 [CLI reference](wiki/21-CLI-Reference.md) · [Build and configuration](docs/USAGE.md) · [Design](docs/DESIGN.md)
 

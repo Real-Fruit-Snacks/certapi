@@ -186,15 +186,6 @@ public class McpGuardrailTests
     }
 
     [Fact]
-    public void Grpc_metadata_may_not_set_host()
-    {
-        var tools = McpCommand.BuildTools(null, new HostAllowlist(Array.Empty<string>()), false, 5, false, null, true, new CliServices());
-        var r = Tool(tools, "grpc_call").Handler(Args("""{"address":"http://127.0.0.1:9","method":"a.B/C","metadata":{"host":"other.internal"}}"""));
-        Assert.True(r.IsError);
-        Assert.Contains("may not set 'host'", Text(r));
-    }
-
-    [Fact]
     public async Task A_large_body_is_cut_at_the_cap_and_marked_truncated()
     {
         using var ca = SelfSignedCertificateFactory.CreateCertificateAuthority("CA");

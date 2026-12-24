@@ -77,11 +77,10 @@ Pass `--safe-mode` on any command — or pin `"safeMode": true` in `certapi.conf
 level or inside a profile) — to lock `certapi` into strict read-only inspection mode:
 
 - Permits `GET`, `HEAD`, `OPTIONS`, and read-only GraphQL `query` / introspection operations.
-- Refuses mutating HTTP methods (`POST`, `PUT`, `PATCH`, `DELETE`), WebSocket/gRPC/MQTT/SignalR
+- Refuses mutating HTTP methods (`POST`, `PUT`, `PATCH`, `DELETE`), WebSocket/MQTT/SignalR
   writes, active security probes (`--probe-jwt`, `--swap-token`, `--swap-cert`, `--probe-pq`),
   host trust-store edits, and proxy mutations with exit code `2`.
-- Automatically enables `--read-only` when starting `certapi mcp` and locks down write endpoints in
-  `certapi ui`.
+- Automatically enables `--read-only` when starting `certapi mcp`.
 - Can only tighten: once enabled in config, there is no command-line flag to disable it.
 
 ```powershell

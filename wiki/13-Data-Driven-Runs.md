@@ -15,9 +15,9 @@ independently pass/fail.
 The first line is the header (column names → variable names); each later line is a row:
 
 ```csv
-id,expected
-1,200
-2,404
+id,name
+1,Ada
+2,Alan
 ```
 
 ```powershell
@@ -56,9 +56,18 @@ certapi run --all --data .\users.csv --strict-vars
 
 ## Combining with assertions
 
-Each row's send runs the request's [assertions](11-Testing-and-Assertions.md). So a dataset can encode
-expected outcomes — e.g. an `expected` column checked by a `Status Equals {{expected}}` assertion —
-turning one request into a table-driven test.
+Each row's send runs the request's [assertions](11-Testing-and-Assertions.md), so one request and a
+dataset make a table-driven test. A row's values fill the assertions too, so each row can say what it
+expects:
+
+```csv
+id,expected
+1,200
+999,404
+```
+
+With the assertion `status == {{expected}}` on the request, the first row passes on a 200 and the second
+on a 404.
 
 ## Recording and CI
 

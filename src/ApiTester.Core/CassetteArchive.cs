@@ -9,19 +9,16 @@ using System.Text.RegularExpressions;
 namespace ApiTester.Core;
 
 [JsonSourceGenerationOptions(
+    GenerationMode = JsonSourceGenerationMode.Metadata,
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
-    DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-    WriteIndented = true)]
+    DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(CassetteDocument))]
 [JsonSerializable(typeof(CassetteDiffReport))]
-internal sealed partial class CassetteJsonIndented : JsonSerializerContext { }
-
-[JsonSourceGenerationOptions(
-    PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
-    DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-    WriteIndented = false)]
-[JsonSerializable(typeof(CassetteDocument))]
-internal sealed partial class CassetteJsonCompact : JsonSerializerContext { }
+internal sealed partial class CassetteJson : JsonSerializerContext
+{
+    /// <summary>As Default, indented. The same generated code with different options, so the exe holds it once.</summary>
+    internal static CassetteJson Indented => field ??= new(new JsonSerializerOptions(Default.Options) { WriteIndented = true });
+}
 
 public sealed class CassetteDocument
 {
@@ -150,11 +147,11 @@ public static partial class CassetteArchive
                 if (compress)
                 {
                     using var gz = new GZipStream(fs, CompressionLevel.Optimal, leaveOpen: false);
-                    JsonSerializer.Serialize(gz, document, CassetteJsonCompact.Default.CassetteDocument);
+                    JsonSerializer.Serialize(gz, document, CassetteJson.Default.CassetteDocument);
                 }
                 else
                 {
-                    JsonSerializer.Serialize(fs, document, CassetteJsonIndented.Default.CassetteDocument);
+                    JsonSerializer.Serialize(fs, document, CassetteJson.Indented.CassetteDocument);
                 }
             }
             File.Move(tmp, full, overwrite: true);
@@ -198,7 +195,7 @@ public static partial class CassetteArchive
             CassetteDocument? doc;
             try
             {
-                doc = JsonSerializer.Deserialize(bounded, CassetteJsonCompact.Default.CassetteDocument);
+                doc = JsonSerializer.Deserialize(bounded, CassetteJson.Default.CassetteDocument);
             }
             catch (JsonException ex)
             {
@@ -914,10 +911,10 @@ public static partial class CassetteArchive
     }
 
     public static string SerializeJson(CassetteDocument doc) =>
-        JsonSerializer.Serialize(doc, CassetteJsonIndented.Default.CassetteDocument);
+        JsonSerializer.Serialize(doc, CassetteJson.Indented.CassetteDocument);
 
     public static string SerializeDiffJson(CassetteDiffReport report) =>
-        JsonSerializer.Serialize(report, CassetteJsonIndented.Default.CassetteDiffReport);
+        JsonSerializer.Serialize(report, CassetteJson.Indented.CassetteDiffReport);
 
     public static string RenderDiffHtml(CassetteDiffReport report, string? version = null)
     {

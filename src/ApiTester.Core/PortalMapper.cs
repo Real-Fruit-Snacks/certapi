@@ -40,7 +40,7 @@ public sealed record PortalMapResult(
 
 [JsonSerializable(typeof(PortalMapResult))]
 [JsonSerializable(typeof(DiscoveredEndpoint))]
-[JsonSourceGenerationOptions(WriteIndented = true, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+[JsonSourceGenerationOptions(GenerationMode = JsonSourceGenerationMode.Metadata, WriteIndented = true, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 internal sealed partial class PortalMapJsonContext : JsonSerializerContext { }
 
 /// <summary>Autonomous legacy-portal reverse engineer: crawls an authenticated (mTLS/bearer) portal

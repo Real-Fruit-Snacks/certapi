@@ -1,4 +1,4 @@
-using System.Xml.Linq;
+using System.Xml;
 
 namespace ApiTester.Core;
 
@@ -17,69 +17,68 @@ public sealed record WsdlImportResult(CollectionNode Root, IReadOnlyList<string>
 /// rather than fetched: this parser never touches the network or the file system.</para></summary>
 public static class WsdlImport
 {
-    private static readonly XNamespace Wsdl = "http://schemas.xmlsoap.org/wsdl/";
-    private static readonly XNamespace Soap11 = "http://schemas.xmlsoap.org/wsdl/soap/";
-    private static readonly XNamespace Soap12 = "http://schemas.xmlsoap.org/wsdl/soap12/";
-    private static readonly XNamespace Xsd = "http://www.w3.org/2001/XMLSchema";
+    private const string Wsdl = "http://schemas.xmlsoap.org/wsdl/";
+    private const string Soap11 = "http://schemas.xmlsoap.org/wsdl/soap/";
+    private const string Soap12 = "http://schemas.xmlsoap.org/wsdl/soap12/";
+    private const string Xsd = "http://www.w3.org/2001/XMLSchema";
 
     /// <summary>Throws <see cref="FormatException"/> when the text is not a WSDL document at all;
     /// anything less total is a warning on the result instead.</summary>
     public static WsdlImportResult Parse(string xml)
     {
-        XDocument doc;
-        try { doc = XDocument.Parse(xml, LoadOptions.None); }
-        catch (System.Xml.XmlException ex) { throw new FormatException("Not XML: " + ex.Message); }
+        Element? definitions;
+        try { definitions = Read(xml); }
+        catch (XmlException ex) { throw new FormatException("Not XML: " + ex.Message); }
 
-        var definitions = doc.Root;
-        if (definitions is null || definitions.Name != Wsdl + "definitions")
+        if (definitions is null || !definitions.Is(Wsdl, "definitions"))
             throw new FormatException(
                 "Not a WSDL document: expected a <definitions> root in the WSDL 1.1 namespace " +
                 "(http://schemas.xmlsoap.org/wsdl/).");
 
         var warnings = new List<string>();
-        string targetNamespace = (string?)definitions.Attribute("targetNamespace") ?? "";
+        string targetNamespace = definitions.Attribute("targetNamespace") ?? "";
 
         // Anything the document points at but does not contain is named, never fetched: this parser
         // has no network and no file access, and silently importing half a contract would be worse
         // than saying which half is missing.
-        foreach (var import in definitions.Descendants(Wsdl + "import"))
-            if ((string?)import.Attribute("location") is { Length: > 0 } location)
+        foreach (var import in definitions.Descendants(Wsdl, "import"))
+            if (import.Attribute("location") is { Length: > 0 } location)
                 warnings.Add($"the document imports '{location}', which is not read — import that file too if its operations are missing.");
-        foreach (var import in definitions.Descendants(Xsd + "import").Concat(definitions.Descendants(Xsd + "include")))
-            if ((string?)import.Attribute("schemaLocation") is { Length: > 0 } location)
+        foreach (var import in definitions.Descendants(Xsd, "import").Concat(definitions.Descendants(Xsd, "include")))
+            if (import.Attribute("schemaLocation") is { Length: > 0 } location)
                 warnings.Add($"the schema imports '{location}', which is not read — body placeholders for its types name the type only.");
 
         // portType operations carry the message names; bindings carry the SOAP action and style;
         // services carry the address. All three are needed, and each is keyed by qualified name.
-        var portTypes = definitions.Elements(Wsdl + "portType")
-            .ToDictionary(p => (string?)p.Attribute("name") ?? "", p => p, StringComparer.Ordinal);
-        var messages = definitions.Elements(Wsdl + "message")
-            .ToDictionary(m => (string?)m.Attribute("name") ?? "", m => m, StringComparer.Ordinal);
-        var bindings = definitions.Elements(Wsdl + "binding").ToList();
+        var portTypes = definitions.Elements(Wsdl, "portType")
+            .ToDictionary(p => p.Attribute("name") ?? "", p => p, StringComparer.Ordinal);
+        var messages = definitions.Elements(Wsdl, "message")
+            .ToDictionary(m => m.Attribute("name") ?? "", m => m, StringComparer.Ordinal);
+        var bindings = definitions.Elements(Wsdl, "binding").ToList();
 
-        string serviceName = (string?)definitions.Elements(Wsdl + "service").FirstOrDefault()?.Attribute("name")
-            ?? (string?)definitions.Attribute("name") ?? "WSDL import";
+        string serviceName = definitions.Elements(Wsdl, "service").FirstOrDefault()?.Attribute("name")
+            ?? definitions.Attribute("name") ?? "WSDL import";
         var root = new CollectionNode { Name = serviceName, IsFolder = true };
 
-        foreach (var service in definitions.Elements(Wsdl + "service"))
-        foreach (var port in service.Elements(Wsdl + "port"))
+        foreach (var service in definitions.Elements(Wsdl, "service"))
+        foreach (var port in service.Elements(Wsdl, "port"))
         {
-            string? bindingRef = Local((string?)port.Attribute("binding"));
-            var binding = bindings.FirstOrDefault(b => (string?)b.Attribute("name") == bindingRef);
+            string? bindingRef = Local(port.Attribute("binding"));
+            var binding = bindings.FirstOrDefault(b => b.Attribute("name") == bindingRef);
             if (binding is null) continue;
 
             // SOAP 1.1 and 1.2 differ only in the namespace of the binding elements and in how the
             // action travels — a header for 1.1, a content-type parameter for 1.2.
-            bool soap12 = binding.Elements(Soap12 + "binding").Any();
+            bool soap12 = binding.Elements(Soap12, "binding").Any();
             var soapNs = soap12 ? Soap12 : Soap11;
-            string? address = (string?)port.Elements(soapNs + "address").FirstOrDefault()?.Attribute("location");
+            string? address = port.Elements(soapNs, "address").FirstOrDefault()?.Attribute("location");
             if (address is null)
             {
-                warnings.Add($"port '{(string?)port.Attribute("name")}' has no SOAP address and was skipped.");
+                warnings.Add($"port '{port.Attribute("name")}' has no SOAP address and was skipped.");
                 continue;
             }
 
-            string? portTypeRef = Local((string?)binding.Attribute("type"));
+            string? portTypeRef = Local(binding.Attribute("type"));
             if (portTypeRef is null || !portTypes.TryGetValue(portTypeRef, out var portType))
             {
                 warnings.Add($"binding '{bindingRef}' names a portType that is not in this document and was skipped.");
@@ -88,16 +87,16 @@ public static class WsdlImport
 
             var portFolder = new CollectionNode
             {
-                Name = (string?)port.Attribute("name") ?? bindingRef ?? "port",
+                Name = port.Attribute("name") ?? bindingRef ?? "port",
                 IsFolder = true
             };
 
-            foreach (var operation in portType.Elements(Wsdl + "operation"))
+            foreach (var operation in portType.Elements(Wsdl, "operation"))
             {
-                string operationName = (string?)operation.Attribute("name") ?? "operation";
-                var bindingOperation = binding.Elements(Wsdl + "operation")
-                    .FirstOrDefault(o => (string?)o.Attribute("name") == operationName);
-                string soapAction = (string?)bindingOperation?.Elements(soapNs + "operation").FirstOrDefault()
+                string operationName = operation.Attribute("name") ?? "operation";
+                var bindingOperation = binding.Elements(Wsdl, "operation")
+                    .FirstOrDefault(o => o.Attribute("name") == operationName);
+                string soapAction = bindingOperation?.Elements(soapNs, "operation").FirstOrDefault()
                     ?.Attribute("soapAction") ?? "";
 
                 var model = new RequestModel
@@ -141,7 +140,7 @@ public static class WsdlImport
     /// because the schema is not expanded — saying "fill this in, it is a PurchaseOrder" is honest,
     /// where a fabricated instance would look authoritative and be wrong.</summary>
     private static string BuildEnvelope(
-        XElement operation, IReadOnlyDictionary<string, XElement> messages,
+        Element operation, IReadOnlyDictionary<string, Element> messages,
         string targetNamespace, bool soap12, string operationName)
     {
         string envelopeNs = soap12
@@ -150,29 +149,29 @@ public static class WsdlImport
 
         var parts = new List<string>();
         bool allElements = true;
-        string? inputRef = Local((string?)operation.Elements(Wsdl + "input").FirstOrDefault()?.Attribute("message"));
+        string? inputRef = Local(operation.Elements(Wsdl, "input").FirstOrDefault()?.Attribute("message"));
         if (inputRef is not null && messages.TryGetValue(inputRef, out var message))
         {
-            foreach (var part in message.Elements(Wsdl + "part"))
+            foreach (var part in message.Elements(Wsdl, "part"))
             {
-                string partName = (string?)part.Attribute("name") ?? "part";
-                string? element = Local((string?)part.Attribute("element"));
-                string? type = Local((string?)part.Attribute("type"));
+                string partName = part.Attribute("name") ?? "part";
+                string? element = Local(part.Attribute("element"));
+                string? type = Local(part.Attribute("type"));
                 // Document/literal names an element; RPC/encoded names a type. Either way the
                 // placeholder says which, so the person filling it in knows what to look up.
                 if (element is null) allElements = false;
                 // The element lives in its schema's namespace, which is often not the WSDL's own
                 // (StockQuote's xsd1: beside tns:): it is resolved through the prefix the part used.
                 string qualified = "tns:" + element;
-                if (element is not null && (string?)part.Attribute("element") is { } raw)
+                if (element is not null && part.Attribute("element") is { } raw)
                 {
                     int colon = raw.IndexOf(':');
-                    var ns = colon > 0 ? part.GetNamespaceOfPrefix(raw[..colon]) : part.GetDefaultNamespace();
-                    if (ns is not null && ns != XNamespace.None && ns.NamespaceName != targetNamespace)
+                    string? ns = part.NamespaceOf(colon > 0 ? raw[..colon] : "");
+                    if (!string.IsNullOrEmpty(ns) && ns != targetNamespace)
                     {
                         string prefix = "ns" + parts.Count;
                         qualified = $"{prefix}:{element}";
-                        parts.Add($"      <!-- {partName}: element {element} — fill in from the schema -->\n      <{qualified} xmlns:{prefix}=\"{ns.NamespaceName}\"></{qualified}>");
+                        parts.Add($"      <!-- {partName}: element {element} — fill in from the schema -->\n      <{qualified} xmlns:{prefix}=\"{ns}\"></{qualified}>");
                         continue;
                     }
                 }
@@ -222,5 +221,70 @@ public static class WsdlImport
         if (qualifiedName is null) return null;
         int colon = qualifiedName.IndexOf(':');
         return colon < 0 ? qualifiedName : qualifiedName[(colon + 1)..];
+    }
+
+    /// <summary>One element of the document. LINQ to XML would do, but this is the only use for it,
+    /// and it costs the released exe some hundred kilobytes.</summary>
+    private sealed class Element(string ns, string name, Element? parent)
+    {
+        private readonly List<Element> _children = new();
+        private readonly List<(string Name, string Value)> _attributes = new(), _prefixes = new();
+
+        public Element? Parent => parent;
+        public bool Is(string wantedNs, string wantedName) => name == wantedName && ns == wantedNs;
+        public string? Attribute(string wanted) => _attributes.FirstOrDefault(a => a.Name == wanted).Value;
+        public IEnumerable<Element> Elements(string ns, string name) => _children.Where(c => c.Is(ns, name));
+
+        public IEnumerable<Element> Descendants(string ns, string name)
+        {
+            var open = new Stack<Element>();
+            open.Push(this);
+            while (open.TryPop(out var e))
+            {
+                if (e != this && e.Is(ns, name)) yield return e;
+                for (int i = e._children.Count - 1; i >= 0; i--) open.Push(e._children[i]);
+            }
+        }
+
+        /// <summary>The namespace a prefix ("" for the default one) stands for here; null when it is not declared.</summary>
+        public string? NamespaceOf(string prefix)
+        {
+            for (Element? e = this; e is not null; e = e.Parent)
+                foreach (var (declared, uri) in e._prefixes)
+                    if (declared == prefix) return uri;
+            return null;
+        }
+
+        public static Element From(XmlReader reader, Element? parent)
+        {
+            var element = new Element(reader.NamespaceURI, reader.LocalName, parent);
+            parent?._children.Add(element);
+            while (reader.MoveToNextAttribute())
+            {
+                if (reader.Prefix == "xmlns") element._prefixes.Add((reader.LocalName, reader.Value));
+                else if (reader.Prefix.Length > 0) continue;   // nothing here reads one
+                else if (reader.LocalName == "xmlns") element._prefixes.Add(("", reader.Value));
+                else element._attributes.Add((reader.LocalName, reader.Value));
+            }
+            reader.MoveToElement();
+            return element;
+        }
+    }
+
+    private static Element? Read(string xml)
+    {
+        // A DTD is skipped, not read: a WSDL has no use for one.
+        using var reader = XmlReader.Create(new StringReader(xml), new XmlReaderSettings { DtdProcessing = DtdProcessing.Ignore, XmlResolver = null });
+        Element? root = null, open = null;
+        while (reader.Read())
+        {
+            if (reader.NodeType == XmlNodeType.EndElement) { open = open?.Parent; continue; }
+            if (reader.NodeType != XmlNodeType.Element) continue;
+            bool empty = reader.IsEmptyElement;
+            var element = Element.From(reader, open);
+            root ??= element;
+            if (!empty) open = element;
+        }
+        return root;
     }
 }

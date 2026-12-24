@@ -1,0 +1,44 @@
+Usage: certapi cassette record <file.certsnap> (--from-har <har> | --url <url>...) [options]
+       certapi cassette inspect <file.certsnap> [--entry <n>] [--include-secrets] [--json]
+       certapi cassette replay <file.certsnap> [--entry <n>] [--base-url <url>] [--diff] [--fail-on-diff] [--json]
+       certapi cassette diff <left.certsnap> <right.certsnap> [--json] [--html-report <file>]
+       certapi cassette export-har <file.certsnap> -o <out.har> [--include-secrets]
+
+Record, inspect, replay, compare, and export self-contained .certsnap session cassettes.
+Credentials across URLs, headers, JSON/form bodies, and SSE/WebSocket frames are redacted
+by default unless --include-secrets is passed explicitly.
+
+Options:
+  --from-har <file>       Import a HAR 1.2 archive into a .certsnap cassette (record)
+  --url <url>             Target URL to fetch and record into the cassette (repeatable)
+  -X, --method <m>        HTTP method when recording --url targets (default: GET)
+  -H, --header "k: v"     Request header for record/replay (repeatable)
+  -d, --data <body>       Request body when recording --url targets
+  --content-type <ct>     Content-Type for -d bodies (default: application/json)
+  --include-secrets       Keep secrets unredacted when recording, inspecting, or exporting (warns on stderr)
+  --no-compress           Write plain indented JSON instead of GZip-compressed .certsnap
+  --entry <n>             Zero-based entry index to inspect or replay
+  --base-url <url>        Rewrite recorded URL scheme/authority onto this base URL on replay
+  --diff                  Compare live replay responses against the recorded golden master
+  --fail-on-diff          Exit 1 when --diff finds drift during replay
+  --html-report <file>    Write an offline Cyclorama Dawn HTML5 diff report (diff)
+  -o, --output <file>     Output HAR 1.2 file path (required for export-har)
+  --timeout <seconds>     Per-request timeout for record/replay (default: 100)
+  --workspace <path>      Read pinned server certs from a workspace file or folder
+  --insecure              Ignore server certificate errors
+  --json                  Print machine-readable JSON output
+
+TLS / certificates:
+<<certificate options>>
+<<transport options>>
+Global: --debug (verbose diagnostics), --log-file <path>, --safe-mode (blocks mutating record/replay).
+
+Examples:
+  certapi cassette record session.certsnap --from-har capture.har
+  certapi cassette record smoke.certsnap --url https://api.corp/health --cert "CN=svc"
+  certapi cassette inspect smoke.certsnap --entry 0
+  certapi cassette replay smoke.certsnap --base-url https://staging.corp --diff --fail-on-diff
+  certapi cassette diff baseline.certsnap candidate.certsnap --html-report drift.html
+  certapi cassette export-har smoke.certsnap -o smoke.har
+
+Exit 0 on success (or identical diff), 1 on runtime error or detected drift, 2 usage/--safe-mode, 3 bad file.

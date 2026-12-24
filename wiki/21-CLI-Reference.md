@@ -2,9 +2,9 @@
 
 Every command, every option, every default.
 
-`certapi.exe` is a separate download from the releases page. It shares its engine, its workspace,
-and its saved requests with the desktop application, so anything you do in one is visible in the
-other.
+All of it is in one file, `certapi.exe`. The [terminal interface](#tui) uses the same workspace and
+certificates as every other command. See [Installation](02-Installation.md) for the
+download.
 
 > **The tool's own help is authoritative.** `certapi <command> --help` (or `certapi help <command>`) prints the same options
 > straight from the binary you are running. This page explains what they are *for*, what they
@@ -63,15 +63,13 @@ other.
 | [`mitm`](#mitm) | Run a transparent HTTP/HTTPS CONNECT mTLS interceptor with dynamic leaf certs and HAR/OpenAPI export |
 | [`map <url>`](#map) | Crawl and reverse-engineer an authenticated portal into OpenAPI 3.1, collections, and Markdown docs |
 | [`trace`](#trace) | Stream Windows ETW kernel Schannel and .NET TLS handshake events with zero proxy |
-| [`ui`](#ui) | Launch the embedded Cyclorama Dawn local web workbench on loopback |
-| [`grpc`](#grpc) | Discover and call a gRPC service |
 | [`mcp`](#mcp) | Run a Model Context Protocol server for AI agents |
 | [`doctor <url>`](#doctor) | Diagnose a connection stage by stage |
 | [`proxy [<url>]`](#proxy) | Show proxy settings, and which proxy a URL gets |
 | [`connections <url>`](#connections) | Are connections actually being reused? |
 | [`config`](#config) | Show the configuration file and profile in effect |
 | [`completion`](#completion) | Tab completion for PowerShell, Bash, and Zsh |
-| [`update`](#update) | Replace this certapi (and the desktop app) with the latest release |
+| [`update`](#update) | Replace this certapi with the latest release |
 | `help [command]` | Show help for a command |
 
 ## Global options
@@ -80,7 +78,7 @@ These work on **every** command, before or after its own options.
 
 | Option | Default | What it does |
 |---|---|---|
-| `--debug` | off | Verbose diagnostics on stderr: what was resolved, which certificate was chosen, which proxy, what was negotiated. The first thing to reach for when a command does something you did not expect. Each line carries the time since the process started — `debug: [+0.059s] GET https://…` — so a slow step shows as a gap: the first line's offset is the runtime's own start-up, and the workspace and certificate-store lines say how long reading each took. Credential headers (`Authorization`, `Cookie`, API keys, ...) are masked, here and in `--log-file` |
+| `--debug` | off | Verbose diagnostics on stderr: what was resolved, which certificate was chosen, which proxy, what was negotiated. The first thing to reach for when a command does something you did not expect. Each line carries the time since the process started — `debug: [+0.059s] GET https://…` — so a slow step shows as a gap: the first line's offset is the program's own start, and the workspace and certificate-store lines say how long reading each took. Credential headers (`Authorization`, `Cookie`, API keys, ...) are masked, here and in `--log-file` |
 | `--log-file <path>` | none | Also append every diagnostic and all stderr output to this file; the screen still shows them. Each line has the clock time and the same `[+seconds]` offset |
 | `--config <file>` | discovered | Use this configuration file instead of the discovered one — see [Configuration](27-Configuration.md) |
 | `--profile <name>` | file's default | Use this named profile from the configuration file |
@@ -88,7 +86,7 @@ These work on **every** command, before or after its own options.
 | `--trace` | off | Report what the network stack itself did — DNS, TCP, TLS handshake, connection reuse, request lifecycle. Redacted by default; see [Watching the network stack](#watching-the-network-stack) |
 | `--trace-verbose` / `--trace-file <path>` / `--trace-filter <s>` | off | More detail, a file instead of stderr, or only lines containing these substrings (repeatable). Each one turns `--trace` on by itself |
 | `--trace-include-secrets` | off | Keep credential values in the trace instead of redacting them. Needs `--trace`, or an option that turns it on |
-| `--safe-mode` | off | Enforce corporate read-only mode (also settable via top-level or per-profile `"safeMode": true` in `certapi.config.json`): blocks non-idempotent HTTP methods (permitting `GET`, `HEAD`, `OPTIONS`, and read-only GraphQL `query` operations), gRPC calls, outbound WebSocket/MQTT/SignalR writes, active audit probes, and host trust/proxy mutations (exit `2`) |
+| `--safe-mode` | off | Enforce corporate read-only mode (also settable via top-level or per-profile `"safeMode": true` in `certapi.config.json`): blocks non-idempotent HTTP methods (permitting `GET`, `HEAD`, `OPTIONS`, and read-only GraphQL `query` operations), outbound WebSocket/MQTT/SignalR writes, active audit probes, and host trust/proxy mutations (exit `2`) |
 
 Global options take the `--name=value` form too (`--profile=corp`), a single-value one given twice is
 a usage error, and nothing after `--` is read as one. `certapi --version` (or `-v`) prints the
@@ -100,8 +98,7 @@ version.
 An option whose value is a list may be given more than once, and the occurrences add up:
 `--noproxy a.corp --noproxy .lab` is `--noproxy a.corp,.lab`. That holds for `-H`, `-F`, `--var`,
 `--param`, `--assert`, `--capture`, `--ca-file`, `--resolve`, `--noproxy`, `--retry-on`,
-`--trace-filter`, `--diff-ignore`, `--diff-ignore-header`; `--query` on `send`; `-d` on `grpc` (one message each);
-`--for` on `token`; `-m`/`--message` on `ws`; `--allow` on `mcp`; and on `serve` for `--upstream`,
+`--trace-filter`, `--diff-ignore`, `--diff-ignore-header`; `--query` on `send`; `--for` on `token`; `-m`/`--message` on `ws`; `--allow` on `mcp`; and on `serve` for `--upstream`,
 `--routes`, `--allow`, `--cors <origins>` and the four header-rule options.
 
 Every other option takes one value, and giving it twice is a usage error rather than a guess at
@@ -148,7 +145,7 @@ curl options with the same meaning are accepted wherever the option they stand f
 | `-E` / `--cert <file[:password]>` | `-E` among the [certificate options](#certificate-options); on `certapi curl`, `--cert` too |
 | `-L` / `--location`, `--compressed` | accepted wherever requests are sent; both are already the default |
 | `--tlsv1.2`, `--tlsv1.3` | `--tls-min` |
-| `-d @file` | on `send` and `bench`, reads the body from the file — byte for byte when it is not text (on `grpc`, one JSON message) |
+| `-d @file` | on `send` and `bench`, reads the body from the file — byte for byte when it is not text |
 | `--data-binary`, `--data-raw` | on `send`: `--data-binary` is `--data`, `--data-raw` a literal body |
 | `-T` / `--upload-file` | `--upload-file` on `send`: `PUT` of the file |
 | `-G` / `--get` | `--get` on `send`: the data goes in the query |
@@ -200,7 +197,7 @@ it has nothing to report.
 ### Certificate options
 
 Accepted by [`send`](#send), [`batch`](#batch), [`fuzz`](#fuzz), [`bench`](#bench), [`sse`](#sse),
-[`ws`](#ws), [`grpc`](#grpc), [`mcp`](#mcp), [`serve`](#serve), [`token`](#token),
+[`ws`](#ws), [`mcp`](#mcp), [`serve`](#serve), [`token`](#token),
 [`doctor`](#doctor) and [`connections`](#connections). [`run`](#run) and [`trust`](#trust) accept
 every option here **except `--insecure`**: on `run` they apply only to a HAR replay, and on `trust`
 only to `--from-url`.
@@ -236,8 +233,7 @@ How a request reaches the server. Accepted by [`send`](#send), [`batch`](#batch)
 [`bench`](#bench), [`crawl`](#crawl), [`mcp`](#mcp), [`serve`](#serve) and [`connections`](#connections);
 [`tls`](#tls) takes the routing and TLS ones (it never uses a proxy).
 [`sse`](#sse), [`ws`](#ws), [`signalr`](#signalr), [`mqtt`](#mqtt), [`browse`](#browse), [`token`](#token) and [`doctor`](#doctor) take the
-[streaming subset](#transport-options-streaming-subset) instead, and [`grpc`](#grpc) takes only
-`--proxy`, `--no-proxy`, `--proxy-user`, `--noproxy`, `--revocation` and `--revocation-strict`.
+[streaming subset](#transport-options-streaming-subset) instead.
 On `serve`, the redirect, decompression, HTTP-version and retry options are accepted but do not
 apply; `--sni` applies to every site's handshake (a site's own `"sni"` wins).
 
@@ -357,7 +353,7 @@ Accepted by [`send`](#send), [`run`](#run), [`fuzz`](#fuzz) and [`bench`](#bench
 |---|---|---|
 | `--env <name>` | active | The environment whose `{{variable}}` values apply |
 | `--var k=v` | none | Override or add one variable. Repeatable, and beats the environment |
-| `--workspace <file>` | live state | Read environments and saved requests from a workspace file instead of the app's live state. Lets a machine that has never opened the app run someone else's suite |
+| `--workspace <file>` | live state | Read environments and saved requests from a workspace file instead of your own live workspace. Lets a machine with nothing saved run someone else's suite |
 | `--strict-vars` | off | An unresolved `{{token}}` becomes an error instead of a warning. What CI wants: a typo should fail the build, not silently send the literal text `{{token}}` |
 
 `{{env:NAME}}` reads from the **process environment** rather than the workspace, so a credential in
@@ -441,7 +437,7 @@ always wins. Captured tokens are encrypted at rest for your Windows user.
 
 | Option | Default | What it does |
 |---|---|---|
-| `--capture var=path` | none | Save a value out of the response into an environment variable. `path` is a JSON body path (`access_token`, `data.token`) or `header:Name` for a response header. Repeatable. See [Capturing Values](12-Capturing-Values.md) |
+| `--capture var=path` | none | Save a value out of the response into an environment variable. `path` is a JSON body path (`access_token`, `data.token`) or `header:Name` for a response header. It is saved in the environment `--env` names, or the workspace's active one. Repeatable. See [Capturing Values](12-Capturing-Values.md) |
 | `--cookie-jar <file>` | none | Load cookies from this file before the send and save every cookie the response (and each redirect hop) set back into it — a scripted multi-step login carries across invocations, like curl's `-b`/`-c` in one flag. Plain JSON; created on first use; session cookies kept, expired ones dropped |
 
 ### Testing
@@ -465,7 +461,7 @@ Operators: `==` `!=` `contains` `matches` `exists` `!exists` `<` `>`.
 there can read it), `credentials` (also when sent with cookies or the client certificate — what a
 mutual-TLS API needs, because a browser presents the certificate only on a credentialed request) or
 `blocked`; `!=` before the outcome negates it. The request is sent with `Origin: <origin>` unless
-it already names one, in `send`, `run` and the app alike. It checks the response only; [`cors`](#cors)
+it already names one, in `send` and `run` alike. It checks the response only; [`cors`](#cors)
 also checks the preflight.
 
 ### Diff
@@ -669,7 +665,7 @@ the command fails and names where the redirect pointed.
 |---|---|---|
 | `--save` | off | Store the access token for reuse by later sends |
 | `--for <api-url>` | none | The API origin the saved token applies to. **Required with `--save`**, and repeatable, because a token is scoped to what it is for — storing one without saying where it belongs would attach it to hosts it was never meant for |
-| `--workspace <file>` | live state | Save into a workspace file instead of the app's live state |
+| `--workspace <file>` | live state | Save into a workspace file instead of your live workspace |
 
 ### Output
 
@@ -724,7 +720,7 @@ so it refuses `--har`, `--junit`, `--md`, `--md-vault`, `--cookies`, `--cookie-j
 
 | Option | Default | What it does |
 |---|---|---|
-| `--record` / `--no-record` | on for live state | Write each request's result back as its known-good state. On by default against the live workspace, off against a `--workspace` file — a file someone handed you is not yours to modify. Also forced off while the desktop app is running, which would overwrite the file when it closes |
+| `--record` / `--no-record` | on for live state | Write each request's result back as its known-good state. On by default against the live workspace, off against a `--workspace` file — a file someone handed you is not yours to modify |
 | `--cookies` | off | Keep one cookie jar for the whole run, so a login's `Set-Cookie` carries to later requests |
 | `--cookie-jar <file>` | none | Like `--cookies`, with the jar loaded from and saved to this file, so a run's login carries to the next run or to `certapi send --cookie-jar` |
 | `--no-auto-token` | off | Do not attach captured session tokens **or** captured session cookies |
@@ -798,8 +794,8 @@ Accepts the [certificate](#certificate-options), [transport](#transport-options)
 | `--hide <codes>` | none | Hide these status codes, overriding the default view |
 | `--all` | off | Show every probe, including 404s and connection errors |
 
-With none of `--all`, `--match` or `--hide`, the table hides 404s and connection errors — the same
-noise the desktop app hides, because a wordlist run is mostly misses by design.
+With none of `--all`, `--match` or `--hide`, the table hides 404s and connection errors, because a
+wordlist run is mostly misses by design.
 
 Probes never follow redirects: a 3xx is itself a discovery signal, so the redirect options have no
 effect here.
@@ -951,7 +947,7 @@ Exit 0 on a clean close; exit 1 when the connection fails or breaks, including u
 certapi certs [options]
 ```
 
-List the client certificates available to you — the same list the app's picker shows.
+List the client certificates available to you.
 
 | Option | Default | What it does |
 |---|---|---|
@@ -1108,7 +1104,7 @@ Bring requests in from somewhere else. See [Import & Export](17-Import-and-Expor
 | Option | Default | What it does |
 |---|---|---|
 | `--into <folder>` | root | Put the imported requests in this collection folder |
-| `--workspace <file>` | live state | Import into a workspace file instead of the app's live state |
+| `--workspace <file>` | live state | Import into a workspace file instead of your live workspace |
 
 **Anything unsupported is a named warning, never a silent drop.** A `{% tag %}` template in an
 Insomnia export has no equivalent here and is left in place with a warning; WSDL types are not
@@ -1125,7 +1121,7 @@ certapi export openapi --from-har <file.har> -o <file> [--host <h>] [--no-templa
 certapi export workspace -o <file> [--workspace <file>] [--include-secrets]
 certapi export markdown -o <folder> [--workspace <file>] [--into <name>] [--index] [--include-secrets]
 certapi export code <curl|powershell|python|csharp> <Collection/Request> [-o <file>] [--env <name>] [--workspace <file>]
-certapi export sdk <csharp|typescript|python> (--from-openapi <file> | --from-proto <file> | --from-har <file> | --from-cassette <file>) [--proto-path <dir>] [--host <h>] [-o <file>]
+certapi export sdk <csharp|typescript|python> (--from-openapi <file> | --from-har <file> | --from-cassette <file>) [--host <h>] [-o <file>]
 certapi export proto (--from-har <file> | --from-cassette <file> | --from-bin <file>) [--package <pkg>] [--message <name>] [--host <h>] [-o <file.proto>]
 ```
 
@@ -1136,10 +1132,8 @@ certapi export proto (--from-har <file> | --from-cassette <file> | --from-bin <f
 | `--env <name>` | `code` | none | Resolve `{{variables}}` from this environment when generating the snippet |
 | `--from-har <file>` | `openapi`, `sdk`, `proto` | none | Build the document, SDK, or inferred `.proto` from a captured HAR archive |
 | `--from-openapi <file>` | `sdk` | none | OpenAPI 3.x or Swagger 2.0 JSON specification file |
-| `--from-proto <file>` | `sdk` | none | `.proto` source file or directory (in-process zero-`protoc` compiler) |
 | `--from-cassette <file>` | `sdk`, `proto` | none | `.certsnap` session cassette file (redacted by default) |
 | `--from-bin <file>` | `proto` | none | Raw binary protobuf or gRPC wire frame file |
-| `--proto-path <dir>` | `sdk --from-proto` | none | Import search directory for `.proto` files (repeatable) |
 | `--package <pkg>` | `proto` | `inferred.v1` | Package name for the inferred `proto3` file |
 | `--message <name>` | `proto` | `InferredMessage` | Root message name for the inferred `proto3` file |
 | `--host <h>` | `openapi`/`sdk`/`proto` `--from-har` | all hosts | Keep only entries for this host, case-insensitive |
@@ -1343,7 +1337,7 @@ profile's as a pair, and sites typed on the command line replace the profile's l
 | `--tls` | off | Serve HTTPS on 127.0.0.1 with a generated gateway certificate. Needed when the page calling it is itself HTTPS, since a secure page cannot call a plain-HTTP origin |
 | `--tls-trust` | off | Also install that certificate into `CurrentUser\Root`, so the browser accepts it without a warning. Only with `--tls` |
 | `--tls-untrust` | — | Remove the current gateway certificate and every earlier one this tool generated from `CurrentUser\Root`, and exit. The HTTP.sys port binding is left in place |
-| `--h2-listener` | off | Serve via the native HTTP/2 + HTTP/1.1 + gRPC trailer-preserving listener (ALPN `h2` with `--tls`, or prior-knowledge `h2c` without `--tls`) instead of `HttpListener`, with no `netsh` URL reservation required. Cross-site browser requests are refused as on the default listener |
+| `--h2-listener` | off | Serve via the native HTTP/2 + HTTP/1.1 + gRPC trailer-preserving listener (ALPN `h2` with `--tls`, or prior-knowledge `h2c` without `--tls`) instead of `HttpListener`, with no `netsh` URL reservation required. Cross-site browser requests are refused as on the default listener. gRPC calls go to an `http://` site over HTTP/2 and everything else over HTTP/1.1; add `--http2` for a site that speaks only HTTP/2 |
 
 ### Record and replay
 
@@ -1384,7 +1378,7 @@ site, with the origin the upstream had named.
 | `--rewrite-body` | off | Upstream URLs written into HTML, CSS, JavaScript, JSON and XML bodies point back through the gateway, mapped as a `Location` is (JSON's escaped slashes stay escaped). JSON and XML only with a `Content-Length` (streamed ones are relayed as they arrive). Only `gzip`, `deflate` and `br` are decoded, and a rewritten body is sent decompressed; a body that is unchanged, over 32 MB, not UTF-8, corrupt, or in another or stacked encoding passes untouched. Not in `--browser`; profile field `rewriteBody` |
 | `--referer-fallback` | off | A path nothing owns, from a page the gateway served (`/static/app.js` requested by a page under `/app`), is sent with a 307 to the same path under that page's mount, read from the `Referer`. For the application that writes absolute paths; `--vhost` makes it unnecessary. In the bundle |
 | `--cookie-jar [<file>]` | off | Keep upstream cookies **on the gateway**, stored against the real upstream URL with `Domain` intact, and send them on every forwarded request (HTTP and WebSocket) to a matching host, alongside what the browser sent (the browser's value wins for a name both have). A browser stores every cookie against the gateway's one origin, so a `Domain=.corp` session set by `login.corp` never reaches `app.corp` on its own; this is how a multi-step login across hosts completes. Memory only unless a file is named: then the jar is loaded at start and written at shutdown, **encrypted for your Windows user (DPAPI)** and never in the clear, so a session survives a restart without sitting readable on disk. Where the machine cannot encrypt, the file form is refused up front. Not in the bundle |
-| `--auto-token` | off | Attach `Authorization: Bearer …` from a token captured earlier for the upstream's origin (`send --capture`, the app's Capture tab, a session capture) when the request carries none of its own. Not in the bundle |
+| `--auto-token` | off | Attach `Authorization: Bearer …` from a token captured earlier for the upstream's origin (automatically by `send` or `run`, or with `token --save`) when the request carries none of its own. Not in the bundle |
 | `--allow-framing [<origins>]` | off | Let a page be embedded in a frame (a dev shell, a portal, Storybook): `X-Frame-Options` and any CSP `frame-ancestors` are dropped and replaced with `frame-ancestors 'self'` plus pages on this machine (`localhost`, `127.0.0.1`, `[::1]`, `*.localhost`, any port) — or exactly the origins listed (comma-separated, repeatable; `*` ports and `*.` subdomains allowed). Not in the bundle, since it lowers a page's clickjacking guard |
 | `--allow-upgrade` | off | Relay WebSocket connections to the upstream as well. An upgrade reaches the upstream the way a request does — same proxy, bypass list, pins, `--ca-file` and certificate — and carries the browser's upgrade headers (Cookie, Authorization, Origin, custom) and every offered subprotocol |
 
@@ -1413,54 +1407,6 @@ dropped (it requires `Secure`). `--rewrite-location` also rewrites the URLs in `
 `/_certapi/status` joins `/_certapi/health` and `/_certapi/routes`, adding per-site client certificate expiry countdowns.
 
 An upstream pinned with [`trust add`](#trust) is reachable without `--insecure`.
-
----
-
-## grpc
-
-```
-certapi grpc list <address> [options]
-certapi grpc list --protoset <file> [options]
-certapi grpc list --proto <file|dir> [options]
-certapi grpc call <address> <Service/Method> [options]
-```
-
-Discover and call a gRPC service — unary, server-streaming, client-streaming, or bidirectional —
-with the same client-certificate handling as everything else here.
-
-Accepts the [certificate](#certificate-options) block and the gRPC transport subset listed under
-[Transport options](#transport-options): `--proxy`, `--no-proxy`, `--proxy-user`, `--noproxy`,
-`--revocation` and `--revocation-strict`.
-
-| Option | Default | What it does |
-|---|---|---|
-| `-d, --data <json>` | `{}` | The request message as JSON. Each `-d` is **one message**, in order, for a client-streaming or bidirectional call. Several `-d` against a unary or server-streaming method, which takes a single request message, is a usage error (exit 2). `-d @file` reads one message from a file. Repeatable |
-| `--data-file <path>` | none | Read the request JSON from a file instead, supplying one message |
-| `-H, --header "k: v"` | none | Add gRPC metadata. Repeatable |
-| `--max-messages <n>` | unlimited | Stop a server-streaming or bidirectional call after *n* messages |
-| `--timeout <seconds>` | `100` | Call timeout |
-| `--protoset <file>` | reflection | Read service definitions from a **compiled descriptor set** instead of asking the server. This is how you call a service with reflection disabled — which is most production services. Build one with `protoc --descriptor_set_out` |
-| `--proto <file\|dir>` | none | Parse raw `.proto` source file(s) or a directory directly without needing `protoc` (repeatable). Auto-resolves standard Google Well-Known Types; `grpc list --proto` needs no address |
-| `--proto-path <dir>` | none | Additional import search root for `--proto` imports (repeatable) |
-| `--wire` | off | Schemaless raw protobuf wire mode (no reflection, `--protoset`, or `--proto` needed): sends raw hex/base64 `-d` or binary `--data-file` bytes and decodes responses from wire format |
-| `--server-streaming` | off | With `--wire`, treat the target method as server-streaming |
-| `--grpc-web` | off | Speak **gRPC-Web** (`application/grpc-web`) instead of native gRPC, for a service behind a browser-facing gateway — Envoy's grpc_web filter, grpcwebproxy, ASP.NET Core's `UseGrpcWeb`, or a Connect server (which speaks gRPC-Web too). It runs over HTTP/1.1, so it also passes proxies and load balancers that only carry HTTP/1.1. Unary and server-streaming methods only (gRPC-Web cannot stream requests, and a client-streaming or bidirectional call is refused before anything is sent), and it needs `--protoset`, `--proto`, or `--wire`, because server reflection is itself a bidirectional stream |
-| `--grpc-web-text` | off | The same with base64 framing (`application/grpc-web-text`), for a gateway that only accepts the text form |
-| `--workspace <file>` | live state | Load pins and tokens from a workspace file |
-| `--no-auto-token` | off | Do not attach a captured bearer token for this call |
-| `--json` | off | A JSON envelope instead of the plain rendering |
-| `-q, --quiet` | off | No metadata line on stderr |
-
-For a client-streaming or bidirectional call, each line of **piped** standard input is also sent as
-one message (one JSON object per line), after the `-d` values and any `--data-file` message. Standard
-input is read only for those two kinds, and only when it is redirected: at a terminal there is
-nothing to read to the end of, so give the messages with `-d` (a streaming call with none at a
-terminal is a usage error). With piped input, sending no messages at all is an empty stream, not an
-error.
-
-`list` with no service name lists the services; with one, it lists that service's methods and their
-message shapes. Well-known Protobuf types are rendered and accepted in their canonical JSON forms,
-so a `Timestamp` reads as an ISO date rather than as seconds and nanos.
 
 ---
 
@@ -1836,7 +1782,7 @@ Accepts the [certificate](#certificate-options) and [transport](#transport-optio
 | `--cert <thumbprint or subject>` | none | The certificate every tool uses. **Pinned at startup — the agent cannot change it**, which is the security model: the agent chooses requests, you choose the identity |
 | `--allow <host>` | any host, with a warning | An allowed upstream host. **Repeatable, and the allowlist is the boundary**: a URL must match one of these or be a subdomain of it, so an agent cannot be talked into calling somewhere else. Without `--allow` every host is allowed and the startup line says so |
 | `--allow-any` | off | Allow every host on purpose: the start-up warning becomes a plain note. Refused beside `--allow` |
-| `--read-only` | off | Enforce read-only policy across all MCP tools (allows `GET`/`HEAD`/`OPTIONS` and read-only GraphQL `query`; blocks mutating HTTP, GraphQL mutations, `grpc_call`, outbound `ws_exchange`, mutating `cors_check`, and `diff_env` mutations). Also enabled automatically under `--safe-mode` |
+| `--read-only` | off | Enforce read-only policy across all MCP tools (allows `GET`/`HEAD`/`OPTIONS` and read-only GraphQL `query`; blocks mutating HTTP, GraphQL mutations, outbound `ws_exchange`, mutating `cors_check`, and `diff_env` mutations). Also enabled automatically under `--safe-mode` |
 | `--allow-path <glob>` | all paths | Allow only canonical URL paths matching this glob (repeatable, e.g. `/v1/**`). Rejects encoded slashes (`%2f`/`%5c`) and `..` traversals |
 | `--deny-path <glob>` | none | Deny canonical URL paths matching this glob (repeatable; deny wins over allow, e.g. `/admin/**`). Rejects encoded slashes (`%2f`/`%5c`) and `..` traversals |
 | `--redact-pii` | off | Centrally redact `Authorization`, `Cookie`, `Set-Cookie`, signed/unsigned JWTs, SSNs, Luhn-validated payment cards, and emails across all tool outputs and `resources/read` before caching or stdout |
@@ -1859,7 +1805,6 @@ Accepts the [certificate](#certificate-options) and [transport](#transport-optio
 | `--max-body <size>` | `1m` | The most of a response body a tool result carries; the rest is not read, and the result says `"truncated": true`. `k`/`m`/`g` suffixes |
 | `--workspace <file>` | live state | Load saved requests, environments and chains from a workspace file, so the agent can run things you prepared |
 | `--no-auto-token` | off | Do not capture or reuse bearer tokens across the session's calls |
-| `--protoset <file>` | reflection | Compiled descriptor set for `grpc_list`/`grpc_call` against a service without reflection |
 | `--insecure` | off | Ignore upstream certificate errors (internal certificate authorities) |
 | `--print-config <host>` | none | Print the host configuration block (stdio, or Streamable HTTP when `--http` is set) for `claude` (`claude-desktop`, `claude-code`), `vscode` (`code`), `cursor`, `windsurf`, `zed`, `antigravity`, or `codex` (TOML), then exit without starting. File paths are made absolute; secrets (`--cert-password`, `--cert-pin`, `--proxy-user`, `--http-token`) are refused |
 
@@ -2066,7 +2011,7 @@ What completes:
 | Where | What |
 |---|---|
 | First word | Commands |
-| After a command with subcommands | `trust add`, `config show`, `import curl`, `grpc call`, … |
+| After a command with subcommands | `trust add`, `config show`, `import curl`, … |
 | A word starting with `-` | Every option of the command being typed, plus the global options |
 | After `-X` | HTTP methods |
 | After `--cert` (and `trust --ca`) | Thumbprints and subjects of the certificates in your store |
@@ -2082,13 +2027,12 @@ supported (`certapi completion powershell | bash | zsh`).
 ## update
 
 ```
-certapi update [--check] [--version <tag>] [--no-app] [--force] [transport options]
+certapi update [--check] [--version <tag>] [--force] [transport options]
 ```
 
 Looks up the latest [release](https://github.com/Real-Fruit-Snacks/certapi/releases) and, when it is
-newer than the copy you are running, downloads it and replaces `certapi.exe` — and
-`ApiTester.App.exe` too, when the desktop app sits in the same folder — with `msquic.dll`, the
-library [`--http3`](#protocol) needs, beside them. A copy that is already current
+newer than the copy you are running, downloads it and replaces `certapi.exe`, with `msquic.dll`, the
+library [`--http3`](#protocol) needs, beside it. A copy that is already current
 but has no `msquic.dll` (the exe downloaded on its own) gets just that file. Every file is checked against
 the SHA-256 GitHub publishes for it (the asset's digest, or the release's `SHA256SUMS.txt`) before
 anything is replaced. A file that does not match is discarded, nothing changes, and the exit code is 1.
@@ -2098,7 +2042,7 @@ anything is replaced. A file that does not match is discarded, nothing changes, 
 | `--check` | off | Only report. Exit 0 when this copy is current, 1 when a newer release exists |
 | `--version <tag>` | latest | Install this release (`v1.93.0` or `1.93.0`), older ones included — the way back from a bad release |
 | `--force` | off | Reinstall even when the release is the version already here |
-| `--no-app` | off | Leave the desktop app alone |
+| `--no-app` | — | Does nothing; still accepted so older scripts keep working |
 
 It accepts the [transport options](#transport-options), so a proxy, a PAC file or a private root
 works the same as for any request. `GITHUB_TOKEN` or `GH_TOKEN`, when set, goes to the GitHub API
@@ -2106,8 +2050,7 @@ only (never to the download) to lift the hourly limit on anonymous calls.
 
 Windows will not overwrite a running program but will rename one, so the running `certapi.exe`
 becomes `certapi.exe.old` and the new file takes its place; the next run deletes the `.old` file.
-Close the desktop app before updating it, or pass `--no-app`. A copy installed with Scoop says so
-and points at `scoop update certapi`; a copy not running as `certapi.exe` (`dotnet certapi.dll`) is
+A copy installed with Scoop says so and points at `scoop update certapi`; a copy not running as `certapi.exe` (`dotnet certapi.dll`) is
 refused.
 
 ---
@@ -2333,23 +2276,6 @@ Streams Windows ETW kernel `Schannel`, `Microsoft-Windows-Schannel-Events`, and 
 
 ---
 
-## ui
-
-```
-certapi ui [options]
-```
-
-Launches **CertAPI Studio**, the local web workbench on `127.0.0.1` with strict `Host`/`Origin`/`Sec-Fetch-Site`/CSP isolation and a two-stage bootstrap-token → `HttpOnly` cookie + CSRF token session. Bundles 10 interactive panels (Request builder + searchable paginated WAL history, Connection Doctor with live diagnostic seal SVG and HTML report export, Security Audit, Pipelined/H2 HDR Bench with live latency histogram SVG, Chains runner, Offline Auth/PKI Inspector, Fleet Certificate Health Radar, GraphQL Explorer, Cross-Environment Contract Drift, and Local PKI Lab) and shares your Windows certificate store and workspace file with `certapi` and `ApiTester.App`. Also launchable via `certapi-studio.cmd` (`certapi ui --webview`).
-
-| Option | Default | What it does |
-|---|---|---|
-| `--port <n>` | `8820` | Loopback TCP port to listen on (`0` picks a free port; falls back to a free port when default `8820` is busy) |
-| `--workspace <file>` | live state | Workspace `state.json` file to read and save history to |
-| `--no-browser` | off | Do not open a browser; print the authenticated launch URL and wait |
-| `--webview` | off | Open in a chromeless Edge/Chrome app-mode window instead of a browser tab |
-
----
-
 ## batch
 
 ```
@@ -2509,7 +2435,7 @@ certapi wiki search <query> [--limit <n>] [--json]
 certapi wiki export <dir> [--obsidian] [--overwrite] [--json]
 ```
 
-Browse, search, and export the offline handbook chapters embedded inside `certapi` with zero network access. `list` shows every embedded chapter; `read <slug>` accepts a full slug (`20-MCP-Server`), filename, `index`, or leading chapter number (`20`); `search` runs offline full-text ranking; and `export <dir>` writes UTF-8 Markdown files cleanly (refusing to overwrite existing files unless `--overwrite` is given). See [Obsidian Plugin](36-Obsidian-Plugin.md).
+Browse, search, and export the offline handbook chapters embedded inside `certapi` with zero network access. `list` shows every embedded chapter; `read <slug>` accepts a full slug (`20-MCP-Server`), filename, `index`, or leading chapter number (`20`); `search` runs offline full-text ranking; and `export <dir>` writes UTF-8 Markdown files cleanly (refusing to overwrite existing files unless `--overwrite` is given).
 
 | Option | Default | What it does |
 |---|---|---|

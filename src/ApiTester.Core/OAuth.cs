@@ -84,7 +84,7 @@ public sealed record OAuthTokenResult(
 
 /// <summary>Runs the non-interactive OAuth 2.0 grants against a token endpoint and parses the token
 /// response. The request can carry a client certificate (mTLS token endpoints are supported) and
-/// the same insecure toggle the rest of the app uses.</summary>
+/// the same insecure option as any other request.</summary>
 public static class OAuthClient
 {
     public static async Task<OAuthTokenResult> RequestTokenAsync(

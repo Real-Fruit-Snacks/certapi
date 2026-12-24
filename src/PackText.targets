@@ -1,0 +1,54 @@
+<Project>
+  <!--
+    Text the program carries (command help, the handbook) is packed at build time:
+    every PackedText item with the same Pack value goes into one Brotli resource, "<Pack>.pack", and
+    ApiTester.Core.PackedText reads it back. As C# strings or plain resources the same text took
+    1.5 MB of the exe; packed it takes an eighth of that, and is only read by the commands that show it.
+
+    Each file is stored as its name, a NUL, its text with \n line ends, and a NUL, in name order, so
+    the same sources always give the same bytes.
+  -->
+  <UsingTask TaskName="PackTextFiles" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Files ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
+      <Pack ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.IO.Compression" />
+      <Using Namespace="System.Text" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        var texts = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        foreach (var file in Files)
+        {
+            string name = Path.GetFileName(file.ItemSpec);
+            string text = File.ReadAllText(file.GetMetadata("FullPath")).Replace("\r\n", "\n");
+            if (text.IndexOf('\0') >= 0) { Log.LogError("A NUL in " + file.ItemSpec + " cannot be packed."); return false; }
+            texts.Add(name, text);
+        }
+        var all = new StringBuilder();
+        foreach (var pair in texts) all.Append(pair.Key).Append('\0').Append(pair.Value).Append('\0');
+        byte[] bytes = new UTF8Encoding(false).GetBytes(all.ToString());
+        // Looked up by name: this code is compiled against .NET Standard 2.0, which has no Brotli.
+        var brotli = Type.GetType("System.IO.Compression.BrotliStream, System.IO.Compression.Brotli");
+        if (brotli == null) { Log.LogError("Packing the help text needs the .NET SDK's own build: use `dotnet build`."); return false; }
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(Pack)));
+        using (var output = File.Create(Pack))
+        using (var packed = (Stream)Activator.CreateInstance(brotli, output, (CompressionLevel)3 /* SmallestSize */))
+            packed.Write(bytes, 0, bytes.Length);
+      ]]></Code>
+    </Task>
+  </UsingTask>
+
+  <Target Name="PackText" Inputs="@(PackedText);$(MSBuildThisFileFullPath)" Outputs="$(IntermediateOutputPath)%(PackedText.Pack).pack">
+    <PackTextFiles Files="@(PackedText)" Pack="$(IntermediateOutputPath)%(PackedText.Pack).pack" />
+  </Target>
+
+  <Target Name="EmbedPackedText" DependsOnTargets="PackText" BeforeTargets="AssignTargetPaths">
+    <ItemGroup>
+      <_PackName Include="%(PackedText.Pack)" />
+      <EmbeddedResource Include="$(IntermediateOutputPath)%(_PackName.Identity).pack" LogicalName="%(_PackName.Identity).pack" WithCulture="false" Type="Non-Resx" />
+      <FileWrites Include="$(IntermediateOutputPath)%(_PackName.Identity).pack" />
+    </ItemGroup>
+  </Target>
+</Project>

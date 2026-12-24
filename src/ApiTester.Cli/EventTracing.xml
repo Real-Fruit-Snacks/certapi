@@ -1,0 +1,12 @@
+<!-- For the Native AOT compiler (its substitution option). Before Main, the runtime library's module
+     initializer sets up the event sources outside profilers use, one of them with a very large
+     description, which takes about 6 ms of every command. EventTracing.cs does that set-up itself,
+     only for a command that reads the events. The initializer's one other job is start-up hooks,
+     which Native AOT does not support. -->
+<linker>
+  <assembly fullname="System.Private.CoreLib">
+    <type fullname="&lt;Module&gt;">
+      <method signature="System.Void .cctor()" body="stub" />
+    </type>
+  </assembly>
+</linker>

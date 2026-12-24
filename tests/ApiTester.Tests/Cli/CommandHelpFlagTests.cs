@@ -10,7 +10,7 @@ public class CommandHelpFlagTests
     public static TheoryData<string> Commands => new()
     {
         "send", "curl", "certs", "run", "token", "fuzz", "bench", "sse", "ws", "selftest", "mock", "import",
-        "export", "trust", "serve", "mcp", "grpc", "doctor", "proxy", "connections", "config", "completion", "update",
+        "export", "trust", "serve", "mcp", "doctor", "proxy", "connections", "config", "completion", "update",
         "call", "tls", "crawl", "browse", "signalr", "mqtt", "cors",
     };
 

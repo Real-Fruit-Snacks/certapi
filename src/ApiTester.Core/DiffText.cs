@@ -1,8 +1,7 @@
 namespace ApiTester.Core;
 
-/// <summary>Renders a <see cref="DiffResult"/> as plain text. It lives in Core, and not in the
-/// command-line tool that prints it first, so the app's Diff view and a CI log show a user the
-/// same wording for the same difference.</summary>
+/// <summary>Renders a <see cref="DiffResult"/> as plain text. It lives in Core so every
+/// place that shows a difference words it the same way.</summary>
 public static class DiffText
 {
     /// <summary>A compact, human-readable rendering of a diff — one line per difference, with no

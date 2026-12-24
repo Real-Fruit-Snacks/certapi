@@ -1,0 +1,36 @@
+Usage: certapi update [--check] [--version <tag>] [--force] [transport options]
+
+Looks up the latest release of certapi on GitHub and, when it is newer than this copy,
+downloads it and replaces this certapi.exe, with msquic.dll, the library --http3 needs,
+beside it. A copy that is current but has no msquic.dll gets just that. Every file is
+checked against the SHA-256 GitHub publishes for it before anything is replaced; a file
+that does not match is discarded and nothing changes.
+
+  --check           Only say whether a newer release exists. Exit 0 when this copy is
+                    current, 1 when an update is available
+  --version <tag>   Install this release instead of the latest (v1.93.0 or 1.93.0), even
+                    when it is older — the way back from a bad release
+  --force           Reinstall even when the release is the version already here
+  --no-app          Does nothing now; still accepted so older scripts keep working
+
+Runs through the same transport options as every other command, so a corporate proxy, a
+PAC file or a private root works here too.
+
+<<transport options>>
+
+GITHUB_TOKEN or GH_TOKEN, when set, is sent to the GitHub API (not to the download) to lift
+its hourly limit for anonymous callers.
+
+The running certapi.exe is renamed to certapi.exe.old and the new one put in its place;
+the .old file is removed the next time certapi runs. A copy installed with Scoop is updated with 'scoop update certapi' instead.
+
+Global: --debug (verbose diagnostics) and --log-file <path> work here too.
+
+Examples:
+  certapi update
+  certapi update --check
+  certapi update --version v1.93.0
+  certapi update --proxy http://proxy.corp:8080
+
+Exit 0 updated or already current, 1 a download or replacement failed (or --check found a
+newer release), 2 usage, 3 data error.

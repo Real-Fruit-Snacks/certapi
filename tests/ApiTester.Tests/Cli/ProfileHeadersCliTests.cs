@@ -59,12 +59,12 @@ public class ProfileHeadersCliTests
         state.SaveTo(ws);
         try
         {
-            var svc = new CliServices { LiveStatePath = ws, IsGuiRunning = () => false };
+            var svc = new CliServices { LiveStatePath = ws };
             var se = new StringWriter();
             int with = CliApp.Run(new[] { "run", "api", "--workspace", ws, "--no-record", "--config", file, "--profile", "corp" }, new StringWriter(), se, services: svc);
             Assert.True(with == ExitCodes.Ok, se.ToString());
             int without = CliApp.Run(new[] { "run", "api", "--workspace", ws, "--no-record", "--no-config", "--no-proxy" }, new StringWriter(), new StringWriter(),
-                services: new CliServices { LiveStatePath = ws, IsGuiRunning = () => false });
+                services: new CliServices { LiveStatePath = ws });
             Assert.NotEqual(ExitCodes.Ok, without);
         }
         finally { File.Delete(ws); Directory.Delete(Path.GetDirectoryName(file)!, true); }

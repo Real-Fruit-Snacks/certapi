@@ -10,10 +10,10 @@ public class HarImportCliTests
         {"log":{"version":"1.2","entries":[{"startedDateTime":"2026-01-01T00:00:00Z","time":1,"request":{"method":"GET","url":"https://api.example.com/health","headers":[],"queryString":[]},"response":{"status":200,"statusText":"OK","headers":[],"content":{"size":0,"mimeType":"","text":""}},"timings":{"send":-1,"wait":1,"receive":-1}}]}}
         """;
 
-    private static (CliServices Services, string LivePath) FreshServices(bool guiRunning = false)
+    private static (CliServices Services, string LivePath) FreshServices()
     {
         var live = Path.Combine(Path.GetTempPath(), $"certapi-har-{Guid.NewGuid():N}.json");
-        return (new CliServices { LiveStatePath = live, IsGuiRunning = () => guiRunning }, live);
+        return (new CliServices { LiveStatePath = live }, live);
     }
 
     [Fact]

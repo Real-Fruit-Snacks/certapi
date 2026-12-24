@@ -1,6 +1,6 @@
 # CertAPI design
 
-The shield and check identify CertAPI on the desktop, in browser tabs and in exported reports.
+The shield and check identify CertAPI in the icon of `certapi.exe`, in browser tabs and in exported reports.
 The orange check belongs to the product mark. A request result always includes text and a status code.
 
 The [RFS manual](https://real-fruit-snacks.github.io/rfs-brand/) defines the type, colors and controls.
@@ -18,10 +18,9 @@ python tools/cover.py
 python ../rfs-brand/tools/make-cover.py docs/assets/cover.toml --out docs/assets
 ```
 
-- `docs/icon.svg` supplies the browser, install and Windows icons. Check the 16 px tab, the taskbar and the title bar.
+- `docs/icon.svg` supplies the browser, install and Windows icons. Check the 16 px tab and the icon of `certapi.exe` in File Explorer.
 - `docs/assets/shield.svg` supplies the foreground for both landscape covers. The cover script also writes `shield-still.svg` for the project page. With reduced motion enabled, the orange check should be visible from the first frame.
 - Commit the still shield, the two cover SVGs, both reduced-motion cover PNGs and `social-dark.png`. Keep rendering intermediates local.
-- For the two desktop screenshots, use the same example workspace and 1220 × 800 window in both themes. Use synthetic requests, no credentials and no private certificate names.
 
 ## Update the connection example
 
@@ -36,8 +35,7 @@ python docs/art/make-seal.py
 
 ## Check the interfaces
 
-- Open the desktop window at its minimum size and at 150% scaling. Check focus, toolbar overflow, the request editor and the response tabs.
-- In Studio, compare all ten panels with a long URL and an empty workspace. Confirm that Escape cancels destructive actions.
-- Inspect the site at 320 px and desktop widths. Switch themes and confirm that the full-size screenshot matches the thumbnail. With reduced motion enabled, both example results should appear immediately.
+- Open `certapi tui` in a small terminal window. Check the request line, the certificate picker and the four response tabs.
+- Inspect the site at 320 px and desktop widths. Switch themes and confirm that the artwork and both SVG downloads follow. With reduced motion enabled, both example results should appear immediately.
 - Change handbook content in `wiki/` or `tools/wiki_assets/`. Run `python tools/build-wiki.py` to refresh the site and `python tools/build-wiki.py --check` to check the output.
 - Open a single-file handbook and exported report with the network disconnected. Check search, filters, printing and both themes. The files include their own fonts and artwork.

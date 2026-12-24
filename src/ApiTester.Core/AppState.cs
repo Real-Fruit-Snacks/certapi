@@ -9,13 +9,36 @@ namespace ApiTester.Core;
 
 /// <summary>The serializer for the workspace, generated at build time (see <see cref="AppState.FromJson"/>).
 /// Default options, so the JSON is exactly what the reflection serializer reads and writes.</summary>
+[JsonSourceGenerationOptions(GenerationMode = JsonSourceGenerationMode.Metadata)]
 [JsonSerializable(typeof(AppState))]
-internal sealed partial class AppStateJson : JsonSerializerContext { }
+[JsonSerializable(typeof(SendState))]
+internal sealed partial class AppStateJson : JsonSerializerContext
+{
+    /// <summary>As Default, indented. The same generated code with different options, so the exe holds it once.</summary>
+    internal static AppStateJson Indented => field ??= new(new JsonSerializerOptions { WriteIndented = true });
 
-/// <summary>As <see cref="AppStateJson"/>, indented, for the file on disk.</summary>
-[JsonSourceGenerationOptions(WriteIndented = true)]
-[JsonSerializable(typeof(AppState))]
-internal sealed partial class AppStateJsonIndented : JsonSerializerContext { }
+    /// <summary>For the file on disk. The default escaping writes every quote inside a string as six
+    /// characters, and a workspace is largely JSON held in strings: bodies, schemas, responses. This
+    /// writes it as two. Any JSON reader, and any earlier version, reads both forms the same.</summary>
+    internal static AppStateJson File => field ??= new(new JsonSerializerOptions
+    {
+        WriteIndented = true,
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    });
+}
+
+/// <summary>The parts of a workspace file a one-off send reads. History, tabs and collections, most
+/// of a large file, are skipped as it is parsed. The names and defaults are <see cref="AppState"/>'s.</summary>
+internal sealed class SendState
+{
+    public List<ApiEnvironment> Environments { get; set; } = new();
+    public List<SessionToken> SessionTokens { get; set; } = new();
+    public List<SessionCookie> SessionCookies { get; set; } = new();
+    public List<TrustedServerCert> TrustedServerCerts { get; set; } = new();
+    public bool AutoTokens { get; set; } = true;
+    public bool AutoCookies { get; set; } = true;
+    public int SchemaVersion { get; set; }
+}
 
 /// <summary>Persisted window/request state, stored under %AppData%\CertApiTester\state.json.</summary>
 public sealed class AppState
@@ -63,15 +86,12 @@ public sealed class AppState
     /// are still stored while off, so turning it back on works immediately.</summary>
     public bool AutoCookies { get; set; } = true;
 
-    /// <summary>UI theme: "Dark" (default) or "Light". Read at startup to pick the palette
-    /// overlay and updated live when the user toggles it from the title bar.</summary>
+    /// <summary>A setting of the former desktop application, kept as it is in workspaces that have
+    /// it, as are the update-check settings below and the window's size and place.</summary>
     public string Theme { get; set; } = "Dark";
 
-    /// <summary>Ask GitHub for a newer release when the app starts, at most once a day. Off unless
-    /// the user turns it on: the app makes no network call of its own without being asked.</summary>
     public bool CheckForUpdatesOnStart { get; set; }
 
-    /// <summary>When the opt-in startup check last asked GitHub, so it asks at most once a day.</summary>
     public DateTime? LastUpdateCheckUtc { get; set; }
 
     /// <summary>File-format version. 0 = files from before the Auto/None auth split. 1 = secrets
@@ -88,15 +108,22 @@ public sealed class AppState
     [JsonIgnore] public int LoadedSchemaVersion { get; private set; } = CurrentSchemaVersion;
 
     /// <summary>Secrets that could not be decrypted on this load, described for the user. In-memory
-    /// only: hosts print these (the CLI on stderr, the app in its status line) and the values they
+    /// only: the command line prints these on stderr, and the values they
     /// name have been treated as absent.</summary>
     [JsonIgnore] public List<string> SecretWarnings { get; } = new();
 
-    /// <summary>The live GUI state file under %AppData%. Computing the path has no side
+    /// <summary>The live workspace file under %AppData%. Computing the path has no side
     /// effects; <see cref="SaveTo"/> creates the directory when it first writes.</summary>
     public static string DefaultPath =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+        Path.Combine(AppDataFolder,
                      "CertApiTester", "state.json");
+
+    /// <summary>The user's roaming application data folder, from %APPDATA%. Every command needs it at
+    /// start-up, and asking Windows for the folder instead loads shell32, about 4 ms each time.</summary>
+    internal static string AppDataFolder =>
+        OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("APPDATA") is { } folder && Path.IsPathFullyQualified(folder)
+            ? folder
+            : Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
 
     public static AppState Load()
     {
@@ -139,8 +166,21 @@ public sealed class AppState
     /// <summary>Load from an explicit file. Throws on missing/corrupt files — callers decide.</summary>
     public static AppState LoadFrom(string path) => LoadFrom(path, SecretProtection.Default);
 
-    private static FileStream OpenSharedRead(string path) =>
-        new(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+    /// <summary>Opens a workspace file for reading. Another program that holds it open for a moment (a
+    /// virus scanner, a backup, a sync client) makes Windows refuse with a sharing violation, so the
+    /// open is retried for up to about a second before that is reported.</summary>
+    internal static FileStream OpenSharedRead(string path)
+    {
+        var deadline = Environment.TickCount64 + 1_000;
+        for (int attempt = 0; ; attempt++)
+        {
+            try { return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete); }
+            catch (IOException ex) when ((ex.HResult & 0xFFFF) is 32 or 33 && Environment.TickCount64 < deadline)
+            {
+                Thread.Sleep(Math.Min(1 + attempt, 20));
+            }
+        }
+    }
 
     /// <summary>Deterministic per-file cross-process named mutex identifier for <paramref name="path"/>.</summary>
     internal static string StateLockMutexName(string path)
@@ -267,25 +307,12 @@ public sealed class AppState
         RunWithStateLock(path, () => { action(); return 0; }, timeout);
 
     /// <summary>The file as stored, its secrets left encrypted: for a caller that needs only names
-    /// or settings (the app's theme at start, tab completion), and never saves it. Decrypting is a
+    /// or settings (tab completion), and never saves it. Decrypting is a
     /// call into lsass per secret, and a workspace can hold hundreds. Throws on missing/corrupt files.</summary>
     public static AppState PeekFrom(string path)
     {
         using var fs = OpenSharedRead(path);
         return JsonSerializer.Deserialize(fs, AppStateJson.Default.AppState) ?? new AppState();
-    }
-
-    /// <summary>Read only the root <c>Theme</c> property from a workspace file without deserializing
-    /// collections, history, or response bodies. Returns null if absent or unreadable.</summary>
-    public static string? PeekTheme(string path)
-    {
-        try
-        {
-            if (!File.Exists(path)) return null;
-            using var fs = OpenSharedRead(path);
-            return ScanRoot(fs, stopOnTheme: true, out string? theme, out _) ? theme : null;
-        }
-        catch { return null; }
     }
 
     /// <summary>The workspace read from its JSON, through the source-generated serializer: the same
@@ -295,13 +322,15 @@ public sealed class AppState
 
     /// <summary>The workspace as JSON, as <see cref="FromJson"/> reads it.</summary>
     public string ToJson(bool indented = false) =>
-        JsonSerializer.Serialize(this, indented ? AppStateJsonIndented.Default.AppState : AppStateJson.Default.AppState);
+        JsonSerializer.Serialize(this, indented ? AppStateJson.Indented.AppState : AppStateJson.Default.AppState);
 
     /// <summary>A deep copy of the workspace: what an export or a save writes from.</summary>
     public AppState DeepClone() => CloneForSave(stripWindowGeometry: false);
 
-    /// <summary>Load with an explicit protector — the seam the tests use to prove the degraded paths.</summary>
-    public static AppState LoadFrom(string path, ISecretProtector protector)
+    /// <summary>Load with an explicit protector — the seam the tests use to prove the degraded paths.
+    /// With <paramref name="responsesAsStored"/>, recorded responses stay encrypted until
+    /// <see cref="KnownGoodOf"/> reads one.</summary>
+    public static AppState LoadFrom(string path, ISecretProtector protector, bool responsesAsStored = false)
     {
         AppState state;
         using (var fs = OpenSharedRead(path))
@@ -309,29 +338,77 @@ public sealed class AppState
         state.LoadedSchemaVersion = state.SchemaVersion;
         // Remembered, so a save writes back what was read for every value that has not changed.
         var reusing = new ReusingProtector(protector);
-        StateSecrets.Unprotect(state, reusing, state.SecretWarnings);   // before Migrate, so migrations see plaintext
+        // before Migrate, so migrations see plaintext
+        if (responsesAsStored) StateSecrets.UnprotectExceptResponses(state, reusing, state.SecretWarnings);
+        else StateSecrets.Unprotect(state, reusing, state.SecretWarnings);
+        if (state.SecretWarnings.Count > 0) state._undecryptableIn = Path.GetFullPath(path);
         state._protector = reusing;
         state.Migrate();
         return state;
     }
 
-    /// <summary>Fast read-only load for one-off sends: decrypts only session tokens, session cookies,
-    /// and environment variables, skipping Tabs, History, and Collections DPAPI decryption. Never
-    /// save a state returned from this method directly — reload via <see cref="LoadFrom(string)"/>
-    /// if persisting changes.</summary>
+    /// <summary>The response recorded for a saved request, decrypted if the load left it as stored; null
+    /// when none is recorded.</summary>
+    /// <exception cref="InvalidDataException">It was encrypted for another user or machine.</exception>
+    public ResponseSnapshot? KnownGoodOf(CollectionNode node)
+    {
+        if (node.KnownGood is null || _protector is null) return node.KnownGood;
+        var read = StateSecrets.UnprotectKnownGood(node.KnownGood, _protector, out bool whole);
+        return whole ? read : throw new InvalidDataException(
+            $"the known-good response recorded for '{node.Name}' was encrypted for another Windows user or machine and cannot be read — run the request again to record a new one.");
+    }
+
+    /// <summary>The parts of a file workspace a one-off send reads: environments, session tokens and
+    /// cookies, and certificate pins. Secrets stay encrypted until <see cref="DecryptEnvironment"/>
+    /// or <see cref="DecryptFor"/> asks for them, because each one is a call into lsass and a send
+    /// uses one site's. Never save a state returned from this method: reload it with
+    /// <see cref="LoadFrom(string)"/> first.</summary>
     public static AppState LoadLightFrom(string path, ISecretProtector? protector = null)
     {
-        AppState state;
+        SendState read;
         using (var fs = OpenSharedRead(path))
-            state = JsonSerializer.Deserialize(fs, AppStateJson.Default.AppState) ?? new AppState();
-        state.LoadedSchemaVersion = state.SchemaVersion;
-        StateSecrets.UnprotectLight(state, protector ?? SecretProtection.Default, state.SecretWarnings);
-        return state;
+            read = JsonSerializer.Deserialize(fs, AppStateJson.Default.SendState) ?? new SendState();
+        return new AppState
+        {
+            Environments = read.Environments ?? new(),
+            SessionTokens = read.SessionTokens ?? new(),
+            SessionCookies = read.SessionCookies ?? new(),
+            TrustedServerCerts = read.TrustedServerCerts ?? new(),
+            AutoTokens = read.AutoTokens,
+            AutoCookies = read.AutoCookies,
+            SchemaVersion = read.SchemaVersion,
+            LoadedSchemaVersion = read.SchemaVersion,
+            _undecrypted = protector ?? SecretProtection.Default
+        };
+    }
+
+    /// <summary>What decrypts this state's secrets on demand; null when they already are.</summary>
+    [JsonIgnore] private ISecretProtector? _undecrypted;
+
+    /// <summary>After <see cref="LoadLightFrom"/>: decrypt the named environment's secret variables.</summary>
+    public void DecryptEnvironment(string? name)
+    {
+        if (_undecrypted is null || name is null) return;
+        StateSecrets.UnprotectPart(this, _undecrypted, SecretWarnings, _ => false, _ => false,
+            e => e.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>After <see cref="LoadLightFrom"/>: decrypt the session token and cookies kept for a
+    /// URL's origin.</summary>
+    public void DecryptFor(string url)
+    {
+        if (_undecrypted is null || TokenService.OriginOf(url) is not { } origin) return;
+        StateSecrets.UnprotectPart(this, _undecrypted, SecretWarnings,
+            t => AutoTokens && t.Origin == origin, c => AutoCookies && c.Origin == origin, _ => false);
     }
 
     /// <summary>The protector this state was loaded with, remembering the stored form of each
     /// value, so a save re-encrypts only what changed.</summary>
     [JsonIgnore] private ReusingProtector? _protector;
+
+    /// <summary>The file this state was loaded from, when it holds secrets this Windows user could not
+    /// decrypt: they are not in the state, so a save over that file keeps a copy of it first.</summary>
+    [JsonIgnore] private string? _undecryptableIn;
 
     /// <summary>Upgrade older states in place. Version 0 → 1: auth "None" predates the
     /// Auto/None split and meant "nothing configured", so it becomes "Auto". Version 1 → 2 needs no
@@ -361,7 +438,7 @@ public sealed class AppState
     public StateSaveResult Save()
     {
         try { return SaveTo(DefaultPath); }
-        catch { return new StateSaveResult { BackupPath = null }; }   // best effort for the GUI
+        catch { return new StateSaveResult { BackupPath = null }; }   // best effort
     }
 
     /// <summary>Write atomically: serialize to a temp file, then replace the target.</summary>
@@ -369,8 +446,7 @@ public sealed class AppState
 
     /// <summary>Write atomically with an explicit protector. Backs up the previous file before the
     /// first rewrite in the encrypted format, then serializes a deep clone with its secrets
-    /// encrypted — the live object graph (data-bound in the desktop application) never holds
-    /// ciphertext, even briefly.</summary>
+    /// encrypted — the live object graph never holds ciphertext, even briefly.</summary>
     public StateSaveResult SaveTo(string path, ISecretProtector protector) =>
         SaveTo(path, protector, stripWindowGeometry: false);
 
@@ -392,18 +468,14 @@ public sealed class AppState
         return CloneForSave(stripWindowGeometry);
     }
 
-    /// <summary>Encrypt and atomically write a snapshot produced by <see cref="SnapshotForSave"/>
-    /// using this instance's reusing protector cache.</summary>
-    public StateSaveResult SaveSnapshotTo(AppState snapshot, string path, ISecretProtector? protector = null) =>
-        WriteCloneTo(snapshot, path, protector ?? SecretProtection.Default);
-
     private StateSaveResult WriteCloneTo(AppState clone, string path, ISecretProtector protector)
     {
         string fullPath = Path.GetFullPath(path);
         return RunWithStateLock(fullPath, () =>
         {
             string? backup = null;
-            if (File.Exists(fullPath) && NeedsSecretUpgrade(fullPath))
+            bool dropsSecrets = string.Equals(_undecryptableIn, fullPath, StringComparison.OrdinalIgnoreCase);
+            if (File.Exists(fullPath) && (dropsSecrets || NeedsSecretUpgrade(fullPath)))
             {
                 backup = fullPath + "." + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".bak";
                 File.Copy(fullPath, backup, overwrite: true);
@@ -425,7 +497,7 @@ public sealed class AppState
             try
             {
                 using (var fs = File.Create(tmp))
-                    JsonSerializer.Serialize(fs, clone, AppStateJsonIndented.Default.AppState);
+                    JsonSerializer.Serialize(fs, clone, AppStateJson.File.AppState);
                 ReplaceWithRetry(tmp, fullPath);
             }
             finally
@@ -433,8 +505,9 @@ public sealed class AppState
                 try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
             }
             LoadedSchemaVersion = CurrentSchemaVersion;
+            _undecryptableIn = null;
 
-            return new StateSaveResult { BackupPath = backup, SecretsEncrypted = encrypted };
+            return new StateSaveResult { BackupPath = backup, SecretsEncrypted = encrypted, DroppedSecrets = dropsSecrets && backup is not null };
         });
     }
 
@@ -601,18 +674,16 @@ public sealed class AppState
         try
         {
             using var fs = OpenSharedRead(path);
-            if (!ScanRoot(fs, stopOnTheme: false, out _, out int? version)) return true;
+            if (!ScanRoot(fs, out int? version)) return true;
             return version is null || version < CurrentSchemaVersion;
         }
         catch { return true; }
     }
 
     /// <summary>Streams top-level JSON properties using <see cref="Utf8JsonReader"/> with zero DOM
-    /// allocation, optionally stopping as soon as <c>Theme</c> is found, or reading to EOF to
-    /// validate syntax and extract <c>SchemaVersion</c>.</summary>
-    private static bool ScanRoot(FileStream fs, bool stopOnTheme, out string? theme, out int? schemaVersion)
+    /// allocation, to the end of the file: it checks the syntax and reads <c>SchemaVersion</c>.</summary>
+    private static bool ScanRoot(FileStream fs, out int? schemaVersion)
     {
-        theme = null;
         schemaVersion = null;
         byte[] buffer = ArrayPool<byte>.Shared.Rent(65536);
         try
@@ -651,10 +722,9 @@ public sealed class AppState
                 }
 
                 int consumed = ProcessChunk(buffer.AsSpan(start, validBytes - start), isFinalBlock, ref state,
-                    ref depth, ref seenRootObject, ref currentProp, stopOnTheme, ref theme, ref schemaVersion,
-                    out bool done, out bool invalid);
+                    ref depth, ref seenRootObject, ref currentProp, ref schemaVersion,
+                    out bool invalid);
                 if (invalid) return false;
-                if (done) return true;
 
                 int totalConsumed = start + consumed;
                 int leftover = validBytes - totalConsumed;
@@ -669,10 +739,9 @@ public sealed class AppState
         finally { ArrayPool<byte>.Shared.Return(buffer); }
 
         static int ProcessChunk(ReadOnlySpan<byte> span, bool isFinalBlock, ref JsonReaderState state,
-            ref int depth, ref bool seenRootObject, ref string? currentProp, bool stopOnTheme,
-            ref string? theme, ref int? schemaVersion, out bool done, out bool invalid)
+            ref int depth, ref bool seenRootObject, ref string? currentProp,
+            ref int? schemaVersion, out bool invalid)
         {
-            done = false;
             invalid = false;
             var reader = new Utf8JsonReader(span, isFinalBlock, state);
             while (reader.Read())
@@ -695,14 +764,7 @@ public sealed class AppState
                         depth--;
                         break;
                     case JsonTokenType.PropertyName when depth == 1:
-                        if (reader.ValueTextEquals(nameof(Theme))) currentProp = nameof(Theme);
-                        else if (reader.ValueTextEquals(nameof(SchemaVersion))) currentProp = nameof(SchemaVersion);
-                        else currentProp = null;
-                        break;
-                    case JsonTokenType.String when depth == 1 && currentProp == nameof(Theme):
-                        theme = reader.GetString();
-                        currentProp = null;
-                        if (stopOnTheme) { done = true; return (int)reader.BytesConsumed; }
+                        currentProp = reader.ValueTextEquals(nameof(SchemaVersion)) ? nameof(SchemaVersion) : null;
                         break;
                     case JsonTokenType.Number when depth == 1 && currentProp == nameof(SchemaVersion):
                         if (reader.TryGetInt32(out int v)) schemaVersion = v;
@@ -766,34 +828,15 @@ public sealed class HistoryEntry
     public List<FormPart> FormParts { get; set; } = new();
 
     [JsonIgnore] public string EffectiveUrl => UrlHelper.Combine(BaseUrl, Url);
-
-    [JsonIgnore]
-    public string DisplayPath
-    {
-        get
-        {
-            if (Uri.TryCreate(EffectiveUrl, UriKind.Absolute, out var u))
-                return string.IsNullOrEmpty(u.PathAndQuery) ? "/" : u.PathAndQuery;
-            return string.IsNullOrEmpty(Url) ? EffectiveUrl : Url;
-        }
-    }
-
-    [JsonIgnore]
-    public string DisplayHost =>
-        Uri.TryCreate(EffectiveUrl, UriKind.Absolute, out var u) ? $"{u.Scheme}://{u.Host}" : "";
 }
 
 /// <summary>A node in the collections tree: either a folder (with children) or a saved request.</summary>
-public sealed class CollectionNode : System.ComponentModel.INotifyPropertyChanged
+public sealed class CollectionNode
 {
-    private string _name = "";
-    private int? _lastStatusCode;
-    private DateTime? _lastCheckedUtc;
-
     public string Id { get; set; } = System.Guid.NewGuid().ToString("N");
     public bool IsFolder { get; set; }
-    public string Name { get => _name; set { _name = value; Raise(nameof(Name)); } }
-    public System.Collections.ObjectModel.ObservableCollection<CollectionNode> Children { get; set; } = new();
+    public string Name { get; set; } = "";
+    public List<CollectionNode> Children { get; set; } = new();
     public RequestModel? Request { get; set; }   // populated when this is a saved request (not a folder)
 
     /// <summary>Folder-level defaults: the website and client certificate a request opened from
@@ -803,18 +846,10 @@ public sealed class CollectionNode : System.ComponentModel.INotifyPropertyChange
 
     /// <summary>The status code the last send of this saved request returned (null if it failed
     /// without a response, or if it has never been sent — see <see cref="LastCheckedUtc"/>).</summary>
-    public int? LastStatusCode
-    {
-        get => _lastStatusCode;
-        set { _lastStatusCode = value; RaiseStatus(); }
-    }
+    public int? LastStatusCode { get; set; }
 
     /// <summary>When this saved request was last sent (UTC); null if never.</summary>
-    public DateTime? LastCheckedUtc
-    {
-        get => _lastCheckedUtc;
-        set { _lastCheckedUtc = value; RaiseStatus(); }
-    }
+    public DateTime? LastCheckedUtc { get; set; }
 
     /// <summary>The response this saved request returned the last time it was known good (a 2xx),
     /// kept so `certapi send --diff known-good` has a baseline to compare against. Additive: null in
@@ -825,12 +860,11 @@ public sealed class CollectionNode : System.ComponentModel.INotifyPropertyChange
     /// known-good (2xx) result: a baseline that recorded a 500 would make every later diff lie.</summary>
     public void RecordResult(int? statusCode, DateTime utcNow, ResponseSnapshot? snapshot = null)
     {
-        _lastStatusCode = statusCode;
-        _lastCheckedUtc = utcNow;
+        LastStatusCode = statusCode;
+        LastCheckedUtc = utcNow;
         // Only a success replaces the baseline, and nothing ever clears it — a failing send is the
         // moment the last good response is most worth still having.
         if (snapshot is not null && statusCode is >= 200 and < 300) KnownGood = snapshot;
-        RaiseStatus();
     }
 
     /// <summary>Known good: the last send returned a 2xx.</summary>
@@ -854,19 +888,6 @@ public sealed class CollectionNode : System.ComponentModel.INotifyPropertyChange
             return $"Last checked {when} — {outcome}";
         }
     }
-
-    private void RaiseStatus()
-    {
-        Raise(nameof(LastStatusCode));
-        Raise(nameof(LastCheckedUtc));
-        Raise(nameof(IsKnownGood));
-        Raise(nameof(KnownGood));
-        Raise(nameof(HasResult));
-        Raise(nameof(StatusSummary));
-    }
-
-    /// <summary>Method badge shown before a saved request's name; a folder mark for folders.</summary>
-    [JsonIgnore] public string MethodBadge => IsFolder ? "▸" : Request?.Method ?? "";
 
     /// <summary>Build the UI-free collection DTO from this node (the reverse of
     /// <see cref="FromParsed"/>), e.g. to export as an OpenAPI document. Auth values ride along
@@ -946,106 +967,64 @@ public sealed class CollectionNode : System.ComponentModel.INotifyPropertyChange
             });
         return folder;
     }
-
-    public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
-    private void Raise(string n) => PropertyChanged?.Invoke(this, new(n));
 }
 
 /// <summary>A named environment holding <c>{{variable}}</c> values.</summary>
-public sealed class ApiEnvironment : System.ComponentModel.INotifyPropertyChanged
+public sealed class ApiEnvironment
 {
-    private string _name = "";
     public string Id { get; set; } = System.Guid.NewGuid().ToString("N");
-    public string Name { get => _name; set { _name = value; Raise(nameof(Name)); } }
-    public System.Collections.ObjectModel.ObservableCollection<Variable> Variables { get; set; } = new();
-
-    public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
-    private void Raise(string n) => PropertyChanged?.Invoke(this, new(n));
+    public string Name { get; set; } = "";
+    public List<Variable> Variables { get; set; } = new();
 }
 
-public sealed class Variable : System.ComponentModel.INotifyPropertyChanged
+public sealed class Variable
 {
-    private string _key = "";
-    private string _value = "";
-    private bool _secret;
-    public string Key { get => _key; set { _key = value; Raise(nameof(Key)); } }
-    public string Value { get => _value; set { _value = value; Raise(nameof(Value)); } }
+    public string Key { get; set; } = "";
+    public string Value { get; set; } = "";
 
     /// <summary>Marks this value as a secret: it is encrypted in the workspace file rather than
     /// stored in the clear. Additive and false by default, so a variable written before this existed
     /// loads as a plain value.</summary>
-    public bool Secret { get => _secret; set { _secret = value; Raise(nameof(Secret)); } }
-
-    public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
-    private void Raise(string n) => PropertyChanged?.Invoke(this, new(n));
+    public bool Secret { get; set; }
 }
 
-public sealed class HeaderRow : System.ComponentModel.INotifyPropertyChanged
+public sealed class HeaderRow
 {
-    private bool _enabled = true;
-    private string _name = "";
-    private string _value = "";
-
-    public bool Enabled { get => _enabled; set { _enabled = value; Raise(nameof(Enabled)); } }
-    public string Name { get => _name; set { _name = value; Raise(nameof(Name)); } }
-    public string Value { get => _value; set { _value = value; Raise(nameof(Value)); } }
-
-    public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
-    private void Raise(string n) => PropertyChanged?.Invoke(this, new(n));
+    public bool Enabled { get; set; } = true;
+    public string Name { get; set; } = "";
+    public string Value { get; set; } = "";
 }
 
-public sealed class ParamRow : System.ComponentModel.INotifyPropertyChanged
+public sealed class ParamRow
 {
-    private bool _enabled = true;
-    private string _key = "";
-    private string _value = "";
-
-    public bool Enabled { get => _enabled; set { _enabled = value; Raise(nameof(Enabled)); } }
-    public string Key { get => _key; set { _key = value; Raise(nameof(Key)); } }
-    public string Value { get => _value; set { _value = value; Raise(nameof(Value)); } }
-
-    public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
-    private void Raise(string n) => PropertyChanged?.Invoke(this, new(n));
+    public bool Enabled { get; set; } = true;
+    public string Key { get; set; } = "";
+    public string Value { get; set; } = "";
 }
 
 /// <summary>One row in the multipart/form-data body editor: a text field or a file upload.</summary>
-public sealed class FormPart : System.ComponentModel.INotifyPropertyChanged
+public sealed class FormPart
 {
-    private bool _enabled = true;
-    private string _name = "";
-    private bool _isFile;
-    private string _value = "";
-
-    public bool Enabled { get => _enabled; set { _enabled = value; Raise(nameof(Enabled)); } }
-    public string Name { get => _name; set { _name = value; Raise(nameof(Name)); } }
+    public bool Enabled { get; set; } = true;
+    public string Name { get; set; } = "";
 
     /// <summary>False: <see cref="Value"/> is a text field value. True: <see cref="Value"/> is a file path to upload.</summary>
-    public bool IsFile { get => _isFile; set { _isFile = value; Raise(nameof(IsFile)); } }
-    public string Value { get => _value; set { _value = value; Raise(nameof(Value)); } }
-
-    public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
-    private void Raise(string n) => PropertyChanged?.Invoke(this, new(n));
+    public bool IsFile { get; set; }
+    public string Value { get; set; } = "";
 }
 
 public enum CaptureSource { Body, Header }
 
 /// <summary>A rule that saves a value from a response into an environment variable after a send.</summary>
-public sealed class CaptureRule : System.ComponentModel.INotifyPropertyChanged
+public sealed class CaptureRule
 {
-    private bool _enabled = true;
-    private string _variable = "";
-    private CaptureSource _source = CaptureSource.Body;
-    private string _path = "";
-
-    public bool Enabled { get => _enabled; set { _enabled = value; Raise(nameof(Enabled)); } }
-    public string Variable { get => _variable; set { _variable = value; Raise(nameof(Variable)); } }
-    public CaptureSource Source { get => _source; set { _source = value; Raise(nameof(Source)); } }
-    public string Path { get => _path; set { _path = value; Raise(nameof(Path)); } }
+    public bool Enabled { get; set; } = true;
+    public string Variable { get; set; } = "";
+    [JsonIgnore] public CaptureSource Source { get; set; } = CaptureSource.Body;
+    [JsonPropertyName("Source")] public int SourceNumber { get => (int)Source; set => Source = (CaptureSource)value; }
+    public string Path { get; set; } = "";
 
     public CaptureSpec ToSpec() => new(Variable.Trim(), Source == CaptureSource.Header, Path.Trim());
-
-    public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
-    private void Raise(string n) => PropertyChanged?.Invoke(this, new(n));
 }
 
 /// <summary>A stored snapshot of the response for a history entry — what the History list replays

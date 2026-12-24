@@ -49,21 +49,20 @@ load-generator saturation without mock-server serialization bottlenecks.
 ## Generating typed mTLS SDKs (`certapi export sdk`)
 
 Generate self-contained, strongly-typed mTLS client code in **C#**, **TypeScript**, or **Python**
-from an OpenAPI 3.x / Swagger 2.0 JSON spec, `.proto` file/directory, HAR archive, or `.certsnap`
-cassette:
+from an OpenAPI 3.x / Swagger 2.0 JSON spec, HAR archive, or `.certsnap` cassette:
 
 ```powershell
 # C# mTLS client from an OpenAPI spec
 certapi export sdk csharp --from-openapi .\api.json -o ApiClient.cs
 
-# TypeScript client from a .proto definition (with import search path)
-certapi export sdk typescript --from-proto .\orders.proto --proto-path .\protos -o client.ts
+# TypeScript client from recorded browser traffic
+certapi export sdk typescript --from-har .\capture.har -o client.ts
 
 # Python mTLS client synthesized from a recorded .certsnap cassette
 certapi export sdk python --from-cassette .\smoke.certsnap -o client.py
 ```
 
-## Schemaless `.proto` inference (`certapi export proto`) & built-in `.proto` compilation
+## Schemaless `.proto` inference (`certapi export proto`)
 
 When you have binary Protocol Buffers or gRPC wire traffic without the original `.proto` schema,
 `certapi export proto` infers a clean, compilable `proto3` definition directly from a raw `.bin`
@@ -74,22 +73,17 @@ certapi export proto --from-bin .\response.bin --package acme.v1 --message Order
 certapi export proto --from-cassette .\grpc-session.certsnap --package acme.v1 -o inferred.proto
 ```
 
-You can feed any `.proto` file straight back into `certapi grpc --proto .\order.proto` without
-installing `protoc` — the built-in compiler resolves proto2/proto3 definitions and Well-Known Types
-in process.
-
 ## Portable Linux & macOS headless CLI (`-p:CertapiPortable=true`)
 
 While `certapi` was built first for the Windows certificate store, the full headless CLI engine —
-45 commands including `batch`, `bench`, `doctor`, `audit`, `inspect`, `workspace`, `cassette`,
-`diff-env`, `graphql`, `pki`, `twin`, `mcp`, and embedded **CertAPI Studio** (`certapi ui`) — builds
-and runs cleanly on Linux and macOS with `.pfx`/`.pem` client certificates:
+every command except `browse`, including `batch`, `bench`, `doctor`, `audit`, `inspect`, `workspace`, `cassette`,
+`diff-env`, `graphql`, `pki`, `twin` and `mcp` — builds and runs cleanly on Linux and macOS with `.pfx`/`.pem` client certificates:
 
 ```bash
 dotnet build src/ApiTester.Cli/ApiTester.Cli.csproj -c Release -p:CertapiPortable=true -warnaserror
 dotnet run --project src/ApiTester.Cli/ApiTester.Cli.csproj -c Release -p:CertapiPortable=true -- --version
 ```
 
-The portable build omits only Windows-specific WebView2 `browse`. See [Building from Source](25-Building-from-Source.md) for Native AOT (`-p:CertapiAot=true`) and offline build instructions.
+The portable build omits only Windows-specific WebView2 `browse`. See [Building from Source](25-Building-from-Source.md) for the Windows build and the release script.
 
 Back to [Table of Contents](00-Table-of-Contents.md).
