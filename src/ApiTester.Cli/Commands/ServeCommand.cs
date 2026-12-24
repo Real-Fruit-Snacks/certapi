@@ -101,7 +101,17 @@ public static class ServeCommand
         var requestHeaderRemovals = args.Values("--remove-request-header");
         var responseHeaderSets = args.Values("--response-header");
         var responseHeaderRemovals = args.Values("--remove-response-header");
-        var transportOverrides = TransportFlags.Parse(args, out _, environment: null, services.Profile);
+        // Whether an option is on the command line, for those a shared reader has taken already.
+        bool Typed(string name) => args.Original.Any(t => t.Equals(name, StringComparison.OrdinalIgnoreCase) ||
+            t.StartsWith(name + "=", StringComparison.OrdinalIgnoreCase));
+        var transportOverrides = TransportFlags.Parse(args, out bool showRedirects, environment: null, services.Profile);
+        // The gateway hands back the 3xx and the bytes a site sent, over HTTP/1.1 or HTTP/2.
+        if (transportOverrides.Version is HttpVersionMode.Http3)
+            throw new CliUsageException("serve connects to its sites over HTTP/1.1 or HTTP/2; --http3 cannot be used with it.");
+        if (transportOverrides.FollowAsked || transportOverrides.MaxRedirects is not null || showRedirects)
+            throw new CliUsageException("serve follows no redirects, its caller gets each 3xx as the site sent it: -L/--location, --max-redirs and --show-redirects cannot be used with it.");
+        if (Typed("--compressed"))
+            throw new CliUsageException("serve decompresses nothing, its caller gets the bytes the site sent: --compressed cannot be used with it.");
         string? allowRaw = args.ListValue("--allow") ?? (sp is { Allow.Count: > 0 } ? string.Join(",", sp.Allow) : null);
         string? listen = args.Value("--listen") ?? sp?.Listen;
         bool vhost = args.OptionalValue(out var vhostSuffix, "--vhost");
@@ -142,6 +152,8 @@ public static class ServeCommand
             shadowIgnores.Count > 0 || shadowDiffPath is not null || shadowExportSuitePath is not null;
         if (anyShadowSecondary && string.IsNullOrWhiteSpace(shadowUrlRaw))
             throw new CliUsageException("--shadow-* options require --shadow <url>.");
+        if (shadowCertSel is null && (shadowCertPassword is not null || shadowKeyFile is not null))
+            throw new CliUsageException("--shadow-cert-password and --shadow-key-file belong to a certificate file: name it with --shadow-cert.");
 
         Uri? shadowUri = null;
         double shadowRate = 1.0;
@@ -229,6 +241,10 @@ public static class ServeCommand
         // Every certificate the gateway is given, with how it was chosen, so a renewal is found while it runs.
         var watchedCertificates = new List<(X509Certificate2 Certificate, CertificateOrigin Origin)>();
         if (cert is not null && certOrigin is not null) watchedCertificates.Add((cert, certOrigin));
+        if (certOrigin?.File is null && (Typed("--cert-password") || Typed("--key-file") || Typed("--key")))
+            throw new CliUsageException("--cert-password and --key-file belong to a certificate file: name it with --cert-file.");
+        if (cert is null && Typed("--cert-pin"))
+            throw new CliUsageException("--cert-pin unlocks the key of the client certificate: name one with --cert or --cert-file.");
 
         var positionals = args.Positionals();
         // The positional upstream is sugar for --upstream /=<url>, so one form, the other, or both
@@ -363,12 +379,14 @@ public static class ServeCommand
         // The gateway retries on its callers' behalf only when asked to for the gateway: --retry
         // typed here, or the profile's serve section. A profile's top-level retry is for send, and
         // a caller that retries itself would otherwise have each of its attempts multiplied.
-        bool retryTyped = args.Original.Any(t => t == "--retry" || t.StartsWith("--retry=", StringComparison.Ordinal));
+        bool retryTyped = Typed("--retry");
         if (!retryTyped)
         {
             if (sp?.Retry is < 0 or > 100)
                 throw new CliUsageException($"profile serve.retry expects 0-100, got {sp.Retry}.");
             transport = transport with { Retries = sp?.Retry ?? 0 };
+            if (transport.Retries == 0 && (Typed("--retry-on") || Typed("--retry-delay") || Typed("--retry-unsafe") || Typed("--no-retry-transport")))
+                throw new CliUsageException("--retry-on, --retry-delay, --retry-unsafe and --no-retry-transport shape the retries --retry asks for, so they need --retry <n>.");
         }
         foreach (var route in routes.All)
         {
@@ -376,6 +394,11 @@ public static class ServeCommand
             if (ApiClient.ValidateTransport(siteTransport, route.Upstream.ToString()) is { } transportProblem)
                 throw new CliUsageException(route.Settings?.Sni is null ? transportProblem : $"site {route.Name ?? route.PathPrefix}: {transportProblem.Replace("--sni", "\"sni\"")}");
         }
+        // Whether a proxy applies to a host on the --allow list is known when a caller names it, except
+        // when one was named here for all of them.
+        if (allow is not null && ApiClient.ValidateTransport(transport,
+                transport.Proxy == ProxyMode.Explicit && transport.NoProxy.Count == 0 ? "https://any.invalid/" : "") is { } dynamicProblem)
+            throw new CliUsageException(dynamicProblem);
 
         // Written by a background thread (ServeLog): a console that blocks (a QuickEdit selection)
         // or draws slowly (a remote session) must never hold up a request the gateway is relaying.
@@ -410,6 +433,7 @@ public static class ServeCommand
         if (allow is not null) gateway.EnableDynamicUpstreams(allow);
         gateway.SafeMode = services.SafeMode;
         gateway.PlainHttp2 = transportOverrides.Version is HttpVersionMode.Http2;
+        gateway.PriorKnowledgeHttp2 = Typed("--http2-prior-knowledge");
         gateway.MaxConnectionsPerSite = maxConnections;
         gateway.ConnectionLifetime = connectionLifetime;
         if (winUser is not null || windowsAuth)
@@ -420,7 +444,9 @@ public static class ServeCommand
         // An upgrade cannot go through the gateway at all — HttpClient cannot carry one — so it
         // gets its own relay, built only when upgrades are actually allowed. It connects through
         // the gateway's own handler configuration, so proxy, pins, roots and the certificate apply.
-        var relay = allowUpgrade ? new GatewayWebSocketRelay(gateway) : null;
+        var relay = !allowUpgrade ? null
+            : timeoutRaw is null ? new GatewayWebSocketRelay(gateway)
+            : new GatewayWebSocketRelay(gateway) { ConnectBudget = TimeSpan.FromSeconds(timeoutSeconds) };
         VirtualHosts? vhosts = null;
         if (vhost)
         {
@@ -525,7 +551,8 @@ public static class ServeCommand
                 ? cert
                 : ResolveShadowCert(shadowCertSel, shadowCertPassword, shadowKeyFile, store, services);
             string safeShadowUrl = HarWriter.RecordedUrl(shadowUri.AbsoluteUri, includeSecrets: false);
-            summary.Add($"  shadowing {shadowRate * 100:0.#}% of forwarded requests to {safeShadowUrl} (max body {shadowMaxBody} B, timeout {shadowTimeoutSec} s)" +
+            summary.Add($"  shadowing {shadowRate * 100:0.#}% of forwarded requests to {safeShadowUrl} (max body {shadowMaxBody} B, timeout {shadowTimeoutSec} s" +
+                (transport.Proxy == ProxyMode.Explicit || transport.PacUrl is not null ? ", connected directly and not through the proxy)" : ")") +
                 (shadowDiffPath is not null ? $" · diff -> {shadowDiffPath}" : "") +
                 (shadowExportSuitePath is not null ? $" · suite -> {shadowExportSuitePath}" : ""));
         }
@@ -569,6 +596,18 @@ public static class ServeCommand
         // console window has to let the gateway come to it.
         using var console = new ConsoleClose(services.Cancel);
 
+        void OpenWhenAsked()
+        {
+            if (!openTyped) return;
+            // The first site's own address unless a path was given; only ever a URL on this gateway.
+            string first = vhosts is not null && routes.All.Count > 0
+                ? $"{scheme}://{vhosts.HostFor(routes.All[0])}:{port}/"
+                : $"{scheme}://127.0.0.1:{port}" + (routes.All.Count > 0 ? routes.All[0].PathPrefix.TrimEnd('/') + "/" : "/");
+            string url = openPath is null ? first : $"{scheme}://127.0.0.1:{port}/" + openPath.TrimStart('/');
+            try { services.OpenFile(url); Log($"opened {url} in your browser"); }
+            catch (Exception ex) { Log($"warning: could not open a browser ({ex.Message}); go to {url}"); }
+        }
+
         TrafficShadowEngine? CreateShadowEngine()
         {
             if (shadowUri is null) return null;
@@ -583,7 +622,12 @@ public static class ServeCommand
                 IgnoreJsonPaths: shadowIgnores,
                 DiffOutputPath: shadowDiffPath,
                 ExportSuitePath: shadowExportSuitePath,
-                IncludeSecrets: false);
+                IncludeSecrets: false)
+            {
+                Transport = transport,
+                Trust = trustPredicates.For(shadowUri.Host),
+                AcceptWith = "--shadow-ca-file, `certapi trust add` or --shadow-insecure"
+            };
             var engine = new TrafficShadowEngine(shadowOptions, d =>
             {
                 if (d.ShadowError is not null)
@@ -603,7 +647,7 @@ public static class ServeCommand
             try { engine.FlushAndWriteOutputsAsync().GetAwaiter().GetResult(); }
             catch (Exception ex) { lost = ex.Message; }
             try { engine.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { /* its results are out, or lost as said below */ }
-            Log($"shadow summary: {engine.CompletedCount} completed, {engine.DriftedCount} drifted, {engine.ErrorCount} errors, {engine.DroppedCount} dropped.");
+            Log($"shadow summary: {engine.CompletedCount} completed, {engine.DriftedCount} drifted, {engine.ErrorCount} errors, {engine.DroppedCount} dropped." + engine.LeftOut());
             if (lost is not null) Log("warning: could not write the shadow results: " + lost);
             return lost is null;
         }
@@ -665,6 +709,7 @@ public static class ServeCommand
                 h2Watches = StartWatches(policy.Health);
                 Log($"HTTP/2 + gRPC gateway listening on {h2Server.BaseUrl}/ (ALPN {(tls ? "h2, http/1.1" : "h2c, http/1.1")}, trailers preserved)");
                 foreach (var line in summary) Log(line);
+                OpenWhenAsked();
                 try { Task.Delay(Timeout.Infinite, console.Token).GetAwaiter().GetResult(); }
                 catch (OperationCanceledException) { }
             }
@@ -779,16 +824,7 @@ public static class ServeCommand
 
         Log($"listening on {scheme}://127.0.0.1:{port}/" + (vhosts is null ? "" : $" and {scheme}://*.{vhosts.Suffix}:{port}/"));
         foreach (var line in summary) Log(line);
-        if (openTyped)
-        {
-            // The first site's own address unless a path was given; only ever a URL on this gateway.
-            string first = vhosts is not null && routes.All.Count > 0
-                ? $"{scheme}://{vhosts.HostFor(routes.All[0])}:{port}/"
-                : $"{scheme}://127.0.0.1:{port}" + (routes.All.Count > 0 ? routes.All[0].PathPrefix.TrimEnd('/') + "/" : "/");
-            string url = openPath is null ? first : $"{scheme}://127.0.0.1:{port}/" + openPath.TrimStart('/');
-            try { services.OpenFile(url); Log($"opened {url} in your browser"); }
-            catch (Exception ex) { Log($"warning: could not open a browser ({ex.Message}); go to {url}"); }
-        }
+        OpenWhenAsked();
         if (extraPrefix is not null && extraPrefix != $"{scheme}://127.0.0.1:{port}/" && listen is not null)
             Log($"also listening on {extraPrefix} — token required; every caller that reaches it uses your client certificate.");
         if (tls)
@@ -842,7 +878,7 @@ public static class ServeCommand
                     {
                         health.Busy();
                         var turnedAway = context;
-                        _ = Task.Run(() => AnswerBusy(turnedAway, maxRequests, RequestLog));
+                        _ = Task.Run(() => AnswerBusyAsync(turnedAway, maxRequests, RequestLog));
                         continue;
                     }
                     health.Request();
@@ -916,6 +952,8 @@ public static class ServeCommand
             try { return services.Own(CertificateFileLoader.Load(selector, password, keyFile)); }
             catch (CertificateFileException ex) { throw new CliDataException($"--shadow-cert: {ex.Message}"); }
         }
+        if (password is not null || keyFile is not null)
+            throw new CliUsageException($"--shadow-cert-password and --shadow-key-file belong to a certificate file, and --shadow-cert names none ('{selector}' is no file).");
         bool includeLocalMachine = store.Equals("LocalMachine", StringComparison.OrdinalIgnoreCase);
         var items = services.ListCertificates(includeLocalMachine);
         var matches = items.Where(c =>
@@ -1220,16 +1258,20 @@ public static class ServeCommand
         var subProtocols = (req.Headers["Sec-WebSocket-Protocol"] ?? "")
             .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
-        var upstream = GatewayWebSocketRelay.ToWebSocketUri(target);
-        HttpListenerWebSocketContext accepted;
+        GatewayWebSocketRelay.Upstream? site = null;
+        Exception? failure = null;
+        try { site = await relay.ConnectAsync(GatewayWebSocketRelay.ToWebSocketUri(target), route, subProtocols, headers, ct); }
+        catch (Exception ex) { failure = ex; }
+
         // Still an ordinary HTTP exchange until the accept succeeds, so a refusal is an ordinary
-        // HTTP answer rather than a close frame. The subprotocol the browser is told is decided
-        // after the upstream answers in a stricter relay; here the first offered is echoed when
-        // any was, which is what every upstream that accepts the first one expects.
-        string? acceptedProtocol = subProtocols.Length > 0 ? subProtocols[0] : null;
-        try { accepted = await context.AcceptWebSocketAsync(acceptedProtocol); }
+        // HTTP answer rather than a close frame. An upstream that was not reached picked nothing: the
+        // first subprotocol offered then stands in, because a browser that is told none of those it
+        // offered drops the connection before it reads why.
+        HttpListenerWebSocketContext accepted;
+        try { accepted = await context.AcceptWebSocketAsync(site is not null ? site.SubProtocol : subProtocols.FirstOrDefault()); }
         catch (Exception ex)
         {
+            site?.Dispose();
             try { context.Response.StatusCode = 400; context.Response.Close(); } catch { }
             log($"{method,-6} {Shown()}  -> 400 (upgrade refused: {ex.Message})");
             return;
@@ -1237,17 +1279,18 @@ public static class ServeCommand
 
         try
         {
-            await relay.RelayAsync(accepted.WebSocket, upstream, route, subProtocols, headers, ct);
+            if (site is null)
+            {
+                await relay.RefuseAsync(accepted.WebSocket, failure!, ct);
+                log($"{method,-6} {Shown()}  -> websocket failed ({failure!.Message})");
+                return;
+            }
+            await relay.RelayAsync(accepted.WebSocket, site, ct);
             log($"{method,-6} {Shown()}  -> 101 (websocket closed)");
         }
-        catch (Exception ex)
-        {
-            // The relay has already closed the browser with 1011 and told it why, so there is
-            // nothing left to send: the reason is only worth writing down.
-            log($"{method,-6} {Shown()}  -> websocket failed ({ex.Message})");
-        }
-        // The socket belongs to the context that accepted it, so it is disposed here; the relay
-        // never disposes what it was handed.
+        catch (Exception ex) { log($"{method,-6} {Shown()}  -> websocket failed ({ex.Message})"); }
+        // The browser's socket belongs to the context that accepted it, so it is disposed here; the
+        // relay disposes only its own.
         finally { accepted.WebSocket.Dispose(); }
     }
 
@@ -1336,6 +1379,49 @@ public static class ServeCommand
             // A gateway path from a browser-relative one (a Referer's path, say).
             string FromBrowser(string p) => vhostMount is null ? p : VirtualHosts.GatewayPath(vhostMount, p);
 
+            // The headers of a site's answer as the caller gets them. With every accommodation off the
+            // rewriter hands back the upstream's headers as they were, which is what keeps the default
+            // relay faithful.
+            IReadOnlyList<KeyValuePair<string, string>> ForCaller(IReadOnlyList<KeyValuePair<string, string>> from, GatewayRoute? site, BrowserOptions options)
+            {
+                if (site is not null)
+                {
+                    from = BrowserRewriter.RewriteResponseHeaders(from, req.Headers["Origin"], ForBrowser(site), options, out var warnings);
+                    foreach (var warning in warnings)
+                    {
+                        // The upstream answering CORS itself is the same news on every response;
+                        // said once per site, it is a hint rather than noise.
+                        if (warning.StartsWith(BrowserRewriter.UpstreamCorsNote, StringComparison.Ordinal) &&
+                            !UpstreamCorsNoted.GetOrCreateValue(browser).TryAdd(site.Upstream.Host, true)) continue;
+                        log("warning: " + warning);
+                    }
+                }
+                // After the browser rewrites, so a header the operator configured explicitly wins
+                // over one the gateway injected — someone overriding Access-Control-Allow-Origin
+                // deliberately gets their value. Applied whether or not any browser accommodation is
+                // on: a header rule is not a browser concern.
+                return headerRules.ApplyToResponse(from);
+            }
+            bool RewritesBody(int status, IReadOnlyList<KeyValuePair<string, string>> answer, bool whole = false) =>
+                browser.RewriteBody &&
+                !method.Equals("HEAD", StringComparison.OrdinalIgnoreCase) &&
+                status is not (204 or 206 or 304) &&
+                HeaderValue(answer, "Content-Range") is null &&
+                BodyRewriter.Applies(HeaderValue(answer, "Content-Type"), whole || HeaderValue(answer, "Content-Length") is not null);
+            // Null for a body that cannot be read or names nothing to rewrite: it goes out byte for
+            // byte, headers untouched.
+            byte[]? Rewritten(byte[] body, GatewayRoute site, ref IReadOnlyList<KeyValuePair<string, string>> answer)
+            {
+                if (BodyRewriter.Rewrite(body, HeaderValue(answer, "Content-Encoding"),
+                        HeaderValue(answer, "Content-Type"), ForBrowser(site), browser) is not { } rewritten) return null;
+                answer = answer
+                    .Where(h => !h.Key.Equals("Content-Encoding", StringComparison.OrdinalIgnoreCase) &&
+                                !h.Key.Equals("Content-Length", StringComparison.OrdinalIgnoreCase))
+                    .Append(new("Content-Length", rewritten.Length.ToString(System.Globalization.CultureInfo.InvariantCulture)))
+                    .ToList();
+                return rewritten;
+            }
+
             // A CORS preflight is answered before the token check: a browser cannot attach
             // Authorization or a custom header to a preflight, so checking first would make
             // --token and --cors mutually exclusive. The preflight itself carries nothing and
@@ -1378,7 +1464,7 @@ public static class ServeCommand
             // http://api.gw.localhost:8819/_certapi/health answers as the path form does.
             if (MtlsGateway.IsOwnEndpoint(asSent))
             {
-                await AnswerSelfAsync(res, asSent, gateway, routes, policy, ct);
+                await AnswerSelfAsync(res, method, asSent, gateway, routes, policy, ct);
                 log($"{method,-6} {Shown()}  -> {res.StatusCode} (gateway)");
                 return;
             }
@@ -1413,11 +1499,18 @@ public static class ServeCommand
                 {
                     res.StatusCode = recorded.Status;
                     if (recorded.StatusText is { } st) res.StatusDescription = st;
-                    foreach (var h in recorded.Headers)
+                    GatewayRoute? site = null;
+                    try { site = gateway.ResolveTarget(pathAndQuery, out _, out _); } catch (GatewayTargetException) { } catch (GatewayHostNotAllowedException) { }
+                    // A session recorded with --rewrite-location has the site's mount in its paths already.
+                    bool mounted = site is not null && site.PathPrefix != "/" &&
+                        HeaderValue(recorded.Headers, "Location")?.StartsWith(site.PathPrefix + "/", StringComparison.Ordinal) == true;
+                    var recordedHeaders = ForCaller(recorded.Headers, site, mounted ? browser with { RewriteLocation = false } : browser);
+                    byte[] recordedBody = recorded.Body;
+                    if (site is not null && RewritesBody(recorded.Status, recordedHeaders, whole: true))
+                        recordedBody = Rewritten(recordedBody, site, ref recordedHeaders) ?? recordedBody;
+                    foreach (var h in recordedHeaders)
                         try { res.Headers.Add(h.Key, h.Value); } catch (ArgumentException) { /* restricted header HttpListener manages */ }
-                    res.ContentLength64 = recorded.Body.Length;
-                    await res.OutputStream.WriteAsync(recorded.Body, ct);
-                    res.Close();
+                    await SendOwnAsync(res, method, recordedBody, ct);
                     log($"{method,-6} {Shown()}  -> {recorded.Status} (replay {matchKind})  {sw.ElapsedMilliseconds} ms");
                 }
                 else
@@ -1437,18 +1530,26 @@ public static class ServeCommand
             if (policy.Token is not null) headers = StripToken(headers, policy.Token);
             if (policy.Forwarded) headers = AddForwarded(headers, req, policy);
 
+            // What a request to this site gets on top: the site's own headers, the browser rewrites, the
+            // cookies --cookie-jar holds for it and the token --auto-token has.
+            IReadOnlyList<KeyValuePair<string, string>> ForSite(IReadOnlyList<KeyValuePair<string, string>> from, GatewayRoute site, Uri target)
+            {
+                var result = MtlsGateway.WithSiteHeaders(from, site);
+                result = BrowserRewriter.RewriteRequestHeaders(result, ForBrowser(site), browser,
+                    p => { try { return gateway.ResolveTarget(FromBrowser(p), out var u, out _) is null ? null : u; } catch { return null; } });
+                result = WithJarCookies(result, policy.CookieJar, target);
+                if (policy.TokenState is not { } tokenState) return result;
+                var mutable = new List<KeyValuePair<string, string>>(result);
+                return TokenService.AutoAttach(tokenState, target.ToString(), mutable, out _) is null ? result : mutable;
+            }
+
             if (relay is not null && browser.AllowUpgrade && req.IsWebSocketRequest)
             {
                 var upgradeHeaders = headerRules.ApplyToRequest(headers);
                 try
                 {
                     if (gateway.ResolveTarget(pathAndQuery, out var wsTarget, out _) is { } wsRoute && wsTarget is not null)
-                    {
-                        upgradeHeaders = MtlsGateway.WithSiteHeaders(upgradeHeaders, wsRoute);
-                        upgradeHeaders = BrowserRewriter.RewriteRequestHeaders(upgradeHeaders, ForBrowser(wsRoute), browser,
-                            p => { try { return gateway.ResolveTarget(FromBrowser(p), out var u, out _) is null ? null : u; } catch { return null; } });
-                        upgradeHeaders = WithJarCookies(upgradeHeaders, policy.CookieJar, wsTarget);
-                    }
+                        upgradeHeaders = ForSite(upgradeHeaders, wsRoute, wsTarget);
                 }
                 catch (GatewayTargetException) { } catch (GatewayHostNotAllowedException) { }   // RelayUpgradeAsync answers these
                 await RelayUpgradeAsync(context, gateway, relay, upgradeHeaders, pathAndQuery, log, ct);
@@ -1507,19 +1608,7 @@ public static class ServeCommand
             GatewayRoute? targetRoute = null;
             Uri? targetUri = null;
             try { targetRoute = gateway.ResolveTarget(pathAndQuery, out targetUri, out _); } catch (GatewayTargetException) { } catch (GatewayHostNotAllowedException) { }
-            if (targetRoute is not null && targetUri is not null)
-            {
-                forwardHeaders = MtlsGateway.WithSiteHeaders(forwardHeaders, targetRoute);
-                forwardHeaders = BrowserRewriter.RewriteRequestHeaders(forwardHeaders, ForBrowser(targetRoute), browser,
-                    p => { try { return gateway.ResolveTarget(FromBrowser(p), out var u, out _) is null ? null : u; } catch { return null; } });
-                forwardHeaders = WithJarCookies(forwardHeaders, policy.CookieJar, targetUri);
-                if (policy.TokenState is { } tokenState)
-                {
-                    var mutable = new List<KeyValuePair<string, string>>(forwardHeaders);
-                    if (TokenService.AutoAttach(tokenState, targetUri.ToString(), mutable, out _) is not null)
-                        forwardHeaders = mutable;
-                }
-            }
+            if (targetRoute is not null && targetUri is not null) forwardHeaders = ForSite(forwardHeaders, targetRoute, targetUri);
             var forwardReq = gwReq with { Headers = forwardHeaders };
 
             caller = gateway.Callers.Watch(req.LocalEndPoint, req.RemoteEndPoint, ct);
@@ -1535,53 +1624,19 @@ public static class ServeCommand
                 if (gwResp.ReasonPhrase is { } reason) res.StatusDescription = reason;
 
                 // The forward above refused a path that matches nothing, so this route is the one
-                // the response came from. With every accommodation off the rewriter hands back the
-                // upstream's headers as they were, which is what keeps the default relay faithful.
-                var responseHeaders = gwResp.Headers;
+                // the response came from.
                 GatewayRoute? responseRoute = gateway.ResolveTarget(pathAndQuery, out _, out _);
-                if (responseRoute is not null)
-                {
-                    responseHeaders = BrowserRewriter.RewriteResponseHeaders(
-                        gwResp.Headers, req.Headers["Origin"], ForBrowser(responseRoute), browser, out var warnings);
-                    foreach (var warning in warnings)
-                    {
-                        // The upstream answering CORS itself is the same news on every response;
-                        // said once per site, it is a hint rather than noise.
-                        if (warning.StartsWith(BrowserRewriter.UpstreamCorsNote, StringComparison.Ordinal) &&
-                            !UpstreamCorsNoted.GetOrCreateValue(browser).TryAdd(responseRoute.Upstream.Host, true)) continue;
-                        log("warning: " + warning);
-                    }
-                }
-
-                // After the browser rewrites, so a header the operator configured explicitly wins
-                // over one the gateway injected — someone overriding Access-Control-Allow-Origin
-                // deliberately gets their value. Applied whether or not any browser accommodation is
-                // on: a header rule is not a browser concern.
-                responseHeaders = headerRules.ApplyToResponse(responseHeaders);
+                var responseHeaders = ForCaller(gwResp.Headers, responseRoute, browser);
 
                 // --rewrite-body: a page's own URLs back through the gateway. Read whole (up to the
-                // limit) because a URL can straddle any read boundary; a body that cannot be read
-                // or names nothing to rewrite goes out byte for byte, headers untouched.
+                // limit) because a URL can straddle any read boundary.
                 byte[]? bodyPrefix = null;
                 byte[]? rewrittenBody = null;
-                if (browser.RewriteBody && responseRoute is not null &&
-                    !method.Equals("HEAD", StringComparison.OrdinalIgnoreCase) &&
-                    gwResp.StatusCode is not (204 or 206 or 304) &&
-                    HeaderValue(responseHeaders, "Content-Range") is null &&
-                    BodyRewriter.Applies(HeaderValue(responseHeaders, "Content-Type"), HeaderValue(responseHeaders, "Content-Length") is not null))
+                if (responseRoute is not null && RewritesBody(gwResp.StatusCode, responseHeaders))
                 {
                     var (buffered, complete) = await ReadUpToAsync(gwResp.Body, BodyRewriter.MaxBytes, caller.Token);
                     bodyPrefix = buffered;
-                    if (complete && BodyRewriter.Rewrite(buffered, HeaderValue(responseHeaders, "Content-Encoding"),
-                            HeaderValue(responseHeaders, "Content-Type"), ForBrowser(responseRoute), browser) is { } rewritten)
-                    {
-                        rewrittenBody = rewritten;
-                        responseHeaders = responseHeaders
-                            .Where(h => !h.Key.Equals("Content-Encoding", StringComparison.OrdinalIgnoreCase) &&
-                                        !h.Key.Equals("Content-Length", StringComparison.OrdinalIgnoreCase))
-                            .Append(new("Content-Length", rewritten.Length.ToString(System.Globalization.CultureInfo.InvariantCulture)))
-                            .ToList();
-                    }
+                    if (complete) rewrittenBody = Rewritten(buffered, responseRoute, ref responseHeaders);
                 }
                 async Task CopyBodyAsync(Stream destination)
                 {
@@ -1657,32 +1712,32 @@ public static class ServeCommand
         catch (GatewayRouteNotFoundException ex)
         {
             // Nothing was contacted: there is no upstream mounted under this path to contact.
-            await AnswerFailureAsync(res, 404, "Not Found", ex.Message, ct);
+            await AnswerFailureAsync(res, method, 404, "Not Found", ex.Message, ct);
             log($"{method,-6} {Shown()}  -> 404 (no route)");
         }
         catch (GatewayTargetException ex)
         {
-            await AnswerFailureAsync(res, 400, "Bad Request", ex.Message, ct);
+            await AnswerFailureAsync(res, method, 400, "Bad Request", ex.Message, ct);
             log($"{method,-6} {Shown()}  -> 400 (off-host target)");
         }
         catch (GatewayHostNotAllowedException ex)
         {
-            await AnswerFailureAsync(res, 403, "Forbidden", ex.Message, ct);
+            await AnswerFailureAsync(res, method, 403, "Forbidden", ex.Message, ct);
             log($"{method,-6} {Shown()}  -> 403 (host not allowed)");
         }
         catch (BodyTooLargeException ex)
         {
-            await AnswerFailureAsync(res, 413, "Payload Too Large", null, ct);
+            await AnswerFailureAsync(res, method, 413, "Payload Too Large", null, ct);
             log($"{method,-6} {Shown()}  -> 413 ({ex.Message})");
         }
         catch (TimeoutException ex)
         {
-            await AnswerFailureAsync(res, 504, "Gateway Timeout", ex.Message, ct);
+            await AnswerFailureAsync(res, method, 504, "Gateway Timeout", ex.Message, ct);
             log($"{method,-6} {Shown()}  -> 504 ({ex.Message})");
         }
         catch (Exception ex)
         {
-            await AnswerFailureAsync(res, 502, "Bad Gateway", ex.Message, ct);
+            await AnswerFailureAsync(res, method, 502, "Bad Gateway", ex.Message, ct);
             log($"{method,-6} {Shown()}  -> 502 ({ex.Message})");
         }
         finally { caller?.Dispose(); }
@@ -1692,7 +1747,7 @@ public static class ServeCommand
     /// nothing has been sent, and by breaking the connection off once the site's answer has begun.
     /// Leaving it open would have the caller wait for the rest of a response that never comes, where
     /// the site itself would have hung up.</summary>
-    private static async Task AnswerFailureAsync(HttpListenerResponse res, int status, string reason, string? message, CancellationToken ct)
+    private static async Task AnswerFailureAsync(HttpListenerResponse res, string method, int status, string reason, string? message, CancellationToken ct)
     {
         try
         {
@@ -1704,14 +1759,21 @@ public static class ServeCommand
             res.StatusDescription = reason;
             var bytes = message is null ? Array.Empty<byte>() : System.Text.Encoding.UTF8.GetBytes($"{status} {reason}: {message}");
             if (message is not null) res.ContentType = "text/plain";
-            res.ContentLength64 = bytes.Length;
-            if (bytes.Length > 0) await res.OutputStream.WriteAsync(bytes, ct);
-            res.Close();
+            await SendOwnAsync(res, method, bytes, ct);
         }
         catch
         {
             try { res.Abort(); } catch { /* the caller is gone already */ }
         }
+    }
+
+    /// <summary>Ends an answer that the gateway has whole. A HEAD gets the length and no body:
+    /// HttpListener takes none for it, and the caller would see its connection reset.</summary>
+    private static async Task SendOwnAsync(HttpListenerResponse res, string method, byte[] body, CancellationToken ct)
+    {
+        res.ContentLength64 = body.Length;
+        if (body.Length > 0 && !method.Equals("HEAD", StringComparison.OrdinalIgnoreCase)) await res.OutputStream.WriteAsync(body, ct);
+        res.Close();
     }
 
     /// <summary>The gateway jar, pre-loaded from an encrypted file when one is named. A file this
@@ -1853,7 +1915,7 @@ public static class ServeCommand
     }
 
     /// <summary>A request past --max-requests: 503 and a line in the log, without starting it.</summary>
-    private static void AnswerBusy(HttpListenerContext context, int maxRequests, Action<string> log)
+    private static async Task AnswerBusyAsync(HttpListenerContext context, int maxRequests, Action<string> log)
     {
         string method = context.Request.HttpMethod, target = MarkdownSecrets.RedactUrl(RequestBytes.Target(context.Request));
         try
@@ -1864,9 +1926,7 @@ public static class ServeCommand
             var bytes = System.Text.Encoding.UTF8.GetBytes(
                 $"503 Service Unavailable: the gateway is already handling {maxRequests} requests (--max-requests).");
             res.ContentType = "text/plain";
-            res.ContentLength64 = bytes.Length;
-            res.OutputStream.Write(bytes);
-            res.Close();
+            await SendOwnAsync(res, method, bytes, CancellationToken.None);
         }
         catch { /* client already gone */ }
         log($"{method,-6} {target}  -> 503 (busy: {maxRequests} requests in flight, --max-requests)");
@@ -1874,7 +1934,7 @@ public static class ServeCommand
 
     /// <summary>/_certapi/health and /_certapi/routes — the gateway describing itself. JSON, small,
     /// and never a forward.</summary>
-    private static async Task AnswerSelfAsync(HttpListenerResponse res, string pathAndQuery,
+    private static async Task AnswerSelfAsync(HttpListenerResponse res, string method, string pathAndQuery,
         MtlsGateway gateway, GatewayRoutes routes, ServePolicy policy, CancellationToken ct)
     {
         if (AnswerSelf(pathAndQuery, gateway, routes, policy) is not { } bytes)
@@ -1885,9 +1945,7 @@ public static class ServeCommand
         }
         res.StatusCode = 200;
         res.ContentType = "application/json";
-        res.ContentLength64 = bytes.Length;
-        await res.OutputStream.WriteAsync(bytes, ct);
-        res.Close();
+        await SendOwnAsync(res, method, bytes, ct);
     }
 
     /// <summary>The JSON for one of the gateway's own endpoints, or null when there is none at that path.</summary>

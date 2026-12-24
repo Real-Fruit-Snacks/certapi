@@ -23,7 +23,7 @@ public sealed class GatewayWebSocketRelay
     private static readonly TimeSpan CloseGrace = TimeSpan.FromSeconds(5);
 
     /// <summary>How long the upstream gets to answer the upgrade before the browser is told it failed.</summary>
-    private static readonly TimeSpan ConnectBudget = TimeSpan.FromSeconds(30);
+    public TimeSpan ConnectBudget { get; init; } = TimeSpan.FromSeconds(30);
 
     /// <summary>Request headers that belong to the gateway's own hop, or that ClientWebSocket
     /// writes itself, and so are never copied from the browser's upgrade onto the upstream's.</summary>
@@ -35,26 +35,55 @@ public sealed class GatewayWebSocketRelay
         "TE", "Trailer"
     };
 
-    private readonly Func<Uri, GatewayRoute?, HttpMessageInvoker> _invokerFor;
+    private readonly Func<Uri, GatewayRoute?, MtlsGateway.HandshakeNotes, HttpMessageInvoker> _invokerFor;
+    private readonly Func<Uri, GatewayRoute?, X509Certificate2?> _certificateFor;
     private readonly GatewayConnectionGuard? _guard;
 
     /// <summary>The pre-transport constructor, kept for callers that only have a certificate: the
     /// upstream is reached with the handler's defaults (system proxy, OS trust).</summary>
     public GatewayWebSocketRelay(X509Certificate2? clientCertificate, bool ignoreServerCertificateErrors)
-        : this((upstream, _) => new HttpMessageInvoker(
-            MtlsGateway.CreateHandler(clientCertificate, ignoreServerCertificateErrors, transport: null, trustServerCertificate: null),
-            disposeHandler: true))
+        : this((upstream, _, notes) => new HttpMessageInvoker(
+            MtlsGateway.CreateHandler(clientCertificate, ignoreServerCertificateErrors, transport: null, trustServerCertificate: null, notes: notes),
+            disposeHandler: true), (_, _) => clientCertificate)
     {
     }
 
     /// <summary>Connect through the gateway's own handler for each upstream, so an upgrade is
     /// reached exactly the way a request to the same host is.</summary>
     public GatewayWebSocketRelay(MtlsGateway gateway)
-        : this((upstream, route) => new HttpMessageInvoker(
-            route is null ? gateway.CreateHandlerFor(upstream) : gateway.CreateHandlerFor(upstream, route), disposeHandler: true)) =>
+        : this((upstream, route, notes) => new HttpMessageInvoker(
+                gateway.CreateHandlerFor(upstream, route ?? gateway.SiteFor(upstream), notes), disposeHandler: true),
+            (upstream, route) => gateway.Effective(route ?? gateway.SiteFor(upstream)).Certificate) =>
         _guard = gateway.Guard;
 
-    private GatewayWebSocketRelay(Func<Uri, GatewayRoute?, HttpMessageInvoker> invokerFor) => _invokerFor = invokerFor;
+    private GatewayWebSocketRelay(Func<Uri, GatewayRoute?, MtlsGateway.HandshakeNotes, HttpMessageInvoker> invokerFor,
+        Func<Uri, GatewayRoute?, X509Certificate2?> certificateFor)
+    {
+        _invokerFor = invokerFor;
+        _certificateFor = certificateFor;
+    }
+
+    /// <summary>A WebSocket open to the upstream, with the handler its connection belongs to.</summary>
+    public sealed class Upstream : IDisposable
+    {
+        private readonly HttpMessageInvoker _invoker;
+        internal ClientWebSocket Socket { get; }
+
+        internal Upstream(ClientWebSocket socket, HttpMessageInvoker invoker)
+        {
+            Socket = socket;
+            _invoker = invoker;
+        }
+
+        /// <summary>The subprotocol the upstream picked, or null when it picked none.</summary>
+        public string? SubProtocol => Socket.SubProtocol;
+
+        public void Dispose()
+        {
+            Socket.Dispose();
+            _invoker.Dispose();
+        }
+    }
 
     /// <summary>Connect to <paramref name="upstream"/> and pump both directions until either side
     /// closes, then relay that close status and description to the other.</summary>
@@ -72,10 +101,30 @@ public sealed class GatewayWebSocketRelay
     public async Task RelayAsync(WebSocket client, Uri upstream, GatewayRoute? route, IReadOnlyList<string> subProtocols,
         IReadOnlyList<KeyValuePair<string, string>> requestHeaders, CancellationToken ct)
     {
+        Upstream connected;
+        try { connected = await ConnectAsync(upstream, route, subProtocols, requestHeaders, ct); }
+        catch (Exception ex)
+        {
+            await RefuseAsync(client, ex, ct);
+            throw;   // logging the reason is the caller's job; this type has no log of its own
+        }
+        await RelayAsync(client, connected, ct);
+    }
+
+    /// <summary>The upstream's side of the conversation, opened before the browser is answered: only
+    /// then is it known which subprotocol to tell the browser.</summary>
+    /// <exception cref="WebSocketException">The upstream was not reached or did not upgrade; the
+    /// message says why.</exception>
+    public async Task<Upstream> ConnectAsync(Uri upstream, GatewayRoute? route, IReadOnlyList<string> subProtocols,
+        IReadOnlyList<KeyValuePair<string, string>> requestHeaders, CancellationToken ct)
+    {
+        var notes = new MtlsGateway.HandshakeNotes();
         var socket = new ClientWebSocket();
-        using var invoker = _invokerFor(upstream, route);
+        HttpMessageInvoker? invoker = null;
+        using var connectBudget = CancellationTokenSource.CreateLinkedTokenSource(ct);
         try
         {
+            invoker = _invokerFor(upstream, route, notes);
             // Asked for on the way out so the upstream can pick one and the browser's negotiated
             // subprotocol means the same thing at both ends of the relay.
             foreach (var p in subProtocols) socket.Options.AddSubProtocol(p);
@@ -87,43 +136,48 @@ public sealed class GatewayWebSocketRelay
                 try { socket.Options.SetRequestHeader(h.Key, h.Value); } catch (ArgumentException) { }
             }
 
-            using var connectBudget = CancellationTokenSource.CreateLinkedTokenSource(ct);
             connectBudget.CancelAfter(ConnectBudget);
             // The invoker form is what makes the handler's proxy, pins, roots and certificate apply:
             // the socket's own Options.Proxy / RemoteCertificateValidationCallback are ignored on
             // this path, which is the point.
             await socket.ConnectAsync(ToWebSocketUri(upstream), invoker, connectBudget.Token);
+            return new Upstream(socket, invoker);
         }
         catch (Exception ex)
         {
             socket.Dispose();
+            invoker?.Dispose();
+            if (ct.IsCancellationRequested) throw;
             // A tunnel the proxy refused is one of the gateway's failed connections, as on the HTTP relay.
-            if (_guard is not null && RefusedTunnel(ex)) _guard.CountRefusedTunnel();
-            // The browser has already been upgraded, so a close frame is the only way left to tell
-            // it the upgrade never reached the upstream: 1011 is "a condition stopped the server
-            // fulfilling the request", carrying the reason with it.
-            await TryCloseAsync(client, WebSocketCloseStatus.InternalServerError, Describe(ex), ct);
-            throw;   // logging the reason is the caller's job; this type has no log of its own
+            if (_guard is not null && MtlsGateway.RefusedTunnel(ex)) _guard.CountRefusedTunnel();
+            // What failed is inside: around it stands only "Unable to connect to the remote server".
+            throw new WebSocketException(WebSocketError.Faulted,
+                ex is OperationCanceledException && connectBudget.IsCancellationRequested
+                    ? $"no answer to the upgrade within {ConnectBudget.TotalSeconds:0.#} s"
+                    : MtlsGateway.Explain(ex is WebSocketException { InnerException: { } inner } ? inner : ex, notes, _certificateFor(upstream, route)), ex);
         }
+    }
 
+    /// <summary>Tells a browser that is already upgraded that its upstream was not reached. A close
+    /// frame is the only way left: 1011 is "a condition stopped the server fulfilling the request",
+    /// carrying the reason with it.</summary>
+    public Task RefuseAsync(WebSocket client, Exception why, CancellationToken ct) =>
+        TryCloseAsync(client, WebSocketCloseStatus.InternalServerError, Describe(why), ct);
+
+    /// <summary>Pumps both directions until either side closes, and then lets go of the upstream.</summary>
+    public async Task RelayAsync(WebSocket client, Upstream upstream, CancellationToken ct)
+    {
         // The upstream socket is this relay's own, so it is disposed here; the client's belongs to
         // the listener context that accepted it and is left for its owner to dispose.
-        try { await PumpBothAsync(client, socket, ct); }
+        try { await PumpBothAsync(client, upstream.Socket, ct); }
         finally
         {
             // Neither socket is left open once the conversation is over: a client that never
             // finished its half of the close handshake is stopped rather than waited on.
             if (client.State is WebSocketState.Open or WebSocketState.CloseReceived or WebSocketState.CloseSent)
                 client.Abort();
-            socket.Dispose();
+            upstream.Dispose();
         }
-    }
-
-    private static bool RefusedTunnel(Exception? ex)
-    {
-        for (; ex is not null; ex = ex.InnerException)
-            if (ex is HttpRequestException { HttpRequestError: HttpRequestError.ProxyTunnelError }) return true;
-        return false;
     }
 
     /// <summary>The single-subprotocol, header-less form the first release had.</summary>

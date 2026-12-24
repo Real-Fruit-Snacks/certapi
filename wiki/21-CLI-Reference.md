@@ -251,8 +251,10 @@ How a request reaches the server. Accepted by [`send`](#send), [`batch`](#batch)
 [`tls`](#tls) takes the routing and TLS ones (it never uses a proxy).
 [`sse`](#sse), [`ws`](#ws), [`signalr`](#signalr), [`mqtt`](#mqtt), [`browse`](#browse), [`token`](#token) and [`doctor`](#doctor) take the
 [streaming subset](#transport-options-streaming-subset) instead.
-On `serve`, the redirect and decompression options are accepted but do not apply, and of the HTTP
-versions only `--http2` does; `--sni` applies to every site's handshake (a site's own `"sni"` wins).
+On `serve` they hold for every connection to a site, WebSockets included, and `--sni` for every
+site's handshake (a site's own `"sni"` wins). `serve` hands back each redirect and the bytes as the
+site sent them, so it refuses `-L`/`--location`, `--max-redirs`, `--show-redirects`, `--compressed`
+and `--http3` with a usage error.
 
 #### Proxy
 
@@ -1326,7 +1328,7 @@ Accepts the [certificate](#certificate-options) and [transport](#transport-optio
 | `--max-connections <n>` | `16` | Connections the gateway may open to one site at once for requests (each WebSocket has one of its own). A request past it waits for one to come free, within `--timeout`. Profile key `maxConnections` ([limits](19-Local-Gateway.md#limits-and-health)) |
 | `--connection-lifetime <seconds>` | `600` | How long one connection to a site is used before a new one replaces it; `0` keeps a connection while it is in use. A request on it is never cut off. Without a limit, a site that moved (a DNS failover, a load balancer's new members) is not followed until a restart. Profile key `connectionLifetime` ([limits](19-Local-Gateway.md#limits-and-health)) |
 | `--retry <n>` | `0` | Send a request to the upstream again when the connection fails or the answer is a `--retry-on` status, with `send`'s backoff and `Retry-After` honoured. Every attempt and wait shares `--timeout`; `GET`/`HEAD`/`OPTIONS`/`PUT`/`DELETE` only unless `--retry-unsafe`; a body up to 1 MB goes again whole, a larger one only if the connection failed before it was sent. The request line says `(3 attempts)`. Profile key `retry` in the `serve` section ([retries](19-Local-Gateway.md#retries)) |
-| `--http2` | off | Offer HTTP/2 to https sites: many requests share one connection and one certificate handshake; a site without it answers in HTTP/1.1. Not for plain http or Windows sign-in sites ([HTTP/2](19-Local-Gateway.md#http2)) |
+| `--http2` | off | Offer HTTP/2 to https sites: many requests share one connection and one certificate handshake; a site without it answers in HTTP/1.1. Not for plain http sites (`--http2-prior-knowledge` is) or Windows sign-in sites ([HTTP/2](19-Local-Gateway.md#http2)) |
 | `--max-requests <n>` | `256` | Requests the gateway handles at once, WebSockets included; one more is answered `503` with `Retry-After: 1`. `/_certapi/` and CORS preflights do not count and are always answered. Profile key `maxRequests` |
 | `--forwarded` | off | Add `X-Forwarded-For`, `X-Forwarded-Proto`, `X-Forwarded-Host` and `Via: 1.1 certapi` to forwarded requests, for an upstream that builds links from them |
 | `--routes <file>` | none | Sites from a JSON file, repeatable: `[{ "name": "hr", "upstream": "https://hr.corp:8443", "cert": "CN=svc-hr", "windowsAuth": true }, …]` or `{ "routes": […] }` (or `"sites"`). Each site can set `cert` (or `certFile`/`certPassword`/`keyFile`), `insecure`, `caFile`, `revocation`, `windowsAuth`/`windowsUser`/`windowsPassword`, `headers` and `sni`, each overriding the gateway's flag for that site only; `prefix` mounts at a path instead of `/name`. Paths are relative to the file; values may be `${env:NAME}`. A missing certificate or file is a startup error naming the site. Full field list in [Local Gateway](19-Local-Gateway.md#sites-with-their-own-certificate-and-settings---routes) |
@@ -1335,7 +1337,7 @@ Accepts the [certificate](#certificate-options) and [transport](#transport-optio
 | `--workspace <file>` | live state | Resolve a saved-website upstream from a workspace file |
 | `--open [<path>]` | off | Once the gateway is listening, open the default browser at the first site (its `--vhost` host, or its mount), or at this path on the gateway |
 | `-q, --quiet` | off | No startup table, per-request log or notes; warnings and the once-a-minute health line still print |
-| `--shadow <url>` | none | Asynchronously mirror live traffic to a canary/shadow base URL on both `HttpListener` and `--h2-listener` and diff status, headers, and JSON bodies via `ResponseDiff` |
+| `--shadow <url>` | none | Asynchronously mirror live traffic to a canary/shadow base URL on both `HttpListener` and `--h2-listener` and diff status, headers, and JSON bodies via `ResponseDiff`. The shadow is connected to directly, never through a proxy, and gets each request once. `--resolve`, `--connect-to` (a rule that names the shadow's host), `--interface`, `-4`/`-6`, `--tls-min`, `--connect-timeout`, `--offline`, `--revocation`, `--revocation-strict` and the certificates pinned with [`trust`](#trust) hold for it as well; the other transport options are for the sites alone |
 | `--shadow-rate <0..1>` | `1.0` | Fraction of requests to shadow (`0.0`–`1.0`; requires `--shadow`) |
 | `--shadow-cert <sel>` | gateway `--cert` | Client certificate (store selector or `.pfx`/`.pem` path) for the shadow upstream |
 | `--shadow-cert-password <pw>` | none | Password for an encrypted `--shadow-cert` `.pfx`/`.p12` file |
@@ -1345,8 +1347,8 @@ Accepts the [certificate](#certificate-options) and [transport](#transport-optio
 | `--shadow-timeout <sec>` | `10` | Per-request timeout for shadowed calls |
 | `--shadow-max-body <n>` | `1048576` | Maximum request/response body bytes to tee for shadowing (larger bodies and SSE streams are skipped) |
 | `--shadow-ignore <path>` | none | JSON path to ignore when diffing shadow responses (repeatable) |
-| `--shadow-diff <file>` | none | Write JSON shadow diff report to this file on shutdown. A missing folder is made, and a file that cannot be written is refused at the start and by `--check` (exit 3); if it cannot be written at the end, the exit code is 1 |
-| `--shadow-export-suite <file>` | none | Export shadowed exchanges as a runnable `AppState` workspace JSON suite on shutdown, checked at the start as `--shadow-diff` is |
+| `--shadow-diff <file>` | none | Write JSON shadow diff report to this file on shutdown. It holds 5000 exchanges; past that, identical ones are left out before drifted ones, and `diffsLeftOut` and `driftsLeftOut` in the report and the closing summary say how many. A missing folder is made, and a file that cannot be written is refused at the start and by `--check` (exit 3); if it cannot be written at the end, the exit code is 1 |
+| `--shadow-export-suite <file>` | none | Export shadowed exchanges as a runnable `AppState` workspace JSON suite on shutdown: the first 500, and the closing summary says how many were left out. Checked at the start as `--shadow-diff` is |
 
 While it runs, the gateway looks for a renewal of each client certificate every 5 minutes and
 presents one it finds without a restart, and warns daily within 14 days of a certificate's expiry
@@ -1396,7 +1398,7 @@ Two ends of one HAR format: capture a session live, replay it offline.
 |---|---|---|
 | `--record <file.har>` | none | Write every forwarded exchange of this session to the archive on Ctrl+C, replacing the file. It is written beside the old one and moved into place, so an interrupted save never leaves half a file. A missing folder is made; a file that cannot be written is refused at the start and by `--check` (exit 3). If it cannot be written at the end, the recording is kept in the temporary folder, a warning names the file, and the exit code is 1. Not with `--replay` |
 | `--record-include-secrets` | off | Keep credential values in that recording; by default the same credential headers [`send --har`](#capturing-the-exchange) redacts are redacted. Only valid with `--record` |
-| `--replay <file.har>` | none | Answer from a recorded archive **without ever contacting the upstream** — a whole backend, offline, for a demo, a flight, or a test suite that must not touch production |
+| `--replay <file.har>` | none | Answer from a recorded archive **without ever contacting the upstream** — a whole backend, offline, for a demo, a flight, or a test suite that must not touch production. The browser options and the response header rules act on a recorded answer as on a live one |
 
 ### Browser accommodations
 
@@ -1429,7 +1431,7 @@ site, with the origin the upstream had named.
 | `--cookie-jar [<file>]` | off | Keep upstream cookies **on the gateway**, stored against the real upstream URL with `Domain` intact, and send them on every forwarded request (HTTP and WebSocket) to a matching host, alongside what the browser sent (the browser's value wins for a name both have). A browser stores every cookie against the gateway's one origin, so a `Domain=.corp` session set by `login.corp` never reaches `app.corp` on its own; this is how a multi-step login across hosts completes. Memory only unless a file is named: then the jar is loaded at start and written at shutdown, **encrypted for your Windows user (DPAPI)** and never in the clear, so a session survives a restart without sitting readable on disk. Where the machine cannot encrypt, the file form is refused up front. Not in the bundle |
 | `--auto-token` | off | Attach `Authorization: Bearer …` from a token captured earlier for the upstream's origin (automatically by `send` or `run`, or with `token --save`) when the request carries none of its own. Not in the bundle |
 | `--allow-framing [<origins>]` | off | Let a page be embedded in a frame (a dev shell, a portal, Storybook): `X-Frame-Options` and any CSP `frame-ancestors` are dropped and replaced with `frame-ancestors 'self'` plus pages on this machine (`localhost`, `127.0.0.1`, `[::1]`, `*.localhost`, any port) — or exactly the origins listed (comma-separated, repeatable; `*` ports and `*.` subdomains allowed). Not in the bundle, since it lowers a page's clickjacking guard |
-| `--allow-upgrade` | off | Relay WebSocket connections to the upstream as well. An upgrade reaches the upstream the way a request does — same proxy, bypass list, pins, `--ca-file` and certificate — and carries the browser's upgrade headers (Cookie, Authorization, Origin, custom) and every offered subprotocol |
+| `--allow-upgrade` | off | Relay WebSocket connections to the upstream as well. An upgrade reaches the upstream the way a request does — same proxy, bypass list, pins, `--ca-file` and certificate — and carries the browser's upgrade headers (Cookie, Authorization, Origin, custom), the request header rules, the `--auto-token` token and every offered subprotocol; the browser is told the one the upstream chose. An upstream that refuses, or does not answer within `--timeout` (30 s unless it is given), closes the browser's connection with code 1011, and the log says why |
 
 **Always, whatever the flags.** Headers that would leave lasting state on the gateway's own origin
 — where every site and every later session lives — are dropped from responses:
@@ -1905,7 +1907,7 @@ Accepts the [certificate](#certificate-options) and
 | `--include-secrets` | off | Keep credential-looking query values in the note, redacted by default because vaults sync |
 | `--server-cert-out <file.pem>` | none | Save the server's leaf certificate as PEM |
 | `--chain-out <file.pem>` | none | Save the server's full presented certificate chain as PEM |
-| `--check-revocation` | off | Run an online OCSP/CRL revocation check on the server certificate during the TLS stage |
+| `--check-revocation` | off | Run an online OCSP/CRL revocation check on the server certificate during the TLS stage. The `revocation (online):` line gives the answer the connection was judged by — `good`, `Revoked` or `RevocationStatusUnknown` — also for a certificate that only `--ca-file` or a pin vouches for |
 | `--ja4` | off | Include JA3, JA4, and JA4S TLS fingerprints, Post-Quantum `X25519MLKEM768` probe, and middlebox inspection heuristics in the `tls` stage |
 | `--http3` | off | Diagnose over QUIC / HTTP/3 (UDP, ALPN `h3`) using `msquic` instead of TCP TLS (cannot be combined with `--proxy`) |
 | `--html-report <file>` | none | Write a self-contained offline Cyclorama Dawn HTML5 diagnostic report with the live concentric SVG seal and secret redaction |

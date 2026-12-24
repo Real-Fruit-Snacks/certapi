@@ -154,9 +154,17 @@ Canary traffic shadowing (non-blocking async mirror + structural diff on both Ht
   --shadow-timeout <sec>  Per-request timeout for shadowed calls (default: 10)
   --shadow-max-body <n>   Max request/response body bytes to tee for shadowing (default: 1048576)
   --shadow-ignore <path>  JSON path to ignore when diffing shadow responses (repeatable)
-  --shadow-diff <file>    Write JSON shadow diff report to this file on shutdown
-  --shadow-export-suite <file>  Export shadowed exchanges as a runnable AppState suite JSON.
+  --shadow-diff <file>    Write JSON shadow diff report to this file on shutdown. It holds
+                          5000 exchanges; past that, identical ones are left out first.
+                          The report and the closing summary say how many were
+  --shadow-export-suite <file>  Export shadowed exchanges as a runnable AppState suite JSON:
+                          the first 500 (the closing summary counts the rest).
                           Like --record, both files are made sure of at the start
+  The gateway connects to the shadow directly, never through a proxy, and sends each
+  request once. For that connection --resolve, --connect-to (a rule that names the shadow's
+  host), --interface, -4 / -6, --tls-min, --connect-timeout, --offline, --revocation /
+  --revocation-strict and the certificates pinned with `certapi trust` hold as well; the
+  other transport options are for the sites alone.
 
 Record / replay (two ends of one HAR format — capture a session live, replay it offline):
   --record <file.har>     Record every forwarded exchange to a HAR file, written on Ctrl+C
@@ -168,7 +176,8 @@ Record / replay (two ends of one HAR format — capture a session live, replay i
   --record-include-secrets   Keep the secrets in the recording (only with --record)
   --replay <file.har>     Answer from a recorded HAR without ever contacting the upstream —
                           develop against a captured session when the real one is gone.
-                          Mutually exclusive with --record
+                          Mutually exclusive with --record. What the browser options and
+                          the header rules do to a response, they do to a recorded one
 
 Browser (so a page on another origin can call the upstream through the gateway):
   --browser               The bundle: --cors, --rewrite-cookies, --rewrite-location,
@@ -202,7 +211,11 @@ Browser (so a page on another origin can call the upstream through the gateway):
                           --allow list, comes back through that mount or /_/… — a login →
                           app → login hop chain stays on the certificate. One pointing
                           anywhere else is left alone and logged
-  --allow-upgrade         Relay WebSocket connections to the upstream as well
+  --allow-upgrade         Relay WebSocket connections to the upstream as well. The client
+                          gets the sub-protocol the upstream chose. When the upstream
+                          refuses, or does not answer within --timeout (30 s unless it is
+                          given), the client's connection is closed with code 1011 and
+                          the log says why
   --rewrite-origin        Origin and Referer on a forwarded request point at the upstream
                           instead of at this gateway, so a login form's CSRF check sees
                           the host it expects
@@ -288,18 +301,21 @@ a browser concern):
   space, an embedded colon — is refused the same way: the header could never match, so the
   rule would be dropped rather than applied.
 
-  These rules act on forwarded HTTP traffic only: never on a CORS/PNA preflight the gateway
-  answers itself, its own 404/400/502 error pages, or a relayed WebSocket upgrade. With
+  The request rules act on a relayed WebSocket upgrade too. None of the rules acts on a
+  CORS/PNA preflight the gateway answers itself or on its own 404/400/502 error pages. With
   none of the four flags the gateway stays the byte-faithful relay it has always been.
 
 <<transport options>>
 
-  These apply to the gateway's upstream connections: the proxy options, --resolve,
-  --ca-file, --revocation / --revocation-strict, --tls-min, --connect-timeout, --offline,
-  -4 / -6 and --sni (every site's handshake; a site's own "sni" wins). Without
-  --connect-timeout the name lookup and each address still get at most 15 s here (504
-  when none answers). The redirect and decompression flags are accepted but do not apply:
-  the gateway hands back the 3xx and the exact bytes the upstream sent. With a PAC script
+  These apply to every connection to a site, WebSockets included: the proxy options and
+  --proxy-header, --resolve, --connect-to, --interface, --unix-socket and --named-pipe (one
+  place for all sites), --ca-file, --pinnedpubkey, --revocation / --revocation-strict,
+  --tls-min, --connect-timeout, --offline, -4 / -6 and --sni (every site's handshake; a
+  site's own "sni" wins). Without --connect-timeout the name lookup and each address still
+  get at most 15 s here (504 when none answers). The gateway hands back the 3xx and the
+  exact bytes the upstream sent, so -L / --location, --max-redirs, --show-redirects and
+  --compressed are refused, as is --http3; --no-redirect and --no-decompress say what it
+  does anyway. With a PAC script
   or WPAD, the system proxy is asked once per site rather than before every request. A
   host that fails 5 connection attempts within 30 s (through a proxy: the proxy) is left
   alone for 10 s or more, and its requests get 502 saying so. Once a minute, with
@@ -312,11 +328,13 @@ a browser concern):
   last answer is the one relayed. GET, HEAD, OPTIONS, PUT and DELETE only, unless
   --retry-unsafe. A body up to 1 MB is sent again whole; a larger one only when the
   connection failed before any of it was sent. The request line says "(3 attempts)".
+  --retry-on, --retry-delay, --retry-unsafe and --no-retry-transport need --retry.
 
   --http2 offers HTTP/2 to https sites: many requests share one connection (and one
   certificate handshake) instead of one each, and a site without HTTP/2 answers in
-  HTTP/1.1 as before. Plain http sites, and sites with Windows sign-in (which belongs to
-  an HTTP/1.1 connection), stay on HTTP/1.1. --http3 does not apply here.
+  HTTP/1.1 as before. Plain http sites stay on HTTP/1.1 unless --http2-prior-knowledge
+  says that they speak HTTP/2 from the first byte. Sites with Windows sign-in (which
+  belongs to an HTTP/1.1 connection) and WebSockets always use HTTP/1.1.
 
 Certificates:
   While it runs, the gateway looks for a renewal of each client certificate every 5

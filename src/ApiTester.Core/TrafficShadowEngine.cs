@@ -25,7 +25,18 @@ public sealed record ShadowOptions(
     bool IncludeSecrets = false,
     int QueueCapacity = 512,
     int MaxWorkers = 4,
-    int? Seed = null);
+    int? Seed = null)
+{
+    /// <summary>The connection settings of the command. What says how this machine connects holds for
+    /// the shadow as well; what belongs to one server (a proxy, a pipe, --sni, --pinnedpubkey) does not.</summary>
+    public TransportOptions? Transport { get; init; }
+
+    /// <summary>The shadow host's `certapi trust add` pins.</summary>
+    public Func<X509Certificate2?, bool>? Trust { get; init; }
+
+    /// <summary>The options that accept an untrusted shadow certificate, for the error about one.</summary>
+    public string? AcceptWith { get; init; }
+}
 
 public sealed record ShadowDiffRecord(
     DateTime TimestampUtc,
@@ -60,8 +71,8 @@ public sealed record ShadowJob(
 public sealed class TrafficShadowEngine : IAsyncDisposable
 {
     public const string LoopHeaderName = "X-Certapi-Shadow";
-    private const int MaxStoredDiffs = 5_000;
-    private const int MaxExportedRequests = 500;
+    internal const int MaxStoredDiffs = 5_000;
+    internal const int MaxExportedRequests = 500;
     private static readonly string[] UrlHeaders = { "Location", "Content-Location", "Refresh", "Referer" };
 
     private readonly ShadowOptions _options;
@@ -71,7 +82,10 @@ public sealed class TrafficShadowEngine : IAsyncDisposable
     private readonly HttpClient _http;
     private readonly CancellationTokenSource _cts = new();
     private readonly Task[] _workers;
-    private readonly ConcurrentQueue<ShadowDiffRecord> _diffs = new();
+    private readonly MtlsGateway.HandshakeNotes _notes = new();
+    private readonly LinkedList<ShadowDiffRecord> _diffs = new();                        // guards both, and the two counts
+    private readonly Queue<LinkedListNode<ShadowDiffRecord>> _identicalDiffs = new();   // where they are in _diffs
+    private long _diffsLeftOut, _driftsLeftOut;
     private readonly ConcurrentQueue<CollectionNode> _exportedRequests = new();
     private readonly object _rngLock = new();
     private readonly Random _rng;
@@ -93,6 +107,29 @@ public sealed class TrafficShadowEngine : IAsyncDisposable
     public long ErrorCount => Interlocked.Read(ref _errors);
     public long DroppedCount => Interlocked.Read(ref _dropped);
     public long SkippedOversizedCount => Interlocked.Read(ref _skippedOversized);
+
+    /// <summary>Compared exchanges the report has no room for.</summary>
+    public long DiffsLeftOut { get { lock (_diffs) return _diffsLeftOut; } }
+
+    /// <summary>Those of <see cref="DiffsLeftOut"/> that drifted or failed.</summary>
+    public long DriftsLeftOut { get { lock (_diffs) return _driftsLeftOut; } }
+
+    /// <summary>Exchanges the exported suite has no room for.</summary>
+    public long SuiteLeftOut => Math.Max(0, Volatile.Read(ref _exportedCount) - MaxExportedRequests);
+
+    /// <summary>What the files leave out, in a sentence each, or "" when they are whole.</summary>
+    public string LeftOut()
+    {
+        var said = new StringBuilder();
+        if (SkippedOversizedCount is > 0 and var skipped)
+            said.Append($" {skipped} not compared (a body over {MaxBodyBytes} B, or an event stream).");
+        if (!string.IsNullOrWhiteSpace(_options.DiffOutputPath) && DiffsLeftOut is > 0 and var diffs)
+            said.Append($" The report holds {MaxStoredDiffs} and leaves out {diffs}, identical ones first" +
+                        (DriftsLeftOut is > 0 and var drifts ? $"; {drifts} of them were not identical." : "."));
+        if (SuiteLeftOut is > 0 and var requests)
+            said.Append($" The suite holds the first {MaxExportedRequests} requests and leaves out {requests}.");
+        return said.ToString();
+    }
 
     public TrafficShadowEngine(ShadowOptions options, Action<ShadowDiffRecord>? onDiff = null)
     {
@@ -121,13 +158,29 @@ public sealed class TrafficShadowEngine : IAsyncDisposable
             SingleWriter = false
         });
 
+        var given = options.Transport ?? new TransportOptions();
         var transport = new TransportOptions
         {
             IgnoreServerCertificateErrors = options.Insecure,
             ExtraRoots = options.ExtraRoots,
-            Proxy = ProxyMode.None
+            Proxy = ProxyMode.None,
+            Resolve = given.Resolve,
+            // Not a rule for any host: it would send the shadow where the site is, to be compared with itself.
+            ConnectTo = given.ConnectTo.Where(c => c.FromHost.Length > 0).ToList(),
+            LocalAddress = given.LocalAddress,
+            AddressFamily = given.AddressFamily,
+            MinTls = given.MinTls,
+            ConnectTimeout = given.ConnectTimeout,
+            Offline = given.Offline,
+            Revocation = given.Revocation,
+            RevocationStrict = given.RevocationStrict
         };
-        var handler = StreamTransport.CreateHandler(options.ClientCertificate, transport, null, options.ShadowBaseUri);
+        var handler = StreamTransport.CreateHandler(options.ClientCertificate, transport, options.Trust, options.ShadowBaseUri);
+        handler.SslOptions.RemoteCertificateValidationCallback = (sender, cert, chain, errors) =>
+            StreamTransport.Judge(transport, options.ShadowBaseUri.IdnHost, (options.ShadowBaseUri.IdnHost, options.ShadowBaseUri.Port),
+                cert, chain, errors, options.Trust, why => _notes.Refused = why, options.AcceptWith);
+        handler.SslOptions.LocalCertificateSelectionCallback =
+            ApiClient.NoticeRequest(options.ClientCertificate, (_, _) => _notes.CertificateWanted = true);
         handler.AllowAutoRedirect = false;
         // The headers a job carries are the gateway's: see MtlsGateway.HeadBytes.
         handler.RequestHeaderEncodingSelector = static (_, _) => MtlsGateway.HeadBytes;
@@ -232,7 +285,7 @@ public sealed class TrafficShadowEngine : IAsyncDisposable
         return false;
     }
 
-    public IReadOnlyList<ShadowDiffRecord> GetDiffs() => _diffs.ToArray();
+    public IReadOnlyList<ShadowDiffRecord> GetDiffs() { lock (_diffs) return _diffs.ToArray(); }
 
     private async Task WorkerLoopAsync(CancellationToken ct)
     {
@@ -302,6 +355,7 @@ public sealed class TrafficShadowEngine : IAsyncDisposable
             }
 
             using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            _notes.CertificateWanted = false;   // it answers without one
             var shadowHeaders = new List<KeyValuePair<string, string>>();
             string? location = MtlsGateway.AddressAsSent(resp.Headers, "Location");
             string? contentLocation = MtlsGateway.AddressAsSent(resp.Content.Headers, "Content-Location");
@@ -367,7 +421,7 @@ public sealed class TrafficShadowEngine : IAsyncDisposable
                 Math.Round(job.PrimaryMs, 2),
                 Math.Round(sw.Elapsed.TotalMilliseconds, 2),
                 Identical: false,
-                ShadowError: ex.Message,
+                ShadowError: MtlsGateway.Explain(ex, _notes, _options.ClientCertificate),
                 Array.Empty<HeaderDiff>(),
                 Array.Empty<BodyDiff>());
 
@@ -481,8 +535,7 @@ public sealed class TrafficShadowEngine : IAsyncDisposable
 
     private void RecordDiff(ShadowDiffRecord record, ShadowJob job, string safeUrl, bool exportEligible)
     {
-        while (_diffs.Count >= MaxStoredDiffs) _diffs.TryDequeue(out _);
-        _diffs.Enqueue(record);
+        KeepDiff(record);
 
         if (exportEligible &&
             _options.ExportSuitePath is not null &&
@@ -523,6 +576,25 @@ public sealed class TrafficShadowEngine : IAsyncDisposable
         }
 
         _onDiff?.Invoke(record);
+    }
+
+    /// <summary>Keeps a record for the report, within its limit. One that found no difference says
+    /// the least, so those go first, the oldest before the rest: a drift near the start is still in the
+    /// report after thousands of exchanges that agree.</summary>
+    private void KeepDiff(ShadowDiffRecord record)
+    {
+        lock (_diffs)
+        {
+            if (_diffs.Count >= MaxStoredDiffs)
+            {
+                _diffsLeftOut++;
+                if (_identicalDiffs.TryDequeue(out var least)) _diffs.Remove(least);
+                else if (record.Identical) return;
+                else { _diffs.RemoveFirst(); _driftsLeftOut++; }
+            }
+            var kept = _diffs.AddLast(record);
+            if (record.Identical) _identicalDiffs.Enqueue(kept);
+        }
     }
 
     private static void WriteFileAtomic(string path, string contents)
@@ -579,6 +651,8 @@ public sealed class TrafficShadowEngine : IAsyncDisposable
             w.WriteNumber("errors", ErrorCount);
             w.WriteNumber("dropped", DroppedCount);
             w.WriteNumber("skippedOversized", SkippedOversizedCount);
+            w.WriteNumber("diffsLeftOut", DiffsLeftOut);
+            w.WriteNumber("driftsLeftOut", DriftsLeftOut);
             w.WriteStartArray("diffs");
             foreach (var d in items)
             {

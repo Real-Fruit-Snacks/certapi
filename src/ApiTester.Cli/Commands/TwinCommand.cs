@@ -104,7 +104,7 @@ public static class TwinCommand
                 Insecure: insecure,
                 ExtraRoots: extraRoots,
                 IgnoreJsonPaths: diffIgnores,
-                DiffOutputPath: diffOut);
+                DiffOutputPath: diffOut) { AcceptWith = "--ca-file or --insecure" };
             shadowDiff = new TrafficShadowEngine(shadowOpts, d =>
             {
                 if (d.ShadowError is not null)
@@ -129,7 +129,10 @@ public static class TwinCommand
         {
             server.DisposeAsync().AsTask().GetAwaiter().GetResult();
             if (shadowDiff is not null)
+            {
                 shadowDiff.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                if (shadowDiff.LeftOut() is { Length: > 0 } leftOut) stderr.WriteLine("note:" + leftOut);
+            }
         }
         return ExitCodes.Ok;
     }

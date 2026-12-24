@@ -5,6 +5,7 @@ using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Net.Security;
 using System.Net.Sockets;
+using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 
 namespace ApiTester.Core;
@@ -197,7 +198,7 @@ public sealed class MtlsGateway : IDisposable
     /// <summary>One client per distinct upstream authority, so routes that share a host share a
     /// connection pool and a TLS session rather than opening a second one each. Concurrent because
     /// dynamic mode creates entries on demand from request threads.</summary>
-    private readonly ConcurrentDictionary<string, Lazy<HttpClient>> _clients;
+    private readonly ConcurrentDictionary<string, Lazy<SiteClient>> _clients;
 
     private UpstreamAllowlist? _dynamic;
     private WindowsAuthOptions? _windowsAuth;
@@ -210,7 +211,7 @@ public sealed class MtlsGateway : IDisposable
     /// <summary>Clients a renewal replaced. Nothing sends through them again; their connections close
     /// as they go idle, and they are disposed with the gateway (a response still streaming through
     /// one is not cut off).</summary>
-    private readonly ConcurrentBag<Lazy<HttpClient>> _retired = new();
+    private readonly ConcurrentBag<Lazy<SiteClient>> _retired = new();
     private readonly GatewayConnectionGuard _guard = new();
     private readonly ProxyConfiguration.CachedSystemProxy? _systemProxy = ProxyConfiguration.CachedSystemProxy.ForThisMachine();
 
@@ -270,7 +271,7 @@ public sealed class MtlsGateway : IDisposable
         _timeout = timeout;
         _transport = transport;
         _trustForHost = trustForHost;
-        _clients = new ConcurrentDictionary<string, Lazy<HttpClient>>(StringComparer.OrdinalIgnoreCase);
+        _clients = new ConcurrentDictionary<string, Lazy<SiteClient>>(StringComparer.OrdinalIgnoreCase);
     }
 
     /// <summary>Answer the upstream's Negotiate/NTLM challenges with these credentials — `serve
@@ -368,7 +369,44 @@ public sealed class MtlsGateway : IDisposable
         return (cert, insecure, transport, windowsAuth);
     }
 
-    private HttpClient ClientFor(GatewayRoute route)
+    /// <summary>What the handshakes of a site's connections came to, where the exception that follows
+    /// a failed one names only a .NET callback, or a connection that broke off.</summary>
+    internal sealed class HandshakeNotes
+    {
+        /// <summary>Why the server's certificate was refused here, in words.</summary>
+        public volatile string? Refused;
+
+        /// <summary>The server asked for a client certificate and did not get one.</summary>
+        public volatile bool CertificateWanted;
+    }
+
+    private sealed class SiteClient(HttpMessageHandler handler, HandshakeNotes notes) : HttpClient(handler, disposeHandler: true)
+    {
+        public HandshakeNotes Notes => notes;
+    }
+
+    /// <summary>A failed connection in the words the other commands have for it.</summary>
+    /// <param name="given">The client certificate the connection was made with.</param>
+    internal static string Explain(Exception ex, HandshakeNotes notes, X509Certificate2? given)
+    {
+        // A failure inside the handshake itself carries the platform's error; a refusal here has none.
+        if (notes.Refused is { } refused && Find<AuthenticationException>(ex) is { InnerException: null }) return refused;
+        if (notes.CertificateWanted && Find<HttpRequestException>(ex)?.HttpRequestError
+                is HttpRequestError.SecureConnectionError or HttpRequestError.ResponseEnded or HttpRequestError.Unknown)
+            return given is null ? ApiClient.CertificateWantedMessage
+                : "The connection was closed: " + ApiClient.CertificateWithheldMessage(given.Subject);
+        return ApiClient.WithCause(ex);
+    }
+
+    /// <summary>Settings that cannot work for a site are refused at the start; for a host that a
+    /// caller names (--allow) that is known only once it is named, a proxy for it included.</summary>
+    private static void RefuseUnusable(TransportOptions? transport, Uri upstream)
+    {
+        if (transport is not null && ApiClient.ValidateTransport(transport, upstream.AbsoluteUri) is { } problem)
+            throw new HttpRequestException(problem);
+    }
+
+    private SiteClient ClientFor(GatewayRoute route)
     {
         var upstream = route.Upstream;
         var (cert, insecure, transport, windowsAuth) = Effective(route);
@@ -376,15 +414,20 @@ public sealed class MtlsGateway : IDisposable
         // presenting different identities or trusting different roots must not share a session.
         string key = Authority(upstream) + "|" + (cert?.Thumbprint ?? "") + "|" + (route.Settings?.PoolKey ?? "");
         string host = upstream.Host;
-        return _clients.GetOrAdd(key, _ => new Lazy<HttpClient>(() => new HttpClient(
-            CreateHandler(cert, insecure, transport, _trustForHost?.Invoke(host), windowsAuth, upstream, _guard, MaxConnectionsPerSite, _systemProxy,
-                ConnectionLifetime, UsesHttp2(upstream, transport, windowsAuth)),
-            disposeHandler: true)
+        if (_clients.TryGetValue(key, out var known)) return known.Value;
+        RefuseUnusable(transport, upstream);
+        return _clients.GetOrAdd(key, _ => new Lazy<SiteClient>(() =>
         {
-            // Infinite on the client: the per-request timeout below covers the wait for headers,
-            // and a body that streams for longer than that (SSE, long polls, large downloads) is
-            // exactly what a relay must not cut off in the middle.
-            Timeout = Timeout.InfiniteTimeSpan
+            var notes = new HandshakeNotes();
+            return new SiteClient(
+                CreateHandler(cert, insecure, transport, _trustForHost?.Invoke(host), windowsAuth, upstream, _guard, MaxConnectionsPerSite, _systemProxy,
+                    ConnectionLifetime, UsesHttp2(upstream, transport, windowsAuth), notes), notes)
+            {
+                // Infinite on the client: the per-request timeout below covers the wait for headers,
+                // and a body that streams for longer than that (SSE, long polls, large downloads) is
+                // exactly what a relay must not cut off in the middle.
+                Timeout = Timeout.InfiniteTimeSpan
+            };
         })).Value;
     }
 
@@ -398,15 +441,19 @@ public sealed class MtlsGateway : IDisposable
     /// <summary>The handler every gateway connection uses — HTTP relay and WebSocket relay alike —
     /// so proxy, bypass list, --resolve pins, revocation and pinned thumbprints can never apply on
     /// one path and not the other.</summary>
+    /// <param name="notes">Told what the handshakes came to, for <see cref="Explain"/>.</param>
+    /// <param name="webSocket">The handler is for a WebSocket, which goes through a proxy in a tunnel
+    /// even to a ws:// address.</param>
     internal static SocketsHttpHandler CreateHandler(X509Certificate2? clientCertificate,
         bool ignoreServerCertificateErrors, TransportOptions? transport,
         Func<X509Certificate2?, bool>? trustServerCertificate, WindowsAuthOptions? windowsAuth = null,
         Uri? destination = null, GatewayConnectionGuard? guard = null, int? maxConnectionsPerServer = null,
-        ProxyConfiguration.CachedSystemProxy? systemProxy = null, TimeSpan? connectionLifetime = null, bool http2 = false)
+        ProxyConfiguration.CachedSystemProxy? systemProxy = null, TimeSpan? connectionLifetime = null, bool http2 = false,
+        HandshakeNotes? notes = null, bool webSocket = false)
     {
         // A gateway built without transport options gets the defaults, which is RevocationMode.None —
         // exactly the behavior this gateway had before revocation checking existed.
-        var options = transport ?? new TransportOptions();
+        var options = (transport ?? new TransportOptions()) with { IgnoreServerCertificateErrors = ignoreServerCertificateErrors };
 
         var handler = new SocketsHttpHandler
         {
@@ -423,22 +470,15 @@ public sealed class MtlsGateway : IDisposable
             ResponseHeaderEncodingSelector = static (_, _) => HeadBytes,
             SslOptions = new SslClientAuthenticationOptions
             {
-                // The same shared table ApiClient uses: a revocation setting
-                // honored on `send` but ignored on `serve` would be exactly the inconsistency the
-                // previous release's proxy unification (ProxyConfiguration) fixed for the proxy
-                // switch. The gateway relays bytes rather than reporting diagnostics, so it enforces
-                // the outcome without reporting a status. The pinned-thumbprint delegate is the
-                // upstream host's `certapi trust add` pin, when the caller supplied one.
-                RemoteCertificateValidationCallback = (_, cert, chain, errors) =>
+                // The judgement every other connection gets (--ca-file, --revocation, `certapi trust
+                // add` pins, --pinnedpubkey), so none of it can hold on `send` and not here.
+                RemoteCertificateValidationCallback = (sender, cert, chain, errors) =>
                 {
-                    var (judgedErrors, judgedFlags) = ExtraRoots.Reconsider(
-                        errors, RevocationCheck.ChainFlagsOf(chain), cert, chain, options.ExtraRoots);
-                    return RevocationCheck.Decide(
-                        options.Revocation, options.RevocationStrict, ignoreServerCertificateErrors,
-                        judgedErrors, judgedFlags,
-                        trustServerCertificate is null
-                            ? null
-                            : () => TrustContext.Run(chain, judgedErrors, () => trustServerCertificate(cert as X509Certificate2))).Accepted;
+                    string? host = TrustContext.HostOf(sender, options.Sni);
+                    bool accepted = StreamTransport.Judge(options, host, (destination?.IdnHost ?? host ?? "<host>", destination?.Port ?? 443),
+                        cert, chain, errors, trustServerCertificate, why => { if (notes is not null) notes.Refused = why; });
+                    if (accepted && notes is not null) notes.Refused = null;
+                    return accepted;
                 }
             }
         };
@@ -457,6 +497,8 @@ public sealed class MtlsGateway : IDisposable
         TlsPolicy.Apply(handler.SslOptions, options with { Sni = null });
         if (clientCertificate is not null)
             handler.SslOptions.ClientCertificates = new X509CertificateCollection { clientCertificate };
+        if (notes is not null)
+            handler.SslOptions.LocalCertificateSelectionCallback = ApiClient.NoticeRequest(clientCertificate, (_, _) => notes.CertificateWanted = true);
         // --connect-timeout bounds the whole connection setup (TCP, a proxy tunnel, the TLS
         // handshake), as on every other command. Without it, only the TCP connect is bounded
         // (connectLimit below): a handshake may wait on a smart card's PIN prompt.
@@ -474,7 +516,7 @@ public sealed class MtlsGateway : IDisposable
             handler.PreAuthenticate = true;
         }
 
-        if (transport is not null) ApplyTransport(handler, transport, destination, connectLimit);
+        if (transport is not null) ApplyTransport(handler, transport, destination, connectLimit, webSocket);
         // The system proxy, asked once per site rather than before every request (see CachedSystemProxy).
         if (systemProxy is not null && destination is { Scheme: "http" or "https" } site &&
             handler.UseProxy && handler.Proxy is null && options.Proxy == ProxyMode.System &&
@@ -512,7 +554,7 @@ public sealed class MtlsGateway : IDisposable
                 ? await inner(context, ct)
                 : new NetworkStream(await GatewayConnectionGuard.ConnectSocketAsync(
                     context.DnsEndPoint.Host, context.DnsEndPoint.Port, connectLimit, null, ct), ownsSocket: true);
-            if (!context.DnsEndPoint.Host.Equals(destination.Host, StringComparison.OrdinalIgnoreCase) ||
+            if (!context.DnsEndPoint.Host.Trim('[', ']').Equals(destination.IdnHost, StringComparison.OrdinalIgnoreCase) ||
                 context.DnsEndPoint.Port != port)
                 return network;
             return await StreamTransport.HandshakeAsync(network, sni, tls, ct);
@@ -522,33 +564,25 @@ public sealed class MtlsGateway : IDisposable
     /// <summary>The transport controls that make sense for a relay: how to reach the upstream.
     /// Decompression and redirects are deliberately not among them — the gateway hands the browser
     /// the bytes and the 3xx the upstream sent.</summary>
-    private static void ApplyTransport(SocketsHttpHandler handler, TransportOptions transport, Uri? destination, TimeSpan connectLimit)
+    private static void ApplyTransport(SocketsHttpHandler handler, TransportOptions transport, Uri? destination, TimeSpan connectLimit, bool webSocket)
     {
         // One client per upstream authority, so the destination is known: the system proxy's
         // failover list survives for an upstream the bypass list does not match.
         ProxyConfiguration.Apply(handler, transport, destination);
 
+        // A CONNECT with the user's own headers in it (--proxy-header) is written by the dialer. The
+        // handler asks a proxy for a tunnel only to an https site, and for a WebSocket.
+        bool ownTunnel = destination is not null && (webSocket || destination.Scheme == Uri.UriSchemeHttps) &&
+                         ConnectionDialer.TunnelProxy(transport, new DnsEndPoint(destination.IdnHost, destination.Port)) is not null;
+        // No proxy stands in front of a pipe or a socket file, nor of a tunnel opened here.
+        if (transport.NamedPipe is not null || transport.UnixSocket is not null || ownTunnel) handler.UseProxy = false;
+
         // Only install the callback when something is actually pinned, so the ordinary path stays
-        // the handler's own connect logic.
-        if (transport.Resolve.Count == 0 && transport.AddressFamily == AddressFamilyPreference.Any) return;
-        handler.ConnectCallback = async (context, ct) =>
-        {
-            // A --resolve override replaces the address dialled and nothing else: the TLS server
-            // name and the Host header still carry the hostname the route names.
-            var pinned = transport.Resolve.FirstOrDefault(r =>
-                r.Port == context.DnsEndPoint.Port &&
-                string.Equals(r.Host, context.DnsEndPoint.Host, StringComparison.OrdinalIgnoreCase));
-            var socket = await GatewayConnectionGuard.ConnectSocketAsync(
-                pinned?.Address ?? context.DnsEndPoint.Host, context.DnsEndPoint.Port, connectLimit,
-                transport.AddressFamily == AddressFamilyPreference.Any
-                    ? null
-                    : (host, t) => AddressSelection.ResolveAsync(host, transport.AddressFamily, t),
-                ct);
-            // Hand back the plain stream: the handler still applies its own SslOptions — the
-            // client certificate and the validation callback — on top of it, so mutual TLS is
-            // exactly what it is without a pinned address.
-            return new NetworkStream(socket, ownsSocket: true);
-        };
+        // the handler's own connect logic. It replaces what is dialled and nothing else: the TLS
+        // server name and the Host header still carry the hostname the route names, and the handler
+        // applies its own SslOptions — the client certificate and the validation callback — on top.
+        if (!ownTunnel && !transport.CustomDial && transport.Resolve.Count == 0 && transport.AddressFamily == AddressFamilyPreference.Any) return;
+        handler.ConnectCallback = async (context, ct) => await ConnectionDialer.DialAsync(transport, context.DnsEndPoint, ct, connectLimit);
     }
 
     private static string Authority(Uri uri) => uri.GetLeftPart(UriPartial.Authority);
@@ -675,11 +709,14 @@ public sealed class MtlsGateway : IDisposable
     /// <summary>The handler for a WebSocket to <paramref name="upstream"/> through the route the
     /// request resolved to — the same route the HTTP relay would use, so two mounts on one host
     /// each keep their own certificate and trust.</summary>
-    public SocketsHttpHandler CreateHandlerFor(Uri upstream, GatewayRoute? route)
+    public SocketsHttpHandler CreateHandlerFor(Uri upstream, GatewayRoute? route) => CreateHandlerFor(upstream, route, null);
+
+    internal SocketsHttpHandler CreateHandlerFor(Uri upstream, GatewayRoute? route, HandshakeNotes? notes)
     {
         var (cert, insecure, transport, windowsAuth) = Effective(route);
+        RefuseUnusable(transport, HttpForm(upstream));
         return CreateHandler(cert, insecure, transport, _trustForHost?.Invoke(upstream.Host), windowsAuth, HttpForm(upstream), _guard,
-            systemProxy: _systemProxy);
+            systemProxy: _systemProxy, notes: notes, webSocket: true);
     }
 
     /// <summary>Whether requests to <paramref name="upstream"/> are offered HTTP/2 (--http2): only
@@ -710,6 +747,10 @@ public sealed class MtlsGateway : IDisposable
     /// to an http:// site in HTTP/2 as well, whatever it carries.</summary>
     public bool PlainHttp2 { get; set; }
 
+    /// <summary>--http2-prior-knowledge: every request to an http:// site is forwarded in HTTP/2, however
+    /// it arrived.</summary>
+    public bool PriorKnowledgeHttp2 { get; set; }
+
     public async Task<GatewayResponse> ForwardAsync(GatewayRequest request, CancellationToken ct)
     {
         if (SafeMode && SafeModePolicy.DescribeHttpBlock(request.Method, request.Headers) is { } safeBlock)
@@ -726,14 +767,14 @@ public sealed class MtlsGateway : IDisposable
         var route = ResolveTarget(request.PathAndQuery, out var uri, out string forwardedPathAndQuery)
                     ?? throw new GatewayRouteNotFoundException(request.PathAndQuery);
         var http = ClientFor(route);
-        var (_, _, siteTransport, siteWindowsAuth) = Effective(route);
+        var (siteCertificate, _, siteTransport, siteWindowsAuth) = Effective(route);
         bool http2 = UsesHttp2(route.Upstream, siteTransport, siteWindowsAuth);
         // Over http there is no handshake in which to agree on a version, and an ordinary HTTP/1.1
         // server answers prior-knowledge HTTP/2 with an error: only gRPC, which needs it, or a user
         // who asked for it.
-        bool h2c = !http2 && request.PreferHttp2 && siteTransport?.Version == HttpVersionMode.Http2 &&
+        bool h2c = !http2 && (request.PreferHttp2 || PriorKnowledgeHttp2) && siteTransport?.Version == HttpVersionMode.Http2 &&
             route.Upstream.Scheme == Uri.UriSchemeHttp && siteWindowsAuth is null &&
-            (PlainHttp2 || request.ContentType?.StartsWith("application/grpc", StringComparison.OrdinalIgnoreCase) == true);
+            (PriorKnowledgeHttp2 || PlainHttp2 || request.ContentType?.StartsWith("application/grpc", StringComparison.OrdinalIgnoreCase) == true);
 
         string? contentType = request.ContentType;
         var forwarded = new List<KeyValuePair<string, string>>();
@@ -743,6 +784,11 @@ public sealed class MtlsGateway : IDisposable
             if (h.Key.Equals("Content-Type", StringComparison.OrdinalIgnoreCase)) { contentType ??= h.Value; continue; }
             forwarded.Add(h);
         }
+        // An http:// site is asked for through the proxy without a CONNECT, so --proxy-header goes on
+        // the request itself.
+        if (siteTransport is not null && route.Upstream.Scheme == Uri.UriSchemeHttp &&
+            ConnectionDialer.TunnelProxy(siteTransport, new DnsEndPoint(route.Upstream.IdnHost, route.Upstream.Port)) is not null)
+            forwarded.AddRange(siteTransport.ProxyHeaders);
 
         // --retry: a body held in memory (small ones are) is sent again from its start; a streamed
         // one only while none of it has been read, which is the case when the connection failed.
@@ -849,10 +895,11 @@ public sealed class MtlsGateway : IDisposable
             {
                 // ResponseHeadersRead: return as soon as headers arrive; the body streams lazily.
                 response = await http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, headerTimeout.Token);
+                http.Notes.CertificateWanted = false;   // it answers without one
             }
             // A tunnel the proxy refused: its answer is passed on, and the refusal counted (see
             // GatewayConnectionGuard for why it is not paused).
-            catch (HttpRequestException ex) when (ex.HttpRequestError == HttpRequestError.ProxyTunnelError)
+            catch (HttpRequestException ex) when (RefusedTunnel(ex))
             {
                 message.Dispose();
                 _guard.CountRefusedTunnel();
@@ -877,8 +924,7 @@ public sealed class MtlsGateway : IDisposable
                     or HttpRequestError.ResponseEnded;
                 if (mayRetry && transient && siteTransport!.RetryOnTransportError && Find<GatewayEndpointPausedException>(ex) is null &&
                     await WaitToRetryAsync(attempt, null)) continue;
-                if (attempt > 1) throw new HttpRequestException(ex.HttpRequestError, ex.Message + Tried(attempt), ex.InnerException, ex.StatusCode);
-                throw;
+                throw new HttpRequestException(ex.HttpRequestError, Explain(ex, http.Notes, siteCertificate) + Tried(attempt), ex.InnerException, ex.StatusCode);
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
@@ -1048,6 +1094,15 @@ public sealed class MtlsGateway : IDisposable
         public override void SetLength(long value) => throw new NotSupportedException();
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
         protected override void Dispose(bool disposing) { /* the caller's stream: see the summary */ }
+    }
+
+    /// <summary>Whether a proxy refused to open the tunnel, asked by the handler or by the dialer
+    /// (--proxy-header).</summary>
+    internal static bool RefusedTunnel(Exception? ex)
+    {
+        for (; ex is not null; ex = ex.InnerException)
+            if (ex is HttpRequestException { HttpRequestError: HttpRequestError.ProxyTunnelError }) return true;
+        return false;
     }
 
     private static T? Find<T>(Exception? ex) where T : Exception
