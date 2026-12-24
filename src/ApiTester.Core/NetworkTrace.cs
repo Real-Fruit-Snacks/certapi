@@ -32,7 +32,7 @@ public sealed record TraceLine(TimeSpan At, string Source, string Event, string 
 /// one sees below TCP; the documentation says so rather than implying otherwise.
 /// <para>The source and event names here were observed from a running .NET 9 process rather than
 /// taken from documentation — see the program's plan for the recorded list.</para></summary>
-public sealed partial class NetworkTrace : EventListener
+public sealed class NetworkTrace : EventListener
 {
     // Observed on .NET 9: the sources whose event NAMES are stable enough to key behaviour off.
     private static readonly string[] StableSources =
@@ -158,14 +158,15 @@ public sealed partial class NetworkTrace : EventListener
     /// a credential. A challenge (<c>WWW-Authenticate</c>, <c>Proxy-Authenticate</c>) is not one: it is
     /// what a trace of a failing proxy or SSO handshake is read for.</summary>
     private static readonly Regex HeaderLine = HeaderLineRegex();
-    [GeneratedRegex(@"(?<=^|[\r\n])(?<name>[A-Za-z0-9_-]+):[^\r\n]*", RegexOptions.CultureInvariant)]
-    private static partial Regex HeaderLineRegex();
+    // Made at run time: compiled into the program, an expression takes several KB and is no faster here.
+    private static Regex? _headerLineRegex;
+    private static Regex HeaderLineRegex() => _headerLineRegex ??= new Regex(@"(?<=^|[\r\n])(?<name>[A-Za-z0-9_-]+):[^\r\n]*", RegexOptions.CultureInvariant);
 
     /// <summary>Anything shaped like a URL inside a payload: the runtime's events carry request
     /// and proxy addresses, and those can hold <c>user:pass@</c> or an <c>access_token=</c>.</summary>
     private static readonly Regex UrlInPayload = UrlInPayloadRegex();
-    [GeneratedRegex(@"[A-Za-z][A-Za-z0-9+.-]*://[^\s""'<>]+", RegexOptions.CultureInvariant)]
-    private static partial Regex UrlInPayloadRegex();
+    private static Regex? _urlInPayloadRegex;
+    private static Regex UrlInPayloadRegex() => _urlInPayloadRegex ??= new Regex(@"[A-Za-z][A-Za-z0-9+.-]*://[^\s""'<>]+", RegexOptions.CultureInvariant);
 
     internal static string Redact(string name, string value)
     {

@@ -19,7 +19,7 @@ public sealed class McpDlpOptions
 
 /// <summary>Enterprise DLP, read-only enforcement, canonicalized path-glob filtering,
 /// pre-LLM PII/secret redaction, and bounded JSON response distillation for <c>certapi mcp</c>.</summary>
-public sealed partial class McpDlpPolicy
+public sealed class McpDlpPolicy
 {
     private const int MaxDecodeRounds = 4;
 
@@ -30,25 +30,26 @@ public sealed partial class McpDlpPolicy
     private readonly List<Regex> _customRegexes;
     private readonly long? _summarizeAboveBytes;
 
+    // Made at run time: compiled into the program, an expression takes several KB and is no faster here.
     // SSN: reject 000/666/9xx area, 00 group, 0000 serial (SSA allocation rules)
-    [GeneratedRegex(@"(?<![0-9\-])(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}(?![0-9\-])", RegexOptions.CultureInvariant)]
-    private static partial Regex SsnRegex();
+    private static Regex? _ssnRegex;
+    private static Regex SsnRegex() => _ssnRegex ??= new Regex(@"(?<![0-9\-])(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}(?![0-9\-])", RegexOptions.CultureInvariant);
 
     // Candidate payment card numbers (13-19 digits, optional single space or hyphen separators); verified with Luhn mod-10.
-    [GeneratedRegex(@"(?<![0-9A-Za-z])[0-9](?:[ \-]?[0-9]){12,18}(?![0-9A-Za-z])", RegexOptions.CultureInvariant)]
-    private static partial Regex CardCandidateRegex();
+    private static Regex? _cardCandidateRegex;
+    private static Regex CardCandidateRegex() => _cardCandidateRegex ??= new Regex(@"(?<![0-9A-Za-z])[0-9](?:[ \-]?[0-9]){12,18}(?![0-9A-Za-z])", RegexOptions.CultureInvariant);
 
-    [GeneratedRegex(@"(?<![A-Za-z0-9._%+\-])[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}(?![A-Za-z0-9._%+\-])", RegexOptions.CultureInvariant)]
-    private static partial Regex EmailRegex();
+    private static Regex? _emailRegex;
+    private static Regex EmailRegex() => _emailRegex ??= new Regex(@"(?<![A-Za-z0-9._%+\-])[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}(?![A-Za-z0-9._%+\-])", RegexOptions.CultureInvariant);
 
-    [GeneratedRegex(@"(?<![A-Za-z0-9_\-])eyJ[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]*(?![A-Za-z0-9_\-\.])", RegexOptions.CultureInvariant)]
-    private static partial Regex JwtRegex();
+    private static Regex? _jwtRegex;
+    private static Regex JwtRegex() => _jwtRegex ??= new Regex(@"(?<![A-Za-z0-9_\-])eyJ[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]*(?![A-Za-z0-9_\-\.])", RegexOptions.CultureInvariant);
 
-    [GeneratedRegex(@"(?i)\b(Bearer|Basic|Digest|Negotiate|NTLM|Token|ApiKey|AWS4-HMAC-SHA256)\s+([A-Za-z0-9._~+/=:-]{6,})", RegexOptions.CultureInvariant)]
-    private static partial Regex AuthSchemeRegex();
+    private static Regex? _authSchemeRegex;
+    private static Regex AuthSchemeRegex() => _authSchemeRegex ??= new Regex(@"(?i)\b(Bearer|Basic|Digest|Negotiate|NTLM|Token|ApiKey|AWS4-HMAC-SHA256)\s+([A-Za-z0-9._~+/=:-]{6,})", RegexOptions.CultureInvariant);
 
-    [GeneratedRegex(@"(?:https?|wss?)://[^\s""'<>]+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex UrlTokenRegex();
+    private static Regex? _urlTokenRegex;
+    private static Regex UrlTokenRegex() => _urlTokenRegex ??= new Regex(@"(?:https?|wss?)://[^\s""'<>]+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private McpDlpPolicy(
         bool readOnly,

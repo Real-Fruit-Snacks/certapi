@@ -7,23 +7,24 @@ namespace ApiTester.Core;
 
 /// <summary>Links on a page: the href/src/action/srcset values of HTML, and url(…) in CSS,
 /// resolved against the page (and its &lt;base href&gt;).</summary>
-public static partial class LinkExtractor
+public static class LinkExtractor
 {
     private static readonly Regex Attribute = AttributeRegex();
-    [GeneratedRegex(@"\b(?:href|src|action|data-src|poster)\s*=\s*(?:""([^""]*)""|'([^']*)'|([^\s>""']+))", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 2000)]
-    private static partial Regex AttributeRegex();
+    // Made at run time: compiled into the program, an expression takes several KB and is no faster here.
+    private static Regex? _attributeRegex;
+    private static Regex AttributeRegex() => _attributeRegex ??= new Regex(@"\b(?:href|src|action|data-src|poster)\s*=\s*(?:""([^""]*)""|'([^']*)'|([^\s>""']+))", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(2000));
     private static readonly Regex SrcSet = SrcSetRegex();
-    [GeneratedRegex(@"\bsrcset\s*=\s*(?:""([^""]*)""|'([^']*)')", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 2000)]
-    private static partial Regex SrcSetRegex();
+    private static Regex? _srcSetRegex;
+    private static Regex SrcSetRegex() => _srcSetRegex ??= new Regex(@"\bsrcset\s*=\s*(?:""([^""]*)""|'([^']*)')", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(2000));
     private static readonly Regex CssUrl = CssUrlRegex();
-    [GeneratedRegex(@"url\(\s*(?:""([^""]*)""|'([^']*)'|([^)\s]+))\s*\)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 2000)]
-    private static partial Regex CssUrlRegex();
+    private static Regex? _cssUrlRegex;
+    private static Regex CssUrlRegex() => _cssUrlRegex ??= new Regex(@"url\(\s*(?:""([^""]*)""|'([^']*)'|([^)\s]+))\s*\)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(2000));
     private static readonly Regex Base = BaseRegex();
-    [GeneratedRegex(@"<base\b[^>]*\bhref\s*=\s*(?:""([^""]*)""|'([^']*)')", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 2000)]
-    private static partial Regex BaseRegex();
+    private static Regex? _baseRegex;
+    private static Regex BaseRegex() => _baseRegex ??= new Regex(@"<base\b[^>]*\bhref\s*=\s*(?:""([^""]*)""|'([^']*)')", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(2000));
     private static readonly Regex Comments = CommentsRegex();
-    [GeneratedRegex(@"<!--.*?-->", RegexOptions.Singleline, matchTimeoutMilliseconds: 2000)]
-    private static partial Regex CommentsRegex();
+    private static Regex? _commentsRegex;
+    private static Regex CommentsRegex() => _commentsRegex ??= new Regex(@"<!--.*?-->", RegexOptions.Singleline, TimeSpan.FromMilliseconds(2000));
 
     public static IReadOnlyList<Uri> Extract(string text, Uri page, bool css)
     {

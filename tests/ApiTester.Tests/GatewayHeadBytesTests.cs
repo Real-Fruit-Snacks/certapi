@@ -32,6 +32,9 @@ public class GatewayHeadBytesTests
             var head = new StringBuilder();
             var one = new byte[1];
             while (!head.ToString().EndsWith("\r\n\r\n") && await stream.ReadAsync(one, stop) == 1) head.Append((char)one[0]);
+            // A close with the body unread resets the connection, and the answer can be lost with it.
+            var length = System.Text.RegularExpressions.Regex.Match(head.ToString(), @"\r\nContent-Length: (\d+)");
+            if (length.Success) await stream.ReadExactlyAsync(new byte[int.Parse(length.Groups[1].Value)], stop);
             Heads.Enqueue(head.ToString());
             await stream.WriteAsync(Encoding.UTF8.GetBytes($"HTTP/1.1 200 OK\r\n{headers}Content-Length: 2\r\nConnection: close\r\n\r\nok"), stop);
         });
