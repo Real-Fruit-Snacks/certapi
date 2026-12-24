@@ -135,6 +135,7 @@ public static class StreamTransport
             TargetHost = sni,
             RemoteCertificateValidationCallback = tls.RemoteCertificateValidationCallback,
             ClientCertificates = tls.ClientCertificates,
+            LocalCertificateSelectionCallback = tls.LocalCertificateSelectionCallback,
             EnabledSslProtocols = tls.EnabledSslProtocols,
             CertificateRevocationCheckMode = tls.CertificateRevocationCheckMode,
             CertificateChainPolicy = tls.CertificateChainPolicy,
@@ -203,8 +204,8 @@ public static class StreamTransport
     /// into words for <paramref name="refused"/>.</summary>
     /// <param name="host">The name the certificate has to be for.</param>
     /// <param name="server">Where the user would look at the certificate.</param>
-    private static bool Judge(TransportOptions options, string? host, (string Host, int Port) server, X509Certificate? cert, X509Chain? chain,
-        SslPolicyErrors errors, Func<X509Certificate2?, bool>? trustServerCertificate, Action<string>? refused)
+    internal static bool Judge(TransportOptions options, string? host, (string Host, int Port) server, X509Certificate? cert, X509Chain? chain,
+        SslPolicyErrors errors, Func<X509Certificate2?, bool>? trustServerCertificate, Action<string>? refused, string? acceptWith = null)
     {
         var (judgedErrors, judgedFlags) = ExtraRoots.Reconsider(
             errors, RevocationCheck.ChainFlagsOf(chain), cert, chain, options.ExtraRoots);
@@ -219,7 +220,7 @@ public static class StreamTransport
             decision.Accepted ? ApiClient.PinRefusedMessage
             : decision.RefusedByRevocation is { } status
                 ? status == RevocationStatus.Revoked ? RevocationCheck.RevokedMessage : RevocationCheck.StrictUnknownMessage
-            : UntrustedServer.Describe(cert, judgedFlags, judgedErrors, host)(server.Host, server.Port));
+            : UntrustedServer.Describe(cert, judgedFlags, judgedErrors, host, acceptWith)(server.Host, server.Port));
         return false;
     }
 

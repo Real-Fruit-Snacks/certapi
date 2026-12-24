@@ -1251,6 +1251,7 @@ public sealed class Http2GatewayServer : IAsyncDisposable
             if (headerMs.Length > MaxInboundHeaderBlockBytes)
             {
                 await WriteHttp11SimpleAsync(stream, 431, "Request Header Fields Too Large", "Headers exceed limit.", ct).ConfigureAwait(false);
+                await UnreadRequest.EndAsync(stream, ct).ConfigureAwait(false);
                 return false;
             }
             int n = await ReadChunkWithTimeoutAsync(stream, tmp, ct).ConfigureAwait(false);
@@ -1272,6 +1273,8 @@ public sealed class Http2GatewayServer : IAsyncDisposable
         string? hostHeader = null;
         long? contentLength = null;
         bool hasChunkedTe = false;
+        string? malformed = null;
+        bool lengthReadable = true;
         // An older caller knows neither chunks nor a second request on the connection.
         bool http11 = parts.Length == 3 && parts[2] == "HTTP/1.1";
         bool keepAlive = http11;
@@ -1284,11 +1287,7 @@ public sealed class Http2GatewayServer : IAsyncDisposable
             string v = lines[i][(colon + 1)..].Trim();
             if (k.Equals("Host", StringComparison.OrdinalIgnoreCase))
             {
-                if (hostHeader is not null)
-                {
-                    await WriteHttp11SimpleAsync(stream, 400, "Bad Request", "Duplicate Host header.", ct).ConfigureAwait(false);
-                    return false;
-                }
+                if (hostHeader is not null) malformed ??= "Duplicate Host header.";
                 hostHeader = v;
             }
             else if (k.Equals("Content-Type", StringComparison.OrdinalIgnoreCase)) contentType = v;
@@ -1299,15 +1298,12 @@ public sealed class Http2GatewayServer : IAsyncDisposable
             {
                 if (!long.TryParse(v, NumberStyles.None, CultureInfo.InvariantCulture, out long parsedCl) || parsedCl < 0)
                 {
-                    await WriteHttp11SimpleAsync(stream, 400, "Bad Request", "Invalid Content-Length.", ct).ConfigureAwait(false);
-                    return false;
+                    malformed ??= "Invalid Content-Length.";
+                    lengthReadable = false;
                 }
-                if (contentLength is { } prevCl && prevCl != parsedCl)
-                {
-                    await WriteHttp11SimpleAsync(stream, 400, "Bad Request", "Conflicting Content-Length.", ct).ConfigureAwait(false);
-                    return false;
-                }
-                contentLength = parsedCl;
+                else if (contentLength is { } prevCl && prevCl != parsedCl)
+                    malformed ??= "Conflicting Content-Length.";
+                contentLength = Math.Max(contentLength ?? 0, parsedCl);
             }
             if (k.Equals("Transfer-Encoding", StringComparison.OrdinalIgnoreCase) || k.Equals("Upgrade", StringComparison.OrdinalIgnoreCase) ||
                 (k.Equals("Connection", StringComparison.OrdinalIgnoreCase) && !v.Equals("keep-alive", StringComparison.OrdinalIgnoreCase)))
@@ -1316,21 +1312,28 @@ public sealed class Http2GatewayServer : IAsyncDisposable
         }
 
         bool isHead = method.Equals("HEAD", StringComparison.OrdinalIgnoreCase);
+        int bodyStart = headerEnd + 4;
+        int extra = (int)headerMs.Length - bodyStart;
+        // How much of the body has not been read: without a length, all that comes.
+        long unread = hasChunkedTe || !lengthReadable ? long.MaxValue : Math.Max(0, (contentLength ?? 0) - extra);
         // Refusing and failing: the answer, and the line that says so. It ends the connection.
         async Task<bool> AnswerAsync(int status, string reason, string message, string outcome)
         {
-            try { await WriteHttp11SimpleAsync(stream, status, reason, message, ct).ConfigureAwait(false); }
+            try { await WriteHttp11AnswerAsync(stream, status, reason, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes(message), isHead, ct).ConfigureAwait(false); }
             catch { /* the caller is gone */ }
             LogRequest(method, path, outcome);
+            await UnreadRequest.EndAsync(stream, ct, unread).ConfigureAwait(false);
             return false;
         }
 
+        if (malformed is not null)
+            return await AnswerAsync(400, "Bad Request", malformed, $"400 ({malformed.TrimEnd('.')})").ConfigureAwait(false);
         using var slot = TakeSlot(path, out bool busy);
         if (busy)
         {
             await WriteHttp11AnswerAsync(stream, 503, "Service Unavailable", "text/plain; charset=utf-8", Encoding.UTF8.GetBytes(BusyMessage), isHead, ct).ConfigureAwait(false);
             LogRequest(method, path, BusyOutcome);
-            await UnreadRequest.DropAsync(stream, ct).ConfigureAwait(false);
+            await UnreadRequest.EndAsync(stream, ct, unread).ConfigureAwait(false);
             return false;
         }
         if (!IsAllowedHostHeader(hostHeader))
@@ -1344,6 +1347,7 @@ public sealed class Http2GatewayServer : IAsyncDisposable
             byte[]? own = OwnAnswer?.Invoke(path);
             await WriteHttp11AnswerAsync(stream, own is null ? 404 : 200, own is null ? "Not Found" : "OK", "application/json", own ?? Array.Empty<byte>(), isHead, ct).ConfigureAwait(false);
             LogRequest(method, path, $"{(own is null ? 404 : 200)} (gateway)");
+            await UnreadRequest.EndAsync(stream, ct, unread).ConfigureAwait(false);
             return false;
         }
         if (hasChunkedTe)
@@ -1354,11 +1358,16 @@ public sealed class Http2GatewayServer : IAsyncDisposable
             return await AnswerAsync(413, "Payload Too Large", "Request body too large.", $"413 (body {expectedLen} > {_maxRequestBodyBytes})").ConfigureAwait(false);
 
         using var bodyMs = new MemoryStream();
-        int bodyStart = headerEnd + 4;
-        int extra = (int)headerMs.Length - bodyStart;
         if (extra > expectedLen) keepAlive = false;   // sent ahead of the response: dropped, as before
         if (extra > 0 && expectedLen > 0)
             bodyMs.Write(headerMs.GetBuffer(), bodyStart, (int)Math.Min(extra, expectedLen));
+        // A caller that asks first (curl does for a large upload) holds its body back until it is told
+        // to go on, or until it is tired of waiting.
+        if (unread > 0 && http11 && headers.Any(h => h.Key.Equals("Expect", StringComparison.OrdinalIgnoreCase) && h.Value.Equals("100-continue", StringComparison.OrdinalIgnoreCase)))
+        {
+            await stream.WriteAsync("HTTP/1.1 100 Continue\r\n\r\n"u8.ToArray(), ct).ConfigureAwait(false);
+            await stream.FlushAsync(ct).ConfigureAwait(false);
+        }
         while (bodyMs.Length < expectedLen)
         {
             int toRead = (int)Math.Min(tmp.Length, expectedLen - bodyMs.Length);
@@ -1372,6 +1381,7 @@ public sealed class Http2GatewayServer : IAsyncDisposable
             }
             bodyMs.Write(tmp, 0, n);
         }
+        unread = 0;
         bodyMs.Position = 0;
 
         Interlocked.Increment(ref _requestsServed);

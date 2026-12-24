@@ -38,7 +38,8 @@ command that cannot get its turn within 30 seconds says so and changes nothing.
 
 Point `certapi doctor --ca-file .\pki\root.pem --check-revocation` at a service using that issued
 leaf to test live OCSP/CRL revocation failures end to end on localhost with zero external network
-access.
+access. The `revocation (online):` line of the `tls` stage says `good`, or `Revoked` for a leaf that was
+revoked before Windows first asked about it (Windows keeps an answer until it runs out).
 
 ## Hardware keys, smart cards, TPM 2.0, and PKCS#11
 

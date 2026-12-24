@@ -12,14 +12,16 @@ namespace ApiTester.Core;
 /// this returns, still naming the URL's host.</summary>
 public static class ConnectionDialer
 {
-    public static async Task<Stream> DialAsync(TransportOptions transport, DnsEndPoint target, CancellationToken ct)
+    /// <param name="stepLimit">The longest each step may take on its own: the name lookup, and each
+    /// address tried. Null leaves the limit to <paramref name="ct"/>.</param>
+    public static async Task<Stream> DialAsync(TransportOptions transport, DnsEndPoint target, CancellationToken ct, TimeSpan? stepLimit = null)
     {
         if (transport.NamedPipe is { } pipe)
         {
             var (server, name) = PipeName(pipe);
             if (OperatingSystem.IsWindows()) await RequirePipeAsync(pipe, $@"\\{server}\pipe\{name}", ct);
             var stream = new NamedPipeClientStream(server, name, PipeDirection.InOut, PipeOptions.Asynchronous);
-            try { await stream.ConnectAsync(ct); }
+            try { await WithinAsync(async t => { await stream.ConnectAsync(t); return stream; }, stepLimit, ct); }
             catch { await stream.DisposeAsync(); throw; }
             return stream;
         }
@@ -32,11 +34,14 @@ public static class ConnectionDialer
         }
 
         if (TunnelProxy(transport, target) is { } proxy)
-            return await TunnelAsync(transport, proxy, target, ct);
+            return await TunnelAsync(transport, proxy, target, ct, stepLimit);
 
         var (host, port) = Destination(transport, target.Host, target.Port);
-        return new NetworkStream(await ConnectTcpAsync(transport, host, port, ct), ownsSocket: true);
+        return new NetworkStream(await ConnectTcpAsync(transport, host, port, stepLimit, ct), ownsSocket: true);
     }
+
+    private static Task<T> WithinAsync<T>(Func<CancellationToken, Task<T>> step, TimeSpan? limit, CancellationToken ct) =>
+        limit is { } within ? GatewayConnectionGuard.WithinAsync(step, within, ct) : step(ct);
 
     /// <summary>Fails when there is no such pipe: connecting would wait for one to appear until the whole
     /// time limit is over. Asked a few times, because a server that takes one connection at a time has
@@ -64,11 +69,11 @@ public static class ConnectionDialer
         return (host, port);
     }
 
-    private static async Task<Socket> ConnectTcpAsync(TransportOptions transport, string host, int port, CancellationToken ct)
+    internal static async Task<Socket> ConnectTcpAsync(TransportOptions transport, string host, int port, TimeSpan? stepLimit, CancellationToken ct)
     {
         IPAddress[] addresses = IPAddress.TryParse(host, out var literal)
             ? new[] { literal }
-            : await AddressSelection.ResolveAsync(host, transport.AddressFamily, ct);
+            : await WithinAsync(t => AddressSelection.ResolveAsync(host, transport.AddressFamily, t), stepLimit, ct);
         IPAddress? local = transport.LocalAddress is null ? null : IPAddress.Parse(transport.LocalAddress);
         if (local is not null)
         {
@@ -89,9 +94,9 @@ public static class ConnectionDialer
             }
             try
             {
-                return await LoopbackConnect.ConnectAsync(Create, new IPEndPoint(address, port), ct);
+                return await WithinAsync(t => LoopbackConnect.ConnectAsync(Create, new IPEndPoint(address, port), t).AsTask(), stepLimit, ct);
             }
-            catch (Exception ex) when (ex is SocketException && !ct.IsCancellationRequested)
+            catch (Exception ex) when (ex is SocketException or GatewayConnectTimeoutException && !ct.IsCancellationRequested)
             {
                 last = ex;
             }
@@ -119,9 +124,9 @@ public static class ConnectionDialer
     }
 
     /// <summary>A connection to <paramref name="target"/> through an http:// proxy's CONNECT.</summary>
-    internal static async Task<Stream> TunnelAsync(TransportOptions transport, Uri proxy, DnsEndPoint target, CancellationToken ct)
+    internal static async Task<Stream> TunnelAsync(TransportOptions transport, Uri proxy, DnsEndPoint target, CancellationToken ct, TimeSpan? stepLimit = null)
     {
-        var socket = await ConnectTcpAsync(transport, proxy.Host, proxy.Port, ct);
+        var socket = await ConnectTcpAsync(transport, proxy.Host, proxy.Port, stepLimit, ct);
         var stream = new NetworkStream(socket, ownsSocket: true);
         try
         {

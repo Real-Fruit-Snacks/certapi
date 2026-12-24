@@ -242,11 +242,13 @@ secret masked.
 | `--h2-listener` | Answer callers over HTTP/2 as well as HTTP/1.1, with gRPC trailers, instead of through Windows' HTTP service ([reference](21-CLI-Reference.md#serving-over-https)) |
 
 The proxy options (`--proxy`, `--no-proxy`, `--noproxy`, `--pac`, `--no-env-proxy`, `--proxy-user`),
-`--resolve`, `--tls-min`, `--connect-timeout`, `--offline` and `-4`/`-6` apply to the gateway's
-connections exactly as they do on [`send`](21-CLI-Reference.md#transport-options); without
-`--connect-timeout` the name lookup and each address still get at most 15 seconds here ([limits](#limits-and-health)). The redirect and
-decompression options are accepted but do not apply, and of the HTTP versions only `--http2` does
-([HTTP/2](#http2)); the retry options do ([retries](#retries)). `--sni` names the server
+`--proxy-header`, `--resolve`, `--connect-to`, `--interface`, `--unix-socket`, `--named-pipe`,
+`--pinnedpubkey`, `--tls-min`, `--connect-timeout`, `--offline` and `-4`/`-6` apply to the gateway's
+connections, WebSockets included, exactly as they do on [`send`](21-CLI-Reference.md#transport-options); without
+`--connect-timeout` the name lookup and each address still get at most 15 seconds here ([limits](#limits-and-health)).
+The gateway hands back each redirect and the exact bytes the site sent, so `-L`/`--location`,
+`--max-redirs`, `--show-redirects`, `--compressed` and `--http3` are refused with a usage error.
+`--http2` ([HTTP/2](#http2)) and the retry options ([retries](#retries)) apply. `--sni` names the server
 in every site's handshake (a site's own `"sni"` wins), direct connections only. The gateway answers
 `/_certapi/health` (state as JSON) and `/_certapi/routes` (sites, settings, allow list) itself, on
 `127.0.0.1` and on every virtual host alike, with `--h2-listener` too; both honour `--token`, and
@@ -286,7 +288,9 @@ With `--retry <n>` the gateway sends a request to the upstream again, on its cal
 the connection fails (refused, reset, no answer in time) or the upstream answers one of the
 `--retry-on` statuses (default `429,502,503,504`). The wait between attempts is the one `send` uses:
 `--retry-delay` (default 500 ms) doubled each time with a little jitter, or what a `Retry-After`
-header asks for.
+header asks for. `--retry-on`, `--retry-delay`, `--retry-unsafe` and `--no-retry-transport` shape
+these retries, so without `--retry` (or `retry` in the profile's `serve` section) each is a usage
+error.
 
 - **The caller never waits longer than without it.** Every attempt, and every wait between them,
   shares `--timeout`. A wait that would outlast it is not started: the answer in hand is relayed
@@ -311,10 +315,10 @@ once on one connection, with one certificate handshake, instead of one connectio
 each (up to `--max-connections`); a busy caller that sends requests in parallel waits less and opens
 fewer connections through the machine's security software. When one connection is full (the site's
 own limit on requests at once) another is opened. A site without HTTP/2 answers in HTTP/1.1 as
-before: the version is agreed in the TLS handshake. Plain `http://` sites, and sites with Windows
-sign-in (Negotiate/NTLM belongs to an HTTP/1.1 connection), stay on HTTP/1.1, and relayed WebSockets
-are unchanged. The request line ends `HTTP/2` for a request that used it. `--http3` and
-`--http1.1` do not apply to the gateway.
+before: the version is agreed in the TLS handshake. Plain `http://` sites stay on HTTP/1.1 unless
+`--http2-prior-knowledge` says that they speak HTTP/2 from the first byte. Sites with Windows sign-in
+(Negotiate/NTLM belongs to an HTTP/1.1 connection) and relayed WebSockets always use HTTP/1.1. The request line ends `HTTP/2` for a request that used it. Without `--http2` the
+gateway speaks HTTP/1.1, which is what `--http1.1` asks for; `--http3` is refused.
 
 ## Certificates while the gateway runs
 
@@ -446,9 +450,9 @@ header and why, rather than silently ignored — the first nine frame the HTTP m
 stack manages them, and `Host` is set by the gateway's own HTTP client from the upstream URI, so a
 rule for it would only ever half-apply. A header name that is missing, or that carries a character
 an HTTP field name cannot hold — a space, an embedded colon — is a usage error too, for the same
-reason: the header could never match, so the rule would be dropped rather than applied. These rules
-never touch a CORS or PNA (Private Network Access) preflight the gateway answers itself, its own
-error pages, or a relayed WebSocket upgrade.
+reason: the header could never match, so the rule would be dropped rather than applied. The request
+rules act on a relayed WebSocket upgrade too. None of the rules touches a CORS or PNA (Private
+Network Access) preflight the gateway answers itself, or its own error pages.
 
 ## Browser accommodations
 
@@ -511,7 +515,9 @@ upstream's origin. `--windows-auth` answers an upstream's Negotiate/NTLM challen
 `--windows-user`), so a browser or script with no Windows identity gets through an IWA site.
 
 `--allow-upgrade` relays WebSocket connections to the upstream through your certificate, the same way
-every other forwarded request is.
+every other forwarded request is. The browser is told the sub-protocol the upstream chose. When the
+upstream refuses, or does not answer within `--timeout` (30 seconds unless it is given), the
+browser's connection is closed with code 1011 and the log says why.
 
 `--allow-framing` lets a page be shown inside a frame — a developer portal, a dashboard shell,
 Storybook. The upstream's `X-Frame-Options` and any CSP `frame-ancestors` are replaced with
@@ -559,7 +565,8 @@ redacted in the request address and in a redirect's `Location`, and credential f
 `access_token`, `refresh_token`, a secret) in JSON and form bodies, sent and received, become
 `REDACTED`. The rest of each body is kept as it was. `--record-include-secrets` keeps everything. `--replay` matches a request the way `mock --har`
 does — method and path, query included when it disambiguates, in recorded order for a repeated
-call — and answers a path the session never saw with 404. The two flags are mutually exclusive:
+call — and answers a path the session never saw with 404. The browser options and the response
+header rules act on a recorded answer as on a live one. The two flags are mutually exclusive:
 you cannot record a session you are inventing. Because the format is the same one `mock --har`
 reads, a session recorded here can also be replayed by `certapi mock --har session.har` without a
 gateway at all. A recording made elsewhere works too: browsers save a compressed body decoded, and

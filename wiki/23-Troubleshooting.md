@@ -491,7 +491,9 @@ says the same.
 - **413** — the body is larger than `--max-body`, or than 64 MB with `--h2-listener` and no `--max-body`.
 - **403 to a browser's preflight** — the page's origin is not in `--cors <origins>`.
 - **502 for one site, others fine** — that site's own connection failed: its certificate, its trust
-  (`"insecure"`, `"caFile"`), or the proxy. The per-request log line names the error.
+  (`"insecure"`, `"caFile"`), or the proxy. The per-request log line and the answer's body name the
+  error as `send` does: why a certificate is not trusted, or that the site asked for a client
+  certificate.
 - **504** — the upstream sent no response headers within `--timeout` (default 100 seconds).
 - **The page loads, but its scripts, styles or links break** — the application uses absolute paths
   (`/static/app.js`) or compares origins. Use `--vhost`, which gives each site its own origin, or

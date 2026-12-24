@@ -243,7 +243,11 @@ public static class ProxyConfiguration
 
         private Uri? Evaluate(Uri destination)
         {
-            var (proxy, error) = _evaluate(_pac, destination.AbsoluteUri);
+            // Scripts and their engine know http and https: a WebSocket is asked about as the request
+            // that opens it.
+            string url = destination.AbsoluteUri;
+            if (destination.Scheme is "ws" or "wss") url = "http" + url[2..];
+            var (proxy, error) = _evaluate(_pac, url);
             if (error is not null)
                 throw new InvalidOperationException($"The PAC script could not be evaluated for {destination.Host}: {error}");
             if (proxy is null) return null;

@@ -171,7 +171,18 @@ public static class ConnectionDoctor
         // all — the proxy does. Resolving it here anyway would fail an internal hostname that only
         // the proxy can see, and blame DNS for a connection that would have worked.
         start = clock.Elapsed;
-        var (proxyUri, proxyWhy) = DecideProxy(uri, options);
+        // A named pipe or a Unix socket stands in for the network, proxy included.
+        string? local = options.NamedPipe is { } pipe ? $"the named pipe {pipe}"
+            : options.UnixSocket is { } socketPath ? $"the Unix socket {socketPath}" : null;
+        Uri? proxyUri = null;
+        string proxyWhy = local ?? "";
+        try { if (local is null) (proxyUri, proxyWhy) = DecideProxy(uri, options); }
+        catch (InvalidOperationException ex)
+        {
+            stages.Add(DoctorStage.Fail("proxy", ex.Message, clock.Elapsed - start,
+                advice: "Check the script's address, or leave --pac out to use the machine's own proxy setting."));
+            return new DoctorReport(url, stages);
+        }
         if (proxyUri is not null && proxyUri.Scheme.StartsWith("socks", StringComparison.OrdinalIgnoreCase))
         {
             // The staged probe below speaks HTTP CONNECT; a SOCKS proxy would read that as garbage
@@ -196,9 +207,18 @@ public static class ConnectionDoctor
             ? (Host: uri.Host, Port: uri.Port)
             : (Host: proxyUri.Host, Port: proxyUri.Port);
         string dnsWhat = proxyUri is null ? target.Host : $"{target.Host} (the proxy; the target is resolved by it, not here)";
+        if (proxyUri is null && ConnectionDialer.Destination(options, uri.IdnHost, uri.Port) is var routed && routed != (uri.IdnHost, uri.Port))
+        {
+            target = (routed.Host.Contains(':') ? $"[{routed.Host.Trim('[', ']')}]" : routed.Host, routed.Port);
+            dnsWhat = $"{target.Host} (where the options send {uri.Host}:{uri.Port})";
+        }
 
         start = clock.Elapsed;
-        if (IPAddress.TryParse(target.Host, out _))
+        if (local is not null)
+        {
+            stages.Add(DoctorStage.Pass("dns", $"the connection goes to {local} — no lookup needed", clock.Elapsed - start));
+        }
+        else if (IPAddress.TryParse(target.Host, out _))
         {
             stages.Add(DoctorStage.Pass("dns", $"{dnsWhat} is an address literal — no lookup needed",
                 clock.Elapsed - start));
@@ -207,7 +227,7 @@ public static class ConnectionDoctor
         {
             try
             {
-                var addresses = await Dns.GetHostAddressesAsync(target.Host, ct);
+                var addresses = await AddressSelection.ResolveAsync(target.Host, options.AddressFamily, ct);
                 if (addresses.Length == 0) throw new SocketException((int)SocketError.HostNotFound);
                 stages.Add(DoctorStage.Pass("dns", $"{dnsWhat} → {addresses.Length} address{(addresses.Length == 1 ? "" : "es")}",
                     clock.Elapsed - start, addresses.Select(a => a.ToString()).ToList()));
@@ -309,25 +329,33 @@ public static class ConnectionDoctor
 
         // ---- stage 4: TCP --------------------------------------------------------------------
         start = clock.Elapsed;
-        Socket socket;
+        Stream connection;
+        string where = local ?? $"{target.Host}:{target.Port}" + (options.LocalAddress is { } from ? $" from {from}" : "");
         // --connect-timeout bounds this stage as it bounds a send's connect: on a network that
         // blackholes the host, the OS's own timeout is tens of seconds to minutes.
         using var connectBudget = CancellationTokenSource.CreateLinkedTokenSource(ct);
         if (options.ConnectTimeout is { } connectTimeout) connectBudget.CancelAfter(connectTimeout);
         try
         {
-            socket = await LoopbackConnect.ConnectAsync(() => new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true },
-                LoopbackConnect.EndPointFor(target.Host, target.Port), connectBudget.Token);
-            stages.Add(DoctorStage.Pass("tcp", $"connected to {target.Host}:{target.Port}", clock.Elapsed - start));
+            if (local is not null)
+                connection = await ConnectionDialer.DialAsync(options, new DnsEndPoint(uri.IdnHost, uri.Port), connectBudget.Token);
+            else
+                connection = new NetworkStream(options.LocalAddress is not null || options.AddressFamily != AddressFamilyPreference.Any
+                    ? await ConnectionDialer.ConnectTcpAsync(options, target.Host, target.Port, stepLimit: null, connectBudget.Token)
+                    : await LoopbackConnect.ConnectAsync(() => new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true },
+                        LoopbackConnect.EndPointFor(target.Host, target.Port), connectBudget.Token), ownsSocket: true);
+            stages.Add(DoctorStage.Pass("tcp", $"connected to {where}", clock.Elapsed - start));
         }
         catch (Exception ex)
         {
             string why = ex is OperationCanceledException && !ct.IsCancellationRequested && options.ConnectTimeout is { } t
                 ? $"no answer within {t.TotalSeconds:0.#} s (--connect-timeout)"
                 : ex.Message;
-            stages.Add(DoctorStage.Fail("tcp", $"could not connect to {target.Host}:{target.Port} — {why}",
+            stages.Add(DoctorStage.Fail("tcp", $"could not connect to {where} — {why}",
                 clock.Elapsed - start,
-                advice: proxyUri is not null
+                advice: local is not null
+                    ? "Check the name, and that the program that serves it is running."
+                    : proxyUri is not null
                     ? "The PROXY is what refused the connection, not the target host. Check the proxy address, or try --no-proxy."
                     : await AdviseOnReachabilityAsync(options.Offline ? OfflineProbe : probe, ct)));
             return new DoctorReport(url, stages);
@@ -335,7 +363,7 @@ public static class ConnectionDoctor
 
         try
         {
-            Stream stream = new NetworkStream(socket, ownsSocket: true);
+            Stream stream = connection;
 
             // ---- stage 5: CONNECT through the proxy, when there is one -----------------------
             if (proxyUri is not null && uri.Scheme == Uri.UriSchemeHttps)
@@ -376,9 +404,9 @@ public static class ConnectionDoctor
                     AllowTlsResume = false,
                     RemoteCertificateValidationCallback = (_, remoteCert, chain, errors) =>
                     {
-                        seenChain = ChainSnapshot.Of(chain);
                         serverChainPems = CaptureChainPems(remoteCert, chain);
                         verdict = Judge(options, uri, remoteCert, chain, errors, trustServerCertificate);
+                        seenChain = ChainSnapshot.Of(chain, verdict.Revocation);
                         // The handshake is finished either way, so that a refused certificate can be
                         // described; the stage fails on the verdict.
                         return true;
@@ -418,7 +446,8 @@ public static class ConnectionDoctor
                     {
                         detail.Add($"server certificate: {presented.Subject} (issued by {presented.Issuer}, expires {presented.NotAfter:yyyy-MM-dd})");
                         if (options.Revocation != RevocationMode.None)
-                            detail.AddRange(DescribeRevocation(presented, options.Revocation));
+                            detail.Add($"revocation ({options.Revocation.ToString().ToLowerInvariant()}): " +
+                                (verdict.Revocation == X509ChainStatusFlags.NoError ? "good" : verdict.Revocation.ToString().Replace(", ", "; ")));
                     }
                     detail.AddRange(DescribeChain(seenChain));
                     handshakeAskedForCertificate = certificateRequested || ssl.LocalCertificate is not null;
@@ -567,8 +596,10 @@ public static class ConnectionDoctor
     /// <param name="Errors">What is wrong with the certificate once --ca-file has had its say.</param>
     /// <param name="Problem">Why it is refused, or what --insecure ignores, in the words `send` uses.</param>
     /// <param name="Basis">The line that says what vouches for a certificate this machine does not trust.</param>
+    /// <param name="Revocation">What is known against the certificate from its issuers: nothing, that it
+    /// is revoked, or that they gave no answer.</param>
     private readonly record struct CertificateVerdict(
-        bool Accepted, SslPolicyErrors Errors, string? Problem, string? Basis, bool IgnoredByInsecure);
+        bool Accepted, SslPolicyErrors Errors, string? Problem, string? Basis, bool IgnoredByInsecure, X509ChainStatusFlags Revocation);
 
     /// <summary>The same steps as <see cref="ApiClient"/>'s validation callback: the user's roots,
     /// then the shared table with the workspace's pins, then --pinnedpubkey.</summary>
@@ -599,7 +630,15 @@ public static class ConnectionDoctor
             : pinned ? "trusted by a pin in this workspace (certapi trust list)"
             : errors != SslPolicyErrors.None && judged == SslPolicyErrors.None ? "trusted by --ca-file"
             : null;
-        return new CertificateVerdict(decision.Accepted && keyAllowed, judged, problem, basis, ignored);
+        // A chain that only --ca-file or a pin vouches for says "unknown" of itself: its issuers were
+        // asked while it was judged, and the decision has their answer.
+        var revocation = decision.Status switch
+        {
+            RevocationStatus.Checked => X509ChainStatusFlags.NoError,
+            RevocationStatus.Revoked => flags & RevocationCheck.Flags | X509ChainStatusFlags.Revoked,
+            _ => flags & RevocationCheck.Flags
+        };
+        return new CertificateVerdict(decision.Accepted && keyAllowed, judged, problem, basis, ignored, revocation);
     }
 
     /// <summary>A refusal text as the finding and what to do about it, which `send` prints as one.</summary>
@@ -660,36 +699,6 @@ public static class ConnectionDoctor
         return pems.Count > 0 ? pems : null;
     }
 
-    private static IEnumerable<string> DescribeRevocation(X509Certificate2 leaf, RevocationMode mode)
-    {
-        var lines = new List<string>();
-        var sw = Stopwatch.StartNew();
-        try
-        {
-            using var chain = new X509Chain();
-            chain.ChainPolicy.RevocationMode = mode == RevocationMode.Online
-                ? X509RevocationMode.Online
-                : X509RevocationMode.Offline;
-            chain.ChainPolicy.RevocationFlag = X509RevocationFlag.ExcludeRoot;
-            chain.Build(leaf);
-            sw.Stop();
-
-            var revStatuses = chain.ChainStatus
-                .Where(s => s.Status is X509ChainStatusFlags.Revoked
-                         or X509ChainStatusFlags.RevocationStatusUnknown
-                         or X509ChainStatusFlags.OfflineRevocation)
-                .ToList();
-            lines.Add(revStatuses.Count == 0
-                ? $"revocation ({mode.ToString().ToLowerInvariant()}): good ({sw.Elapsed.TotalMilliseconds:F0} ms)"
-                : $"revocation ({mode.ToString().ToLowerInvariant()}): {string.Join("; ", revStatuses.Select(s => s.Status))} ({sw.Elapsed.TotalMilliseconds:F0} ms)");
-        }
-        catch (Exception ex)
-        {
-            lines.Add($"revocation ({mode.ToString().ToLowerInvariant()}): error — {ex.Message}");
-        }
-        return lines;
-    }
-
     /// <summary>Which proxy this URL would go through, and why — the same three inputs
     /// <see cref="ProxyConfiguration"/> honors, reported rather than applied.</summary>
     private static (Uri? Proxy, string Why) DecideProxy(Uri uri, TransportOptions options) =>
@@ -702,6 +711,8 @@ public static class ConnectionDoctor
         if (options.Proxy == ProxyMode.None) return (null, "--no-proxy");
         if (ProxyBypass.Match(options.NoProxy, uri) is { } rule)
             return (null, $"bypassed by '{rule.Text}'");
+        if (options.PacUrl is { } pac)
+            return new ProxyConfiguration.PacWebProxy(pac).GetProxy(uri) is { } chosen ? (chosen, "--pac") : (null, "--pac says direct");
         if (options.Proxy == ProxyMode.Explicit && options.ProxyUrl is { Length: > 0 } explicitUrl)
             return (Uri.TryCreate(explicitUrl, UriKind.Absolute, out var p) ? p : null, "--proxy");
         try
@@ -728,6 +739,7 @@ public static class ConnectionDoctor
             string basic = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{options.ProxyUser}:{options.ProxyPassword}"));
             request += $"Proxy-Authorization: Basic {basic}\r\n";
         }
+        foreach (var h in options.ProxyHeaders) request += $"{h.Key}: {h.Value}\r\n";
         request += "\r\n";
         await stream.WriteAsync(Encoding.ASCII.GetBytes(request), ct);
 
@@ -907,15 +919,22 @@ public static class ConnectionDoctor
     {
         public bool NotTimeValid => Elements.Any(e => e.Status.Contains("NotTimeValid", StringComparison.Ordinal));
 
-        public static ChainSnapshot? Of(X509Chain? chain)
+        /// <param name="revocation">What the issuers said in the end; what the chain claims about
+        /// revocation beyond that is left out.</param>
+        public static ChainSnapshot? Of(X509Chain? chain, X509ChainStatusFlags revocation)
         {
             if (chain is null) return null;
             try
             {
                 var elements = new List<(string, string, string, string)>();
                 foreach (var element in chain.ChainElements)
-                    elements.Add((element.Certificate.Subject, element.Certificate.Issuer, element.Certificate.Thumbprint,
-                        element.ChainElementStatus.Length == 0 ? "" : string.Join(", ", element.ChainElementStatus.Select(s => s.Status))));
+                {
+                    string marks = "";
+                    foreach (var status in element.ChainElementStatus)
+                        if ((status.Status & RevocationCheck.Flags & ~revocation) == X509ChainStatusFlags.NoError)
+                            marks += (marks.Length == 0 ? "" : ", ") + status.Status;
+                    elements.Add((element.Certificate.Subject, element.Certificate.Issuer, element.Certificate.Thumbprint, marks));
+                }
                 return new ChainSnapshot(elements);
             }
             catch { return null; }

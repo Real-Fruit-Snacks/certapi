@@ -172,6 +172,14 @@ public sealed class GatewayConnectionGuard
             outcome = Outcome.Succeeded;
             throw;
         }
+        // The same for an inner step that opens a proxy's tunnel itself (--proxy-header): the proxy
+        // answered, and its refusal is counted where every refused tunnel is (CountRefusedTunnel).
+        catch (HttpRequestException ex) when (ex.HttpRequestError == HttpRequestError.ProxyTunnelError)
+        {
+            Interlocked.Increment(ref _opened);
+            outcome = Outcome.Succeeded;
+            throw;
+        }
         catch (Exception)
         {
             Interlocked.Increment(ref _failed);
@@ -305,7 +313,7 @@ public sealed class GatewayConnectionGuard
     public static async ValueTask ConnectWithinAsync(Func<CancellationToken, ValueTask> connect, TimeSpan limit, CancellationToken ct) =>
         await WithinAsync(async t => { await connect(t); return true; }, limit, ct);
 
-    private static async Task<T> WithinAsync<T>(Func<CancellationToken, Task<T>> step, TimeSpan limit, CancellationToken ct)
+    internal static async Task<T> WithinAsync<T>(Func<CancellationToken, Task<T>> step, TimeSpan limit, CancellationToken ct)
     {
         using var timer = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timer.CancelAfter(limit);
