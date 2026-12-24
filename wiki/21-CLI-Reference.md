@@ -293,7 +293,7 @@ header, the TLS server name and the certificate check.
 | `--no-redirect` | off | Do not follow 3xx responses; report the redirect itself |
 | `-L, --location` | on | Follow redirects — the default, accepted so a curl habit does not fail. Not with `--no-redirect` |
 | `--max-redirs <n>` | `20` | How many hops to follow before giving up |
-| `--show-redirects` | off | Print the hop chain to stderr, each hop with its own status and timing. A request that "takes two seconds" is often four hops of five hundred milliseconds, and the destination is innocent |
+| `--show-redirects` | off | On `send`, `call`, `curl`, `run` and `graphql`: print the hop chain to stderr, each hop with its own status and timing. A request that "takes two seconds" is often four hops of five hundred milliseconds, and the destination is innocent |
 
 #### Protocol
 
