@@ -57,7 +57,7 @@ public static class SseCommand
         if (!noAutoToken && TokenService.AutoAttach(state, url, headerPairs, out _) is not null && !quiet)
             stderr.WriteLine($"using captured token for {TokenService.HostOf(url)}");
 
-        if (!quiet) stderr.WriteLine($"connecting to {url} …");
+        if (!quiet) stderr.WriteLine($"connecting to {MarkdownSecrets.RedactUrl(url)} …");
         services.Log.Debug($"SSE GET {MarkdownSecrets.RedactUrl(url)} · cert {(cert is null ? "none" : cert.Subject)} · insecure {insecure}");
 
         return StreamAsync().GetAwaiter().GetResult();

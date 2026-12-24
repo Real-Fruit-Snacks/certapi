@@ -235,36 +235,38 @@ public sealed class MitmProxy : IAsyncDisposable
     /// <summary>Builds an inferred OpenAPI 3.1.0 JSON specification from captured exchanges.</summary>
     public string ExportOpenApiJson(string title = "Captured MITM API")
     {
-        var items = ExchangesForExport();
-        string origin = items.FirstOrDefault() is { } first && Uri.TryCreate(first.Url, UriKind.Absolute, out var u)
-            ? u.GetLeftPart(UriPartial.Authority)
-            : "https://localhost";
-        var eps = BuildDiscoveredEndpoints(items);
-        return PortalMapper.BuildOpenApi31Json(title, origin, eps);
+        var eps = BuildDiscoveredEndpoints(ExchangesForExport());
+        return PortalMapper.BuildOpenApi31Json(title, FirstOrigin(eps), eps);
     }
 
     /// <summary>Builds an <see cref="AppState"/>-compatible <c>certapi</c> workspace collection JSON
     /// from captured exchanges.</summary>
     public string ExportCollectionJson(string name = "Captured MITM Traffic")
     {
-        var items = ExchangesForExport();
-        string origin = items.FirstOrDefault() is { } first && Uri.TryCreate(first.Url, UriKind.Absolute, out var u)
-            ? u.GetLeftPart(UriPartial.Authority)
-            : "https://localhost";
-        var eps = BuildDiscoveredEndpoints(items);
-        return PortalMapper.BuildCollectionJson(name, origin, eps);
+        var eps = BuildDiscoveredEndpoints(ExchangesForExport());
+        return PortalMapper.BuildCollectionJson(name, FirstOrigin(eps), eps);
     }
 
-    private static List<DiscoveredEndpoint> BuildDiscoveredEndpoints(IReadOnlyList<MitmExchange> items)
+    private static string FirstOrigin(List<DiscoveredEndpoint> endpoints) =>
+        endpoints.Count > 0 ? endpoints[0].Origin! : "https://localhost";
+
+    /// <summary>The endpoints in the traffic, those of each site apart: the same path on two sites is two
+    /// endpoints, and each is asked for where it was seen.</summary>
+    internal static List<DiscoveredEndpoint> BuildDiscoveredEndpoints(IReadOnlyList<MitmExchange> items)
     {
-        var map = new Dictionary<string, DiscoveredEndpoint>(StringComparer.OrdinalIgnoreCase);
+        var bySite = new Dictionary<string, Dictionary<string, DiscoveredEndpoint>>(StringComparer.OrdinalIgnoreCase);
         foreach (var ex in items)
         {
-            string path = Uri.TryCreate(ex.Url, UriKind.Absolute, out var u) ? u.AbsolutePath : "/";
-            PortalMapper.RecordEndpoint(map, ex.Method, path, "http", "mitm",
+            if (!Uri.TryCreate(ex.Url, UriKind.Absolute, out var u)) continue;
+            string origin = u.GetLeftPart(UriPartial.Authority);
+            if (!bySite.TryGetValue(origin, out var map))
+                bySite[origin] = map = new Dictionary<string, DiscoveredEndpoint>(StringComparer.OrdinalIgnoreCase);
+            PortalMapper.RecordEndpoint(map, ex.Method, u.AbsolutePath, "http", "mitm",
                 ex.StatusCode, ex.ContentType, ex.ResponseBodyPreview, ex.ResponseHeaders);
         }
-        return map.Values.ToList();
+        foreach (var (origin, map) in bySite)
+            foreach (var ep in map.Values) ep.Origin = origin;
+        return bySite.Values.SelectMany(m => m.Values).ToList();
     }
 
     /// <summary>Selects a client certificate matching the server's TLS <c>CertificateRequest</c>

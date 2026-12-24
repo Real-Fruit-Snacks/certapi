@@ -32,6 +32,10 @@ public sealed class DiscoveredEndpoint
     /// <summary>The sample path is as a script writes it, with a placeholder where the running page
     /// puts a value, so it is no address by itself.</summary>
     internal bool SampleHasPlaceholders { get; set; }
+
+    /// <summary>The site it was seen on (<c>https://api.example.com</c>), where that can be another one
+    /// than the export's; null for the export's own.</summary>
+    internal string? Origin { get; set; }
 }
 
 public sealed record PortalMapResult(
@@ -281,9 +285,7 @@ public static partial class PortalMapper
                 var emittedMethods = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var ep in group)
                 {
-                    string method = ep.Method.ToLowerInvariant();
-                    if (method is not ("get" or "post" or "put" or "patch" or "delete" or "head" or "options" or "trace"))
-                        method = "get";
+                    string method = OperationKey(ep);
                     if (!emittedMethods.Add(method)) continue;
 
                     w.WritePropertyName(method);
@@ -291,6 +293,21 @@ public static partial class PortalMapper
                     w.WriteString("summary", $"{ep.Method} {ep.PathTemplate} ({ep.Protocol})");
                     if (ep.Protocol != "http")
                         w.WriteString("x-certapi-protocol", ep.Protocol);
+
+                    // Every site that answers this path, unless that is the document's own alone.
+                    var origins = group.Where(e => OperationKey(e) == method).Select(e => e.Origin ?? serverOrigin)
+                        .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                    if (origins.Count > 1 || !origins[0].Equals(serverOrigin, StringComparison.OrdinalIgnoreCase))
+                    {
+                        w.WriteStartArray("servers");
+                        foreach (string origin in origins)
+                        {
+                            w.WriteStartObject();
+                            w.WriteString("url", RedactOrigin(origin));
+                            w.WriteEndObject();
+                        }
+                        w.WriteEndArray();
+                    }
 
                     var paramNames = ExtractTemplateParams(ep.PathTemplate);
                     if (paramNames.Count > 0)
@@ -342,11 +359,16 @@ public static partial class PortalMapper
         return Encoding.UTF8.GetString(ms.ToArray());
     }
 
+    /// <summary>The name an endpoint's method has in an OpenAPI path; one that has none is listed as get.</summary>
+    private static string OperationKey(DiscoveredEndpoint ep) =>
+        ep.Method.ToLowerInvariant() is "get" or "post" or "put" or "patch" or "delete" or "head" or "options" or "trace"
+            ? ep.Method.ToLowerInvariant() : "get";
+
     /// <summary>Builds a ready-to-run <see cref="AppState"/> workspace collection JSON directly
-    /// consumable by <c>AppState.LoadFrom</c> and <c>certapi run --all --workspace &lt;file&gt;</c>.</summary>
+    /// consumable by <c>AppState.LoadFrom</c> and <c>certapi run --all --workspace &lt;file&gt;</c>.
+    /// Endpoints of several sites get a folder for each site.</summary>
     public static string BuildCollectionJson(string collectionName, string serverOrigin, IReadOnlyList<DiscoveredEndpoint> endpoints)
     {
-        string cleanOrigin = RedactOrigin(serverOrigin).TrimEnd('/');
         var state = new AppState { SchemaVersion = AppState.CurrentSchemaVersion };
         var folder = new CollectionNode
         {
@@ -354,12 +376,29 @@ public static partial class PortalMapper
             Name = collectionName,
             IsFolder = true
         };
+        var sites = new Dictionary<string, CollectionNode>(StringComparer.OrdinalIgnoreCase);
+        bool severalSites = endpoints.Select(e => e.Origin ?? serverOrigin).Distinct(StringComparer.OrdinalIgnoreCase).Skip(1).Any();
         foreach (var ep in endpoints.Where(e => e.Protocol is "http" or "graphql"))
         {
+            string origin = RedactOrigin(ep.Origin ?? serverOrigin).TrimEnd('/');
+            var parent = folder;
+            if (severalSites && !sites.TryGetValue(origin, out parent!))
+            {
+                // The address without its slashes: a '/' in a name would have to be escaped in a path.
+                bool plainHttp = origin.StartsWith("http://", StringComparison.OrdinalIgnoreCase);
+                string site = origin[(origin.IndexOf("://", StringComparison.Ordinal) + "://".Length)..];
+                sites[origin] = parent = new CollectionNode
+                {
+                    Id = Guid.NewGuid().ToString("N")[..12],
+                    Name = plainHttp ? site + " (http)" : site,
+                    IsFolder = true
+                };
+                folder.Children.Add(parent);
+            }
             var req = new RequestModel
             {
                 Method = ep.Method,
-                BaseUrl = cleanOrigin,
+                BaseUrl = origin,
                 Path = ep.SampleHasPlaceholders ? RequestPath(ep.SamplePath) : ep.SamplePath
             };
             if (ep.ObservedStatus is { } sc)
@@ -372,7 +411,7 @@ public static partial class PortalMapper
                     Value = sc.ToString()
                 });
             }
-            folder.Children.Add(new CollectionNode
+            parent.Children.Add(new CollectionNode
             {
                 Id = Guid.NewGuid().ToString("N")[..12],
                 Name = $"{ep.Method} {ep.PathTemplate}",

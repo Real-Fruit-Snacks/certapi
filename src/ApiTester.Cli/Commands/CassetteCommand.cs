@@ -322,10 +322,12 @@ public static class CassetteCommand
                     Timeout = TimeSpan.FromSeconds(timeoutSec)
                 };
 
-            var resp = services.Client.SendAsync(
-                req, cert, transport,
-                trustServerCertificate: trustPredicates?.For(uri.Host),
-                cancellationToken: services.Cancel).GetAwaiter().GetResult();
+            var resp = reqBytes.Length == 0 && e.RequestContentType?.StartsWith("multipart/", StringComparison.OrdinalIgnoreCase) == true
+                ? new ApiResponse { Error = new ApiError(ApiErrorKind.Unknown, "not sent: the cassette does not hold the body of this form upload") }
+                : services.Client.SendAsync(
+                    req, cert, transport,
+                    trustServerCertificate: trustPredicates?.For(uri.Host),
+                    cancellationToken: services.Cancel).GetAwaiter().GetResult();
 
             if (resp.Error is not null)
             {

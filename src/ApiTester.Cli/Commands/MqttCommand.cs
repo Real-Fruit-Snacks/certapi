@@ -37,6 +37,12 @@ public static class MqttCommand
         if (!Uri.TryCreate(positionals[0], UriKind.Absolute, out var broker) ||
             broker.Scheme is not ("mqtt" or "mqtts" or "ws" or "wss" or "tcp" or "ssl"))
             throw new CliUsageException($"mqtt needs an mqtts://, wss://, mqtt:// or ws:// broker URL, got '{positionals[0]}'.");
+        if (username is null && broker.UserInfo is { Length: > 0 } inAddress)
+        {
+            int colon = inAddress.IndexOf(':');
+            username = Uri.UnescapeDataString(colon < 0 ? inAddress : inAddress[..colon]);
+            if (colon >= 0) password ??= Uri.UnescapeDataString(inAddress[(colon + 1)..]);
+        }
 
         int version = versionRaw switch
         {
@@ -96,7 +102,7 @@ public static class MqttCommand
             WebSocketSession? session = null;
             try
             {
-                if (!quiet) stderr.WriteLine($"connecting to {broker.GetLeftPart(UriPartial.Path)} …");
+                if (!quiet) stderr.WriteLine($"connecting to {MarkdownSecrets.RedactUrl(broker.GetLeftPart(UriPartial.Path))} …");
                 stream = await OpenAsync();
             }
             catch (Exception ex) when (ex is IOException or System.Net.Sockets.SocketException

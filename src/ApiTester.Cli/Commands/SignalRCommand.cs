@@ -300,6 +300,8 @@ public static class SignalRCommand
         async Task<Uri> NegotiateAsync()
         {
             var current = hub;
+            if (accessToken is null && AddressCredentials.Authorization(hub.OriginalString, headerPairs) is { } signIn)
+                headerPairs.Add(new("Authorization", signIn));
             for (int hop = 0; hop < 5; hop++)
             {
                 using var connection = new StreamConnection(cert, transport, predicates.For(current.Host), current)
@@ -326,9 +328,18 @@ public static class SignalRCommand
                 if (n.Error is { } error) throw new CliDataException("negotiate refused: " + error);
                 if (n.RedirectUrl is { } redirect)
                 {
-                    current = new Uri(redirect);
+                    var from = current;
+                    current = new Uri(from, redirect);
                     if (n.AccessToken is not null) accessToken = n.AccessToken;
-                    if (!quiet) stderr.WriteLine($"redirected to {current.GetLeftPart(UriPartial.Path)}");
+                    // Sign-in given for the hub stays with the hub, as when send follows a redirect.
+                    if (!SseClient.SameOriginOrUpgrade(SignalRProtocol.NegotiateUri(from), SignalRProtocol.NegotiateUri(current)))
+                    {
+                        accessToken = n.AccessToken;
+                        headerPairs.RemoveAll(h => h.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase) ||
+                                                   h.Key.Equals("Cookie", StringComparison.OrdinalIgnoreCase) ||
+                                                   h.Key.Equals("Proxy-Authorization", StringComparison.OrdinalIgnoreCase));
+                    }
+                    if (!quiet) stderr.WriteLine($"redirected to {Redact(current)}");
                     continue;
                 }
                 if (n.Transports.Count > 0 && !n.Transports.Contains("WebSockets", StringComparer.OrdinalIgnoreCase))
@@ -340,7 +351,7 @@ public static class SignalRCommand
         }
     }
 
-    private static string Redact(Uri uri) => uri.GetLeftPart(UriPartial.Path);
+    private static string Redact(Uri uri) => MarkdownSecrets.RedactUrl(uri.GetLeftPart(UriPartial.Path));
 
     private static int? PositiveInt(string? raw, string flag)
     {

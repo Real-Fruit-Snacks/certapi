@@ -120,6 +120,10 @@ A file holds one request. A second `###` request in it is an error that names th
 `certapi import http <file>` splits such a file into separate requests. When a body itself contains
 a `###` line followed by a request line, put `# @certapi.literalBody true` above the request.
 
+A request names its own address and certificate. The default address and certificate that older
+versions could save on a collection folder (`defaultBaseUrl` and `defaultCertThumbprint` in the
+manifest) are kept, but `run` does not fill them in for the requests of that folder.
+
 ### What a save changes
 
 certapi writes to the folder when you import, capture, or pin something. It changes only the files

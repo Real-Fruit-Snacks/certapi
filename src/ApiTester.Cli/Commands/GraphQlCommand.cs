@@ -506,6 +506,8 @@ public static class GraphQlCommand
         req.Headers.TryAddWithoutValidation("Accept", "text/event-stream");
         foreach (var h in headers)
             req.Headers.TryAddWithoutValidation(h.Key, h.Value);
+        if (AddressCredentials.Authorization(uri.OriginalString, headers) is { } signIn)
+            req.Headers.TryAddWithoutValidation("Authorization", signIn);
         req.Content = new StringContent(payloadJson, Encoding.UTF8, "application/json");
 
         HttpResponseMessage resp;

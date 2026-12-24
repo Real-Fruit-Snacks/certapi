@@ -69,6 +69,8 @@ public static class SseClient
             message.Headers.TryAddWithoutValidation("Cache-Control", "no-cache");
             if (headers is not null)
                 foreach (var h in headers) message.Headers.TryAddWithoutValidation(h.Key, h.Value);
+            if (AddressCredentials.Authorization(url, headers) is { } signIn)
+                message.Headers.TryAddWithoutValidation("Authorization", signIn);
 
             response = await connection.AskAsync("the request",
                 () => http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, ct), ct);
@@ -255,6 +257,7 @@ public sealed class WebSocketSession : IAsyncDisposable
     {
         if (headers is not null)
             foreach (var h in headers) _ws.Options.SetRequestHeader(h.Key, h.Value);
+        if (AddressCredentials.Authorization(url, headers) is { } signIn) _ws.Options.SetRequestHeader("Authorization", signIn);
         if (subProtocols is not null)
             foreach (var p in subProtocols) _ws.Options.AddSubProtocol(p);
         // So a refused handshake can say what the server answered instead of 101.

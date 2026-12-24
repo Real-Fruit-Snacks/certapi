@@ -41,14 +41,18 @@ public class LoopbackConnectTests
         return best;
     }
 
-    private static int ClosedPort()
+    /// <summary>Taken but not listened on, so that a server of another test cannot get this port.</summary>
+    private static readonly Socket Held = Hold(AddressFamily.InterNetwork, IPAddress.Loopback, 0);
+    private static readonly Socket HeldV6 = Hold(AddressFamily.InterNetworkV6, IPAddress.IPv6Loopback, ClosedPort());
+
+    private static Socket Hold(AddressFamily family, IPAddress address, int port)
     {
-        var l = new TcpListener(IPAddress.Loopback, 0);
-        l.Start();
-        int port = ((IPEndPoint)l.LocalEndpoint).Port;
-        l.Stop();
-        return port;
+        var socket = new Socket(family, SocketType.Stream, ProtocolType.Tcp);
+        socket.Bind(new IPEndPoint(address, port));
+        return socket;
     }
+
+    private static int ClosedPort() => ((IPEndPoint)Held.LocalEndPoint!).Port;
 
     [Fact]
     public async Task A_send_to_a_closed_local_port_fails_at_once()

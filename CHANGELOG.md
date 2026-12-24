@@ -84,6 +84,10 @@ a third of the size of the one in 3.3.2, and four to seven times faster to start
 - `sse` and `graphql subscribe` report an answer that is not an event stream, such as a login page, and `graphql query` one that is not a GraphQL response. They used to exit 0.
 - `sse`, `ws`, `mqtt`, `signalr`, `graphql subscribe` and `send --watch` end when the program that reads their output has gone, as in `| head`. They used to run on for nobody.
 - `mqtt` uses `--proxy`. It used to connect directly without saying so. `mqtt://` and `mqtts://` need an `http://` proxy and refuse any other; `wss://` goes through any.
+- A user and password in an address (`https://user:password@host/`) sign in with Basic, as with curl, in every command that sends. They were dropped without a word. `sse`, `ws`, `signalr` and `mqtt` no longer print them.
+- `signalr` keeps `--access-token`, `Authorization` and `Cookie` for the hub they were given for. A hub that hands the client on to another host got them sent there too.
+- `mitm --export-collection` and `--export-openapi` keep the address of every site in the traffic. All requests used to get the address of the first one.
+- A cassette holds a form upload (`send -F … --cassette`) as it was sent. It held no body, and a replay sent an empty request and passed.
 - `graphql subscribe` honours `--resolve`, `--connect-to`, `--interface`, `--unix-socket`, `--named-pipe`, `-4`, `-6` and `--sni`. It used to ignore them.
 - `connections` accepts servers pinned with `certapi trust add`.
 - `signalr --on` filters the output of `--json` too, `ws` and `mqtt --publish` leave out the byte-order mark Windows PowerShell puts in front of piped text, and `ws` ends within 5 seconds when the server does not answer its close.
