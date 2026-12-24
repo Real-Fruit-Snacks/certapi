@@ -1299,13 +1299,13 @@ Accepts the [certificate](#certificate-options) and [transport](#transport-optio
 
 | Option | Default | What it does |
 |---|---|---|
-| *(positional)* | — | The site at `/`: an upstream URL, or a saved website name from the workspace |
+| *(positional)* | — | The site at `/`: an upstream URL, or a saved website name from the workspace. A URL with `user:password@` in it is refused, here, in `--upstream`, and in `--shadow` |
 | `--upstream <name>=<url>` | none | A site called `name`, mounted at `/name` (and at `name.gw.localhost` with `--vhost`). `/path=<url>` mounts at a path instead; longest prefix wins. Repeatable |
 | `--port <n>` | **required** | Local port to listen on (or `port` in the profile's `serve` section) |
 | `--check` | off | Resolve and validate every site, certificate, file and flag, print the table of sites to stdout, and exit 0 — or 2/3 when the configuration is not usable. Nothing is bound, installed or contacted, so the port bind, the URL reservation for `--vhost`/`--listen` and the `--tls` binding are only tried at a real start |
 | `--allow <hosts>` | off | **One gateway, many sites.** A request to `/_/https://host[:port]/path` is forwarded to that host with the client certificate, for any host on this comma-separated list: exact names, `*.suffix` wildcards, or `*` for every host (an open relay on loopback, logged as such). Anything else is `403` before a socket is opened. Static `--upstream` mounts work beside it; Location and cookie rewriting follow the `/_/https://host` prefix the same way they follow a mount. `/_/` and `/_certapi/` are reserved |
 | `--timeout <seconds>` | `100` | How long to wait for the upstream's **response headers**. A body that streams for longer — events, long polls, downloads — is not cut off; a slow upstream is `504` |
-| `--max-body <bytes>` | none | Refuse a request body larger than this with `413`. `k`/`m`/`g` suffixes |
+| `--max-body <bytes>` | none; `64m` with `--h2-listener` | Refuse a request body larger than this with `413`. `k`/`m`/`g` suffixes. `--h2-listener` holds each request body in memory until it is whole, hence its limit |
 | `--max-connections <n>` | `16` | Connections the gateway may open to one site at once for requests (each WebSocket has one of its own). A request past it waits for one to come free, within `--timeout`. Profile key `maxConnections` ([limits](19-Local-Gateway.md#limits-and-health)) |
 | `--connection-lifetime <seconds>` | `600` | How long one connection to a site is used before a new one replaces it; `0` keeps a connection while it is in use. A request on it is never cut off. Without a limit, a site that moved (a DNS failover, a load balancer's new members) is not followed until a restart. Profile key `connectionLifetime` ([limits](19-Local-Gateway.md#limits-and-health)) |
 | `--retry <n>` | `0` | Send a request to the upstream again when the connection fails or the answer is a `--retry-on` status, with `send`'s backoff and `Retry-After` honoured. Every attempt and wait shares `--timeout`; `GET`/`HEAD`/`OPTIONS`/`PUT`/`DELETE` only unless `--retry-unsafe`; a body up to 1 MB goes again whole, a larger one only if the connection failed before it was sent. The request line says `(3 attempts)`. Profile key `retry` in the `serve` section ([retries](19-Local-Gateway.md#retries)) |
@@ -1328,8 +1328,8 @@ Accepts the [certificate](#certificate-options) and [transport](#transport-optio
 | `--shadow-timeout <sec>` | `10` | Per-request timeout for shadowed calls |
 | `--shadow-max-body <n>` | `1048576` | Maximum request/response body bytes to tee for shadowing (larger bodies and SSE streams are skipped) |
 | `--shadow-ignore <path>` | none | JSON path to ignore when diffing shadow responses (repeatable) |
-| `--shadow-diff <file>` | none | Write JSON shadow diff report to this file on shutdown |
-| `--shadow-export-suite <file>` | none | Export shadowed exchanges as a runnable `AppState` workspace JSON suite on shutdown |
+| `--shadow-diff <file>` | none | Write JSON shadow diff report to this file on shutdown. A missing folder is made, and a file that cannot be written is refused at the start and by `--check` (exit 3); if it cannot be written at the end, the exit code is 1 |
+| `--shadow-export-suite <file>` | none | Export shadowed exchanges as a runnable `AppState` workspace JSON suite on shutdown, checked at the start as `--shadow-diff` is |
 
 While it runs, the gateway looks for a renewal of each client certificate every 5 minutes and
 presents one it finds without a restart, and warns daily within 14 days of a certificate's expiry
@@ -1339,7 +1339,7 @@ the certificate it replaces), every command uses the newest and says which.
 
 The gateway answers two paths itself, never forwarding them: `/_certapi/health` (state as JSON,
 including each presented certificate's `notAfter` and `daysLeft`) and `/_certapi/routes` (each site's name, prefix, upstream, certificate and settings; the allow
-list). Both honour `--token`.
+list). Both honour `--token`, and both answer with `--h2-listener` as well.
 
 **From a profile.** A profile's `serve` section has `port`, `vhost`, `browser`, `cors`, `corsHeaders`,
 `corsExpose`, `corsMethods`, `corsMaxAge`, `corsCredentials`, `token`,
@@ -1369,7 +1369,7 @@ profile's as a pair, and sites typed on the command line replace the profile's l
 | `--tls` | off | Serve HTTPS on 127.0.0.1 with a generated gateway certificate. Needed when the page calling it is itself HTTPS, since a secure page cannot call a plain-HTTP origin |
 | `--tls-trust` | off | Also install that certificate into `CurrentUser\Root`, so the browser accepts it without a warning. Only with `--tls` |
 | `--tls-untrust` | — | Remove the current gateway certificate and every earlier one this tool generated from `CurrentUser\Root`, and exit. The HTTP.sys port binding is left in place |
-| `--h2-listener` | off | Serve via the native HTTP/2 + HTTP/1.1 + gRPC trailer-preserving listener (ALPN `h2` with `--tls`, or prior-knowledge `h2c` without `--tls`) instead of `HttpListener`, with no `netsh` URL reservation required. Cross-site browser requests are refused as on the default listener. gRPC calls go to an `http://` site over HTTP/2 and everything else over HTTP/1.1; add `--http2` for a site that speaks only HTTP/2 |
+| `--h2-listener` | off | Serve via the native HTTP/2 + HTTP/1.1 + gRPC trailer-preserving listener (ALPN `h2` with `--tls`, or prior-knowledge `h2c` without `--tls`) instead of `HttpListener`, with no `netsh` URL reservation required. Cross-site browser requests are refused as on the default listener. gRPC calls go to an `http://` site over HTTP/2 and everything else over HTTP/1.1; add `--http2` for a site that speaks only HTTP/2. A request body is held in memory until it is whole, so one over 64 MB is refused with `413` unless `--max-body` sets another limit, up to 2 GB |
 
 ### Record and replay
 
@@ -1377,7 +1377,7 @@ Two ends of one HAR format: capture a session live, replay it offline.
 
 | Option | Default | What it does |
 |---|---|---|
-| `--record <file.har>` | none | Write every forwarded exchange of this session to the archive on Ctrl+C, replacing the file. It is written beside the old one and moved into place, so an interrupted save never leaves half a file. Not with `--replay` |
+| `--record <file.har>` | none | Write every forwarded exchange of this session to the archive on Ctrl+C, replacing the file. It is written beside the old one and moved into place, so an interrupted save never leaves half a file. A missing folder is made; a file that cannot be written is refused at the start and by `--check` (exit 3). If it cannot be written at the end, the recording is kept in the temporary folder, a warning names the file, and the exit code is 1. Not with `--replay` |
 | `--record-include-secrets` | off | Keep credential values in that recording; by default the same credential headers [`send --har`](#capturing-the-exchange) redacts are redacted. Only valid with `--record` |
 | `--replay <file.har>` | none | Answer from a recorded archive **without ever contacting the upstream** — a whole backend, offline, for a demo, a flight, or a test suite that must not touch production |
 
@@ -1393,7 +1393,7 @@ So a page on another origin can call the upstream through the gateway.
 | Option | Default | What it does |
 |---|---|---|
 | `--browser` | off | The bundle: `--cors`, `--rewrite-cookies`, `--rewrite-location`, `--allow-upgrade`, `--rewrite-origin`, `--strip-csp` and `--referer-fallback` at once. `--cookie-jar` and `--auto-token` stay opt-in |
-| `--cors [<origins>]` | off | Answer CORS preflights at the gateway and add the response headers a browser needs. With no value, any origin |
+| `--cors [<origins>]` | off | Answer CORS preflights at the gateway and add the response headers a browser needs. With no value, for pages on this machine only (`localhost`, `*.localhost`, a loopback address); with a comma-separated list, for exactly those origins. Requests from any other origin are refused with `403` |
 | `--cors-max-age <n>` | `600` | How long a browser may cache a preflight answer, in seconds. Only with `--cors` (or `--browser`) |
 | `--cors-headers <list>` | echo | The request headers every preflight is told it may send, comma-separated (repeatable), instead of echoing whatever it asked for. A header outside the list is then refused by the browser, which is how you find out which ones a front end really needs. Only with `--cors` |
 | `--cors-expose <list>` | every upstream header | The response headers a script may read (`Access-Control-Expose-Headers`), comma-separated (repeatable), instead of all of them. Only with `--cors` |
@@ -1404,7 +1404,7 @@ When an upstream answers CORS itself, `--cors` still replaces its `Access-Contro
 `Access-Control-Allow-Origin` values would be refused by the browser), and the log says so once per
 site, with the origin the upstream had named.
 | `--rewrite-cookies` | off | `Set-Cookie` loses `Domain=` and `Secure`, and `SameSite=None` becomes `Lax` — so a cookie issued for the real origin is actually kept by a browser talking to loopback |
-| `--rewrite-location` | off | A 3xx `Location` (and a `Refresh` header's URL) pointing at the upstream comes back pointing at the gateway, so a redirect does not walk the browser out of the tunnel |
+| `--rewrite-location` | off | A 3xx `Location` (and a `Refresh` header's URL) pointing at the upstream comes back pointing at the gateway, and a path alone (`/next`) gets the site's mount in front of it, so a redirect does not walk the browser out of the tunnel |
 | `--rewrite-origin` | off | `Origin` and `Referer` on a forwarded request point at the upstream instead of at the gateway, so a login form's CSRF check sees the host it expects. In the `--browser` bundle |
 | `--strip-csp` | off | Drop `Content-Security-Policy` (and `-Report-Only`) from responses: a policy written for the upstream's own origin blocks every fetch a page makes through the gateway. In the `--browser` bundle |
 | `--rewrite-body` | off | Upstream URLs written into HTML, CSS, JavaScript, JSON and XML bodies point back through the gateway, mapped as a `Location` is (JSON's escaped slashes stay escaped). JSON and XML only with a `Content-Length` (streamed ones are relayed as they arrive). Only `gzip`, `deflate` and `br` are decoded, and a rewritten body is sent decompressed; a body that is unchanged, over 32 MB, not UTF-8, corrupt, or in another or stacked encoding passes untouched. Not in `--browser`; profile field `rewriteBody` |

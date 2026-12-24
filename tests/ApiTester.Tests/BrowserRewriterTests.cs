@@ -529,7 +529,7 @@ public class BrowserRewriterTests
     }
 
     [Theory]
-    [InlineData("/orders/7")]
+    [InlineData("../orders/7")]
     [InlineData("orders/7?view=full")]
     public void A_relative_redirect_is_left_alone_because_it_already_resolves_locally(string location)
     {

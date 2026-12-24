@@ -11,7 +11,9 @@ Sites come from the positional <upstream>, --upstream, --routes files, or a prof
 table: each site, the URL to open, where it goes, the certificate it presents, and what it
 does differently. --check prints the same table and exits without starting.
 
-  <upstream>              A full https:// URL, or the name of a saved website
+  <upstream>              A full https:// URL, or the name of a saved website. An address
+                          with user:password@ in it is refused, here, in --upstream,
+                          and in --shadow
   --upstream <name>=<url> A site, repeatable: api=https://api.corp is mounted at /api (and,
                           with --vhost, at api.gw.localhost). A GET /api/orders reaches
                           https://api.corp/orders; a path under no site is a 404 that
@@ -81,7 +83,8 @@ does differently. --check prints the same table and exits without starting.
                           100). A body that streams longer than that — events, downloads —
                           is not cut off
   --max-body <bytes>      Refuse a request body larger than this with 413 (default: no
-                          limit). Suffixes k/m/g are accepted
+                          limit; with --h2-listener, which holds each body in memory
+                          until it is whole, 64 MB). Suffixes k/m/g are accepted
   --max-connections <n>   Connections the gateway may open to one site at once for
                           requests (default 16; each WebSocket has one of its own). A
                           request past it waits for one to come free, within --timeout,
@@ -133,7 +136,10 @@ One gateway, many sites:
                           --tls) instead of HttpListener — no netsh reservation needed;
                           refuses cross-site browser requests as the default listener does.
                           gRPC calls go to an http:// site over HTTP/2, everything else over
-                          HTTP/1.1; add --http2 for a site that speaks only HTTP/2
+                          HTTP/1.1; add --http2 for a site that speaks only HTTP/2. A
+                          request body is held in memory until it is whole, so one over
+                          64 MB is refused with 413; --max-body sets another limit,
+                          up to 2 GB
 
 Canary traffic shadowing (non-blocking async mirror + structural diff on both HttpListener and --h2-listener):
   --shadow <url>          Asynchronously mirror live traffic to a canary/shadow base URL
@@ -149,14 +155,16 @@ Canary traffic shadowing (non-blocking async mirror + structural diff on both Ht
   --shadow-max-body <n>   Max request/response body bytes to tee for shadowing (default: 1048576)
   --shadow-ignore <path>  JSON path to ignore when diffing shadow responses (repeatable)
   --shadow-diff <file>    Write JSON shadow diff report to this file on shutdown
-  --shadow-export-suite <file>  Export shadowed exchanges as a runnable AppState suite JSON
+  --shadow-export-suite <file>  Export shadowed exchanges as a runnable AppState suite JSON.
+                          Like --record, both files are made sure of at the start
 
 Record / replay (two ends of one HAR format — capture a session live, replay it offline):
   --record <file.har>     Record every forwarded exchange to a HAR file, written on Ctrl+C
                           (an existing file is replaced with this session). Credential
                           headers (Authorization, Cookie, tokens) are redacted by default.
                           Bodies over 32 MB, or past about 128 MB of memory in all, are
-                          left out (noted)
+                          left out (noted). A missing folder is made; a file that cannot
+                          be written is refused at the start, and by --check (exit 3)
   --record-include-secrets   Keep the secrets in the recording (only with --record)
   --replay <file.har>     Answer from a recorded HAR without ever contacting the upstream —
                           develop against a captured session when the real one is gone.
@@ -169,9 +177,10 @@ Browser (so a page on another origin can call the upstream through the gateway):
                           --cookie-jar and --auto-token stay opt-in: they make the gateway
                           hold session state on your behalf
   --cors [<origins>]      Answer CORS preflights here and add the response headers a
-                          browser needs. With no value the caller's own Origin is
-                          echoed; a comma-separated list allows only those origins and
-                          refuses the rest with 403
+                          browser needs. With no value, for pages on this machine only
+                          (localhost, *.localhost, a loopback address); with a
+                          comma-separated list, for exactly those origins. The rest are
+                          refused with 403
   --cors-max-age <n>      How long a browser may cache a preflight answer, in seconds
                           (default 600). Only with --cors
   --cors-headers <list>   The request headers a preflight is allowed, comma-separated
@@ -187,7 +196,9 @@ Browser (so a page on another origin can call the upstream through the gateway):
   --rewrite-cookies       Set-Cookie loses Domain= and Secure, and SameSite=None becomes
                           Lax, so the browser can store the cookie against the gateway
   --rewrite-location      A 3xx Location (or a Refresh header's URL) pointing at the
-                          upstream comes back pointing at this gateway. One pointing at another mount, or at a host on the
+                          upstream comes back pointing at this gateway, and a path alone
+                          (/next) gets the site's mount in front of it. One pointing at
+                          another mount, or at a host on the
                           --allow list, comes back through that mount or /_/… — a login →
                           app → login hop chain stays on the certificate. One pointing
                           anywhere else is left alone and logged
@@ -247,9 +258,8 @@ Browser (so a page on another origin can call the upstream through the gateway):
   Access-Control-Request-Private-Network: true, and the gateway answers
   Access-Control-Allow-Private-Network: true only when --cors is on and the request's
   Origin passes that same allowlist. Letting a public origin reach a loopback service is
-  a real exposure, which is why that answer follows the allowlist, and why naming the
-  origins you develop from with --cors <origins> is the safer form than leaving it
-  echoing whoever asks.
+  a real exposure, which is why that answer follows the allowlist, and why a public
+  origin is on it only when --cors <origins> names it.
 
 Headers (apply to forwarded HTTP traffic, with or without --browser — a header rule is not
 a browser concern):
@@ -354,4 +364,5 @@ A switch a --profile turns on is turned off for this run with its --no- form: --
 --no-forwarded, --no-rewrite-body, --no-insecure.
 
 Answers loopback callers only unless --listen is given. Stop with Ctrl+C.
-Exit 0 clean shutdown (or a valid --check), 2 usage, 3 data error.
+Exit 0 clean shutdown (or a valid --check), 1 the --record file or the shadow results
+could not be written at the end (a warning says where a recording was kept), 2 usage, 3 data error.

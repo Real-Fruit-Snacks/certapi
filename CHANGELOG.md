@@ -84,7 +84,7 @@ a third of the size of the one in 3.3.2, and four to seven times faster to start
 - `sse` and `graphql subscribe` report an answer that is not an event stream, such as a login page, and `graphql query` one that is not a GraphQL response. They used to exit 0.
 - `sse`, `ws`, `mqtt`, `signalr`, `graphql subscribe` and `send --watch` end when the program that reads their output has gone, as in `| head`. They used to run on for nobody.
 - `mqtt` uses `--proxy`. It used to connect directly without saying so. `mqtt://` and `mqtts://` need an `http://` proxy and refuse any other; `wss://` goes through any.
-- A user and password in an address (`https://user:password@host/`) sign in with Basic, as with curl, in every command that sends. They were dropped without a word. `sse`, `ws`, `signalr` and `mqtt` no longer print them.
+- A user and password in an address (`https://user:password@host/`) sign in with Basic, as with curl, in every command that sends (`serve` refuses such an address). They were dropped without a word. `sse`, `ws`, `signalr` and `mqtt` no longer print them.
 - `signalr` keeps `--access-token`, `Authorization` and `Cookie` for the hub they were given for. A hub that hands the client on to another host got them sent there too.
 - `mitm --export-collection` and `--export-openapi` keep the address of every site in the traffic. All requests used to get the address of the first one.
 - A cassette holds a form upload (`send -F … --cassette`) as it was sent. It held no body, and a replay sent an empty request and passed.
@@ -197,6 +197,15 @@ a third of the size of the one in 3.3.2, and four to seven times faster to start
 - `curl -f` leaves the body of a failed response out, as curl does; `--fail-with-body` prints it. A switch given twice, as in `curl -s -sS`, is accepted.
 - `doctor`, `tls`, and `audit` always see whether a server asks for a client certificate. After an earlier connection to the same server in the same run, they could report that it did not.
 - `mqtt --publish` no longer fails when the broker closes the connection just as the piped input ends.
+- `serve` passes cookies, file names, and other header text outside ASCII on byte for byte, and an address such as `/café` as `/caf%C3%A9`. Such a request used to fail with a 502 or arrive with question marks.
+- `serve --h2-listener` answers `/_certapi/health` and `/_certapi/routes` itself, writes a log line for each request and the health line each minute, looks for renewed certificates, and answers a request over `--max-requests` with 503 at once, as the default listener does.
+- `serve --h2-listener` answers a site that does not reply in time with 504, and an HTTP/1.0 caller without chunks in the body. Trailers after an early 413 or 503 no longer end the connection for the other requests on it.
+- The help and the handbook say that `serve --h2-listener` refuses a request body over 64 MB unless `--max-body` is given.
+- `serve --rewrite-location` puts the site's mount in front of a redirect to a path alone, such as `/login`. The browser used to end up at another site or a 404.
+- `serve` refuses an upstream or shadow address, or a saved website, with `user:password@` in it. The password used to show in the startup table and in `/_certapi/routes`.
+- `serve --record`, `--shadow-diff`, and `--shadow-export-suite` make a missing folder and refuse a file that cannot be written before the gateway starts. A recording that cannot be written at the end is kept in the temporary folder, and the exit code is 1. It used to be lost, with exit code 0.
+- `serve --token` accepts `bearer` in any case.
+- `serve --help` and the handbook say that `--cors` without a value admits only pages on this machine.
 
 ## [3.3.2] - 2026-12-21
 

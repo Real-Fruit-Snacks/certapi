@@ -129,6 +129,9 @@ public sealed class TrafficShadowEngine : IAsyncDisposable
         };
         var handler = StreamTransport.CreateHandler(options.ClientCertificate, transport, null, options.ShadowBaseUri);
         handler.AllowAutoRedirect = false;
+        // The headers a job carries are the gateway's: see MtlsGateway.HeadBytes.
+        handler.RequestHeaderEncodingSelector = static (_, _) => MtlsGateway.HeadBytes;
+        handler.ResponseHeaderEncodingSelector = static (_, _) => MtlsGateway.HeadBytes;
         handler.UseCookies = false;   // one handler for all callers: a kept cookie would go out with somebody else's request
         _http = new HttpClient(handler, disposeHandler: true)
         {
@@ -300,12 +303,14 @@ public sealed class TrafficShadowEngine : IAsyncDisposable
 
             using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             var shadowHeaders = new List<KeyValuePair<string, string>>();
+            string? location = MtlsGateway.AddressAsSent(resp.Headers, "Location");
+            string? contentLocation = MtlsGateway.AddressAsSent(resp.Content.Headers, "Content-Location");
             foreach (var h in resp.Headers)
                 if (!HopByHop.Is(h.Key))
-                    foreach (var v in h.Value) shadowHeaders.Add(new(h.Key, v));
+                    foreach (var v in h.Value) shadowHeaders.Add(new(h.Key, h.Key == "Location" ? location ?? v : v));
             foreach (var h in resp.Content.Headers)
                 if (!HopByHop.Is(h.Key))
-                    foreach (var v in h.Value) shadowHeaders.Add(new(h.Key, v));
+                    foreach (var v in h.Value) shadowHeaders.Add(new(h.Key, h.Key == "Content-Location" ? contentLocation ?? v : v));
 
             if (IsStreamingResponse(shadowHeaders))
             {
@@ -547,11 +552,16 @@ public sealed class TrafficShadowEngine : IAsyncDisposable
         try { await Task.WhenAll(_workers).WaitAsync(wait).ConfigureAwait(false); }
         catch { /* timeout or cancel during shutdown */ }
 
-        if (!string.IsNullOrWhiteSpace(_options.DiffOutputPath))
-            WriteFileAtomic(_options.DiffOutputPath, ExportDiffReportJson());
-
-        if (!string.IsNullOrWhiteSpace(_options.ExportSuitePath))
-            WriteFileAtomic(_options.ExportSuitePath, ExportSuiteJson());
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(_options.DiffOutputPath))
+                WriteFileAtomic(_options.DiffOutputPath, ExportDiffReportJson());
+        }
+        finally
+        {
+            if (!string.IsNullOrWhiteSpace(_options.ExportSuitePath))
+                WriteFileAtomic(_options.ExportSuitePath, ExportSuiteJson());
+        }
     }
 
     public string ExportDiffReportJson()

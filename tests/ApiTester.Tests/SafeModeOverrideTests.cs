@@ -36,6 +36,17 @@ public sealed class SafeModeOverrideTests
     }
 
     [Fact]
+    public async Task The_gateway_does_not_pass_one_on()
+    {
+        await using var site = new RawHttpServer(_ => RawHttpServer.Response(200, "OK", "{}"));
+        await using var serve = await Servers.RunningCommand.StartAsync(port => new[] { "serve", site.BaseUrl, "--port", $"{port}", "--safe-mode" });
+        var refused = await Servers.Wire.SendAsync(serve.Port, "GET /x HTTP/1.1", "X-HTTP-Method-Override: DELETE", "Connection: close");
+        Assert.StartsWith("HTTP/1.1 403", refused.Text);
+        Assert.Empty(site.Requests);
+        Assert.StartsWith("HTTP/1.1 200", (await Servers.Wire.SendAsync(serve.Port, "GET /x HTTP/1.1", "Connection: close")).Text);
+    }
+
+    [Fact]
     public async Task A_response_header_is_shown_as_the_text_the_server_sent()
     {
         await using var server = new RawHttpServer(_ => RawHttpServer.Response(200, "OK", "{}", "X-Name: Zoë 日本"));

@@ -146,6 +146,44 @@ public sealed class MtlsGateway : IDisposable
     /// Reserved whether or not dynamic mode is on, so a static route can never be shadowed by it.</summary>
     public const string DynamicPrefix = "/_/";
 
+    /// <summary>Whether a request target names one of the gateway's own endpoints
+    /// (<c>/_certapi/…</c>), which are answered here and never forwarded.</summary>
+    internal static bool IsOwnEndpoint(string target) =>
+        target.StartsWith("/_certapi/", StringComparison.OrdinalIgnoreCase) ||
+        target.Equals("/_certapi", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>How the gateway holds the bytes of a head it relays: one character for each byte.
+    /// Which encoding a cookie or a file name is in is between the two ends, so nothing here
+    /// interprets it, and every byte leaves as it came.</summary>
+    internal static readonly System.Text.Encoding HeadBytes = System.Text.Encoding.Latin1;
+
+    /// <summary>Text a user typed, as the gateway holds a header value (<see cref="HeadBytes"/>):
+    /// the characters of its UTF-8 bytes.</summary>
+    internal static string AsHeaderValue(string text) =>
+        System.Text.Ascii.IsValid(text) ? text : HeadBytes.GetString(System.Text.Encoding.UTF8.GetBytes(text));
+
+    /// <summary>A request target or address held as bytes (<see cref="HeadBytes"/>), with each byte
+    /// outside ASCII percent-encoded. <see cref="Uri"/> would take the characters for text and
+    /// encode them a second time.</summary>
+    internal static string EscapeBytes(string target)
+    {
+        if (System.Text.Ascii.IsValid(target)) return target;
+        var escaped = new System.Text.StringBuilder(target.Length + 16);
+        foreach (char c in target)
+        {
+            if (c < 0x80) escaped.Append(c);
+            else escaped.Append('%').Append(((int)c).ToString("X2", CultureInfo.InvariantCulture));
+        }
+        return escaped.ToString();
+    }
+
+    /// <summary>The address a site sent in <c>Location</c> or <c>Content-Location</c>, when it has
+    /// bytes outside ASCII in it. Those two are read as a <see cref="Uri"/> when the headers are
+    /// listed, with the effect described at <see cref="EscapeBytes"/>: ask before listing them.</summary>
+    internal static string? AddressAsSent(HttpHeaders headers, string name) =>
+        headers.NonValidated.TryGetValues(name, out var sent) && sent.ToString() is var address && !System.Text.Ascii.IsValid(address)
+            ? address : null;
+
     private readonly GatewayRoutes _routes;
     private readonly X509Certificate2? _clientCertificate;
     private readonly bool _ignoreServerCertificateErrors;
@@ -381,6 +419,8 @@ public sealed class MtlsGateway : IDisposable
             // gets here.
             UseCookies = false,
             MaxResponseDrainSize = MaxUnreadResponse,
+            RequestHeaderEncodingSelector = static (_, _) => HeadBytes,
+            ResponseHeaderEncodingSelector = static (_, _) => HeadBytes,
             SslOptions = new SslClientAuthenticationOptions
             {
                 // The same shared table ApiClient uses: a revocation setting
@@ -672,7 +712,7 @@ public sealed class MtlsGateway : IDisposable
 
     public async Task<GatewayResponse> ForwardAsync(GatewayRequest request, CancellationToken ct)
     {
-        if (SafeMode && SafeModePolicy.DescribeHttpBlock(request.Method) is { } safeBlock)
+        if (SafeMode && SafeModePolicy.DescribeHttpBlock(request.Method, request.Headers) is { } safeBlock)
         {
             byte[] errBytes = System.Text.Encoding.UTF8.GetBytes(safeBlock);
             var ms = new MemoryStream(errBytes);
@@ -787,6 +827,8 @@ public sealed class MtlsGateway : IDisposable
                 }
                 if (!string.IsNullOrEmpty(contentType) && MediaTypeHeaderValue.TryParse(contentType, out var mt))
                     message.Content.Headers.ContentType = mt;
+                else if (!string.IsNullOrEmpty(contentType))
+                    message.Content.Headers.TryAddWithoutValidation("Content-Type", contentType);
                 ContentHeaders.ApplyTo(message.Content, bodyHeaders, keepContentType: true);
             }
             return message;
@@ -868,14 +910,16 @@ public sealed class MtlsGateway : IDisposable
             try
             {
                 var headers = new List<KeyValuePair<string, string>>();
+                string? location = AddressAsSent(response.Headers, "Location");
+                string? contentLocation = AddressAsSent(response.Content.Headers, "Content-Location");
                 foreach (var h in response.Headers)
                     if (!HopByHop.Is(h.Key))
-                        foreach (var v in h.Value) headers.Add(new(h.Key, v));
+                        foreach (var v in h.Value) headers.Add(new(h.Key, h.Key == "Location" ? location ?? v : v));
                 foreach (var h in response.Content.Headers)
                     // Content-Length is hop-by-hop for the forwarded *request* (HttpClient sets it), but on
                     // the *response* it frames the body the caller receives, so relay it through.
                     if (!HopByHop.Is(h.Key) || h.Key.Equals("Content-Length", StringComparison.OrdinalIgnoreCase))
-                        foreach (var v in h.Value) headers.Add(new(h.Key, v));
+                        foreach (var v in h.Value) headers.Add(new(h.Key, h.Key == "Content-Location" ? contentLocation ?? v : v));
 
                 var bodyStream = await response.Content.ReadAsStreamAsync(ct);
                 IDisposable lifetime = new Both(response, message);
