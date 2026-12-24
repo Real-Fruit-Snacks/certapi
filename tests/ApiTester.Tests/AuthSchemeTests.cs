@@ -63,6 +63,35 @@ public class AwsSigV4Tests
             Authorization("GET", "https://example.amazonaws.com/", null, ("X-Amz-Target", "a")));
     }
 
+    [Fact]
+    public void A_typed_host_is_the_one_signed()
+    {
+        // A private endpoint is reached by its own address and told the API's name.
+        Assert.Equal(Authorization("GET", "https://example.amazonaws.com/"),
+            Authorization("GET", "https://vpce-1.vpce.amazonaws.com:8443/", null, ("Host", "example.amazonaws.com")));
+    }
+
+    [Fact]
+    public async Task A_header_typed_twice_is_signed_as_it_is_sent()
+    {
+        await using var server = new RawHttpServer(_ => "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        var request = new ApiRequest
+        {
+            Method = HttpMethod.Get, Url = server.BaseUrl + "/", AwsSigV4 = Suite,
+            Headers = [new("X-Amz-Meta-Tag", "a"), new("X-Amz-Meta-Tag", "b"), new("Host", "api.example")]
+        };
+        Assert.Equal(200, (await new ApiClient().SendAsync(request, null)).StatusCode);
+
+        var seen = Assert.Single(server.Requests);
+        Assert.Equal("api.example", seen.Header("Host"));
+        var at = DateTimeOffset.ParseExact(seen.Header("X-Amz-Date")!, "yyyyMMdd'T'HHmmss'Z'",
+            System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal);
+        // What a server works out from the lines it read.
+        string expected = AwsSigV4.Sign("GET", new Uri("http://api.example/"),
+            [new("X-Amz-Meta-Tag", seen.Header("X-Amz-Meta-Tag")!)], [], Suite, at).Single(h => h.Key == "Authorization").Value;
+        Assert.Equal(expected, seen.Header("Authorization"));
+    }
+
     [Theory]
     [InlineData("execute-api.eu-west-1.amazonaws.com", "eu-west-1", "execute-api")]
     [InlineData("abc123.execute-api.ap-south-1.amazonaws.com", "ap-south-1", "execute-api")]
