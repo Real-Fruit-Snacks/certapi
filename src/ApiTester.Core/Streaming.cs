@@ -154,6 +154,13 @@ public sealed class WebSocketSession : IAsyncDisposable
 
     public WebSocketState State => _ws.State;
 
+    /// <summary>How long the server gets to answer the handshake once the connection (TLS included)
+    /// is up. Not part of connecting: a smart card's PIN prompt may hold that up for as long as the
+    /// user needs.</summary>
+    public TimeSpan AnswerWithin { get; init; } = DefaultAnswerWithin;
+
+    public static readonly TimeSpan DefaultAnswerWithin = TimeSpan.FromSeconds(30);
+
     public async Task ConnectAsync(
         string url,
         X509Certificate2? clientCertificate = null,
@@ -185,8 +192,25 @@ public sealed class WebSocketSession : IAsyncDisposable
         // A WebSocket handshake answered with a redirect is a failed handshake, never a hop to
         // wherever the Location names with this request's headers and certificate.
         handler.AllowAutoRedirect = false;
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        bool waiting = false;
+        handler.PlaintextStreamFilter = (context, _) =>
+        {
+            // The connection to a proxy passes here too, before the tunnel's own TLS.
+            if (context.InitialRequestMessage.Method != HttpMethod.Connect)
+            {
+                waiting = true;
+                limit.CancelAfter(AnswerWithin);
+            }
+            return ValueTask.FromResult(context.PlaintextStream);
+        };
         _invoker = new HttpMessageInvoker(handler, disposeHandler: true);
-        await _ws.ConnectAsync(new Uri(url), _invoker, ct);
+        try { await _ws.ConnectAsync(new Uri(url), _invoker, limit.Token); }
+        catch (Exception) when (waiting && limit.IsCancellationRequested && !ct.IsCancellationRequested)
+        {
+            throw new WebSocketException(WebSocketError.Faulted,
+                $"no answer to the WebSocket handshake within {AnswerWithin.TotalSeconds:0.###} s");
+        }
     }
 
     private HttpMessageInvoker? _invoker;

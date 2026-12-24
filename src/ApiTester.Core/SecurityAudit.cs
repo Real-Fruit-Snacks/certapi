@@ -6,7 +6,6 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 
 namespace ApiTester.Core;
 
@@ -50,18 +49,34 @@ public sealed record SecurityAuditReport(
         Findings.Any(f => f.Severity >= threshold);
 }
 
-[JsonSerializable(typeof(SecurityAuditReport))]
-[JsonSerializable(typeof(AuditFinding))]
-[JsonSourceGenerationOptions(WriteIndented = true, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, Converters = new[] { typeof(JsonStringEnumConverter<AuditSeverity>) })]
-internal sealed partial class SecurityAuditJsonContext : JsonSerializerContext { }
-
 /// <summary>Active and passive API + mTLS security auditor covering TLS downgrade, certificate
 /// expiry, security headers, unauthenticated mTLS/TRACE/OPTIONS bypass, CORS posture, JWT
 /// integrity probes, and BOLA/IDOR identity-swap response diffs.</summary>
 public static class SecurityAudit
 {
-    public static string SerializeJson(SecurityAuditReport report) =>
-        JsonSerializer.Serialize(report, SecurityAuditJsonContext.Default.SecurityAuditReport);
+    public static string SerializeJson(SecurityAuditReport report) => Utf8Json.WriteIndented(w =>
+    {
+        w.WriteStartObject();
+        w.WriteString("targetUrl", report.TargetUrl);
+        w.WriteString("auditedUtc", report.AuditedUtc);
+        if (report.BaselineStatus is { } status) w.WriteNumber("baselineStatus", status); else w.WriteNull("baselineStatus");
+        w.WriteString("tlsProtocol", report.TlsProtocol);
+        if (report.CertNotAfterUtc is { } end) w.WriteString("certNotAfterUtc", end); else w.WriteNull("certNotAfterUtc");
+        w.WriteStartArray("findings");
+        foreach (var f in report.Findings)
+        {
+            w.WriteStartObject();
+            w.WriteString("ruleId", f.RuleId);
+            w.WriteString("title", f.Title);
+            w.WriteString("severity", f.Severity.ToString());
+            w.WriteString("detail", f.Detail);
+            w.WriteString("recommendation", f.Recommendation);
+            w.WriteString("targetUrl", f.TargetUrl);
+            w.WriteEndObject();
+        }
+        w.WriteEndArray();
+        w.WriteEndObject();
+    });
 
     public static async Task<SecurityAuditReport> RunAsync(
         ApiClient client,

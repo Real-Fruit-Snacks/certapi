@@ -86,6 +86,7 @@ public sealed record BatchSummary(
 [JsonSerializable(typeof(BatchJsonLine))]
 [JsonSerializable(typeof(BatchResult))]
 [JsonSourceGenerationOptions(
+    GenerationMode = JsonSourceGenerationMode.Metadata,
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     PropertyNameCaseInsensitive = true,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]

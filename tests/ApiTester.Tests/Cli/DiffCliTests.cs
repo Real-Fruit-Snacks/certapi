@@ -24,7 +24,6 @@ public class DiffCliTests
     private static CliServices ServicesFor(X509Certificate2 clientCert, string liveStatePath) => new()
     {
         LiveStatePath = liveStatePath,
-        IsGuiRunning = () => false,
         FindCertificate = _ => clientCert,
         ListCertificates = _ => new[]
         {

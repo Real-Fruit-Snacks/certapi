@@ -12,7 +12,6 @@ public class OAuthCliTests
     private static CliServices ServicesWith(X509Certificate2 clientCert, string statePath) => new()
     {
         LiveStatePath = statePath,
-        IsGuiRunning = () => false,
         ListCertificates = _ => new[]
         {
             new CertificateInfo

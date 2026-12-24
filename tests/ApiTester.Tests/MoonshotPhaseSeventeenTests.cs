@@ -19,7 +19,6 @@ public sealed class MoonshotPhaseSeventeenTests
         LiveStatePath = Path.Combine(Path.GetTempPath(), "certapi-p17-" + Guid.NewGuid().ToString("N") + ".json"),
         ListCertificates = _ => storeCerts ?? [],
         FindCertificate = _ => null,
-        IsGuiRunning = () => false
     };
 
     [Fact]
@@ -293,7 +292,7 @@ public sealed class MoonshotPhaseSeventeenTests
                     Host = mockHost,
                     Thumbprint = serverCert.Thumbprint,
                     Subject = serverCert.Subject,
-                    Kind = PinKind.Leaf
+                    Kind = (int)PinKind.Leaf
                 });
                 leafState.SaveTo(wsLeaf);
 
@@ -313,7 +312,7 @@ public sealed class MoonshotPhaseSeventeenTests
                     Host = mockHost,
                     Thumbprint = TrustService.SpkiSha256(serverCert),
                     Subject = serverCert.Subject,
-                    Kind = PinKind.Spki
+                    Kind = (int)PinKind.Spki
                 });
                 spkiState.SaveTo(wsSpki);
 

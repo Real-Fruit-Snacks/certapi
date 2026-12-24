@@ -1,5 +1,5 @@
 name: Bug report
-description: Report a problem in the desktop app, Studio, command line or handbook
+description: Report a problem in the command line or handbook
 labels: ["bug"]
 body:
   - type: markdown
@@ -12,8 +12,6 @@ body:
     attributes:
       label: Where did you see the problem?
       options:
-        - Windows desktop app
-        - CertAPI Studio
         - Command line
         - Handbook or project page
         - Installation or update
@@ -32,16 +30,15 @@ body:
     attributes:
       label: Steps to reproduce
       placeholder: |
-        1. Open the desktop app at its smallest window size.
-        2. Select Body, then Form data.
-        3. Choose Add field.
+        1. Run `certapi send https://api.example.com/health --cert "CN=My Client"`.
+        2. Note the exit code and what it prints.
     validations:
       required: true
   - type: input
     id: env
     attributes:
       label: CertAPI version and operating system
-      description: Check Help in the app or run `certapi --version`. For a browser issue, include its name and version.
+      description: Run `certapi --version`. For a problem with the handbook or project page, include your browser's name and version.
       placeholder: Windows 11, CertAPI 3.3.2
     validations:
       required: true

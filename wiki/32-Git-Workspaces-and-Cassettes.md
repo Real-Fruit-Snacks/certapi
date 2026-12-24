@@ -7,14 +7,16 @@ replaying real mTLS API exchanges offline.
 
 ## Git-native folder workspaces (`certapi workspace`)
 
-By default, the desktop app and CLI store everything in `%AppData%\CertApiTester\state.json`. When a
+By default, certapi stores everything in `%AppData%\CertApiTester\state.json`. When a
 team wants to version collections, chains, and environments in Git, `certapi workspace` converts a
-workspace into a clean directory layout:
+workspace into a clean directory layout. It is also how you edit saved requests, tests, chains, and
+environments by hand:
 
 ```text
 api-workspace/
   certapi-workspace.json       # Workspace metadata and active environment pointer
-  .gitignore                   # Automatically ignores .env.local
+  .gitignore                   # Automatically ignores .env.local and the history log
+  .env.local                   # Local DPAPI-encrypted secrets (gitignored, never tracked)
   collections/
     orders/
       get-order.http           # Plain-text HTTP request + assertions + captures
@@ -23,7 +25,6 @@ api-workspace/
   environments/
     staging.env                # Non-secret environment variables (tracked in Git)
     prod.env
-    .env.local                 # Local DPAPI-encrypted secrets (gitignored, never tracked)
 ```
 
 Tracked files never contain plaintext secrets, stored response baselines (`KnownGood`), or captured
@@ -51,6 +52,157 @@ certapi workspace import-dir .\api-workspace --workspace .\suite.json --replace
 Every CLI command that takes `--workspace <path>` (such as `run`, `bench`, `diff-env`, `send`, and
 `cassette`) accepts a folder workspace path directly. Under `--safe-mode`, `workspace status` remains
 allowed while `init`, `export-dir`, and `import-dir` exit `2`.
+
+Without `--workspace`, `export-dir` reads your live workspace and `import-dir` writes to it.
+`import-dir` adds to what is there; `--replace` replaces the collections, chains, and environments.
+
+### The request file
+
+Each saved request is one `.http` file under `collections/`, and each folder there is a folder in the
+collection. Lines starting with `# @` describe the request; then come the request line, the headers, a
+blank line, and the body:
+
+```http
+# @name Create order
+# @certapi.id create-order
+# @certapi.certThumbprint 4A8823F1C0E1...
+# @certapi.auth.type Bearer
+# @certapi.auth.secretRef {{token}}
+# @certapi.timeout 30
+# @certapi.assertion {"target":0,"op":0,"value":"201"}
+# @certapi.assertion {"target":3,"path":"data.id","op":4}
+# @certapi.capture {"variable":"orderId","source":0,"path":"data.id"}
+POST https://{{host}}/v1/orders
+Accept: application/json
+
+{"sku":"A-100","quantity":2}
+```
+
+Run it as `certapi run "<folder>/Create order" --workspace .\api-workspace --env staging`.
+
+| Line | What it sets |
+|---|---|
+| `# @name <name>` | The request's name (the file's name when left out) |
+| `# @certapi.id <id>` | The id a [chain](#the-chain-file) refers to. Any text that is unique in the workspace |
+| `# @certapi.order <n>` | Its place among its siblings |
+| `# @certapi.certThumbprint <thumbprint>` | The client certificate, from the Windows store |
+| `# @certapi.ignoreServerCert true` | Accept any server certificate, as `--insecure` does |
+| `# @certapi.timeout <seconds>` | The timeout (default 100) |
+| `# @certapi.contentType <type>` | The body's content type (default `application/json`; `(none)` sends none) |
+| `# @certapi.auth.type <type>` | `Auto` (default), `None`, `Bearer`, `Basic`, `Windows`, `Digest`, `AwsSigV4`, or `Hmac`. See [Authentication](08-Authentication.md) |
+| `# @certapi.auth.user <user>` | The user name, AWS access key id, or HMAC key id |
+| `# @certapi.auth.secretRef {{variable}}` | The variable that holds the token, password, or secret |
+| `# @certapi.auth.scope <scope>` | AWS: `region/service`. HMAC: the signing settings as JSON |
+| `# @certapi.assertion {…}` | One [assertion](#assertions-and-captures); repeat the line for more |
+| `# @certapi.capture {…}` | One [capture rule](#assertions-and-captures); repeat the line for more |
+| `# @certapi.transport {…}` | [Transport settings](#transport-settings) |
+| `# @certapi.multipart true` | Send a `multipart/form-data` body made of the parts below |
+| `# @certapi.formPart {"name":"file","isFile":true,"value":"C:\\data\\report.pdf"}` | One part of that body; `isFile` makes `value` a path |
+
+`certapi workspace export-dir` writes these lines for you, so the quickest way to see the form of one
+is to export a request that has it.
+
+A file holds one request. A second `###` request in it is an error that names the line;
+`certapi import http <file>` splits such a file into separate requests. When a body itself contains
+a `###` line followed by a request line, put `# @certapi.literalBody true` above the request.
+
+### What a save changes
+
+certapi writes to the folder when you import, capture, or pin something. It changes only the files
+whose content changed: the others keep their names, their place, and their comments, and a changed
+variable changes one line of its `.env` file. It deletes a file only when the request, chain, or
+environment that came from it is gone.
+
+### Assertions and captures
+
+Assertions and captures are JSON objects on one line. `target`, `op`, and `source` are numbers:
+
+| Number | `target`: what to check | `op`: how to compare |
+|---|---|---|
+| 0 | Status | Equals |
+| 1 | Time, in milliseconds | Not equals |
+| 2 | Header (its name in `path`) | Contains |
+| 3 | Body (a JSON path in `path`) | Matches a regular expression |
+| 4 | Body text | Exists |
+| 5 | CORS (the page's origin in `path`) | Does not exist |
+| 6 | | Less than |
+| 7 | | Greater than |
+| 8 | | Matches the JSON Schema in `value` |
+
+A capture's `source` is `0` for the body (a JSON path in `path`) or `1` for a header (its name in
+`path`); `variable` is the name to save the value under. Add `"enabled":false` to either to keep a
+rule without using it. [Testing & Assertions](11-Testing-and-Assertions.md) and
+[Capturing Values](12-Capturing-Values.md) explain what the rules do.
+
+### Transport settings
+
+`# @certapi.transport` holds the request's connection settings as one JSON object. Write only what you
+want to change:
+
+```http
+# @certapi.transport {"proxy":1,"followRedirects":false,"version":2,"retries":3}
+GET https://{{host}}/v1/orders
+```
+
+| Key | Default | What it sets |
+|---|---|---|
+| `proxy` | `0` | `0` the machine's proxy, `1` no proxy, `2` the one in `proxyUrl` |
+| `proxyUrl`, `proxyUser` | none | The proxy's address and user name |
+| `noProxy` | none | Hosts that skip the proxy, comma-separated |
+| `followRedirects`, `maxRedirects` | `true`, `20` | Whether to follow redirects, and how many |
+| `decompress` | `true` | Decompress the response body |
+| `version` | `0` | `0` negotiate, `1` HTTP/1.1, `2` HTTP/2, `3` HTTP/3 |
+| `retries` | `0` | How many times to retry a failed request |
+| `retryOn` | `"429,502,503,504"` | The statuses that earn a retry |
+| `retryDelayMs` | `500` | The first wait between tries; it doubles each time |
+| `retryOnTransportError` | `true` | Also retry connection failures and timeouts |
+| `honorRetryAfter` | `true` | Follow the server's `Retry-After` |
+| `retryUnsafeMethods` | `false` | Also retry POST and PATCH |
+| `revocation` | `0` | `0` no check, `1` offline, `2` online. See [revocation](06-Certificates-and-mTLS.md#checking-for-revocation) |
+| `revocationStrict` | `false` | Fail when the revocation status can't be determined |
+
+### The chain file
+
+A `chains/<name>.chain.json` file lists the ids of the requests to run, in order:
+
+```json
+{
+  "name": "checkout",
+  "environmentName": "Checkout run",
+  "steps": [
+    { "requestId": "login" },
+    { "requestId": "create-order" },
+    { "requestId": "cancel-order", "stopOnFailure": false }
+  ]
+}
+```
+
+`environmentName` is the environment the chain's captures are written into; it is created on first
+use. A step stops the chain when it fails unless `stopOnFailure` is `false`. See
+[Request chains](12-Capturing-Values.md#request-chains-the-explicit-form).
+
+### Secrets in a folder workspace
+
+No tracked file holds a secret. A secret variable's line in the `.env` file reads `KEY={{secret}}`, and
+the value sits in `.env.local`, encrypted for your Windows user. Each person who clones the folder
+has their own `.env.local`, so a teammate's values are never in the repository.
+
+`export-dir` and `import-dir` move the values for you, and a [captured](12-Capturing-Values.md) value
+is stored this way too. To add one by hand, write it into `.env.local` under `env/<environment>/<name>`;
+certapi reads it as it is, and encrypts it the next time it saves the folder:
+
+```json
+{
+  "schemaVersion": 1,
+  "secrets": { "env/staging/apiKey": "the value" }
+}
+```
+
+Entries another Windows user encrypted stay in `.env.local` as they are. If the file itself is damaged,
+certapi stops before saving instead of replacing it.
+
+For a credential that should not be stored at all, write `{{env:NAME}}` and
+keep it in an [environment variable](09-Environments-and-Variables.md#secrets-that-are-never-stored-envname).
 
 ## Time-travel `.certsnap` cassettes (`certapi cassette`)
 

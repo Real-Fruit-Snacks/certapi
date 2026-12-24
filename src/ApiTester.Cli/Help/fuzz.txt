@@ -1,0 +1,92 @@
+Usage: certapi fuzz <base-url> [-w <wordlist>] [options]
+
+Probes candidate endpoints against <base-url> and reports which ones exist — the fastest
+way to map an undocumented API. With no -w it uses a built-in starter list; a line is
+"PATH" or "METHOD PATH"; blank lines and #comments are ignored; a full https:// line
+overrides the base URL.
+
+Wordlist:
+  -w, --wordlist <file|->  Endpoints to probe (omit for the built-in starter list — a
+                           curated ~270 paths by category; '-' reads them from stdin).
+                           For an exhaustive sweep, supply your own larger list.
+  -X, --methods <list>     Comma-separated methods to try per path (default GET)
+
+TLS / certificates:
+  --cert <thumb|subject>   Client certificate from the Windows store
+  --store <location>       CurrentUser (default); LocalMachine searches both stores
+  --cert-file <path>       Client certificate from a file (.pfx/.p12 or .pem/.crt) instead
+  -E <file[:password]>     curl's spelling of --cert-file (and --cert-password)
+  --cert-password <pw>     Password for a .pfx/.p12 certificate file
+  --key-file <path>        Private-key file for a PEM cert whose key is separate
+  --cert-issuer <substr>   Narrow --cert to certificates issued by a matching CA (or use alone)
+  --cert-serial <hex>      Pick the certificate with this serial number (or use alone)
+  --cert-pin <pin>         Smart-card / HSM PIN for the key, supplied ahead of time so a
+                           headless job is not stopped by the prompt. Prefer CERTAPI_CERT_PIN,
+                           which keeps it out of the shell history. Windows (CNG) only
+  --insecure               Ignore server certificate errors
+  --timeout <seconds>      Per-probe timeout (default 100)
+
+Auth & variables:
+  -H, --header "k: v"      Add a header to every probe (repeatable)
+  --bearer <token>         Authorization: Bearer … on every probe
+  --env <name> / --var k=v Resolve {{variables}} in the base URL and paths
+  --no-auto-token          Don't attach or capture session tokens
+
+<<transport options>>
+
+Probes never follow redirects — a 3xx is itself a discovery signal — so the redirect
+options above have no effect here.
+
+Discovery:
+  --concurrency <n>        Parallel probes, 1–50 (default 8)
+  --delay <ms>             Pause between probes (be polite; default 0)
+  --raw-engine             Use the zero-allocation pooled raw Socket/SslStream HTTP/1.1
+                           probe engine (highest scan speed; drains plain response bodies
+                           without buffering, keeps at most 32 MiB of a compressed one and
+                           decodes at most 256 MiB; skips response-body auto-token capture;
+                           cannot be combined with --har; falls back automatically when
+                           proxies, HTTP/2/3, or custom CA/revocation options are active)
+  --hide <codes>           Hide only these status codes (overrides the default view)
+  --match <codes>          Show only these status codes
+  --all                    Show every probe, including 404s and errors
+
+By default (no --all, --match, or --hide) the table hides 404s and connection errors.
+
+Output:
+  --json                   JSON { results, summary } instead of the table
+  -o, --output <file>      Write discovered paths as a wordlist (or the JSON report)
+  --save-collection <name> Save discovered endpoints as requests in a collection
+  --workspace <file>       Use a workspace file instead of the saved workspace
+  -q, --quiet              No progress counter on stderr
+  --har <file>             Capture every probe as a HAR file, written once when the run
+                           finishes
+  --har-include-secrets    Keep credential header values in the captured HAR (Authorization,
+                           Cookie, Set-Cookie, token, secret and API-key headers;
+                           redacted by default)
+
+Global: --debug (verbose diagnostics) and --log-file <path> work here too.
+
+Examples:
+  # Quick look with the built-in starter list — no wordlist needed
+  certapi fuzz https://api.example.com --cert "CN=My Client"
+
+  # Probe your own wordlist with a client certificate
+  certapi fuzz https://api.example.com -w .\endpoints.txt --cert "CN=My Client"
+
+  # Try several methods, show everything, go faster
+  certapi fuzz https://api.example.com -w .\endpoints.txt -X GET,POST,PUT --all --concurrency 16
+
+  # Log in first (token is captured), then discover authenticated endpoints
+  certapi send https://api.example.com/login -X POST -d '{"user":"me"}'
+  certapi fuzz https://api.example.com -w .\endpoints.txt
+
+  # Pipe a wordlist in and save what you find as a collection
+  type .\big-list.txt | certapi fuzz https://api.example.com -w - --save-collection Discovered
+
+  # Machine-readable, only interesting results, into a file
+  certapi fuzz https://api.example.com -w .\endpoints.txt --match 200,401,403 --json -o hits.json
+
+  # Capture every probe as a HAR file for later replay or review
+  certapi fuzz https://api.example.com -w .\endpoints.txt --har probes.har
+
+Exit 0 on completion, 1 if every probe failed to connect, 2 usage, 3 data error.

@@ -62,67 +62,6 @@ public class TransportSettingsTests
     }
 
     [Fact]
-    public void A_requests_transport_choices_survive_a_history_entry_round_trip()
-    {
-        var original = new RequestModel { Method = "GET", Path = "/health" };
-        original.Transport.Proxy = ProxyMode.None;
-        original.Transport.ProxyUrl = "http://ignored:3128";
-        original.Transport.ProxyUser = "bob";
-        original.Transport.ProxyPassword = "pw";
-        original.Transport.FollowRedirects = false;
-        original.Transport.MaxRedirects = 5;
-        original.Transport.Decompress = false;
-        original.Transport.Version = HttpVersionMode.Http11;
-
-        var restored = RequestModel.FromHistoryEntry(original.ToHistoryEntry(200, null));
-
-        Assert.Equal(ProxyMode.None, restored.Transport.Proxy);
-        Assert.Equal("http://ignored:3128", restored.Transport.ProxyUrl);
-        Assert.Equal("bob", restored.Transport.ProxyUser);
-        Assert.Equal("pw", restored.Transport.ProxyPassword);
-        Assert.False(restored.Transport.FollowRedirects);
-        Assert.Equal(5, restored.Transport.MaxRedirects);
-        Assert.False(restored.Transport.Decompress);
-        Assert.Equal(HttpVersionMode.Http11, restored.Transport.Version);
-    }
-
-    [Fact]
-    public void A_stored_history_entry_is_unaffected_by_later_editing_of_the_request()
-    {
-        var request = new RequestModel { Method = "GET", Path = "/health" };
-        request.Transport.MaxRedirects = 5;
-
-        var entry = request.ToHistoryEntry(200, null);
-        request.Transport.MaxRedirects = 99;
-        request.Transport.Proxy = ProxyMode.Explicit;
-
-        var restored = RequestModel.FromHistoryEntry(entry);
-        Assert.Equal(5, restored.Transport.MaxRedirects);
-        Assert.Equal(ProxyMode.System, restored.Transport.Proxy);
-    }
-
-    [Fact]
-    public void LoadFrom_updates_transport_in_place_keeping_the_same_instance()
-    {
-        var model = new RequestModel { Method = "GET", Path = "/old" };
-        var transportInstance = model.Transport;
-
-        var entry = new HistoryEntry { Method = "GET", Url = "/new" };
-        entry.Transport.Proxy = ProxyMode.Explicit;
-        entry.Transport.ProxyUrl = "http://proxy.corp:8080";
-        entry.Transport.MaxRedirects = 2;
-        entry.Transport.Decompress = false;
-
-        model.LoadFrom(entry);
-
-        Assert.Same(transportInstance, model.Transport);   // same instance -> data bindings survive
-        Assert.Equal(ProxyMode.Explicit, model.Transport.Proxy);
-        Assert.Equal("http://proxy.corp:8080", model.Transport.ProxyUrl);
-        Assert.Equal(2, model.Transport.MaxRedirects);
-        Assert.False(model.Transport.Decompress);
-    }
-
-    [Fact]
     public void Transport_settings_survive_a_workspace_file_round_trip()
     {
         var path = Path.Combine(Path.GetTempPath(), $"certapi-transport-{Guid.NewGuid():N}.json");

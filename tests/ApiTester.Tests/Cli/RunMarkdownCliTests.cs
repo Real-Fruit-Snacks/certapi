@@ -21,7 +21,6 @@ public class RunMarkdownCliTests : IDisposable
         Environment = name => name == ConfigLoader.EnvironmentVariable ? null : System.Environment.GetEnvironmentVariable(name),
         LiveStatePath = Path.Combine(_dir, "state.json"),
         FileExists = path => path.StartsWith(_dir, StringComparison.OrdinalIgnoreCase) && File.Exists(path),
-        IsGuiRunning = () => false,
     };
 
     private (int Code, string Out, string Err) Run(params string[] args)

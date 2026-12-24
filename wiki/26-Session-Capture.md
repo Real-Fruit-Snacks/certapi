@@ -2,80 +2,117 @@
 
 Some sites don't hand you a token from a simple API (application programming interface) call — you
 log in through a web page, and the session lives in **cookies** (an ASP.NET session, a single sign-on
-(SSO) cookie) or a bearer token minted deep inside a JavaScript flow. **Session capture** lets you log
-in once, in a real browser, and reuse that authenticated session on every later request — in the app
-and headless on the command line.
+(SSO) cookie) or a bearer token minted deep inside a JavaScript flow. This page shows how to log in
+once and reuse that session on the command line.
 
 > Use this only against systems you are authorized to test.
 
-## What it does
+## Which way to choose
 
-**Capture session…** (in the status bar, next to *Mock server…*) opens a browser window. You navigate
-to the login page and sign in normally. As you do, the app:
+| The login | Use |
+|---|---|
+| An API call that returns a token | Nothing: [automatic tokens](08-Authentication.md) already handle it |
+| An API call or form that sets a cookie | [A cookie jar](#a-cookie-jar-for-a-scripted-login) |
+| An OAuth sign-in page | [`certapi token --grant code`](#an-oauth-sign-in-page) |
+| A page you have to click through | [The gateway](#log-in-through-the-gateway), or [your browser's cookies](#cookies-from-your-own-browser) |
+| Any of these, to repeat exactly what the browser sent | [A browser recording](#replay-a-browser-recording) |
 
-- **watches every request/response** the page makes — each call is fulfilled through the app's own
-  client, so your selected client certificate is presented (mutual Transport Layer Security, or mTLS,
-  works here just as it does for a normal send);
-- **captures any bearer token** it sees, scoped to the origin it came from;
-- on **Finish & save**, reads the **session cookies** the browser accumulated (including HttpOnly
-  cookies — the ones that usually *are* the session).
+## A cookie jar for a scripted login
 
-Captured cookies and tokens are stored per origin (scheme + host + port) and **attached automatically**
-to later requests to that origin — no copy-paste.
-
-Nothing is kept until you press **Finish & save**. **Cancel**, or closing the window, discards the
-tokens and cookies seen during the capture.
-
-## Your password is never captured
-
-You type your password into the **site's own login form** inside the browser. The app only ever sees
-the *result* — the cookies and tokens the site issues. It never reads, stores, or autofills your
-password.
-
-## Saving the calls you saw
-
-When you finish, the window lists the API calls observed during login (deduplicated by method and
-path) and offers to save them as a new collection of requests. Those requests default to **Auto**
-auth, so replaying them uses the session you just captured — a starting library that is already
-authenticated.
-
-## Reusing the session headless
-
-Because captured cookies live in the workspace, `certapi` attaches them too. A session you captured by
-clicking through a login in the app replays in continuous integration (CI):
+`--cookie-jar <file>` loads cookies from a file before the request and saves every cookie the server
+sets, so a login carries from one command to the next:
 
 ```powershell
-# after capturing in the app (which saved cookies for the origin into your workspace):
-certapi send https://intranet.corp/api/me            # the captured cookies go out automatically
-certapi run "intranet/Get profile"                   # so do saved requests
+certapi send https://intranet.corp/login --form "user=me" --form "pass=..." --cookie-jar session.json
+certapi send https://intranet.corp/api/me --cookie-jar session.json
+certapi run "intranet/Get profile" --cookie-jar session.json
 ```
 
-`--no-auto-token` also suppresses cookie attach for that invocation, and the workspace's
-*Automatically use captured cookies* switch (on the session chip) is the global control.
+The jar is a plain JSON (JavaScript Object Notation) file, so treat it like a password. Inside one
+`certapi run`, `--cookies` does the same without writing a file.
 
-## Managing a captured session
+## An OAuth sign-in page
 
-The **session chip** in the status bar shows what's captured for the current website — a token,
-a cookie count, or both. Click it to clear the token, clear the cookies, or toggle automatic use of
-either.
+When the site signs you in with OAuth, `--grant code` opens the sign-in page in your browser and
+collects the token when you finish. `--save --for` stores it, and later requests to that site attach
+it:
+
+```powershell
+certapi token --grant code --authorize-url https://idp.example.com/authorize --token-url https://idp.example.com/token `
+  --client-id cli-app --scope "openid api.read" --save --for https://api.example.com
+certapi send https://api.example.com/me
+```
+
+See [Authentication](08-Authentication.md#oauth-20).
+
+## Log in through the gateway
+
+`certapi serve` can keep the session for you. Start a gateway with a cookie jar, log in with your own
+browser through it, and every tool that uses the gateway afterwards shares the session:
+
+```powershell
+certapi serve https://intranet.corp --port 8443 --cert "CN=My Client" --browser --cookie-jar session.bin --open
+
+# in another terminal, once you have logged in
+certapi send http://127.0.0.1:8443/api/me
+```
+
+Your client certificate is presented on every request, so this works for a site protected by mTLS
+(mutual Transport Layer Security). The jar file is encrypted for your Windows user, and the session
+survives a restart of the gateway. See [Local Gateway](19-Local-Gateway.md).
+
+## Cookies from your own browser
+
+A cookie file exported from a browser in the Netscape format works as it is, and so does a cookie
+copied from the browser's developer tools:
+
+```powershell
+certapi send https://intranet.corp/api/me --cookie cookies.txt
+certapi send https://intranet.corp/api/me --cookie "ASP.NET_SessionId=abc123"
+```
+
+## Replay a browser recording
+
+Record the session in your browser's developer tools and save it as a HAR (HTTP Archive) file. Then
+replay it with your certificate, or turn its calls into saved requests:
+
+```powershell
+certapi run session.har --cert "CN=My Client"
+certapi import har session.har
+```
+
+Imported requests don't carry the recorded `Cookie` header, so give them a session with one of the
+ways above. See [Import & Export](17-Import-and-Export.md).
+
+## Stay logged in while rendering pages
+
+`certapi browse --profile <folder>` keeps a page's cookies and storage in that folder between runs. Add
+`--show` to see the window and sign in by hand, with `--wait-for` naming something that only appears
+after the login:
+
+```powershell
+certapi browse https://portal.corp/ --cert "CN=me" --profile .\portal --show --wait-for "#account-menu" --timeout 300
+certapi browse https://portal.corp/dashboard --cert "CN=me" --profile .\portal --screenshot dash.png
+```
+
+This session belongs to `browse` only; other commands don't read it.
 
 ## Try it against the mock
 
 The local [mock server](18-Mock-Server.md) has a `/cookie-auth` route that sets a session cookie and
-then reports you as authenticated once you send it back — a safe target to see capture-and-attach work
-end to end.
+then reports you as authenticated once you send it back:
+
+```powershell
+certapi mock --port 8770
+# in another terminal, run this twice:
+certapi send http://127.0.0.1:8770/cookie-auth --cookie-jar mock.json
+```
 
 ## Security note
 
-Captured cookies and tokens are stored in your workspace (`%AppData%\CertApiTester\state.json`)
-**encrypted** with the Windows Data Protection API (DPAPI), scoped to the Windows user who captured
-them — the same protection automatic tokens get. Session cookies are still as sensitive as
-passwords, though: a captured session lets someone act as you on that site for as long as it's valid,
-so clear a captured session from the chip when you're done, and remember that a workspace file
-carried to another Windows user or another machine loses its captured cookies and tokens (they can't
-be decrypted there) while everything else in it still loads. See
-[Authentication](08-Authentication.md) and [Capturing Values](12-Capturing-Values.md).
-
----
+A session cookie or token lets whoever holds it act as you on that site for as long as it's valid.
+Tokens saved in your workspace are encrypted with the Windows Data Protection API (DPAPI) for your
+Windows user. Files you name yourself — a `send` cookie jar, a cookie export, a HAR recording — are
+not encrypted, so delete them when you're done.
 
 Back to the [handbook home](README.md).

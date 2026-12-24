@@ -1,0 +1,26 @@
+Usage: certapi proxy [<url>] [--json]
+
+Shows how this machine is configured to reach the internet, and — with a URL — which
+proxy it would actually use for that address.
+
+Proxy auto-config (PAC) is a JavaScript program, so the only honest answer to "which
+proxy will I get" is the one Windows itself computes. This asks WinHTTP's own engine
+(WinHttpGetProxyForUrl) with your configured script or WPAD discovery, then asks .NET
+the same question and prints both. They normally agree; when they do not, that
+disagreement is the finding — and it explains a request that works in a browser but
+not here, or the other way round.
+
+With no URL it prints the configuration only: automatic detection (WPAD), the
+configuration-script address, the static proxy and its bypass list.
+
+Options:
+  --json                  Print the report as JSON instead of text
+
+Global: --debug (verbose diagnostics) and --log-file <path> work here too.
+
+Examples:
+  certapi proxy
+  certapi proxy https://api.example.com/orders
+  certapi proxy https://api.example.com/orders --json
+
+Exit 0 when the settings could be read (with or without a proxy configured), 2 usage.

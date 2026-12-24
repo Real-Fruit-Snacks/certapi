@@ -20,9 +20,8 @@ public static class CertPicker
         var (hit, error, note) = Select(certs, query, issuer, serial);
         if (hit is null) throw new CliDataException(error!);
         if (note is not null) stderr.WriteLine("note: " + note);
-        // One wording, shared with the desktop application's certificate row: already expired (the
-        // loud case, unchanged) or expiring inside the warning window — the notice that exists so a
-        // renewal ticket is raised before an outage, not after one.
+        // Already expired, or expiring inside the warning window: the notice that exists so a renewal
+        // ticket is raised before an outage, not after one.
         if (hit.ExpiryWarning() is { } warning) stderr.WriteLine("warning: " + warning);
         return hit;
     }

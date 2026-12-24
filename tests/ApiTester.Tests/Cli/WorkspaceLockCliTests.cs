@@ -47,6 +47,31 @@ public class WorkspaceLockCliTests
             try { File.Delete(f); } catch { }
     }
 
+    /// <summary>Another program can have the file open: for writing while sharing it, which stops a read
+    /// but not a replace, or for itself alone. Going on without the workspace is right for sending;
+    /// saving over a workspace that was never read empties it.</summary>
+    [Theory]
+    [InlineData(1500, FileShare.ReadWrite | FileShare.Delete)]
+    [InlineData(6000, FileShare.ReadWrite | FileShare.Delete)]
+    [InlineData(1500, FileShare.None)]
+    public async Task A_send_that_cannot_read_the_workspace_never_replaces_it(int heldFor, FileShare sharing)
+    {
+        await using var srv = MockServer.Start(0, MockTlsMode.Http);
+        string live = NewWorkspace(s => s.Environments.Add(new ApiEnvironment { Name = "keep me" }));
+        try
+        {
+            var held = new FileStream(live, FileMode.Open, FileAccess.ReadWrite, sharing);
+            var release = Task.Run(async () => { await Task.Delay(heldFor); held.Dispose(); });
+            var err = new StringWriter();
+            await Task.Run(() => CliApp.Run(new[] { "send", srv.BaseUrl + "echo", "--capture", "verb=method", "--no-config" },
+                new StringWriter(), err, new MemoryStream(), new CliServices { LiveStatePath = live, UserConfigPath = null }));
+            await release;
+
+            Assert.Contains(AppState.LoadFrom(live).Environments, e => e.Name == "keep me");
+        }
+        finally { Delete(live); }
+    }
+
     [Fact]
     public async Task Run_keeps_a_save_made_during_the_run_and_applies_its_results_captures_and_tokens()
     {
@@ -113,7 +138,6 @@ public class WorkspaceLockCliTests
         var services = new CliServices
         {
             LiveStatePath = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName() + ".json"),
-            IsGuiRunning = () => false,
             ListCertificates = _ => new[]
             {
                 new CertificateInfo

@@ -6,6 +6,14 @@ using System.Net.Sockets;
 
 namespace ApiTester.Core;
 
+/// <summary>An endpoint <see cref="GatewayConnectionGuard"/> is not dialling right now.</summary>
+public sealed class PausedEndpoint(string endpoint, TimeSpan remaining)
+{
+    public string Endpoint => endpoint;
+    /// <summary>For how much longer; zero while the trial attempt has not finished.</summary>
+    public TimeSpan Remaining => remaining;
+}
+
 /// <summary>Every new connection the gateway opens goes through here: it is counted, and an
 /// endpoint that keeps failing is left alone for a while instead of being dialled again and again.
 /// <para>On a managed work machine every connection is seen, and often held, by software that sits
@@ -99,13 +107,13 @@ public sealed class GatewayConnectionGuard
 
     /// <summary>The endpoints paused right now: for how much longer, or (at zero) waiting for the
     /// trial attempt to finish.</summary>
-    public IReadOnlyList<(string Endpoint, TimeSpan Remaining)> Paused()
+    public IReadOnlyList<PausedEndpoint> Paused()
     {
         long now = _now();
-        var list = new List<(string, TimeSpan)>();
+        var list = new List<PausedEndpoint>();
         foreach (var (key, e) in _endpoints)
             lock (e)
-                if (e.Paused) list.Add((key, TimeSpan.FromMilliseconds(Math.Max(0, e.PausedUntil - now))));
+                if (e.Paused) list.Add(new(key, TimeSpan.FromMilliseconds(Math.Max(0, e.PausedUntil - now))));
         return list;
     }
 

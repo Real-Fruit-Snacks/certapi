@@ -15,13 +15,6 @@ public sealed class CliServices
 
     internal bool UsesDefaultListCertificates => ReferenceEquals(ListCertificates, DefaultListCertificates);
 
-    public Func<bool> IsGuiRunning { get; init; } = () =>
-    {
-        var procs = System.Diagnostics.Process.GetProcessesByName("ApiTester.App");
-        try { return procs.Length > 0; }
-        finally { foreach (var p in procs) p.Dispose(); }
-    };
-
     public string LiveStatePath { get; init; } = AppState.DefaultPath;
 
     public ApiClient Client { get => _client ??= new(); init => _client = value; }
@@ -36,6 +29,10 @@ public sealed class CliServices
         Func<string, Func<System.Security.Cryptography.X509Certificates.X509Certificate2?, bool>>?, ApiTester.Core.MtlsGateway> GatewayFactory
     { get; init; } = (routes, cert, insecure, timeout, transport, trustForHost) =>
         new ApiTester.Core.MtlsGateway(routes, cert, insecure, timeout, transport, trustForHost);
+
+    /// <summary>How long a streaming command waits for the first answer of a server that accepted
+    /// the connection. A test shortens it.</summary>
+    public TimeSpan StreamAnswerWithin { get; init; } = WebSocketSession.DefaultAnswerWithin;
 
     /// <summary>Diagnostic sink for --debug / --log-file; set per invocation by CliApp.</summary>
     public CliLog Log { get; set; } = CliLog.None;
@@ -80,8 +77,7 @@ public sealed class CliServices
     /// another process happened to leave there, which is exactly the flake this seam prevents.</summary>
     public Func<string, bool> FileExists { get; init; } = File.Exists;
 
-    /// <summary>The program file this process runs from: what `update` replaces, and where it looks
-    /// for the desktop app. Injectable so a test replaces a file in a temporary folder instead.</summary>
+    /// <summary>The program file this process runs from: what `update` replaces. Injectable so a test replaces a file in a temporary folder instead.</summary>
     public string? ExecutablePath { get; init; } = System.Environment.ProcessPath;
 
     /// <summary>The GitHub releases API `update` reads. A test points it at a local server.</summary>
@@ -146,107 +142,28 @@ public sealed class CliServices
 
 public static class CliApp
 {
-    public const string Usage = """
-        Usage: certapi <command> [options]
-
-        Commands:
-          send <url>        Send a one-off request (client cert from the Windows store)
-          batch [file|-]    Stream many URLs or NDJSON requests over one warm mTLS pool
-          curl <args…>      Run a pasted curl command with curl's meaning, through send
-          call <spec> <op>  Call an OpenAPI operation by operationId, checked against the spec
-          token             Fetch an OAuth 2.0 access token (and optionally save it)
-          run <path>        Run saved requests from your collections (or --all)
-          fuzz <base-url>   Discover endpoints from a wordlist (which ones exist?)
-          bench <url>       Measure an endpoint's latency under load (how fast is it?)
-          sse <url>         Stream Server-Sent Events (text/event-stream)
-          ws <url>          Open a WebSocket, send messages, print what arrives
-          signalr <hub>     Connect to a SignalR hub: invoke methods, print events
-          mqtt <broker>     Subscribe and publish over MQTT (mqtts:// or wss://)
-          browse <url>      Render a page in WebView2 with the certificate (not in the AOT build)
-          crawl <url>       Crawl a site with the certificate: broken links, or a mirror
-          tls <host>        Inspect any TLS service: chain, protocol, the CAs it asks a cert from
-          cors <url>        Would a browser on --origin allow this request? Preflight and all
-          doctor <url>      Diagnose a connection stage by stage (why can't I reach this?)
-          proxy [<url>]     Show the machine's proxy settings, and which proxy a URL gets
-          connections <url> Are connections actually being reused? (pool inspector)
-          config            Show the configuration file and profile in effect
-          certs             List client certificates, inspect one, or run fleet health radar
-          inspect [<val>]   Offline decoder for JWT, SAML 2.0, ASN.1/X.509/CRL/OCSP, SPNEGO/NTLM, OIDC
-          selftest          Prove the mTLS path end-to-end against a loopback server
-          mock              Run a local test server to fire requests at (http/tls/mtls)
-          import            Import a cURL command or an OpenAPI file into collections
-          export            Export collections as OpenAPI, or the whole workspace
-          workspace         Manage Git-native plain-text folder workspaces (.http, .env, .env.local)
-          cassette          Record, inspect, replay, diff, and export .certsnap session cassettes
-          diff-env          Cross-environment contract drift and regression radar (staging vs prod)
-          graphql           First-class GraphQL client (introspect, query, ws/sse subscribe)
-          trust             Manage per-site trusted (pinned) server certificates
-          serve             Run a local mTLS gateway in front of one site or many
-          daemon            Manage the background warm mTLS connection/cert daemon
-          pki               Local enterprise PKI lab (Root/Intermediate CA, CRL, OCSP, ACME/EST)
-          audit <url>       Security audit for TLS/mTLS, headers, CORS, JWT & BOLA (SARIF 2.1.0)
-          tui [<url>]       Full-screen interactive terminal workbench (Cyclorama Dawn ANSI)
-          guard <url>       Continuous mTLS/API posture monitor (Prometheus /metrics + webhooks)
-          twin              Stateful offline digital twin from OpenAPI and/or HAR recordings
-          mitm              Transparent HTTP/HTTPS CONNECT mTLS interceptor (HAR/OpenAPI export)
-          map <url>         Crawl & reverse-engineer an mTLS portal into OpenAPI 3.1 + test suite
-          trace             Zero-proxy Windows ETW kernel SChannel & .NET TLS handshake tracer
-          ui                Launch the embedded Cyclorama Dawn local web workbench
-          grpc              Discover and call a gRPC service (all four method kinds)
-          mcp               Run an MCP server so AI agents can make mTLS calls
-          wiki              Browse, search, or export the offline embedded handbook
-          completion        Tab completion for PowerShell (certapi completion powershell)
-          update            Replace this certapi (and the desktop app) with the latest release
-          help [command]    Show help (for one command, or this overview)
-
-        Global options (work on every command, anywhere on the line):
-          --debug           Rich diagnostics on stderr: resolved URLs, headers (Authorization
-                            masked), certificate lookup, TLS details, timings, full stack traces
-          --log-file <path> Append everything (diagnostics + all stderr output) to a log file
-          --profile <name>  Use this profile's defaults from the configuration file, so a long
-                            command line becomes a short one (see 'certapi help config'). A
-                            switch it turns on is turned off with --no-<switch>: --no-insecure
-          --config <path>   Read configuration from this file instead of discovering one
-          --no-config       Ignore configuration entirely, whatever is on disk
-          --trace           Report what the network stack itself did: DNS, TCP, TLS handshake,
-                            connection established or reused, and the request lifecycle. In-process
-                            only, so no driver and no admin rights are involved
-          --trace-verbose   Add the runtime's internal diagnostics — far more detail, far less
-                            stable; useful when --trace is not enough, never something to parse
-          --trace-file <p>  Write the trace to a file instead of streaming it to stderr
-          --trace-filter <s>  Keep only lines containing any of these comma-separated substrings
-                            (repeatable)
-          --trace-include-secrets  Keep credential values in the trace. By default every
-                            Authorization/Cookie-style header and URL secret is redacted
-          --safe-mode       Enforce corporate read-only mode: blocks non-idempotent HTTP methods
-                            (allowing GET/HEAD/OPTIONS and read-only GraphQL queries), protocol
-                            writes, active security probes, and host trust/proxy changes (exit 2)
-
-        Examples:
-          certapi certs
-          certapi send https://api.example.com/health --cert "CN=My Client"
-          certapi send https://api.example.com/login -X POST -d '{"user":"me"}'
-              # a token in the response (access_token / id_token / …) is captured
-              # automatically and reused for later requests to the same host
-          certapi run smoke-suite --env Staging
-          certapi bench https://api.example.com/health --cert "CN=My Client" -n 500 -c 20
-          certapi selftest
-          certapi serve --port 8819 --cert "CN=My Client" --upstream api=https://api.internal
-          certapi serve --profile corp --check
-          certapi send https://api.example.com/x --debug --log-file certapi.log
-
-        Run 'certapi <command> --help' (or 'certapi help <command>') for options. 'certapi --version' prints the version.
-        """;
+    public static string Usage => HelpText.For("usage");
 
     /// <summary>Set by a command that blocks on stdin, where a cancelled token goes unnoticed until
     /// the next line: a second Ctrl+C then ends the process (see Program.cs).</summary>
     public static volatile bool SecondCtrlCQuits;
 
+    /// <summary>For a plain send to a URL, starts Windows' slow first-time work before the command line
+    /// is even read. send starts whatever this does not recognise itself.</summary>
+    internal static void WarmUpForSend(string[] args)
+    {
+        if (args.Length == 0 || args[0] is not ("send" or "curl") || args.Contains("--warm") ||
+            Environment.GetEnvironmentVariable("CERTAPI_WARM") == "1") return;
+        bool https = args.Any(a => a.StartsWith("https://", StringComparison.OrdinalIgnoreCase));
+        if (https) WarmUp.Certificates();
+        if (https || args.Any(a => a.StartsWith("http://", StringComparison.OrdinalIgnoreCase))) WarmUp.SystemProxy();
+    }
+
     public static int Run(string[] args, TextReader input, TextWriter stdout, TextWriter stderr,
                           Stream? bodyOut = null, CliServices? services = null)
     {
         services ??= new CliServices();
-        // Commands that read stdin (mcp/fuzz/ws/grpc/mqtt/signalr) or stream to stdout (sse) run through here so
+        // Commands that read stdin (mcp/fuzz/ws/mqtt/signalr) or stream to stdout (sse) run through here so
         // they get the reader; everything else falls through to the reader-less overload below.
         // The command is the first word that is not a global option, wherever those sit: global
         // options work anywhere on the line, before the command included.
@@ -299,7 +216,6 @@ public static class CliApp
                     "batch" => Commands.BatchCommand.Run(new Args(g.Remaining, cmd), input, stdout, err, services),
                     "ws"   => Commands.WsCommand.Run(new Args(g.Remaining, cmd), input, stdout, err, services),
                     "sse"  => Commands.SseCommand.Run(new Args(g.Remaining, cmd), stdout, err, services),
-                    "grpc" => Commands.GrpcCommand.Run(new Args(g.Remaining, cmd), input, stdout, err, services),
                     "mqtt" => Commands.MqttCommand.Run(new Args(g.Remaining, cmd), input, stdout, err, services),
                     "signalr" => Commands.SignalRCommand.Run(new Args(g.Remaining, cmd), input, stdout, err, services),
                     "inspect" => Commands.InspectCommand.Run(new Args(g.Remaining, cmd), input, stdout, err, services),
@@ -332,7 +248,7 @@ public static class CliApp
 
     private static readonly HashSet<string> MultiCallSubcommands = new(StringComparer.OrdinalIgnoreCase)
     {
-        "daemon", "serve", "mitm", "pki", "tui", "guard", "twin", "audit", "map", "bench", "mock", "grpc", "trace", "ui", "batch", "inspect", "workspace", "cassette", "diff-env", "graphql",
+        "daemon", "serve", "mitm", "pki", "tui", "guard", "twin", "audit", "map", "bench", "mock", "trace", "batch", "inspect", "workspace", "cassette", "diff-env", "graphql",
     };
 
     private static readonly HashSet<string> GlobalLeadingFlagsWithValue = new(StringComparer.OrdinalIgnoreCase)
@@ -405,7 +321,6 @@ public static class CliApp
         arg.Equals("batch", StringComparison.OrdinalIgnoreCase) ||
         arg.Equals("ws", StringComparison.OrdinalIgnoreCase) ||
         arg.Equals("sse", StringComparison.OrdinalIgnoreCase) ||
-        arg.Equals("grpc", StringComparison.OrdinalIgnoreCase) ||
         arg.Equals("mqtt", StringComparison.OrdinalIgnoreCase) ||
         arg.Equals("signalr", StringComparison.OrdinalIgnoreCase) ||
         arg.Equals("inspect", StringComparison.OrdinalIgnoreCase) ||
@@ -492,8 +407,6 @@ public static class CliApp
                 "mitm" => Commands.MitmCommand.Run(new Args(rest, command), stdout, err, services),
                 "map" => Commands.MapCommand.Run(new Args(rest, command), stdout, err, services),
                 "trace" => Commands.TraceCommand.Run(new Args(rest, command), stdout, err, services),
-                "ui" => Commands.UiCommand.Run(new Args(rest, command), stdout, err, services),
-                "grpc" => Commands.GrpcCommand.Run(new Args(rest, command), TextReader.Null, stdout, err, services),
                 "doctor" => Commands.DoctorCommand.Run(new Args(rest, command), stdout, err, services),
                 "proxy" => Commands.ProxyCommand.Run(new Args(rest, command), stdout, err, services),
                 "connections" => Commands.ConnectionsCommand.Run(new Args(rest, command), stdout, err, services),
@@ -664,9 +577,7 @@ public static class CliApp
         "mitm" => Commands.MitmCommand.Help,
         "map" => Commands.MapCommand.Help,
         "trace" => Commands.TraceCommand.Help,
-        "ui" => Commands.UiCommand.Help,
         "mcp" => Commands.McpCommand.Help,
-        "grpc" => Commands.GrpcCommand.Help,
         "doctor" => Commands.DoctorCommand.Help,
         "proxy" => Commands.ProxyCommand.Help,
         "connections" => Commands.ConnectionsCommand.Help,
@@ -694,9 +605,7 @@ public static class CliApp
     /// <c>-H</c> (a header), which the option reader would otherwise match case-insensitively.</summary>
     internal static bool AsksForHelp(IEnumerable<string> words, string? help = null)
     {
-        // The usual case, decided without reading the help: neither spelling was typed. Working out
-        // which options take a value builds an expression per option, about 11 ms on every run.
-        if (!words.Any(w => w == "-h" || w.Equals("--help", StringComparison.OrdinalIgnoreCase))) return false;
+        if (!MentionsHelp(words)) return false;
         string? previous = null;
         foreach (var w in words)
         {
@@ -710,10 +619,18 @@ public static class CliApp
         return false;
     }
 
+    private static bool MentionsHelp(IEnumerable<string> words)
+    {
+        foreach (var w in words)
+            if (w == "-h" || w.Equals("--help", StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
+
     /// <summary>Prints the command's help and returns true when it was asked for.</summary>
     private static bool PrintedHelp(string command, IEnumerable<string> words, TextWriter stdout)
     {
-        if (HelpFor(command) is not { } help || !AsksForHelp(words, help)) return false;
+        // The usual case, decided without unpacking the help: neither spelling was typed.
+        if (!MentionsHelp(words) || HelpFor(command) is not { } help || !AsksForHelp(words, help)) return false;
         stdout.WriteLine(help);
         return true;
     }

@@ -36,6 +36,7 @@ public sealed record CertHealthReport(
 [JsonSerializable(typeof(CertHealthReport))]
 [JsonSerializable(typeof(CertHealthItem))]
 [JsonSourceGenerationOptions(
+    GenerationMode = JsonSourceGenerationMode.Metadata,
     WriteIndented = true,
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]

@@ -1,37 +1,37 @@
 # 8. Authentication
 
-The app supports the full authentication story for enterprise Windows APIs (application programming
+certapi supports the full authentication story for enterprise Windows APIs (application programming
 interfaces). This chapter covers every
 type. (Client-certificate / mTLS — mutual Transport Layer Security — is separate — see
 [Certificates & mTLS](06-Certificates-and-mTLS.md)
 — and composes with everything here.)
 
-Pick the type on the **Auth** tab. On the CLI (command-line interface), `certapi send` has one-off
-flags; saved requests carry
-their auth through `certapi run`.
+For a one-off request, `certapi send` has a flag for each type. A saved request carries its own auth,
+and `certapi run` applies it: importing a Postman, Insomnia, or Bruno collection brings it across, and
+in a [folder workspace](32-Git-Workspaces-and-Cassettes.md#the-request-file) you set it with
+`# @certapi.auth.type` and the lines beside it. The type names below in `code` are the ones that file
+uses.
 
 ## Auto (captured token) — the default
 
-Call a login endpoint and the app spots the bearer token in the response — `access_token`, `id_token`,
+Saved as `Auto`. Call a login endpoint and certapi spots the bearer token in the response — `access_token`, `id_token`,
 `token`, `accessToken`, or `jwt` in the JSON (JavaScript Object Notation) body (top level or under
 `data`/`result`), or an
 `X-Auth-Token` / `X-Access-Token` header. It **captures** the token, scopes it to that exact website
 (scheme + host + port), and attaches it automatically to later requests there. No copy-paste.
 
-A **chip** in the status bar shows the active website's token and expiry — click it to inspect, clear,
-or turn automatic tokens off. Pick **None** on a request to opt out.
-
-Headless, the same thing happens: `certapi send` and `certapi run` print a note when they capture or
-use a token; `--no-auto-token` disables it. See [Capturing Values](12-Capturing-Values.md).
+`certapi send` and `certapi run` print a note when they capture or use a token; `--no-auto-token`
+turns it off. `certapi token inspect https://api.example.com` decodes the token saved for a site, when
+it is a JWT (JSON Web Token). See [Capturing Values](12-Capturing-Values.md).
 
 ## None
 
-Never send auth for this request, even if a token exists for the site.
+Saved as `None`. Never sends auth for the request, even if a token exists for the site.
 
 ## Bearer token
 
-Send `Authorization: Bearer <token>`. Paste a token into the field, or reference a captured one with
-`{{token}}`. CLI:
+Saved as `Bearer`. Sends `Authorization: Bearer <token>`. Give the token itself, or a variable that
+holds it, such as `{{token}}`:
 
 ```powershell
 certapi send https://api.example.com/x --bearer "eyJhbGci..."
@@ -39,7 +39,7 @@ certapi send https://api.example.com/x --bearer "eyJhbGci..."
 
 ## Basic
 
-Send `Authorization: Basic <base64(user:pass)>`. CLI:
+Saved as `Basic`. Sends `Authorization: Basic <base64(user:pass)>`:
 
 ```powershell
 certapi send https://api.example.com/x --basic "alice:secret"
@@ -49,16 +49,16 @@ certapi send https://api.example.com/x --basic "alice:secret"
 
 For internal sites that authenticate with your **Windows identity** (IIS (Internet Information
 Services)-hosted APIs, SharePoint,
-intranet services). Pick **Windows (integrated)**:
+intranet services). Saved as `Windows`. There are two ways to use it:
 
-- **Use my signed-in Windows account** (default) — single sign-on with your logged-in credentials, no
+- **Your signed-in Windows account** (default) — single sign-on with your logged-in credentials, no
   password typed.
-- Untick it to supply an explicit `DOMAIN\user` + password.
+- **Another account** — an explicit `DOMAIN\user` and password.
 
 The handler negotiates **Kerberos** (if the target has an SPN — service principal name — and you're
 domain-joined) or falls back
 to **NTLM** (NT LAN Manager) automatically. These credentials answer only a Negotiate or NTLM
-challenge, never Basic or Digest. CLI:
+challenge, never Basic or Digest:
 
 ```powershell
 # single sign-on with your account
@@ -74,9 +74,9 @@ server's [`/windows-auth` route](18-Mock-Server.md).
 ## Digest
 
 For a server that challenges with `WWW-Authenticate: Digest` (RFC 7616 — MD5 or SHA-256,
-`qop=auth`). Pick **Digest** and give the user name and password: the app answers the challenge, so
+`qop=auth`). Saved as `Digest`. Give the user name and password: certapi answers the challenge, so
 the password itself never travels. Only the request's own scheme, host and port are answered, and a
-Basic challenge is never answered with these credentials. CLI, in curl's spelling:
+Basic challenge is never answered with these credentials. In curl's spelling:
 
 ```powershell
 certapi send https://camera.local/api/status --digest -u "admin:secret"
@@ -85,12 +85,12 @@ certapi send https://camera.local/api/status --digest -u "admin:secret"
 ## AWS Signature v4
 
 Signs each send with **AWS Signature Version 4** — API Gateway with IAM auth, Lambda function URLs,
-OpenSearch, S3 or any AWS API. Pick **AWS Signature v4** and give the access key id and secret; the
-**scope** is `region/service` (`eu-west-1/execute-api`), and left blank it is read from an
+OpenSearch, S3 or any AWS API. Saved as `AwsSigV4`. Give the access key id and secret; in a saved
+request the **scope** is `region/service` (`eu-west-1/execute-api`), and left out it is read from an
 `*.amazonaws.com` host. For temporary credentials (STS, an assumed role, SSO) add the session token
 as an `X-Amz-Security-Token` header: it is signed with the rest. The signature covers the method,
 path, query, `Host`, `Content-Type`, every `X-Amz-*` header and the body exactly as sent, and only
-the origin you named is signed — a redirect elsewhere goes unsigned. CLI, in curl's spelling:
+the origin you named is signed — a redirect elsewhere goes unsigned. In curl's spelling:
 
 ```powershell
 # the key from the command line
@@ -102,25 +102,28 @@ certapi send https://api.internal.example/items --aws-sigv4 "aws:amz:us-east-1:e
 
 ## HMAC signature
 
-For APIs that sign each request with a shared secret. Pick **HMAC signature** and a scheme:
+For APIs that sign each request with a shared secret. Saved as `Hmac`. `--hmac` gives the secret, and
+there are three schemes:
 
-- **Template** — you describe what is signed, for the in-house and vendor schemes that each do it
-  their own way. **SIGN** is the string to sign, built from placeholders — `{method}`, `{path}`,
-  `{sortedQuery}`, `{timestamp}`, `{nonce}`, `{bodySha256}`, `{header:Name}` and more (the panel
-  lists them all); **HEADER** is where the signature goes (`Authorization: HMAC {keyId}:{signature}`);
-  **AS** is `hex`, `base64` or `base64url`; **ALSO** sends more headers, one per line, filled before
-  signing so the template can sign them (`X-Timestamp: {timestamp}`); **ALG** is `sha256` (or
-  `sha384`, `sha512`, `sha1`). One clock and one nonce serve the whole send, so a timestamp header
-  and the signed timestamp always agree.
-- **HTTP Message Signatures (RFC 9421)** — the IETF standard with `hmac-sha256`: `Signature-Input`
-  and `Signature` headers, and a `Content-Digest` when there is a body. **COVERS** lists the
-  components (`@method @authority @path content-digest`); blank uses a sensible default.
-- **HTTP Signatures (draft-cavage)** — the `Signature: keyId=…,algorithm=…,headers=…,signature=…`
-  header many APIs adopted before the RFC, with `Date` and `Digest` added when covered.
+- **A template** (`--hmac-sign`) — you describe what is signed, for the in-house and vendor schemes
+  that each do it their own way. `--hmac-sign` is the string to sign, built from placeholders —
+  `{method}`, `{path}`, `{sortedQuery}`, `{timestamp}`, `{nonce}`, `{bodySha256}`, `{header:Name}` and
+  more (`certapi send --help` lists them all); `--hmac-header` is where the signature goes
+  (`Authorization: HMAC {keyId}:{signature}`); `--hmac-encoding` is `hex`, `base64` or `base64url`;
+  `--hmac-set` sends another header, filled before signing so the template can sign it
+  (`X-Timestamp: {timestamp}`); `--hmac-alg` is `sha256` (or `sha384`, `sha512`, `sha1`). One clock
+  and one nonce serve the whole send, so a timestamp header and the signed timestamp always agree.
+- **HTTP Message Signatures** (`--http-signature rfc9421`) — the IETF standard with `hmac-sha256`:
+  `Signature-Input` and `Signature` headers, and a `Content-Digest` when there is a body.
+  `--hmac-components` lists the components covered (`@method @authority @path content-digest`); left
+  out, a sensible default is used.
+- **HTTP Signatures** (`--http-signature cavage`) — the
+  `Signature: keyId=…,algorithm=…,headers=…,signature=…` header many APIs adopted before the RFC, with
+  `Date` and `Digest` added when covered.
 
 Every send is signed afresh, retries and same-origin redirects included; a redirect to another
 origin goes unsigned. An unknown placeholder or a covered header the request lacks stops the send
-with the reason, before anything goes out. CLI:
+with the reason, before anything goes out:
 
 ```powershell
 # a template: method, path, timestamp and body hash, base64, in Authorization
@@ -137,23 +140,20 @@ and `ntlm` import as these types.
 
 ## OAuth 2.0
 
-Fetch a real OAuth token without leaving the app. On the **Auth** tab, click **Get OAuth 2.0 token…**.
-Supported grants:
+`certapi token` fetches an OAuth token. Supported grants:
 
-| Grant | Use |
-|---|---|
-| **Client credentials** | Machine-to-machine (client id + secret) |
-| **Password** | Resource-owner password (username + password) |
-| **Refresh token** | Exchange a refresh token for a new access token |
-| **Authorization code** | Interactive — opens your browser, catches the redirect on a loopback port, with **PKCE** (Proof Key for Code Exchange) |
-| **Certificate client** | `private_key_jwt` or `tls_client_auth` — the client certificate instead of a secret (command line: `certapi token --client-auth`) |
+| Grant | Option | Use |
+|---|---|---|
+| **Client credentials** | (the default) | Machine-to-machine (client id + secret) |
+| **Password** | `--grant password` | Resource-owner password (username + password) |
+| **Refresh token** | `--grant refresh` | Exchange a refresh token for a new access token |
+| **Authorization code** | `--grant code` | Interactive — opens your browser, catches the redirect on a loopback port, with **PKCE** (Proof Key for Code Exchange) |
+| **Device code** | `--grant device` | Interactive, for a machine with no browser |
 
-The dialog sends client credentials in the body (`client_secret_post`) or as a Basic header
-(`client_secret_basic`), supports scopes and extra parameters, and the **token endpoint itself can
-require mTLS**. On success the token is stored for the API's host (so **Auto** auth attaches it) and
-dropped into the Bearer field.
-
-Headless, use `certapi token`:
+It sends client credentials in the body (`client_secret_post`) or, with `--client-auth basic`, as a
+Basic header (`client_secret_basic`), and the **token endpoint itself can require mTLS**. It prints
+the token; `--save --for <api-url>` also stores it for the API's host, so later requests there attach
+it:
 
 ```powershell
 # client credentials, print the token
@@ -165,7 +165,8 @@ certapi token --token-url https://auth.example.com/token --client-id app --clien
 certapi send https://api.example.com/orders
 ```
 
-`--grant password|refresh`, `--client-auth basic`, `--param k=v`, and `--json` are all supported.
+`--param k=v` adds a form parameter, such as an audience. `--json` prints the full result, with the
+refresh token and expiry.
 
 **The certificate as the client credential.** Many identity providers let a confidential client
 prove itself with its certificate instead of a shared secret, and `certapi token` does both forms:
@@ -185,7 +186,7 @@ you know it will only be accepted over a connection presenting the same certific
 
 **Browser sign-in from the command line.** `--grant code` runs the authorization-code grant with
 PKCE: it opens your browser at the sign-in page, catches the redirect on a loopback port, and
-exchanges the code — the same flow as the app's dialog.
+exchanges the code.
 
 ```powershell
 certapi token --grant code --authorize-url https://idp.example.com/authorize --token-url https://idp.example.com/token `
@@ -207,11 +208,11 @@ browser anywhere — your phone included. `Ctrl+C` abandons it; the server's pol
 expiry are honored, including the `slow_down` back-off. See the
 [CLI Reference](21-CLI-Reference.md#token).
 
-## Capturing a browser login
+## Reusing a web login
 
-When a site authenticates through a web page rather than an API call — the session ends up in cookies
-or a token minted by JavaScript — use **Capture session…** to log in once in a browser and reuse the
-result automatically. See [Session Capture](26-Session-Capture.md).
+When a site authenticates through a web page rather than an API call, the session ends up in cookies
+or in a token minted by JavaScript. [Session Capture](26-Session-Capture.md) shows the ways to log in
+once and reuse the result.
 
 ## How they compose
 

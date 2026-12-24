@@ -492,7 +492,7 @@ public static class CorsProbe
             string method = hopRequest.Method.ToUpperInvariant();
             if (problems.Count > 0) notSent = "a browser stops at the failed preflight";
             else if (hop == 0 && sendActual == false) notSent = "not asked for";
-            else if (hop == 0 && sendActual != true && !Safe.Contains(method)) notSent = $"{method} may change something on the server, so only its preflight was checked (--actual, or Send unsafe methods in the app, sends it)";
+            else if (hop == 0 && sendActual != true && !Safe.Contains(method)) notSent = $"{method} may change something on the server, so only its preflight was checked (--actual sends it)";
             if (notSent is not null)
             {
                 hops.Add(new CorsHop(current.ToString(), hopRequest.Origin, method, preflight, null, null));

@@ -50,9 +50,9 @@ public readonly record struct ServerCertificateDecision(
     RevocationStatus? RefusedByRevocation);
 
 /// <summary>The one place every server-certificate validation callback — <c>ApiClient</c>'s send
-/// path, <c>MtlsGateway</c>'s serve path, and <c>GrpcChannelFactory</c>'s gRPC path — learns the
+/// path and <c>MtlsGateway</c>'s serve path — learns the
 /// revocation mode and decides what a chain's revocation flags mean, exactly as
-/// <see cref="ProxyConfiguration"/> is the one place all three learn how to reach a server. A
+/// <see cref="ProxyConfiguration"/> is the one place both learn how to reach a server. A
 /// genuinely revoked certificate needs a real public-key infrastructure and cannot be produced in a
 /// unit test, so every interesting decision is concentrated in <see cref="Decide"/>, a pure function
 /// of flags any test can construct by hand, with no network and no certificates required.</summary>
@@ -91,10 +91,10 @@ public static class RevocationCheck
         _ => X509RevocationMode.NoCheck
     };
 
-    /// <summary>Configure how a TLS handshake checks revocation. This is the single place the three
-    /// validation paths (<c>ApiClient</c>, <c>MtlsGateway</c>, <c>GrpcChannelFactory</c>) learn the
+    /// <summary>Configure how a TLS handshake checks revocation. This is the single place the two
+    /// validation paths (<c>ApiClient</c>, <c>MtlsGateway</c>) learn the
     /// mode, exactly as <see cref="ProxyConfiguration.Apply"/> is the single place they learn the
-    /// proxy — so the three cannot drift apart on how revocation is requested.</summary>
+    /// proxy — so the two cannot drift apart on how revocation is requested.</summary>
     public static void Apply(SslClientAuthenticationOptions options, RevocationMode mode) =>
         options.CertificateRevocationCheckMode = ToX509Mode(mode);
 

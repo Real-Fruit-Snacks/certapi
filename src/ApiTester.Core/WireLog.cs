@@ -263,6 +263,59 @@ public sealed class WireLog
     private static bool IsSecretHeader(string name) => SecretHeaders.IsSecret(name);
 }
 
+/// <summary>A plain connection (<c>http://</c>) whose bytes are also copied into a
+/// <see cref="WireLog"/>: there is no TLS here, so what crosses it is already the conversation.</summary>
+internal sealed class TappedStream(Stream inner, WireLog log) : Stream
+{
+    public override bool CanRead => true;
+    public override bool CanSeek => false;
+    public override bool CanWrite => true;
+    public override long Length => throw new NotSupportedException();
+    public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+    public override void SetLength(long value) => throw new NotSupportedException();
+    public override void Flush() => inner.Flush();
+    public override Task FlushAsync(CancellationToken ct) => inner.FlushAsync(ct);
+
+    public override int Read(byte[] buffer, int offset, int count)
+    {
+        int read = inner.Read(buffer, offset, count);
+        log.Record(WireDirection.Received, buffer.AsSpan(offset, read));
+        return read;
+    }
+
+    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default)
+    {
+        int read = await inner.ReadAsync(buffer, ct).ConfigureAwait(false);
+        log.Record(WireDirection.Received, buffer.Span[..read]);
+        return read;
+    }
+
+    public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken ct) =>
+        ReadAsync(buffer.AsMemory(offset, count), ct).AsTask();
+
+    public override void Write(byte[] buffer, int offset, int count)
+    {
+        log.Record(WireDirection.Sent, buffer.AsSpan(offset, count));
+        inner.Write(buffer, offset, count);
+    }
+
+    public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken ct = default)
+    {
+        log.Record(WireDirection.Sent, buffer.Span);
+        return inner.WriteAsync(buffer, ct);
+    }
+
+    public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken ct) =>
+        WriteAsync(buffer.AsMemory(offset, count), ct).AsTask();
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) inner.Dispose();
+        base.Dispose(disposing);
+    }
+}
+
 /// <summary>An <see cref="System.Net.Security.SslStream"/> that also copies the plaintext crossing
 /// it into a <see cref="WireLog"/> — what the HTTP layer wrote, and what it read back, after
 /// encryption and decryption.

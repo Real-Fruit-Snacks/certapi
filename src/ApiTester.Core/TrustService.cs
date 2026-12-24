@@ -1,4 +1,5 @@
 using System.Security.Cryptography.X509Certificates;
+using System.Text.Json.Serialization;
 
 namespace ApiTester.Core;
 
@@ -14,10 +15,13 @@ public sealed class TrustedServerCert
     public string Thumbprint { get; set; } = "";
     public string? Subject { get; set; }            // for display only
     public DateTime AddedUtc { get; set; }
-    /// <summary>Null in files written before kinds existed, which means <see cref="PinKind.Leaf"/>.</summary>
-    public PinKind? Kind { get; set; }
+    /// <summary>The number of a <see cref="Core.PinKind"/>, as saved files hold it. Null in files written
+    /// before kinds existed, which means <see cref="PinKind.Leaf"/>.</summary>
+    public int? Kind { get; set; }
+    /// <summary><see cref="Kind"/> with null as 0. Nothing reads it back, but every version has written it.</summary>
+    public int EffectiveKind => Kind ?? 0;
 
-    public PinKind EffectiveKind => Kind ?? PinKind.Leaf;
+    [JsonIgnore] public PinKind PinKind => (PinKind)EffectiveKind;
 }
 
 /// <summary>What a pin matches against.</summary>
@@ -78,7 +82,7 @@ public static class TrustService
     {
         if (string.IsNullOrEmpty(host) || string.IsNullOrEmpty(thumbprint)) return false;
         return state.TrustedServerCerts.Any(t =>
-            t.EffectiveKind == PinKind.Leaf &&
+            t.PinKind == PinKind.Leaf &&
             SameHost(t.Host, host) &&
             t.Thumbprint.Equals(thumbprint, StringComparison.OrdinalIgnoreCase));
     }
@@ -110,7 +114,7 @@ public static class TrustService
         foreach (var pin in state.TrustedServerCerts)
         {
             if (!SameHost(pin.Host, host)) continue;
-            switch (pin.EffectiveKind)
+            switch (pin.PinKind)
             {
                 case PinKind.Leaf:
                     if (pin.Thumbprint.Equals(leaf.Thumbprint, StringComparison.OrdinalIgnoreCase)) return true;
@@ -182,7 +186,7 @@ public static class TrustService
         string normalizedHost = HostKey(host);
         state.TrustedServerCerts.RemoveAll(t =>
             SameHost(t.Host, normalizedHost) &&
-            t.EffectiveKind == kind &&
+            t.PinKind == kind &&
             t.Thumbprint.Equals(thumbprint, StringComparison.OrdinalIgnoreCase));
         state.TrustedServerCerts.Add(new TrustedServerCert
         {
@@ -190,7 +194,7 @@ public static class TrustService
             Thumbprint = thumbprint,
             Subject = subject,
             AddedUtc = DateTime.UtcNow,
-            Kind = kind == PinKind.Leaf ? null : kind   // files written before kinds existed stay readable as written
+            Kind = kind == PinKind.Leaf ? null : (int)kind   // files written before kinds existed stay readable as written
         });
     }
 

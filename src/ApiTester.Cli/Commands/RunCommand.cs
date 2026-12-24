@@ -8,154 +8,9 @@ namespace ApiTester.Cli.Commands;
 
 public static class RunCommand
 {
-    public const string Help = """
-        Usage: certapi run <Collection[/Folder][/Request]> [options]
-               certapi run --all [options]
-               certapi run --chain <name> [options]
-               certapi run <file.har> [--cert <thumb|subject> | --cert-file <path>] [options]
+    private const long BodiesHeldByARun = 64L << 20;
 
-        Runs saved requests. A folder or collection path runs everything beneath it as a
-        suite; a request path runs that one request. A request passes when its assertions all
-        pass (Status / Time / Header / Body / Body-text checks set on it in the app); a request
-        with no assertions passes on any 2xx response. Failed assertions are listed on stderr.
-
-        A <file.har> positional (captured in a browser, or by certapi send/run --har) replays
-        its entries in file order as an ordered suite instead — WITH the client certificate you
-        name attached, so a session captured in Chrome DevTools replays authenticated. A HAR
-        entry carries no assertions, so it passes on any 2xx response. A HAR run never writes to
-        saved state (it isn't a saved collection), matching --workspace semantics.
-
-        Options:
-          --all                   Run every saved request in the workspace
-          --workspace <file>      Load collections from a workspace file (default: live GUI state)
-          --env <name>            Environment for {{variables}}; --var k=v overrides (repeatable)
-          --data <file>           Data-driven run: repeat the request(s) once per row of a CSV or
-                                  JSON file, the row's columns overriding {{variables}}
-          --record / --no-record  Write known-good results back (default: on for live state,
-                                  off for workspace files; skipped while the GUI is running)
-          --strict-vars           Unresolved {{tokens}} fail the request
-          --no-auto-token         Don't attach captured session tokens or cookies during this run
-          --cookie-jar <file>     Like --cookies, but the jar is loaded from and saved to this file,
-                                  so a run's login carries to the next run (or to certapi send)
-          --cookies               Keep a cookie jar for the run, so a login's Set-Cookie is sent
-                                  on later requests (cookie-based sessions)
-          --json                  JSON results instead of the table
-          --har <file>            Capture the whole suite (every request, and every redirect hop)
-                                  as one HAR file, written once when the run finishes
-          --har-include-secrets   Keep credential header values in the captured HAR (Authorization,
-                                  Cookie, Set-Cookie, token, secret and API-key headers;
-                                  redacted by default)
-          --origin <origin>       Check every request the way a browser on this origin would:
-                                  each is sent with Origin: <origin> and gets a CORS check
-                                  (allowed) alongside its own assertions, so a suite, its JUnit
-                                  report and its markdown note cover the API's CORS policy too
-          --cors-credentials      With --origin, require that the page could read each answer
-                                  with credentials too (cookies, the client certificate)
-          --cors-preflight        With --origin, also send and verify the browser OPTIONS
-                                  preflight for every non-simple request in the suite/chain
-          --junit <file>          Also write the results as JUnit XML, which CI systems (Azure
-                                  DevOps, GitLab, Jenkins, GitHub test reporters) show as a test
-                                  report: one case per request, failed assertions as failures,
-                                  skipped chain steps as skipped. URLs are redacted
-          --md <file>             Also write the run as a markdown note: a pass/fail table, each
-                                  failed assertion with what arrived instead, per-request timing,
-                                  and totals in frontmatter so a vault can chart a suite's health
-                                  over time. A chain's steps link back to their request notes
-          --md-vault <folder>     Write that report into a vault instead, as
-                                  certapi/runs/<name>-<timestamp>.md — a new note per run, so the
-                                  history a trend needs is never overwritten
-          --md-include-secrets    Keep credential-looking query values in the report (redacted by
-                                  default, because a vault syncs)
-          --html-report <file>    Write a self-contained offline Cyclorama Dawn HTML5 report with
-                                  pass/fail cards, searchable rows, and redacted URLs/assertions
-          --fail-fast             Stop the run on the first failing request (remaining requests marked SKIP)
-          --parallel <n>          Run independent requests concurrently with up to <n> workers (not with --chain/--cookies)
-          --filter <glob>         Keep only saved requests whose path matches this glob (* and ?, case-insensitive)
-          --repeat <n>            Repeat the suite <n> times (default 1)
-
-        Chains:
-          --chain <name>          Run a saved chain: its requests, in the order the chain names them,
-                                  as one unit — so a token captured by one step is usable by the next
-                                  through its {{variable}}. A chain names its own requests, so it takes
-                                  no positional and does not combine with --all or --diff-har; --data
-                                  is refused too, because whether a row would repeat the whole chain
-                                  or each step within it is not defined.
-                                  A failing step stops the chain unless that step is marked to carry
-                                  on; the steps that never ran are listed as SKIP and count as neither
-                                  passed nor failed. Any failed step exits 1.
-                                  Captures write into the environment the chain names (created if it
-                                  does not exist yet); an explicit --env wins over it, because a flag
-                                  you typed is a more specific instruction than a stored default.
-
-        Diff:
-          --diff-har <file.har>   Replay a HAR and compare each response against the one it
-                                  recorded — regression-testing an API against a captured
-                                  session. Names the archive itself, so it takes no positional
-                                  and does not combine with --all. An entry passes only when its
-                                  diff is identical (the status is part of the diff), and any
-                                  difference exits 1: there is no --diff-fail here, because
-                                  diffing the capture is the whole point of the flag.
-          --diff-ignore <path>    JSON path to ignore, e.g. data.timestamp (repeatable; a trailing
-                                  * on a segment matches by prefix)
-          --diff-ignore-header <n>  Header to ignore on top of the volatile defaults (repeatable)
-
-        TLS / certificates (for a <file.har> replay only — a saved request carries its own):
-          --cert <thumb|subject>  Client certificate from the Windows store
-          --store <location>      CurrentUser (default); LocalMachine searches both stores
-          --cert-file <path>      Client certificate from a file (.pfx/.p12 or .pem/.crt) instead
-          -E <file[:password]>    curl's spelling of --cert-file (and --cert-password)
-          --cert-password <pw>    Password for a .pfx/.p12 certificate file
-          --key-file <path>       Private-key file for a PEM cert whose key is separate
-          --cert-issuer <substr>  Narrow --cert to certificates issued by a matching CA (or use alone)
-          --cert-serial <hex>     Pick the certificate with this serial number (or use alone)
-          --cert-pin <pin>        Smart-card / HSM PIN for the key, supplied ahead of time so a
-                                  headless job is not stopped by the prompt. Prefer CERTAPI_CERT_PIN,
-                                  which keeps it out of the shell history. Windows (CNG) only
-
-
-        """ + TransportFlags.Help + """
-
-
-        A saved request keeps its own transport settings; a flag here overrides only what it
-        names, for every request in the run.
-
-        Requests whose Auth is "Auto" attach the captured token for their host; a token
-        captured by one request (e.g. a login) is reused by the rest of the suite.
-
-        Global: --debug (verbose diagnostics) and --log-file <path> work here too.
-
-        Examples:
-          # Run one request, a folder, or everything
-          certapi run "petstore/Get pet by id"
-          certapi run petstore/smoke
-          certapi run --all
-
-          # A login-first suite: the login response's token carries through the suite
-          certapi run "api/login then browse" --env Staging
-
-          # The same thing as a saved chain: step 1 logs in, step 2 uses the token it captured
-          certapi run --chain "login then browse"
-
-          # Data-driven: run one request once per row of users.csv (columns become {{variables}})
-          certapi run "api/Get user" --data .\users.csv
-
-          # CI: machine-readable results, no writes at all, fail the job on any failure
-          certapi run --all --workspace .\suite.json --no-record --no-auto-token --json
-
-          # Investigate a flaky suite with full diagnostics
-          certapi run api --debug --log-file suite-debug.log
-
-          # Capture the whole suite as a HAR file for later replay or review
-          certapi run --all --har suite.har
-
-          # Replay a browser session's HAR through mutual TLS
-          certapi run session.har --cert "CN=Me"
-
-          # Regression-test against that capture: any difference from what it recorded fails
-          certapi run --diff-har session.har --cert "CN=Me" --diff-ignore data.generatedAt
-
-        Exit codes: 0 all passed · 1 any failure · 2 usage · 3 data error.
-        """;
+    public static string Help => HelpText.For("run");
 
     public static int Run(Args args, TextWriter stdout, TextWriter stderr, CliServices services)
     {
@@ -274,6 +129,8 @@ public static class RunCommand
                     "not to replaying a HAR file; a replay sends the archive's own requests as recorded.");
         }
 
+        // As in send: Windows' slow first-time work runs beside the steps below.
+        WarmUp.SystemProxy();
         var state = CliWorkspace.Load(workspace, services.LiveStatePath, stderr);
         // What the run starts from, so the save at the end applies only what the run itself changed.
         string? activeEnvironmentAtLoad = state.ActiveEnvironmentId;
@@ -337,6 +194,10 @@ public static class RunCommand
                 throw new CliDataException($"No saved requests matched --filter '{filterGlob}'.");
         }
 
+        if (targets.Select(t => t.Node.Request).Concat(chainSteps.Select(s => s.Node.Request))
+                   .Any(r => r?.EffectiveUrl().StartsWith("https://", StringComparison.OrdinalIgnoreCase) == true))
+            WarmUp.Certificates();
+
         if (services.SafeMode)
         {
             foreach (var (tPath, tNode) in targets)
@@ -380,11 +241,6 @@ public static class RunCommand
         if (envName is null && chain is not null) envName = ChainRunner.PrepareCaptureEnvironment(state, chain);
 
         bool record = !noRecord && (workspace is null || recordFlag);
-        if (record && workspace is null && services.IsGuiRunning())
-        {
-            record = false;
-            stderr.WriteLine("note: the GUI is running — results were not recorded (it would overwrite them on close).");
-        }
 
         // One cookie jar for the whole run, so a login's Set-Cookie carries to later requests.
         var jar = useCookies ? CookieJarFile.NewContainer() : null;
@@ -398,9 +254,6 @@ public static class RunCommand
         // A CI job records exactly what it exercised: every request performed appends a HarEntry
         // (including every redirect hop), written once at the end of the run.
         var harEntries = harPath is not null ? new List<HarEntry>() : null;
-        var results = new List<(string Path, RequestModel Model, string Url, ApiResponse Response)>();
-        // Kept alongside the tuples above so the markdown report can name what each step
-        // captured; the tuple shape is load-bearing for the existing text and JSON output.
         // --origin: one CORS check per request, added to this run's copy only. What is saved at the
         // end is the workspace on disk with the run's results applied, so the collection there is
         // unchanged.
@@ -443,9 +296,15 @@ public static class RunCommand
             Debug = line => services.Log.Debug(line)
         };
 
+        // The report needs only the sizes, and a long run must not hold everything it downloaded.
+        // Freeing each large body at once costs more than two milliseconds per megabyte, though, so
+        // the first ones stay until the end.
+        long heldBytes = 0;
+        RequestOutcome Trim(RequestOutcome outcome) =>
+            Interlocked.Add(ref heldBytes, outcome.BodyBytes) <= BodiesHeldByARun ? outcome : outcome.WithoutBody();
+
         void Collect(RequestOutcome outcome)
         {
-            results.Add((outcome.Label, outcome.Request, outcome.Url, outcome.Response));
             outcomes.Add(outcome);
             capturedAny |= outcome.CapturedValues;
             tokensCaptured |= outcome.CapturedTokens;
@@ -459,7 +318,7 @@ public static class RunCommand
                 var chainResult = ChainRunner
                     .RunAsync(chainSteps, runContext, vars, progress: null, services.Cancel)
                     .GetAwaiter().GetResult();
-                foreach (var outcome in chainResult.Steps) Collect(outcome);
+                foreach (var outcome in chainResult.Steps) Collect(Trim(outcome));
                 skippedSteps.AddRange(chainResult.SkippedLabels);
                 if (failFast && chainResult.Steps.Any(s => !s.Passed)) break;
             }
@@ -501,7 +360,7 @@ public static class RunCommand
                         var item = work[idx];
                         var vars = new RunVariables(() => BuildIterVars(item.Row));
                         var outcome = await RequestRunner.RunAsync(item.Label, item.Node, runContext, vars, services.Cancel);
-                        slotOutcomes[idx] = outcome;
+                        slotOutcomes[idx] = Trim(outcome);
                         if (!outcome.Passed) Volatile.Write(ref failedFlag, 1);
                     }
                 }, CancellationToken.None);
@@ -534,7 +393,7 @@ public static class RunCommand
                         }
                         var outcome = RequestRunner.RunAsync(label + path, node, runContext, vars, services.Cancel)
                                                    .GetAwaiter().GetResult();
-                        Collect(outcome);
+                        Collect(Trim(outcome));
                         if (failFast && !outcome.Passed) stopped = true;
                     }
                 }
@@ -542,8 +401,7 @@ public static class RunCommand
         }
         clock.Stop();
 
-        bool guiBlocksLiveWrite = workspace is null && services.IsGuiRunning();
-        if ((record || capturedAny || tokensCaptured) && !guiBlocksLiveWrite)
+        if (record || capturedAny || tokensCaptured)
         {
             // Applied to the workspace as it is now, read and written under the workspace lock: a run
             // can take minutes, and a pin, token or edit another process saved meanwhile is kept.
@@ -556,10 +414,6 @@ public static class RunCommand
                     stderr);
             }
             catch (Exception ex) { stderr.WriteLine($"warning: could not save results: {ex.Message}"); }
-        }
-        else if ((capturedAny || tokensCaptured) && guiBlocksLiveWrite)
-        {
-            stderr.WriteLine("note: the GUI is running — captured values were not saved (it would overwrite them on close).");
         }
 
         if (cookieJarPath is not null && jar is not null)
@@ -593,7 +447,7 @@ public static class RunCommand
                     w.WriteString("url", o.Url);
                     w.NumberOrNull("status", o.Response.StatusCode);
                     w.WriteNumber("elapsedMs", Math.Round(o.Response.Elapsed.TotalMilliseconds));
-                    w.WriteNumber("sizeBytes", o.Response.Body.LongLength);
+                    w.WriteNumber("sizeBytes", o.BodyBytes);
                     w.WriteBoolean("passed", o.Passed);
                     if (o.Assertions is { Count: > 0 } assertions)
                     {
@@ -636,7 +490,7 @@ public static class RunCommand
                 string detail = r.Error is not null ? $"  ({r.Error.Message})"
                     : assertCount > 0 ? $"  ({assertCount} assertion{(assertCount == 1 ? "" : "s")})" : "";
                 stdout.WriteLine(
-                    $"{verdict}  {status,4}  {r.Elapsed.TotalMilliseconds,6:F0} ms  {OutputText.Size(r.Body.LongLength),9}  {o.Label}{detail}");
+                    $"{verdict}  {status,4}  {r.Elapsed.TotalMilliseconds,6:F0} ms  {OutputText.Size(o.BodyBytes),9}  {o.Label}{detail}");
             }
             // Same columns as PASS/FAIL, with an em dash where there is no measurement to report.
             foreach (var label in skippedSteps)
@@ -734,7 +588,7 @@ public static class RunCommand
         new(chainName,
             outcomes.Select(o => new RunReportRow(
                 o.Label, o.Request.Method, o.Url, o.Response.StatusCode, o.Response.Elapsed,
-                o.Response.Body.LongLength, o.Passed,
+                o.BodyBytes, o.Passed,
                 o.Assertions ?? Array.Empty<AssertionResult>(),
                 o.Response.Error?.Message,
                 o.Captures)).ToList(),
@@ -770,9 +624,14 @@ public static class RunCommand
         }
     }
 
-    /// <summary>A request passes when its enabled assertions all pass; with no assertions it falls
-    /// back to the historical "a 2xx response is a pass" behaviour.</summary>
-    private static bool Passed(RequestModel m, ApiResponse r) => AssertionEvaluator.RequestPassed(m, r);
+    private sealed class HarResult(string label, string method, string url, ApiResponse response, DiffResult? diff)
+    {
+        public string Label => label;
+        public string Method => method;
+        public string Url => url;
+        public ApiResponse Response => response;
+        public DiffResult? Diff => diff;
+    }
 
     /// <summary>Replay a captured HAR's entries, in file order, as an ordered suite — WITH the
     /// selected client certificate attached, which is the entire point: a session captured in a
@@ -809,7 +668,7 @@ public static class RunCommand
         if (ApiClient.ValidateTransport(transport, har.Log.Entries[0].Request.Url) is { } transportProblem)
             throw new CliUsageException(transportProblem);
 
-        var results = new List<(string Label, string Method, string Url, ApiResponse Response, DiffResult? Diff)>();
+        var results = new List<HarResult>();
         var clock = Stopwatch.StartNew();
         int index = 0;
         foreach (var entry in har.Log.Entries)
@@ -822,7 +681,7 @@ public static class RunCommand
             try { method = new HttpMethod(pr.Method.Trim()); }
             catch (Exception ex) when (ex is ArgumentException or FormatException)
             {
-                results.Add((label, pr.Method, pr.Url,
+                results.Add(new(label, pr.Method, pr.Url,
                     new ApiResponse { Error = new ApiError(ApiErrorKind.Unknown, $"Invalid request: '{pr.Method}' is not an HTTP method.") }, null));
                 continue;
             }
@@ -843,7 +702,7 @@ public static class RunCommand
             DiffResult? diff = diffOptions is not null && response.Error is null
                 ? ResponseDiff.Compare(DiffBaseline.FromEntry(entry), ResponseSnapshot.From(response), diffOptions)
                 : null;
-            results.Add((label, pr.Method, pr.Url, response, diff));
+            results.Add(new(label, pr.Method, pr.Url, response, diff));
             if (diff is { Identical: false })
                 foreach (var line in DiffText.Format(diff).Split('\n'))
                     stderr.WriteLine($"{label}: {line}");
@@ -855,7 +714,7 @@ public static class RunCommand
 
         // Under --diff-har the diff *is* the verdict: the status is one of the things it compares, so
         // "it answered 200" no longer carries any information the diff hasn't already weighed.
-        bool EntryPassed((string Label, string Method, string Url, ApiResponse Response, DiffResult? Diff) r) =>
+        bool EntryPassed(HarResult r) =>
             diffOptions is not null ? r.Diff is { Identical: true } : r.Response.IsSuccess;
 
         int passed = results.Count(EntryPassed);
@@ -924,7 +783,7 @@ public static class RunCommand
         {
             foreach (var result in results)
             {
-                var (label, _, _, r, entryDiff) = result;
+                var (label, r, entryDiff) = (result.Label, result.Response, result.Diff);
                 string verdict = EntryPassed(result) ? "PASS" : "FAIL";
                 string status = r.Error is not null ? "ERR" : r.StatusCode?.ToString() ?? "—";
                 int diffCount = entryDiff is null ? 0

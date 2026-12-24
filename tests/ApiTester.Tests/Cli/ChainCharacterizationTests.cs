@@ -309,7 +309,7 @@ public class ChainCharacterizationTests
         {
             var se = new StringWriter();
             int code = CliApp.Run(new[] { "run", "--chain", "missing", "--workspace", ws },
-                                  new StringWriter(), se, services: new CliServices { IsGuiRunning = () => false });
+                                  new StringWriter(), se, services: new CliServices ());
             Assert.Equal(3, code);
             Assert.Contains("No chain named 'missing'", se.ToString());
             Assert.Contains("alpha", se.ToString());
@@ -326,7 +326,7 @@ public class ChainCharacterizationTests
         {
             var se = new StringWriter();
             int code = CliApp.Run(new[] { "run", "--chain", "missing", "--workspace", ws },
-                                  new StringWriter(), se, services: new CliServices { IsGuiRunning = () => false });
+                                  new StringWriter(), se, services: new CliServices ());
             Assert.Equal(3, code);
             Assert.Contains("(none)", se.ToString());
         }
@@ -341,7 +341,7 @@ public class ChainCharacterizationTests
         {
             var se = new StringWriter();
             int code = CliApp.Run(new[] { "run", "--chain", "empty", "--workspace", ws },
-                                  new StringWriter(), se, services: new CliServices { IsGuiRunning = () => false });
+                                  new StringWriter(), se, services: new CliServices ());
             Assert.Equal(3, code);
             Assert.Contains("empty", se.ToString());
             Assert.Contains("no steps", se.ToString());
@@ -798,7 +798,6 @@ public class ChainCharacterizationTests
     private static CliServices Services(X509Certificate2 client, string livePath) => new()
     {
         FindCertificate = _ => client,
-        IsGuiRunning = () => false,
         LiveStatePath = livePath
     };
 

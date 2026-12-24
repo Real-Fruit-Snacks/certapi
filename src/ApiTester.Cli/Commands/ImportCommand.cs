@@ -4,60 +4,7 @@ namespace ApiTester.Cli.Commands;
 
 public static class ImportCommand
 {
-    public const string Help = """
-        Usage: certapi import curl "<curl command>" [--into <folder>] [--workspace <file>]
-               certapi import openapi <file>        [--into <folder>] [--workspace <file>]
-               certapi import har <file>             [--into <folder>] [--workspace <file>]
-               certapi import postman <file>         [--into <folder>] [--workspace <file>]
-               certapi import insomnia <file>        [--into <folder>] [--workspace <file>]
-               certapi import wsdl <file>            [--into <folder>] [--workspace <file>]
-               certapi import bruno <folder|file>    [--into <folder>] [--workspace <file>]
-               certapi import http <file>            [--into <folder>] [--workspace <file>]
-
-        Adds requests to your collections — the live GUI state by default, or a workspace
-        file. --into names a root-level folder (created if needed).
-
-        postman: reads a Postman Collection (v2.0/v2.1 JSON export): folders, methods, URLs,
-        query rows, headers (disabled ones stay disabled), raw/urlencoded/formdata bodies, and
-        bearer/basic/apikey auth, with request-level auth beating folder- and collection-level.
-        {{variables}} share their syntax and import unchanged; collection-level variables become
-        an environment named after the collection (Postman's "secret" type stays secret here,
-        encrypted at rest). A file form part imports disabled, since its path came from another
-        machine. Anything that cannot carry across is named in a warning, never dropped silently.
-
-        insomnia: reads an Insomnia v4 export (Export Data -> Insomnia v4 (JSON)): folders,
-        methods, URLs, query and header rows (disabled ones stay disabled), text and form bodies,
-        and bearer/basic auth. Insomnia's template syntax is translated -- its {{ _.name }} becomes
-        this product's {{name}} -- and its environments come across as environments. A tag
-        template ({% ... %}) is a small program rather than a value and has no equivalent here, so
-        it is left in the text and named in a warning.
-
-        bruno: reads a Bruno collection: its folder of .bru files (folders, requests in their seq
-        order, query/path params, headers, json/text/xml/graphql/form/multipart bodies, and
-        bearer/basic/digest/ntlm/awsv4/apikey auth, with "inherit" resolved through folder.bru and
-        collection.bru), a single .bru file, or the JSON Bruno's Export Collection writes. Its
-        environments/*.bru come across as environments; secret variables, which Bruno keeps out of
-        its files, arrive empty. An assert line with an equivalent here (res.status: eq 200,
-        res.body.id: isDefined, …) becomes an assertion, and a post-response variable that reads a
-        body path or header becomes a capture. Scripts and tests are JavaScript and are named in a
-        warning, as is anything else that cannot carry across.
-
-        wsdl: reads a WSDL 1.1 document (and the SOAP 1.2 binding variant), turning each operation
-        into a POST at the port's address with the right content type, the SOAPAction header for
-        1.1, and an envelope skeleton naming the operation and its message parts. Deliberately
-        minimal: types are NOT expanded from the schema -- each part becomes a commented
-        placeholder naming its element or type, so a request is about ninety percent written and
-        the rest is filled in by hand. An imported schema or document is named in a warning, never
-        fetched: this reads the one file you name and touches no network.
-
-        Global: --debug (verbose diagnostics) and --log-file <path> work here too.
-
-        Examples:
-          certapi import curl "curl -X POST https://api.example.com/login -d '{}'"
-          certapi import openapi .\petstore.json
-          certapi import openapi .\petstore.json --workspace .\suite.json
-          certapi import har .\session.har
-        """;
+    public static string Help => HelpText.For("import");
 
     public static int Run(Args args, TextWriter stdout, TextWriter stderr, CliServices services)
     {
@@ -65,10 +12,6 @@ public static class ImportCommand
         string? workspace = args.Value("--workspace");
         var positionals = args.Positionals();
         if (positionals.Count != 2) throw new CliUsageException(Help);
-
-        if (workspace is null && services.IsGuiRunning())
-            throw new CliDataException(
-                "The GUI is running and would overwrite this change when it closes — close the app, or import into a --workspace file.");
 
         // Read now so a workspace that cannot be read fails before the import is parsed (and its
         // secret warnings show). Importing may target a brand-new workspace file, created on save.
@@ -97,6 +40,8 @@ public static class ImportCommand
                 ParsedRequest parsed;
                 try { parsed = CurlParser.Parse(positionals[1]); }
                 catch (Exception ex) { throw new CliDataException($"Could not parse the curl command: {ex.Message}"); }
+                if (!CurlParser.IsRequest(positionals[1], parsed))
+                    throw new CliDataException("That is not a curl command with an address to send to. Quote the whole command as one argument: certapi import curl \"curl https://api.example.com/items\"");
                 var model = RequestModel.FromParsed(parsed);
                 var name = string.IsNullOrWhiteSpace(parsed.Name) ? $"{model.Method} {model.Path}" : parsed.Name!;
                 add(new CollectionNode { Name = name, IsFolder = false, Request = model });

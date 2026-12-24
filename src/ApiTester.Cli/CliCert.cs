@@ -8,23 +8,6 @@ namespace ApiTester.Cli;
 /// <c>--key-file</c>). Consumes those options from <paramref name="args"/>; returns null when none given.</summary>
 public static class CliCert
 {
-    /// <summary>The shared help lines documenting the certificate options.</summary>
-    public const string HelpLines = """
-          --cert <thumb|subject>  Client certificate from the Windows store
-          --cert-issuer <substr>  Narrow --cert to certificates issued by a matching CA (or use alone)
-          --cert-serial <hex>     Pick the certificate with this serial number (or use alone)
-          --store <location>      CurrentUser (default); LocalMachine searches both stores
-          --cert-file <path>      Client certificate from a file (.pfx/.p12 or .pem/.crt) instead
-          -E <file[:password]>    curl's spelling: a certificate file and its password, or
-                                  CurrentUser\MY\<thumbprint> / LocalMachine\MY\<thumbprint>
-          --cert-password <pw>    Password for a .pfx/.p12 certificate file
-          --key-file <path>       Private-key file for a PEM certificate whose key is separate
-          --cert-pin <pin>        Smart-card / HSM PIN for the key, supplied ahead of time so a
-                                  headless job is not stopped by the provider's prompt. Prefer the
-                                  CERTAPI_CERT_PIN environment variable, which keeps it out of the
-                                  command line and the shell history. Windows (CNG) only
-        """;
-
     /// <summary>Resolve the certificate. The caller passes the already-parsed <paramref name="store"/>
     /// (from <c>--store</c>) since some commands also need it; this consumes only the cert options.</summary>
     public static X509Certificate2? Resolve(Args args, string store, CliServices services, TextWriter stderr) =>

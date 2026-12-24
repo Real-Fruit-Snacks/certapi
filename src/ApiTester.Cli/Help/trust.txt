@@ -1,0 +1,40 @@
+Usage: certapi trust list   [--workspace <file>] [--json]
+       certapi trust add    <host> (--thumbprint <t> | --ca <t> | --spki <b64> | --from-url <https-url> [--ca]) [--workspace <file>]
+       certapi trust remove <host> [--thumbprint <t>] [--workspace <file>]
+
+Lists, adds, or removes pinned server-certificate thumbprints for a host. A pinned host
+lets certapi send/run reach it without --insecure. Reads/writes your saved workspace by
+default, or a --workspace file.
+
+add:
+  --thumbprint <t>         Pin this exact SHA-1 thumbprint for <host> (colons/spaces fine)
+  --ca <t>                 Pin an ISSUER instead: a certificate issued for <host> whose
+                           chain this CA (SHA-1 thumbprint) validly signed is accepted. Survives
+                           renewals; the right pin for a TLS-intercepting proxy that
+                           re-mints a leaf per site (pin its CA once). `certapi doctor`
+                           prints every chain thumbprint
+  --spki <base64>          Pin the leaf's PUBLIC KEY: base64 SHA-256 of its
+                           SubjectPublicKeyInfo (the HPKP form). Survives a renewal that
+                           keeps the key
+  --from-url <https-url>  Connect once, capture the presented server certificate, and
+                           pin its thumbprint; with --ca (no value), pin its issuer
+                           instead; with --spki (no value), its public key
+
+remove:
+  --thumbprint <t>        Remove only this pin; omit to remove every pin for <host>
+
+The certificate options below only matter for --from-url, in case <https-url> itself
+requires a client certificate (mTLS):
+<<certificate options>><<stream transport options>>  (--from-url only. A proxy tunnels the TLS session, so the certificate can only be
+  captured on a direct connection; --no-proxy or --noproxy <host> when the host is
+  reachable without one.)
+
+Global: --debug (verbose diagnostics) and --log-file <path> work here too.
+
+Examples:
+  certapi trust list
+  certapi trust list --json
+  certapi trust add internal.corp --thumbprint 0123456789ABCDEF0123456789ABCDEF01234567
+  certapi trust add internal.corp --from-url https://internal.corp
+  certapi trust remove internal.corp
+  certapi trust remove internal.corp --thumbprint 0123456789ABCDEF0123456789ABCDEF01234567

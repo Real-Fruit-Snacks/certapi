@@ -46,6 +46,7 @@ public sealed class ConnectionInspector : EventListener
 
     public ConnectionInspector()
     {
+        NetworkEvents.Require();
         // As in NetworkTrace: the base constructor's OnEventSourceCreated callbacks run before this
         // body, so they can decide nothing. Sweeping here is what actually subscribes.
         _ready = true;

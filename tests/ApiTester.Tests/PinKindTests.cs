@@ -113,9 +113,9 @@ public class PinKindTests
 
             var state = AppState.LoadFrom(workspace);
             Assert.Equal(3, state.TrustedServerCerts.Count);
-            Assert.Contains(state.TrustedServerCerts, p => p.EffectiveKind == PinKind.Issuer && p.Thumbprint == thumb);
-            Assert.Contains(state.TrustedServerCerts, p => p.EffectiveKind == PinKind.Spki && p.Thumbprint == spki);
-            Assert.Contains(state.TrustedServerCerts, p => p.EffectiveKind == PinKind.Leaf && p.Kind is null);
+            Assert.Contains(state.TrustedServerCerts, p => p.PinKind == PinKind.Issuer && p.Thumbprint == thumb);
+            Assert.Contains(state.TrustedServerCerts, p => p.PinKind == PinKind.Spki && p.Thumbprint == spki);
+            Assert.Contains(state.TrustedServerCerts, p => p.PinKind == PinKind.Leaf && p.Kind is null);
 
             var list = new StringWriter();
             CliApp.Run(new[] { "trust", "list", "--workspace", workspace }, list, TextWriter.Null);

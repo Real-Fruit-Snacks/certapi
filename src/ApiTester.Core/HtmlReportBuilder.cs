@@ -22,10 +22,10 @@ public sealed record HtmlReportRow(
 /// print-ready styles, and client-side row search/filtering.</summary>
 public static partial class HtmlReportBuilder
 {
-    // Reuse the Studio resources so reports also work without an installed font or a web server.
+    // The icon and fonts travel inside the report, so it looks the same with no network.
     private static string InlineAsset(string name, string mediaType)
     {
-        using var stream = typeof(HtmlReportBuilder).Assembly.GetManifestResourceStream("ApiTester.Core.Ui." + name)
+        using var stream = typeof(HtmlReportBuilder).Assembly.GetManifestResourceStream("ApiTester.Core.Report." + name)
             ?? throw new InvalidOperationException($"Missing report asset {name}");
         using var memory = new MemoryStream();
         stream.CopyTo(memory);

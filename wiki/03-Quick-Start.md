@@ -1,23 +1,8 @@
 # 3. Quick Start
 
-Two minutes to your first request, in the app and on the command line.
+Two minutes to your first request.
 
-## In the app
-
-1. **Open** `ApiTester.App.exe`.
-2. On the request line, leave the certificate on *No certificate* (or pick one if your endpoint
-   needs mTLS — mutual Transport Layer Security).
-3. Choose a method (**GET**) and type a URL (Uniform Resource Locator), e.g.
-   `https://api.github.com/zen`.
-4. Press **Send** (or `Ctrl+Enter`).
-5. The response appears below. The **Pretty** tab formats JSON/XML (JavaScript Object Notation /
-   Extensible Markup Language); **Raw** shows the exact bytes;
-   **Headers**, **Diagnostics**, and **Network** show the rest.
-
-That's it. To send with a client certificate, pick it from the **Client cert** dropdown first — see
-[Certificates & mTLS](06-Certificates-and-mTLS.md).
-
-## On the command line
+## Send a request
 
 ```powershell
 # A plain GET

@@ -24,9 +24,9 @@ jobs:
         with:
           dotnet-version: "10.0.x"
 
-      # The release stops when the exes would bundle an older runtime than the newest 10.0 patch;
+      # The release stops when certapi.exe would bundle an older runtime than the newest 10.0 patch;
       # this says so here first, as a warning, so it is not news on release day.
-      - name: Runtime the exes would bundle
+      - name: Runtime the exe would bundle
         shell: pwsh
         run: |
           $latest = [version](Invoke-RestMethod https://builds.dotnet.microsoft.com/dotnet/release-metadata/10.0/releases.json).'latest-runtime'
@@ -78,7 +78,7 @@ jobs:
         run: dotnet test tests/ApiTester.Tests/ApiTester.Tests.csproj -c Release --no-build -p:CertapiPortable=true --filter "Category!=WindowsOnly&Category!=StoreRoundTrip"
 
   aot:
-    # The release ships a Native AOT certapi.exe that the build-and-test job never compiles; trim
+    # The release's certapi.exe is a Native AOT build that the build-and-test job never compiles; trim
     # and AOT warnings, and a binary that fails to start, show up here instead of on release day.
     name: Native AOT publish
     runs-on: windows-latest
@@ -94,19 +94,17 @@ jobs:
       - name: Publish (warnings as errors)
         run: dotnet publish src/ApiTester.Cli/ApiTester.Cli.csproj -c Release -r win-x64 -p:CertapiAot=true -warnaserror -o aot-out
 
-      - name: Smoke test & AOT size gate (< 25 MiB)
+      # The tests ran certapi as ordinary .NET code; this runs every command of the exe itself.
+      - name: Run every command
+        run: python scripts/check-exe.py aot-out/certapi.exe --online
+
+      - name: Size gate (20 MiB)
         shell: pwsh
         run: |
-          ./aot-out/certapi.exe --version
-          if ($LASTEXITCODE -ne 0) { throw "certapi --version exited $LASTEXITCODE" }
-          ./aot-out/certapi.exe batch --help | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw "certapi batch --help exited $LASTEXITCODE" }
-          ./aot-out/certapi.exe wiki list --json | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw "certapi wiki list --json exited $LASTEXITCODE" }
           $bytes = (Get-Item ./aot-out/certapi.exe).Length
           $mib = [math]::Round($bytes / 1MB, 2)
           Write-Host "Native AOT certapi.exe size: $mib MiB ($bytes bytes)"
-          if ($bytes -gt 26214400) { throw "Native AOT certapi.exe exceeded 25 MiB budget ($mib MiB / $bytes bytes)" }
+          if ($bytes -gt 20971520) { throw "certapi.exe is over its 20 MiB budget: $mib MiB ($bytes bytes)" }
 
   art:
     # Check the downloadable artwork and interactive seal against the example transcripts.
@@ -136,60 +134,3 @@ jobs:
       # cover and icon. Exit 1 on a broken rule.
       - name: Brand check
         run: python scripts/verify-brand.py --repo .
-
-  obsidian-plugin:
-    name: Obsidian plugin (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Set up .NET 10
-        uses: actions/setup-dotnet@v6
-        with:
-          dotnet-version: "10.0.x"
-
-      - name: Set up Python
-        uses: actions/setup-python@v7
-        with:
-          python-version-file: docs/art/.python-version
-
-      - name: Set up Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-
-      - name: Build certapi CLI for live plugin integration tests (Linux)
-        if: runner.os == 'Linux'
-        run: dotnet build src/ApiTester.Cli/ApiTester.Cli.csproj -c Release -p:CertapiPortable=true -warnaserror
-
-      - name: Build certapi CLI for live plugin integration tests (Windows)
-        if: runner.os == 'Windows'
-        run: dotnet build src/ApiTester.Cli/ApiTester.Cli.csproj -c Release -warnaserror
-
-      - name: Check zero-dependency plugin bundle and manifest parity
-        run: python tools/build-obsidian-plugin.py --check
-
-      - name: Run Obsidian plugin unit and live CLI integration tests (Linux)
-        if: runner.os == 'Linux'
-        env:
-          CERTAPI_BIN: src/ApiTester.Cli/bin/Release/net10.0/certapi
-        # Keep the existing timing tests isolated from the live CLI suite.
-        run: node --test --test-concurrency=1 obsidian-plugin/tests/*.test.js
-
-      - name: Run Obsidian plugin unit and live CLI integration tests (Windows)
-        if: runner.os == 'Windows'
-        env:
-          CERTAPI_BIN: src\ApiTester.Cli\bin\Release\net10.0-windows\certapi.exe
-        # Keep the existing timing tests isolated from the live CLI suite.
-        run: node --test --test-concurrency=1 obsidian-plugin/tests/*.test.js
-
-  dev-kit:
-    # The release's offline dev kit, built and then used with the network cut off: setup, build,
-    # tests, the self-contained publish and the seal check, from the kit alone.
-    name: Dev kit
-    uses: ./.github/workflows/dev-kit.yml

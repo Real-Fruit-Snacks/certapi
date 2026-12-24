@@ -1,0 +1,50 @@
+Usage: certapi mqtt <broker-url> [options]
+
+A small MQTT 3.1.1 / 5.0 client that presents the client certificate: subscribe and print
+messages, publish messages, or both. The broker URL picks the wire:
+  mqtts://host[:8883]       MQTT over TLS (the usual mutual-TLS setup: AWS IoT, Azure IoT
+                            Hub / Event Grid, HiveMQ, EMQX, Mosquitto)
+  wss://host[:443]/path     MQTT over a secure WebSocket (subprotocol "mqtt"; the path
+                            defaults to /mqtt)
+  mqtt://host[:1883]        Plain TCP, and ws://host/path, for a test broker
+
+Subscribe:
+  -t, --topic <filter>      Subscribe to a topic filter (repeatable; + and # wildcards)
+  --count <n>               Stop after n messages
+  --seconds <n>             Stop after n seconds
+  --json                    Print each message as {"topic","payload","qos","retain"}
+                            (payloadBase64 instead of payload when it is not UTF-8 text)
+
+Publish:
+  --publish <topic>         Publish to this topic: each -m value, or each line on stdin
+  -m, --message <text>      A message to publish (repeatable; @file reads a file)
+  --retain                  Ask the broker to retain the published messages
+
+Session:
+  --qos <0|1>               QoS for publishing and subscribing (default 0; QoS 1 waits for
+                            the broker's acknowledgement)
+  --client-id <id>          Default: certapi- and a random suffix (AWS IoT policies often
+                            require a specific one)
+  --username <name>         MQTT user name (Azure IoT Hub: {hub}.azure-devices.net/{device}/?api-version=2021-04-12)
+  --password <secret>       MQTT password (or set CERTAPI_MQTT_PASSWORD)
+  --mqtt-version <v>        3.1.1 (default) or 5
+  --keepalive <seconds>     Default 60
+  --alpn <protocol>         TLS ALPN for mqtts:// (AWS IoT on port 443 needs x-amzn-mqtt-ca)
+  -q, --quiet               No connect/subscribe notices on stderr
+  --workspace <file>        Read trust pins from a workspace file
+
+TLS / certificates:
+<<certificate options>>
+  --insecure                Ignore server certificate errors
+
+<<stream transport options>>
+
+Global: --debug (verbose diagnostics) and --log-file <path> work here too.
+
+Examples:
+  certapi mqtt mqtts://a1b2c3-ats.iot.eu-west-1.amazonaws.com --cert-file device.pfx --client-id sensor-7 -t 'sensors/#' --count 5
+  certapi mqtt mqtts://broker.example.com --cert "CN=Device 7" --publish sensors/7/temp -m '{"c":21.5}' --qos 1
+  certapi mqtt wss://broker.example.com/mqtt --cert-file device.pfx -t alerts --seconds 60 --json
+
+Messages go to stdout as "topic payload"; notices go to stderr. Exit 0 on success, 1 when the
+broker refuses the connection, a subscription, or a publish.

@@ -1,12 +1,10 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <!-- net10.0-windows + UseWPF on Windows so the tests can reference the WPF app assembly and
-         cover its request-model mapping logic. With -p:CertapiPortable=true (Linux/macOS CI),
-         targets portable net10.0 without WPF or ApiTester.App. -->
+    <!-- net10.0-windows on Windows, like the command line it tests; portable net10.0 with
+         -p:CertapiPortable=true (Linux/macOS CI). -->
     <TargetFramework Condition="'$(CertapiPortable)' != 'true'">net10.0-windows</TargetFramework>
     <TargetFramework Condition="'$(CertapiPortable)' == 'true'">net10.0</TargetFramework>
-    <UseWPF Condition="'$(CertapiPortable)' != 'true'">true</UseWPF>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <IsPackable>false</IsPackable>
@@ -21,15 +19,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- Test-only: an in-process Kestrel + Grpc.AspNetCore server (Phase D5 of the spec) so
-         GrpcCaller (later slices) and the harness itself (this slice) can be exercised against a
-         real gRPC/HTTP2 server rather than a stand-in. Pinned to the same version as
-         ApiTester.Grpc's Grpc.Net.Client/Grpc.Reflection, and Google.Protobuf pinned to the same
-         version everywhere it appears, so no NU1605 downgrade warning trips -warnaserror. -->
-    <PackageReference Include="Grpc.AspNetCore" Version="2.80.0" />
-    <PackageReference Include="Grpc.AspNetCore.Server.Reflection" Version="2.80.0" />
-    <PackageReference Include="Grpc.AspNetCore.Web" Version="2.80.0" />
-    <PackageReference Include="Google.Protobuf" Version="3.35.1" />
+    <!-- The tests run real HTTP/2, WebSocket and SignalR servers in process. -->
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
 
   <ItemGroup>
@@ -38,28 +29,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\ApiTester.Core\ApiTester.Core.csproj" />
-    <ProjectReference Include="..\..\src\ApiTester.App\ApiTester.App.csproj" Condition="'$(CertapiPortable)' != 'true'" />
     <ProjectReference Include="..\..\src\ApiTester.Cli\ApiTester.Cli.csproj" />
-    <ProjectReference Include="..\..\src\ApiTester.Grpc\ApiTester.Grpc.csproj" />
-  </ItemGroup>
-
-  <ItemGroup Condition="'$(CertapiPortable)' == 'true'">
-    <!-- WPF desktop app tests require net10.0-windows + UseWPF and are covered by Windows CI. -->
-    <Compile Remove="AppModelTests.cs" />
-    <Compile Remove="AppUpdateTests.cs" />
-    <Compile Remove="BoundedTranscriptTests.cs" />
-    <Compile Remove="HarNetworkExportTests.cs" />
-    <Compile Remove="NetworkEntryTests.cs" />
-    <Compile Remove="RequestEditorStateTests.cs" />
-    <Compile Remove="ResponseViewTests.cs" />
-    <Compile Remove="StreamWindowSmokeTests.cs" />
-    <Compile Remove="TransportDiagnosticsTests.cs" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <!-- GrpcServices="Both": tests need the client stub (to prove the harness works, and later to
-         drive JSON<->Protobuf differential tests) and the server stub (to implement EchoService). -->
-    <Protobuf Include="Grpc\certapi_test.proto" GrpcServices="Both" />
   </ItemGroup>
 
 </Project>

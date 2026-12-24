@@ -1,5 +1,10 @@
 using ApiTester.Cli;
 
+var argv0 = Environment.GetCommandLineArgs().FirstOrDefault();
+var effectiveArgs = CliApp.ResolveMultiCallArgs(Environment.ProcessPath, args, argv0);
+EventTracing.Configure(effectiveArgs);
+CliApp.WarmUpForSend(effectiveArgs);
+
 using var cts = new CancellationTokenSource();
 // Ctrl+C cancels the work in hand, so nothing is cut off mid-write (serve's recording, a cookie
 // jar). A command blocked reading stdin (mcp, fuzz -w -) cannot notice that, so for those alone a
@@ -51,8 +56,6 @@ if (Console.IsErrorRedirected)
     });
 try
 {
-    var argv0 = Environment.GetCommandLineArgs().FirstOrDefault();
-    var effectiveArgs = CliApp.ResolveMultiCallArgs(Environment.ProcessPath, args, argv0);
     return CliApp.Run(effectiveArgs, Console.In, stdout, stderr, Console.OpenStandardOutput(),
                       new CliServices
                       {
@@ -65,6 +68,7 @@ finally
 {
     try { stdout.Flush(); } catch (IOException) { /* the reader went away */ }
     try { stderr.Flush(); } catch (IOException) { /* the reader went away */ }
+    ApiTester.Core.WarmUp.Finish();
     if (OperatingSystem.IsWindows())
     {
         try { if (inputSwitched) Console.InputEncoding = inputBefore; } catch (IOException) { }

@@ -10,7 +10,7 @@ public class AutoTokenCliTests
     /// <summary>Run one CLI invocation against a loopback mTLS server, with the live state
     /// redirected to a temp file so token persistence is observable.</summary>
     private static async Task<(int Code, string Out, string Err)> RunAsync(
-        string[] args, string statePath, string responseBody = "{\"ok\":true}", bool guiRunning = false)
+        string[] args, string statePath, string responseBody = "{\"ok\":true}")
     {
         using var ca = SelfSignedCertificateFactory.CreateCertificateAuthority("CA");
         using var serverCert = SelfSignedCertificateFactory.CreateSignedCertificate("localhost", ca, true, false, new[] { "localhost" });
@@ -20,7 +20,6 @@ public class AutoTokenCliTests
         var services = new CliServices
         {
             LiveStatePath = statePath,
-            IsGuiRunning = () => guiRunning,
             ListCertificates = _ => new[]
             {
                 new CertificateInfo
@@ -60,7 +59,6 @@ public class AutoTokenCliTests
             var services = new CliServices
             {
                 LiveStatePath = state,
-                IsGuiRunning = () => false,
                 ListCertificates = _ => new[]
                 {
                     new CertificateInfo
@@ -110,20 +108,6 @@ public class AutoTokenCliTests
             var disabled = await RunAsync(
                 new[] { "send", "{URL}", "--cert", "CliClient", "--insecure", "--no-auto-token" }, state);
             Assert.DoesNotContain("using captured token", disabled.Err);
-        }
-        finally { if (File.Exists(state)) File.Delete(state); }
-    }
-
-    [Fact]
-    public async Task Gui_running_blocks_the_live_state_write_with_a_note()
-    {
-        var state = TempState();
-        try
-        {
-            var r = await RunAsync(new[] { "send", "{URL}", "--cert", "CliClient", "--insecure" },
-                state, responseBody: "{\"access_token\":\"tok\"}", guiRunning: true);
-            Assert.Contains("the GUI is running", r.Err);
-            Assert.False(File.Exists(state));
         }
         finally { if (File.Exists(state)) File.Delete(state); }
     }
@@ -203,7 +187,6 @@ public class AutoTokenCliTests
             var services = new CliServices
             {
                 LiveStatePath = state,
-                IsGuiRunning = () => false,
                 FindCertificate = _ => clientCert
             };
             var so = new StringWriter();
@@ -246,7 +229,7 @@ public class AutoTokenCliTests
             ws.Collections.Add(folder);
             ws.SaveTo(state);
 
-            var services = new CliServices { LiveStatePath = state, IsGuiRunning = () => false, FindCertificate = _ => clientCert };
+            var services = new CliServices { LiveStatePath = state, FindCertificate = _ => clientCert };
             var se = new StringWriter();
             CliApp.Run(new[] { "run", "api" }, new StringWriter(), se, new MemoryStream(), services);
             Assert.DoesNotContain("using captured token", se.ToString());   // explicit None never sends
@@ -274,7 +257,6 @@ public class AutoTokenCliTests
             var services = new CliServices
             {
                 LiveStatePath = state,
-                IsGuiRunning = () => false,
                 ListCertificates = _ => new[]
                 {
                     new CertificateInfo

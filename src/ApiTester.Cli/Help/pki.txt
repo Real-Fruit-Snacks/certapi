@@ -1,0 +1,38 @@
+Usage: certapi pki init   [--dir <path>] [--root-cn <cn>] [--ca-cn <cn>] [--url <base>] [--force] [--json]
+       certapi pki issue  --cn <name> [--dir <path>] [--san <dns>] [--ip <addr>]
+                          [--server-auth] [--client-auth] [--days <n>] [--password <pw>] [--json]
+       certapi pki revoke <serial> [--dir <path>] [--reason <name>] [--json]
+       certapi pki list   [--dir <path>] [--json]
+       certapi pki serve  [--dir <path>] [--port <n>]
+
+Runs a self-contained local enterprise PKI lab with Root CA, Intermediate CA, leaf issuance,
+signed RFC 5280 DER/PEM CRL, live signed RFC 6960 OCSP responder, RFC 7030 PKCS#7 EST
+cacerts, and minimal RFC 8555 ACME endpoints — zero external dependencies.
+
+  --dir <path>         PKI directory (default: ./pki)
+  --root-cn <cn>       Root CA Common Name (init)
+  --ca-cn <cn>         Intermediate Issuing CA Common Name (init)
+  --url <base-url>     Base URL embedded in AIA (OCSP) and CDP (CRL) extensions (default: http://127.0.0.1:8890)
+  --force              Overwrite an existing PKI directory (init)
+  --cn <name>          Leaf certificate Common Name (issue)
+  --san <dns>          DNS Subject Alternative Name, comma-separated or repeatable (issue)
+  --ip <addr>          IP Subject Alternative Name, comma-separated or repeatable (issue)
+  --server-auth        Include Server Authentication EKU (default true unless only --client-auth is given)
+  --client-auth        Include Client Authentication EKU (for mTLS client certificates)
+  --days <n>           Validity period in days (default: 365)
+  --password <pw>      Encrypt exported .pfx and PKCS#8 .key with this password
+  --reason <name>      CRL revocation reason (unspecified, key-compromise, superseded, ...)
+  --port <n>           Port for 'pki serve' (default: 8890; 0 picks a free port)
+  --pkcs11-module <p>  Sign issued certs, CRLs, or OCSP via a PKCS#11 hardware CA key
+  --pkcs11-slot <id>   PKCS#11 token slot ID (requires --pkcs11-module)
+  --pkcs11-label <l>   PKCS#11 CKA_LABEL / ID / thumbprint selector (requires --pkcs11-module)
+  --cert-pin <pin>     PIN for the PKCS#11 hardware token (or CERTAPI_CERT_PIN)
+  --json               Machine-readable JSON output
+
+Global: --debug (verbose diagnostics) and --log-file <path> work here too.
+
+Examples:
+  certapi pki init --dir ./pki --url http://127.0.0.1:8890
+  certapi pki issue --dir ./pki --cn api.local --san localhost,api.local --ip 127.0.0.1 --client-auth
+  certapi pki revoke <serial-hex> --dir ./pki --reason key-compromise
+  certapi pki serve --dir ./pki --port 8890

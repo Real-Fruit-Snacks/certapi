@@ -55,6 +55,14 @@ public sealed record PromptDef(
 public delegate IReadOnlyList<string> McpCompletionProvider(
     string refType, string refTarget, string argumentName, string currentValue);
 
+/// <summary>A progress update waiting to be sent.</summary>
+internal sealed class ProgressNote(double progress, double? total, string? message)
+{
+    public double Progress => progress;
+    public double? Total => total;
+    public string? Message => message;
+}
+
 /// <summary>The server-to-client log channel. Tools push lines here as they work. While the server
 /// is handling a request, lines go to that request's own sink and are sent, filtered, just before
 /// its response — so one request never receives another's notes, and a request on the 2026-07-28
@@ -68,7 +76,7 @@ public sealed class McpNotifier
 
     private readonly Queue<(string Level, string Message)> _pending = new();
     private readonly AsyncLocal<List<(string Level, string Message)>?> _sink = new();
-    private readonly AsyncLocal<(JsonNode Token, List<(double Progress, double? Total, string? Message)> Sink)?> _progress = new();
+    private readonly AsyncLocal<(JsonNode Token, List<ProgressNote> Sink)?> _progress = new();
     private int _minimum = Array.IndexOf(Ladder, "info");
 
     /// <summary>Where every line is also written; null writes nowhere.</summary>
@@ -102,7 +110,7 @@ public sealed class McpNotifier
         if (Log is { } log && !string.IsNullOrWhiteSpace(message))
             lock (log) { log.WriteLine($"mcp [progress] {progress}{(total is { } t ? $"/{t}" : "")}: {message}"); log.Flush(); }
         if (_progress.Value is { } p)
-            lock (p.Sink) p.Sink.Add((progress, total, message));
+            lock (p.Sink) p.Sink.Add(new(progress, total, message));
     }
 
     private void Push(string level, string message)
@@ -122,7 +130,7 @@ public sealed class McpNotifier
     }
 
     /// <summary>Captures progress events for <paramref name="token"/> on this async flow until disposed.</summary>
-    internal IDisposable CaptureProgress(JsonNode? token, List<(double Progress, double? Total, string? Message)> sink)
+    internal IDisposable CaptureProgress(JsonNode? token, List<ProgressNote> sink)
     {
         var previous = _progress.Value;
         _progress.Value = token is null ? null : (token, sink);
@@ -263,14 +271,15 @@ public sealed class McpServer
 
         using var shutdown = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var inFlight = new Dictionary<string, CancellationTokenSource>(StringComparer.Ordinal);
-        var queue = Channel.CreateUnbounded<(JsonElement Root, string? Key, CancellationTokenSource Cts)>(
+        var queue = Channel.CreateUnbounded<QueuedCall>(
             new UnboundedChannelOptions { SingleReader = true });
 
         // One worker: calls share the session's state, so they run in arrival order.
         var worker = Task.Run(async () =>
         {
-            await foreach (var (root, key, cts) in queue.Reader.ReadAllAsync())
+            await foreach (var call in queue.Reader.ReadAllAsync())
             {
+                var (root, key, cts) = (call.Root, call.Key, call.Cts);
                 try
                 {
                     if (cts.IsCancellationRequested) continue;   // cancelled before it started
@@ -320,7 +329,7 @@ public sealed class McpServer
                         var cts = CancellationTokenSource.CreateLinkedTokenSource(shutdown.Token);
                         string? key = root.ValueKind == JsonValueKind.Object ? KeyOf(root) : null;
                         if (key is not null) lock (inFlight) inFlight[key] = cts;
-                        queue.Writer.TryWrite((root, key, cts));
+                        queue.Writer.TryWrite(new QueuedCall(root, key, cts));
                     }
                     else
                     {
@@ -408,10 +417,18 @@ public sealed class McpServer
         return lines;
     }
 
+    /// <summary>A message waiting for the worker.</summary>
+    private sealed class QueuedCall(JsonElement root, string? key, CancellationTokenSource cts)
+    {
+        public JsonElement Root => root;
+        public string? Key => key;
+        public CancellationTokenSource Cts => cts;
+    }
+
     private (List<string> Notes, string? Response) HandleWithNotes(JsonElement root, CancellationToken ct)
     {
         var sink = new List<(string Level, string Message)>();
-        var progressSink = new List<(double Progress, double? Total, string? Message)>();
+        var progressSink = new List<ProgressNote>();
         JsonNode? progressToken = ExtractProgressToken(root);
         var request = new RequestInfo();
         string? response;
@@ -428,8 +445,9 @@ public sealed class McpServer
         var notes = new List<string>();
         if (progressToken is not null && progressSink.Count > 0)
         {
-            foreach (var (prog, total, msg) in progressSink)
+            foreach (var note in progressSink)
             {
+                var (prog, total, msg) = (note.Progress, note.Total, note.Message);
                 string? safeMsg = msg is not null && _outputTransform is not null ? _outputTransform(msg) : msg;
                 notes.Add(McpNotifier.FormatProgress(progressToken, prog, total, safeMsg));
             }

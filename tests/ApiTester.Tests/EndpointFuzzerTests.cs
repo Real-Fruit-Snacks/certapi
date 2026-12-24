@@ -173,8 +173,7 @@ public class EndpointFuzzerTests
         int calls = 0;
         var task = EndpointFuzzer.RunAsync(plan, async (req, ct) =>
         {
-            Interlocked.Increment(ref calls);
-            if (calls == 3) cts.Cancel();
+            if (Interlocked.Increment(ref calls) == 3) cts.Cancel();
             await Task.Delay(5, ct);
             return Resp(200);
         }, null, cts.Token);

@@ -1,0 +1,29 @@
+<!-- For the Native AOT compiler (its substitution option): parts of the runtime library that certapi
+     never uses, but that the compiler cannot see are unused. Together about 1 MB of the exe. If a
+     .NET update renames one of these methods, the build fails (IlcTreatWarningsAsErrors). -->
+<linker>
+  <!-- ICU: System.Globalization.UseNls is always true here (see ApiTester.Cli.csproj), so it is
+       never loaded. -->
+  <assembly fullname="System.Private.CoreLib">
+    <type fullname="System.Globalization.GlobalizationMode">
+      <method signature="System.Boolean get_UseNls()" body="stub" value="true" />
+    </type>
+  </assembly>
+  <!-- Document type definitions, and the XML schema types they need: every reader refuses or skips
+       them. A new XmlReader must be made with DtdProcessing.Prohibit or Ignore. -->
+  <assembly fullname="System.Private.Xml">
+    <type fullname="System.Xml.XmlTextReaderImpl">
+      <method signature="System.Void ParseDtd()" body="remove" />
+      <method signature="System.Void ParseDtdFromParserContext()" body="remove" />
+    </type>
+  </assembly>
+  <!-- The Brotli compressor: bodies are only ever decompressed. -->
+  <assembly fullname="System.IO.Compression.Brotli">
+    <type fullname="System.IO.Compression.BrotliEncoder">
+      <method signature="System.Void InitializeEncoder()" body="remove" />
+      <method signature="System.Void SetQuality(System.Int32)" body="remove" />
+      <method signature="System.Void SetWindow(System.Int32)" body="remove" />
+      <method signature="System.Buffers.OperationStatus Compress(System.ReadOnlySpan`1&lt;System.Byte&gt;,System.Span`1&lt;System.Byte&gt;,System.Int32&amp;,System.Int32&amp;,System.IO.Compression.BrotliEncoderOperation)" body="remove" />
+    </type>
+  </assembly>
+</linker>

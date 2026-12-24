@@ -9,7 +9,7 @@ Reads wiki/*.md and generates:
   - docs/llms.txt and docs/llms-full.txt (AI-native offline docs corpus)
   - Optional --single-file <out.html> air-gapped hash-locked-CSP standalone handbook
 
-Uses 100% Python stdlib so it works identically in CI, local machines, and the offline dev kit.
+Uses 100% Python stdlib so it works identically in CI and on local machines, with no network.
 """
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ CATEGORIES: list[tuple[str, list[int]]] = [
     ("Sending requests", [6, 7, 8, 9, 10]),
     ("Beyond a single call", [11, 12, 13, 14, 15, 16, 26, 27]),
     ("Tooling & automation", [17, 18, 19, 20, 21]),
-    ("Enterprise & v3 power tools", [29, 30, 31, 32, 33, 34, 35, 36]),
+    ("Enterprise & v3 power tools", [29, 30, 31, 32, 33, 34, 35]),
     ("Reference", [28, 22, 23, 24, 25]),
 ]
 
@@ -725,7 +725,7 @@ def build_overview_markup(chapters: list[dict[str, Any]], version: str, single_f
     <div>
       <div class="wiki-label">CertAPI v{html.escape(version)} · {len(chapters)} chapters</div>
       <h1>Handbook</h1>
-      <p>Start with the desktop app, open Studio in your browser or work from the command line.</p>
+      <p>Every command, with examples you can copy.</p>
       <a class="rfs-btn rfs-btn-beacon" {link_attrs("03-Quick-Start")}>Send your first request</a>
     </div>
   </div>
@@ -734,7 +734,7 @@ def build_overview_markup(chapters: list[dict[str, Any]], version: str, single_f
     <a class="wiki-feature-card" {link_attrs("02-Installation")}>
       <span class="wiki-label">Setup</span>
       <strong>Install CertAPI</strong>
-      <span>Choose a portable download or set up the offline kit.</span>
+      <span>Download certapi.exe or install it with Scoop.</span>
     </a>
     <a class="wiki-feature-card" {link_attrs("06-Certificates-and-mTLS")}>
       <span class="wiki-label">Windows</span>
@@ -964,7 +964,7 @@ def build_site(out_wiki: Path, out_docs: Path, version: str) -> list[dict[str, A
     # Overview index.html
     index_html = render_page_shell(
         title="Overview",
-        description="Browse the CertAPI desktop, Studio and command-line reference. Search by topic or jump to a chapter.",
+        description="Browse the CertAPI command-line reference. Search by topic or jump to a chapter.",
         canonical_file="index.html",
         active_slug="index",
         sidebar_html=build_sidebar_html(chapters, "index", single_file=False),
@@ -978,7 +978,7 @@ def build_site(out_wiki: Path, out_docs: Path, version: str) -> list[dict[str, A
     # Builder page
     builder_html = render_page_shell(
         title="Visual CLI Command Builder",
-        description="Interactive offline CLI command builder for certapi mTLS, Studio, diff-env, audit, and DLP-safe MCP workflows.",
+        description="Interactive offline CLI command builder for certapi mTLS, diff-env, audit, and DLP-safe MCP workflows.",
         canonical_file="builder.html",
         active_slug="builder",
         sidebar_html=build_sidebar_html(chapters, "builder", single_file=False),
@@ -1019,10 +1019,10 @@ def write_llms_files(out_docs: Path, chapters: list[dict[str, Any]], version: st
     lines = [
         "# CertAPI",
         "",
-        f"> mTLS API client for the Windows certificate store (v{version}). Use the desktop app (`ApiTester.App.exe`), CertAPI Studio (`certapi ui`) or the command line (`certapi.exe`).",
+        f"> mTLS API client for the Windows certificate store (v{version}). One native command-line program, `certapi.exe`.",
         "",
         "## Core Links",
-        f"- [Project Page]({SITE_BASE}/): Desktop screenshots, shortcuts, recorded connection examples and downloads",
+        f"- [Project Page]({SITE_BASE}/): Common commands, recorded connection examples and downloads",
         f"- [Web Handbook]({SITE_BASE}/wiki/): Searchable Cyclorama Dawn handbook (all {len(chapters)} chapters)",
         f"- [Visual CLI Command Builder]({SITE_BASE}/wiki/builder.html): Interactive command generator",
         f"- [mTLS Failure Triage Tree]({SITE_BASE}/wiki/triage.html): Interactive diagnostic decision tree",

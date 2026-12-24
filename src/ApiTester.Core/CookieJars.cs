@@ -142,7 +142,7 @@ public static class CookieJarFile
 
     internal static int Deserialize(string json, CookieContainer container)
     {
-        var cookies = JsonSerializer.Deserialize(json, CoreIndentedJsonContext.Default.ListStoredCookie);
+        var cookies = JsonSerializer.Deserialize(json, CoreJsonContext.Indented.ListStoredCookie);
         int loaded = 0;
         foreach (var c in cookies ?? new())
         {
@@ -212,6 +212,6 @@ public static class CookieJarFile
                 c.Expires == DateTime.MinValue ? null : c.Expires.ToUniversalTime(), c.Secure, c.HttpOnly, IsHostOnly(c)));
         }
         count = all.Count;
-        return JsonSerializer.Serialize(all, CoreIndentedJsonContext.Default.ListStoredCookie);
+        return JsonSerializer.Serialize(all, CoreJsonContext.Indented.ListStoredCookie);
     }
 }

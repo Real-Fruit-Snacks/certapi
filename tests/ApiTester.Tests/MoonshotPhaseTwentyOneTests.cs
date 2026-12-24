@@ -9,7 +9,6 @@ using ApiTester.Cli;
 using ApiTester.Cli.Commands;
 using ApiTester.Cli.Mcp;
 using ApiTester.Core;
-using ApiTester.Grpc;
 
 namespace ApiTester.Tests;
 
@@ -28,7 +27,6 @@ public class MoonshotPhaseTwentyOneTests
         LiveStatePath = Path.Combine(dir, "live.json"),
         UserConfigPath = null,
         SafeMode = safeMode,
-        IsGuiRunning = () => false
     };
 
     private static JsonDocument RunMcpSession(McpServer server, params string[] jsonRpcLines)
@@ -85,7 +83,7 @@ public class MoonshotPhaseTwentyOneTests
             Assert.NotNull(pathPolicy.CheckPath("http://127.0.0.1/v1/a%5cb"));
             Assert.NotNull(pathPolicy.CheckPath("http://127.0.0.1/v2/orders"));
 
-            // 3. Comprehensive --read-only across HTTP, GraphQL query vs mutation, grpc_call, ws_exchange, cors_check, diff_env
+            // 3. Comprehensive --read-only across HTTP, GraphQL query vs mutation, ws_exchange, cors_check, diff_env
             var scenario = MockScenario.Parse("""
                 {
                   "routes": [
@@ -107,7 +105,6 @@ public class MoonshotPhaseTwentyOneTests
                 services: CreateServices(dir),
                 stderr: TextWriter.Null,
                 overrides: new TransportOverrides(),
-                protoset: null,
                 notifier: null,
                 maxBody: McpCommand.DefaultMaxBody,
                 dlpPolicy: pathPolicy);
@@ -131,10 +128,6 @@ public class MoonshotPhaseTwentyOneTests
 
             // GraphQL mutation BLOCKED under --read-only
             using (var r = RunMcpSession(server, InitReq(), CallToolReq(2, "graphql_query", $"{{\"url\":\"{srv.BaseUrl}v1/graphql\",\"query\":\"mutation {{ deleteAll }}\"}}")))
-                Assert.True(r.RootElement.GetProperty("result").GetProperty("isError").GetBoolean());
-
-            // grpc_call BLOCKED under --read-only
-            using (var r = RunMcpSession(server, InitReq(), CallToolReq(2, "grpc_call", $"{{\"address\":\"{srv.BaseUrl}\",\"method\":\"Svc/Call\"}}")))
                 Assert.True(r.RootElement.GetProperty("result").GetProperty("isError").GetBoolean());
 
             // ws_exchange with outbound messages BLOCKED under --read-only
@@ -214,7 +207,7 @@ public class MoonshotPhaseTwentyOneTests
                 cert: null, allow: new HostAllowlist(["127.0.0.1"]), insecure: false, timeout: 10,
                 includeLocalMachine: false, workspace: wsPath, noAutoToken: true,
                 services: CreateServices(dir), stderr: TextWriter.Null,
-                overrides: new TransportOverrides(), protoset: null, notifier: null,
+                overrides: new TransportOverrides(), notifier: null,
                 maxBody: McpCommand.DefaultMaxBody, dlpPolicy: dlp);
             var server = new McpServer(tools, "3.0.0", resources, outputTransform: dlp.RedactOutput);
 
@@ -358,7 +351,7 @@ public class MoonshotPhaseTwentyOneTests
                 cert: null, allow: new HostAllowlist(["127.0.0.1"]), insecure: false, timeout: 10,
                 includeLocalMachine: false, workspace: null, noAutoToken: true,
                 services: CreateServices(dir), stderr: TextWriter.Null,
-                overrides: new TransportOverrides(), protoset: null, notifier: null,
+                overrides: new TransportOverrides(), notifier: null,
                 maxBody: McpCommand.DefaultMaxBody, dlpPolicy: McpDlpPolicy.None,
                 pinnedCassette: casDoc, pinnedOpenApiJson: openApiJson);
             var server = new McpServer(tools, "3.0.0", resources);
@@ -391,23 +384,17 @@ public class MoonshotPhaseTwentyOneTests
                 Assert.Contains("/v1/orders", r.RootElement.GetRawText());
             }
 
-            // 5. export_sdk works for pinned_openapi, pinned_cassette, inline_proto — and inline_proto rejects disk imports!
+            // 5. export_sdk works for pinned_openapi, and refuses a source it does not know
             using (var r = RunMcpSession(server, InitReq(), CallToolReq(7, "export_sdk", "{\"language\":\"csharp\",\"source\":\"pinned_openapi\"}")))
             {
                 Assert.False(r.RootElement.GetProperty("result").GetProperty("isError").GetBoolean());
                 string code = r.RootElement.GetProperty("result").GetProperty("structuredContent").GetProperty("code").GetString()!;
                 Assert.Contains("GetOrderAsync", code);
             }
-            string evilProto = "syntax = \"proto3\"; import \"nonexistent_host_file.proto\"; message X { string a = 1; }";
-            using (var r = RunMcpSession(server, InitReq(), CallToolReq(8, "export_sdk", $"{{\"language\":\"typescript\",\"source\":\"inline_proto\",\"content\":{JsonSerializer.Serialize(evilProto)}}}")))
-                Assert.True(r.RootElement.GetProperty("result").GetProperty("isError").GetBoolean());
-
-            string goodProto = "syntax = \"proto3\"; package demo; service Ping { rpc Check (PingReq) returns (PingResp); } message PingReq { string name = 1; } message PingResp { bool ok = 1; }";
-            using (var r = RunMcpSession(server, InitReq(), CallToolReq(9, "export_sdk", $"{{\"language\":\"python\",\"source\":\"inline_proto\",\"content\":{JsonSerializer.Serialize(goodProto)}}}")))
+            using (var r = RunMcpSession(server, InitReq(), CallToolReq(8, "export_sdk", "{\"language\":\"python\",\"source\":\"inline_proto\",\"content\":\"x\"}")))
             {
-                Assert.False(r.RootElement.GetProperty("result").GetProperty("isError").GetBoolean());
-                string code = r.RootElement.GetProperty("result").GetProperty("structuredContent").GetProperty("code").GetString()!;
-                Assert.Contains("def ping_check", code);
+                Assert.True(r.RootElement.GetProperty("result").GetProperty("isError").GetBoolean());
+                Assert.Contains("inline_openapi", r.RootElement.GetRawText());
             }
         }
         finally { try { Directory.Delete(dir, true); } catch { } }
@@ -480,18 +467,6 @@ public class MoonshotPhaseTwentyOneTests
                 Assert.DoesNotContain("class class:", code);
                 Assert.DoesNotContain("def None(", code);
             }
-
-            // Also verify CLI export sdk --from-proto with local import + --from-cassette
-            string commonProto = Path.Combine(dir, "common.proto");
-            string svcProto = Path.Combine(dir, "svc.proto");
-            File.WriteAllText(commonProto, "syntax = \"proto3\"; package acme; message Id { string value = 1; }");
-            File.WriteAllText(svcProto, "syntax = \"proto3\"; package acme; import \"common.proto\"; service Store { rpc Get (Id) returns (Item); } message Item { Id id = 1; int64 count = 2; }");
-
-            var tsOut = new StringWriter();
-            Assert.Equal(ExitCodes.Ok, CliApp.Run(["export", "sdk", "typescript", "--from-proto", svcProto, "--proto-path", dir],
-                tsOut, new StringWriter(), services: CreateServices(dir)));
-            Assert.Contains("export interface Item", tsOut.ToString());
-            Assert.Contains("async storeGet(", tsOut.ToString());
 
             // Cassette -> Python SDK
             var cas = new CassetteDocument
@@ -569,7 +544,7 @@ public class MoonshotPhaseTwentyOneTests
                 cert: null, allow: new HostAllowlist(["127.0.0.1"]), insecure: false, timeout: 10,
                 includeLocalMachine: false, workspace: null, noAutoToken: true,
                 services: CreateServices(dir), stderr: new StringWriter(), overrides: new TransportOverrides(),
-                protoset: null, notifier: null, dlpPolicy: dlp);
+                notifier: null, dlpPolicy: dlp);
             var server = new McpServer(tools, "3.0.0", resources, null,
                 outputTransform: dlp.HasRedaction ? dlp.RedactOutput : null);
 
@@ -672,7 +647,7 @@ public class MoonshotPhaseTwentyOneTests
                 cert: null, allow: new HostAllowlist(["127.0.0.1"]), insecure: false, timeout: 10,
                 includeLocalMachine: false, workspace: ws, noAutoToken: true,
                 services: CreateServices(dir), stderr: new StringWriter(), overrides: new TransportOverrides(),
-                protoset: null, notifier: notifier, dlpPolicy: dlp);
+                notifier: notifier, dlpPolicy: dlp);
 
             // Include a resource with PII in description AND a throwing resource whose exception contains PII
             var resList = resources.ToList();
@@ -787,93 +762,24 @@ public class MoonshotPhaseTwentyOneTests
     }
 
     [Fact]
-    public async Task Mcp_grpc_and_ws_enforce_path_policy_without_uri_collapse_or_non_root_bypass()
+    public void Mcp_ws_enforces_path_policy_without_uri_collapse()
     {
-        await using var grpcSrv = await ApiTester.Tests.Grpc.GrpcTestServer.StartAsync(reflection: true);
         string dir = NewTempDir();
         try
         {
             var dlp = McpDlpPolicy.Create(new McpDlpOptions
             {
-                AllowPaths = ["/v1/**", "/public.ReadService/**"],
-                DenyPaths = ["/admin.AdminService/**", "/grpc.reflection.v1alpha.ServerReflection/**"]
+                AllowPaths = ["/v1/**"],
+                DenyPaths = ["/admin/**"]
             });
             var (tools, _) = McpCommand.Build(
                 cert: null, allow: new HostAllowlist(["127.0.0.1"]), insecure: false, timeout: 5,
                 includeLocalMachine: false, workspace: null, noAutoToken: true,
                 services: CreateServices(dir), stderr: new StringWriter(), overrides: new TransportOverrides(),
-                protoset: null, notifier: null, dlpPolicy: dlp);
-            var grpcCall = tools.First(t => t.Name == "grpc_call");
-            var grpcList = tools.First(t => t.Name == "grpc_list");
+                notifier: null, dlpPolicy: dlp);
             var wsExchange = tools.First(t => t.Name == "ws_exchange");
 
-            // 1. grpc_call with non-root path in address (/v1/allowed) trying to call denied service MUST fail
-            var badAddr = grpcCall.Handler(JsonDocument.Parse(JsonSerializer.Serialize(new { address = grpcSrv.Address + "/v1/allowed", method = "admin.AdminService/WipeAll" })).RootElement);
-            Assert.True(badAddr.IsError);
-            Assert.Contains("without a path", badAddr.Json);
-
-            // 2. grpc_call with bare origin trying to call denied service MUST fail BEFORE reflection/connect
-            var deniedSvc = grpcCall.Handler(JsonDocument.Parse(JsonSerializer.Serialize(new { address = grpcSrv.Address, method = "admin.AdminService/WipeAll" })).RootElement);
-            Assert.True(deniedSvc.IsError);
-            Assert.Contains("blocked by --deny-path", deniedSvc.Json);
-
-            // 3. grpc_list with --deny-path /grpc.reflection.v1alpha.ServerReflection/** MUST fail BEFORE connecting to live Kestrel
-            var deniedList = grpcList.Handler(JsonDocument.Parse(JsonSerializer.Serialize(new { address = grpcSrv.Address })).RootElement);
-            Assert.True(deniedList.IsError);
-            Assert.Contains("blocked by --deny-path", deniedList.Json);
-
-            // 4. grpc_list with --allow-path /grpc.reflection.v1alpha.ServerReflection/** MUST succeed against live Kestrel
-            var allowReflDlp = McpDlpPolicy.Create(new McpDlpOptions
-            {
-                AllowPaths = ["/grpc.reflection.v1alpha.ServerReflection/**"]
-            });
-            var (allowReflTools, _) = McpCommand.Build(
-                cert: null, allow: new HostAllowlist(["127.0.0.1"]), insecure: false, timeout: 5,
-                includeLocalMachine: false, workspace: null, noAutoToken: true,
-                services: CreateServices(dir), stderr: new StringWriter(), overrides: new TransportOverrides(),
-                protoset: null, notifier: null, dlpPolicy: allowReflDlp);
-            var allowedList = allowReflTools.First(t => t.Name == "grpc_list")
-                .Handler(JsonDocument.Parse(JsonSerializer.Serialize(new { address = grpcSrv.Address })).RootElement);
-            Assert.False(allowedList.IsError, allowedList.Json);
-            Assert.Contains("certapi.test.Echo", allowedList.Json);
-
-            // 5. grpc_call with unqualified short service name "Echo/__probe__" against denied service MUST be blocked
-            //    by post-resolution gate BEFORE enumerating available methods!
-            var denyEchoDlp = McpDlpPolicy.Create(new McpDlpOptions
-            {
-                AllowPaths = ["/v1/**"],
-                DenyPaths = ["/certapi.test.Echo/**"]
-            });
-            var (denyEchoTools, _) = McpCommand.Build(
-                cert: null, allow: new HostAllowlist(["127.0.0.1"]), insecure: false, timeout: 5,
-                includeLocalMachine: false, workspace: null, noAutoToken: true,
-                services: CreateServices(dir), stderr: new StringWriter(), overrides: new TransportOverrides(),
-                protoset: null, notifier: null, dlpPolicy: denyEchoDlp);
-            var probeRes = denyEchoTools.First(t => t.Name == "grpc_call")
-                .Handler(JsonDocument.Parse(JsonSerializer.Serialize(new { address = grpcSrv.Address, method = "Echo/__probe__" })).RootElement);
-            Assert.True(probeRes.IsError);
-            Assert.Contains("blocked by --deny-path", probeRes.Json);
-            Assert.DoesNotContain("Unary", probeRes.Json);
-
-            // 5b. grpc_call with unknown unqualified service "NoSuchService/__probe__" MUST NOT leak denied service names
-            var unknownRes = denyEchoTools.First(t => t.Name == "grpc_call")
-                .Handler(JsonDocument.Parse(JsonSerializer.Serialize(new { address = grpcSrv.Address, method = "NoSuchService/__probe__" })).RootElement);
-            Assert.True(unknownRes.IsError);
-            Assert.DoesNotContain("certapi.test.Echo", unknownRes.Json);
-
-            // 5c. grpc_list with pinned protoset AND address MUST succeed even when reflection is denied (no network reflection needed)
-            var pinnedDesc = GrpcDescriptorSet.LoadProtoSource("syntax = \"proto3\"; package p.v1; message Req{} service Ping { rpc Go(Req) returns (Req); }");
-            var (pinnedTools, _) = McpCommand.Build(
-                cert: null, allow: new HostAllowlist(["127.0.0.1"]), insecure: false, timeout: 5,
-                includeLocalMachine: false, workspace: null, noAutoToken: true,
-                services: CreateServices(dir), stderr: new StringWriter(), overrides: new TransportOverrides(),
-                protoset: pinnedDesc, notifier: null, dlpPolicy: dlp);
-            var pinnedList = pinnedTools.First(t => t.Name == "grpc_list")
-                .Handler(JsonDocument.Parse(JsonSerializer.Serialize(new { address = grpcSrv.Address })).RootElement);
-            Assert.False(pinnedList.IsError, pinnedList.Json);
-            Assert.Contains("p.v1.Ping", pinnedList.Json);
-
-            // 6. ws_exchange with dot-segment traversal MUST fail BEFORE UriBuilder collapses '..'
+            // ws_exchange with dot-segment traversal MUST fail BEFORE UriBuilder collapses '..'
             var wsDot = wsExchange.Handler(JsonDocument.Parse("""{"url":"ws://127.0.0.1:1/v1/public/../public"}""").RootElement);
             Assert.True(wsDot.IsError);
             Assert.Contains("dot-segment", wsDot.Json);
@@ -961,7 +867,7 @@ public class MoonshotPhaseTwentyOneTests
                 cert: null, allow: new HostAllowlist(["127.0.0.1", "vault.corp.example"]), insecure: false, timeout: 10,
                 includeLocalMachine: false, workspace: ws, noAutoToken: true,
                 services: CreateServices(dir), stderr: new StringWriter(), overrides: new TransportOverrides(),
-                protoset: null, notifier: null, dlpPolicy: dlp);
+                notifier: null, dlpPolicy: dlp);
             var diffEnv = tools.First(t => t.Name == "diff_env");
             string baseUrl = $"http://127.0.0.1:{port}";
 
@@ -1023,7 +929,7 @@ public class MoonshotPhaseTwentyOneTests
                 cert: null, allow: new HostAllowlist(["127.0.0.1"]), insecure: false, timeout: 10,
                 includeLocalMachine: false, workspace: sameWs, noAutoToken: true,
                 services: CreateServices(dir), stderr: new StringWriter(), overrides: new TransportOverrides(),
-                protoset: null, notifier: null, dlpPolicy: dlp);
+                notifier: null, dlpPolicy: dlp);
             var sameRes = sameTools.First(t => t.Name == "diff_env").Handler(JsonDocument.Parse(JsonSerializer.Serialize(new
             {
                 leftUrl = baseUrl, rightUrl = baseUrl, leftEnv = "local", rightEnv = "local"
@@ -1041,7 +947,7 @@ public class MoonshotPhaseTwentyOneTests
     }
 
     [Fact]
-    public void SdkGenerator_escapes_python_docstrings_avoids_collisions_fixes_cs8618_and_resolves_proto_nested_and_maps()
+    public void SdkGenerator_escapes_python_docstrings_avoids_collisions_and_fixes_cs8618()
     {
         // 1. OpenAPI edge cases: trailing backslash/quote docstrings, client/builtin schema name collisions, TS 'query' path param, non-nullable C# refs
         string oa = """
@@ -1101,38 +1007,7 @@ public class MoonshotPhaseTwentyOneTests
         Assert.DoesNotContain("\"\"\"", py);
         Assert.Contains("        \"Returns \\\"ok\\\" \\\\users\\\\profile trailing\\\\\"", py);
 
-        // 2. ProtoSdkAdapter nested message, nested enum, and map<K,V> resolution
-        string proto = """
-            syntax = "proto3";
-            package acme.v1;
-            message Order {
-              enum State { PENDING = 0; PAID = 1; }
-              message Item { string sku = 1; int32 qty = 2; }
-              State state = 1;
-              repeated Item items = 2;
-              map<string, int32> labels = 3;
-            }
-            service OrderService {
-              rpc GetOrder (Order) returns (Order);
-            }
-            """;
-        var protoSchema = ProtoSdkAdapter.FromProtoSource(proto);
-        string protoCs = SdkGenerator.Generate("csharp", protoSchema);
-        Assert.Contains("public enum OrderState", protoCs);
-        Assert.Contains("public sealed record OrderItem", protoCs);
-        Assert.Contains("public OrderState? State", protoCs);
-        Assert.Contains("List<OrderItem>", protoCs);
-        Assert.Contains("Dictionary<string, int>", protoCs);
-
-        string protoTs = SdkGenerator.Generate("typescript", protoSchema);
-        Assert.Contains("\"items\"?: OrderItem[];", protoTs);
-        Assert.Contains("\"labels\"?: Record<string, number>;", protoTs);
-
-        string protoPy = SdkGenerator.Generate("python", protoSchema);
-        Assert.Contains("items: Optional[list[OrderItem]] = None", protoPy);
-        Assert.Contains("labels: Optional[dict[str, int]] = None", protoPy);
-
-        // 3. C# title="HTTP" must NOT shadow System.Net.Http.HttpClient; Python param "json" must NOT shadow stdlib json
+        // 2. C# title="HTTP" must NOT shadow System.Net.Http.HttpClient; Python param "json" must NOT shadow stdlib json
         string httpOa = """
             {
               "openapi": "3.0.3",
@@ -1158,21 +1033,5 @@ public class MoonshotPhaseTwentyOneTests
         Assert.DoesNotContain("public sealed class HttpClient :", httpCs);
         string httpPy = SdkGenerator.Generate("python", httpSchema);
         Assert.Contains("def ping(self, json_2: Optional[bool] = None, str_: Optional[str] = None, hasattr_2: Optional[str] = None)", httpPy);
-
-        // 4. ProtoSdkAdapter colliding flattened names (top-level Order_Item + nested Order.Item) must keep BOTH types!
-        string collideProto = """
-            syntax = "proto3";
-            package acme.v1;
-            message Order_Item { string legacy_only = 1; }
-            message Order {
-              message Item { string sku = 1; }
-              Item item = 1;
-              Order_Item legacy = 2;
-            }
-            """;
-        var collideSchema = ProtoSdkAdapter.FromProtoSource(collideProto);
-        Assert.Equal(3, collideSchema.Types.Count);
-        Assert.Contains(collideSchema.Types, t => t.Fields.Any(f => f.Name == "legacy_only"));
-        Assert.Contains(collideSchema.Types, t => t.Fields.Any(f => f.Name == "sku"));
     }
 }

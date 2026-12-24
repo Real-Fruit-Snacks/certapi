@@ -25,7 +25,6 @@ public class FuzzCommandTests
             var services = new CliServices
             {
                 LiveStatePath = statePath,
-                IsGuiRunning = () => false,
                 ListCertificates = _ => new[]
                 {
                     new CertificateInfo

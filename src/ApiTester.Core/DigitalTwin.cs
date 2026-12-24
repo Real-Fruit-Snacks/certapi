@@ -576,6 +576,9 @@ public sealed class DigitalTwinServer : IAsyncDisposable
         {
             TcpClient client;
             try { client = await _listener.AcceptTcpClientAsync(ct).ConfigureAwait(false); }
+            // A connection reset while it waited to be accepted is that connection's problem.
+            catch (System.Net.Sockets.SocketException ex) when (!ct.IsCancellationRequested &&
+                ex.SocketErrorCode is System.Net.Sockets.SocketError.ConnectionReset or System.Net.Sockets.SocketError.ConnectionAborted) { continue; }
             catch { break; }
 
             int id = Interlocked.Increment(ref _connSeq);

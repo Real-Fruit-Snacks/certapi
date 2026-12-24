@@ -1,0 +1,18 @@
+Transport:
+  --proxy <url>           Route through this proxy: http(s), or socks4/socks4a/socks5
+                          (an `ssh -D` tunnel is a socks5 proxy)
+  --no-proxy              Ignore the system/PAC proxy
+  --proxy-user <u:pass>   Proxy credentials
+  --noproxy <list>        Hosts that bypass the proxy, comma-separated (repeatable), NO_PROXY-style
+                          (an explicit list overrides the NO_PROXY environment variable)
+  --revocation <mode>     Check whether the server's certificate has been revoked:
+                          none (default), offline, or online — same rules as `send`
+  --revocation-strict     Make an undeterminable revocation status fatal (needs
+                          --revocation offline or online)
+  --ca-file <pem>         Trust the root(s) in this file for this run (repeatable)
+  --tls-min <1.2|1.3>     Refuse to negotiate below this TLS version (--tlsv1.2 /
+                          --tlsv1.3, curl's spelling)
+  --connect-timeout <s>   Separate budget for connecting: TCP, proxy tunnel, TLS (doctor
+                          gives its TLS stage at least 30 s)
+  --no-env-proxy          Ignore HTTP(S)_PROXY / NO_PROXY from the environment
+  --offline               No certificate downloads, no online revocation

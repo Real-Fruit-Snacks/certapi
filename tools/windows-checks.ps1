@@ -18,7 +18,7 @@
       - with -Admin, the same certificate in LocalMachine\My and a netsh TLS binding on
         127.0.0.1:18443 (only when that port has none), both removed at the end
       - with -State, %AppData%\CertApiTester\state.json, copied into the results folder first
-        and put back at the end (close the desktop app before using -State)
+        and put back at the end
     A run that was cut off (the window closed) is cleaned up by the next one: leftover
     certapi-check certificates are removed and leftover test servers stopped.
 
@@ -270,7 +270,6 @@ $script:Thumb = $null
 $script:built = $false
 $PagesBeforeCertapi = $null
 $PublishCli = Join-Path $Work 'publish-cli'
-$PublishApp = Join-Path $Work 'publish-app'
 
 # ---------------------------------------------------------------------------------------------
 # The checks
@@ -381,28 +380,22 @@ if ($SkipTests) {
 Write-Host ""
 Write-Host "== The exe the release ships" -ForegroundColor White
 
-Invoke-Check 'Publish the CLI and the app exactly as release.yml does' {
-    foreach ($pair in @(@('src\ApiTester.Cli', $PublishCli), @('src\ApiTester.App', $PublishApp))) {
-        $r = Invoke-Exe $Dotnet.Source @('publish', (Join-Path $Repo $pair[0]), '--disable-build-servers', '-c', 'Release', '-r', 'win-x64', '--self-contained', '-o', $pair[1], '-nologo', '-v', 'q') -TimeoutSec 1800 -WorkingDirectory $Repo
-        if ($r.Code -ne 0) { Fail ("dotnet publish $($pair[0]) failed:`n" + (Tail ($r.Out + $r.Err))); return }
-    }
+Invoke-Check 'Publish certapi exactly as release.yml does' {
+    $r = Invoke-Exe $Dotnet.Source @('publish', (Join-Path $Repo 'src\ApiTester.Cli'), '--disable-build-servers', '-c', 'Release', '-r', 'win-x64', '-p:CertapiAot=true', '-o', $PublishCli, '-nologo', '-v', 'q') -TimeoutSec 1800 -WorkingDirectory $Repo
+    if ($r.Code -ne 0) { Fail ("dotnet publish failed (Native AOT also needs the Visual Studio C++ build tools):`n" + (Tail ($r.Out + $r.Err))); return }
     if (-not (Test-Path (Join-Path $PublishCli 'certapi.exe'))) { Fail 'publish produced no certapi.exe'; return }
-    # The release uploads certapi.exe, ApiTester.App.exe and the msquic.dll that HTTP/3 needs beside them.
+    # The release uploads certapi.exe and the msquic.dll that HTTP/3 needs beside it.
     $quicCli = Join-Path $PublishCli 'msquic.dll'
-    $quicApp = Join-Path $PublishApp 'msquic.dll'
-    if (-not (Test-Path $quicCli) -or -not (Test-Path $quicApp)) { Fail 'publish left out msquic.dll (see src\MsQuicBesideExe.targets): --http3 cannot work'; return }
-    if ((Get-FileHash $quicCli).Hash -ne (Get-FileHash $quicApp).Hash) { Fail 'the app and the command line were published with different msquic.dll files'; return }
+    if (-not (Test-Path $quicCli)) { Fail 'publish left out msquic.dll (see src\MsQuicBesideExe.targets): --http3 cannot work'; return }
     $released = Join-Path $Work 'released'
     New-Item -ItemType Directory -Path $released | Out-Null
     Copy-Item (Join-Path $PublishCli 'certapi.exe') $released
     Copy-Item $quicCli $released
     $script:Exe = Join-Path $released 'certapi.exe'
-    $shipped = @('certapi.exe', 'ApiTester.App.exe', 'msquic.dll')
+    $shipped = @('certapi.exe', 'msquic.dll')
     $extraCli = @(Get-ChildItem $PublishCli -File | Where-Object { $_.Name -notin $shipped -and $_.Extension -notin @('.pdb', '.xml') } | ForEach-Object { $_.Name })
-    $extraApp = @(Get-ChildItem $PublishApp -File | Where-Object { $_.Name -notin $shipped -and $_.Extension -notin @('.pdb', '.xml') } | ForEach-Object { $_.Name })
     $note = "the checks below use certapi.exe and msquic.dll on their own, as a release user gets them"
     if ($extraCli.Count -gt 0) { $note += "`nleft beside certapi.exe (not in the release): " + ($extraCli -join ', ') }
-    if ($extraApp.Count -gt 0) { $note += "`nleft beside ApiTester.App.exe (not in the release): " + ($extraApp -join ', ') }
     Pass $note
 }
 if (-not $script:Exe) { throw 'Nothing to check without a published certapi.exe.' }
@@ -745,7 +738,6 @@ if (-not $State) {
     Invoke-Check 'An unreadable workspace is kept, once' { Skip 'run with -State (uses your real state.json, backed up and restored)' }
 } else {
     Invoke-Check 'An unreadable workspace is kept, once' {
-        if (Get-Process -Name 'ApiTester.App' -ErrorAction SilentlyContinue) { Skip 'close the desktop app first: it saves over state.json'; return }
         $live = Join-Path (Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'CertApiTester') 'state.json'
         $backup = Join-Path $Work 'state.json.original'
         $restored = Join-Path $Work 'state-restored.txt'
@@ -810,20 +802,8 @@ if (-not $State) {
 # What only a person can check
 # ---------------------------------------------------------------------------------------------
 
-$app = Join-Path $PublishApp 'ApiTester.App.exe'
 $manual = @"
-By hand (none of this can be scripted). The app at $app
-uses your real workspace, like the installed one.
-
-  Desktop app
-  - send from one tab, switch tabs before it answers: the answer stays with its own tab
-  - Help > About > Check for updates
-  - Capture session: Cancel keeps no tokens; Finish works once
-  - middle-click closes a tab; a tab whose certificate the filter hides keeps its certificate
-  - a saved request with no website, first 2xx: "Remembered website & certificate" appears
-  - with the app closed, put "{ x" in %AppData%\CertApiTester\state.json and start it twice:
-    one state.json.unreadable-*.bak, a note in the status line, the theme still loads
-    (put your state.json back afterwards)
+By hand (none of this can be scripted).
 
   Command line, at an interactive console
   - certapi ws <a WebSocket URL>, type a line with an accented letter: it arrives intact

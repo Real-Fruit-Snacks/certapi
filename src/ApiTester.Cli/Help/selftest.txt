@@ -1,0 +1,10 @@
+Usage: certapi selftest [--json]
+
+Stands up a local mutual-TLS server with generated certificates and proves the
+whole client-certificate path end to end — no real endpoint needed.
+
+Global: --debug (verbose diagnostics) and --log-file <path> work here too.
+
+Examples:
+  certapi selftest
+  certapi selftest --debug

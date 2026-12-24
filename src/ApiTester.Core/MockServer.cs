@@ -230,8 +230,8 @@ public sealed record MockCors(IReadOnlyList<string>? Origins)
 }
 
 /// <summary>Generates the self-signed certificates a TLS/mTLS mock server uses and writes the public
-/// certs (and, for mTLS, a ready-to-use client .pfx) to a folder. Shared by the CLI and the GUI so
-/// both produce identical files.</summary>
+/// certs (and, for mTLS, a ready-to-use client .pfx) to a folder. Shared by every command that starts
+/// one, so all produce identical files.</summary>
 /// <summary>How the mock's own server certificate should misbehave. Every client-side TLS error
 /// this product reports is otherwise only reachable from inside the test suite; these make each of
 /// them reproducible at a terminal, which is what turns the mock into a test bed for `doctor` and
@@ -536,7 +536,7 @@ public sealed record MockRequestLog(string Method, string Path, int Status, stri
 /// <summary>
 /// A small standing local test server you can fire requests at — the persistent counterpart to the
 /// one-shot self-test. It reflects each request back as JSON (method, path, query, headers, body, and
-/// the presented client certificate under mTLS), and serves a few fixed routes so the app's own
+/// the presented client certificate under mTLS), and serves a few fixed routes so certapi's own
 /// features can be exercised end-to-end without a real API:
 /// <list type="bullet">
 ///   <item><c>/status/{code}</c> — responds with that HTTP status.</item>

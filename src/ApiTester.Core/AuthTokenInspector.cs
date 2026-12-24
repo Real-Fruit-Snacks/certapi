@@ -35,6 +35,7 @@ public sealed class AuthInspectResult
 [JsonSerializable(typeof(AuthInspectField))]
 [JsonSerializable(typeof(Asn1NodeSummary))]
 [JsonSourceGenerationOptions(
+    GenerationMode = JsonSourceGenerationMode.Metadata,
     WriteIndented = true,
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]

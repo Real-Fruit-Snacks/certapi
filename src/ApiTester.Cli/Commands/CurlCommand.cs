@@ -11,49 +11,7 @@ namespace ApiTester.Cli.Commands;
 /// names a file (or, as curl's Windows build reads it, a store certificate).</summary>
 public static class CurlCommand
 {
-    public const string Help = """
-        Usage: certapi curl <curl arguments…>
-               certapi curl "curl -sS -H 'Accept: application/json' https://api.example.com/v1/me"
-
-        Runs a curl command as curl would read it, through certapi's send: paste the command as it
-        is (with or without the leading curl), quoted as one argument or as separate arguments.
-        bash quoting, line continuations (\ and cmd's ^), and "Copy as cURL" from a browser all
-        work. Options typed after the quoted command are added to it. A backslash in a Windows path
-        is kept (-E C:\certs\me.pfx); one before a space, a quote or $ escapes it, as in bash.
-
-        Where curl and certapi send differ, curl's meaning is kept:
-          redirects               followed only with -L, as in curl (send follows them by default)
-          -d, --data, --data-urlencode
-                                  a form body (application/x-www-form-urlencoded) unless a
-                                  Content-Type header says otherwise; several are joined with &
-          -d @file                the file's text with line breaks removed, as curl reads it;
-                                  --data-binary @file sends it byte for byte
-          --json <data>           the data as JSON, with Content-Type and Accept application/json
-          --cert / -E <file[:password]>
-                                  a certificate file (.pfx/.p12/.pem; --key for a separate key,
-                                  --pass for its password). CurrentUser\MY\<thumbprint> or
-                                  LocalMachine\MY\<thumbprint> picks one from the Windows store,
-                                  as curl's Windows build does, and anything that is not a file
-                                  is looked up in the store by thumbprint or subject
-          -c, --cookie-jar <file> cookies are saved to the file (and, as with send, read from it)
-          -v, --verbose           certapi's diagnostics on stderr (--debug)
-
-        Everything else is send's own option of the same name (see certapi send --help), and
-        certapi's options can be added to the command: --timing, --pretty, --assert, --debug,
-        --cert-issuer, --store. A curl option certapi does not have is reported, not ignored.
-
-        certapi's certificate options work here as on send:
-        """ + "\n" + CliCert.HelpLines + "\n" + """
-        Global: --debug (verbose diagnostics) and --log-file <path> work here too.
-
-        Examples:
-          certapi curl "curl -fsSL https://api.example.com/health"
-          certapi curl curl -X POST https://api.example.com/login -d user=me -d pass=secret
-          certapi curl -sS -E "CurrentUser\MY\3f1c…" https://mtls.example.com/whoami --timing
-
-        Exit codes as send's: 0 on a response (1 with -f and a status of 400 or more), 1 when no
-        response came back, 2 for a usage error.
-        """;
+    public static string Help => HelpText.For("curl");
 
     public static int Run(Args args, TextWriter stdout, TextWriter stderr, Stream bodyOut, CliServices services)
     {
@@ -92,6 +50,13 @@ public static class CurlCommand
 
     private enum DataKind { Text, Binary, Raw, Json, Encoded }
 
+    /// <summary>One -d option. A class: a list of tuples costs the released exe 25 KB of its own code.</summary>
+    private sealed class DataPart(DataKind kind, string value)
+    {
+        public DataKind Kind => kind;
+        public string Value => value;
+    }
+
     /// <summary>curl's arguments as send's. Exposed for the tests, which check the translation
     /// itself as well as what it sends.</summary>
     internal static List<string> Translate(IReadOnlyList<string> curlTokens)
@@ -100,7 +65,7 @@ public static class CurlCommand
         var expanded = new Args(curlTokens, "curl").ExpandedTokens;
 
         var output = new List<string>();
-        var data = new List<(DataKind Kind, string Value)>();
+        var data = new List<DataPart>();
         bool follow = false, get = false, json = false, contentTypeGiven = false, acceptGiven = false, verbose = false, urlencode = false;
         bool ended = false;
         for (int i = 0; i < expanded.Count; i++)
@@ -108,7 +73,14 @@ public static class CurlCommand
             string t = expanded[i];
             string Next(string option) => i + 1 < expanded.Count ? expanded[++i]
                 : throw new CliUsageException($"Option {option} needs a value.");
-            if (ended || t == "-" || t.Length < 2 || t[0] != '-') { output.Add(t); continue; }
+            if (ended || t == "-" || t.Length < 2 || t[0] != '-')
+            {
+                // Where a command written for another system throws the body or the headers away.
+                bool discarded = t == "/dev/null" && OperatingSystem.IsWindows() && i > 0 &&
+                    expanded[i - 1] is "-o" or "--output" or "-D" or "--dump-header";
+                output.Add(discarded ? "NUL" : t);
+                continue;
+            }
             if (t == "--") { ended = true; output.Add(t); continue; }
 
             string name = t, inline = "";
@@ -121,11 +93,11 @@ public static class CurlCommand
                 case "-L": case "--location": follow = true; break;
                 case "-G": case "--get": get = true; output.Add(t); break;
                 case "--content-type": contentTypeGiven = true; output.Add("--content-type=" + Value()); break;
-                case "-d": case "--data": case "--data-ascii": data.Add((DataKind.Text, Value())); break;
-                case "--data-binary": data.Add((DataKind.Binary, Value())); break;
-                case "--data-raw": data.Add((DataKind.Raw, Value())); break;
-                case "--json": data.Add((DataKind.Json, Value())); json = true; break;
-                case "--data-urlencode": urlencode = true; data.Add((DataKind.Encoded, Value())); break;
+                case "-d": case "--data": case "--data-ascii": data.Add(new(DataKind.Text, Value())); break;
+                case "--data-binary": data.Add(new(DataKind.Binary, Value())); break;
+                case "--data-raw": data.Add(new(DataKind.Raw, Value())); break;
+                case "--json": data.Add(new(DataKind.Json, Value())); json = true; break;
+                case "--data-urlencode": urlencode = true; data.Add(new(DataKind.Encoded, Value())); break;
                 case "-H": case "--header":
                 {
                     string header = Value();
@@ -202,7 +174,7 @@ public static class CurlCommand
 
     /// <summary>One -d style value as curl sends it: @file reads the file (-d and --json with
     /// line breaks removed, --data-binary as it is), --data-raw is always literal.</summary>
-    private static string Resolve((DataKind Kind, string Value) part)
+    private static string Resolve(DataPart part)
     {
         if (part.Kind == DataKind.Encoded) return SendCommand.UrlEncodedPart(part.Value);
         if (part.Kind == DataKind.Raw || part.Value.Length < 2 || part.Value[0] != '@') return part.Value;

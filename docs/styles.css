@@ -140,17 +140,11 @@ footer { border-top: 1px solid var(--rfs-line); padding-block: 1.75rem; font-siz
 .section-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 1.5rem; margin-bottom: 1.9rem }
 .section-head a, .text-link { font-weight: 650; display: inline-flex; align-items: center; min-height: 44px; gap: .48rem; min-width: 0; max-width: 100%; flex-shrink: 0 }
 .text-link svg, .section-head svg { width: 1rem; height: 1rem }
-.screen { display: block; border: 1px solid var(--rfs-line-strong); border-radius: 12px; overflow: clip; cursor: zoom-in }
-.screen:hover { border-color: var(--rfs-beacon-ink) }
-.screen img { width: 100% }
-.screen + figcaption { text-align: center; margin-top: .8rem; font-size: .88rem; color: var(--rfs-mute) }
-#keys { margin-top: 2.4rem }
-.keys { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 2.6rem }
-.keys > div { display: flex; align-items: center; gap: .8rem; padding-block: .85rem; border-bottom: 1px solid var(--rfs-line) }
-.keys > div:last-child:nth-child(odd) { grid-column: auto }
-.keys dt { min-width: 6.7rem; color: var(--rfs-mute); font: 530 .875rem var(--rfs-font-mono) }
-.keys dd { font-size: .94rem; margin: 0 }
-.keys kbd { font: 600 .8rem/1.8 var(--rfs-font-mono); background: var(--rfs-surface); padding: .18em .44em; border: solid var(--rfs-line); border-width: 1px 1px 2px; border-radius: 4px; color: var(--rfs-text) }
+#common { margin-top: 2.4rem }
+.command-list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 2.6rem }
+.command-list > div { display: flex; align-items: center; gap: .8rem; padding-block: .85rem; border-bottom: 1px solid var(--rfs-line) }
+.command-list dt { min-width: 4.4rem; color: var(--rfs-steel-ink); font: 600 .875rem var(--rfs-font-mono) }
+.command-list dd { font-size: .94rem; margin: 0 }
 .seal { overflow: clip; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: center; background: var(--rfs-surface); border: 1px solid var(--rfs-line); border-radius: 12px; margin-top: 2rem }
 .seal-stage { align-self: stretch; display: grid; place-items: center; background: radial-gradient(ellipse at 50% 50% in oklab, color-mix(in oklab, var(--rfs-steel) 14%, var(--rfs-bg)), var(--rfs-bg) 75%); border-inline-end: 1px solid var(--rfs-line); padding: clamp(.6rem,2vw,2rem) }
 .seal-art { max-width: 31rem; overflow: visible }
@@ -184,10 +178,11 @@ footer { border-top: 1px solid var(--rfs-line); padding-block: 1.75rem; font-siz
 .downloads .rfs-btn { margin-top: auto; min-height: 46px }
 .requirements { display: flex; align-items: start; gap: .8rem; color: var(--rfs-mute); margin-bottom: 2.6rem }
 .requirements svg { color: var(--rfs-steel-ink); margin-top: 2px }
-#install .rfs-code-card { margin: 1rem 0 .85rem }
+.requirements p + p { margin-top: .6rem }
+.section .rfs-code-card { margin: 1rem 0 .85rem }
 #install .copy { min-width: min(107px, 100%) }
-#install pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.75 }
-#install pre code { font-size: 1em }
+.section pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.75 }
+.section pre code { font-size: 1em }
 .handbook { margin-top: 2rem; display: grid; grid-template-columns: 1fr 1fr; gap: 0 2rem }
 .handbook a { color: var(--rfs-text); font-size: 1.06rem; font-weight: 650; border-bottom: 1px solid var(--rfs-line); padding-block: 1.2rem }
 @container app (max-width:73em) {
@@ -201,7 +196,7 @@ footer { border-top: 1px solid var(--rfs-line); padding-block: 1.75rem; font-siz
   .intro .actions { gap: .65rem }
   .intro .rfs-btn { padding-inline: .95rem; font-size: .85rem }
   .routes a { gap: .6rem }
-  .keys { grid-template-columns: 1fr 1fr }
+  .command-list { grid-template-columns: 1fr 1fr }
 }
 @container app (max-width:60em) {
   .hero-art { left: 74% }
@@ -221,7 +216,7 @@ footer { border-top: 1px solid var(--rfs-line); padding-block: 1.75rem; font-siz
   .intro { width: 100%; padding: 2.6rem 0 .3rem }
   .intro .actions { margin-top: 1.44rem; flex-direction: row }
   .intro .rfs-btn { min-width: auto; font-size: .91rem }
-  .routes, .keys, .downloads, .handbook, .seal { grid-template-columns: minmax(0,1fr) }
+  .routes, .command-list, .downloads, .handbook, .seal { grid-template-columns: minmax(0,1fr) }
   .routes { padding: .65rem 0; gap: 0 }
   .routes a { flex-direction: row; align-items: center; padding: 1rem 0; gap: 1rem }
   .routes a + a { border-left: 0; border-top: 1px solid var(--rfs-line) }
@@ -242,8 +237,8 @@ footer { border-top: 1px solid var(--rfs-line); padding-block: 1.75rem; font-siz
   .rfs-code-head { flex-wrap: wrap }
 }
 @container app (max-width: 26em) {
-  .keys > div { gap: .4rem; flex-wrap: wrap }
-  .keys dt, .keys dd { flex: 1 1 7rem }
+  .command-list > div { gap: .4rem; flex-wrap: wrap }
+  .command-list dt, .command-list dd { flex: 1 1 7rem }
   .runs { grid-template-columns: minmax(0, 1fr) }
   .seal figcaption, .downloads article { padding: min(1rem,5vw) }
   .times > div { grid-template-columns: minmax(0, 1fr); gap: .28rem }

@@ -36,7 +36,7 @@ public static class McpHostConfig
     /// An MCP host chooses the working directory, so a relative path that works here would not work there.</summary>
     private static readonly HashSet<string> PathOptions = new(StringComparer.OrdinalIgnoreCase)
     {
-        "--workspace", "--cert-file", "--key-file", "--key", "--protoset", "--ca-file", "--cacert",
+        "--workspace", "--cert-file", "--key-file", "--key", "--ca-file", "--cacert",
         "--config", "--cassette", "--openapi", "--audit-log", "--record-cassette"
     };
 

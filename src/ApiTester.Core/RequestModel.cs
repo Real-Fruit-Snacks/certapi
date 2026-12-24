@@ -1,63 +1,42 @@
 using System.Collections.Generic;
-using System.Collections.ObjectModel;
-using System.ComponentModel;
 using System.Linq;
 
 namespace ApiTester.Core;
 
 /// <summary>A single request's editable state — the value a tab, history entry, or saved
-/// request is built from. Bindable so the editor reflects changes both ways.</summary>
-public sealed class RequestModel : INotifyPropertyChanged
+/// request is built from.</summary>
+public sealed class RequestModel
 {
-    private string _method = "GET";
-    private string? _baseUrl;
-    private string _path = "";
-    private string? _body;
-    private string _contentType = "application/json";
-    private string _authType = "Auto";
-    private string? _authUser;
-    private string? _authSecret;
-    private string? _authScope;
-    private string? _certThumbprint;
-    private bool _ignoreServerCert;
-    private int _timeoutSeconds = 100;
-    private string? _sourceCollectionId;
-
-    public string Method { get => _method; set { _method = value; Raise(nameof(Method)); } }
-    public string? BaseUrl { get => _baseUrl; set { _baseUrl = value; Raise(nameof(BaseUrl)); } }
-    public string Path { get => _path; set { _path = value; Raise(nameof(Path)); } }
-    public string? Body { get => _body; set { _body = value; Raise(nameof(Body)); } }
-    public string ContentType { get => _contentType; set { _contentType = value; Raise(nameof(ContentType)); } }
-    public string AuthType { get => _authType; set { _authType = value; Raise(nameof(AuthType)); } }
-    public string? AuthUser { get => _authUser; set { _authUser = value; Raise(nameof(AuthUser)); } }
-    public string? AuthSecret { get => _authSecret; set { _authSecret = value; Raise(nameof(AuthSecret)); } }
+    public string Method { get; set; } = "GET";
+    public string? BaseUrl { get; set; }
+    public string Path { get; set; } = "";
+    public string? Body { get; set; }
+    public string ContentType { get; set; } = "application/json";
+    public string AuthType { get; set; } = "Auto";
+    public string? AuthUser { get; set; }
+    public string? AuthSecret { get; set; }
     /// <summary>For <c>AwsSigV4</c>: "region/service", or empty to read both from the host.</summary>
-    public string? AuthScope { get => _authScope; set { _authScope = value; Raise(nameof(AuthScope)); } }
-    public string? CertThumbprint { get => _certThumbprint; set { _certThumbprint = value; Raise(nameof(CertThumbprint)); } }
-    public bool IgnoreServerCert { get => _ignoreServerCert; set { _ignoreServerCert = value; Raise(nameof(IgnoreServerCert)); } }
-    public int TimeoutSeconds { get => _timeoutSeconds; set { _timeoutSeconds = value; Raise(nameof(TimeoutSeconds)); } }
+    public string? AuthScope { get; set; }
+    public string? CertThumbprint { get; set; }
+    public bool IgnoreServerCert { get; set; }
+    public int TimeoutSeconds { get; set; } = 100;
 
     /// <summary>The collection entry this request was opened from (or saved to), so a send can
     /// record the endpoint's last result back on that entry. Null for unlinked requests.</summary>
-    public string? SourceCollectionId
-    {
-        get => _sourceCollectionId;
-        set { _sourceCollectionId = value; Raise(nameof(SourceCollectionId)); }
-    }
+    public string? SourceCollectionId { get; set; }
 
-    public ObservableCollection<HeaderRow> Headers { get; set; } = new();
-    public ObservableCollection<ParamRow> QueryParams { get; set; } = new();
-    public ObservableCollection<CaptureRule> Captures { get; set; } = new();
-    public ObservableCollection<AssertionRule> Assertions { get; set; } = new();
+    public List<HeaderRow> Headers { get; set; } = new();
+    public List<ParamRow> QueryParams { get; set; } = new();
+    public List<CaptureRule> Captures { get; set; } = new();
+    public List<AssertionRule> Assertions { get; set; } = new();
 
     /// <summary>*How* this request reaches the server (proxy, redirects, compression, HTTP version).
     /// A settable property, like the collections above, so System.Text.Json can round-trip it.</summary>
     public TransportSettings Transport { get; set; } = new();
 
-    private bool _isMultipart;
     /// <summary>When true, the body is sent as multipart/form-data built from <see cref="FormParts"/>.</summary>
-    public bool IsMultipart { get => _isMultipart; set { _isMultipart = value; Raise(nameof(IsMultipart)); } }
-    public ObservableCollection<FormPart> FormParts { get; set; } = new();
+    public bool IsMultipart { get; set; }
+    public List<FormPart> FormParts { get; set; } = new();
 
     /// <summary>The enabled, named multipart parts as core parts (files by path, else text values).</summary>
     public IEnumerable<MultipartPart> EnabledParts() =>
@@ -102,36 +81,6 @@ public sealed class RequestModel : INotifyPropertyChanged
         return RequestUrl.EffectiveTemplate(resolve(BaseUrl ?? ""), resolve(Path), resolved);
     }
 
-    /// <summary>Build a history entry from this request and the response it produced.</summary>
-    public HistoryEntry ToHistoryEntry(int? statusCode, HistorySnapshot? snapshot)
-    {
-        var entry = new HistoryEntry
-        {
-            Method = Method,
-            BaseUrl = string.IsNullOrWhiteSpace(BaseUrl) ? null : BaseUrl!.Trim(),
-            Url = Path.Trim(),
-            Params = QueryParams.Select(p => new ParamRow { Enabled = p.Enabled, Key = p.Key, Value = p.Value }).ToList(),
-            Headers = Headers.Select(h => new HeaderRow { Enabled = h.Enabled, Name = h.Name, Value = h.Value }).ToList(),
-            Captures = Captures.Select(c => new CaptureRule { Enabled = c.Enabled, Variable = c.Variable, Source = c.Source, Path = c.Path }).ToList(),
-            Assertions = Assertions.Select(a => new AssertionRule { Enabled = a.Enabled, Target = a.Target, Op = a.Op, Path = a.Path, Value = a.Value }).ToList(),
-            IsMultipart = IsMultipart,
-            FormParts = FormParts.Select(p => new FormPart { Enabled = p.Enabled, Name = p.Name, IsFile = p.IsFile, Value = p.Value }).ToList(),
-            Body = string.IsNullOrEmpty(Body) ? null : Body,
-            ContentType = ContentType,
-            AuthType = AuthType,
-            AuthUser = AuthUser,
-            AuthSecret = AuthSecret,
-            AuthScope = AuthScope,
-            CertThumbprint = CertThumbprint,
-            IgnoreServerCert = IgnoreServerCert,
-            TimeoutSeconds = TimeoutSeconds,
-            Transport = Transport.Clone(),
-            StatusCode = statusCode,
-            Response = snapshot
-        };
-        return entry;
-    }
-
     /// <summary>Build a request model from an imported (cURL or OpenAPI) request.</summary>
     public static RequestModel FromParsed(ParsedRequest p)
     {
@@ -157,67 +106,24 @@ public sealed class RequestModel : INotifyPropertyChanged
         return m;
     }
 
-    /// <summary>Rebuild a request model from a stored history entry.</summary>
-    public static RequestModel FromHistoryEntry(HistoryEntry e)
-    {
-        var m = new RequestModel();
-        m.LoadFrom(e);
-        return m;
-    }
-
-    /// <summary>Copy a stored history entry's fields into this model in place (keeps the
-    /// same instance so open tabs/bindings update rather than being replaced).</summary>
-    public void LoadFrom(HistoryEntry e)
-    {
-        Method = e.Method;
-        BaseUrl = e.BaseUrl ?? "";
-        Path = e.Url;
-        Body = e.Body ?? "";
-        ContentType = e.ContentType;
-        AuthType = SavedAuth.Normalize(e.AuthType);
-        AuthUser = e.AuthUser;
-        AuthSecret = e.AuthSecret;
-        AuthScope = e.AuthScope;
-        CertThumbprint = e.CertThumbprint;
-        IgnoreServerCert = e.IgnoreServerCert;
-        TimeoutSeconds = e.TimeoutSeconds;
-        Transport.CopyFrom(e.Transport);   // in place, so the editor's bindings survive
-        Headers.Clear();
-        foreach (var h in e.Headers)
-            Headers.Add(new HeaderRow { Enabled = h.Enabled, Name = h.Name, Value = h.Value });
-        QueryParams.Clear();
-        foreach (var p in e.Params)
-            QueryParams.Add(new ParamRow { Enabled = p.Enabled, Key = p.Key, Value = p.Value });
-        Captures.Clear();
-        foreach (var c in e.Captures)
-            Captures.Add(new CaptureRule { Enabled = c.Enabled, Variable = c.Variable, Source = c.Source, Path = c.Path });
-        Assertions.Clear();
-        foreach (var a in e.Assertions)
-            Assertions.Add(new AssertionRule { Enabled = a.Enabled, Target = a.Target, Op = a.Op, Path = a.Path, Value = a.Value });
-        IsMultipart = e.IsMultipart;
-        FormParts.Clear();
-        foreach (var p in e.FormParts)
-            FormParts.Add(new FormPart { Enabled = p.Enabled, Name = p.Name, IsFile = p.IsFile, Value = p.Value });
-    }
-
     internal RequestModel CloneForSave()
     {
         var copy = new RequestModel
         {
-            _method = _method,
-            _baseUrl = _baseUrl,
-            _path = _path,
-            _body = _body,
-            _contentType = _contentType,
-            _authType = _authType,
-            _authUser = _authUser,
-            _authSecret = _authSecret,
-            _authScope = _authScope,
-            _certThumbprint = _certThumbprint,
-            _ignoreServerCert = _ignoreServerCert,
-            _timeoutSeconds = _timeoutSeconds,
-            _sourceCollectionId = _sourceCollectionId,
-            _isMultipart = _isMultipart,
+            Method = Method,
+            BaseUrl = BaseUrl,
+            Path = Path,
+            Body = Body,
+            ContentType = ContentType,
+            AuthType = AuthType,
+            AuthUser = AuthUser,
+            AuthSecret = AuthSecret,
+            AuthScope = AuthScope,
+            CertThumbprint = CertThumbprint,
+            IgnoreServerCert = IgnoreServerCert,
+            TimeoutSeconds = TimeoutSeconds,
+            SourceCollectionId = SourceCollectionId,
+            IsMultipart = IsMultipart,
             Transport = Transport.Clone()
         };
         foreach (var h in Headers) copy.Headers.Add(new HeaderRow { Enabled = h.Enabled, Name = h.Name, Value = h.Value });
@@ -227,7 +133,4 @@ public sealed class RequestModel : INotifyPropertyChanged
         foreach (var f in FormParts) copy.FormParts.Add(new FormPart { Enabled = f.Enabled, Name = f.Name, IsFile = f.IsFile, Value = f.Value });
         return copy;
     }
-
-    public event PropertyChangedEventHandler? PropertyChanged;
-    private void Raise(string n) => PropertyChanged?.Invoke(this, new(n));
 }

@@ -1,7 +1,7 @@
 namespace ApiTester.Core;
 
 /// <summary>Corporate read-only safe-mode enforcement shared across CLI commands, batch runners,
-/// MCP tools, gateways, and the local Studio server. Prevents state-mutating HTTP methods, protocol
+/// MCP tools, and gateways. Prevents state-mutating HTTP methods, protocol
 /// writes, active security probes, and host-level trust/proxy/binary mutations when
 /// <c>--safe-mode</c> or <c>"safeMode": true</c> is active.</summary>
 public static class SafeModePolicy
@@ -19,8 +19,8 @@ public static class SafeModePolicy
 
     /// <summary>Returns null when the HTTP request is permitted under safe mode, or a plain human
     /// explanation when blocked. When <paramref name="graphqlDocument"/> is provided on an explicit
-    /// GraphQL path (<c>send --graphql</c>, <c>graphql query</c>, <c>mcp graphql_query</c>, Studio
-    /// GraphQL explorer), ALWAYS inspects the GraphQL document (even on <c>GET</c>/<c>OPTIONS</c>)
+    /// GraphQL path (<c>send --graphql</c>, <c>graphql query</c>, <c>mcp graphql_query</c>),
+    /// ALWAYS inspects the GraphQL document (even on <c>GET</c>/<c>OPTIONS</c>)
     /// so a GraphQL <c>mutation</c> or <c>subscription</c> can never bypass safe mode.</summary>
     public static string? DescribeHttpBlock(
         string? method,
@@ -49,8 +49,8 @@ public static class SafeModePolicy
         return $"Safe mode is enabled: HTTP {normalized} is blocked (only GET, HEAD, OPTIONS, and read-only GraphQL queries are permitted).";
     }
 
-    /// <summary>Returns a plain safe-mode refusal message for non-HTTP mutating operations (gRPC
-    /// calls, WebSocket sends, MQTT publish, SignalR invoke/stream, active audit probes, gateways,
+    /// <summary>Returns a plain safe-mode refusal message for non-HTTP mutating operations
+    /// (WebSocket sends, MQTT publish, SignalR invoke/stream, active audit probes, gateways,
     /// PKI/trust/binary mutations, or system proxy changes).</summary>
     public static string DescribeBlockedAction(string action) =>
         $"Safe mode is enabled: {action} is blocked in read-only mode.";

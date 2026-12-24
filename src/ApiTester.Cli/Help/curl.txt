@@ -1,0 +1,41 @@
+Usage: certapi curl <curl arguments…>
+       certapi curl "curl -sS -H 'Accept: application/json' https://api.example.com/v1/me"
+
+Runs a curl command as curl would read it, through certapi's send: paste the command as it
+is (with or without the leading curl), quoted as one argument or as separate arguments.
+bash quoting, line continuations (\ and cmd's ^), and "Copy as cURL" from a browser all
+work. Options typed after the quoted command are added to it. A backslash in a Windows path
+is kept (-E C:\certs\me.pfx); one before a space, a quote or $ escapes it, as in bash.
+
+Where curl and certapi send differ, curl's meaning is kept:
+  redirects               followed only with -L, as in curl (send follows them by default)
+  -d, --data, --data-urlencode
+                          a form body (application/x-www-form-urlencoded) unless a
+                          Content-Type header says otherwise; several are joined with &
+  -d @file                the file's text with line breaks removed, as curl reads it;
+                          --data-binary @file sends it byte for byte
+  --json <data>           the data as JSON, with Content-Type and Accept application/json
+  --cert / -E <file[:password]>
+                          a certificate file (.pfx/.p12/.pem; --key for a separate key,
+                          --pass for its password). CurrentUser\MY\<thumbprint> or
+                          LocalMachine\MY\<thumbprint> picks one from the Windows store,
+                          as curl's Windows build does, and anything that is not a file
+                          is looked up in the store by thumbprint or subject
+  -c, --cookie-jar <file> cookies are saved to the file (and, as with send, read from it)
+  -v, --verbose           certapi's diagnostics on stderr (--debug)
+
+Everything else is send's own option of the same name (see certapi send --help), and
+certapi's options can be added to the command: --timing, --pretty, --assert, --debug,
+--cert-issuer, --store. A curl option certapi does not have is reported, not ignored.
+
+certapi's certificate options work here as on send:
+<<certificate options>>
+Global: --debug (verbose diagnostics) and --log-file <path> work here too.
+
+Examples:
+  certapi curl "curl -fsSL https://api.example.com/health"
+  certapi curl curl -X POST https://api.example.com/login -d user=me -d pass=secret
+  certapi curl -sS -E "CurrentUser\MY\3f1c…" https://mtls.example.com/whoami --timing
+
+Exit codes as send's: 0 on a response (1 with -f and a status of 400 or more), 1 when no
+response came back, 2 for a usage error.

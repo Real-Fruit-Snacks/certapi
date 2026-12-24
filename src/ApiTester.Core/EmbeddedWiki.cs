@@ -22,7 +22,6 @@ public sealed record WikiSearchHit(
 /// reflection over user types and zero disk or network access.</summary>
 public static class EmbeddedWiki
 {
-    private const string ResourcePrefix = "ApiTester.Core.Wiki.";
 
     private sealed record LoadedChapter(WikiChapterInfo Info, string Markdown, SectionSlice[] Sections);
     private sealed record SectionSlice(string Heading, string Body);
@@ -152,22 +151,11 @@ public static class EmbeddedWiki
 
     private static IReadOnlyList<LoadedChapter> LoadAll()
     {
-        var asm = typeof(EmbeddedWiki).Assembly;
         var list = new List<LoadedChapter>();
 
-        foreach (string resName in asm.GetManifestResourceNames())
+        foreach (var (fileName, markdown) in PackedText.Read(typeof(EmbeddedWiki).Assembly, "wiki"))
         {
-            if (!resName.StartsWith(ResourcePrefix, StringComparison.Ordinal) ||
-                !resName.EndsWith(".md", StringComparison.OrdinalIgnoreCase))
-                continue;
-
-            string fileName = resName[ResourcePrefix.Length..];
             string slug = fileName[..^3];
-
-            using var stream = asm.GetManifestResourceStream(resName);
-            if (stream is null) continue;
-            using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
-            string markdown = reader.ReadToEnd().Replace("\r\n", "\n");
             int byteLen = Encoding.UTF8.GetByteCount(markdown);
 
             ParseChapterMeta(slug, markdown, out string title, out string summary, out var sections);

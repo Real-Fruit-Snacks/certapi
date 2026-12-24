@@ -12,8 +12,8 @@ public sealed record CodeRequest(
     string? CertThumbprint = null,
     string? ContentType = null);
 
-/// <summary>Generates a copy-pasteable request snippet in several languages, so a request built in
-/// the app can be handed to a script or a teammate. Every value is quoted for its language the way
+/// <summary>Generates a copy-pasteable request snippet in several languages, so a request built
+/// here can be handed to a script or a teammate. Every value is quoted for its language the way
 /// that language reads it — a body with a quote, a backslash, a <c>$</c> or a line break arrives
 /// exactly as it was written — and the body's type travels with it.</summary>
 public static class CodeGenerator

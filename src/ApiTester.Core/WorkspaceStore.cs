@@ -2,8 +2,7 @@ namespace ApiTester.Core;
 
 /// <summary>Core-layered unified dispatcher for both single-file (<c>state.json</c>) and
 /// Git-native folder (<c>certapi-workspace.json</c> + <c>collections/</c>) workspaces.
-/// Both <see cref="LocalUiServer"/> (<c>ApiTester.Core</c>) and <c>CliWorkspace</c>
-/// (<c>ApiTester.Cli</c>) delegate here so file and folder workspaces share identical locking,
+/// <c>CliWorkspace</c> (<c>ApiTester.Cli</c>) delegates here so file and folder workspaces share identical locking,
 /// loading, and persistence semantics.</summary>
 public static class WorkspaceStore
 {
@@ -37,10 +36,10 @@ public static class WorkspaceStore
     }
 
     /// <summary>Full load (decrypting secrets) from either a file or folder workspace.</summary>
-    public static AppState LoadFrom(string path, ISecretProtector? protector = null) =>
+    public static AppState LoadFrom(string path, ISecretProtector? protector = null, bool responsesAsStored = false) =>
         IsFolder(path)
             ? FolderWorkspace.Load(path, protector ?? SecretProtection.Default, light: false)
-            : AppState.LoadFrom(path, protector ?? SecretProtection.Default);
+            : AppState.LoadFrom(path, protector ?? SecretProtection.Default, responsesAsStored);
 
     /// <summary>Lightweight read-only load (environments, session tokens/cookies, trust pins) from
     /// either a file or folder workspace.</summary>

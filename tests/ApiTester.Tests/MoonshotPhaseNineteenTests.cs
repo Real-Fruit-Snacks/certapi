@@ -25,7 +25,6 @@ public class MoonshotPhaseNineteenTests
         WorkingDirectory = dir,
         LiveStatePath = Path.Combine(dir, "live.json"),
         UserConfigPath = null,
-        IsGuiRunning = () => false
     };
 
     [Fact]
@@ -789,7 +788,7 @@ public class MoonshotPhaseNineteenTests
             await using var srv = MockServer.Start(0, MockTlsMode.Http, scenario: sc);
             string harOut = Path.Combine(dir, "s.har");
             string casOut = Path.Combine(dir, "s.certsnap");
-            var services = new CliServices { WorkingDirectory = dir, LiveStatePath = Path.Combine(dir, "ws.json"), UserConfigPath = null, IsGuiRunning = () => false };
+            var services = new CliServices { WorkingDirectory = dir, LiveStatePath = Path.Combine(dir, "ws.json"), UserConfigPath = null };
             int rc = CliApp.Run(["send", $"{srv.BaseUrl}secret-ep?api_key=SEND_Q_99", "--har", harOut, "--har-include-secrets", "--cassette", casOut],
                 new StringWriter(), new StringWriter(), services: services);
             Assert.Equal(ExitCodes.Ok, rc);

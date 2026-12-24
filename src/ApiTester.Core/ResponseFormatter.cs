@@ -195,15 +195,6 @@ public sealed class ResponseFormatter
         ConformanceLevel = ConformanceLevel.Document
     };
 
-    private static readonly XmlWriterSettings StreamingXmlWriterSettings = new()
-    {
-        OmitXmlDeclaration = true,
-        Indent = true,
-        IndentChars = "  ",
-        NewLineChars = Environment.NewLine,
-        ConformanceLevel = ConformanceLevel.Document
-    };
-
     private static bool TryXml(byte[] body, out string pretty)
     {
         if (TryStreamXml(body, useTextReaderFallback: false, out pretty, out bool tooLarge))
@@ -232,29 +223,10 @@ public sealed class ResponseFormatter
             // one (6,000 nested elements: 42 KB in, 72 million characters out). Past a cap the
             // body is shown as it came instead of pretty-printed.
             using var capped = new CappedStringWriter(MaxPrettyXmlChars(body.Length));
-            using (var writer = XmlWriter.Create(capped, StreamingXmlWriterSettings))
+            if (!new IndentedXml(capped).Copy(reader))
             {
-                bool hasElement = false;
-                if (reader.Read())
-                {
-                    while (!reader.EOF)
-                    {
-                        if (reader.NodeType == XmlNodeType.XmlDeclaration)
-                        {
-                            reader.Read();
-                            continue;
-                        }
-                        if (reader.NodeType == XmlNodeType.Element)
-                            hasElement = true;
-                        writer.WriteNode(reader, defattr: false);
-                    }
-                }
-                if (!hasElement)
-                {
-                    pretty = string.Empty;
-                    return false;
-                }
-                writer.Flush();
+                pretty = string.Empty;
+                return false;
             }
             pretty = capped.ToString();
             return true;

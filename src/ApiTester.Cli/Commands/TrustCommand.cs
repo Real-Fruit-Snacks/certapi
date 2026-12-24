@@ -11,51 +11,7 @@ namespace ApiTester.Cli.Commands;
 /// added, and removed.</summary>
 public static class TrustCommand
 {
-    public const string Help = """
-        Usage: certapi trust list   [--workspace <file>] [--json]
-               certapi trust add    <host> (--thumbprint <t> | --ca <t> | --spki <b64> | --from-url <https-url> [--ca]) [--workspace <file>]
-               certapi trust remove <host> [--thumbprint <t>] [--workspace <file>]
-
-        Lists, adds, or removes pinned server-certificate thumbprints for a host. A pinned host
-        lets certapi send/run reach it without --insecure. Reads/writes the live GUI state by
-        default, or a --workspace file.
-
-        add:
-          --thumbprint <t>         Pin this exact SHA-1 thumbprint for <host> (colons/spaces fine)
-          --ca <t>                 Pin an ISSUER instead: a certificate issued for <host> whose
-                                   chain this CA (SHA-1 thumbprint) validly signed is accepted. Survives
-                                   renewals; the right pin for a TLS-intercepting proxy that
-                                   re-mints a leaf per site (pin its CA once). `certapi doctor`
-                                   prints every chain thumbprint
-          --spki <base64>          Pin the leaf's PUBLIC KEY: base64 SHA-256 of its
-                                   SubjectPublicKeyInfo (the HPKP form). Survives a renewal that
-                                   keeps the key
-          --from-url <https-url>  Connect once, capture the presented server certificate, and
-                                   pin its thumbprint; with --ca (no value), pin its issuer
-                                   instead; with --spki (no value), its public key
-
-        remove:
-          --thumbprint <t>        Remove only this pin; omit to remove every pin for <host>
-
-        The certificate options below only matter for --from-url, in case <https-url> itself
-        requires a client certificate (mTLS):
-        """ + "\n" + CliCert.HelpLines + """
-
-        """ + TransportFlags.StreamHelp + """
-          (--from-url only. A proxy tunnels the TLS session, so the certificate can only be
-          captured on a direct connection; --no-proxy or --noproxy <host> when the host is
-          reachable without one.)
-
-        Global: --debug (verbose diagnostics) and --log-file <path> work here too.
-
-        Examples:
-          certapi trust list
-          certapi trust list --json
-          certapi trust add internal.corp --thumbprint 0123456789ABCDEF0123456789ABCDEF01234567
-          certapi trust add internal.corp --from-url https://internal.corp
-          certapi trust remove internal.corp
-          certapi trust remove internal.corp --thumbprint 0123456789ABCDEF0123456789ABCDEF01234567
-        """;
+    public static string Help => HelpText.For("trust");
 
     public static int Run(Args args, TextWriter stdout, TextWriter stderr, CliServices services)
     {
@@ -110,7 +66,7 @@ public static class TrustCommand
                     w.WriteStartObject();
                     w.WriteString("host", t.Host);
                     w.WriteString("thumbprint", t.Thumbprint);
-                    w.WriteString("kind", t.EffectiveKind.ToString().ToLowerInvariant());
+                    w.WriteString("kind", t.PinKind.ToString().ToLowerInvariant());
                     CliJson.WriteNullableString(w, "subject", t.Subject);
                     w.WriteString("addedUtc", t.AddedUtc);
                     w.WriteEndObject();
@@ -121,7 +77,7 @@ public static class TrustCommand
         }
 
         foreach (var t in state.TrustedServerCerts)
-            stdout.WriteLine($"{t.Host}\n  {t.Thumbprint}  ·  {Describe(t.EffectiveKind)}  ·  {t.Subject ?? "—"}  ·  added {t.AddedUtc:yyyy-MM-dd}");
+            stdout.WriteLine($"{t.Host}\n  {t.Thumbprint}  ·  {Describe(t.PinKind)}  ·  {t.Subject ?? "—"}  ·  added {t.AddedUtc:yyyy-MM-dd}");
         return ExitCodes.Ok;
     }
 
@@ -157,10 +113,6 @@ public static class TrustCommand
                 throw new CliUsageException(
                     $"--from-url connects to '{fromUri.Host}' but the pin is for '{host}'. A certificate seen at one host must not be trusted for another.");
         }
-
-        if (workspace is null && services.IsGuiRunning())
-            throw new CliDataException(
-                "The GUI is running and would overwrite this change when it closes — close the app, or write into a --workspace file.");
 
         string finalThumbprint;
         string? subject = null;
@@ -298,10 +250,6 @@ public static class TrustCommand
     {
         host = NormalizeHost(host, out _);
         if (thumbprint is not null) thumbprint = NormalizeThumbprint(thumbprint) ?? thumbprint;
-        if (workspace is null && services.IsGuiRunning())
-            throw new CliDataException(
-                "The GUI is running and would overwrite this change when it closes — close the app, or write into a --workspace file.");
-
         int removed = 0;
         CliWorkspace.Update(workspace, targetPath, fresh =>
         {

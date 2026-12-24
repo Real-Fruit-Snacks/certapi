@@ -9,6 +9,6 @@ Otherwise, [request a private contact in the RFS community repository](https://g
 That request is public. A single line asking how to reach the maintainer privately is enough.
 
 Once you have a private channel, include the CertAPI version, operating system, expected behavior, observed behavior and impact. Use fictional examples.
-You can find the version in Help or with `certapi --version`.
+You can find the version with `certapi --version`.
 
 I acknowledge reports within seven days and share a fix or mitigation plan once I can reproduce the issue.

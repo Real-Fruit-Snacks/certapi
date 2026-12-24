@@ -6,30 +6,32 @@ Frequently asked questions (FAQ), short answers.
 See the `LICENSE` file in the repository.
 
 **Do I need to install anything?**
-No. The released `.exe` files are self-contained — the .NET runtime is bundled. They're portable; no
-installer, no admin rights. The only optional dependency is the WebView2 runtime, used solely by the
-Rendered tab.
+No. `certapi.exe` is a native program that needs no .NET runtime, no installer and no admin rights. Two
+features need something beside it: HTTP/3 needs `msquic.dll` in the same folder (it's part of each
+release), and `certapi browse` needs the WebView2 runtime, which Windows 10 and 11 include. See
+[Installation](02-Installation.md).
 
 **Windows only?**
-Yes. It's built on WPF (Windows Presentation Foundation) and the Windows certificate store — that's
-the whole point. There's no
-macOS/Linux build.
+The downloads are. Using the Windows certificate store is the whole point. The source also builds a
+command-line version for Linux and macOS, without `certapi browse`; see
+[Building from Source](25-Building-from-Source.md#linux-and-macos).
 
 **Does it store my private keys?**
 No. Certificates in the Windows store are used in place — the private key never leaves the store. For
-file certificates, the app loads the key through a temporary, exportable PKCS#12 container (a
+file certificates, `certapi` loads the key through a temporary, exportable PKCS#12 container (a
 temporary per-user key container) so the handshake works, then discards it; nothing is written back
 to the file or imported into the store.
 
 **Can I use it without any certificates?**
-Yes. Leave the certificate on *No certificate* and it's an ordinary API (application programming
+Yes. Leave out `--cert` and it's an ordinary API (application programming
 interface) client. mTLS (mutual Transport Layer Security) is there when
 you need it.
 
-**How do the app and the CLI (command-line interface) relate?**
-They're two front ends over one engine, sharing the workspace at
-`%AppData%\CertApiTester\state.json`. Build a request in the app and run it with `certapi run`, or the
-reverse. See [Core Concepts](04-Concepts.md).
+**Is there a graphical interface?**
+No. `certapi tui` opens a full-screen interface in the terminal, with the same certificates and
+workspace as the commands. See [The Interface](05-The-Interface.md). For something to look at in a
+browser, `run`, `doctor`, `audit`, `bench`, `certs --health`, `diff-env` and `cassette diff` can each
+write an HTML report with `--html-report <file>`.
 
 **Where are secrets stored, and are they encrypted?**
 In the same workspace file as everything else, but a captured token/cookie, a saved request's auth
@@ -37,24 +39,24 @@ secret, a saved proxy password, any variable marked **secret**, and stored respo
 credential response headers (in history and known-good snapshots) are encrypted with the Windows
 Data Protection API (DPAPI), scoped to the Windows user who saved them — never readable by a
 different Windows user or a different machine. They stay in clear text only when per-user
-encryption is unavailable on the system, and the app reports that when it happens. Everything else in the file (requests, headers, URLs, names) is
+encryption is unavailable on the system, and `certapi` reports that when it happens. Everything else in the file (requests, headers, URLs, names) is
 plain JSON so it stays diffable. See [Troubleshooting](23-Troubleshooting.md) for what happens when a
 secret can't be decrypted.
 
 **Can I keep a request suite in source control?**
-Yes — export a workspace (`certapi export workspace -o suite.json`) or manage a `--workspace` file, and
+Yes — keep it as a [folder workspace](32-Git-Workspaces-and-Cassettes.md), where requests are plain
+`.http` files you can edit and review, or export one file (`certapi export workspace -o suite.json`) and
 check it in. By default secrets are stripped from an export (`--include-secrets` keeps them, encrypted
 for you), so a checked-in workspace doesn't hand out credentials.
 
 **Does it do OAuth?**
-Yes — client-credentials, password, refresh, and interactive authorization-code with PKCE (Proof
-Key for Code Exchange) in the app; client-credentials, password, refresh and device code via
-`certapi token` (device code is CLI-only). See [Authentication](08-Authentication.md).
+Yes — `certapi token` does client-credentials, password, refresh, device code, and authorization-code
+with PKCE (Proof Key for Code Exchange), which signs you in through your browser. See
+[Authentication](08-Authentication.md).
 
 **Does it do Windows Integrated Auth (NTLM (NT LAN Manager) / Kerberos)?**
-Yes — a *Windows (integrated)* auth type with SSO (single sign-on) or explicit credentials, and
-`--windows-auth` on the
-CLI.
+Yes — `--windows-auth` signs in as you (SSO, single sign-on), and `--windows-user` with
+`--windows-password` as another account.
 
 **Can an AI (artificial intelligence) agent use it?**
 Yes — `certapi mcp` exposes a safe toolset over MCP (Model Context Protocol) with a pinned
@@ -62,12 +64,11 @@ certificate and a host allowlist. See
 [MCP Server](20-MCP-Server.md).
 
 **The site logs in through a web page, not an API — can I still reuse the session?**
-Yes — **Capture session…** opens a browser, you log in on the site itself, and it captures the
-resulting cookies and any bearer token, then attaches them automatically to later requests (app and
-CLI). See [Session Capture](26-Session-Capture.md).
+Yes — log in through the gateway with your own browser, or hand `certapi` your browser's cookies, and
+later requests share the session. See [Session Capture](26-Session-Capture.md).
 
 **Can I test without a real API?**
-Yes — `certapi mock` (or **Mock server…** in the app) is a standing local server that echoes requests
+Yes — `certapi mock` is a standing local server that echoes requests
 and serves `/status`, `/sse`, `/token`, `/windows-auth`, and a WebSocket echo, over HTTP (Hypertext
 Transfer Protocol)/TLS/mTLS. See
 [Mock Server](18-Mock-Server.md).

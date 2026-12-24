@@ -9,7 +9,6 @@ using System.Security.Cryptography.X509Certificates;
 using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 
 namespace ApiTester.Core;
 
@@ -97,11 +96,6 @@ public sealed class WarmDaemonResponse
     public long ServedRequests { get; set; }
     public int CachedCertificates { get; set; }
 }
-
-[JsonSerializable(typeof(WarmDaemonRequest))]
-[JsonSerializable(typeof(WarmDaemonResponse))]
-[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
-internal sealed partial class WarmDaemonJsonContext : JsonSerializerContext { }
 
 /// <summary>User-scoped named-pipe background daemon that holds warm pooled HTTP/2 + HTTP/3
 /// connections and unlocked Windows certificate-store handles across CLI invocations, cutting
@@ -270,11 +264,10 @@ public sealed class WarmDaemonServer : IAsyncDisposable
     {
         using var readCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         readCts.CancelAfter(RequestReadTimeout);
-        var req = await WarmDaemonClient.ReadFrameAsync(pipe, WarmDaemonJsonContext.Default.WarmDaemonRequest, readCts.Token).ConfigureAwait(false);
-        if (req is null) return;
+        if (await WarmDaemonClient.ReadRequestAsync(pipe, readCts.Token).ConfigureAwait(false) is not { } req) return;
         Interlocked.Exchange(ref _lastActivityTicks, Stopwatch.GetTimestamp());
         var resp = await DispatchAsync(req, ct).ConfigureAwait(false);
-        await WarmDaemonClient.WriteFrameAsync(pipe, resp, WarmDaemonJsonContext.Default.WarmDaemonResponse, ct).ConfigureAwait(false);
+        await WarmDaemonClient.WritePayloadAsync(pipe, WarmDaemonJson.Write(resp), ct).ConfigureAwait(false);
         await pipe.FlushAsync(ct).ConfigureAwait(false);
     }
 
@@ -507,9 +500,9 @@ public static class WarmDaemonClient
 
         try
         {
-            await WriteFrameAsync(pipe, request, WarmDaemonJsonContext.Default.WarmDaemonRequest, ct).ConfigureAwait(false);
+            await WritePayloadAsync(pipe, WarmDaemonJson.Write(request), ct).ConfigureAwait(false);
             await pipe.FlushAsync(ct).ConfigureAwait(false);
-            var resp = await ReadFrameAsync(pipe, WarmDaemonJsonContext.Default.WarmDaemonResponse, ct).ConfigureAwait(false);
+            var resp = await ReadPayloadAsync(pipe, ct).ConfigureAwait(false) is { } json ? WarmDaemonJson.ReadResponse(json) : null;
             if (resp is null)
                 return new WarmDaemonCallResult(WarmDaemonCallStatus.Failed, null, "Warm daemon closed the pipe or returned an oversized/malformed response.");
             return new WarmDaemonCallResult(WarmDaemonCallStatus.Ok, resp);
@@ -532,9 +525,8 @@ public static class WarmDaemonClient
         return result.Status == WarmDaemonCallStatus.Ok ? result.Response : null;
     }
 
-    internal static async Task WriteFrameAsync<T>(Stream stream, T value, System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> typeInfo, CancellationToken ct)
+    internal static async Task WritePayloadAsync(Stream stream, byte[] payload, CancellationToken ct)
     {
-        byte[] payload = JsonSerializer.SerializeToUtf8Bytes(value, typeInfo);
         if (payload.Length > MaxFrameBytes)
             throw new IOException($"Daemon frame length {payload.Length} exceeds limit of {MaxFrameBytes} bytes.");
         byte[] prefix = new byte[4];
@@ -543,12 +535,15 @@ public static class WarmDaemonClient
         await stream.WriteAsync(payload, ct).ConfigureAwait(false);
     }
 
-    internal static async Task<T?> ReadFrameAsync<T>(Stream stream, System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> typeInfo, CancellationToken ct)
+    internal static async Task<WarmDaemonRequest?> ReadRequestAsync(Stream stream, CancellationToken ct) =>
+        await ReadPayloadAsync(stream, ct).ConfigureAwait(false) is { } json ? WarmDaemonJson.ReadRequest(json) : null;
+
+    private static async Task<ReadOnlyMemory<byte>?> ReadPayloadAsync(Stream stream, CancellationToken ct)
     {
         byte[] prefix = new byte[4];
-        if (!await ReadExactAsync(stream, prefix, ct).ConfigureAwait(false)) return default;
+        if (!await ReadExactAsync(stream, prefix, ct).ConfigureAwait(false)) return null;
         int len = BinaryPrimitives.ReadInt32LittleEndian(prefix);
-        if (len <= 0 || len > MaxFrameBytes) return default;
+        if (len <= 0 || len > MaxFrameBytes) return null;
 
         // Read incrementally in bounded chunks so a forged 4-byte length prefix cannot trigger an
         // immediate multi-megabyte allocation before bytes actually arrive on the pipe.
@@ -559,11 +554,11 @@ public static class WarmDaemonClient
         {
             int toRead = Math.Min(remaining, chunk.Length);
             int n = await stream.ReadAsync(chunk.AsMemory(0, toRead), ct).ConfigureAwait(false);
-            if (n == 0) return default;
+            if (n == 0) return null;
             ms.Write(chunk, 0, n);
             remaining -= n;
         }
-        return JsonSerializer.Deserialize(ms.GetBuffer().AsSpan(0, (int)ms.Length), typeInfo);
+        return ms.GetBuffer().AsMemory(0, (int)ms.Length);
     }
 
     private static async Task<bool> ReadExactAsync(Stream stream, byte[] buffer, CancellationToken ct)
@@ -576,5 +571,244 @@ public static class WarmDaemonClient
             read += n;
         }
         return true;
+    }
+}
+
+/// <summary>The messages between a warm send and the daemon, as JSON with camel-case names and without
+/// the properties that are null. By hand, because a warm send is a new process each time, and setting
+/// up the serializer for these types was a tenth of it. A daemon and a client may be different
+/// versions: what a message leaves out keeps its default, and a property nobody here knows is skipped.</summary>
+internal static class WarmDaemonJson
+{
+    internal static byte[] Write(WarmDaemonRequest r)
+    {
+        using var ms = new MemoryStream();
+        using (var w = new Utf8JsonWriter(ms))
+        {
+            w.WriteStartObject();
+            Text(w, "op", r.Op);
+            Text(w, "method", r.Method);
+            Text(w, "url", r.Url);
+            Headers(w, r.Headers);
+            Text(w, "bodyBase64", r.BodyBase64);
+            Text(w, "contentType", r.ContentType);
+            Text(w, "certThumbprint", r.CertThumbprint);
+            Text(w, "certStore", r.CertStore);
+            w.WriteBoolean("ignoreServerCert", r.IgnoreServerCert);
+            w.WriteBoolean("followRedirects", r.FollowRedirects);
+            w.WriteNumber("maxRedirects", r.MaxRedirects);
+            w.WriteNumber("timeoutSeconds", r.TimeoutSeconds);
+            w.WriteNumber("minTls", r.MinTls);
+            w.WriteNumber("httpVersion", r.HttpVersion);
+            w.WriteBoolean("decompress", r.Decompress);
+            w.WriteNumber("addressFamily", r.AddressFamily);
+            w.WriteBoolean("offline", r.Offline);
+            if (r.ConnectTimeoutMs is { } connect) w.WriteNumber("connectTimeoutMs", connect);
+            w.WriteNumber("revocation", r.Revocation);
+            w.WriteBoolean("revocationStrict", r.RevocationStrict);
+            Text(w, "sni", r.Sni);
+            w.WriteNumber("retries", r.Retries);
+            if (r.RetryOn is not null)
+            {
+                w.WriteStartArray("retryOn");
+                foreach (int status in r.RetryOn) w.WriteNumberValue(status);
+                w.WriteEndArray();
+            }
+            w.WriteNumber("retryDelayMs", r.RetryDelayMs);
+            w.WriteBoolean("retryUnsafeMethods", r.RetryUnsafeMethods);
+            w.WriteBoolean("retryOnTransportError", r.RetryOnTransportError);
+            if (r.MaxResponseBytes is { } most) w.WriteNumber("maxResponseBytes", most);
+            w.WriteEndObject();
+        }
+        return ms.ToArray();
+    }
+
+    internal static byte[] Write(WarmDaemonResponse r)
+    {
+        using var ms = new MemoryStream();
+        using (var w = new Utf8JsonWriter(ms))
+        {
+            w.WriteStartObject();
+            w.WriteBoolean("ok", r.Ok);
+            Text(w, "error", r.Error);
+            if (r.ErrorKind is { } kind) w.WriteNumber("errorKind", kind);
+            if (r.StatusCode is { } status) w.WriteNumber("statusCode", status);
+            Text(w, "reasonPhrase", r.ReasonPhrase);
+            Headers(w, r.Headers);
+            Text(w, "bodyBase64", r.BodyBase64);
+            Text(w, "contentType", r.ContentType);
+            w.WriteBoolean("bodyTruncated", r.BodyTruncated);
+            w.WriteNumber("attempts", r.Attempts);
+            w.WriteNumber("elapsedMs", r.ElapsedMs);
+            w.WriteBoolean("hasConnection", r.HasConnection);
+            Text(w, "tlsProtocol", r.TlsProtocol);
+            w.WriteBoolean("clientCertificateSent", r.ClientCertificateSent);
+            Text(w, "serverSubject", r.ServerSubject);
+            w.WriteNumber("revocationMode", r.RevocationMode);
+            w.WriteNumber("revocationStatus", r.RevocationStatus);
+            if (r.Redirects is not null)
+            {
+                w.WriteStartArray("redirects");
+                foreach (var hop in r.Redirects)
+                {
+                    w.WriteStartObject();
+                    w.WriteNumber("statusCode", hop.StatusCode);
+                    Text(w, "from", hop.From);
+                    Text(w, "to", hop.To);
+                    w.WriteBoolean("crossOriginWithAuth", hop.CrossOriginWithAuth);
+                    w.WriteBoolean("schemeDowngrade", hop.SchemeDowngrade);
+                    w.WriteNumber("elapsedMs", hop.ElapsedMs);
+                    w.WriteEndObject();
+                }
+                w.WriteEndArray();
+            }
+            w.WriteNumber("pid", r.Pid);
+            w.WriteNumber("uptimeSeconds", r.UptimeSeconds);
+            w.WriteNumber("servedRequests", r.ServedRequests);
+            w.WriteNumber("cachedCertificates", r.CachedCertificates);
+            w.WriteEndObject();
+        }
+        return ms.ToArray();
+    }
+
+    private static void Text(Utf8JsonWriter w, string name, string? value)
+    {
+        if (value is not null) w.WriteString(name, value);
+    }
+
+    private static void Headers(Utf8JsonWriter w, List<WarmHeader>? headers)
+    {
+        if (headers is null) return;
+        w.WriteStartArray("headers");
+        foreach (var h in headers)
+        {
+            w.WriteStartObject();
+            Text(w, "key", h.Key);
+            Text(w, "value", h.Value);
+            w.WriteEndObject();
+        }
+        w.WriteEndArray();
+    }
+
+    /// <exception cref="Exception">The text is not such a request; the daemon drops the connection on
+    /// any exception.</exception>
+    internal static WarmDaemonRequest? ReadRequest(ReadOnlyMemory<byte> json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        if (doc.RootElement.ValueKind == JsonValueKind.Null) return null;
+        var r = new WarmDaemonRequest();
+        foreach (var p in doc.RootElement.EnumerateObject())
+        {
+            var v = p.Value;
+            switch (p.Name)
+            {
+                case "op": r.Op = v.GetString() ?? ""; break;
+                case "method": r.Method = v.GetString(); break;
+                case "url": r.Url = v.GetString(); break;
+                case "headers": r.Headers = List(v, Header); break;
+                case "bodyBase64": r.BodyBase64 = v.GetString(); break;
+                case "contentType": r.ContentType = v.GetString(); break;
+                case "certThumbprint": r.CertThumbprint = v.GetString(); break;
+                case "certStore": r.CertStore = v.GetString(); break;
+                case "ignoreServerCert": r.IgnoreServerCert = v.GetBoolean(); break;
+                case "followRedirects": r.FollowRedirects = v.GetBoolean(); break;
+                case "maxRedirects": r.MaxRedirects = v.GetInt32(); break;
+                case "timeoutSeconds": r.TimeoutSeconds = v.GetInt32(); break;
+                case "minTls": r.MinTls = v.GetInt32(); break;
+                case "httpVersion": r.HttpVersion = v.GetInt32(); break;
+                case "decompress": r.Decompress = v.GetBoolean(); break;
+                case "addressFamily": r.AddressFamily = v.GetInt32(); break;
+                case "offline": r.Offline = v.GetBoolean(); break;
+                case "connectTimeoutMs": r.ConnectTimeoutMs = Number(v); break;
+                case "revocation": r.Revocation = v.GetInt32(); break;
+                case "revocationStrict": r.RevocationStrict = v.GetBoolean(); break;
+                case "sni": r.Sni = v.GetString(); break;
+                case "retries": r.Retries = v.GetInt32(); break;
+                case "retryOn": r.RetryOn = List(v, status => status.GetInt32()); break;
+                case "retryDelayMs": r.RetryDelayMs = v.GetInt32(); break;
+                case "retryUnsafeMethods": r.RetryUnsafeMethods = v.GetBoolean(); break;
+                case "retryOnTransportError": r.RetryOnTransportError = v.GetBoolean(); break;
+                case "maxResponseBytes": r.MaxResponseBytes = v.ValueKind == JsonValueKind.Null ? null : v.GetInt64(); break;
+            }
+        }
+        return r;
+    }
+
+    /// <exception cref="Exception">The text is not such a response; the caller reports any
+    /// exception here as a failed call.</exception>
+    internal static WarmDaemonResponse? ReadResponse(ReadOnlyMemory<byte> json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        if (doc.RootElement.ValueKind == JsonValueKind.Null) return null;
+        var r = new WarmDaemonResponse();
+        foreach (var p in doc.RootElement.EnumerateObject())
+        {
+            var v = p.Value;
+            switch (p.Name)
+            {
+                case "ok": r.Ok = v.GetBoolean(); break;
+                case "error": r.Error = v.GetString(); break;
+                case "errorKind": r.ErrorKind = Number(v); break;
+                case "statusCode": r.StatusCode = Number(v); break;
+                case "reasonPhrase": r.ReasonPhrase = v.GetString(); break;
+                case "headers": r.Headers = List(v, Header); break;
+                case "bodyBase64": r.BodyBase64 = v.GetString(); break;
+                case "contentType": r.ContentType = v.GetString(); break;
+                case "bodyTruncated": r.BodyTruncated = v.GetBoolean(); break;
+                case "attempts": r.Attempts = v.GetInt32(); break;
+                case "elapsedMs": r.ElapsedMs = v.GetDouble(); break;
+                case "hasConnection": r.HasConnection = v.GetBoolean(); break;
+                case "tlsProtocol": r.TlsProtocol = v.GetString(); break;
+                case "clientCertificateSent": r.ClientCertificateSent = v.GetBoolean(); break;
+                case "serverSubject": r.ServerSubject = v.GetString(); break;
+                case "revocationMode": r.RevocationMode = v.GetInt32(); break;
+                case "revocationStatus": r.RevocationStatus = v.GetInt32(); break;
+                case "redirects": r.Redirects = List(v, Redirect); break;
+                case "pid": r.Pid = v.GetInt32(); break;
+                case "uptimeSeconds": r.UptimeSeconds = v.GetDouble(); break;
+                case "servedRequests": r.ServedRequests = v.GetInt64(); break;
+                case "cachedCertificates": r.CachedCertificates = v.GetInt32(); break;
+            }
+        }
+        return r;
+    }
+
+    private static WarmHeader Header(JsonElement v)
+    {
+        var h = new WarmHeader();
+        foreach (var p in v.EnumerateObject())
+        {
+            if (p.Name == "key") h.Key = p.Value.GetString() ?? "";
+            else if (p.Name == "value") h.Value = p.Value.GetString() ?? "";
+        }
+        return h;
+    }
+
+    private static WarmRedirectHop Redirect(JsonElement v)
+    {
+        var hop = new WarmRedirectHop();
+        foreach (var p in v.EnumerateObject())
+        {
+            switch (p.Name)
+            {
+                case "statusCode": hop.StatusCode = p.Value.GetInt32(); break;
+                case "from": hop.From = p.Value.GetString() ?? ""; break;
+                case "to": hop.To = p.Value.GetString() ?? ""; break;
+                case "crossOriginWithAuth": hop.CrossOriginWithAuth = p.Value.GetBoolean(); break;
+                case "schemeDowngrade": hop.SchemeDowngrade = p.Value.GetBoolean(); break;
+                case "elapsedMs": hop.ElapsedMs = p.Value.GetDouble(); break;
+            }
+        }
+        return hop;
+    }
+
+    private static int? Number(JsonElement v) => v.ValueKind == JsonValueKind.Null ? null : v.GetInt32();
+
+    private static List<T>? List<T>(JsonElement v, Func<JsonElement, T> read)
+    {
+        if (v.ValueKind == JsonValueKind.Null) return null;
+        var list = new List<T>();
+        foreach (var item in v.EnumerateArray()) list.Add(read(item));
+        return list;
     }
 }

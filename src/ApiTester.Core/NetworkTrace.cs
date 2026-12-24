@@ -64,6 +64,7 @@ public sealed partial class NetworkTrace : EventListener
                         Action<TraceLine>? onLine = null,
                         bool includeSecrets = false)
     {
+        NetworkEvents.Require();
         _level = level;
         _filters = filters ?? Array.Empty<string>();
         _onLine = onLine;

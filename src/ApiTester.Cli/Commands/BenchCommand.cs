@@ -8,125 +8,7 @@ namespace ApiTester.Cli.Commands;
 
 public static class BenchCommand
 {
-    public const string Help = """
-        Usage: certapi bench <url> [options]
-               certapi bench <Collection[/Folder]/Request> [options]
-
-        Sends one request over and over and reports how long it took: how many succeeded, the
-        rate, and the latency distribution (min/p50/p90/p99/max). Uses the same
-        client-certificate send path as `certapi send`, so what it measures is what the rest of
-        this tool actually does. A saved-request positional must name exactly one request — a
-        bench measures one endpoint.
-
-        Load:
-          -n, --count <n>         Total requests to send (default 100)
-          -c, --concurrency <n>   Parallel workers (default 10; never more than --count)
-          --duration <seconds>    Run for a wall-clock period instead of a fixed count; -n is
-                                  then unused, and the two cannot be combined
-          --warmup <seconds>      Send for this long first and discard every result, so the
-                                  figures describe a warmed-up endpoint. Warm-up requests are
-                                  extra — they do not come out of --count.
-          --rate <rps>            Pace requests to a constant arrival rate (requests/second)
-          --raw-engine            Use the zero-allocation pooled raw Socket/SslStream HTTP/1.1 or
-                                  multiplexed HTTP/2 (--http2 --streams) engine (highest throughput;
-                                  falls back automatically when HTTP/3, proxy, redirects, or dynamic
-                                  per-request auth are used)
-          --streams <n>           Concurrent HTTP/2 streams multiplexed per connection (default 1;
-                                  enables --raw-engine and --http2 unless --http1.1/--http3 is set,
-                                  and defaults -c to 1 when -c is omitted)
-          --pipeline <n>          HTTP/1.1 pipelined requests per write batch (default 1; range
-                                  1..64; enables --raw-engine for GET/HEAD/OPTIONS; cannot be
-                                  combined with --http2, --http3, --streams, --pool, --rate, or
-                                  --bench-retries)
-          --bench-retries         Let the retry flags below apply during the bench (off by default)
-          --pool                  Also report the connections this run actually used: how many
-                                  were opened and how many requests each served. Turns the note
-                                  below into a measurement — a server answering 'Connection:
-                                  close' makes every request pay a fresh handshake
-
-        Thresholds & output:
-          --threshold <expr>      Fail (exit 1) if an SLO regresses (repeatable), e.g.
-                                  "p99 < 250ms", "p50 <= 50ms", "error-rate <= 1%", "rps >= 50"
-          --max-error-rate <v>    Fail (exit 1) if failed/sent exceeds this rate (e.g. 0.01 or 1%)
-          --histogram             Print an ASCII latency distribution histogram
-          --csv <file>            Write every measured request sample to a CSV file
-          --html-report <file>    Write a self-contained offline Cyclorama Dawn HTML5 latency report
-
-        Request:
-          -X, --method <m>        HTTP method (default GET, or POST with -d)
-          -H, --header "k: v"     Add a header (repeatable)
-          -d, --data <body>       Request body (implies POST unless -X); -d @file reads it from a
-                                  file (sent byte for byte when it is not UTF-8 text)
-          --content-type <ct>     Body content type (default application/json)
-          --bearer <token>        Authorization: Bearer …
-          --timeout <seconds>     Per-request timeout (default 100)
-
-        On a saved request these override or add to what it already carries; everything else
-        about it (its own auth, headers, body, and transport settings) is used as saved. A
-        multipart saved request cannot be benched.
-
-        TLS / certificates:
-
-        """ + CliCert.HelpLines + """
-
-          --insecure              Ignore server certificate errors (a certificate pinned with
-                                  `certapi trust` is honored without it)
-
-        Variables:
-          --env <name>            Environment ({{var}} values) from your workspace
-          --var k=v               Override/add a variable (repeatable)
-          --workspace <file>      Read environments and saved requests from a workspace file
-                                  instead of the live state
-
-
-        """ + TransportFlags.Help + """
-
-
-        Retries are forced off during a bench even when --retry or the saved request asks for
-        them: a retry turns a failure into a slow success and hides the failure rate the bench
-        exists to measure. --bench-retries measures it anyway.
-
-        Output:
-          --json                  A JSON envelope instead of the summary table
-
-        What the numbers include:
-          Connections are pooled and reused, so only the first request to an origin pays the TCP
-          connect and TLS handshake; later requests measure the request and response alone. Use
-          --warmup to discard that first-connection cost so the figures describe a warmed-up
-          endpoint instead of "how long the first request takes, from cold". Through a proxy
-          the same holds: the CONNECT tunnel is opened once and reused.
-          A server that answers 'Connection: close' ends each connection after one response, so
-          every request pays a new connection; the note under the figures says when that happened.
-
-        A bench never writes anything: no known-good results, no captured tokens, no state
-        file. The workspace is read for {{variables}}, saved requests, and pinned certificates
-        only. Captured session tokens are not attached either — a bench sends exactly the
-        request you named.
-
-        Global: --debug (verbose diagnostics) and --log-file <path> work here too.
-
-        Examples:
-          # 500 requests, 20 at a time, against an mTLS endpoint
-          certapi bench https://api.example.com/health --cert "CN=My Client" -n 500 -c 20
-
-          # Run for 30 seconds instead, discarding the first 5 seconds as warm-up
-          certapi bench https://api.example.com/health --cert "CN=My Client" --duration 30 --warmup 5
-
-          # Bench an authenticated POST
-          certapi bench https://api.example.com/orders --cert "CN=My Client" -X POST \
-              -d '{"sku":"A1"}' --bearer $env:TOKEN -n 200 -c 10
-
-          # Bench a saved request (its own auth, headers, body, and transport settings)
-          certapi bench "petstore/Get pet by id" -n 200 -c 10
-
-          # Machine-readable, for a CI job that tracks latency over time
-          certapi bench https://api.example.com/health --cert "CN=My Client" -n 200 --json
-
-        Exit codes: 0 whenever the bench measured something — it reports numbers rather than
-        passing judgement, so an endpoint that answers 503 or 404 every time still exits 0 · 1 only
-        when no request got a response at all (the endpoint was unreachable, so there is nothing to
-        report but that) · 2 usage · 3 data error.
-        """;
+    public static string Help => HelpText.For("bench");
 
     /// <summary>The one thing a reader of these numbers must not be misled about, in one line, in
     /// both output forms. See <see cref="Bench.RunAsync"/> for what pooling does and does not cover.</summary>
@@ -142,6 +24,13 @@ public static class BenchCommand
             : $"the server answered 'Connection: close' on {result.ClosedByServer} of {result.Sent} responses, so " +
               (result.ClosedByServer >= result.Sent ? "every request" : "those requests") +
               " opened a new connection (and TLS handshake), and the latencies include it.";
+
+    /// <summary>Below about a millisecond the general HTTP client's own work is a large part of the
+    /// latency it reports; --raw-engine does less of it. Null when that does not apply.</summary>
+    internal static string? EngineNote(BenchResult result, bool rawPossible) =>
+        rawPossible && result.Succeeded > 0 && result.P50Ms < 1
+            ? "at latencies under 1 ms this client's own work is a large part of these numbers; --raw-engine measures with less of it."
+            : null;
 
     public static int Run(Args args, TextWriter stdout, TextWriter stderr, CliServices services)
     {
@@ -248,7 +137,14 @@ public static class BenchCommand
         // ---- workspace (read-only) ----
         // Loaded for variables, saved requests, and pinned certificates. Never saved back: a bench is
         // a measurement, not an observation worth keeping.
-        var state = CliWorkspace.Load(workspace, services.LiveStatePath, stderr);
+        // A URL needs no saved requests; a name, or a URL that is still a variable, may.
+        bool url = positionals[0].Contains("://", StringComparison.Ordinal);
+        var state = url ? CliWorkspace.LoadLight(workspace, services.LiveStatePath) : CliWorkspace.Load(workspace, services.LiveStatePath, stderr);
+        if (url)
+        {
+            state.DecryptEnvironment(envName);
+            CliWorkspace.ReportSecretWarnings(state, stderr);
+        }
         var vars = CliWorkspace.BuildVars(state, envName, varOverrides);
         var unresolved = new List<string>();
         string R(string s)
@@ -299,6 +195,7 @@ public static class BenchCommand
         }
         else
         {
+            if (url) state = CliWorkspace.Load(workspace, services.LiveStatePath, TextWriter.Null);   // a saved name with "://" in it
             var targets = CliWorkspace.ResolveTargets(state, target, all: false);
             // A folder resolves to everything beneath it; a bench measures one endpoint, so choosing
             // one of them silently would invent a decision the user never made.
@@ -428,6 +325,7 @@ public static class BenchCommand
                 }
             }
         }
+        bool rawPossible = !effectiveRaw && !pool && Bench.CanUseRawEngine(request, transport with { FollowRedirects = false });
         var options = new BenchOptions(count, concurrency, duration, warmUp, targetRps, collectSamples, effectiveRaw, streams, pipeline);
 
         // The note this command has always printed — "connections are pooled and reused" — is a
@@ -463,8 +361,12 @@ public static class BenchCommand
         // --json promises ONE machine-readable document on stdout. Appending the human-readable
         // pool report after it — which is what this did when --pool and --json were combined —
         // makes the whole thing unparseable, so the same facts go INSIDE the envelope instead.
-        if (json) stdout.WriteLine(BuildEnvelope(result, inspector is null ? null : pooled));
-        else WriteReport(result, request, savedPath, options, stdout);
+        if (json) stdout.WriteLine(BuildEnvelope(result, inspector is null ? null : pooled, EngineNote(result, rawPossible)));
+        else
+        {
+            WriteReport(result, request, savedPath, options, stdout);
+            if (EngineNote(result, rawPossible) is { } engineNote) stdout.WriteLine("  note: " + engineNote);
+        }
 
         if (histogram && !json && result.Sent > 0)
         {
@@ -588,7 +490,7 @@ public static class BenchCommand
     /// <param name="connections">The connections this run used, or null when --pool was not asked
     /// for. An empty array is meaningfully different from null: it means the flag was given and
     /// nothing new was opened, which is itself the answer.</param>
-    private static string BuildEnvelope(BenchResult result, IReadOnlyList<ConnectionRecord>? connections) =>
+    private static string BuildEnvelope(BenchResult result, IReadOnlyList<ConnectionRecord>? connections, string? engineNote) =>
         CliJson.WriteIndented(w =>
         {
             w.WriteStartObject();
@@ -615,6 +517,7 @@ public static class BenchCommand
             w.WriteNumber("closedByServer", result.ClosedByServer);
             w.WriteStartArray("notes");
             w.WriteStringValue(ConnectionNote(result));
+            if (engineNote is not null) w.WriteStringValue(engineNote);
             w.WriteEndArray();
             if (connections is not null)
             {

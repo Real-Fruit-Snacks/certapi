@@ -12,7 +12,6 @@ public class StreamingCliTests
     private static CliServices ServicesWith(X509Certificate2 clientCert) => new()
     {
         LiveStatePath = TempState(),
-        IsGuiRunning = () => false,
         ListCertificates = _ => new[]
         {
             new CertificateInfo

@@ -41,13 +41,12 @@ public sealed record EtwTraceSummary(
 [JsonSerializable(typeof(TlsTraceEvent))]
 [JsonSerializable(typeof(EtwTraceSummary))]
 [JsonSerializable(typeof(List<TlsTraceEvent>))]
-[JsonSourceGenerationOptions(WriteIndented = false, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
-internal sealed partial class EtwTraceJsonCompactContext : JsonSerializerContext { }
-
-[JsonSerializable(typeof(TlsTraceEvent))]
-[JsonSerializable(typeof(EtwTraceSummary))]
-[JsonSourceGenerationOptions(WriteIndented = true, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
-internal sealed partial class EtwTraceJsonIndentedContext : JsonSerializerContext { }
+[JsonSourceGenerationOptions(GenerationMode = JsonSourceGenerationMode.Metadata, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
+internal sealed partial class EtwTraceJsonContext : JsonSerializerContext
+{
+    /// <summary>As Default, indented. The same generated code with different options, so the exe holds it once.</summary>
+    internal static EtwTraceJsonContext Indented => field ??= new(new JsonSerializerOptions(Default.Options) { WriteIndented = true });
+}
 
 public sealed class EtwPrivilegeException : UnauthorizedAccessException
 {
@@ -148,10 +147,10 @@ public static class EtwTlsTracer
     }
 
     public static string SerializeEventJsonLine(TlsTraceEvent ev) =>
-        JsonSerializer.Serialize(ev, EtwTraceJsonCompactContext.Default.TlsTraceEvent);
+        JsonSerializer.Serialize(ev, EtwTraceJsonContext.Default.TlsTraceEvent);
 
     public static string SerializeSummaryJson(EtwTraceSummary summary) =>
-        JsonSerializer.Serialize(summary, EtwTraceJsonIndentedContext.Default.EtwTraceSummary);
+        JsonSerializer.Serialize(summary, EtwTraceJsonContext.Indented.EtwTraceSummary);
 
     /// <summary>Windows <c>Schannel</c> ETW events are emitted by <c>lsass.exe</c>, carrying the
     /// real SSPI client identity in <c>CallerProcessId</c> / <c>CallerProcessImageName</c>. Prefers
@@ -219,7 +218,7 @@ public static class EtwTlsTracer
             TlsTraceEvent? ev;
             try
             {
-                ev = JsonSerializer.Deserialize(line, EtwTraceJsonCompactContext.Default.TlsTraceEvent);
+                ev = JsonSerializer.Deserialize(line, EtwTraceJsonContext.Default.TlsTraceEvent);
             }
             catch (JsonException ex)
             {

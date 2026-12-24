@@ -44,10 +44,9 @@ public class RunCommandTests
         return path;
     }
 
-    private static CliServices Services(Loopback l, bool guiRunning, string livePath) => new()
+    private static CliServices Services(Loopback l, string livePath) => new()
     {
         FindCertificate = _ => l.Client,
-        IsGuiRunning = () => guiRunning,
         LiveStatePath = livePath
     };
 
@@ -59,7 +58,7 @@ public class RunCommandTests
         try
         {
             var so = new StringWriter(); var se = new StringWriter();
-            int code = CliApp.Run(new[] { "run", "suite" }, so, se, services: Services(l, false, live));
+            int code = CliApp.Run(new[] { "run", "suite" }, so, se, services: Services(l, live));
             Assert.Equal(1, code);
             Assert.Contains("PASS", so.ToString());
             Assert.Contains("FAIL", so.ToString());
@@ -95,7 +94,7 @@ public class RunCommandTests
         try
         {
             var so = new StringWriter(); var se = new StringWriter();
-            int code = CliApp.Run(new[] { "run", "--all", "--workspace", ws, "--no-record" }, so, se, services: Services(l, false, ws));
+            int code = CliApp.Run(new[] { "run", "--all", "--workspace", ws, "--no-record" }, so, se, services: Services(l, ws));
             Assert.Equal(1, code);
             Assert.Contains("FAIL", so.ToString());
             Assert.Contains("assertion failed", se.ToString());
@@ -114,7 +113,7 @@ public class RunCommandTests
         try
         {
             var so = new StringWriter(); var se = new StringWriter();
-            int code = CliApp.Run(new[] { "run", "--all", "--workspace", ws, "--no-record" }, so, se, services: Services(l, false, ws));
+            int code = CliApp.Run(new[] { "run", "--all", "--workspace", ws, "--no-record" }, so, se, services: Services(l, ws));
             Assert.Equal(0, code);
             Assert.Contains("PASS", so.ToString());
             Assert.Contains("2 assertions", so.ToString());
@@ -138,7 +137,7 @@ public class RunCommandTests
         File.WriteAllText(csv, "id\n1\n2\n");
         try
         {
-            var svc = Services(l, false, ws);
+            var svc = Services(l, ws);
             var so = new StringWriter();
             int code = CliApp.Run(new[] { "run", "--all", "--workspace", ws, "--no-record", "--strict-vars", "--data", csv },
                 so, new StringWriter(), services: svc);
@@ -149,30 +148,23 @@ public class RunCommandTests
 
             // Without the dataset, {{id}} is unresolved and --strict-vars fails the request.
             int code2 = CliApp.Run(new[] { "run", "--all", "--workspace", ws, "--no-record", "--strict-vars" },
-                new StringWriter(), new StringWriter(), services: Services(l, false, ws));
+                new StringWriter(), new StringWriter(), services: Services(l, ws));
             Assert.Equal(1, code2);
         }
         finally { File.Delete(ws); File.Delete(csv); }
     }
 
     [Fact]
-    public async Task Live_state_runs_record_results_unless_the_gui_is_open()
+    public async Task Live_state_runs_record_results()
     {
         await using var l = await Loopback.StartAsync();
         var live = WriteState(l.Server.BaseUrl, l.Client.Thumbprint);
         try
         {
             CliApp.Run(new[] { "run", "suite/ok" }, new StringWriter(), new StringWriter(),
-                       services: Services(l, guiRunning: false, live));
+                       services: Services(l, live));
             var afterRecord = AppState.LoadFrom(live);
             Assert.Equal(200, afterRecord.Collections[0].Children[0].LastStatusCode);
-
-            var se = new StringWriter();
-            CliApp.Run(new[] { "run", "suite/down" }, new StringWriter(), se,
-                       services: Services(l, guiRunning: true, live));
-            var afterSkip = AppState.LoadFrom(live);
-            Assert.Null(afterSkip.Collections[0].Children[1].LastCheckedUtc);   // not recorded
-            Assert.Contains("GUI", se.ToString(), StringComparison.OrdinalIgnoreCase);
         }
         finally { File.Delete(live); }
     }
@@ -184,7 +176,7 @@ public class RunCommandTests
         var ws = WriteState(l.Server.BaseUrl, l.Client.Thumbprint);
         try
         {
-            var services = Services(l, false, Path.Combine(Path.GetTempPath(), "unused-live.json"));
+            var services = Services(l, Path.Combine(Path.GetTempPath(), "unused-live.json"));
             CliApp.Run(new[] { "run", "suite/ok", "--workspace", ws }, new StringWriter(), new StringWriter(), services: services);
             Assert.Null(AppState.LoadFrom(ws).Collections[0].Children[0].LastCheckedUtc);
 
@@ -202,7 +194,7 @@ public class RunCommandTests
         try
         {
             var so = new StringWriter();
-            CliApp.Run(new[] { "run", "suite/ok", "--json" }, so, new StringWriter(), services: Services(l, false, live));
+            CliApp.Run(new[] { "run", "suite/ok", "--json" }, so, new StringWriter(), services: Services(l, live));
             using var doc = System.Text.Json.JsonDocument.Parse(so.ToString());
             var result = Assert.Single(doc.RootElement.GetProperty("results").EnumerateArray());
             Assert.True(result.GetProperty("passed").GetBoolean());

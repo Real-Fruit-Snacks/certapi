@@ -10,27 +10,18 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- The starter endpoint wordlist is embedded so `certapi fuzz` and the Discover window work
-         with no external file. The same file also ships in the repo and as a release asset. -->
-    <EmbeddedResource Include="..\..\wordlists\common-api-endpoints.txt">
-      <LogicalName>ApiTester.Core.common-api-endpoints.txt</LogicalName>
-    </EmbeddedResource>
-    <!-- Shared Studio assets, served locally by certapi ui. -->
-    <EmbeddedResource Include="..\..\docs\rfs.css" LogicalName="ApiTester.Core.Ui.rfs.css" />
-    <EmbeddedResource Include="..\..\docs\rfs-components.css" LogicalName="ApiTester.Core.Ui.rfs-components.css" />
-    <EmbeddedResource Include="..\..\docs\rfs-icons.svg" LogicalName="ApiTester.Core.Ui.rfs-icons.svg" />
-    <EmbeddedResource Include="..\..\docs\icon.svg" LogicalName="ApiTester.Core.Ui.icon.svg" />
-    <EmbeddedResource Include="..\..\docs\fonts\albert-sans-latin.woff2" LogicalName="ApiTester.Core.Ui.fonts.albert-sans-latin.woff2" />
-    <EmbeddedResource Include="..\..\docs\fonts\albert-sans-latin-ext.woff2" LogicalName="ApiTester.Core.Ui.fonts.albert-sans-latin-ext.woff2" />
-    <EmbeddedResource Include="..\..\docs\fonts\azeret-mono-latin.woff2" LogicalName="ApiTester.Core.Ui.fonts.azeret-mono-latin.woff2" />
-    <EmbeddedResource Include="..\..\docs\fonts\azeret-mono-latin-ext.woff2" LogicalName="ApiTester.Core.Ui.fonts.azeret-mono-latin-ext.woff2" />
-    <EmbeddedResource Include="..\..\docs\fonts\big-shoulders-stencil-latin.woff2" LogicalName="ApiTester.Core.Ui.fonts.big-shoulders-stencil-latin.woff2" />
-    <EmbeddedResource Include="..\..\docs\fonts\big-shoulders-stencil-latin-ext.woff2" LogicalName="ApiTester.Core.Ui.fonts.big-shoulders-stencil-latin-ext.woff2" />
-    <EmbeddedResource Include="UiAssets\index.html" LogicalName="ApiTester.Core.Ui.index.html" />
-    <EmbeddedResource Include="UiAssets\app.css" LogicalName="ApiTester.Core.Ui.app.css" />
-    <EmbeddedResource Include="UiAssets\app.js" LogicalName="ApiTester.Core.Ui.app.js" />
-    <!-- Embedded offline handbook chapters for `certapi://wiki/*` MCP resources and `wiki_search`. -->
-    <EmbeddedResource Include="..\..\wiki\*.md" LogicalName="ApiTester.Core.Wiki.%(Filename)%(Extension)" Condition="Exists('..\..\wiki\README.md')" />
+    <!-- The starter endpoint wordlist, so `certapi fuzz` works with no external file. The same file
+         also ships in the repo and as a release asset. -->
+    <PackedText Include="..\..\wordlists\common-api-endpoints.txt" Pack="wordlist" />
+    <!-- The icon and fonts an HTML report carries inside it. -->
+    <EmbeddedResource Include="..\..\docs\icon.svg" LogicalName="ApiTester.Core.Report.icon.svg" />
+    <EmbeddedResource Include="..\..\docs\fonts\albert-sans-latin.woff2" LogicalName="ApiTester.Core.Report.fonts.albert-sans-latin.woff2" />
+    <EmbeddedResource Include="..\..\docs\fonts\azeret-mono-latin.woff2" LogicalName="ApiTester.Core.Report.fonts.azeret-mono-latin.woff2" />
+    <EmbeddedResource Include="..\..\docs\fonts\big-shoulders-stencil-latin.woff2" LogicalName="ApiTester.Core.Report.fonts.big-shoulders-stencil-latin.woff2" />
+    <!-- The handbook, for `certapi wiki` and the MCP server's `certapi://wiki/*` and `wiki_search`. -->
+    <PackedText Include="..\..\wiki\*.md" Pack="wiki" />
   </ItemGroup>
+
+  <Import Project="..\PackText.targets" />
 
 </Project>

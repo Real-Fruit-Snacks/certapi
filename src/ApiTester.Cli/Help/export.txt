@@ -1,0 +1,66 @@
+Usage: certapi export openapi [<folder>] -o <file> [--workspace <file>]
+       certapi export openapi --from-har <file.har> -o <file> [--host <h>] [--no-template-ids]
+       certapi export workspace -o <file> [--workspace <file>] [--include-secrets]
+       certapi export markdown -o <folder> [--workspace <file>] [--into <name>]
+                               [--index] [--include-secrets]
+       certapi export code <curl|powershell|python|csharp> <Collection/Request>
+                           [-o <file>] [--env <name>] [--workspace <file>]
+       certapi export sdk <csharp|typescript|python>
+                          (--from-openapi <file> | --from-har <file> | --from-cassette <file>)
+                          [--host <h>] [-o <file>]
+       certapi export proto (--from-har <file> | --from-cassette <file> | --from-bin <file>)
+                            [--package <pkg>] [--message <name>] [--host <h>] [-o <file.proto>]
+
+openapi: writes collections (optionally one root folder) as an OpenAPI 3.0
+document — auth is exported as a security scheme only, never the secrets.
+--from-har turns a captured HTTP Archive (HAR) session into an OpenAPI document instead of
+reading saved collections: repeated calls to the same endpoint collapse into one operation,
+identifier-looking path segments become {id}, responses of 400 and above are skipped, and
+redacted header values are never written.
+  --host <h>          keep only entries for this host (case-insensitive)
+  --no-template-ids   keep identifier-looking path segments literal instead of {id}
+-o (long form --output) names the file to write in every form above (optional for code/sdk).
+workspace: writes the whole workspace as a portable JSON file (window geometry stripped).
+Secrets — captured tokens and cookies, saved auth values, secret environment
+variables, stored response bodies (history and known-good), and credentials typed into
+requests (secret header values, secret query values, password and secret fields in
+JSON, form and multipart bodies, user:password@ in addresses) — are stripped by default,
+since an exported workspace is a file people email to each other.
+  --include-secrets   Keep secrets in the export instead of stripping them; they are
+                       written encrypted for the current Windows user, same as a saved
+                       workspace, so another user or machine still cannot read them.
+markdown: writes the workspace as a folder of linked markdown notes — one note per saved
+request, plus environments and chains, with YAML frontmatter and [[wikilinks]]. An Obsidian
+vault is just a folder of markdown, so -o can point straight at one; the same output works
+in Logseq, Foam, a docs repository or a plain wiki. Re-exporting overwrites the same notes
+in place, so a note you edited by hand is overwritten too — that is why the generated tree
+lives in its own subfolder.
+  --into <name>       Subfolder to write into (default "certapi")
+  --index             Also write index.md, a table of every request
+  --include-secrets   Keep credential values. Off by default, and the default matters here
+                       more than anywhere else: vaults sync (Obsidian Sync, iCloud,
+                       OneDrive, git), so a note is likely to leave the machine
+sdk: generates a strongly-typed, mTLS-ready client in csharp, typescript, or python from
+an OpenAPI 3.x / Swagger 2.0 JSON spec, HAR archive, or .certsnap cassette, with strict identifier and string-literal escaping.
+  --from-openapi <f>  OpenAPI 3.x or Swagger 2.0 JSON specification file
+  --from-cassette <f> .certsnap session cassette file
+proto: infers a clean, compilable proto3 schema directly from binary Protocol Buffers,
+gRPC, or gRPC-Web wire frames captured in a raw binary file, HAR archive, or .certsnap
+cassette — no existing .proto schema required.
+  --from-bin <file>   Raw binary protobuf or gRPC-framed file
+  --package <pkg>     Package name for the inferred proto3 file (default "inferred.v1")
+  --message <name>    Root message name (default "InferredMessage")
+
+Global: --debug (verbose diagnostics) and --log-file <path> work here too.
+
+Examples:
+  certapi export openapi -o api.json
+  certapi export openapi --from-har session.har -o api.json
+  certapi export workspace -o workspace.json
+  certapi export workspace -o workspace.json --include-secrets
+  certapi export markdown -o C:\Users\me\Vault --index
+  certapi export sdk csharp --from-openapi api.json -o ApiClient.cs
+  certapi export sdk typescript --from-openapi api.json -o client.ts
+  certapi export sdk python --from-cassette session.certsnap -o client.py
+  certapi export proto --from-bin response.bin --package acme.v1 --message Order -o order.proto
+  certapi export proto --from-cassette grpc.certsnap -o inferred.proto

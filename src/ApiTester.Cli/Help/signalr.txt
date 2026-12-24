@@ -1,0 +1,49 @@
+Usage: certapi signalr <hub-url> [options]
+
+Connects to an ASP.NET Core SignalR hub (or Azure SignalR Service) over WebSockets with the
+client certificate: negotiates, completes the JSON hub-protocol handshake, calls hub methods,
+and prints the events the hub sends. An Azure SignalR redirect (negotiate answering with a
+url and accessToken) is followed automatically.
+
+Calls:
+  --invoke "Method [args]"  Call a hub method and wait for its result, which is printed as
+                            JSON (repeatable; run in order). Args are a JSON array, or one
+                            JSON value for a single argument: --invoke 'Send ["ann","hi"]'
+  --send "Method [args]"    Call a hub method without waiting for a result (repeatable)
+  --stream "Method [args]"  Call a streaming hub method; each item is printed as it arrives
+
+Listening:
+  --on <event>              Print only these client events (repeatable; default: all)
+  --count <n>               Stop after n events
+  --seconds <n>             Stop after n seconds
+  With --on, --count or --seconds, or with no calls at all, the command keeps listening until
+  the limit, the hub closes, or Ctrl+C; otherwise it exits once every call has finished.
+
+Connection:
+  --access-token <token>    Bearer token for negotiate and the WebSocket (what a browser
+                            client passes as accessTokenFactory)
+  -H, --header "k: v"       Extra header on negotiate and the WebSocket handshake (repeatable)
+  --skip-negotiation        Open the WebSocket straight away (a hub configured with
+                            SkipNegotiation, or a ws:// / wss:// hub URL)
+  --json                    Print each hub record as raw JSON instead
+  -q, --quiet               No connect/close notices on stderr
+
+TLS / certificates:
+<<certificate options>>
+  --insecure                Ignore server certificate errors
+
+<<stream transport options>>
+
+Session:
+  --workspace <file>        Read trust pins and captured tokens from a workspace file
+  --no-auto-token           Don't attach a captured bearer token
+
+Global: --debug (verbose diagnostics) and --log-file <path> work here too.
+
+Examples:
+  certapi signalr https://api.example.com/hubs/chat --cert "CN=My Client" --invoke 'SendMessage ["ann","hello"]' --on ReceiveMessage --count 1
+  certapi signalr https://api.example.com/hubs/prices --on PriceChanged --seconds 30
+  certapi signalr https://api.example.com/hubs/feed --stream 'Counter [5, 100]'
+
+Events go to stdout as "Event arg1 arg2" (each argument as JSON); notices go to stderr. Exit 0
+when every call succeeded and the connection closed cleanly, 1 otherwise.

@@ -2,7 +2,7 @@ namespace ApiTester.Core;
 
 /// <summary>The connection- and signature-level auth a saved request carries — Windows, Digest and
 /// AWS Signature v4 — turned into what <see cref="ApiRequest"/> needs. Bearer and Basic are plain
-/// headers and are added where the headers are built. One place, so the app, <c>run</c>,
+/// headers and are added where the headers are built. One place, so <c>run</c>,
 /// <c>bench</c> and MCP treat a saved request the same way.</summary>
 /// <summary>The auth a saved request carries beyond its headers.</summary>
 public sealed record SavedAuthParts(WindowsAuthOptions? Windows, AwsSigV4Options? Aws, HmacOptions? Hmac);

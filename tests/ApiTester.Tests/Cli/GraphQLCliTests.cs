@@ -19,7 +19,7 @@ public class GraphQLCliTests
 
         var services = new CliServices
         {
-            LiveStatePath = TempState(), IsGuiRunning = () => false,
+            LiveStatePath = TempState(),
             ListCertificates = _ => new[]
             {
                 new CertificateInfo

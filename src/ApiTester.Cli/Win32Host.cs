@@ -1,4 +1,4 @@
-#if !CERTAPI_AOT && !CERTAPI_PORTABLE
+#if !CERTAPI_PORTABLE
 using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
@@ -7,7 +7,7 @@ namespace ApiTester.Cli;
 
 /// <summary>A plain Win32 window and message loop on its own STA thread, with a synchronization
 /// context that runs continuations on that thread — what WebView2 needs to live inside a console
-/// program without WinForms or WPF (which would add the Windows Desktop runtime as a dependency).</summary>
+/// program without WinForms or WPF, which a native exe cannot carry.</summary>
 internal sealed class Win32Host
 {
     private const uint WM_APP_WORK = 0x8000 + 1;

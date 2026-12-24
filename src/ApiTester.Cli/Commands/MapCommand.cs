@@ -9,38 +9,7 @@ namespace ApiTester.Cli.Commands;
 /// exports OpenAPI 3.1, AppState-compatible certapi collections, and Markdown/Obsidian docs.</summary>
 public static class MapCommand
 {
-    public const string Help = """
-        Usage: certapi map <url> [--cert <thumb|subject> | --cert-file <path> [--cert-password <pw>]]
-                           [--store CurrentUser|LocalMachine] [--token <jwt>] [-H "K: V"]
-                           [--depth <n>] [--max-pages <n>] [--exclude <pattern>] [--no-probe] [--insecure]
-                           [--openapi <file>] [--collection <file>] [--docs <file>] [--json]
-
-        Crawls an authenticated portal within its same-origin boundary, discovers REST, GraphQL,
-        WebSocket, and SignalR endpoints from HTML forms/links and JavaScript bundles, infers
-        OpenAPI 3.1 JSON Schemas from live GET responses, and emits runnable test suites and docs.
-
-          --cert <thumb|subject>   Client certificate from the Windows store
-          --cert-file <path>       Client certificate from a .pfx/.p12/.pem file
-          --cert-password <pw>     Password for --cert-file
-          --store <location>       CurrentUser (default) or LocalMachine
-          --token <bearer>         Bearer token attached to portal crawl & probe requests
-          -H, --header <k: v>      Extra request header (repeatable)
-          --depth <n>              Max same-origin crawl depth (default: 2; 0-5)
-          --max-pages <n>          Max pages to visit (default: 25; 1-200)
-          --exclude <pattern>      Skip paths containing <pattern> during crawl & GET probing (repeatable)
-          --no-probe               Static HTML/JS extraction only; do not probe discovered GET routes
-          --insecure               Accept untrusted server certificates
-          --openapi <file>         Write inferred OpenAPI 3.1.0 JSON specification
-          --collection <file>      Write runnable certapi collection JSON with baseline assertions
-          --docs <file>            Write Obsidian/Markdown API inventory + Mermaid diagram
-          --json                   Print full PortalMapResult JSON to stdout
-
-        Global: --debug (verbose diagnostics) and --log-file <path> work here too.
-
-        Examples:
-          certapi map https://portal.corp.local --cert "CN=Corp Client" --openapi api.json --docs map.md
-          certapi map https://portal.corp.local --depth 3 --exclude /admin --collection portal-suite.json --json
-        """;
+    public static string Help => HelpText.For("map");
 
     public static int Run(Args args, TextWriter stdout, TextWriter stderr, CliServices services)
     {
@@ -103,7 +72,7 @@ public static class MapCommand
             cert = ResolveStoreCert(certSelector, includeMachine, stderr, services);
         }
 
-        var state = CliWorkspace.Load(null, services.LiveStatePath);
+        var state = CliWorkspace.LoadLight(null, services.LiveStatePath);
         var trust = new TrustPredicates(state).For(uri.Host);
         var transport = new TransportOptions { IgnoreServerCertificateErrors = insecure, Retries = 0 };
         var mapOpts = new PortalMapOptions(

@@ -8,8 +8,13 @@ namespace ApiTester.Core;
 public sealed class StateSaveResult
 {
     /// <summary>The timestamped copy taken of the previous file before the first rewrite in the
-    /// encrypted format; null when no backup was needed.</summary>
+    /// encrypted format, or before a save that drops secrets nobody could read; null when no backup
+    /// was needed.</summary>
     public string? BackupPath { get; init; }
+
+    /// <summary>True when the previous file held secrets this Windows user could not decrypt. The new
+    /// file does not have them; <see cref="BackupPath"/> does.</summary>
+    public bool DroppedSecrets { get; init; }
 
     /// <summary>False when at least one secret had to be written in the clear because per-user
     /// encryption is unavailable on this system — losing the value would be worse than storing it.</summary>
@@ -24,7 +29,7 @@ public static class StateSecrets
         "Secrets are encrypted for your Windows user — a workspace file copied from another user or machine cannot be read.";
 
     /// <summary>Encrypt every secret-bearing field in place. Call it on a CLONE — never on live
-    /// state, whose objects are data-bound in the desktop application. Returns false when at least
+    /// state, which the rest of the run still reads. Returns false when at least
     /// one non-empty secret had to be left in the clear.</summary>
     public static bool Protect(AppState state, ISecretProtector protector)
     {
@@ -171,22 +176,47 @@ public static class StateSecrets
     /// <summary>Decrypt every stored secret in place. A value that cannot be decrypted is treated
     /// as absent (per the table below) and described in <paramref name="warnings"/>.</summary>
     public static void Unprotect(AppState state, ISecretProtector protector, List<string> warnings) =>
-        UnprotectCore(state, protector, warnings, includeTabsHistoryAndCollections: true);
+        UnprotectCore(state, protector, warnings, _ => true, _ => true, _ => true, includeTabsHistoryAndCollections: true);
 
-    /// <summary>Decrypt only the fields a one-off read-only send needs: session tokens, session
-    /// cookies, and environment variables. Skips Tabs, History, and Collections so a large history
-    /// with encrypted response bodies pays zero DPAPI overhead on <c>certapi send</c>.</summary>
-    public static void UnprotectLight(AppState state, ISecretProtector protector, List<string> warnings) =>
-        UnprotectCore(state, protector, warnings, includeTabsHistoryAndCollections: false);
+    /// <summary>As <see cref="Unprotect"/>, but leaves the recorded responses (history and known-good)
+    /// as stored: each is one or more calls into lsass, a workspace holds one per saved request, and a
+    /// command reads at most one of them (<see cref="UnprotectKnownGood"/>). A save writes what is
+    /// already encrypted back unchanged.</summary>
+    internal static void UnprotectExceptResponses(AppState state, ISecretProtector protector, List<string> warnings) =>
+        UnprotectCore(state, protector, warnings, _ => true, _ => true, _ => true, includeTabsHistoryAndCollections: true, includeResponses: false);
 
-    private static void UnprotectCore(AppState state, ISecretProtector protector, List<string> warnings, bool includeTabsHistoryAndCollections)
+    /// <summary>A saved request's recorded response with its secrets decrypted; <paramref name="whole"/>
+    /// is false when something in it could not be.</summary>
+    internal static ResponseSnapshot UnprotectKnownGood(ResponseSnapshot stored, ISecretProtector protector, out bool whole)
+    {
+        whole = true;
+        var headers = new List<KeyValuePair<string, string>>(stored.Headers.Count);
+        foreach (var h in stored.Headers)
+        {
+            string? value = SecretProtection.LooksProtected(h.Value) ? protector.Unprotect(h.Value) : h.Value;
+            whole &= value is not null;
+            headers.Add(new(h.Key, value ?? ""));
+        }
+        whole &= TryUnprotectBody(stored.Body, protector, out var body);
+        return stored with { Body = body, Headers = headers };
+    }
+
+    /// <summary>Decrypt only the session tokens, session cookies and environments the filters pick,
+    /// and nothing in tabs, history or collections.</summary>
+    internal static void UnprotectPart(AppState state, ISecretProtector protector, List<string> warnings,
+        Func<SessionToken, bool> tokens, Func<SessionCookie, bool> cookies, Func<ApiEnvironment, bool> environments) =>
+        UnprotectCore(state, protector, warnings, tokens, cookies, environments, includeTabsHistoryAndCollections: false);
+
+    private static void UnprotectCore(AppState state, ISecretProtector protector, List<string> warnings,
+        Func<SessionToken, bool> tokens, Func<SessionCookie, bool> cookies, Func<ApiEnvironment, bool> environments,
+        bool includeTabsHistoryAndCollections, bool includeResponses = true)
     {
         bool anyDropped = false;
 
         var survivingTokens = new List<SessionToken>(state.SessionTokens.Count);
         foreach (var t in state.SessionTokens)
         {
-            if (SecretProtection.LooksProtected(t.Token))
+            if (tokens(t) && SecretProtection.LooksProtected(t.Token))
             {
                 var plain = protector.Unprotect(t.Token);
                 if (plain is null)
@@ -205,7 +235,7 @@ public static class StateSecrets
         var survivingCookies = new List<SessionCookie>(state.SessionCookies.Count);
         foreach (var c in state.SessionCookies)
         {
-            if (SecretProtection.LooksProtected(c.Value))
+            if (cookies(c) && SecretProtection.LooksProtected(c.Value))
             {
                 var plain = protector.Unprotect(c.Value);
                 if (plain is null)
@@ -257,7 +287,7 @@ public static class StateSecrets
         {
             var h = state.History[i];
 
-            if (h.Response is { } resp)
+            if (includeResponses && h.Response is { } resp)
             {
                 foreach (var row in resp.Headers)
                 {
@@ -308,10 +338,11 @@ public static class StateSecrets
 
         if (includeTabsHistoryAndCollections)
         foreach (var root in state.Collections)
-            UnprotectNode(root, protector, root.Name, warnings, ref anyDropped);
+            UnprotectNode(root, protector, root.Name, warnings, includeResponses, ref anyDropped);
 
         foreach (var env in state.Environments)
         {
+            if (!environments(env)) continue;
             foreach (var v in env.Variables)
             {
                 if (!v.Secret || !SecretProtection.LooksProtected(v.Value)) continue;
@@ -331,7 +362,7 @@ public static class StateSecrets
 
         if (anyDropped) warnings.Add(ClosingWarning);
 
-        static void UnprotectNode(CollectionNode node, ISecretProtector p, string path, List<string> warnings, ref bool anyDropped)
+        static void UnprotectNode(CollectionNode node, ISecretProtector p, string path, List<string> warnings, bool includeResponses, ref bool anyDropped)
         {
             if (node.Request is { } pr && SecretProtection.LooksProtected(pr.Transport.ProxyPassword))
             {
@@ -359,7 +390,7 @@ public static class StateSecrets
                     r.AuthSecret = plain;
                 }
             }
-            if (node.KnownGood is { } kg)
+            if (includeResponses && node.KnownGood is { } kg)
             {
                 var headers = new List<KeyValuePair<string, string>>(kg.Headers.Count);
                 foreach (var hv in kg.Headers)
@@ -382,7 +413,7 @@ public static class StateSecrets
                 }
             }
             foreach (var child in node.Children)
-                UnprotectNode(child, p, path + "/" + child.Name, warnings, ref anyDropped);
+                UnprotectNode(child, p, path + "/" + child.Name, warnings, includeResponses, ref anyDropped);
         }
     }
 
@@ -437,7 +468,7 @@ public static class StateSecrets
         foreach (var root in state.Collections)
             authSecrets += StripNode(root, ref bodies, ref proxyPasswords, ref requestCredentials);
 
-        // The base URLs the app remembers can carry user:password@ like any other address.
+        // The remembered base URLs can carry user:password@ like any other address.
         requestCredentials += StripUrl(state.LastBaseUrl, v => state.LastBaseUrl = v);
         for (int i = 0; i < state.SavedBaseUrls.Count; i++)
         {

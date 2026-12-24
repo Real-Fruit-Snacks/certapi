@@ -10,36 +10,7 @@ namespace ApiTester.Cli.Commands;
 /// looked up — certificates in your store, profile names, environments, collections.</summary>
 public static class CompletionCommand
 {
-    public const string Help = """
-        Usage: certapi completion powershell
-               certapi completion bash
-               certapi completion zsh
-
-        Prints a shell completion script that adds tab completion for certapi: commands,
-        subcommands, every option of the command being typed, and values where they can be known —
-        methods, certificates in your store (thumbprint or subject), profile names from your
-        configuration, environment and collection names from your workspace, and the fixed choices
-        of options such as --store, --revocation, --tls-min and --grant. Works in Windows
-        PowerShell 5.1, PowerShell 7, Git Bash, and Zsh.
-
-        Load in PowerShell:
-          certapi completion powershell | Out-String | Invoke-Expression
-
-        Load in Bash (Git Bash / WSL):
-          source <(certapi completion bash)
-
-        Load in Zsh:
-          source <(certapi completion zsh)
-
-        The script calls certapi to work out each completion, so it stays right after an update.
-
-        Global: --debug (verbose diagnostics) and --log-file <path> work here too.
-
-        Examples:
-          certapi completion powershell | Out-String | Invoke-Expression
-          certapi completion bash >> ~/.bashrc
-          certapi send https://api.example.com --cert <Tab>   # certificates in your store
-        """;
+    public static string Help => HelpText.For("completion");
 
     public const string BashScript = """
         # certapi tab completion for Bash (Git Bash / WSL).
@@ -157,7 +128,7 @@ public static class CompletionCommand
     internal static readonly string[] CommandNames =
     [
         "send", "batch", "curl", "run", "token", "fuzz", "bench", "sse", "ws", "doctor", "proxy", "connections", "config",
-        "certs", "selftest", "mock", "import", "export", "trust", "serve", "daemon", "pki", "audit", "tui", "guard", "twin", "mitm", "map", "trace", "ui", "grpc", "mcp", "completion",
+        "certs", "selftest", "mock", "import", "export", "trust", "serve", "daemon", "pki", "audit", "tui", "guard", "twin", "mitm", "map", "trace", "mcp", "completion",
         "update", "call", "tls", "crawl", "browse", "signalr", "mqtt", "cors", "inspect", "workspace", "cassette", "diff-env", "graphql", "wiki", "help",
     ];
 

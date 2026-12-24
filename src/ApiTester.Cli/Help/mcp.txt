@@ -1,0 +1,114 @@
+Usage: certapi mcp [options]
+
+Runs a Model Context Protocol server on stdio (or loopback Streamable HTTP with --http) so
+an AI agent can make mutual-TLS calls with a pinned Windows-store client certificate.
+Tools: send_request, run_saved, run_chain, list_saved, list_environments, list_certificates,
+ws_exchange, sse_read, cors_check, self_test, doctor, inspect_cert,
+inspect_token, diff_known_good, inspect_auth, cert_health, diff_env, graphql_introspect,
+graphql_query, export_sdk, cassette_inspect, query_response, security_audit, wiki_search,
+session_summary. Built-in prompt runbooks (prompts/list), URI resource templates
+(resources/templates/list), completions (completion/complete), progress notifications,
+offline handbook resources (certapi://wiki/*), live sandbox resources (certapi://session/*,
+certapi://certs/health), and saved requests, environments, and chains are published as
+read-only MCP resources.
+Configure your MCP host to launch this command.
+
+  --cert <thumb|subject>  Certificate the tools use (pinned; the agent can't change it). A saved
+                          request that names its own certificate presents that one instead
+  --store <location>      CurrentUser (default); LocalMachine searches both stores
+  --cert-file <path>      Pin a certificate from a file (.pfx/.p12 or .pem/.crt) instead
+  -E <file[:password]>    curl's spelling of --cert-file (and --cert-password)
+  --cert-password <pw>    Password for a .pfx/.p12 certificate file
+  --key-file <path>       Private-key file for a PEM certificate whose key is separate
+  --cert-issuer <substr>  Narrow --cert to certificates issued by a matching CA (or use alone)
+  --cert-serial <hex>     Pick the certificate with this serial number (or use alone)
+  --cert-pin <pin>        Smart-card / HSM PIN for the key, supplied ahead of time so a
+                          headless job is not stopped by the prompt. Prefer CERTAPI_CERT_PIN,
+                          which keeps it out of the shell history. Windows (CNG) only
+  --allow <host>          Allowed upstream host (repeatable); a URL must match or be a
+                          subdomain of one. A bare host name or IP address only: an empty
+                          value, a scheme, port, path, wildcard or comma is refused. Omit
+                          to allow any host (the start-up line says so; set it for anything
+                          but local experiments). Enforced per request — a chain step whose
+                          URL comes from an earlier capture is still checked.
+  --allow-any             Allow every host, on purpose: the start-up warning becomes a note.
+                          Cannot be combined with --allow
+  --read-only             Enforce read-only mode across all MCP tools: permits GET/HEAD/OPTIONS
+                          and read-only GraphQL queries; blocks mutating HTTP, GraphQL mutations,
+                          ws_exchange outbound writes, mutating cors_check, and diff_env
+                          mutations (also enabled automatically under --safe-mode)
+  --allow-path <glob>     Allow only canonical URL paths matching this glob (repeatable; e.g. /v1/**)
+  --deny-path <glob>      Deny canonical URL paths matching this glob (repeatable; deny wins;
+                          e.g. /admin/**). Encoded slashes (%2f/%5c) and '..' segments are rejected
+  --redact-pii            Apply pre-LLM DLP redaction across all MCP tool outputs and resources
+                          (Authorization, Cookie, Set-Cookie, JWTs, SSNs, Luhn-valid cards, emails)
+  --redact-regex <regex>  Additional pre-LLM redaction regex compiled with NonBacktracking
+                          (repeatable; validated at startup — lookarounds/backrefs exit 2)
+  --summarize-above <sz>  Distill valid non-truncated JSON bodies larger than this size (e.g. 16k)
+                          into a bounded per-session LRU handle queryable via query_response
+  --preset <name>         Apply a named guardrail preset: safe (--read-only --redact-pii
+                          --summarize-above 16k --max-calls 100)
+  --max-calls <n>         Hard cap on tool calls for this session (circuit breaker; session_summary exempt)
+  --rate-limit <n>        Maximum tool calls allowed per sliding 60-second window
+  --budget-bytes <size>   Cumulative tool response byte budget for this session (e.g. 512k, 2m)
+  --dry-run               Evaluate host, path, read-only, cert, and variable policies and return
+                          a redacted request preview without opening a network socket
+  --audit-log <file>      Operator-pinned append-only SHA-256 hash-chained JSONL audit log
+                          (arguments are SHA-256 hashed; raw secrets are never written)
+  --verify-audit <file>   Verify an audit JSONL file offline and exit (0 intact, 1 tampered, 3 unreadable)
+  --record-cassette <f>   Operator-pinned .certsnap replay cassette capturing redacted HTTP exchanges
+  --http <port>           Serve loopback-only Streamable HTTP (http://127.0.0.1:<port>/mcp) instead
+                          of stdio; requires no admin rights; blocks non-loopback Host/Origin
+  --http-token <tok>      Bearer token for --http (prefer CERTAPI_MCP_TOKEN env var; auto-generated
+                          when omitted; refused by --print-config)
+  --self-check            Verify pinned cert, allowlist, DLP policy, embedded handbook, and run an
+                          in-memory JSON-RPC round-trip, then exit (0 ok, 1 failed)
+  --cassette <file>       Pin a .certsnap cassette at launch for cassette_inspect / export_sdk
+                          (agents cannot pass arbitrary host file paths)
+  --openapi <file>        Pin an OpenAPI JSON spec at launch for export_sdk (max 16 MiB)
+  --insecure              Ignore upstream server-certificate errors (internal CAs)
+  --timeout <seconds>     send_request deadline (default 100; a saved
+                          request keeps its own saved timeout)
+  --workspace <file>      Load saved requests / environments / chains from a workspace
+                          file. The workspace is read once at launch; captures and tokens
+                          live in memory for the session and are never written back.
+  --no-auto-token         Don't capture/reuse bearer tokens across the session's calls, and
+                          don't attach the workspace's stored tokens or browser cookies
+  --max-body <size>       Most of a response body a tool returns (default 1m; e.g. 64k,
+                          8m). The rest is not read; the result says "truncated": true
+  --print-config <host>   Print the configuration block that launches this server (or connects to
+                          --http) with the other options given, for claude, vscode, cursor,
+                          windsurf, zed, antigravity, or codex (TOML), and exit. Nothing is
+                          started. Secrets (--cert-password, --cert-pin, --proxy-user,
+                          --http-token) are refused: use their environment variables
+
+The transport options apply to every call the tools make, with the same rules as `send`.
+
+<<transport options>>
+
+Redirects are never followed (the redirect options above are accepted and change nothing): a 3xx comes back as itself, so every hop an agent takes is
+an explicit call checked against the allowlist. A host pinned with `certapi trust add`
+is reachable without --insecure, exactly as it is for send/run.
+
+Tokens returned by one tool call (e.g. a login via send_request) are captured in
+memory for this session and attached to later calls to the same host. Values captured
+by run_saved / run_chain resolve {{variables}} in later calls the same way. The vars
+argument of run_saved / run_chain fills values into a saved request but cannot change
+its scheme, host or port. Response bodies and headers go to the agent as received.
+
+Configuration: a certapi.config.json found by walking up from the working directory is
+NOT read by mcp — an MCP host chooses that directory. Use --config, CERTAPI_CONFIG or the
+per-user file; the start-up line names the file in use.
+
+Global: --debug (verbose diagnostics) and --log-file <path> work here too.
+
+Examples:
+  certapi mcp --cert "CN=Agent Client" --allow api.example.com
+  certapi mcp --cert "CN=Agent Client" --allow api.example.com --print-config claude
+  certapi mcp --cert 4A8823… --allow api.example.com --allow auth.example.com --insecure
+  certapi mcp --cert "CN=Agent Client" --allow api.example.com --workspace .\suite.json
+
+Speaks JSON-RPC 2.0 over stdin/stdout: protocol revisions 2024-11-05 through 2025-11-25
+after an initialize handshake, and 2026-07-28 per request (server/discover). Diagnostics
+go to stderr. Stop with Ctrl+C or by closing stdin. Exit 0 clean shutdown, 2 usage, 3 data
+error.

@@ -11,47 +11,7 @@ namespace ApiTester.Cli.Commands;
 /// page's status — and, with --mirror, keeping a copy.</summary>
 public static class CrawlCommand
 {
-    public const string Help = """
-        Usage: certapi crawl <url> [options]
-
-        Walks a site from <url> by its links, with your client certificate, and reports every page
-        and resource it reaches: the status, the time, the size, and which page linked to it.
-        Broken links (4xx, 5xx, no answer) are listed at the end, and the exit code is 1 when there
-        are any, so a crawl is a site check in CI. Pages are HTML; their links, images, scripts,
-        stylesheets and the url(…)s in stylesheets are followed. Redirects are reported and their
-        target is followed like a link.
-
-          --depth <n>             How many links away from <url> to go (default 3)
-          --max-pages <n>         Stop after this many URLs (default 500)
-          --scope <s>             What may be fetched: path (default: under <url>'s folder),
-                                  origin (the same scheme, host and port) or host (any port/scheme)
-          --include <regex>       Only fetch URLs matching this (repeatable)
-          --exclude <regex>       Never fetch URLs matching this (repeatable), e.g. logout
-          --parallel <n>          Requests at once (default 4)
-          --delay <ms>            Wait this long between requests on each worker
-          --no-robots             Ignore robots.txt (read and obeyed by default)
-          --mirror <dir>          Save every body under <dir>/<host>/<path> (a folder's page as
-                                  index.html); links are left as written
-          --json                  One JSON object per URL instead of the table
-
-          -H, --header <h>        Send this header with every request (repeatable)
-          --bearer <t> / -u, --basic <u:p> / -b, --cookie <c>
-
-        TLS / certificates:
-        """ + "\n" + CliCert.HelpLines + "\n" + """
-          --insecure              Ignore server certificate errors
-
-        """ + "\n" + TransportFlags.Help + "\n" + """
-
-        Global: --debug (verbose diagnostics) and --log-file <path> work here too.
-
-        Examples:
-          certapi crawl https://portal.corp/ --cert "CN=me"
-          certapi crawl https://docs.internal/guide/ --depth 5 --mirror .\docs-copy
-          certapi crawl https://app.corp/ --exclude logout --json > crawl.jsonl
-
-        Exit 0 when nothing is broken, 1 when something is, 2/3 usage/data errors.
-        """;
+    public static string Help => HelpText.For("crawl");
 
     private sealed record Found(Uri Url, Uri? From, int Depth);
 
@@ -105,7 +65,8 @@ public static class CrawlCommand
         var transport = overrides.ApplyTo(new TransportOptions { IgnoreServerCertificateErrors = insecure }) with { FollowRedirects = false };
         if (ApiClient.ValidateTransport(transport, start.ToString()) is { } problem) throw new CliUsageException(problem);
         AppState state;
-        try { state = CliWorkspace.Load(null, services.LiveStatePath, TextWriter.Null); } catch (CliDataException) { state = new AppState(); }
+        try { state = CliWorkspace.LoadLight(null, services.LiveStatePath); } catch (CliDataException) { state = new AppState(); }
+        var predicates = new TrustPredicates(state);   // one per site, so its requests share connections
         string scopePath = start.AbsolutePath.EndsWith('/') ? start.AbsolutePath : start.AbsolutePath[..(start.AbsolutePath.LastIndexOf('/') + 1)];
 
         bool InScope(Uri u)
@@ -134,7 +95,7 @@ public static class CrawlCommand
         Task<ApiResponse> Send(Uri u) => services.Client.SendAsync(new ApiRequest
         {
             Method = HttpMethod.Get, Url = u.ToString(), Headers = headers, Timeout = TimeSpan.FromSeconds(30)
-        }, cert, transport, c => c is not null && TrustService.IsTrustedHere(state, u.Host, c), cancellationToken: services.Cancel);
+        }, cert, transport, predicates.For(u.Host), cancellationToken: services.Cancel);
 
         var seen = new ConcurrentDictionary<string, bool>(StringComparer.Ordinal);
         var visits = new ConcurrentBag<Visit>();

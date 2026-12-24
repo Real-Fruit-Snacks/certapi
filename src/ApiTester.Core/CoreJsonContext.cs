@@ -3,18 +3,18 @@ using System.Text.Json.Serialization;
 
 namespace ApiTester.Core;
 
-[JsonSourceGenerationOptions]
+[JsonSourceGenerationOptions(GenerationMode = JsonSourceGenerationMode.Metadata)]
 [JsonSerializable(typeof(string))]
 [JsonSerializable(typeof(JsonElement))]
-internal sealed partial class CoreJsonContext : JsonSerializerContext { }
-
-[JsonSourceGenerationOptions(WriteIndented = true)]
 [JsonSerializable(typeof(List<CookieJarFile.StoredCookie>))]
-[JsonSerializable(typeof(JsonElement))]
-internal sealed partial class CoreIndentedJsonContext : JsonSerializerContext { }
+internal sealed partial class CoreJsonContext : JsonSerializerContext
+{
+    /// <summary>As Default, indented. The same generated code with different options, so the exe holds it once.</summary>
+    internal static CoreJsonContext Indented => field ??= new(new JsonSerializerOptions(Default.Options) { WriteIndented = true });
+}
 
 [JsonSourceGenerationOptions(
-    DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-    UseStringEnumConverter = true)]
+    GenerationMode = JsonSourceGenerationMode.Metadata,
+    DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(HmacSettings))]
 internal sealed partial class HmacSettingsJsonContext : JsonSerializerContext { }

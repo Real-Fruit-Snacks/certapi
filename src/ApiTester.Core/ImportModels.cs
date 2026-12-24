@@ -1,7 +1,7 @@
 namespace ApiTester.Core;
 
 /// <summary>A request parsed from an external source (cURL command or OpenAPI operation),
-/// in UI-free terms the App maps onto its own request model.</summary>
+/// before it is mapped onto <see cref="RequestModel"/>.</summary>
 public sealed class ParsedRequest
 {
     public string Method { get; set; } = "GET";

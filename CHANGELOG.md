@@ -6,6 +6,58 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+CertAPI is now a command-line tool only. There is one Windows build, `certapi.exe`. It is a little over
+a third of the size of the one in 3.3.2, and four to seven times faster to start and send a request.
+
+### Removed
+
+- The desktop app, `ApiTester.App.exe`. The terminal workbench (`certapi tui`) stays.
+- Studio: `certapi ui` and `certapi-studio.cmd`. `run`, `doctor`, `audit`, `bench`, `certs --health`, `diff-env` and `cassette diff` still write HTML reports with `--html-report`. Studio's history files, `state.history.wal` and `state.history.idx`, are no longer read and can be deleted.
+- The gRPC client: `certapi grpc`, the MCP tools `grpc_list` and `grpc_call`, and `mcp --protoset`. `serve --h2-listener` still forwards gRPC calls, and `certapi export proto` still infers a `.proto` file from captured traffic.
+- `.proto` files as a source for typed clients: `export sdk --from-proto` and `--proto-path`, and `inline_proto` in the MCP tool `export_sdk`. OpenAPI, HAR and cassette sources stay.
+- The Obsidian plugin and its handbook chapter. `certapi wiki export --obsidian` stays.
+- The offline dev kit.
+- The separate ReadyToRun, Native AOT and desktop zips. `certapi-<version>-win-x64.zip` replaces all three.
+
+### Changed
+
+- `certapi.exe` is a Native AOT build with every command, `browse` included. It is 19.7 MiB; the one in 3.3.2 was 54.9 MiB.
+- Commands start sooner. On the machine used for timing, `certapi --version` went from 47 ms to 8 ms, listing certificates from 59 ms to 11 ms, a plain HTTP request from 115 ms to 17 ms, and an HTTPS request with a client certificate file from 163 ms to 41 ms. An HTTPS request through a running daemon (`send --warm`) went from 103 ms to 9 ms.
+- `certapi import openapi` saves only the parts of a response schema that the schema check reads, and at most 32 KB for each request. Where a schema is larger, the parts furthest from the response are left out and accept any value. Importing Stripe's API description went from 11.4 s to 0.35 s, and the workspace it writes from 564 MB to 15 MB.
+- Commands read and decrypt only the parts of the workspace they use. A known-good response is decrypted when `--diff known-good` asks for it.
+- `serve --h2-listener` answers an HTTP/1.1 client's requests over one connection. It used to close the connection after every response.
+- `crawl` shares its connections between pages. It used to open one for each page.
+- `run` no longer holds every response body in memory until the end.
+- `serve` closes its connection to a site when the caller left in the middle of a response. It used to read the rest first, which kept one of the site's connections busy.
+- `import wsdl` skips a document type definition in the file. It used to read it.
+- `certapi.exe` no longer opens the diagnostics pipe that `dotnet-trace` and `dotnet-counters` attach to. `--trace` and `certapi connections` do not use it.
+- If `ApiTester.App.exe` sits beside a 3.x `certapi.exe`, that copy refuses to update to a release without a desktop app. Run `certapi update --no-app` once. Plain `certapi update` works after that. Close and delete `ApiTester.App.exe`: if it is open while certapi saves a change to the workspace, it overwrites that change when it closes.
+- `certapi send --env <name> --capture` saves the value in that environment. It used to go into the workspace's active one.
+- `serve --h2-listener` sends only gRPC calls to an `http://` site over HTTP/2. Everything else goes over HTTP/1.1, which such a site can be expected to speak; add `--http2` for one that speaks only HTTP/2.
+
+### Fixed
+
+- `--http3` works again. The 3.3.2 builds were made with HTTP/3 switched off, so every such request failed with "unable to establish HTTP/3 connection".
+- `--trace`, `--timing`, the `-w` times and `certapi connections` work in the Native AOT build. In the 3.3.2 one they reported that nothing had reached the network, or printed zeros.
+- A send that could not open the saved workspace, because another program had the file open, could replace it with an almost empty one when it saved a captured value or token. It now waits up to a second for the file, and saves nothing if it still cannot read it.
+- Saving a folder workspace keeps the files you wrote by hand: their names, their place, their comments, and the order of variables. It used to rename and rewrite them, and delete `.env` files in subfolders.
+- Secrets that this Windows user cannot decrypt are no longer lost on a save. In a folder workspace they stay in `.env.local`; for a workspace file, the previous file is kept as a `.bak`. A damaged `.env.local` stops the save instead of being replaced.
+- A `.http` file in a folder workspace with a second `###` request is refused with its line number. The second request used to be sent as part of the first one's body.
+- `workspace import-dir` refuses a folder that is not a folder workspace, and `import curl` refuses text that is not a curl command. Both used to report success.
+- `audit --fail-on` exits 1 when the endpoint did not answer.
+- `send -q`, `send -s` and `curl -sS` print why a request failed.
+- `mqtt`, `ws` and `signalr` no longer wait forever for a server that accepts the connection and never answers: they stop after 30 seconds with exit code 1. `mqtt --seconds` exits 1 when the broker never accepted the session, and `--connect-timeout` covers the TLS handshake of `mqtts://`.
+- An untrusted server certificate is explained: expired, issued for another name, self-signed or from an unknown issuer, with what to do about it. A server that drops the connection because it got no client certificate is reported as that.
+- `--wire`, `--wire-file` and `--frames` work for `http://` addresses. They used to show nothing.
+- `{{variables}}` in assertions are filled in, for `run`, `send --assert` and `send --until`.
+- `certapi run` finds a saved request whose name contains slashes, such as one made by `import curl`.
+- `curl -o /dev/null` discards the body on Windows. `-w` is read when it is quoted inside a whole curl command.
+- `certapi serve` keeps running when a client with large headers disconnects early. So do the `/metrics` page of `guard`, the `pki` server and `twin`.
+- `serve --h2-listener` and `bench --raw-engine --http2` read Huffman-coded headers, which Node, browsers and most other HTTP/2 programs send.
+- A response whose `Content-Encoding` is wrong keeps its status, and the error says so. `fuzz` no longer hides such pages.
+- `mitm` decodes previews of `deflate` bodies.
+- Two saved requests with the same name no longer appear twice in the MCP server's resource list.
+
 ## [3.3.2] - 2026-12-21
 
 ### Fixed
@@ -775,7 +827,7 @@ command line and the desktop app are 1.96.1's code, built again with the same .N
   are not in it; `offline\README.md` names the exact versions and links their offline installers.
   CI builds the kit on every push and runs the setup, the build, the tests, the publish and the
   seal check from it with no package source but the kit and, for all but the tests, the internet
-  cut off; the release does the same on the tag before it publishes anything. See [Developing offline](CONTRIBUTING.md#developing-offline).
+  cut off; the release does the same on the tag before it publishes anything.
 
 ### Changed
 - `SHA256SUMS.txt` lists every file in the release, now with the source zip, the dev kit and the

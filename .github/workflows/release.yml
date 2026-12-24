@@ -7,16 +7,8 @@ permissions:
   contents: read
 
 jobs:
-  dev-kit:
-    name: Dev kit
-    uses: ./.github/workflows/dev-kit.yml
-    with:
-      ref: ${{ github.sha }}
-      upload: true
-
   release:
     name: Build and attest downloads
-    needs: dev-kit
     runs-on: windows-latest
     permissions:
       contents: read
@@ -35,7 +27,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          VERSION=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' src/ApiTester.App/ApiTester.App.csproj | head -1)
+          VERSION=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' src/ApiTester.Cli/ApiTester.Cli.csproj | head -1)
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
           for proj in src/*/*.csproj; do
             FOUND=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' "$proj" | head -1)
@@ -44,16 +36,11 @@ jobs:
               exit 1
             fi
           done
-          OBS_VER=$(python -c "import json; print(json.load(open('obsidian-plugin/manifest.json'))['version'])")
-          if [ "$OBS_VER" != "$VERSION" ]; then
-            echo "::error file=obsidian-plugin/manifest.json::Expected version $VERSION, found $OBS_VER."
-            exit 1
-          fi
           echo "TAG=v$VERSION" >> "$GITHUB_ENV"
           echo "Build v$VERSION at $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
 
       # The newest .NET 10 SDK. global.json keeps the build on a 10.0 SDK (10.0.404 or later): without
-      # it, a newer SDK preinstalled on the runner builds the exes with whatever 10.0 runtime that SDK
+      # it, a newer SDK preinstalled on the runner builds the exe with whatever 10.0 runtime that SDK
       # knew of when it shipped.
       - name: Set up .NET 10
         uses: actions/setup-dotnet@v6
@@ -63,60 +50,43 @@ jobs:
       # A self-contained exe carries its own runtime, so it has the runtime's security fixes only
       # if it was built with the newest one. v1.95.0 went out with 9.0.21 three days after 9.0.22
       # fixed three CVEs. Stop when the runtime about to be bundled is older than the newest 10.0 patch.
-      - name: Check the exes bundle the newest .NET 10 runtime
+      - name: Check the exe is built from the newest .NET 10 runtime
         shell: pwsh
         run: |
           $meta = Invoke-RestMethod https://builds.dotnet.microsoft.com/dotnet/release-metadata/10.0/releases.json
           $latest = [version]$meta.'latest-runtime'
-          foreach ($proj in 'src/ApiTester.App/ApiTester.App.csproj', 'src/ApiTester.Cli/ApiTester.Cli.csproj') {
-            $out = dotnet msbuild $proj -nologo -t:ProcessFrameworkReferences -getItem:RuntimePack `
-              -p:Configuration=Release -p:RuntimeIdentifier=win-x64 -p:SelfContained=true | Out-String
-            $start = $out.IndexOf('{'); $end = $out.LastIndexOf('}')
-            if ($LASTEXITCODE -ne 0 -or $start -lt 0 -or $end -lt $start) { Write-Host $out; throw "could not read the runtime pack for $proj" }
-            $pack = @(($out.Substring($start, $end - $start + 1) | ConvertFrom-Json).Items.RuntimePack |
-              Where-Object Identity -eq 'Microsoft.NETCore.App.Runtime.win-x64')
-            if ($pack.Count -ne 1) { Write-Host $out; throw "expected one Microsoft.NETCore.App runtime pack for $proj, found $($pack.Count)" }
-            $bundled = [version]$pack[0].NuGetPackageVersion
-            Write-Host "$proj bundles .NET runtime $bundled (newest 10.0 patch: $latest, SDK $(dotnet --version))"
-            if ($bundled -lt $latest) {
-              Write-Host "::error file=$proj::bundles .NET runtime $bundled but $latest is out. Re-run once the runner's newest 10.0 SDK carries $latest."
-              exit 1
-            }
+          $proj = 'src/ApiTester.Cli/ApiTester.Cli.csproj'
+          $out = dotnet msbuild $proj -nologo -t:ProcessFrameworkReferences -getItem:RuntimePack `
+            -p:Configuration=Release -p:RuntimeIdentifier=win-x64 -p:SelfContained=true | Out-String
+          $start = $out.IndexOf('{'); $end = $out.LastIndexOf('}')
+          if ($LASTEXITCODE -ne 0 -or $start -lt 0 -or $end -lt $start) { Write-Host $out; throw "could not read the runtime pack for $proj" }
+          $pack = @(($out.Substring($start, $end - $start + 1) | ConvertFrom-Json).Items.RuntimePack |
+            Where-Object Identity -eq 'Microsoft.NETCore.App.Runtime.win-x64')
+          if ($pack.Count -ne 1) { Write-Host $out; throw "expected one Microsoft.NETCore.App runtime pack for $proj, found $($pack.Count)" }
+          $bundled = [version]$pack[0].NuGetPackageVersion
+          Write-Host "certapi.exe is built from .NET runtime $bundled (newest 10.0 patch: $latest, SDK $(dotnet --version))"
+          if ($bundled -lt $latest) {
+            Write-Host "::error file=$proj::built from .NET runtime $bundled but $latest is out. Re-run once the runner's newest 10.0 SDK carries $latest."
+            exit 1
           }
 
       - name: Test
         run: dotnet test --configuration Release --filter "Category!=StoreRoundTrip"
 
       # The same script a release built by hand uses, so the workflow and a manual release publish
-      # the same files: the Native AOT, ReadyToRun and desktop builds (each zipped, and the two exes
-      # standalone), msquic.dll, the wordlist and the Scoop manifest.
+      # the same files: certapi.exe and msquic.dll (standalone and zipped), the wordlist, the handbook
+      # and the Scoop manifest.
       - name: Build the release files
         shell: pwsh
         run: |
           ./scripts/package-release.ps1 -Version $env:TAG.TrimStart('v') -OutputDir dist/release
           if ($LASTEXITCODE -ne 0) { throw "package-release.ps1 exited $LASTEXITCODE" }
-          ./dist/release/certapi-aot-win-x64/certapi.exe --version
-          if ($LASTEXITCODE -ne 0) { throw "the Native AOT certapi.exe did not start" }
-          ./dist/release/certapi.exe --version
-          if ($LASTEXITCODE -ne 0) { throw "certapi.exe did not start" }
+          python scripts/check-exe.py dist/release/certapi.exe
+          if ($LASTEXITCODE -ne 0) { throw "a command of the release's certapi.exe failed" }
 
       - name: Bundle the full repository source
         shell: bash
         run: git archive --format=tar.gz --prefix="certapi-${TAG#v}/" -o "dist/release/certapi-${TAG#v}-src.tar.gz" HEAD
-
-      - name: Fetch the dev kit
-        uses: actions/download-artifact@v8
-        with:
-          name: dev-kit
-          path: dev-kit
-
-      - name: Check the dev kit version
-        shell: bash
-        run: |
-          KIT="dev-kit/certapi-${TAG#v}-dev-windows-x64.zip"
-          if [ ! -f "$KIT" ]; then echo "::error::the dev-kit job left no $KIT"; ls -l dev-kit; exit 1; fi
-          cp "$KIT" dist/release/
-          ls -l dist/release
 
       # Every asset but this list itself, LF line endings, no BOM. certapi update and Scoop look a
       # file up by its name.
@@ -125,10 +95,8 @@ jobs:
         working-directory: dist/release
         run: |
           V="${TAG#v}"
-          for f in ApiTester.App.exe certapi.exe certapi.json "certapi-$V.cdx.json" \
-                   "certapi-$V-dev-windows-x64.zip" "certapi-$V-handbook.html" "certapi-$V-obsidian-plugin.zip" \
-                   "certapi-$V-src.tar.gz" "certapi-$V-wiki.zip" \
-                   "certapi-$V-win-x64-aot.zip" "certapi-$V-win-x64-app.zip" "certapi-$V-win-x64-r2r.zip" \
+          for f in certapi.exe certapi.json "certapi-$V.cdx.json" "certapi-$V-handbook.html" \
+                   "certapi-$V-src.tar.gz" "certapi-$V-wiki.zip" "certapi-$V-win-x64.zip" \
                    common-api-endpoints.txt msquic.dll; do
             [ -f "$f" ] || { echo "::error::missing release file $f"; exit 1; }
             echo "$(sha256sum "$f" | cut -d' ' -f1)  $f"

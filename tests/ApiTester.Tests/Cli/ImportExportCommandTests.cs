@@ -6,10 +6,10 @@ namespace ApiTester.Tests.Cli;
 
 public class ImportExportCommandTests
 {
-    private static (CliServices Services, string LivePath) FreshServices(bool guiRunning = false)
+    private static (CliServices Services, string LivePath) FreshServices()
     {
         var live = Path.Combine(Path.GetTempPath(), $"certapi-ie-{Guid.NewGuid():N}.json");
-        return (new CliServices { LiveStatePath = live, IsGuiRunning = () => guiRunning }, live);
+        return (new CliServices { LiveStatePath = live }, live);
     }
 
     [Fact]
@@ -30,16 +30,6 @@ public class ImportExportCommandTests
             Assert.Equal("POST", leaf.Request!.Method);
         }
         finally { File.Delete(live); }
-    }
-
-    [Fact]
-    public void Import_into_live_state_while_gui_runs_is_a_data_error()
-    {
-        var (services, live) = FreshServices(guiRunning: true);
-        var se = new StringWriter();
-        int code = CliApp.Run(new[] { "import", "curl", "curl https://h/" }, new StringWriter(), se, services: services);
-        Assert.Equal(3, code);
-        Assert.Contains("--workspace", se.ToString());
     }
 
     [Fact]

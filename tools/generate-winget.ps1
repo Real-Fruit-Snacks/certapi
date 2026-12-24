@@ -3,7 +3,7 @@
     Generates standard WinGet v1.9 multi-file portable manifests for Real-Fruit-Snacks.certapi.
 
 .DESCRIPTION
-    Targets certapi-<Version>-win-x64-r2r.zip (InstallerType: zip, NestedInstallerType: portable)
+    Targets certapi-<Version>-win-x64.zip (InstallerType: zip, NestedInstallerType: portable)
     with ArchiveBinariesDependOnPath: true so WinGet adds the extracted package directory to PATH,
     preserving msquic.dll (HTTP/3) resolution beside certapi.exe and exposing all certapi-*.cmd
     multi-call shims.
@@ -12,7 +12,7 @@
     Release version (e.g. 3.0.0). Defaults to <Version> in ApiTester.Cli.csproj.
 
 .PARAMETER ZipPath
-    Path to certapi-<Version>-win-x64-r2r.zip used to compute the SHA-256 digest.
+    Path to certapi-<Version>-win-x64.zip used to compute the SHA-256 digest.
 
 .PARAMETER Sha256
     Explicit 64-hex SHA-256 digest (used when ZipPath is not provided).
@@ -62,7 +62,7 @@ New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
 
 $packageId = "Real-Fruit-Snacks.certapi"
 $tag = "v$Version"
-$installerUrl = "https://github.com/Real-Fruit-Snacks/certapi/releases/download/$tag/certapi-$Version-win-x64-r2r.zip"
+$installerUrl = "https://github.com/Real-Fruit-Snacks/certapi/releases/download/$tag/certapi-$Version-win-x64.zip"
 $releaseDate = [DateTimeOffset]::UtcNow.ToString("yyyy-MM-dd")
 
 $versionYaml = @"
@@ -114,14 +114,13 @@ PackageUrl: https://real-fruit-snacks.github.io/certapi/
 License: MIT
 LicenseUrl: https://github.com/Real-Fruit-Snacks/certapi/blob/main/LICENSE
 ShortDescription: mTLS API client for the Windows certificate store
-Description: Send mTLS HTTP, gRPC, GraphQL, WebSocket, SSE, MQTT, and SignalR requests directly with client certificates in the Windows certificate store without exporting private keys.
+Description: Send mTLS HTTP, GraphQL, WebSocket, SSE, MQTT, and SignalR requests directly with client certificates in the Windows certificate store without exporting private keys.
 Moniker: certapi
 Tags:
 - api
 - certificate
 - cli
 - curl
-- grpc
 - graphql
 - http
 - mtls

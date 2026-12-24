@@ -11,10 +11,10 @@ namespace ApiTester.Tests.Cli;
 /// keeps them, encrypted for the current Windows user, the same as any other saved workspace.</summary>
 public class ExportSecretsCliTests
 {
-    private static (CliServices Services, string LivePath) FreshServices(bool guiRunning = false)
+    private static (CliServices Services, string LivePath) FreshServices()
     {
         var live = Path.Combine(Path.GetTempPath(), $"certapi-exs-{Guid.NewGuid():N}.json");
-        return (new CliServices { LiveStatePath = live, IsGuiRunning = () => guiRunning }, live);
+        return (new CliServices { LiveStatePath = live }, live);
     }
 
     /// <summary>Deletes the given path and any timestamped backup AppState.SaveTo left beside it
@@ -208,7 +208,7 @@ public class ExportSecretsCliTests
                 new StringWriter(), new StringWriter(), services: exportServices);
             Assert.Equal(0, exportCode);
 
-            var runServices = new CliServices { FindCertificate = _ => clientCert, IsGuiRunning = () => false, LiveStatePath = exportUnusedLive };
+            var runServices = new CliServices { FindCertificate = _ => clientCert, LiveStatePath = exportUnusedLive };
             int code = CliApp.Run(
                 new[] { "run", "suite/ok", "--workspace", outFile },
                 new StringWriter(), new StringWriter(), services: runServices);

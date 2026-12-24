@@ -177,10 +177,6 @@ public sealed record TransportOptions
     /// opens an https tunnel, and never to the origin.</summary>
     public IReadOnlyList<KeyValuePair<string, string>> ProxyHeaders { get; init; } = Array.Empty<KeyValuePair<string, string>>();
 
-    /// <summary>How gRPC calls are framed: native HTTP/2 gRPC, or gRPC-Web (binary or base64 text)
-    /// over HTTP/1.1 for services behind gateways such as Envoy that only speak gRPC-Web.</summary>
-    public GrpcWire GrpcWire { get; init; } = GrpcWire.Native;
-
     /// <summary>Whether a request must be dialled by this product rather than by the HTTP stack.</summary>
     public bool CustomDial => ConnectTo.Count > 0 || LocalAddress is not null || UnixSocket is not null || NamedPipe is not null;
 
@@ -222,8 +218,6 @@ public sealed record ConnectToOverride(string FromHost, int? FromPort, string To
 
     public override string ToString() => $"{FromHost}:{FromPort}:{ToHost}:{ToPort}";
 }
-
-public enum GrpcWire { Native, Web, WebText }
 
 public enum AddressFamilyPreference
 {

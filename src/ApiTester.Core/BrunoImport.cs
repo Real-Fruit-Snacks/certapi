@@ -184,10 +184,7 @@ public static class BrunoImport
 
     private static void SortBySeq(CollectionNode folder, Dictionary<CollectionNode, int> order)
     {
-        var sorted = folder.Children
-            .Select((c, i) => (c, i))
-            .OrderBy(x => order.TryGetValue(x.c, out int s) ? s : int.MaxValue).ThenBy(x => x.i)
-            .Select(x => x.c).ToList();
+        var sorted = folder.Children.OrderBy(c => order.TryGetValue(c, out int s) ? s : int.MaxValue).ToList();   // stable
         folder.Children.Clear();
         foreach (var c in sorted)
         {
@@ -510,9 +507,8 @@ public static class BrunoImport
     private static void AddItems(JsonElement items, CollectionNode into, JsonElement inheritedAuth, List<string> warnings)
     {
         var ordered = items.EnumerateArray().Where(i => i.ValueKind == JsonValueKind.Object)
-            .Select((item, index) => (item, index))
-            .OrderBy(x => x.item.TryGetProperty("seq", out var s) && s.TryGetInt32(out int n) ? n : int.MaxValue).ThenBy(x => x.index);
-        foreach (var (item, _) in ordered)
+            .OrderBy(x => x.TryGetProperty("seq", out var s) && s.TryGetInt32(out int n) ? n : int.MaxValue);   // stable
+        foreach (var item in ordered)
         {
             string type = Str(item, "type") ?? "";
             string name = Str(item, "name") ?? "(unnamed)";

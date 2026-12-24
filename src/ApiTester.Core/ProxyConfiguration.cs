@@ -5,9 +5,9 @@ namespace ApiTester.Core;
 
 /// <summary>The one place a <see cref="SocketsHttpHandler"/> learns how to reach a server: the
 /// three-way <see cref="ProxyMode"/>, narrowed by <see cref="TransportOptions.NoProxy"/> when there
-/// is a bypass list. <see cref="ApiClient"/>'s direct and proxied paths both call this, and a later
-/// slice points <c>MtlsGateway</c> and <c>GrpcChannelFactory</c> at it too, so the bypass cannot end
-/// up applying on one path and not another.</summary>
+/// is a bypass list. <see cref="ApiClient"/>'s direct and proxied paths both call this, and
+/// so does <c>MtlsGateway</c>, so the bypass cannot end up applying on one path and not
+/// another.</summary>
 public static class ProxyConfiguration
 {
     /// <summary>The signed-in user's Windows credentials for a proxy's Negotiate/NTLM challenge:

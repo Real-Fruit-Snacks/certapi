@@ -11,29 +11,7 @@ namespace ApiTester.Cli.Commands;
 /// &amp; certificate daemon used by <c>certapi send --warm</c>.</summary>
 public static class DaemonCommand
 {
-    public const string Help = """
-        Usage: certapi daemon start [--idle-timeout <seconds>] [--pipe <name>] [--foreground]
-               certapi daemon status [--pipe <name>] [--json]
-               certapi daemon stop [--pipe <name>]
-
-        Manages a lightweight, user-scoped background daemon over a Windows named pipe that keeps
-        pooled HTTP/2 and HTTP/3 connections and unlocked Windows-store client certificates warm
-        across CLI invocations. Repeated `certapi send --warm` calls reuse live mTLS sessions in
-        a few milliseconds without repeated smart-card PIN prompts.
-
-          --idle-timeout <sec>  Stop automatically after this many idle seconds (default 600)
-          --pipe <name>         Override the user-scoped named pipe name
-          --foreground          Run in the current console instead of spawning detached
-          --json                Print daemon status as JSON
-
-        Global: --debug (verbose diagnostics) and --log-file <path> work here too.
-
-        Examples:
-          certapi daemon start
-          certapi send https://api.corp/health --cert "CN=svc" --warm
-          certapi daemon status --json
-          certapi daemon stop
-        """;
+    public static string Help => HelpText.For("daemon");
 
     public static int Run(Args args, TextWriter stdout, TextWriter stderr, CliServices services)
     {
@@ -309,5 +287,5 @@ public static class DaemonCommand
 internal sealed record DaemonStatusDto(bool Running, string Pipe, int Pid, double UptimeSeconds, long ServedRequests, int CachedCertificates);
 
 [System.Text.Json.Serialization.JsonSerializable(typeof(DaemonStatusDto))]
-[System.Text.Json.Serialization.JsonSourceGenerationOptions(WriteIndented = true, PropertyNamingPolicy = System.Text.Json.Serialization.JsonKnownNamingPolicy.CamelCase)]
+[System.Text.Json.Serialization.JsonSourceGenerationOptions(GenerationMode = System.Text.Json.Serialization.JsonSourceGenerationMode.Metadata, WriteIndented = true, PropertyNamingPolicy = System.Text.Json.Serialization.JsonKnownNamingPolicy.CamelCase)]
 internal sealed partial class DaemonCliJsonContext : System.Text.Json.Serialization.JsonSerializerContext { }

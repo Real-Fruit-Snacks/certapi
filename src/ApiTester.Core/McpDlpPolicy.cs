@@ -139,7 +139,7 @@ public sealed partial class McpDlpPolicy
         return $"Blocked by --read-only policy: HTTP method '{m}' is not permitted.";
     }
 
-    /// <summary>Checks whether a non-HTTP action (such as <c>grpc_call</c>, <c>ws_exchange</c>
+    /// <summary>Checks whether a non-HTTP action (such as <c>ws_exchange</c>
     /// outbound writes, mutating <c>cors_check</c>, or <c>diff_env --include-mutations</c>) is
     /// permitted under <c>--read-only</c>.</summary>
     public string? CheckAction(string actionDescription) =>
@@ -185,21 +185,6 @@ public sealed partial class McpDlpPolicy
     /// <c>--deny-path</c> globs. Useful for validating base URLs before paths are appended.</summary>
     public static string? ValidateUrlPathSyntax(string url) =>
         TryExtractAndCanonicalizePath(url, out _, out string? error) ? null : error;
-
-    /// <summary>Checks ONLY <c>--deny-path</c> patterns against <paramref name="url"/> (ignoring
-    /// <c>--allow-path</c>).</summary>
-    public string? CheckDenyOnly(string url)
-    {
-        if (DenyPaths.Count == 0) return null;
-        if (!TryExtractAndCanonicalizePath(url, out string canonicalPath, out string? error))
-            return error;
-        foreach (string deny in DenyPaths)
-        {
-            if (GlobMatches(deny, canonicalPath))
-                return $"Path '{canonicalPath}' is blocked by --deny-path '{deny}'.";
-        }
-        return null;
-    }
 
     /// <summary>Extracts the raw path from an absolute URL before .NET <see cref="Uri"/> dot-segment
     /// normalization so traversal tricks like <c>/v1/../admin</c> or <c>/%61dmin</c> or

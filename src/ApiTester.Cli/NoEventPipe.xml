@@ -1,0 +1,39 @@
+<!-- For the Native AOT compiler (its substitution option), with the NoEventPipe target in
+     ApiTester.Cli.csproj: leaves out EventPipe, through which outside profilers (dotnet-trace,
+     dotnet-counters) read events. It opened a named pipe and a thread of its own in every command.
+     The listeners inside certapi (trace and timing options, connections, bench) do not use it. What
+     is stubbed besides the two registrations only sets up counters for those tools. -->
+<linker>
+  <assembly fullname="System.Private.CoreLib">
+    <type fullname="System.Diagnostics.Tracing.EventPipeEventProvider">
+      <method signature="System.Void Register(System.Guid,System.String)" body="stub" />
+      <method signature="System.Void Unregister()" body="stub" />
+    </type>
+    <type fullname="System.Diagnostics.Tracing.EventSource">
+      <method signature="System.Void DefineEventPipeEvents()" body="stub" />
+    </type>
+    <type fullname="System.Diagnostics.Tracing.RuntimeEventSource">
+      <method signature="System.Void OnEventCommand(System.Diagnostics.Tracing.EventCommandEventArgs)" body="stub" />
+    </type>
+  </assembly>
+  <assembly fullname="System.Net.Http">
+    <type fullname="System.Net.Http.HttpTelemetry">
+      <method signature="System.Void OnEventCommand(System.Diagnostics.Tracing.EventCommandEventArgs)" body="stub" />
+    </type>
+  </assembly>
+  <assembly fullname="System.Net.Sockets">
+    <type fullname="System.Net.Sockets.SocketsTelemetry">
+      <method signature="System.Void OnEventCommand(System.Diagnostics.Tracing.EventCommandEventArgs)" body="stub" />
+    </type>
+  </assembly>
+  <assembly fullname="System.Net.NameResolution">
+    <type fullname="System.Net.NameResolutionTelemetry">
+      <method signature="System.Void OnEventCommand(System.Diagnostics.Tracing.EventCommandEventArgs)" body="stub" />
+    </type>
+  </assembly>
+  <assembly fullname="System.Net.Security">
+    <type fullname="System.Net.Security.NetSecurityTelemetry">
+      <method signature="System.Void OnEventCommand(System.Diagnostics.Tracing.EventCommandEventArgs)" body="stub" />
+    </type>
+  </assembly>
+</linker>

@@ -76,9 +76,8 @@ It says whether a preflight was needed and why, what the preflight got back, and
 authentication on `OPTIONS`, which a preflight never carries), "Access-Control-Allow-Origin: *,
 which a browser refuses for a request with credentials", "the preflight does not allow the header
 x-api-key". `send --origin <o>` adds the same readout to any send, `doctor --origin <o>` ends the
-stage-by-stage diagnosis with it, and the app's Diagnostics view shows it for any request with an
-`Origin` header. When the API redirects (to a sign-in host, a CDN), look at the hops: after a
-redirect to another origin the browser sends `Origin: null`.
+stage-by-stage diagnosis with it. When the API redirects (to a sign-in host, a CDN), look at the hops:
+after a redirect to another origin the browser sends `Origin: null`.
 
 To check that the policy is not too *loose*, `certapi cors <url> --audit --origin <the app>` tries
 the origins attackers use — any origin, `null`, look-alike domains, plain http — and grades each one
@@ -218,7 +217,7 @@ certapi send https://api.internal/orders --cert "CN=My Client" --wire
 Anything that isn't text is shown as hex and ASCII side by side, so a binary body is still
 readable. `--wire-file <path>` writes the transcript out instead; credential headers are
 **redacted** (the header name stays, so you can still see it was sent) unless you pass
-`--wire-include-secrets`.
+`--wire-include-secrets`. A plain `http://` exchange is shown the same way.
 
 **This is the thing a packet capture cannot give you.** On an encrypted connection a sniffer sees
 ciphertext; this is the decrypted conversation, and it needs no driver and no administrator
@@ -276,8 +275,7 @@ how many fields it could not read. When the capture did start at the connection'
 says nothing — because then there is no caveat. Credential headers are redacted here exactly as in
 the byte view, unless `--wire-include-secrets` is given.
 
-For the header *contents*, the ordinary response output and `--diagnostics` already show them
-decoded; the frame view is for the framing.
+For the header *contents*, `--include` already shows them decoded; the frame view is for the framing.
 
 ## "Am I actually reusing connections?" — `certapi connections`
 
@@ -327,7 +325,7 @@ with a real HTTPS request that genuinely succeeded, so TLS certainly happened:
 | What was tried | Key log written? |
 |---|---|
 | The switch set in code before any TLS work | no |
-| The switch baked into the app's `runtimeconfig.json` | no |
+| The switch baked into the program's `runtimeconfig.json` | no |
 | That, plus `SSLKEYLOGFILE` set in the environment before launch | no |
 
 The reason is structural: .NET's key-log support is implemented behind OpenSSL, and Windows TLS
@@ -352,10 +350,10 @@ do it for you.
 Before blaming an endpoint, prove your machine can do mTLS at all:
 
 ```powershell
-certapi selftest          # CLI
+certapi selftest
 ```
 
-or click **Run Self-Test** in the app. It generates a CA (certificate authority) + server + client
+It generates a CA (certificate authority) + server + client
 certificate in memory,
 stands up a loopback mTLS (mutual Transport Layer Security) server, and makes one authenticated
 round-trip. If this fails, the problem
@@ -367,7 +365,7 @@ interface).
 Add `--debug` (optionally `--log-file diag.log`) to any CLI (command-line interface) command for a
 full trace — resolved URL (Uniform Resource Locator),
 headers (Authorization, cookies and other credential headers masked), certificate lookup, TLS version/cipher, timings, and full stack
-traces. In the app, the **Diagnostics** response tab shows the connection details.
+traces.
 
 Every line says when it happened, counted from the start of the process, which makes "where did
 the time go?" a matter of reading the gaps:
@@ -380,8 +378,8 @@ debug: [+0.074s] GET https://api.example.com/orders
 debug: [+0.311s] result: 200 OK · 230 ms · 1.2 KB
 ```
 
-The first offset is the runtime starting up (about 50 ms); a large gap before `result:` is the
-network or the server, which `--timing` breaks down into DNS, connect, TLS and waiting.
+The first offset is the program starting up; a large gap before `result:` is the network or the
+server, which `--timing` breaks down into DNS, connect, TLS and waiting.
 
 ## "Which of my certificates will this server take?"
 
@@ -423,8 +421,7 @@ of preference:
 - **`certapi trust add <host> --from-url https://<host>/`** pins what that host presents; `--ca`
   pins its issuer and `--spki` its key, so the pin survives a renewal.
 - **Install the internal CA** in your trust store, which fixes it for every program.
-- **`--insecure`** (or **Ignore server certificate errors** in the app) accepts anything — only for a
-  server you already trust. Through the gateway it can be set per site (`"insecure": true`).
+- **`--insecure`** accepts anything — only for a server you already trust. Through the gateway it can be set per site (`"insecure": true`).
 
 ## "The server's certificate was revoked"
 
@@ -451,13 +448,13 @@ is a usage error.
 
 The connection never reached TLS — DNS (Domain Name System) failure, wrong host/port, firewall, or
 the service is down.
-Verify the URL, and remember the app **honors your machine proxy** (WPAD/PAC — Web Proxy
+Verify the URL, and remember `certapi` **honors your machine proxy** (WPAD/PAC — Web Proxy
 Auto-Discovery / proxy auto-configuration) using your Windows
 credentials; a misconfigured proxy shows up here. If a host should be reached directly instead —
 an internal service the proxy can't route to, say — list it with `--noproxy` (or set `NO_PROXY`)
 rather than turning the proxy off for everything. To tell whether a request went direct because a
-bypass rule matched or because there was no proxy at all, check Diagnostics or `--debug`: a matched
-rule prints `Bypassed by` naming it.
+bypass rule matched or because there was no proxy at all, add `--debug`: a matched rule shows as
+`bypassed by` and its name.
 
 ## A site through the gateway doesn't work
 
@@ -493,15 +490,15 @@ says the same.
 
 ## A timeout
 
-The request took longer than the timeout. Raise it on the request line or with `--timeout <seconds>`.
+The request took longer than the timeout, which is 100 seconds unless you set another. Raise it with
+`--timeout <seconds>`.
 
-## No certificates in the dropdown
+## My certificate isn't listed
 
-The list shows every certificate in your store that has a private key. Ones without the
-**client-auth** capability are listed last, marked `(no client-auth EKU)`. Check that the filter box
-beside the list is not hiding the one you want, and press **F5** to refresh after importing one. Add the machine store with `--store LocalMachine`
-(CLI) if your certificate lives there. You can always load one from a file with **From file…** /
-`--cert-file`.
+`certapi certs` lists every certificate in your store that has a private key, and marks the ones without
+the **client-auth** capability `(no client-auth EKU)`. A certificate that is missing has no private key
+on this machine, or lives in the machine store: add `--store LocalMachine` to look there too. You can
+always use a certificate from a file with `--cert-file`.
 
 ## Windows Integrated Auth isn't working
 
@@ -512,17 +509,18 @@ beside the list is not hiding the one you want, and press **F5** to refresh afte
   `--windows-user DOMAIN\user --windows-password …` to isolate a credential problem.
 - Test the mechanism locally against the mock's `/windows-auth` route (see [Mock Server](18-Mock-Server.md)).
 
-## The Rendered tab is blank or errors
+## `certapi browse` shows a blank page or an error
 
-The Rendered view needs the **WebView2** runtime (ships with Windows 11 / current Windows 10). If it's
-unavailable, the tab says so; the rest of the app is unaffected. Install the Evergreen WebView2 Runtime
-from Microsoft if you need it.
+`certapi browse` needs the **WebView2** runtime, which ships with Windows 11 and current Windows 10. If
+it is missing, the command says so and gives the download address; every other command works without
+it.
 
-If the view stops, the bar above it says which WebView2 process ended or hung; **Reload** starts it
-again. WebView2 keeps its profile in `%LOCALAPPDATA%\CertApiTester\WebView2`. Before 1.96.0 it was
-a `ApiTester.App.exe.WebView2` folder beside the exe, which you can delete.
+A blank or half-drawn page usually means the page was saved before its scripts finished. Wait for
+something that appears only when it is ready with `--wait-for <selector>`, or add time with
+`--wait <ms>`. Add `-v` to list each request the page made, so the one that failed is in front of you,
+and `--show` to watch the window.
 
-## The command line or the app freezes a remote desktop (VDI, Citrix, RDP)
+## A remote desktop freezes (VDI, Citrix, RDP)
 
 There are two different freezes, and they have different causes.
 
@@ -555,8 +553,8 @@ the gateway keeps what it asks of all of them bounded
 
 Every command also stops leaving the key of a `--cert-file` certificate behind in your profile,
 and stops looking your user name up in lsass for each request through a proxy; a workspace save
-re-encrypts only what changed (each DPAPI call goes through lsass), tab completion no longer
-decrypts the whole workspace, and the app decrypts it once at start instead of twice.
+re-encrypts only what changed (each DPAPI call goes through lsass), and tab completion no longer
+decrypts the whole workspace.
 
 When it happens:
 
@@ -601,13 +599,8 @@ Things that slow a remote desktop without freezing it:
 
 - **Console output.** `serve` shows at most 20 requests a second in a console window, and `send`
   does not print a binary body there and stops a text body after 1 MB.
-- **The app's views.** The app shows the first 1 MB of a body (Copy and Save… still take all of
-  it), keeps the stream and mock-server logs bounded, sends off the UI thread, and starts
-  WebView2 with `--disable-gpu` in a remote session. An administrator's
-  `WEBVIEW2_USER_DATA_FOLDER` and `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` take precedence over the
-  app's choices; `CERTAPI_WEBVIEW2_GPU=1` keeps the GPU in a remote session that has one.
-- **Copying a large body.** On Citrix the clipboard is copied to your own computer too. Use Save…
-  for anything large.
+- **Copying a large body.** On Citrix the clipboard is copied to your own computer too. Use
+  `-o <file>` for anything large.
 - **Many `send` calls in a loop.** Each one is a new process with its own connection, handshake
   and workspace load. `certapi run` sends a whole collection from one process over pooled
   connections.
@@ -616,19 +609,22 @@ When reporting a freeze, send the gateway log written with `2>`, what Task Manag
 certapi.exe and `lsass.exe` (CPU, memory, handles, threads) if it would open, and whether Notepad
 started.
 
-## Headless runs don't save results
+## A run doesn't save its results
 
-While the app is open, `certapi run` against the **live** workspace deliberately skips writing results
-back (the app would overwrite them on close). Use a `--workspace` file with `--record`, or close the
-app, for headless runs that persist.
+`certapi run` writes each request's last status and known-good response back to your own live
+workspace. Against a `--workspace` file it changes nothing unless you add `--record`, because a file
+someone handed you is not yours to modify.
 
 ## Where's my data?
 
-The workspace — requests, collections, history, environments, tokens, settings — is in
+The workspace — collections, chains, environments, tokens, settings — is in
 `%AppData%\CertApiTester\state.json`. Back it up before experimenting; delete it to start fresh (the
-app recreates it). Two things live elsewhere: the per-user configuration file,
+next save creates it again). Two things live elsewhere: the per-user configuration file,
 `%APPDATA%\certapi\config.json` (see [Configuration](27-Configuration.md)), and the gateway's
-certificate, cached in `%AppData%\CertApiTester\gateway-tls`.
+certificate, cached in `%LocalAppData%\CertApiTester\gateway-tls`.
+
+Files named `state.history.wal` and `state.history.idx` are left from version 3's browser interface,
+Studio. Nothing reads them now, so you can delete them.
 
 ## My tokens disappeared after I copied state.json to another machine / logged in as another user
 
@@ -636,7 +632,7 @@ This is expected. Secrets in the workspace — captured tokens and cookies, a sa
 secret, a variable marked **secret** — are encrypted with the Windows Data Protection API (DPAPI) for
 the Windows user who saved them, and DPAPI deliberately can't decrypt a value for anyone else. Loading
 the file as a different user, or on a different machine, names each secret it couldn't read (as a
-`warning:` on stderr, or in the app's status line) and treats it as absent — dropped if it was a
+`warning:` on stderr) and treats it as absent — dropped if it was a
 captured token/cookie, left empty otherwise. Everything else in the workspace — requests, collections,
 chains, history, environments — loads intact; just log back in / re-capture / re-enter the secret and
 carry on.

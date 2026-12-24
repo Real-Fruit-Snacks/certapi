@@ -1,0 +1,39 @@
+Usage: certapi crawl <url> [options]
+
+Walks a site from <url> by its links, with your client certificate, and reports every page
+and resource it reaches: the status, the time, the size, and which page linked to it.
+Broken links (4xx, 5xx, no answer) are listed at the end, and the exit code is 1 when there
+are any, so a crawl is a site check in CI. Pages are HTML; their links, images, scripts,
+stylesheets and the url(…)s in stylesheets are followed. Redirects are reported and their
+target is followed like a link.
+
+  --depth <n>             How many links away from <url> to go (default 3)
+  --max-pages <n>         Stop after this many URLs (default 500)
+  --scope <s>             What may be fetched: path (default: under <url>'s folder),
+                          origin (the same scheme, host and port) or host (any port/scheme)
+  --include <regex>       Only fetch URLs matching this (repeatable)
+  --exclude <regex>       Never fetch URLs matching this (repeatable), e.g. logout
+  --parallel <n>          Requests at once (default 4)
+  --delay <ms>            Wait this long between requests on each worker
+  --no-robots             Ignore robots.txt (read and obeyed by default)
+  --mirror <dir>          Save every body under <dir>/<host>/<path> (a folder's page as
+                          index.html); links are left as written
+  --json                  One JSON object per URL instead of the table
+
+  -H, --header <h>        Send this header with every request (repeatable)
+  --bearer <t> / -u, --basic <u:p> / -b, --cookie <c>
+
+TLS / certificates:
+<<certificate options>>
+  --insecure              Ignore server certificate errors
+
+<<transport options>>
+
+Global: --debug (verbose diagnostics) and --log-file <path> work here too.
+
+Examples:
+  certapi crawl https://portal.corp/ --cert "CN=me"
+  certapi crawl https://docs.internal/guide/ --depth 5 --mirror .\docs-copy
+  certapi crawl https://app.corp/ --exclude logout --json > crawl.jsonl
+
+Exit 0 when nothing is broken, 1 when something is, 2/3 usage/data errors.

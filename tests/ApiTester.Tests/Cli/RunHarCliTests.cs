@@ -122,7 +122,6 @@ public class RunHarCliTests
         var services = new CliServices
         {
             FindCertificate = _ => clientCert,
-            IsGuiRunning = () => false,
             LiveStatePath = TempState()
         };
 

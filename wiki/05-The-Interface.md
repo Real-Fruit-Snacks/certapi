@@ -1,86 +1,50 @@
 # 5. The Interface
 
-A guided tour of the desktop app. (CLI (command-line interface) users can skip to the
-[CLI Reference](21-CLI-Reference.md).)
+`certapi.exe` has two ways in: the command line and a full-screen **terminal interface**. They share
+one engine and one [workspace](04-Concepts.md#the-workspace). This page helps you pick one and find
+your way around it.
 
-## The title bar
-
-Along the top, from left to right:
-
-- **Toggle sidebar** (`Ctrl+H`) — show/hide the request-history sidebar.
-- **CertAPI** — the app title.
-- **Environment** — the active [environment](09-Environments-and-Variables.md) picker, plus **Edit** to
-  manage environments and variables.
-- **Switch theme** — switch between [light and dark](16-Response-Views.md#themes). Your choice
-  is remembered.
-- **? Help** (`F1`) — the built-in Help & Reference window.
-- The window minimize / maximize / close controls.
-
-## The request line
-
-Use the first three rows to set up a request.
-
-- **Base URL** — enter an optional base address. Use the trash button to forget a saved address.
-- **Client cert** — choose a certificate to present or keep *No certificate*.
-- **Method** — GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS.
-- **URL** (Uniform Resource Locator) — the address. If you've saved a website as a base URL, the box
-  becomes just the path after
-  it. Type a `?query` and it splits into the Params grid.
-- **Stream** — open the [WebSocket / SSE (Server-Sent Events) console](15-Live-Streaming.md) for this URL.
-- **Cancel** — abort an in-flight request (`Esc`).
-- **Send** (`Ctrl+Enter`) — go.
-- **TIMEOUT** — per-request timeout in seconds.
-
-## The request tabs
-
-Beneath the request line:
-
-| Tab | Purpose |
+| Use | When you want to |
 |---|---|
-| **Params** | Query-string key/value grid |
-| **Headers** | Request-header key/value grid (tick to include) |
-| **Body** | Text body or a `multipart/form-data` form; see [Building Requests](07-Building-Requests.md) |
-| **Auth** | Auth type: Auto, None, Bearer, Basic, Windows Integrated — plus **Get OAuth 2.0 token…** |
-| **Capture** | Rules that save response values into `{{variables}}`; see [Capturing Values](12-Capturing-Values.md) |
-| **Transport** | Proxy, revocation, redirects, decompression, HTTP version and retries for this request; see [Settings & Toggles](28-Settings-and-Toggles.md#transport) |
-| **Tests** | Assertions that pass/fail the response; see [Testing & Assertions](11-Testing-and-Assertions.md) |
+| [The command line](#the-command-line) | Script it, run it in CI (continuous integration), or reach any feature — everything certapi does has a command |
+| [The terminal interface](#the-terminal-interface-certapi-tui) | Send the same request again and again and read the response, without leaving the terminal (over SSH too) |
 
-## The response panel
+## The command line
 
-After you send, the lower panel fills in:
+Every command has the same shape: `certapi <command> [arguments] [options]`.
 
-| Tab | Shows |
-|---|---|
-| **Pretty** | Syntax-highlighted JSON/XML (JavaScript Object Notation / Extensible Markup Language); hex for binary |
-| **Raw** | The exact response bytes as text, with a **find** box |
-| **Headers** | Response headers |
-| **Diagnostics** | TLS (Transport Layer Security) version, cipher, whether your client cert was presented, the server chain |
-| **Diff** | This response compared against a baseline: the saved request's known-good response, or a HAR file |
-| **Rendered** | The URL loaded as a web page (with your certificate) |
-| **Network** | A browser-style trace of every HTTP (Hypertext Transfer Protocol) call, including resources the Rendered view fetched |
+```powershell
+certapi --help            # every command
+certapi send --help       # every option of one command
+```
 
-The response toolbar has **Copy body**, and next to it **Copy as ▾** (turn the request into a cURL /
-PowerShell / Python / C# snippet), plus **Save…**. Use the **pop-out** button to detach a view — or the whole panel — into its own window. See
-[Response Views](16-Response-Views.md).
+- The **body** goes to stdout; status lines, notes, and errors go to stderr, so you can pipe the body.
+- **Exit codes** say how it went: 0 success, 1 failure, 2 usage error, 3 data error.
+- **Tab completion** for PowerShell: see [`completion`](21-CLI-Reference.md#completion).
+- **Profiles** hold the options you type every time: see [Configuration](27-Configuration.md).
 
-## Tabs and the sidebar
+The [CLI Reference](21-CLI-Reference.md) covers every command and option.
 
-- **Request tabs** across the top let you keep several requests open at once (`Ctrl+T` new,
-  `Ctrl+W` close). At the right of the tab strip sit **CORS…** ([checking
-  CORS](16-Response-Views.md#checking-cors)), **Discover…** ([endpoint
-  discovery](14-Endpoint-Discovery.md)), **Tools ▾** (**Connection Doctor…**, **Benchmark current
-  request…**, **gRPC Client…**, **Inspect selected certificate…**, **Unlock smart-card PIN…**, and
-  **Quick Jump** `Ctrl+K`), and **Import ▾** (cURL, OpenAPI, HAR, `.http`, Postman, Insomnia v4,
-  WSDL, workspace import/export, and **Trusted certificates…**).
-- The **sidebar** (`Ctrl+H`) holds **Collections** (your saved library), **History** (recent
-  requests) and **Chains** (saved request sequences). See
-  [Collections & History](10-Collections-and-History.md).
+## The terminal interface (`certapi tui`)
 
-## The status bar
+```powershell
+certapi tui https://api.example.com/health --cert "CN=My Client"
+```
 
-At the bottom: the status/result line, the **token chip** (appears when a bearer token is active for
-the current website — click it to inspect or clear), **Capture session…** (log in to a site in a
-browser and [capture its session](26-Session-Capture.md)), **Mock server…** (open the
-[mock server console](18-Mock-Server.md)), and **Run Self-Test**.
+The screen has four parts, from top to bottom:
+
+- **The top bar** — the certificate in use.
+- **Request** — the method and URL (Uniform Resource Locator).
+- **Response** — the answer, in four views you switch between with the number keys: **1** Pretty,
+  **2** Raw, **3** Headers, **4** Diagnostics.
+- **The status bar** — what just happened.
+
+Press `Enter` to send, and `q` to quit. The method and URL come from the command line. To change them
+while it runs, press `Ctrl+K`: the picker lists your saved requests and your store's client
+certificates. Type to filter, then press `Enter` to choose. A saved request brings its method, URL,
+headers, and body, but not its auth, and `{{variables}}` are not filled in; use `certapi run` for
+those. [Keyboard Shortcuts](22-Keyboard-Shortcuts.md) lists every key.
+
+`certapi tui <url> --once` prints a single plain-text frame and exits.
 
 Next: [Certificates & mTLS](06-Certificates-and-mTLS.md).

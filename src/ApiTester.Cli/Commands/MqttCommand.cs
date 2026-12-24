@@ -7,58 +7,7 @@ namespace ApiTester.Cli.Commands;
 
 public static class MqttCommand
 {
-    public const string Help = """
-        Usage: certapi mqtt <broker-url> [options]
-
-        A small MQTT 3.1.1 / 5.0 client that presents the client certificate: subscribe and print
-        messages, publish messages, or both. The broker URL picks the wire:
-          mqtts://host[:8883]       MQTT over TLS (the usual mutual-TLS setup: AWS IoT, Azure IoT
-                                    Hub / Event Grid, HiveMQ, EMQX, Mosquitto)
-          wss://host[:443]/path     MQTT over a secure WebSocket (subprotocol "mqtt"; the path
-                                    defaults to /mqtt)
-          mqtt://host[:1883]        Plain TCP, and ws://host/path, for a test broker
-
-        Subscribe:
-          -t, --topic <filter>      Subscribe to a topic filter (repeatable; + and # wildcards)
-          --count <n>               Stop after n messages
-          --seconds <n>             Stop after n seconds
-          --json                    Print each message as {"topic","payload","qos","retain"}
-                                    (payloadBase64 instead of payload when it is not UTF-8 text)
-
-        Publish:
-          --publish <topic>         Publish to this topic: each -m value, or each line on stdin
-          -m, --message <text>      A message to publish (repeatable; @file reads a file)
-          --retain                  Ask the broker to retain the published messages
-
-        Session:
-          --qos <0|1>               QoS for publishing and subscribing (default 0; QoS 1 waits for
-                                    the broker's acknowledgement)
-          --client-id <id>          Default: certapi- and a random suffix (AWS IoT policies often
-                                    require a specific one)
-          --username <name>         MQTT user name (Azure IoT Hub: {hub}.azure-devices.net/{device}/?api-version=2021-04-12)
-          --password <secret>       MQTT password (or set CERTAPI_MQTT_PASSWORD)
-          --mqtt-version <v>        3.1.1 (default) or 5
-          --keepalive <seconds>     Default 60
-          --alpn <protocol>         TLS ALPN for mqtts:// (AWS IoT on port 443 needs x-amzn-mqtt-ca)
-          -q, --quiet               No connect/subscribe notices on stderr
-          --workspace <file>        Read trust pins from a workspace file
-
-        TLS / certificates:
-        """ + "\n" + CliCert.HelpLines + "\n" + """
-          --insecure                Ignore server certificate errors
-
-        """ + "\n" + TransportFlags.StreamHelp + "\n" + """
-
-        Global: --debug (verbose diagnostics) and --log-file <path> work here too.
-
-        Examples:
-          certapi mqtt mqtts://a1b2c3-ats.iot.eu-west-1.amazonaws.com --cert-file device.pfx --client-id sensor-7 -t 'sensors/#' --count 5
-          certapi mqtt mqtts://broker.example.com --cert "CN=Device 7" --publish sensors/7/temp -m '{"c":21.5}' --qos 1
-          certapi mqtt wss://broker.example.com/mqtt --cert-file device.pfx -t alerts --seconds 60 --json
-
-        Messages go to stdout as "topic payload"; notices go to stderr. Exit 0 on success, 1 when the
-        broker refuses the connection, a subscription, or a publish.
-        """;
+    public static string Help => HelpText.For("mqtt");
 
     public static int Run(Args args, TextReader input, TextWriter stdout, TextWriter stderr, CliServices services)
     {
@@ -172,6 +121,9 @@ public static class MqttCommand
 
             int received = 0;
             bool failed = false;
+            // What this command still needs from the broker. --seconds running out before it came
+            // is a failure, not the end of a session.
+            string? unanswered = "the MQTT CONNECT";
             var watch = Stopwatch.StartNew();
             ushort nextId = 0;
             ushort NextId() => nextId = (ushort)(nextId == ushort.MaxValue ? 1 : nextId + 1);
@@ -197,13 +149,21 @@ public static class MqttCommand
                     if (p.Type == type && (id == 0 || MqttCodec.PacketIdOf(p) == id)) return p;
                     if (p.Type == MqttCodec.Disconnect) return p;
                 }
+                // Over a WebSocket, running out of time reads as the end of the stream.
+                cts.Token.ThrowIfCancellationRequested();
                 return null;
             }
 
             try
             {
                 await WriteAsync(MqttCodec.EncodeConnect(version, clientId, username, password, keepAlive, cleanStart: true));
-                var connAck = await WaitForAsync(MqttCodec.ConnAck, 0);
+                MqttPacket? connAck;
+                try { connAck = await WaitForAsync(MqttCodec.ConnAck, 0).WaitAsync(services.StreamAnswerWithin, cts.Token); }
+                catch (TimeoutException)
+                {
+                    stderr.WriteLine($"error: no answer to {unanswered} within {services.StreamAnswerWithin.TotalSeconds:0.###} s");
+                    return ExitCodes.Failure;
+                }
                 if (connAck is null || connAck.Type != MqttCodec.ConnAck)
                 {
                     stderr.WriteLine("error: the broker closed the connection before accepting it" +
@@ -216,6 +176,7 @@ public static class MqttCommand
                     stderr.WriteLine($"error: the broker refused the connection: {MqttCodec.ConnAckReason(version, code)}");
                     return ExitCodes.Failure;
                 }
+                unanswered = topics.Count > 0 ? "the subscription" : publishTopic is not null ? "the publish" : null;
                 if (!quiet) stderr.WriteLine($"connected as {clientId} (MQTT {(version == 5 ? "5.0" : "3.1.1")}).");
 
                 if (keepAlive > 0)
@@ -258,6 +219,7 @@ public static class MqttCommand
                     }
                 }
 
+                unanswered = publishTopic is not null ? "the publish" : null;
                 if (publishTopic is not null)
                     foreach (var payload in payloads)
                     {
@@ -282,6 +244,7 @@ public static class MqttCommand
                         if (!quiet) stderr.WriteLine($"> {publishTopic} ({payload.Length} bytes{(qos > 0 ? ", acknowledged" : "")})");
                     }
 
+                unanswered = null;
                 if (topics.Count > 0)
                 {
                     while ((count is null || received < count) && await NextAsync() is { } p)
@@ -297,7 +260,15 @@ public static class MqttCommand
             }
             catch (OperationCanceledException) when (cts.IsCancellationRequested)
             {
-                if (!quiet && services.Cancel.IsCancellationRequested) stderr.WriteLine("cancelled.");
+                if (services.Cancel.IsCancellationRequested)
+                {
+                    if (!quiet) stderr.WriteLine("cancelled.");
+                }
+                else if (unanswered is not null)
+                {
+                    failed = true;
+                    stderr.WriteLine($"error: no answer to {unanswered} within {seconds} s (--seconds)");
+                }
             }
             catch (Exception ex) when (ex is IOException or EndOfStreamException or InvalidDataException
                                           or System.Net.WebSockets.WebSocketException)
@@ -320,11 +291,11 @@ public static class MqttCommand
                         return await StreamTransport.OpenTlsAsync(broker.Host, broker.IsDefaultPort || broker.Port < 0 ? 8883 : broker.Port,
                             cert, transport, predicates.For(broker.Host), alpn.Count > 0 ? alpn : null, cts.Token);
                     case "mqtt" or "tcp":
-                        return await ConnectionDialer.DialAsync(transport,
-                            new System.Net.DnsEndPoint(broker.Host, broker.IsDefaultPort || broker.Port < 0 ? 1883 : broker.Port), cts.Token);
+                        return await StreamTransport.OpenPlainAsync(
+                            broker.Host, broker.IsDefaultPort || broker.Port < 0 ? 1883 : broker.Port, transport, cts.Token);
                     default:
                         var wsUrl = broker.AbsolutePath == "/" ? new Uri(broker, "/mqtt") : broker;
-                        session = new WebSocketSession();
+                        session = new WebSocketSession { AnswerWithin = services.StreamAnswerWithin };
                         await session.ConnectAsync(wsUrl.ToString(), cert, null, insecure, transport,
                             predicates.For(broker.Host), cts.Token, subProtocols: new[] { "mqtt" });
                         return new WebSocketByteStream(session, cts.Token);

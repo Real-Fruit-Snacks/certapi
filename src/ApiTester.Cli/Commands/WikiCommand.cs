@@ -9,36 +9,7 @@ namespace ApiTester.Cli.Commands;
 /// formatting).</summary>
 public static partial class WikiCommand
 {
-    public const string Help = """
-        Usage: certapi wiki list [--json]
-               certapi wiki read <slug> [--json]
-               certapi wiki search <query> [--limit <n>] [--json]
-               certapi wiki export <dir> [--obsidian] [--overwrite] [--json]
-
-        Browse, search, or export the offline handbook chapters compiled into certapi.
-        Runs 100% locally with zero network access.
-
-        Subcommands:
-          list                List every embedded handbook chapter (slug, title, summary)
-          read <slug>         Print one chapter by slug, filename, or chapter number (e.g. 20)
-          search <query>      Full-text search across every embedded handbook chapter
-          export <dir>        Write every chapter as UTF-8 Markdown into <dir>
-
-        Options:
-          --limit <n>         Maximum search hits to return (1–25, default 10; for search)
-          --obsidian          Format exported chapters for Obsidian vaults: YAML frontmatter,
-                              [[wikilink]] cross-links, and 00-MOC-Certapi-Handbook.md (for export)
-          --overwrite         Allow export to overwrite existing chapter files in <dir>
-          --json              Emit structured JSON instead of plain text
-
-        Global: --debug and --log-file <path> work here too.
-
-        Examples:
-          certapi wiki list
-          certapi wiki read 06-Certificates-and-mTLS
-          certapi wiki search "client certificate" --limit 5 --json
-          certapi wiki export ./certapi-handbook --obsidian --overwrite
-        """;
+    public static string Help => HelpText.For("wiki");
 
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
 
@@ -614,18 +585,7 @@ public static partial class WikiCommand
     {
         try
         {
-            var attrs = File.GetAttributes(path);
-            if ((attrs & FileAttributes.ReparsePoint) != 0) return true;
-            var fi = new FileInfo(path);
-            return fi.LinkTarget is not null;
-        }
-        catch (FileNotFoundException)
-        {
-            return false;
-        }
-        catch (DirectoryNotFoundException)
-        {
-            return false;
+            return ExportFiles.IsLink(path);
         }
         catch (Exception ex)
         {

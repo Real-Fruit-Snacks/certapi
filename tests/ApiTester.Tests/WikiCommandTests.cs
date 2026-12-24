@@ -97,9 +97,9 @@ public class WikiCommandTests
             Assert.Equal(ExitCodes.Ok, overwriteCode);
 
             // Verify real Obsidian heading anchors & inline-code link labels across all exported chapters
-            string ch36 = File.ReadAllText(Path.Combine(tempDir, "36-Obsidian-Plugin.md"));
-            Assert.Contains("[[02-Installation#Download (recommended)|Releases]]", ch36);
-            Assert.DoesNotContain("#download-recommended", ch36);
+            string faq = File.ReadAllText(Path.Combine(tempDir, "24-FAQ.md"));
+            Assert.Contains("[[25-Building-from-Source#Linux and macOS|Building from Source]]", faq);
+            Assert.DoesNotContain("#linux-and-macos", faq);
 
             string tocRe = File.ReadAllText(tocPath);
             Assert.DoesNotContain("](", StripFencesAndInlineCode(tocRe));

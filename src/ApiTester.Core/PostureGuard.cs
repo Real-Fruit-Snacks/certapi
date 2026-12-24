@@ -48,7 +48,7 @@ public sealed class GuardSummary
 [JsonSerializable(typeof(GuardSummary))]
 [JsonSerializable(typeof(GuardTargetSnapshot))]
 [JsonSerializable(typeof(List<GuardTargetConfig>))]
-[JsonSourceGenerationOptions(WriteIndented = true, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, PropertyNameCaseInsensitive = true)]
+[JsonSourceGenerationOptions(GenerationMode = JsonSourceGenerationMode.Metadata, WriteIndented = true, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, PropertyNameCaseInsensitive = true)]
 internal sealed partial class PostureGuardJsonContext : JsonSerializerContext { }
 
 /// <summary>Continuous mTLS and API posture monitor tracking endpoint reachability, status SLOs,
@@ -303,9 +303,10 @@ public sealed class PostureGuard : IAsyncDisposable
     {
         while (!ct.IsCancellationRequested && _metricsListener is not null)
         {
-            HttpListenerContext ctx;
-            try { ctx = await _metricsListener.GetContextAsync().WaitAsync(ct).ConfigureAwait(false); }
-            catch { break; }
+            HttpListenerContext? ctx;
+            try { ctx = await ListenerAccept.NextAsync(_metricsListener, ct).WaitAsync(ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) { break; }
+            if (ctx is null) break;
             _ = Task.Run(() => HandleMetricsRequestAsync(ctx, ct), CancellationToken.None);
         }
     }

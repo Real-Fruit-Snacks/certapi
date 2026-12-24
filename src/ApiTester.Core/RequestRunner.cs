@@ -86,13 +86,19 @@ public sealed record RequestOutcome(
     /// <summary>True when capture rules produced any outcome at all, successful or not — the signal
     /// a caller uses to decide the run changed saved state.</summary>
     public bool CapturedValues => Captures.Count > 0;
+
+    /// <summary>The size of the response body, kept by <see cref="WithoutBody"/>.</summary>
+    public long BodyBytes { get; init; } = Response.Body.LongLength;
+
+    /// <summary>The outcome as a report needs it. A run holds every outcome until its end, and with
+    /// the bodies that would be everything it downloaded.</summary>
+    public RequestOutcome WithoutBody() => this with { Response = Response with { Body = Array.Empty<byte>() } };
 }
 
 /// <summary>The per-request path shared by a collection run and a chain: send it, capture what it
 /// yields, record the result, and report its assertions. Extracted out of <c>certapi run</c> so a
 /// chain step cannot drift from a suite entry — the whole point of a chain is that it runs the same
-/// way, in a stated order — and so the desktop application's chain runner funnels through the exact
-/// same path rather than a second copy of it.</summary>
+/// way, in a stated order.</summary>
 public static class RequestRunner
 {
     /// <summary>One request of a run: send it, capture what it yields, record the result, and report its
@@ -104,7 +110,8 @@ public static class RequestRunner
     public static async Task<RequestOutcome> RunAsync(
         string label, CollectionNode node, RequestRunContext ctx, RunVariables vars, CancellationToken ct)
     {
-        var (response, url, preflightCheck, extraCorsResponses) = await ExecuteAsync(label, node.Request!, ctx, vars.Current, ct).ConfigureAwait(false);
+        var rules = AssertionEvaluator.Resolve(node.Request!.Assertions, s => VariableResolver.Resolve(s, vars.Current).Result);
+        var (response, url, preflightCheck, extraCorsResponses) = await ExecuteAsync(label, node.Request!, rules, ctx, vars.Current, ct).ConfigureAwait(false);
         bool tokensCaptured = false;
         if (!ctx.NoAutoToken && response.Error is null &&
             TokenService.Capture(ctx.State, response.FinalUrl(url), response.Body, response.ContentType, response.Headers) is { } captured)
@@ -115,9 +122,9 @@ public static class RequestRunner
         if (ctx.Record) node.RecordResult(response.Error is null ? response.StatusCode : null, DateTime.UtcNow,
                                           KnownGoodSnapshot(response));
         List<AssertionResult>? evaluated = null;
-        if (node.Request!.Assertions.Any(a => a.Enabled))
+        if (rules.Any(a => a.Enabled))
         {
-            evaluated = AssertionEvaluator.Evaluate(node.Request!.Assertions, response, extraCorsResponses).ToList();
+            evaluated = AssertionEvaluator.Evaluate(rules, response, extraCorsResponses).ToList();
         }
         if (preflightCheck is not null)
         {
@@ -148,7 +155,7 @@ public static class RequestRunner
     }
 
     private static async Task<(ApiResponse Response, string Url, AssertionResult? PreflightCheck, Dictionary<string, ApiResponse>? ExtraCors)> ExecuteAsync(
-        string path, RequestModel m, RequestRunContext ctx, Dictionary<string, string> vars, CancellationToken ct)
+        string path, RequestModel m, List<AssertionRule> rules, RequestRunContext ctx, Dictionary<string, string> vars, CancellationToken ct)
     {
         var unresolved = new List<string>();
         string R(string s)
@@ -229,7 +236,7 @@ public static class RequestRunner
 
         // A CORS assertion asks how a page on its origin would see the answer, which needs the
         // request to come from that origin.
-        if (AssertionEvaluator.CorsOrigin(m.Assertions, headers) is { } corsOrigin)
+        if (AssertionEvaluator.CorsOrigin(rules, headers) is { } corsOrigin)
             headers.Add(new("Origin", corsOrigin));
 
         if (ctx.StandingHeaders.Count > 0)
@@ -314,7 +321,7 @@ public static class RequestRunner
         string? sentOrigin = headers.LastOrDefault(h => h.Key.Equals("Origin", StringComparison.OrdinalIgnoreCase)).Value;
         bool isSafeMethod = m.Method.Equals("GET", StringComparison.OrdinalIgnoreCase) || m.Method.Equals("HEAD", StringComparison.OrdinalIgnoreCase);
         if (response.Error is null && isSafeMethod &&
-            AssertionEvaluator.ExtraCorsOrigins(m.Assertions, sentOrigin) is { Count: > 0 } extraOrigins)
+            AssertionEvaluator.ExtraCorsOrigins(rules, sentOrigin) is { Count: > 0 } extraOrigins)
         {
             extraCors = new Dictionary<string, ApiResponse>(StringComparer.Ordinal);
             foreach (var extraOrigin in extraOrigins)

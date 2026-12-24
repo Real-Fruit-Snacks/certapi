@@ -1,7 +1,7 @@
-using System.ComponentModel;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Text.Json.Serialization;
 
 namespace ApiTester.Core;
 
@@ -18,26 +18,23 @@ public enum AssertTarget { Status, Time, Header, Body, BodyText, Cors }
 public enum AssertOp { Equals, NotEquals, Contains, Matches, Exists, NotExists, LessThan, GreaterThan, MatchesSchema }
 
 /// <summary>One assertion on a response: e.g. Status == 200, Body <c>data.id</c> exists,
-/// Time &lt; 500, Header Content-Type contains json. Edited in the GUI and checked by <c>run</c>.</summary>
-public sealed class AssertionRule : INotifyPropertyChanged
+/// Time &lt; 500, Header Content-Type contains json. Checked by <c>run</c>.</summary>
+public sealed class AssertionRule
 {
-    private bool _enabled = true;
-    private AssertTarget _target = AssertTarget.Status;
-    private string _path = "";
-    private AssertOp _op = AssertOp.Equals;
-    private string _value = "";
-
-    public bool Enabled { get => _enabled; set { _enabled = value; Raise(nameof(Enabled)); } }
-    public AssertTarget Target { get => _target; set { _target = value; Raise(nameof(Target)); } }
+    public bool Enabled { get; set; } = true;
+    [JsonIgnore] public AssertTarget Target { get; set; } = AssertTarget.Status;
+    [JsonPropertyName("Target")] public int TargetNumber { get => (int)Target; set => Target = (AssertTarget)value; }
 
     /// <summary>Header name (for <see cref="AssertTarget.Header"/>) or JSON path (for
     /// <see cref="AssertTarget.Body"/>); ignored for Status / Time / BodyText.</summary>
-    public string Path { get => _path; set { _path = value; Raise(nameof(Path)); } }
-    public AssertOp Op { get => _op; set { _op = value; Raise(nameof(Op)); } }
-    public string Value { get => _value; set { _value = value; Raise(nameof(Value)); } }
+    public string Path { get; set; } = "";
+    [JsonIgnore] public AssertOp Op { get; set; } = AssertOp.Equals;
+    [JsonPropertyName("Op")] public int OpNumber { get => (int)Op; set => Op = (AssertOp)value; }
+    public string Value { get; set; } = "";
 
-    public event PropertyChangedEventHandler? PropertyChanged;
-    private void Raise(string n) => PropertyChanged?.Invoke(this, new(n));
+    /// <summary>How a copy with its variables filled in is described: as the rule was written, so that
+    /// a report names the variable and not what a secret one holds.</summary>
+    internal string? WrittenAs { get; init; }
 }
 
 /// <summary>The outcome of evaluating one assertion.</summary>
@@ -46,6 +43,16 @@ public sealed record AssertionResult(bool Passed, string Description, string? Ac
 /// <summary>Checks a response against a request's assertion rules.</summary>
 public static class AssertionEvaluator
 {
+    /// <summary>Copies of the rules with <c>{{variables}}</c> in their path and value filled in by
+    /// <paramref name="resolve"/>. A JSON Schema is left as it is.</summary>
+    public static List<AssertionRule> Resolve(IEnumerable<AssertionRule> rules, Func<string, string> resolve) =>
+        rules.Select(r => r.Op == AssertOp.MatchesSchema || !(r.Path + r.Value).Contains("{{", StringComparison.Ordinal) ? r
+            : new AssertionRule
+            {
+                Enabled = r.Enabled, Target = r.Target, Op = r.Op,
+                Path = resolve(r.Path), Value = resolve(r.Value), WrittenAs = Describe(r)
+            }).ToList();
+
     /// <summary>Evaluate every enabled rule against the response, in order.</summary>
     public static IReadOnlyList<AssertionResult> Evaluate(IEnumerable<AssertionRule> rules, ApiResponse response) =>
         Evaluate(rules, response, null);
@@ -84,13 +91,6 @@ public static class AssertionEvaluator
     /// <summary>True when every enabled rule passes (vacuously true when there are none).</summary>
     public static bool AllPass(IEnumerable<AssertionRule> rules, ApiResponse response) =>
         Evaluate(rules, response).All(r => r.Passed);
-
-    /// <summary>A request passes when its enabled assertions all pass; with no assertions it falls
-    /// back to the historical "a 2xx response is a pass" behaviour. One rule, in one place, because
-    /// the command line's suite reports, its chain reports, and the desktop application's chain
-    /// runner all have to agree on what "passed" means.</summary>
-    public static bool RequestPassed(RequestModel model, ApiResponse response) =>
-        model.Assertions.Any(a => a.Enabled) ? AllPass(model.Assertions, response) : response.IsSuccess;
 
     private static AssertionResult EvaluateOne(AssertionRule rule, ApiResponse response)
     {
@@ -258,6 +258,7 @@ public static class AssertionEvaluator
 
     private static string Describe(AssertionRule rule)
     {
+        if (rule.WrittenAs is { } written) return written;
         string target = rule.Target switch
         {
             AssertTarget.Status => "Status",

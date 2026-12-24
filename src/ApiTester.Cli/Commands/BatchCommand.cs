@@ -6,56 +6,7 @@ namespace ApiTester.Cli.Commands;
 
 public static class BatchCommand
 {
-    public const string Help = """
-        Usage: certapi batch [file|-] [options]
-
-        Streams a list of URLs, `METHOD URL` lines, or NDJSON request objects through one warm
-        process with shared pooled HTTP/1.1 & multiplexed HTTP/2 connections and a single Windows
-        certificate lookup. Eliminates per-request process-launch overhead for scripted bursts.
-
-        Input formats (blank lines and # comments are ignored):
-          https://api.example.com/health
-          POST https://api.example.com/items
-          {"id":"req-1","method":"POST","url":"https://api.example.com/items","headers":{"X-Trace":"1"},"body":"{\"ok\":true}"}
-
-        Batch:
-          -c, --concurrency <n>   Parallel workers (default 16; range 1..256)
-          -H, --header "k: v"     Default header added to every request (repeatable; item headers win)
-          --bearer <token>        Default Authorization: Bearer header for every request
-          --json, --ndjson        Emit one NDJSON result object per completed request
-          --ordered               Emit results in input line order (bounded reorder window)
-          --fail-fast             Stop scheduling new requests after the first error or non-2xx/3xx
-          --max-body <bytes>      Capture up to N response body bytes into bodyPreview (default 0:
-                                  zero-allocation body drain; max 4194304)
-          --stats                 Write summary totals, RPS, and p50/p90/p99 latency to stderr
-          --include-secrets       Keep query-string secrets and credentials in emitted URLs
-          --timeout <seconds>     Per-request timeout (default 100)
-          --workspace <file>      Read pinned server certificates from a workspace file
-          --cassette <file>       Record batch responses into a redacted .certsnap cassette
-
-        TLS / certificates:
-
-        """ + CliCert.HelpLines + """
-
-          --insecure              Ignore server certificate errors (a certificate pinned with
-                                  `certapi trust` is honored without it)
-
-        """ + TransportFlags.Help + """
-
-        Note: --show-redirects has no effect in batch mode.
-
-        Global: --debug (verbose diagnostics) and --log-file <path> work here too.
-
-        Examples:
-          # Send 100 URLs from a file over one warm mTLS pool
-          certapi batch urls.txt -c 16 --cert "CN=My Client" --stats
-
-          # Pipe NDJSON requests from PowerShell and collect NDJSON results
-          Get-Content requests.ndjson | certapi batch - -c 32 --ndjson --ordered
-
-        Exit codes: 0 when all requests succeeded (2xx/3xx), 1 when any request failed or was
-        cancelled, 2 usage error, 3 unreadable input file or malformed input line.
-        """;
+    public static string Help => HelpText.For("batch");
 
     public static int Run(Args args, TextReader input, TextWriter stdout, TextWriter stderr, CliServices services)
     {

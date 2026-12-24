@@ -48,7 +48,6 @@ public sealed class McpMoonshotTests
             services: svc,
             stderr: TextWriter.Null,
             overrides: new TransportOverrides(),
-            protoset: null,
             notifier: n,
             maxBody: McpCommand.DefaultMaxBody,
             dlpPolicy: dlp,
@@ -475,7 +474,7 @@ public sealed class McpMoonshotTests
     }
 
     [Fact]
-    public async Task Dry_run_opens_zero_sockets_and_enforces_policies_across_grpc_revocation_diff_env_and_chains()
+    public async Task Dry_run_opens_zero_sockets_and_enforces_policies_across_revocation_diff_env_and_chains()
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
@@ -538,7 +537,6 @@ public sealed class McpMoonshotTests
                 services: services,
                 stderr: TextWriter.Null,
                 overrides: new TransportOverrides(),
-                protoset: null,
                 notifier: null,
                 maxBody: McpCommand.DefaultMaxBody,
                 dlpPolicy: dlp,
@@ -546,21 +544,13 @@ public sealed class McpMoonshotTests
             var server = new McpServer(built.Tools, "3.0.0-test", built.Resources,
                 prompts: built.Prompts, resourceTemplates: built.ResourceTemplates);
 
-            // 1. grpc_list must NOT open a TCP socket under --dry-run
-            var grpcList = JsonNode.Parse(server.HandleLine(
-                "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{" +
-                "\"name\":\"grpc_list\",\"arguments\":{\"address\":\"http://127.0.0.1:" + port + "\"}}}")!)!;
-            Assert.False(grpcList["result"]!["isError"]!.GetValue<bool>());
-            Assert.Contains("\"dryRun\":true", grpcList["result"]!["content"]![0]!["text"]!.GetValue<string>());
-            Assert.False(listener.Pending());
-
-            // 2. self_test returns dry-run without opening loopback sockets
+            // 1. self_test returns dry-run without opening loopback sockets
             var selfTest = JsonNode.Parse(server.HandleLine(
                 "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"self_test\",\"arguments\":{}}}")!)!;
             Assert.False(selfTest["result"]!["isError"]!.GetValue<bool>());
             Assert.Contains("\"dryRun\":true", selfTest["result"]!["content"]![0]!["text"]!.GetValue<string>());
 
-            // 3. inspect_cert(checkRevocation:true) and cert_health(targets:[], checkRevocation:true) short-circuit online OCSP/CRL
+            // 2. inspect_cert(checkRevocation:true) and cert_health(targets:[], checkRevocation:true) short-circuit online OCSP/CRL
             var inspRev = JsonNode.Parse(server.HandleLine(
                 "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{" +
                 "\"name\":\"inspect_cert\",\"arguments\":{\"query\":\"" + selfCert.Thumbprint + "\",\"checkRevocation\":true}}}")!)!;
@@ -573,7 +563,7 @@ public sealed class McpMoonshotTests
             Assert.False(chRev["result"]!["isError"]!.GetValue<bool>());
             Assert.Contains("\"dryRun\":true", chRev["result"]!["content"]![0]!["text"]!.GetValue<string>());
 
-            // 4. diff_env under --dry-run still enforces --deny-path on explicit paths AND --allow on workspace-only envs
+            // 3. diff_env under --dry-run still enforces --deny-path on explicit paths AND --allow on workspace-only envs
             var diffDenied = JsonNode.Parse(server.HandleLine(
                 "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{" +
                 "\"name\":\"diff_env\",\"arguments\":{\"leftUrl\":\"https://api.corp\",\"rightUrl\":\"https://api.corp\",\"paths\":[\"/admin/secret\"]}}}")!)!;
@@ -586,14 +576,14 @@ public sealed class McpMoonshotTests
             Assert.True(diffDisallowedHost["result"]!["isError"]!.GetValue<bool>());
             Assert.Contains("not allowed", diffDisallowedHost["result"]!["content"]![0]!["text"]!.GetValue<string>(), StringComparison.OrdinalIgnoreCase);
 
-            // 5. diff_env under --dry-run allows permitted paths and returns dryRun preview
+            // 4. diff_env under --dry-run allows permitted paths and returns dryRun preview
             var diffAllowed = JsonNode.Parse(server.HandleLine(
                 "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{" +
                 "\"name\":\"diff_env\",\"arguments\":{\"leftUrl\":\"https://api.corp\",\"rightUrl\":\"https://api.corp\",\"paths\":[\"/health\"]}}}")!)!;
             Assert.False(diffAllowed["result"]!["isError"]!.GetValue<bool>());
             Assert.Contains("\"dryRun\":true", diffAllowed["result"]!["content"]![0]!["text"]!.GetValue<string>());
 
-            // 6. run_chain under --dry-run rejects vars overrides that shift saved step origin
+            // 5. run_chain under --dry-run rejects vars overrides that shift saved step origin
             var chainOrigin = JsonNode.Parse(server.HandleLine(
                 "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{" +
                 "\"name\":\"run_chain\",\"arguments\":{\"name\":\"Smoke\",\"env\":\"dev\",\"vars\":{\"base\":\"https://127.0.0.1:" + port + "\"}}}}")!)!;

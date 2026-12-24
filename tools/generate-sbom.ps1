@@ -3,12 +3,11 @@
     Generates a deterministic CycloneDX 1.5 JSON SBOM covering all shipping NuGet packages in src/.
 
 .DESCRIPTION
-    Restores ONLY the shipping source projects (src/ApiTester.Core, src/ApiTester.Grpc,
-    src/ApiTester.Cli, src/ApiTester.App) into an isolated temporary intermediate folder so
+    Restores ONLY the shipping source projects (src/ApiTester.Core,
+    src/ApiTester.Cli) into an isolated temporary intermediate folder so
     prior test or Native AOT builds never pollute obj/project.assets.json. Excludes test-only
     packages under tests/ and build-time-only compiler/linker tool packages, resolves SPDX
-    license identifiers from .nuspec metadata (with the reviewed fallback table matching
-    tools/build-dev-kit.ps1), and emits both components and the CycloneDX dependencies graph.
+    license identifiers from .nuspec metadata (with a reviewed fallback table), and emits both components and the CycloneDX dependencies graph.
 
 .PARAMETER Version
     Application version for metadata.component. Defaults to <Version> in ApiTester.Cli.csproj.
@@ -55,7 +54,7 @@ if ([string]::IsNullOrWhiteSpace($NuGetPackagesDir)) {
     }
 }
 
-# Mirrors the reviewed SPDX license mapping in tools/build-dev-kit.ps1 for packages whose .nuspec
+# Reviewed SPDX licenses for packages whose .nuspec
 # uses <license type="file"> or a legacy <licenseUrl>.
 $ReviewedLicences = @{
     "Microsoft.Web.WebView2"     = "BSD-3-Clause"
@@ -83,9 +82,7 @@ function Test-IsBuildOnlyPackage {
 
 $shippingProjects = @(
     "src\ApiTester.Core\ApiTester.Core.csproj",
-    "src\ApiTester.Grpc\ApiTester.Grpc.csproj",
-    "src\ApiTester.Cli\ApiTester.Cli.csproj",
-    "src\ApiTester.App\ApiTester.App.csproj"
+    "src\ApiTester.Cli\ApiTester.Cli.csproj"
 )
 
 function Get-NuspecMetadata {

@@ -6,36 +6,10 @@ namespace ApiTester.Cli.Commands;
 
 /// <summary><c>certapi tui</c>: full-screen zero-dependency interactive terminal workbench for
 /// sending mTLS requests, browsing collections/certificates via Ctrl+K, and inspecting Pretty,
-/// Raw, Headers, and Diagnostics response views without WPF.</summary>
+/// Raw, Headers, and Diagnostics response views.</summary>
 public static class TuiCommand
 {
-    public const string Help = """
-        Usage: certapi tui [<url>] [options]
-
-        Opens a full-screen interactive terminal workbench (Cyclorama Dawn ANSI) inside Windows
-        Terminal, PowerShell, or SSH — no desktop GUI required.
-
-          <url>                  Initial request URL (defaults to active workspace request)
-          -X, --method <METHOD>  HTTP method (default: GET)
-          --cert <thumb|subject> Client certificate from the Windows store
-          --store <location>     CurrentUser (default) or LocalMachine
-          --insecure             Ignore server certificate errors
-          --workspace <file>     Workspace JSON file to load collections and defaults from
-          --once                 Render one plain snapshot frame and exit (useful for scripts)
-
-        Keys:
-          Enter / Ctrl+R   Send the current request
-          Ctrl+K           Open fuzzy certificate & collection picker
-          1 / 2 / 3 / 4    Switch response tabs (Pretty / Raw / Headers / Diagnostics)
-          j / k / Arrows   Scroll response body (PgUp / PgDn for page scroll)
-          q / Ctrl+C       Quit workbench
-
-        Global: --debug (verbose diagnostics) and --log-file <path> work here too.
-
-        Examples:
-          certapi tui https://api.example.com/health --cert "CN=My Client"
-          certapi tui https://localhost:5001/ping --insecure --once
-        """;
+    public static string Help => HelpText.For("tui");
 
     public static int Run(Args args, TextWriter stdout, TextWriter stderr, CliServices services)
     {

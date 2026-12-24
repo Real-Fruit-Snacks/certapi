@@ -8,9 +8,6 @@ const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 
 function setTheme(name) {
   root.dataset.theme = name;
-  const src = name === 'light' ? 'assets/screenshot-light.png' : 'assets/screenshot.png';
-  $('#screenshot').src = src;
-  $('.screen').href = src;
   $('#seal-still').href = 'art/seal-still-' + name + '.svg';
   $('#seal-download').href = 'assets/seal-' + name + '.svg';
   $('[name=color-scheme]').content = name;
@@ -84,7 +81,7 @@ const copy = $('.copy'), status = $('#copy-status');
 const label = RFS.reserveLabel(copy.querySelector('span'), 'Copied', 'Selected');
 let reset, latestCopy = 0;
 copy.addEventListener('click', async () => {
-  const command = $('.rfs-code-block code');
+  const command = $('#install .rfs-code-block code');
   clearTimeout(reset);
   const attempt = ++latestCopy;
   try {

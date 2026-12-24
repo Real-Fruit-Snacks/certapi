@@ -6,47 +6,7 @@ namespace ApiTester.Cli.Commands;
 /// <summary>`certapi tls host[:port]`: a TLS handshake with any service, and what it showed.</summary>
 public static class TlsCommand
 {
-    public const string Help = """
-        Usage: certapi tls <host[:port] | url> [options]
-
-        Handshakes with any TLS service — HTTPS, LDAPS, SMTPS, IMAPS, a database, a message broker —
-        and reports what it saw: the protocol and cipher agreed, ALPN, the server's certificate chain
-        (names, validity, key, the SHA-256 that --pinnedpubkey takes), whether the chain is trusted,
-        and whether the server asked for a client certificate — with the list of issuers it will
-        accept, which is the answer to "which of my certificates will this server take?". With a
-        certificate, whether it was sent, and whether the server then refused it: a server judges
-        the client's certificate only after the client has finished its side of the handshake, so
-        a refusal shows as the connection being ended just after it. Nothing is sent after the
-        handshake.
-
-          --starttls <proto>      Upgrade a plain connection first: smtp, imap, pop3, ftp, ldap or
-                                  postgres (the port defaults to that protocol's plain port)
-          --alpn <a,b>            Offer these application protocols (e.g. h2,http/1.1)
-          --sni <name>            Send this server name instead of the host
-          --ja4                   Compute JA3, JA4, and JA4S TLS fingerprints, probe Post-Quantum
-                                  X25519MLKEM768 (0x11ec), and check middlebox indicators
-          --http3                 Probe the endpoint over QUIC / HTTP/3 (UDP, ALPN h3) using
-                                  msquic instead of TCP TLS (cannot be combined with --starttls)
-          --timeout <seconds>     Give up after this long (default 15)
-          --json                  The result as JSON
-
-          --cert <thumb|subject>  Offer this client certificate (and the other certificate
-                                  options: --cert-file, --cert-password, --key-file, --cert-issuer,
-                                  --cert-serial, --cert-pin, --store, and curl's -E <file[:password]>)
-          --connect-to / --interface / --resolve / -4 / -6 / --tls-min / --ca-file
-                                  As on send. A proxy is never used: this is not HTTP
-
-        Global: --debug (verbose diagnostics) and --log-file <path> work here too.
-
-        Examples:
-          certapi tls api.example.com
-          certapi tls ldap.corp:636 --cert "CN=svc-ldap"
-          certapi tls mail.corp --starttls smtp
-          certapi tls https://api.example.com/v1 --alpn h2,http/1.1 --json
-
-        Exit 0 when the handshake completes, 1 when it fails or the certificate offered is refused
-        (the report still says how far it got).
-        """;
+    public static string Help => HelpText.For("tls");
 
     public static int Run(Args args, TextWriter stdout, TextWriter stderr, CliServices services)
     {
@@ -90,7 +50,7 @@ public static class TlsCommand
         var result = TlsProbe.ProbeAsync(host, port, startTls, sni, cert, alpn, transport, TimeSpan.FromSeconds(timeout), services.Cancel, probePostQuantum: ja4)
             .GetAwaiter().GetResult();
 
-        if (json) stdout.WriteLine(JsonSerializer.Serialize(result, CliIndentedJsonContext.Default.TlsProbeResult));
+        if (json) stdout.WriteLine(JsonSerializer.Serialize(result, CliJsonContext.Indented.TlsProbeResult));
         else Print(result, cert is not null, ja4, stdout);
         if (result.Error is not null && !json) stderr.WriteLine("error: " + result.Error);
         // A certificate offered and refused is the failure an mTLS check is run to catch; a server

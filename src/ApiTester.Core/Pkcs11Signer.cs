@@ -657,6 +657,14 @@ public sealed unsafe class NativePkcs11Api : IPkcs11Api
         }
     }
 
+    private sealed class KeyEntry(ulong handle, byte[] id, string label, Pkcs11KeyType keyType)
+    {
+        public ulong Handle => handle;
+        public byte[] Id => id;
+        public string Label => label;
+        public Pkcs11KeyType KeyType => keyType;
+    }
+
     public IReadOnlyList<Pkcs11TokenObject> ListObjectsInSession(ulong sessionHandle, ulong slotId)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
@@ -664,14 +672,14 @@ public sealed unsafe class NativePkcs11Api : IPkcs11Api
         {
             var certs = FindHandlesLocked(sessionHandle, CkoCertificate);
             var keys = FindHandlesLocked(sessionHandle, CkoPrivateKey);
-            var keyEntries = new List<(ulong Handle, byte[] Id, string Label, Pkcs11KeyType KeyType)>();
+            var keyEntries = new List<KeyEntry>();
             foreach (ulong kh in keys)
             {
                 byte[] id = GetAttributeBytesLocked(sessionHandle, kh, CkaId) ?? Array.Empty<byte>();
                 string lbl = DecodeUtf8Trim(GetAttributeBytesLocked(sessionHandle, kh, CkaLabel));
                 uint kt = ReadUlongAttrLocked(sessionHandle, kh, CkaKeyType);
                 Pkcs11KeyType parsedKt = kt == CkkRsa ? Pkcs11KeyType.Rsa : kt == CkkEc ? Pkcs11KeyType.Ec : Pkcs11KeyType.Unknown;
-                keyEntries.Add((kh, id, lbl, parsedKt));
+                keyEntries.Add(new(kh, id, lbl, parsedKt));
             }
 
             var result = new List<Pkcs11TokenObject>();
@@ -685,9 +693,9 @@ public sealed unsafe class NativePkcs11Api : IPkcs11Api
                 string clbl = DecodeUtf8Trim(GetAttributeBytesLocked(sessionHandle, ch, CkaLabel));
 
                 var matchedKey = keyEntries.FirstOrDefault(k => cid.Length > 0 && k.Id.AsSpan().SequenceEqual(cid));
-                if (matchedKey.Handle == 0 && clbl.Length > 0)
+                if (matchedKey is null && clbl.Length > 0)
                     matchedKey = keyEntries.FirstOrDefault(k => k.Label.Equals(clbl, StringComparison.OrdinalIgnoreCase));
-                if (matchedKey.Handle == 0) continue;
+                if (matchedKey is null || matchedKey.Handle == 0) continue;
 
                 string subject = "";
                 string thumb = "";

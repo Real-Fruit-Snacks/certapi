@@ -19,7 +19,6 @@ public sealed class MoonshotPhaseSixteenTests
         LiveStatePath = Path.Combine(Path.GetTempPath(), "certapi-p16-" + Guid.NewGuid().ToString("N") + ".json"),
         ListCertificates = _ => [],
         FindCertificate = _ => null,
-        IsGuiRunning = () => false
     };
 
     [Theory]

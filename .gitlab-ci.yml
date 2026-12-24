@@ -1,11 +1,11 @@
 # GitLab CI for building certapi on a self-hosted GitLab.
 #
-# Why Windows: the desktop app is WPF (net10.0-windows) and can only be built on
+# Why Windows: certapi.exe is a Native AOT build for Windows, which can only be built on
 # Windows, so the build/publish jobs need a runner tagged `windows` that has the
-# .NET 10 SDK installed. The docs `pages` job is platform-agnostic.
+# .NET 10 SDK and the Visual Studio C++ build tools installed. The docs `pages` job is platform-agnostic.
 #
 # Self-hosted runner notes:
-#   1. Use a runner image that already contains the .NET 10 SDK.
+#   1. Use a runner image that already contains the .NET 10 SDK and the C++ build tools.
 #   2. To restore from your own package feed, commit a nuget.config whose
 #      <packageSources> points at your internal mirror; NUGET_PACKAGES (below)
 #      caches the restored packages between runs.
@@ -38,11 +38,12 @@ publish-exe:
   tags: [windows]
   needs: [build-test]
   script:
-    - dotnet publish src/ApiTester.App -c Release -r win-x64 --self-contained -o publish
+    - dotnet publish src/ApiTester.Cli -c Release -r win-x64 -p:CertapiAot=true -o publish
   artifacts:
     name: "certapi-$CI_COMMIT_SHORT_SHA"
     paths:
-      - publish/ApiTester.App.exe
+      - publish/certapi.exe
+      - publish/msquic.dll
     expire_in: 30 days
 
 # Publishes the documentation site to your internal GitLab Pages instance.

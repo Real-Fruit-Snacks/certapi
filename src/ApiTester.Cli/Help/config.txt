@@ -1,0 +1,54 @@
+Usage: certapi config path
+       certapi config show [--profile <name>]
+       certapi config profiles
+       certapi config init [--local | --path <file>] [--name <profile>] [--cert <thumb|subject>]
+                           [--proxy <url>] [--force]
+
+Says what configuration is actually in effect, in the same spirit as `doctor` and `proxy`:
+a default that surprises you should be traceable to the file that set it.
+
+  path       Which configuration file was found, and by which rule
+  show       The resolved profile, exactly as a command would see it
+  profiles   The profile names the file defines
+  init       Write a starter configuration file: one profile, every other field present
+             but commented out, with a link to the reference. Your per-user file by
+             default; --local writes certapi.config.json here, --path anywhere. --name
+             names the profile (default "default"), --cert and --proxy fill those in.
+             An existing file is never overwritten without --force
+
+Configuration is looked for in this order, first match winning:
+  1. --config <path>            named explicitly
+  2. the CERTAPI_CONFIG environment variable
+  3. certapi.config.json        found by walking up from the working directory
+  4. the per-user file          %APPDATA%\certapi\config.json
+--no-config ignores all four, which is how a run is made reproducible regardless of what
+happens to sit in the working directory.
+
+A profile supplies defaults for the options a command already understands — certificate,
+proxy, bypass list, CA files, TLS floor, revocation, retries, timeouts, workspace, and
+standing headers. An explicitly typed flag wins over the profile, and a typed list replaces
+the profile's; the profile wins over the built-in default. A switch the profile turns on
+(insecure, browser, …) is turned off for one run with its --no- form: --no-insecure.
+
+A profile's "serve" section is a whole gateway: port, vhost, browser, token, allow, listen,
+cookieJar, windows auth, and "sites" — each site with its own certificate and settings, in
+the same form as a `serve --routes` file. `certapi serve --profile corp` then needs nothing
+else; sites typed on the command line replace the profile's list.
+
+A value may contain ${env:NAME}, read from the environment when the profile is used, so a
+password or a token lives in the environment and the file stays safe to commit. An unset
+variable is an error naming the profile, the field and the variable. `show` prints
+passwords, tokens, proxy credentials and secret headers as (set); other fields are shown
+as resolved.
+
+Global: --debug (verbose diagnostics) and --log-file <path> work here too.
+
+Examples:
+  certapi config init --cert "CN=My Client"
+  certapi config init --local --name corp --proxy http://proxy.corp:8080
+  certapi config path
+  certapi config show --profile corp
+  certapi send https://api.internal/orders --profile corp
+  certapi serve --profile corp --check
+
+Exit 0 when the configuration could be read, 2 usage, 3 when a named file is unreadable.

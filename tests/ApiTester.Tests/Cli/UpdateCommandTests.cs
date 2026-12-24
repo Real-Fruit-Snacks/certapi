@@ -14,7 +14,6 @@ namespace ApiTester.Tests.Cli;
 public class UpdateCommandTests
 {
     private const string NewCli = "new certapi.exe bytes";
-    private const string NewApp = "new ApiTester.App.exe bytes";
     private const string NewQuic = "new msquic.dll bytes";
 
     private static string Sha(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
@@ -35,9 +34,9 @@ public class UpdateCommandTests
         object Asset(string name, string body) => digests
             ? new { name, browser_download_url = $"{dl}/{name}", size = body.Length, digest = (string?)("sha256:" + Sha(body)) }
             : new { name, browser_download_url = $"{dl}/{name}", size = body.Length, digest = (string?)null };
-        var assets = new List<object> { Asset("certapi.exe", NewCli), Asset("ApiTester.App.exe", NewApp) };
+        var assets = new List<object> { Asset("certapi.exe", NewCli) };
         if (quic) assets.Add(Asset("msquic.dll", NewQuic));
-        if (sums) assets.Add(Asset("SHA256SUMS.txt", $"{Sha(NewCli)}  certapi.exe\n{Sha(NewApp)} *ApiTester.App.exe\n"));
+        if (sums) assets.Add(Asset("SHA256SUMS.txt", $"{Sha(NewCli)}  certapi.exe\n"));
         string release = JsonSerializer.Serialize(new { tag_name = tag, html_url = $"https://example.invalid/{tag}", assets });
         var routes = new object[]
         {
@@ -45,9 +44,8 @@ public class UpdateCommandTests
             new { match = new { path = $"/releases/tags/{tag}" }, respond = new { status = 200, body = release } },
             new { match = new { path = "/releases/tags/*" }, respond = new { status = 404, body = "{}" } },
             new { match = new { path = "/dl/certapi.exe" }, respond = new { status = 200, body = cliBody ?? NewCli } },
-            new { match = new { path = "/dl/ApiTester.App.exe" }, respond = new { status = 200, body = NewApp } },
             new { match = new { path = "/dl/msquic.dll" }, respond = new { status = 200, body = NewQuic } },
-            new { match = new { path = "/dl/SHA256SUMS.txt" }, respond = new { status = 200, body = $"{Sha(NewCli)}  certapi.exe\n{Sha(NewApp)} *ApiTester.App.exe\n" } },
+            new { match = new { path = "/dl/SHA256SUMS.txt" }, respond = new { status = 200, body = $"{Sha(NewCli)}  certapi.exe\n" } },
         };
         var scenario = MockScenario.Parse(JsonSerializer.Serialize(new { routes }));
         return MockServer.Start(port, MockTlsMode.Http, scenario: scenario);
@@ -58,17 +56,17 @@ public class UpdateCommandTests
         public void Dispose() { try { Directory.Delete(Dir, true); } catch (IOException) { } }
     }
 
-    private static Install Installed(bool withApp = true)
+    private static Install Installed()
     {
         var dir = Directory.CreateTempSubdirectory("certapi-update-").FullName;
         var exe = Path.Combine(dir, "certapi.exe");
         var app = Path.Combine(dir, "ApiTester.App.exe");
         File.WriteAllText(exe, "old cli");
-        if (withApp) File.WriteAllText(app, "old app");
+        File.WriteAllText(app, "old app");
         return new Install(dir, exe, app);
     }
 
-    private static (int Code, string Out, string Err) Run(Install i, int port, bool guiRunning = false, params string[] args)
+    private static (int Code, string Out, string Err) Run(Install i, int port, params string[] args)
     {
         var so = new StringWriter();
         var se = new StringWriter();
@@ -77,7 +75,6 @@ public class UpdateCommandTests
             ExecutablePath = i.Exe,
             UpdateFeed = $"http://127.0.0.1:{port}/releases",
             Environment = _ => null,
-            IsGuiRunning = () => guiRunning,
             UserConfigPath = null,
             LiveStatePath = Path.Combine(i.Dir, "state.json"),
         });
@@ -85,7 +82,7 @@ public class UpdateCommandTests
     }
 
     [Fact]
-    public async Task A_newer_release_replaces_the_cli_and_the_app_beside_it()
+    public async Task A_newer_release_replaces_the_cli_and_leaves_an_old_desktop_app_alone()
     {
         int port = FreePort();
         await using var feed = Feed(port, "v99.0.0");
@@ -93,42 +90,9 @@ public class UpdateCommandTests
         var r = Run(i, port);
         Assert.True(r.Code == 0, r.Err);
         Assert.Equal(NewCli, File.ReadAllText(i.Exe));
-        Assert.Equal(NewApp, File.ReadAllText(i.App));
+        Assert.Equal("old app", File.ReadAllText(i.App));
         Assert.Contains("-> 99.0.0", r.Out);
         Assert.False(File.Exists(i.Exe + ".new"));
-    }
-
-    [Fact]
-    public async Task No_app_leaves_the_desktop_app_alone()
-    {
-        int port = FreePort();
-        await using var feed = Feed(port, "v99.0.0");
-        using var i = Installed();
-        Assert.Equal(0, Run(i, port, false, "--no-app").Code);
-        Assert.Equal(NewCli, File.ReadAllText(i.Exe));
-        Assert.Equal("old app", File.ReadAllText(i.App));
-    }
-
-    [Fact]
-    public async Task Without_an_app_beside_it_only_the_cli_is_downloaded()
-    {
-        int port = FreePort();
-        await using var feed = Feed(port, "v99.0.0");
-        using var i = Installed(withApp: false);
-        Assert.Equal(0, Run(i, port).Code);
-        Assert.False(File.Exists(i.App));
-    }
-
-    [Fact]
-    public async Task A_running_desktop_app_stops_the_update_before_anything_changes()
-    {
-        int port = FreePort();
-        await using var feed = Feed(port, "v99.0.0");
-        using var i = Installed();
-        var r = Run(i, port, guiRunning: true);
-        Assert.Equal(3, r.Code);
-        Assert.Contains("--no-app", r.Err);
-        Assert.Equal("old cli", File.ReadAllText(i.Exe));
     }
 
     [Fact]
@@ -141,7 +105,6 @@ public class UpdateCommandTests
         Assert.Equal(1, r.Code);
         Assert.Contains("does not match its published SHA-256", r.Err);
         Assert.Equal("old cli", File.ReadAllText(i.Exe));
-        Assert.Equal("old app", File.ReadAllText(i.App));
     }
 
     [Fact]
@@ -151,7 +114,6 @@ public class UpdateCommandTests
         await using var feed = Feed(port, "v99.0.0", digests: false, sums: true);
         using var i = Installed();
         Assert.Equal(0, Run(i, port).Code);
-        Assert.Equal(NewApp, File.ReadAllText(i.App));
     }
 
     [Fact]
@@ -172,7 +134,7 @@ public class UpdateCommandTests
         int port = FreePort();
         await using var feed = Feed(port, "v99.0.0");
         using var i = Installed();
-        var r = Run(i, port, false, "--check");
+        var r = Run(i, port, "--check");
         Assert.Equal(1, r.Code);
         Assert.Contains("99.0.0 is available", r.Out);
         Assert.Equal("old cli", File.ReadAllText(i.Exe));
@@ -184,7 +146,7 @@ public class UpdateCommandTests
         int port = FreePort();
         await using var feed = Feed(port, "v" + CliApp.ProductVersion);
         using var i = Installed();
-        var r = Run(i, port, false, "--check");
+        var r = Run(i, port, "--check");
         Assert.Equal(0, r.Code);
         Assert.Contains("is current", r.Out);
     }
@@ -197,7 +159,7 @@ public class UpdateCommandTests
         using var i = Installed();
         Assert.Equal(0, Run(i, port).Code);
         Assert.Equal("old cli", File.ReadAllText(i.Exe));
-        Assert.Equal(0, Run(i, port, false, "--force").Code);
+        Assert.Equal(0, Run(i, port, "--force").Code);
         Assert.Equal(NewCli, File.ReadAllText(i.Exe));
     }
 
@@ -209,7 +171,7 @@ public class UpdateCommandTests
         using var i = Installed();
         Assert.Equal(0, Run(i, port).Code);                    // latest is older: nothing to do
         Assert.Equal("old cli", File.ReadAllText(i.Exe));
-        Assert.Equal(0, Run(i, port, false, "--version", "0.1.0").Code);
+        Assert.Equal(0, Run(i, port, "--version", "0.1.0").Code);
         Assert.Equal(NewCli, File.ReadAllText(i.Exe));
     }
 
@@ -219,7 +181,7 @@ public class UpdateCommandTests
         int port = FreePort();
         await using var feed = Feed(port, "v99.0.0");
         using var i = Installed();
-        var r = Run(i, port, false, "--version", "v1.2.3");
+        var r = Run(i, port, "--version", "v1.2.3");
         Assert.Equal(3, r.Code);
         Assert.Contains("no release v1.2.3", r.Err);
     }
@@ -234,7 +196,7 @@ public class UpdateCommandTests
         int code = CliApp.Run(new[] { "update", "--no-config" }, so, se, services: new CliServices
         {
             ExecutablePath = Path.Combine(i.Dir, "dotnet.exe"), UpdateFeed = $"http://127.0.0.1:{port}/releases",
-            Environment = _ => null, IsGuiRunning = () => false, UserConfigPath = null,
+            Environment = _ => null, UserConfigPath = null,
         });
         Assert.Equal(3, code);
         Assert.Contains("replaces certapi.exe", se.ToString());
@@ -253,7 +215,7 @@ public class UpdateCommandTests
         int code = CliApp.Run(new[] { "update", "--no-config" }, new StringWriter(), se, services: new CliServices
         {
             ExecutablePath = scoopExe, UpdateFeed = $"http://127.0.0.1:{port}/releases",
-            Environment = _ => null, IsGuiRunning = () => false, UserConfigPath = null,
+            Environment = _ => null, UserConfigPath = null,
         });
         Assert.Equal(3, code);
         Assert.Contains("scoop update certapi", se.ToString());
@@ -308,7 +270,6 @@ public class UpdateCommandTests
         Assert.True(r.Code == 0, r.Err);
         Assert.Equal(NewQuic, File.ReadAllText(Path.Combine(i.Dir, "msquic.dll")));
         Assert.Equal(NewCli, File.ReadAllText(i.Exe));
-        Assert.Equal(NewApp, File.ReadAllText(i.App));
     }
 
     [Fact]
@@ -321,7 +282,6 @@ public class UpdateCommandTests
         Assert.True(r.Code == 0, r.Err);
         Assert.Equal(NewQuic, File.ReadAllText(Path.Combine(i.Dir, "msquic.dll")));
         Assert.Equal("old cli", File.ReadAllText(i.Exe));      // the exes are already this release
-        Assert.Equal("old app", File.ReadAllText(i.App));
         Assert.Contains("added what it was missing (msquic.dll", r.Out);
     }
 

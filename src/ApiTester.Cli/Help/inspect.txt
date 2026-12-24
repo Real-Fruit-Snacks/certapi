@@ -1,0 +1,21 @@
+Usage: certapi inspect [<value|file|->] [--type <kind>] [--json]
+
+Decodes enterprise authentication tokens and PKI artifacts completely offline with zero
+network calls. Offline-crackable NTLMv2 challenge responses are redacted automatically, and
+XML/SAML signatures are explicitly marked unverified.
+
+  <value|file|->        Token text, path to a local file (.pem/.der/.cer/.crl/.xml/.json),
+                        or '-' (or omitted when piped) to read from stdin
+  --type <kind>         Format to decode: auto (default), jwt, saml, asn1, x509, crl,
+                        ocsp, spnego, ntlm, or oidc
+  --json                Print machine-readable JSON output
+
+Global: --debug (verbose diagnostics) and --log-file <path> work here too.
+
+Examples:
+  certapi inspect "$JWT"
+  certapi inspect .\assertion.xml --type saml
+  certapi inspect .\cert.pem --type x509 --json
+  echo "Negotiate TlRMTVNTUAABAAAAB4IIogAAAAAAAAAAAAAAAAAAAAAGAbEdAAAADw==" | certapi inspect -
+
+Exit 0 on successful decode, 2 usage, 3 invalid or unreadable input.

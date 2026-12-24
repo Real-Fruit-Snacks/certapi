@@ -36,7 +36,7 @@ public sealed class WikiExecutableDocsTests
         ["BenchCommand.cs"] = "bench", ["SseCommand.cs"] = "sse", ["WsCommand.cs"] = "ws",
         ["CertsCommand.cs"] = "certs", ["SelfTestCommand.cs"] = "selftest", ["MockCommand.cs"] = "mock",
         ["ImportCommand.cs"] = "import", ["ExportCommand.cs"] = "export", ["TrustCommand.cs"] = "trust",
-        ["ServeCommand.cs"] = "serve", ["GrpcCommand.cs"] = "grpc", ["McpCommand.cs"] = "mcp",
+        ["ServeCommand.cs"] = "serve", ["McpCommand.cs"] = "mcp",
         ["DoctorCommand.cs"] = "doctor", ["ProxyCommand.cs"] = "proxy",
         ["ConnectionsCommand.cs"] = "connections", ["TokenCommand.cs"] = "token",
         ["ConfigCommand.cs"] = "config", ["CompletionCommand.cs"] = "completion",
@@ -46,7 +46,7 @@ public sealed class WikiExecutableDocsTests
         ["CorsCommand.cs"] = "cors", ["DaemonCommand.cs"] = "daemon",
         ["PkiCommand.cs"] = "pki", ["AuditCommand.cs"] = "audit", ["TuiCommand.cs"] = "tui",
         ["GuardCommand.cs"] = "guard", ["TwinCommand.cs"] = "twin",
-        ["MitmCommand.cs"] = "mitm", ["MapCommand.cs"] = "map", ["TraceCommand.cs"] = "trace", ["UiCommand.cs"] = "ui",
+        ["MitmCommand.cs"] = "mitm", ["MapCommand.cs"] = "map", ["TraceCommand.cs"] = "trace",
         ["BatchCommand.cs"] = "batch", ["InspectCommand.cs"] = "inspect", ["WorkspaceCommand.cs"] = "workspace",
         ["CassetteCommand.cs"] = "cassette", ["DiffEnvCommand.cs"] = "diff-env", ["GraphQlCommand.cs"] = "graphql", ["WikiCommand.cs"] = "wiki",
     };
@@ -248,7 +248,7 @@ public sealed class WikiExecutableDocsTests
         string cliDir = Path.Combine(root, "src", "ApiTester.Cli");
         string transportText = File.ReadAllText(Path.Combine(cliDir, "TransportFlags.cs"));
         int full = transportText.IndexOf("public static TransportOverrides Parse(", StringComparison.Ordinal);
-        int streamHelp = transportText.IndexOf("public const string StreamHelp", StringComparison.Ordinal);
+        int streamHelp = transportText.IndexOf("public static string StreamHelp", StringComparison.Ordinal);
         int stream = transportText.IndexOf("public static TransportOptions ParseStreamSubset(", StringComparison.Ordinal);
         var fullTransport = ExtractCalls(transportText[full..streamHelp]);
         var streamTransport = ExtractCalls(transportText[stream..]);
@@ -604,7 +604,6 @@ public sealed class WikiExecutableDocsTests
     public void Handbook_example_mcp_self_check_and_embedded_wiki_cover_all_chapters()
     {
         var chapters = EmbeddedWiki.ListChapters();
-        Assert.Contains(chapters, c => c.Slug == "29-Certapi-Studio");
         Assert.Contains(chapters, c => c.Slug == "30-Security-Audit-and-HTML-Reports");
         Assert.Contains(chapters, c => c.Slug == "31-Offline-Auth-Inspector-and-Cert-Health");
         Assert.Contains(chapters, c => c.Slug == "32-Git-Workspaces-and-Cassettes");

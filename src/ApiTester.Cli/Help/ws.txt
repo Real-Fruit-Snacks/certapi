@@ -1,0 +1,44 @@
+Usage: certapi ws <url> [options]
+
+Opens a WebSocket connection to <url> (ws:// or wss://). Each --message and each line read
+from stdin is sent as a text message; every message received from the server is printed to
+stdout. The client then listens until the server closes, --expect messages arrive, or Ctrl+C.
+
+Options:
+  -m, --message <text>    Send this text after connecting (repeatable)
+  -H, --header "k: v"     Add a handshake request header (repeatable)
+  --origin <origin>       Send Origin: <origin> on the handshake, as a page there would. A
+                          server that checks it refuses a handshake from an origin it does
+                          not trust (`certapi cors <ws-url> --audit` tries the risky ones)
+  --expect <n>            Stop after receiving n messages (good for scripts and pipes)
+  -q, --quiet             Don't print the connect/send/close notices on stderr
+
+TLS / certificates:
+  --cert <thumb|subject>  Client certificate from the Windows store
+  --store <location>      CurrentUser (default); LocalMachine searches both stores
+  --cert-file <path>      Client certificate from a file (.pfx/.p12 or .pem/.crt)
+  -E <file[:password]>    curl's spelling of --cert-file (and --cert-password)
+  --cert-password <pw>    Password for a .pfx/.p12 certificate file
+  --key-file <path>       Private-key file for a PEM cert whose key is in a separate file
+  --cert-issuer <substr>  Narrow --cert to certificates issued by a matching CA (or use alone)
+  --cert-serial <hex>     Pick the certificate with this serial number (or use alone)
+  --cert-pin <pin>        Smart-card / HSM PIN for the key, supplied ahead of time so a
+                          headless job is not stopped by the prompt. Prefer CERTAPI_CERT_PIN,
+                          which keeps it out of the shell history. Windows (CNG) only
+  --insecure              Ignore server certificate errors (wss); a host pinned with
+                          `certapi trust add` needs no --insecure
+
+<<stream transport options>>
+
+Session:
+  --workspace <file>      Read trust pins and captured tokens from a workspace file
+                          instead of the live state
+  --no-auto-token         Don't attach a captured bearer token to the handshake
+
+Global: --debug and --log-file <path> work here too.
+
+Examples:
+  certapi ws wss://api.example.com/socket --cert "CN=My Client" -m '{"sub":"prices"}' --expect 3
+  echo '{"ping":1}' | certapi ws wss://api.example.com/socket --expect 1
+
+Received messages go to stdout; notices go to stderr. Exit 0 on a clean close, 1 on errors.

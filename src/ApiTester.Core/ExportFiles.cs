@@ -1,0 +1,51 @@
+using System.Text;
+
+namespace ApiTester.Core;
+
+/// <summary>What the exports that write one file per request share: the check that a path is not a
+/// link, and the write itself. Both run thousands of times for a large workspace.</summary>
+public static class ExportFiles
+{
+    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+
+    /// <summary>Whether something exists at <paramref name="path"/> and is a symbolic link, junction
+    /// or other reparse point, dangling or not. The link itself is looked at, never its target.</summary>
+    public static bool IsLink(string path)
+    {
+        var info = new FileInfo(path);
+        // One query on Windows, where every kind of link carries the attribute. LinkTarget would open
+        // the path as well, which costs several times as much for each folder above each file.
+        if (!OperatingSystem.IsWindows() && info.LinkTarget is not null) return true;
+        var attributes = info.Attributes;   // -1 when nothing is there
+        return (int)attributes != -1 && (attributes & FileAttributes.ReparsePoint) != 0;
+    }
+
+    /// <summary>Writes <paramref name="content"/> as UTF-8 through <paramref name="temporary"/>, so a
+    /// reader never sees half a file. A file that already holds exactly this is left alone: exporting
+    /// again into a vault or a repository then touches only what changed.</summary>
+    public static void WriteText(string path, string temporary, string content)
+    {
+        byte[] bytes = Utf8NoBom.GetBytes(content);
+        if (Holds(path, bytes)) return;
+        try
+        {
+            File.WriteAllBytes(temporary, bytes);
+            File.Move(temporary, path, overwrite: true);
+        }
+        catch
+        {
+            try { File.Delete(temporary); } catch { }
+            throw;
+        }
+    }
+
+    private static bool Holds(string path, byte[] bytes)
+    {
+        try
+        {
+            var info = new FileInfo(path);
+            return info.Exists && info.Length == bytes.Length && File.ReadAllBytes(path).AsSpan().SequenceEqual(bytes);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+    }
+}

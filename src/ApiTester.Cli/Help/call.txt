@@ -1,0 +1,25 @@
+Usage: certapi call <openapi.json> <operationId | "METHOD /path"> [--param name=value …] [options]
+
+Calls one operation from an OpenAPI 3 or Swagger 2 document (JSON) by its operationId. Each
+--param goes where the document puts it — the path, the query, a header or a cookie — so
+you never assemble the URL by hand, and a required one that is missing stops the call. The
+response is then checked against the document: its status must be one the operation lists,
+and its body must match the JSON schema documented for that status.
+
+  --param <name=value>    A parameter, by its name in the document. Repeatable
+  --server <url>          The base URL, instead of the document's first server
+  --no-validate           Send only; do not check the response against the document
+  --list                  List the document's operations and exit
+
+Everything `send` takes works here too: -d/--data or --data-file for the body, --cert and the
+other certificate options, --bearer and the other auth options, -H, --json, -o, --fail,
+-w, --assert, the transport options. See `certapi help send`.
+
+Global: --debug (verbose diagnostics) and --log-file <path> work here too.
+
+Examples:
+  certapi call petstore.json getPetById --param petId=7 --cert "CN=svc"
+  certapi call petstore.json addPet -d @pet.json --server https://staging.example.com/v1
+  certapi call petstore.json "GET /pets" --param limit=5 --json
+
+Exit 0 when the call matches the document, 1 when it does not or the request fails.

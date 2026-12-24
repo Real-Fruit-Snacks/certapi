@@ -31,7 +31,10 @@ public sealed record ApiError(
     ApiErrorKind Kind,
     string Message,
     IReadOnlyList<ErrorDetail>? Detail = null,
-    System.Net.Sockets.SocketError? SocketErrorCode = null);
+    System.Net.Sockets.SocketError? SocketErrorCode = null)
+{
+    public override string ToString() => $"{Kind}: {Message}";
+}
 
 /// <summary>One hop of a redirect chain. <paramref name="AuthorizationDropped"/> and
 /// <paramref name="SchemeDowngrade"/> are the facts a user cannot otherwise see: a cross-origin

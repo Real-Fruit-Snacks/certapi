@@ -32,7 +32,7 @@ public sealed record CertificateProviderInfo(
 
 [JsonSerializable(typeof(List<CertificateProviderInfo>))]
 [JsonSerializable(typeof(CertificateProviderInfo))]
-[JsonSourceGenerationOptions(WriteIndented = true, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+[JsonSourceGenerationOptions(GenerationMode = JsonSourceGenerationMode.Metadata, WriteIndented = true, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 internal sealed partial class CertificateProviderJsonContext : JsonSerializerContext { }
 
 /// <summary>Windows CryptoAPI / CNG certificate store provider wrapping

@@ -488,7 +488,6 @@ public class MoonshotPhaseEighteenTests
                 WorkingDirectory = dir,
                 LiveStatePath = Path.Combine(dir, "live.json"),
                 UserConfigPath = null,
-                IsGuiRunning = () => false
             };
 
             // 1. workspace init
@@ -543,7 +542,6 @@ public class MoonshotPhaseEighteenTests
                 WorkingDirectory = dir,
                 LiveStatePath = Path.Combine(dir, "live.json"),
                 UserConfigPath = null,
-                IsGuiRunning = () => false
             };
             stdout = new StringWriter();
             stderr = new StringWriter();
@@ -561,7 +559,7 @@ public class MoonshotPhaseEighteenTests
     }
 
     [Fact]
-    public async Task Live_commands_and_LocalUiServer_work_seamlessly_against_folder_workspace()
+    public async Task Live_commands_work_seamlessly_against_folder_workspace()
     {
         string dir = NewTempDir();
         try
@@ -587,7 +585,6 @@ public class MoonshotPhaseEighteenTests
                 WorkingDirectory = dir,
                 LiveStatePath = Path.Combine(dir, "unused.json"),
                 UserConfigPath = null,
-                IsGuiRunning = () => false
             };
 
             // 1. send --workspace <dir> --env Local
@@ -622,43 +619,6 @@ public class MoonshotPhaseEighteenTests
             }
             var afterFuzz = FolderWorkspace.Load(wsDir, SecretProtection.Default);
             Assert.Contains(afterFuzz.Collections, c => c.Name == "Discovered");
-
-            // 5. WorkspaceWal places .certapi.history.wal/.idx INSIDE the folder workspace
-            var wal = WorkspaceWal.ForWorkspace(wsDir);
-            Assert.Equal(Path.Combine(Path.GetFullPath(wsDir), ".certapi.history.wal"), wal.WalPath);
-            Assert.Equal(Path.Combine(Path.GetFullPath(wsDir), ".certapi.history.idx"), wal.IndexPath);
-            wal.Append(new HistoryEntry { Method = "GET", BaseUrl = baseUrl, Url = "/status/200", StatusCode = 200 });
-            Assert.True(File.Exists(wal.WalPath));
-
-            // 6. LocalUiServer serves /api/workspace cleanly on a folder workspace
-            await using var ui = new LocalUiServer(new LocalUiServerOptions
-            {
-                Port = 0,
-                WorkspacePath = wsDir,
-                BaseDirectory = dir
-            });
-            using var http = new HttpClient();
-            using var bootReq = new HttpRequestMessage(HttpMethod.Post, $"{ui.BaseUrl}/api/auth/session")
-            {
-                Content = new StringContent($"{{\"token\":\"{ui.BootstrapToken}\"}}", Encoding.UTF8, "application/json")
-            };
-            bootReq.Headers.Add("Origin", ui.BaseUrl);
-            bootReq.Headers.Add("Sec-Fetch-Site", "same-origin");
-            using var bootResp = await http.SendAsync(bootReq);
-            Assert.Equal(System.Net.HttpStatusCode.OK, bootResp.StatusCode);
-            string setCookie = bootResp.Headers.GetValues("Set-Cookie").First();
-            string cookiePair = setCookie.Split(';')[0];
-            using var bootDoc = JsonDocument.Parse(await bootResp.Content.ReadAsStringAsync());
-            string csrf = bootDoc.RootElement.GetProperty("csrfToken").GetString()!;
-
-            using var wsReq = new HttpRequestMessage(HttpMethod.Get, $"{ui.BaseUrl}/api/workspace");
-            wsReq.Headers.Add("Cookie", cookiePair);
-            wsReq.Headers.Add("X-Certapi-Token", csrf);
-            using var wsResp = await http.SendAsync(wsReq);
-            Assert.Equal(System.Net.HttpStatusCode.OK, wsResp.StatusCode);
-            using var wsDoc = JsonDocument.Parse(await wsResp.Content.ReadAsStringAsync());
-            Assert.True(wsDoc.RootElement.GetProperty("collectionCount").GetInt32() >= 2);
-            Assert.Single(wsDoc.RootElement.GetProperty("history").EnumerateArray());
         }
         finally
         {
@@ -761,7 +721,7 @@ public class MoonshotPhaseEighteenTests
             string corruptDir = Path.Combine(dir, "corrupt");
             Directory.CreateDirectory(corruptDir);
             File.WriteAllText(Path.Combine(corruptDir, "certapi-workspace.json"), "{ not valid json");
-            var services = new CliServices { WorkingDirectory = dir, LiveStatePath = Path.Combine(dir, "live.json"), UserConfigPath = null, IsGuiRunning = () => false };
+            var services = new CliServices { WorkingDirectory = dir, LiveStatePath = Path.Combine(dir, "live.json"), UserConfigPath = null };
             Assert.Equal(ExitCodes.Data, CliApp.Run(["workspace", "status", corruptDir], new StringWriter(), new StringWriter(), services: services));
             Assert.Equal(ExitCodes.Usage, CliApp.Run(["workspace", "status", templateDir, "--workspace", "x.json"], new StringWriter(), new StringWriter(), services: services));
             Assert.Equal(ExitCodes.Usage, CliApp.Run(["workspace", "init", Path.Combine(dir, "bad"), "--workspace", "x.json"], new StringWriter(), new StringWriter(), services: services));

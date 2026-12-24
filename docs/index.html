@@ -6,11 +6,11 @@
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#050507">
   <title>CertAPI — mTLS API client for the Windows certificate store</title>
-  <meta name="description" content="Send HTTP requests with a Windows client certificate. Inspect responses in the desktop app, open a local browser workspace or use the command line.">
+  <meta name="description" content="Send HTTP requests with a Windows client certificate. Work from the command line or in a local browser workspace. No .NET runtime needed.">
   <link rel="canonical" href="https://real-fruit-snacks.github.io/certapi/">
   <meta property="og:type" content="website">
   <meta property="og:title" content="CertAPI — mTLS API client for the Windows certificate store">
-  <meta property="og:description" content="Send HTTP requests with a Windows client certificate. Inspect responses in the desktop app, open a local browser workspace or use the command line.">
+  <meta property="og:description" content="Send HTTP requests with a Windows client certificate. Work from the command line or in a local browser workspace. No .NET runtime needed.">
   <meta property="og:url" content="https://real-fruit-snacks.github.io/certapi/">
   <meta property="og:image" content="https://real-fruit-snacks.github.io/certapi/assets/social-dark.png">
   <meta property="og:image:width" content="1280">
@@ -72,7 +72,7 @@
     <div class="wrap header-inner">
       <a class="brand" href="#top"><img src="icon.svg" width="38" height="38" alt="">CertAPI</a>
       <nav aria-label="Main">
-        <a href="#screens" class="wide">Desktop</a>
+        <a href="#commands" class="wide">Commands</a>
         <a href="#doctor" class="wide">Connection Doctor</a>
         <a href="#install" class="medium">Downloads</a>
         <a href="wiki/">Handbook</a>
@@ -97,9 +97,9 @@
           <div class="intro">
             <div class="eyebrow">Real-Fruit-Snacks</div>
             <h1 id="product-name"><span class="visually-hidden">CertAPI</span><svg class="wordmark" viewBox="0 0 327.49 83.72" aria-hidden="true" focusable="false"><path d="M19.08 82.72Q9.71 82.14 5.57 77.66Q1.43 73.18 1.2 63.67Q1.1 57.89 1.05 52.49Q1 47.1 1 41.83Q1 36.56 1.05 31.13Q1.1 25.69 1.2 19.87Q1.34 10.8 5.62 6.21Q9.89 1.62 19.08 1V12.7Q17.06 13.26 16.09 14.77Q15.13 16.28 15.08 19.15Q14.93 24.95 14.85 30.62Q14.77 36.29 14.77 41.85Q14.77 47.42 14.85 53.04Q14.93 58.66 15.08 64.48Q15.13 67.28 16.09 68.87Q17.06 70.46 19.08 71.02ZM25.4 82.71V71.06Q27.46 70.44 28.4 68.9Q29.34 67.36 29.45 64.48Q29.55 62.35 29.57 60.43Q29.59 58.52 29.56 56.48Q29.53 54.45 29.43 52.02H43.41Q43.52 54.78 43.52 57.92Q43.53 61.07 43.42 63.67Q43.16 73.22 38.96 77.67Q34.76 82.12 25.4 82.71ZM28.95 31.52Q29.01 29.54 29.06 27.41Q29.1 25.29 29.1 23.18Q29.1 21.07 29.05 19.15Q28.99 16.4 28.12 14.88Q27.26 13.37 25.4 12.75V1.01Q34.25 1.69 38.51 6.34Q42.76 11 43.02 19.96Q43.08 21.74 43.08 23.74Q43.09 25.73 43.04 27.73Q42.99 29.73 42.92 31.52Z M56.39 81.85V1.85H70.31V81.85ZM76.68 81.85V69.57H91.31V81.85ZM76.68 47.35V35.08H90.31V47.35ZM76.68 14.13V1.85H91.31V14.13Z M131.81 81.85 124.33 54.31H123.85V42.02H124.23Q127.4 42.02 129.01 40.61Q130.61 39.19 130.75 36.52Q130.9 33.76 130.95 30.92Q131.01 28.08 130.96 25.23Q130.91 22.39 130.75 19.64Q130.6 16.92 129 15.53Q127.4 14.13 124.24 14.13H123.78V1.85H124.24Q134.88 1.85 139.61 6.14Q144.34 10.44 144.67 20.36Q144.78 23.44 144.81 25.82Q144.84 28.19 144.81 30.51Q144.78 32.83 144.67 35.8Q144.24 47.78 137.08 51.72L146.29 81.85ZM103.67 81.85V1.85H117.59V81.85Z M167.68 81.85V18.57H181.6V81.85ZM154.1 14.13V1.85H195.09V14.13Z M202 81.85 212.68 1.85H237.13L238.6 14.13H223.07L222.4 34.17L220.19 51.97H227.31L224.02 64.25H218.95L216.3 81.85ZM233.29 81.85 227.57 34.15 227.07 19.07H238.98L247.57 81.85Z M259.07 81.85V1.85H272.99V81.85ZM279.26 55.56V43.28H279.63Q282.8 43.28 284.4 41.86Q286 40.44 286.15 37.77Q286.31 35.11 286.36 31.96Q286.42 28.8 286.36 25.6Q286.31 22.41 286.15 19.64Q286.02 16.92 284.41 15.53Q282.8 14.13 279.65 14.13H279.26V1.85H279.65Q290.23 1.85 294.96 6.14Q299.69 10.44 300.02 20.36Q300.19 24.93 300.19 28.79Q300.19 32.64 300.02 37.05Q299.69 46.93 294.95 51.25Q290.22 55.56 279.63 55.56Z M312.57 81.85V1.85H326.49V81.85Z" fill="currentColor"/></svg></h1>
-            <p>Test APIs with certificates from the Windows Personal store. Send a request, inspect the response and save it for next time.</p>
+            <p>Test APIs with certificates from the Windows Personal store. Send a request, inspect the response and find the stage where a connection fails.</p>
             <div class="actions">
-              <a class="rfs-btn rfs-btn-beacon" id="primary" href="https://github.com/Real-Fruit-Snacks/certapi/releases/latest/download/ApiTester.App.exe"><svg class="rfs-icon" aria-hidden="true" width="20" height="20"><use href="rfs-icons.svg#rfs-i-download"></use></svg> Download for Windows</a>
+              <a class="rfs-btn rfs-btn-beacon" id="primary" href="https://github.com/Real-Fruit-Snacks/certapi/releases/latest/download/certapi.exe"><svg class="rfs-icon" aria-hidden="true" width="20" height="20"><use href="rfs-icons.svg#rfs-i-download"></use></svg> Download for Windows</a>
               <a class="rfs-btn rfs-btn-outline" href="#doctor">Compare two requests <svg class="rfs-icon" aria-hidden="true" width="20" height="20"><use href="rfs-icons.svg#rfs-i-arrow-right"></use></svg></a>
             </div>
             <p class="facts"><span>Windows x64&nbsp;· Portable&nbsp;· MIT</span> <a href="#install">All downloads</a></p>
@@ -108,42 +108,44 @@
       </section>
 
       <section id="why" class="wrap routes" aria-label="Ways to use CertAPI">
-        <a href="#screens"><svg class="rfs-icon" aria-hidden="true" width="20" height="20"><use href="rfs-icons.svg#rfs-i-sliders"></use></svg><span><strong>Desktop app</strong>Build and save requests</span><svg class="rfs-icon" aria-hidden="true" width="20" height="20"><use href="rfs-icons.svg#rfs-i-chevron-right"></use></svg></a>
-        <a href="wiki/29-Certapi-Studio.html"><svg class="rfs-icon" aria-hidden="true" width="20" height="20"><use href="rfs-icons.svg#rfs-i-globe"></use></svg><span><strong>CertAPI Studio</strong>Work in a local browser tab</span><svg class="rfs-icon" aria-hidden="true" width="20" height="20"><use href="rfs-icons.svg#rfs-i-chevron-right"></use></svg></a>
-        <a href="#headless"><svg class="rfs-icon" aria-hidden="true" width="20" height="20"><use href="rfs-icons.svg#rfs-i-terminal"></use></svg><span><strong>Command line</strong>Run from PowerShell</span><svg class="rfs-icon" aria-hidden="true" width="20" height="20"><use href="rfs-icons.svg#rfs-i-chevron-right"></use></svg></a>
+        <a href="#commands"><svg class="rfs-icon" aria-hidden="true" width="20" height="20"><use href="rfs-icons.svg#rfs-i-terminal"></use></svg><span><strong>Command line</strong>Run from PowerShell</span><svg class="rfs-icon" aria-hidden="true" width="20" height="20"><use href="rfs-icons.svg#rfs-i-chevron-right"></use></svg></a>
+        <a href="wiki/21-CLI-Reference.html#tui"><svg class="rfs-icon" aria-hidden="true" width="20" height="20"><use href="rfs-icons.svg#rfs-i-sliders"></use></svg><span><strong>Terminal workbench</strong>Full screen, also over SSH</span><svg class="rfs-icon" aria-hidden="true" width="20" height="20"><use href="rfs-icons.svg#rfs-i-chevron-right"></use></svg></a>
+        <a href="wiki/19-Local-Gateway.html"><svg class="rfs-icon" aria-hidden="true" width="20" height="20"><use href="rfs-icons.svg#rfs-i-globe"></use></svg><span><strong>Local gateway</strong>Lend your certificate to other apps</span><svg class="rfs-icon" aria-hidden="true" width="20" height="20"><use href="rfs-icons.svg#rfs-i-chevron-right"></use></svg></a>
       </section>
 
-      <section class="wrap section" id="screens" aria-labelledby="screens-h">
-        <div id="whats-in-it" class="eyebrow">Desktop app</div>
+      <section class="wrap section" id="commands" aria-labelledby="commands-h">
+        <div class="eyebrow">Command line</div>
         <div class="section-head">
           <div>
-            <h2 id="screens-h">From request to response</h2>
-            <p>For mutual TLS, choose a client certificate. For a regular request, keep <strong>No certificate</strong> selected. View the formatted response, headers and connection details in the same window.</p>
+            <h2 id="commands-h">From request to response</h2>
+            <p>List your client certificates, send a request with one of them, then check each stage of the connection. For a regular request, leave out <code>--cert</code>.</p>
           </div>
           <a href="wiki/03-Quick-Start.html">Quick start <svg class="rfs-icon" aria-hidden="true" width="20" height="20"><use href="rfs-icons.svg#rfs-i-arrow-right"></use></svg></a>
         </div>
-        <figure>
-          <a class="screen" href="assets/screenshot.png" target="_blank" rel="noopener" aria-label="Open full-size desktop screenshot in a new tab">
-            <img id="screenshot" src="assets/screenshot.png" width="1220" height="800" loading="lazy" alt="CertAPI showing an example status request with two parameters and a formatted JSON response">
-          </a>
-          <figcaption>Sample data <span>·</span> Open the image at full size</figcaption>
-        </figure>
-        <section id="keys" aria-labelledby="keys-h">
-          <h3 id="keys-h">Keyboard shortcuts</h3>
-          <dl class="keys">
-            <div><dt><kbd>Ctrl</kbd><span aria-hidden="true"> + </span><kbd>Enter</kbd></dt><dd>Send a request</dd></div>
-            <div><dt><kbd>Esc</kbd></dt><dd>Cancel the current request</dd></div>
-            <div><dt><kbd>Ctrl</kbd><span aria-hidden="true"> + </span><kbd>K</kbd></dt><dd>Open the command palette</dd></div>
-            <div><dt><kbd>Ctrl</kbd><span aria-hidden="true"> + </span><kbd>L</kbd></dt><dd>Focus the request URL</dd></div>
-            <div><dt><kbd>Ctrl</kbd><span aria-hidden="true"> + </span><kbd>F</kbd></dt><dd>Find text in the response</dd></div>
-            <div><dt><kbd>Ctrl</kbd><span aria-hidden="true"> + </span><kbd>S</kbd></dt><dd>Save the response</dd></div>
-            <div><dt><kbd>Ctrl</kbd><span aria-hidden="true"> + </span><kbd>T</kbd></dt><dd>Open a new tab</dd></div>
-            <div><dt><kbd>Ctrl</kbd><span aria-hidden="true"> + </span><kbd>W</kbd></dt><dd>Close the current tab</dd></div>
-            <div><dt><kbd>Ctrl</kbd><span aria-hidden="true"> + </span><kbd>H</kbd></dt><dd>Show or hide the sidebar</dd></div>
-            <div><dt><kbd>F5</kbd></dt><dd>Refresh certificates</dd></div>
-            <div><dt><kbd>F1</kbd></dt><dd>Open Help</dd></div>
+        <div class="rfs-code-card">
+          <div class="rfs-code-head">
+            <span class="rfs-badge b-steel"><span class="k">[powershell]</span> First request</span>
+          </div>
+          <pre class="rfs-code-block"><code><span class="cmdline">certapi certs --client-auth-only</span>
+<span class="cmdline">certapi send https://api.example.com/health --cert "CN=My Client" --pretty</span>
+<span class="cmdline">certapi doctor https://api.example.com/health --cert "CN=My Client"</span></code></pre>
+        </div>
+        <section id="common" aria-labelledby="common-h">
+          <h3 id="common-h">Common commands</h3>
+          <dl class="command-list">
+            <div><dt>send</dt><dd>Send one request</dd></div>
+            <div><dt>run</dt><dd>Run saved requests</dd></div>
+            <div><dt>import</dt><dd>Add requests to your collections</dd></div>
+            <div><dt>certs</dt><dd>List client certificates</dd></div>
+            <div><dt>doctor</dt><dd>Find the stage that fails</dd></div>
+            <div><dt>tls</dt><dd>Inspect a TLS service</dd></div>
+            <div><dt>browse</dt><dd>Render a page in WebView2</dd></div>
+            <div><dt>serve</dt><dd>Run a local mTLS gateway</dd></div>
+            <div><dt>mock</dt><dd>Run a local test server</dd></div>
+            <div><dt>tui</dt><dd>Open the terminal workbench</dd></div>
+            <div><dt>wiki</dt><dd>Read the handbook offline</dd></div>
           </dl>
-          <a class="text-link" href="wiki/22-Keyboard-Shortcuts.html">Full shortcut reference <svg class="rfs-icon" aria-hidden="true" width="20" height="20"><use href="rfs-icons.svg#rfs-i-arrow-right"></use></svg></a>
+          <a class="text-link" href="wiki/21-CLI-Reference.html">Every command and option <svg class="rfs-icon" aria-hidden="true" width="20" height="20"><use href="rfs-icons.svg#rfs-i-arrow-right"></use></svg></a>
         </section>
       </section>
 
@@ -180,22 +182,25 @@
       <section class="section wrap" id="install" aria-labelledby="install-h">
         <div class="eyebrow">Windows x64</div>
         <h2 id="install-h">Download CertAPI</h2>
-        <p>Save the executable in a folder you can write to. Both versions include the .NET runtime and run without an installer.</p>
+        <p>CertAPI is one native executable. It needs no installer and no .NET runtime. Save it in a folder you can write to, so <code>certapi update</code> can replace it.</p>
         <div class="downloads">
-          <article>
-            <h3><svg class="rfs-icon" aria-hidden="true" width="20" height="20"><use href="rfs-icons.svg#rfs-i-sliders"></use></svg> Windows desktop</h3>
-            <p>Open <code>ApiTester.App.exe</code> to choose a certificate from your Personal store and compose a request.</p>
-            <a class="rfs-btn rfs-btn-beacon" href="https://github.com/Real-Fruit-Snacks/certapi/releases/latest/download/ApiTester.App.exe"><svg class="rfs-icon" aria-hidden="true" width="20" height="20"><use href="rfs-icons.svg#rfs-i-download"></use></svg> Download desktop app</a>
-          </article>
           <article id="headless">
-            <h3><svg class="rfs-icon" aria-hidden="true" width="20" height="20"><use href="rfs-icons.svg#rfs-i-terminal"></use></svg> Command line and Studio</h3>
-            <p>Open PowerShell in the download folder. Run <code>.\certapi.exe --help</code> for commands or <code>.\certapi.exe ui</code> for Studio.</p>
-            <a class="rfs-btn rfs-btn-outline" href="https://github.com/Real-Fruit-Snacks/certapi/releases/latest/download/certapi.exe"><svg class="rfs-icon" aria-hidden="true" width="20" height="20"><use href="rfs-icons.svg#rfs-i-download"></use></svg> Download certapi.exe</a>
+            <h3><svg class="rfs-icon" aria-hidden="true" width="20" height="20"><use href="rfs-icons.svg#rfs-i-terminal"></use></svg> certapi.exe</h3>
+            <p>Open PowerShell in the download folder. Run <code>.\certapi.exe --help</code> for commands.</p>
+            <a class="rfs-btn rfs-btn-beacon" href="https://github.com/Real-Fruit-Snacks/certapi/releases/latest/download/certapi.exe"><svg class="rfs-icon" aria-hidden="true" width="20" height="20"><use href="rfs-icons.svg#rfs-i-download"></use></svg> Download certapi.exe</a>
+          </article>
+          <article>
+            <h3><svg class="rfs-icon" aria-hidden="true" width="20" height="20"><use href="rfs-icons.svg#rfs-i-archive"></use></svg> Zip with HTTP/3 and shortcuts</h3>
+            <p><code>certapi-&lt;version&gt;-win-x64.zip</code> adds <code>msquic.dll</code> and shortcuts for common commands.</p>
+            <a class="rfs-btn rfs-btn-outline" href="https://github.com/Real-Fruit-Snacks/certapi/releases/latest"><svg class="rfs-icon" aria-hidden="true" width="20" height="20"><use href="rfs-icons.svg#rfs-i-arrow-up-right"></use></svg> Open the latest release</a>
           </article>
         </div>
         <div id="tested" class="requirements">
           <div><svg class="rfs-icon" aria-hidden="true" width="20" height="20"><use href="rfs-icons.svg#rfs-i-info"></use></svg></div>
-          <p>For HTTP/3 on Windows 11 or Windows Server 2022, put <a href="https://github.com/Real-Fruit-Snacks/certapi/releases/latest/download/msquic.dll">msquic.dll</a> beside the executable. The Rendered view uses Edge WebView2. See <a href="wiki/02-Installation.html">installation and compatibility</a>.</p>
+          <div>
+            <p>For HTTP/3 on Windows 11 or Windows Server 2022, put <a href="https://github.com/Real-Fruit-Snacks/certapi/releases/latest/download/msquic.dll">msquic.dll</a> beside the executable. <code>certapi browse</code> uses Edge WebView2. See <a href="wiki/02-Installation.html">installation and compatibility</a>.</p>
+            <p>If you are updating a 3.x copy that has <code>ApiTester.App.exe</code> beside it, run <code>certapi update --no-app</code> once.</p>
+          </div>
         </div>
         <h3>Install with Scoop</h3>
         <div class="rfs-code-card">
@@ -205,7 +210,7 @@
           </div>
           <pre class="rfs-code-block"><code><span class="rfs-tok-fn">scoop</span> install <span class="rfs-tok-str">https://github.com/Real-Fruit-Snacks/certapi/releases/latest/download/certapi.json</span></code></pre>
         </div>
-        <div class="resources"><a class="text-link" href="https://github.com/Real-Fruit-Snacks/certapi/releases/latest">All builds and offline handbook <svg class="rfs-icon" aria-hidden="true" width="20" height="20"><use href="rfs-icons.svg#rfs-i-arrow-up-right"></use></svg></a><a class="text-link" href="https://github.com/Real-Fruit-Snacks/certapi/releases/latest/download/SHA256SUMS.txt">SHA-256 checksums</a></div>
+        <div class="resources"><a class="text-link" href="https://github.com/Real-Fruit-Snacks/certapi/releases/latest">All downloads and offline handbook <svg class="rfs-icon" aria-hidden="true" width="20" height="20"><use href="rfs-icons.svg#rfs-i-arrow-up-right"></use></svg></a><a class="text-link" href="https://github.com/Real-Fruit-Snacks/certapi/releases/latest/download/SHA256SUMS.txt">SHA-256 checksums</a></div>
       </section>
 
       <section id="tools" class="section wrap" aria-labelledby="tool-h">
@@ -213,11 +218,11 @@
         <h2 id="tool-h">Find your next step</h2>
         <div class="handbook">
           <a href="wiki/07-Building-Requests.html"><svg class="rfs-icon" aria-hidden="true" width="20" height="20"><use href="rfs-icons.svg#rfs-i-file-code"></use></svg> Build a request <svg class="rfs-icon" aria-hidden="true" width="20" height="20"><use href="rfs-icons.svg#rfs-i-arrow-right"></use></svg></a>
-          <a href="wiki/10-Collections-and-History.html"><svg class="rfs-icon" aria-hidden="true" width="20" height="20"><use href="rfs-icons.svg#rfs-i-folder"></use></svg> Save a collection <svg class="rfs-icon" aria-hidden="true" width="20" height="20"><use href="rfs-icons.svg#rfs-i-arrow-right"></use></svg></a>
+          <a href="wiki/10-Collections-and-History.html"><svg class="rfs-icon" aria-hidden="true" width="20" height="20"><use href="rfs-icons.svg#rfs-i-folder"></use></svg> Run a collection <svg class="rfs-icon" aria-hidden="true" width="20" height="20"><use href="rfs-icons.svg#rfs-i-arrow-right"></use></svg></a>
           <a href="wiki/16-Response-Views.html"><svg class="rfs-icon" aria-hidden="true" width="20" height="20"><use href="rfs-icons.svg#rfs-i-eye"></use></svg> Read a response <svg class="rfs-icon" aria-hidden="true" width="20" height="20"><use href="rfs-icons.svg#rfs-i-arrow-right"></use></svg></a>
           <a href="wiki/21-CLI-Reference.html"><svg class="rfs-icon" aria-hidden="true" width="20" height="20"><use href="rfs-icons.svg#rfs-i-terminal"></use></svg> CLI reference <svg class="rfs-icon" aria-hidden="true" width="20" height="20"><use href="rfs-icons.svg#rfs-i-arrow-right"></use></svg></a>
           <a id="gateway" href="wiki/19-Local-Gateway.html"><svg class="rfs-icon" aria-hidden="true" width="20" height="20"><use href="rfs-icons.svg#rfs-i-server"></use></svg> Local gateway <svg class="rfs-icon" aria-hidden="true" width="20" height="20"><use href="rfs-icons.svg#rfs-i-arrow-right"></use></svg></a>
-          <a href="wiki/36-Obsidian-Plugin.html"><svg class="rfs-icon" aria-hidden="true" width="20" height="20"><use href="rfs-icons.svg#rfs-i-book"></use></svg> Obsidian plugin <svg class="rfs-icon" aria-hidden="true" width="20" height="20"><use href="rfs-icons.svg#rfs-i-arrow-right"></use></svg></a>
+          <a href="wiki/27-Configuration.html"><svg class="rfs-icon" aria-hidden="true" width="20" height="20"><use href="rfs-icons.svg#rfs-i-settings"></use></svg> Configuration <svg class="rfs-icon" aria-hidden="true" width="20" height="20"><use href="rfs-icons.svg#rfs-i-arrow-right"></use></svg></a>
           <a href="wiki/20-MCP-Server.html"><svg class="rfs-icon" aria-hidden="true" width="20" height="20"><use href="rfs-icons.svg#rfs-i-shield-check"></use></svg> MCP server <svg class="rfs-icon" aria-hidden="true" width="20" height="20"><use href="rfs-icons.svg#rfs-i-arrow-right"></use></svg></a>
           <a href="wiki/23-Troubleshooting.html"><svg class="rfs-icon" aria-hidden="true" width="20" height="20"><use href="rfs-icons.svg#rfs-i-info"></use></svg> Troubleshooting <svg class="rfs-icon" aria-hidden="true" width="20" height="20"><use href="rfs-icons.svg#rfs-i-arrow-right"></use></svg></a>
         </div>
