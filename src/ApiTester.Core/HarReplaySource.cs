@@ -226,12 +226,14 @@ internal static class RecordedBody
         using (decoder)
         {
             var chunk = new byte[81920];
+            long total = 0;
             try
             {
                 for (int read; (read = decoder.Read(chunk, 0, chunk.Length)) > 0;)
                 {
                     decoded?.Write(chunk, 0, read);
-                    if (decoded?.Length > MaxDecodedBytes) return false;
+                    // Enough to know the encoding, and too much to keep.
+                    if ((total += read) > MaxDecodedBytes) return decoded is null;
                 }
                 return true;
             }
@@ -248,13 +250,15 @@ internal static class RecordedBody
         {
             var chunk = new byte[81920];
             int at = 0;
+            long total = 0;
             while (true)
             {
                 var status = decoder.Decompress(body.AsSpan(at), chunk, out int consumed, out int written);
                 at += consumed;
                 decoded?.Write(chunk, 0, written);
                 if (status == OperationStatus.Done) return at == body.Length;
-                if (status != OperationStatus.DestinationTooSmall || decoded?.Length > MaxDecodedBytes) return false;
+                if (status != OperationStatus.DestinationTooSmall) return false;
+                if ((total += written) > MaxDecodedBytes) return decoded is null;
             }
         }
         finally { decoder.Dispose(); }

@@ -399,7 +399,7 @@ public static partial class PortalMapper
             {
                 Method = ep.Method,
                 BaseUrl = origin,
-                Path = ep.SampleHasPlaceholders ? RequestPath(ep.SamplePath) : ep.SamplePath
+                Path = ep.SampleHasPlaceholders ? RequestPath(ep.SamplePath) : AsWritten(ep.SamplePath)
             };
             if (ep.ObservedStatus is { } sc)
             {
@@ -490,6 +490,10 @@ public static partial class PortalMapper
         return samplePath.EndsWith('/') && segs.Length > 0 ? path + "/" : path;
     }
 
+    /// <summary>Braces as they go over the wire. A page's own <c>{{…}}</c> would be a variable in a saved
+    /// request, and <c>{{env:NAME}}</c> one that sends the site an environment variable.</summary>
+    private static string AsWritten(string path) => path.Replace("{{", "%7B%7B").Replace("}}", "%7D%7D");
+
     /// <summary>The variables in the requests <see cref="BuildCollectionJson"/> writes.</summary>
     internal static IReadOnlyList<string> CollectionVariables(IReadOnlyList<DiscoveredEndpoint> endpoints) =>
         endpoints.Where(e => e.SampleHasPlaceholders && e.Protocol is "http" or "graphql")
@@ -504,16 +508,19 @@ public static partial class PortalMapper
     {
         int count = 0;
         string Next() => open + (++count == 1 ? "id" : "id" + count) + close;
+        // In a saved request, only what is put in here may be a variable.
+        string Text(string s) => open == "{{" ? AsWritten(s) : s;
         var result = new string[segments.Length];
         for (int i = 0; i < segments.Length; i++)
         {
             string s = segments[i];
-            if (s.StartsWith('{') && s.IndexOf('}') == s.Length - 1) result[i] = open + s[1..^1] + close;
+            if (s.StartsWith('{') && s.IndexOf('}') == s.Length - 1)
+                result[i] = open == "{{" && s[1..^1].Any(c => !char.IsLetterOrDigit(c) && c is not ('_' or '-' or '.')) ? Next() : open + s[1..^1] + close;
             else if (s.Length > 1 && s[0] == ':') result[i] = Next();
             else if (IsDynamicSegment(s))
             {
                 string name = Next();
-                result[i] = concreteToo ? name : s;
+                result[i] = concreteToo ? name : Text(s);
             }
             else
             {
@@ -521,10 +528,10 @@ public static partial class PortalMapper
                 int at = 0;
                 for (int start; (start = s.IndexOf("${", at, StringComparison.Ordinal)) >= 0;)
                 {
-                    sb.Append(s, at, start - at).Append(Next());
+                    sb.Append(Text(s[at..start])).Append(Next());
                     at = EndOfExpression(s, start);
                 }
-                result[i] = sb.Append(s, at, s.Length - at).ToString();
+                result[i] = sb.Append(Text(s[at..])).ToString();
             }
         }
         return result;

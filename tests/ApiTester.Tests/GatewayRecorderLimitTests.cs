@@ -52,6 +52,65 @@ public class GatewayRecorderLimitTests
         Assert.Equal(0, recorder.CaptureLimit);
     }
 
+    private static byte[] Packed(string encoding, string text)
+    {
+        var packed = new MemoryStream();
+        using (Stream to = encoding == "br" ? new System.IO.Compression.BrotliStream(packed, System.IO.Compression.CompressionLevel.Fastest, true)
+                                            : new System.IO.Compression.GZipStream(packed, System.IO.Compression.CompressionLevel.Fastest, true))
+            to.Write(Encoding.UTF8.GetBytes(text));
+        return packed.ToArray();
+    }
+
+    private static KeyValuePair<string, string>[] JsonIn(string encoding) =>
+        [new("Content-Type", "application/json"), new("Content-Encoding", encoding)];
+
+    [Theory]
+    [InlineData("gzip")]
+    [InlineData("br")]
+    public void Credentials_in_a_compressed_body_are_redacted_too(string encoding)
+    {
+        const string login = """{"user":"ann","password":"pw-in-the-body"}""";
+        const string plain = """{"user":"ann"}""";
+        var recorder = new GatewayRecorder();
+        recorder.Record("POST", "https://api.example/a", JsonIn(encoding), Packed(encoding, login), "application/json", 200, "OK", JsonIn(encoding), Packed(encoding, login), 1);
+        recorder.Record("GET", "https://api.example/b", NoHeaders, [], null, 200, "OK", JsonIn(encoding), Packed(encoding, plain), 1);
+
+        var entries = SavedEntries(recorder);
+        foreach (var (side, member) in new[] { ("request", "postData"), ("response", "content") })
+        {
+            var message = entries[0].GetProperty(side);
+            string text = message.GetProperty(member).GetProperty("text").GetString()!;
+            Assert.Contains("ann", text);
+            Assert.DoesNotContain("pw-in-the-body", text);
+            Assert.DoesNotContain("Content-Encoding", message.GetProperty("headers").GetRawText());
+        }
+        // Nothing to hide: the bytes stay as they were sent, and the header with them.
+        var untouched = entries[1].GetProperty("response");
+        Assert.Equal(Packed(encoding, plain), untouched.GetProperty("content").GetProperty("text").GetBytesFromBase64());
+        Assert.Contains("Content-Encoding", untouched.GetProperty("headers").GetRawText());
+    }
+
+    [Fact]
+    public void A_body_that_cannot_be_looked_into_is_kept_only_when_it_holds_no_credentials()
+    {
+        byte[] zstd = [0x28, 0xB5, 0x2F, 0xFD, 0x04, 0xFF, 0x00, 0x99];
+        KeyValuePair<string, string>[] image = [new("Content-Type", "image/svg"), new("Content-Encoding", "zstd")];
+        var recorder = new GatewayRecorder();
+        var asked = new GatewayRecorder(includeSecrets: true);
+        foreach (var r in new[] { recorder, asked })
+        {
+            r.Record("GET", "https://api.example/a", NoHeaders, [], null, 200, "OK", JsonIn("zstd"), zstd, 1);
+            r.Record("GET", "https://api.example/b", NoHeaders, [], null, 200, "OK", image, zstd, 1);
+        }
+
+        JsonElement Content(GatewayRecorder r, int entry) => SavedEntries(r)[entry].GetProperty("response").GetProperty("content");
+        Assert.Equal("", Content(recorder, 0).GetProperty("text").GetString());
+        Assert.Contains("--record-include-secrets", Content(recorder, 0).GetProperty("comment").GetString());
+        Assert.Equal(1, recorder.OmittedBodies);
+        Assert.Equal(zstd, Content(recorder, 1).GetProperty("text").GetBytesFromBase64());
+        Assert.Equal(zstd, Content(asked, 0).GetProperty("text").GetBytesFromBase64());
+    }
+
     [Fact]
     public void A_body_larger_than_the_capture_limit_is_recorded_by_size()
     {

@@ -150,4 +150,22 @@ public class AddressCredentialsTests
         Assert.Equal("GET /v1/x", Assert.Single(Assert.Single(single.Collections).Children).Name);
         Assert.DoesNotContain("\"servers\"", PortalMapper.BuildOpenApi31Json("Captured", "https://a.test", one).Split("\"paths\"")[1]);
     }
+
+    /// <summary>A page must not get at an environment variable by naming one: a saved request fills in every
+    /// {{…}} it has when it is run.</summary>
+    [Theory]
+    [InlineData("html", "/api/{{env:PATH}}/list", "/api/%7B%7Benv:PATH%7D%7D/list")]
+    [InlineData("js", "/api/{{env:PATH}}/list", "/api/%7B%7Benv:PATH%7D%7D/list")]
+    [InlineData("js", "/api/{env:PATH}/list", "/api/{{id}}/list")]
+    [InlineData("js", "/api/{ env:PATH }/${user}", "/api/{{id}}/{{id2}}")]
+    [InlineData("js", "/a{{env:PATH}}${x}/{order_id}", "/a%7B%7Benv:PATH%7D%7D{{id}}/{{order_id}}")]
+    public void What_a_page_writes_in_braces_reads_no_environment_variable(string source, string found, string saved)
+    {
+        var endpoints = new Dictionary<string, DiscoveredEndpoint>();
+        PortalMapper.RecordEndpoint(endpoints, "GET", found, "http", source);
+        var state = AppState.FromJson(PortalMapper.BuildCollectionJson("Mapped", "https://a.test", endpoints.Values.ToList()))!;
+        string path = Assert.Single(Assert.Single(state.Collections).Children).Request!.Path;
+        Assert.Equal(saved, path);
+        Assert.DoesNotContain(VariableResolver.Resolve(path, new Dictionary<string, string>()).Unresolved, v => v.Contains("env:"));
+    }
 }
