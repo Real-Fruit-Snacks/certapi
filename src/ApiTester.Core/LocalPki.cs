@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Formats.Asn1;
 using System.Globalization;
 using System.Net;
@@ -68,10 +67,48 @@ public static class LocalPki
     private const string OidPkcs7SignedData = "1.2.840.113549.1.7.2";
     private const string OidPkcs7Data = "1.2.840.113549.1.7.1";
 
-    private static readonly ConcurrentDictionary<string, object> DirLocks = new(StringComparer.OrdinalIgnoreCase);
+    private const string LockFileName = "pki.lock";
 
-    private static object LockFor(string directory) =>
-        DirLocks.GetOrAdd(Path.GetFullPath(directory), _ => new object());
+    /// <summary>How long a change waits for another one to finish before it gives up.</summary>
+    internal static TimeSpan LockWait { get; set; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>Holds the PKI directory for one load-change-save of its files, against every other
+    /// thread and process, until the returned file is disposed. The lock is the open file, not its
+    /// existence: Windows closes it with the process that held it, however that process ended. It
+    /// lies in the directory itself, so it also holds between users, sessions and spellings of the
+    /// path. Reading needs no lock, because every file is replaced as a whole.</summary>
+    private static FileStream LockDirectory(string directory)
+    {
+        string path = Path.Combine(directory, LockFileName);
+        long start = Environment.TickCount64;
+        while (true)
+        {
+            try
+            {
+                return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, bufferSize: 1,
+                    OperatingSystem.IsWindows() ? FileOptions.DeleteOnClose : FileOptions.None);
+            }
+            catch (Exception ex) when (IsHeld(ex, Environment.TickCount64 - start))
+            {
+                if (Environment.TickCount64 - start >= LockWait.TotalMilliseconds)
+                    throw new TimeoutException(
+                        $"The PKI directory '{directory}' has been in use by another certapi process for {LockWait.TotalSeconds:0.#} seconds. " +
+                        "Nothing was changed; try again when that process has finished.");
+                Thread.Sleep(Random.Shared.Next(5, 25));
+            }
+        }
+    }
+
+    /// <summary>Whether opening the lock file failed because somebody else has it. Windows says
+    /// "access denied" for the moment in which the last holder's file is being deleted; when that
+    /// lasts, the directory is not writable and waiting does not help.</summary>
+    private static bool IsHeld(Exception ex, long waitedMs) => ex switch
+    {
+        UnauthorizedAccessException => OperatingSystem.IsWindows() && waitedMs < 2_000,
+        DirectoryNotFoundException => false,
+        IOException => !OperatingSystem.IsWindows() || (ex.HResult & 0xFFFF) is 32 or 33,
+        _ => false
+    };
 
     private static X500DistinguishedName BuildCn(string commonName)
     {
@@ -87,56 +124,69 @@ public static class LocalPki
         string baseUrl = "http://127.0.0.1:8890",
         bool force = false)
     {
-        lock (LockFor(directory))
+        Directory.CreateDirectory(directory);
+        using (LockDirectory(directory))
+            return InitLocked(directory, rootCn, intermediateCn, baseUrl, force);
+    }
+
+    /// <summary>Creates the PKI unless the directory already has an issuing CA: of several processes
+    /// that start on one empty directory, the first creates it and the others use what it made.</summary>
+    internal static void EnsureInitialized(string directory, string rootCn, string intermediateCn)
+    {
+        Directory.CreateDirectory(directory);
+        using (LockDirectory(directory))
+            if (!File.Exists(Path.Combine(directory, "intermediate.pfx")))
+                InitLocked(directory, rootCn, intermediateCn, "http://127.0.0.1:8890", force: false);
+    }
+
+    private static PkiLedger InitLocked(string directory, string rootCn, string intermediateCn, string baseUrl, bool force)
+    {
+        string ledgerPath = Path.Combine(directory, "pki.json");
+        if (File.Exists(ledgerPath) && !force)
+            throw new InvalidOperationException($"PKI already initialized in '{directory}'. Pass --force to overwrite.");
+
+        string cleanBase = baseUrl.TrimEnd('/');
+
+        using var rootKey = RSA.Create(2048);
+        var rootReq = new CertificateRequest(BuildCn(rootCn), rootKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        rootReq.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, true, 1, true));
+        rootReq.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign, true));
+        rootReq.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(rootReq.PublicKey, false));
+        using var rootRaw = rootReq.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(10));
+        using var rootCert = X509CertificateLoader.LoadPkcs12(rootRaw.Export(X509ContentType.Pfx), null, X509KeyStorageFlags.Exportable);
+
+        using var intKey = RSA.Create(2048);
+        var intReq = new CertificateRequest(BuildCn(intermediateCn), intKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        intReq.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, true, 0, true));
+        intReq.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign | X509KeyUsageFlags.DigitalSignature, true));
+        intReq.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(intReq.PublicKey, false));
+        intReq.CertificateExtensions.Add(X509AuthorityKeyIdentifierExtension.CreateFromCertificate(rootCert, true, false));
+        // Give Intermediate CA its own Root-signed DER CRL DP so online chain verification (ExcludeRoot) passes cleanly.
+        intReq.CertificateExtensions.Add(CertificateRevocationListBuilder.BuildCrlDistributionPointExtension(new[] { cleanBase + "/root-crl.der" }));
+        var intSerial = NewPositiveSerial();
+        using var intSigned = intReq.Create(rootCert, DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(5), intSerial);
+        using var intWithKey = intSigned.CopyWithPrivateKey(intKey);
+        using var intCert = X509CertificateLoader.LoadPkcs12(intWithKey.Export(X509ContentType.Pfx), null, X509KeyStorageFlags.Exportable);
+
+        WriteAtomicText(Path.Combine(directory, "root.pem"), rootCert.ExportCertificatePem(), Encoding.ASCII);
+        WriteAtomicBytes(Path.Combine(directory, "root.pfx"), rootCert.Export(X509ContentType.Pfx));
+        WriteAtomicText(Path.Combine(directory, "intermediate.pem"), intCert.ExportCertificatePem(), Encoding.ASCII);
+        WriteAtomicBytes(Path.Combine(directory, "intermediate.pfx"), intCert.Export(X509ContentType.Pfx));
+        WriteAtomicText(Path.Combine(directory, "chain.pem"),
+            intCert.ExportCertificatePem() + "\n" + rootCert.ExportCertificatePem(), Encoding.ASCII);
+
+        var ledger = new PkiLedger
         {
-            Directory.CreateDirectory(directory);
-            string ledgerPath = Path.Combine(directory, "pki.json");
-            if (File.Exists(ledgerPath) && !force)
-                throw new InvalidOperationException($"PKI already initialized in '{directory}'. Pass --force to overwrite.");
-
-            string cleanBase = baseUrl.TrimEnd('/');
-
-            using var rootKey = RSA.Create(2048);
-            var rootReq = new CertificateRequest(BuildCn(rootCn), rootKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-            rootReq.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, true, 1, true));
-            rootReq.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign, true));
-            rootReq.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(rootReq.PublicKey, false));
-            using var rootRaw = rootReq.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(10));
-            using var rootCert = X509CertificateLoader.LoadPkcs12(rootRaw.Export(X509ContentType.Pfx), null, X509KeyStorageFlags.Exportable);
-
-            using var intKey = RSA.Create(2048);
-            var intReq = new CertificateRequest(BuildCn(intermediateCn), intKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-            intReq.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, true, 0, true));
-            intReq.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign | X509KeyUsageFlags.DigitalSignature, true));
-            intReq.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(intReq.PublicKey, false));
-            intReq.CertificateExtensions.Add(X509AuthorityKeyIdentifierExtension.CreateFromCertificate(rootCert, true, false));
-            // Give Intermediate CA its own Root-signed DER CRL DP so online chain verification (ExcludeRoot) passes cleanly.
-            intReq.CertificateExtensions.Add(CertificateRevocationListBuilder.BuildCrlDistributionPointExtension(new[] { cleanBase + "/root-crl.der" }));
-            var intSerial = NewPositiveSerial();
-            using var intSigned = intReq.Create(rootCert, DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(5), intSerial);
-            using var intWithKey = intSigned.CopyWithPrivateKey(intKey);
-            using var intCert = X509CertificateLoader.LoadPkcs12(intWithKey.Export(X509ContentType.Pfx), null, X509KeyStorageFlags.Exportable);
-
-            WriteAtomicText(Path.Combine(directory, "root.pem"), rootCert.ExportCertificatePem(), Encoding.ASCII);
-            WriteAtomicBytes(Path.Combine(directory, "root.pfx"), rootCert.Export(X509ContentType.Pfx));
-            WriteAtomicText(Path.Combine(directory, "intermediate.pem"), intCert.ExportCertificatePem(), Encoding.ASCII);
-            WriteAtomicBytes(Path.Combine(directory, "intermediate.pfx"), intCert.Export(X509ContentType.Pfx));
-            WriteAtomicText(Path.Combine(directory, "chain.pem"),
-                intCert.ExportCertificatePem() + "\n" + rootCert.ExportCertificatePem(), Encoding.ASCII);
-
-            var ledger = new PkiLedger
-            {
-                RootCn = rootCn,
-                IntermediateCn = intermediateCn,
-                BaseUrl = cleanBase,
-                RootThumbprint = rootCert.Thumbprint,
-                IntermediateThumbprint = intCert.Thumbprint,
-                CrlNumber = 1
-            };
-            RebuildCrlLocked(directory, ledger, intCert, rootCert);
-            SaveLedgerLocked(directory, ledger);
-            return ledger;
-        }
+            RootCn = rootCn,
+            IntermediateCn = intermediateCn,
+            BaseUrl = cleanBase,
+            RootThumbprint = rootCert.Thumbprint,
+            IntermediateThumbprint = intCert.Thumbprint,
+            CrlNumber = 1
+        };
+        RebuildCrlLocked(directory, ledger, intCert, rootCert);
+        SaveLedgerLocked(directory, ledger);
+        return ledger;
     }
 
     public static PkiCertRecord Issue(
@@ -151,15 +201,19 @@ public static class LocalPki
         X509Certificate2? externalIssuerCert = null,
         AsymmetricAlgorithm? externalIssuerKey = null)
     {
-        lock (LockFor(directory))
+        _ = LoadLedger(directory);   // no PKI here: say so before anything is made
+        // Making the key takes longest, so it is done before the directory is held: the request
+        // reads the public key, which makes the pair.
+        using var leafKey = RSA.Create(2048);
+        var req = new CertificateRequest(BuildCn(commonName), leafKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+
+        using (LockDirectory(directory))
         {
-            var ledger = LoadLedgerLocked(directory);
+            var ledger = LoadLedger(directory);
             X509Certificate2? ownedInt = null;
             var intCert = externalIssuerCert ?? (ownedInt = LoadIntermediateCert(directory));
             try
             {
-                using var leafKey = RSA.Create(2048);
-                var req = new CertificateRequest(BuildCn(commonName), leafKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
                 req.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
                 req.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature | X509KeyUsageFlags.KeyEncipherment, true));
                 var ekus = new OidCollection();
@@ -214,14 +268,11 @@ public static class LocalPki
                 string keyPath = Path.Combine(issuedDir, slug + ".key");
                 string pfxPath = Path.Combine(issuedDir, slug + ".pfx");
 
-                WriteAtomicText(pemPath, signed.ExportCertificatePem(), Encoding.ASCII);
                 bool encryptedKey = !string.IsNullOrEmpty(pfxPassword);
                 string keyPem = encryptedKey
                     ? leafKey.ExportEncryptedPkcs8PrivateKeyPem(pfxPassword!,
                         new PbeParameters(PbeEncryptionAlgorithm.Aes256Cbc, HashAlgorithmName.SHA256, 100_000))
                     : leafKey.ExportPkcs8PrivateKeyPem();
-                WriteAtomicText(keyPath, keyPem, Encoding.ASCII);
-                WriteAtomicBytes(pfxPath, withKey.Export(X509ContentType.Pfx, pfxPassword));
 
                 var record = new PkiCertRecord
                 {
@@ -239,7 +290,20 @@ public static class LocalPki
                     KeyEncrypted = encryptedKey
                 };
                 ledger.Issued.Add(record);
-                SaveLedgerLocked(directory, ledger);
+                try
+                {
+                    WriteAtomicText(pemPath, signed.ExportCertificatePem(), Encoding.ASCII);
+                    WriteAtomicText(keyPath, keyPem, Encoding.ASCII);
+                    WriteAtomicBytes(pfxPath, withKey.Export(X509ContentType.Pfx, pfxPassword));
+                    SaveLedgerLocked(directory, ledger);
+                }
+                catch
+                {
+                    // A certificate the ledger does not list can never be revoked, so none is left behind.
+                    foreach (string made in new[] { pemPath, keyPath, pfxPath })
+                        try { File.Delete(made); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+                    throw;
+                }
                 return record;
             }
             finally { ownedInt?.Dispose(); }
@@ -253,9 +317,10 @@ public static class LocalPki
         X509Certificate2? externalIssuerCert = null,
         AsymmetricAlgorithm? externalIssuerKey = null)
     {
-        lock (LockFor(directory))
+        _ = LoadLedger(directory);
+        using (LockDirectory(directory))
         {
-            var ledger = LoadLedgerLocked(directory);
+            var ledger = LoadLedger(directory);
             string target = NormalizeHex(serialHex);
             var match = ledger.Issued.FirstOrDefault(c => NormalizeHex(c.SerialHex) == target)
                 ?? throw new KeyNotFoundException($"Certificate with serial '{serialHex}' not found in PKI ledger.");
@@ -280,11 +345,15 @@ public static class LocalPki
 
     public static void RefreshCrlIfNeeded(string directory, X509Certificate2? externalIssuerCert = null, AsymmetricAlgorithm? externalIssuerKey = null)
     {
-        lock (LockFor(directory))
+        bool IsCurrent(PkiLedger known) =>
+            known.CrlNextUpdateUtc > DateTime.UtcNow.AddHours(1) && File.Exists(Path.Combine(directory, "crl.der"));
+
+        // Asked for on every CRL download, and there is nearly always nothing to do.
+        if (IsCurrent(LoadLedger(directory))) return;
+        using (LockDirectory(directory))
         {
-            var ledger = LoadLedgerLocked(directory);
-            if (ledger.CrlNextUpdateUtc > DateTime.UtcNow.AddHours(1) && File.Exists(Path.Combine(directory, "crl.der")))
-                return;
+            var ledger = LoadLedger(directory);
+            if (IsCurrent(ledger)) return;
             ledger.CrlNumber++;
             X509Certificate2? ownedInt = null;
             var intCert = externalIssuerCert ?? (ownedInt = LoadIntermediateCert(directory));
@@ -309,15 +378,11 @@ public static class LocalPki
 
     public static PkiLedger LoadLedger(string directory)
     {
-        lock (LockFor(directory)) return LoadLedgerLocked(directory);
-    }
-
-    private static PkiLedger LoadLedgerLocked(string directory)
-    {
         string path = Path.Combine(directory, "pki.json");
         if (!File.Exists(path))
             throw new FileNotFoundException($"PKI ledger not found at '{path}'. Run 'certapi pki init' first.", path);
-        return JsonSerializer.Deserialize(File.ReadAllText(path), LocalPkiJsonContext.Default.PkiLedger)
+        using var text = new StreamReader(new MemoryStream(ReadShared(path)));
+        return JsonSerializer.Deserialize(text.ReadToEnd(), LocalPkiJsonContext.Default.PkiLedger)
             ?? throw new InvalidDataException("Invalid pki.json ledger.");
     }
 
@@ -331,33 +396,30 @@ public static class LocalPki
     /// the Intermediate CA and Root CA certificates.</summary>
     public static byte[] BuildPkcs7CertsOnly(string directory)
     {
-        lock (LockFor(directory))
-        {
-            using var intCert = X509CertificateLoader.LoadCertificateFromFile(Path.Combine(directory, "intermediate.pem"));
-            using var rootCert = X509CertificateLoader.LoadCertificateFromFile(Path.Combine(directory, "root.pem"));
+        using var intCert = X509CertificateLoader.LoadCertificateFromFile(Path.Combine(directory, "intermediate.pem"));
+        using var rootCert = X509CertificateLoader.LoadCertificateFromFile(Path.Combine(directory, "root.pem"));
 
-            var w = new AsnWriter(AsnEncodingRules.DER);
-            using (w.PushSequence()) // ContentInfo
+        var w = new AsnWriter(AsnEncodingRules.DER);
+        using (w.PushSequence()) // ContentInfo
+        {
+            w.WriteObjectIdentifier(OidPkcs7SignedData);
+            using (w.PushSequence(new Asn1Tag(TagClass.ContextSpecific, 0, isConstructed: true)))
+            using (w.PushSequence()) // SignedData
             {
-                w.WriteObjectIdentifier(OidPkcs7SignedData);
-                using (w.PushSequence(new Asn1Tag(TagClass.ContextSpecific, 0, isConstructed: true)))
-                using (w.PushSequence()) // SignedData
+                w.WriteInteger(1); // version 1
+                using (w.PushSetOf()) { } // digestAlgorithms (empty for certs-only)
+                using (w.PushSequence()) // encapContentInfo
+                    w.WriteObjectIdentifier(OidPkcs7Data);
+                // certificates [0] IMPLICIT SET OF Certificate
+                using (w.PushSetOf(new Asn1Tag(TagClass.ContextSpecific, 0, isConstructed: true)))
                 {
-                    w.WriteInteger(1); // version 1
-                    using (w.PushSetOf()) { } // digestAlgorithms (empty for certs-only)
-                    using (w.PushSequence()) // encapContentInfo
-                        w.WriteObjectIdentifier(OidPkcs7Data);
-                    // certificates [0] IMPLICIT SET OF Certificate
-                    using (w.PushSetOf(new Asn1Tag(TagClass.ContextSpecific, 0, isConstructed: true)))
-                    {
-                        w.WriteEncodedValue(intCert.RawData);
-                        w.WriteEncodedValue(rootCert.RawData);
-                    }
-                    using (w.PushSetOf()) { } // signerInfos (empty for certs-only)
+                    w.WriteEncodedValue(intCert.RawData);
+                    w.WriteEncodedValue(rootCert.RawData);
                 }
+                using (w.PushSetOf()) { } // signerInfos (empty for certs-only)
             }
-            return w.Encode();
         }
+        return w.Encode();
     }
 
     /// <summary>Builds a signed RFC 6960 DER <c>OCSPResponse</c> answering <paramref name="ocspRequestDer"/>.</summary>
@@ -369,8 +431,7 @@ public static class LocalPki
     {
         try
         {
-            PkiLedger ledger;
-            lock (LockFor(directory)) ledger = LoadLedgerLocked(directory);
+            var ledger = LoadLedger(directory);
 
             X509Certificate2? ownedIssuer = null;
             var intCert = cachedIssuer ?? (ownedIssuer = LoadIntermediateCert(directory));
@@ -675,8 +736,34 @@ public static class LocalPki
     private static void WriteAtomicBytes(string path, byte[] bytes)
     {
         string tmp = path + "." + Guid.NewGuid().ToString("N")[..8] + ".tmp";
-        File.WriteAllBytes(tmp, bytes);
-        File.Move(tmp, path, overwrite: true);
+        try
+        {
+            File.WriteAllBytes(tmp, bytes);
+            AppState.ReplaceWithRetry(tmp, path);
+        }
+        catch
+        {
+            try { File.Delete(tmp); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            throw;
+        }
+    }
+
+    /// <summary>Reads a file that another process may be replacing at this moment: opened so that it
+    /// can be replaced meanwhile, and tried again when Windows refuses it during the swap.</summary>
+    internal static byte[] ReadShared(string path)
+    {
+        long deadline = Environment.TickCount64 + 2_000;
+        while (true)
+        {
+            try
+            {
+                using var file = AppState.OpenSharedRead(path);
+                byte[] bytes = new byte[file.Length];
+                file.ReadExactly(bytes);
+                return bytes;
+            }
+            catch (UnauthorizedAccessException) when (Environment.TickCount64 < deadline) { Thread.Sleep(10); }
+        }
     }
 
     private static void WriteAtomicText(string path, string text, Encoding encoding) =>
@@ -898,7 +985,7 @@ public sealed class LocalPkiServer : IAsyncDisposable
             await WriteBytesAsync(ctx, 404, "text/plain", Encoding.UTF8.GetBytes("Not Found")).ConfigureAwait(false);
             return;
         }
-        byte[] bytes = await File.ReadAllBytesAsync(filePath).ConfigureAwait(false);
+        byte[] bytes = LocalPki.ReadShared(filePath);
         await WriteBytesAsync(ctx, 200, contentType, bytes).ConfigureAwait(false);
     }
 

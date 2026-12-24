@@ -34,8 +34,8 @@ public sealed record MitmExchange(
     string Url,
     int StatusCode,
     double DurationMs,
-    int RequestBytes,
-    int ResponseBytes,
+    long RequestBytes,
+    long ResponseBytes,
     string? ContentType,
     string? ClientCertThumbprint,
     string? MatchedCaHint,
@@ -43,7 +43,8 @@ public sealed record MitmExchange(
     IReadOnlyList<KeyValuePair<string, string>> ResponseHeaders,
     string? ResponseBodyPreview,
     string? DecodedRequestProtobuf = null,
-    string? DecodedResponseProtobuf = null);
+    string? DecodedResponseProtobuf = null,
+    string? BodyNote = null);
 
 /// <summary>Transparent explicit HTTP/HTTPS CONNECT mTLS interceptor with dynamic per-host leaf
 /// certificate minting (full intermediate chain sent in <c>--ca-dir</c> mode), live TLS
@@ -55,8 +56,16 @@ public sealed class MitmProxy : IAsyncDisposable
     private const int MaxLeafCacheSize = 256;
     private const int MaxCapturedExchanges = 10_000;
     private const int MaxHeaderBytes = 64 * 1024;
+    /// <summary>The most of a body that is ever held. A longer one is passed on all the same.</summary>
     private const int MaxRelayBodyBytes = 32 * 1024 * 1024;
+    private const int RelayBufferBytes = 32 * 1024;
+    /// <summary>The first byte of a TLS connection: a record that carries a handshake message.</summary>
+    private const byte TlsHandshakeRecord = 0x16;
+    /// <summary>Room for a chunk's size line in front of its data.</summary>
+    private const int ChunkHeadBytes = 10;
     private static readonly TimeSpan DefaultIdleTimeout = TimeSpan.FromSeconds(30);
+    /// <summary>How long a tunnel stays open for the server's last words after the client has finished.</summary>
+    private static readonly TimeSpan TunnelGrace = TimeSpan.FromSeconds(5);
 
     private readonly MitmOptions _options;
     private readonly Action<MitmExchange>? _onExchange;
@@ -65,6 +74,9 @@ public sealed class MitmProxy : IAsyncDisposable
     private readonly ConcurrentDictionary<long, Task> _inFlight = new();
     private readonly ConcurrentDictionary<string, X509Certificate2> _leafCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentQueue<MitmExchange> _exchanges = new();
+    /// <summary>Describes each exchange whose response is still arriving; also the lock for moving
+    /// one from here to <see cref="_exchanges"/>.</summary>
+    private readonly List<Func<string?, MitmExchange>> _open = new();
     private readonly object _caLock = new();
     private readonly CancellationTokenSource _cts = new();
     private readonly TimeSpan _idleTimeout;
@@ -110,7 +122,7 @@ public sealed class MitmProxy : IAsyncDisposable
     /// <summary>Exports captured exchanges in spec-compliant HAR 1.2 JSON (100% Native AOT safe).</summary>
     public string ExportHarJson()
     {
-        var items = GetCapturedExchanges();
+        var items = ExchangesForExport();
         using var ms = new MemoryStream();
         using (var w = new Utf8JsonWriter(ms, new JsonWriterOptions { Indented = true }))
         {
@@ -177,6 +189,8 @@ public sealed class MitmProxy : IAsyncDisposable
                 w.WriteString("mimeType", ex.ContentType ?? "application/octet-stream");
                 if (ex.ResponseBodyPreview is not null)
                     w.WriteString("text", ex.ResponseBodyPreview);
+                if (ex.BodyNote is not null)
+                    w.WriteString("comment", ex.BodyNote);
                 w.WriteEndObject();
                 w.WriteString("redirectURL", redirectUrl);
                 w.WriteNumber("headersSize", -1);
@@ -223,7 +237,7 @@ public sealed class MitmProxy : IAsyncDisposable
     /// <summary>Builds an inferred OpenAPI 3.1.0 JSON specification from captured exchanges.</summary>
     public string ExportOpenApiJson(string title = "Captured MITM API")
     {
-        var items = GetCapturedExchanges();
+        var items = ExchangesForExport();
         string origin = items.FirstOrDefault() is { } first && Uri.TryCreate(first.Url, UriKind.Absolute, out var u)
             ? u.GetLeftPart(UriPartial.Authority)
             : "https://localhost";
@@ -235,7 +249,7 @@ public sealed class MitmProxy : IAsyncDisposable
     /// from captured exchanges.</summary>
     public string ExportCollectionJson(string name = "Captured MITM Traffic")
     {
-        var items = GetCapturedExchanges();
+        var items = ExchangesForExport();
         string origin = items.FirstOrDefault() is { } first && Uri.TryCreate(first.Url, UriKind.Absolute, out var u)
             ? u.GetLeftPart(UriPartial.Authority)
             : "https://localhost";
@@ -323,7 +337,7 @@ public sealed class MitmProxy : IAsyncDisposable
             string intPfx = Path.Combine(_options.CaDirectory, "intermediate.pfx");
             string rootPem = Path.Combine(_options.CaDirectory, "root.pem");
             if (!File.Exists(intPfx))
-                LocalPki.Init(_options.CaDirectory, "certapi MITM Root CA", "certapi MITM Issuing CA");
+                LocalPki.EnsureInitialized(_options.CaDirectory, "certapi MITM Root CA", "certapi MITM Issuing CA");
             _caCert = X509CertificateLoader.LoadPkcs12FromFile(intPfx, null, X509KeyStorageFlags.Exportable);
             _ownsCaCert = true;
             _chainExtra = X509CertificateLoader.LoadCertificate(_caCert.RawData);
@@ -440,7 +454,7 @@ public sealed class MitmProxy : IAsyncDisposable
 
     private async Task HandleClientAsync(NetworkStream clientNet, CancellationToken ct)
     {
-        var reqHead = await ReadHttpHeaderBlockAsync(clientNet, ct).ConfigureAwait(false);
+        var reqHead = await ReadHttpHeaderBlockAsync(dst => ReadWithTimeoutAsync(clientNet, dst, ct)).ConfigureAwait(false);
         if (reqHead is null) return;
         if (!reqHead.Value.Valid)
         {
@@ -497,7 +511,7 @@ public sealed class MitmProxy : IAsyncDisposable
 
         await RelaySingleHttpExchangeAsync(
             clientNet, upNet, "http", FormatAuthority(upHost, uri.Port, 80),
-            method, uri.PathAndQuery, headers, extraBody,
+            method, uri.PathAndQuery, TakesChunks(parts), headers, extraBody,
             usedCertThumb: null, matchedCaHint: null, capture: shouldCapture, ct).ConfigureAwait(false);
     }
 
@@ -536,11 +550,33 @@ public sealed class MitmProxy : IAsyncDisposable
         {
             Interlocked.Increment(ref _tunneledCount);
             using var tunnelCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            var t1 = clientNet.CopyToAsync(upNet, tunnelCts.Token);
-            var t2 = upNet.CopyToAsync(clientNet, tunnelCts.Token);
-            await Task.WhenAny(t1, t2).ConfigureAwait(false);
-            tunnelCts.Cancel();
-            try { await Task.WhenAll(t1, t2).WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false); } catch { }
+            var fromClient = PassOnAsync();
+            try { await PassBackAsync(upNet, clientNet, fromClient, new byte[RelayBufferBytes], tunnelCts.Token).ConfigureAwait(false); }
+            finally
+            {
+                tunnelCts.Cancel();
+                try { await fromClient.ConfigureAwait(false); } catch { }
+            }
+            return;
+
+            async Task PassOnAsync()
+            {
+                try
+                {
+                    await clientNet.CopyToAsync(upNet, tunnelCts.Token).ConfigureAwait(false);
+                    await EndSendingAsync(upNet).ConfigureAwait(false);
+                }
+                catch { tunnelCts.Cancel(); throw; }
+            }
+        }
+
+        // A tunnel is not always for TLS: a client opens one for a ws:// address too. The first byte
+        // tells them apart, and is left to be read.
+        byte[] first = new byte[1];
+        if (await clientNet.Socket.ReceiveAsync(first, SocketFlags.Peek, ct).ConfigureAwait(false) == 0) return;
+        if (first[0] != TlsHandshakeRecord)
+        {
+            await RelayRequestAsync(clientNet, upNet, "http", FormatAuthority(host, port, 80), null, null, ct).ConfigureAwait(false);
             return;
         }
 
@@ -601,26 +637,7 @@ public sealed class MitmProxy : IAsyncDisposable
 
             await upSsl.AuthenticateAsClientAsync(upAuthOpts, ct).ConfigureAwait(false);
 
-            while (!ct.IsCancellationRequested)
-            {
-                var innerHead = await ReadHttpHeaderBlockAsync(clientSsl, ct).ConfigureAwait(false);
-                if (innerHead is null) break;
-                if (!innerHead.Value.Valid)
-                {
-                    await WriteSimpleAsync(clientSsl, 400, "Bad Request", "Malformed HTTP header block.", ct).ConfigureAwait(false);
-                    break;
-                }
-                var (reqLine, reqHeaders, extraBody, _) = innerHead.Value;
-                string[] rParts = reqLine.Split(' ', 3);
-                if (rParts.Length < 2) break;
-
-                bool keepAlive = await RelaySingleHttpExchangeAsync(
-                    clientSsl, upSsl, "https",
-                    FormatAuthority(host, port, 443),
-                    rParts[0].ToUpperInvariant(), rParts[1], reqHeaders, extraBody,
-                    selectedThumb, matchedCaHint, capture: true, ct).ConfigureAwait(false);
-                if (!keepAlive) break;
-            }
+            await RelayRequestAsync(clientSsl, upSsl, "https", FormatAuthority(host, port, 443), selectedThumb, matchedCaHint, ct).ConfigureAwait(false);
         }
         finally
         {
@@ -628,9 +645,32 @@ public sealed class MitmProxy : IAsyncDisposable
         }
     }
 
-    private async Task<bool> RelaySingleHttpExchangeAsync(
+    /// <summary>Reads the request a client sends inside a tunnel and relays it. The proxy answers
+    /// every request with <c>Connection: close</c>, so a tunnel carries one.</summary>
+    private async Task RelayRequestAsync(
+        Stream client, Stream upstream, string scheme, string authority, string? usedCertThumb, string? matchedCaHint, CancellationToken ct)
+    {
+        var head = await ReadHttpHeaderBlockAsync(dst => ReadWithTimeoutAsync(client, dst, ct)).ConfigureAwait(false);
+        if (head is null) return;
+        if (!head.Value.Valid)
+        {
+            await WriteSimpleAsync(client, 400, "Bad Request", "Malformed HTTP header block.", ct).ConfigureAwait(false);
+            return;
+        }
+        var (requestLine, headers, extraBody, _) = head.Value;
+        string[] parts = requestLine.Split(' ', 3);
+        if (parts.Length < 2) return;
+        await RelaySingleHttpExchangeAsync(
+            client, upstream, scheme, authority,
+            parts[0].ToUpperInvariant(), parts[1], TakesChunks(parts), headers, extraBody,
+            usedCertThumb, matchedCaHint, capture: true, ct).ConfigureAwait(false);
+    }
+
+    private static bool TakesChunks(string[] requestLine) => requestLine.Length == 3 && requestLine[2] != "HTTP/1.0";
+
+    private async Task RelaySingleHttpExchangeAsync(
         Stream clientStream, Stream upstreamStream,
-        string scheme, string authority, string method, string pathAndQuery,
+        string scheme, string authority, string method, string pathAndQuery, bool clientTakesChunks,
         List<KeyValuePair<string, string>> reqHeaders, byte[] extraReqBytes,
         string? usedCertThumb, string? matchedCaHint, bool capture, CancellationToken ct)
     {
@@ -648,12 +688,12 @@ public sealed class MitmProxy : IAsyncDisposable
                 if (!long.TryParse(h.Value, NumberStyles.None, CultureInfo.InvariantCulture, out long cl) || cl < 0)
                 {
                     await WriteSimpleAsync(clientStream, 400, "Bad Request", "Invalid Content-Length.", ct).ConfigureAwait(false);
-                    return false;
+                    return;
                 }
                 if (reqContentLen is { } prev && prev != cl)
                 {
                     await WriteSimpleAsync(clientStream, 400, "Bad Request", "Conflicting Content-Length headers.", ct).ConfigureAwait(false);
-                    return false;
+                    return;
                 }
                 reqContentLen = cl;
             }
@@ -672,60 +712,51 @@ public sealed class MitmProxy : IAsyncDisposable
         if (reqHasOtherTe)
         {
             await WriteSimpleAsync(clientStream, 501, "Not Implemented", "Unsupported Transfer-Encoding.", ct).ConfigureAwait(false);
-            return false;
+            return;
         }
         if (reqChunked && reqContentLen is not null)
         {
             await WriteSimpleAsync(clientStream, 400, "Bad Request", "Conflicting Transfer-Encoding and Content-Length.", ct).ConfigureAwait(false);
-            return false;
+            return;
         }
 
-        if (reqContentLen > MaxRelayBodyBytes)
-        {
-            await WriteSimpleAsync(clientStream, 413, "Payload Too Large", "Request body exceeds proxy limit.", ct).ConfigureAwait(false);
-            return false;
-        }
-
-        // Answer client Expect: 100-continue immediately before buffering the request body.
+        // Answer client Expect: 100-continue immediately before reading the request body.
         if (expectsContinue)
         {
             await clientStream.WriteAsync("HTTP/1.1 100 Continue\r\n\r\n"u8.ToArray(), ct).ConfigureAwait(false);
             await clientStream.FlushAsync(ct).ConfigureAwait(false);
         }
 
+        // A request body is read whole before any of it is sent on, so the server never sees half a
+        // request, and a chunked one goes out with the Content-Length some servers insist on. One
+        // larger than the limit is passed on as it arrives instead.
+        byte[] reqBuffer = new byte[ChunkHeadBytes + RelayBufferBytes + 2];
+        var reqBody = new BodyReader(extraReqBytes, reqChunked ? null : reqContentLen ?? 0, reqChunked,
+            dst => ReadWithTimeoutAsync(clientStream, dst, ct));
         using var reqBodyMs = new MemoryStream();
-        if (reqChunked)
+        bool streamRequest = reqContentLen > MaxRelayBodyBytes;
+        try
         {
-            var chunked = await ReadChunkedBodyAsync(clientStream, extraReqBytes, MaxRelayBodyBytes, ct).ConfigureAwait(false);
-            if (chunked.TooLarge)
+            int n;
+            while (!streamRequest && (n = await reqBody.ReadAsync(reqBuffer).ConfigureAwait(false)) > 0)
             {
-                await WriteSimpleAsync(clientStream, 413, "Payload Too Large", "Chunked request body exceeds proxy limit.", ct).ConfigureAwait(false);
-                return false;
+                reqBodyMs.Write(reqBuffer, 0, n);
+                streamRequest = reqBodyMs.Length > MaxRelayBodyBytes;
             }
-            if (!chunked.Success)
-            {
-                await WriteSimpleAsync(clientStream, 400, "Bad Request", "Malformed or truncated chunked request body.", ct).ConfigureAwait(false);
-                return false;
-            }
-            reqBodyMs.Write(chunked.Data, 0, chunked.Data.Length);
         }
-        else if (reqContentLen is > 0)
+        catch (EndOfStreamException) when (!reqChunked)
         {
-            long expected = reqContentLen.Value;
-            int take = (int)Math.Min(extraReqBytes.Length, expected);
-            if (take > 0) reqBodyMs.Write(extraReqBytes, 0, take);
-            byte[] buf = new byte[8192];
-            while (reqBodyMs.Length < expected)
-            {
-                int toRead = (int)Math.Min(buf.Length, expected - reqBodyMs.Length);
-                int n = await ReadWithTimeoutAsync(clientStream, buf.AsMemory(0, toRead), ct).ConfigureAwait(false);
-                if (n == 0) return false; // Premature EOF; never forward truncated request!
-                reqBodyMs.Write(buf, 0, n);
-            }
+            return; // Premature EOF; never forward truncated request!
+        }
+        catch (Exception ex) when (ex is EndOfStreamException or InvalidDataException)
+        {
+            await WriteSimpleAsync(clientStream, 400, "Bad Request", "Malformed or truncated chunked request body.", ct).ConfigureAwait(false);
+            return;
         }
 
         // Forward HTTP/1.1 request upstream with Connection: close and explicit Content-Length
         // (including Content-Length: 0 on POST/PUT/PATCH so Windows HTTP.sys never returns 411).
+        bool upgrade = AsksToSwitchProtocol(reqHeaders);
         var reqSb = new StringBuilder();
         reqSb.Append(method).Append(' ').Append(pathAndQuery).Append(" HTTP/1.1\r\n");
         bool hasHost = false;
@@ -744,215 +775,461 @@ public sealed class MitmProxy : IAsyncDisposable
         if (!hasHost) reqSb.Append("Host: ").Append(authority).Append("\r\n");
         bool sendContentLength = reqBodyMs.Length > 0 || reqContentLen is not null || reqChunked ||
                                  method is "POST" or "PUT" or "PATCH";
-        if (sendContentLength)
-            reqSb.Append("Content-Length: ").Append(reqBodyMs.Length).Append("\r\n");
-        reqSb.Append("Connection: close\r\n\r\n");
+        if (streamRequest && reqChunked)
+            reqSb.Append("Transfer-Encoding: chunked\r\n");
+        else if (sendContentLength)
+            reqSb.Append("Content-Length: ").Append(streamRequest ? reqContentLen!.Value : reqBodyMs.Length).Append("\r\n");
+        reqSb.Append(upgrade ? "Connection: Upgrade\r\n\r\n" : "Connection: close\r\n\r\n");
 
-        await upstreamStream.WriteAsync(Encoding.ASCII.GetBytes(reqSb.ToString()), ct).ConfigureAwait(false);
-        if (reqBodyMs.Length > 0)
-            await upstreamStream.WriteAsync(reqBodyMs.GetBuffer().AsMemory(0, (int)reqBodyMs.Length), ct).ConfigureAwait(false);
-        await upstreamStream.FlushAsync(ct).ConfigureAwait(false);
-
-        // Read upstream HTTP/1.1 response, skipping up to 5 interim 1xx responses (except 101).
-        string statusLine;
-        List<KeyValuePair<string, string>> respHeaders;
-        byte[] extraRespBytes;
-        int statusCode;
-        byte[]? carry = null;
-        int interimCount = 0;
-        while (true)
+        // From here the two directions run side by side: a server may answer before it has read the
+        // request, and an event stream or a switched connection lasts until one side ends it.
+        using var exchange = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var switched = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        long requestBytes = reqBodyMs.Length;
+        var fromClient = SendRequestAsync();
+        ValueTask<int> ReadResponseAsync(Memory<byte> dst) =>
+            ReadUpstreamAsync(upstreamStream, dst, fromClient, _idleTimeout, exchange.Token);
+        try
         {
-            var respHead = await ReadHttpHeaderBlockAsync(upstreamStream, ct, carry).ConfigureAwait(false);
-            if (respHead is null || !respHead.Value.Valid)
-            {
-                await WriteSimpleAsync(clientStream, 502, "Bad Gateway", "Invalid upstream response.", ct).ConfigureAwait(false);
-                return false;
-            }
-            (statusLine, respHeaders, extraRespBytes, _) = respHead.Value;
-            statusCode = 502;
-            string[] sParts = statusLine.Split(' ', 3);
-            if (sParts.Length >= 2) int.TryParse(sParts[1], out statusCode);
-            if (statusCode is >= 100 and < 200 and not 101)
-            {
-                if (++interimCount > 5)
-                {
-                    await WriteSimpleAsync(clientStream, 502, "Bad Gateway", "Too many 1xx interim responses.", ct).ConfigureAwait(false);
-                    return false;
-                }
-                carry = extraRespBytes;
-                continue;
-            }
-            break;
+            await RelayResponseAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            switched.TrySetResult(false);
+            exchange.Cancel();
+            try { await fromClient.ConfigureAwait(false); } catch { /* the exchange is over either way */ }
         }
 
-        long? respCl = null;
-        bool respChunked = false;
-        string? contentType = null;
-        string? contentEncoding = null;
-        foreach (var h in respHeaders)
+        // Everything the client sends: its request, and then either nothing or, once the server has
+        // agreed to switch protocols, its half of the conversation. Ends when the client has finished.
+        async Task SendRequestAsync()
         {
-            if (h.Key.Equals("Content-Length", StringComparison.OrdinalIgnoreCase) &&
-                long.TryParse(h.Value, NumberStyles.None, CultureInfo.InvariantCulture, out long rcl))
-                respCl = rcl;
-            else if (h.Key.Equals("Transfer-Encoding", StringComparison.OrdinalIgnoreCase) &&
-                     h.Value.Contains("chunked", StringComparison.OrdinalIgnoreCase))
-                respChunked = true;
-            else if (h.Key.Equals("Content-Type", StringComparison.OrdinalIgnoreCase))
-                contentType = h.Value;
-            else if (h.Key.Equals("Content-Encoding", StringComparison.OrdinalIgnoreCase))
-                contentEncoding = h.Value;
-        }
-
-        bool bodiless = method == "HEAD" || statusCode is (< 200) or 204 or 304;
-        byte[] respBody;
-        if (bodiless)
-        {
-            respBody = Array.Empty<byte>();
-        }
-        else if (respChunked)
-        {
-            var chunked = await ReadChunkedBodyAsync(upstreamStream, extraRespBytes, MaxRelayBodyBytes, ct).ConfigureAwait(false);
-            if (chunked.TooLarge || !chunked.Success)
+            await upstreamStream.WriteAsync(Encoding.ASCII.GetBytes(reqSb.ToString()), exchange.Token).ConfigureAwait(false);
+            if (reqBodyMs.Length > 0)
             {
-                await WriteSimpleAsync(clientStream, 502, "Bad Gateway", "Upstream chunked response truncated or too large.", ct).ConfigureAwait(false);
-                return false;
+                bool asChunk = streamRequest && reqChunked;
+                if (asChunk)
+                    await upstreamStream.WriteAsync(Encoding.ASCII.GetBytes($"{reqBodyMs.Length:x}\r\n"), exchange.Token).ConfigureAwait(false);
+                await upstreamStream.WriteAsync(reqBodyMs.GetBuffer().AsMemory(0, (int)reqBodyMs.Length), exchange.Token).ConfigureAwait(false);
+                if (asChunk) await upstreamStream.WriteAsync("\r\n"u8.ToArray(), exchange.Token).ConfigureAwait(false);
             }
-            respBody = chunked.Data;
-        }
-        else if (respCl is { } knownLen)
-        {
-            if (knownLen > MaxRelayBodyBytes)
-            {
-                await WriteSimpleAsync(clientStream, 502, "Bad Gateway", "Upstream response exceeds proxy buffer limit.", ct).ConfigureAwait(false);
-                return false;
-            }
-            using var ms = new MemoryStream((int)Math.Min(knownLen, 1024 * 1024));
-            int take = (int)Math.Min(extraRespBytes.Length, knownLen);
-            if (take > 0) ms.Write(extraRespBytes, 0, take);
-            byte[] buf = new byte[8192];
-            while (ms.Length < knownLen)
-            {
-                int toRead = (int)Math.Min(buf.Length, knownLen - ms.Length);
-                int n = await ReadWithTimeoutAsync(upstreamStream, buf.AsMemory(0, toRead), ct).ConfigureAwait(false);
-                if (n == 0)
-                {
-                    await WriteSimpleAsync(clientStream, 502, "Bad Gateway", "Upstream closed connection before Content-Length completed.", ct).ConfigureAwait(false);
-                    return false;
-                }
-                ms.Write(buf, 0, n);
-            }
-            respBody = ms.ToArray();
-        }
-        else
-        {
-            using var ms = new MemoryStream();
-            if (extraRespBytes.Length > 0)
-            {
-                if (extraRespBytes.Length > MaxRelayBodyBytes)
-                {
-                    await WriteSimpleAsync(clientStream, 502, "Bad Gateway", "Upstream response exceeds proxy buffer limit.", ct).ConfigureAwait(false);
-                    return false;
-                }
-                ms.Write(extraRespBytes, 0, extraRespBytes.Length);
-            }
-            byte[] buf = new byte[8192];
             int n;
-            while ((n = await ReadWithTimeoutAsync(upstreamStream, buf, ct).ConfigureAwait(false)) > 0)
+            while (streamRequest && (n = await FromClientAsync(reqBody.ReadAsync(reqBuffer.AsMemory(ChunkHeadBytes, RelayBufferBytes))).ConfigureAwait(false)) > 0)
             {
-                if (ms.Length + n > MaxRelayBodyBytes)
-                {
-                    await WriteSimpleAsync(clientStream, 502, "Bad Gateway", "Upstream response exceeds proxy buffer limit.", ct).ConfigureAwait(false);
-                    return false;
-                }
-                ms.Write(buf, 0, n);
+                requestBytes += n;
+                await upstreamStream.WriteAsync(reqChunked ? FrameChunk(reqBuffer, n) : reqBuffer.AsMemory(ChunkHeadBytes, n), exchange.Token).ConfigureAwait(false);
             }
-            respBody = ms.ToArray();
-        }
+            if (streamRequest && reqChunked) await upstreamStream.WriteAsync("0\r\n\r\n"u8.ToArray(), exchange.Token).ConfigureAwait(false);
+            await upstreamStream.FlushAsync(exchange.Token).ConfigureAwait(false);
 
-        // Write clean response back to client (preserving RFC 9110 §8.6 204/304/HEAD rules).
-        var outSb = new StringBuilder();
-        outSb.Append(statusLine).Append("\r\n");
-        foreach (var h in respHeaders)
-        {
-            if (h.Key.Equals("Transfer-Encoding", StringComparison.OrdinalIgnoreCase) ||
-                h.Key.Equals("Content-Length", StringComparison.OrdinalIgnoreCase) ||
-                h.Key.Equals("Connection", StringComparison.OrdinalIgnoreCase))
-                continue;
-            outSb.Append(h.Key).Append(": ").Append(h.Value).Append("\r\n");
-        }
-        if (method == "HEAD" && respCl is { } headCl)
-            outSb.Append("Content-Length: ").Append(headCl).Append("\r\n");
-        else if (!bodiless)
-            outSb.Append("Content-Length: ").Append(respBody.Length).Append("\r\n");
-        outSb.Append("Connection: close\r\n\r\n");
-
-        await clientStream.WriteAsync(Encoding.ASCII.GetBytes(outSb.ToString()), ct).ConfigureAwait(false);
-        if (!bodiless && respBody.Length > 0)
-            await clientStream.WriteAsync(respBody, ct).ConfigureAwait(false);
-        await clientStream.FlushAsync(ct).ConfigureAwait(false);
-
-        sw.Stop();
-        if (capture)
-        {
-            Interlocked.Increment(ref _interceptedCount);
-            string fullUrl = $"{scheme}://{authority}{pathAndQuery}";
-            string safeUrl = MarkdownSecrets.RedactUrl(fullUrl, _options.IncludeSecrets);
-            string? bodyPreview = DecodePreview(respBody, contentType, contentEncoding, _options.MaxBodyCaptureBytes, _options.IncludeSecrets);
-            string? decodedReqProto = null;
-            string? decodedRespProto = null;
-            if (_options.MaxBodyCaptureBytes > 0)
+            var early = reqBody.Unread;
+            while (true)
             {
-                string? reqContentType = reqHeaders.FirstOrDefault(h => h.Key.Equals("Content-Type", StringComparison.OrdinalIgnoreCase)).Value;
-                if (ProtobufWireDecoder.IsProtobufOrGrpcWebContentType(reqContentType) &&
-                    reqBodyMs.Length > 0 && reqBodyMs.Length <= _options.MaxBodyCaptureBytes)
+                if (early.Length > 0 && upgrade)
                 {
-                    var reqSpan = reqBodyMs.GetBuffer().AsSpan(0, (int)reqBodyMs.Length);
-                    if (ProtobufWireDecoder.TryDecodeHttpPayload(reqContentType, reqSpan, out var rProto, redactSecrets: !_options.IncludeSecrets))
-                        decodedReqProto = MarkdownSecrets.RedactBody(rProto!, "application/json", _options.IncludeSecrets);
+                    if (!await switched.Task.WaitAsync(exchange.Token).ConfigureAwait(false)) return;
+                    await upstreamStream.WriteAsync(early, exchange.Token).ConfigureAwait(false);
+                    await upstreamStream.FlushAsync(exchange.Token).ConfigureAwait(false);
                 }
-                if (ProtobufWireDecoder.IsProtobufOrGrpcWebContentType(contentType) &&
-                    respBody.Length > 0 && respBody.Length <= _options.MaxBodyCaptureBytes)
+                // The line break that ends a chunked body may arrive on its own; anything else after
+                // the request is not relayed, because the connection carries one exchange.
+                else if (early.Span.IndexOfAnyExcept("\r\n"u8) >= 0) return;
+
+                n = await FromClientAsync(clientStream.ReadAsync(reqBuffer, exchange.Token)).ConfigureAwait(false);
+                if (n == 0) break;
+                early = reqBuffer.AsMemory(0, n);
+            }
+            if (switched.Task is { IsCompletedSuccessfully: true, Result: true })
+                await EndSendingAsync(upstreamStream).ConfigureAwait(false);
+        }
+
+        // A client whose connection broke, or that stopped half way through its request, has no use
+        // for the rest of the exchange.
+        async ValueTask<int> FromClientAsync(ValueTask<int> read)
+        {
+            try { return await read.ConfigureAwait(false); }
+            catch { exchange.Cancel(); throw; }
+        }
+
+        async Task RelayResponseAsync()
+        {
+            // Read upstream HTTP/1.1 response, skipping up to 5 interim 1xx responses (except 101).
+            string statusLine;
+            List<KeyValuePair<string, string>> respHeaders;
+            byte[] extraRespBytes;
+            int statusCode;
+            byte[]? carry = null;
+            int interimCount = 0;
+            while (true)
+            {
+                (string, List<KeyValuePair<string, string>>, byte[], bool Valid)? respHead;
+                try { respHead = await ReadHttpHeaderBlockAsync(ReadResponseAsync, carry).ConfigureAwait(false); }
+                catch (IOException) { respHead = null; }
+                if (respHead is null || !respHead.Value.Valid)
                 {
-                    byte[]? decomp = TryDecompressForPreview(respBody, contentEncoding, _options.MaxBodyCaptureBytes);
-                    if (decomp is not null &&
-                        ProtobufWireDecoder.TryDecodeHttpPayload(contentType, decomp, out var pProto, redactSecrets: !_options.IncludeSecrets))
+                    await WriteSimpleAsync(clientStream, 502, "Bad Gateway", "Invalid upstream response.", ct).ConfigureAwait(false);
+                    return;
+                }
+                (statusLine, respHeaders, extraRespBytes, _) = respHead.Value;
+                statusCode = 502;
+                string[] sParts = statusLine.Split(' ', 3);
+                if (sParts.Length >= 2) int.TryParse(sParts[1], out statusCode);
+                if (statusCode is >= 100 and < 200 and not 101)
+                {
+                    if (++interimCount > 5)
                     {
-                        decodedRespProto = MarkdownSecrets.RedactBody(pProto!, "application/json", _options.IncludeSecrets);
+                        await WriteSimpleAsync(clientStream, 502, "Bad Gateway", "Too many 1xx interim responses.", ct).ConfigureAwait(false);
+                        return;
+                    }
+                    carry = extraRespBytes;
+                    continue;
+                }
+                break;
+            }
+
+            long? respCl = null;
+            bool respChunked = false;
+            string? contentType = null;
+            string? contentEncoding = null;
+            foreach (var h in respHeaders)
+            {
+                if (h.Key.Equals("Content-Length", StringComparison.OrdinalIgnoreCase) &&
+                    long.TryParse(h.Value, NumberStyles.None, CultureInfo.InvariantCulture, out long rcl))
+                    respCl = rcl;
+                else if (h.Key.Equals("Transfer-Encoding", StringComparison.OrdinalIgnoreCase) &&
+                         h.Value.Contains("chunked", StringComparison.OrdinalIgnoreCase))
+                    respChunked = true;
+                else if (h.Key.Equals("Content-Type", StringComparison.OrdinalIgnoreCase))
+                    contentType = h.Value;
+                else if (h.Key.Equals("Content-Encoding", StringComparison.OrdinalIgnoreCase))
+                    contentEncoding = h.Value;
+            }
+
+            // The response is passed on as it arrives. A length the server gave is kept; without one
+            // the client gets chunks, whose last one tells a finished response from a broken one.
+            bool tunnel = statusCode == 101 && upgrade;
+            bool bodiless = method == "HEAD" || statusCode is (< 200) or 204 or 304;
+            long? length = respChunked ? null : respCl;
+            bool chunkOut = !bodiless && length is null && clientTakesChunks;
+
+            // Write clean response back to client (preserving RFC 9110 §8.6 204/304/HEAD rules).
+            var outSb = new StringBuilder();
+            outSb.Append(chunkOut && statusLine.StartsWith("HTTP/1.0 ", StringComparison.Ordinal) ? "HTTP/1.1" + statusLine[8..] : statusLine).Append("\r\n");
+            foreach (var h in respHeaders)
+            {
+                if (h.Key.Equals("Transfer-Encoding", StringComparison.OrdinalIgnoreCase) ||
+                    h.Key.Equals("Content-Length", StringComparison.OrdinalIgnoreCase) ||
+                    h.Key.Equals("Connection", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                outSb.Append(h.Key).Append(": ").Append(h.Value).Append("\r\n");
+            }
+            if (method == "HEAD" && respCl is { } headCl)
+                outSb.Append("Content-Length: ").Append(headCl).Append("\r\n");
+            else if (!bodiless && length is { } known)
+                outSb.Append("Content-Length: ").Append(known).Append("\r\n");
+            else if (chunkOut)
+                outSb.Append("Transfer-Encoding: chunked\r\n");
+            outSb.Append(tunnel ? "Connection: Upgrade\r\n\r\n" : "Connection: close\r\n\r\n");
+
+            var kept = new KeptBody(capture ? RecordedBytes(contentType, contentEncoding) : 0);
+            Func<string?, MitmExchange> describe = Describe;
+            if (capture)
+            {
+                Interlocked.Increment(ref _interceptedCount);
+                lock (_open) _open.Add(describe);
+            }
+
+            byte[] buffer = new byte[ChunkHeadBytes + RelayBufferBytes + 2];
+            string? cut = "The connection closed before the response was complete";
+            int n;
+            try
+            {
+                await clientStream.WriteAsync(Encoding.ASCII.GetBytes(outSb.ToString()), exchange.Token).ConfigureAwait(false);
+                if (!bodiless)
+                {
+                    var body = new BodyReader(extraRespBytes, length, respChunked, ReadResponseAsync);
+                    while ((n = await body.ReadAsync(buffer.AsMemory(ChunkHeadBytes, RelayBufferBytes)).ConfigureAwait(false)) > 0)
+                    {
+                        kept.Add(buffer.AsSpan(ChunkHeadBytes, n));
+                        await clientStream.WriteAsync(chunkOut ? FrameChunk(buffer, n) : buffer.AsMemory(ChunkHeadBytes, n), exchange.Token).ConfigureAwait(false);
+                        await clientStream.FlushAsync(exchange.Token).ConfigureAwait(false);
+                    }
+                    if (chunkOut) await clientStream.WriteAsync("0\r\n\r\n"u8.ToArray(), exchange.Token).ConfigureAwait(false);
+                }
+                await clientStream.FlushAsync(exchange.Token).ConfigureAwait(false);
+                cut = null;
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or OperationCanceledException or ObjectDisposedException)
+            {
+                // Either side left, or the proxy is stopping: what arrived is recorded as what it is.
+            }
+            finally
+            {
+                sw.Stop();
+                if (capture) Record(describe, cut);
+            }
+
+            if (!tunnel || cut is not null) return;
+            switched.TrySetResult(true);
+            if (extraRespBytes.Length > 0) await clientStream.WriteAsync(extraRespBytes, exchange.Token).ConfigureAwait(false);
+            await PassBackAsync(upstreamStream, clientStream, fromClient, buffer, exchange.Token).ConfigureAwait(false);
+
+            // The exchange as it stands. The reason is given when the response is not whole.
+            MitmExchange Describe(string? cutBecause)
+            {
+                var (respBody, respBytes) = kept.Read();
+                string fullUrl = $"{scheme}://{authority}{pathAndQuery}";
+                string safeUrl = MarkdownSecrets.RedactUrl(fullUrl, _options.IncludeSecrets);
+                string? bodyPreview = DecodePreview(respBody, cutBecause is not null || respBody.Length < respBytes,
+                    contentType, contentEncoding, _options.MaxBodyCaptureBytes, _options.IncludeSecrets);
+                string? decodedReqProto = null;
+                string? decodedRespProto = null;
+                if (_options.MaxBodyCaptureBytes > 0)
+                {
+                    string? reqContentType = reqHeaders.FirstOrDefault(h => h.Key.Equals("Content-Type", StringComparison.OrdinalIgnoreCase)).Value;
+                    if (ProtobufWireDecoder.IsProtobufOrGrpcWebContentType(reqContentType) &&
+                        !streamRequest && reqBodyMs.Length > 0 && reqBodyMs.Length <= _options.MaxBodyCaptureBytes)
+                    {
+                        var reqSpan = reqBodyMs.GetBuffer().AsSpan(0, (int)reqBodyMs.Length);
+                        if (ProtobufWireDecoder.TryDecodeHttpPayload(reqContentType, reqSpan, out var rProto, redactSecrets: !_options.IncludeSecrets))
+                            decodedReqProto = MarkdownSecrets.RedactBody(rProto!, "application/json", _options.IncludeSecrets);
+                    }
+                    if (ProtobufWireDecoder.IsProtobufOrGrpcWebContentType(contentType) &&
+                        cutBecause is null && respBytes > 0 && respBytes <= _options.MaxBodyCaptureBytes)
+                    {
+                        byte[]? decomp = TryDecompressForPreview(respBody, contentEncoding, _options.MaxBodyCaptureBytes);
+                        if (decomp is not null &&
+                            ProtobufWireDecoder.TryDecodeHttpPayload(contentType, decomp, out var pProto, redactSecrets: !_options.IncludeSecrets))
+                        {
+                            decodedRespProto = MarkdownSecrets.RedactBody(pProto!, "application/json", _options.IncludeSecrets);
+                        }
                     }
                 }
+
+                string? note =
+                    cutBecause is not null ? $"{cutBecause}; {respBytes} bytes had arrived." :
+                    tunnel ? "The connection switched protocols; what was sent over it is not recorded." :
+                    respBytes <= MaxRelayBodyBytes ? null :
+                    bodyPreview is null ? $"The body of this response ({respBytes} bytes) is not recorded." :
+                    $"The body is cut: the response has {respBytes} bytes, and only the start of it is recorded.";
+
+                return new MitmExchange(
+                    DateTime.UtcNow,
+                    method,
+                    safeUrl,
+                    statusCode,
+                    sw.Elapsed.TotalMilliseconds,
+                    requestBytes,
+                    respBytes,
+                    contentType,
+                    usedCertThumb,
+                    matchedCaHint,
+                    RedactHeaders(reqHeaders, _options.IncludeSecrets),
+                    RedactHeaders(respHeaders, _options.IncludeSecrets),
+                    bodyPreview,
+                    decodedReqProto,
+                    decodedRespProto,
+                    note);
             }
-
-            var exchange = new MitmExchange(
-                DateTime.UtcNow,
-                method,
-                safeUrl,
-                statusCode,
-                sw.Elapsed.TotalMilliseconds,
-                (int)reqBodyMs.Length,
-                respBody.Length,
-                contentType,
-                usedCertThumb,
-                matchedCaHint,
-                RedactHeaders(reqHeaders, _options.IncludeSecrets),
-                RedactHeaders(respHeaders, _options.IncludeSecrets),
-                bodyPreview,
-                decodedReqProto,
-                decodedRespProto);
-
-            while (_exchanges.Count >= MaxCapturedExchanges) _exchanges.TryDequeue(out _);
-            _exchanges.Enqueue(exchange);
-            _onExchange?.Invoke(exchange);
         }
-        return false;
     }
 
-    private static string? DecodePreview(byte[] body, string? contentType, string? contentEncoding, int maxCaptureBytes, bool includeSecrets)
+    private void Record(Func<string?, MitmExchange> describe, string? cut)
+    {
+        var exchange = describe(cut);
+        lock (_open)
+        {
+            _open.Remove(describe);
+            while (_exchanges.Count >= MaxCapturedExchanges) _exchanges.TryDequeue(out _);
+            _exchanges.Enqueue(exchange);
+        }
+        _onExchange?.Invoke(exchange);
+    }
+
+    /// <summary>The captured exchanges, and after them those whose response is still arriving: an
+    /// event stream that never ends belongs in an export as much as any other request.</summary>
+    private IReadOnlyList<MitmExchange> ExchangesForExport()
+    {
+        lock (_open)
+            return _open.Count == 0
+                ? GetCapturedExchanges()
+                : [.. _exchanges, .. _open.Select(describe => describe("The response was still arriving when this was exported"))];
+    }
+
+    /// <summary>How much of a response body the recording needs: nothing of one that is not shown,
+    /// and of a compressed one everything up to the relay limit, since its text is longer.</summary>
+    private int RecordedBytes(string? contentType, string? contentEncoding) =>
+        _options.MaxBodyCaptureBytes <= 0 || !(IsTextLike(contentType) || ProtobufWireDecoder.IsProtobufOrGrpcWebContentType(contentType)) ? 0
+        : contentEncoding?.Trim().ToLowerInvariant() is "gzip" or "deflate" or "br" ? MaxRelayBodyBytes
+        : _options.MaxBodyCaptureBytes;
+
+    /// <summary>True when the client asks to leave HTTP on this connection (a WebSocket, say). An
+    /// h2c upgrade is not passed on: HTTP/1.1 is what the proxy can record, and the client goes on
+    /// in it when the server does not switch.</summary>
+    private static bool AsksToSwitchProtocol(List<KeyValuePair<string, string>> headers)
+    {
+        bool asks = false;
+        string? protocol = null;
+        foreach (var h in headers)
+        {
+            if (h.Key.Equals("Connection", StringComparison.OrdinalIgnoreCase))
+                asks |= h.Value.Split(',').Any(t => t.Trim().Equals("Upgrade", StringComparison.OrdinalIgnoreCase));
+            else if (h.Key.Equals("Upgrade", StringComparison.OrdinalIgnoreCase))
+                protocol = h.Value;
+        }
+        return asks && !string.IsNullOrWhiteSpace(protocol) && !protocol.Contains("h2c", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Copies what the server sends to the client until the server ends it, or until a
+    /// moment after the client has finished.</summary>
+    private async Task PassBackAsync(Stream upstream, Stream client, Task fromClient, byte[] buffer, CancellationToken ct)
+    {
+        var grace = _idleTimeout < TunnelGrace ? _idleTimeout : TunnelGrace;
+        int n;
+        while ((n = await ReadUpstreamAsync(upstream, buffer, fromClient, grace, ct).ConfigureAwait(false)) > 0)
+        {
+            await client.WriteAsync(buffer.AsMemory(0, n), ct).ConfigureAwait(false);
+            await client.FlushAsync(ct).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Tells the other side that nothing more will be sent, while its answer can still arrive.</summary>
+    private static async Task EndSendingAsync(Stream stream)
+    {
+        if (stream is SslStream ssl) await ssl.ShutdownAsync().ConfigureAwait(false);
+        else if (stream is NetworkStream net) net.Socket.Shutdown(SocketShutdown.Send);
+    }
+
+    /// <summary>Puts the size line and the closing line break around <paramref name="count"/> bytes
+    /// that lie at <see cref="ChunkHeadBytes"/> in <paramref name="buffer"/>.</summary>
+    private static ReadOnlyMemory<byte> FrameChunk(byte[] buffer, int count)
+    {
+        int start = ChunkHeadBytes - 2;
+        "\r\n"u8.CopyTo(buffer.AsSpan(start));
+        "\r\n"u8.CopyTo(buffer.AsSpan(ChunkHeadBytes + count));
+        for (int left = count; left > 0; left >>= 4) buffer[--start] = "0123456789abcdef"u8[left & 15];
+        return buffer.AsMemory(start, ChunkHeadBytes - start + count + 2);
+    }
+
+    /// <summary>The start of a response body, and how long the whole of it is so far.</summary>
+    private sealed class KeptBody(int limit)
+    {
+        private readonly MemoryStream _start = new();
+        private long _total;
+
+        public void Add(ReadOnlySpan<byte> piece)
+        {
+            lock (_start)
+            {
+                int take = (int)Math.Min(piece.Length, limit - _start.Length);
+                if (take > 0) _start.Write(piece[..take]);
+                _total += piece.Length;
+            }
+        }
+
+        public (byte[] Start, long Total) Read()
+        {
+            lock (_start) return (_start.ToArray(), _total);
+        }
+    }
+
+    /// <summary>One message body, handed out as it arrives: <paramref name="length"/> bytes, or
+    /// chunks, or everything until the connection ends. Throws <see cref="EndOfStreamException"/>
+    /// when it ends too early and <see cref="InvalidDataException"/> on malformed chunks.</summary>
+    private sealed class BodyReader(byte[] initial, long? length, bool chunked, Func<Memory<byte>, ValueTask<int>> read)
+    {
+        private const int MaxChunkLine = 4096;
+        private byte[] _buffer = initial;
+        private int _pos;
+        private int _end = initial.Length;
+        private long _left = chunked ? 0 : length ?? long.MaxValue;
+        private bool _betweenChunks;
+        private bool _done;
+
+        /// <summary>What was read from the connection and is not part of the body.</summary>
+        public ReadOnlyMemory<byte> Unread => _buffer.AsMemory(_pos, _end - _pos);
+
+        public async ValueTask<int> ReadAsync(Memory<byte> dst)
+        {
+            if (chunked && _left == 0 && !_done) await StartChunkAsync().ConfigureAwait(false);
+            if (_done || _left == 0) return 0;
+
+            if (dst.Length > _left) dst = dst[..(int)_left];
+            int n = Math.Min(dst.Length, _end - _pos);
+            if (n > 0)
+            {
+                _buffer.AsMemory(_pos, n).CopyTo(dst);
+                _pos += n;
+            }
+            else n = await read(dst).ConfigureAwait(false);
+
+            if (n == 0)
+            {
+                if (chunked || length is not null) throw new EndOfStreamException("The connection ended inside a message body.");
+                _done = true;
+            }
+            _left -= n;
+            return n;
+        }
+
+        private async ValueTask StartChunkAsync()
+        {
+            if (_betweenChunks && (await LineAsync().ConfigureAwait(false)).Length > 0)
+                throw new InvalidDataException("A chunk is longer than its size line says.");
+            string size = (await LineAsync().ConfigureAwait(false)).Split(';')[0].Trim();
+            if (!long.TryParse(size, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out _left) || _left < 0)
+                throw new InvalidDataException("Invalid chunk size.");
+            _betweenChunks = true;
+            if (_left > 0) return;
+            // The body ends here. Its last line break is taken when it is there, not waited for.
+            _done = true;
+            if (Unread.Span.StartsWith("\r\n"u8)) _pos += 2;
+        }
+
+        private async ValueTask<string> LineAsync()
+        {
+            while (true)
+            {
+                int at = Unread.Span.IndexOf("\r\n"u8);
+                if (at >= 0)
+                {
+                    string line = Encoding.ASCII.GetString(_buffer, _pos, at);
+                    _pos += at + 2;
+                    return line;
+                }
+                int held = _end - _pos;
+                if (held > MaxChunkLine) throw new InvalidDataException("A chunk size line is too long.");
+                byte[] room = _buffer.Length >= 2 * MaxChunkLine ? _buffer : new byte[2 * MaxChunkLine];
+                Buffer.BlockCopy(_buffer, _pos, room, 0, held);
+                (_buffer, _pos, _end) = (room, 0, held);
+                int n = await read(_buffer.AsMemory(_end)).ConfigureAwait(false);
+                if (n == 0) throw new EndOfStreamException("The connection ended inside a chunked body.");
+                _end += n;
+            }
+        }
+    }
+
+    private static string? DecodePreview(byte[] body, bool cut, string? contentType, string? contentEncoding, int maxCaptureBytes, bool includeSecrets)
     {
         if (body.Length == 0 || maxCaptureBytes <= 0 || !IsTextLike(contentType)) return null;
         byte[] plain = TryDecompressForPreview(body, contentEncoding, maxCaptureBytes);
         int cap = Math.Min(plain.Length, maxCaptureBytes);
         string text = Encoding.UTF8.GetString(plain, 0, cap);
-        return MarkdownSecrets.RedactBody(text, contentType, includeSecrets);
+        if (includeSecrets) return text;
+
+        // Decompressing stops at the limit, so text of just that length counts as cut.
+        cut |= !ReferenceEquals(plain, body) && plain.Length >= maxCaptureBytes;
+        if (!cut) return Redact(text);
+        // The cut may lie inside a credential, whose start would not be recognized without its
+        // closing quote: the text is redacted as if it had one.
+        string closed = Redact(text + "\"");
+        return closed.EndsWith('"') && !closed.EndsWith("\"REDACTED\"", StringComparison.Ordinal) ? closed[..^1] : closed;
+
+        // An event stream is lines of "data: {...}", so each line is searched for credential fields.
+        string Redact(string s) =>
+            contentType!.Contains("text/event-stream", StringComparison.OrdinalIgnoreCase)
+                ? string.Join('\n', s.Split('\n').Select(line => MarkdownSecrets.RedactJsonText(line)))
+                : MarkdownSecrets.RedactBody(s, contentType, includeSecrets);
     }
 
     private static byte[] TryDecompressForPreview(byte[] body, string? contentEncoding, int maxBytes)
@@ -975,15 +1252,19 @@ public sealed class MitmProxy : IAsyncDisposable
             using var dst = new MemoryStream();
             byte[] buf = new byte[4096];
             int n;
-            while (dst.Length < maxBytes && (n = decomp.Read(buf, 0, (int)Math.Min(buf.Length, maxBytes - dst.Length))) > 0)
-                dst.Write(buf, 0, n);
+            try
+            {
+                while (dst.Length < maxBytes && (n = decomp.Read(buf, 0, (int)Math.Min(buf.Length, maxBytes - dst.Length))) > 0)
+                    dst.Write(buf, 0, n);
+            }
+            catch when (dst.Length > 0) { /* cut off part way: what came out so far is readable */ }
             return dst.ToArray();
         }
         catch { return body; }
     }
 
     private async Task<(string FirstLine, List<KeyValuePair<string, string>> Headers, byte[] Extra, bool Valid)?> ReadHttpHeaderBlockAsync(
-        Stream stream, CancellationToken ct, byte[]? initial = null)
+        Func<Memory<byte>, ValueTask<int>> read, byte[]? initial = null)
     {
         using var ms = new MemoryStream();
         if (initial is { Length: > 0 }) ms.Write(initial, 0, initial.Length);
@@ -991,7 +1272,7 @@ public sealed class MitmProxy : IAsyncDisposable
         int endIdx = FindHeaderEnd(ms.GetBuffer().AsSpan(0, (int)ms.Length));
         while (endIdx < 0)
         {
-            int n = await ReadWithTimeoutAsync(stream, tmp, ct).ConfigureAwait(false);
+            int n = await read(tmp).ConfigureAwait(false);
             if (n == 0) return ms.Length == 0 ? null : ("", new List<KeyValuePair<string, string>>(), Array.Empty<byte>(), false);
             ms.Write(tmp, 0, n);
             if (ms.Length > MaxHeaderBytes) return ("", new List<KeyValuePair<string, string>>(), Array.Empty<byte>(), false);
@@ -1024,82 +1305,24 @@ public sealed class MitmProxy : IAsyncDisposable
         return (lines[0], headers, extra, true);
     }
 
-    private async Task<(bool Success, bool TooLarge, byte[] Data)> ReadChunkedBodyAsync(
-        Stream stream, byte[] initial, int maxBytes, CancellationToken ct)
-    {
-        using var raw = new MemoryStream();
-        if (initial.Length > 0) raw.Write(initial, 0, initial.Length);
-        using var decoded = new MemoryStream();
-        int pos = 0;
-        byte[] buf = new byte[8192];
-
-        while (true)
-        {
-            int crlf;
-            while ((crlf = FindCrlf(raw.GetBuffer().AsSpan(pos, (int)raw.Length - pos))) < 0)
-            {
-                if (raw.Length - pos > 4096) return (false, false, Array.Empty<byte>());
-                int n = await ReadWithTimeoutAsync(stream, buf, ct).ConfigureAwait(false);
-                if (n == 0) return (false, false, Array.Empty<byte>());
-                raw.Write(buf, 0, n);
-            }
-            string sizeLine = Encoding.ASCII.GetString(raw.GetBuffer(), pos, crlf).Split(';')[0].Trim();
-            pos += crlf + 2;
-            if (!long.TryParse(sizeLine, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out long chunkSize) || chunkSize < 0)
-                return (false, false, Array.Empty<byte>());
-            if (chunkSize == 0)
-            {
-                // Consume terminating CRLF (or trailers ending in CRLFCRLF).
-                return (true, false, decoded.ToArray());
-            }
-            if (chunkSize > maxBytes || decoded.Length + chunkSize > maxBytes)
-                return (false, true, Array.Empty<byte>());
-
-            long remaining = chunkSize;
-            int buffered = (int)raw.Length - pos;
-            if (buffered > 0)
-            {
-                int take = (int)Math.Min(buffered, remaining);
-                decoded.Write(raw.GetBuffer(), pos, take);
-                pos += take;
-                remaining -= take;
-            }
-            while (remaining > 0)
-            {
-                int toRead = (int)Math.Min(buf.Length, remaining);
-                int n = await ReadWithTimeoutAsync(stream, buf.AsMemory(0, toRead), ct).ConfigureAwait(false);
-                if (n == 0) return (false, false, Array.Empty<byte>());
-                decoded.Write(buf, 0, n);
-                remaining -= n;
-            }
-
-            // Read mandatory trailing \r\n after chunk data.
-            while ((int)raw.Length - pos < 2)
-            {
-                int n = await ReadWithTimeoutAsync(stream, buf, ct).ConfigureAwait(false);
-                if (n == 0) return (false, false, Array.Empty<byte>());
-                raw.Write(buf, 0, n);
-            }
-            if (raw.GetBuffer()[pos] != '\r' || raw.GetBuffer()[pos + 1] != '\n')
-                return (false, false, Array.Empty<byte>());
-            pos += 2;
-
-            // Compact raw buffer periodically so memory never grows beyond one chunk window.
-            if (pos > 65536)
-            {
-                int leftover = (int)raw.Length - pos;
-                if (leftover > 0) Buffer.BlockCopy(raw.GetBuffer(), pos, raw.GetBuffer(), 0, leftover);
-                raw.SetLength(leftover);
-                pos = 0;
-            }
-        }
-    }
-
-    private async Task<int> ReadWithTimeoutAsync(Stream s, Memory<byte> dst, CancellationToken ct)
+    private async ValueTask<int> ReadWithTimeoutAsync(Stream s, Memory<byte> dst, CancellationToken ct)
     {
         using var rCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         rCts.CancelAfter(_idleTimeout);
         return await s.ReadAsync(dst, rCts.Token).ConfigureAwait(false);
+    }
+
+    /// <summary>Reads what the server sends next. An event stream or a slow answer may be silent for
+    /// as long as its client is prepared to wait; once the client has finished
+    /// (<paramref name="fromClient"/>), the silence may last <paramref name="grace"/> at most.</summary>
+    private static async ValueTask<int> ReadUpstreamAsync(Stream upstream, Memory<byte> dst, Task fromClient, TimeSpan grace, CancellationToken ct)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var read = upstream.ReadAsync(dst, limit.Token);
+        if (read.IsCompleted) return await read.ConfigureAwait(false);
+        var pending = read.AsTask();
+        if (await Task.WhenAny(pending, fromClient).ConfigureAwait(false) != pending) limit.CancelAfter(grace);
+        return await pending.ConfigureAwait(false);
     }
 
     private static async Task WriteSimpleAsync(Stream s, int status, string reason, string body, CancellationToken ct)

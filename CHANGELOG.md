@@ -57,6 +57,7 @@ a third of the size of the one in 3.3.2, and four to seven times faster to start
 - Piped input that starts with a byte-order mark works in `batch` and `fuzz`.
 - `fuzz` fills in `{{variables}}` in wordlist paths, and `fuzz` and `bench` accept `--strict-vars`.
 - `pki revoke` refuses a `--reason` that does not exist. It used to record "unspecified".
+- `pki issue` commands that run at the same time take turns, so every issued certificate is in the ledger and can be revoked. They used to overwrite each other's entries.
 - Secrets that this Windows user cannot decrypt are no longer lost on a save. In a folder workspace they stay in `.env.local`; for a workspace file, the previous file is kept as a `.bak`. A damaged `.env.local` stops the save instead of being replaced.
 - A `.http` file in a folder workspace with a second `###` request is refused with its line number. The second request used to be sent as part of the first one's body.
 - `workspace import-dir` refuses a folder that is not a folder workspace, and `import curl` refuses text that is not a curl command. Both used to report success.
@@ -77,6 +78,8 @@ a third of the size of the one in 3.3.2, and four to seven times faster to start
 - `serve --h2-listener` and `bench --raw-engine --http2` read Huffman-coded headers, which Node, browsers and most other HTTP/2 programs send.
 - A response whose `Content-Encoding` is wrong keeps its status, and the error says so. `fuzz` no longer hides such pages.
 - `mitm` decodes previews of `deflate` bodies.
+- `mitm` passes event streams, WebSockets, and transfers of any size through as they arrive. It used to hold back event streams, close WebSockets, and answer 502 to downloads over 32 MB. The HAR says when a response broke off or was larger than 32 MB.
+- `mcp --http` answers `ping`, listings and cancellations while a tool runs, and ends a call that is cancelled or whose client has gone. One slow call used to block every other client until it finished.
 - Two saved requests with the same name no longer appear twice in the MCP server's resource list.
 
 ## [3.3.2] - 2026-12-21

@@ -2218,6 +2218,8 @@ certapi mitm [options]
 
 Runs a loopback explicit HTTP/HTTPS `CONNECT` intercepting proxy with dynamic per-host leaf certificate minting, automatic TLS `CertificateRequest` CA-hint client-certificate selection from the Windows store, wildcard host passthrough tunneling, optional reversible WinINET system proxy toggle, and direct HAR 1.2 / OpenAPI 3.1 / collection export.
 
+Responses reach the client as they arrive, so event streams and downloads of any size work through the proxy. The recording keeps the first `--max-body` bytes of each body. The HAR says so in `response.content.comment` when a response was larger than 32 MB, broke off, or was still arriving at the time of the export. WebSockets (`ws://` and `wss://`) pass in both directions; only their handshake is recorded.
+
 | Option | Default | What it does |
 |---|---|---|
 | `--port <n>` | `8888` | Loopback listen port (`0` picks a free port) |
@@ -2232,7 +2234,7 @@ Runs a loopback explicit HTTP/HTTPS `CONNECT` intercepting proxy with dynamic pe
 | `--system-proxy` | off | Temporarily set Windows per-user WinINET proxy (restored on exit) |
 | `--insecure` | off | Accept untrusted upstream server certificates |
 | `--include-secrets` | off | Retain Authorization, Cookie, and query secrets in exported files |
-| `--max-body <bytes>` | `1048576` | Maximum response body bytes captured per exchange |
+| `--max-body <bytes>` | `1048576` | Maximum response body bytes recorded per exchange; the client always gets the whole body |
 | `--export-har <file>` | none | Export captured exchanges as HAR 1.2 JSON on shutdown |
 | `--export-openapi <file>` | none | Export inferred OpenAPI 3.1.0 JSON on shutdown |
 | `--export-collection <file>` | none | Export captured endpoints as a `certapi` collection JSON on shutdown |

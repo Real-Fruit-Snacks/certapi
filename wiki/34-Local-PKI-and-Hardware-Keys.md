@@ -32,6 +32,10 @@ certapi pki revoke 27A035DA3410B18CD47944D17F372A75 --dir .\pki --reason key-com
 certapi pki serve --dir .\pki --port 8890
 ```
 
+Scripts can run several `pki issue` and `pki revoke` commands on one directory at the same time, also
+while `pki serve` answers from it: the commands take turns, and each certificate is in the ledger. A
+command that cannot get its turn within 30 seconds says so and changes nothing.
+
 Point `certapi doctor --ca-file .\pki\root.pem --check-revocation` at a service using that issued
 leaf to test live OCSP/CRL revocation failures end to end on localhost with zero external network
 access.
