@@ -400,7 +400,7 @@ public sealed record MockScenario(
         else if (element.TryGetProperty("body", out var other) && other.ValueKind is not JsonValueKind.Null)
             warnings.Add($"{where} has a body that is neither text nor JSON ({other.GetRawText()}); it answers with an empty body.");
 
-        var headers = Pairs(element, "headers");
+        var headers = LeaveOutFraming(Pairs(element, "headers"), body.Length, where, warnings);
         if (body.Length > 0 && element.TryGetProperty("body", out var b) && b.ValueKind is JsonValueKind.Object or JsonValueKind.Array &&
             !headers.Any(h => h.Key.Equals("Content-Type", StringComparison.OrdinalIgnoreCase)))
             headers = headers.Append(new KeyValuePair<string, string>("Content-Type", "application/json")).ToList();
@@ -436,6 +436,22 @@ public sealed record MockScenario(
         parent.ValueKind == JsonValueKind.Object &&
         parent.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var n)
             ? n : null;
+
+    /// <summary>The headers without those that say where the body ends: the mock writes its own, and an
+    /// answer with both is one no client accepts. A Content-Length that is right loses nothing by it.</summary>
+    private static IReadOnlyList<KeyValuePair<string, string>> LeaveOutFraming(
+        IReadOnlyList<KeyValuePair<string, string>> headers, int bodyLength, string where, List<string> warnings)
+    {
+        var kept = new List<KeyValuePair<string, string>>();
+        foreach (var h in headers)
+        {
+            bool length = h.Key.Trim().Equals("Content-Length", StringComparison.OrdinalIgnoreCase);
+            if (!length && !h.Key.Trim().Equals("Transfer-Encoding", StringComparison.OrdinalIgnoreCase)) kept.Add(h);
+            else if (!length || !long.TryParse(h.Value, out long given) || given != bodyLength)
+                warnings.Add($"{where} has a {h.Key} header ({h.Value}), which is left out: the mock writes the one that fits its body.");
+        }
+        return kept;
+    }
 
     private static IReadOnlyList<KeyValuePair<string, string>> Pairs(JsonElement parent, string name)
     {

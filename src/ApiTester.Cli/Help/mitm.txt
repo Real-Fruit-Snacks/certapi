@@ -14,6 +14,9 @@ The recording keeps the first --max-body bytes of each. A response larger than 3
 in the HAR as cut (response.content.comment), and so is one that broke off. WebSockets pass in
 both directions; only their handshake is recorded.
 
+The recording holds the last 10000 exchanges. In a longer session the oldest make room, and a
+warning at the end says how many are missing from the exports.
+
 A request body is recorded whole or, when it is over --max-body, not at all, with the reason in
 request.postData.comment; `certapi run <har>` sends the recorded ones again. Passwords and other
 credential fields in JSON and URL-encoded form bodies are redacted unless --include-secrets is

@@ -1,7 +1,8 @@
 Usage: certapi tui [<url>] [options]
 
 Opens a full-screen interactive terminal workbench (Cyclorama Dawn ANSI) inside Windows
-Terminal, PowerShell, or SSH.
+Terminal, PowerShell, or SSH. A classic console window (cmd, Windows PowerShell) works too; one
+in legacy mode cannot show it, and is told so.
 
   <url>                  Initial request URL (defaults to active workspace request)
   -X, --method <METHOD>  HTTP method (default: GET)

@@ -76,6 +76,8 @@ Rules worth knowing:
   warning; the route is kept and answers with an empty body.
 - **With `--routes` the built-in routes are not served.** A request matching no route gets your
   `fallback`, or a 404 with `{"scenario":"no route"}`.
+- **The mock writes `Content-Length` itself.** A `Content-Length` or `Transfer-Encoding` among a
+  route's `headers`, copied from a real answer say, is left out, with a warning unless it was right.
 - **A route that cannot be used is dropped and named** — an uncompilable `pathRegex`, a missing
   `respond`, a status outside 100–599 — rather than silently ignored. Comments and trailing
   commas are allowed, because these files are written by hand.
@@ -96,6 +98,10 @@ certapi mock --har session.har --no-match-status 501
 
 `--no-match-status <code>` (default `404`, only with `--har`) is the status for a request that
 matches nothing in the archive.
+
+A body that was compressed is answered in a form that fits its headers. Browsers and `certapi mitm`
+save it decoded, so it goes out decoded, without the recorded `Content-Encoding`; one that was saved
+compressed, as `certapi serve --record` does, goes out compressed, with it.
 
 ## Making it misbehave
 
@@ -261,7 +267,8 @@ A preflight is matched to the route its real request would reach, by the method 
 The mock keeps a connection open for the next request whenever the response can share it — one
 framed by its length, not a stream, a WebSocket, a HEAD, a 204/304 or a route's deliberate fault —
 so `bench` against it measures requests rather than handshakes (over HTTPS, the difference is
-several times the throughput). A connection idle for 10 seconds is closed. `--no-keep-alive`
+several times the throughput). A connection idle for 10 seconds is closed. The mock serves 256
+connections at a time; any more are closed at once, and a warning says so the first time. `--no-keep-alive`
 answers every response with `Connection: close`, to see how a client copes with a server that does
 not keep connections:
 

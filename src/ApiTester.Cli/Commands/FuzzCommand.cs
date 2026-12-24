@@ -235,12 +235,19 @@ public static class FuzzCommand
         // meanwhile is kept.
         if (saveCollection is not null)
         {
+            // A saved request resolves {{env:NAME}} when it is run, which a line of a wordlist must not
+            // bring about any more than the scan itself.
+            var found = report.Results.Where(r => FuzzClassifier.IsDiscovery(r.Outcome)).ToList();
+            var left = found.Where(r => ReadsEnvironment(r.Path)).ToList();
+            if (left.Count > 0)
+                stderr.WriteLine($"warning: not saved in '{saveCollection}', because running it would send an environment variable: " +
+                    string.Join(", ", left.Take(10).Select(r => $"{r.Method} {r.Path}")) + (left.Count > 10 ? $" and {left.Count - 10} more" : ""));
             try
             {
                 CliWorkspace.Update(workspace, services.LiveStatePath,
                     fresh =>
                     {
-                        SaveDiscovered(fresh, report, baseUrl, cert, saveCollection);
+                        SaveDiscovered(fresh, found.Where(r => !ReadsEnvironment(r.Path)), baseUrl, cert, saveCollection);
                         CliWorkspace.ApplyNewTokens(state, fresh, tokensAtLoad);
                     }, stderr, createIfMissing: true);
             }
@@ -297,12 +304,16 @@ public static class FuzzCommand
         : workspace is null && !WorkspaceStore.Exists(services.LiveStatePath) ? new AppState()
         : CliWorkspace.Load(workspace, services.LiveStatePath, stderr);
 
-    private static void SaveDiscovered(AppState state, FuzzReport report, string baseUrl,
+    private static bool ReadsEnvironment(string path) =>
+        VariableResolver.Resolve(path, new Dictionary<string, string>(), environment: _ => null).Unresolved
+            .Any(name => name.StartsWith(VariableResolver.EnvironmentPrefix, StringComparison.OrdinalIgnoreCase));
+
+    private static void SaveDiscovered(AppState state, IEnumerable<FuzzResult> found, string baseUrl,
         System.Security.Cryptography.X509Certificates.X509Certificate2? cert, string name)
     {
         var folder = state.Collections.FirstOrDefault(c => c.IsFolder && c.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
         if (folder is null) { folder = new CollectionNode { Name = name, IsFolder = true }; state.Collections.Add(folder); }
-        foreach (var r in report.Results.Where(x => FuzzClassifier.IsDiscovery(x.Outcome)))
+        foreach (var r in found)
         {
             var model = new RequestModel { Method = r.Method, BaseUrl = baseUrl, Path = r.Path, CertThumbprint = cert?.Thumbprint };
             folder.Children.Add(new CollectionNode { Name = $"{r.Method} {r.Path}", IsFolder = false, Request = model });

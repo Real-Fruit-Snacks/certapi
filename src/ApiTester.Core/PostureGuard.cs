@@ -92,7 +92,7 @@ public sealed class PostureGuard : IAsyncDisposable
     {
         _client = client;
         _clientCert = clientCert;
-        _transport = transport ?? new TransportOptions { Retries = 0 };
+        _transport = (transport ?? new TransportOptions { Retries = 0 }) with { FullHandshake = true };
         _trustForHost = trustForHost;
         _webhookUrl = webhookUrl;
         _onWebhook = onWebhook;
@@ -135,7 +135,11 @@ public sealed class PostureGuard : IAsyncDisposable
             Timeout = ProbeTimeout(cfg.MaxLatencyMs),
             DiscardBody = true
         };
-        var resp = await _client.SendAsync(req, _clientCert, _transport, _trustForHost?.Invoke(host), cancellationToken: ct).ConfigureAwait(false);
+        // A client of its own, so a connection of its own: one that is kept open goes on showing the
+        // certificate it began with, long after the server has another. _transport sees to the same
+        // for a TLS session.
+        using var visitor = new ApiClient();
+        var resp = await visitor.SendAsync(req, _clientCert, _transport, _trustForHost?.Invoke(host), cancellationToken: ct).ConfigureAwait(false);
         double ms = resp.Elapsed.TotalMilliseconds;
         double? certDays = resp.Connection?.ServerCertificateNotAfter is { } na
             ? (na.ToUniversalTime() - DateTime.UtcNow).TotalDays

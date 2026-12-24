@@ -562,7 +562,8 @@ does — method and path, query included when it disambiguates, in recorded orde
 call — and answers a path the session never saw with 404. The two flags are mutually exclusive:
 you cannot record a session you are inventing. Because the format is the same one `mock --har`
 reads, a session recorded here can also be replayed by `certapi mock --har session.har` without a
-gateway at all.
+gateway at all. A recording made elsewhere works too: browsers save a compressed body decoded, and
+`--replay` then answers it decoded, without the recorded `Content-Encoding`.
 
 The file is written when the gateway stops, so the start makes sure that it can be: a missing folder
 is made, and a target that cannot be written is refused with exit code 3, by `--check` too (which makes

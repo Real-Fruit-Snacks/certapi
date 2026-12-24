@@ -11,7 +11,12 @@ public static class TuiCommand
 {
     public static string Help => HelpText.For("tui");
 
-    public static int Run(Args args, TextWriter stdout, TextWriter stderr, CliServices services)
+    public static int Run(Args args, TextWriter stdout, TextWriter stderr, CliServices services) =>
+        Run(args, stdout, stderr, services, services.StdoutIsTerminal && !Console.IsInputRedirected, ConsoleEscapeCodes.TurnOn);
+
+    /// <param name="interactive">Whether there is a console to draw in and to read keys from.</param>
+    /// <param name="escapeCodes">Has the console act on escape codes until the result is disposed; null when it cannot.</param>
+    internal static int Run(Args args, TextWriter stdout, TextWriter stderr, CliServices services, bool interactive, Func<IDisposable?> escapeCodes)
     {
         string method = (args.Value("-X", "--method") ?? "GET").ToUpperInvariant();
         string? certSelector = args.Value("--cert");
@@ -71,7 +76,7 @@ public static class TuiCommand
         var transport = new TransportOptions { IgnoreServerCertificateErrors = insecure };
         var trustPreds = new TrustPredicates(state);
 
-        if (once || !services.StdoutIsTerminal || Console.IsInputRedirected)
+        if (once || !interactive)
         {
             var buf = new TuiBuffer(100, 28);
             wb.Render(buf);
@@ -82,6 +87,8 @@ public static class TuiCommand
         int w = SafeConsoleWidth();
         int h = SafeConsoleHeight();
         var screen = new TuiBuffer(w, h);
+        using var codes = escapeCodes()
+            ?? throw new CliFailureException("this console window cannot show the workbench. Run it in Windows Terminal, or print one frame as text with --once.");
         stdout.Write("\x1b[?1049h\x1b[?25l");
         try
         {

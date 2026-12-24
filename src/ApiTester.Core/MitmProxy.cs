@@ -53,7 +53,7 @@ public sealed record MitmExchange(
 public sealed class MitmProxy : IAsyncDisposable
 {
     private const int MaxLeafCacheSize = 256;
-    private const int MaxCapturedExchanges = 10_000;
+    internal const int DefaultKeptExchanges = 10_000;
     private const int MaxHeaderBytes = 64 * 1024;
     /// <summary>The most of a body that is ever held. A longer one is passed on all the same.</summary>
     private const int MaxRelayBodyBytes = 32 * 1024 * 1024;
@@ -99,6 +99,12 @@ public sealed class MitmProxy : IAsyncDisposable
     public long InterceptedCount => Interlocked.Read(ref _interceptedCount);
     public long TunneledCount => Interlocked.Read(ref _tunneledCount);
 
+    /// <summary>How many exchanges the recording holds before the oldest make room for new ones.</summary>
+    internal int MaxKeptExchanges { get; init; } = DefaultKeptExchanges;
+    private long _leftOut;
+    /// <summary>How many of the oldest exchanges have made room, and so are in no export.</summary>
+    internal long LeftOutCount => Interlocked.Read(ref _leftOut);
+
     /// <param name="onRefused">Gets a line about each tunnel whose site this proxy could not make a TLS
     /// connection with. There is no exchange to report then.</param>
     public MitmProxy(MitmOptions? options = null, Action<MitmExchange>? onExchange = null, Action<string>? onRefused = null)
@@ -123,9 +129,13 @@ public sealed class MitmProxy : IAsyncDisposable
     public IReadOnlyList<MitmExchange> GetCapturedExchanges() => _exchanges.ToArray();
 
     /// <summary>Exports captured exchanges in spec-compliant HAR 1.2 JSON (100% Native AOT safe).</summary>
-    public string ExportHarJson()
+    public string ExportHarJson() => ExportHarJson(out _);
+
+    /// <param name="written">How many exchanges the export holds.</param>
+    internal string ExportHarJson(out int written)
     {
         var items = ExchangesForExport();
+        written = items.Count;
         using var ms = new MemoryStream();
         using (var w = new Utf8JsonWriter(ms, new JsonWriterOptions { Indented = true }))
         {
@@ -563,6 +573,7 @@ public sealed class MitmProxy : IAsyncDisposable
         if (!MatchesHostPatterns(host, _options.InterceptHostPatterns))
         {
             Interlocked.Increment(ref _tunneledCount);
+            if (!await SpokenOnAsync(clientNet.Socket, upNet.Socket, ct).ConfigureAwait(false)) return;
             using var tunnelCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             var fromClient = PassOnAsync();
             try { await PassBackAsync(upNet, clientNet, fromClient, new byte[RelayBufferBytes], tunnelCts.Token).ConfigureAwait(false); }
@@ -587,7 +598,8 @@ public sealed class MitmProxy : IAsyncDisposable
         // A tunnel is not always for TLS: a client opens one for a ws:// address too. The first byte
         // tells them apart, and is left to be read.
         byte[] first = new byte[1];
-        if (await clientNet.Socket.ReceiveAsync(first, SocketFlags.Peek, ct).ConfigureAwait(false) == 0) return;
+        using (var limit = HandshakeLimit(ct))
+            if (await clientNet.Socket.ReceiveAsync(first, SocketFlags.Peek, limit.Token).ConfigureAwait(false) == 0) return;
         if (first[0] != TlsHandshakeRecord)
         {
             await RelayRequestAsync(clientNet, upNet, "http", FormatAuthority(host, port, 80), null, null, ct).ConfigureAwait(false);
@@ -685,6 +697,22 @@ public sealed class MitmProxy : IAsyncDisposable
         var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
         limit.CancelAfter(_idleTimeout);
         return limit;
+    }
+
+    /// <summary>False for a tunnel on which neither side has said anything within the time a handshake
+    /// gets: it must not hold its place for ever either. Once somebody has, it may be silent for as
+    /// long as it likes.</summary>
+    private async Task<bool> SpokenOnAsync(Socket client, Socket site, CancellationToken ct)
+    {
+        using var limit = HandshakeLimit(ct);
+        var fromClient = client.ReceiveAsync(new byte[1], SocketFlags.Peek, limit.Token).AsTask();
+        var fromSite = site.ReceiveAsync(new byte[1], SocketFlags.Peek, limit.Token).AsTask();
+        await Task.WhenAny(fromClient, fromSite).ConfigureAwait(false);
+        bool spoken = !limit.IsCancellationRequested;
+        // The other one must not be waiting any more when the tunnel's own reads begin.
+        limit.Cancel();
+        try { await Task.WhenAll(fromClient, fromSite).ConfigureAwait(false); } catch { }
+        return spoken;
     }
 
     /// <summary>Answers the request a client sends inside a tunnel with 502 and the reason.</summary>
@@ -1136,7 +1164,11 @@ public sealed class MitmProxy : IAsyncDisposable
         lock (_open)
         {
             _open.Remove(describe);
-            while (_exchanges.Count >= MaxCapturedExchanges && _exchanges.TryDequeue(out var oldest)) _keptText -= TextOf(oldest);
+            while (_exchanges.Count >= MaxKeptExchanges && _exchanges.TryDequeue(out var oldest))
+            {
+                _keptText -= TextOf(oldest);
+                Interlocked.Increment(ref _leftOut);
+            }
             if (_keptText + TextOf(exchange) > MaxKeptText)
             {
                 const string note = "body not kept: the recording reached its limit for bodies";

@@ -129,7 +129,8 @@ public static class BrowseCommand
         async Task<int> RunAsync(Win32Host host)
         {
             var watch = Stopwatch.StartNew();
-            var view = await EdgeView.OpenAsync(host.Window, width, height, Path.GetFullPath(userData), "--disable-gpu").WaitAsync(cts.Token);
+            var view = await StartedAsync(EdgeView.OpenAsync(host.Window, width, height, Path.GetFullPath(userData), "--disable-gpu"),
+                opened => opened.Close(), cts.Token);
             try
             {
                 if (userAgent is not null) view.SetUserAgent(userAgent);
@@ -316,9 +317,26 @@ public static class BrowseCommand
         a.Scheme.Equals(b.Scheme, StringComparison.OrdinalIgnoreCase) &&
         a.Host.Equals(b.Host, StringComparison.OrdinalIgnoreCase) && a.Port == b.Port;
 
+    /// <summary>Waits for the browser to start. A start that is given up goes on all the same, so what it
+    /// ends with is closed here: nothing else would end that browser, which keeps the folder in use.</summary>
+    internal static async Task<T> StartedAsync<T>(Task<T> starting, Action<T> close, CancellationToken cancel) where T : class
+    {
+        try { return await starting.WaitAsync(cancel); }
+        catch (OperationCanceledException)
+        {
+            // Awaited like the first time, on the thread whose message loop the start needs.
+            T? late = null;
+            try { late = await starting.WaitAsync(TimeSpan.FromSeconds(5)); }
+            catch { /* it did not start, or not in time */ }
+            if (late is not null) close(late);
+            throw;
+        }
+    }
+
     private static void TryDelete(string folder)
     {
-        for (int attempt = 0; attempt < 10 && Directory.Exists(folder); attempt++)
+        // A browser that was closed while it was starting takes seconds to end, and lets go of its files then.
+        for (int attempt = 0; attempt < 50 && Directory.Exists(folder); attempt++)
         {
             try { Directory.Delete(folder, recursive: true); }
             catch (IOException) { Thread.Sleep(200); }

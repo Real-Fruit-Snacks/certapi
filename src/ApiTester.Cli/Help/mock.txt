@@ -79,6 +79,9 @@ Options:
 With --tls / --mtls the server certificate (and, for --mtls, a ready-to-use client .pfx) are
 written to the cert dir so you can trust/present them. Runs until Ctrl+C.
 
+The mock serves 256 connections at a time. Any more are closed at once, and a warning says so
+the first time.
+
 With --har, replay mode turns a captured session into an offline fake backend: point your
 app, a test suite, or a teammate's client at the mock and it answers with the recorded
 responses instead of live traffic. The built-in echo routes are not served while replaying.

@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.IO.Compression;
 using System.Text;
 
 namespace ApiTester.Core;
@@ -158,10 +160,12 @@ public sealed class HarReplaySource
         {
             body = string.IsNullOrEmpty(response.Content.Text) ? Array.Empty<byte>() : Encoding.UTF8.GetBytes(response.Content.Text);
         }
-        // No body, so nothing is encoded: a recording that left a gzip body out (too large to keep)
-        // would otherwise answer "Content-Encoding: gzip" with zero bytes, which a browser fails to decode.
-        if (body.Length == 0)
-            headers.RemoveAll(h => string.Equals(h.Key, "Content-Encoding", StringComparison.OrdinalIgnoreCase));
+        // The header stays only with bytes that are in that encoding. Text is a decoded body, and so is
+        // some base64: browsers save a picture or a font that way. A body left out (too large to keep)
+        // has nothing to decode either.
+        bool text = !string.Equals(response.Content.Encoding, "base64", StringComparison.OrdinalIgnoreCase);
+        headers.RemoveAll(h => string.Equals(h.Key, "Content-Encoding", StringComparison.OrdinalIgnoreCase) &&
+                               (text || !RecordedBody.IsEncoded(body, h.Value)));
 
         string? contentType = !string.IsNullOrEmpty(response.Content.MimeType)
             ? response.Content.MimeType
@@ -173,5 +177,86 @@ public sealed class HarReplaySource
             headers,
             body,
             string.IsNullOrEmpty(contentType) ? null : contentType);
+    }
+}
+
+/// <summary>The bytes of a recorded body next to its Content-Encoding header. Some recordings hold them
+/// as they were sent, others decoded, and both keep the header, so only the bytes can tell.</summary>
+internal static class RecordedBody
+{
+    private const int MaxDecodedBytes = 64 * 1024 * 1024;
+
+    /// <summary>Whether the bytes are in the encoding the header names.</summary>
+    public static bool IsEncoded(byte[] body, string contentEncoding)
+    {
+        // With several, the last one named is the outermost.
+        string outer = contentEncoding[(contentEncoding.LastIndexOf(',') + 1)..].Trim().ToLowerInvariant();
+        // Zstandard is not decoded here, but its first four bytes are always the same.
+        if (outer == "zstd") return body is [0x28, 0xB5, 0x2F, 0xFD, ..];
+        return body.Length > 0 && Read(body, outer, null);
+    }
+
+    /// <summary>The bytes without that encoding, or null when they are not in it, when it is one that is
+    /// not decoded here, or when they decode to more than is kept.</summary>
+    public static byte[]? Decode(byte[] body, string contentEncoding)
+    {
+        string[] codings = contentEncoding.Split(',');
+        for (int i = codings.Length - 1; i >= 0; i--)
+        {
+            using var decoded = new MemoryStream();
+            if (body.Length == 0 || !Read(body, codings[i].Trim().ToLowerInvariant(), decoded)) return null;
+            body = decoded.ToArray();
+        }
+        return body;
+    }
+
+    private static bool Read(byte[] body, string coding, MemoryStream? decoded) => coding switch
+    {
+        "gzip" or "x-gzip" => ReadStream(new GZipStream(new MemoryStream(body), CompressionMode.Decompress), decoded),
+        // Some servers send bare deflate data under this name, without the zlib header it calls for.
+        "deflate" => ReadStream(new ZLibStream(new MemoryStream(body), CompressionMode.Decompress), decoded) ||
+                     ReadStream(new DeflateStream(new MemoryStream(body), CompressionMode.Decompress), decoded),
+        "br" => ReadBrotli(body, decoded),
+        _ => false
+    };
+
+    private static bool ReadStream(Stream decoder, MemoryStream? decoded)
+    {
+        decoded?.SetLength(0);
+        using (decoder)
+        {
+            var chunk = new byte[81920];
+            try
+            {
+                for (int read; (read = decoder.Read(chunk, 0, chunk.Length)) > 0;)
+                {
+                    decoded?.Write(chunk, 0, read);
+                    if (decoded?.Length > MaxDecodedBytes) return false;
+                }
+                return true;
+            }
+            catch (Exception ex) when (ex is InvalidDataException or IOException) { return false; }
+        }
+    }
+
+    /// <summary>Brotli data has no signature, and one body in eight of any other kind starts like it, so
+    /// it counts only when it is complete to the last byte.</summary>
+    private static bool ReadBrotli(byte[] body, MemoryStream? decoded)
+    {
+        var decoder = new BrotliDecoder();
+        try
+        {
+            var chunk = new byte[81920];
+            int at = 0;
+            while (true)
+            {
+                var status = decoder.Decompress(body.AsSpan(at), chunk, out int consumed, out int written);
+                at += consumed;
+                decoded?.Write(chunk, 0, written);
+                if (status == OperationStatus.Done) return at == body.Length;
+                if (status != OperationStatus.DestinationTooSmall || decoded?.Length > MaxDecodedBytes) return false;
+            }
+        }
+        finally { decoder.Dispose(); }
     }
 }

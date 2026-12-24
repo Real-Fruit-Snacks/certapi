@@ -192,12 +192,16 @@ public sealed record TransportOptions
     /// opens an https tunnel, and never to the origin.</summary>
     public IReadOnlyList<KeyValuePair<string, string>> ProxyHeaders { get; init; } = Array.Empty<KeyValuePair<string, string>>();
 
+    /// <summary>Go through a whole TLS handshake on every connection. In a resumed session the server
+    /// does not send its certificate again, and the one of the first session is reported.</summary>
+    internal bool FullHandshake { get; init; }
+
     /// <summary>Whether a request must be dialled by this product rather than by the HTTP stack.</summary>
     public bool CustomDial => ConnectTo.Count > 0 || LocalAddress is not null || UnixSocket is not null || NamedPipe is not null;
 
     /// <summary>The connection-shaping settings as one string, for the handler cache key.</summary>
     internal string DialKey =>
-        string.Join("|", string.Join(";", ConnectTo.Select(c => c.ToString())), LocalAddress, UnixSocket, NamedPipe,
+        string.Join("|", FullHandshake ? "full" : "", string.Join(";", ConnectTo.Select(c => c.ToString())), LocalAddress, UnixSocket, NamedPipe,
             string.Join(";", PinnedPublicKeys), string.Join(";", ProxyHeaders.Select(h => h.Key + ":" + h.Value)));
 }
 

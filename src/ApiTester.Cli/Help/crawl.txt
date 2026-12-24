@@ -17,7 +17,9 @@ target is followed like a link.
   --delay <ms>            Wait this long between requests on each worker
   --no-robots             Ignore robots.txt (read and obeyed by default)
   --mirror <dir>          Save every body under <dir>/<host>/<path> (a folder's page as
-                          index.html); links are left as written
+                          index.html); links are left as written. Every page gets a file of
+                          its own: a name that is too long, or that another page has (Windows
+                          ignores case), gets a short hash
   --json                  One JSON object per URL instead of the table
 
   -H, --header <h>        Send this header with every request (repeatable)

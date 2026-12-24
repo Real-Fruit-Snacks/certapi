@@ -45,6 +45,9 @@ certificates. Type to filter, then press `Enter` to choose. A saved request brin
 headers, and body, but not its auth, and `{{variables}}` are not filled in; use `certapi run` for
 those. [Keyboard Shortcuts](22-Keyboard-Shortcuts.md) lists every key.
 
+It draws in Windows Terminal, over SSH and in a classic console window (`cmd`, Windows PowerShell). A
+console in legacy mode cannot show it, and `tui` says so instead of drawing.
+
 `certapi tui <url> --once` prints a single plain-text frame and exits.
 
 Next: [Certificates & mTLS](06-Certificates-and-mTLS.md).

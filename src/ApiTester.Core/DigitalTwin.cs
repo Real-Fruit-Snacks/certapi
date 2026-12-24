@@ -160,24 +160,30 @@ public sealed class DigitalTwinEngine : IDisposable
 
             string contentType = "application/json";
             byte[] body = Array.Empty<byte>();
+            bool isB64 = false;
             if (resp.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.Object)
             {
                 if (content.TryGetProperty("mimeType", out var mt) && !string.IsNullOrWhiteSpace(mt.GetString()))
                     contentType = mt.GetString()!;
                 if (content.TryGetProperty("text", out var txtEl) && txtEl.GetString() is { } txt)
                 {
-                    bool isB64 = content.TryGetProperty("encoding", out var encEl) &&
+                    isB64 = content.TryGetProperty("encoding", out var encEl) &&
                         string.Equals(encEl.GetString(), "base64", StringComparison.OrdinalIgnoreCase);
                     body = isB64 ? Convert.FromBase64String(txt) : Encoding.UTF8.GetBytes(txt);
                 }
             }
             var headers = new List<KeyValuePair<string, string>>();
+            string? encoding = null;
             if (resp.TryGetProperty("headers", out var hs) && hs.ValueKind == JsonValueKind.Array)
                 foreach (var h in hs.EnumerateArray())
                     // A name that starts with a colon is one of HTTP/2's own fields, which some browsers list too.
-                    if (h.TryGetProperty("name", out var hName) && hName.GetString() is { Length: > 0 } name && name[0] != ':' && IsReplayed(name) &&
+                    if (h.TryGetProperty("name", out var hName) && hName.GetString() is { Length: > 0 } name && name[0] != ':' &&
                         h.TryGetProperty("value", out var hValue) && hValue.GetString() is { } value)
-                        headers.Add(new(name, value));
+                    {
+                        if (IsReplayed(name)) headers.Add(new(name, value));
+                        else if (name.Equals("Content-Encoding", StringComparison.OrdinalIgnoreCase)) encoding = value;
+                    }
+            if (isB64) body = WithoutEncoding(body, encoding, headers);
             _harEntries.Add(new CassetteHttpData(method, path, pathAndQuery, status, contentType, body, timeMs, headers));
         }
     }
@@ -195,8 +201,29 @@ public sealed class DigitalTwinEngine : IDisposable
         pathAndQuery = NormalizePathAndQuery(rawUrl);
     }
 
+    /// <summary>A recorded base64 body, decoded: it may still be compressed, and its Content-Encoding is
+    /// not sent again. One in an encoding that is not decoded here stays as it is and keeps the header.</summary>
+    private static byte[] WithoutEncoding(byte[] body, string? encoding, List<KeyValuePair<string, string>>? headers)
+    {
+        if (encoding is null) return body;
+        if (RecordedBody.Decode(body, encoding) is { } decoded) return decoded;
+        if (RecordedBody.IsEncoded(body, encoding)) headers?.Add(new("Content-Encoding", encoding));
+        return body;
+    }
+
+    /// <summary>The body of a cassette entry as a client is to read it.</summary>
+    internal static byte[] CassetteBody(CassetteEntry entry, List<KeyValuePair<string, string>>? headers)
+    {
+        byte[] body = CassetteArchive.DecodeResponseBodyBytes(entry, includeSecrets: true);
+        if (!string.Equals(entry.ResponseBodyEncoding, "base64", StringComparison.OrdinalIgnoreCase)) return body;
+        string? encoding = null;
+        foreach (var h in entry.ResponseHeaders)
+            if (h.Name.Equals("Content-Encoding", StringComparison.OrdinalIgnoreCase)) encoding = h.Value;
+        return WithoutEncoding(body, encoding, headers);
+    }
+
     /// <summary>Whether a recorded header is sent again: not the ones that describe the connection, nor
-    /// those of an encoded body, since the recording holds the decoded one.</summary>
+    /// those of an encoded body, since the body is sent decoded.</summary>
     private static bool IsReplayed(string name) =>
         !IsHopByHopHeader(name) &&
         !name.Equals("Content-Type", StringComparison.OrdinalIgnoreCase) &&
@@ -224,12 +251,12 @@ public sealed class DigitalTwinEngine : IDisposable
 
             string method = (e.Method ?? "GET").ToUpperInvariant();
             string ct = string.IsNullOrWhiteSpace(e.ResponseContentType) ? "application/json" : e.ResponseContentType!;
-            byte[] body = CassetteArchive.DecodeResponseBodyBytes(e, includeSecrets: true);
             int timeMs = Math.Clamp((int)Math.Round(e.ElapsedMs), 0, 10_000);
             var headers = e.ResponseHeaders
                 .Where(h => IsReplayed(h.Name))
                 .Select(h => new KeyValuePair<string, string>(h.Name, h.Value))
                 .ToList();
+            byte[] body = CassetteBody(e, headers);
             _cassetteHttp.Add(new CassetteHttpData(method, path, pathAndQuery, e.StatusCode > 0 ? e.StatusCode : 200, ct, body, timeMs, headers));
         }
     }
@@ -819,7 +846,7 @@ public sealed class DigitalTwinServer : IAsyncDisposable
         else if (!string.IsNullOrEmpty(entry.ResponseBody))
         {
             byte[] raw;
-            try { raw = CassetteArchive.DecodeResponseBodyBytes(entry, includeSecrets: true); }
+            try { raw = DigitalTwinEngine.CassetteBody(entry, null); }
             catch (FormatException) { raw = Array.Empty<byte>(); }
             if (raw.Length > 0)
             {
@@ -1161,7 +1188,6 @@ public sealed class DigitalTwinServer : IAsyncDisposable
             {
                 if (DigitalTwinEngine.IsHopByHopHeader(h.Key) ||
                     h.Key.Equals("Content-Type", StringComparison.OrdinalIgnoreCase) ||
-                    h.Key.Equals("Content-Encoding", StringComparison.OrdinalIgnoreCase) ||
                     h.Key.Equals("Content-MD5", StringComparison.OrdinalIgnoreCase))
                     continue;
                 sb.Append(SanitizeHeaderValue(h.Key)).Append(": ").Append(SanitizeHeaderValue(h.Value)).Append("\r\n");

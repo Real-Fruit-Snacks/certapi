@@ -146,7 +146,9 @@ public static class MockCommand
         MockServer server;
         try
         {
-            server = MockServer.Start(port, mode, serverCert, onRequest, replay, scenario, cors, keepAlive: !noKeepAlive, fastMode: fast);
+            server = MockServer.Start(port, mode, serverCert, onRequest, replay, scenario, cors, keepAlive: !noKeepAlive, fastMode: fast,
+                onFull: () => log.Write($"warning: {MockServer.MaxConnections} connections are open, which is all the mock serves at a time; " +
+                    "any more are closed at once, and this is said only the first time."));
         }
         catch (System.Net.Sockets.SocketException ex)
         {
