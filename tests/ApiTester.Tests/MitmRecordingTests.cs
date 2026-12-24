@@ -111,6 +111,33 @@ public class MitmRecordingTests
     }
 
     [Fact]
+    public async Task Responses_that_are_still_arriving_count_towards_the_limit_of_an_export()
+    {
+        using var site = new StreamsKit.Peer(async (stream, ct) =>
+        {
+            bool endless = (await StreamsKit.HeadAsync(stream, ct)).Contains("/stream");
+            await stream.WriteAsync(Encoding.ASCII.GetBytes(endless
+                ? "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: 1\n\n"
+                : "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"), ct);
+            if (endless) await Task.Delay(Timeout.Infinite, ct);
+        });
+        await using var mitm = new MitmProxy() { MaxKeptExchanges = 3 };
+        mitm.Start();
+        using var http = Through($"http://127.0.0.1:{mitm.Port}");
+        string origin = $"http://127.0.0.1:{site.Port}";
+        for (int i = 0; i < 3; i++) await http.GetStringAsync($"{origin}/{i}");
+        await ServersTests.WaitUntil(() => mitm.GetCapturedExchanges().Count == 3);
+        Assert.Equal(0, mitm.LeftOutCount);
+
+        using var stream = await http.GetAsync($"{origin}/stream", HttpCompletionOption.ResponseHeadersRead);
+        using var har = JsonDocument.Parse(mitm.ExportHarJson(out int written));
+        Assert.Equal([$"{origin}/1", $"{origin}/2", $"{origin}/stream"],
+            har.RootElement.GetProperty("log").GetProperty("entries").EnumerateArray().Select(e => e.GetProperty("request").GetProperty("url").GetString()));
+        Assert.Equal(3, written);
+        Assert.Equal(1, mitm.LeftOutCount);
+    }
+
+    [Fact]
     public async Task With_insecure_the_same_site_is_relayed()
     {
         using var certificate = StreamsKit.ServerCertificate();

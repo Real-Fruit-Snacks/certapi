@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `mitm` could write more exchanges than its limit of 10,000 into a HAR, OpenAPI or collection export when responses were still arriving as the proxy stopped. They now take the place of the oldest exchanges, and the warning counts those as left out.
+
 ## [4.0.0] - 2026-12-24
 
 CertAPI is now a command-line tool only. There is one Windows build, `certapi.exe`. It is a little over

@@ -103,7 +103,10 @@ public sealed class MitmProxy : IAsyncDisposable
     internal int MaxKeptExchanges { get; init; } = DefaultKeptExchanges;
     private long _leftOut;
     /// <summary>How many of the oldest exchanges have made room, and so are in no export.</summary>
-    internal long LeftOutCount => Interlocked.Read(ref _leftOut);
+    internal long LeftOutCount
+    {
+        get { lock (_open) return _leftOut + Math.Max(0, _exchanges.Count + _open.Count - MaxKeptExchanges); }
+    }
 
     /// <param name="onRefused">Gets a line about each tunnel whose site this proxy could not make a TLS
     /// connection with. There is no exchange to report then.</param>
@@ -1163,7 +1166,7 @@ public sealed class MitmProxy : IAsyncDisposable
             while (_exchanges.Count >= MaxKeptExchanges && _exchanges.TryDequeue(out var oldest))
             {
                 _keptText -= TextOf(oldest);
-                Interlocked.Increment(ref _leftOut);
+                _leftOut++;
             }
             if (_keptText + TextOf(exchange) > MaxKeptText)
             {
@@ -1182,13 +1185,15 @@ public sealed class MitmProxy : IAsyncDisposable
     }
 
     /// <summary>The captured exchanges, and after them those whose response is still arriving: an
-    /// event stream that never ends belongs in an export as much as any other request.</summary>
+    /// event stream that never ends belongs in an export as much as any other request. Together they
+    /// are no more than <see cref="MaxKeptExchanges"/>, the latest ones.</summary>
     private IReadOnlyList<MitmExchange> ExchangesForExport()
     {
         lock (_open)
             return _open.Count == 0
                 ? GetCapturedExchanges()
-                : [.. _exchanges, .. _open.Select(describe => describe("The response was still arriving when this was exported"))];
+                : _exchanges.Concat(_open.Select(describe => describe("The response was still arriving when this was exported")))
+                    .TakeLast(MaxKeptExchanges).ToList();
     }
 
     /// <summary>How much of a response body the recording needs: nothing of one that is not shown,
