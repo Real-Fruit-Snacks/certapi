@@ -20,9 +20,17 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up .NET 10
+        id: sdk
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: "10.0.x"
+
+      # The compiler packages follow the SDK, so its version is part of the key.
+      - name: NuGet packages from an earlier run
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.nuget/packages
+          key: nuget-test-windows-${{ steps.sdk.outputs.dotnet-version }}-${{ hashFiles('**/*.csproj', '**/packages.lock.json') }}
 
       # The release stops when certapi.exe would bundle an older runtime than the newest 10.0 patch;
       # this says so here first, as a warning, so it is not news on release day.
@@ -65,9 +73,17 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up .NET 10
+        id: sdk
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: "10.0.x"
+
+      # The compiler packages follow the SDK, so its version is part of the key.
+      - name: NuGet packages from an earlier run
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.nuget/packages
+          key: nuget-test-linux-${{ steps.sdk.outputs.dotnet-version }}-${{ hashFiles('**/*.csproj', '**/packages.lock.json') }}
 
       - name: Build portable CLI & tests (warnings as errors)
         run: |
@@ -87,9 +103,17 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up .NET 10
+        id: sdk
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: "10.0.x"
+
+      # The compiler packages follow the SDK, so its version is part of the key.
+      - name: NuGet packages from an earlier run
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.nuget/packages
+          key: nuget-aot-${{ steps.sdk.outputs.dotnet-version }}-${{ hashFiles('**/*.csproj', '**/packages.lock.json') }}
 
       - name: Publish (warnings as errors)
         run: dotnet publish src/ApiTester.Cli/ApiTester.Cli.csproj -c Release -r win-x64 -p:CertapiAot=true -warnaserror -o aot-out
