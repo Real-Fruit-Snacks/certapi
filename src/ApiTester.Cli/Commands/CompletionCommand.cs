@@ -12,97 +12,9 @@ public static class CompletionCommand
 {
     public static string Help => HelpText.For("completion");
 
-    public const string BashScript = """
-        # certapi tab completion for Bash (Git Bash / WSL).
-        # Load with: source <(certapi completion bash)
-        _certapi_complete() {
-            local cur="${COMP_WORDS[COMP_CWORD]}" quote="" flag="--word" line
-            # The word as it was typed: Shop\ A or "Shop A.
-            case "$cur" in
-                [\"\']*) quote="${cur:0:1}"; cur="${cur:1}" ;;
-                *) cur="${cur//\\/}" ;;
-            esac
-            if [[ -z "$cur" ]]; then flag="--empty"; fi
-            COMPREPLY=()
-            # What comes back holds names out of files that others wrote. They are only text: nothing
-            # here may expand them, which compgen -W would do.
-            while IFS= read -r line; do
-                line="${line%$'\r'}"
-                line="${line%%$'\t'*}"
-                [[ -z "$line" ]] && continue
-                if [[ -z "$quote" ]]; then printf -v line '%q' "$line"
-                elif [[ "$line" == *[\"\'\`\$\\!]* ]]; then continue; fi
-                COMPREPLY+=("$line")
-            done < <("${COMP_WORDS[0]}" __complete "$flag" -- "${COMP_WORDS[@]:1:COMP_CWORD-1}" "$cur" 2>/dev/null)
-        }
-        complete -o default -F _certapi_complete certapi certapi.exe
-        """;
-
-    public const string ZshScript = """
-        # certapi tab completion for Zsh.
-        # Load with: source <(certapi completion zsh)
-        _certapi() {
-            local cur="${words[CURRENT]}"
-            local flag="--word"
-            [[ -z "$cur" ]] && flag="--empty"
-            local -a raw completions
-            raw=("${(@f)$("${words[1]}" __complete "$flag" -- "${words[@]:1:CURRENT-1}" 2>/dev/null)}")
-            local line val tip
-            for line in "${raw[@]}"; do
-                [[ -z "$line" ]] && continue
-                val="${line%%$'\t'*}"
-                tip="${line#*$'\t'}"
-                if [[ "$val" == "$tip" ]]; then
-                    completions+=("$val")
-                else
-                    completions+=("${val}:${tip}")
-                fi
-            done
-            _describe 'certapi' completions
-        }
-        compdef _certapi certapi certapi.exe
-        """;
-
-    public const string PowerShellScript = """
-        # certapi tab completion for Windows PowerShell 5.1 and PowerShell 7.
-        # Load with: certapi completion powershell | Out-String | Invoke-Expression
-        Register-ArgumentCompleter -Native -CommandName 'certapi', 'certapi.exe' -ScriptBlock {
-            param($wordToComplete, $commandAst, $cursorPosition)
-            $words = New-Object System.Collections.Generic.List[string]
-            foreach ($e in ($commandAst.CommandElements | Select-Object -Skip 1)) {
-                if ($e.Extent.StartOffset -ge $cursorPosition) { break }
-                if ($e.Extent.EndOffset -le $cursorPosition -and $e -is [System.Management.Automation.Language.StringConstantExpressionAst]) {
-                    $words.Add($e.Value)
-                } else {
-                    $t = $e.Extent.Text
-                    if ($e.Extent.EndOffset -gt $cursorPosition) { $t = $t.Substring(0, $cursorPosition - $e.Extent.StartOffset) }
-                    $words.Add($t.Trim('"', "'"))
-                }
-            }
-            $exe = $commandAst.CommandElements[0].Extent.Text.Trim('"', "'")
-            # Windows PowerShell drops an empty argument on its way to a program, so an empty word
-            # under the cursor is said with --empty instead.
-            $flag = if ($wordToComplete -eq '') { '--empty' } else { '--word' }
-            # certapi writes UTF-8, and PowerShell reads a program's output in the console's encoding.
-            $encoding = [Console]::OutputEncoding
-            try {
-                try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false } catch { }
-                $found = & $exe __complete $flag -- @words 2>$null
-            } finally {
-                try { [Console]::OutputEncoding = $encoding } catch { }
-            }
-            foreach ($line in $found) {
-                if ([string]::IsNullOrEmpty($line)) { continue }
-                # A line may carry a description after a tab: shown as the tooltip.
-                $r, $tip = $line -split "`t", 2
-                if (-not $tip) { $tip = $r }
-                # PowerShell takes the curly quotes for quotes as well.
-                $text = if ($r -match '[\s''"`$;,(){}@&|<>#\u2018-\u201e]') { "'" + ($r -replace "(['\u2018-\u201b])", '$1$1') + "'" } else { $r }
-                $kind = if ($r.StartsWith('-')) { 'ParameterName' } else { 'ParameterValue' }
-                [System.Management.Automation.CompletionResult]::new($text, $r, $kind, $tip)
-            }
-        }
-        """;
+    /// <summary>A script from the Completion folder, packed at build time (see src/PackText.targets).</summary>
+    private static string Script(string file) =>
+        PackedText.Read(typeof(CompletionCommand).Assembly, "completion")[file].TrimEnd().ReplaceLineEndings();
 
     public static int Run(Args args, TextWriter stdout, TextWriter stderr)
     {
@@ -112,13 +24,13 @@ public static class CompletionCommand
         switch (positionals[0].ToLowerInvariant())
         {
             case "powershell":
-                stdout.WriteLine(PowerShellScript);
+                stdout.WriteLine(Script("certapi.ps1"));
                 return ExitCodes.Ok;
             case "bash":
-                stdout.WriteLine(BashScript);
+                stdout.WriteLine(Script("certapi.bash"));
                 return ExitCodes.Ok;
             case "zsh":
-                stdout.WriteLine(ZshScript);
+                stdout.WriteLine(Script("certapi.zsh"));
                 return ExitCodes.Ok;
             default:
                 throw new CliUsageException(

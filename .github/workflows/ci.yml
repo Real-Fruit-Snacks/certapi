@@ -105,6 +105,9 @@ jobs:
           $mib = [math]::Round($bytes / 1MB, 2)
           Write-Host "Native AOT certapi.exe size: $mib MiB ($bytes bytes)"
           if ($bytes -gt 20971520) { throw "certapi.exe is over its 20 MiB budget: $mib MiB ($bytes bytes)" }
+          # Say so while there is still room: a .NET patch alone can add tens of kilobytes.
+          $left = 20971520 - $bytes
+          if ($left -lt 64KB) { Write-Host "::warning::certapi.exe has only $left bytes left of its 20 MiB budget." }
 
   art:
     # Check the downloadable artwork and interactive seal against the example transcripts.

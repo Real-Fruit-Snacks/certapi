@@ -37,165 +37,18 @@ public static class HtmlReportBuilder
         $"@font-face{{font-family:'{family}';font-weight:{weight};font-display:swap;" +
         $"src:url('{InlineAsset("fonts." + name + ".woff2", "font/woff2")}') format('woff2')}}\n";
 
+    // ReportAssets: the style sheet, with only the color and layout rules a report uses, and the script.
+    private static readonly IReadOnlyDictionary<string, string> Texts = PackedText.Read(typeof(HtmlReportBuilder).Assembly, "report");
+
     private static readonly string IconUri = InlineAsset("icon.svg", "image/svg+xml");
     private static readonly string StaticCss =
         ReportFont("Albert Sans", "albert-sans", "400 720") +
         ReportFont("Big Shoulders Stencil", "big-shoulders-stencil", "700 820") +
         ReportFont("Azeret Mono", "azeret-mono", "400 600") +
-        RawStaticCss.Replace("\r\n", "\n").Replace('\r', '\n');
-    private static readonly string StaticJs = RawStaticJs.Replace("\r\n", "\n").Replace('\r', '\n');
+        Texts["report.css"].TrimEnd();
+    private static readonly string StaticJs = Texts["report.js"].TrimEnd();
     private static readonly string CssSha256 = ComputeBase64Sha256(StaticCss);
     private static readonly string JsSha256 = ComputeBase64Sha256(StaticJs);
-
-    // The report carries only the color and layout rules it uses.
-    private const string RawStaticCss = """
-        :root {
-          color-scheme: dark;
-          --bg: #050507;
-          --surface: #0C0C10;
-          --surface-2: #14141A;
-          --border: rgba(255, 255, 255, 0.14);
-          --ink: #F4F5F8;
-          --muted: #B3B5C0;
-          --steel: #1F547A;
-          --steel-hi: #74B8E8;
-          --beacon: #FF9254;
-          --ok: #3DDC97;
-          --warn: #FFC247;
-          --fail: #FF5C6C;
-          --code-bg: #08080B;
-          --font-display: 'Big Shoulders Stencil', 'Arial Narrow', sans-serif;
-          --font-sans: 'Albert Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
-          --font-mono: 'Azeret Mono', ui-monospace, 'Cascadia Code', Consolas, monospace;
-        }
-        [data-theme="light"] {
-          color-scheme: light;
-          --bg: #F5F7F9;
-          --surface: #FFFFFF;
-          --surface-2: #EAEFF2;
-          --border: rgba(13, 16, 22, 0.16);
-          --ink: #0D1016;
-          --muted: #474D59;
-          --steel: #1F547A;
-          --steel-hi: #164669;
-          --beacon: #AD3D0A;
-          --ok: #127247;
-          --warn: #885800;
-          --fail: #B91C2E;
-          --code-bg: #EEF2F5;
-        }
-        * { box-sizing: border-box; }
-        html { overflow: clip; height: 100%; background: var(--bg); color: var(--ink); font-family: var(--font-sans); line-height: 1.5; }
-        body { margin: 0; padding: 0; height: 100%; background: var(--bg); color: var(--ink); }
-        .rfs-shell { position: fixed; inset: 0; display: flex; flex-direction: column; overflow: clip; }
-        .rfs-bar { height: 4px; flex: none; background: linear-gradient(90deg in oklab, var(--steel), var(--beacon)); }
-        .rfs-header { flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 24px; background: var(--surface); border-bottom: 1px solid var(--border); }
-        .rfs-scroll { flex: 1 1 auto; overflow-y: auto; overflow-x: hidden; }
-        .rfs-brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
-        .rfs-title { margin: 0; font-family: var(--font-display); font-size: clamp(1.52rem, 2.7vw, 2.25rem); font-weight: 820; letter-spacing: .02em; text-transform: uppercase; line-height: 1.1; overflow-wrap: anywhere; }
-        .rfs-sub { margin: 2px 0 0; font-family: var(--font-mono); font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
-        .rfs-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-        .rfs-btn { font: 680 .9rem/1.25 var(--font-sans); min-height: 44px; padding: 8px 14px; border-radius: 4px; border: 1px solid var(--border); background: var(--surface-2); color: var(--ink); cursor: pointer; }
-        .rfs-btn:hover { border-color: var(--beacon); }
-        .rfs-btn.is-active { border-color: var(--beacon); color: var(--beacon); }
-        .rfs-main { max-width: 1180px; margin: 0 auto; padding: 24px; }
-        .rfs-hero { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 24px; align-items: center; margin-bottom: 24px; }
-        .rfs-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
-        .rfs-card { background: var(--surface); border: 1px solid var(--border); border-radius: 4px; padding: 14px 16px; }
-        .rfs-card-label { font-family: var(--font-mono); font-size: 11px; text-transform: uppercase; letter-spacing: 0.6px; color: var(--muted); }
-        .rfs-card-val { font-family: var(--font-sans); font-weight: 720; overflow-wrap: anywhere; font-size: 26px; letter-spacing: 0.6px; margin-top: 4px; }
-        .rfs-card-val.is-ok { color: var(--ok); }
-        .rfs-card-val.is-fail { color: var(--fail); }
-        .rfs-card-val.is-warn { color: var(--warn); }
-        .rfs-seal-wrap { display: flex; justify-content: center; }
-        .seal-img { width: 240px; height: 240px; display: block; border-radius: 8px; }
-        .seal-light { display: none; }
-        [data-theme="light"] .seal-dark { display: none; }
-        [data-theme="light"] .seal-light { display: block; }
-        .chart-img { width: 100%; max-width: 720px; height: auto; display: block; border-radius: 4px; margin: 12px 0; }
-        .rfs-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; margin: 18px 0 12px; }
-        .rfs-search { flex: 1 1 260px; max-width: 420px; font-family: var(--font-mono); font-size: 13px; padding: 8px 12px; border-radius: 4px; border: 1px solid var(--border); background: var(--code-bg); color: var(--ink); }
-        .rfs-filters { display: flex; flex-wrap: wrap; gap: 6px; }
-        .rfs-table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); }
-        table { width: 100%; border-collapse: collapse; font-size: 13px; }
-        th { text-align: left; padding: 10px 12px; font-family: var(--font-mono); font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; color: var(--muted); background: var(--surface-2); border-bottom: 1px solid var(--border); }
-        td { padding: 10px 12px; border-bottom: 1px solid var(--border); vertical-align: top; overflow-wrap: anywhere; }
-        tr:last-child td { border-bottom: none; }
-        tr.is-hidden { display: none; }
-        .rfs-tok { display: inline-block; font-family: var(--font-mono); font-size: 11px; font-weight: 700; padding: 2px 6px; border-radius: 4px; background: var(--code-bg); border: 1px solid var(--border); white-space: nowrap; }
-        .rfs-tok.is-ok { color: var(--ok); border-color: var(--ok); }
-        .rfs-tok.is-fail { color: var(--fail); border-color: var(--fail); }
-        .rfs-tok.is-warn { color: var(--warn); border-color: var(--warn); }
-        .rfs-tok.is-info { color: var(--steel-hi); border-color: var(--steel); }
-        .rfs-detail { margin: 6px 0 0; padding: 8px 10px; border-radius: 4px; background: var(--code-bg); border: 1px solid var(--border); font-family: var(--font-mono); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
-        .rfs-mono { font-family: var(--font-mono); font-size: 12px; }
-        a { color: var(--steel-hi); text-decoration: none; }
-        a:hover { text-decoration: underline; }
-        .rfs-footer { margin-top: 24px; padding-top: 12px; border-top: 1px solid var(--border); font-family: var(--font-mono); font-size: 11px; color: var(--muted); display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; }
-        .rfs-brand img { flex: none; }
-        .rfs-brand > div { min-width: 0; }
-        .rfs-brand { flex: 1 1 320px; }
-        .rfs-search { min-width: 0; min-height: 44px; max-width: min(100%, 420px); }
-        .rfs-search::placeholder { color: var(--muted); opacity: 1; }
-        .rfs-btn, .rfs-search { border-color: var(--muted); }
-        .rfs-filters { min-width: 0; }
-        .rfs-toolbar [data-filter-bucket] { padding-inline: 10px; }
-        .rfs-card { min-width: 0; border-radius: 8px; }
-        .rfs-scroll { min-height: 0; }
-        :focus-visible { outline: 2px solid var(--beacon); outline-offset: 3px; }
-        @media (max-width: 760px) { .rfs-hero { grid-template-columns: 1fr; } .rfs-main { padding: 14px; } .rfs-header { padding: 12px 14px; } }
-        @media print { html, body { overflow: visible; height: auto; background: #fff; color: #000; } .rfs-shell { position: static; overflow: visible; display: block; } .rfs-scroll { overflow: visible; } .rfs-actions, .rfs-toolbar { display: none !important; } .rfs-card, .rfs-table-wrap { border-color: #bbb; } }
-        """;
-
-    private const string RawStaticJs = """
-        (function () {
-          var root = document.documentElement;
-          var colorMeta = document.querySelector('meta[name="color-scheme"]');
-          var themeBtn = document.querySelector('[data-action="toggle-theme"]');
-          function updateThemeUi() {
-            var isLight = root.getAttribute('data-theme') === 'light';
-            if (colorMeta) colorMeta.setAttribute('content', isLight ? 'light' : 'dark');
-            if (themeBtn) themeBtn.textContent = isLight ? 'Dark theme' : 'Light theme';
-          }
-          if (themeBtn) {
-            themeBtn.addEventListener('click', function () {
-              var next = root.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
-              root.setAttribute('data-theme', next);
-              updateThemeUi();
-            });
-            updateThemeUi();
-          }
-          var printBtn = document.querySelector('[data-action="print"]');
-          if (printBtn) {
-            printBtn.addEventListener('click', function () { window.print(); });
-          }
-          var search = document.getElementById('report-filter');
-          var filterBtns = Array.prototype.slice.call(document.querySelectorAll('[data-filter-bucket]'));
-          var rows = Array.prototype.slice.call(document.querySelectorAll('tbody tr[data-bucket]'));
-          var activeBucket = 'all';
-          function applyFilters() {
-            var q = search ? search.value.trim().toLowerCase() : '';
-            rows.forEach(function (tr) {
-              var bucket = tr.getAttribute('data-bucket') || '';
-              var bucketOk = activeBucket === 'all' || bucket === activeBucket;
-              var textOk = q.length === 0 || (tr.textContent || '').toLowerCase().indexOf(q) !== -1;
-              if (bucketOk && textOk) tr.classList.remove('is-hidden');
-              else tr.classList.add('is-hidden');
-            });
-          }
-          if (search) search.addEventListener('input', applyFilters);
-          filterBtns.forEach(function (btn) {
-            btn.addEventListener('click', function () {
-              activeBucket = btn.getAttribute('data-filter-bucket') || 'all';
-              filterBtns.forEach(function (b) {
-                b.classList.toggle('is-active', b === btn);
-                b.setAttribute('aria-pressed', String(b === btn));
-              });
-              applyFilters();
-            });
-          });
-        })();
-        """;
 
     /// <summary>The exact static hash-locked Content-Security-Policy embedded in every generated report.</summary>
     public static string ContentSecurityPolicy =>

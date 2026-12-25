@@ -144,6 +144,7 @@
 
   <ItemGroup>
     <PackedText Include="Help\*.txt" Pack="help" />
+    <PackedText Include="Completion\*" Pack="completion" />
   </ItemGroup>
 
   <Import Project="..\PackText.targets" />
