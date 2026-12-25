@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The project page and the online handbook load one background image, as WebP. A first visit to the page is 1.3 MB smaller, and the offline handbook is 1.7 MB instead of 3.4 MB.
+
 ## [4.0.1] - 2026-12-24
 
 Bug fixes. `certapi.exe` is 19.99 MiB and as fast as in 4.0.0.
