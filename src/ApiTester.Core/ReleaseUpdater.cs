@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 
 namespace ApiTester.Core;
@@ -36,7 +37,7 @@ public sealed record ReleaseInfo(string Tag, string Page, IReadOnlyList<ReleaseA
     }
 }
 
-public enum ReleaseProblem { Unreachable, NotFound, RateLimited, BadAnswer, MissingAsset, NoChecksum, DownloadFailed, Mismatch }
+public enum ReleaseProblem { Unreachable, NotFound, RateLimited, BadAnswer, MissingAsset, NoChecksum, DownloadFailed, Mismatch, NoProvenance }
 
 /// <summary>Why an update could not go ahead. Nothing on disk has changed when this is thrown.</summary>
 public sealed class ReleaseUpdateException(ReleaseProblem problem, string message) : Exception(message)
@@ -45,7 +46,7 @@ public sealed class ReleaseUpdateException(ReleaseProblem problem, string messag
 }
 
 /// <summary>Finds certapi releases on GitHub, downloads their files and checks each one against the
-/// SHA-256 GitHub publishes for it, and swaps a program file for a new one: what <c>certapi update</c>
+/// SHA-256 GitHub publishes for it and its build provenance, and swaps a program file for a new one: what <c>certapi update</c>
 /// is made of.</summary>
 public sealed class ReleaseUpdater
 {
@@ -64,16 +65,19 @@ public sealed class ReleaseUpdater
     private readonly ApiClient _client;
     private readonly TransportOptions _transport;
     private readonly string _feed;
+    private readonly X509Certificate2Collection? _authorities;
     private readonly List<KeyValuePair<string, string>> _apiHeaders;
 
     /// <param name="token">A GitHub token for the API call only (never sent with a download), to
     /// lift the hourly limit on anonymous calls. Null for none.</param>
+    /// <param name="authorities">Who may certify the signer of a file's provenance; Sigstore when null.</param>
     public ReleaseUpdater(ApiClient client, TransportOptions? transport, string currentVersion,
-                          string feed = DefaultFeed, string? token = null)
+                          string feed = DefaultFeed, string? token = null, X509Certificate2Collection? authorities = null)
     {
         _client = client;
         _transport = transport ?? new TransportOptions();
         _feed = feed.TrimEnd('/');
+        _authorities = authorities;
         _apiHeaders = new()
         {
             new("User-Agent", $"certapi/{currentVersion} (+https://github.com/{Repository})"),
@@ -103,7 +107,8 @@ public sealed class ReleaseUpdater
     }
 
     /// <summary>The bytes of <paramref name="assetName"/>, checked against its published SHA-256
-    /// (the asset's digest, or the release's SHA256SUMS.txt). Throws rather than return anything
+    /// (the asset's digest, or the release's SHA256SUMS.txt) and, for a release that has it
+    /// (<see cref="HasProvenance"/>), its build provenance. Throws rather than return anything
     /// unchecked.</summary>
     public async Task<byte[]> DownloadVerifiedAsync(ReleaseInfo release, string assetName, CancellationToken ct = default)
     {
@@ -120,7 +125,26 @@ public sealed class ReleaseUpdater
         if (!actual.Equals(expected, StringComparison.OrdinalIgnoreCase))
             throw new ReleaseUpdateException(ReleaseProblem.Mismatch,
                 $"{assetName} does not match its published SHA-256 (expected {expected}, got {actual}). Nothing was changed.");
+        if (HasProvenance(release)) await CheckProvenanceAsync(release, asset.Name, actual, ct);
         return file.Body;
+    }
+
+    /// <summary>False for the releases from before every file had provenance signed on main.</summary>
+    public static bool HasProvenance(ReleaseInfo release) => CompareVersions(release.Version, ReleaseProvenance.Since) >= 0;
+
+    private async Task CheckProvenanceAsync(ReleaseInfo release, string assetName, string sha256, CancellationToken ct)
+    {
+        string url = _feed[..(_feed.LastIndexOf('/') + 1)] + "attestations/sha256:" + sha256 + "?per_page=100";
+        var api = await GetAsync(url, _apiHeaders, TimeSpan.FromSeconds(60), ct);
+        if (api.Error is not null)
+            throw new ReleaseUpdateException(ReleaseProblem.Unreachable, $"could not reach GitHub ({url}): {api.Error.Message}. Nothing was changed.");
+        if (api.StatusCode is 403 or 429)
+            throw new ReleaseUpdateException(ReleaseProblem.RateLimited,
+                "GitHub refused the request — its hourly limit for anonymous callers, most likely. Try again later, or set GITHUB_TOKEN. Nothing was changed.");
+        if (api.StatusCode is not 200 || !ReleaseProvenance.Covers(api.Body, assetName, release.Version, sha256, _authorities))
+            throw new ReleaseUpdateException(ReleaseProblem.NoProvenance,
+                $"{assetName} in {release.Tag} has no valid proof that a release workflow of {Repository} made it, so it may have been replaced. Nothing was changed. " +
+                $"To check a download yourself: gh attestation verify {assetName} --repo {Repository}");
     }
 
     private Task<ApiResponse> GetAsync(string url, IReadOnlyList<KeyValuePair<string, string>> headers, TimeSpan timeout, CancellationToken ct) =>
