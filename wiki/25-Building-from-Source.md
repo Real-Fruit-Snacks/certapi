@@ -102,7 +102,7 @@ The checks build and test this version on Linux.
 ## Releases
 
 The maintainer runs the **CI** (continuous integration), **Links** and **Stage release** workflows on
-one commit. All three projects under `src` share the same version, and **Stage release** stops if they
+one commit. Both projects under `src` share the same version, and **Stage release** stops if they
 don't, or if the .NET runtime inside `certapi.exe` isn't the newest 10.0 patch. It then runs the tests,
 builds the files with `scripts/package-release.ps1`, adds a source archive (`.tar.gz`), and signs a
 statement of where the files were built.
