@@ -9,6 +9,13 @@
     <Nullable>enable</Nullable>
     <IsPackable>false</IsPackable>
     <DefineConstants Condition="'$(CertapiPortable)' == 'true'">$(DefineConstants);CERTAPI_PORTABLE</DefineConstants>
+    <!-- packages.lock.json holds the version and hash of every package, and CI refuses any other. After
+         changing a version, `dotnet restore` updates the file. Not for the projects in src: their only
+         package has an exact version, and the compiler packages follow the newest .NET 10 SDK. The
+         portable build has another target framework, which would need a lock file of its own. -->
+    <RestorePackagesWithLockFile Condition="'$(CertapiPortable)' != 'true'">true</RestorePackagesWithLockFile>
+    <RestoreLockedMode Condition="'$(CertapiPortable)' != 'true' and '$(CI)' == 'true'">true</RestoreLockedMode>
+    <NuGetLockFilePath Condition="'$(CertapiPortable)' == 'true'">$(BaseIntermediateOutputPath)portable.lock.json</NuGetLockFilePath>
   </PropertyGroup>
 
   <ItemGroup>
