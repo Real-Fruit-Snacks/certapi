@@ -1,6 +1,7 @@
 <#
 .SYNOPSIS
-    Generates a deterministic CycloneDX 1.5 JSON SBOM covering all shipping NuGet packages in src/.
+    Generates a deterministic CycloneDX 1.5 JSON SBOM of what certapi.exe ships: the NuGet packages
+    in src/, the .NET runtime compiled into it, and msquic.dll.
 
 .DESCRIPTION
     Restores ONLY the shipping source projects (src/ApiTester.Core,
@@ -8,6 +9,10 @@
     prior test or Native AOT builds never pollute obj/project.assets.json. Excludes test-only
     packages under tests/ and build-time-only compiler/linker tool packages, resolves SPDX
     license identifiers from .nuspec metadata (with a reviewed fallback table), and emits both components and the CycloneDX dependencies graph.
+    The runtime version comes from the project itself, and msquic.dll's version and hash from the published file.
+
+.PARAMETER ExeDir
+    The folder certapi.exe was published to, with msquic.dll in it.
 
 .PARAMETER Version
     Application version for metadata.component. Defaults to <Version> in ApiTester.Cli.csproj.
@@ -20,6 +25,7 @@
 #>
 [CmdletBinding()]
 param(
+    [Parameter(Mandatory)][string]$ExeDir,
     [string]$Version = "",
     [string]$OutputPath = "",
     [string]$NuGetPackagesDir = ""
@@ -255,9 +261,52 @@ finally {
     Remove-Item -LiteralPath $tempObjRoot -Recurse -Force -ErrorAction SilentlyContinue
 }
 
+# The .NET runtime, as MSBuild resolves it. The native build takes the pack below, which has the same version.
+$frameworkPack = "Microsoft.NETCore.App.Runtime.win-x64"
+$aotPack = "Microsoft.NETCore.App.Runtime.NativeAOT.win-x64"
+$cliProj = Join-Path $repoRoot "src\ApiTester.Cli\ApiTester.Cli.csproj"
+$packsOut = (& dotnet msbuild $cliProj -nologo -t:ProcessFrameworkReferences -getItem:RuntimePack `
+    -p:Configuration=Release -p:RuntimeIdentifier=win-x64 -p:SelfContained=true) -join "`n"
+if ($LASTEXITCODE -ne 0) { throw "could not read the runtime pack of $cliProj (exit $LASTEXITCODE): $packsOut" }
+$pack = @(($packsOut.Substring($packsOut.IndexOf("{")) | ConvertFrom-Json).Items.RuntimePack | Where-Object { $_.Identity -eq $frameworkPack })
+if ($pack.Count -ne 1) { throw "expected one $frameworkPack pack, found $($pack.Count)" }
+$runtimeVersion = $pack[0].NuGetPackageVersion
+if (-not (Test-Path -LiteralPath (Join-Path $NuGetPackagesDir "$($aotPack.ToLowerInvariant())\$runtimeVersion"))) {
+    throw "$aotPack $runtimeVersion is not in $NuGetPackagesDir, so certapi.exe was not built with it. Publish it first."
+}
+$quicFile = Join-Path $ExeDir "msquic.dll"
+$quicVersion = [regex]::Match((Get-Item -LiteralPath $quicFile).VersionInfo.ProductVersion, "^\d+\.\d+\.\d+").Value
+if (-not $quicVersion) { throw "$quicFile has no version" }
+
+function Add-Shipped {
+    param([string]$Id, [string]$Ver)
+    $purl = "pkg:nuget/$Id@$Ver"
+    $packages["$($Id.ToLowerInvariant())/$Ver"] = [pscustomobject]@{ Id = $Id; Version = $Ver; Purl = $purl }
+    $depGraph[$purl] = New-Object System.Collections.Generic.HashSet[string]([System.StringComparer]::Ordinal)
+    [void]$rootDependsOn.Add($purl)
+}
+# Security advisories for .NET and for its msquic.dll name the second and third package, so those are
+# the names a scanner can match.
+$quicPack = "Microsoft.Native.Quic.MsQuic.Schannel"
+Add-Shipped $aotPack $runtimeVersion
+Add-Shipped $frameworkPack $runtimeVersion
+Add-Shipped $quicPack $quicVersion
+$shipped = @{
+    $aotPack       = @{ Description = "The .NET runtime compiled into certapi.exe" }
+    $frameworkPack = @{ Description = "The same .NET runtime, under the package name that security advisories use" }
+    $quicPack      = @{ Description = "msquic.dll beside certapi.exe, as the .NET runtime ships it; the hash is the file's"
+                        Sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $quicFile).Hash.ToLowerInvariant() }
+}
+
 $components = @()
 foreach ($entry in ($packages.Values | Sort-Object Id, Version)) {
     $meta = Get-NuspecMetadata -PkgId $entry.Id -PkgVer $entry.Version -PackagesRoot $NuGetPackagesDir
+    if ($shipped.ContainsKey($entry.Id)) {
+        $meta.Author = "Microsoft"
+        $meta.Spdx = "MIT"
+        $meta.Description = $shipped[$entry.Id].Description
+        if ($shipped[$entry.Id].Sha256) { $meta.Sha256 = $shipped[$entry.Id].Sha256 }
+    }
     $comp = [ordered]@{
         type      = "library"
         "bom-ref" = $entry.Purl
@@ -340,4 +389,4 @@ if (-not [string]::IsNullOrWhiteSpace($outDir)) {
 }
 $json = (($bom | ConvertTo-Json -Depth 10) -replace "`r`n", "`n") + "`n"
 [System.IO.File]::WriteAllText($OutputPath, $json, $utf8NoBom)
-Write-Host "[ok] CycloneDX 1.5 SBOM written to $OutputPath ($($components.Count) shipping NuGet component(s))"
+Write-Host "[ok] CycloneDX 1.5 SBOM written to $OutputPath ($($components.Count) component(s), .NET $runtimeVersion, MsQuic $quicVersion)"
