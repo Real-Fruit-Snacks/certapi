@@ -775,7 +775,7 @@ pre { margin: 0; }
   flex: none;
 }
 .wiki-cover {
-  --lake: url("../assets/afterglow-dark-static.png");
+  --lake: url("../assets/afterglow-dark-static.webp");
   position: relative;
   isolation: isolate;
   background: var(--rfs-surface);
@@ -784,7 +784,7 @@ pre { margin: 0; }
   border: 1px solid var(--rfs-line);
   border-radius: 10px;
 }
-[data-theme="light"] .wiki-cover { --lake: url("../assets/afterglow-light-static.png"); }
+[data-theme="light"] .wiki-cover { --lake: url("../assets/afterglow-light-static.webp"); }
 .wiki-cover::before {
   content: "";
   position: absolute;

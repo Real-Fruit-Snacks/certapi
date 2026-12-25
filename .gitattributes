@@ -3,5 +3,6 @@
 
 # Binary assets should never be normalized
 *.png binary
+*.webp binary
 *.ico binary
 *.jpg binary

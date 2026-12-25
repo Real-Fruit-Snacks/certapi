@@ -1063,7 +1063,7 @@ def build_single_file(out_path: Path, version: str) -> None:
     wiki_css = (ASSETS_DIR / "wiki.css").read_text(encoding="utf-8").replace("\r\n", "\n")
     def embed_asset(match: re.Match[str]) -> str:
         name = match.group(1)
-        mime = {".woff2": "font/woff2", ".png": "image/png", ".svg": "image/svg+xml"}[Path(name).suffix]
+        mime = {".woff2": "font/woff2", ".png": "image/png", ".webp": "image/webp", ".svg": "image/svg+xml"}[Path(name).suffix]
         data = base64.b64encode((DOCS_DIR / name).read_bytes()).decode("ascii")
         return f'url("data:{mime};base64,{data}")'
 
