@@ -13,7 +13,8 @@
     <!-- The starter endpoint wordlist, so `certapi fuzz` works with no external file. The same file
          also ships in the repo and as a release asset. -->
     <PackedText Include="..\..\wordlists\common-api-endpoints.txt" Pack="wordlist" />
-    <!-- The icon and fonts an HTML report carries inside it. -->
+    <!-- The style sheet, script, icon and fonts an HTML report carries inside it. -->
+    <PackedText Include="ReportAssets\*" Pack="report" />
     <EmbeddedResource Include="..\..\docs\icon.svg" LogicalName="ApiTester.Core.Report.icon.svg" />
     <EmbeddedResource Include="ReportFonts\albert-sans.woff2" LogicalName="ApiTester.Core.Report.fonts.albert-sans.woff2" />
     <EmbeddedResource Include="ReportFonts\azeret-mono.woff2" LogicalName="ApiTester.Core.Report.fonts.azeret-mono.woff2" />

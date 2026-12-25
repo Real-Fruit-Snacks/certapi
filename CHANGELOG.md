@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- `certapi.exe` is about 90 KB smaller. The text of the HTML report and of the completion scripts is stored compressed, and a part of .NET that only outside diagnostic tools use is left out.
 - The project page and the online handbook load one background image, as WebP. A first visit to the page is 1.3 MB smaller, and the offline handbook is 1.7 MB instead of 3.4 MB.
 
 ## [4.0.1] - 2026-12-24

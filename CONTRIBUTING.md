@@ -11,7 +11,8 @@ Issues and pull requests are welcome. This is a one-maintainer project, so small
   warnings as errors, so run it after a change that uses reflection, serialization or native calls.
   Then run `python scripts/check-exe.py <folder>/certapi.exe`: it runs every command of the exe against
   servers on your machine. A new command needs a check there, or it fails.
-- `certapi.exe` has to stay under 20 MiB; CI fails above that. `Unused.xml` and `NoEventPipe.xml` in
+- `certapi.exe` has to stay under 20 MiB; CI fails above that and warns when less
+  than 64 KiB is left. `Unused.xml` and `NoEventPipe.xml` in
   `src/ApiTester.Cli` name what is left out of .NET, and why.
 - `StoreRoundTrip` tests touch the real certificate store and `TlsBinding` tests touch `netsh` bindings; both are opt-in and must stay that way.
 - The `serve --vhost` tests skip themselves in a prompt that cannot bind `http://+:<port>/`; run elevated to include them (CI always does). Mark a new test that binds every interface `[WildcardBindingFact]`.

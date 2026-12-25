@@ -36,4 +36,10 @@
       <method signature="System.Void OnEventCommand(System.Diagnostics.Tracing.EventCommandEventArgs)" body="stub" />
     </type>
   </assembly>
+  <!-- Passes on what .NET's DiagnosticSource and Activity objects report, to a tool that asks for it. -->
+  <assembly fullname="System.Diagnostics.DiagnosticSource">
+    <type fullname="System.Diagnostics.DiagnosticSourceEventSource">
+      <method signature="System.Void OnEventCommand(System.Diagnostics.Tracing.EventCommandEventArgs)" body="stub" />
+    </type>
+  </assembly>
 </linker>
