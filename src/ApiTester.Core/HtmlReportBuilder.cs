@@ -22,7 +22,8 @@ public sealed record HtmlReportRow(
 /// print-ready styles, and client-side row search/filtering.</summary>
 public static class HtmlReportBuilder
 {
-    // The icon and fonts travel inside the report, so it looks the same with no network.
+    // The icon and fonts travel inside the report, so it looks the same with no network. The fonts hold
+    // the weights below and, for titles, capitals only: tools/report-fonts.py makes them.
     private static string InlineAsset(string name, string mediaType)
     {
         using var stream = typeof(HtmlReportBuilder).Assembly.GetManifestResourceStream("ApiTester.Core.Report." + name)
@@ -34,12 +35,12 @@ public static class HtmlReportBuilder
 
     private static string ReportFont(string family, string name, string weight) =>
         $"@font-face{{font-family:'{family}';font-weight:{weight};font-display:swap;" +
-        $"src:url('{InlineAsset("fonts." + name + "-latin.woff2", "font/woff2")}') format('woff2')}}\n";
+        $"src:url('{InlineAsset("fonts." + name + ".woff2", "font/woff2")}') format('woff2')}}\n";
 
     private static readonly string IconUri = InlineAsset("icon.svg", "image/svg+xml");
     private static readonly string StaticCss =
-        ReportFont("Albert Sans", "albert-sans", "100 900") +
-        ReportFont("Big Shoulders Stencil", "big-shoulders-stencil", "700 900") +
+        ReportFont("Albert Sans", "albert-sans", "400 720") +
+        ReportFont("Big Shoulders Stencil", "big-shoulders-stencil", "700 820") +
         ReportFont("Azeret Mono", "azeret-mono", "400 600") +
         RawStaticCss.Replace("\r\n", "\n").Replace('\r', '\n');
     private static readonly string StaticJs = RawStaticJs.Replace("\r\n", "\n").Replace('\r', '\n');
