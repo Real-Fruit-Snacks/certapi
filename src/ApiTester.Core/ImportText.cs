@@ -80,9 +80,9 @@ internal static class ImportText
     }
 
     /// <summary>A request without a list of parameters has them in its address only.</summary>
-    public static void SplitQuery(RequestModel model, string url)
+    public static void SplitQuery(RequestModel model, string url, bool exact = false)
     {
-        (model.Path, var query) = RequestUrl.SplitForEditing(url);
+        (model.Path, var query) = RequestUrl.SplitForEditing(url, exact);
         foreach (var kv in query) model.QueryParams.Add(new ParamRow { Key = kv.Key, Value = kv.Value });
     }
 

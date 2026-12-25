@@ -18,11 +18,16 @@ public static class RequestUrl
     /// <summary>Split a path or full URL into its path and the parsed query parameters. A fragment
     /// stays with the path: it is not part of the last parameter's value. A query that parameters cannot
     /// hold unchanged stays too, and is sent as written, with the variables in it encoded.</summary>
-    public static (string PathNoQuery, List<KeyValuePair<string, string>> Params) SplitForEditing(string pathOrUrl)
+    /// <param name="exact">Also keep a query in the address that parameters would write in another way,
+    /// <c>a+b</c> as <c>a%20b</c>.</param>
+    public static (string PathNoQuery, List<KeyValuePair<string, string>> Params) SplitForEditing(string pathOrUrl, bool exact = false)
     {
         var (path, query, fragment) = Pieces(pathOrUrl ?? "");
-        return QueryString.SurvivesDecoding(query) && !QueryString.HasBareName(query)
-            ? (path + fragment, QueryString.Parse(query)) : (path + "?" + QueryString.ForAddress(query) + fragment, []);
+        // A parameter is encoded when it is sent, so a variable in it is not to be encoded before.
+        var pairs = QueryString.Parse(VariableResolver.PlainVariables(query));
+        return QueryString.SurvivesDecoding(query) && !QueryString.HasBareName(query) &&
+               (!exact || QueryString.BuildTemplate(pairs) == VariableResolver.PlainVariables(query))
+            ? (path + fragment, pairs) : (path + "?" + QueryString.ForAddress(query) + fragment, []);
     }
 
     /// <summary>The address with the parameters in its query, before any fragment. A workspace can hold

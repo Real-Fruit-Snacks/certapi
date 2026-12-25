@@ -111,6 +111,31 @@ public class ImportedAddressTests
         Same(kind, "http://127.0.0.1/Service.asmx?wsdl&v={{term}}", "http://127.0.0.1/Service.asmx?wsdl&v={{urlencode:term}}");
     }
 
+    [Theory]
+    [InlineData("curl -G --data-urlencode 'q={{term}}' http://127.0.0.1/s")]
+    [InlineData("curl --url-query 'q={{term}}' http://127.0.0.1/s")]
+    [InlineData("curl 'http://127.0.0.1/s?q={{term}}'")]
+    [InlineData("curl 'http://127.0.0.1/s?q={{urlencode:term}}'")]
+    [InlineData("curl -G --data-urlencode '{{term}}' 'http://127.0.0.1/s?q='", "http://127.0.0.1/s?q=&a%20b%26c")]
+    public void A_variable_in_the_query_of_a_curl_command_is_encoded_once(string command, string sent = "http://127.0.0.1/s?q=a%20b%26c")
+    {
+        using var folder = new CliFolder();
+        var request = Imported(folder, "curl", command, out _);
+        Assert.Equal(sent, request.EffectiveUrl(text => VariableResolver.Resolve(text, new Dictionary<string, string> { ["term"] = "a b&c" }).Result));
+    }
+
+    [Theory]
+    [InlineData("ts=2026-01-01T10:00:00+01:00")]
+    [InlineData("sig=a+b/c==&x=(1,2)")]
+    [InlineData("sig=a%2bb%2F")]
+    [InlineData("a=1&b=c%20d")]
+    public void A_query_in_a_Postman_address_goes_out_as_it_is_written(string query)
+    {
+        Same("postman-text", "http://127.0.0.1/s?" + query, "http://127.0.0.1/s?" + query);
+        using var folder = new CliFolder();
+        Assert.Equal("http://127.0.0.1/s?" + query, Imported(folder, "postman", Write(folder, "postman", "http://127.0.0.1/s?" + query), out _).EffectiveUrl());
+    }
+
     private static void Same(string kind, string url, string expected)
     {
         using var folder = new CliFolder();

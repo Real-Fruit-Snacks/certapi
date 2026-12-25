@@ -227,6 +227,15 @@ public sealed class McpAsSentTests : IDisposable
     }
 
     [Fact]
+    public void A_summary_does_not_cut_a_character_in_half()
+    {
+        var items = new JsonArray(new JsonObject { ["text"] = new string('a', 199) + "\U0001F600" + new string('b', 5000) });
+        string summary = new McpResponseCache().TrySummarizeEnvelope(new JsonObject { ["body"] = items.ToJsonString() }.ToJsonString(), 100)!;
+        string text = JsonNode.Parse(summary)!["sampleItems"]![0]!["text"]!.GetValue<string>();
+        Assert.StartsWith(new string('a', 199) + "... (+", text);
+    }
+
+    [Fact]
     public async Task Cert_health_goes_through_the_proxy_and_holds_the_pins()
     {
         using var issuer = SelfSignedCertificateFactory.CreateCertificateAuthority("Health test CA");

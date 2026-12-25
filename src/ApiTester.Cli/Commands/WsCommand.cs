@@ -192,13 +192,24 @@ public static class WsCommand
                         if (++got >= want) break;
                     }
                 // Lines that are there still go out, the reply to an earlier one or not; an input that is
-                // only open does not hold the command up.
-                if (want > 0 && got >= want && !interactive)
-                    for (int before = -1; before != Volatile.Read(ref sent) && !lines.IsCompleted;)
+                // only open, or that never ends, does not hold the command up.
+                if (want > 0 && got >= want && !interactive && !lines.IsCompleted)
+                {
+                    // A server that answers every line stops reading when nobody takes its answers.
+                    reading = Task.Run(async () =>
+                    {
+                        try { await foreach (var msg in session.ReceiveAllAsync(CancellationToken.None)) if (msg.IsClose) break; }
+                        catch (ObjectDisposedException) { /* the server never answered the close */ }
+                    });
+                    int before = -1, waits = 0;
+                    for (; (before != Volatile.Read(ref sent) || Volatile.Read(ref offered) > sent) && !lines.IsCompleted && waits < 8; waits++)
                     {
                         before = Volatile.Read(ref sent);
                         await Task.WhenAny(lines, Task.Delay(250, safeStdinCts.Token));
                     }
+                    if (waits == 8 && !lines.IsCompleted)
+                        stderr.WriteLine($"warning: input was still arriving two seconds after --expect was met, so the rest of it was not sent ({sent} lines were).");
+                }
             }
             catch (OperationCanceledException) when (safeStdinViolation || notText || services.Cancel.IsCancellationRequested)
             {
@@ -206,7 +217,7 @@ public static class WsCommand
             }
 
             try { safeStdinCts.Cancel(); } catch (ObjectDisposedException) { }
-            string? broke = session.Fault;
+            string? broke = want > 0 && got >= want ? null : session.Fault;   // what was waited for has come
             await session.CloseAsync(CancellationToken.None);
             if (reading is not null) await Task.WhenAny(reading, Task.Delay(100));
             if (safeStdinViolation) return ExitCodes.Usage;

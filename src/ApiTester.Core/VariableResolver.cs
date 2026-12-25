@@ -81,6 +81,11 @@ public static partial class VariableResolver
     /// <summary>The text as it is, with its variables encoded once their values are known.</summary>
     internal static string EncodeVariables(string value) => EncodeVariables(value, text => text);
 
+    /// <summary>The text with its variables as they are: the reverse of <see cref="EncodeVariables(string)"/>.</summary>
+    internal static string PlainVariables(string value) =>
+        value.Contains(EncodePrefix, StringComparison.OrdinalIgnoreCase)
+            ? EscapeOutsideTokens(value, text => text, key => "{{" + Named(key) + "}}") : value;
+
     private static string EncodeVariables(string value, Func<string, string> escape) =>
         EscapeOutsideTokens(value, escape, key => "{{" + EncodePrefix + Named(key) + "}}");
 

@@ -145,8 +145,8 @@ A copy installed with Scoop is updated with `scoop update certapi`, and one inst
 > that, plain `certapi update` works. Close and delete `ApiTester.App.exe`: if it is open while certapi
 > saves a change to the workspace, it overwrites that change when it closes.
 >
-> The 3.3.2 program can print `Unhandled exception` after the line `certapi 3.3.2 -> 4.0.0`, because its
-> own file has just been replaced. The update is complete by then: `certapi --version` shows 4.0.0.
+> The 3.3.2 program can print `Unhandled exception` after its line `certapi 3.3.2 -> …`, because its own
+> file has just been replaced. The update is complete by then: `certapi --version` shows the new version.
 
 ## Verifying a download
 

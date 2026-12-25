@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.0.1] - 2026-12-24
+
+Bug fixes. `certapi.exe` is 19.99 MiB and as fast as in 4.0.0.
+
 ### Changed
 
 - HTML reports are about 54 KB smaller. The fonts inside hold only the weights and letters a report uses.
@@ -13,7 +17,7 @@ All notable changes to this project are documented here. The format follows
 ### Fixed
 
 - `mitm` could write more exchanges than its limit of 10,000 into a HAR, OpenAPI or collection export when responses were still arriving as the proxy stopped. They now take the place of the oldest exchanges, and the warning counts those as left out.
-- Variables in the form bodies of imported Postman, Insomnia and Bruno requests, and of a cURL command with `--data-urlencode`, are percent-encoded when they are filled in, so a password with a `+` or `&` in it arrives as it is. The importers write them as `{{urlencode:name}}`, which works anywhere a variable does. Import a collection again to get this.
+- Variables in the form bodies of imported Postman, Insomnia and Bruno requests, and of a cURL command with `--data-urlencode`, are percent-encoded when they are filled in, so a password with a `+` or `&` in it arrives as it is. The importers write them as `{{urlencode:name}}`, which works anywhere a variable does. The variables in the query of a Postman request whose address is text only are encoded too. Import a collection again to get this.
 - `?wsdl` in an imported address that also has a variable in it is sent as `?wsdl`. It used to be sent as `?wsdl=`.
 - `token --client-auth basic` encodes special characters in the client id and secret, as RFC 6749 asks. `--client-auth basic-raw` sends them as they are.
 - `bench` and `diff-env` count a request whose connection the server dropped as failed. The request used to be sent again without a word, so a server that loses connections looked healthy.
@@ -28,7 +32,7 @@ All notable changes to this project are documented here. The format follows
 - The MCP tool `cert_health` goes through an `http://` proxy given with `--proxy`, and checks `--pinnedpubkey`.
 - `pki serve` answers an OCSP request about several certificates for each of them.
 - `ws` reports the close codes 1012, 1013 and 1014, which used to become 1006. `serve --allow-upgrade` passes them on as 1001 or 1011, with the original code in the reason.
-- `ws --expect` sends all of its piped input before it ends.
+- `ws --expect` sends the rest of its piped input before it ends. It leaves an input that is still arriving two seconds later, and says so.
 - `serve` notices sooner that a caller has left.
 - `cassette`, `twin` and `export sdk --from-openapi` refuse a file of another kind, such as a HAR file. It used to count as an empty one.
 - `trace --replay-events` refuses a file without trace events in it.
@@ -4337,7 +4341,8 @@ Initial release.
 - Save any response (including binary) to a file.
 - Self-contained single-file executable — no installer, no admin rights, no runtime dependency.
 
-[Unreleased]: https://github.com/Real-Fruit-Snacks/certapi/compare/v4.0.0...HEAD
+[Unreleased]: https://github.com/Real-Fruit-Snacks/certapi/compare/v4.0.1...HEAD
+[4.0.1]: https://github.com/Real-Fruit-Snacks/certapi/compare/v4.0.0...v4.0.1
 [4.0.0]: https://github.com/Real-Fruit-Snacks/certapi/compare/v3.3.2...v4.0.0
 [3.3.2]: https://github.com/Real-Fruit-Snacks/certapi/compare/v3.3.1...v3.3.2
 [3.3.1]: https://github.com/Real-Fruit-Snacks/certapi/compare/v3.3.0...v3.3.1

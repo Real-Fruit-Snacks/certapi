@@ -95,4 +95,49 @@ public class WebSocketCloseCodeTests
         await ServersTests.WaitUntil(() => { lock (received) return received.Count == 3; });
         lock (received) Assert.Equal(["a", "b", "c"], received);
     }
+
+    [Fact]
+    public async Task Ws_sends_a_long_input_to_a_server_that_answers_every_line()
+    {
+        int received = 0;
+        string answer = new('x', 16_000);
+        using var server = new Peer(async (stream, ct) =>
+        {
+            using var socket = await UpgradeAsync(stream, ct);
+            while (await ReceiveAsync(socket, ct) is { Length: > 0 }) { received++; await SendAsync(socket, answer, ct); }
+        });
+        var se = new StringWriter();
+        string input = string.Concat(Enumerable.Repeat(new string('y', 4000) + "\n", 2000));
+        int code = await Task.Run(() => ApiTester.Cli.CliApp.Run(["ws", server.Ws, "--expect", "1", "-q", "--no-config"], new StringReader(input), new StringWriter(), se, new MemoryStream(),
+            RunningCommand.Services(CancellationToken.None))).WaitAsync(Wire.Limit);
+        Assert.True(code == 0, se.ToString());
+        Assert.Equal("", se.ToString());
+        await ServersTests.WaitUntil(() => Volatile.Read(ref received) == 2000);
+    }
+
+    /// <summary>As from <c>yes</c>, or a log that is being followed.</summary>
+    private sealed class EndlessLines : TextReader
+    {
+        public override async ValueTask<string?> ReadLineAsync(CancellationToken ct)
+        {
+            await Task.Delay(20, ct);
+            return "y";
+        }
+    }
+
+    [Fact]
+    public async Task Ws_leaves_an_input_that_never_ends()
+    {
+        using var server = new Peer(async (stream, ct) =>
+        {
+            using var socket = await UpgradeAsync(stream, ct);
+            await SendAsync(socket, "welcome", ct);
+            while (await ReceiveAsync(socket, ct) is { Length: > 0 }) { }
+        });
+        var se = new StringWriter();
+        int code = await Task.Run(() => ApiTester.Cli.CliApp.Run(["ws", server.Ws, "--expect", "1", "-q", "--no-config"], new EndlessLines(), new StringWriter(), se, new MemoryStream(),
+            RunningCommand.Services(CancellationToken.None))).WaitAsync(Wire.Limit);
+        Assert.True(code == 0, se.ToString());
+        Assert.Contains("the rest of it was not sent", se.ToString());
+    }
 }
