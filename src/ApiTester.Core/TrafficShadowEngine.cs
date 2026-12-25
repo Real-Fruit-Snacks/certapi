@@ -329,8 +329,6 @@ public sealed class TrafficShadowEngine : IAsyncDisposable
                 Array.Empty<HeaderDiff>(),
                 Array.Empty<BodyDiff>());
             RecordDiff(rejected, job, safeBase, exportEligible: false);
-            Interlocked.Increment(ref _errors);
-            Interlocked.Increment(ref _completed);
             return;
         }
 
@@ -400,8 +398,6 @@ public sealed class TrafficShadowEngine : IAsyncDisposable
                 safeBodyDiffs);
 
             RecordDiff(record, job, safeUrl, exportEligible: true);
-            if (!diff.Identical) Interlocked.Increment(ref _drifted);
-            Interlocked.Increment(ref _completed);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -425,8 +421,6 @@ public sealed class TrafficShadowEngine : IAsyncDisposable
                 Array.Empty<BodyDiff>());
 
             RecordDiff(record, job, safeUrl, exportEligible: true);
-            Interlocked.Increment(ref _errors);
-            Interlocked.Increment(ref _completed);
         }
     }
 
@@ -535,6 +529,10 @@ public sealed class TrafficShadowEngine : IAsyncDisposable
             });
         }
 
+        // Counted before the listener is told, so that it finds this exchange in the counts.
+        if (record.ShadowError is not null) Interlocked.Increment(ref _errors);
+        else if (!record.Identical) Interlocked.Increment(ref _drifted);
+        Interlocked.Increment(ref _completed);
         _onDiff?.Invoke(record);
     }
 
