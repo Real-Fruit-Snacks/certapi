@@ -10,10 +10,11 @@ on:
 permissions:
   contents: read
 
-# A newer push to a pull request stops the run it replaces. Runs on main always finish.
+# A newer push to a pull request stops the run it replaces. On main each run has a group of its own,
+# so all of them finish.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   changes:
@@ -28,14 +29,15 @@ jobs:
           fetch-depth: 0
 
       # The tests read README.md, CHANGELOG.md and wiki/, and the exe carries wiki/ and docs/icon.svg.
-      # Nothing builds or tests the other pages, so for those the art job is enough.
+      # Nothing builds or tests the other pages, so for a pull request with only those the art job is
+      # enough. Runs on main always build and test.
       - name: Did anything the builds or tests read change?
         id: filter
         env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           code=true
-          if changed=$(git diff --name-only "$BASE...HEAD") && [ -n "$changed" ]; then
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && changed=$(git diff --name-only "$BASE...HEAD") && [ -n "$changed" ]; then
             echo "$changed"
             grep -vE '^docs/|^(CONTRIBUTING|SECURITY)\.md$|^\.github/(ISSUE_TEMPLATE/|pull_request_template\.md$)' <<< "$changed" > code.txt || true
             grep -xF docs/icon.svg <<< "$changed" >> code.txt || true
