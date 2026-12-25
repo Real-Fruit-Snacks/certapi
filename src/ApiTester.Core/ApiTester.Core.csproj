@@ -15,9 +15,9 @@
     <PackedText Include="..\..\wordlists\common-api-endpoints.txt" Pack="wordlist" />
     <!-- The icon and fonts an HTML report carries inside it. -->
     <EmbeddedResource Include="..\..\docs\icon.svg" LogicalName="ApiTester.Core.Report.icon.svg" />
-    <EmbeddedResource Include="..\..\docs\fonts\albert-sans-latin.woff2" LogicalName="ApiTester.Core.Report.fonts.albert-sans-latin.woff2" />
-    <EmbeddedResource Include="..\..\docs\fonts\azeret-mono-latin.woff2" LogicalName="ApiTester.Core.Report.fonts.azeret-mono-latin.woff2" />
-    <EmbeddedResource Include="..\..\docs\fonts\big-shoulders-stencil-latin.woff2" LogicalName="ApiTester.Core.Report.fonts.big-shoulders-stencil-latin.woff2" />
+    <EmbeddedResource Include="ReportFonts\albert-sans.woff2" LogicalName="ApiTester.Core.Report.fonts.albert-sans.woff2" />
+    <EmbeddedResource Include="ReportFonts\azeret-mono.woff2" LogicalName="ApiTester.Core.Report.fonts.azeret-mono.woff2" />
+    <EmbeddedResource Include="ReportFonts\big-shoulders-stencil.woff2" LogicalName="ApiTester.Core.Report.fonts.big-shoulders-stencil.woff2" />
     <!-- The handbook, for `certapi wiki` and the MCP server's `certapi://wiki/*` and `wiki_search`. -->
     <PackedText Include="..\..\wiki\*.md" Pack="wiki" />
   </ItemGroup>
