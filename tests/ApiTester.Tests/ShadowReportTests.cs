@@ -51,6 +51,25 @@ public class ShadowReportTests
     }
 
     [Fact]
+    public async Task A_listener_finds_the_exchange_it_is_told_about_in_the_counts()
+    {
+        await using var canary = new RawHttpServer(_ => RawHttpServer.Response(200, "OK", "another answer"));
+        var seen = new List<(long Completed, long Drifted, long Errors)>();
+        TrafficShadowEngine? engine = null;
+        // One worker, so the exchanges are compared in order.
+        engine = new TrafficShadowEngine(new ShadowOptions(new Uri(canary.BaseUrl), MaxWorkers: 1),
+            _ => seen.Add((engine!.CompletedCount, engine.DriftedCount, engine.ErrorCount)));
+        await using (engine)
+        {
+            Assert.True(engine.TryEnqueue(Job(1, "an answer")));
+            Assert.True(engine.TryEnqueue(Job(2, "an answer") with { PathAndQuery = "//elsewhere.example/" }));   // refused
+            await engine.FlushAndWriteOutputsAsync(ServeFixture.Limit);
+        }
+
+        Assert.Equal([(1, 1, 0), (2, 1, 1)], seen);
+    }
+
+    [Fact]
     public async Task The_closing_summary_says_what_was_not_compared()
     {
         await using var site = new RawHttpServer(_ => RawHttpServer.Response(200, "OK", new string('x', 200)));
