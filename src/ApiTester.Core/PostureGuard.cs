@@ -412,9 +412,21 @@ public sealed class PostureGuard : IAsyncDisposable
         catch { try { ctx.Response.Close(); } catch { } }
     }
 
-    public static List<GuardTargetConfig> LoadTargetsFromFile(string path) =>
-        JsonSerializer.Deserialize(InputText.ReadFile(path), PostureGuardJsonContext.Default.ListGuardTargetConfig)
-        ?? new List<GuardTargetConfig>();
+    public static List<GuardTargetConfig> LoadTargetsFromFile(string path)
+    {
+        string text = InputText.ReadFile(path);
+        using (var doc = JsonDocument.Parse(text))
+            if (doc.RootElement.ValueKind != JsonValueKind.Array)
+                throw new InvalidDataException("""it holds no list of targets, such as [{"name":"api","url":"https://api.example.com/health"}].""");
+        var targets = JsonSerializer.Deserialize(text, PostureGuardJsonContext.Default.ListGuardTargetConfig) ?? [];
+        for (int i = 0; i < targets.Count; i++)
+        {
+            // A null in the file gets past the types.
+            if (string.IsNullOrWhiteSpace(targets[i]?.Url)) throw new InvalidDataException($"target {i + 1} has no \"url\".");
+            if (string.IsNullOrWhiteSpace(targets[i].Method)) targets[i].Method = "GET";
+        }
+        return targets;
+    }
 
     private static string LabelsFor(GuardTargetSnapshot s) =>
         $"target=\"{EscapeLabel(s.Name)}\",url=\"{EscapeLabel(s.Url)}\"";

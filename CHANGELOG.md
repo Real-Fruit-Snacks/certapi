@@ -6,9 +6,36 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- HTML reports are about 54 KB smaller. The fonts inside hold only the weights and letters a report uses.
+
 ### Fixed
 
 - `mitm` could write more exchanges than its limit of 10,000 into a HAR, OpenAPI or collection export when responses were still arriving as the proxy stopped. They now take the place of the oldest exchanges, and the warning counts those as left out.
+- Variables in the form bodies of imported Postman, Insomnia and Bruno requests, and of a cURL command with `--data-urlencode`, are percent-encoded when they are filled in, so a password with a `+` or `&` in it arrives as it is. The importers write them as `{{urlencode:name}}`, which works anywhere a variable does. Import a collection again to get this.
+- `?wsdl` in an imported address that also has a variable in it is sent as `?wsdl`. It used to be sent as `?wsdl=`.
+- `token --client-auth basic` encodes special characters in the client id and secret, as RFC 6749 asks. `--client-auth basic-raw` sends them as they are.
+- `bench` and `diff-env` count a request whose connection the server dropped as failed. The request used to be sent again without a word, so a server that loses connections looked healthy.
+- `bench --streams` keeps to the number of HTTP/2 streams the server allows. The streams above it used to be counted as network failures.
+- `send --watch` and `send --all-ips` save the cookies they receive to `--cookie-jar`, and give the verdict of `--origin`. `--all-ips` uses the addresses of `--resolve` when it names the host.
+- `send -G --data-file` puts the file's text into the address. It used to send it as a body.
+- `call` refuses a path parameter whose `{{variable}}` is empty. It used to send a request to another path.
+- `mcp --record-cassette` records the requests of `run_chain`, `diff_known_good`, `diff_env`, `sse_read` and `cors_check` too, and all of them as they were sent.
+- `mcp --dry-run` shows saved requests and chains with their variables filled in. Secrets are shown as `REDACTED`.
+- `mcp` sends progress notes while a tool works. They used to arrive together with its result.
+- `mcp --summarize-above` returns a body whole when its summary would be larger.
+- The MCP tool `cert_health` goes through an `http://` proxy given with `--proxy`, and checks `--pinnedpubkey`.
+- `pki serve` answers an OCSP request about several certificates for each of them.
+- `ws` reports the close codes 1012, 1013 and 1014, which used to become 1006. `serve --allow-upgrade` passes them on as 1001 or 1011, with the original code in the reason.
+- `ws --expect` sends all of its piped input before it ends.
+- `serve` notices sooner that a caller has left.
+- `cassette`, `twin` and `export sdk --from-openapi` refuse a file of another kind, such as a HAR file. It used to count as an empty one.
+- `trace --replay-events` refuses a file without trace events in it.
+- `twin`, `mitm`, `pki serve`, `mcp --http`, `guard --listen-port` and `serve --h2-listener` name the port that is taken and the option that changes it.
+- `guard --targets` says which target has no `url`, and that a file holds no list of targets.
+- `pki issue --days` past the end of the CA says how many days the CA can give.
+- `tls`, `doctor --http3` and `certs --health` say in words why a certificate is not trusted, as `send` does. `tls` says nothing about the trust of a server that never answered.
 
 ## [4.0.0] - 2026-12-24
 

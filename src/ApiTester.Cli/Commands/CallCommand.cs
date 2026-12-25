@@ -80,6 +80,7 @@ public static class CallCommand
         if (missing.Count > 0) throw new CliUsageException($"{wanted} needs --param for: {string.Join(", ", missing)}.");
 
         string path = op.PathTemplate;
+        var pathValues = new List<(string Name, string Value)>();
         var forward = new List<string>();
         var joinedQuery = new List<string>();
         foreach (var p in op.Parameters.Where(p => given.ContainsKey(p.Name)))
@@ -96,10 +97,8 @@ public static class CallCommand
             switch (p.In)
             {
                 case "path":
-                    // Without a value, or with a dot segment, the address is that of something else: a
-                    // DELETE of one item would go to the whole collection.
-                    if (string.Join(separator, values) is ("" or "." or "..") and var part)
-                        throw new CliUsageException($"--param {p.Name} is {(part.Length == 0 ? "empty" : $"'{part}'")}: {op.PathTemplate} needs a value there, or the request goes to another address.");
+                    pathValues.Add((p.Name, string.Join(separator, values)));
+                    RequireSegment(p.Name, pathValues[^1].Value);
                     path = path.Replace("{" + p.Name + "}", string.Join(separator, values.Select(Escape)), StringComparison.Ordinal);
                     break;
                 // Between the values of one pair the separator stands for itself, so a comma inside
@@ -124,6 +123,14 @@ public static class CallCommand
                     hasBody = true;
                     break;
             }
+        }
+
+        // Without a value, or with a dot segment, the address is that of something else: a DELETE of one item
+        // would go to the whole collection.
+        void RequireSegment(string name, string value)
+        {
+            if (value is "" or "." or "..")
+                throw new CliUsageException($"--param {name} is {(value.Length == 0 ? "empty" : $"'{value}'")}: {op.PathTemplate} needs a value there, or the request goes to another address.");
         }
 
         string? baseUrl = server ?? op.BaseUrl;
@@ -151,7 +158,9 @@ public static class CallCommand
         // An answer to HEAD never has a body: the schema is that of the same answer to GET.
         bool bodyless = head || (typedMethod ?? op.Method).Equals("HEAD", StringComparison.OrdinalIgnoreCase);
         Func<ApiResponse, IEnumerable<AssertionRule>>? checks = noValidate ? null : response => Checks(op, response, bodyless);
-        return SendCommand.Run(new Args(sendArgs, "send"), stdout, stderr, bodyOut, services, checks);
+        // Once more with the {{variables}} filled in, which only send can do.
+        return SendCommand.Run(new Args(sendArgs, "send"), stdout, stderr, bodyOut, services, checks,
+            checkValues: resolve => pathValues.ForEach(v => RequireSegment(v.Name, resolve(v.Value))));
     }
 
     /// <summary>The status must be documented, and the body must match its schema, if there can be one.</summary>
@@ -170,8 +179,8 @@ public static class CallCommand
             yield return new AssertionRule { Target = AssertTarget.Body, Path = "$", Op = AssertOp.MatchesSchema, Value = schema };
     }
 
-    /// <summary>Percent-encoded for a URL, with a {{variable}} left for send to fill in.</summary>
-    private static string Escape(string value) => VariableResolver.EscapeOutsideTokens(value, Uri.EscapeDataString);
+    /// <summary>Percent-encoded for a URL, with a {{variable}} left for send to fill in and encode.</summary>
+    private static string Escape(string value) => VariableResolver.EscapeWithVariables(value);
 
     /// <summary>call's own options, which send would not know.</summary>
     private static IEnumerable<string> StripCallOptions(List<string> tokens)

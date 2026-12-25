@@ -136,6 +136,9 @@ public sealed class DriftRunOptions
     public Func<string, string?>? EnvironmentLookup { get; init; }
     /// <summary>Optional URL gate (e.g. MCP host allowlist + path policy) checked per side before sending.</summary>
     public Func<string, string?>? AllowUrl { get; init; }
+    /// <summary>Called with the first exchange of each operation and side, as it was sent. Operations run
+    /// side by side, and so do these calls.</summary>
+    public Action<ApiRequest, ApiResponse>? Sent { get; init; }
 }
 
 /// <summary>Cross-environment API contract drift and regression engine (<c>certapi diff-env</c>).
@@ -474,11 +477,11 @@ public static class EnvironmentDriftRunner
         {
             ct.ThrowIfCancellationRequested();
             var tLeft = client.SendAsync(
-                leftReq, left.ClientCertificate, left.Transport,
+                leftReq, left.ClientCertificate, left.Transport with { FailDropped = true },
                 trustServerCertificate: left.TrustForHost?.Invoke(leftUri.Host),
                 cancellationToken: ct);
             var tRight = client.SendAsync(
-                rightReq, right.ClientCertificate, right.Transport,
+                rightReq, right.ClientCertificate, right.Transport with { FailDropped = true },
                 trustServerCertificate: right.TrustForHost?.Invoke(rightUri.Host),
                 cancellationToken: ct);
 
@@ -493,6 +496,8 @@ public static class EnvironmentDriftRunner
             {
                 leftResp = lr;
                 rightResp = rr;
+                options.Sent?.Invoke(leftReq, lr);
+                options.Sent?.Invoke(rightReq, rr);
                 leftBaseStatusClass = lr.StatusCode is { } lc ? lc / 100 : null;
                 rightBaseStatusClass = rr.StatusCode is { } rc ? rc / 100 : null;
             }

@@ -56,7 +56,8 @@ public static class TlsCommand
             result = result with
             {
                 ServerTrusted = false,
-                TrustProblem = result.ServerTrusted || result.TrustProblem is null ? wrongKey : result.TrustProblem + "; " + wrongKey
+                TrustProblem = result.ServerTrusted || result.TrustProblem is null ? wrongKey : result.TrustProblem + "; " + wrongKey,
+                TrustReason = result.ServerTrusted || result.TrustReason is null ? wrongKey : result.TrustReason + "; " + wrongKey
             };
         }
 
@@ -107,7 +108,9 @@ public static class TlsCommand
             string pqLabel = !pq.Probed ? "NOT PROBED" : pq.Supported ? "SUPPORTED" : "not negotiated";
             o.WriteLine($"  pq/ml-kem  {pqLabel} — {pq.Detail}");
         }
-        o.WriteLine($"  trusted    {(r.ServerTrusted ? "yes" : "NO — " + r.TrustProblem)}");
+        // A handshake that ended before the server's certificate came says nothing about it.
+        if (r.Chain.Count == 0 && r.Error is not null) return;
+        o.WriteLine($"  trusted    {(r.ServerTrusted ? "yes" : "NO — " + r.TrustReason)}");
         for (int i = 0; i < r.Chain.Count; i++)
         {
             var c = r.Chain[i];

@@ -15,7 +15,8 @@ internal static class Http10Connections
     private const string Added = "cLoSe";
 
     /// <summary>Installs this on a handler, after a filter the handler already has.</summary>
-    public static void Install(SocketsHttpHandler handler)
+    /// <param name="failDropped"><see cref="TransportOptions.FailDropped"/>.</param>
+    public static void Install(SocketsHttpHandler handler, bool failDropped = false)
     {
         var before = handler.PlaintextStreamFilter;
         handler.PlaintextStreamFilter = async (context, ct) =>
@@ -23,7 +24,7 @@ internal static class Http10Connections
             var stream = before is null ? context.PlaintextStream : await before(context, ct).ConfigureAwait(false);
             // A proxy's answer to CONNECT is no response of the server's: the tunnel begins after it.
             return context.NegotiatedHttpVersion.Major == 1 && context.InitialRequestMessage.Method != HttpMethod.Connect
-                ? new ResponseStream(stream) : stream;
+                ? new ResponseStream(stream, failDropped) : stream;
         };
     }
 
@@ -33,7 +34,7 @@ internal static class Http10Connections
 
     /// <summary>Looks at the first bytes of a connection's first response. Everything passes straight
     /// through from there on, unless they say HTTP/1.0.</summary>
-    private sealed class ResponseStream(Stream inner) : Stream
+    private sealed class ResponseStream(Stream inner, bool failDropped) : Stream
     {
         private const int MaxHead = 64 * 1024;
 
@@ -44,8 +45,27 @@ internal static class Http10Connections
         private byte[]? _held;
         private int _heldAt, _heldEnd;
 
+        // A request was written, and nothing has come back since.
+        private volatile bool _unanswered;
+
         public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default) =>
+            failDropped ? ReadAnswerAsync(buffer, ct) : ReadOnAsync(buffer, ct);
+
+        private ValueTask<int> ReadOnAsync(Memory<byte> buffer, CancellationToken ct) =>
             _state == State.Passing && _held is null ? inner.ReadAsync(buffer, ct) : ReadHeadAsync(buffer, ct);
+
+        /// <summary>The stack takes an IOException, or an end, before the first byte of an answer as leave to
+        /// send the request again. Any other exception goes to the caller.</summary>
+        private async ValueTask<int> ReadAnswerAsync(Memory<byte> buffer, CancellationToken ct)
+        {
+            int read;
+            try { read = await ReadOnAsync(buffer, ct).ConfigureAwait(false); }
+            catch (IOException ex) when (_unanswered) { throw new HttpRequestException(HttpRequestError.ResponseEnded, ex.Message, ex); }
+            if (read > 0) _unanswered = false;
+            else if (_unanswered && buffer.Length > 0)
+                throw new HttpRequestException(HttpRequestError.ResponseEnded, "The server closed the connection without an answer.");
+            return read;
+        }
 
         private async ValueTask<int> ReadHeadAsync(Memory<byte> buffer, CancellationToken ct)
         {
@@ -128,7 +148,11 @@ internal static class Http10Connections
         {
             // On a connection an HTTP/1.0 server keeps, any response can be the last. The rest of a
             // request's body is no new request: its response may be on the way already.
-            if (_state == State.Waiting && StartsRequest(buffer.Span)) _state = State.Expecting;
+            if ((failDropped || _state == State.Waiting) && StartsRequest(buffer.Span))
+            {
+                _unanswered = true;
+                if (_state == State.Waiting) _state = State.Expecting;
+            }
             return inner.WriteAsync(buffer, ct);
         }
 
@@ -136,7 +160,7 @@ internal static class Http10Connections
             bytes.IndexOf((byte)'\n') is > 0 and var end && bytes[..end].EndsWith(" HTTP/1.1\r"u8);
 
         public override Task CopyToAsync(Stream destination, int bufferSize, CancellationToken ct) =>
-            _state == State.Passing && _held is null ? inner.CopyToAsync(destination, bufferSize, ct) : base.CopyToAsync(destination, bufferSize, ct);
+            _state == State.Passing && _held is null && !_unanswered ? inner.CopyToAsync(destination, bufferSize, ct) : base.CopyToAsync(destination, bufferSize, ct);
 
         public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken ct) => ReadAsync(buffer.AsMemory(offset, count), ct).AsTask();
         public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken ct) => WriteAsync(buffer.AsMemory(offset, count), ct).AsTask();

@@ -17,8 +17,11 @@ public enum OAuthClientAuth
 {
     /// <summary>client_id / client_secret in the form body (client_secret_post).</summary>
     Body,
-    /// <summary>HTTP Basic with client_id:client_secret (client_secret_basic).</summary>
+    /// <summary>HTTP Basic with client_id:client_secret, each form-encoded first (client_secret_basic,
+    /// RFC 6749 section 2.3.1).</summary>
     Basic,
+    /// <summary>The same with both as they are, for a server that does not decode them.</summary>
+    BasicRaw,
     /// <summary>A JWT client assertion signed with the client certificate's private key
     /// (private_key_jwt, RFC 7523). No secret exists; the key can stay in the Windows store.</summary>
     PrivateKeyJwt,
@@ -180,11 +183,7 @@ public static class OAuthClient
             Content = new FormUrlEncodedContent(form)
         };
         message.Headers.TryAddWithoutValidation("Accept", "application/json");
-        if (req.ClientAuth == OAuthClientAuth.Basic && req.ClientId is { Length: > 0 })
-        {
-            string basic = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{req.ClientId}:{req.ClientSecret}"));
-            message.Headers.TryAddWithoutValidation("Authorization", "Basic " + basic);
-        }
+        AddBasic(message, req);
 
         string raw;
         try
@@ -254,9 +253,7 @@ public static class OAuthClient
             using var message = new HttpRequestMessage(HttpMethod.Post, req.DeviceAuthorizationEndpoint)
             { Content = new FormUrlEncodedContent(form) };
             message.Headers.TryAddWithoutValidation("Accept", "application/json");
-            if (req.ClientAuth == OAuthClientAuth.Basic && req.ClientId is { Length: > 0 })
-                message.Headers.TryAddWithoutValidation("Authorization", "Basic " +
-                    Convert.ToBase64String(Encoding.UTF8.GetBytes($"{req.ClientId}:{req.ClientSecret}")));
+            AddBasic(message, req);
             using var response = await http.SendAsync(message, ct);
             raw = await response.Content.ReadAsStringAsync(ct);
         }
@@ -339,6 +336,16 @@ public static class OAuthClient
             true, access, Str(root, "token_type"), Str(root, "refresh_token"),
             Str(root, "scope"), expiresUtc, expiresIn, null, null, raw);
     }
+
+    private static void AddBasic(HttpRequestMessage message, OAuthRequest req)
+    {
+        if (req.ClientAuth is not (OAuthClientAuth.Basic or OAuthClientAuth.BasicRaw) || req.ClientId is not { Length: > 0 }) return;
+        string pair = req.ClientAuth == OAuthClientAuth.BasicRaw ? $"{req.ClientId}:{req.ClientSecret}" : FormEncoded(req.ClientId) + ":" + FormEncoded(req.ClientSecret);
+        message.Headers.TryAddWithoutValidation("Authorization", "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes(pair)));
+    }
+
+    /// <summary>A value as a form carries it: percent-encoded, a space as '+'.</summary>
+    internal static string FormEncoded(string? value) => Uri.EscapeDataString(value ?? "").Replace("%20", "+");
 
     private static OAuthTokenResult Failure(string? error, string? desc, string raw) =>
         new(false, null, null, null, null, null, null, error, desc, raw);

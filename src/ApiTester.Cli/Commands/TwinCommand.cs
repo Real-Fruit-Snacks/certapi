@@ -132,7 +132,7 @@ public static class TwinCommand
 
         try
         {
-            server.Start();
+            Listening.On(port, server.Start);
             stdout.WriteLine($"Digital twin listening on {server.BaseUrl} ({engine.RouteCount} routes, {engine.CollectionCount} stateful collections, {engine.HarEntryCount} HAR entries, {engine.CassetteEntryCount} cassette entries)" +
                 (diffUri is null ? "" : $" · diffing against {HarWriter.RecordedUrl(diffUri.AbsoluteUri, includeSecrets: false)}"));
             stdout.Flush();

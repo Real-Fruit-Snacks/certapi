@@ -154,8 +154,9 @@ and `ntlm` import as these types.
 | **Device code** | `--grant device` | Interactive, for a machine with no browser |
 
 It sends client credentials in the body (`client_secret_post`) or, with `--client-auth basic`, as a
-Basic header (`client_secret_basic`), and the **token endpoint itself can require mTLS**. It prints
-the token; `--save --for <api-url>` also stores it for the API's host, so later requests there attach
+Basic header (`client_secret_basic`), and the **token endpoint itself can require mTLS**. `basic`
+percent-encodes special characters in the id and the secret, as RFC 6749 asks; for a server that expects
+them as they are, use `--client-auth basic-raw`. It prints the token; `--save --for <api-url>` also stores it for the API's host, so later requests there attach
 it:
 
 ```powershell

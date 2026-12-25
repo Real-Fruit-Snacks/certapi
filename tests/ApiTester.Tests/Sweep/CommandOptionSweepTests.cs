@@ -35,7 +35,7 @@ public class CommandOptionSweepTests
     {
         var (code, err) = Run("--no-config", "token", "--token-url", "https://idp.example/token", "--client-id", "c", "--client-secret", "s", "--client-auth", "basci");
         Assert.Equal(ExitCodes.Usage, code);
-        Assert.Contains("body, basic, private_key_jwt or tls_client_auth", err);
+        Assert.Contains("body, basic, basic-raw, private_key_jwt or tls_client_auth", err);
     }
 
     [Theory]

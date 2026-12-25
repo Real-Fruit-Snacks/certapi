@@ -705,7 +705,7 @@ public static class ServeCommand
             var h2QuickEdit = ConsoleQuickEdit.SuspendWhile(services.StderrIsTerminal);
             try
             {
-                h2Server.Start();
+                Listening.On(port, h2Server.Start);
                 h2ShadowEngine = CreateShadowEngine();
                 h2Watches = StartWatches(policy.Health);
                 Log($"HTTP/2 + gRPC gateway listening on {h2Server.BaseUrl}/ (ALPN {(tls ? "h2, http/1.1" : "h2c, http/1.1")}, trailers preserved)");

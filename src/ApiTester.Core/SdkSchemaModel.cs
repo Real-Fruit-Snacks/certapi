@@ -109,6 +109,9 @@ public static class SdkSchemaModel
 
         using var doc = JsonDocument.Parse(openApiJson, new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
         var root = doc.RootElement;
+        if (root.ValueKind != JsonValueKind.Object || !root.EnumerateObject().Any(p => p.Name is "openapi" or "swagger" or "paths" or "components" or "definitions"))
+            throw new FormatException("this is not an OpenAPI document: it has no \"openapi\" and no \"paths\"." +
+                                      (root.TryGetProperty("log", out _) ? " It looks like a HAR file: give it with --from-har." : ""));
         var schema = new SdkSchema { SourceKind = "openapi" };
         var typeMap = new Dictionary<string, SdkType>(StringComparer.OrdinalIgnoreCase);
 

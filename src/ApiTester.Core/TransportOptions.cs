@@ -84,6 +84,10 @@ public sealed record TransportOptions
     public bool Decompress { get; init; } = true;
     public HttpVersionMode Version { get; init; } = HttpVersionMode.Auto;
 
+    /// <summary>A request the server drops without an answer has failed. Otherwise the HTTP stack sends
+    /// one without a body again by itself, up to three times, which a measurement must not hide.</summary>
+    public bool FailDropped { get; init; }
+
     /// <summary>Accept any server certificate. A TLS concern, so it lives with the other transport
     /// settings rather than with the request content.</summary>
     public bool IgnoreServerCertificateErrors { get; init; }

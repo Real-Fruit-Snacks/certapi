@@ -405,8 +405,8 @@ public static class CurlParser
         int at = v.IndexOf('@');
         if (at >= 0 && (eq < 0 || at < eq))
             return readFile is null ? v : v[..at] + (at == 0 ? "" : "=") + EscapeBytes(readFile(option + " @", v[(at + 1)..]));
-        if (eq < 0) return VariableResolver.EscapeOutsideTokens(v, Uri.EscapeDataString);
-        return v[..eq] + (eq == 0 ? "" : "=") + VariableResolver.EscapeOutsideTokens(v[(eq + 1)..], Uri.EscapeDataString);
+        if (eq < 0) return VariableResolver.EscapeWithVariables(v);
+        return v[..eq] + (eq == 0 ? "" : "=") + VariableResolver.EscapeWithVariables(v[(eq + 1)..]);
     }
 
     /// <summary>Percent-encodes bytes that need not be text.</summary>

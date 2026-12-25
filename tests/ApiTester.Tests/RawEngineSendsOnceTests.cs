@@ -45,13 +45,24 @@ public sealed class RawEngineSendsOnceTests
     }
 
     [Theory]
-    [InlineData("POST", 2)]
-    [InlineData("GET", 3)]
-    public void Bench(string method, int received)
+    [InlineData("POST", "--raw-engine")]
+    [InlineData("GET", "--raw-engine")]
+    [InlineData("POST", "--http1.1")]
+    [InlineData("GET", "--http1.1")]
+    public void Bench_counts_a_dropped_request_as_a_failure(string method, string engine)
     {
         using var site = new Site(takeSecond: true);
-        Run(5, "bench", site.Url, "-X", method, "-n", "2", "-c", "1", "--raw-engine", "--no-proxy");
-        Assert.Equal(received, site.Lines.Count);
+        var r = Run(5, "bench", site.Url, "-X", method, "-n", "10", "-c", "1", engine, "--no-proxy", "--json");
+        using var json = System.Text.Json.JsonDocument.Parse(r.Out);
+        Assert.Equal((10, 5, 5), (site.Lines.Count, json.RootElement.GetProperty("succeeded").GetInt32(), json.RootElement.GetProperty("failed").GetInt32()));
+    }
+
+    [Fact]
+    public void Pipelined_requests_are_not_sent_again_either()
+    {
+        using var site = new Site(takeSecond: true);
+        Run(5, "bench", site.Url, "-n", "8", "-c", "1", "--pipeline", "2", "--no-proxy", "--json");
+        Assert.Equal(8, site.Lines.Count);
     }
 
     [Fact]

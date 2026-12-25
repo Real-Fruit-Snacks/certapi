@@ -270,7 +270,7 @@ public static class ConnectionDoctor
             {
                 var leaf = quic.Chain[0];
                 quicDetail.Add($"server certificate: {leaf.Subject} (issuer: {leaf.Issuer})");
-                quicDetail.Add($"trusted: {(quic.ServerTrusted ? "yes" : "no — " + quic.TrustProblem)}");
+                quicDetail.Add($"trusted: {(quic.ServerTrusted ? "yes" : "no — " + quic.TrustReason)}");
                 DateTime nowUtc = DateTime.UtcNow;
                 if (nowUtc < leaf.NotBefore.ToUniversalTime() || nowUtc > leaf.NotAfter.ToUniversalTime())
                     quicNotTimeValid = true;
@@ -283,7 +283,7 @@ public static class ConnectionDoctor
             if (!quic.ServerTrusted && !options.IgnoreServerCertificateErrors)
             {
                 stages.Add(DoctorStage.Fail("quic",
-                    $"handshake succeeded ({quic.Protocol}, alpn {quic.Alpn ?? "h3"}) but server certificate is untrusted: {quic.TrustProblem}",
+                    $"handshake succeeded ({quic.Protocol}, alpn {quic.Alpn ?? "h3"}) but server certificate is untrusted: {quic.TrustReason}",
                     clock.Elapsed - start, quicDetail,
                     advice: "Supply the issuing CA with --ca-file, pin the server certificate with 'certapi trust', or pass --insecure to bypass."));
                 return new DoctorReport(url, stages, serverChainPems);

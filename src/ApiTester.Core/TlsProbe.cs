@@ -36,6 +36,9 @@ public sealed record TlsProbeResult
     [System.Text.Json.Serialization.JsonIgnore]
     public bool ServerRevoked { get; init; }
     public string? TrustProblem { get; init; }
+    /// <summary><see cref="TrustProblem"/> in words, for a person.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? TrustReason { get; init; }
     public IReadOnlyList<TlsCertificateInfo> Chain { get; init; } = Array.Empty<TlsCertificateInfo>();
     public TimeSpan Elapsed { get; init; }
     public TlsFingerprintInfo? Fingerprint { get; init; }
@@ -55,7 +58,7 @@ public static class TlsProbe
     public static async Task<TlsProbeResult> ProbeAsync(string host, int port, StartTls startTls, string? sni,
         X509Certificate2? clientCertificate, IReadOnlyList<string> alpn, TransportOptions transport, TimeSpan timeout,
         CancellationToken ct = default, bool probePostQuantum = false,
-        Func<X509Certificate2?, bool>? trustPredicate = null)
+        Func<X509Certificate2?, bool>? trustPredicate = null, bool useProxy = false)
     {
         var clock = System.Diagnostics.Stopwatch.StartNew();
         if (transport.Version == HttpVersionMode.Http3)
@@ -68,7 +71,10 @@ public static class TlsProbe
         TimeSpan connected = TimeSpan.Zero;
         try
         {
-            network = await ConnectionDialer.DialAsync(transport with { Proxy = ProxyMode.None }, new DnsEndPoint(host, port), limit.Token);
+            var target = new DnsEndPoint(host, port);
+            network = useProxy && ConnectionDialer.ExplicitProxy(transport, target) is { Scheme: "http" } proxy
+                ? await ConnectionDialer.TunnelAsync(transport, proxy, target, limit.Token)
+                : await ConnectionDialer.DialAsync(transport with { Proxy = ProxyMode.None }, target, limit.Token);
             connected = clock.Elapsed;
             if (network is NetworkStream ns) remote = ns.Socket.RemoteEndPoint?.ToString();
             if (startTls != StartTls.None) await UpgradeAsync(network, startTls, host, limit.Token);
@@ -87,7 +93,7 @@ public static class TlsProbe
         var issuers = new List<string>();
         var chain = new List<TlsCertificateInfo>();
         var chainPems = new List<string>();
-        string? trustProblem = null;
+        string? trustProblem = null, trustReason = null;
         bool trusted = false;
         bool serverRevoked = false;
 
@@ -116,8 +122,8 @@ public static class TlsProbe
                 chain.Add(Describe(x2));
                 try { chainPems.Add(x2.ExportCertificatePem()); } catch { }
             }
-            var (judged, judgedFlags) = EvaluateProbeTrust(cert, x509Chain, errors, transport, trustPredicate,
-                out trusted, out serverRevoked, out trustProblem);
+            var (judged, judgedFlags) = EvaluateProbeTrust(cert, x509Chain, errors, transport, trustPredicate, sni ?? host,
+                out trusted, out serverRevoked, out trustProblem, out trustReason);
             _ = judged;
             _ = judgedFlags;
             return true;   // a probe looks at a bad certificate rather than stopping at it
@@ -195,7 +201,7 @@ public static class TlsProbe
                 AcceptableIssuers = issuers.Distinct().ToList(),
                 ClientCertificateSent = ssl.LocalCertificate is { } sent ? sent.Subject : null,
                 RefusedAfterHandshake = refused,
-                ServerTrusted = trusted, ServerRevoked = serverRevoked, TrustProblem = trustProblem, Chain = chain,
+                ServerTrusted = trusted, ServerRevoked = serverRevoked, TrustProblem = trustProblem, TrustReason = trustReason, Chain = chain,
                 ChainPems = chainPems.Count > 0 ? chainPems : null,
                 Fingerprint = fingerprint,
                 PostQuantum = pqResult
@@ -211,7 +217,7 @@ public static class TlsProbe
                 Host = host, Port = port, RemoteAddress = remote, Connected = true, Elapsed = clock.Elapsed,
                 Error = "TLS handshake failed: " + (ex.InnerException?.Message is { } inner ? $"{ex.Message} ({inner})" : ex.Message),
                 ClientCertificateRequested = requested, AcceptableIssuers = issuers.Distinct().ToList(),
-                ServerTrusted = trusted, ServerRevoked = serverRevoked, TrustProblem = trustProblem, Chain = chain,
+                ServerTrusted = trusted, ServerRevoked = serverRevoked, TrustProblem = trustProblem, TrustReason = trustReason, Chain = chain,
                 ChainPems = chainPems.Count > 0 ? chainPems : null,
                 Fingerprint = fingerprint
             };
@@ -225,9 +231,11 @@ public static class TlsProbe
         SslPolicyErrors errors,
         TransportOptions transport,
         Func<X509Certificate2?, bool>? trustPredicate,
+        string name,
         out bool trusted,
         out bool serverRevoked,
-        out string? trustProblem)
+        out string? trustProblem,
+        out string? trustReason)
     {
         var rawFlags = RevocationCheck.ChainFlagsOf(x509Chain);
         var (judged, judgedFlags) = ExtraRoots.Reconsider(errors, rawFlags, cert, x509Chain, transport.ExtraRoots);
@@ -285,6 +293,11 @@ public static class TlsProbe
             : !trusted
                 ? (decision.RefusedByRevocation == RevocationStatus.Unknown ? "RevocationStatusUnknown" : judged.ToString())
                 : null;
+        trustReason = serverRevoked ? "it was revoked"
+            : trusted ? null
+            : decision.RefusedByRevocation == RevocationStatus.Unknown ? "whether it was revoked could not be found out"
+            : cert is null ? "the server presented no certificate"
+            : UntrustedServer.Reasons(cert, judgedFlags, judged, name, out _);
         return (judged, judgedFlags);
     }
 
@@ -317,7 +330,7 @@ public static class TlsProbe
 
         var chain = new List<TlsCertificateInfo>();
         var chainPems = new List<string>();
-        string? trustProblem = null;
+        string? trustProblem = null, trustReason = null;
         bool trusted = false;
         bool serverRevoked = false;
         bool requested = false;
@@ -349,8 +362,8 @@ public static class TlsProbe
                     chain.Add(Describe(x2));
                     try { chainPems.Add(x2.ExportCertificatePem()); } catch { }
                 }
-                var (_, _) = EvaluateProbeTrust(cert, x509Chain, errors, transport, trustPredicate,
-                    out trusted, out serverRevoked, out trustProblem);
+                var (_, _) = EvaluateProbeTrust(cert, x509Chain, errors, transport, trustPredicate, sni ?? host,
+                    out trusted, out serverRevoked, out trustProblem, out trustReason);
                 return true;
             },
             LocalCertificateSelectionCallback = (_, _, _, r, acceptable) =>
@@ -406,6 +419,7 @@ public static class TlsProbe
                 ServerTrusted = trusted,
                 ServerRevoked = serverRevoked,
                 TrustProblem = trustProblem,
+                TrustReason = trustReason,
                 Chain = chain,
                 ChainPems = chainPems.Count > 0 ? chainPems : null
             };
@@ -430,6 +444,7 @@ public static class TlsProbe
                 ServerTrusted = trusted,
                 ServerRevoked = serverRevoked,
                 TrustProblem = trustProblem,
+                TrustReason = trustReason,
                 Chain = chain
             };
         }

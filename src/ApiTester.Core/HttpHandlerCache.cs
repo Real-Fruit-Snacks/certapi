@@ -82,7 +82,8 @@ internal sealed record HandlerKey(
     string? PacUrl,
     bool Offline,
     AddressFamilyPreference AddressFamily,
-    string DialKey)
+    string DialKey,
+    bool FailDropped)
 {
     /// <summary>Set for a handler that negotiates TLS itself (a proxy tunnel, QUIC): which of the
     /// two it is, and the destination it was built for, since the proxy configuration can depend
@@ -120,7 +121,8 @@ internal sealed record HandlerKey(
         transport.PacUrl,
         transport.Offline,
         transport.AddressFamily,
-        transport.DialKey);
+        transport.DialKey,
+        transport.FailDropped);
 
     /// <summary>"none" when there is no Windows auth at all, "default" for the signed-in account
     /// (indistinguishable from any other caller asking for the same thing), otherwise the explicit

@@ -252,7 +252,7 @@ public static class InsomniaImport
             {
                 foreach (var p in pathParameters.EnumerateArray())
                     if (Str(p, "name") == wanted && ImportText.Text(p, "value") is { Length: > 0 } value)
-                        return VariableResolver.EscapeOutsideTokens(Translate(value, name, warnings), Uri.EscapeDataString);
+                        return VariableResolver.EscapeWithVariables(Translate(value, name, warnings));
                 return null;
             });
         (model.Path, var typed) = RequestUrl.SplitForEditing(url);
@@ -311,9 +311,8 @@ public static class InsomniaImport
             {
                 model.Body = string.Join("&", formParams.EnumerateArray()
                     .Where(p => !(Bool(p, "disabled") ?? false))
-                    // {{variables}} stay as written so they still resolve; the text around them is encoded.
-                    .Select(p => $"{VariableResolver.EscapeOutsideTokens(Translate(Str(p, "name") ?? "", name, warnings), Uri.EscapeDataString)}=" +
-                                 $"{VariableResolver.EscapeOutsideTokens(Translate(ImportText.Text(p, "value") ?? "", name, warnings), Uri.EscapeDataString)}"));
+                    .Select(p => $"{VariableResolver.EscapeWithVariables(Translate(Str(p, "name") ?? "", name, warnings))}=" +
+                                 $"{VariableResolver.EscapeWithVariables(Translate(ImportText.Text(p, "value") ?? "", name, warnings))}"));
                 model.ContentType = ImportText.ContentTypeOf(model, "application/x-www-form-urlencoded");
             }
             return;

@@ -68,7 +68,13 @@ the same name for a parameter that is a list. Every `send` option works too. See
 An imported query becomes rows that you can edit. An escape that is not UTF-8, such as `%E9` (an é in
 Latin-1) or raw bytes, has no text that a row could hold, and a row cannot say that a name has no `=`, as in
 `?wsdl`. A request with one of these keeps its query in the address, and it is sent as it is written there.
-(A query that also has a `{{variable}}` in it becomes rows, and `?wsdl` is sent as `?wsdl=`.)
+
+## Variables in form bodies and queries
+
+A `{{variable}}` in an imported form body, or in a query that stays in the address, is written as
+[`{{urlencode:variable}}`](09-Environments-and-Variables.md#values-with-special-characters-urlencodename),
+so that a value with a `+`, `&` or `=` in it arrives unchanged. Versions before 4.0.1 left such a variable as it
+was: import a collection again if a secret with one of these characters is refused.
 
 ## Addresses without http://
 

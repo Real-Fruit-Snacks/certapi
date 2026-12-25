@@ -87,6 +87,56 @@ public sealed class SendMoreThanOnceTests
     }
 
     [Theory]
+    [InlineData("--all-ips")]
+    [InlineData("--watch")]
+    public async Task What_the_answers_set_goes_into_the_cookie_jar(string repeated)
+    {
+        int n = 0;
+        await using var server = new RawHttpServer(_ => RawHttpServer.Response(200, "OK", "x", $"Set-Cookie: sid=v{Interlocked.Increment(ref n)}; Max-Age=600"));
+        using var folder = new CliFolder();
+        string jar = folder.File("jar.json");
+        if (repeated == "--all-ips") Assert.Equal(0, folder.Run("send", server.BaseUrl + "/", repeated, "--cookie-jar", jar).Code);
+        else await WatchAsync(server, 2, "--cookie-jar", jar);
+        Assert.Contains(repeated == "--all-ips" ? "v1" : "v2", File.ReadAllText(jar));
+    }
+
+    [Fact]
+    public async Task Origin_gives_its_verdict_for_every_address_and_once_while_watching()
+    {
+        await using var server = new RawHttpServer(r => RawHttpServer.Response(200, "OK", "x", "Access-Control-Allow-Origin: https://app.example"));
+        var all = Run(5, "send", server.BaseUrl + "/", "--all-ips", "--origin", "https://app.example");
+        Assert.Contains("127.0.0.1: cors: a page on https://app.example can read this response", all.Err);
+        string watched = await WatchAsync(server, 3, "--origin", "https://app.example");
+        Assert.Equal(2, watched.Split("cors: a page on https://app.example can read").Length);
+    }
+
+    [Fact]
+    public async Task All_ips_keeps_a_typed_resolve()
+    {
+        await using var server = new RawHttpServer(_ => RawHttpServer.Response(200, "OK", "x"));
+        // The name exists nowhere: only the typed address can answer for it.
+        var r = Run(5, "send", $"http://node.invalid:{server.Port}/", "--all-ips", "--resolve", $"node.invalid:{server.Port}:127.0.0.1", "--no-proxy");
+        Assert.True(r.Code == 0, r.Err);
+        Assert.StartsWith("127.0.0.1 ", r.Out);
+        Assert.Contains("1 address ", r.Out);
+    }
+
+    /// <summary>Runs `send --watch` until the server has had this many requests, and returns its messages.</summary>
+    private static async Task<string> WatchAsync(RawHttpServer server, int requests, params string[] options)
+    {
+        int before = server.Requests.Count;
+        using var stop = new CancellationTokenSource();
+        var se = new StringWriter();
+        var so = new StringWriter();
+        var run = Task.Run(() => CliApp.Run(["send", server.BaseUrl + "/", "--watch", "0.05", .. options, "--no-config"], so, se, services: Servers.RunningCommand.Services(stop.Token)));
+        await Servers.ServersTests.WaitUntil(() => so.ToString().Split('\n').Length > requests || run.IsCompleted);
+        stop.Cancel();
+        Assert.True(await run.WaitAsync(TimeSpan.FromSeconds(20)) == 0, se.ToString());
+        Assert.True(server.Requests.Count - before >= requests);
+        return se.ToString();
+    }
+
+    [Theory]
     [InlineData("-4", "127.0.0.1", "::1")]
     [InlineData("-6", "::1", "127.0.0.1")]
     public void All_ips_keeps_to_the_address_family_that_was_asked_for(string family, string kept, string left)

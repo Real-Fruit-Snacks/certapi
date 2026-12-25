@@ -124,7 +124,7 @@ internal static class McpStreamTools
 
     public static ToolResult EventStream(JsonElement a, X509Certificate2? cert, Func<string, string?> gate,
         TransportOptions transport, TrustPredicates predicates, AppState state, bool noAutoToken,
-        int timeout, long maxBody, CancellationToken ct)
+        int timeout, long maxBody, CancellationToken ct, Action<ApiRequest, ApiResponse>? sent = null)
     {
         string? url = Str(a, "url");
         if (string.IsNullOrWhiteSpace(url)) return Err("url is required");
@@ -150,11 +150,19 @@ internal static class McpStreamTools
             var events = new JsonArray();
             var budget = new Budget(maxBody);
             string ended = "closed";
+            // The part of the stream that was read, as a recording of it holds it.
+            var read = sent is null ? null : new System.Text.StringBuilder();
             try
             {
                 await foreach (var ev in SseClient.StreamAsync(url!, cert, headers, ignoreServerCertificateErrors: false,
                                    transport, predicates.For(uri.Host), limit.Token, allowRedirect: gate))
                 {
+                    if (read is not null)
+                    {
+                        if (ev.Id is not null) read.Append("id: ").Append(ev.Id).Append('\n');
+                        if (ev.Event is not null) read.Append("event: ").Append(ev.Event).Append('\n');
+                        read.Append("data: ").Append(ev.Data.Replace("\n", "\ndata: ")).Append("\n\n");
+                    }
                     var entry = new JsonObject();
                     if (ev.Event is not null) entry["event"] = ev.Event;
                     if (ev.Id is not null) entry["id"] = ev.Id;
@@ -182,6 +190,16 @@ internal static class McpStreamTools
                 ended = "time";
             }
 
+            if (read is { Length: > 0 })
+                sent!(new ApiRequest { Method = HttpMethod.Get, Url = url!, Headers = headers }, new ApiResponse
+                {
+                    StatusCode = 200,
+                    ReasonPhrase = "OK",
+                    Headers = [new("Content-Type", "text/event-stream")],
+                    ContentType = "text/event-stream",
+                    Body = System.Text.Encoding.UTF8.GetBytes(read.ToString()),
+                    Elapsed = clock.Elapsed
+                });
             var result = new JsonObject
             {
                 ["events"] = events,

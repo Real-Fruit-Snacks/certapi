@@ -188,6 +188,8 @@ public static class EtwTlsTracer
         var root = doc.RootElement;
         if (root.ValueKind == JsonValueKind.Null) return null;
         if (root.ValueKind != JsonValueKind.Object) throw new JsonException("an event is a JSON object.");
+        if (!root.EnumerateObject().Any(p => p.Name is "provider" or "timestampUtc" or "eventId" or "eventName"))
+            throw new JsonException("it has no \"provider\", \"eventId\" or \"eventName\", so it is not an event of `certapi trace`.");
 
         Dictionary<string, string>? properties = null;
         if (Value("properties", JsonValueKind.Object) is { } map)

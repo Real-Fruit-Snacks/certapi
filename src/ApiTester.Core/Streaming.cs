@@ -342,7 +342,7 @@ public sealed class WebSocketSession : IAsyncDisposable
         // the invoker's handler, so disposing it here would tear down the socket under the session.
         // A WebSocket handshake answered with a redirect is a failed handshake, never a hop to
         // wherever the Location names with this request's headers and certificate.
-        _invoker = new HttpMessageInvoker(_connection.Handler, disposeHandler: true);
+        _invoker = new HttpMessageInvoker(_closeCode = new WebSocketCloseCode(_connection.Handler), disposeHandler: true);
         try
         {
             await _connection.AskAsync("the WebSocket handshake", async () =>
@@ -356,6 +356,7 @@ public sealed class WebSocketSession : IAsyncDisposable
 
     private StreamConnection? _connection;
     private HttpMessageInvoker? _invoker;
+    private WebSocketCloseCode? _closeCode;
 
     /// <summary>Why the stream stopped when the connection broke rather than closing — a reset, an
     /// abort — so a caller can tell that from a clean close; null otherwise.</summary>
@@ -403,7 +404,7 @@ public sealed class WebSocketSession : IAsyncDisposable
             {
                 yield return new WebSocketMessage(false, "", Array.Empty<byte>(), true, _ws.CloseStatusDescription)
                 {
-                    CloseCode = (int?)_ws.CloseStatus
+                    CloseCode = _closeCode?.Refused ?? (int?)_ws.CloseStatus
                 };
                 yield break;
             }

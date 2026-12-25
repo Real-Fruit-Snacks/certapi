@@ -378,19 +378,21 @@ public class OwnWritersMatchDotNetTests
             Assert.Equal(lines, Enumerable.Select(await Read(lines), EtwTlsTracer.SerializeEventJsonLine));
 
             // What a line leaves out is empty; the last of two properties with one name counts.
-            foreach (string line in new[] { "{}", "{\"provider\":\"p\",\"processId\":7,\"other\":[1],\"properties\":{\"a\":\"b\",\"a\":\"c\"}}", "{\"eventId\":1,\"eventId\":2,\"level\":null}" })
+            foreach (string line in new[] { "{\"provider\":\"p\",\"processId\":7,\"other\":[1],\"properties\":{\"a\":\"b\",\"a\":\"c\"}}", "{\"eventId\":1,\"eventId\":2,\"level\":null}" })
             {
                 var e = JsonSerializer.Deserialize<TlsTraceEvent>(line, CamelNoNullsLine)!;
                 e = e with { Provider = e.Provider ?? "", EventName = e.EventName ?? "", Level = e.Level ?? "", Message = e.Message ?? "" };
                 Assert.Equal(EtwTlsTracer.SerializeEventJsonLine(e), EtwTlsTracer.SerializeEventJsonLine(Assert.Single(await Read(line))));
             }
             Assert.Empty(await Read("null", ""));
+            // A file of something else is not a trace without events in it.
+            Assert.Contains("line 1", (await Assert.ThrowsAsync<InvalidDataException>(() => Read("{\"name\":\"package\"}"))).Message);
 
             foreach (string line in new[] { "[]", "5", "{", "{\"provider\":1}", "{\"eventId\":\"1\"}", "{\"eventId\":null}", "{\"eventId\":1.5}", "{\"processId\":99999999999}",
                 "{\"timestampUtc\":\"yesterday\"}", "{\"timestampUtc\":null}", "{\"properties\":[]}", "{\"properties\":{\"a\":1}}" })
             {
                 Assert.ThrowsAny<JsonException>(() => JsonSerializer.Deserialize<TlsTraceEvent>(line, CamelNoNullsLine));
-                Assert.StartsWith("Invalid JSONL event at line 2: ", (await Assert.ThrowsAsync<InvalidDataException>(() => Read("{}", line))).Message);
+                Assert.StartsWith("Invalid JSONL event at line 2: ", (await Assert.ThrowsAsync<InvalidDataException>(() => Read("{\"eventId\":1}", line))).Message);
             }
         }
         finally { File.Delete(file); }

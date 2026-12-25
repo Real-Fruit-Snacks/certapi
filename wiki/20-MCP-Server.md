@@ -68,7 +68,7 @@ environment variables (`CERTAPI_CERT_PIN`, `CERTAPI_MCP_TOKEN`) instead.
 | `inspect_cert` | Inspect full X.509 details for a store certificate offline |
 | `inspect_token` | Decode a JWT header, claims, scopes, roles, and expiry offline |
 | `inspect_auth` | Decode inline JWT, SAML 2.0 XML/Base64/Deflate, ASN.1/X.509/CRL/OCSP, SPNEGO/NTLM (NTLMv2 redacted), or OIDC JSON offline |
-| `cert_health` | Audit local store certificates and optional inline `https://` allowed targets for expiry windows. It always connects to a target directly, never through `--proxy` |
+| `cert_health` | Audit local store certificates and optional inline `https://` allowed targets for expiry windows. Uses an `http://` proxy given with `--proxy` (any other target connection is direct) and reports a key that is not one of the `--pinnedpubkey` pins |
 | `diff_known_good` | Compare a saved request's live response against its stored known-good baseline |
 | `diff_env` | Compare two environments or explicit URLs for status, schema, header, CORS, TLS, and latency drift (safe read-only methods by default) |
 | `graphql_introspect` | Run GraphQL `__schema` introspection (summary or SDL) over mTLS (allowed under `--read-only`) |
@@ -118,7 +118,7 @@ The server is **dual-era**: handshake-era clients (`initialize`, revisions `2024
 `2025-11-25`) and stateless `2026-07-28` clients (`server/discover` and `_meta` protocol headers)
 work on the same process. When a request supplies `_meta.progressToken`, multi-step tools (`doctor`,
 `security_audit`, `run_chain`, `diff_env`, `ws_exchange`, `sse_read`) emit `notifications/progress`
-updates.
+updates while they work. Over `--http` these arrive as events of the response's stream.
 
 ## Enterprise DLP guardrails, circuit breakers & flight recorder
 
@@ -142,12 +142,15 @@ keys, mutations, or data exfiltration**:
   notification before JSON-RPC output or response caching.
 - **Context distillation (`--summarize-above <size>`)** — Stores valid non-truncated JSON bodies larger
   than `<size>` (after DLP redaction) in a bounded per-session LRU cache (16 entries / 32 MiB max) and
-  returns a compact schema summary + handle queryable via `query_response`.
+  returns a compact schema summary + handle queryable via `query_response`. A body whose summary would not
+  be smaller is returned whole, and long texts in the sample are cut.
 - **Runaway-agent circuit breakers (`--max-calls`, `--rate-limit`, `--budget-bytes`)** — Caps total
   session calls, calls per sliding 60-second window, or cumulative response bytes. `session_summary`
   remains readable even after a breaker trips so the agent can explain why it stopped.
 - **Dry-run mode (`--dry-run`)** — Validates host, path, read-only, cert, and variable policies and
-  returns a redacted `wouldSend` request preview without opening a single network socket.
+  returns a redacted `wouldSend` request preview without opening a single network socket. Saved requests
+  and chains are shown with their variables filled in and secrets as `REDACTED`; values that only an
+  earlier step of a chain can give are listed as `fromEarlierSteps`.
 - **Tamper-evident hash-chained audit log (`--audit-log`, `--verify-audit`)** — Operator-pinned
   append-only JSONL recording sequence numbers, timestamps, tool names, **SHA-256 argument hashes**
   (never raw secrets), policy verdicts, latency, output bytes, redaction flags, cert thumbprint, and
@@ -159,7 +162,10 @@ keys, mutations, or data exfiltration**:
 
 - **Redacted session replay capture (`--record-cassette <file.certsnap>`)** — Operator-pinned replay
   archive recording live HTTP exchanges with secrets stripped by default so teams can replay an
-  agent's exact API session later with `certapi twin --cassette`.
+  agent's exact API session later with `certapi twin --cassette`. It holds every request, as it was sent,
+  of `send_request`, `run_saved`, `run_chain`, `diff_known_good`, `sse_read`, `cors_check` and the GraphQL
+  tools, and the first sample of each side of `diff_env`. `ws_exchange`, `doctor`, `security_audit` and
+  `cert_health` are not recorded.
 
 ## Loopback Streamable HTTP transport (`--http <port>`)
 

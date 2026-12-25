@@ -70,13 +70,20 @@ internal static class ImportText
             query += (query.Length > 0 ? "&" : "") + Part(key) + (value is null ? "" : "=" + Part(value));
         }
         fits &= !QueryString.HasBareName(query);
-        if (!fits) model.Path = RequestUrl.WithParams(model.Path, [], _ => query);
+        if (!fits) model.Path = RequestUrl.WithParams(model.Path, [], _ => QueryString.ForAddress(query));
         foreach (var (key, value, enabled) in rows)
             if (fits || !enabled)
                 model.QueryParams.Add(new ParamRow { Key = Decoded(key, plusIsSpace), Value = Decoded(value ?? "", plusIsSpace), Enabled = enabled });
 
         string Part(string typed) => QueryString.SurvivesDecoding(typed)
             ? VariableResolver.EscapeOutsideTokens(Decoded(typed, plusIsSpace), Uri.EscapeDataString) : typed;
+    }
+
+    /// <summary>A request without a list of parameters has them in its address only.</summary>
+    public static void SplitQuery(RequestModel model, string url)
+    {
+        (model.Path, var query) = RequestUrl.SplitForEditing(url);
+        foreach (var kv in query) model.QueryParams.Add(new ParamRow { Key = kv.Key, Value = kv.Value });
     }
 
     /// <summary>An address with its <c>:name</c> path parameters filled in. A parameter is a whole segment:

@@ -142,7 +142,7 @@ public static class MitmCommand
         bool saved = true;
         try
         {
-            proxy.Start();
+            Listening.On(port, proxy.Start);
             if (!string.IsNullOrWhiteSpace(exportCa))
             {
                 File.WriteAllText(exportCa, proxy.RootCertificate.ExportCertificatePem() + "\n");

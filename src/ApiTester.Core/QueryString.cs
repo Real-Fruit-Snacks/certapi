@@ -39,15 +39,20 @@ public static class QueryString
     }
 
     /// <summary>Whether a raw query has a name without a '=', as in <c>?wsdl</c>, which would be sent as
-    /// <c>?wsdl=</c> from a pair. One with a variable in it is not looked at: only a pair's value is
-    /// percent-encoded when the variable is filled in.</summary>
+    /// <c>?wsdl=</c> from a pair.</summary>
     internal static bool HasBareName(string query)
     {
-        if (query.Contains("{{", StringComparison.Ordinal)) return false;
         foreach (var part in query.Split('&'))
             if (part.Length > 0 && !part.Contains('=')) return true;
         return false;
     }
+
+    /// <summary>A raw query that stays in the address: the variables in its pairs are percent-encoded as
+    /// they are filled in, like those of a parameter. One that is a part by itself, <c>?{{query}}</c>, can
+    /// hold several pairs and goes in as it is.</summary>
+    internal static string ForAddress(string query) =>
+        !query.Contains("{{", StringComparison.Ordinal) ? query
+        : string.Join('&', query.Split('&').Select(part => part.Contains('=') ? VariableResolver.EncodeVariables(part) : part));
 
     /// <summary>Build a raw query string (encoded, no leading '?') from pairs; "" if none.</summary>
     public static string Build(IEnumerable<KeyValuePair<string, string>> pairs) =>

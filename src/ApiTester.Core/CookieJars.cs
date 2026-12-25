@@ -237,6 +237,16 @@ public static class CookieJarFile
             return merged.Count;
         }, TimeSpan.FromSeconds(10), "cookie jar");
 
+    /// <summary>The same for a command that goes on: writes when something changed since <paramref name="was"/>,
+    /// which then holds what was written.</summary>
+    internal static void SaveChanges(string path, CookieContainer container, ref List<StoredCookie> was)
+    {
+        var now = Stored(container);
+        if (File.Exists(path) && now.SequenceEqual(was)) return;
+        Save(path, container, was);
+        was = now;
+    }
+
     private static string Key(StoredCookie c) => $"{c.Name}\n{c.Domain.ToLowerInvariant()}\n{c.Path}";
 
     internal static void WriteAtomically(string path, string text)

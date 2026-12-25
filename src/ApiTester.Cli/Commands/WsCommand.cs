@@ -191,6 +191,14 @@ public static class WsCommand
                         stdout.Flush();
                         if (++got >= want) break;
                     }
+                // Lines that are there still go out, the reply to an earlier one or not; an input that is
+                // only open does not hold the command up.
+                if (want > 0 && got >= want && !interactive)
+                    for (int before = -1; before != Volatile.Read(ref sent) && !lines.IsCompleted;)
+                    {
+                        before = Volatile.Read(ref sent);
+                        await Task.WhenAny(lines, Task.Delay(250, safeStdinCts.Token));
+                    }
             }
             catch (OperationCanceledException) when (safeStdinViolation || notText || services.Cancel.IsCancellationRequested)
             {

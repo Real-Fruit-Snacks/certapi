@@ -18,6 +18,33 @@ public sealed class ApiClient : IDisposable
     private readonly HttpHandlerCache _handlerCache = new();
     private bool _disposed;
 
+    /// <summary>Why <see cref="SendAsync"/> would not send this request, or null when it would.</summary>
+    internal static ApiError? Refusal(ApiRequest request, TransportOptions transport)
+    {
+        // Refuse an unusable combination up front rather than opening a socket and quietly
+        // ignoring whichever setting lost.
+        if (ValidateTransport(transport, request.Url) is { } problem) return new ApiError(ApiErrorKind.Unknown, problem);
+        foreach (var header in request.Headers)
+        {
+            // A header name the HTTP stack cannot send (a space, an accent) would be dropped without a
+            // word, and the request would go out without it.
+            if (header.Key.Length == 0 || header.Key.Any(c => !IsTokenChar(c)))
+                return new ApiError(ApiErrorKind.Unknown,
+                    $"Invalid request: '{header.Key}' is not a valid header name (letters, digits and !#$%&'*+-.^_`|~ only).");
+            // A value carrying CR or LF would be written as further header lines, or as a second request
+            // on the same connection: the stack sends values without validating them.
+            if (HeaderValues.HasLineBreak(header.Value))
+                return new ApiError(ApiErrorKind.Unknown,
+                    $"Invalid request: the value of header '{header.Key}' contains a line break or NUL character.");
+        }
+        // A URL this client cannot send (htps://, data:, a browser HAR's chrome-extension:) is one
+        // failed request, not an exception that ends a whole run.
+        if (!Uri.TryCreate(request.Url, UriKind.Absolute, out var target) || target.Scheme is not ("http" or "https"))
+            return new ApiError(ApiErrorKind.Unknown,
+                $"Invalid request: only http:// and https:// URLs can be sent, got '{(request.Url.Length > 80 ? request.Url[..80] + "…" : request.Url)}'.");
+        return null;
+    }
+
     public async Task<ApiResponse> SendAsync(
         ApiRequest request,
         X509Certificate2? clientCertificate,
@@ -29,38 +56,7 @@ public sealed class ApiClient : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         transport ??= new TransportOptions();
-        // Refuse an unusable combination up front rather than opening a socket and quietly
-        // ignoring whichever setting lost.
-        if (ValidateTransport(transport, request.Url) is { } problem)
-            return new ApiResponse { Error = new ApiError(ApiErrorKind.Unknown, problem) };
-        // A header name the HTTP stack cannot send (a space, an accent) would be dropped without a
-        // word, and the request would go out without it.
-        foreach (var header in request.Headers)
-            if (header.Key.Length == 0 || header.Key.Any(c => !IsTokenChar(c)))
-                return new ApiResponse
-                {
-                    Error = new ApiError(ApiErrorKind.Unknown,
-                        $"Invalid request: '{header.Key}' is not a valid header name (letters, digits and !#$%&'*+-.^_`|~ only).")
-                };
-        // A value carrying CR or LF would be written as further header lines, or as a second request
-        // on the same connection: the stack sends values without validating them.
-        foreach (var header in request.Headers)
-            if (HeaderValues.HasLineBreak(header.Value))
-                return new ApiResponse
-                {
-                    Error = new ApiError(ApiErrorKind.Unknown,
-                        $"Invalid request: the value of header '{header.Key}' contains a line break or NUL character.")
-                };
-
-        // A URL this client cannot send (htps://, data:, a browser HAR's chrome-extension:) is one
-        // failed request, not an exception that ends a whole run.
-        if (!Uri.TryCreate(request.Url, UriKind.Absolute, out var target) ||
-            target.Scheme is not ("http" or "https"))
-            return new ApiResponse
-            {
-                Error = new ApiError(ApiErrorKind.Unknown,
-                    $"Invalid request: only http:// and https:// URLs can be sent, got '{(request.Url.Length > 80 ? request.Url[..80] + "…" : request.Url)}'.")
-            };
+        if (Refusal(request, transport) is { } refusal) return new ApiResponse { Error = refusal };
         request = AddressCredentials.Apply(request);
 
         int attempt = 0;
@@ -932,7 +928,7 @@ public sealed class ApiClient : IDisposable
         // presented — are unobservable. SendAsync runs the chain itself instead.
         handler.AllowAutoRedirect = false;
         handler.RequestHeaderEncodingSelector = HeaderEncoding;
-        Http10Connections.Install(handler);
+        Http10Connections.Install(handler, transport.FailDropped);
         // Decoding is the default every other HTTP client uses; turning it off relays the bytes
         // exactly as the server framed them, which is what a byte-exact relay test needs.
         handler.AutomaticDecompression = transport.Decompress

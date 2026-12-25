@@ -262,7 +262,7 @@ public static class McpCommand
             var http = new McpHttpServer(server, port, token, stderr);
             try
             {
-                http.Start();
+                Listening.On(port, http.Start, "--http <port>");
                 stderr.WriteLine($"certapi mcp http listening · {http.EndpointUrl} · session {http.SessionId}");
                 if (generated)
                     stderr.WriteLine($"certapi mcp http token · {token} (set CERTAPI_MCP_TOKEN to supply your own)");
@@ -476,6 +476,13 @@ public static class McpCommand
         // outside the server loop, Ctrl+C is all there is.
         CancellationToken CallCt() => McpServer.CurrentCallCancellation ?? services.Cancel;
 
+        void Record(ApiRequest request, ApiResponse response) => RecordAll(new List<(ApiRequest, ApiResponse)> { (request, response) });
+        void RecordAll(IReadOnlyCollection<(ApiRequest Request, ApiResponse Response)> exchanges)
+        {
+            if (recordCassettePath is not null)
+                TryRecordCassette(recordCassettePath, exchanges.Where(e => e.Response.Error is null), dlp, tracker, stderr);
+        }
+
         RequestRunContext MakeContext(List<string> notes, Func<Dictionary<string, string>>? baseline = null) => new()
         {
             BaselineVariables = baseline,
@@ -490,9 +497,47 @@ public static class McpCommand
             StrictVars = true,
             Record = false,
             TransportOverride = McpTransport,
+            Sent = Record,
             Note = line => { notes.Add(line); notifier?.Info(line); },
             Debug = line => { services.Log.Debug(line); notifier?.Debug(line); }
         };
+
+        // What a saved request would send, made by the runner's own steps. The first is what the checks
+        // look at; in the second, which is what the agent sees, no secret has a value.
+        (RequestPreview Real, RequestPreview Shown) Preview(
+            string label, CollectionNode node, Dictionary<string, string> vars, string? env, Func<Dictionary<string, string>>? baseline)
+        {
+            var real = RequestRunner.PreviewAsync(label, node, MakePreviewContext(baseline, TrackedGate, null), vars).GetAwaiter().GetResult();
+            var masked = new Dictionary<string, string>(vars, vars.Comparer);
+            foreach (var v in state.Environments.FirstOrDefault(e => e.Name.Equals(env, StringComparison.OrdinalIgnoreCase))?.Variables ?? [])
+                if (v.Secret && masked.ContainsKey(v.Key.Trim())) masked[v.Key.Trim()] = "REDACTED";
+            var shown = RequestRunner.PreviewAsync(label, node, MakePreviewContext(null, null,
+                name => services.Environment(name) is null ? null : "REDACTED"), masked).GetAwaiter().GetResult();
+            // A secret that stands where a host name has to leaves nothing to show but the template.
+            return (real, shown.Request is not null || real.Request is not { } request ? shown
+                : new RequestPreview(request with { Url = node.Request!.EffectiveUrl(), Headers = [] }, real.Certificate, []));
+        }
+        RequestRunContext MakePreviewContext(Func<Dictionary<string, string>>? baseline, Func<string, string?>? gate, Func<string, string?>? environment) => new()
+        {
+            BaselineVariables = baseline,
+            RefuseHostOverride = gate is not null,
+            State = state,
+            Client = services.Client,
+            Predicates = predicates,
+            FindCertificate = services.FindCertificate,
+            DefaultCertificate = cert,
+            AllowUrl = gate,
+            NoAutoToken = noAutoToken,
+            TransportOverride = McpTransport,
+            EnvironmentLookup = environment
+        };
+        ToolResult PreviewResult(string action, string label, CollectionNode node, RunVariables vars, string? env, Func<Dictionary<string, string>>? baseline)
+        {
+            var (real, shown) = Preview(label, node, vars.Current, env, baseline);
+            if (real.Problem is { } problem) return Err(problem);
+            if (real.Unresolved.Count > 0) return Err(UnresolvedText(real.Unresolved));
+            return DryRunResult(action, shown.Request!.Method.Method, shown.Request.Url, shown.Request.Headers, real.Request!.Body, real.Certificate, real.Request.Parts?.Count ?? 0);
+        }
 
         ToolResult SendUrl(string method, string url, IEnumerable<KeyValuePair<string, string>> headers,
             string? body, string? contentType, string? graphQlDocument = null, string? graphQlOperationName = null,
@@ -538,6 +583,7 @@ public static class McpCommand
                 ContentType = body is not null ? (contentType ?? "application/json") : null,
                 Timeout = TimeSpan.FromSeconds(timeout)
             };
+            if (budget.DryRun && ApiClient.Refusal(request, transport) is { } refusal) return Err(refusal.Message);
             if (budget.DryRun)
                 return DryRunResult("send_request", request.Method.Method, request.Url, request.Headers, request.Body, cert);
 
@@ -550,8 +596,7 @@ public static class McpCommand
             if (!noAutoToken && response.Error is null &&
                 TokenService.Capture(state, response.FinalUrl(url), response.Body, response.ContentType, response.Headers) is { } captured)
                 notes.Add($"captured bearer token for {TokenService.HostOf(url)} ({captured.Source})");
-            if (recordCassettePath is not null && response.Error is null)
-                TryRecordCassette(recordCassettePath, request, response, dlp, tracker, stderr);
+            Record(request, response);
             foreach (var n in notes) notifier?.Info(n);
 
             var tr = new ToolResult(SendCommand.BuildEnvelope(response, includeBody: true, notes), IsError: response.Error is not null);
@@ -715,34 +760,10 @@ public static class McpCommand
                 // secrets — is sent: that stays what the workspace alone resolves it to.
                 Func<Dictionary<string, string>>? baseline = overrides.Count == 0
                     ? null : () => CliWorkspace.BuildVars(state, env, Array.Empty<string>());
-                if (budget.DryRun && leaves[0].Node.Request is { } dryModel)
-                {
-                    var resolved = VariableResolver.Resolve(dryModel.EffectiveUrl(), vars.Current, null).Result;
-                    if (baseline is not null)
-                    {
-                        var baseUrl = VariableResolver.Resolve(dryModel.EffectiveUrl(), baseline(), null).Result;
-                        if (RequestGuards.OriginChanged(baseUrl, resolved) is { } moved) return PolicyErr(moved);
-                    }
-                    if (Gate(resolved) is { } refused) return PolicyErr(refused);
-                    var safeHeaders = dryModel.Headers.Where(h => h.Enabled).Select(h => new KeyValuePair<string, string>(h.Name, h.Value));
-                    return DryRunResult("run_saved", dryModel.Method, resolved, safeHeaders, dryModel.Body, cert);
-                }
+                if (budget.DryRun) return PreviewResult("run_saved", leaves[0].Path, leaves[0].Node, vars, env, baseline);
                 var outcome = RequestRunner
                     .RunAsync(leaves[0].Path, leaves[0].Node, MakeContext(notes, baseline), vars, CallCt())
                     .GetAwaiter().GetResult();
-                if (recordCassettePath is not null && outcome.Response.Error is null && leaves[0].Node.Request is { } recModel)
-                {
-                    var recUrl = VariableResolver.Resolve(recModel.EffectiveUrl(), vars.Current, null).Result;
-                    var recReq = new ApiRequest
-                    {
-                        Method = new HttpMethod(recModel.Method),
-                        Url = recUrl,
-                        Headers = recModel.Headers.Where(h => h.Enabled).Select(h => new KeyValuePair<string, string>(h.Name, h.Value)).ToList(),
-                        Body = recModel.Body,
-                        ContentType = recModel.ContentType
-                    };
-                    TryRecordCassette(recordCassettePath, recReq, outcome.Response, dlp, tracker, stderr);
-                }
                 return MaybeSummarize(OutcomeResult(outcome, notes));
             })
         { Annotations = new ToolAnnotations(ReadOnlyHint: false, DestructiveHint: true, IdempotentHint: false, OpenWorldHint: true) };
@@ -790,25 +811,26 @@ public static class McpCommand
                     ? null : () => CliWorkspace.BuildVars(state, envName, Array.Empty<string>());
                 if (budget.DryRun)
                 {
-                    var baseVars = baseline is not null ? baseline() : null;
                     var plannedSteps = new JsonArray();
+                    // What a step captures has a value for the steps after it only when the chain runs.
+                    var captured = new HashSet<string>(StringComparer.Ordinal);
                     foreach (var st in steps)
                     {
                         if (st.Node.Request is not { } sm) continue;
-                        string rUrl = VariableResolver.Resolve(sm.EffectiveUrl(), vars.Current, null).Result;
-                        if (baseVars is not null)
-                        {
-                            string baseUrl = VariableResolver.Resolve(sm.EffectiveUrl(), baseVars, null).Result;
-                            if (RequestGuards.OriginChanged(baseUrl, rUrl) is { } moved)
-                                return PolicyErr($"{st.Label}: {moved}");
-                        }
-                        if (Gate(rUrl) is { } refused) return PolicyErr($"{st.Label}: {refused}");
-                        plannedSteps.Add((JsonNode)new JsonObject
+                        var (real, shown) = Preview(st.Label, st.Node, vars.Current, envName, baseline);
+                        if (real.Problem is { } problem) return Err($"{st.Label}: {problem}");
+                        if (real.Unresolved.Where(v => !captured.Contains(v)).ToList() is { Count: > 0 } missing)
+                            return Err($"{st.Label}: {UnresolvedText(missing)}");
+                        var planned = new JsonObject
                         {
                             ["label"] = st.Label,
                             ["method"] = sm.Method,
-                            ["url"] = MarkdownSecrets.RedactUrl(rUrl)
-                        });
+                            ["url"] = MarkdownSecrets.RedactUrl(shown.Request!.Url)
+                        };
+                        if (real.Unresolved.Count > 0)
+                            planned["fromEarlierSteps"] = new JsonArray(real.Unresolved.Select(v => (JsonNode)v).ToArray());
+                        plannedSteps.Add((JsonNode)planned);
+                        foreach (var rule in sm.Captures) if (rule.Enabled) captured.Add(rule.Variable.Trim());
                     }
                     var dryObj = new JsonObject
                     {
@@ -937,7 +959,7 @@ public static class McpCommand
                 }
                 notifier?.Progress(0, 1, "Subscribing to SSE stream");
                 var sseRes = McpStreamTools.EventStream(a, cert, TrackedStreamGate, McpTransport(new TransportOptions()), predicates, state,
-                                         noAutoToken, timeout, maxBody, CallCt());
+                                         noAutoToken, timeout, maxBody, CallCt(), recordCassettePath is null ? null : Record);
                 notifier?.Progress(1, 1, "SSE read complete");
                 return sseRes;
             })
@@ -1105,15 +1127,19 @@ public static class McpCommand
                 // certificate to a host the agent was never allowed to reach.
                 Task<ApiResponse> CorsSend(ApiRequest r)
                 {
-                    if (Gate(r.Url) is { } hopRefused)
-                        return Task.FromResult(new ApiResponse { Error = new ApiError(ApiErrorKind.Unknown, hopRefused) });
                     bool isPreflight = r.Method == HttpMethod.Options && r.Headers.Any(h => h.Key.Equals("Access-Control-Request-Method", StringComparison.OrdinalIgnoreCase));
-                    return services.Client.SendAsync(r, preflightWithoutCert && isPreflight ? null : cert, transport,
-                        predicates.For(TokenService.HostOf(r.Url)), cancellationToken: CallCt());
+                    return CorsSendWith(r, preflightWithoutCert && isPreflight ? null : cert);
                 }
-                Task<ApiResponse> CorsSendNoCert(ApiRequest r) => Gate(r.Url) is { } hopRefused
-                    ? Task.FromResult(new ApiResponse { Error = new ApiError(ApiErrorKind.Unknown, hopRefused) })
-                    : services.Client.SendAsync(r, null, transport, predicates.For(TokenService.HostOf(r.Url)), cancellationToken: CallCt());
+                Task<ApiResponse> CorsSendNoCert(ApiRequest r) => CorsSendWith(r, null);
+                async Task<ApiResponse> CorsSendWith(ApiRequest r, X509Certificate2? certificate)
+                {
+                    if (Gate(r.Url) is { } hopRefused)
+                        return new ApiResponse { Error = new ApiError(ApiErrorKind.Unknown, hopRefused) };
+                    var response = await services.Client.SendAsync(r, certificate, transport,
+                        predicates.For(TokenService.HostOf(r.Url)), cancellationToken: CallCt());
+                    Record(r, response);
+                    return response;
+                }
 
                 if (audit)
                 {
@@ -1297,17 +1323,13 @@ public static class McpCommand
                     var vars = new RunVariables(() => CliWorkspace.BuildVars(state, envName, Array.Empty<string>()));
                     string resolvedUrl = node.Request!.EffectiveUrl(s => VariableResolver.Resolve(s, vars.Current).Result);
                     if (Gate(resolvedUrl) is { } refused) return PolicyErr(refused);
-                    if (budget.DryRun)
-                    {
-                        var safeHeaders = node.Request.Headers.Where(h => h.Enabled).Select(h => new KeyValuePair<string, string>(h.Name, h.Value));
-                        return DryRunResult("diff_known_good", node.Request.Method, resolvedUrl, safeHeaders, node.Request.Body, cert);
-                    }
+                    if (budget.DryRun) return PreviewResult("diff_known_good", label, node, vars, envName, null);
                     var ctx = new RequestRunContext
                     {
                         State = state, Client = services.Client, Predicates = predicates,
                         FindCertificate = services.FindCertificate, DefaultCertificate = cert, AllowUrl = TrackedGate,
-                        NoAutoToken = noAutoToken, StrictVars = false,
-                        Record = false, ShowRedirects = false, TransportOverride = McpTransport
+                        NoAutoToken = noAutoToken, StrictVars = true,
+                        Record = false, ShowRedirects = false, TransportOverride = McpTransport, Sent = Record
                     };
                     var outcome = RequestRunner.RunAsync(label, node, ctx, vars, CallCt()).GetAwaiter().GetResult();
                     if (outcome.Response.Error is { } reqErr) return Err(reqErr.Message);
@@ -1565,6 +1587,7 @@ public static class McpCommand
                     foreach (var x in ihEl.EnumerateArray())
                         if (x.ValueKind == JsonValueKind.String && x.GetString() is { } s) ignoreHeaders.Add(s);
 
+                var exchanges = new List<(ApiRequest, ApiResponse)>();
                 var runOpts = new DriftRunOptions
                 {
                     IncludeMutations = includeMutations,
@@ -1575,7 +1598,8 @@ public static class McpCommand
                     Timeout = TimeSpan.FromSeconds(timeout),
                     IgnorePaths = ignorePaths,
                     IgnoreHeaders = ignoreHeaders,
-                    AllowUrl = TrackedGate
+                    AllowUrl = TrackedGate,
+                    Sent = (request, response) => { lock (exchanges) exchanges.Add((request, response)); }
                 };
                 if (budget.DryRun)
                 {
@@ -1620,6 +1644,7 @@ public static class McpCommand
                 notifier?.Progress(0, 2, $"Comparing {ops.Count} operation(s) across environments");
                 var report = EnvironmentDriftRunner.RunAsync(services.Client, ops, leftSide, rightSide, runOpts, CallCt())
                     .GetAwaiter().GetResult();
+                RecordAll(exchanges);
                 notifier?.Progress(2, 2, "Environment drift comparison complete");
                 return new ToolResult(EnvironmentDriftRunner.SerializeJson(report), IsError: false);
             })
@@ -2416,9 +2441,12 @@ public static class McpCommand
         };
     }
 
+    private static string UnresolvedText(IEnumerable<string> names) =>
+        "unresolved variables: " + string.Join(", ", names.Select(n => "{{" + n + "}}"));
+
     private static ToolResult DryRunResult(
         string action, string method, string url,
-        IEnumerable<KeyValuePair<string, string>>? headers, string? body, X509Certificate2? cert)
+        IEnumerable<KeyValuePair<string, string>>? headers, string? body, X509Certificate2? cert, int formParts = 0)
     {
         string safeUrl = MarkdownSecrets.RedactUrl(url);
         var hdrObj = new JsonObject();
@@ -2447,13 +2475,20 @@ public static class McpCommand
                 ["method"] = method,
                 ["url"] = safeUrl,
                 ["headers"] = hdrObj,
-                ["hasBody"] = !string.IsNullOrEmpty(body),
+                ["hasBody"] = formParts > 0 || !string.IsNullOrEmpty(body),
                 ["bodyBytes"] = string.IsNullOrEmpty(body) ? 0 : Encoding.UTF8.GetByteCount(body),
                 ["certSubject"] = cert?.Subject,
                 ["certThumbprint"] = cert?.Thumbprint,
                 ["cliPreview"] = curl.ToString()
             }
         };
+        if (formParts > 0)
+        {
+            // A form's size depends on the files in it, which a preview does not read.
+            var wouldSend = payload["wouldSend"]!.AsObject();
+            wouldSend.Remove("bodyBytes");
+            wouldSend["formParts"] = formParts;
+        }
         return new ToolResult(payload.ToJsonString(), IsError: false);
     }
 
@@ -2463,25 +2498,34 @@ public static class McpCommand
         public string? PolicyBlock;
     }
 
-    private static void TryRecordCassette(string path, ApiRequest request, ApiResponse response, McpDlpPolicy dlp, McpSessionTracker tracker, TextWriter? stderr)
+    private static void TryRecordCassette(
+        string path, IEnumerable<(ApiRequest Request, ApiResponse Response)> exchanges, McpDlpPolicy dlp, McpSessionTracker tracker, TextWriter? stderr)
     {
         try
         {
-            var entry = CassetteArchive.FromExchange(0, request, response, includeSecrets: false);
-            if (dlp.HasRedaction)
+            var entries = new List<CassetteEntry>();
+            foreach (var (request, response) in exchanges)
             {
-                entry.Url = dlp.RedactOutput(entry.Url);
-                if (entry.RequestBody is not null && entry.RequestBodyEncoding is null)
-                    entry.RequestBody = dlp.RedactOutput(entry.RequestBody);
-                if (entry.ResponseBody is not null && entry.ResponseBodyEncoding is null)
-                    entry.ResponseBody = dlp.RedactOutput(entry.ResponseBody);
-                for (int i = 0; i < entry.RequestHeaders.Count; i++)
-                    entry.RequestHeaders[i] = entry.RequestHeaders[i] with { Value = dlp.RedactOutput(entry.RequestHeaders[i].Value) };
-                for (int i = 0; i < entry.ResponseHeaders.Count; i++)
-                    entry.ResponseHeaders[i] = entry.ResponseHeaders[i] with { Value = dlp.RedactOutput(entry.ResponseHeaders[i].Value) };
+                var entry = CassetteArchive.FromExchange(0, request, response, includeSecrets: false);
+                if (dlp.HasRedaction)
+                {
+                    entry.Url = dlp.RedactOutput(entry.Url);
+                    if (entry.RequestBody is not null && entry.RequestBodyEncoding is null)
+                        entry.RequestBody = dlp.RedactOutput(entry.RequestBody);
+                    if (entry.ResponseBody is not null && entry.ResponseBodyEncoding is null)
+                        entry.ResponseBody = dlp.RedactOutput(entry.ResponseBody);
+                    for (int i = 0; i < entry.RequestHeaders.Count; i++)
+                        entry.RequestHeaders[i] = entry.RequestHeaders[i] with { Value = dlp.RedactOutput(entry.RequestHeaders[i].Value) };
+                    for (int i = 0; i < entry.ResponseHeaders.Count; i++)
+                        entry.ResponseHeaders[i] = entry.ResponseHeaders[i] with { Value = dlp.RedactOutput(entry.ResponseHeaders[i].Value) };
+                }
+                entries.Add(entry);
             }
-            CassetteArchive.AppendEntry(path, entry, compress: true, includeSecrets: false, toolVersion: Version());
-            tracker.RecordCassetteEntry();
+            if (entries.Count == 0) return;
+            var leftOut = CassetteArchive.AppendEntries(path, entries, includeSecrets: false, toolVersion: Version());
+            for (int i = leftOut.Count; i < entries.Count; i++) tracker.RecordCassetteEntry();
+            if (leftOut.Count > 0)
+                stderr?.WriteLine($"certapi mcp warning · {leftOut.Count} exchange(s) not recorded: the cassette is full");
         }
         catch (Exception ex)
         {

@@ -781,6 +781,8 @@ public sealed class McpResponseCache
     public const int MaxEntries = 16;
     public const long MaxTotalBytes = 32L * 1024 * 1024;
     private const int DefaultSampleCount = 3;
+    private const int MaxSampleChars = 8 * 1024;
+    private const int MaxSampleText = 200;
     private const int MaxLimit = 100;
 
     private readonly object _sync = new();
@@ -854,7 +856,9 @@ public sealed class McpResponseCache
         if (env["elapsedMs"] is { } ms) summary["elapsedMs"] = ms.DeepClone();
         if (env["passed"] is { } passed) summary["passed"] = passed.DeepClone();
         if (env["notes"] is { } notes) summary["notes"] = notes.DeepClone();
-        return summary.ToJsonString();
+        // A body that is mostly names has a schema as large as itself.
+        string text = summary.ToJsonString();
+        return text.Length < redactedEnvelopeJson.Length ? text : null;
     }
 
     public string Store(string redactedJson, long byteCount)
@@ -1024,8 +1028,7 @@ public sealed class McpResponseCache
         var samples = new JsonArray();
         if (root is JsonArray arr)
         {
-            for (int i = 0; i < Math.Min(DefaultSampleCount, arr.Count); i++)
-                samples.Add(arr[i]?.DeepClone());
+            AddSamples(samples, arr);
             return (InferShape(arr, depth: 0), arr.Count, samples);
         }
 
@@ -1040,14 +1043,48 @@ public sealed class McpResponseCache
             }
             if (primaryArr is not null)
             {
-                for (int i = 0; i < Math.Min(DefaultSampleCount, primaryArr.Count); i++)
-                    samples.Add(primaryArr[i]?.DeepClone());
+                AddSamples(samples, primaryArr);
                 return (InferShape(obj, depth: 0), primaryArr.Count, samples);
             }
             return (InferShape(obj, depth: 0), obj.Count, samples);
         }
 
         return (InferShape(root, depth: 0), 1, samples);
+    }
+
+    /// <summary>The first items, each shortened, as long as they stay a sample: one with hundreds of
+    /// items of its own would bring back the body the summary stands for.</summary>
+    private static void AddSamples(JsonArray samples, JsonArray items)
+    {
+        int left = MaxSampleChars;
+        foreach (var item in items.Take(DefaultSampleCount))
+        {
+            var sample = Shortened(item, depth: 0);
+            if ((left -= sample?.ToJsonString().Length ?? 4) < 0) return;
+            samples.Add(sample);
+        }
+    }
+
+    private static JsonNode? Shortened(JsonNode? node, int depth)
+    {
+        switch (node)
+        {
+            case JsonObject obj when depth < 4:
+                var fewer = new JsonObject();
+                foreach (var kv in obj.Take(40)) fewer[kv.Key] = Shortened(kv.Value, depth + 1);
+                if (obj.Count > 40) fewer["..."] = $"+{obj.Count - 40} more keys";
+                return fewer;
+            case JsonArray arr when depth < 4:
+                var first = new JsonArray(arr.Take(DefaultSampleCount).Select(item => Shortened(item, depth + 1)).ToArray());
+                if (arr.Count > DefaultSampleCount) first.Add((JsonNode)$"+{arr.Count - DefaultSampleCount} more items");
+                return first;
+            case JsonObject or JsonArray:
+                return InferShape(node, depth);
+            case JsonValue value when value.TryGetValue(out string? text) && text.Length > MaxSampleText:
+                return JsonValue.Create(text[..MaxSampleText] + $"... (+{text.Length - MaxSampleText} characters)");
+            default:
+                return node?.DeepClone();
+        }
     }
 
     private static JsonNode InferShape(JsonNode? node, int depth)
