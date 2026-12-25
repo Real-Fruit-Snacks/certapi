@@ -133,8 +133,8 @@ work with a separate **workspace file** or folder instead — see
 `certapi update` replaces `certapi.exe`, and `msquic.dll` beside it, with the latest release.
 `certapi update --check` only asks whether there is one. See [`update`](21-CLI-Reference.md#update).
 
-Every file is checked against the SHA-256 GitHub publishes for it before anything is replaced;
-nothing changes if a check fails. On a network that needs a CA file or a PAC file of your own, add
+Every file is checked against the SHA-256 GitHub publishes for it, and against its signed build
+provenance, before anything is replaced; nothing changes if a check fails. On a network that needs a CA file or a PAC file of your own, add
 `--ca-file` / `--pac`. certapi never checks for a release on its own.
 
 A copy installed with Scoop is updated with `scoop update certapi`, and one installed with WinGet with

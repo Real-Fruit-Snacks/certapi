@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- `certapi update` also checks the build provenance of every file: a signed statement that a release workflow of this repository made it. Someone who could edit a release could have replaced a file together with its checksum. Without a valid statement nothing is replaced. Releases before 4.0.0 have no such statement, and a note says so when you ask for one of them.
+
 ### Changed
 
 - `certapi.exe` is about 90 KB smaller. The text of the HTML report and of the completion scripts is stored compressed, and a part of .NET that only outside diagnostic tools use is left out.

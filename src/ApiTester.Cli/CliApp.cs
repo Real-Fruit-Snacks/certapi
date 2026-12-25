@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Security.Cryptography.X509Certificates;
 using ApiTester.Core;
 
 namespace ApiTester.Cli;
@@ -85,6 +86,10 @@ public sealed class CliServices
 
     /// <summary>The GitHub releases API `update` reads. A test points it at a local server.</summary>
     public string UpdateFeed { get; init; } = Commands.UpdateCommand.DefaultFeed;
+
+    /// <summary>Who may certify the signer of a release's provenance for `update`; Sigstore when null.
+    /// A test signs its own.</summary>
+    public X509Certificate2Collection? UpdateAuthorities { get; init; }
 
     /// <summary>Reads an environment variable. Injectable so a developer's GITHUB_TOKEN never
     /// reaches a test's fake server.</summary>

@@ -2142,6 +2142,13 @@ but has no `msquic.dll` (the exe downloaded on its own) gets just that file. Eve
 the SHA-256 GitHub publishes for it (the asset's digest, or the release's `SHA256SUMS.txt`) before
 anything is replaced. A file that does not match is discarded, nothing changes, and the exit code is 1.
 
+Each file also needs valid build provenance: a statement, signed through
+[Sigstore](https://www.sigstore.dev/), that a release workflow on this repository's main branch made
+the file for that version. Someone who can edit a release can replace a file and its checksum, but not
+this proof. Without it nothing changes, and the exit code is 1. Releases before 4.0.0 have none; for
+those only the SHA-256 is checked, and a note says so. To check a download yourself, use the GitHub CLI:
+`gh attestation verify certapi.exe --repo Real-Fruit-Snacks/certapi`.
+
 | Option | Default | What it does |
 |---|---|---|
 | `--check` | off | Only report. Exit 0 when this copy is current, 1 when a newer release exists |

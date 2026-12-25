@@ -4,7 +4,7 @@ namespace ApiTester.Cli.Commands;
 
 /// <summary><c>certapi update</c>: replace this certapi.exe with the latest GitHub
 /// release, after checking every download against the SHA-256 GitHub publishes for
-/// it.</summary>
+/// it and its build provenance.</summary>
 public static class UpdateCommand
 {
     public static string Help => HelpText.For("update");
@@ -27,7 +27,7 @@ public static class UpdateCommand
         string current = CliApp.ProductVersion;
         string? exe = services.ExecutablePath;
         var updater = new ReleaseUpdater(services.Client, transportOverrides.ApplyTo(new TransportOptions()), current,
-            services.UpdateFeed, services.Environment("GITHUB_TOKEN") ?? services.Environment("GH_TOKEN"));
+            services.UpdateFeed, services.Environment("GITHUB_TOKEN") ?? services.Environment("GH_TOKEN"), services.UpdateAuthorities);
 
         try
         {
@@ -82,10 +82,13 @@ public static class UpdateCommand
             var plan = new List<(string Name, string Target)>(companions);
             if (!onlyCompanions) plan.Add((CliAsset, exe));
             var downloads = new List<(string Target, byte[] Bytes)>();
+            bool provenance = ReleaseUpdater.HasProvenance(release);
+            if (!provenance)
+                stderr.WriteLine($"note: releases before {ReleaseProvenance.Since} have no build provenance to check; only the SHA-256 is.");
             foreach (var (name, target) in plan)
             {
                 var bytes = updater.DownloadVerifiedAsync(release, name, services.Cancel).GetAwaiter().GetResult();
-                stderr.WriteLine($"downloaded {name} ({bytes.Length / 1048576.0:0.0} MB) from {release.Tag}; SHA-256 matches");
+                stderr.WriteLine($"downloaded {name} ({bytes.Length / 1048576.0:0.0} MB) from {release.Tag}; SHA-256 matches{(provenance ? ", build provenance is valid" : "")}");
                 downloads.Add((target, bytes));
             }
 

@@ -20,8 +20,11 @@ public class UpdateCommandTests
 
     private static int FreePort() => ServeFixture.FreePort();
 
+    private static readonly ProvenanceSigner Signer = new();
+
     /// <summary>A releases API with one release, its assets served by the same server.</summary>
-    private static MockServer Feed(int port, string tag, bool digests = true, string? cliBody = null, bool sums = false, bool quic = false)
+    private static MockServer Feed(int port, string tag, bool digests = true, string? cliBody = null, bool sums = false, bool quic = false,
+                                   string provenance = ProvenanceSigner.ReleaseWorkflow)
     {
         string dl = $"http://127.0.0.1:{port}/dl";
         object Asset(string name, string body) => digests
@@ -31,8 +34,12 @@ public class UpdateCommandTests
         if (quic) assets.Add(Asset("msquic.dll", NewQuic));
         if (sums) assets.Add(Asset("SHA256SUMS.txt", $"{Sha(NewCli)}  certapi.exe\n"));
         string release = JsonSerializer.Serialize(new { tag_name = tag, html_url = $"https://example.invalid/{tag}", assets });
+        // The files as they left the workflow, whatever the server sends for them.
+        string attestations = provenance == "" ? """{"attestations":[]}"""
+            : Signer.Answer([("certapi.exe", Sha(NewCli)), ("msquic.dll", Sha(NewQuic)), ($"certapi-{tag.TrimStart('v')}.cdx.json", Sha(tag))], provenance);
         var routes = new object[]
         {
+            new { match = new { path = "/attestations/*" }, respond = new { status = provenance == "" ? 404 : 200, body = attestations } },
             new { match = new { path = "/releases/latest" }, respond = new { status = 200, body = release } },
             new { match = new { path = $"/releases/tags/{tag}" }, respond = new { status = 200, body = release } },
             new { match = new { path = "/releases/tags/*" }, respond = new { status = 404, body = "{}" } },
@@ -70,6 +77,7 @@ public class UpdateCommandTests
             Environment = _ => null,
             UserConfigPath = null,
             LiveStatePath = Path.Combine(i.Dir, "state.json"),
+            UpdateAuthorities = Signer.Authorities,
         });
         return (code, so.ToString(), se.ToString());
     }
@@ -98,6 +106,23 @@ public class UpdateCommandTests
         Assert.Equal(1, r.Code);
         Assert.Contains("does not match its published SHA-256", r.Err);
         Assert.Equal("old cli", File.ReadAllText(i.Exe));
+    }
+
+    /// <summary>Someone who can edit a release can replace a file and its checksum together.</summary>
+    [Theory]
+    [InlineData("")]
+    [InlineData("https://github.com/Real-Fruit-Snacks/certapi/.github/workflows/release.yml@refs/heads/other")]
+    public async Task A_file_the_release_workflow_did_not_make_changes_nothing(string provenance)
+    {
+        int port = FreePort();
+        await using var feed = Feed(port, "v99.0.0", quic: true, provenance: provenance);
+        using var i = Installed();
+        var r = Run(i, port);
+        Assert.Equal(1, r.Code);
+        Assert.Contains("has no valid proof", r.Err);
+        Assert.Contains("Nothing was changed", r.Err);
+        Assert.Equal("old cli", File.ReadAllText(i.Exe));
+        Assert.False(File.Exists(Path.Combine(i.Dir, "msquic.dll")));
     }
 
     [Fact]
@@ -160,11 +185,13 @@ public class UpdateCommandTests
     public async Task An_older_named_version_is_installed_on_request()
     {
         int port = FreePort();
-        await using var feed = Feed(port, "v0.1.0");
+        await using var feed = Feed(port, "v0.1.0", provenance: "");
         using var i = Installed();
         Assert.Equal(0, Run(i, port).Code);                    // latest is older: nothing to do
         Assert.Equal("old cli", File.ReadAllText(i.Exe));
-        Assert.Equal(0, Run(i, port, "--version", "0.1.0").Code);
+        var r = Run(i, port, "--version", "0.1.0");
+        Assert.Equal(0, r.Code);
+        Assert.Contains("have no build provenance to check", r.Err);
         Assert.Equal(NewCli, File.ReadAllText(i.Exe));
     }
 
