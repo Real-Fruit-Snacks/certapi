@@ -1081,7 +1081,8 @@ public sealed class McpResponseCache
             case JsonObject or JsonArray:
                 return InferShape(node, depth);
             case JsonValue value when value.TryGetValue(out string? text) && text.Length > MaxSampleText:
-                return JsonValue.Create(text[..MaxSampleText] + $"... (+{text.Length - MaxSampleText} characters)");
+                int cut = char.IsHighSurrogate(text[MaxSampleText - 1]) ? MaxSampleText - 1 : MaxSampleText;
+                return JsonValue.Create(text[..cut] + $"... (+{text.Length - cut} characters)");
             default:
                 return node?.DeepClone();
         }

@@ -1,4 +1,4 @@
-# certapi v4.0.0 — Complete Handbook Corpus
+# certapi v4.0.1 — Complete Handbook Corpus
 
 Source: https://real-fruit-snacks.github.io/certapi/wiki/
 
@@ -400,8 +400,8 @@ A copy installed with Scoop is updated with `scoop update certapi`, and one inst
 > that, plain `certapi update` works. Close and delete `ApiTester.App.exe`: if it is open while certapi
 > saves a change to the workspace, it overwrites that change when it closes.
 >
-> The 3.3.2 program can print `Unhandled exception` after the line `certapi 3.3.2 -> 4.0.0`, because its
-> own file has just been replaced. The update is complete by then: `certapi --version` shows 4.0.0.
+> The 3.3.2 program can print `Unhandled exception` after its line `certapi 3.3.2 -> …`, because its own
+> file has just been replaced. The update is complete by then: `certapi --version` shows the new version.
 
 ## Verifying a download
 
@@ -5094,8 +5094,9 @@ present a client certificate like any other TLS connection.
 
 Lines piped on stdin are sent as text messages after the `-m` values, each as it arrives — so a
 stdin that is a pipe nobody closes (a CI step, a scheduled task) does not hold the connection
-back, and `-m … --expect 1` there still finishes. With `--expect 0`, everything piped is sent
-before the command ends. At a terminal, each line you type is sent as it is entered. Received text messages print to stdout as they arrive, and a binary
+back, and `-m … --expect 1` there still finishes. The rest of the lines are sent before the command
+ends; an input still arriving two seconds after `--expect` is met is left, with a warning. With
+`--expect 0`, everything piped is sent before the command ends. At a terminal, each line you type is sent as it is entered. Received text messages print to stdout as they arrive, and a binary
 frame prints as `[binary N bytes]`. Runs until the server closes, `--expect` is reached, or Ctrl+C.
 Exit 0 on a clean close; exit 1 when the connection fails or breaks, when the server closes it with an
 error code (1008, 1011, …), and when it closes before the messages `--expect` waits for have arrived,

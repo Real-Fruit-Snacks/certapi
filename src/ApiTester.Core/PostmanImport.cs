@@ -106,7 +106,7 @@ public static class PostmanImport
         if (request.ValueKind == JsonValueKind.String)
         {
             var get = new RequestModel { Method = "GET" };
-            ImportText.SplitQuery(get, request.GetString()!);
+            ImportText.SplitQuery(get, request.GetString()!, exact: true);
             if (collectionAuth.ValueKind == JsonValueKind.Object) ApplyAuth(name, collectionAuth, get, warnings);
             ImportText.WarnOfMadeUpValues(name, get, warnings);
             return new CollectionNode { Name = name, IsFolder = false, Request = get };
@@ -120,7 +120,7 @@ public static class PostmanImport
         // ---- URL: string form, or object form whose "raw" wins ---------------------------
         if (request.TryGetProperty("url", out var url))
         {
-            if (url.ValueKind == JsonValueKind.String) ImportText.SplitQuery(model, url.GetString()!);
+            if (url.ValueKind == JsonValueKind.String) ImportText.SplitQuery(model, url.GetString()!, exact: true);
             else if (url.ValueKind == JsonValueKind.Object)
             {
                 string raw = Str(url, "raw") ?? JoinUrl(url);
@@ -143,7 +143,7 @@ public static class PostmanImport
                         typed.Add((ImportText.Text(p, "key") ?? "", ImportText.Text(p, "value"), Bool(p, "disabled") != true));
                     ImportText.AddQuery(model, typed, plusIsSpace: true);
                 }
-                else ImportText.SplitQuery(model, raw);
+                else ImportText.SplitQuery(model, raw, exact: true);
             }
         }
 
