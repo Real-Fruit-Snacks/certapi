@@ -80,8 +80,8 @@ public sealed class McpNotifier
         { "debug", "info", "notice", "warning", "error", "critical", "alert", "emergency" };
 
     private readonly Queue<(string Level, string Message)> _pending = new();
-    private readonly AsyncLocal<List<(string Level, string Message)>?> _sink = new();
-    private readonly AsyncLocal<(JsonNode Token, List<ProgressNote> Sink)?> _progress = new();
+    private readonly AsyncLocal<Action<string, string>?> _sink = new();
+    private readonly AsyncLocal<Action<ProgressNote>?> _progress = new();
     private int _minimum = Array.IndexOf(Ladder, "info");
 
     /// <summary>Where every line is also written; null writes nowhere.</summary>
@@ -114,31 +114,30 @@ public sealed class McpNotifier
     {
         if (Log is { } log && !string.IsNullOrWhiteSpace(message))
             lock (log) { log.WriteLine($"mcp [progress] {progress}{(total is { } t ? $"/{t}" : "")}: {message}"); log.Flush(); }
-        if (_progress.Value is { } p)
-            lock (p.Sink) p.Sink.Add(new(progress, total, message));
+        _progress.Value?.Invoke(new(progress, total, message));
     }
 
     private void Push(string level, string message)
     {
         if (Log is { } log)
             lock (log) { log.WriteLine($"mcp [{level}] {message}"); log.Flush(); }
-        if (_sink.Value is { } sink) { lock (sink) sink.Add((level, message)); return; }
+        if (_sink.Value is { } sink) { sink(level, message); return; }
         if (LevelIndex(level) >= _minimum) _pending.Enqueue((level, message));
     }
 
     /// <summary>Routes lines pushed on this async flow into <paramref name="sink"/> until disposed.</summary>
-    internal IDisposable Capture(List<(string Level, string Message)> sink)
+    internal IDisposable Capture(Action<string, string> sink)
     {
         var previous = _sink.Value;
         _sink.Value = sink;
         return new Restore(() => _sink.Value = previous);
     }
 
-    /// <summary>Captures progress events for <paramref name="token"/> on this async flow until disposed.</summary>
-    internal IDisposable CaptureProgress(JsonNode? token, List<ProgressNote> sink)
+    /// <summary>Routes progress on this async flow into <paramref name="sink"/> until disposed; null drops it.</summary>
+    internal IDisposable CaptureProgress(Action<ProgressNote>? sink)
     {
         var previous = _progress.Value;
-        _progress.Value = token is null ? null : (token, sink);
+        _progress.Value = sink;
         return new Restore(() => _progress.Value = previous);
     }
 
@@ -289,7 +288,7 @@ public sealed class McpServer
                 try
                 {
                     if (cts.IsCancellationRequested) continue;   // cancelled before it started
-                    var lines = Serve(root, cts.Token);
+                    var lines = Serve(root, cts.Token, line => Write([line]));
                     if (!cts.IsCancellationRequested) Write(lines);
                 }
                 catch (Exception ex)
@@ -402,8 +401,9 @@ public sealed class McpServer
         catch (InvalidOperationException) { return false; }
     }
 
-    /// <summary>The lines to write for one message: its notifications, then its response.</summary>
-    private List<string> Serve(JsonElement root, CancellationToken ct)
+    /// <summary>The lines to write for one message: its response, after its notifications unless
+    /// <paramref name="notify"/> has taken those the moment they came.</summary>
+    private List<string> Serve(JsonElement root, CancellationToken ct, Action<string>? notify = null)
     {
         var lines = new List<string>();
         if (root.ValueKind == JsonValueKind.Array)
@@ -413,14 +413,14 @@ public sealed class McpServer
             foreach (var element in root.EnumerateArray())
             {
                 if (ct.IsCancellationRequested) break;
-                var (notes, response) = HandleWithNotes(element, ct);
+                var (notes, response) = HandleWithNotes(element, ct, notify);
                 lines.AddRange(notes);
                 if (response is not null) responses.Add(JsonNode.Parse(response));
             }
             if (responses.Count > 0) lines.Add(responses.ToJsonString());
             return lines;
         }
-        var (n, r) = HandleWithNotes(root, ct);
+        var (n, r) = HandleWithNotes(root, ct, notify);
         lines.AddRange(n);
         if (r is not null) lines.Add(r);
         return lines;
@@ -434,45 +434,44 @@ public sealed class McpServer
         public CancellationTokenSource Cts => cts;
     }
 
-    private (List<string> Notes, string? Response) HandleWithNotes(JsonElement root, CancellationToken ct)
+    /// <summary>Handles one message. Its notifications go to <paramref name="notify"/> as they come, so
+    /// that a host sees how far a long call is and can wait longer for it, or without one into the list.</summary>
+    private (List<string> Notes, string? Response) HandleWithNotes(JsonElement root, CancellationToken ct, Action<string>? notify)
     {
-        var sink = new List<(string Level, string Message)>();
-        var progressSink = new List<ProgressNote>();
+        var notes = new List<string>();
         JsonNode? progressToken = ExtractProgressToken(root);
         var request = new RequestInfo();
-        string? response;
+        bool answered = false;
+        void Note(string line)
+        {
+            lock (notes)
+            {
+                // Nothing may follow the response, nor come for a request that was cancelled.
+                if (answered || ct.IsCancellationRequested) return;
+                if (notify is null) notes.Add(line); else notify(line);
+            }
+        }
+        string Safe(string message) => _outputTransform is null ? message : _outputTransform(message);
+
         var previous = CallToken.Value;
         CallToken.Value = ct;
         try
         {
-            using (_notifier?.Capture(sink))
-            using (_notifier?.CaptureProgress(progressToken, progressSink))
-                response = Handle(root, request);
-        }
-        finally { CallToken.Value = previous; }
-
-        var notes = new List<string>();
-        if (progressToken is not null && progressSink.Count > 0)
-        {
-            foreach (var note in progressSink)
+            using (_notifier?.Capture((level, message) =>
             {
-                var (prog, total, msg) = (note.Progress, note.Total, note.Message);
-                string? safeMsg = msg is not null && _outputTransform is not null ? _outputTransform(msg) : msg;
-                notes.Add(McpNotifier.FormatProgress(progressToken, prog, total, safeMsg));
-            }
+                // Handshake era: the connection-wide minimum. 2026-07-28: only what this request asked for.
+                int minimum = request.Modern ? request.LogLevel ?? int.MaxValue : _notifier.Minimum;
+                if (McpNotifier.LevelIndex(level) >= minimum) Note(McpNotifier.Format(level, Safe(message)));
+            }))
+            using (_notifier?.CaptureProgress(progressToken is null ? null : note =>
+                Note(McpNotifier.FormatProgress(progressToken, note.Progress, note.Total, note.Message is null ? null : Safe(note.Message)))))
+                return (notes, Handle(root, request));
         }
-        if (_notifier is not null && sink.Count > 0)
+        finally
         {
-            // Handshake era: the connection-wide minimum. 2026-07-28: only what this request asked for.
-            int minimum = request.Modern ? request.LogLevel ?? int.MaxValue : _notifier.Minimum;
-            foreach (var (level, message) in sink)
-                if (McpNotifier.LevelIndex(level) >= minimum)
-                {
-                    string safeMsg = _outputTransform is not null ? _outputTransform(message) : message;
-                    notes.Add(McpNotifier.Format(level, safeMsg));
-                }
+            lock (notes) answered = true;
+            CallToken.Value = previous;
         }
-        return (notes, response);
     }
 
     private static JsonNode? ExtractProgressToken(JsonElement root)
@@ -516,7 +515,8 @@ public sealed class McpServer
             started ? "Request cancelled while it was running; it may have taken effect" : "Request cancelled before it started");
 
     /// <summary>Processes one parsed message (or batch) for the HTTP transport.</summary>
-    internal (IReadOnlyList<string> Notifications, string? Response) ServeSingle(JsonElement root, CancellationToken ct)
+    internal (IReadOnlyList<string> Notifications, string? Response) ServeSingle(
+        JsonElement root, CancellationToken ct, Action<string>? notify = null)
     {
         try
         {
@@ -529,13 +529,13 @@ public sealed class McpServer
                 foreach (var el in root.EnumerateArray())
                 {
                     if (ct.IsCancellationRequested) break;
-                    var (n, r) = HandleWithNotes(el, ct);
+                    var (n, r) = HandleWithNotes(el, ct, notify);
                     notes.AddRange(n);
                     if (r is not null) responses.Add(JsonNode.Parse(r));
                 }
                 return (notes, responses.Count > 0 ? responses.ToJsonString() : null);
             }
-            var (singleNotes, singleResp) = HandleWithNotes(root, ct);
+            var (singleNotes, singleResp) = HandleWithNotes(root, ct, notify);
             return (singleNotes, singleResp);
         }
         catch (Exception)

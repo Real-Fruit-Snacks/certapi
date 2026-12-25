@@ -235,6 +235,11 @@ public class MoonshotPhaseThreeTests
             Assert.Equal(HttpStatusCode.OK, goodHttp.StatusCode);
             Assert.Equal(0, ReadOcspCertStatusTag(await goodHttp.Content.ReadAsByteArrayAsync())); // 0 = good
 
+            // One answer for each certificate that is asked about, in the order of the request.
+            byte[] both = OcspRequestAbout(LocalPki.BuildOcspRequest(intCert, intCert), ocspReq);
+            using var bothHttp = await http.PostAsync($"{pkiServer.BaseUrl}/ocsp", new ByteArrayContent(both));
+            Assert.Equal([2, 0], ReadOcspCertStatusTags(await bothHttp.Content.ReadAsByteArrayAsync())); // 2 = unknown
+
             // Revoke via CLI -> OCSP immediately switches to revoked ([1] tag) & CRL includes serial
             var rRevoke = RunCli(null, "pki", "revoke", serial, "--dir", dir, "--reason", "key-compromise", "--json");
             Assert.Equal(ExitCodes.Ok, rRevoke.Code);
@@ -1130,7 +1135,22 @@ public class MoonshotPhaseThreeTests
         return uint.MaxValue;
     }
 
-    private static int ReadOcspCertStatusTag(byte[] der)
+    /// <summary>One request about the certificates of several.</summary>
+    private static byte[] OcspRequestAbout(params byte[][] requests)
+    {
+        var w = new AsnWriter(AsnEncodingRules.DER);
+        using (w.PushSequence())
+        using (w.PushSequence())
+        using (w.PushSequence())
+            foreach (byte[] request in requests)
+                w.WriteEncodedValue(new AsnReader(request, AsnEncodingRules.DER).ReadSequence().ReadSequence().ReadSequence().ReadEncodedValue().Span);
+        return w.Encode();
+    }
+
+    private static int ReadOcspCertStatusTag(byte[] der) => Assert.Single(ReadOcspCertStatusTags(der));
+
+    /// <summary>0 = good, 1 = revoked, 2 = unknown, for each certificate that was asked about.</summary>
+    private static List<int> ReadOcspCertStatusTags(byte[] der)
     {
         var r = new AsnReader(der, AsnEncodingRules.DER);
         var ocsp = r.ReadSequence();
@@ -1144,9 +1164,14 @@ public class MoonshotPhaseThreeTests
         tbs.ReadEncodedValue(); // responderID
         tbs.ReadGeneralizedTime(); // producedAt
         var responses = tbs.ReadSequence();
-        var single = responses.ReadSequence();
-        single.ReadSequence(); // certID
-        return single.PeekTag().TagValue; // 0 = good, 1 = revoked, 2 = unknown
+        var tags = new List<int>();
+        while (responses.HasData)
+        {
+            var single = responses.ReadSequence();
+            single.ReadSequence(); // certID
+            tags.Add(single.PeekTag().TagValue);
+        }
+        return tags;
     }
 
     private static int FreePort() => Cli.ServeFixture.FreePort();

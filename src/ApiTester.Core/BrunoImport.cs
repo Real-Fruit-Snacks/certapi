@@ -330,17 +330,10 @@ public static class BrunoImport
     {
         // A row cannot say that a name has no '=', as in ?wsdl; the address, which is what Bruno sends, does.
         bool inAddress = QueryString.HasBareName(QueryString.Split(url).Query);
-        if (inAddress) SplitQuery(model, url);
+        if (inAddress) ImportText.SplitQuery(model, url);
         else if (!encodes) { ImportText.AddQuery(model, rows!, plusIsSpace: true); return; }
         foreach (var (key, value, enabled) in rows)
             if (!inAddress || !enabled) model.QueryParams.Add(new ParamRow { Key = key, Value = value, Enabled = enabled });
-    }
-
-    /// <summary>A request without a list of parameters has them in its address only.</summary>
-    private static void SplitQuery(RequestModel model, string url)
-    {
-        (model.Path, var query) = RequestUrl.SplitForEditing(url);
-        foreach (var kv in query) model.QueryParams.Add(new ParamRow { Key = kv.Key, Value = kv.Value });
     }
 
     private static void SortBySeq(CollectionNode folder, Dictionary<CollectionNode, int> order)
@@ -389,7 +382,7 @@ public static class BrunoImport
         var query = Block(blocks, "params:query") ?? Block(blocks, "query");
         if (query is not null)
             AddQuery(model, query.Pairs, encodes: Pair(settings, "encodeUrl") == "true", url);
-        else if (q >= 0) SplitQuery(model, url);
+        else if (q >= 0) ImportText.SplitQuery(model, url);
 
         if (Block(blocks, "headers") is { } headers)
             foreach (var (k, v, on) in headers.Pairs) model.Headers.Add(new HeaderRow { Name = k, Value = v, Enabled = on });
@@ -476,8 +469,7 @@ public static class BrunoImport
             {
                 var pairs = block("form-urlencoded")?.Pairs ?? new();
                 model.Body = string.Join("&", pairs.Where(p => p.Enabled).Select(p =>
-                    VariableResolver.EscapeOutsideTokens(p.Key, Uri.EscapeDataString) + "=" +
-                    VariableResolver.EscapeOutsideTokens(p.Value, Uri.EscapeDataString)));
+                    VariableResolver.EscapeWithVariables(p.Key) + "=" + VariableResolver.EscapeWithVariables(p.Value)));
                 model.ContentType = "application/x-www-form-urlencoded";
                 return;
             }
@@ -747,7 +739,7 @@ public static class BrunoImport
         foreach (var p in Array(req, "params"))
             if (Str(p, "type") != "path") query.Add((Str(p, "name") ?? "", Str(p, "value") ?? "", Bool(p, "enabled") != false));
         if (query.Count > 0) AddQuery(model, query, encodes, url);
-        else if (q >= 0) SplitQuery(model, url);
+        else if (q >= 0) ImportText.SplitQuery(model, url);
         foreach (var h in Array(req, "headers"))
             model.Headers.Add(new HeaderRow { Name = Str(h, "name") ?? "", Value = Str(h, "value") ?? "", Enabled = Bool(h, "enabled") != false });
 

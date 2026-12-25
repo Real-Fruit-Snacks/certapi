@@ -85,9 +85,7 @@ public sealed class RequestModel
     public static RequestModel FromParsed(ParsedRequest p)
     {
         var m = new RequestModel { Method = p.Method, BaseUrl = p.BaseUrl ?? "" };
-        var (path, query) = RequestUrl.SplitForEditing(p.Url);
-        m.Path = path;
-        foreach (var kv in query) m.QueryParams.Add(new ParamRow { Key = kv.Key, Value = kv.Value });
+        ImportText.SplitQuery(m, p.Url);
         foreach (var h in p.Headers) m.Headers.Add(new HeaderRow { Name = h.Key, Value = h.Value });
         m.Body = string.IsNullOrEmpty(p.Body) ? null : p.Body;
         if (!string.IsNullOrEmpty(p.ContentType)) m.ContentType = p.ContentType;

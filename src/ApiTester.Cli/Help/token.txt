@@ -24,7 +24,9 @@ Endpoint & client:
   --client-secret <secret>
   --client-auth <how>          How the client proves who it is:
                                  body (default)   client_id and client_secret in the form
-                                 basic            client_id:client_secret as HTTP Basic
+                                 basic            client_id:client_secret as HTTP Basic,
+                                                  special characters encoded (RFC 6749)
+                                 basic-raw        the same, as they are
                                  private_key_jwt  a JWT signed with --cert's private key
                                                   (RFC 7523; no secret — Entra ID, Okta,
                                                   Ping and Keycloak "certificate credentials")

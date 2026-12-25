@@ -18,8 +18,9 @@ public static class SendCommand
     /// <param name="responseChecks">Assertions decided from the response itself — `call` uses this
     /// to check a body against the schema documented for the status that actually came back.</param>
     /// <param name="curl">What `certapi curl` read from its command line that has no option here.</param>
+    /// <param name="checkValues">Given what fills in {{variables}}, refuses the values it cannot use.</param>
     internal static int Run(Args args, TextWriter stdout, TextWriter stderr, Stream bodyOut, CliServices services,
-        Func<ApiResponse, IEnumerable<AssertionRule>>? responseChecks, CurlBody? curl = null)
+        Func<ApiResponse, IEnumerable<AssertionRule>>? responseChecks, CurlBody? curl = null, Action<Func<string, string>>? checkValues = null)
     {
         // ---- bind options ----
         // curl's --json <data> sends JSON; certapi's --json prints a result envelope. A value that
@@ -65,12 +66,15 @@ public static class SendCommand
         {
             if (methodOpt is not null && !methodOpt.Equals("GET", StringComparison.OrdinalIgnoreCase) && !methodOpt.Equals("HEAD", StringComparison.OrdinalIgnoreCase))
                 throw new CliUsageException($"-G/--get puts the data on the URL for a GET, so it cannot be combined with -X {methodOpt}.");
+            if (dataFile is not null && (data ?? dataRaw) is not null)
+                throw new CliUsageException("-d/--data and --data-file are mutually exclusive.");
             // Without its line breaks, as curl takes in the file of a -d.
-            getQuery = data is ['@', _, ..]
-                ? (BodyFile.FromDataOption(data)!.Text ?? throw new CliUsageException("-G puts the data into the address, and this data is not text."))
+            getQuery = dataFile is not null || data is ['@', _, ..]
+                ? ((dataFile is not null ? BodyFile.Read(dataFile, "--data-file") : BodyFile.FromDataOption(data)!).Text
+                    ?? throw new CliUsageException("-G puts the data into the address, and this data is not text."))
                     .Replace("\r", "").Replace("\n", "")
                 : data ?? dataRaw;
-            data = dataRaw = null;
+            data = dataRaw = dataFile = null;
             methodOpt ??= "GET";
         }
         bool dataIsLiteral = dataRaw is not null;
@@ -436,6 +440,7 @@ public static class SendCommand
         // It can never pass, so there is nothing to poll for.
         if (untilRule?.WithoutValue is { } untilMissing) throw new CliDataException($"--until: {untilMissing}.");
 
+        checkValues?.Invoke(R);
         url = R(FillEncoded(url, R));
         if (querySpecs.Count > 0) url = RequestUrl.AppendQuery(url, ParseQuery(querySpecs).Select(kv => new KeyValuePair<string, string>(R(kv.Key), R(kv.Value))));
         var headerPairs = new List<KeyValuePair<string, string>>();
@@ -650,6 +655,18 @@ public static class SendCommand
             catch (InvalidDataException ex) { throw new CliDataException(ex.Message); }
         }
 
+        // After every response of --watch and --all-ips: an interrupted run keeps what it was given.
+        bool SaveJar()
+        {
+            if (cookieJarPath is null) return true;
+            try { CookieJarFile.SaveChanges(cookieJarPath, cookieJar, ref jarWas); return true; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or TimeoutException)
+            {
+                stderr.WriteLine($"error: could not write --cookie-jar {cookieJarPath}: {ex.Message}");
+                return false;
+            }
+        }
+
         string harVersion = HarCreatorVersion();
 
         // --dry-run: print the fully resolved request without touching the network.
@@ -659,13 +676,13 @@ public static class SendCommand
         // --watch: repeat the request every N seconds until Ctrl+C.
         if (watchRaw is not null)
             return WatchLoop(request, cert, transport, cookieJar, trustCert, TimeSpan.FromSeconds(pollIntervalSec),
-                selectPath, rawSelect, stdout, stderr, services);
+                selectPath, rawSelect, corsOrigin, SaveJar, stdout, stderr, services);
 
         // --all-ips is a comparison run, not a single send: it owns stdout from here on, and the
         // single-response output path below (capture, token capture, envelope) does not apply.
         if (allIps)
             return SendToEveryAddress(request, cert, transport, cookieJar, showRedirects, fail, stdout, stderr, services,
-                trustCert, harPath, harIncludeSecrets, harVersion, quiet);
+                trustCert, harPath, harIncludeSecrets, harVersion, quiet, corsOrigin, SaveJar);
 
         // The byte view works only where this product drives its own TLS: the direct path. A
         // proxied send lets the handler own the tunnel's TLS, and HTTP/3 runs QUIC inside the
@@ -897,12 +914,8 @@ public static class SendCommand
         if (wireLog is not null) WriteWire(wireLog, wireFile, wireIncludeSecrets, frames, stdout, stderr);
         if (cookieJarPath is not null)
         {
-            try { services.Log.Debug($"cookie jar: saved {CookieJarFile.Save(cookieJarPath, cookieJar, jarWas)} cookie(s) to {cookieJarPath}"); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or TimeoutException)
-            {
-                jarLost = true;
-                stderr.WriteLine($"error: could not write --cookie-jar {cookieJarPath}: {ex.Message}");
-            }
+            jarLost = !SaveJar();
+            services.Log.Debug($"cookie jar: {(jarLost ? "not saved" : "saved")} to {cookieJarPath}");
         }
         services.Log.Debug("result: " + (response.Error is null
             ? $"{response.StatusCode} {response.ReasonPhrase}".Trim()
@@ -1411,14 +1424,17 @@ public static class SendCommand
         TransportOptions transport, System.Net.CookieContainer cookies, bool showRedirects, bool fail,
         TextWriter stdout, TextWriter stderr, CliServices services,
         Func<System.Security.Cryptography.X509Certificates.X509Certificate2?, bool> trustServerCertificate,
-        string? harPath, bool harIncludeSecrets, string harVersion, bool quiet)
+        string? harPath, bool harIncludeSecrets, string harVersion, bool quiet, string? corsOrigin, Func<bool> saveJar)
     {
         if (!Uri.TryCreate(request.Url, UriKind.Absolute, out var uri))
             throw new CliUsageException($"--all-ips needs an absolute URL, got '{request.Url}'.");
 
         // A host that is already an IP literal has nothing to pin: it is one address by definition.
         bool literal = System.Net.IPAddress.TryParse(uri.Host.Trim('[', ']'), out _);
-        var addresses = literal ? new[] { uri.Host } : ResolveAll(uri.Host, transport.AddressFamily);
+        // A typed --resolve says which addresses the host has; those of other hosts stay for redirects.
+        bool Pins(ResolveOverride r) => r.Port == uri.Port && r.Host.Equals(uri.IdnHost, StringComparison.OrdinalIgnoreCase);
+        var pins = transport.Resolve.Where(Pins).Select(r => r.Address).Distinct().ToList();
+        var addresses = literal ? new[] { uri.Host } : pins.Count > 0 ? pins : ResolveAll(uri.Host, transport.AddressFamily);
         services.Log.Debug($"all-ips: {uri.Host} -> {string.Join(", ", addresses)}");
 
         var rows = new List<(string Address, ApiResponse Response)>();
@@ -1428,7 +1444,7 @@ public static class SendCommand
         {
             var pinned = literal
                 ? transport
-                : transport with { Resolve = new[] { new ResolveOverride(uri.Host, uri.Port, address) } };
+                : transport with { Resolve = [new ResolveOverride(uri.Host, uri.Port, address), .. transport.Resolve.Where(r => !Pins(r))] };
             var response = services.Client.SendAsync(request, cert, transport: pinned,
                 trustServerCertificate: trustServerCertificate,
                 cookies: cookies, cancellationToken: services.Cancel).GetAwaiter().GetResult();
@@ -1437,6 +1453,8 @@ public static class SendCommand
             LogErrorChain(response.Error, services);
             if (showRedirects && response.Redirects.Count > 0)
                 stderr.WriteLine($"{address}:\n{OutputText.RedirectLines(response.Redirects)}");
+            if (corsOrigin is not null && response.Error is null)
+                foreach (var line in CorsLines(corsOrigin, request, response)) stderr.WriteLine($"{address}: {line}");
         }
 
         int width = rows.Max(r => r.Address.Length);
@@ -1452,7 +1470,7 @@ public static class SendCommand
         bool harLost = harPath is not null && harEntries is not null && !HarOutput.Write(harPath, harEntries, harVersion, stderr, quiet);
 
         // A comparison run succeeds when any address answered; --fail keeps its own meaning on top.
-        if (responded == 0 || harLost) return ExitCodes.Failure;
+        if (!saveJar() || responded == 0 || harLost) return ExitCodes.Failure;
         if (fail && rows.Any(r => r.Response.StatusCode is >= 400)) return ExitCodes.Failure;
         return ExitCodes.Ok;
     }
@@ -1648,10 +1666,14 @@ public static class SendCommand
         TimeSpan interval,
         string? selectPath,
         bool rawSelect,
+        string? corsOrigin,
+        Func<bool> saveJar,
         TextWriter stdout,
         TextWriter stderr,
         CliServices services)
     {
+        string verdict = "";
+        bool jarSaved = true;
         while (!services.Cancel.IsCancellationRequested && !OutputReader.HasGone(stdout))
         {
             var response = services.Client.SendAsync(request, cert,
@@ -1669,10 +1691,16 @@ public static class SendCommand
                 stdout.WriteLine($"[{stamp}] {OutputText.MetaLine(response)}");
             }
             stdout.Flush();
+            // Said again only when it is another one.
+            if (corsOrigin is not null && response.Error is null &&
+                string.Join('\n', CorsLines(corsOrigin, request, response)) is var judged && judged != verdict)
+                stderr.WriteLine(verdict = judged);
+            // One that cannot be written is told once.
+            jarSaved = jarSaved && saveJar();
             try { Task.Delay(interval, services.Cancel).GetAwaiter().GetResult(); }
             catch (OperationCanceledException) { break; }
         }
-        return ExitCodes.Ok;
+        return jarSaved ? ExitCodes.Ok : ExitCodes.Failure;
     }
 
     private static bool TrySelectJsonPath(byte[] body, string path, bool raw, out string value, out string? error)

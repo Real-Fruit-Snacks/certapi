@@ -171,7 +171,7 @@ public static class CertHealthRadar
         var probe = await TlsProbe.ProbeAsync(
             uri.Host.Trim('[', ']'), port, StartTls.None, transport.Sni ?? uri.Host.Trim('[', ']'),
             clientCertificate, ["http/1.1"], probeTransport, timeout, ct,
-            trustPredicate: trustPredicates?.For(uri.Host)).ConfigureAwait(false);
+            trustPredicate: trustPredicates?.For(uri.Host), useProxy: true).ConfigureAwait(false);
 
         if (!probe.Connected || probe.Error is not null)
         {
@@ -192,12 +192,14 @@ public static class CertHealthRadar
         double daysLeft = (notAfterUtc - now).TotalDays;
 
         bool revoked = probe.ServerRevoked;
-        bool trusted = !revoked && (probe.ServerTrusted || transport.IgnoreServerCertificateErrors);
+        // A pin holds whatever else accepts the certificate.
+        bool wrongKey = transport.PinnedPublicKeys.Count > 0 && !transport.PinnedPublicKeys.Contains(leaf.SpkiSha256, StringComparer.Ordinal);
+        bool trusted = !revoked && !wrongKey && (probe.ServerTrusted || transport.IgnoreServerCertificateErrors);
 
         string status = EvaluateStatus(daysLeft, trusted, revoked, warnDays, failDays);
         var parts = new List<string>();
         if (revoked) parts.Add("REVOKED");
-        if (!trusted) parts.Add($"untrusted ({probe.TrustProblem ?? "chain error"})");
+        if (!trusted) parts.Add($"untrusted ({(wrongKey ? "the key is not one of the --pinnedpubkey pins" : probe.TrustReason ?? "chain error")})");
         parts.Add(daysLeft <= 0
             ? $"expired {Math.Abs(daysLeft):0.#} d ago"
             : string.Create(CultureInfo.InvariantCulture, $"expires in {daysLeft:0.#} d ({notAfterUtc:yyyy-MM-dd})"));

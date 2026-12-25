@@ -105,7 +105,8 @@ public static class PostmanImport
         // A request may be just a URL string — Postman allows it and so does this.
         if (request.ValueKind == JsonValueKind.String)
         {
-            var get = new RequestModel { Method = "GET", Path = request.GetString()! };
+            var get = new RequestModel { Method = "GET" };
+            ImportText.SplitQuery(get, request.GetString()!);
             if (collectionAuth.ValueKind == JsonValueKind.Object) ApplyAuth(name, collectionAuth, get, warnings);
             ImportText.WarnOfMadeUpValues(name, get, warnings);
             return new CollectionNode { Name = name, IsFolder = false, Request = get };
@@ -119,7 +120,7 @@ public static class PostmanImport
         // ---- URL: string form, or object form whose "raw" wins ---------------------------
         if (request.TryGetProperty("url", out var url))
         {
-            if (url.ValueKind == JsonValueKind.String) model.Path = url.GetString() ?? "";
+            if (url.ValueKind == JsonValueKind.String) ImportText.SplitQuery(model, url.GetString()!);
             else if (url.ValueKind == JsonValueKind.Object)
             {
                 string raw = Str(url, "raw") ?? JoinUrl(url);
@@ -133,14 +134,16 @@ public static class PostmanImport
                 // Query params come across as rows; the raw URL keeps them too, and the product
                 // treats rows as additive — so strip the query from the path to avoid doubling. With no
                 // params in the file the raw URL's query is the only one there is, and stays.
-                bool rows = url.TryGetProperty("query", out var query) && query.ValueKind == JsonValueKind.Array && query.GetArrayLength() > 0;
-                int q = rows ? raw.IndexOf('?') : -1;
-                model.Path = q < 0 ? raw : raw[..q];
-                var typed = new List<(string Key, string? Value, bool Enabled)>();
-                if (rows)
+                if (url.TryGetProperty("query", out var query) && query.ValueKind == JsonValueKind.Array && query.GetArrayLength() > 0)
+                {
+                    int q = raw.IndexOf('?');
+                    model.Path = q < 0 ? raw : raw[..q];
+                    var typed = new List<(string Key, string? Value, bool Enabled)>();
                     foreach (var p in query.EnumerateArray())
                         typed.Add((ImportText.Text(p, "key") ?? "", ImportText.Text(p, "value"), Bool(p, "disabled") != true));
-                ImportText.AddQuery(model, typed, plusIsSpace: true);
+                    ImportText.AddQuery(model, typed, plusIsSpace: true);
+                }
+                else ImportText.SplitQuery(model, raw);
             }
         }
 
@@ -226,8 +229,7 @@ public static class PostmanImport
                 if (body.TryGetProperty("urlencoded", out var fields) && fields.ValueKind == JsonValueKind.Array)
                     model.Body = string.Join("&", fields.EnumerateArray()
                         .Where(f => !(Bool(f, "disabled") ?? false))
-                        // {{variables}} stay as written so they still resolve; the text around them is encoded.
-                        .Select(f => $"{Esc(ImportText.Text(f, "key") ?? "")}={Esc(ImportText.Text(f, "value") ?? "")}"));
+                        .Select(f => $"{VariableResolver.EscapeWithVariables(ImportText.Text(f, "key") ?? "")}={VariableResolver.EscapeWithVariables(ImportText.Text(f, "value") ?? "")}"));
                 model.ContentType = ImportText.ContentTypeOf(model, "application/x-www-form-urlencoded");
                 break;
 
@@ -378,5 +380,4 @@ public static class PostmanImport
         v.ValueKind is JsonValueKind.True or JsonValueKind.False
             ? v.GetBoolean() : null;
 
-    private static string Esc(string s) => VariableResolver.EscapeOutsideTokens(s, Uri.EscapeDataString);
 }

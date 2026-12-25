@@ -196,7 +196,7 @@ public static class PkiCommand
                 var server = new LocalPkiServer(dir, port, pkcs11);
                 try
                 {
-                    server.Start();
+                    Listening.On(port, server.Start);
                     stdout.WriteLine($"PKI lab listening on {server.BaseUrl} (CRL: /crl.pem, OCSP: /ocsp, ACME: /directory, EST: /.well-known/est/cacerts)");
                     stdout.Flush();
                     try { Task.Delay(Timeout.Infinite, services.Cancel).GetAwaiter().GetResult(); }

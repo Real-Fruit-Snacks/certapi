@@ -129,9 +129,15 @@ public sealed class SharedFilesTests : IDisposable
         string cloud = In("cloud"), junction = In("junction");
         Assert.Equal(0, Run(5, "workspace", "init", cloud).Code);
         MarkAsCloudFolder(cloud);
-        Assert.True((File.GetAttributes(cloud) & FileAttributes.ReparsePoint) != 0);
-        Assert.False(ExportFiles.IsLink(cloud));
-        Assert.Equal(0, Run(5, "workspace", "status", cloud).Code);
+        // Windows can hide the mark from a program, and then there is nothing to mistake for a link.
+        sbyte before = RtlSetProcessPlaceholderCompatibilityMode(2 /* shown */);
+        try
+        {
+            Assert.True((File.GetAttributes(cloud) & FileAttributes.ReparsePoint) != 0);
+            Assert.False(ExportFiles.IsLink(cloud));
+            Assert.Equal(0, Run(5, "workspace", "status", cloud).Code);
+        }
+        finally { RtlSetProcessPlaceholderCompatibilityMode(before); }
 
         using var made = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/c mklink /J \"{junction}\" \"{cloud}\"") { RedirectStandardOutput = true })!;
         made.WaitForExit();
@@ -139,6 +145,9 @@ public sealed class SharedFilesTests : IDisposable
         Assert.Contains("Refusing to follow", Run(5, "workspace", "status", junction).Err);
         Directory.Delete(junction);
     }
+
+    [DllImport("ntdll.dll")]
+    private static extern sbyte RtlSetProcessPlaceholderCompatibilityMode(sbyte mode);
 
     private static void MarkAsCloudFolder(string path)
     {

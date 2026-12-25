@@ -26,6 +26,8 @@ public sealed class CassetteDocument
     public string? ToolVersion { get; set; }
     public DateTimeOffset CreatedUtc { get; set; } = DateTimeOffset.UtcNow;
     public bool SecretsIncluded { get; set; }
+    /// <summary>Required: without it any other JSON file, a HAR most of all, would read as an empty cassette.</summary>
+    [System.Text.Json.Serialization.JsonRequired]
     public List<CassetteEntry> Entries { get; set; } = new();
 }
 
@@ -208,6 +210,8 @@ public static class CassetteArchive
             }
             catch (JsonException ex)
             {
+                if (ex.Message.Contains("missing required properties", StringComparison.Ordinal))
+                    throw new FormatException("This is not a cassette: it has no \"entries\". (A HAR file is not one either; `certapi run <file.har>` replays it.)", ex);
                 throw new FormatException($"Invalid cassette JSON: {ImportText.Reason(ex)}", ex);
             }
             if (doc is null || doc.SchemaVersion < 1 || doc.Entries is null)

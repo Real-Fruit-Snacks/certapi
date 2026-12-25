@@ -647,6 +647,7 @@ internal sealed class RawHttp2BenchWorker : IDisposable
         var hpack = new Http2GatewayServer.HpackDecoder(settingsMaxTableSize: 0);
         byte[] hdrBuf = new byte[9];
         int connRecvConsumed = 0;
+        bool settled = false;
         var ct = conn.Cts.Token;
 
         try
@@ -677,12 +678,14 @@ internal sealed class RawHttp2BenchWorker : IDisposable
                             {
                                 if (len % 6 != 0)
                                     throw new IOException("Malformed HTTP/2 SETTINGS frame length.");
+                                uint? limit = settled ? null : uint.MaxValue;
+                                settled = true;
                                 for (int i = 0; i + 6 <= len; i += 6)
                                 {
                                     ushort id = BinaryPrimitives.ReadUInt16BigEndian(payload.AsSpan(i, 2));
                                     uint val = BinaryPrimitives.ReadUInt32BigEndian(payload.AsSpan(i + 2, 4));
                                     if (id == 0x0003) // MAX_CONCURRENT_STREAMS
-                                        conn.UpdateMaxConcurrentStreams(val);
+                                        limit = val;
                                     else if (id == 0x0004) // INITIAL_WINDOW_SIZE
                                     {
                                         if (val > 0x7FFFFFFFu)
@@ -692,6 +695,7 @@ internal sealed class RawHttp2BenchWorker : IDisposable
                                     else if (id == 0x0005 && val >= 16_384 && val <= 16_777_215)
                                         conn.PeerMaxFrameSize = (int)val;
                                 }
+                                if (limit is { } streams) conn.UpdateMaxConcurrentStreams(streams);
                                 await SendControlFrameAsync(conn, 0x04, 0x01, 0, ReadOnlyMemory<byte>.Empty, ct).ConfigureAwait(false);
                             }
                             break;
@@ -741,7 +745,9 @@ internal sealed class RawHttp2BenchWorker : IDisposable
                             if (streamId > 0 && conn.Pending.TryRemove(streamId, out var rst))
                             {
                                 uint code = len >= 4 ? BinaryPrimitives.ReadUInt32BigEndian(payload.AsSpan(0, 4)) : 0;
-                                var err = new IOException($"HTTP/2 RST_STREAM (error code 0x{code:x}).");
+                                // REFUSED_STREAM says that the server did nothing with the request.
+                                var err = code == 7 ? new GoAwayRejectedException()
+                                    : new IOException($"HTTP/2 RST_STREAM (error code 0x{code:x}).");
                                 rst.SendWindow.Abort(err);
                                 rst.Tcs.TrySetException(err);
                             }
@@ -944,7 +950,7 @@ internal sealed class RawHttp2BenchWorker : IDisposable
 
     private sealed class GoAwayRejectedException : IOException
     {
-        public GoAwayRejectedException() : base("HTTP/2 stream rejected by peer GOAWAY.") { }
+        public GoAwayRejectedException() : base("The server refused the HTTP/2 stream.") { }
     }
 
     private readonly record struct StreamResponse(int? StatusCode);
@@ -1072,7 +1078,8 @@ internal sealed class RawHttp2BenchWorker : IDisposable
         private readonly Socket _socket;
         private int _nextStreamId = -1;
         private int _peerInitialWindowSize = DefaultPeerWindow;
-        private int _peerMaxConcurrentStreams = int.MaxValue;
+        // One, until the server's first SETTINGS frame has said how many it takes at a time.
+        private int _peerMaxConcurrentStreams = 1;
         private int _activeStreams;
         private readonly object _slotGate = new();
         private readonly Queue<TaskCompletionSource<bool>> _slotWaiters = new();

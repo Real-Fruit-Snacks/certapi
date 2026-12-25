@@ -35,31 +35,30 @@ public sealed class GatewayWebSocketRelay
         "TE", "Trailer"
     };
 
-    private readonly Func<Uri, GatewayRoute?, MtlsGateway.HandshakeNotes, HttpMessageInvoker> _invokerFor;
+    private readonly Func<Uri, GatewayRoute?, MtlsGateway.HandshakeNotes, HttpMessageHandler> _handlerFor;
     private readonly Func<Uri, GatewayRoute?, X509Certificate2?> _certificateFor;
     private readonly GatewayConnectionGuard? _guard;
 
     /// <summary>The pre-transport constructor, kept for callers that only have a certificate: the
     /// upstream is reached with the handler's defaults (system proxy, OS trust).</summary>
     public GatewayWebSocketRelay(X509Certificate2? clientCertificate, bool ignoreServerCertificateErrors)
-        : this((upstream, _, notes) => new HttpMessageInvoker(
+        : this((upstream, _, notes) =>
             MtlsGateway.CreateHandler(clientCertificate, ignoreServerCertificateErrors, transport: null, trustServerCertificate: null, notes: notes),
-            disposeHandler: true), (_, _) => clientCertificate)
+            (_, _) => clientCertificate)
     {
     }
 
     /// <summary>Connect through the gateway's own handler for each upstream, so an upgrade is
     /// reached exactly the way a request to the same host is.</summary>
     public GatewayWebSocketRelay(MtlsGateway gateway)
-        : this((upstream, route, notes) => new HttpMessageInvoker(
-                gateway.CreateHandlerFor(upstream, route ?? gateway.SiteFor(upstream), notes), disposeHandler: true),
+        : this((upstream, route, notes) => gateway.CreateHandlerFor(upstream, route ?? gateway.SiteFor(upstream), notes),
             (upstream, route) => gateway.Effective(route ?? gateway.SiteFor(upstream)).Certificate) =>
         _guard = gateway.Guard;
 
-    private GatewayWebSocketRelay(Func<Uri, GatewayRoute?, MtlsGateway.HandshakeNotes, HttpMessageInvoker> invokerFor,
+    private GatewayWebSocketRelay(Func<Uri, GatewayRoute?, MtlsGateway.HandshakeNotes, HttpMessageHandler> handlerFor,
         Func<Uri, GatewayRoute?, X509Certificate2?> certificateFor)
     {
-        _invokerFor = invokerFor;
+        _handlerFor = handlerFor;
         _certificateFor = certificateFor;
     }
 
@@ -67,13 +66,18 @@ public sealed class GatewayWebSocketRelay
     public sealed class Upstream : IDisposable
     {
         private readonly HttpMessageInvoker _invoker;
+        private readonly WebSocketCloseCode _closeCode;
         internal ClientWebSocket Socket { get; }
 
-        internal Upstream(ClientWebSocket socket, HttpMessageInvoker invoker)
+        internal Upstream(ClientWebSocket socket, HttpMessageInvoker invoker, WebSocketCloseCode closeCode)
         {
             Socket = socket;
             _invoker = invoker;
+            _closeCode = closeCode;
         }
+
+        /// <summary>The status the upstream closed with, one .NET does not know included.</summary>
+        internal WebSocketCloseStatus? CloseStatus => (WebSocketCloseStatus?)_closeCode.Refused ?? Socket.CloseStatus;
 
         /// <summary>The subprotocol the upstream picked, or null when it picked none.</summary>
         public string? SubProtocol => Socket.SubProtocol;
@@ -124,7 +128,8 @@ public sealed class GatewayWebSocketRelay
         using var connectBudget = CancellationTokenSource.CreateLinkedTokenSource(ct);
         try
         {
-            invoker = _invokerFor(upstream, route, notes);
+            var closeCode = new WebSocketCloseCode(_handlerFor(upstream, route, notes));
+            invoker = new HttpMessageInvoker(closeCode, disposeHandler: true);
             // Asked for on the way out so the upstream can pick one and the browser's negotiated
             // subprotocol means the same thing at both ends of the relay.
             foreach (var p in subProtocols) socket.Options.AddSubProtocol(p);
@@ -141,7 +146,7 @@ public sealed class GatewayWebSocketRelay
             // the socket's own Options.Proxy / RemoteCertificateValidationCallback are ignored on
             // this path, which is the point.
             await socket.ConnectAsync(ToWebSocketUri(upstream), invoker, connectBudget.Token);
-            return new Upstream(socket, invoker);
+            return new Upstream(socket, invoker, closeCode);
         }
         catch (Exception ex)
         {
@@ -169,7 +174,7 @@ public sealed class GatewayWebSocketRelay
     {
         // The upstream socket is this relay's own, so it is disposed here; the client's belongs to
         // the listener context that accepted it and is left for its owner to dispose.
-        try { await PumpBothAsync(client, upstream.Socket, ct); }
+        try { await PumpBothAsync(client, upstream, ct); }
         finally
         {
             // Neither socket is left open once the conversation is over: a client that never
@@ -215,19 +220,29 @@ public sealed class GatewayWebSocketRelay
     /// <summary>The failure as a close reason. A close description may not exceed 123 UTF-8 bytes
     /// (RFC 6455 §5.5) and an over-long one throws instead of closing, so the reason is trimmed to
     /// fit rather than costing the browser its 1011.</summary>
-    private static string Describe(Exception ex)
+    private static string Describe(Exception ex) => Fitting("Upstream WebSocket connection failed: " + ex.Message);
+
+    private static string Fitting(string reason)
     {
         const int MaxCloseReasonBytes = 123;
-        string reason = "Upstream WebSocket connection failed: " + ex.Message;
         while (Encoding.UTF8.GetByteCount(reason) > MaxCloseReasonBytes) reason = reason[..^1];
         return reason;
     }
 
-    private static async Task PumpBothAsync(WebSocket client, WebSocket upstream, CancellationToken ct)
+    /// <summary>The close as <paramref name="to"/> can send it. Windows' own WebSocket, behind an HTTP/1.1
+    /// listener, aborts the connection when it is given 1012, 1013 or 1014: it sends the nearest code it
+    /// knows, and the reason names the one that came.</summary>
+    private static (WebSocketCloseStatus Status, string? Reason) Sendable(WebSocket to, WebSocketCloseStatus? status, string? reason) =>
+        (int?)status is >= 1012 and <= 1014 and var code && to.GetType().Name == "ServerWebSocket"
+            ? (code == 1012 ? WebSocketCloseStatus.EndpointUnavailable : WebSocketCloseStatus.InternalServerError,
+               Fitting(new WebSocketMessage(false, "", [], true, reason) { CloseCode = code }.CloseSummary))
+            : (status ?? WebSocketCloseStatus.NormalClosure, reason);
+
+    private static async Task PumpBothAsync(WebSocket client, Upstream upstream, CancellationToken ct)
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        var toUpstream = PumpAsync(client, upstream, cts.Token);
-        var toClient = PumpAsync(upstream, client, cts.Token);
+        var toUpstream = PumpAsync(client, upstream.Socket, () => client.CloseStatus, cts.Token);
+        var toClient = PumpAsync(upstream.Socket, client, () => upstream.CloseStatus, cts.Token);
 
         // Whichever direction ends first, the other is given a moment rather than cut off: it is
         // normally about to read the answering close frame and relay it, and stopping it there
@@ -243,7 +258,7 @@ public sealed class GatewayWebSocketRelay
     /// <summary>Forward everything <paramref name="from"/> sends to <paramref name="to"/> until the
     /// conversation ends. Never throws: a browser vanishing mid-conversation is routine, and there
     /// is nothing above this to tell about it.</summary>
-    private static async Task PumpAsync(WebSocket from, WebSocket to, CancellationToken ct)
+    private static async Task PumpAsync(WebSocket from, WebSocket to, Func<WebSocketCloseStatus?> closeStatus, CancellationToken ct)
     {
         var buffer = new byte[BufferSize];
         try
@@ -258,9 +273,8 @@ public sealed class GatewayWebSocketRelay
                     // CloseOutputAsync, not CloseAsync: the answering frame is read by the pump
                     // going the other way, and waiting for it here would be a second concurrent
                     // receive on this socket.
-                    await to.CloseOutputAsync(
-                        result.CloseStatus ?? WebSocketCloseStatus.NormalClosure,
-                        result.CloseStatusDescription, ct);
+                    var (status, reason) = Sendable(to, closeStatus(), result.CloseStatusDescription);
+                    await to.CloseOutputAsync(status, reason, ct);
                     return;
                 }
                 // Frame by frame rather than buffered whole: a message larger than the buffer

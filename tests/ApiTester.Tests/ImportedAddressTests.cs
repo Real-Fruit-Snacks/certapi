@@ -85,10 +85,10 @@ public class ImportedAddressTests
     }
 
     [Theory]
-    [InlineData("pw={{x}}", "pw={{x}}")]
-    [InlineData("pw=a b{{x}}&", "pw=a%20b{{x}}%26")]
-    [InlineData("={{x}}", "{{x}}")]
-    [InlineData("{{x}}", "{{x}}")]
+    [InlineData("pw={{x}}", "pw={{urlencode:x}}")]
+    [InlineData("pw=a b{{x}}&", "pw=a%20b{{urlencode:x}}%26")]
+    [InlineData("={{x}}", "{{urlencode:x}}")]
+    [InlineData("{{x}}", "{{urlencode:x}}")]
     public void A_variable_in_data_urlencode_stays_one(string data, string body)
     {
         using var folder = new CliFolder();
@@ -106,22 +106,32 @@ public class ImportedAddressTests
     [InlineData("bruno-json")]
     public void A_name_without_an_equals_sign_in_the_query_stays_without_one(string kind)
     {
+        Same(kind, "http://127.0.0.1/Service.asmx?wsdl&v=1%202", "http://127.0.0.1/Service.asmx?wsdl&v=1%202");
+        // The value of a variable is still encoded as it is filled in.
+        Same(kind, "http://127.0.0.1/Service.asmx?wsdl&v={{term}}", "http://127.0.0.1/Service.asmx?wsdl&v={{urlencode:term}}");
+    }
+
+    private static void Same(string kind, string url, string expected)
+    {
         using var folder = new CliFolder();
-        const string url = "http://127.0.0.1/Service.asmx?wsdl&v=1%202";
+        string value = url[(url.LastIndexOf('=') + 1)..];
         string source = kind switch
         {
             "curl" => $"curl '{url}'",
             "har" => folder.Write("in.har", $$$"""{"log":{"version":"1.2","entries":[{"request":{"method":"GET","url":"{{{url}}}","headers":[]},"response":{"status":200}}]}}"""),
-            "postman" => folder.Write("in.json", Postman($$"""{"raw":"{{url}}","query":[{"key":"wsdl","value":null},{"key":"v","value":"1%202"},{"key":"off","value":"1","disabled":true}]}""")),
-            "bruno" => folder.Write("in.bru", "meta {\n  name: get\n}\n\nget {\n  url: " + url + "\n}\n\nparams:query {\n  wsdl: \n  v: 1%202\n  ~off: 1\n}\n"),
+            "postman" => folder.Write("in.json", Postman($$"""{"raw":"{{url}}","query":[{"key":"wsdl","value":null},{"key":"v","value":"{{value}}"},{"key":"off","value":"1","disabled":true}]}""")),
+            "bruno" => folder.Write("in.bru", "meta {\n  name: get\n}\n\nget {\n  url: " + url + "\n}\n\nparams:query {\n  wsdl: \n  v: " + value + "\n  ~off: 1\n}\n"),
             _ => Write(folder, kind, url)
         };
-        Assert.Equal(url, Imported(folder, kind.Split('-')[0], source, out _).EffectiveUrl());
+        var request = Imported(folder, kind.Split('-')[0], source, out _);
+        Assert.Equal(expected, request.ExportUrl());
     }
 
     [Theory]
     [InlineData("a=1&b=", 2)]
-    [InlineData("flag&q={{term}}", 2)]   // a value has to be percent-encoded when it is filled in
+    [InlineData("a=1&q={{term}}", 2)]
+    [InlineData("flag&q={{term}}", 0)]
+    [InlineData("{{query}}", 0)]   // which can hold several
     [InlineData("flag&q=term", 0)]
     [InlineData("", 0)]
     public void Any_other_query_becomes_rows(string query, int rows) =>

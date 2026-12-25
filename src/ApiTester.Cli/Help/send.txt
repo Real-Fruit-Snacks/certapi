@@ -22,8 +22,8 @@ Request:
   --data-binary @file     The file's bytes (curl's spelling of --data-file)
   -T, --upload-file <f>   PUT the file (another -X still wins)
   -G, --get               Put the -d / --data-urlencode data in the URL's query and send
-                          GET, as curl does; of -d @file, the file's text without its
-                          line breaks
+                          GET, as curl does; of -d @file or --data-file, the file's text
+                          without its line breaks
   -F, --form name=value   multipart/form-data field; name=@path uploads a file
                           (name=@path;type=<ct>;filename=<name> sets its content type
                           and the name it is sent under). Repeatable; implies POST.
@@ -105,8 +105,9 @@ TLS / certificates:
 Addresses:
   --all-ips               Send once per address the host resolves to and compare the
                           results, one row each (only the IPv4 or IPv6 ones with -4 or
-                          -6). An option about a single response, such as --assert, -o,
-                          -w or --json, is refused
+                          -6; those of --resolve, when it names the host). An option
+                          about a single response, such as --assert, -o, -w or --json,
+                          is refused
 
 Automatic tokens:
   A bearer token found in a response (access_token, id_token, token, accessToken, jwt,

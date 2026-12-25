@@ -57,6 +57,8 @@ public static class GuardCommand
         {
             try { targets.AddRange(PostureGuard.LoadTargetsFromFile(targetsFile)); }
             catch (Exception ex) { throw new CliDataException($"Could not read --targets '{targetsFile}': {ex.Message}"); }
+            if (targets.Count == 0 && positionals.Count == 0)
+                throw new CliDataException($"--targets '{targetsFile}' lists no targets.");
             foreach (var t in targets) t.UseUnlessGiven(sloMs, warnDays);
         }
         foreach (var url in positionals)
@@ -108,7 +110,7 @@ public static class GuardCommand
         {
             if (listenPort is { } port)
             {
-                guard.StartMetricsServer(port);
+                Listening.On(port, () => guard.StartMetricsServer(port), "--listen-port");
                 stderr.WriteLine($"guard metrics listening on http://127.0.0.1:{guard.MetricsPort}/metrics (/health)");
             }
 

@@ -204,7 +204,7 @@ public class ParsingSweepTests
         string json = """{"info":{"name":"c","schema":"https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},"item":[{"name":"token","request":{"method":"POST","url":"https://idp/token","body":{"mode":"urlencoded","urlencoded":[{"key":"client_secret","value":"{{clientSecret}}"},{"key":"scope","value":"a b"}]}}}]}""";
         var result = PostmanImport.Parse(json);
         string body = Find(result.Root).Request!.Body!;
-        Assert.Contains("client_secret={{clientSecret}}", body);
+        Assert.Contains("client_secret={{urlencode:clientSecret}}", body);
         Assert.Contains("scope=a%20b", body);
 
         static CollectionNode Find(CollectionNode n) => n.Request is not null ? n : n.Children.Select(Find).First(x => x is not null);

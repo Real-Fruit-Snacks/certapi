@@ -251,6 +251,19 @@ public sealed class McpHttpServer : IAsyncDisposable
                 // alone does not say whose call it is. The program's name narrows it down.
                 string caller = req.Headers.GetValueOrDefault("user-agent") ?? "";
                 bool starts = false;
+                // Events go out as they come. The first one takes the head of the response with it.
+                bool streaming = false;
+                void SendEvent(string line)
+                {
+                    try
+                    {
+                        if (!streaming) stream.Write(Head(200, "OK", "text/event-stream; charset=utf-8", null, SessionHeaders()));
+                        streaming = true;
+                        stream.Write(Utf8NoBom.GetBytes("event: message\ndata: " + line + "\n\n"));
+                    }
+                    catch (IOException) { /* the client is gone, which ends the call too */ }
+                }
+                string[] SessionHeaders() => [$"Mcp-Session-Id: {currentSid ?? (starts ? StartSession() : _sessionId)}"];
                 if (McpServer.Parse(bodyText, out string? response) is { } message)
                 {
                     starts = message.ValueKind == JsonValueKind.Object && message.TryGetProperty("method", out var asked) &&
@@ -258,12 +271,17 @@ public sealed class McpHttpServer : IAsyncDisposable
                     if (message.ValueKind == JsonValueKind.Object && McpServer.IsCancellation(message, out string? cancelled))
                         CancelCall(caller, cancelled);
                     else if (McpServer.NeedsWorker(message))
-                        (notifications, response) = await CallAsync(message, caller, stream, ct).ConfigureAwait(false);
+                        (notifications, response) = await CallAsync(message, caller, stream, wantsSse ? SendEvent : null, ct).ConfigureAwait(false);
                     else
                         lock (_quickLock) (notifications, response) = _server.ServeSingle(message, ct);
                 }
 
-                var sessionHeaders = new[] { $"Mcp-Session-Id: {currentSid ?? (starts ? StartSession() : _sessionId)}" };
+                if (streaming)
+                {
+                    if (response is not null) SendEvent(response);
+                    return;
+                }
+                var sessionHeaders = SessionHeaders();
 
                 // JSON-RPC notifications return 202 Accepted with no body
                 if (response is null && notifications.Count == 0)
@@ -340,7 +358,7 @@ public sealed class McpHttpServer : IAsyncDisposable
     /// <summary>Serves a message that takes its turn. It ends early on <c>notifications/cancelled</c>,
     /// when its client disconnects, and when the server stops, also while it waits.</summary>
     private async Task<(IReadOnlyList<string> Notifications, string? Response)> CallAsync(
-        JsonElement message, string caller, NetworkStream client, CancellationToken ct)
+        JsonElement message, string caller, NetworkStream client, Action<string>? notify, CancellationToken ct)
     {
         using var call = CancellationTokenSource.CreateLinkedTokenSource(ct);
         using var answered = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -354,7 +372,7 @@ public sealed class McpHttpServer : IAsyncDisposable
             try
             {
                 started = !call.IsCancellationRequested;
-                var served = started ? _server.ServeSingle(message, call.Token) : default;
+                var served = started ? _server.ServeSingle(message, call.Token, notify) : default;
                 if (!call.IsCancellationRequested) return served;
             }
             finally { _callTurn.Release(); }
@@ -637,10 +655,21 @@ public sealed class McpHttpServer : IAsyncDisposable
         string? body, IReadOnlyList<string>? extraHeaders, CancellationToken ct)
     {
         byte[] payload = body is not null ? Utf8NoBom.GetBytes(body) : Array.Empty<byte>();
+        using var writeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        writeCts.CancelAfter(WriteTimeout);
+        await stream.WriteAsync(Head(status, reason, contentType, payload.Length, extraHeaders), writeCts.Token).ConfigureAwait(false);
+        if (payload.Length > 0)
+            await stream.WriteAsync(payload, writeCts.Token).ConfigureAwait(false);
+        await stream.FlushAsync(writeCts.Token).ConfigureAwait(false);
+    }
+
+    /// <summary>The head of a response. One whose length is not known yet ends with its connection.</summary>
+    private static byte[] Head(int status, string reason, string? contentType, int? length, IReadOnlyList<string>? extraHeaders)
+    {
         var sb = new StringBuilder();
         sb.Append("HTTP/1.1 ").Append(status).Append(' ').Append(reason).Append("\r\n");
         if (contentType is not null) sb.Append("Content-Type: ").Append(contentType).Append("\r\n");
-        sb.Append("Content-Length: ").Append(payload.Length).Append("\r\n");
+        if (length is { } bytes) sb.Append("Content-Length: ").Append(bytes).Append("\r\n");
         sb.Append("Cache-Control: no-store\r\n");
         sb.Append("X-Content-Type-Options: nosniff\r\n");
         sb.Append("Connection: close\r\n");
@@ -650,13 +679,7 @@ public sealed class McpHttpServer : IAsyncDisposable
         }
         sb.Append("\r\n");
 
-        byte[] headerBytes = Encoding.ASCII.GetBytes(sb.ToString());
-        using var writeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        writeCts.CancelAfter(WriteTimeout);
-        await stream.WriteAsync(headerBytes, writeCts.Token).ConfigureAwait(false);
-        if (payload.Length > 0)
-            await stream.WriteAsync(payload, writeCts.Token).ConfigureAwait(false);
-        await stream.FlushAsync(writeCts.Token).ConfigureAwait(false);
+        return Encoding.ASCII.GetBytes(sb.ToString());
     }
 
     private static string EscapeJson(string s) =>

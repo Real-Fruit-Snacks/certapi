@@ -413,7 +413,7 @@ Accepts the [certificate](#certificate-options), [transport](#transport-options)
 | `-d, --data <body>` | none | Request body; `-d @file` reads it from a file. Implies POST unless `-X` says otherwise (as in curl) |
 | `--data-urlencode <part>` | none | One form field, percent-encoded for you, as curl does: `content`, `=content` (both just the encoded content), `name=content` (the name as written, the content encoded; of a `{{variable}}`, its value is), `@file` and `name@file` (the file's text, encoded). Repeatable, joined with `&` after any `-d`; implies POST and `application/x-www-form-urlencoded`. With `-X GET` and no body, use `--query` instead |
 | `-b, --cookie <cookies\|file>` | none | Send cookies: a `name=value; name2=value2` string, or the path of a **Netscape cookie file** (what `curl -c`, browser exporters and `yt-dlp` write), from which the cookies for this URL's host, path and scheme that have not expired are sent, `#HttpOnly_` lines included. Read-only: to save what the server sets as well, use `--cookie-jar` |
-| `--data-file <path>` | none | Read the body from a file instead, without interpreting a leading `@` — for a body too large or too awkward to quote on a command line. Implies POST unless `-X` says otherwise. curl's `--data-binary @file` is the same |
+| `--data-file <path>` | none | Read the body from a file instead, without interpreting a leading `@` — for a body too large or too awkward to quote on a command line. Implies POST unless `-X` says otherwise. curl's `--data-binary @file` is the same. With `-G` the file's text goes into the address |
 | `--data-raw <body>` | none | A body taken as written: a leading `@` is part of it, not a file. Not with `-d` |
 | `-T, --upload-file <path>` | none | Send the file with `PUT` (another `-X` still wins), as curl does |
 | `-G, --get` | off | Put the `-d` and `--data-urlencode` data in the URL's query instead of the body, and send `GET`, as curl does. `-d @file` puts the file's text there, without its line breaks |
@@ -461,14 +461,14 @@ Windows user.
 
 | Option | Default | What it does |
 |---|---|---|
-| `--all-ips` | off | Send once per address the host resolves to and compare the results, one row each. The answer to "one of the load balancer's nodes is broken and I don't know which". `-4` or `-6` keeps to the addresses of that kind. An option that describes a single response is refused (exit 2): `--assert`, `--capture`, `--diff`, `--json`, `--select`, `--until`, `-o`, `-O`, `-D`, `-w`, `-i`, `--pretty`, `--cassette`, `--wire`, `--frames`, `--timing`, `--max-size` and `--max-filesize` |
+| `--all-ips` | off | Send once per address the host resolves to and compare the results, one row each. The answer to "one of the load balancer's nodes is broken and I don't know which". `-4` or `-6` keeps to the addresses of that kind, and `--resolve` entries for the host are the addresses to use. An option that describes a single response is refused (exit 2): `--assert`, `--capture`, `--diff`, `--json`, `--select`, `--until`, `-o`, `-O`, `-D`, `-w`, `-i`, `--pretty`, `--cassette`, `--wire`, `--frames`, `--timing`, `--max-size` and `--max-filesize` |
 
 ### Capturing
 
 | Option | Default | What it does |
 |---|---|---|
 | `--capture var=path` | none | Save a value out of the response into an environment variable. `path` is a JSON body path (`access_token`, `data.token`) or `header:Name` for a response header. It is saved in the environment `--env` names, or the workspace's active one. Exits 1 when it could not be saved. Repeatable. See [Capturing Values](12-Capturing-Values.md) |
-| `--cookie-jar <file>` | none | Load cookies from this file before the send and save every cookie the response (and each redirect hop) set back into it — a scripted multi-step login carries across invocations, like curl's `-b`/`-c` in one flag. Plain JSON; created on first use; session cookies kept, expired ones dropped |
+| `--cookie-jar <file>` | none | Load cookies from this file before the send and save every cookie the response (and each redirect hop) set back into it — a scripted multi-step login carries across invocations, like curl's `-b`/`-c` in one flag. Plain JSON; created on first use; session cookies kept, expired ones dropped. `--watch` and `--all-ips` save it as well |
 
 ### Testing
 
@@ -688,7 +688,7 @@ the command fails and names where the redirect pointed.
 | `--device-url <url>` | none | The device-authorization endpoint. Device grant only |
 | `--client-id <id>` | none | The client identifier |
 | `--client-secret <secret>` | none | The client secret |
-| `--client-auth <how>` | `body` | How the client proves who it is. `body` — `client_id` and `client_secret` form-encoded in the body; `basic` — an HTTP Basic header (servers differ, and some accept only one). **With the certificate instead of a secret:** `private_key_jwt` (alias `jwt`) — an RFC 7523 client assertion, a short-lived JWT signed by `--cert`'s private key or `--pkcs11-module` (RS256 for RSA, ES256/384/512 for EC) whose header names the certificate by `x5t` and `x5t#S256`: Microsoft Entra ID's "certificate credentials", and the same at Okta, Ping and Keycloak; `tls_client_auth` (aliases `self_signed_tls_client_auth`, `mtls`) — RFC 8705: the mutual-TLS handshake itself authenticates the client and only `client_id` is sent. Both need a certificate (or `--pkcs11-module` for `private_key_jwt`) and `--client-id`, and refuse `--client-secret` |
+| `--client-auth <how>` | `body` | How the client proves who it is. `body` — `client_id` and `client_secret` form-encoded in the body; `basic` — an HTTP Basic header (servers differ, and some accept only one), with special characters percent-encoded as RFC 6749 asks; `basic-raw` — the same without the encoding, for a server that expects them as they are. **With the certificate instead of a secret:** `private_key_jwt` (alias `jwt`) — an RFC 7523 client assertion, a short-lived JWT signed by `--cert`'s private key or `--pkcs11-module` (RS256 for RSA, ES256/384/512 for EC) whose header names the certificate by `x5t` and `x5t#S256`: Microsoft Entra ID's "certificate credentials", and the same at Okta, Ping and Keycloak; `tls_client_auth` (aliases `self_signed_tls_client_auth`, `mtls`) — RFC 8705: the mutual-TLS handshake itself authenticates the client and only `client_id` is sent. Both need a certificate (or `--pkcs11-module` for `private_key_jwt`) and `--client-id`, and refuse `--client-secret` |
 | `--assertion-aud <aud>` | the token URL | The `aud` claim of a `private_key_jwt` assertion, for the server that wants its issuer URL rather than its token endpoint |
 | `--authorize-url <url>` | none | The authorization endpoint. Code grant only |
 | `--redirect-port <n>` | any free port | The loopback port the code grant listens on, for a provider that needs the exact redirect URI registered |
@@ -898,7 +898,7 @@ Accepts the [certificate](#certificate-options), [transport](#transport-options)
 | `--pool` | off | Also report the connections the run actually used: how many were opened and how many requests each served. Turns the pooling note below into a measurement — a server answering `Connection: close` makes every request pay a fresh handshake, and that dominates the latency being reported |
 | `--rate <rps>` | unlimited | Pace requests to a constant arrival rate (requests per second) across workers |
 | `--raw-engine` | off | Use the zero-allocation pooled raw `Socket`/`SslStream` HTTP/1.1 or multiplexed HTTP/2 (`--http2 --streams`) bench engine for maximum RPS (falls back automatically when HTTP/3, proxy, redirects, or dynamic auth are used) |
-| `--streams <n>` | `1` | Concurrent HTTP/2 streams multiplexed per connection (enables `--raw-engine` and `--http2` unless `--http1.1`/`--http3` is set, and defaults `-c` to `1` when `-c` is omitted) |
+| `--streams <n>` | `1` | Concurrent HTTP/2 streams multiplexed per connection (never more than the server allows; enables `--raw-engine` and `--http2` unless `--http1.1`/`--http3` is set, and defaults `-c` to `1` when `-c` is omitted) |
 | `--pipeline <n>` | `1` | HTTP/1.1 pipelined requests per write batch (`1`..`64`; enables `--raw-engine` for `GET`/`HEAD`/`OPTIONS`; cannot be combined with `--http2`, `--http3`, `--streams`, `--pool`, `--rate`, or `--bench-retries`) |
 | `--threshold <expr>` | none | Fail (exit 1) when an SLO regresses (repeatable), e.g. `p99 < 250ms`, `p50 <= 50ms`, `error-rate <= 1%`, `rps >= 50` |
 | `--max-error-rate <value>` | none | Shorthand for `--threshold "error-rate <= <value>"` (accepts `0.01` or `1%`) |
@@ -940,6 +940,11 @@ envelope, because a latency figure without it is misleading. When the server ans
 `Connection: close`, the note says so instead — "the server answered 'Connection: close' on 8 of 8
 responses, so every request opened a new connection (and TLS handshake)" — and `--json` gives the
 count as `closedByServer`.
+
+**A request the server drops is counted as failed.** `bench` (without
+`--bench-retries`) and `diff-env` never send such a request again, so a server that loses connections
+shows it. One that closes idle connections without having said
+`Connection: close` can show a few failures for the same reason.
 
 ---
 
@@ -1454,7 +1459,7 @@ site, with the origin the upstream had named.
 | `--cookie-jar [<file>]` | off | Keep upstream cookies **on the gateway**, stored against the real upstream URL with `Domain` intact, and send them on every forwarded request (HTTP and WebSocket) to a matching host, alongside what the browser sent (the browser's value wins for a name both have). A browser stores every cookie against the gateway's one origin, so a `Domain=.corp` session set by `login.corp` never reaches `app.corp` on its own; this is how a multi-step login across hosts completes. Memory only unless a file is named: then the jar is loaded at start and written at shutdown, **encrypted for your Windows user (DPAPI)** and never in the clear, so a session survives a restart without sitting readable on disk. Where the machine cannot encrypt, the file form is refused up front. Not in the bundle |
 | `--auto-token` | off | Attach `Authorization: Bearer …` from a token captured earlier for the upstream's origin (automatically by `send` or `run`, or with `token --save`) when the request carries none of its own. Not in the bundle |
 | `--allow-framing [<origins>]` | off | Let a page be embedded in a frame (a dev shell, a portal, Storybook): `X-Frame-Options` and any CSP `frame-ancestors` are dropped and replaced with `frame-ancestors 'self'` plus pages on this machine (`localhost`, `127.0.0.1`, `[::1]`, `*.localhost`, any port) — or exactly the origins listed (comma-separated, repeatable; `*` ports and `*.` subdomains allowed). Not in the bundle, since it lowers a page's clickjacking guard |
-| `--allow-upgrade` | off | Relay WebSocket connections to the upstream as well. An upgrade reaches the upstream the way a request does — same proxy, bypass list, pins, `--ca-file` and certificate — and carries the browser's upgrade headers (Cookie, Authorization, Origin, custom), the request header rules, the `--auto-token` token and every offered subprotocol; the browser is told the one the upstream chose. An upstream that refuses, or does not answer within `--timeout` (30 s unless it is given), closes the browser's connection with code 1011, and the log says why |
+| `--allow-upgrade` | off | Relay WebSocket connections to the upstream as well. An upgrade reaches the upstream the way a request does — same proxy, bypass list, pins, `--ca-file` and certificate — and carries the browser's upgrade headers (Cookie, Authorization, Origin, custom), the request header rules, the `--auto-token` token and every offered subprotocol; the browser is told the one the upstream chose. An upstream that refuses, or does not answer within `--timeout` (30 s unless it is given), closes the browser's connection with code 1011, and the log says why. The upstream's close codes 1012 to 1014 arrive as 1001 or 1011, with the original code in the reason |
 
 **Always, whatever the flags.** Headers that would leave lasting state on the gateway's own origin
 — where every site and every later session lives — are dropped from responses:
@@ -2178,7 +2183,7 @@ Self-contained local enterprise PKI lab with Root CA → Intermediate CA → Lea
 | `--ip <addr>` | — | IP Subject Alternative Name, comma-separated or repeatable |
 | `--server-auth` | on (unless only `--client-auth`) | Include Server Authentication EKU |
 | `--client-auth` | off | Include Client Authentication EKU for mTLS |
-| `--days <n>` | `365` | Leaf certificate validity period in days |
+| `--days <n>` | `365` | Leaf certificate validity period in days, at most to the end of the intermediate CA (five years after `pki init`) |
 | `--password <pw>` | none | Optional password protecting exported `.pfx` and PKCS#8 `.key` |
 | `--reason <name>` | `unspecified` | CRL revocation reason (`revoke`): `unspecified`, `key-compromise`, `ca-compromise`, `affiliation-changed`, `superseded`, `cessation-of-operation` or `certificate-hold`. A certificate that is revoked already keeps its reason unless another one is given |
 | `--port <n>` | `8890` | Port for `pki serve` (`0` picks a free port) |

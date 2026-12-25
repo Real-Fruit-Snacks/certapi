@@ -215,6 +215,7 @@ public static class Bench
         // Every worker task is awaited (Task.WhenAll below) before this method returns, so disposing
         // it here, once every send it could ever issue has finished, is safe.
         using var client = new ApiClient();
+        transport = transport with { FailDropped = true };
         var benchRequest = AddressCredentials.Apply(request) with { DiscardBody = true };
         bool useRawH2 = options.UseRawEngine && RawHttp2BenchWorker.CanHandle(benchRequest, transport);
         bool useRawH1 = !useRawH2 && options.UseRawEngine && RawHttpBenchWorker.CanHandle(benchRequest, transport);

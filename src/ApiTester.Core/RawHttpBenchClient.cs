@@ -29,7 +29,6 @@ internal sealed class RawHttpBenchWorker : IDisposable
     private readonly TransportOptions _transport;
     private readonly Func<X509Certificate2?, bool>? _trust;
     private readonly bool _isHead;
-    private readonly bool _mayRepeat;
     private readonly TimeSpan _requestTimeout;
     private readonly byte[] _buf = ArrayPool<byte>.Shared.Rent(65_536);
 
@@ -39,7 +38,6 @@ internal sealed class RawHttpBenchWorker : IDisposable
     private Socket? _socket;
     private Stream? _stream;
     private bool _lastCertRejected;
-    private bool _sawResponseBytes;
     private int _bufPos;
     private int _bufLen;
     private bool _disposed;
@@ -70,7 +68,6 @@ internal sealed class RawHttpBenchWorker : IDisposable
         _transport = transport;
         _trust = trust;
         _isHead = request.Method == System.Net.Http.HttpMethod.Head;
-        _mayRepeat = SafeModePolicy.IsSafeHttpMethod(request.Method.Method);
         _requestTimeout = request.Timeout;
         _wireRequest = BuildWireRequest(_uri, request);
         _pipelineDepth = Math.Clamp(pipelineDepth, 1, MaxPipelineDepth);
@@ -217,17 +214,15 @@ internal sealed class RawHttpBenchWorker : IDisposable
         CancellationToken opCt = BeginRequestTimeout(ct);
         try
         {
-            // A connection the server has closed in the meantime can be read from. A request that must
-            // not go out twice takes a new one then.
-            if (!_mayRepeat && _socket is { } kept && kept.Poll(0, SelectMode.SelectRead)) CloseConnection();
+            LeaveClosedConnection();
             for (int attempt = 0; attempt < 2; attempt++)
             {
-                bool reused = _stream is not null;
-                _sawResponseBytes = false;
+                bool reused = _stream is not null, written = false;
                 try
                 {
                     if (_stream is null) await ConnectAsync(opCt).ConfigureAwait(false);
                     await _stream!.WriteAsync(_wireRequest, opCt).ConfigureAwait(false);
+                    written = true;
                     var (status, closed) = await ReadResponseAsync(opCt).ConfigureAwait(false);
                     if (closed) CloseConnection();
                     double ms = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
@@ -247,10 +242,10 @@ internal sealed class RawHttpBenchWorker : IDisposable
                 catch (Exception ex)
                 {
                     CloseConnection();
-                    // Only reconnect once if a stale keep-alive socket broke BEFORE sending back any
-                    // response bytes (never replay a request after a partial response was observed, nor one
-                    // the server may have carried out without an answer).
-                    if (reused && _mayRepeat && attempt == 0 && !_sawResponseBytes && ex is IOException or SocketException)
+                    // A kept connection that did not take the request is replaced once. A request that was
+                    // written is never sent again: a server that drops it has failed, which is what a
+                    // measurement has to show.
+                    if (reused && !written && attempt == 0 && ex is IOException or SocketException)
                         continue;
                     double ms = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
                     return (ms, null, ClassifyError(ex), false, false);
@@ -264,9 +259,16 @@ internal sealed class RawHttpBenchWorker : IDisposable
         }
     }
 
+    /// <summary>A connection the server has closed in the meantime can be read from: the next request
+    /// takes a new one.</summary>
+    private void LeaveClosedConnection()
+    {
+        if (_socket is { } kept && kept.Poll(0, SelectMode.SelectRead)) CloseConnection();
+    }
+
     /// <summary>Sends <paramref name="batchSize"/> pipelined HTTP/1.1 idempotent requests in a single
-    /// write syscall and drains responses in FIFO order. Handles stale-socket retry before response
-    /// bytes and mid-pipeline <c>Connection: close</c> replay cleanly without exceeding
+    /// write syscall and drains responses in FIFO order. Handles a kept connection that takes no more
+    /// requests and mid-pipeline <c>Connection: close</c> replay cleanly without exceeding
     /// <paramref name="batchSize"/> reconnects. Returns <c>false</c> when cancelled by the caller.</summary>
     public async ValueTask<bool> SendBatchAsync(
         int batchSize,
@@ -288,8 +290,8 @@ internal sealed class RawHttpBenchWorker : IDisposable
         {
             long started = Stopwatch.GetTimestamp();
             CancellationToken opCt = BeginRequestTimeout(ct);
-            bool reused = _stream is not null;
-            _sawResponseBytes = false;
+            LeaveClosedConnection();
+            bool reused = _stream is not null, written = false;
             int completedInRound = 0;
             try
             {
@@ -298,6 +300,7 @@ internal sealed class RawHttpBenchWorker : IDisposable
                     ? _wireRequest
                     : _pipelinedWireRequest!.AsMemory(0, _wireRequest.Length * remaining);
                 await _stream!.WriteAsync(payload, opCt).ConfigureAwait(false);
+                written = true;
 
                 for (int k = 0; k < remaining; k++)
                 {
@@ -332,7 +335,7 @@ internal sealed class RawHttpBenchWorker : IDisposable
             catch (Exception ex)
             {
                 CloseConnection();
-                if (reused && completedInRound == 0 && !_sawResponseBytes && ex is IOException or SocketException)
+                if (reused && !written && ex is IOException or SocketException)
                     continue;
                 double ms = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
                 string errKind = ClassifyError(ex);
@@ -480,7 +483,6 @@ internal sealed class RawHttpBenchWorker : IDisposable
 
     private async ValueTask<(int Status, bool Closed)> ReadResponseAsync(CancellationToken ct)
     {
-        if (_bufPos < _bufLen) _sawResponseBytes = true;
         for (int interim = 0; interim < MaxInterimResponses; interim++)
         {
             int headerEnd;
@@ -498,7 +500,6 @@ internal sealed class RawHttpBenchWorker : IDisposable
                 if (_bufLen == _buf.Length) throw new IOException("Response header exceeded 64 KB buffer");
                 int n = await _stream!.ReadAsync(_buf.AsMemory(_bufLen), ct).ConfigureAwait(false);
                 if (n == 0) throw new IOException("Connection closed before response headers");
-                _sawResponseBytes = true;
                 _bufLen += n;
             }
 

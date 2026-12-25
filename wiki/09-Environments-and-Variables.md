@@ -99,6 +99,18 @@ Three rules worth knowing:
 - **The `env:` prefix is case-insensitive; the variable name is not** — the name is passed to the
   operating system as written, so `NAME` and `name` differ wherever the platform says they do.
 
+## Values with special characters: `{{urlencode:name}}`
+
+`{{urlencode:name}}` is the variable `name` with its value percent-encoded. Use it in a form body or in an
+address you write yourself, where a `+`, `&` or `=` in a password would otherwise change what arrives:
+
+```powershell
+certapi send https://idp.corp/token --content-type application/x-www-form-urlencoded -d "user=svc&password={{urlencode:env:SVC_PASSWORD}}"
+```
+
+It works with `env:` too, as above. Query rows, `--data-urlencode` and `-F` need no prefix: they encode the
+value themselves. The importers write the prefix where a form body or a query needs it.
+
 ## Marking a variable secret
 
 Mark a variable **secret** when its value is a credential — an API key, a password, a token you pasted

@@ -518,7 +518,9 @@ upstream's origin. `--windows-auth` answers an upstream's Negotiate/NTLM challen
 `--allow-upgrade` relays WebSocket connections to the upstream through your certificate, the same way
 every other forwarded request is. The browser is told the sub-protocol the upstream chose. When the
 upstream refuses, or does not answer within `--timeout` (30 seconds unless it is given), the
-browser's connection is closed with code 1011 and the log says why.
+browser's connection is closed with code 1011 and the log says why. Windows does not let the gateway pass
+on the close codes 1012 to 1014: 1012 (service restart) reaches the browser as 1001, and 1013 and 1014 as
+1011, with the site's own code and reason in the text.
 
 `--allow-framing` lets a page be shown inside a frame — a developer portal, a dashboard shell,
 Storybook. The upstream's `X-Frame-Options` and any CSP `frame-ancestors` are replaced with

@@ -214,6 +214,11 @@ public static class LocalPki
             var intCert = externalIssuerCert ?? (ownedInt = LoadIntermediateCert(directory));
             try
             {
+                // Nothing is issued past the end of its issuer: .NET says so without naming the date.
+                double daysLeft = (intCert.NotAfter - DateTime.Now).TotalDays;
+                if (Math.Max(1, validDays) > daysLeft)
+                    throw new InvalidDataException($"The CA that issues it is valid until {intCert.NotAfter.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)}, so a certificate cannot be valid for {validDays} days: " +
+                        (daysLeft >= 1 ? $"--days {(int)daysLeft} is the most it can give." : "make a new PKI with `certapi pki init`."));
                 req.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
                 req.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature | X509KeyUsageFlags.KeyEncipherment, true));
                 var ekus = new OidCollection();
@@ -446,17 +451,9 @@ public static class LocalPki
                     ?? throw new InvalidOperationException("Intermediate CA has no RSA or ECDSA private key.");
                 try
                 {
-                    var parsed = ParseOcspRequestCertId(ocspRequestDer);
-                    if (parsed is null)
+                    var asked = ParseOcspRequestCertIds(ocspRequestDer);
+                    if (asked is not { Count: > 0 })
                         return BuildOcspErrorResponse(OcspResponseStatus.MalformedRequest);
-
-                    var (hashOid, issuerNameHash, issuerKeyHash, serialBytes, rawCertId) = parsed.Value;
-                    bool issuerMatches = VerifyIssuerHashes(intCert, hashOid, issuerNameHash, issuerKeyHash);
-
-                    string serialHex = NormalizeHex(Convert.ToHexString(serialBytes));
-                    PkiCertRecord? record = issuerMatches
-                        ? ledger.Issued.FirstOrDefault(c => NormalizeHex(c.SerialHex) == serialHex)
-                        : null;
 
                     DateTimeOffset now = DateTimeOffset.UtcNow;
 
@@ -469,27 +466,35 @@ public static class LocalPki
                         tbs.WriteGeneralizedTime(now, omitFractionalSeconds: true);
 
                         using (tbs.PushSequence())
-                        using (tbs.PushSequence())
+                        foreach (var (hashOid, issuerNameHash, issuerKeyHash, serialBytes, rawCertId) in asked)
                         {
-                            tbs.WriteEncodedValue(rawCertId);
-                            if (record is null)
+                            string serialHex = NormalizeHex(Convert.ToHexString(serialBytes));
+                            PkiCertRecord? record = VerifyIssuerHashes(intCert, hashOid, issuerNameHash, issuerKeyHash)
+                                ? ledger.Issued.FirstOrDefault(c => NormalizeHex(c.SerialHex) == serialHex)
+                                : null;
+
+                            using (tbs.PushSequence())
                             {
-                                tbs.WriteNull(new Asn1Tag(TagClass.ContextSpecific, 2));
-                            }
-                            else if (record.Revoked)
-                            {
-                                using (tbs.PushSequence(new Asn1Tag(TagClass.ContextSpecific, 1, isConstructed: true)))
+                                tbs.WriteEncodedValue(rawCertId);
+                                if (record is null)
                                 {
-                                    tbs.WriteGeneralizedTime(new DateTimeOffset(record.RevokedUtc ?? now.UtcDateTime, TimeSpan.Zero), omitFractionalSeconds: true);
-                                    using (tbs.PushSequence(new Asn1Tag(TagClass.ContextSpecific, 0, isConstructed: true)))
-                                        tbs.WriteEnumeratedValue(ParseReason(record.RevocationReason));
+                                    tbs.WriteNull(new Asn1Tag(TagClass.ContextSpecific, 2));
                                 }
+                                else if (record.Revoked)
+                                {
+                                    using (tbs.PushSequence(new Asn1Tag(TagClass.ContextSpecific, 1, isConstructed: true)))
+                                    {
+                                        tbs.WriteGeneralizedTime(new DateTimeOffset(record.RevokedUtc ?? now.UtcDateTime, TimeSpan.Zero), omitFractionalSeconds: true);
+                                        using (tbs.PushSequence(new Asn1Tag(TagClass.ContextSpecific, 0, isConstructed: true)))
+                                            tbs.WriteEnumeratedValue(ParseReason(record.RevocationReason));
+                                    }
+                                }
+                                else
+                                {
+                                    tbs.WriteNull(new Asn1Tag(TagClass.ContextSpecific, 0));
+                                }
+                                tbs.WriteGeneralizedTime(now.AddMinutes(-1), omitFractionalSeconds: true);
                             }
-                            else
-                            {
-                                tbs.WriteNull(new Asn1Tag(TagClass.ContextSpecific, 0));
-                            }
-                            tbs.WriteGeneralizedTime(now.AddMinutes(-1), omitFractionalSeconds: true);
                         }
                     }
 
@@ -585,8 +590,9 @@ public static class LocalPki
         return w.Encode();
     }
 
-    private static (string HashOid, byte[] IssuerNameHash, byte[] IssuerKeyHash, byte[] SerialBytes, byte[] RawCertId)?
-        ParseOcspRequestCertId(ReadOnlySpan<byte> der)
+    /// <summary>The certificates a request asks about, in its order.</summary>
+    private static List<(string HashOid, byte[] IssuerNameHash, byte[] IssuerKeyHash, byte[] SerialBytes, byte[] RawCertId)>?
+        ParseOcspRequestCertIds(ReadOnlySpan<byte> der)
     {
         try
         {
@@ -598,16 +604,18 @@ public static class LocalPki
             if (tbs.HasData && tbs.PeekTag().TagClass == TagClass.ContextSpecific && tbs.PeekTag().TagValue == 1)
                 tbs.ReadEncodedValue();
             var reqList = tbs.ReadSequence();
-            var firstReq = reqList.ReadSequence();
-            ReadOnlyMemory<byte> rawCertId = firstReq.PeekEncodedValue();
-            var certId = firstReq.ReadSequence();
-            var alg = certId.ReadSequence();
-            string hashOid = alg.ReadObjectIdentifier();
-            byte[] nameHash = certId.ReadOctetString();
-            byte[] keyHash = certId.ReadOctetString();
-            BigInteger serial = certId.ReadInteger();
-            byte[] serialBytes = serial.ToByteArray(isUnsigned: true, isBigEndian: true);
-            return (hashOid, nameHash, keyHash, serialBytes, rawCertId.ToArray());
+            var asked = new List<(string, byte[], byte[], byte[], byte[])>();
+            while (reqList.HasData)
+            {
+                var request = reqList.ReadSequence();
+                byte[] rawCertId = request.PeekEncodedValue().ToArray();
+                var certId = request.ReadSequence();
+                string hashOid = certId.ReadSequence().ReadObjectIdentifier();
+                byte[] nameHash = certId.ReadOctetString();
+                byte[] keyHash = certId.ReadOctetString();
+                asked.Add((hashOid, nameHash, keyHash, certId.ReadInteger().ToByteArray(isUnsigned: true, isBigEndian: true), rawCertId));
+            }
+            return asked;
         }
         catch { return null; }
     }

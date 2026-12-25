@@ -33,6 +33,10 @@ internal sealed class CallerWatch : IDisposable
     {
         _interval = interval ?? DefaultInterval;
         _table = table ?? MachineTable;
+        // Windows lists every loopback connection. Not left to be learnt: what came first may have been too
+        // short to be seen there, and a caller that then leaves a quiet stream would go unnoticed.
+        if (table is null && OperatingSystem.IsWindows())
+            _comparable[IPAddress.Loopback] = _comparable[IPAddress.IPv6Loopback] = 0;
         _timer = new Timer(_ => Tick(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
     }
 

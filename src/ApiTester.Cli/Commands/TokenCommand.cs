@@ -18,9 +18,10 @@ public static class TokenCommand
         {
             null or "body" or "client_secret_post" => OAuthClientAuth.Body,
             "basic" or "client_secret_basic" => OAuthClientAuth.Basic,
+            "basic-raw" => OAuthClientAuth.BasicRaw,
             "private_key_jwt" or "jwt" => OAuthClientAuth.PrivateKeyJwt,
             "tls_client_auth" or "self_signed_tls_client_auth" or "mtls" => OAuthClientAuth.TlsClientAuth,
-            var other => throw new CliUsageException($"--client-auth is body, basic, private_key_jwt or tls_client_auth, got '{other}'.")
+            var other => throw new CliUsageException($"--client-auth is body, basic, basic-raw, private_key_jwt or tls_client_auth, got '{other}'.")
         };
         string? assertionAud = args.Value("--assertion-aud");
         string? authorizeUrl = args.Value("--authorize-url");
@@ -220,6 +221,8 @@ public static class TokenCommand
         if (!result.Success)
         {
             stderr.WriteLine("error: " + result.FailureMessage);
+            if (clientAuth == OAuthClientAuth.Basic && OAuthClient.FormEncoded(clientId + clientSecret) != clientId + clientSecret)
+                stderr.WriteLine("note: basic encodes the special characters of the client id and secret, as RFC 6749 asks. A server that takes them as they are needs --client-auth basic-raw.");
             services.Log.Debug("token endpoint response: " + MarkdownSecrets.RedactBody(result.RawResponse ?? "", "application/json"));
             return ExitCodes.Failure;
         }

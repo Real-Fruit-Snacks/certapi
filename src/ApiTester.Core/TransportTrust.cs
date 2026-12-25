@@ -175,6 +175,14 @@ internal static class UntrustedServer
         string? acceptWith = null)
     {
         if (certificate is null) return (_, _) => "The server presented no certificate.";
+        string reasons = Reasons(certificate, flags, errors, name, out bool rootHelps);
+        return (host, port) => $"The server certificate is not trusted: {reasons}. " +
+               $"`certapi tls {Address(host, port)}` shows it; to accept it use {acceptWith ?? (rootHelps ? "--ca-file, " : "") + "`certapi trust add` or --insecure"}.";
+    }
+
+    /// <summary>What is wrong with the certificate, without a full stop.</summary>
+    public static string Reasons(X509Certificate certificate, X509ChainStatusFlags flags, SslPolicyErrors errors, string? name, out bool rootHelps)
+    {
         using var c = new X509Certificate2(certificate);
         var why = new List<string>();
         var now = DateTime.Now;
@@ -186,15 +194,13 @@ internal static class UntrustedServer
         if (flags.HasFlag(X509ChainStatusFlags.NotValidForUsage)) why.Add("it is not meant for servers");
         bool unknownIssuer = (flags & ExtraRoots.TrustFlags) != 0;
         // A root of the user's own vouches for the issuer, not for a name, a date or a purpose.
-        bool rootHelps = unknownIssuer && why.Count == 0 && (flags & ~(ExtraRoots.TrustFlags | RevocationCheck.Flags)) == 0;
+        rootHelps = unknownIssuer && why.Count == 0 && (flags & ~(ExtraRoots.TrustFlags | RevocationCheck.Flags)) == 0;
         if (unknownIssuer)
             why.Add(c.Subject == c.Issuer
                 ? "it is self-signed"
                 : $"its issuer is not trusted here ({Printable(c.GetNameInfo(X509NameType.SimpleName, forIssuer: true))})");
         if (why.Count == 0) why.Add(flags == X509ChainStatusFlags.NoError ? "it was refused" : flags.ToString());
-        string reasons = string.Join("; ", why);
-        return (host, port) => $"The server certificate is not trusted: {reasons}. " +
-               $"`certapi tls {Address(host, port)}` shows it; to accept it use {acceptWith ?? (rootHelps ? "--ca-file, " : "") + "`certapi trust add` or --insecure"}.";
+        return string.Join("; ", why);
     }
 
     /// <summary>The server as `certapi tls` takes it: with its port when that is not the default.</summary>

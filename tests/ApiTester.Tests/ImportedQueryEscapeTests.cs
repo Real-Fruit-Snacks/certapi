@@ -60,7 +60,7 @@ public class ImportedQueryEscapeTests
               "url": { "raw": "http://h/p?a=x+y&v=%E9&t={{token}}", "query": [ { "key": "a", "value": "x+y" }, { "key": "v", "value": "%E9" },
                        { "key": "t", "value": "{{token}}" }, { "key": "off", "value": "%41", "disabled": true } ] } } } ] }
             """));
-        Assert.Equal("http://h/p?a=x%20y&v=%E9&t={{token}}", model.Path);
+        Assert.Equal("http://h/p?a=x%20y&v=%E9&t={{urlencode:token}}", model.Path);
         var row = Assert.Single(model.QueryParams);
         Assert.Equal(("off", "A", false), (row.Key, row.Value, row.Enabled));
     }

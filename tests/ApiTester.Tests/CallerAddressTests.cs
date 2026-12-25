@@ -88,4 +88,15 @@ public class CallerAddressTests
         }
         Assert.True(reset.Left);
     }
+
+    [Fact]
+    [Trait("Category", "WindowsOnly")]
+    public async Task A_loopback_caller_that_left_before_the_first_look_is_noticed()
+    {
+        // Windows lists every loopback connection, so one that is not listed is over.
+        using var watch = new CallerWatch(TimeSpan.FromMilliseconds(50));
+        using var caller = watch.Watch(new IPEndPoint(IPAddress.Loopback, 1), new IPEndPoint(IPAddress.Loopback, 2), CancellationToken.None);
+        await ServersTests.WaitUntil(() => caller.Left);
+        Assert.True(caller.Token.IsCancellationRequested);
+    }
 }

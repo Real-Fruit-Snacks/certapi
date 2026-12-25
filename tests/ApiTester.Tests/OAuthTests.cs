@@ -60,6 +60,20 @@ public class OAuthTests
         }
     }
 
+    [Theory]
+    [InlineData("basic", "my app", "s:?&=+%cret", "my+app:s%3A%3F%26%3D%2B%25cret")]
+    [InlineData("basic", "app-1_a.b~c", "S3cret", "app-1_a.b~c:S3cret")]
+    [InlineData("basic-raw", "my app", "s:?&=+%cret", "my app:s:?&=+%cret")]
+    public async Task Basic_encodes_the_id_and_the_secret_as_the_standard_asks(string how, string id, string secret, string sent)
+    {
+        await using var server = new RawHttpServer(_ => RawHttpServer.Response(401, "Unauthorized", """{"error":"invalid_client"}""", "Content-Type: application/json"));
+        var r = StreamsKit.Run(5, "token", "--token-url", server.BaseUrl + "/token", "--client-id", id, "--client-secret", secret, "--client-auth", how);
+        Assert.Equal(1, r.Code);
+        Assert.Equal(sent, System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(Assert.Single(server.Requests).Header("Authorization")!["Basic ".Length..])));
+        // The other way is offered only where it would send something else.
+        Assert.Equal(how == "basic" && id == "my app", r.Err.Contains("--client-auth basic-raw"));
+    }
+
     [Fact]
     public async Task Password_and_refresh_grants_flow_through()
     {

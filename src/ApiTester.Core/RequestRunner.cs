@@ -60,6 +60,22 @@ public sealed class RequestRunContext
     public Action<string>? Note { get; init; }
     /// <summary>Verbose diagnostics, same delivery contract as <see cref="Note"/>.</summary>
     public Action<string>? Debug { get; init; }
+    /// <summary>Called with each request that was sent, as it was sent, and what came back.</summary>
+    public Action<ApiRequest, ApiResponse>? Sent { get; init; }
+    /// <summary>Where <c>{{env:NAME}}</c> is read from. Null is the process's own environment.</summary>
+    public Func<string, string?>? EnvironmentLookup { get; init; }
+}
+
+/// <summary>What a saved request would send: the request and its certificate with every variable filled
+/// in, and the names of those that have no value. Without a request, <paramref name="problem"/> says why
+/// it would not be sent.</summary>
+public sealed class RequestPreview(
+    ApiRequest? request, X509Certificate2? certificate, IReadOnlyList<string> unresolved, string? problem = null)
+{
+    public ApiRequest? Request => request;
+    public X509Certificate2? Certificate => certificate;
+    public IReadOnlyList<string> Unresolved => unresolved;
+    public string? Problem => problem;
 }
 
 /// <summary>The variables a run resolves against, and the means of re-reading them from the state a
@@ -161,13 +177,25 @@ public static class RequestRunner
             passed, captures, tokensCaptured, evaluated) { HarEntries = har };
     }
 
+    /// <summary>The request <see cref="RunAsync"/> would send, made by the same steps, which end just
+    /// before anything goes out.</summary>
+    public static async Task<RequestPreview> PreviewAsync(
+        string label, CollectionNode node, RequestRunContext ctx, Dictionary<string, string> vars)
+    {
+        RequestPreview? preview = null;
+        var rules = AssertionEvaluator.Resolve(node.Request!.Assertions, vars);
+        var (refusal, _, _, _) = await ExecuteAsync(label, node.Request!, rules, ctx, vars, har: null, default, p => preview = p).ConfigureAwait(false);
+        return preview ?? new RequestPreview(null, null, [], refusal.Error!.Message);
+    }
+
     private static async Task<(ApiResponse Response, string Url, AssertionResult? PreflightCheck, Dictionary<string, ApiResponse>? ExtraCors)> ExecuteAsync(
-        string path, RequestModel m, List<AssertionRule> rules, RequestRunContext ctx, Dictionary<string, string> vars, List<HarEntry>? har, CancellationToken ct)
+        string path, RequestModel m, List<AssertionRule> rules, RequestRunContext ctx, Dictionary<string, string> vars, List<HarEntry>? har, CancellationToken ct,
+        Action<RequestPreview>? preview = null)
     {
         var unresolved = new List<string>();
         string R(string s)
         {
-            var (resolved, missing) = VariableResolver.Resolve(s ?? "", vars);
+            var (resolved, missing) = VariableResolver.Resolve(s ?? "", vars, ctx.EnvironmentLookup);
             foreach (var x in missing) if (!unresolved.Contains(x)) unresolved.Add(x);
             return resolved;
         }
@@ -217,7 +245,7 @@ public static class RequestRunner
             ctx.Debug?.Invoke($"{path}: auto token attached for {used.Origin} ({used.Source})");
         }
 
-        if (unresolved.Count > 0)
+        if (unresolved.Count > 0 && preview is null)
         {
             var tokens = string.Join(", ", unresolved.Select(u => "{{" + u + "}}"));
             if (ctx.StrictVars)
@@ -268,6 +296,12 @@ public static class RequestRunner
             Hmac = hmacAuth,
             Timeout = TimeSpan.FromSeconds(m.TimeoutSeconds)
         };
+        if (preview is not null)
+        {
+            var refusal = ApiClient.Refusal(request, transport);
+            if (refusal is null) preview(new RequestPreview(request, cert, unresolved));
+            return (new ApiResponse { Error = refusal }, url, null, null);
+        }
         AssertionResult? preflightCheck = null;
         if (ctx.CorsPreflightOrigin is { } pfOrigin &&
             Uri.TryCreate(url, UriKind.Absolute, out var pfTarget) &&
@@ -311,6 +345,7 @@ public static class RequestRunner
             transport: transport,
             trustServerCertificate: ctx.Predicates.For(host),
             cookies: effectiveJar, cancellationToken: ct).ConfigureAwait(false);
+        ctx.Sent?.Invoke(request, response);
         ctx.Debug?.Invoke($"{path}: " + (response.Error is null
             ? $"{response.StatusCode} · {response.Elapsed.TotalMilliseconds:F0} ms"
             : $"[{response.Error.Kind}] {response.Error.Message}"));
