@@ -127,7 +127,7 @@ try {
     $sbomScript = Join-Path $repoRoot "tools\generate-sbom.ps1"
     if (Test-Path -LiteralPath $sbomScript) {
         $sbomPath = Join-Path $absOut "certapi-$Version.cdx.json"
-        & $sbomScript -Version $Version -OutputPath $sbomPath
+        & $sbomScript -ExeDir $exeDir -Version $Version -OutputPath $sbomPath
         if (-not (Test-Path -LiteralPath $sbomPath)) { throw "generate-sbom.ps1 did not write $sbomPath." }
         $releaseAssets += $sbomPath
     }

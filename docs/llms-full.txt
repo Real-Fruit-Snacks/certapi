@@ -326,8 +326,8 @@ plan to run, deploy, or audit `certapi`:
   Scoop pulls `certapi.exe` and `msquic.dll` together and checks their hashes automatically.
 - **`certapi-<version>.cdx.json`** — Hand this CycloneDX 1.5 SBOM (Software Bill of Materials) to
   InfoSec, compliance, or vulnerability-management tools (Dependency-Track, Grype, Snyk, or
-  internal review boards). It lists only the shipping NuGet dependencies compiled into the release
-  binary, with exact versions and licenses.
+  internal review boards). It lists what the release ships: the NuGet package and the .NET runtime
+  compiled into the exe, and `msquic.dll`, with exact versions, licenses and SHA-256 hashes.
 - **`SHA256SUMS.txt`** — Download this alongside any other file to verify its integrity before you
   use it (or verify GitHub's SLSA build provenance attestation against it).
 
