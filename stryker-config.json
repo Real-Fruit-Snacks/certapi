@@ -13,7 +13,7 @@
     ],
     "test-case-filter": "Category!=StoreRoundTrip&FullyQualifiedName!~Many_distinct_certificates_do_not_break_the_bounded_cache",
     "reporters": [ "progress", "html", "json" ],
-    "thresholds": { "high": 90, "low": 75, "break": 0 },
+    "thresholds": { "high": 90, "low": 75, "break": 75 },
     "concurrency": 4
   }
 }
