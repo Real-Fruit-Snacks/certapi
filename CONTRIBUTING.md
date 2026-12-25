@@ -25,7 +25,7 @@ Issues and pull requests are welcome. This is a one-maintainer project, so small
 - Every behaviour lives in `ApiTester.Core` with a test. The commands in `ApiTester.Cli` are thin layers over it.
 - Anything that writes an archive, export or log must route credentials through the existing redaction (`SecretHeaders` for headers). A test fails if new code builds a HAR request without passing its URL through `RecordedUrl`; other writers are covered only by their own tests, so add one for a new writer.
 - Add a `CHANGELOG.md` entry under `[Unreleased]` in the house style: what changed, what broke, nothing else.
-- Keep the three project versions in sync. Use `vX.Y.Z` for release tags.
+- Keep the versions of `ApiTester.Core` and `ApiTester.Cli` in sync. Use `vX.Y.Z` for release tags.
 
 ## Release
 
