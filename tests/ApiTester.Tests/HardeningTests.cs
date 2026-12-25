@@ -488,11 +488,14 @@ public class HardeningTests
     [Fact]
     public async Task Send_capture_keeps_changes_another_process_saved_during_the_request()
     {
-        var scenario = MockScenario.Parse(System.Text.Json.JsonSerializer.Serialize(new
+        using var arrived = new SemaphoreSlim(0);
+        using var savedMeanwhile = new ManualResetEventSlim();
+        await using var srv = new RawHttpServer(_ =>
         {
-            routes = new object[] { new { match = new { path = "/slow" }, respond = new { status = 200, body = "{\"t\":\"captured-value\"}", delayMs = 1500 } } }
-        }));
-        await using var srv = MockServer.Start(0, MockTlsMode.Http, scenario: scenario);
+            arrived.Release();
+            savedMeanwhile.Wait(TimeSpan.FromSeconds(30));
+            return RawHttpServer.Response(200, "OK", "{\"t\":\"captured-value\"}");
+        });
         string dir = Path.Combine(Path.GetTempPath(), "certapi-hardening-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
         string ws = Path.Combine(dir, "ws.json");
@@ -500,12 +503,14 @@ public class HardeningTests
         {
             new AppState().SaveTo(ws);
             var send = Task.Run(() => ApiTester.Cli.CliApp.Run(
-                new[] { "send", $"{srv.BaseUrl}slow", "--workspace", ws, "--capture", "tok=t" }, new StringWriter(), new StringWriter()));
+                new[] { "send", $"{srv.BaseUrl}/slow", "--workspace", ws, "--capture", "tok=t" }, new StringWriter(), new StringWriter()));
 
-            await Task.Delay(600);   // the send has loaded the workspace and is waiting on the server
+            // The send has loaded the workspace and is waiting on the server.
+            Assert.True(await arrived.WaitAsync(TimeSpan.FromSeconds(30)));
             var other = AppState.LoadFrom(ws);
             other.Environments.Add(new ApiEnvironment { Name = "Saved meanwhile" });
             other.SaveTo(ws);
+            savedMeanwhile.Set();
 
             Assert.Equal(0, await send);
             var after = AppState.LoadFrom(ws);
