@@ -10,9 +10,43 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request stops the run it replaces. Runs on main always finish.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  changes:
+    name: What changed
+    runs-on: ubuntu-24.04
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      # The tests read README.md, CHANGELOG.md and wiki/, and the exe carries wiki/ and docs/icon.svg.
+      # Nothing builds or tests the other pages, so for those the art job is enough.
+      - name: Did anything the builds or tests read change?
+        id: filter
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          code=true
+          if changed=$(git diff --name-only "$BASE...HEAD") && [ -n "$changed" ]; then
+            echo "$changed"
+            grep -vE '^docs/|^(CONTRIBUTING|SECURITY)\.md$|^\.github/(ISSUE_TEMPLATE/|pull_request_template\.md$)' <<< "$changed" > code.txt || true
+            grep -xF docs/icon.svg <<< "$changed" >> code.txt || true
+            [ -s code.txt ] || code=false
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+
   build-and-test:
     name: Build & test (Windows)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: windows-latest
 
     steps:
@@ -66,6 +100,8 @@ jobs:
 
   build-and-test-linux:
     name: Build & test (Linux)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
 
     steps:
@@ -97,6 +133,8 @@ jobs:
     # The release's certapi.exe is a Native AOT build that the build-and-test job never compiles; trim
     # and AOT warnings, and a binary that fails to start, show up here instead of on release day.
     name: Native AOT publish
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: windows-latest
     steps:
       - name: Checkout
@@ -161,3 +199,17 @@ jobs:
       # cover and icon. Exit 1 on a broken rule.
       - name: Brand check
         run: python scripts/verify-brand.py --repo .
+
+  # One result for branch rules: a job that was skipped has no check of its own.
+  passed:
+    name: CI passed
+    if: always()
+    needs: [changes, build-and-test, build-and-test-linux, aot, art]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Every job passed or was not needed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          if grep -qE 'failure|cancelled' <<< "$RESULTS"; then exit 1; fi
