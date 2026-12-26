@@ -154,7 +154,7 @@ internal sealed class FolderSecrets
     /// name holds all that tells two of them apart, so their order says nothing.</summary>
     private static List<string>? Of(Dictionary<string, List<string>> stored, string name, int count) =>
         !stored.TryGetValue(name, out var values) ? null
-        : !name.Contains(MarkdownSecrets.RefMark) ? InOrder(values, count)
+        : !MarkdownSecrets.IsInRef(name) ? InOrder(values, count)
         : values.Distinct().Count() == 1 ? Enumerable.Repeat(values[0], count).ToList()
         : null;
 

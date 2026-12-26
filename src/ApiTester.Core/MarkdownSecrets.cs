@@ -310,15 +310,16 @@ public static class MarkdownSecrets
     /// the text of every other part treated as a body of its own; null when the text has no boundary.</summary>
     private static string? ReplaceInParts(string text, Func<string, string, string>? with, int depth, bool asWritten, bool cut)
     {
+        int unnamed = 0;
         return ReplaceParts(text, (name, type, value) =>
-            name is null || !IsSecretField(name) ? Part(value, type ?? "text/plain")
+            name is null || !IsSecretField(name) ? Part(value, type ?? "text/plain", name is null ? $"-{++unnamed}" : Step(name))
             : value.Trim().Length == 0 || IsVariableReference(value) ? value : with?.Invoke(name, value) ?? StandIn);
 
         // A file in UTF-16, as Windows PowerShell writes one, is still its bytes here, one to a character.
-        string Part(string value, string type) =>
+        string Part(string value, string type, string place) =>
             with is null && BodyBytes.IsWide(value)
                 ? BodyBytes.ToLetters(HarWriter.RedactBytes(BodyBytes.FromLetters(value), type, depth + 1))
-                : ReplaceInBody(value, type, with, depth + 1, asWritten, cut);
+                : ReplaceInBody(value, type, with is null ? null : (name, secret) => with(IsInRef(name) ? RefMark + place + name : name, secret), depth + 1, asWritten, cut);
     }
 
     /// <summary>A multipart body with every part replaced by what <paramref name="part"/> makes of its name,
@@ -572,7 +573,7 @@ public static class MarkdownSecrets
             // One that can't be read, for it was cut inside an escape or has half an emoji, is hidden whole when it can
             // hold a credential.
             if (place is null ? raw.AsSpan().ContainsAny('@', '=') || raw.Contains("\\u00", StringComparison.Ordinal) : place == StandIn)
-                rebuilt.Append(with?.Invoke(path + RefMark, text[i..(close < 0 ? end : end + 1)]) ?? "\"" + StandIn + "\"");
+                rebuilt.Append(with?.Invoke(RefMark + path + RefMark, text[i..(close < 0 ? end : end + 1)]) ?? "\"" + StandIn + "\"");
             else
             {
                 if (place is null) return false;
@@ -598,9 +599,6 @@ public static class MarkdownSecrets
             return -1;
         }
 
-        // With its length, or the field "a.b" would be the field b in a.
-        static string Step(string? name) => name is null ? "" : $"{name.Length}:{name}";
-
         // "password" is the key password.
         static string Unescape(string raw) => Read(raw) ?? raw;
 
@@ -625,12 +623,12 @@ public static class MarkdownSecrets
 
     /// <summary>The address of a schema (<c>$ref</c>) with its credentials replaced, for both ways to read JSON:
     /// what one hides, the other has to find again. <paramref name="with"/> gets a name made of the path, the credential
-    /// and the address without it, with <see cref="RefMark"/> between them. A list can hold many addresses, and the
+    /// and the address without it, with <see cref="RefMark"/> in front. A list can hold many addresses, and the
     /// password of one site must not go to another.</summary>
     private static string ReplaceInRef(string place, string path, Func<string, string, string>? with)
     {
         string shown = Each((_, _) => StandIn);
-        return with is null ? shown : Each((name, value) => with($"{path}{RefMark}{name.Length}:{name}{RefMark}{shown}", value));
+        return with is null ? shown : Each((name, value) => with(RefMark + path + RefMark + Step(name) + shown, value));
 
         string Each(Func<string, string, string> to)
         {
@@ -639,8 +637,14 @@ public static class MarkdownSecrets
         }
     }
 
-    /// <summary>Stands between the parts of the name of a credential in the address of a schema.</summary>
-    internal const char RefMark = '\0';
+    /// <summary>A name as a part of a path. With its length, or the field "a.b" would be the field b in a.</summary>
+    private static string Step(string? name) => name is null ? "" : $"{name.Length}:{name}";
+
+    /// <summary>Starts the name of a credential in the address of a schema.</summary>
+    private const string RefMark = "\0";
+
+    /// <summary>Whether the name is one of a credential in the address of a schema: it holds all that tells two of them apart.</summary>
+    internal static bool IsInRef(string name) => name.StartsWith(RefMark, StringComparison.Ordinal);
 
     private static bool RedactJson(System.Text.Json.Nodes.JsonNode node, HiddenValues hidden = default)
     {
