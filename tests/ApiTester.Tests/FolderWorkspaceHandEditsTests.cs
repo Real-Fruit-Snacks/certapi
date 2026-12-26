@@ -461,7 +461,7 @@ public sealed class FolderWorkspaceHandEditsTests : IDisposable
         Assert.Contains("(body)", Assert.Single(Load().SecretWarnings, w => w.Contains("has no value for")));
     }
 
-    /// <summary>In a list the place says nothing: a password belongs to its user at its site.</summary>
+    /// <summary>In a list the place says nothing: a password belongs to its address.</summary>
     [Fact]
     public void The_passwords_of_a_list_of_schemas_stay_with_their_sites()
     {
@@ -486,20 +486,24 @@ public sealed class FolderWorkspaceHandEditsTests : IDisposable
         Turns(List(d, b, c, a));
         Turns(List(b));
         Turns(List(a, c));
-        Turns(List(a.Replace("s.json", "v2/s.json"), b));                             // another page of the same site
-        Turns(List(a, """{"$ref":"https://svc:REDACTED@new.test/s.json"}"""), true);   // a site that has none yet
-        Turns(List(a, """{"$ref":"https://other:REDACTED@a.test/s.json"}"""), true);   // another user
-        Turns(List("""{"$ref":"https://c.test/3.json?sig=REDACTED"}"""), true);        // either of two
+        Turns(List(a, """{"$ref":"https://svc:REDACTED@new.test/s.json"}"""), true);
+        Turns(List(a, """{"$ref":"https://other:REDACTED@a.test/s.json"}"""), true);
+        Turns(List(a, """{"$ref":"https://svc:REDACTED@a.test/2.json"}"""), true);
+        Turns(List("""{"$ref":"https://c.test/3.json?sig=REDACTED"}"""), true);
         Turns(List(b, """{"$ref":"https://svc:TYPED@a.test/s.json"}"""), text: Bare(List(b)).Replace("]", """,{"$ref":"https://svc:TYPED@a.test/s.json"}]"""));
     }
 
-    /// <summary>What a variable stands for is somewhere else, and so is the site that a short address belongs to.</summary>
+    /// <summary>No part of an address says for sure which site it is: a variable stands for something else, and one
+    /// address can hold another.</summary>
     [Theory]
     [InlineData("{{prod}}/s.json?sig=MINE", "{{dev}}/s.json?sig=REDACTED")]
     [InlineData("https://svc:MINE@{{prod}}/s.json", "https://svc:REDACTED@{{dev}}/s.json")]
+    [InlineData("https://svc:MINE@{{hosts/prod}}/s.json", "https://svc:REDACTED@{{hosts/dev}}/s.json")]
+    [InlineData("{{prod}}/s.json?next=https://x.test/old&sig=MINE", "{{prod}}/s.json?next=https://x.test/new&sig=REDACTED")]
+    [InlineData("https://svc:MINE@x.test/s.json", "//svc:REDACTED@x.test/s.json")]
     [InlineData("a/s.json?sig=MINE", "b/s.json?sig=REDACTED")]
     [InlineData("https:\\/\\/svc:MINE@x.test\\/\\ud83d", null)]
-    public void A_schema_at_a_site_that_nobody_can_tell_gets_its_password_back_as_it_was(string was, string? other)
+    public void The_password_of_a_schema_goes_back_to_the_same_address_only(string was, string? other)
     {
         const string file = "collections/r.http";
         static string Body(string name, string place) => $$$"""{"name":"{{{name}}}","a":{"$ref":"{{{place}}}"}}""";

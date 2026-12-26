@@ -81,12 +81,22 @@ public class SchemaCredentialTests
     [InlineData("""{"profile":{"$ref":"https:\/\/svc:CANARY@x.test/\ud83d\ude""")]
     [InlineData("""{"profile":{"$ref":"https:\/\/svc:CANARY\u0040x.test/\ud83d"}}""")]
     [InlineData("""{"profile":{"$ref":"s.json?token\u003dCANARY\ud83d"}}""")]
+    [InlineData("""{"profile":{"$ref":"https:\/\/svc:CANARY\u004""")]
     [InlineData("""{"profile":{"$ref":"//svc:CANARY@x.test/s.json?next=https://y.test/"}}""")]
+    [InlineData("""{"profile":{"$ref":"//svc:CANARY@x.test/s.json?next=https://y.test/ "}}""")]
     [InlineData("""{"credentials":{"schemas":{"a":{"pattern":"CANARY"}}}}""")]
     public void What_only_looks_like_a_schema_is_hidden(string text)
     {
         foreach (var (name, redact) in Redactors)
             Assert.False(redact(text).Contains("CANARY"), $"{name}: {redact(text)}");
+    }
+
+    [Fact]
+    public void Two_slashes_alone_are_no_address()
+    {
+        const string text = """{"a":"// a note, see //x.test","b":"//","c":"//x.test/s.json","d":"//\n","e":{"$ref":"// a"}}""";
+        foreach (var (name, redact) in Redactors)
+            Assert.True(JsonNode.DeepEquals(JsonNode.Parse(text), JsonNode.Parse(redact(text))), $"{name}: {redact(text)}");
     }
 
     /// <summary>JavaScript writes half an emoji like that when it cuts a text.</summary>
