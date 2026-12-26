@@ -106,6 +106,21 @@ public class ReleaseProvenanceTests
 
     private static byte[] Data(string name) => File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Data", name));
 
+    /// <summary>A statement signed on another branch does not count, so a release staged or attested there
+    /// would be refused by every installed copy.</summary>
+    [Theory]
+    [InlineData("release.yml")]
+    [InlineData("attest-release.yml")]
+    public void The_workflows_that_sign_run_only_from_main(string workflow)
+    {
+        Assert.True(Covers(Signer.Answer(Files, ProvenanceSigner.ReleaseWorkflow.Replace("release.yml", workflow))));
+        if (ChangelogTests.FindRepoFile($".github/workflows/{workflow}") is not { } path) return;
+        string text = File.ReadAllText(path).ReplaceLineEndings("\n");
+        string firstStep = text[text.IndexOf("    steps:\n")..].Split("\n      - ")[1];
+        Assert.Contains("if: github.ref != 'refs/heads/main'", firstStep);
+        Assert.Contains("exit 1", firstStep);
+    }
+
     /// <summary>GitHub's real answer for the certapi.exe of 4.0.1, against the real Sigstore authority: with
     /// the statement in it, and with only the address of the compressed file GitHub keeps.</summary>
     [Theory]

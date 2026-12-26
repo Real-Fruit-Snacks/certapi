@@ -101,14 +101,20 @@ The checks build and test this version on Linux.
 
 ## Releases
 
-The maintainer runs the **CI** (continuous integration), **Links** and **Stage release** workflows on
-one commit. Both projects under `src` share the same version, and **Stage release** stops if they
+The maintainer runs the **CI** (continuous integration), **Links** and **Stage release**
+(`release.yml`) workflows from `main`, on one commit. Both projects under `src` share the same version, and **Stage release** stops if they
 don't, or if the .NET runtime inside `certapi.exe` isn't the newest 10.0 patch. It then runs the tests,
 builds the files with `scripts/package-release.ps1`, adds a source archive (`.tar.gz`), and signs a
 statement of where the files were built.
 
 The workflow saves the verified files for review. The maintainer publishes the release from
 that commit after checking the executable, handbook and checksums.
+
+[`certapi update`](21-CLI-Reference.md#update) installs only files whose statement was signed from
+`main`, so **Stage release** refuses to run from another branch. Files that were built any other way need
+**Attest Published Release** (`attest-release.yml`), run from `main` with the release's tag right after
+publishing. The last step is a real update from the version before: `certapi update --check` doesn't
+check the files.
 
 ## Contributing
 
