@@ -59,7 +59,7 @@ public static class JsonSchemaCheck
         if (s.TryGetProperty("$ref", out var reference) && reference.ValueKind == JsonValueKind.String)
         {
             if (Resolve(root, reference.GetString()!) is not { } target)
-                return $"at {at}: $ref '{reference.GetString()}' does not point into this schema";
+                return $"at {at}: $ref '{CassetteArchive.RedactUrlOrRelative(reference.GetString()!)}' does not point into this schema";
             if (Check(target, v, at, root, depth + 1) is { } refError) return refError;
         }
 
