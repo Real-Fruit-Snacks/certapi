@@ -114,60 +114,67 @@ public static partial class McpCommand
         // session telemetry, and tamper-evident hash-chained audit logging (--audit-log).
         private ToolDef WrapTool(ToolDef raw) => raw with
         {
-            Handler = a =>
+            Handler = a => Call(raw, a),
+            // Nothing was called, but the agent asked for it: the log says so.
+            InvalidArguments = (a, problem) =>
             {
-                string argsRaw = a.ValueKind == JsonValueKind.Undefined ? "{}" : a.GetRawText();
-                var sw = Stopwatch.StartNew();
-
-                if (tracker.CheckBeforeCall(raw.Name) is { } blockReason)
-                {
-                    sw.Stop();
-                    var blocked = Err(blockReason);
-                    long blockedBytes = Encoding.UTF8.GetByteCount(blocked.Json);
-                    if (auditLog is not null)
-                    {
-                        var (seq, hash) = auditLog.Append(raw.Name, argsRaw, allowed: false, isError: true,
-                            dryRun: budget.DryRun, elapsedMs: (int)sw.ElapsedMilliseconds,
-                            outputBytes: blockedBytes, redacted: false, certThumbprint: certThumbprint);
-                        tracker.RecordAuditEntry(seq, hash);
-                    }
-                    return blocked;
-                }
-
-                var telemetry = new CallTelemetry();
-                callTelemetry.Value = telemetry;
-                ToolResult tr;
-                try
-                {
-                    tr = raw.Handler(a);
-                }
-                finally
-                {
-                    callTelemetry.Value = null;
-                }
-                sw.Stop();
-
-                // The generated client comes back as "code", which in an answer from a server is a sign-in code.
-                bool wroteCode = raw.Name == "export_sdk" && !tr.IsError;
-                string finalJson = dlp.HasRedaction ? dlp.RedactOutput(tr.Json, wroteCode ? "code" : null) : tr.Json;
-                bool redacted = telemetry.Redacted || !string.Equals(finalJson, tr.Json, StringComparison.Ordinal);
-                long outBytes = Encoding.UTF8.GetByteCount(finalJson);
-                bool wasDryRun = budget.DryRun && finalJson.Contains("\"dryRun\":true", StringComparison.Ordinal);
-                bool allowedByPolicy = telemetry.PolicyBlock is null;
-
-                tracker.RecordCompletion(raw.Name, tr.IsError, wasDryRun, outBytes, redacted, telemetry.PolicyBlock);
-                if (auditLog is not null)
-                {
-                    var (seq, hash) = auditLog.Append(raw.Name, argsRaw, allowed: allowedByPolicy, isError: tr.IsError,
-                        dryRun: wasDryRun, elapsedMs: (int)sw.ElapsedMilliseconds,
-                        outputBytes: outBytes, redacted: redacted, certThumbprint: certThumbprint);
-                    tracker.RecordAuditEntry(seq, hash);
-                }
-
-                return !string.Equals(finalJson, tr.Json, StringComparison.Ordinal) || wroteCode
-                    ? new ToolResult(finalJson, tr.IsError) { IsRedacted = wroteCode } : tr;
+                var refused = Err(problem);
+                Log(raw.Name, a, Stopwatch.StartNew(), allowed: true, isError: true, budget.DryRun, Encoding.UTF8.GetByteCount(refused.Json), redacted: false);
+                return refused;
             }
         };
+
+        private ToolResult Call(ToolDef raw, JsonElement a)
+        {
+            var sw = Stopwatch.StartNew();
+            // Before the call: with a log that cannot be written the request would be out, and nothing
+            // would say so.
+            try { auditLog?.CheckWritable(); }
+            catch (Exception ex) when (CannotLog(ex)) { return Err($"Not called: the audit log cannot be written. {ex.Message}"); }
+
+            if (tracker.CheckBeforeCall(raw.Name) is { } blockReason)
+            {
+                var blocked = Err(blockReason);
+                Log(raw.Name, a, sw, allowed: false, isError: true, budget.DryRun, Encoding.UTF8.GetByteCount(blocked.Json), redacted: false);
+                return blocked;
+            }
+
+            var telemetry = new CallTelemetry();
+            callTelemetry.Value = telemetry;
+            ToolResult tr;
+            try { tr = raw.Handler(a); }
+            catch (OperationCanceledException) { tr = Err("cancelled"); }
+            catch (Exception ex) { tr = Err(ex.Message); }
+            finally { callTelemetry.Value = null; }
+            sw.Stop();
+
+            // The generated client comes back as "code", which in an answer from a server is a sign-in code.
+            bool wroteCode = raw.Name == "export_sdk" && !tr.IsError;
+            string finalJson = dlp.HasRedaction ? dlp.RedactOutput(tr.Json, wroteCode ? "code" : null) : tr.Json;
+            bool redacted = telemetry.Redacted || !string.Equals(finalJson, tr.Json, StringComparison.Ordinal);
+            long outBytes = Encoding.UTF8.GetByteCount(finalJson);
+            bool wasDryRun = budget.DryRun && finalJson.Contains("\"dryRun\":true", StringComparison.Ordinal);
+
+            tracker.RecordCompletion(raw.Name, tr.IsError, wasDryRun, outBytes, redacted, telemetry.PolicyBlock);
+            try { Log(raw.Name, a, sw, allowed: telemetry.PolicyBlock is null, tr.IsError, wasDryRun, outBytes, redacted); }
+            catch (Exception ex) when (CannotLog(ex))
+            {
+                return Err($"The call was made, but the audit log could not be written, so its answer is withheld. Do not repeat the call. {ex.Message}");
+            }
+
+            return !string.Equals(finalJson, tr.Json, StringComparison.Ordinal) || wroteCode
+                ? new ToolResult(finalJson, tr.IsError) { IsRedacted = wroteCode } : tr;
+        }
+
+        private static bool CannotLog(Exception ex) => ex is IOException or UnauthorizedAccessException or InvalidDataException;
+
+        private void Log(string tool, JsonElement a, Stopwatch sw, bool allowed, bool isError, bool dryRun, long outputBytes, bool redacted)
+        {
+            if (auditLog is null) return;
+            var (seq, hash) = auditLog.Append(tool, a.ValueKind == JsonValueKind.Undefined ? "{}" : a.GetRawText(),
+                allowed, isError, dryRun, (int)sw.ElapsedMilliseconds, outputBytes, redacted, certThumbprint);
+            tracker.RecordAuditEntry(seq, hash);
+        }
 
         // Redirects stay off however the saved request or the launch flags lean: every hop an
         // agent takes must be an explicit call the allowlist judged, and a 3xx as data is exactly

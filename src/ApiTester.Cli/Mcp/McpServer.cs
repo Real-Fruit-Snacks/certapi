@@ -28,6 +28,9 @@ public sealed record ToolDef(string Name, string Description, JsonNode InputSche
     public ToolAnnotations? Annotations { get; init; }
     /// <summary>JSON-Schema for the tool's result, when its shape is stable enough to promise.</summary>
     public JsonNode? OutputSchema { get; init; }
+    /// <summary>Answers a call whose arguments do not fit <paramref name="InputSchema"/>, given what is
+    /// wrong with them; null for the plain error.</summary>
+    public Func<JsonElement, string, ToolResult>? InvalidArguments { get; init; }
 }
 
 /// <summary>One MCP resource: an addressable, read-only piece of the session's workspace.
@@ -777,7 +780,10 @@ public sealed class McpServer
         ToolResult tr;
         // Wrong or unknown arguments are reported as a tool error, so the model can correct itself.
         if (ArgumentCheck.Problem(tool.InputSchema, args, "") is { } problem)
-            tr = new ToolResult(CliJson.Error(problem), IsError: true);
+        {
+            try { tr = tool.InvalidArguments?.Invoke(args, problem) ?? new ToolResult(CliJson.Error(problem), IsError: true); }
+            catch (Exception ex) { tr = new ToolResult(CliJson.Error(ex.Message), IsError: true); }
+        }
         else
         {
             try { tr = tool.Handler(args); }
