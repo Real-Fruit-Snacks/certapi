@@ -264,6 +264,26 @@ public sealed class WorkspaceMergeTests : IDisposable
     }
 
     [Fact]
+    public void Import_dir_keeps_my_password_in_the_address_of_a_schema()
+    {
+        static CollectionNode Named(string name, string password) => Request("a", "create", r =>
+            (r.Method, r.ContentType, r.Body) = ("POST", "application/json", $$$"""{"name":"{{{name}}}","profile":{"$ref":"https://svc:{{{password}}}@x.test/s"}}"""));
+        Export(State(Named("new", "THEIRS")), "--strip-secrets");
+        State(Named("old", "MINE")).SaveTo(Mine);
+
+        var r = Run("workspace", "import-dir", Folder, "--workspace", Mine);
+
+        Assert.Contains("kept your own saved secret where the folder leaves it out: create", r.Err);
+        string body = AppState.LoadFrom(Mine).Collections.Single().Request!.Body!;
+        Assert.Contains("https://svc:MINE@x.test/s", body);
+        Assert.Contains("new", body);
+
+        string empty = Path.Combine(_dir, "empty.json");
+        State().SaveTo(empty);
+        Assert.Contains("has no value for", Run("workspace", "import-dir", Folder, "--workspace", empty).Err);
+    }
+
+    [Fact]
     public void Import_dir_warns_when_my_secret_goes_to_another_host()
     {
         Export(State(Request("a", "login", r => r.AuthType = "Bearer", "https://elsewhere.example")));

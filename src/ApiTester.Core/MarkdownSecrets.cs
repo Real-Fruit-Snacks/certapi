@@ -534,7 +534,7 @@ public static class MarkdownSecrets
                 next = Unescape(text[(i + 1)..stringEnd]);
                 named = (inside.TryPeek(out var holder) ? holder.Hidden : default).In(next);
             }
-            else if (Hide(stringEnd)) continue;
+            else if (Hide(stringEnd) || (next == "$ref" && HideInRef(stringEnd))) continue;
             // A quote that ends nowhere is a stray one, not a string.
             int copied = isKey ? after + 1 : stringEnd < 0 ? i + 1 : stringEnd + 1;
             rebuilt.Append(text, i, copied - i);
@@ -561,6 +561,18 @@ public static class MarkdownSecrets
             i = end;
             changed = true;
             return true;
+        }
+
+        // The same for the credentials in the address of a schema.
+        bool HideInRef(int close)
+        {
+            int end = close < 0 ? unclosed : close;
+            string place = Unescape(text[(i + 1)..end]), safe = ReplaceInRef(place, inside.TryPeek(out var around) ? around.Path + next : "", with);
+            if (safe == place) return false;
+            rebuilt.Append('"').Append(System.Text.Json.JsonEncodedText.Encode(safe, RedactedJsonOptions.Encoder));
+            i = close < 0 ? end : end + 1;
+            if (close >= 0) rebuilt.Append('"');
+            return changed = true;
         }
 
         // A JSON string cannot hold a raw line break, so one ends the search: a quote with no
@@ -595,6 +607,14 @@ public static class MarkdownSecrets
         return v.StartsWith("{{", StringComparison.Ordinal) && v.EndsWith("}}", StringComparison.Ordinal) && v.IndexOf("}}", StringComparison.Ordinal) == v.Length - 2;
     }
 
+    /// <summary>The address of a schema (<c>$ref</c>) with its credentials replaced, for both ways to read JSON:
+    /// what one hides, the other has to find again.</summary>
+    private static string ReplaceInRef(string place, string path, Func<string, string, string>? with)
+    {
+        string Each(string name, string value) => IsVariableReference(value) ? value : with?.Invoke(path + name, value) ?? StandIn;
+        return place.StartsWith("//", StringComparison.Ordinal) ? ReplaceInUrl("https:" + place, Each)["https:".Length..] : ReplaceInUrl(place, Each);
+    }
+
     private static bool RedactJson(System.Text.Json.Nodes.JsonNode node, HiddenValues hidden = default)
     {
         bool changed = false;
@@ -610,7 +630,7 @@ public static class MarkdownSecrets
                         obj[key] = StandIn;
                         changed = true;
                     }
-                    else if (key == "$ref" && child is System.Text.Json.Nodes.JsonValue at && at.TryGetValue<string>(out var place) && CassetteArchive.RedactUrlOrRelative(place) is var safe && safe != place)
+                    else if (key == "$ref" && child is System.Text.Json.Nodes.JsonValue at && at.TryGetValue<string>(out var place) && ReplaceInRef(place, "", null) is var safe && safe != place)
                         (obj[key], changed) = (safe, true);
                     else changed |= RedactJson(child, inField);
                 }
