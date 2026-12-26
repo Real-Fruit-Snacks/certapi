@@ -113,11 +113,11 @@ public static class DaemonCommand
 
             case "start":
             {
+                var asked = Stopwatch.StartNew();
                 var existing = Ask("ping", pipeName, 250, services);
                 // A daemon that is stopping keeps its pipe for a moment, and a second one cannot start
                 // until it is gone.
-                for (var waited = Stopwatch.StartNew();
-                     existing is not { Ok: true } && waited.Elapsed < TimeSpan.FromSeconds(2) && WarmDaemonClient.PipeExists(pipeName);)
+                while (existing is not { Ok: true } && asked.Elapsed < TimeSpan.FromSeconds(2) && WarmDaemonClient.PipeExists(pipeName))
                 {
                     Thread.Sleep(10);
                     existing = Ask("ping", pipeName, 250, services);
@@ -126,6 +126,12 @@ public static class DaemonCommand
                 {
                     stdout.WriteLine($"daemon: already running (pid {existing.Pid})");
                     return ExitCodes.Ok;
+                }
+                // On Linux and macOS a daemon that crashed leaves its socket behind, and a new one takes its place.
+                if (OperatingSystem.IsWindows() && WarmDaemonClient.PipeExists(pipeName))
+                {
+                    stderr.WriteLine($"error: the daemon on pipe {pipeName ?? WarmDaemonServer.DefaultPipeName()} does not answer, so no other was started. It may be busy: try again, or end its process.");
+                    return ExitCodes.Failure;
                 }
 
                 if (foreground)
