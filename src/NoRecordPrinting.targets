@@ -2,6 +2,9 @@
   <!--
     For the Native AOT compiler: leaves out the code with which C# records print their members, which
     nothing here does. It is 0.7 % of the exe. ToString() on a record then gives only its name.
+    The code that makes a hash code of all members goes too (0.5 %): every record class then has the hash
+    code 0. Records still compare by their members, but many of them in a HashSet, or as the keys of a
+    Dictionary, would be slow: give such a record a GetHashCode() of its own, or make it a record struct.
 
     The compiler takes the methods to leave out from an XML file, by type, so the file is made from the
     compiled assemblies: a method PrintMembers(StringBuilder) is what the C# compiler gives every record.
@@ -40,7 +43,11 @@
                 foreach (var type in types.OrderBy(t => t.FullName, StringComparer.Ordinal))
                 {
                     if (!type.GetMethods(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly).Any(m => m.Name == "PrintMembers")) continue;
-                    xml.Append("<type fullname=\"" + SecurityElement.Escape(type.FullName.Replace('+', '/')) + "\"><method signature=\"System.Boolean PrintMembers(System.Text.StringBuilder)\" body=\"stub\" value=\"false\" /></type>\n");
+                    xml.Append("<type fullname=\"" + SecurityElement.Escape(type.FullName.Replace('+', '/')) + "\"><method signature=\"System.Boolean PrintMembers(System.Text.StringBuilder)\" body=\"stub\" value=\"false\" />");
+                    var hash = type.GetMethod("GetHashCode", BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly, null, Type.EmptyTypes, null);
+                    if (!type.IsValueType && hash != null && hash.GetCustomAttributesData().Any(a => a.AttributeType.Name == "CompilerGeneratedAttribute"))
+                        xml.Append("<method signature=\"System.Int32 GetHashCode()\" body=\"stub\" value=\"0\" />");
+                    xml.Append("</type>\n");
                     count++;
                 }
                 xml.Append("</assembly>\n");
