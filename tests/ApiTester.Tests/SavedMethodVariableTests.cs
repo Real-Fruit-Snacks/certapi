@@ -12,12 +12,14 @@ namespace ApiTester.Tests;
 /// <summary>A saved request may have a variable as its method, as in every other field. It is filled in
 /// everywhere, what is no method then is refused in words, and safe mode and <c>--read-only</c> judge what
 /// goes out.</summary>
-public sealed class SavedMethodVariableTests : IAsyncDisposable
+public sealed class SavedMethodVariableTests : IAsyncLifetime
 {
     private readonly CliFolder _dir = new();
     private readonly RawHttpServer _site = new(_ => RawHttpServer.Response(200, "OK", """{"ok":true}""", "Content-Type: application/json"));
 
-    public async ValueTask DisposeAsync()
+    public Task InitializeAsync() => Task.CompletedTask;
+
+    public async Task DisposeAsync()
     {
         await _site.DisposeAsync();
         _dir.Dispose();

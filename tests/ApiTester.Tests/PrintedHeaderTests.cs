@@ -7,7 +7,7 @@ namespace ApiTester.Tests;
 
 /// <summary>A server chooses its headers, and one with an escape sequence in it could write over the terminal
 /// that shows it. Printed for a person it has none; in a file and in JSON it is as it came.</summary>
-public sealed class PrintedHeaderTests : IAsyncDisposable
+public sealed class PrintedHeaderTests : IAsyncLifetime
 {
     private const string Bad = "a\u001b]0;owned\u0007\tb", Shown = "a?]0;owned?\tb";
     private readonly CliFolder _dir = new();
@@ -17,7 +17,9 @@ public sealed class PrintedHeaderTests : IAsyncDisposable
         ? RawHttpServer.Response(302, "Found", "", "Location: ht!tp://x/" + Bad, "X-Bad: " + Bad)
         : RawHttpServer.Response(200, "OK", "plain", "Content-Type: text/plain; x=\"" + Bad + "\"", "X-Bad: " + Bad, "Access-Control-Allow-Origin: " + Bad));
 
-    public async ValueTask DisposeAsync()
+    public Task InitializeAsync() => Task.CompletedTask;
+
+    public async Task DisposeAsync()
     {
         await _site.DisposeAsync();
         _dir.Dispose();
