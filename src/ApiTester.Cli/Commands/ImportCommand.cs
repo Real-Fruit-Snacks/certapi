@@ -290,7 +290,7 @@ public static class ImportCommand
     /// <summary>The texts of a request in which variables are filled in when it is run.</summary>
     private static List<string?> Texts(RequestModel m)
     {
-        List<string?> texts = [m.BaseUrl, m.Path, m.Body, m.AuthUser, m.AuthSecret, m.AuthScope];
+        List<string?> texts = [m.Method, m.BaseUrl, m.Path, m.Body, m.AuthUser, m.AuthSecret, m.AuthScope];
         foreach (var p in m.QueryParams) texts.AddRange([p.Key, p.Value]);
         foreach (var h in m.Headers) texts.AddRange([h.Name, h.Value]);
         foreach (var f in m.FormParts) texts.AddRange([f.Name, f.Value, f.FileName]);

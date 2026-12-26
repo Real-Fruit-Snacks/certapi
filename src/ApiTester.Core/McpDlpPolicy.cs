@@ -148,7 +148,7 @@ public sealed class McpDlpPolicy
         foreach (var h in headers)
         {
             if (SafeModePolicy.IsMethodOverride(h.Key) && CheckHttpMethod(h.Value) is not null)
-                return $"Blocked by --read-only policy: the {h.Key} header asks for HTTP method '{h.Value.Trim().ToUpperInvariant()}', which is not permitted.";
+                return $"Blocked by --read-only policy: the {h.Key} header asks for {SafeModePolicy.AskedFor(h.Value)}, which is not permitted.";
         }
         return null;
     }

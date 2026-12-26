@@ -9,7 +9,7 @@ namespace ApiTester.Core;
 /// no place in a saved request; each is named in <see cref="ParsedCollection.Warnings"/>.</summary>
 public static class HttpFileImporter
 {
-    private static readonly HashSet<string> HttpMethods = new(StringComparer.OrdinalIgnoreCase)
+    internal static readonly HashSet<string> HttpMethods = new(StringComparer.OrdinalIgnoreCase)
     {
         "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE", "CONNECT", "QUERY",
         "PROPFIND", "PROPPATCH", "MKCOL", "MKCALENDAR", "COPY", "MOVE", "LOCK", "UNLOCK", "ACL", "SEARCH", "REPORT"
