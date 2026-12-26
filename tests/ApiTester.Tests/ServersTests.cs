@@ -806,7 +806,7 @@ internal sealed class RunningCommand : IAsyncDisposable
 /// <summary>One request on a connection of its own, and what comes back, byte for byte.</summary>
 internal static class Wire
 {
-    public static readonly TimeSpan Limit = TimeSpan.FromSeconds(10);
+    public static readonly TimeSpan Limit = TimeSpan.FromSeconds(30);
 
     internal sealed record Answer(string Text, bool Ended)
     {

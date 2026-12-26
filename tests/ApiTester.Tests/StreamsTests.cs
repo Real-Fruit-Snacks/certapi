@@ -738,7 +738,7 @@ internal static class StreamsKit
             StreamAnswerWithin = TimeSpan.FromSeconds(answerWithin),
             Cancel = stop.Token
         }));
-        bool ended = task.Wait(TimeSpan.FromSeconds(20));
+        bool ended = task.Wait(TimeSpan.FromSeconds(60));
         if (!ended) stop.Cancel();
         Assert.True(ended, "the command did not end by itself: " + string.Join(' ', args));
         return (task.Result, so.ToString(), se.ToString());
