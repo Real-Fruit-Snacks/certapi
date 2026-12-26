@@ -2333,7 +2333,7 @@ Responses reach the client as they arrive, so event streams and downloads of any
 
 The recording holds the last 10,000 exchanges. In a longer session the oldest make room, and a warning at the end says how many are missing from the exports.
 
-A request body is recorded whole in `request.postData`, as text or, for binary data, as base64, so that [`certapi run`](#run) can send the recorded requests again. One over `--max-body` is left out with the reason in `request.postData.comment`, and `run` refuses to replay that request. Passwords and other credential fields in JSON, XML, form and multipart text bodies are redacted unless `--include-secrets` is given.
+A request body is recorded whole in `request.postData`, as text or, for binary data, as base64, so that [`certapi run`](#run) can send the recorded requests again. One over `--max-body` is left out with the reason in `request.postData.comment`, and `run` refuses to replay that request. Passwords and other credential fields in JSON, XML, form and multipart bodies are redacted unless `--include-secrets` is given, in a form that carries a file too. A compressed body (`gzip`, `deflate`, `br`) with such a field in it is recorded unpacked, without its `Content-Encoding`. One in an encoding certapi does not read cannot be searched and is left out with the reason, unless `--include-secrets` is given.
 
 A site whose certificate is not trusted, such as one from an internal CA that Windows does not know, is answered with a `502` that says why, and the log has a line about it. `--insecure` accepts such certificates.
 
