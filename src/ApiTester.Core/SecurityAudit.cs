@@ -493,9 +493,10 @@ public static class SecurityAudit
                 return;
             }
             // An answer without a version of its own, or a closed connection, is a refusal.
-            if (wire.OutboundBytes.Length == 0 || (limit.IsCancellationRequested && wire.InboundBytes.Length == 0))
+            bool late = limit.IsCancellationRequested && wire.InboundBytes.Length == 0;
+            if (late || !AskedForTls(wire.OutboundBytes))
             {
-                NotChecked(wire.OutboundBytes.Length == 0 ? "this computer has both switched off." : "the server did not answer in time.");
+                NotChecked(late ? "the server did not answer in time." : "this computer has both switched off.");
                 return;
             }
         }
@@ -512,6 +513,10 @@ public static class SecurityAudit
             safeUrl));
     }
 #pragma warning restore SYSLIB0039
+
+    /// <summary>Whether a ClientHello went out. Where the old versions are switched off, Windows sends
+    /// nothing, and OpenSSL sends the server an alert.</summary>
+    internal static bool AskedForTls(byte[] sent) => TlsWireFingerprint.TryExtractHandshakeMessage(sent, 0x01, out _);
 
     private static bool HasHeader(IReadOnlyList<KeyValuePair<string, string>> headers, string name) =>
         headers.Any(h => h.Key.Equals(name, StringComparison.OrdinalIgnoreCase));

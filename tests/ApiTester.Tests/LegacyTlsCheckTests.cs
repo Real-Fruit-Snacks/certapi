@@ -86,6 +86,17 @@ public class LegacyTlsCheckTests
         Assert.Contains("agreed to " + version, finding!.Detail);
     }
 
+    /// <summary>Where the old versions are switched off, OpenSSL tells the server so in an alert. The connection
+    /// that then closes says nothing about the server.</summary>
+    [Fact]
+    public void Only_a_ClientHello_has_asked_the_server()
+    {
+        Assert.False(SecurityAudit.AskedForTls([]));
+        Assert.False(SecurityAudit.AskedForTls([0x15, 3, 1, 0, 2, 2, 70]));   // alert: protocol_version
+        byte[] body = [3, 2, .. new byte[32], 0, 0, 2, 0xC0, 0x13, 1, 0];
+        Assert.True(SecurityAudit.AskedForTls([0x16, 3, 1, 0, (byte)(body.Length + 4), 1, 0, 0, (byte)body.Length, .. body]));
+    }
+
     [Fact]
     public async Task It_connects_where_the_audit_connects()
     {

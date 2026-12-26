@@ -24,7 +24,7 @@ Fixes for the parts that fewer people use: cassettes, the MCP server, folder wor
 - `signalr` leaves API key headers behind when the hub sends the client to another site, and `cors` a cookie. `cors` treats names under `co.uk`, `github.io` and similar suffixes as separate sites.
 - The gateway no longer passes on `Proxy-Connection` or the headers that `Connection` names. A caller can't name one there that the gateway sets itself, such as the key of a site.
 - Response headers and reason phrases have a `?` for each control character when they are printed, so a server can't write over the terminal with them. Files and JSON have them as they came.
-- `audit` says when it could not check TLS 1.0 and 1.1, for example behind a proxy (`CERTAPI-TLS-007`). It used to count that as refused. A server that agrees to an old version before it asks for a client certificate is reported.
+- `audit` says when it could not check TLS 1.0 and 1.1, for example behind a proxy or on a computer that has them switched off (`CERTAPI-TLS-007`). It used to count that as refused. A server that agrees to an old version before it asks for a client certificate is reported.
 
 ### Changed
 
