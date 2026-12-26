@@ -66,10 +66,12 @@ public static class SafeModePolicy
     internal static string BeforeVariables(string? savedMethod) =>
         savedMethod is null || savedMethod.Contains("{{", StringComparison.Ordinal) ? "GET" : savedMethod;
 
-    /// <summary>Whether this is one of the methods that HTTP and its extensions define, or caches use.</summary>
+    /// <summary>Whether this is one of the methods that HTTP and its extensions define (the registry of IANA, but
+    /// for PRI, which nobody may send), or that caches and UPnP use.</summary>
     internal static bool IsKnownMethod(string method) =>
-        HttpFileImporter.HttpMethods.Contains(method) || method.ToUpperInvariant() is "PURGE" or "BAN" or "MERGE" or "LINK" or "UNLINK" or "LIST" or
-            "BIND" or "UNBIND" or "CHECKIN" or "CHECKOUT" or "SUBSCRIBE" or "UNSUBSCRIBE" or "NOTIFY" or "M-SEARCH";
+        HttpFileImporter.HttpMethods.Contains(method) || method.ToUpperInvariant() is "PURGE" or "BAN" or "LIST" or "SUBSCRIBE" or "UNSUBSCRIBE" or "NOTIFY" or "M-SEARCH" or
+            "BASELINE-CONTROL" or "BIND" or "CHECKIN" or "CHECKOUT" or "LABEL" or "LINK" or "MERGE" or "MKACTIVITY" or "MKREDIRECTREF" or "MKWORKSPACE" or
+            "ORDERPATCH" or "REBIND" or "UNBIND" or "UNCHECKOUT" or "UNLINK" or "UPDATE" or "UPDATEREDIRECTREF" or "VERSION-CONTROL";
 
     /// <summary>The method that a header asks for, in words. Its value may come from a variable, so one that
     /// is no method is not repeated.</summary>
