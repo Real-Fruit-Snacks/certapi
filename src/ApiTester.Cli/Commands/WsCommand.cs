@@ -202,13 +202,13 @@ public static class WsCommand
                         try { await foreach (var msg in session.ReceiveAllAsync(CancellationToken.None)) if (msg.IsClose) break; }
                         catch (ObjectDisposedException) { /* the server never answered the close */ }
                     });
-                    int before = -1, waits = 0;
-                    for (; (before != Volatile.Read(ref sent) || Volatile.Read(ref offered) > sent) && !lines.IsCompleted && waits < 8; waits++)
+                    int before = -1, waits = 0, most = (int)(services.InputWithin / TimeSpan.FromMilliseconds(250));
+                    for (; (before != Volatile.Read(ref sent) || Volatile.Read(ref offered) > sent) && !lines.IsCompleted && waits < most; waits++)
                     {
                         before = Volatile.Read(ref sent);
                         await Task.WhenAny(lines, Task.Delay(250, safeStdinCts.Token));
                     }
-                    if (waits == 8 && !lines.IsCompleted)
+                    if (waits == most && !lines.IsCompleted)
                         stderr.WriteLine($"warning: input was still arriving two seconds after --expect was met, so the rest of it was not sent ({sent} lines were).");
                 }
             }

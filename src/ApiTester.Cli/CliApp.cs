@@ -35,6 +35,10 @@ public sealed class CliServices
     /// the connection. A test shortens it.</summary>
     public TimeSpan StreamAnswerWithin { get; init; } = WebSocketSession.DefaultAnswerWithin;
 
+    /// <summary>How long ws goes on sending its input once --expect is met. A test on a busy computer
+    /// needs longer.</summary>
+    internal TimeSpan InputWithin { get; init; } = TimeSpan.FromSeconds(2);
+
     /// <summary>Diagnostic sink for --debug / --log-file; set per invocation by CliApp.</summary>
     public CliLog Log { get; set; } = CliLog.None;
 

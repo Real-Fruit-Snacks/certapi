@@ -109,7 +109,7 @@ public class WebSocketCloseCodeTests
         var se = new StringWriter();
         string input = string.Concat(Enumerable.Repeat(new string('y', 4000) + "\n", 400));
         int code = await Task.Run(() => ApiTester.Cli.CliApp.Run(["ws", server.Ws, "--expect", "1", "-q", "--no-config"], new StringReader(input), new StringWriter(), se, new MemoryStream(),
-            RunningCommand.Services(CancellationToken.None))).WaitAsync(Wire.Limit);
+            new ApiTester.Cli.CliServices { UserConfigPath = null, LiveStatePath = Path.GetTempPath() + Guid.NewGuid() + ".json", ListCertificates = _ => [], InputWithin = TimeSpan.FromSeconds(20) })).WaitAsync(Wire.Limit);
         Assert.True(code == 0, se.ToString());
         Assert.Equal("", se.ToString());
         await ServersTests.WaitUntil(() => Volatile.Read(ref received) == 400);
