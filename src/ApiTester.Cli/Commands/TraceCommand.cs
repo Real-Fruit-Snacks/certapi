@@ -63,7 +63,7 @@ public static class TraceCommand
         {
             if (emptied) return;
             emptied = true;
-            if (outFile is { CanSeek: true }) outFile.SetLength(0);   // a pipe or NUL holds nothing
+            if (outFile is { CanSeek: true, Length: > 0 }) outFile.SetLength(0);   // a pipe, NUL or /dev/null cannot be cut
         }
         try
         {
