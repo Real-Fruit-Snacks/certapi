@@ -60,4 +60,15 @@ public class ShadowCompressedAnswersTests
 
         Assert.False(record.Identical);
     }
+
+    [Fact]
+    public async Task An_encoding_in_two_headers_is_read_as_one()
+    {
+        using var canary = StreamsKit.Peer.Http("application/json", """{"b":2,"a":1}""");
+        await using var engine = new TrafficShadowEngine(new ShadowOptions(new Uri(canary.Http())));
+        Assert.True(engine.TryEnqueue(new("GET", "/x", [], null, [], new ResponseSnapshot(200,
+            [new("Content-Type", "application/json"), new("Content-Encoding", "gzip"), new("Content-Encoding", "identity")], Compressed("""{"a":1,"b":2}""", "gzip"), "application/json"), 1)));
+        await engine.FlushAndWriteOutputsAsync(ServeFixture.Limit);
+        Assert.Empty(Assert.Single(engine.GetDiffs()).BodyDiffs);
+    }
 }

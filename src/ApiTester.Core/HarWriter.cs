@@ -57,14 +57,31 @@ public static class HarWriter
             .ToList();
 
     /// <summary>Build one HAR entry for the final response of an exchange (no redirect hops).</summary>
-    public static HarEntry FromExchange(ApiRequest request, ApiResponse response, bool includeSecrets) =>
-        FromExchange(request, response, PostDataOf(request, includeSecrets), includeSecrets);
+    public static HarEntry FromExchange(ApiRequest request, ApiResponse response, bool includeSecrets)
+    {
+        var postData = PostDataOf(ref request, includeSecrets);
+        return FromExchange(request, response, postData, includeSecrets);
+    }
 
-    private static HarPostData? PostDataOf(ApiRequest request, bool includeSecrets)
+    /// <summary>The body of a request, and the request without the header of a compression that is taken off
+    /// because there is a credential in it.</summary>
+    private static HarPostData? PostDataOf(ref ApiRequest request, bool includeSecrets)
     {
         if (request.Parts is { Count: > 0 } parts) return FromParts(parts, includeSecrets);
         if (request.BodyBytes?.Length > MaxBase64Bytes || request.Body?.Length > MaxJsonText)
             return new HarPostData { MimeType = request.ContentType ?? "", Comment = TooLarge(request.BodyBytes?.LongLength ?? request.Body!.Length) };
+        if (!includeSecrets && request.BodyBytes is { } sent && RecordedBody.EncodingOf(request.Headers) is { } encoding)
+        {
+            var found = RecordedBody.Uncover(sent, encoding, request.ContentType);
+            if (found.Unread is not null)
+                return new HarPostData
+                {
+                    MimeType = request.ContentType ?? "",
+                    Comment = $"body not kept: credentials in it could not be looked for, because its encoding ({encoding}) is not read here; --har-include-secrets keeps it"
+                };
+            if (found.Plain)
+                request = request with { BodyBytes = found.Body, Headers = request.Headers.Where(h => !h.Key.Equals("Content-Encoding", StringComparison.OrdinalIgnoreCase)).ToList() };
+        }
         if (request.BodyBytes is not null)
             return new HarPostData
             {
@@ -210,10 +227,10 @@ public static class HarWriter
         // What each hop was sent with. As ApiClient follows them: a 303, and a 301 or 302 to a POST, go on
         // as a GET without the body; every other redirect repeats the request. Another origin does not get
         // the credentials.
+        var postData = PostDataOf(ref request, includeSecrets);
         var sent = request.Headers.ToList();
         List<HarNameValue> SentHeaders() => Redact(sent.Select(h => new HarNameValue(h.Key, h.Value)), includeSecrets);
         string method = request.Method.Method;
-        var postData = PostDataOf(request, includeSecrets);
         // What is left for the final entry once every hop has its own time.
         var ownTime = response.Elapsed;
         var started = DateTimeOffset.UtcNow - response.Elapsed;
@@ -360,5 +377,5 @@ public static class HarWriter
     /// anything else, and a body without a credential, keeps its bytes (the array that was given).</summary>
     internal static byte[] RedactBytes(byte[] body, string? contentType, int depth = 0) =>
         BodyBytes.Redact(body, contentType, text => MarkdownSecrets.ReplaceInBody(text, contentType, null, depth,
-            asWritten: text.Length == body.Length && !Utf8.IsValid(body), cut: true));
+            asWritten: text.Length >= body.Length && !Ascii.IsValid(body), cut: true));
 }

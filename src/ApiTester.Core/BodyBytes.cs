@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Unicode;
@@ -21,8 +22,14 @@ internal static class BodyBytes
             byte[] read = As(body, encoding, redact);
             if (!ReferenceEquals(read, body)) return read;
         }
-        if (Utf8.IsValid(body)) return As(body, Encoding.UTF8, redact);
-        if (!IsText(body, contentType)) return body;
+        if (Utf8.IsValid(body))
+        {
+            body = As(body, Encoding.UTF8, redact);
+            // A file in a form can be UTF-16 with letters that make UTF-8 as well, though others.
+            if (!body.AsSpan().Contains((byte)0) || Ascii.IsValid(body) ||
+                contentType?.TrimStart().StartsWith("multipart/", StringComparison.OrdinalIgnoreCase) != true) return body;
+        }
+        else if (!IsText(body, contentType)) return body;
 
         // Every other charset in use has ASCII letters for ASCII letters, and so for names and tokens.
         // In some that take two bytes a character the second can be a backslash, which is no escape there.
@@ -35,8 +42,8 @@ internal static class BodyBytes
         }
         foreach (int reading in readings)
         {
-            string text = ToLetters(body, reading), redacted = redact(text);
-            if (redacted != text) body = FromLetters(redacted);
+            string text = Escapes(ToLetters(body, reading), hide: true), redacted = redact(text);
+            if (redacted != text) body = FromLetters(Escapes(redacted, hide: false));
         }
         return body;
     }
@@ -67,7 +74,9 @@ internal static class BodyBytes
         if (body is [0xFF, 0xFE, ..]) Add(Encoding.Unicode);
         if (body is [0xFE, 0xFF, ..]) Add(Encoding.BigEndianUnicode);
         if (charset.Contains("utf-16") || charset.Contains("unicode") || charset.Contains("ucs-2")) Add(Encoding.Unicode, Encoding.BigEndianUnicode);
-        if (!body.AsSpan().Contains((byte)0)) return found;
+        // The lines around the parts of a form are ASCII, and a part in another charset is read by itself.
+        bool form = contentType?.TrimStart().StartsWith("multipart/", StringComparison.OrdinalIgnoreCase) == true && body.AsSpan().IndexOf("--"u8) is >= 0 and <= 2;
+        if (form || !body.AsSpan().Contains((byte)0)) return found;
 
         // No name of a credential is shorter than three letters.
         int little = 0, big = 0;
@@ -130,6 +139,29 @@ internal static class BodyBytes
         for (int i = 0; i < bytes.Length; i++)
             bytes[i] = text[i] is >= (char)Letters and <= (char)(Letters + 0xFF) or < (char)0x80 ? (byte)text[i] : (byte)'?';
         return bytes;
+    }
+
+    /// <summary>Whether a part of a body, one of these letters or an ASCII one to a byte, is text in UTF-16
+    /// or UTF-32: it has a NUL or starts with a byte order mark.</summary>
+    internal static bool IsWide(string letters) =>
+        (letters.Contains('\0') || letters is [(char)(Letters + 0xFE) or (char)(Letters + 0xFF), ..]) &&
+        letters.All(c => c is < (char)0x80 or (>= (char)Letters and <= (char)(Letters + 0xFF)));
+
+    /// <summary>JSON can write any character as an escape. One past ASCII would be read as a letter that stands
+    /// for a byte, or for none, so <c>\u4e00</c> becomes <c>\u0001</c> and the text "4e00", and that is put
+    /// back afterwards.</summary>
+    private static string Escapes(string text, bool hide)
+    {
+        StringBuilder? changed = null;
+        int copied = 0;
+        for (int i = text.IndexOf('\\'); i >= 0 && i + 6 <= text.Length; i = text.IndexOf('\\', i + 2))
+        {
+            if (text[i + 1] != 'u' || !ushort.TryParse(text.AsSpan(i + 2, 4), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out ushort code) ||
+                (hide ? code is < 0x80 and not 1 : code != 1)) continue;
+            (changed ??= new StringBuilder(text.Length + 64)).Append(text, copied, i - copied).Append(hide ? "\\u0001" : "\\u");
+            copied = i + (hide ? 2 : 6);
+        }
+        return changed is null ? text : changed.Append(text, copied, text.Length - copied).ToString();
     }
 
     private static bool HasPairWithBackslash(byte[] body)

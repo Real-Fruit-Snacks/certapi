@@ -152,13 +152,10 @@ public sealed class GatewayRecorder
 
     /// <summary>Takes the compression off a body that has a credential in it, and off its headers, so that
     /// it can be redacted; any other body stays as it was sent. Returns why the body is left out, when it
-    /// is of a kind that holds credentials and cannot be read here.</summary>
+    /// may hold credentials and cannot be read here.</summary>
     private string? Uncover(ref byte[] body, ref IReadOnlyList<KeyValuePair<string, string>> headers, string? contentType)
     {
-        string? encoding = null;
-        foreach (var h in headers)
-            if (h.Key.Equals("Content-Encoding", StringComparison.OrdinalIgnoreCase)) encoding = h.Value;
-        var found = RecordedBody.Uncover(body, encoding, contentType);
+        var found = RecordedBody.Uncover(body, RecordedBody.EncodingOf(headers), contentType);
         body = found.Body;
         if (found.Plain) headers = headers.Where(h => !h.Key.Equals("Content-Encoding", StringComparison.OrdinalIgnoreCase)).ToList();
         if (found.Unread is null) return null;

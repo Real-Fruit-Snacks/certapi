@@ -1179,11 +1179,16 @@ public static class CassetteArchive
         RedactTextPayload(text, contentType, preserveNumericType, written: null);
 
     // Text in another charset than UTF-8 goes back into it, so its letters are not written as escapes.
-    private static readonly JsonSerializerOptions RedactedJsonAsWritten = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+    internal static readonly JsonSerializerOptions RedactedJsonAsWritten = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
     private static string RedactTextPayload(string text, string? contentType, bool preserveNumericType, JsonSerializerOptions? written)
     {
         if (string.IsNullOrEmpty(text)) return text;
+        // UTF-16 with nothing but ASCII letters in it is valid UTF-8 as well, a NUL after each letter, and is
+        // recorded as such a text when it is recorded with its credentials.
+        if (written is null && text.Contains('\0')) return Utf8NoBom.GetString(RedactBytes(Utf8NoBom.GetBytes(text), contentType, preserveNumericType));
+        if (MarkdownSecrets.AfterMarks(text, bytes: written is not null) is > 0 and int start)
+            return text[..start] + RedactTextPayload(text[start..], contentType, preserveNumericType, written);
 
         // 1. Valid JSON: redact structurally so valid JSON syntax, escapes, and non-secret
         //    fields (e.g. author, design, signal, max_tokens, token_ttl: 1e5) are never corrupted.
@@ -1366,13 +1371,8 @@ public static class CassetteArchive
         return decoded;
     }
 
-    private static string? EncodingOf(List<CassetteHeader> headers)
-    {
-        string? encoding = null;
-        foreach (var h in headers)
-            if (h.Name.Equals("Content-Encoding", StringComparison.OrdinalIgnoreCase)) encoding = encoding is null ? h.Value : encoding + "," + h.Value;
-        return encoding;
-    }
+    internal static string? EncodingOf(List<CassetteHeader> headers) =>
+        RecordedBody.EncodingOf(headers.Select(h => new KeyValuePair<string, string>(h.Name, h.Value)));
 
     private static void DropEncoding(List<CassetteHeader> headers) =>
         headers.RemoveAll(static h => h.Name.Equals("Content-Encoding", StringComparison.OrdinalIgnoreCase) ||
@@ -1441,7 +1441,7 @@ public static class CassetteArchive
 
         static bool Unread(string? body, string? encoding, string? type, List<CassetteHeader> headers) =>
             body is not null && string.Equals(encoding, "base64", StringComparison.OrdinalIgnoreCase) &&
-            !Array.Exists(MediaTypes, t => type?.TrimStart().StartsWith(t, StringComparison.OrdinalIgnoreCase) == true) &&
+            !RecordedBody.IsMedia(type) &&
             BytesOf(body) is { } raw && (EncodingOf(headers) is not null || !BodyBytes.IsRead(raw, type));
     }
 
@@ -1454,13 +1454,10 @@ public static class CassetteArchive
             $"{UnreadBody(unread[0])} of {unread[0].Method} {unread[0].Url}. Credentials in it, if any, are kept as they came.";
     }
 
-    private static readonly string[] MediaTypes = ["image/", "audio/", "video/", "font/", "application/font", "application/pdf", "application/zip"];
-
     private static void EncodeBody(byte[] raw, string? contentType, bool includeSecrets, out string? body, out string? encoding)
     {
         if (raw.Length == 0) { body = null; encoding = null; return; }
-        // UTF-16 with nothing but ASCII letters in it is valid UTF-8 as well, a NUL after each letter.
-        if (!includeSecrets && (raw.AsSpan().Contains((byte)0) || !System.Text.Unicode.Utf8.IsValid(raw))) raw = RedactBytes(raw, contentType);
+        if (!includeSecrets && !System.Text.Unicode.Utf8.IsValid(raw)) raw = RedactBytes(raw, contentType);
         try
         {
             string text = StrictUtf8.GetString(raw);
