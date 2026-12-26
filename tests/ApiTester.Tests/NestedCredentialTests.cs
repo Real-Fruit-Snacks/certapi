@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using ApiTester.Core;
 
@@ -131,5 +132,22 @@ public class NestedCredentialTests
         public bool IsAvailable => true;
         public string? Protect(string plaintext) => SecretProtection.Prefix + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(plaintext.PadRight(32)));
         public string? Unprotect(string stored) => System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(stored[SecretProtection.Prefix.Length..])).TrimEnd(' ');
+    }
+
+    /// <summary>Text that does not parse, with a lot of numbers after a name: the name is looked up once, not
+    /// once for every number.</summary>
+    [Fact]
+    public void Many_numbers_after_a_long_name_take_as_long_as_they_are()
+    {
+        static TimeSpan Taken(int count)
+        {
+            string text = $$"""{"n{{string.Concat(Enumerable.Repeat("[x]", 20_000))}}":{{string.Join(' ', Enumerable.Repeat("1234", count))}},"password":"CANARY",}""";
+            var watch = Stopwatch.StartNew();
+            Assert.DoesNotContain("CANARY", MarkdownSecrets.RedactJsonText(text));
+            return watch.Elapsed;
+        }
+        Taken(100);   // compiled by now
+        // Looked up for every number, it takes minutes.
+        Assert.True(Taken(200_000) < TimeSpan.FromSeconds(10));
     }
 }
