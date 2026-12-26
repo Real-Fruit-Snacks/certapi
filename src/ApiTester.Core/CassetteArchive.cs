@@ -1251,7 +1251,7 @@ public static class CassetteArchive
                 foreach (var key in obj.Select(p => p.Key).ToList())
                 {
                     if (obj[key] is not { } child) continue;
-                    var inField = hidden.In(key);
+                    var inField = hidden.In(key, child);
                     if (child is not JsonValue v) changed |= RedactJsonNode(child, preserveNumericType, inField);
                     else if (RedactedJsonValue(v, inField.Here, preserveNumericType) is { } redacted)
                     {
