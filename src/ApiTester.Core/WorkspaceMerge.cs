@@ -275,7 +275,7 @@ public static class WorkspaceMerge
                 var (node, was) = (_nodes[i], _requests[i]);
                 if (node.Request is not { } now || !seen.Add(node)) continue;
                 bool brought = i >= had;
-                bool own = !brought && (kept.Contains(node) || (ReferenceEquals(now, was) && HoldsSecret(now)));
+                bool own = !brought && (kept.Contains(node) || ReferenceEquals(now, was)) && HoldsSecret(now);
                 var used = brought ? [] : _ways.FindAll(way => own || Secrets(now, way.Was, way.Is).Exists(s => Known(way, s)));
                 if (used.Find(way => Moved(way, Host)) is { } moved)
                     result.NewHost.Add($"{node.Name}{moved.With} ({Host(was, moved.Was.Shown)} -> {Host(now, moved.Is.Shown)})");
@@ -287,20 +287,31 @@ public static class WorkspaceMerge
                      _ways.Find(way => IsNew(way, Proxy(now, way.Is.All), "proxy"))) is { } other)
                     result.LessSafe.Add($"{node.Name}{other.With} (goes through the proxy {Proxy(now, other.Is.Shown)})");
 
-                // An address with a variable that the environment does not have is not sent to.
-                bool Moved(Way way, Func<RequestModel, Dictionary<string, string>, string?> place) =>
-                    place(now, way.Is.All) is { } to &&
-                    (way.Brought ? !to.Contains("{{", StringComparison.Ordinal) && !_ways.Exists(w => !w.Brought && to.Equals(place(was, w.Was.All), StringComparison.OrdinalIgnoreCase))
-                        : !to.Equals(place(was, way.Was.All), StringComparison.OrdinalIgnoreCase));
+                // An address with a variable that the environment does not have was not sent to, and the places to
+                // compare with are those of the other environments.
+                bool Moved(Way way, Func<RequestModel, Dictionary<string, string>, string?> place)
+                {
+                    if (place(now, way.Is.All) is not { } to) return false;
+                    string? from = place(was, way.Was.All);
+                    return way.Brought || IsOpen(from)
+                        ? !IsOpen(to) && !_ways.Exists(w => !w.Brought && to.Equals(place(was, w.Was.All), StringComparison.OrdinalIgnoreCase))
+                        : !to.Equals(from, StringComparison.OrdinalIgnoreCase);
+                }
 
                 bool IsNew(Way way, string? to, string how = "") =>
-                    to is { Length: > 0 } && !(way.Brought && to.Contains("{{", StringComparison.Ordinal)) && Secrets(now, way.Was, way.Is).Exists(s => Known(way, s) && !way.Sent.Contains((s, Place(to, how))));
+                    to is { Length: > 0 } && !(way.Brought && IsOpen(to)) && Secrets(now, way.Was, way.Is).Exists(s => Known(way, s) && !way.Sent.Contains((s, Place(to, how))));
             }
 
             static string Place(string to, string how = "") => how + " " + to.ToLowerInvariant();
 
-            // What the target never sent has no place to compare with, and a certificate is most likely a colleague's own.
-            static bool Known(Way way, string secret) => way.Sent.Contains((secret, ""));
+            // A certificate or a variable of this computer that the target never sent says nothing: it is most
+            // likely a colleague's own. A secret that is saved here is the target's, sent before or not.
+            static bool Known(Way way, string secret) =>
+                !(secret.StartsWith(Certificate, StringComparison.Ordinal) || secret.StartsWith("{{", StringComparison.Ordinal)) || way.Sent.Contains((secret, ""));
+
+            // A variable of this computer's environment stays a name, and has a value all the same.
+            static bool IsOpen(string? place) =>
+                VariableResolver.Names(place ?? "").Any(name => !name.StartsWith(VariableResolver.EnvironmentPrefix, StringComparison.OrdinalIgnoreCase));
         }
     }
 
@@ -313,16 +324,19 @@ public static class WorkspaceMerge
 
     private const string Certificate = "certificate ";
 
-    /// <summary>The request without what is saved in it and not sent: rows that are switched off, the body of a
+    /// <summary>The request without what is saved in it and not sent: rows that are switched off or have no name, the body of a
     /// form, and what belongs to another kind of authentication or proxy.</summary>
     private static RequestModel AsSent(RequestModel saved)
     {
         var sent = saved.CloneForSave();
-        sent.Headers.RemoveAll(h => !h.Enabled);
-        sent.QueryParams.RemoveAll(p => !p.Enabled);
-        sent.FormParts.RemoveAll(p => !p.Enabled || !sent.IsMultipart);
+        sent.Headers.RemoveAll(h => !h.Enabled || string.IsNullOrWhiteSpace(h.Name));
+        sent.QueryParams.RemoveAll(p => !p.Enabled || string.IsNullOrWhiteSpace(p.Key));
+        sent.FormParts.RemoveAll(p => !p.Enabled || string.IsNullOrWhiteSpace(p.Name) || !sent.IsMultipart);
         if (sent.IsMultipart) sent.Body = null;
-        if (sent.AuthType is "Auto" or "None") sent.AuthUser = sent.AuthSecret = sent.AuthScope = null;
+        string auth = SavedAuth.Normalize(sent.AuthType);
+        if (auth is "Auto" or "None") sent.AuthSecret = null;
+        if (auth is "Auto" or "None" or "Bearer") sent.AuthUser = null;
+        if (auth is not ("AwsSigV4" or "Hmac")) sent.AuthScope = null;
         if (sent.Transport.Proxy != ProxyMode.Explicit) sent.Transport.ProxyUrl = sent.Transport.ProxyUser = sent.Transport.ProxyPassword = null;
         return sent;
     }

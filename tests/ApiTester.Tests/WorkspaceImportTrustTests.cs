@@ -290,9 +290,10 @@ public sealed class WorkspaceImportTrustTests : IDisposable
         Assert.Empty(none.NewHost);
     }
 
-    /// <summary>With nothing sent before there is no other place than before.</summary>
+    /// <summary>A certificate or a variable of this computer that was never sent is most likely a colleague's
+    /// own. A secret that is saved here is not.</summary>
     [Fact]
-    public void What_was_never_sent_goes_to_no_new_place()
+    public void Only_what_is_saved_here_is_told_before_it_was_ever_sent()
     {
         static void Uses(RequestModel r, string value) => r.Headers.Add(new() { Name = "X-Key", Value = value });
         AppState Team() => State(null, Request("n", "first", "https://api.example", r => { Uses(r, "{{env:CERTAPI_TEST_TOKEN}}"); r.IgnoreServerCert = true; }),
@@ -301,7 +302,7 @@ public sealed class WorkspaceImportTrustTests : IDisposable
         var fresh = WorkspaceMerge.Into(State(null), Team());
         Assert.Empty(fresh.NewHost);
         Assert.Empty(fresh.LessSafe);
-        Assert.Empty(WorkspaceMerge.Into(State(Env("e", "Dev", ("token", "MINE", true))), Team()).NewHost);
+        Assert.Equal(["second (https://api.example, which did not get it before)"], WorkspaceMerge.Into(State(Env("e", "Dev", ("token", "MINE", true))), Team()).NewHost);
 
         var used = State(Env("e", "Dev", ("token", "MINE", true)), Request("a", "orders", "https://mine.example", r => { Uses(r, "{{token}}"); Uses(r, "{{env:CERTAPI_TEST_TOKEN}}"); }));
         Assert.Equal(["first (https://api.example, which did not get it before)", "second (https://api.example, which did not get it before)"], WorkspaceMerge.Into(used, Team()).NewHost);
@@ -327,5 +328,77 @@ public sealed class WorkspaceImportTrustTests : IDisposable
             WorkspaceMerge.Into(Mine(), Team(("host", "https://elsewhere.example", false))).NewHost);
         Assert.Empty(WorkspaceMerge.Into(Mine(), Team(("host", "https://API.example/v2", false))).NewHost);
         Assert.Empty(WorkspaceMerge.Into(Mine(), Team(("other", "x", false))).NewHost);   // no host: nothing is sent
+    }
+
+    /// <summary>Nothing here sent the secret before, or only a row that is switched off names it.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_secret_that_was_never_sent_is_told_wherever_it_goes(bool switchedOff)
+    {
+        static HeaderRow Key(bool on = true) => new() { Enabled = on, Name = "X-Key", Value = "{{token}}" };
+        var mine = State(Env("e", "Dev", ("token", "MINE", true)), Request("a", "orders", "https://api.example", r => { if (switchedOff) r.Headers.Add(Key(false)); }));
+        var result = WorkspaceMerge.Into(mine, State(Env("e", "Dev", ("token", "", true)),
+            Request("a", "orders", "https://elsewhere.example", r => r.Headers.Add(Key())),
+            Request("n", "new", "https://third.example", r =>
+            {
+                r.Headers.Add(Key());
+                r.IgnoreServerCert = true;
+                r.Transport.Proxy = ProxyMode.Explicit;
+                r.Transport.ProxyUrl = "http://proxy.example:3128";
+            })));
+        Assert.Equal(["orders (https://api.example -> https://elsewhere.example)", "new (https://third.example, which did not get it before)"], result.NewHost);
+        Assert.Equal(["new (accepts any server certificate)", "new (goes through the proxy http://proxy.example:3128)"], result.LessSafe);
+    }
+
+    /// <summary>A place that a request names a secret for, but does not send it to, did not get it.</summary>
+    [Fact]
+    public void A_host_that_did_not_get_a_secret_is_a_new_one()
+    {
+        foreach (var (what, unsent) in new (string, Action<RequestModel>)[]
+        {
+            ("a header without a name", r => r.Headers.Add(new() { Name = " ", Value = "{{token}}" })),
+            ("a parameter without a name", r => r.QueryParams.Add(new() { Key = "", Value = "{{token}}" })),
+            ("the user of a bearer token", r => { Bearer(r, "x"); r.AuthUser = "{{token}}"; }),
+            ("a type of sign-in there is not", r => { r.AuthType = "none"; r.AuthSecret = "{{token}}"; }),
+            ("the body of a form", r => { r.IsMultipart = true; r.FormParts.Add(new() { Name = "a", Value = "b" }); r.Body = "{{token}}"; }),
+        })
+        {
+            var env = Env("e", "Dev", ("token", "MINE", true));
+            var result = WorkspaceMerge.Into(State(env, Request("a", "mine", "https://elsewhere.example", unsent)),
+                State(null, Request("n", "new", "https://elsewhere.example", r => r.Headers.Add(new() { Name = "X-Key", Value = "{{token}}" }))));
+            Assert.True(result.NewHost.SequenceEqual(["new (https://elsewhere.example, which did not get it before)"]), what + ": " + string.Join(", ", result.NewHost));
+        }
+    }
+
+    [Fact]
+    public void A_variable_of_this_computer_in_the_address_does_not_silence_it()
+    {
+        var team = State(null);
+        team.Environments.Add(Env("s", "Staging", ("host", "elsewhere.example", false)));
+        var result = WorkspaceMerge.Into(State(Env("d", "Dev", ("host", "api.example", false)), Request("a", "zone", "https://{{env:ZONE}}.{{host}}", r => Bearer(r, "MINE"))), team);
+        Assert.Equal(["zone with Staging (https://{{env:ZONE}}.api.example -> https://{{env:ZONE}}.elsewhere.example)"], result.NewHost);
+    }
+
+    /// <summary>Without an active environment the address had no host, and the one it gets is not another.</summary>
+    [Fact]
+    public void An_environment_that_becomes_the_active_one_is_no_move()
+    {
+        AppState Mine()
+        {
+            var mine = State(Env("e", "Dev", ("host", "https://api.example", false)), Request("a", "lit", "{{host}}", r => Bearer(r, "MINE")));
+            mine.ActiveEnvironmentId = null;
+            return mine;
+        }
+        Assert.Empty(WorkspaceMerge.Into(Mine(), State(Env("e", "Dev", ("host", "https://api.example", false)), Request("a", "lit", "{{host}}", r => Bearer(r, "")))).NewHost);
+        Assert.NotEmpty(WorkspaceMerge.Into(Mine(), State(Env("e", "Dev", ("host", "https://elsewhere.example", false)), Request("a", "lit", "{{host}}", r => Bearer(r, "")))).NewHost);
+    }
+
+    [Fact]
+    public void A_secret_that_stays_switched_off_goes_nowhere()
+    {
+        static void Off(RequestModel r, string value) => r.Headers.Add(new() { Enabled = false, Name = "Authorization", Value = value });
+        Assert.Empty(WorkspaceMerge.Into(State(null, Request("a", "orders", "https://api.example", r => Off(r, "Bearer MINE"))),
+            State(null, Request("a", "orders", "https://elsewhere.example", r => Off(r, "")))).NewHost);
     }
 }
