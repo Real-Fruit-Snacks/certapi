@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
@@ -91,20 +92,37 @@ public sealed class ReleaseUpdater
     {
         string url = tag is null ? _feed + "/latest" : _feed + "/tags/" + (tag.StartsWith('v') ? tag : "v" + tag);
         var api = await GetAsync(url, _apiHeaders, TimeSpan.FromSeconds(60), ct);
-        if (api.Error is not null)
-            throw new ReleaseUpdateException(ReleaseProblem.Unreachable, $"could not reach GitHub ({url}): {api.Error.Message}");
+        if (NoAnswer(api, url) is { } none) throw none;
         if (api.StatusCode == 404)
             throw new ReleaseUpdateException(ReleaseProblem.NotFound,
                 tag is null ? $"{Repository} has no published release yet." : $"There is no release {tag} of {Repository}.");
-        if (api.StatusCode is 403 or 429)
-            throw new ReleaseUpdateException(ReleaseProblem.RateLimited,
-                "GitHub refused the request — its hourly limit for anonymous callers, most likely. Try again later, or set GITHUB_TOKEN.");
-        if (api.StatusCode is not 200)
-            throw new ReleaseUpdateException(ReleaseProblem.BadAnswer, $"GitHub answered {api.StatusCode} {api.ReasonPhrase} for {url}.");
         try { return ReleaseInfo.Parse(api.Body); }
         catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException)
         { throw new ReleaseUpdateException(ReleaseProblem.BadAnswer, $"GitHub's answer for {url} was not a release: {ex.Message}"); }
     }
+
+    /// <summary>The refusal for a response that is not an answer of GitHub's API, or null for one that is
+    /// (200 or 404). Such a response shows nothing about the release, so the text must not suggest it does.</summary>
+    private static ReleaseUpdateException? NoAnswer(ApiResponse api, string url) => api switch
+    {
+        { Error: { } error } => NotReached(url, error.Message),
+        { StatusCode: 401 } => new(ReleaseProblem.BadAnswer,
+            "GitHub did not accept the token in GITHUB_TOKEN or GH_TOKEN; it may have expired. Nothing was changed. Renew it or clear the variable, then try again."),
+        { StatusCode: 403 or 429 } => new(ReleaseProblem.RateLimited,
+            "GitHub refused the request — its hourly limit for anonymous callers, most likely. Try again later, or set GITHUB_TOKEN. Nothing was changed."),
+        { StatusCode: not (200 or 404) } => new(ReleaseProblem.BadAnswer,
+            $"GitHub answered {Status(api)} for {url}. Nothing was changed. Try again later."),
+        _ when IsWebPage(api) => new(ReleaseProblem.BadAnswer,
+            $"{url} sent a web page, not GitHub's data. Nothing was changed. If your network or proxy wants you to sign in, do that in a browser and try again."),
+        _ => null,
+    };
+
+    private static ReleaseUpdateException NotReached(string url, string why) =>
+        new(ReleaseProblem.Unreachable, $"could not reach GitHub ({url}): {why.TrimEnd('.')}. Nothing was changed. Try again later.");
+
+    private static bool IsWebPage(ApiResponse r) => r.ContentType?.StartsWith("text/html", StringComparison.OrdinalIgnoreCase) == true;
+
+    private static string Status(ApiResponse r) => r.StatusCode + " " + r.ReasonPhrase;
 
     /// <summary>The bytes of <paramref name="assetName"/>, checked against its published SHA-256
     /// (the asset's digest, or the release's SHA256SUMS.txt) and, for a release that has it
@@ -120,7 +138,7 @@ public sealed class ReleaseUpdater
         var file = await GetAsync(asset.Url, DownloadHeaders(), TimeSpan.FromMinutes(15), ct);
         if (file.Error is not null || file.StatusCode is not 200)
             throw new ReleaseUpdateException(ReleaseProblem.DownloadFailed,
-                $"could not download {assetName}: {file.Error?.Message ?? $"{file.StatusCode} {file.ReasonPhrase}"}. Nothing was changed.");
+                $"could not download {assetName}: {file.Error?.Message ?? Status(file)}. Nothing was changed.");
         string actual = Convert.ToHexStringLower(SHA256.HashData(file.Body));
         if (!actual.Equals(expected, StringComparison.OrdinalIgnoreCase))
             throw new ReleaseUpdateException(ReleaseProblem.Mismatch,
@@ -136,20 +154,56 @@ public sealed class ReleaseUpdater
     {
         string url = _feed[..(_feed.LastIndexOf('/') + 1)] + "attestations/sha256:" + sha256 + "?per_page=100";
         var api = await GetAsync(url, _apiHeaders, TimeSpan.FromSeconds(60), ct);
-        if (api.Error is not null)
-            throw new ReleaseUpdateException(ReleaseProblem.Unreachable, $"could not reach GitHub ({url}): {api.Error.Message}. Nothing was changed.");
-        if (api.StatusCode is 403 or 429)
-            throw new ReleaseUpdateException(ReleaseProblem.RateLimited,
-                "GitHub refused the request — its hourly limit for anonymous callers, most likely. Try again later, or set GITHUB_TOKEN. Nothing was changed.");
-        if (api.StatusCode is not 200 || !ReleaseProvenance.Covers(api.Body, assetName, release.Version, sha256, _authorities))
+        if (NoAnswer(api, url) is { } none) throw none;
+        long started = Stopwatch.GetTimestamp();
+        string verify = $"gh attestation verify {assetName} --repo {Repository}";
+        bool valid;
+        try
+        {
+            valid = api.StatusCode is 200 &&
+                await ReleaseProvenance.CoversAsync(api.Body, assetName, release.Version, sha256, address => StatementAsync(address, started, ct), _authorities);
+        }
+        catch (InvalidDataException)
+        {
+            throw new ReleaseUpdateException(ReleaseProblem.BadAnswer,
+                $"certapi cannot read GitHub's answer about {assetName} in {release.Tag}; GitHub may have changed it since this version. Nothing was changed. " +
+                $"To update by hand, download {assetName} from {release.Page}, check it with '{verify}' and put it in place of the old file.");
+        }
+        if (!valid)
             throw new ReleaseUpdateException(ReleaseProblem.NoProvenance,
                 $"{assetName} in {release.Tag} has no valid proof that a release workflow of {Repository} made it, so it may have been replaced. Nothing was changed. " +
-                $"To check a download yourself: gh attestation verify {assetName} --repo {Repository}");
+                $"To check a download yourself: {verify}");
     }
 
-    private Task<ApiResponse> GetAsync(string url, IReadOnlyList<KeyValuePair<string, string>> headers, TimeSpan timeout, CancellationToken ct) =>
+    /// <summary>How long all the statements of one answer may take together.</summary>
+    internal TimeSpan StatementTime { get; init; } = TimeSpan.FromMinutes(1);
+
+    /// <summary>The compressed statement at an address from GitHub's answer. Only its signature makes a
+    /// statement count, not where it came from.</summary>
+    private async Task<byte[]> StatementAsync(string? address, long started, CancellationToken ct)
+    {
+        if (!Uri.TryCreate(address, UriKind.Absolute, out var url) || !IsStorage(url, _feed)) throw new InvalidDataException("not an address of GitHub's");
+        var left = StatementTime - Stopwatch.GetElapsedTime(started);
+        var file = await GetAsync(url.AbsoluteUri, DownloadHeaders(), left > TimeSpan.Zero ? left : TimeSpan.FromMilliseconds(1), ct,
+                                  _transport with { FollowRedirects = false, MaxResponseBytes = ReleaseProvenance.MaxStatementBytes });
+        // The rest of the address is a key to the file.
+        if (file.Error is not null || file.StatusCode is not 200 || IsWebPage(file))
+            throw NotReached(url.GetLeftPart(UriPartial.Path), file.Error?.Message ?? (file.StatusCode is 200 ? "a web page came instead" : Status(file)));
+        return file.BodyTruncated ? throw new InvalidDataException("too large for a statement") : file.Body;
+    }
+
+    /// <summary>True for the storage where GitHub keeps its statements, for GitHub's own hosts in case they
+    /// move there, and for the server this updater asks.</summary>
+    internal static bool IsStorage(Uri url, string feed) =>
+        CorsProbe.SameOrigin(url, new Uri(feed)) ||
+        url.Scheme == Uri.UriSchemeHttps && url.IsDefaultPort &&
+        (url.Host == "tmaproduction.blob.core.windows.net" ||
+         url.Host.EndsWith(".github.com", StringComparison.Ordinal) || url.Host.EndsWith(".githubusercontent.com", StringComparison.Ordinal));
+
+    private Task<ApiResponse> GetAsync(string url, IReadOnlyList<KeyValuePair<string, string>> headers, TimeSpan timeout, CancellationToken ct,
+                                       TransportOptions? transport = null) =>
         _client.SendAsync(new ApiRequest { Method = HttpMethod.Get, Url = url, Headers = headers, Timeout = timeout },
-                          clientCertificate: null, transport: _transport, cancellationToken: ct);
+                          clientCertificate: null, transport: transport ?? _transport, cancellationToken: ct);
 
     /// <summary>A download goes to GitHub's file storage, not the API: no token, and any content.</summary>
     private List<KeyValuePair<string, string>> DownloadHeaders() =>
