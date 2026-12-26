@@ -547,8 +547,8 @@ public sealed class McpDlpPolicy
                     hNameNode is JsonValue hnVal && hnVal.TryGetValue<string>(out var headerName) &&
                     SecretHeaders.IsSecret(headerName) &&
                     obj.TryGetPropertyValue("value", out var hValNode) &&
-                    hValNode is JsonValue hv && hv.TryGetValue<string>(out var hvStr) &&
-                    hvStr.Length > 0 && hvStr != "[REDACTED]")
+                    hValNode is JsonValue hv && (hv.GetValueKind() == JsonValueKind.Number ||
+                        (hv.TryGetValue<string>(out var hvStr) && hvStr.Length > 0 && hvStr != "[REDACTED]")))
                 {
                     obj["value"] = "[REDACTED]";
                     changed = true;
@@ -594,11 +594,9 @@ public sealed class McpDlpPolicy
                         continue;
                     }
 
-                    if (child is JsonValue strVal && strVal.GetValueKind() == JsonValueKind.String)
+                    if (child is JsonValue plain)
                     {
-                        string raw = strVal.GetValue<string>();
-                        string scrubbed = ScrubStringOrNestedJson(raw);
-                        if (!string.Equals(scrubbed, raw, StringComparison.Ordinal))
+                        if (Scrubbed(plain) is { } scrubbed)
                         {
                             obj[activeKey] = scrubbed;
                             changed = true;
@@ -632,11 +630,9 @@ public sealed class McpDlpPolicy
                         }
                         continue;
                     }
-                    if (item is JsonValue strItem && strItem.GetValueKind() == JsonValueKind.String)
+                    if (item is JsonValue plain)
                     {
-                        string raw = strItem.GetValue<string>();
-                        string scrubbed = ScrubStringOrNestedJson(raw);
-                        if (!string.Equals(scrubbed, raw, StringComparison.Ordinal))
+                        if (Scrubbed(plain) is { } scrubbed)
                         {
                             arr[i] = scrubbed;
                             changed = true;
@@ -651,6 +647,40 @@ public sealed class McpDlpPolicy
         }
         return changed;
     }
+
+    /// <summary>What a string or a number becomes, or null when it stays as it is.</summary>
+    private string? Scrubbed(JsonValue value)
+    {
+        switch (value.GetValueKind())
+        {
+            case JsonValueKind.String:
+                string raw = value.GetValue<string>(), scrubbed = ScrubStringOrNestedJson(raw);
+                return string.Equals(scrubbed, raw, StringComparison.Ordinal) ? null : scrubbed;
+            case JsonValueKind.Number:
+                // As it is written, and in plain digits: 4.2e5 is 420000 to whoever reads it.
+                string written = value.ToJsonString();
+                string digits = decimal.TryParse(written, NumberStyles.Float, CultureInfo.InvariantCulture, out decimal number) &&
+                                number == decimal.Truncate(number)
+                    ? Math.Abs(number).ToString("0", CultureInfo.InvariantCulture) : written;
+                if (_redactPii && IsCardNumber(digits)) return "[REDACTED_CC]";
+                foreach (var rx in _customRegexes)
+                    if (rx.IsMatch(written) || rx.IsMatch(digits)) return "[REDACTED_CUSTOM]";
+                return null;
+            default:
+                return null;
+        }
+    }
+
+    /// <summary>Whether a whole number is a payment card's: it passes the checksum, as one number in ten does,
+    /// and begins the way a card of its length does. A time in milliseconds, or a date and time written as
+    /// digits, does not.</summary>
+    private static bool IsCardNumber(string digits) => PassesLuhn(digits) && digits.Length switch
+    {
+        13 => digits[0] == '4',
+        14 or 15 => digits[0] == '3',
+        16 => digits[0] is >= '3' and <= '6' || string.CompareOrdinal(digits, "2221") >= 0 && string.CompareOrdinal(digits, "2721") < 0,
+        _ => digits[0] is >= '3' and <= '6'
+    };
 
     private bool ShouldRedactSecretValue(JsonValue v, out string? replacement)
     {

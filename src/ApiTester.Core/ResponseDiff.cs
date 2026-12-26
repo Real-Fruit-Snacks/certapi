@@ -139,7 +139,13 @@ public static class ResponseDiff
             string? type = d.Path.Length == 0 || d.Path == "(body)" ? contentType : "application/json";
             safe.Add(d with { Before = Shown(d.Before), After = Shown(d.After) });
 
-            string? Shown(string? value) => value is null ? null : secret ? "[REDACTED]" : MarkdownSecrets.RedactBody(value, type);
+            string? Shown(string? value)
+            {
+                if (value is null || secret) return value is null ? null : "[REDACTED]";
+                string shown = MarkdownSecrets.RedactCutBody(value, type);
+                // A credential that was cut takes the sign of the cut with it.
+                return value.EndsWith('…') && !shown.EndsWith('…') ? shown + "…" : shown;
+            }
         }
         return safe;
     }

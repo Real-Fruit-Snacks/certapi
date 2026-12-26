@@ -106,10 +106,18 @@ public static class HarWriter
                             MimeType = type,
                             Comment = $"body not kept: with {fileName ?? part.FilePath} it is over the {GatewayRecorder.MaxBodyBytes / (1024 * 1024)} MB a recording keeps per body"
                         };
-                    content.CopyTo(body);
+                    if (includeSecrets) content.CopyTo(body);
+                    else
+                    {
+                        using var held = new MemoryStream();
+                        content.CopyTo(held);
+                        body.Write(RedactBytes(held.ToArray(), partType ?? "text/plain"));
+                    }
                     Line("");
                 }
-                else Line(!includeSecrets && MarkdownSecrets.IsSecretField(part.Name) ? "[redacted]" : part.Value ?? "");
+                // A part can be a document of its own (-F 'json={...};type=application/json').
+                else Line(includeSecrets ? part.Value ?? "" : MarkdownSecrets.IsSecretField(part.Name) ? "[redacted]"
+                    : MarkdownSecrets.RedactBody(part.Value ?? "", partType));
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -349,7 +357,8 @@ public static class HarWriter
 
     /// <summary>The bytes of a body as they should be written into an archive. A file with text in it is
     /// read as that text, so a form or a JSON document sent from one is redacted as one typed in is;
-    /// anything else, and a body without a credential, keeps its bytes.</summary>
-    internal static byte[] RedactBytes(byte[] body, string? contentType) =>
-        BodyBytes.Redact(body, contentType, text => MarkdownSecrets.RedactBody(text, contentType));
+    /// anything else, and a body without a credential, keeps its bytes (the array that was given).</summary>
+    internal static byte[] RedactBytes(byte[] body, string? contentType, int depth = 0) =>
+        BodyBytes.Redact(body, contentType, text => MarkdownSecrets.ReplaceInBody(text, contentType, null, depth,
+            asWritten: text.Length == body.Length && !Utf8.IsValid(body), cut: true));
 }

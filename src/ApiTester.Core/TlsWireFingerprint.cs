@@ -165,7 +165,8 @@ public static class TlsWireFingerprint
 
     /// <summary>Extracts a reassembled TLS handshake message (e.g. ClientHello=1, ServerHello=2)
     /// from captured raw TLS record bytes. Stops at ChangeCipherSpec (0x14), Alert (0x15), or
-    /// ApplicationData (0x17) so encrypted TLS 1.2 records are never concatenated. When searching
+    /// ApplicationData (0x17) so encrypted TLS 1.2 records are never concatenated; the ChangeCipherSpec a
+    /// TLS 1.3 server sends right after a HelloRetryRequest (RFC 8446 appendix D.4) changes nothing. When searching
     /// for <c>ServerHello</c> (0x02) in a passive capture that underwent a TLS 1.3 HelloRetryRequest,
     /// prefers the final non-HRR ServerHello if present.</summary>
     public static bool TryExtractHandshakeMessage(ReadOnlySpan<byte> records, byte wantedHandshakeType, out byte[] messageBody)
@@ -185,7 +186,7 @@ public static class TlsWireFingerprint
             }
             if (contentType == 0x16)
                 hsStream.Write(records.Slice(pos, recLen));
-            else if (contentType is 0x14 or 0x15 or 0x17)
+            else if (contentType is 0x15 or 0x17 || (contentType == 0x14 && !IsHelloRetryRequest(hsStream.GetBuffer().AsSpan(0, (int)hsStream.Length))))
                 break;
             pos += recLen;
         }
@@ -220,6 +221,11 @@ public static class TlsWireFingerprint
         }
         return false;
     }
+
+    /// <summary>Whether the handshake so far is one HelloRetryRequest and nothing else.</summary>
+    private static bool IsHelloRetryRequest(ReadOnlySpan<byte> handshake) =>
+        handshake.Length >= 38 && handshake[0] == 0x02 && handshake.Slice(6, 32).SequenceEqual(HelloRetryRequestRandom) &&
+        handshake.Length == 4 + ((handshake[1] << 16) | (handshake[2] << 8) | handshake[3]);
 
     public static TlsFingerprintInfo? ComputeFromCaptured(
         ReadOnlySpan<byte> outboundRecords,

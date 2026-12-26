@@ -95,14 +95,15 @@ public sealed class GatewayRecorder
             lock (_lock) _omitted++;
             responseOmitted = "body not kept: " + ended;
         }
+        // A recorded login holds the password it sent and the tokens it got back: credential fields
+        // in JSON, XML and form bodies are redacted unless --record-include-secrets keeps them. That is
+        // done on the bytes, because a form with a picture in it is not text as a whole.
         if (!_includeSecrets)
         {
             requestOmitted ??= Uncover(ref requestBody, ref requestHeaders, requestContentType);
             responseOmitted ??= Uncover(ref responseBody, ref responseHeaders, ContentTypeOf(responseHeaders));
         }
         long responseSize = responseBody.LongLength;
-        // A recorded login holds the password it sent and the tokens it got back: credential fields
-        // in JSON and form bodies are redacted unless --record-include-secrets keeps them.
         if (!_includeSecrets)
         {
             if (requestOmitted is null) requestBody = HarWriter.RedactBytes(requestBody, requestContentType);
@@ -110,7 +111,7 @@ public sealed class GatewayRecorder
         }
         HarPostData? postData = requestOmitted is null && requestBody.Length > 0 ? HarPostData.From(requestBody, requestContentType) : null;
         HarContent? content = responseOmitted is null ? BuildContent(responseBody, ContentTypeOf(responseHeaders)) : null;
-        if (content is not null) (content.Comment, content.Size) = (ended, responseSize);
+        if (content is not null) { content.Comment = ended; content.Size = responseSize; }
         // Charged by what keeping them costs: the text (or base64) the entry holds, as a string.
         requestOmitted ??= Charge(2L * (postData?.Text?.Length ?? 0), heldReservation);
         responseOmitted ??= Charge(2L * (content?.Text?.Length ?? 0), heldReservation);
@@ -157,22 +158,13 @@ public sealed class GatewayRecorder
         string? encoding = null;
         foreach (var h in headers)
             if (h.Key.Equals("Content-Encoding", StringComparison.OrdinalIgnoreCase)) encoding = h.Value;
-        if (body.Length == 0 || string.IsNullOrWhiteSpace(encoding) || encoding.Trim().Equals("identity", StringComparison.OrdinalIgnoreCase)) return null;
-        if (RecordedBody.Decode(body, encoding) is { } decoded)
-        {
-            if (ReferenceEquals(HarWriter.RedactBytes(decoded, contentType), decoded)) return null;
-            body = decoded;
-            headers = headers.Where(h => !h.Key.Equals("Content-Encoding", StringComparison.OrdinalIgnoreCase)).ToList();
-            return null;
-        }
-        // Text after all, whatever the header says: it is redacted as such.
-        if (!Encoding.UTF8.GetString(body).Contains('\uFFFD')) return null;
-        if (contentType is { Length: > 0 } && !CredentialTypes.Any(t => contentType.Contains(t, StringComparison.OrdinalIgnoreCase))) return null;
+        var found = RecordedBody.Uncover(body, encoding, contentType);
+        body = found.Body;
+        if (found.Plain) headers = headers.Where(h => !h.Key.Equals("Content-Encoding", StringComparison.OrdinalIgnoreCase)).ToList();
+        if (found.Unread is null) return null;
         lock (_lock) _omitted++;
-        return $"body not kept: credentials in it could not be looked for, because its encoding ({encoding}) is not read here; --record-include-secrets keeps it";
+        return $"body not kept: credentials in it could not be looked for, because its encoding ({found.Unread}) is not read here; --record-include-secrets keeps it";
     }
-
-    private static readonly string[] CredentialTypes = { "json", "xml", "x-www-form-urlencoded", "text/plain" };
 
     /// <summary>Why a body that was not captured whole (<paramref name="fullSize"/> is more than
     /// the <paramref name="captured"/> bytes) is left out, or null when it was.</summary>

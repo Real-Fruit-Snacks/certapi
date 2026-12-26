@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.IO.Compression;
 using System.Text;
+using System.Text.Unicode;
 
 namespace ApiTester.Core;
 
@@ -217,6 +218,25 @@ internal static class RecordedBody
         }
         return body;
     }
+
+    /// <summary>The body as it can be searched for credentials, for a recording that leaves them out: without
+    /// its compression when there is one in it, and otherwise as it was sent.</summary>
+    /// <param name="Plain">Whether the compression is off, and the header that names it no longer true.</param>
+    /// <param name="Unread">The encoding, when it is not read here and the body is of a kind that holds credentials.</param>
+    public readonly record struct Searchable(byte[] Body, bool Plain, string? Unread);
+
+    public static Searchable Uncover(byte[] body, string? contentEncoding, string? contentType)
+    {
+        string encoding = contentEncoding?.Trim() ?? "";
+        if (body.Length == 0 || encoding.Length == 0 || encoding.Equals("identity", StringComparison.OrdinalIgnoreCase)) return new(body, false, null);
+        if (Decode(body, encoding) is { } decoded)
+            return ReferenceEquals(HarWriter.RedactBytes(decoded, contentType), decoded) ? new(body, false, null) : new(decoded, true, null);
+        // Text after all, whatever the header says: it is redacted as such.
+        bool readable = Utf8.IsValid(body) || (contentType is { Length: > 0 } && !CredentialTypes.Any(t => contentType.Contains(t, StringComparison.OrdinalIgnoreCase)));
+        return new(body, false, readable ? null : encoding);
+    }
+
+    private static readonly string[] CredentialTypes = { "json", "xml", "x-www-form-urlencoded", "multipart/", "text/plain", "text/event-stream" };
 
     private static bool Read(byte[] body, string coding, MemoryStream? decoded) => coding switch
     {

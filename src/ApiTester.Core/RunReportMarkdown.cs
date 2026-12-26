@@ -33,6 +33,7 @@ public static class RunReportMarkdown
 {
     public static string Render(RunReport report, DateTimeOffset when, bool includeSecrets = false)
     {
+        if (!includeSecrets) report = WithoutSecrets(report);
         int passed = report.Rows.Count(r => r.Passed);
         int failed = report.Rows.Count - passed;
         bool chain = report.ChainName is not null;
@@ -141,6 +142,15 @@ public static class RunReportMarkdown
         return sb.ToString();
     }
 
+    /// <summary>A report whose names hold no credential. A request that was never given a name goes by its
+    /// address ("GET https://host/items?api_key=…"), and that by which its note is named is redacted too.</summary>
+    internal static RunReport WithoutSecrets(RunReport report) => report with
+    {
+        ChainName = report.ChainName is { } chain ? MarkdownSecrets.RedactUrl(chain) : null,
+        Rows = report.Rows.Select(r => r with { Label = MarkdownSecrets.RedactUrl(r.Label), Error = r.Error is { } error ? HtmlReportBuilder.RedactFreeText(error) : null }).ToList(),
+        Skipped = report.Skipped.Select(s => MarkdownSecrets.RedactUrl(s)).ToList()
+    };
+
     private static readonly string[] RuleOperators = [" == ", " != ", " contains ", " matches ", " exists", " is absent", " < ", " > "];
 
     /// <summary>An assertion as a report may show it: a credential that arrived — the value of a
@@ -187,7 +197,7 @@ public static class RunReportMarkdown
     /// for — overwriting yesterday's would erase the trend.</summary>
     public static string VaultPath(RunReport report, DateTimeOffset when, string into = "certapi")
     {
-        string name = report.ChainName ?? "run";
+        string name = report.ChainName is { } chain ? MarkdownSecrets.RedactUrl(chain) : "run";
         string stamp = when.ToUniversalTime().ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture);
         return $"{MarkdownExport.Sanitize(into, "certapi")}/runs/"
              + $"{MarkdownExport.Sanitize($"{name}-{stamp}", "run")}.md";

@@ -189,7 +189,7 @@ public static class OAuthClient
         try
         {
             using var response = await http.SendAsync(message, ct);
-            raw = await response.Content.ReadAsStringAsync(ct);
+            raw = TextOf(await response.Content.ReadAsByteArrayAsync(ct), response.Content);
             if ((int)response.StatusCode is >= 300 and < 400)
                 return Failure("redirected",
                     $"The token endpoint answered {(int)response.StatusCode} pointing at {response.Headers.Location?.ToString() ?? "(no Location)"}. " +
@@ -204,6 +204,14 @@ public static class OAuthClient
         {
             return Failure("request_failed", refused ?? ex.Message, "");
         }
+    }
+
+    /// <summary>The text of an answer, whatever its charset is called: ReadAsStringAsync throws for a name .NET
+    /// does not know (utf8), and the token in the answer, or the code it was given for, would be lost.</summary>
+    private static string TextOf(byte[] body, HttpContent content)
+    {
+        string? contentType = content.Headers.NonValidated.TryGetValues("Content-Type", out var type) ? type.ToString() : null;
+        return Encoding.UTF8.GetString(Utf8Json.Body(ResponseCharset.ToUtf8(body, contentType)).Span);
     }
 
     /// <summary>Runs the whole RFC 8628 device-authorization flow: asks the device endpoint for a
@@ -255,7 +263,7 @@ public static class OAuthClient
             message.Headers.TryAddWithoutValidation("Accept", "application/json");
             AddBasic(message, req);
             using var response = await http.SendAsync(message, ct);
-            raw = await response.Content.ReadAsStringAsync(ct);
+            raw = TextOf(await response.Content.ReadAsByteArrayAsync(ct), response.Content);
         }
         catch (TaskCanceledException) when (!ct.IsCancellationRequested)
         {

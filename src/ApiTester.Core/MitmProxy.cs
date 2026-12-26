@@ -1109,6 +1109,7 @@ public sealed class MitmProxy : IAsyncDisposable
                     bodyPreview is null ? $"The body of this response ({respBytes} bytes) is not recorded." :
                     $"The body is cut: the response has {respBytes} bytes, and only the start of it is recorded.";
 
+                var recordedBody = RecordedRequestBody(out bool unpacked);
                 return new MitmExchange(
                     DateTime.UtcNow,
                     method,
@@ -1120,18 +1121,21 @@ public sealed class MitmProxy : IAsyncDisposable
                     contentType,
                     usedCertThumb,
                     matchedCaHint,
-                    RedactHeaders(reqHeaders, _options.IncludeSecrets),
+                    RedactHeaders(unpacked ? reqHeaders.Where(h => !h.Key.Equals("Content-Encoding", StringComparison.OrdinalIgnoreCase)).ToList() : reqHeaders,
+                        _options.IncludeSecrets),
                     RedactHeaders(respHeaders, _options.IncludeSecrets),
                     bodyPreview,
                     decodedReqProto,
                     decodedRespProto,
                     note,
-                    RecordedRequestBody());
+                    recordedBody);
             }
 
-            // What was sent, or why it is left out: half a body is one a replay must not send.
-            HarPostData? RecordedRequestBody()
+            // What was sent, or why it is left out: half a body is one a replay must not send. A compressed
+            // one with a credential in it is recorded without its compression.
+            HarPostData? RecordedRequestBody(out bool unpacked)
             {
+                unpacked = false;
                 long size = Math.Max(requestBytes, reqContentLen ?? 0);
                 if (size == 0) return null;
                 string? type = reqHeaders.FirstOrDefault(h => h.Key.Equals("Content-Type", StringComparison.OrdinalIgnoreCase)).Value;
@@ -1141,9 +1145,17 @@ public sealed class MitmProxy : IAsyncDisposable
                         MimeType = type ?? "",
                         Comment = $"body not kept: {size:N0} bytes is over the {_options.MaxBodyCaptureBytes:N0} that --max-body keeps"
                     };
-                var sent = HarPostData.From(reqBodyMs.ToArray(), type);
-                if (sent.Encoding is null) sent.Text = MarkdownSecrets.RedactBody(sent.Text, type, _options.IncludeSecrets);
-                return sent;
+                if (_options.IncludeSecrets) return HarPostData.From(reqBodyMs.ToArray(), type);
+                string? encoding = reqHeaders.FirstOrDefault(h => h.Key.Equals("Content-Encoding", StringComparison.OrdinalIgnoreCase)).Value;
+                var found = RecordedBody.Uncover(reqBodyMs.ToArray(), encoding, type);
+                if (found.Unread is not null)
+                    return new HarPostData
+                    {
+                        MimeType = type ?? "",
+                        Comment = $"body not kept: credentials in it could not be looked for, because its encoding ({found.Unread}) is not read here; --include-secrets keeps it"
+                    };
+                unpacked = found.Plain;
+                return HarPostData.From(HarWriter.RedactBytes(found.Body, type), type);
             }
         }
     }
@@ -1374,11 +1386,7 @@ public sealed class MitmProxy : IAsyncDisposable
         string closed = Redact(text + "\"");
         return closed.EndsWith('"') && !closed.EndsWith("\"REDACTED\"", StringComparison.Ordinal) ? closed[..^1] : closed;
 
-        // An event stream is lines of "data: {...}", so each line is searched for credential fields.
-        string Redact(string s) =>
-            contentType!.Contains("text/event-stream", StringComparison.OrdinalIgnoreCase)
-                ? string.Join('\n', s.Split('\n').Select(line => MarkdownSecrets.RedactJsonText(line)))
-                : MarkdownSecrets.RedactBody(s, contentType, includeSecrets);
+        string Redact(string s) => MarkdownSecrets.RedactCutBody(s, contentType);
     }
 
     private static byte[] TryDecompressForPreview(byte[] body, string? contentEncoding, int maxBytes)
