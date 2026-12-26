@@ -23,7 +23,7 @@ public static class MapCommand
         string? maxPagesRaw = args.Value("--max-pages");
         var excludes = args.Values("--exclude");
         bool noProbe = args.Flag("--no-probe");
-        bool insecure = args.Flag("--insecure");
+        bool insecure = args.Switch("--insecure", services.Profile?.Insecure);
         string? openApiPath = args.Value("--openapi");
         string? collectionPath = args.Value("--collection");
         string? docsPath = args.Value("--docs");
@@ -60,6 +60,8 @@ public static class MapCommand
             if (idx <= 0) throw new CliUsageException($"Malformed header '{raw}' (expected 'Name: Value').");
             headers.Add(new(raw[..idx].Trim(), raw[(idx + 1)..].Trim()));
         }
+        var sent = services.Profile?.WithStandingHeaders(headers) ?? headers;
+        if (services.SafeMode && SafeModePolicy.DescribeHttpBlock("GET", sent) is { } blocked) throw new CliUsageException(blocked);
 
         bool includeMachine = store.Equals("LocalMachine", StringComparison.OrdinalIgnoreCase);
         X509Certificate2? cert = null;
@@ -72,16 +74,17 @@ public static class MapCommand
         {
             cert = ResolveStoreCert(certSelector, includeMachine, stderr, services);
         }
+        else cert = ProfileConnection.Certificate(store, services, stderr);
 
-        var state = CliWorkspace.LoadLight(null, services.LiveStatePath);
+        var state = CliWorkspace.LoadLight(services.Profile?.Workspace, services.LiveStatePath);
         var trust = new TrustPredicates(state).For(uri.Host);
-        var transport = new TransportOptions { IgnoreServerCertificateErrors = insecure, Retries = 0 };
+        var transport = ProfileConnection.Transport(insecure, services);
         var mapOpts = new PortalMapOptions(
             MaxDepth: depth,
             MaxPages: maxPages,
             ProbeGetEndpoints: !noProbe,
             BearerToken: token,
-            Headers: headers,
+            Headers: sent,
             ExcludePatterns: excludes.Count > 0 ? excludes.ToList() : null);
 
         var result = PortalMapper.MapAsync(services.Client, url, cert, transport, mapOpts, trust, services.Cancel)

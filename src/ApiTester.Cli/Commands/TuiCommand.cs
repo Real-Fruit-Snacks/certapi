@@ -20,9 +20,9 @@ public static class TuiCommand
     {
         string method = (args.Value("-X", "--method") ?? "GET").ToUpperInvariant();
         string? certSelector = args.Value("--cert");
-        string store = args.Value("--store") ?? "CurrentUser";
-        bool insecure = args.Flag("--insecure");
-        string? workspace = args.Value("--workspace");
+        string store = args.Value("--store") ?? services.Profile?.Store ?? "CurrentUser";
+        bool insecure = args.Switch("--insecure", services.Profile?.Insecure);
+        string? workspace = args.Value("--workspace") ?? services.Profile?.Workspace;
         bool once = args.Flag("--once");
         var positionals = args.Positionals();
         if (positionals.Count > 1)
@@ -30,7 +30,8 @@ public static class TuiCommand
         if (!store.Equals("CurrentUser", StringComparison.OrdinalIgnoreCase) &&
             !store.Equals("LocalMachine", StringComparison.OrdinalIgnoreCase))
             throw new CliUsageException($"--store expects CurrentUser or LocalMachine, got '{store}'.");
-        if (services.SafeMode && SafeModePolicy.DescribeHttpBlock(method) is { } initSafeBlock)
+        IReadOnlyList<KeyValuePair<string, string>> standing = services.Profile?.Headers ?? [];
+        if (services.SafeMode && SafeModePolicy.DescribeHttpBlock(method, standing) is { } initSafeBlock)
             throw new CliUsageException(initSafeBlock);
 
         var state = CliWorkspace.Load(workspace, services.LiveStatePath);
@@ -48,33 +49,26 @@ public static class TuiCommand
         }
 
         bool includeMachine = store.Equals("LocalMachine", StringComparison.OrdinalIgnoreCase);
-        X509Certificate2? selectedCert = null;
-        string? loadedCertThumb = null;
+        var selectedCert = string.IsNullOrWhiteSpace(certSelector)
+            ? ProfileConnection.Certificate(store, services, stderr)
+            : ProfileConnection.StoreCertificate(certSelector, "--cert", store, services, stderr);
+        if (selectedCert is not null)
+        {
+            wb.SelectedCertLabel = selectedCert.Subject;
+            wb.SelectedCertThumbprint = selectedCert.Thumbprint;
+        }
         var certs = services.ListCertificates(includeMachine);
         try
         {
             foreach (var c in certs)
                 wb.PickerItems.Add(("cert", $"{c.Subject} ({c.Thumbprint[..Math.Min(8, c.Thumbprint.Length)]})", c.Thumbprint));
-            if (!string.IsNullOrWhiteSpace(certSelector))
-            {
-                var match = certs.FirstOrDefault(c =>
-                    c.Thumbprint.Equals(certSelector, StringComparison.OrdinalIgnoreCase) ||
-                    c.Subject.Contains(certSelector, StringComparison.OrdinalIgnoreCase))
-                    ?? throw new CliUsageException($"--cert '{certSelector}' matched no client certificate in {store}.");
-                selectedCert = services.Own(services.FindCertificate(match.Thumbprint)
-                    ?? throw new CliUsageException($"--cert '{certSelector}' could not be opened from {store}."));
-                loadedCertThumb = match.Thumbprint;
-                wb.SelectedCertLabel = match.Subject;
-                wb.SelectedCertThumbprint = match.Thumbprint;
-            }
         }
         finally
         {
             foreach (var c in certs) c.Certificate?.Dispose();
         }
 
-        var transport = new TransportOptions { IgnoreServerCertificateErrors = insecure };
-        var trustPreds = new TrustPredicates(state);
+        var sender = new Sender(services, state, insecure, selectedCert);
 
         if (once || !interactive)
         {
@@ -106,9 +100,9 @@ public static class TuiCommand
 
                     if (sendNow)
                     {
-                        if (services.SafeMode && SafeModePolicy.DescribeHttpBlock(wb.Method) is { } sendSafeBlock)
+                        if (sender.Refusal(wb) is { } refusal)
                         {
-                            wb.StatusMessage = sendSafeBlock;
+                            wb.StatusMessage = refusal;
                             screen.Resize(SafeConsoleWidth(), SafeConsoleHeight());
                             wb.Render(screen);
                             stdout.Write(screen.FlushDiff());
@@ -120,24 +114,7 @@ public static class TuiCommand
                         stdout.Write(screen.FlushDiff());
                         stdout.Flush();
 
-                        if (!string.IsNullOrEmpty(wb.SelectedCertThumbprint) &&
-                            !string.Equals(wb.SelectedCertThumbprint, loadedCertThumb, StringComparison.OrdinalIgnoreCase))
-                        {
-                            selectedCert = services.Own(services.FindCertificate(wb.SelectedCertThumbprint));
-                            loadedCertThumb = wb.SelectedCertThumbprint;
-                        }
-                        var req = new ApiRequest
-                        {
-                            Method = new HttpMethod(wb.Method),
-                            Url = wb.Url,
-                            Headers = wb.RequestHeaders,
-                            Body = wb.RequestBody,
-                            ContentType = wb.RequestContentType
-                        };
-                        string host = TokenService.HostOf(wb.Url);
-                        var resp = services.Client.SendAsync(req, selectedCert, transport, trustPreds.For(host), cancellationToken: services.Cancel)
-                            .GetAwaiter().GetResult();
-                        wb.SetResponse(resp);
+                        wb.SetResponse(sender.Send(wb));
                     }
 
                     screen.Resize(SafeConsoleWidth(), SafeConsoleHeight());
@@ -158,6 +135,68 @@ public static class TuiCommand
         }
 
         return ExitCodes.Ok;
+    }
+
+    /// <summary>Sends what the workbench shows.</summary>
+    /// <param name="certificate">The certificate the session began with, already opened.</param>
+    internal sealed class Sender(CliServices services, AppState state, bool insecure, X509Certificate2? certificate)
+    {
+        private readonly TrustPredicates _pins = new(state);
+        private readonly TransportOptions _transport = ProfileConnection.Transport(insecure, services);
+        private readonly TransportOverrides _overSaved = ProfileConnection.OverSaved(services);
+        private readonly X509Certificate2? _first = certificate;
+        private X509Certificate2? _certificate = certificate;
+
+        /// <summary>Why the request may not be sent, or null: safe mode, or a certificate that is gone.</summary>
+        public string? Refusal(TuiWorkbench wb)
+        {
+            if (services.SafeMode && SafeModePolicy.DescribeHttpBlock(wb.Method, WithStandingHeaders(wb.RequestHeaders)) is { } block) return block;
+            if (string.IsNullOrEmpty(wb.SelectedCertThumbprint)) _certificate = null;
+            else if (!Selected(_certificate))
+            {
+                // The one the session began with may come from a file, and be in no store.
+                _certificate = Selected(_first) ? _first : services.Own(services.FindCertificate(wb.SelectedCertThumbprint));
+                if (_certificate is null) return $"Not sent: the certificate {wb.SelectedCertLabel} is not in the store.";
+            }
+            return null;
+
+            bool Selected(X509Certificate2? one) => wb.SelectedCertThumbprint!.Equals(one?.Thumbprint, StringComparison.OrdinalIgnoreCase);
+        }
+
+        public ApiResponse Send(TuiWorkbench wb)
+        {
+            if (wb.Saved is { } saved) return SendSaved(saved);
+            var request = new ApiRequest
+            {
+                Method = new HttpMethod(wb.Method),
+                Url = wb.Url,
+                Headers = WithStandingHeaders(wb.RequestHeaders),
+                Body = wb.RequestBody,
+                ContentType = wb.RequestContentType
+            };
+            return services.Client.SendAsync(request, _certificate, _transport, _pins.For(TokenService.HostOf(wb.Url)), cancellationToken: services.Cancel)
+                .GetAwaiter().GetResult();
+        }
+
+        /// <summary>As `certapi run` sends it, with the variables of the workspace's active environment. One
+        /// without a value stops it, as there is no line here for the warning that `run` prints. What it
+        /// captures is kept for this session.</summary>
+        private ApiResponse SendSaved(RequestModel saved) =>
+            RequestRunner.RunAsync(saved.Method, new CollectionNode { Request = saved }, new RequestRunContext
+            {
+                State = state,
+                Client = services.Client,
+                Predicates = _pins,
+                FindCertificate = _ => _certificate,
+                DefaultCertificate = _certificate,
+                StrictVars = true,
+                StandingHeaders = services.Profile?.Headers ?? [],
+                EnvironmentLookup = services.Environment,
+                TransportOverride = options => _overSaved.ApplyTo(insecure ? options with { IgnoreServerCertificateErrors = true } : options)
+            }, new RunVariables(() => CliWorkspace.BuildVars(state, state.Environments.Find(e => e.Id == state.ActiveEnvironmentId)?.Name, [])), services.Cancel).GetAwaiter().GetResult().Response;
+
+        private IReadOnlyList<KeyValuePair<string, string>> WithStandingHeaders(IReadOnlyList<KeyValuePair<string, string>> headers) =>
+            services.Profile?.WithStandingHeaders(headers) ?? headers;
     }
 
     private static IEnumerable<(string Label, RequestModel Request)> FlattenCollectionRequests(

@@ -26,6 +26,8 @@ A redirect is not followed: the address given is audited, and the output names w
   --json                   Print machine-readable JSON report to stdout
 
 Exits 1 when the endpoint gives no answer (nothing was audited then), or as --fail-on says.
+The proxy, CA files, certificate and headers of a configuration profile apply; see
+`certapi config --help`.
 
 Global: --debug (verbose diagnostics) and --log-file <path> work here too.
 

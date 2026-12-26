@@ -32,6 +32,9 @@ number after the name, in the order given: "… #2".
   --prometheus             Print Prometheus text exposition metrics to stdout (with --once)
   --json                   Print JSON summary to stdout (with --once)
 
+The proxy, CA files and certificate of a configuration profile apply; see
+`certapi config --help`.
+
 Global: --debug (verbose diagnostics) and --log-file <path> work here too.
 
 Examples:
