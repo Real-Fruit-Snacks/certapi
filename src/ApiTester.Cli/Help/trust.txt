@@ -1,6 +1,6 @@
 Usage: certapi trust list   [--workspace <file>] [--json]
        certapi trust add    <host> (--thumbprint <t> | --ca <t> | --spki <b64> | --from-url <https-url> [--ca]) [--workspace <file>]
-       certapi trust remove <host> [--thumbprint <t>] [--workspace <file>]
+       certapi trust remove <host> [--thumbprint <t> | --ca <t> | --spki <b64>] [--workspace <file>]
 
 Lists, adds, or removes pinned server-certificate thumbprints for a host. A pinned host
 lets certapi send/run reach it without --insecure. Reads/writes your saved workspace by
@@ -21,7 +21,8 @@ add:
                            instead; with --spki (no value), its public key
 
 remove:
-  --thumbprint <t>        Remove only this pin; omit to remove every pin for <host>
+  --thumbprint <t>        Remove only this pin; --ca <t> or --spki <b64> name one of the other
+                          kinds. With none of them every pin for <host> is removed
 
 The certificate options below only matter for --from-url, in case <https-url> itself
 requires a client certificate (mTLS):

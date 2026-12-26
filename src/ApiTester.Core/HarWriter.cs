@@ -57,14 +57,31 @@ public static class HarWriter
             .ToList();
 
     /// <summary>Build one HAR entry for the final response of an exchange (no redirect hops).</summary>
-    public static HarEntry FromExchange(ApiRequest request, ApiResponse response, bool includeSecrets) =>
-        FromExchange(request, response, PostDataOf(request, includeSecrets), includeSecrets);
+    public static HarEntry FromExchange(ApiRequest request, ApiResponse response, bool includeSecrets)
+    {
+        var postData = PostDataOf(ref request, includeSecrets);
+        return FromExchange(request, response, postData, includeSecrets);
+    }
 
-    private static HarPostData? PostDataOf(ApiRequest request, bool includeSecrets)
+    /// <summary>The body of a request, and the request without the header of a compression that is taken off
+    /// because there is a credential in it.</summary>
+    private static HarPostData? PostDataOf(ref ApiRequest request, bool includeSecrets)
     {
         if (request.Parts is { Count: > 0 } parts) return FromParts(parts, includeSecrets);
         if (request.BodyBytes?.Length > MaxBase64Bytes || request.Body?.Length > MaxJsonText)
             return new HarPostData { MimeType = request.ContentType ?? "", Comment = TooLarge(request.BodyBytes?.LongLength ?? request.Body!.Length) };
+        if (!includeSecrets && request.BodyBytes is { } sent && RecordedBody.EncodingOf(request.Headers) is { } encoding)
+        {
+            var found = RecordedBody.Uncover(sent, encoding, request.ContentType);
+            if (found.Unread is not null)
+                return new HarPostData
+                {
+                    MimeType = request.ContentType ?? "",
+                    Comment = $"body not kept: credentials in it could not be looked for, because its encoding ({encoding}) is not read here; --har-include-secrets keeps it"
+                };
+            if (found.Plain)
+                request = request with { BodyBytes = found.Body, Headers = request.Headers.Where(h => !h.Key.Equals("Content-Encoding", StringComparison.OrdinalIgnoreCase)).ToList() };
+        }
         if (request.BodyBytes is not null)
             return new HarPostData
             {
@@ -106,10 +123,18 @@ public static class HarWriter
                             MimeType = type,
                             Comment = $"body not kept: with {fileName ?? part.FilePath} it is over the {GatewayRecorder.MaxBodyBytes / (1024 * 1024)} MB a recording keeps per body"
                         };
-                    content.CopyTo(body);
+                    if (includeSecrets) content.CopyTo(body);
+                    else
+                    {
+                        using var held = new MemoryStream();
+                        content.CopyTo(held);
+                        body.Write(RedactBytes(held.ToArray(), partType ?? "text/plain"));
+                    }
                     Line("");
                 }
-                else Line(!includeSecrets && MarkdownSecrets.IsSecretField(part.Name) ? "[redacted]" : part.Value ?? "");
+                // A part can be a document of its own (-F 'json={...};type=application/json').
+                else Line(includeSecrets ? part.Value ?? "" : MarkdownSecrets.IsSecretField(part.Name) ? "[redacted]"
+                    : MarkdownSecrets.RedactBody(part.Value ?? "", partType));
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -173,7 +198,7 @@ public static class HarWriter
             {
                 Method = request.Method.Method,
                 Url = recordedUrl,
-                HttpVersion = "HTTP/1.1",
+                HttpVersion = VersionName(response.Connection?.HttpVersion),
                 Headers = requestHeaders,
                 QueryString = queryString,
                 PostData = postData
@@ -182,7 +207,7 @@ public static class HarWriter
             {
                 Status = response.StatusCode ?? 0,
                 StatusText = response.ReasonPhrase ?? "",
-                HttpVersion = "HTTP/1.1",
+                HttpVersion = VersionName(response.Connection?.HttpVersion),
                 Headers = responseHeaders,
                 Content = content,
                 RedirectUrl = redirectUrl
@@ -202,10 +227,10 @@ public static class HarWriter
         // What each hop was sent with. As ApiClient follows them: a 303, and a 301 or 302 to a POST, go on
         // as a GET without the body; every other redirect repeats the request. Another origin does not get
         // the credentials.
+        var postData = PostDataOf(ref request, includeSecrets);
         var sent = request.Headers.ToList();
         List<HarNameValue> SentHeaders() => Redact(sent.Select(h => new HarNameValue(h.Key, h.Value)), includeSecrets);
         string method = request.Method.Method;
-        var postData = PostDataOf(request, includeSecrets);
         // What is left for the final entry once every hop has its own time.
         var ownTime = response.Elapsed;
         var started = DateTimeOffset.UtcNow - response.Elapsed;
@@ -317,16 +342,15 @@ public static class HarWriter
 
     private static string TooLarge(long size) => $"body not kept: {size:N0} bytes is more than one JSON string can hold";
 
+    /// <summary>The httpVersion of an exchange, from the version it was made in ("2.0"): HAR readers know
+    /// the later two as HTTP/2 and HTTP/3.</summary>
+    internal static string VersionName(string? version) =>
+        string.IsNullOrEmpty(version) ? "HTTP/1.1" : version[0] switch { '2' => "HTTP/2", '3' => "HTTP/3", _ => "HTTP/" + version };
+
     private static HarContent BuildContent(byte[] body, string? contentType)
     {
-        if (body.Length == 0) return new HarContent { Size = 0, MimeType = contentType ?? "", Text = "", Encoding = null };
         if (!FitsJson(body)) return new HarContent { Size = body.LongLength, MimeType = contentType ?? "", Comment = TooLarge(body.LongLength) };
-
-        string text = Encoding.UTF8.GetString(body);
-        bool binary = text.Contains('�');
-        return binary
-            ? new HarContent { Size = body.LongLength, MimeType = contentType ?? "", Text = Convert.ToBase64String(body), Encoding = "base64" }
-            : new HarContent { Size = body.LongLength, MimeType = contentType ?? "", Text = text, Encoding = null };
+        return HarContent.From(body, contentType);
     }
 
     /// <summary>A URL as it should be written into an archive: credentials in the query string and
@@ -344,14 +368,8 @@ public static class HarWriter
 
     /// <summary>The bytes of a body as they should be written into an archive. A file with text in it is
     /// read as that text, so a form or a JSON document sent from one is redacted as one typed in is;
-    /// anything else, and a body without a credential, keeps its bytes.</summary>
-    private static byte[] RedactBytes(byte[] body, string? contentType)
-    {
-        // Windows PowerShell writes a file as UTF-16. Latin-1 gives every other byte back as it was.
-        Encoding encoding = body is [0xFF, 0xFE, ..] ? Encoding.Unicode : Utf8.IsValid(body) ? Encoding.UTF8 : Encoding.Latin1;
-        int mark = body.AsSpan().StartsWith(encoding.Preamble) ? encoding.Preamble.Length : 0;
-        string text = encoding.GetString(body, mark, body.Length - mark);
-        string redacted = MarkdownSecrets.RedactBody(text, contentType);
-        return redacted == text ? body : [.. body.AsSpan(0, mark), .. encoding.GetBytes(redacted)];
-    }
+    /// anything else, and a body without a credential, keeps its bytes (the array that was given).</summary>
+    internal static byte[] RedactBytes(byte[] body, string? contentType, int depth = 0) =>
+        BodyBytes.Redact(body, contentType, text => MarkdownSecrets.ReplaceInBody(text, contentType, null, depth,
+            asWritten: text.Length >= body.Length && !Ascii.IsValid(body), cut: true));
 }

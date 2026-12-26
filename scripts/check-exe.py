@@ -369,7 +369,7 @@ def offline():
     run(["proxy", SITE], r"")
     run(["completion", "powershell"], r"Register-ArgumentCompleter")
     run(["wiki", "search", "certificate"], r"")
-    run(["wiki", "export", "-o", "handbook.html"], code=(0, 2), name="wiki export")
+    run(["wiki", "export", "handbook"], files=["handbook/21-CLI-Reference.md"])
     run(["inspect", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhbm4iLCJleHAiOjF9.c2ln", "--json"], r"ann")
     events = write("events.jsonl", json.dumps({"timestampUtc": "2026-01-01T00:00:00Z", "processId": 7, "provider": "Schannel", "eventName": "Handshake", "message": "handshake with api.corp", "level": "Info"}) + "\n")
     run(["trace", "--replay-events", events, "--json"], r"api\.corp")

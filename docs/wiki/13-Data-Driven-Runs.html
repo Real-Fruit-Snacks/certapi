@@ -72,9 +72,9 @@
 2,Alan</code></pre></div>
 <div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[powershell]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code><span class="rfs-tok-fn">certapi</span> run <span class="rfs-tok-str">&quot;api/Get user&quot;</span> <span class="rfs-tok-kw">--data</span> .\users.csv</code></pre></div>
 <p>A request whose URL (Uniform Resource Locator) is <code>https://{{host}}/users/{{id}}</code> runs once per row with <code>id</code> = 1, 2, … The run output labels each iteration <code>[row 1]</code>, <code>[row 2]</code>, ….</p>
-<p>The CSV parser is quote-aware, so values containing commas can be <code>&quot;quoted, like this&quot;</code>.</p>
+<p>The CSV parser is quote-aware, so values containing commas can be <code>&quot;quoted, like this&quot;</code>. A quote that is never closed is an error that names its line, and nothing is sent.</p>
 <h2 id="json-datasets">JSON datasets</h2>
-<p>A JSON array of objects, each object a row:</p>
+<p>A JSON array of objects, each object a row. Anything else in the array is an error:</p>
 <div class="rfs-code-card"><div class="rfs-code-head"><span class="rfs-badge b-steel"><span class="k">[json]</span> snippet</span><button class="rfs-btn rfs-btn-outline rfs-btn-sm wiki-copy-btn" type="button">Copy</button></div><pre class="rfs-code-block"><code>[
   { <span class="rfs-tok-kw">&quot;id&quot;</span>: <span class="rfs-tok-num">1</span>, <span class="rfs-tok-kw">&quot;name&quot;</span>: <span class="rfs-tok-str">&quot;Ada&quot;</span> },
   { <span class="rfs-tok-kw">&quot;id&quot;</span>: <span class="rfs-tok-num">2</span>, <span class="rfs-tok-kw">&quot;name&quot;</span>: <span class="rfs-tok-str">&quot;Alan&quot;</span> }

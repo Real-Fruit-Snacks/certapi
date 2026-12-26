@@ -1,21 +1,30 @@
 name: Feature request
-description: Suggest an improvement to CertAPI
+description: Suggest an improvement to a task or workflow
 labels: ["enhancement"]
 body:
   - type: markdown
     attributes:
-      value: Use fictional examples. Leave out customer data, certificates, credentials and internal addresses.
+      value: |
+        Describe one task per request. Anyone can read a public issue. Use fictional names and sample data.
+        Keep customer data, certificates, internal addresses, account details, passwords, keys and recovery phrases private.
   - type: textarea
     id: problem
     attributes:
       label: What are you trying to do?
-      description: Tell us which part of CertAPI you use and where your workflow breaks down.
+      description: Explain where you get stuck or which step you have to repeat. Name the part of CertAPI you use.
+      placeholder: I often need to export several files with the same settings.
     validations:
       required: true
   - type: textarea
     id: proposal
     attributes:
-      label: What would help?
-      description: Describe the result you need. Include an example of the control, command or output if useful.
+      label: What would a good result look like?
+      description: Give an example of the change you would like to see.
+      placeholder: I could select the files, choose the format once and save each copy locally.
     validations:
       required: true
+  - type: textarea
+    id: workaround
+    attributes:
+      label: How do you handle this today?
+      description: Mention any workaround or constraint that would help us understand your use case.

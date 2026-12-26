@@ -122,6 +122,7 @@ public static class Http2FrameReader
         if (preface) at = Preface.Length;
 
         int offsetIdx = 0;
+        int open = 0;                               // the stream whose header block goes on in the next frame
         while (at + 9 <= bytes.Length)
         {
             int length = (bytes[at] << 16) | (bytes[at + 1] << 8) | bytes[at + 2];
@@ -134,12 +135,38 @@ public static class Http2FrameReader
             if (at + 9 + length > bytes.Length) break;      // a frame cut short by the capture limit
             var payload = bytes.Slice(at + 9, length);
 
-            frames.Add(new Http2Frame(TimeAt(offsets, at, ref offsetIdx), direction, length, type, flags, stream,
-                                      Describe(type, flags, payload, includeSecrets)));
+            // A header block can be cut anywhere, in the middle of a name or a value, so it is read as one
+            // and shown at the frame it starts in.
+            bool headers = (Http2FrameType)type is Http2FrameType.Headers or Http2FrameType.PushPromise;
+            string detail = type == (byte)Http2FrameType.Continuation
+                ? open == stream && stream != 0 ? $"{length} more bytes of the header block" : $"{length} bytes of a header block whose start is not here"
+                : headers ? Hpack.Describe(payload, type, flags, (flags & 0x04) != 0 ? default : Continued(bytes[(at + 9 + length)..], stream), includeSecrets)
+                : Describe(type, flags, payload);
+            if (headers || type == (byte)Http2FrameType.Continuation) open = (flags & 0x04) != 0 ? 0 : headers || open == stream ? stream : 0;
+            else open = 0;
+
+            frames.Add(new Http2Frame(TimeAt(offsets, at, ref offsetIdx), direction, length, type, flags, stream, detail));
             at += 9 + length;
         }
 
         return new Http2Read(preface, frames, bytes.Length - at);
+    }
+
+    /// <summary>The rest of a header block: the CONTINUATION frames that come next, which nothing may stand
+    /// between, up to the one that ends it.</summary>
+    private static ReadOnlySpan<byte> Continued(ReadOnlySpan<byte> bytes, int stream)
+    {
+        var rest = new List<byte>();
+        for (int at = 0; at + 9 <= bytes.Length;)
+        {
+            var head = bytes.Slice(at, 9);
+            int length = (head[0] << 16) | (head[1] << 8) | head[2];
+            if (head[3] != (byte)Http2FrameType.Continuation || (int)(ReadUInt32(head[5..]) & 0x7fffffff) != stream || at + 9 + length > bytes.Length) break;
+            rest.AddRange(bytes.Slice(at + 9, length));
+            if ((head[4] & 0x04) != 0) break;
+            at += 9 + length;
+        }
+        return rest.ToArray();
     }
 
     /// <summary>Overwrites the value of every credential in the header blocks of these frames, and of every
@@ -168,7 +195,7 @@ public static class Http2FrameReader
         return offsets[idx].At;
     }
 
-    private static string Describe(byte type, byte flags, ReadOnlySpan<byte> payload, bool includeSecrets)
+    private static string Describe(byte type, byte flags, ReadOnlySpan<byte> payload)
     {
         switch ((Http2FrameType)type)
         {
@@ -201,11 +228,6 @@ public static class Http2FrameReader
 
             case Http2FrameType.Ping:
                 return (flags & 0x01) != 0 ? "" : "opaque data";
-
-            case Http2FrameType.Headers:
-            case Http2FrameType.Continuation:
-            case Http2FrameType.PushPromise:
-                return Hpack.Describe(payload, type, flags, includeSecrets);
 
             default:
                 return "";
@@ -261,7 +283,8 @@ public static class Http2FrameReader
 /// its value is not readable, so the field count is exact and the reader never loses its place.</para></summary>
 internal static class Hpack
 {
-    internal static string Describe(ReadOnlySpan<byte> payload, byte type, byte flags, bool includeSecrets)
+    /// <param name="rest">What the CONTINUATION frames after this one add to the block.</param>
+    internal static string Describe(ReadOnlySpan<byte> payload, byte type, byte flags, ReadOnlySpan<byte> rest, bool includeSecrets)
     {
         var block = payload;
 
@@ -285,6 +308,7 @@ internal static class Hpack
             promised = $"promised={((block[0] & 0x7f) << 24) | (block[1] << 16) | (block[2] << 8) | block[3]}  ";
             block = block[4..];
         }
+        if (rest.Length > 0) block = (byte[])[.. block, .. rest];
 
         var fields = new List<string>();
         int count = 0, undecodable = 0, at = 0;
@@ -293,6 +317,7 @@ internal static class Hpack
         {
             byte first = block[at];
             string? name = null, value = null;
+            bool compressed = false;                          // the name, so what the value is cannot be told
 
             if ((first & 0x80) != 0)                          // indexed header field
             {
@@ -304,7 +329,7 @@ internal static class Hpack
             else if ((first & 0x40) != 0)                     // literal, incremental indexing
             {
                 int index = ReadInteger(block, ref at, 6);
-                if (!ReadField(block, ref at, index, out name, out value)) break;
+                if (!ReadField(block, ref at, index, out name, out value, out compressed)) break;
             }
             else if ((first & 0x20) != 0)                     // dynamic table size update
             {
@@ -314,13 +339,15 @@ internal static class Hpack
             else                                              // literal, without / never indexed
             {
                 int index = ReadInteger(block, ref at, 4);
-                if (!ReadField(block, ref at, index, out name, out value)) break;
+                if (!ReadField(block, ref at, index, out name, out value, out compressed)) break;
             }
 
             count++;
             if (name is null) { undecodable++; continue; }
-            if (!includeSecrets && IsSecret(name)) value = "(redacted)";
-            fields.Add(value is null ? $"{name}: (opaque)" : $"{name}: {value}");
+            if (!includeSecrets && value is not null)
+                value = compressed ? "(redacted)" : name == ":path" ? CassetteArchive.RedactUrlOrRelative(value)
+                    : IsSecret(name) ? "(redacted)" : CassetteArchive.RedactHeaderValue(name, value);
+            fields.Add(ApiResponse.Printable(value is null ? $"{name}: (opaque)" : $"{name}: {value}"));
         }
 
         var sb = new StringBuilder(promised);
@@ -364,9 +391,10 @@ internal static class Hpack
     /// <summary>Read one literal field's name and value. Returns false if the block is malformed or
     /// cut short, which stops the walk rather than emitting invented fields.</summary>
     private static bool ReadField(ReadOnlySpan<byte> block, ref int at, int nameIndex,
-                                  out string? name, out string? value)
+                                  out string? name, out string? value, out bool compressed)
     {
         name = null; value = null;
+        compressed = nameIndex == 0 && at < block.Length && (block[at] & 0x80) != 0;
         if (nameIndex > 0)
         {
             if (StaticTable.TryGetValue(nameIndex, out var entry)) name = entry.Name;

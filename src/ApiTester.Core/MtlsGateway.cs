@@ -43,13 +43,13 @@ public static class HopByHop
 {
     private static readonly string[] AllNames =
     {
-        "Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization",
+        "Connection", "Proxy-Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization",
         "TE", "Trailer", "Transfer-Encoding", "Upgrade", "Host", "Content-Length"
     };
 
     private static readonly HashSet<string> Lookup = new(AllNames, StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>The same ten names <see cref="Is"/> matches, exposed read-only so a pinning test can
+    /// <summary>The same names <see cref="Is"/> matches, exposed read-only so a pinning test can
     /// assert every one of them is also a name <see cref="HeaderRules"/> refuses to let a user
     /// manage: <see cref="MtlsGateway"/>.ForwardAsync strips these names from the outgoing request
     /// only after HeaderRules has already applied its rules, so a name added here but not to
@@ -58,6 +58,31 @@ public static class HopByHop
     public static IReadOnlyCollection<string> Names { get; } = Array.AsReadOnly(AllNames);
 
     public static bool Is(string headerName) => Lookup.Contains(headerName);
+
+    /// <summary>The headers of one message that end at this hop: the ones above, and those its own
+    /// Connection header names (RFC 9110 section 7.6.1).</summary>
+    internal static HashSet<string> Of(IEnumerable<KeyValuePair<string, string>> headers)
+    {
+        HashSet<string>? named = null;
+        foreach (var h in headers)
+            if (h.Key.Equals("Connection", StringComparison.OrdinalIgnoreCase))
+                foreach (string name in h.Value.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+                    if (!Lookup.Contains(name)) (named ??= new(Lookup, StringComparer.OrdinalIgnoreCase)).Add(name);
+        return named ?? Lookup;
+    }
+
+    /// <summary>A caller's headers without those its Connection header names. They go before the gateway adds
+    /// its own, or a caller could name one of those and take it off the request.</summary>
+    internal static List<KeyValuePair<string, string>> FromCaller(IReadOnlyList<KeyValuePair<string, string>> headers)
+    {
+        var hop = Of(headers);
+        return headers.Where(h => !h.Key.Equals("Connection", StringComparison.OrdinalIgnoreCase) && (Is(h.Key) || !hop.Contains(h.Key))).ToList();
+    }
+
+    /// <summary>Whether the caller takes trailers. gRPC servers refuse a call that does not say so.</summary>
+    internal static bool TakesTrailers(IEnumerable<KeyValuePair<string, string>> headers) =>
+        headers.Any(h => h.Key.Equals("TE", StringComparison.OrdinalIgnoreCase) &&
+            h.Value.Split(',', StringSplitOptions.TrimEntries).Contains("trailers", StringComparer.OrdinalIgnoreCase));
 }
 
 /// <summary>One incoming request to forward upstream.</summary>
@@ -184,17 +209,19 @@ public sealed class MtlsGateway : IDisposable
     internal static List<KeyValuePair<string, string>> HeadersAsSent(HttpResponseMessage response)
     {
         var headers = new List<KeyValuePair<string, string>>();
-        AddAsSent(headers, response.Headers);
-        AddAsSent(headers, response.Content.Headers);
+        var hop = response.Headers.NonValidated.TryGetValues("Connection", out var named)
+            ? HopByHop.Of(named.Select(v => new KeyValuePair<string, string>("Connection", v))) : HopByHop.Of([]);
+        AddAsSent(headers, response.Headers, hop);
+        AddAsSent(headers, response.Content.Headers, hop);
         return headers;
     }
 
-    private static void AddAsSent(List<KeyValuePair<string, string>> lines, HttpHeaders headers)
+    private static void AddAsSent(List<KeyValuePair<string, string>> lines, HttpHeaders headers, HashSet<string> hop)
     {
         foreach (var h in headers.NonValidated)
             // Content-Length is hop-by-hop for the forwarded *request* (HttpClient sets it), but on
             // the *response* it frames the body the caller receives, so relay it through.
-            if (!HopByHop.Is(h.Key) || h.Key.Equals("Content-Length", StringComparison.OrdinalIgnoreCase))
+            if (!hop.Contains(h.Key) || h.Key.Equals("Content-Length", StringComparison.OrdinalIgnoreCase))
                 foreach (var v in h.Value) lines.Add(new(h.Key, v));
     }
 
@@ -792,12 +819,15 @@ public sealed class MtlsGateway : IDisposable
 
         string? contentType = request.ContentType;
         var forwarded = new List<KeyValuePair<string, string>>();
+        var hop = HopByHop.Of(request.Headers);
         foreach (var h in request.Headers)
         {
-            if (HopByHop.Is(h.Key)) continue;
+            if (hop.Contains(h.Key)) continue;
             if (h.Key.Equals("Content-Type", StringComparison.OrdinalIgnoreCase)) { contentType ??= h.Value; continue; }
             forwarded.Add(h);
         }
+        // The one value of TE that HTTP/2 has (RFC 9113 section 8.2.2).
+        if ((http2 || h2c) && HopByHop.TakesTrailers(request.Headers)) forwarded.Add(new("TE", "trailers"));
         // An http:// site is asked for through the proxy without a CONNECT, so --proxy-header goes on
         // the request itself.
         if (siteTransport is not null && route.Upstream.Scheme == Uri.UriSchemeHttp &&
@@ -1032,7 +1062,7 @@ public sealed class MtlsGateway : IDisposable
                     ReadTrailers = () =>
                     {
                         var trailers = new List<KeyValuePair<string, string>>();
-                        AddAsSent(trailers, response.TrailingHeaders);
+                        AddAsSent(trailers, response.TrailingHeaders, HopByHop.Of([]));
                         return trailers;
                     }
                 };

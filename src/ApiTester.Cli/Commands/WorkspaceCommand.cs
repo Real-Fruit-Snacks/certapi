@@ -16,6 +16,7 @@ public static class WorkspaceCommand
         bool stripSecrets = args.Flag("--strip-secrets");
         bool replace = args.Flag("--replace");
         bool force = args.Flag("--force");
+        bool trustPins = args.Flag("--trust-pins");
         bool json = args.Flag("--json");
 
         var positionals = args.Positionals();
@@ -27,6 +28,9 @@ public static class WorkspaceCommand
         if (string.IsNullOrWhiteSpace(dirArg))
             throw new CliUsageException($"'workspace {sub}' expects a directory path.");
 
+        if (trustPins && sub != "import-dir")
+            throw new CliUsageException($"--trust-pins does not apply to 'workspace {sub}'.");
+
         string dirPath = Path.IsPathFullyQualified(dirArg)
             ? Path.GetFullPath(dirArg)
             : Path.GetFullPath(Path.Combine(services.WorkingDirectory, dirArg));
@@ -35,7 +39,7 @@ public static class WorkspaceCommand
         {
             "init" => RunInit(dirPath, explicitWorkspace, force, stripSecrets, replace, json, stdout, services),
             "export-dir" => RunExportDir(dirPath, workspace, stripSecrets, force, replace, json, stdout, stderr, services),
-            "import-dir" => RunImportDir(dirPath, workspace, replace, force, stripSecrets, json, stdout, stderr, services),
+            "import-dir" => RunImportDir(dirPath, workspace, replace, trustPins, force, stripSecrets, json, stdout, stderr, services),
             "status" => RunStatus(dirPath, explicitWorkspace, force, stripSecrets, replace, json, stdout),
             _ => throw new CliUsageException($"Unknown workspace subcommand '{positionals[0]}'.\n" + Help)
         };
@@ -175,6 +179,7 @@ public static class WorkspaceCommand
         string dirPath,
         string? workspace,
         bool replace,
+        bool trustPins,
         bool force,
         bool stripSecrets,
         bool json,
@@ -206,10 +211,10 @@ public static class WorkspaceCommand
         int reqCount = CountRequests(imported.Collections); // before the merge takes the folders apart
 
         string targetPath = workspace ?? services.LiveStatePath;
-        WorkspaceMerge.Result? merged = null;
+        var merged = new WorkspaceMerge.Result(new(), new());
         try
         {
-            CliWorkspace.Update(workspace, services.LiveStatePath, target => merged = ApplyImport(target, imported, replace),
+            CliWorkspace.Update(workspace, services.LiveStatePath, target => merged = ApplyImport(target, imported, replace, trustPins),
                 stderr, createIfMissing: true);
         }
         catch (Exception ex) when (ex is InvalidOperationException or FormatException or IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
@@ -217,11 +222,19 @@ public static class WorkspaceCommand
             throw new CliDataException($"Could not update target workspace '{targetPath}': {ex.Message}");
         }
 
-        if (merged is { Kept.Count: > 0 })
+        if (merged.Kept.Count > 0)
             stderr.WriteLine($"[i] kept your own saved secret where the folder leaves it out: {Names(merged.Kept)}");
-        if (merged is { NewHost.Count: > 0 })
-            stderr.WriteLine($"[!] the folder sends these to another host than before, with your saved secret: {Names(merged.NewHost)}. " +
+        if (merged.NewHost.Count > 0)
+            stderr.WriteLine($"[!] the folder sends these to another host than before, with your saved secret, certificate or environment variable: {Names(merged.NewHost)}. " +
                 "Check that this is meant before you send them.");
+        if (merged.LessSafe.Count > 0)
+            stderr.WriteLine($"[!] the folder changes how these are sent, with your saved secret, certificate or environment variable: {Names(merged.LessSafe)}. " +
+                "Check that this is meant before you send them.");
+        if (merged.NewPins.Count > 0)
+            stderr.WriteLine(trustPins
+                ? $"[i] now trusted, because the folder pins them: {Names(merged.NewPins)}"
+                : $"[!] the folder pins server certificates that your workspace does not, and they were left out: {Names(merged.NewPins)}. " +
+                  "If you trust them, run this again with --trust-pins.");
         if (json)
         {
             stdout.WriteLine(CliJson.WriteIndented(w =>
@@ -234,6 +247,8 @@ public static class WorkspaceCommand
                 w.WriteNumber("requests", reqCount);
                 w.WriteNumber("chains", imported.Chains.Count);
                 w.WriteNumber("environments", imported.Environments.Count);
+                w.WriteNumber("pinnedCertsAdded", trustPins ? merged.NewPins.Count : 0);
+                w.WriteNumber("pinnedCertsLeftOut", trustPins ? 0 : merged.NewPins.Count);
                 w.WriteEndObject();
             }));
         }
@@ -309,7 +324,7 @@ public static class WorkspaceCommand
         return ExitCodes.Ok;
     }
 
-    private static WorkspaceMerge.Result? ApplyImport(AppState target, AppState imported, bool replace)
+    private static WorkspaceMerge.Result ApplyImport(AppState target, AppState imported, bool replace, bool trustPins)
     {
         if (replace)
         {
@@ -317,23 +332,25 @@ public static class WorkspaceCommand
             target.Environments = imported.Environments;
             target.Chains = imported.Chains;
             target.SavedBaseUrls = imported.SavedBaseUrls;
-            target.TrustedServerCerts = imported.TrustedServerCerts;
             target.ActiveEnvironmentId = imported.ActiveEnvironmentId;
             target.AutoTokens = imported.AutoTokens;
             target.AutoCookies = imported.AutoCookies;
             target.TimeoutSeconds = imported.TimeoutSeconds;
-            target.IgnoreServerCertErrors = imported.IgnoreServerCertErrors;
             target.LastCertThumbprint = imported.LastCertThumbprint;
             target.LastBaseUrl = imported.LastBaseUrl;
             target.Theme = imported.Theme;
-            return null;
+            // Which servers are trusted stays the target's own, as in a merge.
+            var result = new WorkspaceMerge.Result(new(), new());
+            result.NewPins.AddRange(WorkspaceMerge.Pins(target, imported, trustPins));
+            return result;
         }
 
-        return WorkspaceMerge.Into(target, imported);
+        return WorkspaceMerge.Into(target, imported, trustPins);
     }
 
+    /// <summary>The first of the names, for a message. They can be a folder's, and go to a terminal.</summary>
     internal static string Names(IReadOnlyList<string> names) =>
-        string.Join(", ", names.Take(8)) + (names.Count > 8 ? $" and {names.Count - 8} more" : "");
+        string.Concat(string.Join(", ", names.Take(8)).Select(c => char.IsControl(c) ? '?' : c)) + (names.Count > 8 ? $" and {names.Count - 8} more" : "");
 
     private static int CountRequests(IEnumerable<CollectionNode> nodes)
     {

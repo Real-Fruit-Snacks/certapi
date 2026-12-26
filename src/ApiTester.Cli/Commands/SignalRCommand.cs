@@ -22,7 +22,7 @@ public static class SignalRCommand
         bool quiet = args.Flag("-q", "--quiet");
         string store = args.Value("--store") ?? services.Profile?.Store ?? "CurrentUser";
         bool insecure = args.Switch("--insecure", services.Profile?.Insecure);
-        string? workspace = args.Value("--workspace");
+        string? workspace = args.Value("--workspace") ?? services.Profile?.Workspace;
         bool noAutoToken = args.Flag("--no-auto-token");
         int? count = PositiveInt(args.Value("--count"), "--count");
         int? seconds = PositiveInt(args.Value("--seconds"), "--seconds");
@@ -67,6 +67,7 @@ public static class SignalRCommand
             if (colon <= 0) throw new CliUsageException($"Header must be \"Name: value\", got '{raw}'.");
             headerPairs.Add(new(raw[..colon].Trim(), raw[(colon + 1)..].Trim()));
         }
+        if (services.SafeMode && SafeModePolicy.DescribeHttpBlock("GET", headerPairs) is { } blocked) throw new CliUsageException(blocked);
 
         var state = CliWorkspace.Load(workspace, services.LiveStatePath, stderr);
         var predicates = new TrustPredicates(state);
@@ -324,11 +325,11 @@ public static class SignalRCommand
                 foreach (var h in headerPairs) request.Headers.TryAddWithoutValidation(h.Key, h.Value);
                 if (accessToken is not null) request.Headers.TryAddWithoutValidation("Authorization", "Bearer " + accessToken);
                 using var response = await connection.AskAsync("the negotiate request", () => client.SendAsync(request, cts.Token), cts.Token);
-                string body = await response.Content.ReadAsStringAsync(cts.Token);
+                string body = await ResponseCharset.ReadTextAsync(response.Content, cts.Token);
                 services.Log.Debug($"negotiate {Redact(current)} → {(int)response.StatusCode}");
                 if (!response.IsSuccessStatusCode)
                     throw new CliDataException(
-                        $"negotiate answered {(int)response.StatusCode} {response.ReasonPhrase}" +
+                        $"negotiate answered {(int)response.StatusCode} {ApiResponse.Printable(response.ReasonPhrase)}" +
                         ((int)response.StatusCode == 404 ? " — is this a SignalR hub URL? (a hub that skips negotiation needs --skip-negotiation)" : ""));
                 var n = SignalRProtocol.ParseNegotiate(body);
                 if (n.Error is { } error) throw new CliDataException("negotiate refused: " + error);
@@ -337,13 +338,13 @@ public static class SignalRCommand
                     var from = current;
                     current = new Uri(from, redirect);
                     if (n.AccessToken is not null) accessToken = n.AccessToken;
-                    // Sign-in given for the hub stays with the hub, as when send follows a redirect.
-                    if (!SseClient.SameOriginOrUpgrade(SignalRProtocol.NegotiateUri(from), SignalRProtocol.NegotiateUri(current)))
+                    // Sign-in given for the hub stays with the hub, as when send follows a redirect: a hub
+                    // behind a hosted service sends every client to an address of somebody else.
+                    Uri asked = SignalRProtocol.NegotiateUri(from), asksNext = SignalRProtocol.NegotiateUri(current);
+                    if (!SseClient.SameOriginOrUpgrade(asked, asksNext))
                     {
                         accessToken = n.AccessToken;
-                        headerPairs.RemoveAll(h => h.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase) ||
-                                                   h.Key.Equals("Cookie", StringComparison.OrdinalIgnoreCase) ||
-                                                   h.Key.Equals("Proxy-Authorization", StringComparison.OrdinalIgnoreCase));
+                        ApiClient.LeaveCredentials(headerPairs, asked, asksNext);
                     }
                     if (!quiet) stderr.WriteLine($"redirected to {Redact(current)}");
                     continue;

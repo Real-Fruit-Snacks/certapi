@@ -26,6 +26,9 @@ public sealed class RequestRunContext
     /// sets it to its host allowlist; checked per request, after variables resolve, so a chain step
     /// whose URL comes from an earlier step's capture is still gated.</summary>
     public Func<string, string?>? AllowUrl { get; init; }
+    /// <summary>Refuses a method, or a header that asks for another one, once their variables have values and
+    /// before anything is sent: the problem to report, or null to proceed. Null allows everything.</summary>
+    public Func<string, IReadOnlyList<KeyValuePair<string, string>>, string?>? RefuseMethod { get; init; }
     /// <summary>The variables a request would resolve against without the caller's own overrides.
     /// When set, a request whose resolved scheme, host or port differs from what these give is
     /// refused: a caller may fill values into a saved request but not choose where it — with its
@@ -104,6 +107,9 @@ public sealed record RequestOutcome(
     /// a caller uses to decide the run changed saved state.</summary>
     public bool CapturedValues => Captures.Count > 0;
 
+    /// <summary>The method it was sent with, its variables filled in.</summary>
+    public string Method { get; init; } = Request.Method;
+
     /// <summary>The request and every redirect hop, when the run keeps a HAR. Each request has its own
     /// list, so requests that go out side by side do not share one, and the archive is in the order of
     /// the run whatever order they ended in.</summary>
@@ -123,6 +129,21 @@ public sealed record RequestOutcome(
 /// way, in a stated order.</summary>
 public static class RequestRunner
 {
+    /// <summary>The method of a saved request with its variables filled in, or null when that is none. A
+    /// request saved without one is a GET. What a variable stands for may be a secret, and a method is shown
+    /// in every report and message, so one from a variable has to be a method that is known.</summary>
+    internal static string? MethodOf(string? saved, Func<string, string> resolve)
+    {
+        if (string.IsNullOrWhiteSpace(saved)) return "GET";
+        string method = resolve(saved).Trim();
+        bool known = saved.Contains("{{", StringComparison.Ordinal) ? SafeModePolicy.IsKnownMethod(method) : RawHttp2BenchWorker.IsHttpToken(method);
+        return known ? method : null;
+    }
+
+    /// <summary>Names the method as it is saved: the value of a variable may be a secret.</summary>
+    internal static string NoMethod(string? saved) => $"the saved method '{saved?.Trim()}' is not an HTTP method" +
+        (saved?.Contains("{{", StringComparison.Ordinal) == true ? " certapi knows with the values its variables have here" : "");
+
     /// <summary>One request of a run: send it, capture what it yields, record the result, and report its
     /// assertions. Shared by a collection run and a chain so a step cannot drift from a suite entry —
     /// the whole point of a chain is that it runs the same way, in a stated order.
@@ -134,6 +155,7 @@ public static class RequestRunner
     {
         var rules = AssertionEvaluator.Resolve(node.Request!.Assertions, vars.Current);
         var har = ctx.Har ? new List<HarEntry>() : null;
+        string method = MethodOf(node.Request!.Method, s => VariableResolver.Resolve(s, vars.Current, ctx.EnvironmentLookup).Result) ?? node.Request!.Method;
         var (response, url, preflightCheck, extraCorsResponses) = await ExecuteAsync(label, node.Request!, rules, ctx, vars.Current, har, ct).ConfigureAwait(false);
         bool tokensCaptured = false;
         if (!ctx.NoAutoToken && response.Error is null &&
@@ -156,7 +178,7 @@ public static class RequestRunner
         }
         if (evaluated is not null)
             foreach (var ar in evaluated)
-                if (!ar.Passed) ctx.Note?.Invoke($"{label}: assertion failed — {ar.Description} (got {ar.Actual ?? "∅"})");
+                if (!ar.Passed) ctx.Note?.Invoke($"{label}: assertion failed — {ar.Description} (got {ApiResponse.PrintableText(ar.Actual) ?? "∅"})");
         var captures = new List<(string Variable, bool Ok, string? Error)>();
         if (response.Error is null && node.Request!.Captures.Count > 0)
         {
@@ -174,7 +196,7 @@ public static class RequestRunner
             ? response.Error is null && evaluated.All(a => a.Passed)
             : response.Error is null && response.StatusCode is >= 200 and < 300;
         return new RequestOutcome(label, node, node.Request!, url, response,
-            passed, captures, tokensCaptured, evaluated) { HarEntries = har };
+            passed, captures, tokensCaptured, evaluated) { HarEntries = har, Method = method };
     }
 
     /// <summary>The request <see cref="RunAsync"/> would send, made by the same steps, which end just
@@ -215,6 +237,7 @@ public static class RequestRunner
                 break;
         }
         string url = m.EffectiveUrl(R);
+        string? method = MethodOf(m.Method, R);
         var (winAuth, awsAuth, hmacAuth) = SavedAuth.For(m, R, url, out var authProblem);
         if (authProblem is not null)
             return (new ApiResponse { Error = new ApiError(ApiErrorKind.Unknown, authProblem) }, url, null, null);
@@ -252,6 +275,8 @@ public static class RequestRunner
                 return (new ApiResponse { Error = new ApiError(ApiErrorKind.Unknown, $"unresolved variables: {tokens}") }, url, null, null);
             ctx.Note?.Invoke($"warning: unresolved variables: {tokens}");
         }
+        if (method is null)
+            return (new ApiResponse { Error = new ApiError(ApiErrorKind.Unknown, NoMethod(m.Method)) }, url, null, null);
 
         X509Certificate2? cert = ctx.DefaultCertificate;
         if (!string.IsNullOrEmpty(m.CertThumbprint))
@@ -280,10 +305,12 @@ public static class RequestRunner
             foreach (var h in ctx.StandingHeaders)
                 if (named.Add(h.Key)) headers.Add(h);
         }
+        if (ctx.RefuseMethod?.Invoke(method, HmacOptions.Beside(headers, hmacAuth)) is { } methodRefused)
+            return (new ApiResponse { Error = new ApiError(ApiErrorKind.Unknown, methodRefused) }, url, null, null);
 
         var request = new ApiRequest
         {
-            Method = new HttpMethod(m.Method),
+            Method = new HttpMethod(method),
             Url = url,
             Headers = headers,
             Body = m.IsMultipart ? null : body,
@@ -311,7 +338,7 @@ public static class RequestRunner
             if (!m.IsMultipart && body is not null && m.ContentType != "(none)" &&
                 !corsHeaders.Any(h => h.Key.Equals("Content-Type", StringComparison.OrdinalIgnoreCase)))
                 corsHeaders.Add(new("Content-Type", m.ContentType));
-            var corsReq = new CorsRequest(pfOrigin, m.Method.ToUpperInvariant(), corsHeaders, ctx.CorsPreflightCredentials);
+            var corsReq = new CorsRequest(pfOrigin, method.ToUpperInvariant(), corsHeaders, ctx.CorsPreflightCredentials);
             if (CorsRules.PreflightReason(corsReq) is not null)
             {
                 var pfResp = await ctx.Client.SendAsync(new ApiRequest
@@ -365,7 +392,7 @@ public static class RequestRunner
 
         Dictionary<string, ApiResponse>? extraCors = null;
         string? sentOrigin = headers.LastOrDefault(h => h.Key.Equals("Origin", StringComparison.OrdinalIgnoreCase)).Value;
-        bool isSafeMethod = m.Method.Equals("GET", StringComparison.OrdinalIgnoreCase) || m.Method.Equals("HEAD", StringComparison.OrdinalIgnoreCase);
+        bool isSafeMethod = method.Equals("GET", StringComparison.OrdinalIgnoreCase) || method.Equals("HEAD", StringComparison.OrdinalIgnoreCase);
         if (response.Error is null && isSafeMethod &&
             AssertionEvaluator.ExtraCorsOrigins(rules, sentOrigin) is { Count: > 0 } extraOrigins)
         {
@@ -376,7 +403,7 @@ public static class RequestRunner
                     .Append(new KeyValuePair<string, string>("Origin", extraOrigin)).ToList();
                 var probeReq = new ApiRequest
                 {
-                    Method = new HttpMethod(m.Method),
+                    Method = new HttpMethod(method),
                     Url = url,
                     Headers = probeHeaders,
                     WindowsAuth = winAuth,

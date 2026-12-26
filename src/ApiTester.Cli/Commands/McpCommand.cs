@@ -36,7 +36,7 @@ public static partial class McpCommand
         var allowHosts = args.Values("--allow");
         bool insecure = args.Switch("--insecure", services.Profile?.Insecure);
         string? timeoutRaw = args.Value("--timeout");
-        string? workspace = args.Value("--workspace");
+        string? workspace = args.Value("--workspace") ?? services.Profile?.Workspace;
         bool noAutoToken = args.Flag("--no-auto-token");
         string? maxBodyRaw = args.Value("--max-body");
         string? cassettePath = args.Value("--cassette");
@@ -202,10 +202,11 @@ public static partial class McpCommand
 
         if (printConfig is not null)
         {
-            stdout.Write(McpHostConfig.Render(printConfig, args.Original, Environment.ProcessPath));
+            stdout.Write(McpHostConfig.Render(printConfig, args.Original, Environment.ProcessPath, globalOptions: services.GlobalArguments));
             stderr.WriteLine($"note: merge this into {McpHostConfig.FileFor(printConfig)}; nothing was started.");
             if (httpPort is not null)
-                stderr.WriteLine($"note: start the server with --http {httpPort} and export CERTAPI_MCP_TOKEN before connecting.");
+                stderr.WriteLine($"note: start the server with --http {httpPort} and export CERTAPI_MCP_TOKEN before connecting." +
+                    (services.GlobalArguments.Count == 0 ? "" : $" The block does not hold {string.Join(' ', services.GlobalArguments)}: give it to the server, in front of mcp."));
             if (allow.Count == 0 && !allowAny)
                 stderr.WriteLine("warning: this configuration allows any host; add --allow <host> (or --allow-any to mean it).");
             return ExitCodes.Ok;
@@ -340,7 +341,7 @@ public static partial class McpCommand
     {
         var parts = new List<string>();
         if (p.Insecure == true) parts.Add("insecure");
-        if (p.Proxy is not null) parts.Add("proxy " + p.Proxy);
+        if (p.Proxy is not null) parts.Add("proxy " + MarkdownSecrets.RedactProxy(p.Proxy));
         if (p.NoProxy == true) parts.Add("no proxy");
         if (p.CaFiles.Count > 0) parts.Add($"{p.CaFiles.Count} extra root certificate file(s)");
         if (p.Cert is not null || p.CertFile is not null) parts.Add("certificate");
@@ -412,10 +413,9 @@ public static partial class McpCommand
     /// <summary>The saved-request outcome as the tool's payload: the same envelope send_request
     /// returns, plus what `certapi run` would have reported — pass/fail, each assertion, each
     /// capture.</summary>
-    private static ToolResult OutcomeResult(RequestOutcome outcome, IReadOnlyList<string> notes)
+    private static ToolResult OutcomeResult(RequestOutcome outcome, string answer)
     {
-        var envelope = JsonNode.Parse(
-            SendCommand.BuildEnvelope(outcome.Response, includeBody: true, notes))!.AsObject();
+        var envelope = JsonNode.Parse(answer)!.AsObject();
         envelope["passed"] = outcome.Passed;
         if (outcome.Request.Assertions.Any(x => x.Enabled))
         {
@@ -821,14 +821,16 @@ public static partial class McpCommand
     }
 
     private static void TryRecordCassette(
-        string path, IEnumerable<(ApiRequest Request, ApiResponse Response)> exchanges, McpDlpPolicy dlp, McpSessionTracker tracker, TextWriter? stderr)
+        string path, IEnumerable<(ApiRequest Request, ApiResponse Response)> exchanges, McpDlpPolicy dlp, long maxBody, McpSessionTracker tracker, TextWriter? stderr)
     {
         try
         {
             var entries = new List<CassetteEntry>();
             foreach (var (request, response) in exchanges)
             {
-                var entry = CassetteArchive.FromExchange(0, request, response, includeSecrets: false);
+                var kept = dlp.HasRedaction ? dlp.RedactBody(response, maxBody, out _) : response;
+                if (kept is null) stderr?.WriteLine($"certapi mcp note: the body of an answer is not text certapi can read, or it unpacks to more than --max-body, so the cassette is without it");
+                var entry = CassetteArchive.FromExchange(0, request, kept ?? response with { Body = [] }, includeSecrets: false);
                 if (dlp.HasRedaction)
                 {
                     entry.Url = dlp.RedactOutput(entry.Url);
@@ -848,6 +850,7 @@ public static partial class McpCommand
             for (int i = leftOut.Count; i < entries.Count; i++) tracker.RecordCassetteEntry();
             if (leftOut.Count > 0)
                 stderr?.WriteLine($"certapi mcp warning · {leftOut.Count} exchange(s) not recorded: the cassette is full");
+            if (CassetteArchive.UnreadBodiesNote(entries) is { } unread) stderr?.WriteLine($"certapi mcp {unread}");
         }
         catch (Exception ex)
         {

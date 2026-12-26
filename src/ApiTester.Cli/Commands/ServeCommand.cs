@@ -5,945 +5,297 @@ using ApiTester.Core;
 
 namespace ApiTester.Cli.Commands;
 
-public static class ServeCommand
+public static partial class ServeCommand
 {
     public static string Help => HelpText.For("serve");
 
-    public static int Run(Args args, TextWriter stdout, TextWriter stderr, CliServices services)
+    public static int Run(Args args, TextWriter stdout, TextWriter stderr, CliServices services) =>
+        new Session(args, stdout, stderr, services).Run();
+
+    /// <summary>One `certapi serve`: what was typed or set in the profile, and the gateway made from it.
+    /// The constructor reads the options, and Run takes the steps in order. Most steps are methods in
+    /// the other ServeCommand.*.cs files.</summary>
+    private sealed partial class Session
     {
-        // The profile's serve section supplies anything not typed: a flag on the command line
-        // always wins, the same rule every other command follows.
-        var sp = services.Profile?.Serve;
-        string? portRaw = args.Value("--port") ?? sp?.Port?.ToString();
-        string store = args.Value("--store") ?? services.Profile?.Store ?? "CurrentUser";
-        bool insecure = args.Switch("--insecure", services.Profile?.Insecure);
-        bool windowsAuthTyped = args.Flag("--windows-auth", "--ntlm", "--negotiate");
-        bool windowsAuthOff = args.Negated("--windows-auth");
-        if (windowsAuthTyped && windowsAuthOff)
-            throw new CliUsageException("--windows-auth and --no-windows-auth contradict each other; give one.");
-        string? winUserTyped = args.Value("--windows-user");
-        string? winPassTyped = args.Value("--windows-password");
-        // Windows credentials are one choice: typed ones replace the profile's as a pair.
-        bool windowsCredsTyped = windowsAuthTyped || windowsAuthOff || winUserTyped is not null || winPassTyped is not null;
-        bool windowsAuth = windowsCredsTyped ? windowsAuthTyped : sp?.WindowsAuth == true;
-        string? winUser = windowsCredsTyped ? winUserTyped : sp?.WindowsUser;
-        string? winPass = windowsCredsTyped ? winPassTyped : sp?.WindowsPassword;
-        if (winPass is not null && winUser is null)
-            throw new CliUsageException("--windows-password needs --windows-user.");
-        string? token = args.Value("--token") ?? sp?.Token;
-        // An empty value — an unset variable in a script, say — would satisfy the token check for
-        // anyone who sends an empty header, while the banner says a token is required.
-        if (token is not null && token.Trim().Length == 0)
-            throw new CliUsageException("--token needs a value: an empty token would let any caller in.");
-        string? timeoutRaw = args.Value("--timeout") ?? sp?.Timeout?.ToString();
-        string? workspace = args.Value("--workspace");
-        bool quiet = args.Flag("-q", "--quiet");
-        var upstreamSpecs = args.Values("--upstream");
-        var routesFiles = args.Values("--routes");
-        // --browser is a bundle over the four accommodations, each of which still works on its own;
-        // the flag is read first so every one of them is consumed either way.
-        bool browserBundle = args.Switch("--browser", sp?.Browser);
-        // --cors may be repeated with origins, which add up; a bare --cors among them changes nothing.
-        bool corsTyped = false;
-        var corsOriginList = new List<string>();
-        while (args.OptionalValue(out var oneCors, "--cors"))
-        {
-            corsTyped = true;
-            if (oneCors is not null) corsOriginList.Add(oneCors);
-        }
-        bool corsOff = args.Negated("--cors");
-        if (corsTyped && corsOff) throw new CliUsageException("--cors and --no-cors contradict each other; give one.");
-        if (!corsTyped && !corsOff && sp?.Cors == true) { corsTyped = true; corsOriginList.AddRange(sp.CorsOrigins); }
-        string? corsOrigins = corsOriginList.Count == 0 ? null : string.Join(",", ParseOrigins(string.Join(",", corsOriginList))!);
-        bool cors = corsTyped || (browserBundle && !corsOff);
-        // --no-cors and --no-browser switch off all of a profile's CORS, also what shapes it.
-        var corsProfile = !cors && (corsOff || sp?.Cors == true || sp?.Browser == true) ? null : sp;
-        bool rewriteCookies = args.Flag("--rewrite-cookies") || browserBundle;
-        bool rewriteLocation = args.Flag("--rewrite-location") || browserBundle;
-        bool allowUpgrade = args.Flag("--allow-upgrade") || browserBundle;
-        bool rewriteOrigin = args.Flag("--rewrite-origin") || browserBundle;
-        bool stripCsp = args.Flag("--strip-csp") || browserBundle;
-        // --allow-framing [<origins>]: not in --browser, since it lowers a page's clickjacking guard.
-        bool framingTyped = false;
-        var frameOrigins = new List<string>();
-        while (args.OptionalValue(out var oneFrame, "--allow-framing"))
-        {
-            framingTyped = true;
-            if (oneFrame is null) continue;
-            foreach (var o in oneFrame.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-            {
-                // Written into a CSP header, so nothing but an origin pattern may get through.
-                if (!System.Text.RegularExpressions.Regex.IsMatch(o, @"^https?://(\*\.)?[A-Za-z0-9.\-]+(:(\d{1,5}|\*))?$|^https?://\[[0-9A-Fa-f:]+\](:(\d{1,5}|\*))?$"))
-                    throw new CliUsageException($"--allow-framing '{o}': give an origin such as http://localhost:3000 (a * port or *. subdomain is allowed).");
-                frameOrigins.Add(o);
-            }
-        }
-        bool openTyped = args.OptionalValue(out var openPath, "--open");
-        // Not part of --browser: it buffers and decompresses page bodies, which the relay never does
-        // unless asked by name.
-        bool rewriteBody = args.Switch("--rewrite-body", sp?.RewriteBody);
-        bool refererFallback = args.Flag("--referer-fallback") || browserBundle;
-        bool cookieJar = args.OptionalValue(out var cookieJarFile, "--cookie-jar");
-        bool cookieJarOff = args.Negated("--cookie-jar");
-        if (cookieJar && cookieJarOff) throw new CliUsageException("--cookie-jar and --no-cookie-jar contradict each other; give one.");
-        if (!cookieJar && !cookieJarOff && sp?.CookieJar == true) { cookieJar = true; cookieJarFile = sp.CookieJarFile; }
-        bool autoToken = args.Switch("--auto-token", sp?.AutoToken);
-        string? corsMaxAgeRaw = args.Value("--cors-max-age") ?? corsProfile?.CorsMaxAge?.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        var corsHeaderSpecs = args.Values("--cors-headers");
-        if (corsHeaderSpecs.Count == 0 && corsProfile?.CorsHeaders is { } profileHeaders) corsHeaderSpecs = profileHeaders.ToList();
-        var corsExposeSpecs = args.Values("--cors-expose");
-        if (corsExposeSpecs.Count == 0 && corsProfile?.CorsExpose is { } profileExpose) corsExposeSpecs = profileExpose.ToList();
-        var corsMethodSpecs = args.Values("--cors-methods");
-        if (corsMethodSpecs.Count == 0 && corsProfile?.CorsMethods is { } profileMethods) corsMethodSpecs = profileMethods.ToList();
-        bool corsNoCredentials = args.Flag("--cors-no-credentials") || corsProfile?.CorsCredentials == false;
-        // Header rules are not a browser concern (they work with or without --browser), but they are
-        // read alongside the browser flags here so every repeatable option is consumed before
-        // Positionals() runs.
-        var requestHeaderSets = args.Values("--request-header");
-        var requestHeaderRemovals = args.Values("--remove-request-header");
-        var responseHeaderSets = args.Values("--response-header");
-        var responseHeaderRemovals = args.Values("--remove-response-header");
-        // Whether an option is on the command line, for those a shared reader has taken already.
-        bool Typed(string name) => args.Original.Any(t => t.Equals(name, StringComparison.OrdinalIgnoreCase) ||
-            t.StartsWith(name + "=", StringComparison.OrdinalIgnoreCase));
-        var transportOverrides = TransportFlags.Parse(args, out bool showRedirects, environment: null, services.Profile);
-        // The gateway hands back the 3xx and the bytes a site sent, over HTTP/1.1 or HTTP/2.
-        if (transportOverrides.Version is HttpVersionMode.Http3)
-            throw new CliUsageException("serve connects to its sites over HTTP/1.1 or HTTP/2; --http3 cannot be used with it.");
-        if (transportOverrides.FollowAsked || transportOverrides.MaxRedirects is not null || showRedirects)
-            throw new CliUsageException("serve follows no redirects, its caller gets each 3xx as the site sent it: -L/--location, --max-redirs and --show-redirects cannot be used with it.");
-        if (Typed("--compressed"))
-            throw new CliUsageException("serve decompresses nothing, its caller gets the bytes the site sent: --compressed cannot be used with it.");
-        string? allowRaw = args.ListValue("--allow") ?? (sp is { Allow.Count: > 0 } ? string.Join(",", sp.Allow) : null);
-        string? listen = args.Value("--listen") ?? sp?.Listen;
-        bool vhost = args.OptionalValue(out var vhostSuffix, "--vhost");
-        bool vhostOff = args.Negated("--vhost");
-        if (vhost && vhostOff) throw new CliUsageException("--vhost and --no-vhost contradict each other; give one.");
-        if (!vhost && !vhostOff && sp?.Vhost == true) { vhost = true; vhostSuffix = sp.VhostSuffix; }
-        bool forwarded = args.Switch("--forwarded", sp?.Forwarded);
-        string? maxBodyRaw = args.Value("--max-body") ?? sp?.MaxBody;
-        string? maxConnectionsRaw = args.Value("--max-connections") ?? sp?.MaxConnections?.ToString();
-        string? maxRequestsRaw = args.Value("--max-requests") ?? sp?.MaxRequests?.ToString();
-        string? lifetimeRaw = args.Value("--connection-lifetime") ?? sp?.ConnectionLifetime?.ToString();
+        private readonly Args args;
+        private readonly TextWriter stdout, stderr;
+        private readonly CliServices services;
+        private readonly ServeProfile? sp;
 
-        bool check = args.Flag("--check");
-        bool printPac = args.Flag("--print-pac");
-        bool tls = args.Switch("--tls", sp?.Tls);
-        bool tlsTrust = args.Flag("--tls-trust");
-        bool tlsUntrust = args.Flag("--tls-untrust");
-        bool h2Listener = args.Flag("--h2-listener");
-        string? shadowUrlRaw = args.Value("--shadow");
-        string? shadowRateRaw = args.Value("--shadow-rate");
-        string? shadowCertSel = args.Value("--shadow-cert");
-        string? shadowCertPassword = args.Value("--shadow-cert-password");
-        string? shadowKeyFile = args.Value("--shadow-key-file");
-        var shadowCaFiles = args.Values("--shadow-ca-file");
-        bool shadowInsecure = args.Flag("--shadow-insecure");
-        string? shadowTimeoutRaw = args.Value("--shadow-timeout");
-        string? shadowMaxBodyRaw = args.Value("--shadow-max-body");
-        var shadowIgnores = args.Values("--shadow-ignore");
-        string? shadowDiffPath = args.Value("--shadow-diff");
-        string? shadowExportSuitePath = args.Value("--shadow-export-suite");
-        string? recordPath = args.Value("--record");
-        string? replayPath = args.Value("--replay");
-        bool recordIncludeSecrets = args.Flag("--record-include-secrets");
+        // What was typed, or else what the profile says.
+        private readonly string store;
+        private readonly string? portRaw, winUser, winPass, token, timeoutRaw, workspace, allowRaw;
+        private readonly string? maxBodyRaw, maxConnectionsRaw, maxRequestsRaw, lifetimeRaw;
+        private readonly bool insecure, windowsAuth, quiet, forwarded, check, printPac, openTyped, vhost;
+        private readonly string? openPath, vhostSuffix, cookieJarFile;
+        private readonly List<string> upstreamSpecs, routesFiles;
+        private readonly bool tls, tlsTrust, tlsUntrust, h2Listener;
+        private readonly bool browserBundle, cors, corsNoCredentials, rewriteCookies, rewriteLocation, allowUpgrade, rewriteOrigin;
+        private readonly bool stripCsp, framingTyped, rewriteBody, refererFallback, cookieJar, autoToken;
+        private readonly string? corsOrigins, corsMaxAgeRaw;
+        private readonly List<string> frameOrigins, corsHeaderSpecs, corsExposeSpecs, corsMethodSpecs;
+        private readonly List<string> requestHeaderSets, requestHeaderRemovals, responseHeaderSets, responseHeaderRemovals;
+        private readonly TransportOverrides transportOverrides;
+        private readonly string? shadowUrlRaw, shadowRateRaw, shadowCertSel, shadowCertPassword, shadowKeyFile, shadowTimeoutRaw, shadowMaxBodyRaw;
+        private readonly string? shadowDiffPath, shadowExportSuitePath, recordPath, replayPath;
+        private readonly List<string> shadowCaFiles, shadowIgnores;
+        private readonly bool shadowInsecure, recordIncludeSecrets;
+        private string? listen;
 
-        bool anyShadowSecondary = shadowRateRaw is not null || shadowCertSel is not null || shadowCertPassword is not null ||
-            shadowKeyFile is not null || shadowCaFiles.Count > 0 ||
-            shadowInsecure || shadowTimeoutRaw is not null || shadowMaxBodyRaw is not null ||
-            shadowIgnores.Count > 0 || shadowDiffPath is not null || shadowExportSuitePath is not null;
-        if (anyShadowSecondary && string.IsNullOrWhiteSpace(shadowUrlRaw))
-            throw new CliUsageException("--shadow-* options require --shadow <url>.");
-        if (shadowCertSel is null && (shadowCertPassword is not null || shadowKeyFile is not null))
-            throw new CliUsageException("--shadow-cert-password and --shadow-key-file belong to a certificate file: name it with --shadow-cert.");
+        // What the checks made of it.
+        private Uri? shadowUri;
+        private double shadowRate = 1.0;
+        private int shadowTimeoutSec = 10, shadowMaxBody = 1024 * 1024;
+        private ExtraRootSet? shadowExtraRoots;
+        private X509Certificate2? cert, shadowCert;
+        private List<string> positionals = [];
+        private IReadOnlyList<GatewayRouteSpec>? profileSites;
+        private int port, timeoutSeconds, maxConnections, maxRequests, corsMaxAge;
+        private TimeSpan connectionLifetime;
+        private long? maxBody;
+        private UpstreamAllowlist? allow;
+        private IReadOnlyList<string>? corsAllowHeaders, corsExposeHeaders;
+        private List<string>? corsAllowMethods;
 
-        Uri? shadowUri = null;
-        double shadowRate = 1.0;
-        int shadowTimeoutSec = 10;
-        int shadowMaxBody = 1024 * 1024;
-        ExtraRootSet? shadowExtraRoots = null;
-        if (!string.IsNullOrWhiteSpace(shadowUrlRaw))
-        {
-            if (!Uri.TryCreate(shadowUrlRaw, UriKind.Absolute, out shadowUri) || shadowUri.Scheme is not ("http" or "https"))
-                throw new CliUsageException($"--shadow expects an absolute http(s) URL, got '{MarkdownSecrets.RedactUrl(shadowUrlRaw)}'.");
-            RefuseCredentials(shadowUri, "--shadow");
-            if (shadowRateRaw is not null &&
-                (!double.TryParse(shadowRateRaw, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out shadowRate) ||
-                 !double.IsFinite(shadowRate) || shadowRate < 0.0 || shadowRate > 1.0))
-                throw new CliUsageException($"--shadow-rate expects a finite number in 0.0–1.0, got '{shadowRateRaw}'.");
-            if (shadowTimeoutRaw is not null && (!int.TryParse(shadowTimeoutRaw, out shadowTimeoutSec) || shadowTimeoutSec <= 0))
-                throw new CliUsageException($"--shadow-timeout expects a positive number of seconds, got '{shadowTimeoutRaw}'.");
-            if (shadowMaxBodyRaw is not null && (!int.TryParse(shadowMaxBodyRaw, out shadowMaxBody) || shadowMaxBody < 0))
-                throw new CliUsageException($"--shadow-max-body expects a non-negative byte count, got '{shadowMaxBodyRaw}'.");
-            if (shadowCaFiles.Count > 0)
-            {
-                try { shadowExtraRoots = ExtraRootSet.Load(shadowCaFiles); }
-                catch (CertificateFileException ex) { throw new CliDataException(ex.Message); }
-            }
-        }
-
-        // Record captures what the upstream really said; replay answers WITHOUT an upstream. Doing
-        // both at once has no meaning — you cannot record a session you are inventing.
-        if (recordPath is not null && replayPath is not null)
-            throw new CliUsageException("--record and --replay are mutually exclusive: one captures the upstream, the other answers without it.");
-        if (shadowUri is not null && replayPath is not null)
-            throw new CliUsageException("--shadow and --replay are mutually exclusive: replay answers without forwarding upstream.");
-        if (recordIncludeSecrets && recordPath is null)
-            throw new CliUsageException("--record-include-secrets only applies with --record.");
-        if (h2Listener)
-        {
-            if (replayPath is not null || recordPath is not null)
-                throw new CliUsageException("--h2-listener cannot be combined with --replay or --record.");
-            if (vhost || listen is not null || tlsTrust)
-                throw new CliUsageException("--h2-listener does not support --vhost, --listen, or --tls-trust (it binds loopback directly without HTTP.sys).");
-            if (cors || browserBundle || rewriteCookies || rewriteLocation || allowUpgrade || rewriteOrigin || stripCsp || framingTyped || rewriteBody || refererFallback || cookieJar || autoToken)
-                throw new CliUsageException("--h2-listener cannot be combined with browser/CORS/cookie-jar/auto-token rewriting flags.");
-            if (requestHeaderSets.Count > 0 || requestHeaderRemovals.Count > 0 || responseHeaderSets.Count > 0 || responseHeaderRemovals.Count > 0 || forwarded)
-                throw new CliUsageException("--h2-listener does not support --request-header/--response-header/--forwarded rewriting flags.");
-        }
-
-        if (services.SafeMode)
-        {
-            if (tls || tlsTrust || tlsUntrust)
-                throw new CliUsageException(SafeModePolicy.DescribeBlockedAction("serve --tls/--tls-trust/--tls-untrust"));
-            if (h2Listener)
-                throw new CliUsageException(SafeModePolicy.DescribeBlockedAction("serve --h2-listener (forwards arbitrary HTTP/2 and gRPC writes)"));
-            if (allowUpgrade || browserBundle)
-                throw new CliUsageException(SafeModePolicy.DescribeBlockedAction("serve --allow-upgrade/--browser (permits WebSocket upgrade writes)"));
-            if (shadowUri is not null)
-                throw new CliUsageException(SafeModePolicy.DescribeBlockedAction("serve --shadow"));
-        }
-
-        if (tlsUntrust)
-        {
-            // A standalone maintenance action: it removes a certificate this tool installed and has
-            // nothing to do with starting a listener.
-            if (tls || tlsTrust)
-                throw new CliUsageException("--tls-untrust is a standalone action; run 'certapi serve --tls-untrust' on its own.");
-            return UntrustGatewayCertificate(stderr);
-        }
-        if (tlsTrust && !tls)
-            throw new CliUsageException("--tls-trust only applies together with --tls.");
-        if (listen is not null)
-        {
-            listen = listen.Trim();
-            if (listen.Length == 0) throw new CliUsageException("--listen needs an address, 0.0.0.0, or +.");
-            if (listen is not ("+" or "*" or "0.0.0.0" or "::" or "localhost") && !System.Net.IPAddress.TryParse(listen, out _))
-                throw new CliUsageException($"--listen expects an IP address, 0.0.0.0, or +, got '{listen}'.");
-            if (!IsLoopbackListen(listen) && token is null)
-                throw new CliUsageException("--listen beyond loopback needs --token: anything that reaches the port reaches your client certificate.");
-            if (tls && listen is not ("127.0.0.1" or "::1"))
-                throw new CliUsageException("--listen cannot be combined with --tls: the gateway certificate is bound to 127.0.0.1 only.");
-        }
-
-        // Resolve the certificate before Positionals() rejects its options (store or a file). The
-        // standalone --tls-untrust path above returns before this, so it never touches the store to
-        // resolve a client certificate it will never use.
-        var cert = CliCert.Resolve(args, store, services, stderr, Environment.GetEnvironmentVariable, out var certOrigin);
+        // The gateway, each part set by the step that makes it.
+        private HeaderRules headerRules = null!;
+        private bool anyHeaderRule;
+        private GatewayRoutes routes = null!;
+        private TransportOptions transport = null!;
+        private ServeLog serveLog = null!;
+        private string scheme = "http";
+        private BrowserOptions browser = null!;
+        private AppState trustState = null!;
+        private TrustPredicates trustPredicates = null!;
+        private MtlsGateway gateway = null!;
+        private GatewayWebSocketRelay? relay;
+        private VirtualHosts? vhosts;
+        private ServePolicy policy = null!;
+        private HarReplaySource? replay;
+        private GatewayRecorder? recorder;
+        private List<string> summary = [];
+        private ConsoleClose console = null!;
         // Every certificate the gateway is given, with how it was chosen, so a renewal is found while it runs.
-        var watchedCertificates = new List<(X509Certificate2 Certificate, CertificateOrigin Origin)>();
-        if (cert is not null && certOrigin is not null) watchedCertificates.Add((cert, certOrigin));
+        private readonly List<(X509Certificate2 Certificate, CertificateOrigin Origin)> watchedCertificates = [];
 
-        var positionals = args.Positionals();
-        // The positional upstream is sugar for --upstream /=<url>, so one form, the other, or both
-        // is fine — but a gateway with nothing to forward to, or a second bare URL with no mount
-        // point to tell it apart from the first, has no sensible reading.
-        if (positionals.Count > 1) throw new CliUsageException(Help);
-        // Sites are one choice too: any typed on the command line replace the profile's list
-        // whole, rather than mixing two lists nobody wrote together.
-        bool sitesTyped = positionals.Count > 0 || upstreamSpecs.Count > 0 || routesFiles.Count > 0;
-        var profileSites = !sitesTyped && sp is { Sites.Count: > 0 } ? sp.Sites : null;
-        if (sitesTyped && sp is { Sites.Count: > 0 })
-            stderr.WriteLine($"note: sites given on the command line replace the {sp.Sites.Count} in profile '{services.Profile!.Name}'.");
-        if (!sitesTyped && profileSites is null && allowRaw is null) throw new CliUsageException(Help);
-        if (portRaw is null) throw new CliUsageException("serve needs --port <n> (or \"port\" in the profile's serve section).");
-        if (!int.TryParse(portRaw, out int port) || port is < 1 or > 65535)
-            throw new CliUsageException($"--port expects 1-65535, got '{portRaw}'.");
-
-        int timeoutSeconds = 100;
-        if (timeoutRaw is not null && (!int.TryParse(timeoutRaw, out timeoutSeconds) || timeoutSeconds <= 0))
-            throw new CliUsageException($"--timeout expects a positive number of seconds, got '{timeoutRaw}'.");
-
-        int maxConnections = MtlsGateway.DefaultMaxConnectionsPerSite;
-        if (maxConnectionsRaw is not null && (!int.TryParse(maxConnectionsRaw, out maxConnections) || maxConnections is < 1 or > 1000))
-            throw new CliUsageException($"--max-connections expects 1-1000, got '{maxConnectionsRaw}'.");
-        int maxRequests = DefaultMaxRequests;
-        if (maxRequestsRaw is not null && (!int.TryParse(maxRequestsRaw, out maxRequests) || maxRequests is < 1 or > 100_000))
-            throw new CliUsageException($"--max-requests expects 1-100000, got '{maxRequestsRaw}'.");
-
-        var connectionLifetime = MtlsGateway.DefaultConnectionLifetime;
-        if (lifetimeRaw is not null)
+        public Session(Args args, TextWriter stdout, TextWriter stderr, CliServices services)
         {
-            if (!int.TryParse(lifetimeRaw, out int lifetimeSeconds) || lifetimeSeconds is < 0 or > 86_400)
-                throw new CliUsageException($"--connection-lifetime expects 0-86400 seconds (0: keep a connection while it is in use), got '{lifetimeRaw}'.");
-            connectionLifetime = lifetimeSeconds == 0 ? Timeout.InfiniteTimeSpan : TimeSpan.FromSeconds(lifetimeSeconds);
-        }
-
-        long? maxBody = null;
-        if (maxBodyRaw is not null)
-        {
-            maxBody = ParseSize(maxBodyRaw)
-                ?? throw new CliUsageException($"--max-body expects a byte count (suffixes k/m/g allowed), got '{maxBodyRaw}'.");
-        }
-        // Said here, so the table, /_certapi/routes and the listener all name the same limit.
-        if (h2Listener) maxBody = Math.Min(maxBody ?? Http2GatewayServer.DefaultMaxRequestBodyBytes, Http2GatewayServer.LargestRequestBodyBytes);
-
-        UpstreamAllowlist? allow = null;
-        if (allowRaw is not null)
-        {
-            var entries = allowRaw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            if (entries.Length == 0)
-                throw new CliUsageException("--allow expects a comma-separated list of hosts (exact, *.suffix, or *).");
-            foreach (var e in entries)
-                if (e.Contains('/') || e.Contains(':') || e.Contains(' '))
-                    throw new CliUsageException($"--allow entries are host names, not URLs or host:port, got '{e}'.");
-            allow = new UpstreamAllowlist(entries);
-        }
-        // The signed-in Windows account answers whatever Negotiate/NTLM challenge an upstream sends.
-        // With --allow * a caller can name any host, and that host can ask for it.
-        if (allow is { AllowsAnyHost: true } && (windowsAuth || winUser is not null))
-            throw new CliUsageException("--windows-auth cannot be combined with --allow *: any host a caller names could ask for your Windows sign-in. List the hosts instead.");
-
-        static IReadOnlyList<string>? HeaderList(IReadOnlyList<string> specs) => specs.Count == 0 ? null :
-            specs.SelectMany(v => v.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-                .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        var corsAllowHeaders = HeaderList(corsHeaderSpecs);
-        var corsExposeHeaders = HeaderList(corsExposeSpecs);
-        var corsAllowMethods = HeaderList(corsMethodSpecs)?.Select(m => m.ToUpperInvariant()).ToList();
-        if ((corsAllowHeaders is not null || corsExposeHeaders is not null || corsAllowMethods is not null || corsNoCredentials) && !cors)
-            throw new CliUsageException("--cors-headers, --cors-expose, --cors-methods and --cors-no-credentials shape the CORS answers, so they need --cors (or --browser).");
-        foreach (var name in corsAllowMethods ?? new List<string>())
-            if (name.Length == 0 || !name.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_'))
-                throw new CliUsageException($"'{name}' is not an HTTP method.");
-        foreach (var name in (corsAllowHeaders ?? Array.Empty<string>()).Concat(corsExposeHeaders ?? Array.Empty<string>()))
-            if (name != "*" && !name.All(c => c > 0x20 && c < 0x7F && !"()<>@,;:\\\"/[]?={}".Contains(c)))
-                throw new CliUsageException($"'{name}' is not a header name.");
-        int corsMaxAge = BrowserOptions.DefaultCorsMaxAgeSeconds;
-        if (corsMaxAgeRaw is not null)
-        {
-            if (!int.TryParse(corsMaxAgeRaw, out corsMaxAge) || corsMaxAge < 0)
-                throw new CliUsageException(
-                    $"--cors-max-age expects a whole number of seconds (0 or more), got '{corsMaxAgeRaw}'.");
-            if (!cors)
-                throw new CliUsageException("--cors-max-age only applies together with --cors (or --browser).");
-        }
-
-        // Built here, before the listener binds or the gateway is constructed, rather than lazily on
-        // the first request that would need them: a refused header is a mistake in the command line,
-        // and the operator should learn about it from a usage error, not by discovering it later from
-        // traffic that already went through.
-        var requestSets = AsHeaderValues(ParseHeaderSets(requestHeaderSets, "--request-header"));
-        var requestRemovals = ParseHeaderRemovals(requestHeaderRemovals, "--remove-request-header");
-        var responseSets = AsHeaderValues(ParseHeaderSets(responseHeaderSets, "--response-header"));
-        var responseRemovals = ParseHeaderRemovals(responseHeaderRemovals, "--remove-response-header");
-        var headerRules = HeaderRules.TryCreate(
-                              requestSets, requestRemovals, responseSets, responseRemovals,
-                              out var headerRuleProblem)
-                          ?? throw new CliUsageException(headerRuleProblem!);
-
-        var routeList = new List<GatewayRoute>();
-        // Resolve the positional upstream: an absolute http(s) URL, or a saved-website name.
-        if (positionals.Count == 1)
-            routeList.Add(new GatewayRoute("/", ResolveUpstream(positionals[0], workspace, services, stderr)));
-        foreach (var spec in upstreamSpecs)
-        {
-            var site = ParseUpstream(spec);
-            routeList.Add(site);
-            // Only scheme, host and port are kept; a path in the URL would otherwise vanish unseen.
-            if (PathIn(spec[(spec.IndexOf('=') + 1)..]) is { } dropped)
-                stderr.WriteLine($"note: --upstream {MarkdownSecrets.RedactUrl(spec)}: only the scheme, host and port are used; request {site.PathPrefix.TrimEnd('/')}{dropped}… to reach {dropped}….");
-        }
-        if (positionals.Count == 1 && PathIn(positionals[0]) is { } droppedRoot)
-            stderr.WriteLine($"note: {MarkdownSecrets.RedactUrl(positionals[0])}: only the scheme, host and port are used; request {droppedRoot}… to reach it.");
-        foreach (var routesFile in routesFiles) routeList.AddRange(LoadRoutesFile(routesFile, store, services, stderr, transportOverrides.ExtraRoots, watchedCertificates));
-        if (profileSites is not null)
-            routeList.AddRange(BuildSites(profileSites, $"profile '{services.Profile!.Name}'", store, services, stderr, transportOverrides.ExtraRoots, watchedCertificates));
-
-        GatewayRoutes routes;
-        // Two upstreams on one mount point is a configuration mistake with no right answer, so it is
-        // refused here rather than quietly sending that prefix's traffic to whichever came last.
-        try { routes = new GatewayRoutes(routeList); }
-        // The parameter-name suffix ArgumentException appends is about the API it guards, not about
-        // the command line the user typed; the sentence before it is the part they need.
-        catch (ArgumentException ex) { throw new CliUsageException(ex.Message.Split(" (Parameter")[0]); }
-
-        // Only the settings that decide how the gateway *reaches* an upstream matter here; the rest
-        // are accepted (the shared parser consumes them) and documented as not applying. Validated
-        // per route before the listener binds, so an unusable combination is a usage error rather
-        // than a setting silently dropped on the floor.
-        var transport = transportOverrides.ApplyTo(new TransportOptions());
-        if (h2Listener && transportOverrides.Version is null)
-            transport = transport with { Version = HttpVersionMode.Http2 };
-        // The gateway retries on its callers' behalf only when asked to for the gateway: --retry
-        // typed here, or the profile's serve section. A profile's top-level retry is for send, and
-        // a caller that retries itself would otherwise have each of its attempts multiplied.
-        bool retryTyped = Typed("--retry");
-        if (!retryTyped)
-        {
-            if (sp?.Retry is < 0 or > 100)
-                throw new CliUsageException($"profile serve.retry expects 0-100, got {sp.Retry}.");
-            transport = transport with { Retries = sp?.Retry ?? 0 };
-            if (transport.Retries == 0 && (Typed("--retry-on") || Typed("--retry-delay") || Typed("--retry-unsafe") || Typed("--no-retry-transport")))
-                throw new CliUsageException("--retry-on, --retry-delay, --retry-unsafe and --no-retry-transport shape the retries --retry asks for, so they need --retry <n>.");
-        }
-        foreach (var route in routes.All)
-        {
-            var siteTransport = route.Settings?.Sni is { } siteSni ? transport with { Sni = siteSni } : transport;
-            if (ApiClient.ValidateTransport(siteTransport, route.Upstream.ToString()) is { } transportProblem)
-                throw new CliUsageException(route.Settings?.Sni is null ? transportProblem : $"site {route.Name ?? route.PathPrefix}: {transportProblem.Replace("--sni", "\"sni\"")}");
-        }
-        // Whether a proxy applies to a host on the --allow list is known when a caller names it, except
-        // when one was named here for all of them.
-        if (allow is not null && ApiClient.ValidateTransport(transport,
-                transport.Proxy == ProxyMode.Explicit && transport.NoProxy.Count == 0 ? "https://any.invalid/" : "") is { } dynamicProblem)
-            throw new CliUsageException(dynamicProblem);
-
-        // Written by a background thread (ServeLog): a console that blocks (a QuickEdit selection)
-        // or draws slowly (a remote session) must never hold up a request the gateway is relaying.
-        using var serveLog = new ServeLog(stderr, rateLimit: services.StderrIsTerminal, heldBack: services.Log.Note);
-        // -q silences the table, the request lines and notes; a warning still prints.
-        static bool IsWarning(string line) => line.AsSpan().TrimStart().StartsWith("warning:", StringComparison.Ordinal);
-        void Log(string line) { if (!quiet || IsWarning(line)) serveLog.Write(line); }
-        void RequestLog(string line) { if (!quiet || IsWarning(line)) serveLog.WriteRequest(line); }
-
-        // The origin the browser is actually talking to, which is what a rewritten Location and an
-        // allow-origin decision are measured against. https when --tls is on, so Location rewriting
-        // targets the right scheme and Secure/SameSite=None survive as the upstream sent them.
-        string scheme = tls ? "https" : "http";
-        var browser = new BrowserOptions(
-            cors, ParseOrigins(corsOrigins), rewriteCookies, rewriteLocation, allowUpgrade,
-            LocalOrigin: new Uri($"{scheme}://127.0.0.1:{port}"))
-        {
-            SecureOrigin = tls, CorsMaxAgeSeconds = corsMaxAge, RewriteOrigin = rewriteOrigin, StripCsp = stripCsp,
-            CorsAllowHeaders = corsAllowHeaders, CorsExposeHeaders = corsExposeHeaders,
-            CorsAllowMethods = corsAllowMethods, CorsCredentials = !corsNoCredentials,
-            RewriteBody = rewriteBody
-        };
-
-        // Pins come from the same state file saved-website names resolve against; loaded here (not
-        // lazily) because the gateway's upstream connections need them for their whole lifetime.
-        // With this, an upstream pinned via `certapi trust add` is reachable without --insecure —
-        // the gateway was the last connection in the product that could not say that.
-        var trustState = CliWorkspace.Load(workspace, services.LiveStatePath, stderr);
-        var trustPredicates = new TrustPredicates(trustState);
-        using var gateway = services.GatewayFactory(
-            routes, cert, insecure, TimeSpan.FromSeconds(timeoutSeconds), transport, trustPredicates.For);
-        if (allow is not null) gateway.EnableDynamicUpstreams(allow);
-        gateway.SafeMode = services.SafeMode;
-        gateway.PlainHttp2 = transportOverrides.Version is HttpVersionMode.Http2;
-        gateway.PriorKnowledgeHttp2 = Typed("--http2-prior-knowledge");
-        gateway.MaxConnectionsPerSite = maxConnections;
-        gateway.ConnectionLifetime = connectionLifetime;
-        if (winUser is not null || windowsAuth)
-            gateway.UseWindowsAuth(winUser is not null ? WindowsAuthOptions.FromCredentials(winUser, winPass) : new WindowsAuthOptions(true));
-        // Now that the gateway exists, a Location to any host it can reach is rewritten back
-        // through it rather than left to leave.
-        browser = browser with { GatewayPathFor = gateway.PathFor };
-        // An upgrade cannot go through the gateway at all — HttpClient cannot carry one — so it
-        // gets its own relay, built only when upgrades are actually allowed. It connects through
-        // the gateway's own handler configuration, so proxy, pins, roots and the certificate apply.
-        var relay = !allowUpgrade ? null
-            : timeoutRaw is null ? new GatewayWebSocketRelay(gateway)
-            : new GatewayWebSocketRelay(gateway) { ConnectBudget = TimeSpan.FromSeconds(timeoutSeconds) };
-        VirtualHosts? vhosts = null;
-        if (vhost)
-        {
-            string suffix = vhostSuffix ?? VirtualHosts.DefaultSuffix;
-            if (Uri.CheckHostName(suffix.Trim().TrimStart('.')) == UriHostNameType.Unknown)
-                throw new CliUsageException($"--vhost '{suffix}': give a DNS name such as gw.localhost.");
-            try { vhosts = new VirtualHosts(routes, suffix, scheme, port); }
-            catch (ArgumentException ex) { throw new CliUsageException("--vhost: " + ex.Message.Split(" (Parameter")[0]); }
-        }
-        browser = browser with
-        {
-            SharedOrigin = vhosts is null,
-            FrameAncestors = framingTyped ? (frameOrigins.Count == 0 ? BrowserOptions.LocalFrameAncestors : frameOrigins) : null
-        };
-        var policy = new ServePolicy(token, forwarded, maxBody, $"127.0.0.1:{port}", scheme)
-        {
-            VirtualHosts = vhosts,
-            // A loopback --listen is still loopback-only: --vhost binds the wildcard, and without
-            // this a --listen 127.0.0.1 (which needs no --token) would answer the whole network.
-            LoopbackOnly = IsLoopbackListen(listen),
-            CookieJar = cookieJar ? LoadGatewayJar(cookieJarFile, stderr) : null,
-            TokenState = autoToken ? trustState : null,
-            RefererFallback = refererFallback
-        };
-
-        // Replay answers from a recorded HAR and never contacts the upstream; record captures every
-        // forwarded exchange and writes the HAR on shutdown. Both reuse the same format the rest of
-        // the product reads and writes, so a session captured here replays here (or through `mock`).
-        HarReplaySource? replay = null;
-        if (replayPath is not null)
-        {
-            if (!File.Exists(replayPath)) throw new CliDataException($"File not found: {replayPath}");
-            Har replayHar;
-            try { replayHar = HarReader.ParseFile(replayPath); }
-            catch (HarFormatException ex) { throw new CliDataException(ex.Message); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { throw new CliDataException($"Could not read HAR file '{replayPath}': {ex.Message}"); }
-            replay = new HarReplaySource(replayHar);
-        }
-        var recorder = recordPath is not null ? new GatewayRecorder(recordIncludeSecrets) : null;
-        string localBase = $"{scheme}://127.0.0.1:{port}";
-
-        // The table of sites and what the gateway does to all of them — the startup banner and the
-        // whole output of --check, built once so the two can never disagree.
-        var browserParts = new List<string>();
-        if (cors) browserParts.Add(corsOrigins is null ? "cors (pages on this machine)" : "cors (" + corsOrigins + ")");
-        if (rewriteCookies) browserParts.Add("rewrite-cookies");
-        if (rewriteLocation) browserParts.Add("rewrite-location");
-        if (allowUpgrade) browserParts.Add("allow-upgrade");
-        if (rewriteOrigin) browserParts.Add("rewrite-origin");
-        if (stripCsp) browserParts.Add("strip-csp");
-        if (refererFallback) browserParts.Add("referer-fallback");
-        if (rewriteBody) browserParts.Add("rewrite-body");
-        var summary = new List<string>
-        {
-            ServeSummary.Render(ServeSummary.Rows(routes, gateway, vhosts, allow, scheme, port)),
-            ServeSummary.Gateway(new ServeSummary.GatewayFacts
+            (this.args, this.stdout, this.stderr, this.services) = (args, stdout, stderr, services);
+            // The profile's serve section supplies anything not typed: a flag on the command line
+            // always wins, the same rule every other command follows.
+            sp = services.Profile?.Serve;
+            portRaw = args.Value("--port") ?? sp?.Port?.ToString();
+            store = args.Value("--store") ?? services.Profile?.Store ?? "CurrentUser";
+            insecure = args.Switch("--insecure", services.Profile?.Insecure);
+            bool windowsAuthTyped = args.Flag("--windows-auth", "--ntlm", "--negotiate");
+            bool windowsAuthOff = args.Negated("--windows-auth");
+            if (windowsAuthTyped && windowsAuthOff)
+                throw new CliUsageException("--windows-auth and --no-windows-auth contradict each other; give one.");
+            string? winUserTyped = args.Value("--windows-user");
+            string? winPassTyped = args.Value("--windows-password");
+            // Windows credentials are one choice: typed ones replace the profile's as a pair.
+            bool windowsCredsTyped = windowsAuthTyped || windowsAuthOff || winUserTyped is not null || winPassTyped is not null;
+            windowsAuth = windowsCredsTyped ? windowsAuthTyped : sp?.WindowsAuth == true;
+            winUser = windowsCredsTyped ? winUserTyped : sp?.WindowsUser;
+            winPass = windowsCredsTyped ? winPassTyped : sp?.WindowsPassword;
+            if (winPass is not null && winUser is null)
+                throw new CliUsageException("--windows-password needs --windows-user.");
+            token = args.Value("--token") ?? sp?.Token;
+            // An empty value — an unset variable in a script, say — would satisfy the token check for
+            // anyone who sends an empty header, while the banner says a token is required.
+            if (token is not null && token.Trim().Length == 0)
+                throw new CliUsageException("--token needs a value: an empty token would let any caller in.");
+            timeoutRaw = args.Value("--timeout") ?? sp?.Timeout?.ToString();
+            workspace = args.Value("--workspace") ?? services.Profile?.Workspace;
+            quiet = args.Flag("-q", "--quiet");
+            upstreamSpecs = args.Values("--upstream");
+            routesFiles = args.Values("--routes");
+            // --browser is a bundle over the four accommodations, each of which still works on its own;
+            // the flag is read first so every one of them is consumed either way.
+            browserBundle = args.Switch("--browser", sp?.Browser);
+            // --cors may be repeated with origins, which add up; a bare --cors among them changes nothing.
+            bool corsTyped = false;
+            var corsOriginList = new List<string>();
+            while (args.OptionalValue(out var oneCors, "--cors"))
             {
-                Certificate = cert, Insecure = insecure,
-                CaFiles = transport.ExtraRoots is { } roots ? string.Join(", ", roots.Sources.Select(Path.GetFileName)) : null,
-                Proxy = transport.Proxy switch
-                {
-                    ProxyMode.None => "none",
-                    ProxyMode.System => transport.PacUrl is { } pac ? "pac " + pac : null,
-                    _ => transport.ProxyUrl is { } url ? MarkdownSecrets.RedactUrl(url) : null
-                },
-                Revocation = transport.Revocation,
-                BrowserBundle = browserBundle, Browser = browserParts,
-                CookieJar = cookieJar ? cookieJarFile ?? "memory" : null, AutoToken = autoToken,
-                WindowsAuth = gateway.WindowsAuth, Token = token is not null, Listen = listen,
-                Forwarded = forwarded, MaxBody = maxBody,
-                HeaderRules = requestSets.Count + requestRemovals.Count + responseSets.Count + responseRemovals.Count > 0,
-                Tls = tls,
-                Retries = transport.Retries,
-                Http2 = transport.Version == HttpVersionMode.Http2,
-            }),
-        };
-        if (vhosts is not null)
-        {
-            summary.Add($"  127.0.0.1:{port} answers in path form too (/<site>/…).");
-            if (listen is null) summary.Add("  virtual hosts answer loopback callers only; add --listen (and --token) to reach them from elsewhere.");
-            if (tls)
-            {
-                VirtualHosts.CertificateNames(vhosts.Suffix, allow?.Entries, out bool uncovered);
-                summary.Add($"  the gateway certificate names {vhosts.Suffix}, every site under it" +
-                            (allow is null ? "." : " and each allowed host on its default https port.") +
-                            (uncovered || allow is not null ? " An allowed host on another port or over http (or under --allow *) warns once in the browser." : ""));
+                corsTyped = true;
+                if (oneCors is not null) corsOriginList.Add(oneCors);
             }
-        }
-        if (allow is { AllowsAnyHost: true })
-            summary.Add("  warning: --allow * makes this an open relay carrying your client certificate to any host a local caller names.");
-        if (allow is not null && allow.Entries.Any(e => e.StartsWith("*.", StringComparison.Ordinal)) && (windowsAuth || winUser is not null))
-            summary.Add("  warning: --windows-auth with a wildcard --allow entry answers a Windows sign-in challenge from any host under it that a caller names.");
-        if (token is not null && token.Length < 16)
-            summary.Add("  warning: the --token is shorter than 16 characters; use a long random value.");
-        if (cookieJarFile is not null) summary.Add($"  the cookie jar is written to {cookieJarFile} (encrypted) at shutdown.");
-        if (replay is not null)
-            summary.Add($"  replay mode: answering from {replayPath} ({replay.Count} recorded exchange(s)) — the upstream is never contacted.");
-        if (recorder is not null)
-            summary.Add($"  recording every forwarded exchange to {recordPath}" + (recordIncludeSecrets ? " (secrets included)." : " (credential headers, credential query values — redirect addresses included — and credential fields in JSON and form bodies are redacted; other body content is kept; --record-include-secrets keeps everything)."));
-
-        X509Certificate2? shadowCert = null;
-        if (shadowUri is not null)
-        {
-            shadowCert = shadowCertSel is null
-                ? cert
-                : ResolveShadowCert(shadowCertSel, shadowCertPassword, shadowKeyFile, store, services);
-            string safeShadowUrl = HarWriter.RecordedUrl(shadowUri.AbsoluteUri, includeSecrets: false);
-            summary.Add($"  shadowing {shadowRate * 100:0.#}% of forwarded requests to {safeShadowUrl} (max body {shadowMaxBody} B, timeout {shadowTimeoutSec} s" +
-                (transport.Proxy == ProxyMode.Explicit || transport.PacUrl is not null ? ", connected directly and not through the proxy)" : ")") +
-                (shadowDiffPath is not null ? $" · diff -> {shadowDiffPath}" : "") +
-                (shadowExportSuitePath is not null ? $" · suite -> {shadowExportSuitePath}" : ""));
-        }
-
-        if (printPac)
-        {
-            stdout.WriteLine(BuildPacScript(routes, allow, port));
-            // Also with -q: whoever installs the script without knowing this loses every site it names.
-            stderr.WriteLine($"warning: serve is a gateway that callers address directly, not a proxy: it answers what a browser sends to a proxy with 404 or 400. " +
-                             $"The script works only while a proxy listens on 127.0.0.1:{port}, for example `certapi mitm --port {port}`.");
-            return ExitCodes.Ok;
-        }
-
-        // Written when the gateway stops, so made sure of now.
-        void MakeSureOf(string option, string? file)
-        {
-            if (file is null) return;
-            try { GatewayRecorder.EnsureWritable(file, createFolder: !check); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
-            { throw new CliDataException($"{option}: cannot write to {file}: {ex.Message}"); }
-        }
-        MakeSureOf("--record", recordPath);
-        MakeSureOf("--shadow-diff", shadowDiffPath);
-        MakeSureOf("--shadow-export-suite", shadowExportSuitePath);
-
-        // --check stops here: every site, certificate, file and flag has been resolved and
-        // validated, and nothing has been bound, installed or contacted.
-        if (check)
-        {
-            int siteCount = routes.All.Count;
-            stdout.WriteLine($"serve configuration is valid: {siteCount} site{(siteCount == 1 ? "" : "s")}" +
-                             (allow is null ? "" : $" and dynamic hosts ({string.Join(", ", allow.Entries)})") +
-                             $" on {scheme}://127.0.0.1:{port}/" + (vhosts is null ? "" : $" and {scheme}://*.{vhosts.Suffix}:{port}/") + ".");
-            foreach (var line in summary) stdout.WriteLine(line);
-            if (tls) stdout.WriteLine("  --tls: the certificate binding for the port is checked when the gateway starts.");
-            stdout.WriteLine("Nothing was bound or contacted. Run the same command without --check to start it.");
-            return ExitCodes.Ok;
-        }
-
-        // The recording, the cookie jar and the shadow results are written at the end, so closing the
-        // console window has to let the gateway come to it.
-        using var console = new ConsoleClose(services.Cancel);
-
-        void OpenWhenAsked()
-        {
-            if (!openTyped) return;
-            // The first site's own address unless a path was given; only ever a URL on this gateway.
-            string first = vhosts is not null && routes.All.Count > 0
-                ? $"{scheme}://{vhosts.HostFor(routes.All[0])}:{port}/"
-                : $"{scheme}://127.0.0.1:{port}" + (routes.All.Count > 0 ? routes.All[0].PathPrefix.TrimEnd('/') + "/" : "/");
-            string url = openPath is null ? first : $"{scheme}://127.0.0.1:{port}/" + openPath.TrimStart('/');
-            try { services.OpenFile(url); Log($"opened {url} in your browser"); }
-            catch (Exception ex) { Log($"warning: could not open a browser ({ex.Message}); go to {url}"); }
-        }
-
-        TrafficShadowEngine? CreateShadowEngine()
-        {
-            if (shadowUri is null) return null;
-            var shadowOptions = new ShadowOptions(
-                ShadowBaseUri: shadowUri,
-                Rate: shadowRate,
-                ClientCertificate: shadowCert,
-                Insecure: shadowInsecure,
-                ExtraRoots: shadowExtraRoots,
-                Timeout: TimeSpan.FromSeconds(shadowTimeoutSec),
-                MaxBodyBytes: shadowMaxBody,
-                IgnoreJsonPaths: shadowIgnores,
-                DiffOutputPath: shadowDiffPath,
-                ExportSuitePath: shadowExportSuitePath,
-                IncludeSecrets: false)
+            bool corsOff = args.Negated("--cors");
+            if (corsTyped && corsOff) throw new CliUsageException("--cors and --no-cors contradict each other; give one.");
+            if (!corsTyped && !corsOff && sp?.Cors == true) { corsTyped = true; corsOriginList.AddRange(sp.CorsOrigins); }
+            corsOrigins = corsOriginList.Count == 0 ? null : string.Join(",", ParseOrigins(string.Join(",", corsOriginList))!);
+            cors = corsTyped || (browserBundle && !corsOff);
+            // --no-cors and --no-browser switch off all of a profile's CORS, also what shapes it.
+            var corsProfile = !cors && (corsOff || sp?.Cors == true || sp?.Browser == true) ? null : sp;
+            rewriteCookies = args.Flag("--rewrite-cookies") || browserBundle;
+            rewriteLocation = args.Flag("--rewrite-location") || browserBundle;
+            allowUpgrade = args.Flag("--allow-upgrade") || browserBundle;
+            rewriteOrigin = args.Flag("--rewrite-origin") || browserBundle;
+            stripCsp = args.Flag("--strip-csp") || browserBundle;
+            // --allow-framing [<origins>]: not in --browser, since it lowers a page's clickjacking guard.
+            framingTyped = false;
+            frameOrigins = new List<string>();
+            while (args.OptionalValue(out var oneFrame, "--allow-framing"))
             {
-                Transport = transport,
-                Trust = trustPredicates.For(shadowUri.Host),
-                AcceptWith = "--shadow-ca-file, `certapi trust add` or --shadow-insecure"
-            };
-            var engine = new TrafficShadowEngine(shadowOptions, d =>
-            {
-                if (d.ShadowError is not null)
-                    Log($"[!] shadow {d.Method} {MarkdownSecrets.RedactUrl(d.PathAndQuery)}: error ({d.ShadowError})");
-                else if (!d.Identical)
-                    Log($"[!] shadow drift {d.Method} {MarkdownSecrets.RedactUrl(d.PathAndQuery)}: primary={d.PrimaryStatus} shadow={d.ShadowStatus} headers={d.HeaderDiffs.Count} body={d.BodyDiffs.Count}");
-            });
-            gateway.ShadowEngine = engine;
-            return engine;
-        }
-
-        // Writes the shadow results and says how it went; false when a file could not be written.
-        bool EndShadow(TrafficShadowEngine? engine)
-        {
-            if (engine is null) return true;
-            string? lost = null;
-            try { engine.FlushAndWriteOutputsAsync().GetAwaiter().GetResult(); }
-            catch (Exception ex) { lost = ex.Message; }
-            try { engine.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { /* its results are out, or lost as said below */ }
-            Log($"shadow summary: {engine.CompletedCount} completed, {engine.DriftedCount} drifted, {engine.ErrorCount} errors, {engine.DroppedCount} dropped." + engine.LeftOut());
-            if (lost is not null) Log("warning: could not write the shadow results: " + lost);
-            return lost is null;
-        }
-
-        // Until the gateway stops: a health line a minute, and a look for renewed certificates. Both are
-        // written under -q too. They are the record of what the gateway held before a freeze, of a renewal
-        // or of a certificate about to stop working, and are read after the fact.
-        Task[] StartWatches(ServeHealth health)
-        {
-            var certificates = new ServeCertificateWatch(gateway, watchedCertificates, services, serveLog.Write,
-                services.ServeCertificateCheckInterval);
-            async Task EveryAsync(TimeSpan interval, Action work)
-            {
-                using var timer = new PeriodicTimer(interval);
-                try { while (await timer.WaitForNextTickAsync(console.Token)) work(); }
-                catch (OperationCanceledException) { }
-            }
-            return
-            [
-                Task.Run(() => EveryAsync(services.ServeHealthInterval, health.Tick)),
-                Task.Run(() => EveryAsync(services.ServeCertificateCheckInterval, () =>
+                framingTyped = true;
+                if (oneFrame is null) continue;
+                foreach (var o in oneFrame.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                 {
-                    try { certificates.Check(); }
-                    catch (Exception ex) { serveLog.Write("warning: the certificate check failed: " + ex.Message); }
-                }))
-            ];
-        }
-
-        if (h2Listener)
-        {
-            X509Certificate2? h2Cert = tls ? GatewayCertificate.LoadOrCreate(null, null, out _) : null;
-            var h2Server = new Http2GatewayServer(
-                gateway,
-                port,
-                serverCertificate: h2Cert,
-                requiredToken: token,
-                enforceLoopbackHost: true,
-                maxRequestBodyBytes: maxBody,
-                // More connections than requests: one past the limit is told so, and
-                // /_certapi/health answers, only on a connection that is served.
-                maxConcurrentConnections: 2 * maxRequests + 256,
-                maxConcurrentRequests: maxRequests)
-            {
-                Browser = browser,
-                OwnAnswer = target => AnswerSelf(target, gateway, routes, policy),
-                Log = RequestLog,
-                Counted = handled => { if (handled) policy.Health!.Request(); else policy.Health!.Busy(); }
-            };
-            policy.Health = new ServeHealth(gateway.Guard, () => h2Server.RequestsInFlight, serveLog.Write);
-            TrafficShadowEngine? h2ShadowEngine = null;
-            Task[] h2Watches = [];
-            bool shadowSaved;
-            // Off while the gateway runs, as below: a click in the window would hold back its log.
-            var h2QuickEdit = ConsoleQuickEdit.SuspendWhile(services.StderrIsTerminal);
-            try
-            {
-                Listening.On(port, h2Server.Start);
-                h2ShadowEngine = CreateShadowEngine();
-                h2Watches = StartWatches(policy.Health);
-                Log($"HTTP/2 + gRPC gateway listening on {h2Server.BaseUrl}/ (ALPN {(tls ? "h2, http/1.1" : "h2c, http/1.1")}, trailers preserved)");
-                foreach (var line in summary) Log(line);
-                OpenWhenAsked();
-                try { Task.Delay(Timeout.Infinite, console.Token).GetAwaiter().GetResult(); }
-                catch (OperationCanceledException) { }
-            }
-            finally
-            {
-                h2Server.DisposeAsync().AsTask().GetAwaiter().GetResult();
-                shadowSaved = EndShadow(h2ShadowEngine);
-                h2Cert?.Dispose();
-                try { Task.WaitAll(h2Watches, TimeSpan.FromSeconds(1)); } catch { /* they only look */ }
-                serveLog.Drain(TimeSpan.FromSeconds(console.Closing ? 0.5 : 2));
-                h2QuickEdit.Dispose();
-            }
-            return shadowSaved ? ExitCodes.Ok : ExitCodes.Failure;
-        }
-
-        X509Certificate2? gatewayCert = null;
-        string? gatewayThumb = null;
-        if (tls)
-        {
-            // Under --vhost the certificate also names the suffix and *.suffix, so every site's
-            // host (api.gw.localhost) and every dynamic one is covered and the browser accepts it.
-            string? untrustAfterTrust = null;
-            gatewayCert = GatewayCertificate.LoadOrCreate(null,
-                vhosts is null ? null : VirtualHosts.CertificateNames(vhosts.Suffix, allow?.Entries, out _), out var replacedThumb);
-            gatewayThumb = LoopbackTlsBinding.NormalizeThumbprint(gatewayCert.Thumbprint!);
-            if (replacedThumb is not null)
-            {
-                Log(vhosts is not null
-                    ? $"the gateway certificate was regenerated ({gatewayThumb}): it now names the virtual hosts under {vhosts.Suffix}, or the old one was close to expiring."
-                    : $"the gateway certificate was close to expiring and was regenerated ({gatewayThumb}).");
-                var oldBinding = LoopbackTlsBinding.Describe(port);
-                if (oldBinding is not null && oldBinding.Thumbprint.Equals(LoopbackTlsBinding.NormalizeThumbprint(replacedThumb), StringComparison.OrdinalIgnoreCase))
-                {
-                    // The binding is ours, to the certificate just replaced: move it along.
-                    if (!LoopbackTlsBinding.IsElevated())
-                        throw new CliUsageException(
-                            $"The gateway certificate was regenerated, and 127.0.0.1:{port} is still bound to the old one. " +
-                            "From an elevated prompt run:\n  " + LoopbackTlsBinding.BuildDeleteCommand(port) + "\n  " +
-                            LoopbackTlsBinding.BuildAddCommand(port, gatewayThumb) + "\nthen start the gateway again.");
-                    LoopbackTlsBinding.Unbind(port);
-                }
-                bool oldTrusted = GatewayCertificate.IsTrusted(LoopbackTlsBinding.NormalizeThumbprint(replacedThumb));
-                // With --tls-trust the old one goes once the new one is trusted (below), so roots
-                // never pile up — and a declined prompt for the new one never leaves neither.
-                if (oldTrusted && tlsTrust) untrustAfterTrust = replacedThumb;
-                else if (oldTrusted)
-                    Log("  the old certificate is trusted in CurrentUser\\Root and the new one is not yet: add --tls-trust once (it also removes the old one).");
-            }
-
-            if (tlsTrust)
-            {
-                // Explicit, logged, and reversible — never done silently.
-                try { GatewayCertificate.Trust(gatewayCert); }
-                catch (Exception ex)
-                {
-                    throw new InvalidOperationException(
-                        "Could not install the gateway certificate into CurrentUser\\Root.", ex);
-                }
-                Log($"trusted the gateway certificate {gatewayThumb} in CurrentUser\\Root (undo with certapi serve --tls-untrust).");
-                if (untrustAfterTrust is { } old && GatewayCertificate.IsTrusted(gatewayThumb))
-                {
-                    try
-                    {
-                        if (GatewayCertificate.Untrust(old))
-                            Log($"removed the old gateway certificate {LoopbackTlsBinding.NormalizeThumbprint(old)} from CurrentUser\\Root.");
-                    }
-                    catch (Exception ex) { Log($"  could not remove the old gateway certificate from CurrentUser\\Root: {ex.Message}"); }
+                    // Written into a CSP header, so nothing but an origin pattern may get through.
+                    if (!System.Text.RegularExpressions.Regex.IsMatch(o, @"^https?://(\*\.)?[A-Za-z0-9.\-]+(:(\d{1,5}|\*))?$|^https?://\[[0-9A-Fa-f:]+\](:(\d{1,5}|\*))?$"))
+                        throw new CliUsageException($"--allow-framing '{o}': give an origin such as http://localhost:3000 (a * port or *. subdomain is allowed).");
+                    frameOrigins.Add(o);
                 }
             }
+            openTyped = args.OptionalValue(out openPath, "--open");
+            // Not part of --browser: it buffers and decompresses page bodies, which the relay never does
+            // unless asked by name.
+            rewriteBody = args.Switch("--rewrite-body", sp?.RewriteBody);
+            refererFallback = args.Flag("--referer-fallback") || browserBundle;
+            cookieJar = args.OptionalValue(out cookieJarFile, "--cookie-jar");
+            bool cookieJarOff = args.Negated("--cookie-jar");
+            if (cookieJar && cookieJarOff) throw new CliUsageException("--cookie-jar and --no-cookie-jar contradict each other; give one.");
+            if (!cookieJar && !cookieJarOff && sp?.CookieJar == true) { cookieJar = true; cookieJarFile = sp.CookieJarFile; }
+            autoToken = args.Switch("--auto-token", sp?.AutoToken);
+            corsMaxAgeRaw = args.Value("--cors-max-age") ?? corsProfile?.CorsMaxAge?.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            corsHeaderSpecs = args.Values("--cors-headers");
+            if (corsHeaderSpecs.Count == 0 && corsProfile?.CorsHeaders is { } profileHeaders) corsHeaderSpecs = profileHeaders.ToList();
+            corsExposeSpecs = args.Values("--cors-expose");
+            if (corsExposeSpecs.Count == 0 && corsProfile?.CorsExpose is { } profileExpose) corsExposeSpecs = profileExpose.ToList();
+            corsMethodSpecs = args.Values("--cors-methods");
+            if (corsMethodSpecs.Count == 0 && corsProfile?.CorsMethods is { } profileMethods) corsMethodSpecs = profileMethods.ToList();
+            corsNoCredentials = args.Flag("--cors-no-credentials") || corsProfile?.CorsCredentials == false;
+            // Header rules are not a browser concern (they work with or without --browser), but they are
+            // read alongside the browser flags here so every repeatable option is consumed before
+            // Positionals() runs.
+            requestHeaderSets = args.Values("--request-header");
+            requestHeaderRemovals = args.Values("--remove-request-header");
+            responseHeaderSets = args.Values("--response-header");
+            responseHeaderRemovals = args.Values("--remove-response-header");
+            transportOverrides = TransportFlags.Parse(args, out bool showRedirects, environment: null, services.Profile);
+            // The gateway hands back the 3xx and the bytes a site sent, over HTTP/1.1 or HTTP/2.
+            if (transportOverrides.Version is HttpVersionMode.Http3)
+                throw new CliUsageException("serve connects to its sites over HTTP/1.1 or HTTP/2; --http3 cannot be used with it.");
+            if (transportOverrides.FollowAsked || transportOverrides.MaxRedirects is not null || showRedirects)
+                throw new CliUsageException("serve follows no redirects, its caller gets each 3xx as the site sent it: -L/--location, --max-redirs and --show-redirects cannot be used with it.");
+            if (Typed("--compressed"))
+                throw new CliUsageException("serve decompresses nothing, its caller gets the bytes the site sent: --compressed cannot be used with it.");
+            allowRaw = args.ListValue("--allow") ?? (sp is { Allow.Count: > 0 } ? string.Join(",", sp.Allow) : null);
+            listen = args.Value("--listen") ?? sp?.Listen;
+            vhost = args.OptionalValue(out vhostSuffix, "--vhost");
+            bool vhostOff = args.Negated("--vhost");
+            if (vhost && vhostOff) throw new CliUsageException("--vhost and --no-vhost contradict each other; give one.");
+            if (!vhost && !vhostOff && sp?.Vhost == true) { vhost = true; vhostSuffix = sp.VhostSuffix; }
+            forwarded = args.Switch("--forwarded", sp?.Forwarded);
+            maxBodyRaw = args.Value("--max-body") ?? sp?.MaxBody;
+            maxConnectionsRaw = args.Value("--max-connections") ?? sp?.MaxConnections?.ToString();
+            maxRequestsRaw = args.Value("--max-requests") ?? sp?.MaxRequests?.ToString();
+            lifetimeRaw = args.Value("--connection-lifetime") ?? sp?.ConnectionLifetime?.ToString();
 
-            var bound = LoopbackTlsBinding.Describe(port);
-            if (bound is null)
-            {
-                if (!LoopbackTlsBinding.IsElevated())
-                    throw new CliUsageException(LoopbackTlsBinding.NotElevatedMessage(port, gatewayThumb));
-                var result = LoopbackTlsBinding.Bind(port, gatewayCert);
-                Log($"bound the gateway certificate {result.Thumbprint} to 127.0.0.1:{port}");
-                Log($"  {result.Command}");
-            }
-            else if (!bound.Thumbprint.Equals(gatewayThumb, StringComparison.OrdinalIgnoreCase))
-            {
-                // Someone else's binding: report it and stop, never replace it.
-                throw new CliUsageException(LoopbackTlsBinding.AlreadyBoundMessage(port, bound));
-            }
-            else
-            {
-                Log($"reusing the certificate already bound to 127.0.0.1:{port} ({bound.Thumbprint}).");
-            }
+            check = args.Flag("--check");
+            printPac = args.Flag("--print-pac");
+            tls = args.Switch("--tls", sp?.Tls);
+            tlsTrust = args.Flag("--tls-trust");
+            tlsUntrust = args.Flag("--tls-untrust");
+            h2Listener = args.Flag("--h2-listener");
+            shadowUrlRaw = args.Value("--shadow");
+            shadowRateRaw = args.Value("--shadow-rate");
+            shadowCertSel = args.Value("--shadow-cert");
+            shadowCertPassword = args.Value("--shadow-cert-password");
+            shadowKeyFile = args.Value("--shadow-key-file");
+            shadowCaFiles = args.Values("--shadow-ca-file");
+            shadowInsecure = args.Flag("--shadow-insecure");
+            shadowTimeoutRaw = args.Value("--shadow-timeout");
+            shadowMaxBodyRaw = args.Value("--shadow-max-body");
+            shadowIgnores = args.Values("--shadow-ignore");
+            shadowDiffPath = args.Value("--shadow-diff");
+            shadowExportSuitePath = args.Value("--shadow-export-suite");
+            recordPath = args.Value("--record");
+            replayPath = args.Value("--replay");
+            recordIncludeSecrets = args.Flag("--record-include-secrets");
         }
 
-        var listener = new HttpListener();
-        string? extraPrefix = ListenPrefix(listen, scheme, port);
-        // Host names are matched by the listener, so a virtual host needs a prefix that admits any
-        // Host: the wildcard. Remote callers are then turned away in HandleAsync unless --listen
-        // asked for them, so the wildcard widens what is bound, not what is answered.
-        if (vhosts is not null) extraPrefix = $"{scheme}://+:{port}/";
-        // The wildcard already covers loopback; binding both would claim the port twice.
-        if (extraPrefix != $"{scheme}://+:{port}/") listener.Prefixes.Add($"{scheme}://127.0.0.1:{port}/");
-        if (extraPrefix is not null && extraPrefix != $"{scheme}://127.0.0.1:{port}/") listener.Prefixes.Add(extraPrefix);
-        try { listener.Start(); }
-        catch (HttpListenerException ex)
+        public int Run()
         {
-            // Error 5 is access denied: on Windows a non-loopback prefix needs a URL reservation,
-            // which is a one-time elevated command — printed exactly, like the TLS binding's is.
-            if (extraPrefix is not null && ex.ErrorCode == 5)
-                throw new CliDataException(
-                    $"Could not listen on {extraPrefix}: access denied. Reserve the URL once from an elevated prompt:\n" +
-                    $"  netsh http add urlacl url={extraPrefix} user=\"{Environment.UserDomainName}\\{Environment.UserName}\"\n" +
-                    "(netsh http delete urlacl url=… removes it again.)");
-            throw new CliDataException($"Could not listen on port {port}: {ex.Message}");
-        }
-
-        Log($"listening on {scheme}://127.0.0.1:{port}/" + (vhosts is null ? "" : $" and {scheme}://*.{vhosts.Suffix}:{port}/"));
-        foreach (var line in summary) Log(line);
-        OpenWhenAsked();
-        if (extraPrefix is not null && extraPrefix != $"{scheme}://127.0.0.1:{port}/" && listen is not null)
-            Log($"also listening on {extraPrefix} — token required; every caller that reaches it uses your client certificate.");
-        if (tls)
-        {
-            Log(tlsTrust || GatewayCertificate.IsTrusted(gatewayThumb!)
-                ? "the gateway certificate is trusted in CurrentUser\\Root, so the browser accepts it silently."
-                : "the gateway certificate is self-signed; the browser will warn once. Run with " +
-                  "--tls-trust to install it into CurrentUser\\Root (reversible with --tls-untrust).");
-        }
-
-        var ct = console.Token;
-        using var stopReg = ct.Register(() => { try { listener.Stop(); } catch { } });
-
-        // A click in the console window starts a QuickEdit selection, and Windows then holds every
-        // write to it until the selection ends: off while the gateway runs, back as it was after.
-        var quickEdit = ConsoleQuickEdit.SuspendWhile(services.StderrIsTerminal);
-        // A bounded number of requests at once: past it, a request is answered 503 at once rather
-        // than started, so a page, a script or a runaway retry loop pointed at the gateway cannot
-        // make it hold more and more of the machine.
-        using var slots = new SemaphoreSlim(maxRequests, maxRequests);
-        var health = new ServeHealth(gateway.Guard, () => maxRequests - slots.CurrentCount, serveLog.Write);
-        policy.Health = health;
-        var watches = StartWatches(health);
-        TrafficShadowEngine? shadowEngine = null;
-        bool resultsLost = false;
-        try
-        {
-            var inFlight = new System.Collections.Concurrent.ConcurrentDictionary<Task, byte>();
-            try
+            ReadShadowOptions();
+            CheckRecordAndReplay();
+            if (h2Listener) CheckHttp2Listener();
+            if (services.SafeMode) CheckSafeMode();
+            if (tlsUntrust)
             {
-                shadowEngine = CreateShadowEngine();
-                while (!ct.IsCancellationRequested)
-                {
-                    // Null: Stop() unblocked us.
-                    var context = ListenerAccept.NextAsync(listener, ct,
-                        ex => Log("a client disconnected before its request was read: " + ex.Message)).GetAwaiter().GetResult();
-                    if (context is null)
-                    {
-                        if (ct.IsCancellationRequested) break;
-                        throw new IOException("the listener stopped unexpectedly");
-                    }
-
-                    // The gateway's own endpoints and CORS preflights reach no upstream, so they take
-                    // no slot: they are answered with every slot taken (/_certapi/health says what
-                    // the gateway holds exactly when that matters, and a preflight turned away
-                    // without CORS headers would show in the browser as a CORS error), and never
-                    // hold one that a request to a site then finds taken.
-                    bool here = AnsweredHere(context.Request, browser);
-                    bool slot = !here && slots.Wait(0);
-                    if (!here && !slot)
-                    {
-                        health.Busy();
-                        var turnedAway = context;
-                        _ = Task.Run(() => AnswerBusyAsync(turnedAway, maxRequests, RequestLog));
-                        continue;
-                    }
-                    health.Request();
-                    // Off this thread from the first line: a request's synchronous start (a WinHTTP proxy
-                    // or PAC lookup inside SendAsync, a large header rewrite) must not delay accepting
-                    // the next one.
-                    var task = Task.Run(async () =>
-                    {
-                        try
-                        {
-                            await HandleAsync(context, gateway, routes, browser, headerRules, relay, policy,
-                                replay, recorder, localBase, RequestLog, ct);
-                        }
-                        finally { if (slot) slots.Release(); }
-                    });
-                    inFlight[task] = 0;
-                    _ = task.ContinueWith(t => inFlight.TryRemove(t, out _), TaskScheduler.Default);
-                }
+                // A standalone maintenance action: it removes a certificate this tool installed and has
+                // nothing to do with starting a listener.
+                if (tls || tlsTrust)
+                    throw new CliUsageException("--tls-untrust is a standalone action; run 'certapi serve --tls-untrust' on its own.");
+                return UntrustGatewayCertificate(stderr);
             }
-            finally
-            {
-                // Let requests already accepted finish before we tear down the gateway/listener: for
-                // less long when the console is closing, since what follows needs its last seconds.
-                try { Task.WhenAny(Task.WhenAll(inFlight.Keys), Task.Delay(TimeSpan.FromSeconds(console.Closing ? 1 : 5))).GetAwaiter().GetResult(); }
-                catch { }
-                try { listener.Close(); } catch { }
-                gatewayCert?.Dispose();
-                if (cookieJarFile is not null && policy.CookieJar is { } jarToSave)
-                {
-                    try { jarToSave.Save(cookieJarFile, SecretProtection.Default); Log($"saved {jarToSave.Count} cookie(s) to {cookieJarFile} (encrypted)."); }
-                    catch (Exception ex) { Log("warning: the cookie jar was not written: " + ex.Message); }
-                }
-                // Written once, at shutdown, after the in-flight requests above have finished appending.
-                if (recorder is not null)
-                {
-                    try
-                    {
-                        recorder.Save(recordPath!);
-                        Log($"recorded {recorder.Count} exchange(s) to {recordPath}." +
-                            (recorder.OmittedBodies > 0 ? $" {recorder.OmittedBodies} bod{(recorder.OmittedBodies == 1 ? "y was" : "ies were")} not kept; their entries say why." : ""));
-                    }
-                    catch (Exception ex)
-                    {
-                        resultsLost = true;
-                        string kept = Path.Combine(Path.GetTempPath(), $"certapi-recording-{DateTime.Now:yyyyMMdd-HHmmss}-{Environment.ProcessId}.har");
-                        try { recorder.Save(kept); kept = $" The {recorder.Count} exchange(s) recorded were kept in {kept}."; }
-                        catch (Exception lost) { kept = $" It could not be kept in the temporary folder either ({lost.Message})."; }
-                        Log($"warning: could not write the recording to {recordPath}: {ex.Message}{kept}");
-                    }
-                }
-                if (!EndShadow(shadowEngine)) resultsLost = true;
-            }
+            CheckListenAddress();
+            ResolveCertificate();
+            ReadSites();
+            ReadPortAndLimits();
+            ReadAllowedHosts();
+            ReadCorsShape();
+            ReadHeaderRules();
+            BuildRoutes();
+            BuildTransport();
 
-            Log("stopped.");
+            // Written by a background thread (ServeLog): a console that blocks (a QuickEdit selection)
+            // or draws slowly (a remote session) must never hold up a request the gateway is relaying.
+            using var openLog = serveLog = new ServeLog(stderr, rateLimit: services.StderrIsTerminal, heldBack: services.Log.Note);
+            DescribeBrowser();
+            LoadTrust();
+            using var openGateway = gateway = services.GatewayFactory(
+                routes, cert, insecure, TimeSpan.FromSeconds(timeoutSeconds), transport, trustPredicates.For);
+            SetUpGateway();
+            BuildVirtualHosts();
+            BuildPolicy();
+            LoadReplay();
+            recorder = recordPath is not null ? new GatewayRecorder(recordIncludeSecrets) : null;
+            Summarize();
+            ResolveShadowTarget();
+
+            if (printPac) return PrintPac();
+            MakeSureOf("--record", recordPath);
+            MakeSureOf("--shadow-diff", shadowDiffPath);
+            MakeSureOf("--shadow-export-suite", shadowExportSuitePath);
+
+            if (check) return ReportCheck();
+
+            // The recording, the cookie jar and the shadow results are written at the end, so closing the
+            // console window has to let the gateway come to it.
+            using var openConsole = console = new ConsoleClose(services.Cancel);
+            return h2Listener ? ServeHttp2() : ServeHttp();
         }
-        finally
+
+        // Whether an option is on the command line, for those a shared reader has taken already.
+        private bool Typed(string name) => args.Original.Any(t => t.Equals(name, StringComparison.OrdinalIgnoreCase) ||
+            t.StartsWith(name + "=", StringComparison.OrdinalIgnoreCase));
+
+        private void ResolveCertificate()
         {
-            try { Task.WaitAll(watches, TimeSpan.FromSeconds(1)); } catch { /* they only look */ }
-            // Written out while QuickEdit is still off, so a click now cannot hold up the last
-            // lines, and with them the exit.
-            serveLog.Drain(TimeSpan.FromSeconds(console.Closing ? 0.5 : 2));
-            quickEdit.Dispose();
+            // Resolve the certificate before Positionals() rejects its options (store or a file). The
+            // standalone --tls-untrust path above returns before this, so it never touches the store to
+            // resolve a client certificate it will never use.
+            cert = CliCert.Resolve(args, store, services, stderr, Environment.GetEnvironmentVariable, out var certOrigin);
+            if (cert is not null && certOrigin is not null) watchedCertificates.Add((cert, certOrigin));
         }
-        return resultsLost ? ExitCodes.Failure : ExitCodes.Ok;
+
+        private void ReadSites()
+        {
+            positionals = args.Positionals();
+            // The positional upstream is sugar for --upstream /=<url>, so one form, the other, or both
+            // is fine — but a gateway with nothing to forward to, or a second bare URL with no mount
+            // point to tell it apart from the first, has no sensible reading.
+            if (positionals.Count > 1) throw new CliUsageException(Help);
+            // Sites are one choice too: any typed on the command line replace the profile's list
+            // whole, rather than mixing two lists nobody wrote together.
+            bool sitesTyped = positionals.Count > 0 || upstreamSpecs.Count > 0 || routesFiles.Count > 0;
+            profileSites = !sitesTyped && sp is { Sites.Count: > 0 } ? sp.Sites : null;
+            if (sitesTyped && sp is { Sites.Count: > 0 })
+                stderr.WriteLine($"note: sites given on the command line replace the {sp.Sites.Count} in profile '{services.Profile!.Name}'.");
+            if (!sitesTyped && profileSites is null && allowRaw is null) throw new CliUsageException(Help);
+        }
     }
 
     private static X509Certificate2 ResolveShadowCert(string selector, string? password, string? keyFile, string store, CliServices services)
@@ -1107,6 +459,7 @@ public static class ServeCommand
         var routes = new List<GatewayRoute>();
         foreach (var spec in specs)
         {
+            if (spec.Note is { } note) stderr.WriteLine("note: " + note);
             string label = $"{where} {spec.Name ?? spec.Prefix}";
             X509Certificate2? cert = null;
             if (spec.CertFile is not null)
@@ -1425,7 +778,7 @@ public static class ServeCommand
             // byte, headers untouched.
             byte[]? Rewritten(byte[] body, GatewayRoute site, ref IReadOnlyList<KeyValuePair<string, string>> answer)
             {
-                if (BodyRewriter.Rewrite(body, HeaderValue(answer, "Content-Encoding"),
+                if (BodyRewriter.Rewrite(body, RecordedBody.EncodingOf(answer),
                         HeaderValue(answer, "Content-Type"), ForBrowser(site), browser) is not { } rewritten) return null;
                 answer = answer
                     .Where(h => !h.Key.Equals("Content-Encoding", StringComparison.OrdinalIgnoreCase) &&
@@ -1539,7 +892,7 @@ public static class ServeCommand
             // it always has, so nothing changes for callers who never asked for WebSockets.
             // The caller's headers, less the gateway's own secret: the token authenticates the
             // caller to the gateway and has no business reaching an upstream (or a recording).
-            var headers = HeaderList(req);
+            var headers = HopByHop.FromCaller(HeaderList(req));
             if (policy.Token is not null) headers = StripToken(headers, policy.Token);
             if (policy.Forwarded) headers = AddForwarded(headers, req, policy);
 

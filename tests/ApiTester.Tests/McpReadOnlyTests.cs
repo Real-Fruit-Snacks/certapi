@@ -10,12 +10,14 @@ namespace ApiTester.Tests;
 
 /// <summary>`certapi mcp --read-only` and `--deny-path` judge what a server makes of a request, not only
 /// how it is written: a header can turn a GET into a DELETE, and a path can carry parameters.</summary>
-public sealed class McpReadOnlyTests : IAsyncDisposable
+public sealed class McpReadOnlyTests : IAsyncLifetime
 {
     private readonly Folder _dir = new();
     private readonly RawHttpServer _site = new(_ => RawHttpServer.Response(200, "OK", """{"ok":true}""", "Content-Type: application/json"));
 
-    public async ValueTask DisposeAsync()
+    public Task InitializeAsync() => Task.CompletedTask;
+
+    public async Task DisposeAsync()
     {
         await _site.DisposeAsync();
         _dir.Dispose();
@@ -33,11 +35,11 @@ public sealed class McpReadOnlyTests : IAsyncDisposable
 
     private string Url(string path = "/orders/1") => _site.BaseUrl + path;
 
-    private void AssertBlocked(ToolResult result, string method = "DELETE")
+    private void AssertBlocked(ToolResult result)
     {
         Assert.True(result.IsError, result.Json);
         Assert.Contains("--read-only", result.Json);
-        Assert.Contains($"'{method}'", result.Json.Replace("\\u0027", "'"));
+        Assert.Contains("header asks for HTTP DELETE, which is not permitted", result.Json);
         Assert.Empty(_site.Requests);
     }
 

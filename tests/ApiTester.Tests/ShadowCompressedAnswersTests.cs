@@ -60,4 +60,34 @@ public class ShadowCompressedAnswersTests
 
         Assert.False(record.Identical);
     }
+
+    [Fact]
+    public async Task An_encoding_in_two_headers_is_read_as_one()
+    {
+        using var canary = StreamsKit.Peer.Http("application/json", """{"b":2,"a":1}""");
+        await using var engine = new TrafficShadowEngine(new ShadowOptions(new Uri(canary.Http())));
+        Assert.True(engine.TryEnqueue(new("GET", "/x", [], null, [], new ResponseSnapshot(200,
+            [new("Content-Type", "application/json"), new("Content-Encoding", "gzip"), new("Content-Encoding", "identity")], Compressed("""{"a":1,"b":2}""", "gzip"), "application/json"), 1)));
+        await engine.FlushAndWriteOutputsAsync(ServeFixture.Limit);
+        Assert.Empty(Assert.Single(engine.GetDiffs()).BodyDiffs);
+    }
+
+    [Fact]
+    public async Task Headers_that_belong_to_the_callers_connection_are_not_sent_to_the_shadow()
+    {
+        string got = "";
+        using var canary = new StreamsKit.Peer(async (stream, ct) =>
+        {
+            got = await StreamsKit.HeadAsync(stream, ct);
+            await stream.WriteAsync("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"u8.ToArray(), ct);
+        });
+        await using var engine = new TrafficShadowEngine(new ShadowOptions(new Uri(canary.Http())));
+        Assert.True(engine.TryEnqueue(new("GET", "/x", [new("Connection", "keep-alive, X-Own"), new("X-Own", "1"), new("Keep-Alive", "timeout=5"), new("X-End", "2")], null, [],
+            new ResponseSnapshot(200, [], "ok"u8.ToArray(), null), 1)));
+        await engine.FlushAndWriteOutputsAsync(ServeFixture.Limit);
+
+        Assert.Equal("2", StreamsKit.Header(got, "X-End"));
+        Assert.Null(StreamsKit.Header(got, "X-Own"));
+        Assert.Null(StreamsKit.Header(got, "Keep-Alive"));
+    }
 }

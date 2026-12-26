@@ -81,8 +81,11 @@ public sealed class DriftReport
 /// <summary>One concrete operation to evaluate against both Left and Right environments.</summary>
 public sealed class DriftOperation
 {
+    private string? _filledIn;
+
     public required string Name { get; init; }
-    public required string Method { get; init; }
+    /// <summary>The method (that of a saved request may contain <c>{{variables}}</c>).</summary>
+    public required string Method { get => _filledIn ?? field; init; }
     /// <summary>URL or relative path template (may contain <c>{{variables}}</c> or OpenAPI <c>{param}</c>).</summary>
     public required string UrlTemplate { get; init; }
     public string? BaseUrlTemplate { get; init; }
@@ -101,6 +104,14 @@ public sealed class DriftOperation
     public IReadOnlyDictionary<string, JsonElement>? ResponseSchemas { get; init; }
     /// <summary>Root OpenAPI document element for resolving <c>$ref</c> pointers inside <see cref="ResponseSchemas"/>.</summary>
     public JsonElement? SchemaRoot { get; init; }
+
+    /// <summary>The same operation with the variables of its method filled in.</summary>
+    internal DriftOperation WithMethod(string method)
+    {
+        var copy = (DriftOperation)MemberwiseClone();
+        copy._filledIn = method;
+        return copy;
+    }
 }
 
 /// <summary>Per-side connection, variable, and mTLS settings for <see cref="EnvironmentDriftRunner"/>.</summary>
@@ -157,7 +168,7 @@ public static class EnvironmentDriftRunner
 
     private static readonly HashSet<string> OpenApiHttpMethods = new(StringComparer.OrdinalIgnoreCase)
     {
-        "get", "post", "put", "patch", "delete", "head", "options"
+        "get", "post", "put", "patch", "delete", "head", "options", "trace"
     };
 
     public static bool IsSafeMethod(string? method) =>
@@ -197,7 +208,7 @@ public static class EnvironmentDriftRunner
                 ops.Add(new DriftOperation
                 {
                     Name = CassetteArchive.RedactUrlOrRelative(label),
-                    Method = string.IsNullOrWhiteSpace(req.Method) ? "GET" : req.Method.Trim().ToUpperInvariant(),
+                    Method = string.IsNullOrWhiteSpace(req.Method) ? "GET" : FolderWorkspace.InCapitals(req.Method.Trim()),
                     BaseUrlTemplate = string.IsNullOrWhiteSpace(baseToUse) ? null : baseToUse,
                     UrlTemplate = req.Path ?? "",
                     QueryParams = enabledParams,
@@ -219,7 +230,8 @@ public static class EnvironmentDriftRunner
     /// <summary>Parses an OpenAPI 3.x / Swagger 2.0 JSON specification into <see cref="DriftOperation"/>s
     /// retaining cloned response sub-schemas AND the root <see cref="JsonElement"/> so that a response is
     /// checked with the schemas its <c>$ref</c>s reach, as <see cref="OpenApiSchemas"/> writes them.</summary>
-    public static List<DriftOperation> FromOpenApi(string openApiJson, IReadOnlyDictionary<string, string>? pathParamVars = null)
+    /// <param name="warnings">Gets what the document has and the list has not.</param>
+    public static List<DriftOperation> FromOpenApi(string openApiJson, IReadOnlyDictionary<string, string>? pathParamVars = null, List<string>? warnings = null)
     {
         if (string.IsNullOrWhiteSpace(openApiJson))
             throw new FormatException("OpenAPI specification is empty.");
@@ -236,15 +248,19 @@ public static class EnvironmentDriftRunner
         if (!root.TryGetProperty("paths", out var paths) || paths.ValueKind != JsonValueKind.Object)
             return ops;
 
+        List<string> elsewhere = new(), unknown = new();
         foreach (var pathProp in paths.EnumerateObject())
         {
             string rawPath = pathProp.Name;
             if (pathProp.Value.ValueKind != JsonValueKind.Object) continue;
+            var item = OpenApiImporter.PathItem(pathProp.Value, root, out string? missing);
+            if (missing is not null) elsewhere.Add($"{rawPath} ({missing})");
+            unknown.AddRange(OpenApiImporter.OtherOperations(item).Select(method => method + " " + rawPath));
 
             // Collect path-level parameter defaults if present
-            var pathDefaults = ExtractParamExamples(pathProp.Value, root);
+            var pathDefaults = ExtractParamExamples(item, root);
 
-            foreach (var opProp in pathProp.Value.EnumerateObject())
+            foreach (var opProp in item.EnumerateObject())
             {
                 if (!OpenApiHttpMethods.Contains(opProp.Name) || opProp.Value.ValueKind != JsonValueKind.Object)
                     continue;
@@ -293,6 +309,10 @@ public static class EnvironmentDriftRunner
                 });
             }
         }
+        if (elsewhere.Count > 0)
+            warnings?.Add("these paths are not compared, because what their $ref names is not in this document: " + ImportText.Listed(elsewhere));
+        if (unknown.Count > 0)
+            warnings?.Add("these operations are not compared, because certapi does not know their method: " + ImportText.Listed(unknown));
 
         return ops;
     }
@@ -414,6 +434,7 @@ public static class EnvironmentDriftRunner
         int samples,
         CancellationToken ct)
     {
+        op = WithMethod(op, left, right, options, out string? leftProblem, out string? rightProblem);
         var leftOp = left.PrepareOperation is { } prepLeft ? prepLeft(op) : op;
         var rightOp = right.PrepareOperation is { } prepRight ? prepRight(op) : op;
         var leftEnvLookup = left.EnvironmentLookup ?? options.EnvironmentLookup;
@@ -425,6 +446,9 @@ public static class EnvironmentDriftRunner
         string safeRightUrl = HarWriter.RecordedUrl(rightUrl, includeSecrets: false);
         string safeOpName = CassetteArchive.RedactUrlOrRelative(op.Name);
 
+        if ((leftProblem ?? rightProblem) is not null)
+            return TransportFailureResult(op, safeLeftUrl, safeRightUrl, leftProblem, rightProblem);
+
         if (!IsSafeMethod(op.Method) && !options.IncludeMutations)
         {
             return new DriftOperationResult
@@ -434,7 +458,9 @@ public static class EnvironmentDriftRunner
                 LeftUrl = safeLeftUrl,
                 RightUrl = safeRightUrl,
                 Skipped = true,
-                SkipReason = "mutating method skipped by default (pass --include-mutations to run)",
+                // The answer to TRACE is the request itself, which differs between any two servers.
+                SkipReason = (op.Method.Equals("TRACE", StringComparison.OrdinalIgnoreCase) ? "TRACE" : "mutating method") +
+                             " skipped by default (pass --include-mutations to run)",
                 HighestSeverity = "none"
             };
         }
@@ -459,6 +485,11 @@ public static class EnvironmentDriftRunner
         ApiRequest rightReq;
         try { rightReq = BuildRequest(rightOp, rightUrl, right, options); }
         catch (InvalidOperationException ex) { return TransportFailureResult(op, safeLeftUrl, safeRightUrl, null, ex.Message); }
+
+        // Judged as it goes out: what a variable stands for is known only now.
+        if (options.SafeMode && (SafeModePolicy.DescribeHttpBlock(leftReq.Method.Method, HmacOptions.Beside(leftReq.Headers, leftReq.Hmac)) ??
+                                 SafeModePolicy.DescribeHttpBlock(rightReq.Method.Method, HmacOptions.Beside(rightReq.Headers, rightReq.Hmac))) is { } blocked)
+            return TransportFailureResult(op, safeLeftUrl, safeRightUrl, blocked, null);
 
         var leftHist = new HdrHistogram();
         var rightHist = new HdrHistogram();
@@ -764,8 +795,10 @@ public static class EnvironmentDriftRunner
             }
         }
 
-        // 6. OpenAPI JSON Schema validation with full root $ref resolution
-        if (op.ResponseSchemas is { Count: > 0 } && op.SchemaRoot is { } schemaRoot && rs > 0)
+        // 6. OpenAPI JSON Schema validation with full root $ref resolution. An answer to HEAD, a 204, a
+        // 205 and a 304 have no body whatever the document declares for it.
+        bool neverHasBody = op.Method.Equals("HEAD", StringComparison.OrdinalIgnoreCase) || rs is 204 or 205 or 304;
+        if (!neverHasBody && op.ResponseSchemas is { Count: > 0 } && op.SchemaRoot is { } schemaRoot && rs > 0)
         {
             if (FindOpenApiSchema(op.ResponseSchemas, op.DeclaredResponseStatuses, rs) is { } expectedSchema)
             {
@@ -773,7 +806,7 @@ public static class EnvironmentDriftRunner
                 {
                     try
                     {
-                        using var bodyDoc = JsonDocument.Parse(right.Body);
+                        using var bodyDoc = Utf8Json.Parse(ResponseCharset.ToUtf8(right.Body, right.ContentType));
                         if (JsonSchemaCheck.FirstError(new OpenApiSchemas(schemaRoot).Standalone(expectedSchema), bodyDoc.RootElement) is { } err)
                         {
                             AddFinding(DriftSeverity.Breaking, "openapi-schema",
@@ -842,7 +875,7 @@ public static class EnvironmentDriftRunner
                 : $"{op.LeftP50Ms:0.#}ms->{op.RightP50Ms:0.#}ms";
             sb.AppendLine($"  {tok} {op.Method,-7} {Label(op)} ({statusPair}, {timing})");
             foreach (var f in op.Findings)
-                sb.AppendLine($"      - [{f.Severity}] ({f.Category}) {Redact(f.Message)}");
+                sb.AppendLine($"      - [{f.Severity}] ({f.Category}) {ApiResponse.PrintableText(Redact(f.Message))}");
         }
         return sb.ToString().TrimEnd();
     }
@@ -909,7 +942,7 @@ public static class EnvironmentDriftRunner
                     _ => "notice"
                 };
                 string title = EscapeGhProp($"diff-env [{f.Category}] {op.Method} {Label(op)}");
-                string msg = EscapeGhData($"{Redact(f.Message)} ({op.LeftUrl} -> {op.RightUrl})");
+                string msg = EscapeGhData($"{ApiResponse.PrintableText(Redact(f.Message))} ({op.LeftUrl} -> {op.RightUrl})");
                 sb.Append("::").Append(level).Append(" title=").Append(title).Append("::").AppendLine(msg);
             }
         }
@@ -1064,6 +1097,20 @@ public static class EnvironmentDriftRunner
             Hmac = hmacAuth,
             Timeout = options.Timeout
         };
+    }
+
+    /// <summary>The operation with the method both sides give it, or as it is and what is wrong with it: a
+    /// variable can make it no method at all, or another one on each side, which compares nothing.</summary>
+    internal static DriftOperation WithMethod(DriftOperation op, DriftSideConfig left, DriftSideConfig right, DriftRunOptions options,
+        out string? leftProblem, out string? rightProblem)
+    {
+        string? On(DriftSideConfig side) => RequestRunner.MethodOf(op.Method,
+            s => VariableResolver.Resolve(s, side.Variables, side.EnvironmentLookup ?? options.EnvironmentLookup).Result.ToUpperInvariant());
+        string? l = On(left), r = On(right);
+        leftProblem = l is null ? RequestRunner.NoMethod(op.Method) : null;
+        rightProblem = r is null ? RequestRunner.NoMethod(op.Method)
+            : l is not null && l != r ? $"the saved method '{op.Method}' is not the same on both sides" : null;
+        return l is null || rightProblem is not null ? op : op.WithMethod(l);
     }
 
     public static string ResolveOperationUrl(DriftOperation op, DriftSideConfig side, Func<string, string?>? envLookup)
@@ -1287,18 +1334,15 @@ public static class EnvironmentDriftRunner
         byte[] body = resp.Body ?? Array.Empty<byte>();
         if (body.Length > 0)
         {
-            try
+            if (System.Text.Unicode.Utf8.IsValid(body) && !body.AsSpan().Contains((byte)0))
             {
-                var strictUtf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
-                string text = strictUtf8.GetString(body);
+                string text = Encoding.UTF8.GetString(body);
                 string redacted = CassetteArchive.RedactTextPayload(text, resp.ContentType, preserveNumericType: true);
                 if (!string.Equals(redacted, text, StringComparison.Ordinal))
                     body = Encoding.UTF8.GetBytes(redacted);
             }
-            catch (DecoderFallbackException)
-            {
-                // Binary response body: keep bytes as-is
-            }
+            // Text in another charset; any other body keeps its bytes.
+            else body = CassetteArchive.RedactBytes(body, resp.ContentType, preserveNumericType: true);
         }
 
         return new ResponseSnapshot(resp.StatusCode ?? 0, headers, body, resp.ContentType);

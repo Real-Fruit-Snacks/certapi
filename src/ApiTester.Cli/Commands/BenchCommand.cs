@@ -57,7 +57,7 @@ public static class BenchCommand
         string? envName = args.Value("--env");
         var varOverrides = args.Values("--var");
         bool strictVars = args.Flag("--strict-vars");
-        string? workspace = args.Value("--workspace");
+        string? workspace = args.Value("--workspace") ?? services.Profile?.Workspace;
         string? methodOpt = args.Value("-X", "--method");
         MethodOption.Require(methodOpt, "-X/--method");
         var headers = args.Values("-H", "--header");
@@ -236,9 +236,11 @@ public static class BenchCommand
                 : string.IsNullOrEmpty(model.Body) ? null : R(model.Body!);
             var (savedWindows, savedAws, savedHmac) = SavedAuth.For(model, R, model.EffectiveUrl(R), out var authProblem);
             if (authProblem is not null) throw new CliDataException($"'{path}': {authProblem}");
+            string method = methodOpt ?? RequestRunner.MethodOf(model.Method, R)
+                ?? throw new CliDataException($"'{path}': {RequestRunner.NoMethod(model.Method)}");
             request = new ApiRequest
             {
-                Method = new HttpMethod((methodOpt ?? model.Method).ToUpperInvariant()),
+                Method = new HttpMethod(method.ToUpperInvariant()),
                 Url = model.EffectiveUrl(R),
                 Headers = savedHeaders,
                 Body = savedBody,
@@ -272,7 +274,7 @@ public static class BenchCommand
         }
 
         // ---- transport ----
-        if (services.SafeMode && SafeModePolicy.DescribeHttpBlock(request.Method.Method, request.Headers) is { } safeBlock)
+        if (services.SafeMode && SafeModePolicy.DescribeHttpBlock(request.Method.Method, HmacOptions.Beside(request.Headers, request.Hmac)) is { } safeBlock)
             throw new CliUsageException(safeBlock);
         var transport = transportOverrides.ApplyTo(baseline);
         if (streamsRaw is not null)

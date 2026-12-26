@@ -252,17 +252,23 @@ public static class ConfigLoader
         using (doc)
         {
             var root = doc.RootElement;
+            string where = source?.Path ?? "the configuration";
             if (root.ValueKind != JsonValueKind.Object)
-                throw new ConfigException($"{source?.Path ?? "the configuration"} must contain a JSON object.");
+                throw new ConfigException($"{where} must contain a JSON object.");
+            var fields = FieldsOf(root, where, TopFields);
 
-            string? defaultProfile = root.TryGetProperty("defaultProfile", out var dp) && dp.ValueKind == JsonValueKind.String
-                ? dp.GetString() : null;
+            string? defaultProfile = null;
+            if (fields.TryGetValue("defaultProfile", out var dp))
+            {
+                if (dp.ValueKind != JsonValueKind.String) throw new ConfigException($"{where}: \"defaultProfile\" must be a string.");
+                defaultProfile = dp.GetString();
+            }
 
             bool? topSafeMode = null;
-            if (root.TryGetProperty("safeMode", out var sm) && sm.ValueKind != JsonValueKind.Null)
+            if (fields.TryGetValue("safeMode", out var sm))
             {
                 if (sm.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
-                    throw new ConfigException($"{source?.Path ?? "the configuration"}: \"safeMode\" must be true or false (without quotes).");
+                    throw new ConfigException($"{where}: \"safeMode\" must be true or false (without quotes).");
                 topSafeMode = sm.GetBoolean();
             }
 
@@ -270,18 +276,47 @@ public static class ConfigLoader
             // must not stop `--profile dev` from running. The dictionary is populated with lazy
             // readers and the resolution step unwraps the one that was asked for.
             var deferred = new Dictionary<string, Func<ConfigProfile>>(StringComparer.OrdinalIgnoreCase);
-            if (root.TryGetProperty("profiles", out var profilesElement) &&
-                profilesElement.ValueKind == JsonValueKind.Object)
+            if (fields.TryGetValue("profiles", out var profilesElement))
+            {
+                if (profilesElement.ValueKind != JsonValueKind.Object)
+                    throw new ConfigException($"{where}: \"profiles\" must be an object with a profile under each name.");
                 foreach (var property in profilesElement.EnumerateObject())
-                    if (property.Value.ValueKind == JsonValueKind.Object)
-                    {
-                        var elementCopy = property.Value.Clone();
-                        string name = property.Name;
-                        deferred[name] = () => ReadProfile(elementCopy, name, source, environment);
-                    }
+                {
+                    var elementCopy = property.Value.Clone();
+                    string name = property.Name;
+                    if (!deferred.TryAdd(name, () => ReadProfile(elementCopy, name, source, environment)))
+                        throw new ConfigException($"{where}: two profiles are named '{name}'; upper and lower case are the same here. Rename one of them.");
+                }
+            }
 
             return new CertapiConfig(defaultProfile, new LazyProfiles(deferred), source, topSafeMode);
         }
+    }
+
+    private static readonly string[] TopFields = { "defaultProfile", "safeMode", "profiles" };
+    private static readonly string[] ProfileFields =
+    {
+        "cert", "store", "certFile", "certPassword", "keyFile", "proxy", "proxyUser", "noProxy", "noProxyList", "caFile",
+        "tlsMin", "connectTimeout", "revocation", "revocationStrict", "retry", "timeout", "insecure", "workspace", "safeMode",
+        "headers", "serve",
+    };
+
+    /// <summary>The fields of an object that have a value, their names in any case. One that is not
+    /// <paramref name="known"/> is an error: a misspelled "safeMode" must not leave writes on without a
+    /// word. "$schema" and names that start with _ or // are notes to the reader, as in other JSON files.</summary>
+    private static Dictionary<string, JsonElement> FieldsOf(JsonElement element, string where, string[] known)
+    {
+        var fields = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+        foreach (var property in element.EnumerateObject())
+        {
+            if (property.Name.StartsWith('$') || property.Name.StartsWith('_') || property.Name.StartsWith("//", StringComparison.Ordinal)) continue;
+            if (!known.Contains(property.Name, StringComparer.OrdinalIgnoreCase))
+                throw new ConfigException($"{where} has an unknown field \"{property.Name}\" (known: {string.Join(", ", known)}).");
+            if (!fields.TryAdd(property.Name, property.Value))
+                throw new ConfigException($"{where} has the field \"{property.Name}\" more than once.");
+        }
+        foreach (string empty in fields.Where(f => f.Value.ValueKind == JsonValueKind.Null).Select(f => f.Key).ToList()) fields.Remove(empty);
+        return fields;
     }
 
     private static ConfigProfile ReadProfile(
@@ -290,11 +325,12 @@ public static class ConfigLoader
         // A field of the wrong JSON type is an error naming it, not silently ignored: "timeout": "60"
         // used to leave the default in force with nothing said, which is a profile that lies.
         string where = $"profile '{profileName}' in {source?.Path ?? "the configuration"}";
+        if (element.ValueKind != JsonValueKind.Object) throw new ConfigException($"{where} must be an object.");
+        var fields = FieldsOf(element, where, ProfileFields);
         bool readsEnvironment = false;
         var lookup = environment ?? Environment.GetEnvironmentVariable;
         environment = name => { readsEnvironment = true; return lookup(name); };
-        bool Present(string name, out JsonElement v) =>
-            element.TryGetProperty(name, out v) && v.ValueKind != JsonValueKind.Null;
+        bool Present(string name, out JsonElement v) => fields.TryGetValue(name, out v);
 
         string? Str(string name)
         {
@@ -328,33 +364,37 @@ public static class ConfigLoader
 
         // Accepts one path or a list.
         var caFiles = new List<string>();
-        if (element.TryGetProperty("caFile", out var caElement))
+        if (Present("caFile", out var caElement))
         {
             IEnumerable<JsonElement> items = caElement.ValueKind == JsonValueKind.Array
                 ? caElement.EnumerateArray() : new[] { caElement };
             foreach (var item in items)
-                if (item.ValueKind == JsonValueKind.String &&
-                    Expand(item.GetString(), "caFile", profileName, source, environment) is { Length: > 0 } raw)
-                    caFiles.Add(FromFile(raw)!);
+            {
+                if (item.ValueKind != JsonValueKind.String) throw new ConfigException($"{where}: \"caFile\" must be a string or a list of strings.");
+                if (Expand(item.GetString(), "caFile", profileName, source, environment) is { Length: > 0 } raw) caFiles.Add(FromFile(raw)!);
+            }
         }
 
         var headers = new List<KeyValuePair<string, string>>();
         var secretHeaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (element.TryGetProperty("headers", out var headersElement) &&
-            headersElement.ValueKind == JsonValueKind.Object)
+        if (Present("headers", out var headersElement))
+        {
+            if (headersElement.ValueKind != JsonValueKind.Object) throw new ConfigException($"{where}: \"headers\" must be an object with a string under each name.");
             foreach (var header in headersElement.EnumerateObject())
-                if (header.Value.ValueKind == JsonValueKind.String)
-                {
-                    string? raw = header.Value.GetString();
-                    if (HasEnvironmentReference(raw)) secretHeaders.Add(header.Name);
-                    string value = Expand(raw, "headers." + header.Name, profileName, source, environment) ?? "";
-                    if (HeaderValues.HasLineBreak(value))
-                        throw new ConfigException($"profile '{profileName}' in {source?.Path ?? "the configuration"}: header '{header.Name}' has a line break or NUL character in its value.");
-                    headers.Add(new(header.Name, value));
-                }
+            {
+                if (header.Value.ValueKind == JsonValueKind.Null) continue;
+                if (header.Value.ValueKind != JsonValueKind.String) throw new ConfigException($"{where}: \"headers.{header.Name}\" must be a string.");
+                string? raw = header.Value.GetString();
+                if (HasEnvironmentReference(raw)) secretHeaders.Add(header.Name);
+                string value = Expand(raw, "headers." + header.Name, profileName, source, environment) ?? "";
+                if (HeaderValues.HasLineBreak(value))
+                    throw new ConfigException($"profile '{profileName}' in {source?.Path ?? "the configuration"}: header '{header.Name}' has a line break or NUL character in its value.");
+                headers.Add(new(header.Name, value));
+            }
+        }
 
         ServeProfile? serve = null;
-        if (element.TryGetProperty("serve", out var serveElement))
+        if (Present("serve", out var serveElement))
         {
             if (serveElement.ValueKind != JsonValueKind.Object)
                 throw new ConfigException($"profile '{profileName}' in {source?.Path ?? "the configuration"}: \"serve\" must be an object.");
@@ -394,17 +434,29 @@ public static class ConfigLoader
         JsonElement element, string profileName, ConfigSource? source, Func<string, string?>? environment)
     {
         string where = $"profile '{profileName}' in {source?.Path ?? "the configuration"}";
-        foreach (var property in element.EnumerateObject())
-            if (!ServeProfile.Fields.Contains(property.Name, StringComparer.OrdinalIgnoreCase))
-                throw new ConfigException($"{where}: \"serve\" has an unknown field \"{property.Name}\" (known: {string.Join(", ", ServeProfile.Fields)}).");
+        var fields = FieldsOf(element, $"{where}: \"serve\"", ServeProfile.Fields);
 
-        JsonElement? Get(string name) =>
-            element.EnumerateObject().FirstOrDefault(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) is { Value.ValueKind: not JsonValueKind.Undefined } p
-                ? p.Value : null;
-        string? Str(string name) => Get(name) is { ValueKind: JsonValueKind.String } v
-            ? Expand(v.GetString(), "serve." + name, profileName, source, environment) : null;
-        bool? Bool(string name) => Get(name) is { ValueKind: JsonValueKind.True or JsonValueKind.False } v ? v.GetBoolean() : null;
-        int? Int(string name) => Get(name) is { ValueKind: JsonValueKind.Number } v && v.TryGetInt32(out var n) ? n : null;
+        JsonElement? Get(string name) => fields.TryGetValue(name, out var v) ? v : null;
+        // A value of the wrong type is an error here too: a "token" written as a number would leave the
+        // gateway open to anyone.
+        string? Str(string name) => Get(name) switch
+        {
+            null => null,
+            { ValueKind: JsonValueKind.String } v => Expand(v.GetString(), "serve." + name, profileName, source, environment),
+            _ => throw new ConfigException($"{where}: \"serve.{name}\" must be a string.")
+        };
+        bool? Bool(string name) => Get(name) switch
+        {
+            null => null,
+            { ValueKind: JsonValueKind.True or JsonValueKind.False } v => v.GetBoolean(),
+            _ => throw new ConfigException($"{where}: \"serve.{name}\" must be true or false (without quotes).")
+        };
+        int? Int(string name) => Get(name) switch
+        {
+            null => null,
+            { ValueKind: JsonValueKind.Number } v when v.TryGetInt32(out int n) => n,
+            _ => throw new ConfigException($"{where}: \"serve.{name}\" must be a whole number (without quotes).")
+        };
         // true, a string, or a list of strings — the shapes a flag with an optional list value takes.
         (bool? on, List<string> values) Switch(string name)
         {
@@ -483,7 +535,12 @@ public static class ConfigLoader
             WindowsPassword = Str("windowsPassword"),
             Forwarded = Bool("forwarded"),
             RewriteBody = Bool("rewriteBody"),
-            MaxBody = Get("maxBody") is { ValueKind: JsonValueKind.Number } mb ? mb.GetRawText() : Str("maxBody"),
+            MaxBody = Get("maxBody") switch
+            {
+                { ValueKind: JsonValueKind.Number } mb => mb.GetRawText(),
+                null or { ValueKind: JsonValueKind.String } => Str("maxBody"),
+                _ => throw new ConfigException($"{where}: \"serve.maxBody\" must be a number of bytes or a string (\"64m\")."),
+            },
             Timeout = Int("timeout"),
             MaxConnections = Int("maxConnections"),
             MaxRequests = Int("maxRequests"),

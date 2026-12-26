@@ -14,7 +14,7 @@ public static class WsCommand
         string store = args.Value("--store") ?? services.Profile?.Store ?? "CurrentUser";
         bool insecure = args.Switch("--insecure", services.Profile?.Insecure);
         bool quiet = args.Flag("-q", "--quiet");
-        string? workspace = args.Value("--workspace");
+        string? workspace = args.Value("--workspace") ?? services.Profile?.Workspace;
         bool noAutoToken = args.Flag("--no-auto-token");
         var transport = TransportFlags.ParseStreamSubset(args, insecure, environment: null, services.Profile);
         string? expectRaw = args.Value("--expect");
@@ -57,6 +57,7 @@ public static class WsCommand
         bool interactive = ReferenceEquals(input, Console.In) && !Console.IsInputRedirected;
         if (services.SafeMode)
         {
+            if (SafeModePolicy.DescribeHttpBlock("GET", headerPairs) is { } blocked) throw new CliUsageException(blocked);
             if (toSend.Count > 0)
                 throw new CliUsageException(SafeModePolicy.DescribeBlockedAction("ws outbound --message"));
             if (expect == 0)
@@ -201,13 +202,13 @@ public static class WsCommand
                         try { await foreach (var msg in session.ReceiveAllAsync(CancellationToken.None)) if (msg.IsClose) break; }
                         catch (ObjectDisposedException) { /* the server never answered the close */ }
                     });
-                    int before = -1, waits = 0;
-                    for (; (before != Volatile.Read(ref sent) || Volatile.Read(ref offered) > sent) && !lines.IsCompleted && waits < 8; waits++)
+                    int before = -1, waits = 0, most = (int)(services.InputWithin / TimeSpan.FromMilliseconds(250));
+                    for (; (before != Volatile.Read(ref sent) || Volatile.Read(ref offered) > sent) && !lines.IsCompleted && waits < most; waits++)
                     {
                         before = Volatile.Read(ref sent);
                         await Task.WhenAny(lines, Task.Delay(250, safeStdinCts.Token));
                     }
-                    if (waits == 8 && !lines.IsCompleted)
+                    if (waits == most && !lines.IsCompleted)
                         stderr.WriteLine($"warning: input was still arriving two seconds after --expect was met, so the rest of it was not sent ({sent} lines were).");
                 }
             }

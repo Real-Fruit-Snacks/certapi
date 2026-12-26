@@ -30,6 +30,9 @@ collection; the command names them, and `certapi run --var id=<value>` gives the
 Exit 1, with no file written, when the start page cannot be fetched and nothing was found.
 Any other page that cannot be fetched is named in a warning.
 
+The proxy, CA files, certificate and headers of a configuration profile apply; see
+`certapi config --help`.
+
 Global: --debug (verbose diagnostics) and --log-file <path> work here too.
 
 Examples:

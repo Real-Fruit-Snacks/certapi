@@ -18,7 +18,8 @@ public static class ExportCommand
         string? host = args.Value("--host");
         bool noTemplateIds = args.Flag("--no-template-ids");
         bool includeSecrets = args.Flag("--include-secrets");
-        string? workspace = args.Value("--workspace");
+        string? typedWorkspace = args.Value("--workspace");
+        string? workspace = typedWorkspace ?? services.Profile?.Workspace;
         string? envName = args.Value("--env");
         string? into = args.Value("--into");
         bool index = args.Flag("--index");
@@ -39,7 +40,7 @@ public static class ExportCommand
         if (kind == "sdk")
         {
             if (positionals.Count != 2) throw new CliUsageException(Help);
-            if (envName is not null || workspace is not null || includeSecrets || into is not null || index || noTemplateIds ||
+            if (envName is not null || typedWorkspace is not null || includeSecrets || into is not null || index || noTemplateIds ||
                 fromBin is not null || protoPackage is not null || protoMessage is not null)
                 throw new CliUsageException("Those options do not apply to 'export sdk'.");
             return ExportSdk(positionals[1], fromOpenApi, fromHar, fromCassette, host, outFile, stdout, stderr);
@@ -47,7 +48,7 @@ public static class ExportCommand
         if (kind == "proto")
         {
             if (positionals.Count != 1) throw new CliUsageException(Help);
-            if (envName is not null || workspace is not null || includeSecrets || into is not null || index || noTemplateIds ||
+            if (envName is not null || typedWorkspace is not null || includeSecrets || into is not null || index || noTemplateIds ||
                 fromOpenApi is not null)
                 throw new CliUsageException("Those options do not apply to 'export proto'.");
             return ExportProto(fromHar, fromCassette, fromBin, protoPackage, protoMessage, host, outFile, stdout, stderr);
@@ -272,7 +273,7 @@ public static class ExportCommand
         if (CookieService.CookiesFor(state, url).Any())
             limits.Add($"does not carry the captured session cookies for {TokenService.HostOf(url)}, which certapi run adds");
 
-        var codeReq = new CodeRequest(model.Method, url, headers, body, model.IgnoreServerCert, model.CertThumbprint, contentType)
+        var codeReq = new CodeRequest(RequestRunner.MethodOf(model.Method, R) ?? model.Method, url, headers, body, model.IgnoreServerCert, model.CertThumbprint, contentType)
         {
             Parts = model.IsMultipart
                 ? model.EnabledParts().Select(p => p with { Name = R(p.Name), Value = p.Value is null ? null : R(p.Value) }).ToList()

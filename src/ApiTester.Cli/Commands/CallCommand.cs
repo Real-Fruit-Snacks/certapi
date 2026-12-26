@@ -17,24 +17,29 @@ public static class CallCommand
 
         // The two positionals come first; everything after them belongs to send.
         var tokens = args.Original.ToList();
-        int spec = tokens.FindIndex(t => !t.StartsWith('-'));
-        if (spec < 0) throw new CliUsageException(Help);
+        var words = Words(tokens);
+        if (words.Count == 0) throw new CliUsageException(Help);
+        int spec = words[0];
         string specPath = tokens[spec];
         if (!File.Exists(specPath)) throw new CliDataException($"OpenAPI document not found: {specPath}");
         string json = InputFile.ReadText(specPath);
 
-        if (list)
-        {
-            foreach (var line in OpenApiImporter.ListOperations(json)) stdout.WriteLine(line);
-            return ExitCodes.Ok;
-        }
-        int opIndex = tokens.FindIndex(spec + 1, t => !t.StartsWith('-'));
-        if (opIndex < 0) throw new CliUsageException("call needs an operationId (or \"METHOD /path\") after the document. --list shows them.");
-        string wanted = tokens[opIndex];
+        if (!list && words.Count < 2) throw new CliUsageException("call needs an operationId (or \"METHOD /path\") after the document. --list shows them.");
+        int opIndex = list ? -1 : words[1];
+        string wanted = list ? "" : tokens[opIndex];
 
         OpenApiOperation? op;
         var warnings = new List<string>();
-        try { op = OpenApiImporter.FindOperation(json, wanted, warnings); }
+        try
+        {
+            // For --list as well: this is what says that a document is not JSON.
+            op = OpenApiImporter.FindOperation(json, wanted, warnings);
+            if (list)
+            {
+                foreach (var line in OpenApiImporter.ListOperations(json)) stdout.WriteLine(line);
+                return ExitCodes.Ok;
+            }
+        }
         catch (Exception ex) when (ex is FormatException or System.Text.Json.JsonException) { throw new CliDataException($"Could not read '{specPath}': {ex.Message}"); }
         if (op is null)
             throw new CliUsageException($"'{wanted}' is not an operation in {specPath}. It has:\n  " +
@@ -182,17 +187,37 @@ public static class CallCommand
     /// <summary>Percent-encoded for a URL, with a {{variable}} left for send to fill in and encode.</summary>
     private static string Escape(string value) => VariableResolver.EscapeWithVariables(value);
 
-    /// <summary>call's own options, which send would not know.</summary>
+    /// <summary>Where the words are that are neither an option nor the value of one, read by the options of
+    /// send and the two of call that take a value.</summary>
+    private static List<int> Words(List<string> tokens)
+    {
+        var send = new Args([], "send");
+        var words = new List<int>();
+        for (int i = 0; i < tokens.Count; i++)
+        {
+            string t = tokens[i];
+            if (t == "--") { words.AddRange(Enumerable.Range(i + 1, tokens.Count - i - 1)); break; }
+            if (!t.StartsWith('-') || t.Length == 1) { words.Add(i); continue; }
+            // The last of a bundle (-sSH) is the one a value can follow.
+            var read = new Args([t]);
+            string option = read.ExpandedTokens[^1];
+            if (!read.EndsWithValue && (WithValue.Contains(option) || (option.StartsWith('-') && send.TakesValue(option)))) i++;
+        }
+        return words;
+    }
+
+    // call's own options, which send would not know.
+    private static readonly HashSet<string> WithValue = new(StringComparer.OrdinalIgnoreCase) { "--param", "--server" };
+    private static readonly HashSet<string> Alone = new(StringComparer.OrdinalIgnoreCase) { "--no-validate", "--list" };
+
     private static IEnumerable<string> StripCallOptions(List<string> tokens)
     {
-        var withValue = new HashSet<string>(StringComparer.Ordinal) { "--param", "--server" };
-        var alone = new HashSet<string>(StringComparer.Ordinal) { "--no-validate", "--list" };
         for (int i = 0; i < tokens.Count; i++)
         {
             string t = tokens[i];
             string name = t.Contains('=') && t.StartsWith("--", StringComparison.Ordinal) ? t[..t.IndexOf('=')] : t;
-            if (alone.Contains(name)) continue;
-            if (withValue.Contains(name)) { if (name == t) i++; continue; }
+            if (Alone.Contains(name)) continue;
+            if (WithValue.Contains(name)) { if (name == t) i++; continue; }
             yield return t;
         }
     }

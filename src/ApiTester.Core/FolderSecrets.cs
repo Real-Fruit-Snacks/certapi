@@ -103,10 +103,11 @@ internal sealed class FolderSecrets
         foreach (string key in keys)
         {
             if (!Values.TryGetValue(key, out string? stored) || stored.Length == 0) continue;
-            foreach (var (name, values) in ByName(stored))
+            var kept = ByName(stored);
+            foreach (var (name, here) in written)
             {
-                if (found.ContainsKey(name) || !written.TryGetValue(name, out var here) || !here.Any(MarkdownSecrets.IsStandIn)) continue;
-                if (InOrder(values, here.Count) is not { } filled) continue;
+                if (found.ContainsKey(name) || !here.Any(MarkdownSecrets.IsStandIn)) continue;
+                if (Of(kept, name, here.Count) is not { } filled) continue;
                 found[name] = filled;
                 Used.Add(key);
             }
@@ -148,6 +149,14 @@ internal sealed class FolderSecrets
             return names;
         }
     }
+
+    /// <summary>The stored values for <paramref name="count"/> places of this name. In the address of a schema the
+    /// name holds all that tells two of them apart, so their order says nothing.</summary>
+    private static List<string>? Of(Dictionary<string, List<string>> stored, string name, int count) =>
+        !stored.TryGetValue(name, out var values) ? null
+        : !name.Contains(MarkdownSecrets.RefMark) ? InOrder(values, count)
+        : values.Distinct().Count() == 1 ? Enumerable.Repeat(values[0], count).ToList()
+        : null;
 
     /// <summary>The stored values for <paramref name="count"/> places of one name, or null when it cannot
     /// be told which belongs where.</summary>

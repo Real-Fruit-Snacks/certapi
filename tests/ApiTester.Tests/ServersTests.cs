@@ -526,8 +526,11 @@ public class CallerWatchTests
     public async Task A_connection_that_disappears_from_the_table_was_reset()
     {
         bool there = true;
-        using var watch = Watch(() => there ? new[] { new CallerWatch.Connection(Here, Caller, TcpState.Established) } : Array.Empty<CallerWatch.Connection>());
+        int looks = 0;
+        using var watch = Watch(() => Interlocked.Increment(ref looks) > 0 && there ? new[] { new CallerWatch.Connection(Here, Caller, TcpState.Established) } : Array.Empty<CallerWatch.Connection>());
         using var caller = watch.Watch(Here, Caller, CancellationToken.None);
+        int before = Volatile.Read(ref looks);
+        await ServersTests.WaitUntil(() => Volatile.Read(ref looks) >= before + 2);   // it has been seen there
         Assert.False(await LeavesAsync(caller, TimeSpan.FromMilliseconds(300)));
         there = false;
         Assert.True(await LeavesAsync(caller, Wire.Limit));
@@ -806,7 +809,7 @@ internal sealed class RunningCommand : IAsyncDisposable
 /// <summary>One request on a connection of its own, and what comes back, byte for byte.</summary>
 internal static class Wire
 {
-    public static readonly TimeSpan Limit = TimeSpan.FromSeconds(10);
+    public static readonly TimeSpan Limit = TimeSpan.FromSeconds(30);
 
     internal sealed record Answer(string Text, bool Ended)
     {

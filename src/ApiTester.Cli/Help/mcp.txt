@@ -44,7 +44,8 @@ Configure your MCP host to launch this command.
                           e.g. /admin/**). Encoded slashes (%2f/%5c) and '..' segments are rejected.
                           A path is also compared without ;parameters: /admin;a=1/x is /admin/x
   --redact-pii            Apply pre-LLM DLP redaction across all MCP tool outputs and resources
-                          (Authorization, Cookie, Set-Cookie, JWTs, SSNs, Luhn-valid cards, emails)
+                          (Authorization, Cookie, Set-Cookie, JWTs, SSNs, Luhn-valid cards, emails);
+                          cards and --redact-regex matches in JSON numbers too
   --redact-regex <regex>  Additional pre-LLM redaction regex compiled with NonBacktracking
                           (repeatable; validated at startup — lookarounds/backrefs exit 2)
   --summarize-above <sz>  Distill valid non-truncated JSON bodies larger than this size (e.g. 16k)
@@ -80,10 +81,11 @@ Configure your MCP host to launch this command.
   --max-body <size>       Most of a response body a tool returns (default 1m; e.g. 64k,
                           8m). The rest is not read; the result says "truncated": true
   --print-config <host>   Print the configuration block that launches this server (or connects to
-                          --http) with the other options given, for claude, vscode, cursor,
-                          windsurf, zed, antigravity, or codex (TOML), and exit. Nothing is
-                          started. Secrets (--cert-password, --cert-pin, --proxy-user,
-                          --http-token) are refused: use their environment variables
+                          --http) with the other options given, global ones such as --safe-mode
+                          included, for claude, vscode, cursor, windsurf, zed, antigravity, or
+                          codex (TOML), and exit. Nothing is started. Secrets (--cert-password,
+                          --cert-pin, --proxy-user, --http-token, a --proxy-header with a
+                          credential) are refused: use their environment variables
 
 The transport options apply to every call the tools make, with the same rules as `send`.
 Only cert_health uses no other proxy than an http:// one given with --proxy.

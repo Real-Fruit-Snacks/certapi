@@ -424,4 +424,109 @@ public sealed class FolderWorkspaceHandEditsTests : IDisposable
         Assert.Contains("X-Api-Key: {{secret}}", Read("collections/two.http"));
         Assert.Empty(Stored());
     }
+
+    // ---- the address of a schema ----
+
+    /// <summary>What leaves a password out of the file has to know the same places as what puts it back.</summary>
+    [Theory]
+    [InlineData("""{"name":"old","profile":{"$ref":"https://svc:MINE@x.test/s.json"}}""")]
+    [InlineData("""{"name":"old","profile":[{"$ref":"//svc:MINE@x.test/s.json"},{"$ref":"#/a"}]}""")]
+    [InlineData("""{"name":"old","profile":{"$ref":"s.json?token=MINE"}}""")]
+    [InlineData("""{"name":"old","profile":{"$ref":"https:\/\/svc:MINE@x.test\/s"}}""")]
+    [InlineData("""{"name":"old","password":"OTHER","profile":{"$ref":"https://svc:MINE@x.test/s"},}""")]
+    public void A_password_in_the_address_of_a_schema_follows_the_file(string body)
+    {
+        const string file = "collections/r.http";
+        Save(Node("r", new() { Method = "POST", BaseUrl = "https://api.example", ContentType = "application/json", Body = body }));
+        Assert.DoesNotContain("MINE", TrackedText());
+        Assert.Equal(body, Request("r").Body);
+
+        Edit(file, "\"old\"", "\"new\"");
+        var state = Load();
+        string sent = state.Collections.Single(n => n.Name == "r").Request!.Body!;
+        Assert.Contains("new", sent);
+        Assert.Contains("MINE", sent);
+        Assert.DoesNotContain("REDACTED", sent);
+        Assert.Empty(state.SecretWarnings);
+
+        string saved = Read(file);
+        Write(file, saved.Replace("svc:REDACTED", "svc:TYPED").Replace("token=REDACTED", "token=TYPED"));
+        sent = Request("r").Body!;
+        Assert.Contains("TYPED", sent);
+        Assert.DoesNotContain("MINE", sent);
+        Assert.DoesNotContain("REDACTED", sent);
+
+        Write(file, saved);
+        File.Delete(At(".env.local"));
+        Assert.Contains("(body)", Assert.Single(Load().SecretWarnings, w => w.Contains("has no value for")));
+    }
+
+    /// <summary>In a list the place says nothing: a password belongs to its address.</summary>
+    [Fact]
+    public void The_passwords_of_a_list_of_schemas_stay_with_their_sites()
+    {
+        const string file = "collections/r.http";
+        const string a = """{"$ref":"https://svc:FIRST@a.test/s.json"}""", b = """{"$ref":"https://svc:SECOND@b.test/s.json"}""";
+        const string c = """{"$ref":"https://c.test/1.json?sig=ONE"}""", d = """{"$ref":"https://c.test/2.json?sig=TWO"}""";
+        static string List(params string[] items) => "{\"allOf\":[" + string.Join(",", items) + "]}";
+        static string Bare(string text) => new[] { "FIRST", "SECOND", "ONE", "TWO" }.Aggregate(text, (t, s) => t.Replace(s, "REDACTED"));
+        Save(Node("r", new() { Method = "POST", BaseUrl = "https://api.example", ContentType = "application/json", Body = List(a, b, c, d) }));
+        string head = Read(file);
+        Assert.Equal(4, head.Split("REDACTED").Length - 1);
+        head = head[..head.LastIndexOf('{', head.IndexOf("\"allOf\"", StringComparison.Ordinal))];
+
+        void Turns(string into, bool warns = false, string? text = null)
+        {
+            Write(file, head + (text ?? Bare(into)));
+            var state = Load();
+            Assert.Equal(into, state.Collections.Single(n => n.Name == "r").Request!.Body);
+            Assert.Equal(warns, state.SecretWarnings.Any(w => w.Contains("collections/r.http (body)")));
+        }
+
+        Turns(List(d, b, c, a));
+        Turns(List(b));
+        Turns(List(a, c));
+        Turns(List(a, """{"$ref":"https://svc:REDACTED@new.test/s.json"}"""), true);
+        Turns(List(a, """{"$ref":"https://other:REDACTED@a.test/s.json"}"""), true);
+        Turns(List(a, """{"$ref":"https://svc:REDACTED@a.test/2.json"}"""), true);
+        Turns(List("""{"$ref":"https://c.test/3.json?sig=REDACTED"}"""), true);
+        Turns(List(b, """{"$ref":"https://svc:TYPED@a.test/s.json"}"""), text: Bare(List(b)).Replace("]", """,{"$ref":"https://svc:TYPED@a.test/s.json"}]"""));
+    }
+
+    /// <summary>No part of an address says for sure which site it is: a variable stands for something else, and one
+    /// address can hold another.</summary>
+    [Theory]
+    [InlineData("{{prod}}/s.json?sig=MINE", "{{dev}}/s.json?sig=REDACTED")]
+    [InlineData("https://svc:MINE@{{prod}}/s.json", "https://svc:REDACTED@{{dev}}/s.json")]
+    [InlineData("https://svc:MINE@{{hosts/prod}}/s.json", "https://svc:REDACTED@{{hosts/dev}}/s.json")]
+    [InlineData("{{prod}}/s.json?next=https://x.test/old&sig=MINE", "{{prod}}/s.json?next=https://x.test/new&sig=REDACTED")]
+    [InlineData("https://svc:MINE@x.test/s.json", "//svc:REDACTED@x.test/s.json")]
+    [InlineData("a/s.json?sig=MINE", "b/s.json?sig=REDACTED")]
+    [InlineData("https:\\/\\/svc:MINE@x.test\\/\\ud83d", null)]
+    public void The_password_of_a_schema_goes_back_to_the_same_address_only(string was, string? other)
+    {
+        const string file = "collections/r.http";
+        static string Body(string name, string place) => $$$"""{"name":"{{{name}}}","a":{"$ref":"{{{place}}}"}}""";
+        Save(Node("r", new() { Method = "POST", BaseUrl = "https://api.example", ContentType = "application/json", Body = Body("old", was) }));
+        Assert.DoesNotContain("MINE", TrackedText());
+        Assert.Equal(Body("old", was), Request("r").Body);
+
+        Edit(file, "\"old\"", "\"new\"");
+        var state = Load();
+        Assert.Contains(was, state.Collections.Single(n => n.Name == "r").Request!.Body);
+        Assert.Empty(state.SecretWarnings);
+        if (other is null) return;
+
+        Edit(file, was.Replace("MINE", "REDACTED"), other);
+        state = Load();
+        Assert.Contains(other, state.Collections.Single(n => n.Name == "r").Request!.Body);
+        Assert.Contains(state.SecretWarnings, w => w.Contains("collections/r.http (body)"));
+    }
+
+    [Fact]
+    public void A_variable_in_the_address_of_a_schema_stays_in_the_file()
+    {
+        Save(Node("r", new() { Method = "POST", BaseUrl = "https://api.example", ContentType = "application/json", Body = """{"a":{"$ref":"https://svc:{{pw}}@x.test/s"}}""" }));
+        Assert.Contains("https://svc:{{pw}}@x.test/s", TrackedText());
+    }
 }

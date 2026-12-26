@@ -140,6 +140,9 @@ public sealed class Args
     /// <summary>Whether <paramref name="option"/>, short or long, is followed by a value.</summary>
     internal bool TakesValue(string option) => option.Length == 2 ? BundleValued.Contains(option[1]) : LongTakesValue(option);
 
+    /// <summary>Whether the last word has its value with it, as -XPOST and --name=value do.</summary>
+    internal bool EndsWithValue => _attached.Contains(_tokens.Length - 1);
+
     /// <summary>Where options can be: everything after a bare "--" is positional, whatever it looks like.</summary>
     private int OptionEnd => Math.Min(_tokens.Length, _literalFrom);
     private readonly HashSet<string> _seen = new(StringComparer.OrdinalIgnoreCase);
@@ -197,6 +200,9 @@ public sealed class Args
 
     private bool IsOptionShaped(int index, string token) =>
         index < _literalFrom && token.StartsWith('-') && token.Length > 1 && !char.IsDigit(token[1]);
+
+    /// <summary>The first of these options that was typed and has been read, or null.</summary>
+    internal string? Took(params string[] names) => names.FirstOrDefault(_seen.Contains);
 
     /// <summary>A switch may be there more than once, as curl allows (<c>-s -sS</c>).</summary>
     public bool SwitchesRepeat { get; init; }
@@ -343,17 +349,22 @@ public sealed class Args
     {
         if (!token.StartsWith("--", StringComparison.Ordinal) || token.Length < 4) return null;
         string typed = token.ToLowerInvariant();
+        return Nearest(typed, _asked.Where(n => n.StartsWith("--", StringComparison.Ordinal)), typed.Length <= 6 ? 1 : 2);
+    }
+
+    /// <summary>The one of these names that is at most that many edits away, or null when none is or two
+    /// are equally close.</summary>
+    internal static string? Nearest(string typed, IEnumerable<string> names, int allowed)
+    {
         string? best = null;
         int bestDistance = int.MaxValue;
         bool tie = false;
-        foreach (var name in _asked)
+        foreach (var name in names)
         {
-            if (!name.StartsWith("--", StringComparison.Ordinal)) continue;
             int d = Distance(typed, name.ToLowerInvariant());
             if (d < bestDistance) { best = name; bestDistance = d; tie = false; }
             else if (d == bestDistance && !string.Equals(best, name, StringComparison.OrdinalIgnoreCase)) tie = true;
         }
-        int allowed = typed.Length <= 6 ? 1 : 2;
         return best is not null && bestDistance <= allowed && !tie ? best : null;
     }
 

@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Text.Json.Nodes;
 using ApiTester.Cli.Mcp;
 using ApiTester.Core;
@@ -114,60 +115,77 @@ public static partial class McpCommand
         // session telemetry, and tamper-evident hash-chained audit logging (--audit-log).
         private ToolDef WrapTool(ToolDef raw) => raw with
         {
-            Handler = a =>
+            Handler = a => Call(raw, a),
+            // Nothing was called, but the agent asked for it: the log says so.
+            InvalidArguments = (a, problem) =>
             {
-                string argsRaw = a.ValueKind == JsonValueKind.Undefined ? "{}" : a.GetRawText();
-                var sw = Stopwatch.StartNew();
-
-                if (tracker.CheckBeforeCall(raw.Name) is { } blockReason)
-                {
-                    sw.Stop();
-                    var blocked = Err(blockReason);
-                    long blockedBytes = Encoding.UTF8.GetByteCount(blocked.Json);
-                    if (auditLog is not null)
-                    {
-                        var (seq, hash) = auditLog.Append(raw.Name, argsRaw, allowed: false, isError: true,
-                            dryRun: budget.DryRun, elapsedMs: (int)sw.ElapsedMilliseconds,
-                            outputBytes: blockedBytes, redacted: false, certThumbprint: certThumbprint);
-                        tracker.RecordAuditEntry(seq, hash);
-                    }
-                    return blocked;
-                }
-
-                var telemetry = new CallTelemetry();
-                callTelemetry.Value = telemetry;
-                ToolResult tr;
-                try
-                {
-                    tr = raw.Handler(a);
-                }
-                finally
-                {
-                    callTelemetry.Value = null;
-                }
-                sw.Stop();
-
-                // The generated client comes back as "code", which in an answer from a server is a sign-in code.
-                bool wroteCode = raw.Name == "export_sdk" && !tr.IsError;
-                string finalJson = dlp.HasRedaction ? dlp.RedactOutput(tr.Json, wroteCode ? "code" : null) : tr.Json;
-                bool redacted = telemetry.Redacted || !string.Equals(finalJson, tr.Json, StringComparison.Ordinal);
-                long outBytes = Encoding.UTF8.GetByteCount(finalJson);
-                bool wasDryRun = budget.DryRun && finalJson.Contains("\"dryRun\":true", StringComparison.Ordinal);
-                bool allowedByPolicy = telemetry.PolicyBlock is null;
-
-                tracker.RecordCompletion(raw.Name, tr.IsError, wasDryRun, outBytes, redacted, telemetry.PolicyBlock);
-                if (auditLog is not null)
-                {
-                    var (seq, hash) = auditLog.Append(raw.Name, argsRaw, allowed: allowedByPolicy, isError: tr.IsError,
-                        dryRun: wasDryRun, elapsedMs: (int)sw.ElapsedMilliseconds,
-                        outputBytes: outBytes, redacted: redacted, certThumbprint: certThumbprint);
-                    tracker.RecordAuditEntry(seq, hash);
-                }
-
-                return !string.Equals(finalJson, tr.Json, StringComparison.Ordinal) || wroteCode
-                    ? new ToolResult(finalJson, tr.IsError) { IsRedacted = wroteCode } : tr;
+                var refused = Err(problem);
+                Log(raw.Name, a, Stopwatch.StartNew(), allowed: true, isError: true, budget.DryRun, Encoding.UTF8.GetByteCount(refused.Json), redacted: false);
+                return refused;
             }
         };
+
+        private ToolResult Call(ToolDef raw, JsonElement a)
+        {
+            var sw = Stopwatch.StartNew();
+            // Before the call: with a log that cannot be written the request would be out, and nothing
+            // would say so.
+            try { auditLog?.CheckWritable(); }
+            catch (Exception ex) when (CannotLog(ex)) { return Err($"Not called: the audit log cannot be written. {ex.Message}"); }
+
+            if (tracker.CheckBeforeCall(raw.Name) is { } blockReason)
+            {
+                var blocked = Err(blockReason);
+                Log(raw.Name, a, sw, allowed: false, isError: true, budget.DryRun, Encoding.UTF8.GetByteCount(blocked.Json), redacted: false);
+                return blocked;
+            }
+
+            var telemetry = new CallTelemetry();
+            callTelemetry.Value = telemetry;
+            ToolResult tr;
+            try { tr = raw.Handler(a); }
+            catch (OperationCanceledException) { tr = Err("cancelled"); }
+            catch (RegexMatchTimeoutException) { (tr, telemetry.Redacted) = (Withheld(), true); }
+            catch (Exception ex) { tr = Err(ex.Message); }
+            finally { callTelemetry.Value = null; }
+            sw.Stop();
+
+            // The generated client comes back as "code", which in an answer from a server is a sign-in code.
+            bool wroteCode = raw.Name == "export_sdk" && !tr.IsError;
+            string finalJson = tr.Json;
+            try { if (dlp.HasRedaction) finalJson = dlp.RedactOutput(tr.Json, wroteCode ? "code" : null); }
+            catch (RegexMatchTimeoutException)
+            {
+                tr = Withheld();
+                (finalJson, wroteCode, telemetry.Redacted) = (tr.Json, false, true);
+            }
+            bool redacted = telemetry.Redacted || !string.Equals(finalJson, tr.Json, StringComparison.Ordinal);
+            long outBytes = Encoding.UTF8.GetByteCount(finalJson);
+            bool wasDryRun = budget.DryRun && finalJson.Contains("\"dryRun\":true", StringComparison.Ordinal);
+
+            tracker.RecordCompletion(raw.Name, tr.IsError, wasDryRun, outBytes, redacted, telemetry.PolicyBlock);
+            try { Log(raw.Name, a, sw, allowed: telemetry.PolicyBlock is null, tr.IsError, wasDryRun, outBytes, redacted); }
+            catch (Exception ex) when (CannotLog(ex))
+            {
+                return Err($"The call was made, but the audit log could not be written, so its answer is withheld. Do not repeat the call. {ex.Message}");
+            }
+
+            return !string.Equals(finalJson, tr.Json, StringComparison.Ordinal) || wroteCode
+                ? new ToolResult(finalJson, tr.IsError) { IsRedacted = wroteCode } : tr;
+        }
+
+        private static ToolResult Withheld() =>
+            Err("The call was made, but a --redact-regex took too long over its answer, so the answer is withheld. Do not repeat the call.");
+
+        private static bool CannotLog(Exception ex) => ex is IOException or UnauthorizedAccessException or InvalidDataException;
+
+        private void Log(string tool, JsonElement a, Stopwatch sw, bool allowed, bool isError, bool dryRun, long outputBytes, bool redacted)
+        {
+            if (auditLog is null) return;
+            var (seq, hash) = auditLog.Append(tool, a.ValueKind == JsonValueKind.Undefined ? "{}" : a.GetRawText(),
+                allowed, isError, dryRun, (int)sw.ElapsedMilliseconds, outputBytes, redacted, certThumbprint);
+            tracker.RecordAuditEntry(seq, hash);
+        }
 
         // Redirects stay off however the saved request or the launch flags lean: every hop an
         // agent takes must be an explicit call the allowlist judged, and a 3xx as data is exactly
@@ -209,12 +227,21 @@ public static partial class McpCommand
 
         // A saved request is sent with its headers, and one of them may ask for another method.
         private string? SavedMethodBlock(RequestModel request) =>
-            dlp.CheckHttpMethod(request.Method) ??
-            dlp.CheckMethodOverride(request.Headers.Where(h => h.Enabled).Select(h => new KeyValuePair<string, string>(h.Name, h.Value)));
+            dlp.CheckHttpMethod(SafeModePolicy.BeforeVariables(request.Method)) ??
+            dlp.CheckMethodOverride(HmacOptions.Beside([.. request.Headers.Where(h => h.Enabled).Select(h => new KeyValuePair<string, string>(h.Name, h.Value))], request.AuthType, request.AuthScope));
 
         private string? TrackedGate(string url)
         {
             var r = Gate(url);
+            if (r is not null) MarkPolicyBlock(r);
+            return r;
+        }
+
+        // The same once the variables have values.
+        private string? RefuseMethod(string method, IReadOnlyList<KeyValuePair<string, string>> headers)
+        {
+            string? r = (services.SafeMode ? SafeModePolicy.DescribeHttpBlock(method, headers) : null) ??
+                dlp.CheckHttpMethod(method) ?? dlp.CheckMethodOverride(headers);
             if (r is not null) MarkPolicyBlock(r);
             return r;
         }
@@ -240,7 +267,7 @@ public static partial class McpCommand
         private void RecordAll(IReadOnlyCollection<(ApiRequest Request, ApiResponse Response)> exchanges)
         {
             if (recordCassettePath is not null)
-                TryRecordCassette(recordCassettePath, exchanges.Where(e => e.Response.Error is null), dlp, tracker, stderr);
+                TryRecordCassette(recordCassettePath, exchanges.Where(e => e.Response.Error is null), dlp, maxBody, tracker, stderr);
         }
 
         private RequestRunContext MakeContext(List<string> notes, Func<Dictionary<string, string>>? baseline = null) => new()
@@ -253,6 +280,7 @@ public static partial class McpCommand
             FindCertificate = thumbprint => services.FindCertificate(thumbprint),
             DefaultCertificate = cert,
             AllowUrl = TrackedGate,
+            RefuseMethod = RefuseMethod,
             NoAutoToken = noAutoToken,
             StrictVars = true,
             Record = false,
@@ -288,6 +316,7 @@ public static partial class McpCommand
             FindCertificate = services.FindCertificate,
             DefaultCertificate = cert,
             AllowUrl = gate,
+            RefuseMethod = gate is null ? null : RefuseMethod,
             NoAutoToken = noAutoToken,
             TransportOverride = McpTransport,
             EnvironmentLookup = environment
@@ -298,7 +327,10 @@ public static partial class McpCommand
             var (real, shown) = Preview(label, node, vars.Current, env, baseline);
             if (real.Problem is { } problem) return Err(problem);
             if (real.Unresolved.Count > 0) return Err(UnresolvedText(real.Unresolved));
-            return DryRunResult(action, shown.Request!.Method.Method, shown.Request.Url, shown.Request.Headers, real.Request!.Body, real.Certificate, real.Request.Parts?.Count ?? 0);
+            // The signature is made as the request goes out. Its headers belong to what is sent all the same.
+            var headers = HmacSigner.Announced(shown.Request!.Headers, real.Request!);
+            if (real.Request!.AwsSigV4 is { } aws) headers = [.. headers, .. AwsSigV4.Announced(real.Request, aws)];
+            return DryRunResult(action, shown.Request.Method.Method, shown.Request.Url, headers, real.Request!.Body, real.Certificate, real.Request.Parts?.Count ?? 0);
         }
 
         private ToolResult SendUrl(string method, string url, IEnumerable<KeyValuePair<string, string>> headers,
@@ -361,8 +393,17 @@ public static partial class McpCommand
             Record(request, response);
             foreach (var n in notes) notifier?.Info(n);
 
-            var tr = new ToolResult(SendCommand.BuildEnvelope(response, includeBody: true, notes), IsError: response.Error is not null);
+            var tr = new ToolResult(Envelope(response, notes), IsError: response.Error is not null);
             return allowSummarize ? MaybeSummarize(tr) : tr;
+        }
+
+        private string Envelope(ApiResponse response, IReadOnlyList<string> notes)
+        {
+            if (!dlp.HasRedaction || response.Error is not null) return SendCommand.BuildEnvelope(response, includeBody: true, notes);
+            var shown = dlp.RedactBody(response, maxBody, out bool hidden);
+            if (hidden && callTelemetry.Value is { } t) t.Redacted = true;
+            if (shown is null) notes = [.. notes, "the body is not text certapi can read, or it unpacks to more than --max-body, so it is left out: credentials and personal data in it could not be looked for"];
+            return SendCommand.BuildEnvelope(shown ?? response, includeBody: shown is not null, notes, sizeBytes: response.Body.LongLength);
         }
     }
 }

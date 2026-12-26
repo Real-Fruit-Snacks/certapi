@@ -203,7 +203,7 @@ public sealed class DigitalTwinEngine : IDisposable
                 }
             }
             var headers = new List<KeyValuePair<string, string>>();
-            string? encoding = null;
+            var encodings = new List<KeyValuePair<string, string>>();
             if (resp.TryGetProperty("headers", out var hs) && hs.ValueKind == JsonValueKind.Array)
                 foreach (var h in hs.EnumerateArray())
                     // A name that starts with a colon is one of HTTP/2's own fields, which some browsers list too.
@@ -211,9 +211,9 @@ public sealed class DigitalTwinEngine : IDisposable
                         h.TryGetProperty("value", out var hValue) && hValue.GetString() is { } value)
                     {
                         if (IsReplayed(name)) headers.Add(new(name, value));
-                        else if (name.Equals("Content-Encoding", StringComparison.OrdinalIgnoreCase)) encoding = value;
+                        else encodings.Add(new(name, value));
                     }
-            if (isB64) body = WithoutEncoding(body, encoding, headers);
+            if (isB64) body = WithoutEncoding(body, RecordedBody.EncodingOf(encodings), headers);
             _harEntries.Add(new CassetteHttpData(method, path, pathAndQuery, status, contentType, body, timeMs, headers));
         }
     }
@@ -249,10 +249,7 @@ public sealed class DigitalTwinEngine : IDisposable
     {
         byte[] body = CassetteArchive.DecodeResponseBodyBytes(entry, includeSecrets: true);
         if (!string.Equals(entry.ResponseBodyEncoding, "base64", StringComparison.OrdinalIgnoreCase)) return body;
-        string? encoding = null;
-        foreach (var h in entry.ResponseHeaders)
-            if (h.Name.Equals("Content-Encoding", StringComparison.OrdinalIgnoreCase)) encoding = h.Value;
-        return WithoutEncoding(body, encoding, headers);
+        return WithoutEncoding(body, CassetteArchive.EncodingOf(entry.ResponseHeaders), headers);
     }
 
     /// <summary>Whether a recorded header is sent again: not the ones that describe the connection, nor
@@ -916,7 +913,9 @@ public sealed class DigitalTwinServer : IAsyncDisposable
     private async Task ServeSseCassetteAsync(NetworkStream stream, CassetteEntry entry, CancellationToken ct)
     {
         var head = new StringBuilder();
-        head.Append("HTTP/1.1 200 OK\r\n");
+        int status = entry.StatusCode > 0 ? entry.StatusCode : 200;
+        head.Append("HTTP/1.1 ").Append(status).Append(' ')
+            .Append(string.IsNullOrWhiteSpace(entry.StatusText) ? ReasonPhrase(status) : ApiResponse.Printable(entry.StatusText)).Append("\r\n");
         head.Append("Content-Type: text/event-stream; charset=utf-8\r\n");
         head.Append("Cache-Control: no-cache\r\n");
         if (entry.ResponseHeaders is { Count: > 0 })

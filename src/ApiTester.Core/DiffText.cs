@@ -15,7 +15,7 @@ public static class DiffText
             lines.Add($"status: {diff.StatusBefore} -> {diff.StatusAfter}");
 
         foreach (var header in diff.Headers)
-            lines.Add($"header {header.Name}: {Side(header.Before)} -> {Side(header.After)}");
+            lines.Add(ApiResponse.PrintableText($"header {header.Name}: {Side(header.Before)} -> {Side(header.After)}"));
 
         foreach (var body in diff.Body)
             lines.Add($"body {Where(body.Path)} {Verb(body.Kind)}: {Side(body.Before)} -> {Side(body.After)}");

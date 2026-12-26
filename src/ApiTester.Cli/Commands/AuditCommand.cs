@@ -16,10 +16,10 @@ public static class AuditCommand
         string method = (args.Value("-X", "--method") ?? "GET").ToUpperInvariant();
         var rawHeaders = args.Values("-H", "--header");
         string? certSelector = args.Value("--cert");
-        string store = args.Value("--store") ?? "CurrentUser";
+        string store = args.Value("--store") ?? services.Profile?.Store ?? "CurrentUser";
         string? certFile = args.Value("--cert-file");
         string? certPass = args.Value("--cert-password");
-        bool insecure = args.Flag("--insecure");
+        bool insecure = args.Switch("--insecure", services.Profile?.Insecure);
         string? origin = args.Value("--origin");
         string? token = args.Value("--token");
         bool probeJwt = args.Flag("--probe-jwt");
@@ -94,18 +94,23 @@ public static class AuditCommand
             catch (CertificateFileException ex) { throw new CliDataException(ex.Message); }
         }
         else if (!string.IsNullOrWhiteSpace(certSelector))
-            cert = services.Own(ResolveStoreCertRequired(certSelector, "--cert", store, services));
+            cert = ProfileConnection.StoreCertificate(certSelector, "--cert", store, services, stderr);
+        else
+            cert = ProfileConnection.Certificate(store, services, stderr);
 
         X509Certificate2? swapCert = !string.IsNullOrWhiteSpace(swapCertSel)
-            ? services.Own(ResolveStoreCertRequired(swapCertSel, "--swap-cert", store, services))
+            ? ProfileConnection.StoreCertificate(swapCertSel, "--swap-cert", store, services, stderr)
             : null;
 
-        var state = CliWorkspace.LoadLight(null, services.LiveStatePath);
+        var state = CliWorkspace.LoadLight(services.Profile?.Workspace, services.LiveStatePath);
         var trust = new TrustPredicates(state).For(TokenService.HostOf(positionals[0]));
-        if (services.SafeMode && SafeModePolicy.DescribeHttpBlock(method, headers) is { } overrideBlock)
+        // Typed, so it comes before the profile's headers, as a typed header does.
+        if (!string.IsNullOrWhiteSpace(token)) AddressCredentials.Add(headers, "Bearer " + token.Trim());
+        var sent = services.Profile?.WithStandingHeaders(headers) ?? headers;
+        if (services.SafeMode && SafeModePolicy.DescribeHttpBlock(method, sent) is { } overrideBlock)
             throw new CliUsageException(overrideBlock);
-        var req = new ApiRequest { Method = new HttpMethod(method), Url = positionals[0], Headers = headers };
-        var transport = new TransportOptions { IgnoreServerCertificateErrors = insecure, Retries = 0 };
+        var req = new ApiRequest { Method = new HttpMethod(method), Url = positionals[0], Headers = sent };
+        var transport = ProfileConnection.Transport(insecure, services);
         var auditOpts = new SecurityAuditOptions(
             Origin: origin,
             BearerToken: token,
@@ -155,34 +160,14 @@ public static class AuditCommand
                 foreach (var f in report.Findings)
                 {
                     stdout.WriteLine($"  [{f.Severity.ToString().ToUpperInvariant(),-8}] {f.RuleId} — {f.Title}");
-                    stdout.WriteLine($"             {f.Detail}");
+                    stdout.WriteLine($"             {ApiResponse.PrintableText(f.Detail)}");
                     stdout.WriteLine($"             Fix: {f.Recommendation}");
                 }
             }
         }
 
-        // Whatever the level: when the endpoint did not answer, nothing was audited.
-        if (failOn is { } threshold && (report.BaselineStatus is null || report.HasSeverityAtOrAbove(threshold)))
-            return ExitCodes.Failure;
-        return ExitCodes.Ok;
-    }
-
-    private static X509Certificate2 ResolveStoreCertRequired(string selector, string flagName, string store, CliServices services)
-    {
-        bool machine = store.Equals("LocalMachine", StringComparison.OrdinalIgnoreCase);
-        var certs = services.ListCertificates(machine);
-        try
-        {
-            var hit = certs.FirstOrDefault(c =>
-                c.Thumbprint.Equals(selector, StringComparison.OrdinalIgnoreCase) ||
-                c.Subject.Contains(selector, StringComparison.OrdinalIgnoreCase))
-                ?? throw new CliUsageException($"{flagName} '{selector}' matched no client certificate in {store}.");
-            return services.FindCertificate(hit.Thumbprint)
-                ?? throw new CliUsageException($"{flagName} '{selector}' could not be opened from {store}.");
-        }
-        finally
-        {
-            foreach (var c in certs) c.Certificate?.Dispose();
-        }
+        // With or without --fail-on: when the endpoint did not answer, nothing was audited.
+        if (report.BaselineStatus is null) return ExitCodes.Failure;
+        return failOn is { } threshold && report.HasSeverityAtOrAbove(threshold) ? ExitCodes.Failure : ExitCodes.Ok;
     }
 }

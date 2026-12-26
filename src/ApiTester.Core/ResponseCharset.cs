@@ -16,52 +16,76 @@ internal static class ResponseCharset
     /// not read here.</summary>
     internal static byte[] ToUtf8(byte[] body, string? contentType)
     {
-        if (contentType is null || !contentType.Contains("charset", StringComparison.OrdinalIgnoreCase) ||
-            !MediaTypeHeaderValue.TryParse(contentType, out var type)) return body;
-        switch (type.CharSet?.Trim('"').ToLowerInvariant())
+        if (Wide(NameIn(contentType)) is { } wide) return Transcoded(Marked(body) is { } marked && marked.GetByteCount("a") == wide.GetByteCount("a") ? marked : wide, body);
+        // One byte a character, so any bytes at all are such a text, and a server that declares its
+        // default while it writes UTF-8 is common. Text in one of these is hardly ever valid UTF-8,
+        // so a body that is valid UTF-8 is read as that.
+        if (!IsOneByte(contentType) || Utf8.IsValid(body)) return body;
+        // As browsers do, ISO-8859-1 is read as windows-1252, which has characters where the
+        // former has only control codes.
+        return Encoding.UTF8.GetBytes(string.Create(body.Length, body, static (text, bytes) =>
         {
-            case "utf-16" or "utf-16le" or "unicode":
-                return Transcoded(body.AsSpan().StartsWith((ReadOnlySpan<byte>)[0xFE, 0xFF]) ? Encoding.BigEndianUnicode : Encoding.Unicode, body);
-            case "utf-16be":
-                return Transcoded(Encoding.BigEndianUnicode, body);
-            // One byte a character, so any bytes at all are such a text, and a server that declares its
-            // default while it writes UTF-8 is common. Text in one of these is hardly ever valid UTF-8,
-            // so a body that is valid UTF-8 is read as that.
-            case "iso-8859-1" or "iso8859-1" or "latin1" or "windows-1252" or "cp1252" when !Utf8.IsValid(body):
-                // As browsers do, ISO-8859-1 is read as windows-1252, which has characters where the
-                // former has only control codes.
-                return Encoding.UTF8.GetBytes(string.Create(body.Length, body, static (text, bytes) =>
-                {
-                    for (int i = 0; i < bytes.Length; i++)
-                        text[i] = bytes[i] is >= 0x80 and < 0xA0 ? C1[bytes[i] - 0x80] : (char)bytes[i];
-                }));
-            default:
-                return body;
-        }
+            for (int i = 0; i < bytes.Length; i++)
+                text[i] = bytes[i] is >= 0x80 and < 0xA0 ? C1[bytes[i] - 0x80] : (char)bytes[i];
+        }));
+    }
+
+    /// <summary>Whether the type names a charset of one byte a character that is read here.</summary>
+    internal static bool IsOneByte(string? contentType) =>
+        NameIn(contentType) is "iso-8859-1" or "iso8859-1" or "latin1" or "windows-1252" or "cp1252";
+
+    private static string? NameIn(string? contentType) =>
+        contentType?.Contains("charset", StringComparison.OrdinalIgnoreCase) == true && MediaTypeHeaderValue.TryParse(contentType, out var type)
+            ? type.CharSet?.Trim('"').ToLowerInvariant() : null;
+
+    /// <summary>The text of an answer, whatever its charset is called: ReadAsStringAsync throws for a name .NET
+    /// does not know (utf8), and what the answer brings, a token for example, would be lost.</summary>
+    internal static async Task<string> ReadTextAsync(HttpContent content, CancellationToken ct)
+    {
+        byte[] body = await content.ReadAsByteArrayAsync(ct);
+        string? contentType = content.Headers.NonValidated.TryGetValues("Content-Type", out var type) ? type.ToString() : null;
+        if (contentType?.Contains("charset", StringComparison.OrdinalIgnoreCase) != true && Marked(body) is { } marked)
+            return marked.GetString(body, marked.Preamble.Length, body.Length - marked.Preamble.Length);
+        return Encoding.UTF8.GetString(Utf8Json.Body(ToUtf8(body, contentType)).Span);
     }
 
     /// <summary>The other way: recorded text as the bytes its Content-Type says they are. UTF-8 for a charset
     /// not written here, and for text the named one has no bytes for.</summary>
     internal static byte[] FromText(string text, string? contentType)
     {
-        if (contentType is not null && contentType.Contains("charset", StringComparison.OrdinalIgnoreCase) &&
-            MediaTypeHeaderValue.TryParse(contentType, out var type))
-            switch (type.CharSet?.Trim('"').ToLowerInvariant())
-            {
-                case "utf-16" or "utf-16le" or "unicode": return Encoding.Unicode.GetBytes(text);
-                case "utf-16be": return Encoding.BigEndianUnicode.GetBytes(text);
-                case "iso-8859-1" or "iso8859-1" or "latin1" or "windows-1252" or "cp1252":
-                    var bytes = new byte[text.Length];
-                    for (int i = 0; i < text.Length; i++)
-                    {
-                        int code = text[i] is < (char)0x80 or (>= (char)0xA0 and <= (char)0xFF) ? text[i] : 0x80 + C1.IndexOf(text[i]);
-                        if (code == 0x7F && text[i] != 0x7F) return Encoding.UTF8.GetBytes(text);
-                        bytes[i] = (byte)code;
-                    }
-                    return bytes;
-            }
-        return Encoding.UTF8.GetBytes(text);
+        if (Wide(NameIn(contentType)) is { } wide) return wide.GetBytes(text);
+        if (!IsOneByte(contentType)) return Encoding.UTF8.GetBytes(text);
+        var bytes = new byte[text.Length];
+        for (int i = 0; i < text.Length; i++)
+        {
+            int code = text[i] is < (char)0x80 or (>= (char)0xA0 and <= (char)0xFF) ? text[i] : 0x80 + C1.IndexOf(text[i]);
+            if (code == 0x7F && text[i] != 0x7F) return Encoding.UTF8.GetBytes(text);
+            bytes[i] = (byte)code;
+        }
+        return bytes;
     }
+
+    private static readonly UTF32Encoding BigEndianUtf32 = new(bigEndian: true, byteOrderMark: true);
+
+    /// <summary>The charset of two or four bytes a letter that has this name, or null.</summary>
+    private static Encoding? Wide(string? charset) => charset switch
+    {
+        "utf-16" or "utf-16le" or "unicode" => Encoding.Unicode,
+        "utf-16be" => Encoding.BigEndianUnicode,
+        "utf-32" or "utf-32le" => Encoding.UTF32,
+        "utf-32be" => BigEndianUtf32,
+        _ => null
+    };
+
+    /// <summary>The charset of two or four bytes a letter whose byte order mark a body starts with, or null.</summary>
+    private static Encoding? Marked(ReadOnlySpan<byte> body) => body switch
+    {
+        [0xFF, 0xFE, 0, 0, ..] => Encoding.UTF32,
+        [0, 0, 0xFE, 0xFF, ..] => BigEndianUtf32,
+        [0xFF, 0xFE, ..] => Encoding.Unicode,
+        [0xFE, 0xFF, ..] => Encoding.BigEndianUnicode,
+        _ => null
+    };
 
     private static byte[] Transcoded(Encoding from, byte[] body)
     {

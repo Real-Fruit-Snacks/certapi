@@ -48,6 +48,8 @@ public static class CorsCommand
             throw new CliUsageException("--from-har and --from-openapi cannot be used together.");
         if (diffUrl is not null && (fromHar is not null || fromOpenApi is not null || audit))
             throw new CliUsageException("--diff compares two URLs, so it cannot be combined with --audit, --from-har or --from-openapi.");
+        if (diffUrl is not null && suggest)
+            throw new CliUsageException("--suggest writes the settings one URL needs, so it cannot be combined with --diff.");
         var positionals = args.Positionals();
         if (fromHar is not null)
         {
@@ -122,7 +124,7 @@ public static class CorsCommand
         // the HTTP stack, which would hide each hop's CORS answer.
         var transport = parsed with { FollowRedirects = false };
         if (fromHar is null && fromOpenApi is null && !webSocket && ApiClient.ValidateTransport(transport, url) is { } problem) throw new CliUsageException(problem);
-        var state = CliWorkspace.LoadLight(null, services.LiveStatePath);
+        var state = CliWorkspace.LoadLight(services.Profile?.Workspace, services.LiveStatePath);
         var predicates = new TrustPredicates(state);
         // --preflight-without-cert: a preflight goes without the client certificate, as the Fetch
         // standard sends it — the test for a server that demands one during the handshake.
@@ -137,6 +139,8 @@ public static class CorsCommand
         Task<ApiResponse> SendNoCert(ApiRequest r) =>
             services.Client.SendAsync(r, null, transport, predicates.For(new Uri(r.Url).Host), cancellationToken: services.Cancel);
 
+        if (webSocket && services.SafeMode && SafeModePolicy.DescribeHttpBlock("GET", headers) is { } blocked)
+            throw new CliUsageException(blocked);
         if (webSocket)
             return RunWebSocket(url, target, origins, audit, headers, cert, transport, predicates.For(target.Host), json, quiet, stdout, services);
         if (fromHar is not null)
@@ -154,11 +158,11 @@ public static class CorsCommand
                 ? CorsSuggest.For(new CorsNeeds(new[] { result.BaseOrigin }, new[] { "GET" }, Array.Empty<string>(), Array.Empty<string>(), true, false), suggestFor, maxAge)
                 : null;
             if (json) stdout.WriteLine(AuditJson(result, MarkdownSecrets.RedactUrl(url), suggestion));
-            else if (quiet) stdout.WriteLine(result.Worst is { } w ? $"{w.ToString().ToUpperInvariant()}: {result.Findings[0].Title}" : "no findings");
-            else stdout.WriteLine(CorsAudit.Describe(result, MarkdownSecrets.RedactUrl(url)));
+            else if (quiet) Say(stdout, result.Worst is { } w ? $"{w.ToString().ToUpperInvariant()}: {result.Findings[0].Title}" : result.Incomplete is { } why ? "incomplete: " + why : "no findings");
+            else Say(stdout, CorsAudit.Describe(result, MarkdownSecrets.RedactUrl(url)));
             if (suggestion is not null && !json)
-                stdout.WriteLine("\n" + suggestion);
-            return result.Worst is CorsSeverity.High or CorsSeverity.Medium ? ExitCodes.Failure : ExitCodes.Ok;
+                Say(stdout, "\n" + suggestion);
+            return result.Incomplete is not null || result.Worst is CorsSeverity.High or CorsSeverity.Medium ? ExitCodes.Failure : ExitCodes.Ok;
         }
 
         if (diffUrl is not null)
@@ -195,9 +199,9 @@ public static class CorsCommand
         {
             var (request, result) = results[0];
             if (json) stdout.WriteLine(Json(result, request, shownUrl, suggestText));
-            else if (quiet) stdout.WriteLine(CorsProbe.Verdict(result, request));
-            else stdout.WriteLine(CorsProbe.Describe(Shown(result), request, shownUrl));
-            if (suggestText is not null && !json) stdout.WriteLine("\n" + suggestText);
+            else if (quiet) Say(stdout, CorsProbe.Verdict(result, request));
+            else Say(stdout, CorsProbe.Describe(Shown(result), request, shownUrl));
+            if (suggestText is not null && !json) Say(stdout, "\n" + suggestText);
             return result.Verdict.Allowed ? ExitCodes.Ok : ExitCodes.Failure;
         }
 
@@ -211,19 +215,19 @@ public static class CorsCommand
         else
         {
             int width = Math.Max(6, origins.Max(o => o.Length));
-            stdout.WriteLine($"{"origin".PadRight(width)}  {"method",-7} {"preflight",-9} {"status",-6} verdict");
+            Say(stdout, $"{"origin".PadRight(width)}  {"method",-7} {"preflight",-9} {"status",-6} verdict");
             foreach (var (request, result) in results)
             {
                 var v = result.Verdict;
                 string preflight = !v.PreflightNeeded ? "-" : result.Preflight is { Error: null } p ? p.StatusCode.ToString()! : "failed";
                 string status = result.Response is { Error: null } r ? r.StatusCode.ToString()! : result.NotSent is not null ? "unsent" : "-";
                 string verdict = v.Allowed ? (result.Response is null ? "preflight ok" : "allowed") : (result.NothingChecked ? "" : "BLOCKED: ") + v.Problems[0];
-                stdout.WriteLine($"{request.Origin.PadRight(width)}  {request.Method,-7} {preflight,-9} {status,-6} {verdict}");
+                Say(stdout, $"{request.Origin.PadRight(width)}  {request.Method,-7} {preflight,-9} {status,-6} {verdict}");
             }
             if (!quiet && results.Any(r => r.Result.NotSent is not null && r.Result.Verdict.Allowed))
-                stdout.WriteLine("(preflight ok: the request itself was not sent, so the response was not checked; --actual sends it)");
+                Say(stdout, "(preflight ok: the request itself was not sent, so the response was not checked; --actual sends it)");
             if (suggestText is not null)
-                stdout.WriteLine("\n" + suggestText +
+                Say(stdout, "\n" + suggestText +
                     "\nnote       every --origin given is in the allow-list above; take out any you checked in order to keep it out");
         }
         return results.All(r => r.Result.Verdict.Allowed) ? ExitCodes.Ok : ExitCodes.Failure;
@@ -265,14 +269,15 @@ public static class CorsCommand
         var list = audit ? CorsAudit.ProbesFor(trusted) : origins.Select(o => ("origin", o)).ToList();
         var probes = WebSocketOrigins.ProbeAsync(list, Connect).GetAwaiter().GetResult();
         var findings = audit ? WebSocketOrigins.Grade(probes) : null;
+        string? incomplete = audit ? WebSocketOrigins.Incomplete(probes) : null;
         if (json)
             stdout.WriteLine(WebSocketJson(MarkdownSecrets.RedactUrl(url), probes, findings));
         else if (quiet)
-            stdout.WriteLine(findings is not null
-                ? findings.Count == 0 ? "no findings" : $"{findings[0].Severity.ToString().ToUpperInvariant()}: {findings[0].Title}"
+            Say(stdout, findings is not null
+                ? findings.Count == 0 ? incomplete is null ? "no findings" : "incomplete: " + incomplete : $"{findings[0].Severity.ToString().ToUpperInvariant()}: {findings[0].Title}"
                 : string.Join("\n", probes.Select(p => $"{p.Origin}: {(p.Accepted ? "accepted" : "refused")}")));
-        else stdout.WriteLine(WebSocketOrigins.Describe(probes, findings, MarkdownSecrets.RedactUrl(url)));
-        if (audit) return findings!.Any(f => f.Severity is CorsSeverity.High or CorsSeverity.Medium) ? ExitCodes.Failure : ExitCodes.Ok;
+        else Say(stdout, WebSocketOrigins.Describe(probes, findings, MarkdownSecrets.RedactUrl(url)));
+        if (audit) return incomplete is not null || findings!.Any(f => f.Severity is CorsSeverity.High or CorsSeverity.Medium) ? ExitCodes.Failure : ExitCodes.Ok;
         return probes.All(p => p.Accepted) ? ExitCodes.Ok : ExitCodes.Failure;
     }
 
@@ -354,28 +359,28 @@ public static class CorsCommand
         }
         else
         {
-            if (rows.Count == 0) stdout.WriteLine($"no cross-origin requests in {file} (requests with an Origin header that differs from their own origin{(origins.Count == 0 ? "; --origin judges every request as if from that page" : "")})");
+            if (rows.Count == 0) Say(stdout, $"no cross-origin requests in {file} (requests with an Origin header that differs from their own origin{(origins.Count == 0 ? "; --origin judges every request as if from that page" : "")})");
             foreach (var r in rows)
             {
                 if (quiet && r.Allowed) continue;
-                stdout.WriteLine($"{(r.Allowed ? "ok     " : "BLOCKED")}  {r.Status,3}  {r.Method,-7} {MarkdownSecrets.RedactUrl(r.Url)}  (from {r.Origin}{(r.Credentials ? ", credentials" : "")}{(r.PreflightReason is null ? "" : r.PreflightRecorded ? ", preflighted" : ", preflight not captured")})");
-                foreach (var p in r.Problems) stdout.WriteLine("           " + p);
-                if (!quiet) foreach (var n in r.Notes) stdout.WriteLine("           note: " + n);
+                Say(stdout, $"{(r.Allowed ? "ok     " : "BLOCKED")}  {r.Status,3}  {r.Method,-7} {MarkdownSecrets.RedactUrl(r.Url)}  (from {r.Origin}{(r.Credentials ? ", credentials" : "")}{(r.PreflightReason is null ? "" : r.PreflightRecorded ? ", preflighted" : ", preflight not captured")})");
+                foreach (var p in r.Problems) Say(stdout, "           " + p);
+                if (!quiet) foreach (var n in r.Notes) Say(stdout, "           note: " + n);
             }
             if (rows.Count > 0)
-                stdout.WriteLine($"{rows.Count(r => r.Allowed)} of {rows.Count} cross-origin request(s) allowed, as recorded");
+                Say(stdout, $"{rows.Count(r => r.Allowed)} of {rows.Count} cross-origin request(s) allowed, as recorded");
             if (live)
             {
                 stdout.WriteLine();
-                stdout.WriteLine("live re-check:");
+                Say(stdout, "live re-check:");
                 foreach (var l in liveResults)
                 {
-                    stdout.WriteLine($"{(l.Result.Verdict.Allowed ? "ok     " : l.Result.NothingChecked ? "unsent " : "BLOCKED")}  {l.Request.Method,-7} {MarkdownSecrets.RedactUrl(l.Url)}  (from {l.Request.Origin})");
-                    foreach (var p in l.Result.Verdict.Problems) stdout.WriteLine("           " + p);
+                    Say(stdout, $"{(l.Result.Verdict.Allowed ? "ok     " : l.Result.NothingChecked ? "unsent " : "BLOCKED")}  {l.Request.Method,-7} {MarkdownSecrets.RedactUrl(l.Url)}  (from {l.Request.Origin})");
+                    foreach (var p in l.Result.Verdict.Problems) Say(stdout, "           " + p);
                 }
             }
             if (suggestion is not null)
-                stdout.WriteLine("\n" + suggestion);
+                Say(stdout, "\n" + suggestion);
         }
         // A recorded request that is never sent again keeps the verdict of its recording.
         bool ok = rows.All(r => r.Allowed) && liveResults.All(l => l.Result.Verdict.Allowed || l.Result.NothingChecked);
@@ -466,17 +471,17 @@ public static class CorsCommand
         {
             int oWidth = Math.Max(6, origins.Max(o => o.Length));
             int uWidth = Math.Max(8, checks.Max(c => MarkdownSecrets.RedactUrl(c.Url).Length));
-            if (!quiet) stdout.WriteLine($"{"method",-7} {"url".PadRight(uWidth)}  {"origin".PadRight(oWidth)}  verdict");
+            if (!quiet) Say(stdout, $"{"method",-7} {"url".PadRight(uWidth)}  {"origin".PadRight(oWidth)}  verdict");
             foreach (var (u, req, res) in checks)
             {
                 if (quiet && res.Verdict.Allowed) continue;
                 string verdict = res.Verdict.Allowed
                     ? (res.Response is null ? "preflight ok" : "allowed")
                     : (res.NothingChecked ? "" : "BLOCKED: ") + res.Verdict.Problems[0];
-                stdout.WriteLine($"{req.Method,-7} {MarkdownSecrets.RedactUrl(u).PadRight(uWidth)}  {req.Origin.PadRight(oWidth)}  {verdict}");
+                Say(stdout, $"{req.Method,-7} {MarkdownSecrets.RedactUrl(u).PadRight(uWidth)}  {req.Origin.PadRight(oWidth)}  {verdict}");
             }
-            stdout.WriteLine($"{checks.Count(c => c.Result.Verdict.Allowed)} of {checks.Count} operation check(s) allowed");
-            if (suggestion is not null) stdout.WriteLine("\n" + suggestion);
+            Say(stdout, $"{checks.Count(c => c.Result.Verdict.Allowed)} of {checks.Count} operation check(s) allowed");
+            if (suggestion is not null) Say(stdout, "\n" + suggestion);
         }
         // With --preflight-only a sweep judges the operations that have a preflight.
         return checks.All(c => c.Result.Verdict.Allowed || preflightOnly && c.Result.NothingChecked) && checks.Any(c => c.Result.Verdict.Allowed)
@@ -505,11 +510,11 @@ public static class CorsCommand
         }
         else if (quiet)
         {
-            stdout.WriteLine(allDiffs.Count == 0 ? "identical" : $"{allDiffs.Count} difference(s)");
+            Say(stdout, allDiffs.Count == 0 ? "identical" : $"{allDiffs.Count} difference(s)");
         }
         else
         {
-            stdout.WriteLine(CorsDiff.Describe(MarkdownSecrets.RedactUrl(leftUrl), MarkdownSecrets.RedactUrl(rightUrl), allDiffs));
+            Say(stdout, CorsDiff.Describe(MarkdownSecrets.RedactUrl(leftUrl), MarkdownSecrets.RedactUrl(rightUrl), allDiffs));
         }
         return allDiffs.Count == 0 ? ExitCodes.Ok : ExitCodes.Failure;
     }
@@ -545,6 +550,7 @@ public static class CorsCommand
             w.WriteStartObject();
             w.WriteString("url", url);
             CliJson.WriteNullableString(w, "worst", findings is null || findings.Count == 0 ? null : findings.Max(f => f.Severity).ToString().ToLowerInvariant());
+            if (findings is not null) CliJson.WriteNullableString(w, "incomplete", WebSocketOrigins.Incomplete(probes));
             if (findings is null) w.WriteNull("findings");
             else
             {
@@ -603,6 +609,7 @@ public static class CorsCommand
             w.WriteString("url", url);
             w.WriteString("trustedOrigin", result.BaseOrigin);
             CliJson.WriteNullableString(w, "worst", result.Worst?.ToString().ToLowerInvariant());
+            CliJson.WriteNullableString(w, "incomplete", result.Incomplete);
             w.WriteStartArray("findings");
             foreach (var f in result.Findings)
             {
@@ -698,4 +705,7 @@ public static class CorsCommand
             w.WriteEndObject();
         });
     }
+
+    /// <summary>A verdict quotes the headers of the answer, and goes to a terminal.</summary>
+    private static void Say(TextWriter stdout, string text) => stdout.WriteLine(ApiResponse.PrintableText(text));
 }

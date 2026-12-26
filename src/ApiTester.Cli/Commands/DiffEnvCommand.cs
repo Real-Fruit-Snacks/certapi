@@ -67,6 +67,8 @@ public static class DiffEnvCommand
             collectionOpt = positionals[0];
         }
 
+        if (json && ghAnnotations)
+            throw new CliUsageException("--json and --github-annotations both write to stdout; give one.");
         if (services.SafeMode && includeMutations)
             throw new CliUsageException("Blocked by --safe-mode: --include-mutations is not permitted in corporate read-only safe mode.");
 
@@ -155,7 +157,9 @@ public static class DiffEnvCommand
                 throw new CliDataException($"OpenAPI specification not found: {openApiPath}");
             try
             {
-                operations = EnvironmentDriftRunner.FromOpenApi(InputFile.ReadText(openApiPath), cliVars);
+                var leftOut = new List<string>();
+                operations = EnvironmentDriftRunner.FromOpenApi(InputFile.ReadText(openApiPath), cliVars, leftOut);
+                foreach (string warning in leftOut) stderr.WriteLine("warning: " + warning);
             }
             catch (Exception ex) when (ex is FormatException or System.Text.Json.JsonException or IOException or UnauthorizedAccessException)
             {
@@ -183,8 +187,8 @@ public static class DiffEnvCommand
             throw new CliDataException("No operations found to compare.");
         if (services.SafeMode)
             foreach (var op in operations)
-                if (SafeModePolicy.IsSafeHttpMethod(op.Method) &&   // the others are not sent
-                    (SafeModePolicy.DescribeHttpBlock("GET", extraHeaders) ?? SafeModePolicy.DescribeHttpBlock("GET", op.Headers)) is { } blocked)
+                if (SafeModePolicy.IsSafeHttpMethod(SafeModePolicy.BeforeVariables(op.Method)) &&   // the others are not sent
+                    (SafeModePolicy.DescribeHttpBlock("GET", extraHeaders) ?? SafeModePolicy.DescribeHttpBlock("GET", HmacOptions.Beside(op.Headers, op.AuthType, op.AuthScope))) is { } blocked)
                     throw new CliUsageException(blocked);
 
         bool localMachine = store.Equals("LocalMachine", StringComparison.OrdinalIgnoreCase);

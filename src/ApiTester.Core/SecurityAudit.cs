@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http;
 using System.Net.Security;
 using System.Net.Sockets;
@@ -172,18 +173,7 @@ public static class SecurityAudit
             }
 
             if (!options.SafeMode && options.ProbeLegacyTls && uri is not null)
-            {
-                if (await AcceptsLegacyTlsAsync(uri, ct).ConfigureAwait(false))
-                {
-                    findings.Add(new AuditFinding(
-                        "CERTAPI-TLS-004",
-                        "Legacy TLS 1.0/1.1 accepted",
-                        AuditSeverity.High,
-                        $"Server at {uri.Authority} completed a TLS 1.0 or TLS 1.1 handshake.",
-                        "Disable TLS 1.0 and TLS 1.1; enforce TLS 1.2+ (prefer TLS 1.3).",
-                        safeUrl));
-                }
-            }
+                await CheckLegacyTlsAsync(findings, uri, safeUrl, transport, TimeSpan.FromSeconds(10), ct).ConfigureAwait(false);
 
             if (!options.SafeMode && uri is not null && !ApiClient.ProxyWillBeUsed(url, transport) && options.ProbePostQuantum)
             {
@@ -459,26 +449,74 @@ public static class SecurityAudit
     }
 
 #pragma warning disable SYSLIB0039 // Deliberate security probe for obsolete TLS 1.0/1.1 acceptance
-    private static async Task<bool> AcceptsLegacyTlsAsync(Uri uri, CancellationToken ct)
+    /// <summary>Adds what there is to say about TLS 1.0 and 1.1: that the server takes them, that this could
+    /// not be found out, or nothing when it refuses them.</summary>
+    internal static async Task CheckLegacyTlsAsync(
+        List<AuditFinding> findings, Uri uri, string safeUrl, TransportOptions transport, TimeSpan timeout, CancellationToken ct)
     {
+        void NotChecked(string why) => findings.Add(new(
+            "CERTAPI-TLS-007",
+            "Legacy TLS 1.0/1.1 not checked",
+            AuditSeverity.Info,
+            $"Whether {uri.Authority} accepts TLS 1.0 or TLS 1.1 is not known: {why}",
+            "Run the audit on a computer that reaches the server directly and still offers TLS 1.0 and 1.1.",
+            safeUrl));
+
+        if (ApiClient.ProxyWillBeUsed(uri.AbsoluteUri, transport))
+        {
+            NotChecked("the check needs a direct connection, and this address is reached through a proxy.");
+            return;
+        }
+
+        string host = uri.IdnHost.Trim('[', ']');
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(timeout);
+        TlsWireFingerprint.CapturingStream? wire = null;
         try
         {
-            using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            probeCts.CancelAfter(TimeSpan.FromSeconds(3));
-            using var tcp = new TcpClient();
-            await tcp.ConnectAsync(uri.IdnHost.Trim('[', ']'), uri.Port, probeCts.Token).ConfigureAwait(false);
-            using var ssl = new SslStream(tcp.GetStream(), false, (_, _, _, _) => true);
+            wire = new(await ConnectionDialer.DialAsync(
+                transport with { Proxy = ProxyMode.None }, new DnsEndPoint(host, uri.Port), limit.Token).ConfigureAwait(false));
+            await using var ssl = new SslStream(wire, false, (_, _, _, _) => true);
             await ssl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
             {
-                TargetHost = uri.IdnHost,
+                TargetHost = transport.Sni ?? host,
                 EnabledSslProtocols = SslProtocols.Tls | SslProtocols.Tls11,
                 CertificateRevocationCheckMode = X509RevocationMode.NoCheck
-            }, probeCts.Token).ConfigureAwait(false);
-            return ssl.SslProtocol is SslProtocols.Tls or SslProtocols.Tls11;
+            }, limit.Token).ConfigureAwait(false);
         }
-        catch { return false; }
+        catch (Exception ex)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (wire is null)
+            {
+                NotChecked(limit.IsCancellationRequested ? "no connection in time." : $"no connection: {ex.Message}");
+                return;
+            }
+            // An answer without a version of its own, or a closed connection, is a refusal.
+            bool late = limit.IsCancellationRequested && wire.InboundBytes.Length == 0;
+            if (late || !AskedForTls(wire.OutboundBytes))
+            {
+                NotChecked(late ? "the server did not answer in time." : "this computer has both switched off.");
+                return;
+            }
+        }
+        // The version is the one the server chose, whether or not the handshake then went through: a
+        // server that wants a client certificate ends it here.
+        if (!TlsWireFingerprint.TryExtractHandshakeMessage(wire.InboundBytes, 0x02, out var hello) || hello is not [0x03, 0x01 or 0x02, ..])
+            return;
+        findings.Add(new AuditFinding(
+            "CERTAPI-TLS-004",
+            "Legacy TLS 1.0/1.1 accepted",
+            AuditSeverity.High,
+            $"Server at {uri.Authority} agreed to TLS 1.{hello[1] - 1}.",
+            "Disable TLS 1.0 and TLS 1.1; enforce TLS 1.2+ (prefer TLS 1.3).",
+            safeUrl));
     }
 #pragma warning restore SYSLIB0039
+
+    /// <summary>Whether a ClientHello went out. Where the old versions are switched off, Windows sends
+    /// nothing, and OpenSSL sends the server an alert.</summary>
+    internal static bool AskedForTls(byte[] sent) => TlsWireFingerprint.TryExtractHandshakeMessage(sent, 0x01, out _);
 
     private static bool HasHeader(IReadOnlyList<KeyValuePair<string, string>> headers, string name) =>
         headers.Any(h => h.Key.Equals(name, StringComparison.OrdinalIgnoreCase));

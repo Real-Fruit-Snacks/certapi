@@ -46,8 +46,10 @@ Supported `--print-config` hosts: `claude` (`claude-desktop`, `claude-code`), `v
 `cursor`, `windsurf`, `zed`, `antigravity`, and `codex` (emits TOML for `~/.codex/config.toml`).
 When `--http <port>` is present, `--print-config` emits a Streamable HTTP block pointing at
 `http://127.0.0.1:<port>/mcp` referencing `CERTAPI_MCP_TOKEN`. File paths (`--workspace`, `--cert-file`,
-`--cassette`, `--openapi`, `--audit-log`, `--record-cassette`) are expanded to full paths.
-Secrets (`--cert-pin`, `--cert-password`, `--proxy-user`, `--http-token`) are refused — pass them via
+`--cassette`, `--openapi`, `--audit-log`, `--record-cassette`) are expanded to full paths. Global options
+(`--safe-mode`, `--config`, `--profile`, …) are kept, so the server your host starts has the same limits.
+Secrets (`--cert-pin`, `--cert-password`, `--proxy-user`, `--http-token`, and a `--proxy-header` with a
+credential) are refused — pass them via
 environment variables (`CERTAPI_CERT_PIN`, `CERTAPI_MCP_TOKEN`) instead.
 
 ## Tools exposed (25 tools)
@@ -139,7 +141,15 @@ keys, mutations, or data exfiltration**:
 - **Pre-LLM DLP redaction (`--redact-pii`, `--redact-regex`)** — Centrally scrubs `Authorization`,
   `Cookie`, `Set-Cookie`, JWTs, SSNs, Luhn-valid payment cards, emails, and custom linear-time
   `NonBacktracking` regex matches across every tool response, resource, prompt, completion, and log
-  notification before JSON-RPC output or response caching.
+  notification before JSON-RPC output or response caching. JSON numbers are checked for cards and
+  custom patterns too; one that matches becomes the marker text. A body is unpacked
+  and read as the text it is, in whatever charset and form part by form part. Credentials go first, then
+  what the patterns match. Its bytes stay as they were when nothing is found. A body is left out, and a note
+  says so, when part of it cannot be read as text, when it unpacks to more than `--max-body`, or when a
+  `--redact-regex` would need a charset that certapi does not know. One of a picture, sound, video, font,
+  PDF or ZIP type is returned as it came. UTF-16 text with neither a byte order mark nor an ASCII character
+  can be taken for UTF-8, so a pattern of your own can miss a match in it. A pattern that takes more than a
+  second withholds the answer.
 - **Context distillation (`--summarize-above <size>`)** — Stores valid non-truncated JSON bodies larger
   than `<size>` (after DLP redaction) in a bounded per-session LRU cache (16 entries / 32 MiB max) and
   returns a compact schema summary + handle queryable via `query_response`. A body whose summary would not
@@ -154,7 +164,9 @@ keys, mutations, or data exfiltration**:
 - **Tamper-evident hash-chained audit log (`--audit-log`, `--verify-audit`)** — Operator-pinned
   append-only JSONL recording sequence numbers, timestamps, tool names, **SHA-256 argument hashes**
   (never raw secrets), policy verdicts, latency, output bytes, redaction flags, cert thumbprint, and
-  chained `prevHash` -> `entryHash` digests. Verify offline any time:
+  chained `prevHash` -> `entryHash` digests. A call is refused when the log cannot be written, and when the
+  entry fails after the call was made, its answer is withheld and the agent is told not to repeat it.
+  Verify offline any time:
 
   ```powershell
   certapi mcp --verify-audit .\mcp-audit.jsonl

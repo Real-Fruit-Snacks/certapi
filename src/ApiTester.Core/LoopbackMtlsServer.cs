@@ -682,6 +682,8 @@ public sealed class LoopbackMtlsServer : IAsyncDisposable
             if (!await ReadExactAsync(ssl, ext, 8, ct)) return null;
             len = 0; for (int i = 0; i < 8; i++) len = (len << 8) | ext[i];
         }
+        // Read as a close with code 1009, which is then sent back as every close is.
+        if (len is < 0 or > MockServer.MaxWebSocketMessage) return new WsFrame(0x8, MockServer.MessageTooBig);
         byte[] mask = Array.Empty<byte>();
         if (masked)
         {

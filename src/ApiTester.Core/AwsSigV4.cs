@@ -12,17 +12,54 @@ public sealed record AwsSigV4Options(string AccessKeyId, string SecretAccessKey,
 {
     /// <summary>Region and service read from an AWS host name when they are not given:
     /// <c>execute-api.eu-west-1.amazonaws.com</c>, <c>abc.execute-api.eu-west-1.amazonaws.com</c>,
-    /// <c>sqs.us-east-1.amazonaws.com.cn</c>. A bare <c>service.amazonaws.com</c> is us-east-1.
-    /// Null when the host is not one of these shapes.</summary>
+    /// <c>sqs.us-east-1.amazonaws.com.cn</c>, <c>search-x.eu-west-1.es.amazonaws.com</c>, and the forms of
+    /// S3 (<c>bucket.s3.dualstack.eu-west-1</c>, <c>s3-eu-west-1</c>, <c>s3-fips.us-east-1</c>). A bare
+    /// <c>service.amazonaws.com</c> is us-east-1. Null when the host is not one of these shapes or does not
+    /// say the region (<c>bucket.s3-accelerate.amazonaws.com</c>): a guess would only be refused by AWS.</summary>
     public static (string Region, string Service)? ScopeFromHost(string host)
     {
         var labels = host.ToLowerInvariant().TrimEnd('.').Split('.');
-        int aws = Array.IndexOf(labels, "amazonaws");
+        int aws = Array.LastIndexOf(labels, "amazonaws");
         if (aws < 1) return null;
-        if (aws == 1) return ("us-east-1", labels[0]);
-        string candidate = labels[aws - 1];
-        bool looksLikeRegion = candidate.Count(c => c == '-') >= 2 && char.IsDigit(candidate[^1]);
-        return looksLikeRegion ? (candidate, labels[aws - 2]) : ("us-east-1", candidate);
+        // "dualstack" and "vpce" (a private endpoint) say how the service is reached, not which it is.
+        var names = labels[..aws].Where(l => l is not ("dualstack" or "vpce")).ToArray();
+        if (names.Length == 0) return null;
+        string last = names[^1], before = names.Length > 1 ? names[^2] : "";
+
+        if (IsRegion(last)) return before.Length == 0 ? null : (last, SigningName(before));
+        // OpenSearch and CloudSearch put the service after the region.
+        if (last is "es" or "aoss" or "cloudsearch" && IsRegion(before)) return (before, last);
+        // The older S3 hosts join the two with a dash.
+        foreach (string prefix in new[] { "s3-fips-", "s3-" })
+            if (last.StartsWith(prefix, StringComparison.Ordinal) && IsRegion(last[prefix.Length..])) return (last[prefix.Length..], "s3");
+
+        // No region in the name. Outside the main partition (.com.cn) there is no default.
+        if (aws != labels.Length - 2 || labels[^1] != "com") return null;
+        if (last is "s3" or "s3-external-1") return ("us-east-1", "s3");
+        return names.Length == 1 && last is not ("s3-accelerate" or "es" or "aoss" or "cloudsearch" or "elb" or "rds" or "compute" or "compute-1")
+            ? ("us-east-1", SigningName(last)) : null;
+    }
+
+    /// <summary>eu-west-1, us-gov-west-1, ap-southeast-4: words, then a number.</summary>
+    private static bool IsRegion(string label)
+    {
+        var parts = label.Split('-');
+        return parts.Length >= 3 && parts[0].Length is 2 or 4 && parts[^1].Length is 1 or 2 && parts[^1].All(char.IsAsciiDigit) &&
+            parts[..^1].All(p => p.Length > 0 && p.All(char.IsAsciiLetterLower));
+    }
+
+    /// <summary>The name a service is signed under, where its host name says another.</summary>
+    private static string SigningName(string label)
+    {
+        if (label.EndsWith("-fips", StringComparison.Ordinal)) label = label[..^5];
+        return label switch
+        {
+            "s3-accesspoint" or "s3-control" => "s3",
+            "email" => "ses",
+            "appsync-api" => "appsync",
+            "bedrock-runtime" or "bedrock-agent" or "bedrock-agent-runtime" => "bedrock",
+            _ => label
+        };
     }
 }
 
@@ -59,6 +96,11 @@ public static class AwsSigV4
         foreach (var h in Sign(message.Method.Method, message.RequestUri!, headers, body, options, now))
             message.Headers.TryAddWithoutValidation(h.Key, h.Value);
     }
+
+    /// <summary>The headers that a request will get, for a preview: their names, and what stands for their values.</summary>
+    internal static IEnumerable<KeyValuePair<string, string>> Announced(ApiRequest request, AwsSigV4Options options) =>
+        Sign(request.Method.Method, new Uri(request.Url), [], [], options, DateTimeOffset.UnixEpoch)
+            .Select(h => new KeyValuePair<string, string>(h.Key, h.Key switch { "X-Amz-Date" => "{timestamp}", "Authorization" => "{signature}", _ => "{" + h.Key.ToLowerInvariant() + "}" }));
 
     /// <summary>The headers to add: <c>X-Amz-Date</c>, <c>X-Amz-Security-Token</c> (temporary
     /// credentials), <c>X-Amz-Content-Sha256</c> (S3) and <c>Authorization</c>. Pure, for tests

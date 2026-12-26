@@ -34,7 +34,7 @@ public static class TokenCommand
         var paramSpecs = args.Values("--param");
         bool save = args.Flag("--save");
         var forUrls = args.Values("--for");
-        string? workspace = args.Value("--workspace");
+        string? workspace = args.Value("--workspace") ?? services.Profile?.Workspace;
         string store = args.Value("--store") ?? services.Profile?.Store ?? "CurrentUser";
         bool insecure = args.Switch("--insecure", services.Profile?.Insecure);
         bool json = args.Flag("--json");
@@ -123,6 +123,8 @@ public static class TokenCommand
             throw new CliUsageException($"--redirect-port expects a port number, got '{redirectPortRaw}'.");
         if ((authorizeUrl is not null || redirectPortRaw is not null || noBrowser) && grant != OAuthGrant.AuthorizationCode)
             throw new CliUsageException("--authorize-url, --redirect-port and --no-browser are for --grant code.");
+        if (!save && forUrls.Count > 0)
+            throw new CliUsageException("--for names the API a saved token is for: it needs --save.");
         if (save && forUrls.Count == 0)
             throw new CliUsageException("--save needs at least one --for <api-url> so the token can be scoped to an origin.");
         // Checked before anything is asked of the server: a token that then cannot be kept may be the

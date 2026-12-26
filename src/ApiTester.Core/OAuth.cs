@@ -189,10 +189,10 @@ public static class OAuthClient
         try
         {
             using var response = await http.SendAsync(message, ct);
-            raw = await response.Content.ReadAsStringAsync(ct);
+            raw = await ResponseCharset.ReadTextAsync(response.Content, ct);
             if ((int)response.StatusCode is >= 300 and < 400)
                 return Failure("redirected",
-                    $"The token endpoint answered {(int)response.StatusCode} pointing at {response.Headers.Location?.ToString() ?? "(no Location)"}. " +
+                    $"The token endpoint answered {(int)response.StatusCode} pointing at {ApiResponse.PrintableText(response.Headers.Location?.ToString()) ?? "(no Location)"}. " +
                     "A token request is never sent on to another address — its body carries the secret; if that is the real endpoint, use it.", raw);
             return Parse(raw);
         }
@@ -255,7 +255,7 @@ public static class OAuthClient
             message.Headers.TryAddWithoutValidation("Accept", "application/json");
             AddBasic(message, req);
             using var response = await http.SendAsync(message, ct);
-            raw = await response.Content.ReadAsStringAsync(ct);
+            raw = await ResponseCharset.ReadTextAsync(response.Content, ct);
         }
         catch (TaskCanceledException) when (!ct.IsCancellationRequested)
         {

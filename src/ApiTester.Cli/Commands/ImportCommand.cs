@@ -9,7 +9,7 @@ public static class ImportCommand
     public static int Run(Args args, TextWriter stdout, TextWriter stderr, CliServices services)
     {
         string? into = args.Value("--into");
-        string? workspace = args.Value("--workspace");
+        string? workspace = args.Value("--workspace") ?? services.Profile?.Workspace;
         var positionals = args.Positionals();
         if (positionals.Count != 2) throw new CliUsageException(Help);
 
@@ -86,7 +86,7 @@ public static class ImportCommand
                 catch (Exception ex) { throw new CliDataException($"Could not parse '{positionals[1]}': {ex.Message}"); }
                 OpenApiImporter.NameThePathParameters(pc);
                 if (OpenApiImporter.NameTheServer(pc) is { } start)
-                    warn([$"the document names no server{(start.Trim('/').Length > 0 ? $" beyond '{start}'" : "")}, so the requests start with {OpenApiImporter.ServerVariable}. Give it a value in an environment, or with --var baseUrl=https://…"]);
+                    warn([$"the document names no server{(start.Trim('/').Length > 0 ? $" beyond '{MarkdownSecrets.RedactUrl(start)}'" : "")}, so the requests start with {OpenApiImporter.ServerVariable}. Give it a value in an environment, or with --var baseUrl=https://…"]);
                 var node = CollectionNode.FromParsed(pc);
                 add(node, hasVariables: false);
                 warn(pc.Warnings);
@@ -290,7 +290,7 @@ public static class ImportCommand
     /// <summary>The texts of a request in which variables are filled in when it is run.</summary>
     private static List<string?> Texts(RequestModel m)
     {
-        List<string?> texts = [m.BaseUrl, m.Path, m.Body, m.AuthUser, m.AuthSecret, m.AuthScope];
+        List<string?> texts = [m.Method, m.BaseUrl, m.Path, m.Body, m.AuthUser, m.AuthSecret, m.AuthScope];
         foreach (var p in m.QueryParams) texts.AddRange([p.Key, p.Value]);
         foreach (var h in m.Headers) texts.AddRange([h.Name, h.Value]);
         foreach (var f in m.FormParts) texts.AddRange([f.Name, f.Value, f.FileName]);

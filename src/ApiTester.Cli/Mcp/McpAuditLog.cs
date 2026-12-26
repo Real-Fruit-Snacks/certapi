@@ -86,6 +86,17 @@ public sealed class McpAuditLog
         }
     }
 
+    /// <summary>Throws when an entry could not be written now. Asked before a call is made: a call that
+    /// leaves no entry must not be made at all.</summary>
+    public void CheckWritable()
+    {
+        lock (_sync)
+        {
+            using var file = OpenAlone(_path);
+            CatchUp(file);
+        }
+    }
+
     /// <summary>Appends one tamper-evident entry and returns its sequence number and hash.</summary>
     public (int Seq, string EntryHash) Append(
         string tool,

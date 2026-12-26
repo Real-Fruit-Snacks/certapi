@@ -1,6 +1,6 @@
 Usage: certapi workspace init <dir> [--force] [--json]
        certapi workspace export-dir <dir> [--workspace <file|dir>] [--strip-secrets] [--force] [--json]
-       certapi workspace import-dir <dir> [--workspace <file|dir>] [--replace] [--json]
+       certapi workspace import-dir <dir> [--workspace <file|dir>] [--replace] [--trust-pins] [--json]
        certapi workspace status <dir> [--json]
 
 Manage Git-native plain-text folder workspaces where collections live as .http files,
@@ -19,6 +19,8 @@ Options:
   --workspace <path> Source workspace (for export-dir) or target workspace (for import-dir)
   --strip-secrets    Omit .env.local and export only redacted/placeholder tracked files
   --replace          import-dir: replace the target's collections, chains, and environments
+  --trust-pins       import-dir: also trust the server certificates the folder pins. Without
+                     it, new ones are named and left out
   --force            init: overwrite an existing certapi-workspace.json.
                      export-dir: write over another workspace, delete files that
                      were added by hand, or (--strip-secrets) an .env.local

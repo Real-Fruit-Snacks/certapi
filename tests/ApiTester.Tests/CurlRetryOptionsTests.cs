@@ -1,5 +1,9 @@
+using System.IO;
+using System.Net.Http;
+using System.Text;
 using ApiTester.Cli;
 using ApiTester.Cli.Commands;
+using ApiTester.Core;
 using static ApiTester.Tests.StreamsKit;
 
 namespace ApiTester.Tests;
@@ -44,5 +48,43 @@ public sealed class CurlRetryOptionsTests
         await using var server = new RawHttpServer(_ => RawHttpServer.Response(status, "No"));
         Assert.Equal(0, Run(5, ["curl", "-s", "--retry", "1", "--retry-delay", "0.001", .. more, server.BaseUrl + "/"]).Code);
         Assert.Equal(requests, server.Requests.Count);
+    }
+
+    /// <summary>Says when something has been written to it.</summary>
+    private sealed class Written : MemoryStream
+    {
+        public readonly TaskCompletionSource Start = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            await base.WriteAsync(buffer, cancellationToken);
+            Start.TrySetResult();
+        }
+    }
+
+    /// <summary>What has been written to a file or a pipe cannot be taken back, so a second answer would come
+    /// after the start of the first.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task An_answer_that_has_begun_to_be_written_is_not_asked_for_again(bool brokenOff)
+    {
+        int asked = 0;
+        using var sink = new Written();
+        using var site = new StreamsKit.Peer(async (stream, ct) =>
+        {
+            await StreamsKit.HeadAsync(stream, ct);
+            Interlocked.Increment(ref asked);
+            await stream.WriteAsync("HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\nSTART"u8.ToArray(), ct);
+            await (brokenOff ? sink.Start.Task : Task.Delay(Timeout.Infinite, ct));
+        });
+        using var client = new ApiClient();
+
+        var answer = await client.SendAsync(new ApiRequest { Method = HttpMethod.Get, Url = site.Http(), ResponseStreamSink = sink, Timeout = TimeSpan.FromSeconds(brokenOff ? 30 : 2) },
+            null, new TransportOptions { Retries = 2, RetryDelay = TimeSpan.FromMilliseconds(1), RetryOnTransportError = true, Proxy = ProxyMode.None });
+
+        Assert.NotNull(answer.Error);
+        Assert.StartsWith("START", Encoding.ASCII.GetString(sink.ToArray()));
+        Assert.Equal(1, asked);
     }
 }

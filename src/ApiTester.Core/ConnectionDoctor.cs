@@ -183,15 +183,17 @@ public static class ConnectionDoctor
                 advice: "Check the script's address, or leave --pac out to use the machine's own proxy setting."));
             return new DoctorReport(url, stages);
         }
-        if (proxyUri is not null && proxyUri.Scheme.StartsWith("socks", StringComparison.OrdinalIgnoreCase))
+        if (proxyUri is not null && proxyUri.Scheme != Uri.UriSchemeHttp)
         {
-            // The staged probe below speaks HTTP CONNECT; a SOCKS proxy would read that as garbage
-            // and the report would blame the proxy for a refusal that never happened. `send`
-            // itself speaks SOCKS fine, so point there rather than pretend.
+            // The staged probe below speaks HTTP CONNECT over plain TCP; a SOCKS proxy would read that as
+            // garbage and the report would blame the proxy for a refusal that never happened, and an
+            // https:// proxy would be sent its password unencrypted. `send` itself speaks both fine, so
+            // point there rather than pretend.
+            bool socks = proxyUri.Scheme.StartsWith("socks", StringComparison.OrdinalIgnoreCase);
             stages.Add(DoctorStage.Fail("proxy",
-                $"{MarkdownSecrets.RedactUrl(proxyUri.ToString())} ({proxyWhy}) is a SOCKS proxy, which doctor's staged probe cannot speak",
+                $"{MarkdownSecrets.RedactUrl(proxyUri.ToString())} ({proxyWhy}) is {(socks ? "a SOCKS" : $"an {proxyUri.Scheme}://")} proxy, which doctor's staged probe cannot speak",
                 clock.Elapsed - start,
-                advice: "Run the request with `certapi send <url> --proxy socks5://… --debug --trace` for the SOCKS path, or `certapi doctor` with --no-proxy from a network that reaches the host directly."));
+                advice: $"Run the request with `certapi send <url> --proxy {(socks ? "socks5" : proxyUri.Scheme)}://… --debug --trace` for {(socks ? "the SOCKS" : "that")} path, or `certapi doctor` with --no-proxy from a network that reaches the host directly."));
             return new DoctorReport(url, stages);
         }
         // Redacted, because a proxy URL may carry credentials — `--proxy http://svc:pw@proxy:8080`
@@ -369,8 +371,23 @@ public static class ConnectionDoctor
             if (proxyUri is not null && uri.Scheme == Uri.UriSchemeHttps)
             {
                 start = clock.Elapsed;
-                var (ok, summary, detail, advice, upgraded) =
-                    await TunnelAsync(stream, uri, proxyUri, options, ct);
+                // --connect-timeout covers the tunnel as well. Without one a proxy that takes the
+                // connection and says nothing is the finding, not a hang.
+                var tunnelBudget = options.ConnectTimeout ?? TimeSpan.FromSeconds(30);
+                using var tunnelDeadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                tunnelDeadline.CancelAfter(tunnelBudget);
+                (bool ok, string summary, List<string> detail, string? advice, Stream? upgraded) tunnel;
+                try { tunnel = await TunnelAsync(stream, uri, proxyUri, options, tunnelDeadline.Token); }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    stages.Add(DoctorStage.Fail("connect",
+                        $"no answer from the proxy within {tunnelBudget.TotalSeconds:0.#} s{(options.ConnectTimeout is null ? "" : " (--connect-timeout)")}",
+                        clock.Elapsed - start,
+                        advice: "The proxy accepted the connection but did not answer the CONNECT. Check that the address and port are the proxy's own, or try --no-proxy."));
+                    stream.Dispose();
+                    return new DoctorReport(url, stages);
+                }
+                var (ok, summary, detail, advice, upgraded) = tunnel;
                 stages.Add(ok
                     ? DoctorStage.Pass("connect", summary, clock.Elapsed - start, detail)
                     : DoctorStage.Fail("connect", summary, clock.Elapsed - start, detail, advice));
@@ -564,8 +581,8 @@ public static class ConnectionDoctor
                             : $"the answer is not HTTP: {Printable(line)}",
                         clock.Elapsed - start, httpDetail, line.Length == 0 ? certificateAdvice : null)
                     : status is >= 200 and < 400
-                    ? DoctorStage.Pass("http", line, clock.Elapsed - start, httpDetail, advice: skewNote)
-                    : DoctorStage.Pass("http", line, clock.Elapsed - start, httpDetail,
+                    ? DoctorStage.Pass("http", Printable(line), clock.Elapsed - start, httpDetail, advice: skewNote)
+                    : DoctorStage.Pass("http", Printable(line), clock.Elapsed - start, httpDetail,
                         advice: status == 407
                             ? "The proxy wants credentials — try --proxy-user, or check that Windows integrated authentication applies."
                             : status is 401 or 403
@@ -667,14 +684,9 @@ public static class ConnectionDoctor
         (uri.HostNameType == UriHostNameType.IPv6 ? uri.Host : uri.IdnHost) +
         (withPort || !uri.IsDefaultPort ? ":" + uri.Port : "");
 
-    /// <summary>What a server said that is not HTTP goes to a terminal: short and without control
-    /// characters.</summary>
-    private static string Printable(string text)
-    {
-        var sb = new StringBuilder();
-        foreach (char ch in text.Length > 80 ? text[..80] + "…" : text) sb.Append(char.IsControl(ch) ? '?' : ch);
-        return sb.ToString();
-    }
+    /// <summary>What a server or a proxy said goes to a terminal: short and without control characters.</summary>
+    private static string Printable(string text) =>
+        ApiResponse.Printable(text.Length > 80 ? text[..80] + "…" : text);
 
     private static List<string>? CaptureChainPems(X509Certificate? remoteCert, X509Chain? chain)
     {
@@ -745,19 +757,21 @@ public static class ConnectionDoctor
 
         string head = await ReadHeadAsync(stream, ct);
         string first = head.Split('\r', '\n').FirstOrDefault() ?? "";
+        int status = StatusOf(first);
+        first = Printable(first);
         detail.Add(first);
-        if (first.Contains(" 200", StringComparison.Ordinal))
+        if (status == 200)
             return (true, $"tunnel established through {proxy.Host}:{proxy.Port}", detail, null, stream);
 
         var offered = new List<string>();
         foreach (var line in head.Split("\r\n"))
             if (line.StartsWith("Proxy-Authenticate:", StringComparison.OrdinalIgnoreCase))
             {
-                detail.Add(line.Trim());
+                detail.Add(Printable(line.Trim()));
                 offered.Add(line["Proxy-Authenticate:".Length..].Trim());
             }
 
-        bool needsAuth = first.Contains(" 407", StringComparison.Ordinal);
+        bool needsAuth = status == 407;
         // What `send` does when no --proxy-user was given: answer Negotiate/NTLM with the
         // signed-in account. Doctor used to stop here with Basic-only knowledge and blame a proxy
         // that `send` had just succeeded against.
@@ -823,9 +837,10 @@ public static class ConnectionDoctor
                 await stream.WriteAsync(Encoding.ASCII.GetBytes(request), ct);
                 string head = await ReadHeadAsync(stream, ct);
                 string first = head.Split('\r', '\n').FirstOrDefault() ?? "";
-                detail.Add($"{package} round {round + 1}: {first}");
-                if (first.Contains(" 200", StringComparison.Ordinal)) return (true, null);
-                if (!first.Contains(" 407", StringComparison.Ordinal)) return (false, null);
+                detail.Add($"{package} round {round + 1}: {Printable(first)}");
+                int answered = StatusOf(first);
+                if (answered == 200) return (true, null);
+                if (answered != 407) return (false, null);
 
                 string? challenge = head.Split("\r\n")
                     .Where(l => l.StartsWith("Proxy-Authenticate:", StringComparison.OrdinalIgnoreCase))
@@ -878,13 +893,19 @@ public static class ConnectionDoctor
         {
             head = await ReadHeadAsync(stream, ct);
             first = head.Split('\r', '\n').FirstOrDefault() ?? "";
-            var parts = first.Split(' ');
-            // Zero is no HTTP answer at all: nothing came, or something that is not a status line.
-            status = parts.Length > 1 && parts[0].StartsWith("HTTP/", StringComparison.OrdinalIgnoreCase) &&
-                     parts[1].Length == 3 && int.TryParse(parts[1], out var s) ? s : 0;
+            status = StatusOf(first);
         }
         while (status is >= 100 and < 200 and not 101);   // an interim answer comes before the real one
         return (status, first, DateOf(head));
+    }
+
+    /// <summary>The status in a status line. Zero is no HTTP answer at all: nothing came, or something that
+    /// is not a status line.</summary>
+    private static int StatusOf(string line)
+    {
+        var parts = line.Split(' ');
+        return parts.Length > 1 && parts[0].StartsWith("HTTP/", StringComparison.OrdinalIgnoreCase) &&
+               parts[1].Length == 3 && int.TryParse(parts[1], out int status) ? status : 0;
     }
 
     private static DateTimeOffset? DateOf(string head)

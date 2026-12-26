@@ -129,7 +129,8 @@ Variables:
   --capture var=path      Save a response value into an environment variable after the
                           send (repeatable). path is a JSON body path (access_token,
                           data.token) or header:Name for a response header. Exits 1
-                          when the value could not be saved.
+                          when the answer does not have the value or it could not be
+                          saved.
 
 Testing:
   --assert "<expr>"       Check the response and exit 1 if it fails (repeatable). Syntax:
@@ -203,7 +204,8 @@ Output:
                           ASCII for anything that isn't text. Direct connections only —
                           through a proxy or on HTTP/3 the TLS belongs to the handler, and
                           it says so instead of printing nothing
-  --wire-file <path>      Write that transcript to a file instead of stdout
+  --wire-file <path>      Write that transcript to a file instead of stdout. Exits 1 when it
+                          could not be written
   --wire-include-secrets  Keep credential header values in it (redacted by default)
   --frames                Read the same exchange as HTTP/2 frames instead of bytes: type,
                           stream, flags, SETTINGS values, window updates and GOAWAY error

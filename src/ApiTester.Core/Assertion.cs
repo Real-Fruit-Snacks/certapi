@@ -152,7 +152,7 @@ public static class AssertionEvaluator
     {
         if (body.Length == 0) return null;
         JsonDocument doc;
-        try { doc = JsonDocument.Parse(Utf8Json.Body(body)); }
+        try { doc = Utf8Json.Parse(body); }
         catch (JsonException) { return null; }
         using (doc)
         {
@@ -249,7 +249,7 @@ public static class AssertionEvaluator
         string describe = Describe(rule);
         if (response.Body.Length == 0) return new AssertionResult(false, describe, "(empty body)");
         JsonDocument doc;
-        try { doc = JsonDocument.Parse(Utf8Json.Body(ResponseCharset.ToUtf8(response.Body, response.ContentType))); }
+        try { doc = Utf8Json.Parse(ResponseCharset.ToUtf8(response.Body, response.ContentType)); }
         catch (JsonException) { return new AssertionResult(false, describe, "(the body is not JSON)"); }
         using (doc)
         {
@@ -284,7 +284,7 @@ public static class AssertionEvaluator
             if (doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("title", out var t) && t.ValueKind == JsonValueKind.String)
                 return $" '{t.GetString()}'";
             if (doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("$ref", out var r) && r.ValueKind == JsonValueKind.String)
-                return $" {r.GetString()}";
+                return $" {CassetteArchive.RedactUrlOrRelative(r.GetString()!)}";
         }
         catch (JsonException) { }
         return "";

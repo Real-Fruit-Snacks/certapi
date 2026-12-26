@@ -35,6 +35,10 @@ public sealed class CliServices
     /// the connection. A test shortens it.</summary>
     public TimeSpan StreamAnswerWithin { get; init; } = WebSocketSession.DefaultAnswerWithin;
 
+    /// <summary>How long ws goes on sending its input once --expect is met. A test on a busy computer
+    /// needs longer.</summary>
+    internal TimeSpan InputWithin { get; init; } = TimeSpan.FromSeconds(2);
+
     /// <summary>Diagnostic sink for --debug / --log-file; set per invocation by CliApp.</summary>
     public CliLog Log { get; set; } = CliLog.None;
 
@@ -98,6 +102,10 @@ public sealed class CliServices
     /// <summary>The global --config path, for `config init` (which does not read a configuration
     /// and so never resolves one): the file it should write.</summary>
     public string? ExplicitConfigPath { get; set; }
+
+    /// <summary>The global options of the line, for a command that writes the line down for another
+    /// program (<c>mcp --print-config</c>).</summary>
+    public IReadOnlyList<string> GlobalArguments { get; set; } = [];
 
     /// <summary>Whether stdout is a terminal (a console window) rather than a pipe or a file.
     /// Program.cs sets it from the real console; a test keeps the default, false, which is what
@@ -221,6 +229,7 @@ public static class CliApp
                 // files the operator never chose (a cloned repository), and a profile there could
                 // turn off certificate checks or add a proxy for an agent's traffic.
                 if (g.SafeMode) services.SafeMode = true;
+                if (cmd == "mcp") services.GlobalArguments = GlobalOptions.Given(args);
                 services.Profile = ResolveProfile(g.Config, g.Profile, g.NoConfig, services, log, walkUp: cmd != "mcp", notes: IsQuiet(g.Remaining) ? null : err);
                 // mcp reads stdin line by line; fuzz with "-w -", inspect, and graphql with "@-" read stdin to the end; batch sets SecondCtrlCQuits itself when reading stdin.
                 SecondCtrlCQuits = cmd == "mcp" || cmd == "inspect" || (cmd == "fuzz" && g.Remaining.Contains("-")) || (cmd == "graphql" && g.Remaining.Contains("@-"));
@@ -235,7 +244,7 @@ public static class CliApp
                     "signalr" => Commands.SignalRCommand.Run(new Args(g.Remaining, cmd), input, stdout, err, services),
                     "inspect" => Commands.InspectCommand.Run(new Args(g.Remaining, cmd), input, stdout, err, services),
                     "graphql" => Commands.GraphQlCommand.Run(new Args(g.Remaining, cmd), input, stdout, err, services),
-                    _      => throw new CliUsageException($"Unknown command '{cmd}'.\n{Usage}")
+                    _      => throw UnknownCommand(cmd)
                 };
             }
             catch (CliUsageException ex) { err.WriteLine(ex.Message); return ExitCodes.Usage; }
@@ -478,7 +487,7 @@ public static class CliApp
                 "diff-env" => Commands.DiffEnvCommand.Run(new Args(rest, command), stdout, err, services),
                 "graphql" => Commands.GraphQlCommand.Run(new Args(rest, command), TextReader.Null, stdout, err, services),
                 "wiki" => Commands.WikiCommand.Run(new Args(rest, command), stdout, err, services),
-                _ => throw new CliUsageException($"Unknown command '{g.Remaining[0]}'.\n{Usage}")
+                _ => throw UnknownCommand(g.Remaining[0])
             };
         }
         catch (CliUsageException ex) { err.WriteLine(ex.Message); return ExitCodes.Usage; }
@@ -486,6 +495,14 @@ public static class CliApp
         catch (CliFailureException ex) { err.WriteLine("error: " + ex.Message); return ExitCodes.Failure; }
         catch (Exception ex) { err.WriteLine("error: " + log.Describe(ex)); return ExitCodes.Failure; }
         finally { services.DisposeOwned(); }
+    }
+
+    /// <summary>Without the overview of all commands, which would push the one line that matters off the
+    /// screen.</summary>
+    private static CliUsageException UnknownCommand(string typed)
+    {
+        string? near = Args.Nearest(typed.ToLowerInvariant(), Commands.CompletionCommand.CommandNames, typed.Length <= 4 ? 1 : 2);
+        return new CliUsageException($"Unknown command '{typed}'.{(near is null ? "" : $" Did you mean '{near}'?")} 'certapi help' lists the commands.");
     }
 
     /// <summary>The network trace for this invocation, or null when it was not asked for. Writing
@@ -511,7 +528,7 @@ public static class CliApp
                 filters,
                 // With no file, the trace is the output: stream it, so a request that never
                 // finishes still shows how far it got.
-                onLine: file is null ? line => stderr.WriteLine("trace " + line) : null,
+                onLine: file is null ? line => stderr.WriteLine(ApiResponse.PrintableText("trace " + line)) : null,
                 includeSecrets: includeSecrets);
         }
 

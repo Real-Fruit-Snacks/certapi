@@ -200,14 +200,20 @@ public static class RunCommand
 
         if (services.SafeMode)
         {
+            // With the headers the profile and a signature add: one of them may ask for another method, too.
+            IReadOnlyList<KeyValuePair<string, string>> AsSent(RequestModel saved)
+            {
+                var own = saved.Headers.Where(h => h.Enabled).Select(h => new KeyValuePair<string, string>(h.Name, h.Value)).ToList();
+                return HmacOptions.Beside(services.Profile?.WithStandingHeaders(own) ?? own, saved.AuthType, saved.AuthScope);
+            }
             foreach (var (tPath, tNode) in targets)
             {
-                if (tNode.Request is { } rm && SafeModePolicy.DescribeHttpBlock(rm.Method, rm.Headers.Where(h => h.Enabled).Select(h => new KeyValuePair<string, string>(h.Name, h.Value))) is { } safeBlock)
+                if (tNode.Request is { } rm && SafeModePolicy.DescribeHttpBlock(SafeModePolicy.BeforeVariables(rm.Method), AsSent(rm)) is { } safeBlock)
                     throw new CliUsageException($"{tPath}: {safeBlock}");
             }
             foreach (var step in chainSteps)
             {
-                if (step.Node.Request is { } rm && SafeModePolicy.DescribeHttpBlock(rm.Method, rm.Headers.Where(h => h.Enabled).Select(h => new KeyValuePair<string, string>(h.Name, h.Value))) is { } safeBlock)
+                if (step.Node.Request is { } rm && SafeModePolicy.DescribeHttpBlock(SafeModePolicy.BeforeVariables(rm.Method), AsSent(rm)) is { } safeBlock)
                     throw new CliUsageException($"{step.Label}: {safeBlock}");
             }
         }
@@ -281,6 +287,7 @@ public static class RunCommand
             Client = services.Client,
             Predicates = predicates,
             FindCertificate = thumbprint => certCache.GetOrAdd(thumbprint, services.FindCertificate),
+            RefuseMethod = services.SafeMode ? SafeModePolicy.DescribeHttpBlock : null,
             NoAutoToken = noAutoToken,
             StrictVars = strictVars,
             Record = record,
@@ -446,7 +453,7 @@ public static class RunCommand
                 {
                     w.WriteStartObject();
                     w.WriteString("path", o.Label);
-                    w.WriteString("method", o.Request.Method);
+                    w.WriteString("method", o.Method);
                     // The URL actually sent (resolver already applied), not recomputed from the model —
                     // recomputing here would report "%7B%7Btok%7D%7D" for a request that actually sent
                     // the resolved value. A credential in it stays out, as it does in the reports.
@@ -594,7 +601,7 @@ public static class RunCommand
     private static RunReport BuildReport(List<RequestOutcome> outcomes, List<string> skipped, string? chainName, TimeSpan elapsed) =>
         new(chainName,
             outcomes.Select(o => new RunReportRow(
-                o.Label, o.Request.Method, o.Url, o.Response.StatusCode, o.Response.Elapsed,
+                o.Label, o.Method, o.Url, o.Response.StatusCode, o.Response.Elapsed,
                 o.BodyBytes, o.Passed,
                 o.Assertions ?? Array.Empty<AssertionResult>(),
                 o.Response.Error?.Message,
@@ -673,7 +680,7 @@ public static class RunCommand
             {
                 if (CassetteCommand.IsOtherScheme(har.Log.Entries[hi].Request.Url)) continue;
                 var hpr = HarReader.ToParsedRequest(har.Log.Entries[hi]);
-                if (SafeModePolicy.DescribeHttpBlock(hpr.Method, hpr.Headers) is { } safeBlock)
+                if (SafeModePolicy.DescribeHttpBlock(hpr.Method, services.Profile?.WithStandingHeaders(hpr.Headers) ?? hpr.Headers) is { } safeBlock)
                     throw new CliUsageException($"HAR entry {hi + 1} ({MarkdownSecrets.RedactUrl(hpr.Url)}): {safeBlock}");
             }
         }

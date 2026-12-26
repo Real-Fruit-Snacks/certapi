@@ -56,9 +56,27 @@ public static class SafeModePolicy
         if (DescribeHttpBlock(method) is { } block) return block;
         foreach (var h in headers)
             if (IsMethodOverride(h.Key) && !IsSafeHttpMethod(h.Value))
-                return $"Safe mode is enabled: the {h.Key} header asks for HTTP {h.Value.Trim().ToUpperInvariant()}, which is blocked.";
+                return $"Safe mode is enabled: the {h.Key} header asks for {AskedFor(h.Value)}, which is blocked.";
         return null;
     }
+
+    /// <summary>The method of a saved request as far as it is known before its variables have values. One
+    /// that has a variable in it passes here and is judged when it is filled in
+    /// (<see cref="RequestRunContext.RefuseMethod"/>).</summary>
+    internal static string BeforeVariables(string? savedMethod) =>
+        savedMethod is null || savedMethod.Contains("{{", StringComparison.Ordinal) ? "GET" : savedMethod;
+
+    /// <summary>Whether this is one of the methods that HTTP and its extensions define (the registry of IANA, but
+    /// for PRI, which nobody may send), or that caches and UPnP use.</summary>
+    internal static bool IsKnownMethod(string method) =>
+        HttpFileImporter.HttpMethods.Contains(method) || method.ToUpperInvariant() is "PURGE" or "BAN" or "LIST" or "SUBSCRIBE" or "UNSUBSCRIBE" or "NOTIFY" or "M-SEARCH" or
+            "BASELINE-CONTROL" or "BIND" or "CHECKIN" or "CHECKOUT" or "LABEL" or "LINK" or "MERGE" or "MKACTIVITY" or "MKREDIRECTREF" or "MKWORKSPACE" or
+            "ORDERPATCH" or "REBIND" or "UNBIND" or "UNCHECKOUT" or "UNLINK" or "UPDATE" or "UPDATEREDIRECTREF" or "VERSION-CONTROL";
+
+    /// <summary>The method that a header asks for, in words. Its value may come from a variable, so one that
+    /// is no method is not repeated.</summary>
+    internal static string AskedFor(string value) =>
+        IsKnownMethod(value.Trim()) ? "HTTP " + value.Trim().ToUpperInvariant() : "something other than GET, HEAD or OPTIONS";
 
     /// <summary>Whether servers take a header of this name for the method to carry out: a GET that means
     /// DELETE is a DELETE. Many read a header's _ and - as the same character.</summary>

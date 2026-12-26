@@ -168,6 +168,25 @@ public sealed class NetworkTrace : EventListener
     private static Regex? _urlInPayloadRegex;
     private static Regex UrlInPayloadRegex() => _urlInPayloadRegex ??= new Regex(@"[A-Za-z][A-Za-z0-9+.-]*://[^\s""'<>]+", RegexOptions.CultureInvariant);
 
+    /// <summary>What the runtime's cookie container and its HTTP/2 writer say about one header, in words of
+    /// their own: <c>setCookieHeader:sid=…</c>, <c>name=X-Api-Key, values=…</c>.</summary>
+    private static readonly Regex HeaderInWords = HeaderInWordsRegex();
+    private static Regex? _headerInWordsRegex;
+    private static Regex HeaderInWordsRegex() => _headerInWordsRegex ??= new Regex(
+        @"(?<cookie>setCookieHeader:|returned cookie:|Invalid Set-Cookie ')(?!\(null\))[^\r\n]+|^(?<named>name=(?<name>[^,\r\n]*), values?=).*|^index=(?<index>\d+), value=(?<text>.*)|^(?<alone>values?=).+",
+        RegexOptions.CultureInvariant | RegexOptions.Singleline);
+
+    private static string WithoutHeaderValue(Match m)
+    {
+        if (m.Groups["cookie"].Success) return m.Groups["cookie"].Value + "(redacted)";
+        if (m.Groups["named"].Success) return SecretHeaders.IsSecret(m.Groups["name"].Value.Trim()) ? m.Groups["named"].Value + "(redacted)" : m.Value;
+        // The first seven of HTTP/2's own table are the address, the method and the scheme; 0 is a name written out.
+        if (m.Groups["index"].Success)
+            return $"index={m.Groups["index"].Value}, value=" + (int.TryParse(m.Groups["index"].Value, out int index) && index is >= 1 and <= 7 ? MarkdownSecrets.RedactUrl(m.Groups["text"].Value) : "(redacted)");
+        // Which header it is stands in no event, so it may be Authorization.
+        return m.Groups["alone"].Value + "(redacted)";
+    }
+
     internal static string Redact(string name, string value)
     {
         if (SecretNames.Any(s => name.Contains(s, StringComparison.OrdinalIgnoreCase)))
@@ -175,6 +194,7 @@ public sealed class NetworkTrace : EventListener
         // A payload can carry a whole header block as one string; every credential line in it
         // loses its value and keeps its name — the fact it was sent is what a reader needs.
         value = HeaderLine.Replace(value, m => SecretHeaders.IsSecret(m.Groups["name"].Value.Trim()) ? m.Groups["name"].Value + ": (redacted)" : m.Value);
+        value = HeaderInWords.Replace(value, WithoutHeaderValue);
         // A URL keeps its address and loses its userinfo password and credential-named query values.
         return UrlInPayload.Replace(value, m => MarkdownSecrets.RedactUrl(m.Value));
     }

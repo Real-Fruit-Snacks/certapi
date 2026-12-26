@@ -15,6 +15,8 @@ public sealed class McpDlpOptions
     public bool RedactPii { get; init; }
     public IReadOnlyList<string> RedactRegexPatterns { get; init; } = Array.Empty<string>();
     public long? SummarizeAboveBytes { get; init; }
+    /// <summary>How long one of <see cref="RedactRegexPatterns"/> may take over one answer.</summary>
+    internal TimeSpan RedactWithin { get; init; } = TimeSpan.FromSeconds(1);
 }
 
 /// <summary>Enterprise DLP, read-only enforcement, canonicalized path-glob filtering,
@@ -102,7 +104,7 @@ public sealed class McpDlpPolicy
             try
             {
                 // NonBacktracking guarantees linear-time matching and refuses lookarounds/backreferences.
-                var rx = new Regex(pattern, RegexOptions.NonBacktracking | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+                var rx = new Regex(pattern, RegexOptions.NonBacktracking | RegexOptions.CultureInvariant, options.RedactWithin);
                 // Force full NFA/DFA construction at startup so unsupported constructs fail immediately.
                 _ = rx.IsMatch("");
                 compiled.Add(rx);
@@ -148,7 +150,7 @@ public sealed class McpDlpPolicy
         foreach (var h in headers)
         {
             if (SafeModePolicy.IsMethodOverride(h.Key) && CheckHttpMethod(h.Value) is not null)
-                return $"Blocked by --read-only policy: the {h.Key} header asks for HTTP method '{h.Value.Trim().ToUpperInvariant()}', which is not permitted.";
+                return $"Blocked by --read-only policy: the {h.Key} header asks for {SafeModePolicy.AskedFor(h.Value)}, which is not permitted.";
         }
         return null;
     }
@@ -547,8 +549,8 @@ public sealed class McpDlpPolicy
                     hNameNode is JsonValue hnVal && hnVal.TryGetValue<string>(out var headerName) &&
                     SecretHeaders.IsSecret(headerName) &&
                     obj.TryGetPropertyValue("value", out var hValNode) &&
-                    hValNode is JsonValue hv && hv.TryGetValue<string>(out var hvStr) &&
-                    hvStr.Length > 0 && hvStr != "[REDACTED]")
+                    hValNode is JsonValue hv && (hv.GetValueKind() == JsonValueKind.Number ||
+                        (hv.TryGetValue<string>(out var hvStr) && hvStr.Length > 0 && hvStr != "[REDACTED]")))
                 {
                     obj["value"] = "[REDACTED]";
                     changed = true;
@@ -594,11 +596,9 @@ public sealed class McpDlpPolicy
                         continue;
                     }
 
-                    if (child is JsonValue strVal && strVal.GetValueKind() == JsonValueKind.String)
+                    if (child is JsonValue plain)
                     {
-                        string raw = strVal.GetValue<string>();
-                        string scrubbed = ScrubStringOrNestedJson(raw);
-                        if (!string.Equals(scrubbed, raw, StringComparison.Ordinal))
+                        if (Scrubbed(plain) is { } scrubbed)
                         {
                             obj[activeKey] = scrubbed;
                             changed = true;
@@ -632,11 +632,9 @@ public sealed class McpDlpPolicy
                         }
                         continue;
                     }
-                    if (item is JsonValue strItem && strItem.GetValueKind() == JsonValueKind.String)
+                    if (item is JsonValue plain)
                     {
-                        string raw = strItem.GetValue<string>();
-                        string scrubbed = ScrubStringOrNestedJson(raw);
-                        if (!string.Equals(scrubbed, raw, StringComparison.Ordinal))
+                        if (Scrubbed(plain) is { } scrubbed)
                         {
                             arr[i] = scrubbed;
                             changed = true;
@@ -651,6 +649,40 @@ public sealed class McpDlpPolicy
         }
         return changed;
     }
+
+    /// <summary>What a string or a number becomes, or null when it stays as it is.</summary>
+    private string? Scrubbed(JsonValue value)
+    {
+        switch (value.GetValueKind())
+        {
+            case JsonValueKind.String:
+                string raw = value.GetValue<string>(), scrubbed = ScrubStringOrNestedJson(raw);
+                return string.Equals(scrubbed, raw, StringComparison.Ordinal) ? null : scrubbed;
+            case JsonValueKind.Number:
+                // As it is written, and in plain digits: 4.2e5 is 420000 to whoever reads it.
+                string written = value.ToJsonString();
+                string digits = decimal.TryParse(written, NumberStyles.Float, CultureInfo.InvariantCulture, out decimal number) &&
+                                number == decimal.Truncate(number)
+                    ? Math.Abs(number).ToString("0", CultureInfo.InvariantCulture) : written;
+                if (_redactPii && IsCardNumber(digits)) return "[REDACTED_CC]";
+                foreach (var rx in _customRegexes)
+                    if (rx.IsMatch(written) || rx.IsMatch(digits)) return "[REDACTED_CUSTOM]";
+                return null;
+            default:
+                return null;
+        }
+    }
+
+    /// <summary>Whether a whole number is a payment card's: it passes the checksum, as one number in ten does,
+    /// and begins the way a card of its length does. A time in milliseconds, or a date and time written as
+    /// digits, does not.</summary>
+    private static bool IsCardNumber(string digits) => PassesLuhn(digits) && digits.Length switch
+    {
+        13 => digits[0] == '4',
+        14 or 15 => digits[0] == '3',
+        16 => digits[0] is >= '3' and <= '6' || string.CompareOrdinal(digits, "2221") >= 0 && string.CompareOrdinal(digits, "2721") < 0,
+        _ => digits[0] is >= '3' and <= '6'
+    };
 
     private bool ShouldRedactSecretValue(JsonValue v, out string? replacement)
     {
@@ -709,7 +741,7 @@ public sealed class McpDlpPolicy
                 if (nested is not null)
                 {
                     bool changed = ScrubJsonNode(nested);
-                    return changed ? nested.ToJsonString() : raw;
+                    return changed ? nested.ToJsonString(CassetteArchive.RedactedJsonAsWritten) : raw;
                 }
             }
             catch (Exception ex) when (ex is JsonException or ArgumentException or InvalidOperationException)
@@ -718,6 +750,56 @@ public sealed class McpDlpPolicy
             }
         }
         return ScrubText(raw);
+    }
+
+    /// <summary>The answer without the credentials and personal data in its body. The one rule for it:
+    /// <list type="number">
+    /// <item>The compression comes off, every layer. All bytes have to be part of it, and it may unpack to
+    /// <paramref name="most"/> bytes.</item>
+    /// <item>The credentials go first, by the names next to them, before a pattern can change such a name.</item>
+    /// <item>Then the patterns, on the text of the body or of each part of a form, in the charset its bytes are
+    /// in (<see cref="BodyBytes.Read"/>). What is left of the last character of a body that was cut is taken off.</item>
+    /// <item>A body of which something cannot be read is left out: null. Two kinds are not: a picture and the like,
+    /// and, without a pattern of one's own, text in another charset of ASCII and more, since credentials and
+    /// personal data are ASCII.</item>
+    /// </list>
+    /// The same answer comes back when there is nothing to hide, and otherwise one that is not compressed.</summary>
+    /// <param name="hidden">Whether something was replaced or left out.</param>
+    internal ApiResponse? RedactBody(ApiResponse answer, long most, out bool hidden)
+    {
+        var found = RecordedBody.Uncover(answer.Body, RecordedBody.EncodingOf(answer.Headers), answer.ContentType, keep: false, most);
+        bool unread = hidden = found.Unread is not null;
+        if (unread) return null;
+        byte[] body = Scrub(CassetteArchive.RedactBytes(found.Body, answer.ContentType), answer.ContentType, 0);
+        hidden = unread || !ReferenceEquals(body, found.Body);
+        return unread ? null : !hidden ? answer : found.Plain
+            ? answer with { Body = body, Headers = [.. answer.Headers.Where(h => !(h.Key.Equals("Content-Encoding", StringComparison.OrdinalIgnoreCase) || h.Key.Equals("Content-Length", StringComparison.OrdinalIgnoreCase)))] }
+            : answer with { Body = body };
+
+        byte[] Scrub(byte[] body, string? type, int depth)
+        {
+            // Nobody nests forms this deep but to exhaust the stack.
+            unread |= depth > 16;
+            if (unread) return body;
+            if (type?.TrimStart().StartsWith("multipart/", StringComparison.OrdinalIgnoreCase) == true)
+            {
+                string form = BodyBytes.ToLetters(body);
+                if (MarkdownSecrets.ReplaceParts(form, (_, own, value) => Letters(value, own ?? "text/plain"), head => Letters(head, "text/plain")) is { } parts)
+                    return parts == form ? body : BodyBytes.FromLetters(parts);
+            }
+
+            if (BodyBytes.Read(body, type, answer.BodyTruncated, out int lost) is var (text, bytes))
+            {
+                string mark = text.StartsWith('\uFEFF') ? "\uFEFF" : "", scrubbed = mark + ScrubStringOrNestedJson(text[mark.Length..]);
+                return scrubbed == text && lost == 0 ? body : bytes(scrubbed);
+            }
+            bool ascii = BodyBytes.IsText(body, type);
+            if (!ascii && RecordedBody.IsMedia(type)) return body;
+            unread = !ascii || _customRegexes.Count > 0 || BodyBytes.IsWide(body);
+            return unread ? body : BodyBytes.Redact(body, type, ScrubStringOrNestedJson);
+
+            string Letters(string part, string type) => BodyBytes.ToLetters(Scrub(BodyBytes.FromLetters(part), type, depth + 1));
+        }
     }
 
     public string ScrubText(string text) => ScrubText(text, byName: true);
