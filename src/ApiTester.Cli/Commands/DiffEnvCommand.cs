@@ -188,7 +188,7 @@ public static class DiffEnvCommand
         if (services.SafeMode)
             foreach (var op in operations)
                 if (SafeModePolicy.IsSafeHttpMethod(SafeModePolicy.BeforeVariables(op.Method)) &&   // the others are not sent
-                    (SafeModePolicy.DescribeHttpBlock("GET", extraHeaders) ?? SafeModePolicy.DescribeHttpBlock("GET", op.Headers)) is { } blocked)
+                    (SafeModePolicy.DescribeHttpBlock("GET", extraHeaders) ?? SafeModePolicy.DescribeHttpBlock("GET", HmacOptions.Beside(op.Headers, op.AuthType, op.AuthScope))) is { } blocked)
                     throw new CliUsageException(blocked);
 
         bool localMachine = store.Equals("LocalMachine", StringComparison.OrdinalIgnoreCase);

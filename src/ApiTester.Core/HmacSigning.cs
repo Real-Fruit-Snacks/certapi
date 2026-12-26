@@ -65,20 +65,19 @@ public sealed record HmacSettings
 /// <summary>An HMAC signature for one request: the settings plus the key.</summary>
 public sealed record HmacOptions(HmacSettings Settings, string Secret, string? KeyId = null)
 {
-    /// <summary>These headers and those that signing sends beside them, for whoever judges or shows a request
-    /// before it is signed. A template's own are as they are written: what a placeholder stands for is known
+    /// <summary>These headers and those of the user's own that signing sends beside them, for whoever judges or
+    /// shows a request before it is signed. They are as they are written: what a placeholder stands for is known
     /// only when the request goes out.</summary>
     internal static IReadOnlyList<KeyValuePair<string, string>> Beside(IReadOnlyList<KeyValuePair<string, string>> headers, HmacOptions? hmac)
     {
-        if (hmac?.Settings is not { } s) return headers;
-        string[] added = s.Scheme switch
-        {
-            HmacScheme.Template => [.. s.AlsoSend, s.Header],
-            HmacScheme.Rfc9421 => ["Signature-Input: {signature}", "Signature: {signature}"],
-            _ => ["Signature: {signature}"]
-        };
+        if (hmac?.Settings is not { Scheme: HmacScheme.Template } s) return headers;   // the names of the others are fixed
+        string[] added = [.. s.AlsoSend, s.Header];
         return [.. headers, .. added.Select(HmacSigner.SplitHeader).OfType<(string Name, string Value)>().Select(h => new KeyValuePair<string, string>(h.Name, h.Value))];
     }
+
+    /// <summary>The same for a request as it is saved.</summary>
+    internal static IReadOnlyList<KeyValuePair<string, string>> Beside(IReadOnlyList<KeyValuePair<string, string>> headers, string? authType, string? authScope) =>
+        authType == "Hmac" ? Beside(headers, new HmacOptions(HmacSettings.FromScope(authScope), "")) : headers;
 
     /// <summary>What is wrong with these options before anything is sent, or null.</summary>
     public string? Problem()
@@ -352,24 +351,45 @@ public static class HmacSigner
         return null;
     }
 
+    /// <summary>What a signature of a standard covers, and the headers among it that the request does not carry
+    /// yet and that are made here: Content-Digest (RFC 9530), and Date and Digest for the older one.</summary>
+    private static (List<string> Covered, List<(string Name, string Value)> Made) Covered(SignInput input, HmacSettings s, DateTimeOffset now)
+    {
+        bool rfc = s.Scheme == HmacScheme.Rfc9421;
+        var covered = !string.IsNullOrWhiteSpace(s.Components) ? s.Components.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(c => c.ToLowerInvariant()).ToList()
+            : rfc ? DefaultRfc9421(input, input.Headers, input.Body.Length > 0)
+            : input.Body.Length > 0 ? ["(request-target)", "host", "date", "digest"] : ["(request-target)", "host", "date"];
+        var made = new List<(string, string)>();
+        void Make(string name, Func<string> value)
+        {
+            if (covered.Contains(name.ToLowerInvariant()) && HeaderValue(input.Headers, name) is null) made.Add((name, value()));
+        }
+        if (rfc) Make("Content-Digest", () => "sha-256=:" + Convert.ToBase64String(SHA256.HashData(input.Body)) + ":");
+        else
+        {
+            Make("Date", () => now.UtcDateTime.ToString("r", CultureInfo.InvariantCulture));
+            Make("Digest", () => "SHA-256=" + Convert.ToBase64String(SHA256.HashData(input.Body)));
+        }
+        return (covered, made);
+    }
+
+    /// <summary>The headers of a request as a preview shows them, with those that signing it will add: a
+    /// template's as they are written, the others by name.</summary>
+    internal static IReadOnlyList<KeyValuePair<string, string>> Announced(IReadOnlyList<KeyValuePair<string, string>> headers, ApiRequest request)
+    {
+        if (request.Hmac is not { Settings.Scheme: not HmacScheme.Template } hmac) return HmacOptions.Beside(headers, request.Hmac);
+        // Of a form it is enough to know that there is one: its files are not read for a preview.
+        byte[] body = request.BodyBytes ?? (request.Body is { } text ? Encoding.UTF8.GetBytes(text) : request.Parts is { Count: > 0 } ? [0] : []);
+        var made = Covered(new SignInput(request.Method.Method, new Uri(request.Url), request.Headers, body), hmac.Settings, DateTimeOffset.UnixEpoch).Made.Select(h => h.Name);
+        string[] signature = hmac.Settings.Scheme == HmacScheme.Rfc9421 ? ["Signature-Input", "Signature"] : ["Signature"];
+        return [.. headers, .. made.Concat(signature).Select(name => new KeyValuePair<string, string>(name, "{" + name.ToLowerInvariant() + "}"))];
+    }
+
     private static IReadOnlyList<(string, string)> SignRfc9421(SignInput input, HmacOptions options, DateTimeOffset now)
     {
         var s = options.Settings;
-        var headers = input.Headers.ToList();
-        var added = new List<(string, string)>();
-        bool hasBody = input.Body.Length > 0;
-
-        var covered = string.IsNullOrWhiteSpace(s.Components)
-            ? DefaultRfc9421(input, headers, hasBody)
-            : s.Components.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(c => c.ToLowerInvariant()).ToList();
-
-        // A covered Content-Digest (RFC 9530) that the request does not carry yet is made here.
-        if (covered.Contains("content-digest") && HeaderValue(headers, "Content-Digest") is null)
-        {
-            string digest = "sha-256=:" + Convert.ToBase64String(SHA256.HashData(input.Body)) + ":";
-            headers.Add(new("Content-Digest", digest));
-            added.Add(("Content-Digest", digest));
-        }
+        var (covered, added) = Covered(input, s, now);
+        var headers = input.Headers.Concat(added.Select(h => new KeyValuePair<string, string>(h.Name, h.Value))).ToList();
 
         long created = now.ToUnixTimeSeconds();
         string parameters = "(" + string.Join(" ", covered.Select(c => "\"" + c + "\"")) + ")" +
@@ -381,7 +401,7 @@ public static class HmacSigner
         return added;
     }
 
-    private static List<string> DefaultRfc9421(SignInput input, List<KeyValuePair<string, string>> headers, bool hasBody)
+    private static List<string> DefaultRfc9421(SignInput input, IReadOnlyList<KeyValuePair<string, string>> headers, bool hasBody)
     {
         var list = new List<string> { "@method", "@authority", "@path" };
         if (input.Uri.Query.Length > 1) list.Add("@query");
@@ -429,26 +449,8 @@ public static class HmacSigner
     private static IReadOnlyList<(string, string)> SignCavage(SignInput input, HmacOptions options, DateTimeOffset now)
     {
         var s = options.Settings;
-        var headers = input.Headers.ToList();
-        var added = new List<(string, string)>();
-        bool hasBody = input.Body.Length > 0;
-
-        var covered = string.IsNullOrWhiteSpace(s.Components)
-            ? new List<string> { "(request-target)", "host", "date" }.Concat(hasBody ? new[] { "digest" } : Array.Empty<string>()).ToList()
-            : s.Components.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(c => c.ToLowerInvariant()).ToList();
-
-        if (covered.Contains("date") && HeaderValue(headers, "Date") is null)
-        {
-            string date = now.UtcDateTime.ToString("r", CultureInfo.InvariantCulture);
-            headers.Add(new("Date", date));
-            added.Add(("Date", date));
-        }
-        if (covered.Contains("digest") && HeaderValue(headers, "Digest") is null)
-        {
-            string digest = "SHA-256=" + Convert.ToBase64String(SHA256.HashData(input.Body));
-            headers.Add(new("Digest", digest));
-            added.Add(("Digest", digest));
-        }
+        var (covered, added) = Covered(input, s, now);
+        var headers = input.Headers.Concat(added.Select(h => new KeyValuePair<string, string>(h.Name, h.Value))).ToList();
 
         var lines = covered.Select(c => c switch
         {

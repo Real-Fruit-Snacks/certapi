@@ -204,7 +204,7 @@ public static partial class McpCommand
                 }
 
                 foreach (var op in ops)
-                    if (EnvironmentDriftRunner.IsSafeMethod(SafeModePolicy.BeforeVariables(op.Method)) && dlp.CheckMethodOverride(op.Headers) is { } overrideBlock)
+                    if (EnvironmentDriftRunner.IsSafeMethod(SafeModePolicy.BeforeVariables(op.Method)) && dlp.CheckMethodOverride(HmacOptions.Beside(op.Headers, op.AuthType, op.AuthScope)) is { } overrideBlock)
                         return PolicyErr($"{op.Name}: {overrideBlock}");
 
                 var transport = McpTransport(new TransportOptions { IgnoreServerCertificateErrors = insecure });
