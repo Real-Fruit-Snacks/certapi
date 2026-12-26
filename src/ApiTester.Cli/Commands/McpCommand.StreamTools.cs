@@ -44,7 +44,7 @@ public static partial class McpCommand
                   "headers":{"type":"object","additionalProperties":{"type":"string"}},
                   "maxMessages":{"type":"integer","description":"Stop after this many messages arrive (default 20; 0 sends only)"},
                   "seconds":{"type":"number","description":"Stop listening after this long (default 10, at most the --timeout)"}}}
-                """)!,
+                """u8)!,
             a =>
             {
                 if (services.SafeMode || dlp.ReadOnly)
@@ -85,7 +85,7 @@ public static partial class McpCommand
                   "lastEventId":{"type":"string","description":"Resume after this event id (sent as Last-Event-ID)"},
                   "maxEvents":{"type":"integer","description":"Stop after this many events (default 20)"},
                   "seconds":{"type":"number","description":"Stop listening after this long (default 10, at most the --timeout)"}}}
-                """)!,
+                """u8)!,
             a =>
             {
                 if (dlp.CheckMethodOverride(ObjPairs(a, "headers")) is { } overrideBlock) return PolicyErr(overrideBlock);

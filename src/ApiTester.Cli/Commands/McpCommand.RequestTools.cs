@@ -25,7 +25,7 @@ public static partial class McpCommand
                   "headers":{"type":"object","additionalProperties":{"type":"string"}},
                   "body":{"type":"string"},
                   "contentType":{"type":"string"}}}
-                """)!,
+                """u8)!,
             a =>
             {
                 string? url = Str(a, "url");
@@ -41,7 +41,7 @@ public static partial class McpCommand
         // ---- list_saved ----
         private ToolDef ListSavedTool() => new("list_saved",
             "List saved requests from your collections as Collection/Folder/Request paths.",
-            JsonNode.Parse("""{"type":"object","additionalProperties":false,"properties":{}}""")!,
+            JsonNode.Parse("""{"type":"object","additionalProperties":false,"properties":{}}"""u8)!,
             _ =>
             {
                 return new ToolResult(CliJson.WriteCompact(w =>
@@ -65,13 +65,13 @@ public static partial class McpCommand
             OutputSchema = JsonNode.Parse("""
                 {"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{
                   "path":{"type":"string"},"method":{"type":"string"},"url":{"type":"string"}}}}}}
-                """)!
+                """u8)!
         };
 
         // ---- list_environments ----
         private ToolDef ListEnvironmentsTool() => new("list_environments",
             "List the workspace's environments by name, for run_saved / run_chain's env argument. Variable values are never returned.",
-            JsonNode.Parse("""{"type":"object","additionalProperties":false,"properties":{}}""")!,
+            JsonNode.Parse("""{"type":"object","additionalProperties":false,"properties":{}}"""u8)!,
             _ =>
             {
                 return new ToolResult(CliJson.WriteCompact(w =>
@@ -95,7 +95,7 @@ public static partial class McpCommand
             OutputSchema = JsonNode.Parse("""
                 {"type":"object","properties":{"environments":{"type":"array","items":{"type":"object","properties":{
                   "name":{"type":"string"},"active":{"type":"boolean"},"variables":{"type":"integer"}}}}}}
-                """)!
+                """u8)!
         };
 
         // ---- run_saved ----
@@ -106,7 +106,7 @@ public static partial class McpCommand
                   "path":{"type":"string"},
                   "env":{"type":"string"},
                   "vars":{"type":"object","additionalProperties":{"type":"string"}}}}
-                """)!,
+                """u8)!,
             a =>
             {
                 string? path = Str(a, "path");
@@ -148,7 +148,7 @@ public static partial class McpCommand
                   "name":{"type":"string"},
                   "env":{"type":"string"},
                   "vars":{"type":"object","additionalProperties":{"type":"string"}}}}
-                """)!,
+                """u8)!,
             a =>
             {
                 string? name = Str(a, "name");
@@ -259,7 +259,7 @@ public static partial class McpCommand
                   "select":{"type":"string","description":"Optional dot/bracket path into the JSON payload (e.g. 'items' or 'data.users[0]')"},
                   "offset":{"type":"integer","description":"Zero-based slice offset (default 0)"},
                   "limit":{"type":"integer","description":"Maximum items/keys to return (1..100, default 20)"}}}
-                """)!,
+                """u8)!,
             a =>
             {
                 string? handle = Str(a, "handle");
