@@ -30,7 +30,7 @@ public static class FuzzCommand
         bool json = args.Flag("--json");
         string? outFile = args.Value("-o", "--output");
         string? saveCollection = args.Value("--save-collection");
-        string? workspace = args.Value("--workspace");
+        string? workspace = args.Value("--workspace") ?? services.Profile?.Workspace;
         bool quiet = args.Flag("-q", "--quiet");
         bool rawEngine = args.Flag("--raw-engine");
         string? harPath = args.Value("--har");

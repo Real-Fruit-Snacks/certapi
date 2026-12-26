@@ -9,7 +9,7 @@ public static class ImportCommand
     public static int Run(Args args, TextWriter stdout, TextWriter stderr, CliServices services)
     {
         string? into = args.Value("--into");
-        string? workspace = args.Value("--workspace");
+        string? workspace = args.Value("--workspace") ?? services.Profile?.Workspace;
         var positionals = args.Positionals();
         if (positionals.Count != 2) throw new CliUsageException(Help);
 

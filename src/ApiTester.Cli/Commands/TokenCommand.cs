@@ -34,7 +34,7 @@ public static class TokenCommand
         var paramSpecs = args.Values("--param");
         bool save = args.Flag("--save");
         var forUrls = args.Values("--for");
-        string? workspace = args.Value("--workspace");
+        string? workspace = args.Value("--workspace") ?? services.Profile?.Workspace;
         string store = args.Value("--store") ?? services.Profile?.Store ?? "CurrentUser";
         bool insecure = args.Switch("--insecure", services.Profile?.Insecure);
         bool json = args.Flag("--json");

@@ -26,7 +26,7 @@ public static class MqttCommand
         bool quiet = args.Flag("-q", "--quiet");
         string store = args.Value("--store") ?? services.Profile?.Store ?? "CurrentUser";
         bool insecure = args.Switch("--insecure", services.Profile?.Insecure);
-        string? workspace = args.Value("--workspace");
+        string? workspace = args.Value("--workspace") ?? services.Profile?.Workspace;
         int? count = PositiveInt(args.Value("--count"), "--count");
         int? seconds = PositiveInt(args.Value("--seconds"), "--seconds");
         var transport = TransportFlags.ParseStreamSubset(args, insecure, environment: null, services.Profile);

@@ -31,7 +31,7 @@ public static class ConnectionsCommand
         // The certificates pinned with `certapi trust add`. A workspace that cannot be read leaves
         // the command without pins, not without an answer.
         AppState state;
-        try { state = CliWorkspace.LoadLight(null, services.LiveStatePath); }
+        try { state = CliWorkspace.LoadLight(services.Profile?.Workspace, services.LiveStatePath); }
         catch (CliDataException ex)
         {
             stderr.WriteLine($"warning: {ex.Message} — continuing without the certificates pinned with `certapi trust add`");

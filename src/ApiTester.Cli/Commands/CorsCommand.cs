@@ -122,7 +122,7 @@ public static class CorsCommand
         // the HTTP stack, which would hide each hop's CORS answer.
         var transport = parsed with { FollowRedirects = false };
         if (fromHar is null && fromOpenApi is null && !webSocket && ApiClient.ValidateTransport(transport, url) is { } problem) throw new CliUsageException(problem);
-        var state = CliWorkspace.LoadLight(null, services.LiveStatePath);
+        var state = CliWorkspace.LoadLight(services.Profile?.Workspace, services.LiveStatePath);
         var predicates = new TrustPredicates(state);
         // --preflight-without-cert: a preflight goes without the client certificate, as the Fetch
         // standard sends it — the test for a server that demands one during the handshake.

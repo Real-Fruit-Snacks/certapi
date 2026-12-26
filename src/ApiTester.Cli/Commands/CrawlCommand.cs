@@ -80,7 +80,7 @@ public static class CrawlCommand
         var transport = overrides.ApplyTo(new TransportOptions { IgnoreServerCertificateErrors = insecure }) with { FollowRedirects = false };
         if (ApiClient.ValidateTransport(transport, start.AbsoluteUri) is { } problem) throw new CliUsageException(problem);
         AppState state;
-        try { state = CliWorkspace.LoadLight(null, services.LiveStatePath); } catch (CliDataException) { state = new AppState(); }
+        try { state = CliWorkspace.LoadLight(services.Profile?.Workspace, services.LiveStatePath); } catch (CliDataException) { state = new AppState(); }
         var predicates = new TrustPredicates(state);   // one per site, so its requests share connections
         string scopePath = start.AbsolutePath.EndsWith('/') ? start.AbsolutePath : start.AbsolutePath[..(start.AbsolutePath.LastIndexOf('/') + 1)];
 

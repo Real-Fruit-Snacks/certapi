@@ -14,7 +14,7 @@ public static class WsCommand
         string store = args.Value("--store") ?? services.Profile?.Store ?? "CurrentUser";
         bool insecure = args.Switch("--insecure", services.Profile?.Insecure);
         bool quiet = args.Flag("-q", "--quiet");
-        string? workspace = args.Value("--workspace");
+        string? workspace = args.Value("--workspace") ?? services.Profile?.Workspace;
         bool noAutoToken = args.Flag("--no-auto-token");
         var transport = TransportFlags.ParseStreamSubset(args, insecure, environment: null, services.Profile);
         string? expectRaw = args.Value("--expect");

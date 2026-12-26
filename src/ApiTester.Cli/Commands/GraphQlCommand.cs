@@ -33,7 +33,7 @@ public static class GraphQlCommand
         string? timeoutRaw = args.Value("--timeout");
         var headerLines = args.Values("-H", "--header");
         string? bearer = args.Value("--bearer");
-        string? workspace = args.Value("--workspace");
+        string? workspace = args.Value("--workspace") ?? services.Profile?.Workspace;
         string store = args.Value("--store") ?? services.Profile?.Store ?? "CurrentUser";
         bool insecure = args.Switch("--insecure", services.Profile?.Insecure);
         bool json = args.Flag("--json");

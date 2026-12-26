@@ -36,7 +36,7 @@ public static partial class McpCommand
         var allowHosts = args.Values("--allow");
         bool insecure = args.Switch("--insecure", services.Profile?.Insecure);
         string? timeoutRaw = args.Value("--timeout");
-        string? workspace = args.Value("--workspace");
+        string? workspace = args.Value("--workspace") ?? services.Profile?.Workspace;
         bool noAutoToken = args.Flag("--no-auto-token");
         string? maxBodyRaw = args.Value("--max-body");
         string? cassettePath = args.Value("--cassette");

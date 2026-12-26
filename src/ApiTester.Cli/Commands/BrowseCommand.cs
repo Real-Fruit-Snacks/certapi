@@ -67,7 +67,7 @@ public static class BrowseCommand
         if (bearer is not null) AddressCredentials.Add(ownHeaders, "Bearer " + bearer);
         if (services.SafeMode && SafeModePolicy.DescribeHttpBlock("GET", ownHeaders) is { } blocked) throw new CliUsageException(blocked);
 
-        var state = CliWorkspace.Load(null, services.LiveStatePath, stderr);
+        var state = CliWorkspace.Load(services.Profile?.Workspace, services.LiveStatePath, stderr);
         var predicates = new TrustPredicates(state);
 
         var handler = StreamTransport.CreateHandler(cert, transport, predicates.For(start.Host), start);
