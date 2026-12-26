@@ -34,7 +34,7 @@ Thumbs.db
 __pycache__/
 *.py[cod]
 
-# AI planning artifacts (specs, plans, design docs) — never published to the repo
+# Local notes and plans, never published
 docs/superpowers/
 StrykerOutput/
 

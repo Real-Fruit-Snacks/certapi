@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.1.0] - 2026-12-25
+
+`certapi update` now checks where a file was built before it replaces anything. `certapi.exe` is 19.93 MiB.
+
 ### Security
 
 - `certapi update` also checks the build provenance of every file: a signed statement that a release workflow of this repository made it. Someone who could edit a release could have replaced a file together with its checksum. Without a valid statement nothing is replaced. If GitHub can't be reached, or its answer can't be read, the message says that instead and tells you what to do. Releases before 4.0.0 have no such statement, and a note says so when you ask for one of them.
@@ -4351,7 +4355,8 @@ Initial release.
 - Save any response (including binary) to a file.
 - Self-contained single-file executable — no installer, no admin rights, no runtime dependency.
 
-[Unreleased]: https://github.com/Real-Fruit-Snacks/certapi/compare/v4.0.1...HEAD
+[Unreleased]: https://github.com/Real-Fruit-Snacks/certapi/compare/v4.1.0...HEAD
+[4.1.0]: https://github.com/Real-Fruit-Snacks/certapi/compare/v4.0.1...v4.1.0
 [4.0.1]: https://github.com/Real-Fruit-Snacks/certapi/compare/v4.0.0...v4.0.1
 [4.0.0]: https://github.com/Real-Fruit-Snacks/certapi/compare/v3.3.2...v4.0.0
 [3.3.2]: https://github.com/Real-Fruit-Snacks/certapi/compare/v3.3.1...v3.3.2
