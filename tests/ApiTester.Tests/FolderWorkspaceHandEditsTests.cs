@@ -523,6 +523,43 @@ public sealed class FolderWorkspaceHandEditsTests : IDisposable
         Assert.Contains(state.SecretWarnings, w => w.Contains("collections/r.http (body)"));
     }
 
+    /// <summary>A name can hold what stands between two names.</summary>
+    [Theory]
+    [InlineData("""{"A.items":{"$ref":"s.json?sig=MINE"}}""", """{"A":{"items":{"$ref":"s.json?sig=REDACTED"}}}""")]
+    [InlineData("""{"A[]":{"$ref":"s.json?sig=MINE"}}""", """{"A":[{"$ref":"s.json?sig=REDACTED"}]}""")]
+    [InlineData("""{"1:A":{"$ref":"s.json?sig=MINE"}}""", """{"A":{"$ref":"s.json?sig=REDACTED"}}""")]
+    [InlineData("""{"A.items":{"password":"MINE"}}""", """{"A":{"items":{"password":"REDACTED"}}}""")]
+    [InlineData("""{"A":{"b.password":"MINE"}}""", """{"A.b":{"password":"REDACTED"}}""")]
+    public void A_password_does_not_move_to_a_field_whose_path_only_reads_the_same(string was, string now)
+    {
+        const string file = "collections/r.http";
+        Save(Node("r", new() { Method = "POST", BaseUrl = "https://api.example", ContentType = "application/json", Body = was }));
+        Assert.Equal(was, Request("r").Body);
+
+        string saved = Read(file);
+        Assert.Contains("REDACTED", saved);
+        Write(file, saved[..(saved.LastIndexOf("\n{", StringComparison.Ordinal) + 1)] + now);
+        var state = Load();
+        Assert.Equal(now, state.Collections.Single(n => n.Name == "r").Request!.Body);
+        Assert.Contains(state.SecretWarnings, w => w.Contains("collections/r.http (body)"));
+    }
+
+    [Fact]
+    public void Two_passwords_for_one_address_of_a_schema_are_not_guessed_after_an_edit()
+    {
+        const string file = "collections/r.http";
+        const string body = """{"name":"old","allOf":[{"$ref":"https://svc:FIRST@a.test/s"},{"$ref":"https://svc:SECOND@a.test/s"}]}""";
+        Save(Node("r", new() { Method = "POST", BaseUrl = "https://api.example", ContentType = "application/json", Body = body }));
+        Assert.Equal(body, Request("r").Body);
+
+        Edit(file, "\"old\"", "\"new\"");
+        var state = Load();
+        string sent = state.Collections.Single(n => n.Name == "r").Request!.Body!;
+        Assert.Contains("new", sent);
+        Assert.Equal(2, sent.Split("https://svc:REDACTED@a.test/s").Length - 1);
+        Assert.Contains(state.SecretWarnings, w => w.Contains("collections/r.http (body)"));
+    }
+
     [Fact]
     public void A_variable_in_the_address_of_a_schema_stays_in_the_file()
     {

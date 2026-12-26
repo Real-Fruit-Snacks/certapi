@@ -514,7 +514,7 @@ public static class MarkdownSecrets
                     case '{': case '[':
                         inside.TryPeek(out var around);
                         // The path is for whoever asked for the names only: in a body of brackets it would fill the memory.
-                        inside.Push((with is null ? "" : around.Path + next + (text[i] == '{' ? "." : "[]"),
+                        inside.Push((with is null ? "" : around.Path + Step(next) + (text[i] == '{' ? "." : "[]"),
                             text[i] == '[', next is null ? around.Hidden : named));
                         next = null;
                         break;
@@ -557,7 +557,7 @@ public static class MarkdownSecrets
             }
             // A number (a PIN) is replaced, as the parsed path replaces it.
             else while (end < text.Length && (char.IsDigit(text[end]) || text[end] is '.' or 'e' or 'E' or '+' or '-')) end++;
-            rebuilt.Append(with?.Invoke(around.Path + next, text[i..end]) ?? "\"" + StandIn + "\"");
+            rebuilt.Append(with?.Invoke(around.Path + Step(next), text[i..end]) ?? "\"" + StandIn + "\"");
             i = end;
             changed = true;
             return true;
@@ -567,7 +567,7 @@ public static class MarkdownSecrets
         bool HideInRef(int close)
         {
             int end = close < 0 ? unclosed : close;
-            string raw = text[(i + 1)..end], path = inside.TryPeek(out var around) ? around.Path + next : "";
+            string raw = text[(i + 1)..end], path = inside.TryPeek(out var around) ? around.Path + Step(next) : "";
             string? place = Read(raw);
             // One that can't be read, for it was cut inside an escape or has half an emoji, is hidden whole when it can
             // hold a credential.
@@ -598,6 +598,9 @@ public static class MarkdownSecrets
             return -1;
         }
 
+        // With its length, or the field "a.b" would be the field b in a.
+        static string Step(string? name) => name is null ? "" : $"{name.Length}:{name}";
+
         // "password" is the key password.
         static string Unescape(string raw) => Read(raw) ?? raw;
 
@@ -627,7 +630,7 @@ public static class MarkdownSecrets
     private static string ReplaceInRef(string place, string path, Func<string, string, string>? with)
     {
         string shown = Each((_, _) => StandIn);
-        return with is null ? shown : Each((name, value) => with(string.Join(RefMark, path, name, shown), value));
+        return with is null ? shown : Each((name, value) => with($"{path}{RefMark}{name.Length}:{name}{RefMark}{shown}", value));
 
         string Each(Func<string, string, string> to)
         {
