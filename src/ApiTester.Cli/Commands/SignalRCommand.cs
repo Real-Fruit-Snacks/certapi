@@ -67,6 +67,7 @@ public static class SignalRCommand
             if (colon <= 0) throw new CliUsageException($"Header must be \"Name: value\", got '{raw}'.");
             headerPairs.Add(new(raw[..colon].Trim(), raw[(colon + 1)..].Trim()));
         }
+        if (services.SafeMode && SafeModePolicy.DescribeHttpBlock("GET", headerPairs) is { } blocked) throw new CliUsageException(blocked);
 
         var state = CliWorkspace.Load(workspace, services.LiveStatePath, stderr);
         var predicates = new TrustPredicates(state);

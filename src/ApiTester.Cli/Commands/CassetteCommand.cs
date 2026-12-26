@@ -276,19 +276,19 @@ public static class CassetteCommand
             if (!Uri.TryCreate(RewriteUrl(e.Url, baseUri), UriKind.Absolute, out var address) || address.Scheme is not ("http" or "https"))
                 throw new CliDataException($"Entry #{e.Index} URL '{Shown(e.Url)}' is not an absolute http(s) URL (pass --base-url).");
 
+        var overrideHeaders = ParseHeaders(headerLines);
         // Enforce --safe-mode BEFORE firing a single request
         if (services.SafeMode)
         {
             foreach (var e in selected)
             {
-                string? block = SafeModePolicy.DescribeHttpBlock(e.Method, e.RequestHeaders.Select(h => new KeyValuePair<string, string>(h.Name, h.Value)));
+                string? block = SafeModePolicy.DescribeHttpBlock(e.Method, HeadersToSend(e, overrideHeaders));
                 if (block is not null)
                     throw new CliUsageException(block);
             }
         }
 
         int timeoutSec = ParseTimeout(timeoutRaw, services);
-        var overrideHeaders = ParseHeaders(headerLines);
         var transport = transportOverrides.ApplyTo(new TransportOptions { IgnoreServerCertificateErrors = insecure });
         // A recorded redirect is compared with the redirect. A recording that followed it holds the final
         // answer instead, and is followed again.
@@ -309,21 +309,7 @@ public static class CassetteCommand
             string targetUrl = RewriteUrl(e.Url, baseUri);
             var uri = new Uri(targetUrl);
 
-            var hdrs = new List<KeyValuePair<string, string>>();
-            foreach (var h in e.RequestHeaders)
-            {
-                if (h.Name.StartsWith(':') ||   // HTTP/2's :method, :path and so on, as browsers list them
-                    DigitalTwinEngine.IsHopByHopHeader(h.Name) ||
-                    h.Name.Equals("Host", StringComparison.OrdinalIgnoreCase) ||
-                    h.Value == "[redacted]")
-                    continue;
-                hdrs.Add(new KeyValuePair<string, string>(h.Name, h.Value));
-            }
-            foreach (var oh in overrideHeaders)
-            {
-                hdrs.RemoveAll(x => x.Key.Equals(oh.Key, StringComparison.OrdinalIgnoreCase));
-                hdrs.Add(oh);
-            }
+            var hdrs = HeadersToSend(e, overrideHeaders);
 
             byte[] reqBytes = CassetteArchive.DecodeRequestBodyBytes(e);
             ApiRequest req = reqBytes.Length > 0 && string.Equals(e.RequestBodyEncoding, "base64", StringComparison.OrdinalIgnoreCase)
@@ -398,6 +384,28 @@ public static class CassetteCommand
         if (failures > 0 || left > 0) return ExitCodes.Failure;
         if (failOnDiff && !diffReport.Identical) return ExitCodes.Failure;
         return ExitCodes.Ok;
+    }
+
+    /// <summary>The headers a recorded request is sent again with: its own, with the typed ones in place
+    /// of those of the same name.</summary>
+    private static List<KeyValuePair<string, string>> HeadersToSend(CassetteEntry e, List<KeyValuePair<string, string>> typed)
+    {
+        var headers = new List<KeyValuePair<string, string>>();
+        foreach (var h in e.RequestHeaders)
+        {
+            if (h.Name.StartsWith(':') ||   // HTTP/2's :method, :path and so on, as browsers list them
+                DigitalTwinEngine.IsHopByHopHeader(h.Name) ||
+                h.Name.Equals("Host", StringComparison.OrdinalIgnoreCase) ||
+                h.Value == "[redacted]")
+                continue;
+            headers.Add(new KeyValuePair<string, string>(h.Name, h.Value));
+        }
+        foreach (var oh in typed)
+        {
+            headers.RemoveAll(x => x.Key.Equals(oh.Key, StringComparison.OrdinalIgnoreCase));
+            headers.Add(oh);
+        }
+        return headers;
     }
 
     private static int RunDiff(

@@ -200,14 +200,20 @@ public static class RunCommand
 
         if (services.SafeMode)
         {
+            // With the headers the profile adds: one of them may ask for another method, too.
+            IReadOnlyList<KeyValuePair<string, string>> AsSent(RequestModel saved)
+            {
+                var own = saved.Headers.Where(h => h.Enabled).Select(h => new KeyValuePair<string, string>(h.Name, h.Value)).ToList();
+                return services.Profile?.WithStandingHeaders(own) ?? own;
+            }
             foreach (var (tPath, tNode) in targets)
             {
-                if (tNode.Request is { } rm && SafeModePolicy.DescribeHttpBlock(rm.Method, rm.Headers.Where(h => h.Enabled).Select(h => new KeyValuePair<string, string>(h.Name, h.Value))) is { } safeBlock)
+                if (tNode.Request is { } rm && SafeModePolicy.DescribeHttpBlock(rm.Method, AsSent(rm)) is { } safeBlock)
                     throw new CliUsageException($"{tPath}: {safeBlock}");
             }
             foreach (var step in chainSteps)
             {
-                if (step.Node.Request is { } rm && SafeModePolicy.DescribeHttpBlock(rm.Method, rm.Headers.Where(h => h.Enabled).Select(h => new KeyValuePair<string, string>(h.Name, h.Value))) is { } safeBlock)
+                if (step.Node.Request is { } rm && SafeModePolicy.DescribeHttpBlock(rm.Method, AsSent(rm)) is { } safeBlock)
                     throw new CliUsageException($"{step.Label}: {safeBlock}");
             }
         }
@@ -673,7 +679,7 @@ public static class RunCommand
             {
                 if (CassetteCommand.IsOtherScheme(har.Log.Entries[hi].Request.Url)) continue;
                 var hpr = HarReader.ToParsedRequest(har.Log.Entries[hi]);
-                if (SafeModePolicy.DescribeHttpBlock(hpr.Method, hpr.Headers) is { } safeBlock)
+                if (SafeModePolicy.DescribeHttpBlock(hpr.Method, services.Profile?.WithStandingHeaders(hpr.Headers) ?? hpr.Headers) is { } safeBlock)
                     throw new CliUsageException($"HAR entry {hi + 1} ({MarkdownSecrets.RedactUrl(hpr.Url)}): {safeBlock}");
             }
         }
