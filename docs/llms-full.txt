@@ -3343,7 +3343,7 @@ inherits. Here `lab` refuses an untrusted server certificate even though the gat
 |---|---|
 | `name` | The site's name: mounted at `/name`, and at `name.gw.localhost` under `--vhost`. Letters, digits and inner hyphens |
 | `prefix` | Mount at this path instead of `/name`. With a `name` too, the name still labels the site in the table and is its `--vhost` host. `path` is accepted as a synonym |
-| `upstream` | The site's absolute `https://` (or `http://`) URL; only scheme, host and port are used, and credentials in it are refused. `url` is accepted as a synonym |
+| `upstream` | The site's absolute `https://` (or `http://`) URL; only scheme, host and port are used: a path in it is dropped, with a note at the start, and credentials in it are refused. `url` is accepted as a synonym |
 | `cert` | A client certificate from the Windows store (subject or thumbprint), instead of the gateway's `--cert` |
 | `certFile`, `certPassword`, `keyFile` | A client certificate from a file instead |
 | `insecure` | `true` accepts any server certificate for this site; `false` insists on a valid one even under `--insecure`. A JSON boolean |
