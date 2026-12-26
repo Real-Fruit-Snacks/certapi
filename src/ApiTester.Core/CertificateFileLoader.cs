@@ -154,14 +154,16 @@ public static class CertificateFileLoader
         return intermediates.Where(c => !known.Contains(c.Thumbprint)).ToList();
     }
 
+    /// <summary>Whether a PEM block starts within the first MiB: bundles carry a description of each
+    /// certificate, or a page of comments, before the block itself.</summary>
     private static bool LooksLikePem(string path)
     {
         try
         {
             using var reader = new StreamReader(path);
-            var head = new char[4096];
-            int n = reader.Read(head, 0, head.Length);
-            return new string(head, 0, n).Contains("-----BEGIN", StringComparison.Ordinal);
+            var head = new char[(int)Math.Min(new FileInfo(path).Length, 1024 * 1024)];
+            int n = reader.ReadBlock(head, 0, head.Length);
+            return head.AsSpan(0, n).Contains("-----BEGIN", StringComparison.Ordinal);
         }
         catch (IOException) { return false; }
     }

@@ -241,7 +241,9 @@ keep it in an [environment variable](09-Environments-and-Variables.md#secrets-th
 A `.certsnap` cassette is a versioned, GZip-compressed (or plain JSON with `--no-compress`) archive
 capturing full request/response exchanges, TLS metadata, and SSE/WebSocket frames. Credentials across
 URLs, headers, JSON/form bodies, and streaming frames are **redacted by default** unless you explicitly
-opt in with `--include-secrets`.
+opt in with `--include-secrets`. The character set of a body makes no difference (UTF-8, UTF-16,
+Latin-1 and so on). A body that is not text, such as protobuf, is kept as it came, and `cassette record`
+and `batch --cassette` say so: a credential in one is still there.
 
 ### Recording, inspecting, replaying, and diffing
 

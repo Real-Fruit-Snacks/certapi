@@ -83,11 +83,12 @@ public static class CurlParser
     public static ParsedRequest Parse(string curl, Func<string, byte[]?>? readFile = null)
     {
         var req = new ParsedRequest();
-        var tokens = Tokenize(curl ?? "", out var leftOutByShell);
+        var tokens = Tokenize(curl ?? "", out var leftOutByShell, out bool broken);
         int i = 0;
         bool named = tokens.Count > 0 && IsCurlProgram(tokens[0]);
         if (named) i = 1;
         foreach (string part in leftOutByShell) req.Warnings.Add($"{part} is left out: only the curl command itself is imported.");
+        if (broken) req.Warnings.Add(BrokenCharacter);
 
         string? explicitMethod = null, user = null, scheme = null, upload = null, cookie = null;
         bool head = false, get = false, hasBody = false, json = false, noContentType = false, noAccept = false, next = false;
@@ -447,10 +448,31 @@ public static class CurlParser
     /// <param name="leftOut">What the text holds besides the arguments of one command, each in the words of
     /// a message: a redirection, or what comes after a pipe or at the start of the next command. None of it
     /// is among the arguments.</param>
-    public static List<string> Tokenize(string input, out List<string> leftOut)
+    public static List<string> Tokenize(string input, out List<string> leftOut) => Tokenize(input, out leftOut, out _);
+
+    /// <param name="input">The command line.</param>
+    /// <param name="leftOut">As above.</param>
+    /// <param name="broken">Whether an escape in a <c>$'…'</c> string names half a character or none, so that
+    /// U+FFFD stands in its place: see <see cref="BrokenCharacter"/>.</param>
+    public static List<string> Tokenize(string input, out List<string> leftOut, out bool broken)
     {
         leftOut = new List<string>();
-        return LooksLikeCmd(input) ? TokenizeCmd(input, leftOut) : TokenizeBash(input, leftOut);
+        broken = false;
+        if (LooksLikeCmd(input)) return TokenizeCmd(input, leftOut);
+        var tokens = TokenizeBash(input, leftOut, ref broken);
+        for (int t = 0; broken && t < tokens.Count; t++) tokens[t] = WholeCharacters(tokens[t]);
+        return tokens;
+    }
+
+    /// <summary>The warning for a command whose <c>$'…'</c> strings hold such an escape.</summary>
+    public const string BrokenCharacter = "An escape in a $'…' string is not a whole character; U+FFFD is sent in its place.";
+
+    /// <summary>The text with U+FFFD for each half of a surrogate pair that stands alone.</summary>
+    private static string WholeCharacters(string text)
+    {
+        var sb = new StringBuilder(text.Length);
+        foreach (var rune in text.EnumerateRunes()) sb.Append(rune.ToString());
+        return sb.ToString();
     }
 
     private static bool IsShellOperator(char c) => c is '|' or '&' or ';' or '<' or '>' or '#';
@@ -506,7 +528,7 @@ public static class CurlParser
         System.Text.RegularExpressions.Regex.IsMatch(input, @"^\s*(\S*curl(\.exe)?\s+)?\^""", System.Text.RegularExpressions.RegexOptions.IgnoreCase) ||
         (input.Contains("^\"", StringComparison.Ordinal) && System.Text.RegularExpressions.Regex.IsMatch(input, @"\^\r?\n"));
 
-    private static List<string> TokenizeBash(string input, List<string> leftOut)
+    private static List<string> TokenizeBash(string input, List<string> leftOut, ref bool broken)
     {
         var tokens = new List<string>();
         var sb = new StringBuilder();
@@ -550,7 +572,9 @@ public static class CurlParser
             else if (ch == '$' && i + 1 < input.Length && input[i + 1] == '\'')
             {
                 has = true;
-                i = ReadAnsiC(input, i + 2, sb);
+                int start = sb.Length;
+                i = ReadAnsiC(input, i + 2, sb, ref broken);
+                broken |= HasLoneSurrogate(sb.ToString(start, sb.Length - start));
             }
             else if (ch == '"')
             {
@@ -584,19 +608,22 @@ public static class CurlParser
 
     /// <summary>Reads a bash <c>$'…'</c> string from <paramref name="i"/> (just past the opening
     /// quote); returns the index of the closing quote.</summary>
-    private static int ReadAnsiC(string s, int i, StringBuilder sb)
+    private static int ReadAnsiC(string s, int i, StringBuilder sb, ref bool broken)
     {
         var bytes = new List<byte>(); // \xHH and octal escapes are bytes: UTF-8 sequences decode together
+        bool unreadable = false;
         void FlushBytes()
         {
             if (bytes.Count == 0) return;
-            sb.Append(Encoding.UTF8.GetString(bytes.ToArray()));
+            var raw = bytes.ToArray();
+            unreadable |= !System.Text.Unicode.Utf8.IsValid(raw);
+            sb.Append(Encoding.UTF8.GetString(raw));
             bytes.Clear();
         }
         for (; i < s.Length; i++)
         {
             char ch = s[i];
-            if (ch == '\'') { FlushBytes(); return i; }
+            if (ch == '\'') { FlushBytes(); broken |= unreadable; return i; }
             if (ch != '\\' || i + 1 >= s.Length) { FlushBytes(); sb.Append(ch); continue; }
             char e = s[++i];
             switch (e)
@@ -626,7 +653,11 @@ public static class CurlParser
                     while (len < max && i + 1 < s.Length && Uri.IsHexDigit(s[i + 1])) { n = n * 16 + Convert.ToInt32(s[++i].ToString(), 16); len++; }
                     FlushBytes();
                     if (len == 0) sb.Append('\\').Append(e);
-                    else if (n <= 0x10FFFF && (n < 0xD800 || n > 0xDFFF)) sb.Append(char.ConvertFromUtf32(n));
+                    // Browsers write a character beyond U+FFFF as the two halves of its surrogate pair,
+                    // \ud83d\ude00: appended one after the other they are that character again.
+                    else if (n is >= 0 and <= 0xFFFF) sb.Append((char)n);
+                    else if (n is > 0xFFFF and <= 0x10FFFF) sb.Append(char.ConvertFromUtf32(n));
+                    else { sb.Append('\uFFFD'); unreadable = true; }
                     break;
                 }
                 default:
@@ -641,7 +672,19 @@ public static class CurlParser
             }
         }
         FlushBytes();
+        broken |= unreadable;
         return s.Length;
+    }
+
+    private static bool HasLoneSurrogate(string text)
+    {
+        for (int i = 0; i < text.Length; i++)
+            if (char.IsSurrogate(text[i]))
+            {
+                if (i + 1 >= text.Length || !char.IsSurrogatePair(text[i], text[i + 1])) return true;
+                i++;
+            }
+        return false;
     }
 
     /// <summary>cmd.exe: <c>^</c> escapes the next character (a <c>^</c> at a line end continues the
@@ -651,6 +694,14 @@ public static class CurlParser
     {
         var unescaped = new StringBuilder(input.Length);
         bool inQuotes = false; // cmd's own: an escaped quote does not open them
+        bool inArgument = false; // curl.exe's, which it does open
+        int backslashes = 0;
+        void Put(char c)
+        {
+            if (c == '"' && backslashes % 2 == 0) inArgument = !inArgument;
+            backslashes = c == '\\' ? backslashes + 1 : 0;
+            unescaped.Append(c);
+        }
         for (int i = 0; i < input.Length; i++)
         {
             char ch = input[i];
@@ -664,18 +715,25 @@ public static class CurlParser
                     if (ReadShellPart(input, ref i, word, leftOut))
                     {
                         if (word.All(char.IsAsciiDigit) && ch is '<' or '>') unescaped.Length -= word.Length;
-                        unescaped.Append(' ');
+                        Put(' ');
                         continue;
                     }
                 }
                 if (ch == '\n' && !inQuotes && unescaped.Length > 0 && NextLineIsCurl(input, i)) { leftOut.Add("The next curl command"); break; }
-                unescaped.Append(ch);
+                Put(ch);
                 continue;
             }
             char n = input[++i];
-            if (n == '\r' && i + 1 < input.Length && input[i + 1] == '\n') { i++; unescaped.Append(' '); }
-            else if (n == '\n') unescaped.Append(' ');
-            else unescaped.Append(n);
+            if (n == '\r' && i + 1 < input.Length && input[i + 1] == '\n') n = input[++i];
+            if (n != '\n') Put(n);
+            else if (!inArgument) Put(' ');
+            // Within an argument cmd drops the line end and takes the next character as it stands:
+            // a line break in a body is written as ^ and two line ends.
+            else if (i + 1 < input.Length)
+            {
+                Put(input[++i]);
+                if (input[i] == '\r' && i + 1 < input.Length && input[i + 1] == '\n') Put(input[++i]);
+            }
         }
         string s = unescaped.ToString();
 

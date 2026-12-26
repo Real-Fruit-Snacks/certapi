@@ -329,7 +329,7 @@ public static class SignalRCommand
                 services.Log.Debug($"negotiate {Redact(current)} → {(int)response.StatusCode}");
                 if (!response.IsSuccessStatusCode)
                     throw new CliDataException(
-                        $"negotiate answered {(int)response.StatusCode} {response.ReasonPhrase}" +
+                        $"negotiate answered {(int)response.StatusCode} {ApiResponse.Printable(response.ReasonPhrase)}" +
                         ((int)response.StatusCode == 404 ? " — is this a SignalR hub URL? (a hub that skips negotiation needs --skip-negotiation)" : ""));
                 var n = SignalRProtocol.ParseNegotiate(body);
                 if (n.Error is { } error) throw new CliDataException("negotiate refused: " + error);

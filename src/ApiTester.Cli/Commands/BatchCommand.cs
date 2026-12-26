@@ -235,6 +235,7 @@ public static class BatchCommand
                 var noRoom = CassetteArchive.AppendEntries(path, _entries, includeSecrets, CliApp.ProductVersion);
                 stderr.WriteLine($"[ok] recorded {_entries.Count - noRoom.Count} batch entry(ies) to {path}");
                 _leftOut.AddRange(noRoom);
+                if (!includeSecrets && CassetteArchive.UnreadBodiesNote(_entries) is { } unread) stderr.WriteLine(unread);
             }
             catch (Exception ex) when (IsFileProblem(ex))
             {
