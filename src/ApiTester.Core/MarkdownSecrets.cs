@@ -607,7 +607,8 @@ public static class MarkdownSecrets
                 using var doc = System.Text.Json.JsonDocument.Parse("\"" + raw + "\"");
                 return doc.RootElement.GetString() ?? raw;
             }
-            catch (System.Text.Json.JsonException) { return raw; }
+            // The second one is for half of a surrogate pair.
+            catch (Exception ex) when (ex is System.Text.Json.JsonException or InvalidOperationException) { return raw; }
         }
     }
 

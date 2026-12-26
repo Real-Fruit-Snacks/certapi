@@ -84,6 +84,19 @@ public class SchemaCredentialTests
             Assert.False(redact(text).Contains("CANARY"), $"{name}: {redact(text)}");
     }
 
+    /// <summary>JavaScript writes half an emoji like that when it cuts a text.</summary>
+    [Fact]
+    public void Half_an_emoji_is_no_error()
+    {
+        const string text = """{"a":{"$ref":"#/x/\ud83d"},"b\ud83d":"kept","password":"CANARY"}""";
+        foreach (var (name, redact) in Redactors)
+        {
+            string shown = redact(text);
+            Assert.True(shown.Contains("""#/x/\ud83d""", StringComparison.OrdinalIgnoreCase) && shown.Contains("kept"), $"{name}: {shown}");
+            Assert.False(shown.Contains("CANARY"), $"{name}: {shown}");
+        }
+    }
+
     [Fact]
     public void Nor_does_a_recorded_body_in_latin_1_show_it()
     {
