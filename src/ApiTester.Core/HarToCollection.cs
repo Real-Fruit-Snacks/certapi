@@ -58,7 +58,8 @@ public static class HarToCollection
 
         foreach (var (entry, uri, method) in selected)
         {
-            string[] segments = uri.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            // Empty ones too: /items/ and /items are two addresses.
+            string[] segments = uri.AbsolutePath[1..].Split('/');
             bool[] isCandidate = segments.Select(s => options.TemplateIds && IsIdentifierCandidate(s)).ToArray();
 
             // The origin is part of the shape: /users/1 on a.example and /users/2 on b.example are
@@ -111,7 +112,7 @@ public static class HarToCollection
                 }
             }
 
-            string templatedPath = resolvedSegments.Length == 0 ? "/" : "/" + string.Join("/", resolvedSegments);
+            string templatedPath = "/" + string.Join("/", resolvedSegments);
             var key = (origin, method, templatedPath);
 
             if (!finalMembers.TryGetValue(key, out var list))
