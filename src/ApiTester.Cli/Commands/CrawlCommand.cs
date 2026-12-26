@@ -20,15 +20,18 @@ public static class CrawlCommand
     /// <summary>One line of <c>--json</c>.</summary>
     internal static string JsonLine(Visit visit) => ReportWriter.Write(visit, static (w, v) =>
     {
-        w.Text("Url", MarkdownSecrets.ReplaceUserInfo(v.Url, null));
-        w.Text("From", v.From is null ? null : MarkdownSecrets.ReplaceUserInfo(v.From, null));
+        w.Text("Url", Shown(v.Url));
+        w.Text("From", v.From is null ? null : Shown(v.From));
         w.Number("Status", v.Status);
         w.Number("Bytes", v.Bytes);
         w.Real("Ms", v.Ms);
         w.Text("ContentType", v.ContentType);
-        w.Text("Location", v.Location is null ? null : MarkdownSecrets.ReplaceUserInfo(v.Location, null));
+        w.Text("Location", v.Location is null ? null : Shown(v.Location));
         w.Text("Error", v.Error);
     });
+
+    /// <summary>An address without the credentials in it, in its query as well as before its host.</summary>
+    private static string Shown(string url) => MarkdownSecrets.RedactUrl(MarkdownSecrets.ReplaceUserInfo(url, null));
 
     public static int Run(Args args, TextWriter stdout, TextWriter stderr, CliServices services)
     {
@@ -120,7 +123,7 @@ public static class CrawlCommand
         var visits = new ConcurrentBag<Visit>();
         var level = new List<Found> { new(start, null, 0) };
         seen[start.AbsoluteUri] = true;
-        int fetched = 0, unsaved = 0;
+        int fetched = 0, unsaved = 0, failed = 0;
         var output = TextWriter.Synchronized(stdout);
         if (!json) stderr.WriteLine($"crawling {MarkdownSecrets.RedactUrl(start.AbsoluteUri)} (depth {depth}, scope {scope}{(noRobots ? ", robots.txt ignored" : "")}) …");
 
@@ -157,14 +160,35 @@ public static class CrawlCommand
                     if (response.Error is null && response.StatusCode is >= 200 and < 300 && (html || css) && item.Depth < depth)
                         links.AddRange(LinkExtractor.Extract(LinkExtractor.Decode(response.Body, response.ContentType), item.Url, css));
                     foreach (var link in links)
-                        if (InScope(link) && seen.TryAdd(link.AbsoluteUri, true))
+                    {
+                        if (seen.ContainsKey(link.AbsoluteUri)) continue;
+                        bool wanted;
+                        try { wanted = InScope(link); }
+                        catch (RegexMatchTimeoutException)
+                        {
+                            // Whether it was to be left out is not known, so it is not fetched; and not
+                            // passed over either, or the crawl would be called complete.
+                            if (seen.TryAdd(link.AbsoluteUri, true))
+                                Report(new Visit(link.AbsoluteUri, item.Url.AbsoluteUri, null, 0, 0, null, null,
+                                    "not fetched: an --include or --exclude pattern took longer than a second on this address"));
+                            continue;
+                        }
+                        if (wanted && seen.TryAdd(link.AbsoluteUri, true))
                             next.Add(new Found(link, item.Url, item.Depth + 1));
+                    }
                     if (delay > 0) await Task.Delay(delay, services.Cancel);
                 }
                 catch (OperationCanceledException) { }
+                catch (Exception ex)
+                {
+                    Interlocked.Increment(ref failed);
+                    stderr.WriteLine($"error: could not read {MarkdownSecrets.RedactUrl(item.Url.AbsoluteUri)}: {ex.Message}");
+                }
                 finally { gate.Release(); }
             }).ToList();
-            try { Task.WaitAll(tasks.ToArray()); } catch (AggregateException) { }
+            // Ctrl+C ends the ones still waiting for their turn; anything else that went wrong is said above.
+            try { Task.WaitAll(tasks.ToArray()); }
+            catch (AggregateException ex) when (ex.InnerExceptions.All(e => e is OperationCanceledException)) { }
             level = next.OrderBy(f => f.Url.AbsoluteUri, StringComparer.Ordinal).ToList();
         }
 
@@ -186,6 +210,7 @@ public static class CrawlCommand
             stderr.WriteLine();
             stderr.WriteLine($"{visits.Count} URL(s): {visits.Count(v => v.Status is >= 200 and < 300)} ok, " +
                              $"{visits.Count(v => v.Status is >= 300 and < 400)} redirected, {broken.Count} broken" +
+                             (failed > 0 ? $", {failed} not read" : "") +
                              (unsaved > 0 ? $", {unsaved} not saved" : "") +
                              cutShort);
             foreach (var b in broken)
@@ -193,7 +218,7 @@ public static class CrawlCommand
                                  (b.Error is not null ? $"  {b.Error}" : ""));
         }
         else if (cancelled) stderr.WriteLine($"{visits.Count} URL(s){cutShort}");
-        return broken.Count == 0 && unsaved == 0 && !cancelled ? ExitCodes.Ok : ExitCodes.Failure;
+        return broken.Count == 0 && failed == 0 && unsaved == 0 && !cancelled ? ExitCodes.Ok : ExitCodes.Failure;
     }
 
     private static bool Save(string root, Uri url, ApiResponse response, ConcurrentDictionary<string, bool> taken, TextWriter stderr)

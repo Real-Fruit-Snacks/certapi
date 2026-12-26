@@ -20,7 +20,8 @@ target is followed like a link.
                           index.html); links are left as written. Every page gets a file of
                           its own: a name that is too long, or that another page has (Windows
                           ignores case), gets a short hash
-  --json                  One JSON object per URL instead of the table
+  --json                  One JSON object per URL instead of the table; credentials in an
+                          address read REDACTED, as in the table
 
   -H, --header <h>        Send this header with every request (repeatable)
   --bearer <t> / -u, --basic <u:p> / -b, --cookie <c>
@@ -38,5 +39,5 @@ Examples:
   certapi crawl https://docs.internal/guide/ --depth 5 --mirror .\docs-copy
   certapi crawl https://app.corp/ --exclude logout --json > crawl.jsonl
 
-Exit 0 when nothing is broken, 1 when something is or could not be saved or Ctrl+C ended the
-crawl early, 2/3 usage/data errors.
+Exit 0 when nothing is broken, 1 when something is or could not be read or saved or Ctrl+C
+ended the crawl early, 2/3 usage/data errors.

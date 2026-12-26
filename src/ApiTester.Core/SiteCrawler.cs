@@ -153,8 +153,20 @@ public sealed class RobotsRules
     {
         bool anchored = pattern.EndsWith('$');
         string body = anchored ? pattern[..^1] : pattern;
-        string regex = "^" + string.Join(".*", body.Split('*').Select(Regex.Escape)) + (anchored ? "$" : "");
-        return Regex.IsMatch(path, regex, RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+        // Piece by piece, each at the first place after the one before it. As an expression, a pattern
+        // with many stars takes longer than anybody waits, and it is the site that writes them.
+        string[] pieces = body.Split('*');
+        if (!path.StartsWith(pieces[0], StringComparison.Ordinal)) return false;
+        int at = pieces[0].Length;
+        for (int i = 1; i < pieces.Length; i++)
+        {
+            if (anchored && i == pieces.Length - 1)
+                return path.Length - at >= pieces[i].Length && path.EndsWith(pieces[i], StringComparison.Ordinal);
+            int found = path.IndexOf(pieces[i], at, StringComparison.Ordinal);
+            if (found < 0) return false;
+            at = found + pieces[i].Length;
+        }
+        return !anchored || at == path.Length;
     }
 }
 
