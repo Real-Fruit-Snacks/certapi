@@ -54,4 +54,17 @@ public sealed class DaemonStopTests
         Assert.Contains("not running", stop.Out);
         Assert.Contains("not running", (await Daemon("status", name)).Out);
     }
+
+    /// <summary>A second one on the same pipe would leave two.</summary>
+    [Fact]
+    public async Task Beside_one_that_does_not_answer_no_other_is_started()
+    {
+        if (!OperatingSystem.IsWindows()) return;   // where a socket can be left over from one that is gone
+        await using var silent = Silent(out string name);
+
+        var r = await Daemon("start", name);
+
+        Assert.Equal(1, r.Code);
+        Assert.Contains("does not answer, so no other was started", r.Err);
+    }
 }
