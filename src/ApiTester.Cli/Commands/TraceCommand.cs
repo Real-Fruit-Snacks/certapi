@@ -52,8 +52,19 @@ public static class TraceCommand
 
         var filter = new EtwTraceFilter(pid, processName, hostSub, errorsOnly, includeCapi2);
 
+        FileStream? outFile = null;
         StreamWriter? jsonlWriter = null;
+        bool emptied = false;
+        string? lost = null;
         object writeLock = new();
+        // An earlier capture in the file is let go of once there is something to put in its place: a
+        // session that cannot start, or a replay file that is not there, must not cost it.
+        void Empty()
+        {
+            if (emptied) return;
+            emptied = true;
+            outFile?.SetLength(0);
+        }
         try
         {
             if (!string.IsNullOrWhiteSpace(outPath))
@@ -61,17 +72,24 @@ public static class TraceCommand
                 string fullOut = Path.GetFullPath(outPath);
                 if (Path.GetDirectoryName(fullOut) is { Length: > 0 } dir)
                     Directory.CreateDirectory(dir);
-                jsonlWriter = new StreamWriter(fullOut, append: false, new UTF8Encoding(false));
+                outFile = new FileStream(fullOut, FileMode.OpenOrCreate, FileAccess.Write, FileShare.Read);
+                jsonlWriter = new StreamWriter(outFile, new UTF8Encoding(false));
             }
 
             void OnEvent(TlsTraceEvent ev)
             {
                 lock (writeLock)
                 {
-                    if (jsonlWriter is not null)
+                    if (jsonlWriter is not null && lost is null)
                     {
-                        jsonlWriter.WriteLine(EtwTlsTracer.SerializeEventJsonLine(ev));
-                        jsonlWriter.Flush();
+                        try
+                        {
+                            Empty();
+                            jsonlWriter.WriteLine(EtwTlsTracer.SerializeEventJsonLine(ev));
+                            jsonlWriter.Flush();
+                        }
+                        // A full disk, say. Said at the end: a live session drops what is thrown here.
+                        catch (IOException ex) { lost = ex.Message; }
                     }
                     if (!json)
                     {
@@ -117,6 +135,7 @@ public static class TraceCommand
                 }
             }
 
+            if (lost is null) Empty();   // a run that saw nothing leaves an empty capture
             if (json)
             {
                 stdout.WriteLine(EtwTlsTracer.SerializeSummaryJson(summary));
@@ -125,11 +144,14 @@ public static class TraceCommand
             {
                 stderr.WriteLine($"[ok] trace complete: {summary.MatchedCount} matched ({summary.ErrorCount} errors) out of {summary.TotalObserved} observed in {summary.ElapsedMs:0.0} ms.");
             }
-            return ExitCodes.Ok;
+            if (lost is null) return ExitCodes.Ok;
+            stderr.WriteLine($"error: not every event is in {outPath}: {lost}");
+            return ExitCodes.Failure;
         }
         finally
         {
-            jsonlWriter?.Dispose();
+            try { jsonlWriter?.Dispose(); }
+            catch (IOException) when (lost is not null) { }   // the line that could not be written, once more
         }
     }
 }
