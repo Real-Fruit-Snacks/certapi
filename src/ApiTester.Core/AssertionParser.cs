@@ -38,12 +38,11 @@ public static class AssertionParser
             throw new FormatException($"assertion '{expr}' is missing an operator (== != contains matches exists !exists < >)");
 
         var op = ParseOp(parts[i]);
-        string value = i + 1 < parts.Length ? string.Join(' ', parts[(i + 1)..]) : "";
+        // The value exactly as typed: two spaces in a row are part of it.
+        string value = expr[IndexAfterToken(expr, parts, i)..].Trim();
         if (op == AssertOp.MatchesSchema)
         {
-            // The schema exactly as typed (whitespace inside strings matters), or read from a file.
-            int at = IndexAfterToken(expr, parts, i);
-            value = at < expr.Length ? expr[at..].Trim() : "";
+            // A schema as typed, or read from a file.
             if (value.StartsWith('@'))
             {
                 string file = value[1..].Trim().Trim('"');
