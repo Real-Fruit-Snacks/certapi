@@ -344,7 +344,9 @@ internal static class Hpack
 
             count++;
             if (name is null) { undecodable++; continue; }
-            if (!includeSecrets && (compressed || IsSecret(name))) value = "(redacted)";
+            if (!includeSecrets && value is not null)
+                value = compressed ? "(redacted)" : name == ":path" ? CassetteArchive.RedactUrlOrRelative(value)
+                    : IsSecret(name) ? "(redacted)" : CassetteArchive.RedactHeaderValue(name, value);
             fields.Add(ApiResponse.Printable(value is null ? $"{name}: (opaque)" : $"{name}: {value}"));
         }
 

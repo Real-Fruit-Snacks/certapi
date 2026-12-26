@@ -64,4 +64,19 @@ public class Http2HeaderBlockTests
         Assert.Contains("(redacted)", shown);
         Assert.Contains("readable", shown);
     }
+
+    [Fact]
+    public void Nor_is_a_token_in_an_address()
+    {
+        byte[] block = [.. Literal(":path", "/items?token=" + Token), .. Literal("referer", "https://a.test/?api_key=" + Token), .. Literal("x-last", "also-readable")];
+        Assert.DoesNotContain("SYNTH", string.Join('\n', Shown(Frame(1, 4, 1, block))));
+        for (int cut = 1; cut < block.Length; cut++)
+        {
+            byte[] bytes = [.. Frame(1, 0, 1, block[..cut]), .. Frame(9, 4, 1, block[cut..])];
+            string all = string.Join('\n', Shown(bytes));
+            Assert.True(!all.Contains("SYNTH") && !all.Contains("TOKEN"), $"cut at {cut}: {all}");
+            Assert.Contains("also-readable", all);
+            Assert.Contains("/items?token=" + Token, string.Join('\n', Shown(bytes, includeSecrets: true)));
+        }
+    }
 }
