@@ -610,6 +610,8 @@ public static class MarkdownSecrets
                         obj[key] = StandIn;
                         changed = true;
                     }
+                    else if (key == "$ref" && child is System.Text.Json.Nodes.JsonValue at && at.TryGetValue<string>(out var place) && CassetteArchive.RedactUrlOrRelative(place) is var safe && safe != place)
+                        (obj[key], changed) = (safe, true);
                     else changed |= RedactJson(child, inField);
                 }
                 break;
