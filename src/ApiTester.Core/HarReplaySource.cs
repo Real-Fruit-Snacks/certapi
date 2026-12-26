@@ -235,11 +235,13 @@ internal static class RecordedBody
     /// <param name="Unread">The encoding, when it is not read here and the body may hold credentials.</param>
     public readonly record struct Searchable(byte[] Body, bool Plain, string? Unread);
 
-    public static Searchable Uncover(byte[] body, string? contentEncoding, string? contentType)
+    /// <summary>Takes the compression off a body.</summary>
+    /// <param name="keep">Whether a body without a credential keeps its compression.</param>
+    public static Searchable Uncover(byte[] body, string? contentEncoding, string? contentType, bool keep = true)
     {
         if (body.Length == 0 || contentEncoding is not { } encoding) return new(body, false, null);
         if (Decode(body, encoding) is { } decoded)
-            return ReferenceEquals(HarWriter.RedactBytes(decoded, contentType), decoded) ? new(body, false, null) : new(decoded, true, null);
+            return keep && ReferenceEquals(HarWriter.RedactBytes(decoded, contentType), decoded) ? new(body, false, null) : new(decoded, true, null);
         // Text after all, whatever the header says: it is redacted as such.
         return new(body, false, Utf8.IsValid(body) || IsMedia(contentType) ? null : encoding);
     }

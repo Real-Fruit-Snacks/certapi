@@ -16,27 +16,27 @@ internal static class ResponseCharset
     /// not read here.</summary>
     internal static byte[] ToUtf8(byte[] body, string? contentType)
     {
-        if (contentType is null || !contentType.Contains("charset", StringComparison.OrdinalIgnoreCase) ||
-            !MediaTypeHeaderValue.TryParse(contentType, out var type)) return body;
-        string? charset = type.CharSet?.Trim('"').ToLowerInvariant();
-        if (Wide(charset) is { } wide) return Transcoded(Marked(body) is { } marked && marked.GetByteCount("a") == wide.GetByteCount("a") ? marked : wide, body);
-        switch (charset)
+        if (Wide(NameIn(contentType)) is { } wide) return Transcoded(Marked(body) is { } marked && marked.GetByteCount("a") == wide.GetByteCount("a") ? marked : wide, body);
+        // One byte a character, so any bytes at all are such a text, and a server that declares its
+        // default while it writes UTF-8 is common. Text in one of these is hardly ever valid UTF-8,
+        // so a body that is valid UTF-8 is read as that.
+        if (!IsOneByte(contentType) || Utf8.IsValid(body)) return body;
+        // As browsers do, ISO-8859-1 is read as windows-1252, which has characters where the
+        // former has only control codes.
+        return Encoding.UTF8.GetBytes(string.Create(body.Length, body, static (text, bytes) =>
         {
-            // One byte a character, so any bytes at all are such a text, and a server that declares its
-            // default while it writes UTF-8 is common. Text in one of these is hardly ever valid UTF-8,
-            // so a body that is valid UTF-8 is read as that.
-            case "iso-8859-1" or "iso8859-1" or "latin1" or "windows-1252" or "cp1252" when !Utf8.IsValid(body):
-                // As browsers do, ISO-8859-1 is read as windows-1252, which has characters where the
-                // former has only control codes.
-                return Encoding.UTF8.GetBytes(string.Create(body.Length, body, static (text, bytes) =>
-                {
-                    for (int i = 0; i < bytes.Length; i++)
-                        text[i] = bytes[i] is >= 0x80 and < 0xA0 ? C1[bytes[i] - 0x80] : (char)bytes[i];
-                }));
-            default:
-                return body;
-        }
+            for (int i = 0; i < bytes.Length; i++)
+                text[i] = bytes[i] is >= 0x80 and < 0xA0 ? C1[bytes[i] - 0x80] : (char)bytes[i];
+        }));
     }
+
+    /// <summary>Whether the type names a charset of one byte a character that is read here.</summary>
+    internal static bool IsOneByte(string? contentType) =>
+        NameIn(contentType) is "iso-8859-1" or "iso8859-1" or "latin1" or "windows-1252" or "cp1252";
+
+    private static string? NameIn(string? contentType) =>
+        contentType?.Contains("charset", StringComparison.OrdinalIgnoreCase) == true && MediaTypeHeaderValue.TryParse(contentType, out var type)
+            ? type.CharSet?.Trim('"').ToLowerInvariant() : null;
 
     /// <summary>The text of an answer, whatever its charset is called: ReadAsStringAsync throws for a name .NET
     /// does not know (utf8), and what the answer brings, a token for example, would be lost.</summary>
@@ -53,25 +53,16 @@ internal static class ResponseCharset
     /// not written here, and for text the named one has no bytes for.</summary>
     internal static byte[] FromText(string text, string? contentType)
     {
-        if (contentType is not null && contentType.Contains("charset", StringComparison.OrdinalIgnoreCase) &&
-            MediaTypeHeaderValue.TryParse(contentType, out var type))
+        if (Wide(NameIn(contentType)) is { } wide) return wide.GetBytes(text);
+        if (!IsOneByte(contentType)) return Encoding.UTF8.GetBytes(text);
+        var bytes = new byte[text.Length];
+        for (int i = 0; i < text.Length; i++)
         {
-            string? charset = type.CharSet?.Trim('"').ToLowerInvariant();
-            if (Wide(charset) is { } wide) return wide.GetBytes(text);
-            switch (charset)
-            {
-                case "iso-8859-1" or "iso8859-1" or "latin1" or "windows-1252" or "cp1252":
-                    var bytes = new byte[text.Length];
-                    for (int i = 0; i < text.Length; i++)
-                    {
-                        int code = text[i] is < (char)0x80 or (>= (char)0xA0 and <= (char)0xFF) ? text[i] : 0x80 + C1.IndexOf(text[i]);
-                        if (code == 0x7F && text[i] != 0x7F) return Encoding.UTF8.GetBytes(text);
-                        bytes[i] = (byte)code;
-                    }
-                    return bytes;
-            }
+            int code = text[i] is < (char)0x80 or (>= (char)0xA0 and <= (char)0xFF) ? text[i] : 0x80 + C1.IndexOf(text[i]);
+            if (code == 0x7F && text[i] != 0x7F) return Encoding.UTF8.GetBytes(text);
+            bytes[i] = (byte)code;
         }
-        return Encoding.UTF8.GetBytes(text);
+        return bytes;
     }
 
     private static readonly UTF32Encoding BigEndianUtf32 = new(bigEndian: true, byteOrderMark: true);

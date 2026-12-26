@@ -310,6 +310,22 @@ public static class MarkdownSecrets
     /// the text of every other part treated as a body of its own; null when the text has no boundary.</summary>
     private static string? ReplaceInParts(string text, Func<string, string, string>? with, int depth, bool asWritten, bool cut)
     {
+        return ReplaceParts(text, (name, type, value) =>
+            name is null || !IsSecretField(name) ? Part(value, type ?? "text/plain")
+            : value.Trim().Length == 0 || IsVariableReference(value) ? value : with?.Invoke(name, value) ?? StandIn);
+
+        // A file in UTF-16, as Windows PowerShell writes one, is still its bytes here, one to a character.
+        string Part(string value, string type) =>
+            with is null && BodyBytes.IsWide(value)
+                ? BodyBytes.ToLetters(HarWriter.RedactBytes(BodyBytes.FromLetters(value), type, depth + 1))
+                : ReplaceInBody(value, type, with, depth + 1, asWritten, cut);
+    }
+
+    /// <summary>A multipart body with every part replaced by what <paramref name="part"/> makes of its name,
+    /// its type and its content; null when the text has no boundary. A file has no name.</summary>
+    /// <param name="between">The same for the text between two contents: the boundary and the headers of a part.</param>
+    internal static string? ReplaceParts(string text, Func<string?, string?, string, string> part, Func<string, string>? between = null)
+    {
         // Its first line that starts with "--" is the boundary, whatever became of the Content-Type.
         int at = text.StartsWith("--", StringComparison.Ordinal) ? 0 : text.IndexOf("\n--", StringComparison.Ordinal) + 1;
         if (at == 0 && !text.StartsWith("--", StringComparison.Ordinal)) return null;
@@ -338,20 +354,14 @@ public static class MarkdownSecrets
             int end = next < 0 ? text.Length : Math.Max(next, content);
             if (end > content && text[end - 1] == '\r') end--;
             string value = text[content..end];
-            rebuilt.Append(text, copied, content - copied).Append(
-                name is null || file || !IsSecretField(name) ? Part(value, type ?? "text/plain")
-                : value.Trim().Length == 0 || IsVariableReference(value) ? value : with?.Invoke(name, value) ?? StandIn);
+            rebuilt.Append(Between(text[copied..content])).Append(part(file ? null : name, type, value));
             copied = end;
             if (next < 0) break;
             at = next + 1;
         }
-        return rebuilt.Append(text, copied, text.Length - copied).ToString();
+        return rebuilt.Append(Between(text[copied..])).ToString();
 
-        // A file in UTF-16, as Windows PowerShell writes one, is still its bytes here, one to a character.
-        string Part(string value, string type) =>
-            with is null && BodyBytes.IsWide(value)
-                ? BodyBytes.ToLetters(HarWriter.RedactBytes(BodyBytes.FromLetters(value), type, depth + 1))
-                : ReplaceInBody(value, type, with, depth + 1, asWritten, cut);
+        string Between(string s) => between is null ? s : between(s);
 
         static int LineEnd(string s, int from) => s.IndexOf('\n', from) is >= 0 and int end ? end : s.Length;
         static int NextLine(string s, int from) => from >= s.Length ? s.Length : Math.Min(LineEnd(s, from) + 1, s.Length);

@@ -49,8 +49,11 @@ internal static class BodyBytes
     }
 
     /// <summary>Whether a body was looked through for credentials by <see cref="Redact"/>.</summary>
-    internal static bool IsRead(byte[] body, string? contentType) =>
-        Utf8.IsValid(body) || IsText(body, contentType) ||
+    internal static bool IsRead(byte[] body, string? contentType) => IsText(body, contentType) || IsKnown(body, contentType);
+
+    /// <summary>Whether every character of the body is known here, and not only the ones of ASCII.</summary>
+    internal static bool IsKnown(byte[] body, string? contentType) =>
+        Utf8.IsValid(body) ||
         WideCharsets(body, contentType).Exists(e => !e.GetString(body).Any(c => c == '\uFFFD' || (char.IsControl(c) && !char.IsWhiteSpace(c))));
 
     private static byte[] As(byte[] body, Encoding encoding, Func<string, string> redact)

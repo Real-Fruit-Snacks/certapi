@@ -828,7 +828,9 @@ public static partial class McpCommand
             var entries = new List<CassetteEntry>();
             foreach (var (request, response) in exchanges)
             {
-                var entry = CassetteArchive.FromExchange(0, request, response, includeSecrets: false);
+                var kept = dlp.HasRedaction ? dlp.RedactBody(response, out _) : response;
+                if (kept is null) stderr?.WriteLine($"certapi mcp note: the body of an answer is not text certapi can read, so the cassette is without it");
+                var entry = CassetteArchive.FromExchange(0, request, kept ?? response with { Body = [] }, includeSecrets: false);
                 if (dlp.HasRedaction)
                 {
                     entry.Url = dlp.RedactOutput(entry.Url);
