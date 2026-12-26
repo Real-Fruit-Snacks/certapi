@@ -1052,15 +1052,16 @@ public static class FolderWorkspace
         string? safeBaseUrl = null;
         if (!string.IsNullOrEmpty(r.BaseUrl))
         {
-            string redacted = MarkdownSecrets.RedactUrl(r.BaseUrl);
-            if (!string.Equals(redacted, r.BaseUrl, StringComparison.Ordinal))
+            string baseUrl = OnOneLine(r.BaseUrl);
+            string redacted = MarkdownSecrets.RedactUrl(baseUrl);
+            if (!string.Equals(redacted, baseUrl, StringComparison.Ordinal))
             {
-                localSecrets[$"req/{id}/baseUrl"] = r.BaseUrl;
+                localSecrets[$"req/{id}/baseUrl"] = baseUrl;
                 safeBaseUrl = redacted;
             }
             else
             {
-                safeBaseUrl = r.BaseUrl;
+                safeBaseUrl = baseUrl;
             }
             sb.Append("# @certapi.baseUrl ").AppendLine(SanitizeDirectiveValue(safeBaseUrl));
         }
@@ -1182,7 +1183,7 @@ public static class FolderWorkspace
         }
 
         // Path & QueryParams
-        string rawPath = r.Path ?? "";
+        string rawPath = OnOneLine(r.Path ?? "");
         string safePath = MarkdownSecrets.RedactUrl(rawPath);
         if (!string.Equals(safePath, rawPath, StringComparison.Ordinal))
             localSecrets[$"req/{id}/path"] = rawPath;
@@ -1259,7 +1260,12 @@ public static class FolderWorkspace
         }
 
         // Request line (clean runnable .http syntax, zero plaintext secrets)
-        string method = string.IsNullOrWhiteSpace(r.Method) ? "GET" : r.Method.Trim().ToUpperInvariant();
+        string method = string.IsNullOrWhiteSpace(r.Method) ? "GET" : InCapitals(r.Method.Trim());
+        // Written as it is, it would keep the whole workspace from being read again.
+        if (MethodEnd(method) != method.Length || !IsHttpMethodToken(method))
+            throw new InvalidOperationException(
+                $"The request '{safeName}' cannot be saved: '{SanitizeDirectiveValue(method)}' is not an HTTP method. " +
+                "A method is one word that starts with a letter, or a {{variable}}.");
         string requestUrl = RequestLineUrl(safeBaseUrl, safePath, safeEnabledParams, pathHasQueryOrFragment);
         if (string.IsNullOrWhiteSpace(requestUrl)) requestUrl = "/";
         sb.Append(method).Append(' ').AppendLine(requestUrl);
@@ -1289,6 +1295,10 @@ public static class FolderWorkspace
 
         return sb.ToString().Replace("\r\n", "\n");
     }
+
+    /// <summary>An address with its line breaks percent-encoded, as they are when it is sent: what comes after
+    /// one would be read as a header or as the body.</summary>
+    private static string OnOneLine(string address) => address.Replace("\r", "%0D").Replace("\n", "%0A");
 
     /// <summary>The address in the request line. A path with a query or a fragment of its own
     /// (<paramref name="rawPath"/>) is kept as it is, with the parameters added to it.</summary>
@@ -1423,7 +1433,7 @@ public static class FolderWorkspace
                 {
                     if (!string.IsNullOrEmpty(val))
                         localSecrets[$"env/{env.Id}/{key}"] = val;
-                    sb.Append(key).Append('=').AppendLine(SecretPlaceholder);
+                    sb.Append(FormatEnvKey(key)).Append('=').AppendLine(SecretPlaceholder);
                 }
                 else
                 {
@@ -1434,11 +1444,11 @@ public static class FolderWorkspace
                         if (!string.Equals(redacted, val, StringComparison.Ordinal))
                         {
                             localSecrets[$"env/{env.Id}/{key}"] = val;
-                            sb.Append(key).Append('=').AppendLine(FormatEnvValue(redacted));
+                            sb.Append(FormatEnvKey(key)).Append('=').AppendLine(FormatEnvValue(redacted));
                             continue;
                         }
                     }
-                    sb.Append(key).Append('=').AppendLine(FormatEnvValue(val));
+                    sb.Append(FormatEnvKey(key)).Append('=').AppendLine(FormatEnvValue(val));
                 }
             }
 
@@ -1460,12 +1470,13 @@ public static class FolderWorkspace
     {
         var wanted = new List<(string Key, string Line)>();
         foreach (string line in planned.Split('\n'))
-            if (EnvKey(line) is { } key) wanted.Add((key, line));
+            if (SplitEnvLine(line) is { } variable) wanted.Add((variable.Key, line));
 
         var lines = text.Replace("\r\n", "\n").Replace("\r", "\n").Split('\n').ToList();
         for (int i = 0; i < lines.Count; i++)
         {
-            if (EnvKey(lines[i]) is not { } key) continue;
+            if (SplitEnvLine(lines[i]) is not { } there) continue;
+            string key = there.Key;
             int found = wanted.FindIndex(w => w.Key == key);
             if (found < 0) { lines.RemoveAt(i--); continue; }
             string line = wanted[found].Line;
@@ -1480,17 +1491,34 @@ public static class FolderWorkspace
         }
         return string.Join(text.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n", lines);
 
-        // The variable a line sets, and what it sets it to, as ParseEnvFile reads them.
-        static string? EnvKey(string line)
-        {
-            int eq = line.IndexOf('=');
-            return eq > 0 && !line.TrimStart().StartsWith('#') && line[..eq].Trim() is { Length: > 0 } key ? key : null;
-        }
+        // What a line sets its variable to, as ParseEnvFile reads it.
         static (bool Secret, string Value) Value(string line)
         {
-            string raw = line[(line.IndexOf('=') + 1)..];
+            string raw = SplitEnvLine(line)!.Value.Value;
             return (raw.Trim() == SecretPlaceholder, ParseEnvValue(raw));
         }
+    }
+
+    // A name that would not come back from a line of its own: it stands in quotes behind this.
+    private const string EnvVariableDirective = "# @certapi.variable ";
+
+    private static string FormatEnvKey(string key) =>
+        key.StartsWith('#') || key.IndexOfAny(['=', '\r', '\n']) >= 0 ? EnvVariableDirective + Quoted(key) : key;
+
+    /// <summary>The variable that a line of an environment file sets, and its value as it is written there;
+    /// null for a comment and for a line that sets none.</summary>
+    private static (string Key, string Value)? SplitEnvLine(string line)
+    {
+        string text = line.TrimStart();
+        if (text.StartsWith(EnvVariableDirective + "\"", StringComparison.Ordinal))
+        {
+            int close = EnvVariableDirective.Length + 1;
+            while (close < text.Length && text[close] != '"') close += text[close] == '\\' ? 2 : 1;
+            return close + 1 < text.Length && text[close + 1] == '='
+                ? (ParseEnvValue(text[EnvVariableDirective.Length..(close + 1)]), text[(close + 2)..]) : null;
+        }
+        int eq = line.IndexOf('=');
+        return eq > 0 && !text.StartsWith('#') && line[..eq].Trim() is { Length: > 0 } key ? (key, line[(eq + 1)..]) : null;
     }
 
     // =========================================================================
@@ -1557,13 +1585,7 @@ public static class FolderWorkspace
                 order = parsedOrder;
                 continue;
             }
-            if (trimmed.StartsWith('#')) continue;
-
-            int eq = rawLine.IndexOf('=');
-            if (eq <= 0) continue;
-            string key = rawLine[..eq].Trim();
-            string rawVal = rawLine[(eq + 1)..];
-            if (key.Length == 0) continue;
+            if (SplitEnvLine(rawLine) is not var (key, rawVal)) continue;
 
             if (string.Equals(rawVal.Trim(), SecretPlaceholder, StringComparison.Ordinal))
             {
@@ -2400,7 +2422,9 @@ public static class FolderWorkspace
             int next = i + 1;
             while (next < lines.Length && lines[next].Trim() is var t && (t.Length == 0 || t[0] is '#' or '@' || t.StartsWith("//", StringComparison.Ordinal)))
                 next++;
-            if (next < lines.Length && TryParseRequestLine(lines[next].Trim(), out _, out string url) && !url.Contains(' ') &&
+            // In a body only a plain word is taken for a method: "e.g. https://..." is no request.
+            if (next < lines.Length && TryParseRequestLine(lines[next].Trim(), out string method, out string url) && !url.Contains(' ') &&
+                method.Length <= 24 && method.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_') &&
                 (url.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || url.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
                  url.StartsWith("{{", StringComparison.Ordinal)))
                 return next;
@@ -2412,8 +2436,8 @@ public static class FolderWorkspace
     {
         method = "GET";
         url = "";
-        int sp = line.IndexOf(' ');
-        if (sp <= 0)
+        int sp = MethodEnd(line);
+        if (sp <= 0 || sp == line.Length)
         {
             if (line.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
                 line.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
@@ -2426,7 +2450,7 @@ public static class FolderWorkspace
 
         string first = line[..sp];
         if (!IsHttpMethodToken(first)) return false;
-        method = first.ToUpperInvariant();
+        method = InCapitals(first);
         string rest = line[(sp + 1)..].Trim();
         int lastSp = rest.LastIndexOf(' ');
         if (lastSp > 0 && rest[(lastSp + 1)..].StartsWith("HTTP/", StringComparison.OrdinalIgnoreCase))
@@ -2436,16 +2460,28 @@ public static class FolderWorkspace
         return true;
     }
 
+    /// <summary>Where the method at the start of a request line ends: at the first space that is not in a
+    /// <c>{{ variable }}</c>.</summary>
+    private static int MethodEnd(string line)
+    {
+        for (int i = 0; i < line.Length; i++)
+        {
+            if (char.IsWhiteSpace(line[i])) return i;
+            if (string.CompareOrdinal(line, i, "{{", 0, 2) == 0 && line.IndexOf("}}", i, StringComparison.Ordinal) is > 0 and int close) i = close + 1;
+        }
+        return line.Length;
+    }
+
+    /// <summary>The method in capitals, with its variables as they are.</summary>
+    private static string InCapitals(string method) => VariableResolver.EscapeOutsideTokens(method, text => text.ToUpperInvariant());
+
+    /// <summary>Whether this is a method: the characters that HTTP allows in one, and variables. The first is a
+    /// letter, so that no comment and no list item is taken for one.</summary>
     private static bool IsHttpMethodToken(string token)
     {
-        if (token.Length == 0 || token.Length > 24) return false;
-        for (int i = 0; i < token.Length; i++)
-        {
-            char c = token[i];
-            if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c is '-' or '_'))
-                return false;
-        }
-        return char.IsLetter(token[0]);
+        string text = VariableResolver.EscapeOutsideTokens(token, t => t, _ => "V");
+        return text.Length > 0 && char.IsAsciiLetter(text[0]) &&
+               text.All(c => char.IsAsciiLetterOrDigit(c) || "!#$%&'*+-.^_`|~".Contains(c));
     }
 
     private static bool HasNonDefaultTransport(TransportSettings t, string? safeProxyUrl)
@@ -2488,8 +2524,11 @@ public static class FolderWorkspace
             value.StartsWith('"') || value.StartsWith(' ') || value.EndsWith(' ') ||
             value.StartsWith('#') ||
             string.Equals(value.Trim(), SecretPlaceholder, StringComparison.Ordinal);
-        if (!needsQuotes) return value;
+        return needsQuotes ? Quoted(value) : value;
+    }
 
+    private static string Quoted(string value)
+    {
         var sb = new StringBuilder(value.Length + 4);
         sb.Append('"');
         foreach (char c in value)
