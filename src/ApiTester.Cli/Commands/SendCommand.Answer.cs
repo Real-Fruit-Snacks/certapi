@@ -12,7 +12,7 @@ public static partial class SendCommand
         private int ReportAnswer()
         {
             ApplyMaxFilesize();
-            if (wireLog is not null) WriteWire(wireLog, wireFile, wireIncludeSecrets, frames, stdout, stderr);
+            if (wireLog is not null) wireLost = !WriteWire(wireLog, wireFile, wireIncludeSecrets, frames, stdout, stderr);
             if (cookieJarPath is not null)
             {
                 jarLost = !SaveJar();
@@ -59,7 +59,7 @@ public static partial class SendCommand
             // into an exit code, and it is folded in after the assertions so a send with both has
             // reported both before either decides the result.
             if (assertionsFailed || (diffFail && diff is { Identical: false })) return ExitCodes.Failure;
-            if (captureLost || jarLost || harLost || headLost || cassetteLost || bodyLeftOut || (fail && response.StatusCode is >= 400)) return ExitCodes.Failure;
+            if (captureLost || jarLost || harLost || headLost || wireLost || cassetteLost || bodyLeftOut || (fail && response.StatusCode is >= 400)) return ExitCodes.Failure;
             return ExitCodes.Ok;
         }
 
@@ -167,7 +167,12 @@ public static partial class SendCommand
                 var outcome = CaptureApplier.Apply(state, captureRules, response.Body, response.ContentType, response.Headers, envName);
                 var ok = outcome.Where(o => o.Ok).Select(o => o.Variable).ToList();
                 if (ok.Count > 0) capturedNames = string.Join(", ", ok);
-                foreach (var b in outcome.Where(o => !o.Ok)) stderr.WriteLine($"capture '{b.Variable}' failed: {b.Error}");
+                foreach (var b in outcome.Where(o => !o.Ok))
+                {
+                    // A script would go on with the value the variable had before.
+                    captureLost = true;
+                    stderr.WriteLine($"capture '{b.Variable}' failed: {b.Error}");
+                }
                 stateDirty |= outcome.Count > 0;
             }
             if (!noAutoToken && response.Error is null &&
@@ -215,8 +220,8 @@ public static partial class SendCommand
             {
                 // --capture asked for the value to be kept, and the next command counts on it. A token
                 // that is picked up without being asked for is a convenience, and only worth a warning.
-                captureLost = capturedNames is not null;
-                stderr.WriteLine(captureLost
+                captureLost |= capturedNames is not null;
+                stderr.WriteLine(capturedNames is not null
                     ? $"error: could not save captured values ({capturedNames}): {ex.Message}"
                     : $"warning: could not save captured values: {ex.Message}");
             }

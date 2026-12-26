@@ -92,7 +92,7 @@ public static partial class SendCommand
         private ApiResponse response = null!;
         private DiffResult? diff;
         private bool untilTimedOut, selectMissed, notResumed;
-        private bool jarLost, captureLost, headLost, cassetteLost, bodyLeftOut;
+        private bool jarLost, captureLost, headLost, cassetteLost, bodyLeftOut, wireLost;
 
         public Session(Args args, TextWriter stdout, TextWriter stderr, Stream bodyOut, CliServices services,
             Func<ApiResponse, IEnumerable<AssertionRule>>? responseChecks, CurlBody? curl, Action<Func<string, string>>? checkValues)
@@ -614,22 +614,28 @@ public static partial class SendCommand
     /// <summary>Write the byte transcript where it was asked for. To a file when named — a large
     /// exchange is easier to read in an editor — and otherwise to stdout with the response, since
     /// the transcript IS the output the user asked for.</summary>
-    private static void WriteWire(WireLog log, string? file, bool includeSecrets, bool frames,
+    /// <returns>False when the file it was asked for in could not be written.</returns>
+    private static bool WriteWire(WireLog log, string? file, bool includeSecrets, bool frames,
                                   TextWriter stdout, TextWriter stderr)
     {
         if (log.Chunks.Count == 0)
         {
             stderr.WriteLine("note: there is no wire transcript: no connection was made, so no bytes were exchanged");
-            return;
+            return true;
         }
         string rendered = frames ? log.RenderFrames(includeSecrets) : log.Render(includeSecrets);
-        if (file is null) { stdout.Write(rendered); return; }
+        if (file is null) { stdout.Write(rendered); return true; }
         try
         {
             File.WriteAllText(file, rendered);
             stderr.WriteLine($"wrote the wire transcript to {file}");
+            return true;
         }
-        catch (Exception ex) { stderr.WriteLine("warning: could not write the wire transcript: " + ex.Message); }
+        catch (Exception ex)
+        {
+            stderr.WriteLine("error: could not write the wire transcript: " + ex.Message);
+            return false;
+        }
     }
 
     /// <summary>--pretty. To a console a binary body's hex dump covers its first 64 KB, and

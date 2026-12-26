@@ -61,7 +61,8 @@ public sealed partial class WriteOut
     public string Render(Facts facts)
     {
         var values = Values(facts);
-        string filled = Variable.Replace(_template, m => m.Groups[1].Value switch
+        // The escapes are the template's own: a value keeps its backslashes (temp\new.txt).
+        return Variable.Replace(Unescape(_template), m => m.Groups[1].Value switch
         {
             "header" => Header(facts.Response, m.Groups[2].Value),
             "json" => SerializeValues(values),
@@ -70,7 +71,6 @@ public sealed partial class WriteOut
                 ? v is double d ? d.ToString("F6", CultureInfo.InvariantCulture) : Convert.ToString(v, CultureInfo.InvariantCulture) ?? ""
                 : ""
         });
-        return Unescape(filled);
     }
 
     private static string Header(ApiResponse response, string name) =>

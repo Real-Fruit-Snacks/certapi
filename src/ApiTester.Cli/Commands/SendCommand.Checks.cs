@@ -194,6 +194,7 @@ public static partial class SendCommand
                 if (!Directory.Exists(casDir)) throw new CliUsageException($"--cassette directory does not exist: {casDir}");
             }
             RequireFolder("--dump-header", dumpHeaderFile);
+            RequireFolder("--wire-file", wireFile);
             RequireFolder("--output", outFile);
         }
     }
