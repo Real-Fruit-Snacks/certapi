@@ -64,4 +64,15 @@ public sealed class TraceOutputFileTests
         Assert.True(r.Code == 0, r.Err);
         Assert.Empty(File.ReadAllText(old));
     }
+
+    /// <summary>What cannot be cut holds no earlier capture.</summary>
+    [Fact]
+    public void Events_can_go_to_a_file_that_keeps_nothing()
+    {
+        using var folder = new CliFolder();
+        var r = folder.Run("trace", "--replay-events", folder.Write("e.jsonl", Event + "\n"), "--out", OperatingSystem.IsWindows() ? "NUL" : "/dev/null", "--no-config");
+
+        Assert.True(r.Code == 0, r.Err);
+        Assert.Contains("api.test", r.Out);
+    }
 }
