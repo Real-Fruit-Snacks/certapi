@@ -225,10 +225,10 @@ public static class WorkspaceCommand
         if (merged.Kept.Count > 0)
             stderr.WriteLine($"[i] kept your own saved secret where the folder leaves it out: {Names(merged.Kept)}");
         if (merged.NewHost.Count > 0)
-            stderr.WriteLine($"[!] the folder sends these to another host than before, with your saved secret: {Names(merged.NewHost)}. " +
+            stderr.WriteLine($"[!] the folder sends these to another host than before, with your saved secret, certificate or environment variable: {Names(merged.NewHost)}. " +
                 "Check that this is meant before you send them.");
         if (merged.LessSafe.Count > 0)
-            stderr.WriteLine($"[!] the folder changes how these are sent, with your saved secret: {Names(merged.LessSafe)}. " +
+            stderr.WriteLine($"[!] the folder changes how these are sent, with your saved secret, certificate or environment variable: {Names(merged.LessSafe)}. " +
                 "Check that this is meant before you send them.");
         if (merged.NewPins.Count > 0)
             stderr.WriteLine(trustPins
