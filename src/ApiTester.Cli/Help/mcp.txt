@@ -44,7 +44,8 @@ Configure your MCP host to launch this command.
                           e.g. /admin/**). Encoded slashes (%2f/%5c) and '..' segments are rejected.
                           A path is also compared without ;parameters: /admin;a=1/x is /admin/x
   --redact-pii            Apply pre-LLM DLP redaction across all MCP tool outputs and resources
-                          (Authorization, Cookie, Set-Cookie, JWTs, SSNs, Luhn-valid cards, emails)
+                          (Authorization, Cookie, Set-Cookie, JWTs, SSNs, Luhn-valid cards, emails);
+                          cards and --redact-regex matches in JSON numbers too
   --redact-regex <regex>  Additional pre-LLM redaction regex compiled with NonBacktracking
                           (repeatable; validated at startup — lookarounds/backrefs exit 2)
   --summarize-above <sz>  Distill valid non-truncated JSON bodies larger than this size (e.g. 16k)
