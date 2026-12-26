@@ -169,6 +169,7 @@ public static class CassetteCommand
             stdout.WriteLine(CassetteArchive.SerializeJson(doc));
         else
             stdout.WriteLine($"[ok] recorded {doc.Entries.Count} entry(ies) to {outPath}");
+        if (!includeSecrets && CassetteArchive.UnreadBodiesNote(doc.Entries) is { } unread) stderr.WriteLine(unread);
         if (failed is not null) throw new CliFailureException(failed);
         return ExitCodes.Ok;
     }

@@ -100,18 +100,17 @@ public sealed class GatewayRecorder
             requestOmitted ??= Uncover(ref requestBody, ref requestHeaders, requestContentType);
             responseOmitted ??= Uncover(ref responseBody, ref responseHeaders, ContentTypeOf(responseHeaders));
         }
-        HarPostData? postData = requestOmitted is null && requestBody.Length > 0 ? HarPostData.From(requestBody, requestContentType) : null;
-        HarContent? content = responseOmitted is null ? BuildContent(responseBody, ContentTypeOf(responseHeaders)) : null;
-        if (content is not null) content.Comment = ended;
+        long responseSize = responseBody.LongLength;
         // A recorded login holds the password it sent and the tokens it got back: credential fields
         // in JSON and form bodies are redacted unless --record-include-secrets keeps them.
         if (!_includeSecrets)
         {
-            if (postData is { Encoding: null } sent)
-                sent.Text = MarkdownSecrets.RedactBody(sent.Text, requestContentType);
-            if (content is { Encoding: null } got)
-                got.Text = MarkdownSecrets.RedactBody(got.Text, ContentTypeOf(responseHeaders));
+            if (requestOmitted is null) requestBody = HarWriter.RedactBytes(requestBody, requestContentType);
+            if (responseOmitted is null) responseBody = HarWriter.RedactBytes(responseBody, ContentTypeOf(responseHeaders));
         }
+        HarPostData? postData = requestOmitted is null && requestBody.Length > 0 ? HarPostData.From(requestBody, requestContentType) : null;
+        HarContent? content = responseOmitted is null ? BuildContent(responseBody, ContentTypeOf(responseHeaders)) : null;
+        if (content is not null) (content.Comment, content.Size) = (ended, responseSize);
         // Charged by what keeping them costs: the text (or base64) the entry holds, as a string.
         requestOmitted ??= Charge(2L * (postData?.Text?.Length ?? 0), heldReservation);
         responseOmitted ??= Charge(2L * (content?.Text?.Length ?? 0), heldReservation);
@@ -140,7 +139,7 @@ public sealed class GatewayRecorder
                 StatusText = reasonPhrase ?? "",
                 Headers = Redact(responseHeaders),
                 Content = responseOmitted is not null
-                    ? new HarContent { Size = responseBodySize ?? responseBody.LongLength, MimeType = ContentTypeOf(responseHeaders) ?? "", Text = "", Comment = responseOmitted }
+                    ? new HarContent { Size = responseBodySize ?? responseSize, MimeType = ContentTypeOf(responseHeaders) ?? "", Text = "", Comment = responseOmitted }
                     : content!,   // built whenever the body was not left out
                 RedirectUrl = HarWriter.RecordedUrl(responseHeaders.FirstOrDefault(h =>
                     h.Key.Equals("Location", StringComparison.OrdinalIgnoreCase)).Value ?? "", _includeSecrets)
@@ -161,8 +160,7 @@ public sealed class GatewayRecorder
         if (body.Length == 0 || string.IsNullOrWhiteSpace(encoding) || encoding.Trim().Equals("identity", StringComparison.OrdinalIgnoreCase)) return null;
         if (RecordedBody.Decode(body, encoding) is { } decoded)
         {
-            string text = Encoding.UTF8.GetString(decoded);
-            if (text.Contains('\uFFFD') || MarkdownSecrets.RedactBody(text, contentType) == text) return null;
+            if (ReferenceEquals(HarWriter.RedactBytes(decoded, contentType), decoded)) return null;
             body = decoded;
             headers = headers.Where(h => !h.Key.Equals("Content-Encoding", StringComparison.OrdinalIgnoreCase)).ToList();
             return null;
