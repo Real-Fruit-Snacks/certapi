@@ -284,6 +284,21 @@ public sealed class WorkspaceMergeTests : IDisposable
     }
 
     [Fact]
+    public void Import_dir_does_not_give_the_password_of_one_schema_to_another()
+    {
+        static CollectionNode With(params string[] places) => Request("a", "create", r =>
+            (r.Method, r.ContentType, r.Body) = ("POST", "application/json", "{\"allOf\":[" + string.Join(",", places.Select(p => $$"""{"$ref":"https://svc:{{p}}/s.json"}""")) + "]}"));
+        Export(State(With("X@b.test", "X@new.test", "X@a.test")), "--strip-secrets");
+        State(With("FIRST@a.test", "SECOND@b.test")).SaveTo(Mine);
+
+        var r = Run("workspace", "import-dir", Folder, "--workspace", Mine);
+
+        Assert.Contains("collections/create.http (body)", r.Err);
+        Assert.Equal(With("SECOND@b.test", "REDACTED@new.test", "FIRST@a.test").Request!.Body,
+            System.Text.Json.Nodes.JsonNode.Parse(AppState.LoadFrom(Mine).Collections.Single().Request!.Body!)!.ToJsonString());
+    }
+
+    [Fact]
     public void Import_dir_warns_when_my_secret_goes_to_another_host()
     {
         Export(State(Request("a", "login", r => r.AuthType = "Bearer", "https://elsewhere.example")));

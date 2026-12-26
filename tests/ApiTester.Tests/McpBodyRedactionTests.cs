@@ -325,6 +325,7 @@ public sealed class McpBodyRedactionTests : IDisposable
         byte[] body = Encoding.UTF8.GetBytes(Json);
         using var site = Site([new("hidden", body, "application/json")]);
         var shown = Get(Server(Both), site);
+        Assert.NotEmpty(Body(shown));
         Assert.NotEqual(body.Length, Body(shown).Length);
         Assert.Equal(body.Length, shown["sizeBytes"]!.GetValue<int>());
     }

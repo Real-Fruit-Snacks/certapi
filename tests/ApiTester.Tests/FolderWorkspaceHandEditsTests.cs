@@ -461,6 +461,38 @@ public sealed class FolderWorkspaceHandEditsTests : IDisposable
         Assert.Contains("(body)", Assert.Single(Load().SecretWarnings, w => w.Contains("has no value for")));
     }
 
+    /// <summary>In a list the place says nothing: a password belongs to its user at its site.</summary>
+    [Fact]
+    public void The_passwords_of_a_list_of_schemas_stay_with_their_sites()
+    {
+        const string file = "collections/r.http";
+        const string a = """{"$ref":"https://svc:FIRST@a.test/s.json"}""", b = """{"$ref":"https://svc:SECOND@b.test/s.json"}""";
+        const string c = """{"$ref":"https://c.test/1.json?sig=ONE"}""", d = """{"$ref":"https://c.test/2.json?sig=TWO"}""";
+        static string List(params string[] items) => "{\"allOf\":[" + string.Join(",", items) + "]}";
+        static string Bare(string text) => new[] { "FIRST", "SECOND", "ONE", "TWO" }.Aggregate(text, (t, s) => t.Replace(s, "REDACTED"));
+        Save(Node("r", new() { Method = "POST", BaseUrl = "https://api.example", ContentType = "application/json", Body = List(a, b, c, d) }));
+        string head = Read(file);
+        Assert.Equal(4, head.Split("REDACTED").Length - 1);
+        head = head[..head.LastIndexOf('{', head.IndexOf("\"allOf\"", StringComparison.Ordinal))];
+
+        void Turns(string into, bool warns = false, string? text = null)
+        {
+            Write(file, head + (text ?? Bare(into)));
+            var state = Load();
+            Assert.Equal(into, state.Collections.Single(n => n.Name == "r").Request!.Body);
+            Assert.Equal(warns, state.SecretWarnings.Any(w => w.Contains("collections/r.http (body)")));
+        }
+
+        Turns(List(d, b, c, a));
+        Turns(List(b));
+        Turns(List(a, c));
+        Turns(List(a.Replace("s.json", "v2/s.json"), b));                             // another page of the same site
+        Turns(List(a, """{"$ref":"https://svc:REDACTED@new.test/s.json"}"""), true);   // a site that has none yet
+        Turns(List(a, """{"$ref":"https://other:REDACTED@a.test/s.json"}"""), true);   // another user
+        Turns(List("""{"$ref":"https://c.test/3.json?sig=REDACTED"}"""), true);        // either of two
+        Turns(List(b, """{"$ref":"https://svc:TYPED@a.test/s.json"}"""), text: Bare(List(b)).Replace("]", """,{"$ref":"https://svc:TYPED@a.test/s.json"}]"""));
+    }
+
     [Fact]
     public void A_variable_in_the_address_of_a_schema_stays_in_the_file()
     {

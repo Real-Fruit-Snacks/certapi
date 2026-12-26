@@ -1295,9 +1295,9 @@ public static class CassetteArchive
         if (string.IsNullOrEmpty(s)) return s;
         string r = JwtRegex().Replace(s, "[redacted-jwt]");
         r = AuthSchemeRegex().Replace(r, "$1 [redacted]");
+        if (r.StartsWith("//", StringComparison.Ordinal)) r = RedactUrlOrRelative(r);
         if (r.Contains("://", StringComparison.Ordinal))
             r = UrlTokenRegex().Replace(r, m => HarWriter.RecordedUrl(m.Value, includeSecrets: false));
-        else if (r.StartsWith("//", StringComparison.Ordinal)) r = RedactUrlOrRelative(r);
         // Only redact embedded secret header lines or key=value credential params inside string values
         if (r.Contains(':', StringComparison.Ordinal) || r.Contains('=', StringComparison.Ordinal))
             r = HtmlReportBuilder.RedactFreeText(r);

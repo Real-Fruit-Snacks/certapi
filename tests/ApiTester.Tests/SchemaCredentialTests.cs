@@ -74,6 +74,9 @@ public class SchemaCredentialTests
     [InlineData("""{"profile":{"$ref":"https://svc:CANARY@x.test/s.json"},}""")]
     [InlineData("""{"a":1,"a":2,"profile":{"$ref":"https://svc:CANARY@x.test/s.json"}}""")]
     [InlineData("""{"profile":{"$ref":"https://svc:CANARY@x.te""")]
+    [InlineData("""{"profile":{"$ref":"https:\/\/svc:CANARY@x.test\""")]
+    [InlineData("""{"profile":{"$ref":"https:\/\/svc:CANARY@x.test\u00""")]
+    [InlineData("""{"profile":{"$ref":"//svc:CANARY@x.test/s.json?next=https://y.test/"}}""")]
     [InlineData("""{"credentials":{"schemas":{"a":{"pattern":"CANARY"}}}}""")]
     public void What_only_looks_like_a_schema_is_hidden(string text)
     {
