@@ -10,8 +10,16 @@
     </type>
   </assembly>
   <!-- Document type definitions, and the XML schema types they need: every reader refuses or skips
-       them. A new XmlReader must be made with DtdProcessing.Prohibit or Ignore. -->
+       them. A new XmlReader must be made with DtdProcessing.Prohibit or Ignore. The files are the
+       definitions of XHTML and RSS that .NET carries for its own resolver. -->
   <assembly fullname="System.Private.Xml">
+    <resource name="rss-0.91.dtd" action="remove" />
+    <resource name="xhtml-lat1.ent" action="remove" />
+    <resource name="xhtml-special.ent" action="remove" />
+    <resource name="xhtml-symbol.ent" action="remove" />
+    <resource name="xhtml1-frameset.dtd" action="remove" />
+    <resource name="xhtml1-strict.dtd" action="remove" />
+    <resource name="xhtml1-transitional.dtd" action="remove" />
     <type fullname="System.Xml.XmlTextReaderImpl">
       <method signature="System.Void ParseDtd()" body="remove" />
       <method signature="System.Void ParseDtdFromParserContext()" body="remove" />

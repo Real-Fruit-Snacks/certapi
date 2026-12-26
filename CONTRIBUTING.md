@@ -13,7 +13,9 @@ Issues and pull requests are welcome. This is a one-maintainer project, so small
   servers on your machine. A new command needs a check there, or it fails.
 - `certapi.exe` has to stay under 20 MiB; CI fails above that and warns when less
   than 64 KiB is left. `Unused.xml` and `NoEventPipe.xml` in
-  `src/ApiTester.Cli` name what is left out of .NET, and why.
+  `src/ApiTester.Cli` name what is left out of .NET, and why. `src/NoRecordPrinting.targets` leaves
+  out the text and the hash code of record classes: a record class that is to be a key needs a
+  `GetHashCode()` of its own.
 - `StoreRoundTrip` tests touch the real certificate store and `TlsBinding` tests touch `netsh` bindings; both are opt-in and must stay that way.
 - The `serve --vhost` tests skip themselves in a prompt that cannot bind `http://+:<port>/`; run elevated to include them (CI always does). Mark a new test that binds every interface `[WildcardBindingFact]`.
 - Before a release, or after a change to anything Windows-specific (console, certificate stores,
