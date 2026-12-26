@@ -937,7 +937,7 @@ public static class SdkGenerator
     private static string SanitizeHttpMethod(string? method)
     {
         string m = (method ?? "GET").Trim().ToUpperInvariant();
-        return m is "GET" or "POST" or "PUT" or "PATCH" or "DELETE" or "HEAD" or "OPTIONS" ? m : "POST";
+        return RawHttp2BenchWorker.IsHttpToken(m) ? m : throw new FormatException($"'{m}' is not an HTTP method.");
     }
 
     internal static string EscapeString(string? raw, string lang)
