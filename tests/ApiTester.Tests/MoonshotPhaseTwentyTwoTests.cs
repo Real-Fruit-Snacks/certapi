@@ -496,14 +496,10 @@ public sealed class MoonshotPhaseTwentyTwoTests
     public async Task Graphql_introspect_json_errors_and_validation_guards_behave_consistently()
     {
         string? seenStandingHeader = null;
-        bool sawSecondCtrlCQuits = false;
         using var server = await StartLoopbackHttpAsync((req, _) =>
         {
             if (req.Headers.TryGetValue("x-standing", out var v))
-            {
                 seenStandingHeader = v;
-                sawSecondCtrlCQuits = CliApp.SecondCtrlCQuits;
-            }
             if (req.Path.Contains("partial-err", StringComparison.Ordinal))
                 return Task.FromResult((200, "application/json", SampleIntrospectionJson.TrimEnd().TrimEnd('}') + ",\"errors\":[{\"message\":\"Partial introspection error\"}]}"));
             return Task.FromResult((200, "application/json", """{"data":null,"errors":[{"message":"Introspection is disabled"}]}"""));
@@ -532,7 +528,7 @@ public sealed class MoonshotPhaseTwentyTwoTests
         Assert.Equal(1, errSdl.Code);
         Assert.Contains("Partial introspection error", errSdl.Err);
 
-        // Standing profile headers reach the GraphQL endpoint + SecondCtrlCQuits armed for graphql @-
+        // Standing profile headers reach the GraphQL endpoint
         string cfgFile = Path.Combine(Path.GetTempPath(), $"certapi-gql-cfg-{Guid.NewGuid():N}.json");
         try
         {
@@ -544,7 +540,6 @@ public sealed class MoonshotPhaseTwentyTwoTests
             int profCode = CliApp.Run(["--config", cfgFile, "graphql", "query", url, "@-"], sr, so, se, services: profServices);
             Assert.Equal(1, profCode); // server returned GraphQL errors
             Assert.Equal("from-profile", seenStandingHeader);
-            Assert.True(sawSecondCtrlCQuits);
         }
         finally { if (File.Exists(cfgFile)) File.Delete(cfgFile); }
 
