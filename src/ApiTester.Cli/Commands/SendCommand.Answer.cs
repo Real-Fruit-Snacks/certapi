@@ -330,6 +330,7 @@ public static partial class SendCommand
                 {
                     var entry = CassetteArchive.FromExchange(0, request, response, includeSecrets: false);
                     CassetteArchive.AppendEntry(cassettePath, entry, compress: true, includeSecrets: false, toolVersion: CliApp.ProductVersion);
+                    if (CassetteArchive.UnreadBodiesNote([entry]) is { } unread) stderr.WriteLine(unread);
                     if (!quiet) stderr.WriteLine($"appended entry to cassette {cassettePath}");
                 }
                 catch (Exception ex) when (ex is FormatException or InvalidDataException or IOException or UnauthorizedAccessException or TimeoutException)
