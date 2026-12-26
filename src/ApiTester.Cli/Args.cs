@@ -346,17 +346,22 @@ public sealed class Args
     {
         if (!token.StartsWith("--", StringComparison.Ordinal) || token.Length < 4) return null;
         string typed = token.ToLowerInvariant();
+        return Nearest(typed, _asked.Where(n => n.StartsWith("--", StringComparison.Ordinal)), typed.Length <= 6 ? 1 : 2);
+    }
+
+    /// <summary>The one of these names that is at most that many edits away, or null when none is or two
+    /// are equally close.</summary>
+    internal static string? Nearest(string typed, IEnumerable<string> names, int allowed)
+    {
         string? best = null;
         int bestDistance = int.MaxValue;
         bool tie = false;
-        foreach (var name in _asked)
+        foreach (var name in names)
         {
-            if (!name.StartsWith("--", StringComparison.Ordinal)) continue;
             int d = Distance(typed, name.ToLowerInvariant());
             if (d < bestDistance) { best = name; bestDistance = d; tie = false; }
             else if (d == bestDistance && !string.Equals(best, name, StringComparison.OrdinalIgnoreCase)) tie = true;
         }
-        int allowed = typed.Length <= 6 ? 1 : 2;
         return best is not null && bestDistance <= allowed && !tie ? best : null;
     }
 
