@@ -325,7 +325,7 @@ public static class SignalRCommand
                 foreach (var h in headerPairs) request.Headers.TryAddWithoutValidation(h.Key, h.Value);
                 if (accessToken is not null) request.Headers.TryAddWithoutValidation("Authorization", "Bearer " + accessToken);
                 using var response = await connection.AskAsync("the negotiate request", () => client.SendAsync(request, cts.Token), cts.Token);
-                string body = await response.Content.ReadAsStringAsync(cts.Token);
+                string body = await ResponseCharset.ReadTextAsync(response.Content, cts.Token);
                 services.Log.Debug($"negotiate {Redact(current)} → {(int)response.StatusCode}");
                 if (!response.IsSuccessStatusCode)
                     throw new CliDataException(
