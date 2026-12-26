@@ -87,14 +87,14 @@ public sealed class McpAuditLogGapsTests
 
     /// <summary>Waits for the answer to a call: a server whose input ends gives up on the calls still
     /// under way.</summary>
-    private static Action Answered(Func<string> written, int id, Action? then = null) => () =>
+    internal static Action Answered(Func<string> written, int id, Action? then = null) => () =>
     {
         Assert.True(SpinWait.SpinUntil(() => written().Contains($"\"id\":{id},", StringComparison.Ordinal), TimeSpan.FromSeconds(20)));
         then?.Invoke();
     };
 
     /// <summary>Lines for the server, with something to do before one of them is handed over.</summary>
-    private sealed class Steps(params object[] steps) : TextReader
+    internal sealed class Steps(params object[] steps) : TextReader
     {
         private int _at;
 

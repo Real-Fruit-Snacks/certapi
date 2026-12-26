@@ -174,16 +174,23 @@ public sealed class CredentialsOnEveryRoadTests
         AssertHidden(wrong);
     }
 
+    /// <summary>What the server writes when it is asked for /0, /1, …, each after the answer to the one before.</summary>
+    private static string Answers(StreamsKit.Peer site, int count, params string[] options)
+    {
+        using var folder = new CliFolder();
+        return folder.RunWith(written => new McpAuditLogGapsTests.Steps(Enumerable.Range(0, count).SelectMany(i => new object[]
+        {
+            JsonSerializer.Serialize(new { jsonrpc = "2.0", id = i, method = "tools/call", @params = new { name = "send_request", arguments = new { method = "GET", url = $"{site.Http()}{i}" } } }),
+            McpAuditLogGapsTests.Answered(written, i)
+        }).ToArray()), ["mcp", "--allow", "127.0.0.1", "--no-config", .. options]).Out;
+    }
+
     [Fact]
     public void Nor_does_an_answer_of_the_mcp_server()
     {
         var forms = Forms();
         using var site = Site(forms);
-        using var folder = new CliFolder();
-        string calls = string.Concat(forms.Select((_, i) => JsonSerializer.Serialize(new
-        { jsonrpc = "2.0", id = i, method = "tools/call", @params = new { name = "send_request", arguments = new { method = "GET", url = $"{site.Http()}{i}" } } }) + "\n"));
-
-        string answers = StreamsKit.RunWith(null, 30, calls, "mcp", "--allow", "127.0.0.1", "--redact-pii", "--no-config").Out;
+        string answers = Answers(site, forms.Count, "--redact-pii");
 
         var wrong = new List<string>();
         foreach (string line in answers.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
@@ -232,13 +239,11 @@ public sealed class CredentialsOnEveryRoadTests
     public void The_mcp_server_says_so_too()
     {
         using var site = Site([new("zstd", [0x28, 0xB5, 0x2F, 0xFD, 0x04, 0xFF], "application/json", "zstd"), new("picture", [0x89, 0x50, 0xFF, 0], "image/png")]);
-        string Answer(int path, params string[] options) => StreamsKit.RunWith(null, 30, JsonSerializer.Serialize(new
-        { jsonrpc = "2.0", id = 1, method = "tools/call", @params = new { name = "send_request", arguments = new { method = "GET", url = $"{site.Http()}{path}" } } }) + "\n",
-            ["mcp", "--allow", "127.0.0.1", "--no-config", .. options]).Out;
-
-        Assert.Contains("the body is not text certapi can read", Answer(0, "--redact-pii"));
-        Assert.DoesNotContain("the body is not text certapi can read", Answer(1, "--redact-pii"));
-        Assert.DoesNotContain("the body is not text certapi can read", Answer(0));
+        const string note = "the body is not text certapi can read";
+        string[] answers = Answers(site, 2, "--redact-pii").Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Contains(note, Assert.Single(answers, a => a.Contains("\"id\":0,")));
+        Assert.DoesNotContain(note, Assert.Single(answers, a => a.Contains("\"id\":1,")));
+        Assert.DoesNotContain(note, Answers(site, 2));
     }
 
     /// <summary>What the body says besides stays: the letters, the escapes and the order of the fields.</summary>
