@@ -28,11 +28,12 @@ A request whose URL (Uniform Resource Locator) is `https://{{host}}/users/{{id}}
 with `id` = 1, 2, … The run
 output labels each iteration `[row 1]`, `[row 2]`, ….
 
-The CSV parser is quote-aware, so values containing commas can be `"quoted, like this"`.
+The CSV parser is quote-aware, so values containing commas can be `"quoted, like this"`. A quote that is
+never closed is an error that names its line, and nothing is sent.
 
 ## JSON datasets
 
-A JSON array of objects, each object a row:
+A JSON array of objects, each object a row. Anything else in the array is an error:
 
 ```json
 [

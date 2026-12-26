@@ -432,7 +432,7 @@ A body file that is text — UTF-8, or UTF-16/32 with a byte-order mark — is s
 | `--bearer <token>` | none | Send `Authorization: Bearer <token>`. An `Authorization` header typed with `-H` wins over this and over `-u` |
 | `-u, --basic <user:password>` | none | Send `Authorization: Basic …`, encoded for you. Credentials in the address (`https://user:password@host/`) do the same when no other sign-in is given |
 | `--digest` | off | Answer the server's HTTP Digest challenge (RFC 7616, MD5 or SHA-256) with the `--basic` user and password, instead of sending them as Basic. The password never travels, only the origin you named is answered, and a Basic challenge is never answered with it. curl's spelling |
-| `--aws-sigv4 <aws:amz[:region[:service]]>` | none | Sign the request with AWS Signature Version 4, curl's spelling. The access key id and secret come from `-u key-id:secret`, or from `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (with `AWS_SESSION_TOKEN` for temporary credentials); a typed `X-Amz-Security-Token` header is signed too. A region or service left out is read from an `*.amazonaws.com` host. Only the origin you named is signed: a redirect elsewhere goes unsigned |
+| `--aws-sigv4 <aws:amz[:region[:service]]>` | none | Sign the request with AWS Signature Version 4, curl's spelling. The access key id and secret come from `-u key-id:secret`, or from `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (with `AWS_SESSION_TOKEN` for temporary credentials); a typed `X-Amz-Security-Token` header is signed too. A region or service left out is read from an `*.amazonaws.com` host; one that does not say it, such as `bucket.s3-accelerate.amazonaws.com`, needs it typed. Only the origin you named is signed: a redirect elsewhere goes unsigned |
 | `--hmac <secret>` | none | Sign the request with an HMAC: a template you describe with `--hmac-sign`, or a standard format with `--http-signature`. Only the origin you named is signed. `{{variables}}` resolve in the secret, so it can come from an environment |
 | `--hmac-sign <template>` | none | The string to sign. Placeholders: `{method}` `{path}` `{query}` `{sortedQuery}` `{pathAndQuery}` `{url}` `{host}` `{scheme}` `{timestamp}` `{timestampMs}` `{isoTimestamp}` `{httpDate}` `{nonce}` `{uuid}` `{body}` `{bodySha256}` `{bodySha256Base64}` `{bodySha512}` `{bodyMd5}` `{bodyMd5Base64}` `{contentType}` `{contentLength}` `{keyId}` `{header:Name}`; `\n`, `\t` and `\\` are escapes. An unknown placeholder stops the send before anything goes out |
 | `--hmac-header <Name: value>` | `X-Signature: {signature}` | Where the signature goes; the value may also use `{keyId}`, `{timestamp}` and `{nonce}` (e.g. `Authorization: HMAC {keyId}:{signature}`) |
@@ -1769,7 +1769,7 @@ URL the way a browser checks a cross-origin request, with your client certificat
 | `--preflight-without-cert` | off | Send the preflight **without the client certificate**, as the Fetch standard sends it. A server that demands a certificate during the TLS handshake (nginx `ssl_verify_client on`, IIS *Require*) then refuses the preflight before its CORS policy runs — browsers differ on whether they present one for a preflight, so this is the case to make work |
 | `--suggest [<framework>]` | off | After the check, print the **server configuration** that grants exactly what was checked — the origins, the methods and headers that needed a preflight, the response headers a script could not see, credentials, Private Network Access — as an allow-list for `aspnet`, `nginx`, `express`, `spring`, `iis`, `apigateway`, `apim` (Azure API Management), `yarp`, `cloudflare`, `caddy`, `traefik`, `apache`, `fastapi` or `go`, or all of them when none is named. Works with `--audit`, `--from-har`, `--from-openapi`, and `--json` |
 | `--max-age <seconds>` | `600` | Preflight `Access-Control-Max-Age` seconds emitted by `--suggest` |
-| `--diff <other-url>` | none | Compare the CORS policy of `<url>` against `<other-url>` across every `--origin` × `-X` combination (verdicts, preflight/response headers, readable headers); exit 0 when identical, 1 when they differ |
+| `--diff <other-url>` | none | Compare the CORS policy of `<url>` against `<other-url>` across every `--origin` × `-X` combination (verdicts, preflight/response headers, readable headers); exit 0 when identical, 1 when they differ or a side gave no answer |
 | `--from-har <file>` | none | Check **every cross-origin request in a browser capture** instead of one URL — see below |
 | `--from-openapi <file>` | none | Sweep every operation in an OpenAPI 3.x / Swagger 2.0 JSON spec against `--origin` (GET/HEAD in full, unsafe methods preflighted unless `--actual`). Pair with `--base-url <url>` to override the spec's server |
 | `--base-url <url>` | spec server | With `--from-openapi`, override the spec's base server URL |
@@ -1819,7 +1819,7 @@ handshake, so the server's own check of the `Origin` header is the only protecti
 tries a handshake from each origin and says which were accepted (101) and which refused; `--audit`
 tries the audit's origins below and grades **cross-site WebSocket hijacking** — any origin, `null`,
 a look-alike or plain http accepted. Exit 1 when a handshake is refused (or, for `--audit`, on a
-high or medium finding).
+high or medium finding, and when the trusted origin or every origin got no answer).
 
 ```powershell
 certapi cors wss://api.corp/hub --audit --origin https://app.corp --cert "CN=svc"
@@ -1850,8 +1850,9 @@ The trusted origin is `--origin`, or the URL's own origin when none is given. A
 all), and a preflight that grants whatever it is asked as information. "With credentials" matters
 most for a mutual-TLS API: a browser presents the client certificate only on a credentialed
 request, so an origin the server reflects *with* `Access-Control-Allow-Credentials: true` can read
-anything the certificate can. Only GET and OPTIONS are sent. Exit 1 on a high or medium finding;
-`--json` gives the probes and the findings, `-q` the worst finding only.
+anything the certificate can. Only GET and OPTIONS are sent. Exit 1 on a high or medium finding, and
+when a request got no answer, because the audit is then incomplete; `--json` gives the probes, the
+findings and `incomplete`, `-q` the worst finding only.
 
 ```powershell
 certapi cors https://api.corp/me --audit --origin https://app.corp --cert "CN=svc"
@@ -1957,7 +1958,8 @@ Accepts the [certificate](#certificate-options) and
 - **Whether this network is decrypting TLS in the middle**, and why that matters: a client
   certificate cannot survive an intercepting proxy.
 - **Which proxy the machine picks for this URL**, including one a PAC script chose, and what the
-  proxy said if it refused — including the authentication schemes offered on a 407.
+  proxy said if it refused — including the authentication schemes offered on a 407. The stages speak to
+  `http://` proxies; for `https://` and SOCKS ones the proxy stage says so, and nothing is sent to them.
 - On a DNS or TCP failure, **whether the internet is reachable at all**, distinguishing a captive
   portal from a host that needs the VPN.
 

@@ -66,7 +66,15 @@ public sealed record RedirectHop(
 public sealed record ApiResponse
 {
     public int? StatusCode { get; init; }
-    public string? ReasonPhrase { get; init; }
+    /// <summary>The server's own words, without the control characters it may have put in them: this goes
+    /// to a terminal next to the status.</summary>
+    public string? ReasonPhrase { get; init => field = Printable(value); }
+
+    /// <summary>Text from a server with a question mark for each control character in it.</summary>
+    [return: System.Diagnostics.CodeAnalysis.NotNullIfNotNull(nameof(text))]
+    public static string? Printable(string? text) =>
+        text is null || !text.Any(char.IsControl) ? text : string.Concat(text.Select(ch => char.IsControl(ch) ? '?' : ch));
+
     public IReadOnlyList<KeyValuePair<string, string>> Headers { get; init; }
         = Array.Empty<KeyValuePair<string, string>>();
     public byte[] Body { get; init; } = Array.Empty<byte>();
