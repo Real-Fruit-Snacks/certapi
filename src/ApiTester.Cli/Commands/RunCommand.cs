@@ -204,8 +204,7 @@ public static class RunCommand
             IReadOnlyList<KeyValuePair<string, string>> AsSent(RequestModel saved)
             {
                 var own = saved.Headers.Where(h => h.Enabled).Select(h => new KeyValuePair<string, string>(h.Name, h.Value)).ToList();
-                var signature = saved.AuthType == "Hmac" ? new HmacOptions(HmacSettings.FromScope(saved.AuthScope), "") : null;
-                return HmacOptions.Beside(services.Profile?.WithStandingHeaders(own) ?? own, signature);
+                return HmacOptions.Beside(services.Profile?.WithStandingHeaders(own) ?? own, saved.AuthType, saved.AuthScope);
             }
             foreach (var (tPath, tNode) in targets)
             {

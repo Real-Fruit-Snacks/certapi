@@ -228,7 +228,7 @@ public static partial class McpCommand
         // A saved request is sent with its headers, and one of them may ask for another method.
         private string? SavedMethodBlock(RequestModel request) =>
             dlp.CheckHttpMethod(SafeModePolicy.BeforeVariables(request.Method)) ??
-            dlp.CheckMethodOverride(request.Headers.Where(h => h.Enabled).Select(h => new KeyValuePair<string, string>(h.Name, h.Value)));
+            dlp.CheckMethodOverride(HmacOptions.Beside([.. request.Headers.Where(h => h.Enabled).Select(h => new KeyValuePair<string, string>(h.Name, h.Value))], request.AuthType, request.AuthScope));
 
         private string? TrackedGate(string url)
         {
@@ -328,8 +328,8 @@ public static partial class McpCommand
             if (real.Problem is { } problem) return Err(problem);
             if (real.Unresolved.Count > 0) return Err(UnresolvedText(real.Unresolved));
             // The signature is made as the request goes out. Its headers belong to what is sent all the same.
-            var headers = HmacOptions.Beside(shown.Request!.Headers, real.Request!.Hmac);
-            if (real.Request.AwsSigV4 is not null) headers = [.. headers, new("X-Amz-Date", "{timestamp}"), new("Authorization", "{signature}")];
+            var headers = HmacSigner.Announced(shown.Request!.Headers, real.Request!);
+            if (real.Request!.AwsSigV4 is not null) headers = [.. headers, new("X-Amz-Date", "{timestamp}"), new("Authorization", "{signature}")];
             return DryRunResult(action, shown.Request.Method.Method, shown.Request.Url, headers, real.Request!.Body, real.Certificate, real.Request.Parts?.Count ?? 0);
         }
 

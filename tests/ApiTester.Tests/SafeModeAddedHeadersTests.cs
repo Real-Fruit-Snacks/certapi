@@ -1,3 +1,5 @@
+using ApiTester.Core;
+
 namespace ApiTester.Tests;
 
 /// <summary>--safe-mode looks at the request as it is sent: with the headers that were typed for a
@@ -105,5 +107,75 @@ public sealed class SafeModeAddedHeadersTests
 
         Assert.DoesNotContain("asks for HTTP", Shown("X-Sent-At: {timestamp}"));
         Assert.Contains(Assert.Single(server.Requests).Headers, h => h.ToString()!.Contains("X-Sent-At"));
+    }
+
+    /// <summary>Checked before the first request goes out, not when its turn comes.</summary>
+    [Theory]
+    [InlineData("chain")]
+    [InlineData("chain, --read-only")]
+    [InlineData("diff-env")]
+    [InlineData("plan, --read-only")]
+    public async Task Nothing_goes_out_before_such_a_header_is_found(string how)
+    {
+        await using var server = Site();
+        using var folder = new CliFolder();
+        var harmless = new CollectionNode { Name = "first", Request = new() { Method = "GET", BaseUrl = server.BaseUrl, Path = "/first" } };
+        var signed = new CollectionNode
+        {
+            Name = "second",
+            Request = new()
+            {
+                Method = "GET", BaseUrl = server.BaseUrl, Path = "/second", AuthType = "Hmac", AuthSecret = "SYNTHKEY",
+                AuthScope = new HmacSettings { StringToSign = "{method}", AlsoSend = [Header], Header = "X-Mac: {signature}" }.ToScope()
+            }
+        };
+        new AppState
+        {
+            Collections = [harmless, signed],
+            Environments = [new() { Name = "A" }, new() { Name = "B" }],
+            Chains = [new() { Name = "both", Steps = [new() { RequestId = harmless.Id }, new() { RequestId = signed.Id }] }]
+        }.SaveTo(folder.Workspace);
+        string Mcp(string tool, string arguments, params string[] options) => folder.RunWith(
+            $$$"""{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"{{{tool}}}","arguments":{{{arguments}}}}}""",
+            ["mcp", "--allow", "127.0.0.1", "--workspace", folder.Workspace, "--no-config", .. options]).Out;
+
+        string shown = how switch
+        {
+            "chain" => Mcp("run_chain", """{"name":"both"}""", "--safe-mode"),
+            "chain, --read-only" => Mcp("run_chain", """{"name":"both"}""", "--read-only"),
+            "diff-env" => folder.Run("diff-env", "--left", "A", "--right", "B", "--workspace", folder.Workspace, "--safe-mode", "--no-config").Err,
+            _ => Mcp("diff_env", """{"leftEnv":"A","rightEnv":"B"}""", "--read-only", "--dry-run"),
+        };
+
+        Assert.Contains("header asks for", shown);
+        Assert.Empty(server.Requests);
+    }
+
+    /// <summary>The headers that a signature of a standard needs are made when it is.</summary>
+    [Theory]
+    [InlineData(HmacScheme.Rfc9421, false, "Signature-Input Signature")]
+    [InlineData(HmacScheme.Rfc9421, true, "Content-Digest Signature-Input Signature")]
+    [InlineData(HmacScheme.Cavage, false, "Date Signature")]
+    [InlineData(HmacScheme.Cavage, true, "Date Digest Signature")]
+    public async Task A_dry_run_names_every_header_of_a_signature(HmacScheme scheme, bool body, string names)
+    {
+        await using var server = Site();
+        using var folder = new CliFolder();
+        folder.Save(("one", new RequestModel
+        {
+            Method = "POST", BaseUrl = server.BaseUrl, Path = "/x", Body = body ? "{}" : null, AuthType = "Hmac", AuthUser = "SYNTHID", AuthSecret = "SYNTHKEY",
+            AuthScope = new HmacSettings { Scheme = scheme }.ToScope()
+        }));
+        string Mcp(params string[] options) => folder.RunWith("""{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"run_saved","arguments":{"path":"one"}}}""",
+            ["mcp", "--allow", "127.0.0.1", "--workspace", folder.Workspace, "--no-config", .. options]).Out;
+
+        using var answer = System.Text.Json.JsonDocument.Parse(Mcp("--dry-run"));
+        var shown = answer.RootElement.GetProperty("result").GetProperty("structuredContent").GetProperty("wouldSend").GetProperty("headers");
+        Assert.Equal(names.Split(' '), shown.EnumerateObject().Select(h => h.Name));
+        Assert.Empty(server.Requests);
+
+        Mcp();
+        var sent = Assert.Single(server.Requests);
+        Assert.All(names.Split(' '), name => Assert.NotNull(sent.Header(name)));
     }
 }
