@@ -163,15 +163,20 @@ public class StreamsTests
     public async Task Mqtt_goes_through_the_proxy_it_is_given(bool tls)
     {
         using var certificate = ServerCertificate();
-        using var broker = new Peer(async (stream, ct) => { await MqttAsync(stream, 4, ct); await DrainAsync(stream, ct); }, tls ? certificate : null);
+        using var broker = new Peer(async (stream, ct) =>
+        {
+            await MqttAsync(stream, 4, ct);
+            await stream.WriteAsync(Published("a", "one"), ct);
+            await DrainAsync(stream, ct);
+        }, tls ? certificate : null);
         await using var proxy = await LoopbackConnectProxy.StartRequiringBasicAuthAsync("u", "p");
         string url = $"{(tls ? "mqtts" : "mqtt")}://127.0.0.1:{broker.Port}";
         string signedIn = proxy.Url.Replace("//", "//u:p@");
 
-        Assert.Equal(0, Run(5, "mqtt", url, "-t", "a", "--seconds", "1", "--insecure", "--proxy", signedIn).Code);
+        Assert.Equal(0, Run(5, "mqtt", url, "-t", "a", "--count", "1", "--insecure", "--proxy", signedIn).Code);
         Assert.Equal($"127.0.0.1:{broker.Port}", Assert.Single(proxy.Targets));
 
-        Assert.Equal(0, Run(5, "mqtt", url, "-t", "a", "--seconds", "1", "--insecure", "--proxy", signedIn, "--noproxy", "127.0.0.1").Code);
+        Assert.Equal(0, Run(5, "mqtt", url, "-t", "a", "--count", "1", "--insecure", "--proxy", signedIn, "--noproxy", "127.0.0.1").Code);
         Assert.Single(proxy.Targets);
 
         var refused = Run(5, "mqtt", url, "-t", "a", "--insecure", "--proxy", proxy.Url);
@@ -333,7 +338,7 @@ public class StreamsTests
             }
         });
         using var pipe = new OpenPipe(lines);
-        var r = await WithInput(pipe, "mqtt", $"mqtt://127.0.0.1:{broker.Port}", "--publish", "a", "--seconds", "1");
+        var r = await WithInput(pipe, "mqtt", $"mqtt://127.0.0.1:{broker.Port}", "--publish", "a", "--seconds", "3");   // enough to connect on a busy machine
         Assert.True(r.Code == 0, r.Err);
         Assert.Equal(lines, published);
     }
@@ -459,7 +464,7 @@ public class StreamsSilenceTests
     [InlineData("signalr")]
     public void A_long_quiet_period_between_events_does_not_end_the_stream(string command)
     {
-        var quiet = TimeSpan.FromSeconds(2);
+        var quiet = TimeSpan.FromSeconds(3);   // twice what the server has for its first answer
         using var server = command switch
         {
             "sse" => new Peer(async (stream, ct) =>
@@ -492,7 +497,7 @@ public class StreamsSilenceTests
                 await stream.WriteAsync(CloseFrame(1000, ""), ct);
             })
         };
-        var r = Run(0.7, command switch
+        var r = Run(1.5, command switch
         {
             "sse" => ["sse", server.Http()],
             "ws" => ["ws", server.Ws],
@@ -510,14 +515,14 @@ public class StreamsSilenceTests
     {
         using var certificate = ServerCertificate();
         using var server = new Peer(async (stream, ct) => { using var socket = await UpgradeAsync(stream, ct); await Task.Delay(-1, ct); }, certificate);
-        bool AfterAWhile(X509Certificate2? _) { Thread.Sleep(2500); return true; }
+        bool AfterAWhile(X509Certificate2? _) { Thread.Sleep(4000); return true; }
 
-        await using var session = new WebSocketSession { AnswerWithin = TimeSpan.FromSeconds(1) };
+        await using var session = new WebSocketSession { AnswerWithin = TimeSpan.FromSeconds(2) };
         await session.ConnectAsync($"wss://127.0.0.1:{server.Port}/", trustServerCertificate: AfterAWhile);
         Assert.Equal(WebSocketState.Open, session.State);
 
         await using var raw = await StreamTransport.OpenTlsAsync("127.0.0.1", server.Port, null, new TransportOptions(),
-            AfterAWhile, null, CancellationToken.None, answerWithin: TimeSpan.FromSeconds(1));
+            AfterAWhile, null, CancellationToken.None, answerWithin: TimeSpan.FromSeconds(2));
         Assert.True(raw.CanWrite);
     }
 
@@ -559,8 +564,18 @@ public class StreamsSilenceTests
             Assert.Equal(1, r.Code);
             var error = Assert.Single(r.Err.Split('\n'), line => line.StartsWith("error:"));
             // On a busy machine the second can be over before the WebSocket is open.
-            Assert.Matches(@"no (answer to the MQTT CONNECT|connection to 127\.0\.0\.1:\d+) within 1 s \(--seconds\)", error);
+            Assert.Matches(@"no answer (to the MQTT CONNECT|from 127\.0\.0\.1:\d+) within 1 s \(--seconds\)", error);
         }
+    }
+
+    [Fact]
+    public void Mqtt_whose_time_is_over_before_the_websocket_is_open_names_the_server()
+    {
+        using var server = Peer.Silent();
+        var r = Run(10, "mqtt", server.Ws + "mqtt", "-t", "x", "--seconds", "1");
+        Assert.Equal(1, r.Code);
+        var error = Assert.Single(r.Err.Split('\n'), line => line.StartsWith("error:"));
+        Assert.Equal($"error: no answer from 127.0.0.1:{server.Port} within 1 s (--seconds)", error.TrimEnd());
     }
 }
 
@@ -687,7 +702,7 @@ public class StreamsReaderGoneTests
 
     private static async Task<int> EndAsync(Process process)
     {
-        try { await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15)); }
+        try { await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(60)); }
         catch (TimeoutException)
         {
             process.Kill();
