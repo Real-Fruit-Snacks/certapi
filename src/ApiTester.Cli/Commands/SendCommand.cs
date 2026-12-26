@@ -851,10 +851,7 @@ public static partial class SendCommand
         error = null;
         try
         {
-            ReadOnlyMemory<byte> mem = body.Length >= 3 && body[0] == 0xEF && body[1] == 0xBB && body[2] == 0xBF
-                ? body.AsMemory(3)
-                : body.AsMemory();
-            using var doc = JsonDocument.Parse(mem);
+            using var doc = Utf8Json.Parse(body);
             var found = JsonPath.Evaluate(doc.RootElement, path);
             if (found is not { } el)
             {
