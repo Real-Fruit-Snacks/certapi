@@ -284,7 +284,8 @@ public static class ConfigLoader
                 {
                     var elementCopy = property.Value.Clone();
                     string name = property.Name;
-                    deferred[name] = () => ReadProfile(elementCopy, name, source, environment);
+                    if (!deferred.TryAdd(name, () => ReadProfile(elementCopy, name, source, environment)))
+                        throw new ConfigException($"{where}: two profiles are named '{name}'; upper and lower case are the same here. Rename one of them.");
                 }
             }
 
