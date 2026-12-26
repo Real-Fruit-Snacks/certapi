@@ -1297,8 +1297,9 @@ public static class CassetteArchive
         r = AuthSchemeRegex().Replace(r, "$1 [redacted]");
         if (r.StartsWith("//", StringComparison.Ordinal))
         {
-            int end = r.AsSpan().IndexOfAny(" \t\r\n");
-            r = end < 0 ? RedactUrlOrRelative(r) : RedactUrlOrRelative(r[..end]) + r[end..];
+            int end = 0;
+            while (end < r.Length && !char.IsWhiteSpace(r[end])) end++;
+            r = RedactUrlOrRelative(r[..end]) + r[end..];
         }
         if (r.Contains("://", StringComparison.Ordinal))
             r = UrlTokenRegex().Replace(r, m => HarWriter.RecordedUrl(m.Value, includeSecrets: false));
