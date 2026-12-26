@@ -82,4 +82,16 @@ public sealed class McpPrintConfigTests
         Assert.Contains("127.0.0.1:9", err);
         Assert.DoesNotContain("synthpass", err);
     }
+
+    /// <summary>With --http the client only connects, so what guards the server has to be given to the server.</summary>
+    [Fact]
+    public void For_a_server_over_HTTP_the_note_names_the_global_options()
+    {
+        using var folder = new CliFolder();
+        var r = folder.RunWith("", "--safe-mode", "--no-config", "mcp", "--allow", "127.0.0.1", "--http", "8080", "--print-config", "claude");
+        Assert.Contains("--safe-mode", r.Err);
+        Assert.Contains("in front of mcp", r.Err);
+
+        Assert.DoesNotContain("in front of mcp", folder.RunWith("", "mcp", "--allow", "127.0.0.1", "--http", "8080", "--print-config", "claude").Err);
+    }
 }

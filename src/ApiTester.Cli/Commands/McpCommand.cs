@@ -205,7 +205,8 @@ public static partial class McpCommand
             stdout.Write(McpHostConfig.Render(printConfig, args.Original, Environment.ProcessPath, globalOptions: services.GlobalArguments));
             stderr.WriteLine($"note: merge this into {McpHostConfig.FileFor(printConfig)}; nothing was started.");
             if (httpPort is not null)
-                stderr.WriteLine($"note: start the server with --http {httpPort} and export CERTAPI_MCP_TOKEN before connecting.");
+                stderr.WriteLine($"note: start the server with --http {httpPort} and export CERTAPI_MCP_TOKEN before connecting." +
+                    (services.GlobalArguments.Count == 0 ? "" : $" The block does not hold {string.Join(' ', services.GlobalArguments)}: give it to the server, in front of mcp."));
             if (allow.Count == 0 && !allowAny)
                 stderr.WriteLine("warning: this configuration allows any host; add --allow <host> (or --allow-any to mean it).");
             return ExitCodes.Ok;
