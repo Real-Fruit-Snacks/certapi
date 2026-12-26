@@ -57,4 +57,24 @@ public class TokenAnswerCharsetTests
         Assert.Equal("ABCD", code);
         Assert.Equal("SYNTH", result.AccessToken);
     }
+
+    /// <summary>Two or four bytes a letter, with a mark that says so or named in the type.</summary>
+    [Theory]
+    [InlineData("utf-16", true, "application/json")]
+    [InlineData("utf-16BE", true, "application/json")]
+    [InlineData("utf-32", true, "application/json")]
+    [InlineData("utf-32BE", true, "application/json")]
+    [InlineData("utf-16", true, "application/json; charset=utf-16")]
+    [InlineData("utf-16BE", true, "application/json; charset=utf-16")]
+    [InlineData("utf-32", false, "application/json; charset=utf-32")]
+    [InlineData("utf-32BE", false, "application/json; charset=utf-32be")]
+    public async Task A_token_in_a_wide_charset(string encoding, bool mark, string type)
+    {
+        var charset = Encoding.GetEncoding(encoding);
+        using var endpoint = Answering(type, _ => [.. mark ? charset.GetPreamble() : [], .. charset.GetBytes("""{"access_token":"SYNTH","scope":"café"}""")]);
+        var result = await OAuthClient.RequestTokenAsync(new OAuthRequest { Grant = OAuthGrant.ClientCredentials, TokenEndpoint = endpoint.Http(), ClientId = "c", ClientSecret = "s" }, transport: Direct);
+
+        Assert.True(result.Success, result.Error);
+        Assert.Equal(("SYNTH", "café"), (result.AccessToken, result.Scope));
+    }
 }
