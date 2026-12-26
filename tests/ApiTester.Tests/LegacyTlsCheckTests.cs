@@ -93,4 +93,17 @@ public class LegacyTlsCheckTests
         var finding = await Check("https://a.example/", Direct with { ConnectTo = [ConnectToOverride.Parse($"a.example:443:127.0.0.1:{refusing.Port}")!] });
         if (finding is not null) NotChecked(finding, "switched off");
     }
+
+    [Fact]
+    public async Task Stopping_it_is_no_finding()
+    {
+        using var silent = Peer.Silent();
+        using var stop = new CancellationTokenSource();
+        var findings = new List<AuditFinding>();
+        string address = $"https://127.0.0.1:{silent.Port}/";
+        stop.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            SecurityAudit.CheckLegacyTlsAsync(findings, new Uri(address), address, Direct, TimeSpan.FromSeconds(20), stop.Token).WaitAsync(TimeSpan.FromSeconds(30)));
+        Assert.Empty(findings);
+    }
 }

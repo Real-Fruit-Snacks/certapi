@@ -486,6 +486,7 @@ public static class SecurityAudit
         }
         catch (Exception ex)
         {
+            ct.ThrowIfCancellationRequested();
             if (wire is null)
             {
                 NotChecked(limit.IsCancellationRequested ? "no connection in time." : $"no connection: {ex.Message}");
