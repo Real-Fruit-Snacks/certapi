@@ -1,3 +1,4 @@
+using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Text;
@@ -83,6 +84,25 @@ public class GatewayUpgradeTests
         await StreamsKit.ReceiveAsync(client, limit.Token);
 
         Assert.Equal("Bearer kept-token", StreamsKit.Header(asked!, "Authorization"));
+        Assert.Equal("people", StreamsKit.Header(asked!, "X-Team"));
+    }
+
+    [Fact]
+    public async Task What_the_callers_Connection_header_names_is_not_passed_on_and_what_the_gateway_adds_is()
+    {
+        string? asked = null;
+        using var site = Site(null, head => asked = head);
+        await using var serve = await ServeAsync(site.Port, "--request-header", "X-Team: people");
+
+        using var client = new TcpClient();
+        await client.ConnectAsync("127.0.0.1", serve.Port);
+        await client.GetStream().WriteAsync(Encoding.ASCII.GetBytes(
+            $"GET /feed HTTP/1.1\r\nHost: 127.0.0.1:{serve.Port}\r\nUpgrade: websocket\r\nConnection: Upgrade, X-Own, X-Team\r\nX-Own: 1\r\nX-End: 2\r\n" +
+            "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"));
+        await ServersTests.WaitUntil(() => asked is not null);
+
+        Assert.Null(StreamsKit.Header(asked!, "X-Own"));
+        Assert.Equal("2", StreamsKit.Header(asked!, "X-End"));
         Assert.Equal("people", StreamsKit.Header(asked!, "X-Team"));
     }
 }

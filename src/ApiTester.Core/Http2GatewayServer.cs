@@ -1007,7 +1007,7 @@ public sealed class Http2GatewayServer : IAsyncDisposable
             Interlocked.Increment(ref _requestsServed);
 
             st.Body.Position = 0;
-            var forwardedHeaders = StripTokenHeader(st.Headers);
+            var forwardedHeaders = FromCaller(st.Headers);
             var gwReq = new GatewayRequest(
                 st.Method,
                 st.Path,
@@ -1387,7 +1387,7 @@ public sealed class Http2GatewayServer : IAsyncDisposable
         bodyMs.Position = 0;
 
         Interlocked.Increment(ref _requestsServed);
-        var gwReq = new GatewayRequest(method, path, StripTokenHeader(headers), bodyMs.Length > 0 ? bodyMs : null, contentType)
+        var gwReq = new GatewayRequest(method, path, FromCaller(headers), bodyMs.Length > 0 ? bodyMs : null, contentType)
         {
             ContentLength = bodyMs.Length > 0 ? bodyMs.Length : null
         };
@@ -1546,8 +1546,10 @@ public sealed class Http2GatewayServer : IAsyncDisposable
         return false;
     }
 
-    private IReadOnlyList<KeyValuePair<string, string>> StripTokenHeader(IReadOnlyList<KeyValuePair<string, string>> headers)
+    /// <summary>The caller's headers that go on to the site: not the gateway's token, nor what ends here.</summary>
+    private IReadOnlyList<KeyValuePair<string, string>> FromCaller(IReadOnlyList<KeyValuePair<string, string>> headers)
     {
+        headers = HopByHop.FromCaller(headers);
         if (string.IsNullOrEmpty(_requiredToken)) return headers;
         return headers.Where(h =>
             !h.Key.Equals("X-Certapi-Token", StringComparison.OrdinalIgnoreCase) &&

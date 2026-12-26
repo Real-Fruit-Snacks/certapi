@@ -71,6 +71,14 @@ public static class HopByHop
         return named ?? Lookup;
     }
 
+    /// <summary>A caller's headers without those its Connection header names. They go before the gateway adds
+    /// its own, or a caller could name one of those and take it off the request.</summary>
+    internal static List<KeyValuePair<string, string>> FromCaller(IReadOnlyList<KeyValuePair<string, string>> headers)
+    {
+        var hop = Of(headers);
+        return headers.Where(h => !h.Key.Equals("Connection", StringComparison.OrdinalIgnoreCase) && (Is(h.Key) || !hop.Contains(h.Key))).ToList();
+    }
+
     /// <summary>Whether the caller takes trailers. gRPC servers refuse a call that does not say so.</summary>
     internal static bool TakesTrailers(IEnumerable<KeyValuePair<string, string>> headers) =>
         headers.Any(h => h.Key.Equals("TE", StringComparison.OrdinalIgnoreCase) &&

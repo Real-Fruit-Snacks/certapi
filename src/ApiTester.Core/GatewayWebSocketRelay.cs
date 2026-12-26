@@ -133,7 +133,7 @@ public sealed class GatewayWebSocketRelay
             // Asked for on the way out so the upstream can pick one and the browser's negotiated
             // subprotocol means the same thing at both ends of the relay.
             foreach (var p in subProtocols) socket.Options.AddSubProtocol(p);
-            foreach (var h in requestHeaders)
+            foreach (var h in HopByHop.FromCaller(requestHeaders))
             {
                 if (NotForwarded.Contains(h.Key)) continue;
                 // A header ClientWebSocket refuses (there are a few more restricted names) is not
