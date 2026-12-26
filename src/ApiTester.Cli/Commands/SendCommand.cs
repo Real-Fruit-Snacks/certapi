@@ -916,18 +916,20 @@ public static partial class SendCommand
     /// about 25 ms of every `send --json` before it wrote a byte. The output is the same text the
     /// serializer produced — the same names, order, escaping and number forms (a test holds the two
     /// side by side).</summary>
+    /// <param name="shown">The body to write instead of the one that came.</param>
     internal static string BuildEnvelope(ApiResponse r, bool includeBody, IReadOnlyList<string>? notes = null,
-                                         DiffResult? diff = null, PhaseTimings? timing = null)
+                                         DiffResult? diff = null, PhaseTimings? timing = null, byte[]? shown = null)
     {
+        byte[] body = shown ?? r.Body;
         bool binary = false;
         string? text = null;
         if (includeBody && r.Error is null)
         {
-            binary = !System.Text.Unicode.Utf8.IsValid(r.Body) || r.Body.AsSpan().IndexOf("\uFFFD"u8) >= 0;
-            if (!binary) text = Encoding.UTF8.GetString(r.Body);
+            binary = !System.Text.Unicode.Utf8.IsValid(body) || body.AsSpan().IndexOf("\uFFFD"u8) >= 0;
+            if (!binary) text = Encoding.UTF8.GetString(body);
         }
 
-        var buffer = new ArrayBufferWriter<byte>(Math.Max(1024, (text?.Length ?? 0) + (binary ? r.Body.Length * 4 / 3 : 0) + 1024));
+        var buffer = new ArrayBufferWriter<byte>(Math.Max(1024, (text?.Length ?? 0) + (binary ? body.Length * 4 / 3 : 0) + 1024));
         using (var w = new Utf8JsonWriter(buffer, new JsonWriterOptions { Indented = true }))
         {
             static void Str(Utf8JsonWriter w, string name, string? value)
@@ -1073,7 +1075,7 @@ public static partial class SendCommand
             }
             if (includeBody && r.Error is null)
             {
-                if (binary) w.WriteString("bodyBase64", Convert.ToBase64String(r.Body));
+                if (binary) w.WriteString("bodyBase64", Convert.ToBase64String(body));
                 else w.WriteString("body", text);
                 // Only when a cap cut the body, so every other envelope keeps its shape.
                 if (r.BodyTruncated) w.WriteBoolean("truncated", true);

@@ -412,10 +412,9 @@ public static partial class McpCommand
     /// <summary>The saved-request outcome as the tool's payload: the same envelope send_request
     /// returns, plus what `certapi run` would have reported — pass/fail, each assertion, each
     /// capture.</summary>
-    private static ToolResult OutcomeResult(RequestOutcome outcome, IReadOnlyList<string> notes)
+    private static ToolResult OutcomeResult(RequestOutcome outcome, string answer)
     {
-        var envelope = JsonNode.Parse(
-            SendCommand.BuildEnvelope(outcome.Response, includeBody: true, notes))!.AsObject();
+        var envelope = JsonNode.Parse(answer)!.AsObject();
         envelope["passed"] = outcome.Passed;
         if (outcome.Request.Assertions.Any(x => x.Enabled))
         {
