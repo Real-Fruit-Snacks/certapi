@@ -240,7 +240,11 @@ public static partial class ServeCommand
             if (cookieJarFile is not null && policy.CookieJar is { } jarToSave)
             {
                 try { jarToSave.Save(cookieJarFile, SecretProtection.Default); Log($"saved {jarToSave.Count} cookie(s) to {cookieJarFile} (encrypted)."); }
-                catch (Exception ex) { Log("warning: the cookie jar was not written: " + ex.Message); }
+                catch (Exception ex)
+                {
+                    resultsLost = true;
+                    Log("warning: the cookie jar was not written: " + ex.Message);
+                }
             }
         }
 
