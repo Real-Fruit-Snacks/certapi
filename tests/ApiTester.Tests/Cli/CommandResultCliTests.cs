@@ -1,6 +1,5 @@
 using System.IO;
 using System.Net;
-using System.Net.Sockets;
 using System.Text;
 using ApiTester.Cli;
 using ApiTester.Cli.Commands;
@@ -29,14 +28,7 @@ public sealed class CommandResultCliTests : IDisposable
         return (code, so.ToString(), se.ToString(), Encoding.UTF8.GetString(body.ToArray()));
     }
 
-    private static string DeadUrl()
-    {
-        var l = new TcpListener(IPAddress.Loopback, 0);
-        l.Start();
-        int port = ((IPEndPoint)l.LocalEndpoint).Port;
-        l.Stop();
-        return $"http://127.0.0.1:{port}/";
-    }
+    private static string DeadUrl() => $"http://127.0.0.1:{ClosedPort.Number}/";
 
     // ---- the reason of a failure is printed even when the rest is not ----
 
