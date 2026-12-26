@@ -106,10 +106,18 @@ public static class HarWriter
                             MimeType = type,
                             Comment = $"body not kept: with {fileName ?? part.FilePath} it is over the {GatewayRecorder.MaxBodyBytes / (1024 * 1024)} MB a recording keeps per body"
                         };
-                    content.CopyTo(body);
+                    if (includeSecrets) content.CopyTo(body);
+                    else
+                    {
+                        using var held = new MemoryStream();
+                        content.CopyTo(held);
+                        body.Write(RedactBytes(held.ToArray(), partType ?? "text/plain"));
+                    }
                     Line("");
                 }
-                else Line(!includeSecrets && MarkdownSecrets.IsSecretField(part.Name) ? "[redacted]" : part.Value ?? "");
+                // A part can be a document of its own (-F 'json={...};type=application/json').
+                else Line(includeSecrets ? part.Value ?? "" : MarkdownSecrets.IsSecretField(part.Name) ? "[redacted]"
+                    : MarkdownSecrets.RedactBody(part.Value ?? "", partType));
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -344,14 +352,21 @@ public static class HarWriter
 
     /// <summary>The bytes of a body as they should be written into an archive. A file with text in it is
     /// read as that text, so a form or a JSON document sent from one is redacted as one typed in is;
-    /// anything else, and a body without a credential, keeps its bytes.</summary>
-    private static byte[] RedactBytes(byte[] body, string? contentType)
+    /// anything else, and a body without a credential, keeps its bytes (the array that was given).</summary>
+    internal static byte[] RedactBytes(byte[] body, string? contentType, int depth = 0)
     {
-        // Windows PowerShell writes a file as UTF-16. Latin-1 gives every other byte back as it was.
-        Encoding encoding = body is [0xFF, 0xFE, ..] ? Encoding.Unicode : Utf8.IsValid(body) ? Encoding.UTF8 : Encoding.Latin1;
+        Encoding encoding = body switch
+        {
+            // Windows PowerShell writes a file as UTF-16. Without a mark at its start, every other byte is zero.
+            [0xFF, 0xFE, ..] or [> 0x1F and < 0x7F, 0, > 0 and < 0x7F, 0, ..] => Encoding.Unicode,
+            [0xFE, 0xFF, ..] or [0, > 0x1F and < 0x7F, 0, > 0 and < 0x7F, ..] => Encoding.BigEndianUnicode,
+            // Latin-1 gives every other byte back as it was: a form with a picture in it, or text in another
+            // code page, whose characters are not what they seem here and have to stay as they are written.
+            _ => Utf8.IsValid(body) ? Encoding.UTF8 : Encoding.Latin1
+        };
         int mark = body.AsSpan().StartsWith(encoding.Preamble) ? encoding.Preamble.Length : 0;
         string text = encoding.GetString(body, mark, body.Length - mark);
-        string redacted = MarkdownSecrets.RedactBody(text, contentType);
+        string redacted = MarkdownSecrets.ReplaceInBody(text, contentType, null, depth, asWritten: encoding == Encoding.Latin1, cut: true);
         return redacted == text ? body : [.. body.AsSpan(0, mark), .. encoding.GetBytes(redacted)];
     }
 }
