@@ -41,9 +41,9 @@ The screen has four parts, from top to bottom:
 
 Press `Enter` to send, and `q` to quit. The method and URL come from the command line. To change them
 while it runs, press `Ctrl+K`: the picker lists your saved requests and your store's client
-certificates. Type to filter, then press `Enter` to choose. A saved request brings its method, URL,
-headers, and body, but not its auth, and `{{variables}}` are not filled in; use `certapi run` for
-those. [Keyboard Shortcuts](22-Keyboard-Shortcuts.md) lists every key.
+certificates. Type to filter, then press `Enter` to choose. A saved request is sent as `certapi run` sends
+it: with its `{{variables}}` filled in from the active environment, its sign-in, its certificate and its
+transport settings. One whose variables have no value is not sent, and the error names them. [Keyboard Shortcuts](22-Keyboard-Shortcuts.md) lists every key.
 
 It draws in Windows Terminal, over SSH and in a classic console window (`cmd`, Windows PowerShell). A
 console in legacy mode cannot show it, and `tui` says so instead of drawing.

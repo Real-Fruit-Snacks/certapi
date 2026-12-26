@@ -75,9 +75,9 @@ check a gateway profile with `certapi config show`.
 | `retry` | `--retry` |
 | `timeout` | `--timeout`, in seconds. Read by `send`, `curl`, `call`, `batch`, `cassette`, `diff-env` and `graphql` (`serve` takes `serve.timeout`) |
 | `insecure` | `--insecure` |
-| `workspace` | `--workspace`, relative to this file. Read by `send`, `curl`, `call`, `run`, `batch`, `cassette`, `certs`, `diff-env`, `doctor` and `workspace` |
+| `workspace` | `--workspace`, relative to this file. Read by every command that takes `--workspace` or reads the live state |
 | `safeMode` | `--safe-mode` (`true`) — enforces corporate read-only mode (also accepted at the top level of `certapi.config.json`, where it applies across every profile and cannot be turned off by a profile) |
-| `headers` | Standing headers added to every request `send` and `run` make (collections and HAR replay), unless the command line or the saved request sets the same name. Read only by `send` and `run` |
+| `headers` | Standing headers added to every request, unless the command line or the saved request sets the same name. Read by `send`, `curl`, `call`, `run` (collections and HAR replay), `batch`, `graphql`, `audit`, `map` and `tui` |
 | `serve` | A whole gateway for `certapi serve` — [below](#a-gateway-in-a-profile) |
 
 ## Where it is found

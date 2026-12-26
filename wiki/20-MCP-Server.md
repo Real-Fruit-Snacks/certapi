@@ -46,8 +46,10 @@ Supported `--print-config` hosts: `claude` (`claude-desktop`, `claude-code`), `v
 `cursor`, `windsurf`, `zed`, `antigravity`, and `codex` (emits TOML for `~/.codex/config.toml`).
 When `--http <port>` is present, `--print-config` emits a Streamable HTTP block pointing at
 `http://127.0.0.1:<port>/mcp` referencing `CERTAPI_MCP_TOKEN`. File paths (`--workspace`, `--cert-file`,
-`--cassette`, `--openapi`, `--audit-log`, `--record-cassette`) are expanded to full paths.
-Secrets (`--cert-pin`, `--cert-password`, `--proxy-user`, `--http-token`) are refused — pass them via
+`--cassette`, `--openapi`, `--audit-log`, `--record-cassette`) are expanded to full paths. Global options
+(`--safe-mode`, `--config`, `--profile`, …) are kept, so the server your host starts has the same limits.
+Secrets (`--cert-pin`, `--cert-password`, `--proxy-user`, `--http-token`, and a `--proxy-header` with a
+credential) are refused — pass them via
 environment variables (`CERTAPI_CERT_PIN`, `CERTAPI_MCP_TOKEN`) instead.
 
 ## Tools exposed (25 tools)
@@ -154,7 +156,9 @@ keys, mutations, or data exfiltration**:
 - **Tamper-evident hash-chained audit log (`--audit-log`, `--verify-audit`)** — Operator-pinned
   append-only JSONL recording sequence numbers, timestamps, tool names, **SHA-256 argument hashes**
   (never raw secrets), policy verdicts, latency, output bytes, redaction flags, cert thumbprint, and
-  chained `prevHash` -> `entryHash` digests. Verify offline any time:
+  chained `prevHash` -> `entryHash` digests. A call is refused when the log cannot be written, and when the
+  entry fails after the call was made, its answer is withheld and the agent is told not to repeat it.
+  Verify offline any time:
 
   ```powershell
   certapi mcp --verify-audit .\mcp-audit.jsonl
