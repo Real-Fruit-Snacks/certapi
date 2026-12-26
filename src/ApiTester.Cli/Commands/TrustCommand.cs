@@ -47,7 +47,8 @@ public static class TrustCommand
                 Add(positionals[1], thumbprint, fromUrl, cert, fromUrlTransport,
                     caFlag ? (caThumbprint ?? "") : null, spkiFlag ? (spkiValue ?? "") : null, workspace, targetPath, services, stderr),
             "remove" when positionals.Count == 2 =>
-                Remove(positionals[1], thumbprint, workspace, targetPath, services, stderr),
+                Remove(positionals[1], OnePin(thumbprint, fromUrl, caFlag ? (caThumbprint ?? "") : null, spkiFlag ? (spkiValue ?? "") : null),
+                    workspace, targetPath, stderr),
             _ => throw new CliUsageException(Help)
         };
     }
@@ -246,12 +247,24 @@ public static class TrustCommand
         return value.ToLowerInvariant();
     }
 
-    private static int Remove(
-        string host, string? thumbprint, string? workspace, string targetPath,
-        CliServices services, TextWriter stderr)
+    /// <summary>The pin `trust remove` is to take out, by the option it was added with; null for every
+    /// pin of the host.</summary>
+    private static string? OnePin(string? thumbprint, string? fromUrl, string? ca, string? spki)
+    {
+        if (fromUrl is not null)
+            throw new CliUsageException("--from-url is for trust add. Name the pin to remove with --thumbprint <t>, --ca <t> or --spki <b64>; `certapi trust list` shows them.");
+        if (ca?.Length == 0 || spki?.Length == 0)
+            throw new CliUsageException("trust remove needs to know which pin: --ca <t> or --spki <b64>, as `certapi trust list` shows it.");
+        if (new[] { thumbprint, ca, spki }.Count(p => p is not null) > 1)
+            throw new CliUsageException("Name one pin to remove: --thumbprint <t>, --ca <t> or --spki <b64>.");
+        if (spki is not null)
+            return NormalizeSpki(spki) ?? throw new CliUsageException($"--spki expects base64 of a SHA-256 (44 characters), got '{spki}'.");
+        return (thumbprint ?? ca) is { } digits ? NormalizeThumbprint(digits) ?? digits : null;
+    }
+
+    private static int Remove(string host, string? thumbprint, string? workspace, string targetPath, TextWriter stderr)
     {
         host = NormalizeHost(host, out _);
-        if (thumbprint is not null) thumbprint = NormalizeThumbprint(thumbprint) ?? thumbprint;
         int removed = 0;
         CliWorkspace.Update(workspace, targetPath, fresh =>
         {
