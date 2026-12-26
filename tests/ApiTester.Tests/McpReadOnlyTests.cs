@@ -33,11 +33,11 @@ public sealed class McpReadOnlyTests : IAsyncDisposable
 
     private string Url(string path = "/orders/1") => _site.BaseUrl + path;
 
-    private void AssertBlocked(ToolResult result, string method = "DELETE")
+    private void AssertBlocked(ToolResult result)
     {
         Assert.True(result.IsError, result.Json);
         Assert.Contains("--read-only", result.Json);
-        Assert.Contains($"'{method}'", result.Json.Replace("\\u0027", "'"));
+        Assert.Contains("header asks for HTTP DELETE, which is not permitted", result.Json);
         Assert.Empty(_site.Requests);
     }
 
