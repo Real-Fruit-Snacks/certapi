@@ -84,6 +84,15 @@ public sealed class SavedMethodVariableTests : IAsyncDisposable
         Assert.Empty(_site.Requests);
     }
 
+    /// <summary>The methods in the registry of IANA, but for PRI, which nobody may send.</summary>
+    [Fact]
+    public void Every_registered_method_is_known()
+    {
+        const string registered = "ACL BASELINE-CONTROL BIND CHECKIN CHECKOUT CONNECT COPY DELETE GET HEAD LABEL LINK LOCK MERGE MKACTIVITY MKCALENDAR MKCOL MKREDIRECTREF " +
+            "MKWORKSPACE MOVE OPTIONS ORDERPATCH PATCH POST PROPFIND PROPPATCH PUT QUERY REBIND REPORT SEARCH TRACE UNBIND UNCHECKOUT UNLINK UNLOCK UPDATE UPDATEREDIRECTREF VERSION-CONTROL";
+        Assert.Empty(registered.Split(' ').Where(m => !SafeModePolicy.IsKnownMethod(m)));
+    }
+
     [Fact]
     public void Bench_and_export_fill_it_in_too()
     {
