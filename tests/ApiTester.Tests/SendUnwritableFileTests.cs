@@ -83,4 +83,27 @@ public sealed class SendUnwritableFileTests
         Assert.True(r.Code == 0, r.Err);
         Assert.Single(server.Requests);
     }
+
+    /// <summary>The cookies of the whole session are lost, so the command did not do what it was asked to.</summary>
+    [Trait("Category", "WindowsOnly")]
+    [Fact]
+    public async Task Serve_fails_when_its_cookie_jar_cannot_be_written()
+    {
+        await using var site = new RawHttpServer(_ => RawHttpServer.Response(200, "OK", "ok", "Set-Cookie: a=1"));
+        using var folder = new CliFolder();
+        var ended = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var console = new HeldConsole(marker: null);
+        await using (var serve = await RunningCommand.StartAsync(port => ["serve", site.BaseUrl, "--port", $"{port}", "--no-config", $"--cookie-jar={folder.File("jar")}"], console, (args, output, error, services) =>
+        {
+            int code = CliApp.Run(args, output, error, services: services);
+            ended.TrySetResult(code);
+            return code;
+        }))
+        {
+            await Wire.SendAsync(serve.Port, "GET / HTTP/1.1", "Connection: close");
+            Directory.CreateDirectory(folder.File("jar"));   // in the place of the file
+        }
+        Assert.Equal(ExitCodes.Failure, await ended.Task.WaitAsync(Wire.Limit));
+        Assert.Contains("the cookie jar was not written", console.ToString());
+    }
 }
