@@ -177,7 +177,7 @@ public sealed partial class ApiClient
         }
 
         /// <summary>A multipart file part that cannot be read.</summary>
-        private ApiResponse UnreadableFile(IOException ex)
+        private ApiResponse UnreadableFile(Exception ex)
         {
             stopwatch.Stop();
             return new ApiResponse
