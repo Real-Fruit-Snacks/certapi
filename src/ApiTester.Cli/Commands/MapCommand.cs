@@ -60,6 +60,8 @@ public static class MapCommand
             if (idx <= 0) throw new CliUsageException($"Malformed header '{raw}' (expected 'Name: Value').");
             headers.Add(new(raw[..idx].Trim(), raw[(idx + 1)..].Trim()));
         }
+        // Typed, so it comes before the profile's headers, as a typed header does.
+        if (!string.IsNullOrWhiteSpace(token)) AddressCredentials.Add(headers, "Bearer " + token.Trim());
         var sent = services.Profile?.WithStandingHeaders(headers) ?? headers;
         if (services.SafeMode && SafeModePolicy.DescribeHttpBlock("GET", sent) is { } blocked) throw new CliUsageException(blocked);
 

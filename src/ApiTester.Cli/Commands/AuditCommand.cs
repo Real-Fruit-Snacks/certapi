@@ -104,6 +104,8 @@ public static class AuditCommand
 
         var state = CliWorkspace.LoadLight(services.Profile?.Workspace, services.LiveStatePath);
         var trust = new TrustPredicates(state).For(TokenService.HostOf(positionals[0]));
+        // Typed, so it comes before the profile's headers, as a typed header does.
+        if (!string.IsNullOrWhiteSpace(token)) AddressCredentials.Add(headers, "Bearer " + token.Trim());
         var sent = services.Profile?.WithStandingHeaders(headers) ?? headers;
         if (services.SafeMode && SafeModePolicy.DescribeHttpBlock(method, sent) is { } overrideBlock)
             throw new CliUsageException(overrideBlock);

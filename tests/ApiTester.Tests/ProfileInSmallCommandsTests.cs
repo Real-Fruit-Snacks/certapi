@@ -104,4 +104,23 @@ public sealed class ProfileInSmallCommandsTests
         opened = asked;
         return (code, se.ToString());
     }
+
+    [Theory]
+    [InlineData("audit")]
+    [InlineData("map")]
+    public async Task A_typed_token_goes_before_the_profile_s(string command)
+    {
+        await using var server = Site();
+        using var folder = new CliFolder();
+        string config = folder.Write("c.json", """{"profiles":{"p":{"headers":{"Authorization":"Bearer theirs"}}}}""");
+
+        folder.Run(command, server.BaseUrl + "/", "--token", "typed", "--config", config, "--profile", "p");
+        Assert.NotEmpty(server.Requests);
+        Assert.All(server.Requests, r => Assert.NotEqual("Bearer theirs", r.Header("Authorization")));
+        Assert.Contains(server.Requests, r => r.Header("Authorization") == "Bearer typed");
+
+        server.Requests.Clear();
+        folder.Run(command, server.BaseUrl + "/", "--config", config, "--profile", "p");
+        Assert.Contains(server.Requests, r => r.Header("Authorization") == "Bearer theirs");
+    }
 }
