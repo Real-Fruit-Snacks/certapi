@@ -845,10 +845,10 @@ public static partial class McpCommand
             }
             if (entries.Count == 0) return;
             var leftOut = CassetteArchive.AppendEntries(path, entries, includeSecrets: false, toolVersion: Version());
-            if (CassetteArchive.UnreadBodiesNote(entries) is { } unread) stderr?.WriteLine(unread);
             for (int i = leftOut.Count; i < entries.Count; i++) tracker.RecordCassetteEntry();
             if (leftOut.Count > 0)
                 stderr?.WriteLine($"certapi mcp warning · {leftOut.Count} exchange(s) not recorded: the cassette is full");
+            if (CassetteArchive.UnreadBodiesNote(entries) is { } unread) stderr?.WriteLine($"certapi mcp {unread}");
         }
         catch (Exception ex)
         {
