@@ -157,14 +157,14 @@ public static class MarkdownSecrets
         string n = name.Trim();
         if (SecretNames.Contains(n) || n.Contains("password", StringComparison.OrdinalIgnoreCase) ||
             n.Contains("secret", StringComparison.OrdinalIgnoreCase) || IsSecretKey(n, header: false)) return true;
-        // user[token] and token[] are how a form writes what JSON has as an object or a list: the last name
-        // counts, and an empty or numeric one only says which.
+        // user[token], token[current] and token[] are how a form writes what JSON has as an object or a list.
+        // An empty or numeric name only says which.
         if (n.EndsWith(']') && n.IndexOf('[') is >= 0 and int open)
         {
-            string last = n[..open];
+            var hidden = default(HiddenValues).In(n[..open]);
             foreach (string step in n[(open + 1)..].Split('[', ']'))
-                if (step.Trim().Trim('\'', '"') is { Length: > 0 } inner && !inner.All(char.IsAsciiDigit)) last = inner;
-            return IsSecretField(last);
+                if (step.Trim().Trim('\'', '"') is { Length: > 0 } inner && !inner.All(char.IsAsciiDigit)) hidden = hidden.In(inner);
+            return hidden.Here;
         }
         foreach (string word in SecretEndings)
         {
