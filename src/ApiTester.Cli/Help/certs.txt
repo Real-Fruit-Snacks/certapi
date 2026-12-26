@@ -20,7 +20,8 @@ the Fleet Certificate Health Radar (--health) across your store and remote TLS e
   --valid-only               Hide already-expired certificates
   --client-auth-only         Show only certificates carrying the Client Authentication EKU
   --expiring-within <days>   Show only certificates expired or expiring within <days> days
-  --fail                     With --expiring-within: exit 1 when any matching certificate is found
+  --fail                     With --expiring-within: exit 1 when any matching certificate is found,
+                             or when the one given to --inspect / --inspect-file expires by then
   --inspect <thumb|subject>  Show full X.509 details for one store certificate
   --inspect-file <path>      Show full X.509 details for a .pfx/.p12/.pem/.crt/.cer file; its
                              chain can use the other certificates in the file

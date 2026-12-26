@@ -164,6 +164,17 @@ public static class CertsCommand
         if (checkRevocation && inspectQuery is null && inspectFile is null)
             throw new CliUsageException("--check-revocation checks one certificate: name it with --inspect or --inspect-file.");
 
+        if (fail && expiringRaw is null)
+            throw new CliUsageException("--fail only applies together with --expiring-within <days>.");
+
+        int? expiringDays = null;
+        if (expiringRaw is not null)
+        {
+            if (!int.TryParse(expiringRaw, out int d) || d < 0)
+                throw new CliUsageException($"--expiring-within expects a non-negative integer number of days, got '{expiringRaw}'.");
+            expiringDays = d;
+        }
+
         if (inspectQuery is not null || inspectFile is not null)
         {
             X509Certificate2? owned = null;
@@ -186,24 +197,17 @@ public static class CertsCommand
                 var details = CertificateInspector.Inspect(target, checkRevocation, extra: others);
                 if (json) stdout.WriteLine(ReportWriter.Write(details, ReportJson.Certificate, indented: true));
                 else stdout.WriteLine(CertificateInspector.FormatText(details));
-                return ExitCodes.Ok;
+                if (expiringDays is not { } within || target.NotAfter > DateTime.Now.AddDays(within)) return ExitCodes.Ok;
+                stderr.WriteLine(target.NotAfter < DateTime.Now
+                    ? $"The certificate expired on {target.NotAfter:yyyy-MM-dd}."
+                    : $"The certificate expires within {within} day(s), on {target.NotAfter:yyyy-MM-dd}.");
+                return fail ? ExitCodes.Failure : ExitCodes.Ok;
             }
             finally
             {
                 owned?.Dispose();
                 foreach (var other in others) other.Dispose();
             }
-        }
-
-        if (fail && expiringRaw is null)
-            throw new CliUsageException("--fail only applies together with --expiring-within <days>.");
-
-        int? expiringDays = null;
-        if (expiringRaw is not null)
-        {
-            if (!int.TryParse(expiringRaw, out int d) || d < 0)
-                throw new CliUsageException($"--expiring-within expects a non-negative integer number of days, got '{expiringRaw}'.");
-            expiringDays = d;
         }
 
         var now = DateTime.Now;
