@@ -20,7 +20,7 @@ public sealed class ProfileInSmallCommandsTests
     {
         await using var server = Site();
         using var folder = new CliFolder();
-        string config = folder.Write("c.json", """{"profiles":{"p":{"proxy":"http://127.0.0.1:PORT"}}}""".Replace("PORT", $"{ClosedPort()}"));
+        string config = folder.Write("c.json", """{"profiles":{"p":{"proxy":"http://127.0.0.1:PORT"}}}""".Replace("PORT", $"{ClosedPort.Number}"));
 
         folder.Run([command, server.BaseUrl + "/", .. options, "--config", config, "--profile", "p"]);
 
@@ -103,12 +103,5 @@ public sealed class ProfileInSmallCommandsTests
         });
         opened = asked;
         return (code, se.ToString());
-    }
-
-    private static int ClosedPort()
-    {
-        using var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
-        listener.Start();
-        return ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
     }
 }
