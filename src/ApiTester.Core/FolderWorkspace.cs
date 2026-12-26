@@ -1262,7 +1262,7 @@ public static class FolderWorkspace
         // Request line (clean runnable .http syntax, zero plaintext secrets)
         string method = string.IsNullOrWhiteSpace(r.Method) ? "GET" : InCapitals(r.Method.Trim());
         // Written as it is, it would keep the whole workspace from being read again.
-        if (MethodEnd(method) != method.Length || !IsHttpMethodToken(method))
+        if (MethodEnd(method) != method.Length || !IsHttpMethodToken(method) || method.AsSpan().ContainsAny('\r', '\n'))
             throw new InvalidOperationException(
                 $"The request '{safeName}' cannot be saved: '{SanitizeDirectiveValue(method)}' is not an HTTP method. " +
                 "A method is one word that starts with a letter, or a {{variable}}.");
