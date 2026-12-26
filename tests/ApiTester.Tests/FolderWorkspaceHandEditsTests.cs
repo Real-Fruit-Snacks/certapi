@@ -544,6 +544,48 @@ public sealed class FolderWorkspaceHandEditsTests : IDisposable
         Assert.Contains(state.SecretWarnings, w => w.Contains("collections/r.http (body)"));
     }
 
+    /// <summary>Another part of a multipart body is another place, as another field is.</summary>
+    [Theory]
+    [InlineData("; name=\"internal\"", "; name=\"public\"")]
+    [InlineData("; name=\"a\"; filename=\"a.json\"", "; name=\"b\"; filename=\"b.json\"")]
+    [InlineData("; filename=\"a.json\"", "; filename=\"b.json\"")]
+    public void The_password_of_a_schema_stays_in_its_part(string first, string second)
+    {
+        const string file = "collections/r.http";
+        static string Part(string of, string name, string token) =>
+            $$"""
+            --B
+            Content-Disposition: form-data{{of}}
+            Content-Type: application/json
+
+            {"name":"{{name}}","$ref":"s.json?sig={{token}}"}
+
+            """.Replace("\r\n", "\n");
+        Save(Node("r", new() { Method = "POST", BaseUrl = "https://api.example", ContentType = "multipart/form-data; boundary=B", Body = Part(first, "old", "MINE") + "--B--\n" }));
+        Assert.DoesNotContain("MINE", TrackedText());
+
+        Edit(file, "\"old\"", "\"new\"");
+        Assert.Contains("sig=MINE", Request("r").Body);
+        Assert.Empty(Load().SecretWarnings);
+
+        Edit(file, "--B--", Part(second, "other", "REDACTED") + "--B--");
+        var state = Load();
+        string sent = string.Concat(state.Collections.Single(n => n.Name == "r").Request!.Body!.Where(c => !char.IsWhiteSpace(c)));
+        Assert.Contains("""{"name":"new","$ref":"s.json?sig=MINE"}""", sent);
+        Assert.Contains("""{"name":"other","$ref":"s.json?sig=REDACTED"}""", sent);
+        Assert.Contains(state.SecretWarnings, w => w.Contains("collections/r.http (body)"));
+    }
+
+    [Fact]
+    public void Two_fields_of_one_name_keep_their_order_whatever_the_name_holds()
+    {
+        const string body = """[{"name":"old","a\u0000":{"password":"FIRST"}},{"a\u0000":{"password":"SECOND"}}]""";
+        Save(Node("r", new() { Method = "POST", BaseUrl = "https://api.example", ContentType = "application/json", Body = body }));
+        Edit("collections/r.http", "\"old\"", "\"new\"");
+        string sent = Request("r").Body!;
+        Assert.True(sent.IndexOf("FIRST", StringComparison.Ordinal) is >= 0 and int first && first < sent.IndexOf("SECOND", StringComparison.Ordinal), sent);
+    }
+
     [Fact]
     public void Two_passwords_for_one_address_of_a_schema_are_not_guessed_after_an_edit()
     {
