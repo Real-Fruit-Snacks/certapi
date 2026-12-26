@@ -6,6 +6,59 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+Fixes for the parts that fewer people use: cassettes, the MCP server, folder workspaces, the gateway and the proxy. Three things may need a look: a wrong name or value in `certapi.config.json` now stops the program, options that had no effect are refused, and `workspace import-dir` no longer takes over certificate pins by itself.
+
+### Security
+
+- An unknown field or a value of the wrong type in `certapi.config.json` is an error that names it. A misspelled `safeMode` used to leave writes enabled, and a `token` written as a number left the gateway open. Field names may be in any case.
+- `workspace import-dir` names the certificate pins of a folder and leaves them out unless you add `--trust-pins`. It used to trust them without asking. `--replace` keeps your own pins and your own setting for certificate errors. A warning names every request that would send a saved secret to another host, also when only a variable changed, accept any certificate or use another proxy.
+- `mcp --print-config` keeps `--safe-mode`, `--config`, `--profile` and the other global options in what it writes, and refuses a `--proxy-header` that holds a credential.
+- `mcp --audit-log` refuses a call that it can't log, logs calls whose arguments are refused, and withholds an answer whose entry could not be written. `graphql_introspect` no longer passes on a header that asks for another HTTP method.
+- Safe mode also looks at headers from `cassette replay -H`, `map`, `ws`, `signalr` and the configuration profile, and at headers whose name is a variable.
+- Cassettes, HAR files and drift snapshots no longer keep credentials from bodies in UTF-16, Latin-1 and other charsets, from binary WebSocket frames, or from inside an object or list that a secret field holds. When a body is not text, `cassette record`, `batch --cassette` and `serve --record` say that they could not look for credentials in it.
+- `serve --record` and `mitm` redact passwords in bodies that are not UTF-8 text, such as a form with a file in it. `mitm` unpacks compressed request bodies for that and leaves out one it can't read. `send --har` looks inside multipart fields and files that hold JSON or XML.
+- `send --frames`, `--trace-verbose`, `map --json`, `run --md`, `run --junit`, `export openapi`, `crawl --json`, run reports and shadow drift hid credentials in most places, and now also a token that is split over several HTTP/2 frames or cut at the end of a long value, cookie values, a key in a request's name, and names written with escapes or brackets (`access%5Ftoken=`, `user[token]=`).
+- `mcp --redact-pii` and `--redact-regex` also look at numbers in JSON.
+- `inspect` shows only the lengths of the values in a private key. The password of a proxy from `HTTP_PROXY` or `HTTPS_PROXY` no longer appears in error messages.
+- `doctor` no longer sends a proxy password unencrypted to an `https://` proxy. It says that it can't test such a proxy.
+- `signalr` leaves API key headers behind when the hub sends the client to another site, and `cors` a cookie. `cors` treats names under `co.uk`, `github.io` and similar suffixes as separate sites.
+- The gateway no longer passes on `Proxy-Connection` or the headers that `Connection` names.
+- Response headers and reason phrases have a `?` for each control character when they are printed, so a server can't write over the terminal with them. Files and JSON have them as they came.
+- `audit` says when it could not check TLS 1.0 and 1.1, for example behind a proxy (`CERTAPI-TLS-007`). It used to count that as refused. A server that agrees to an old version before it asks for a client certificate is reported.
+
+### Changed
+
+- Options that had no effect are refused: `token --for` without `--save`, `send --gql-variables` without `--graphql`, `--windows-password` without `--windows-user`, `--har-include-secrets` without `--har`, `cors --suggest` with `--diff`, `cassette --html-report` outside `diff`, `diff-env --json` with `--github-annotations`, `--sni` with `--http3`, a certificate for `mqtt://` or `ws://` brokers, and stray words after `pki issue`, `list` and `serve`.
+- More commands exit 1 when they could not do their work: `audit` without an answer, `cors --audit` with requests that got none, `crawl` with pages it could not read, `send --capture` when the value is not in the answer, `send --wire-file` and `trace --out` when a file could not be written, and `daemon` when the daemon does not answer.
+- `audit`, `guard`, `map` and `tui` use the proxy, CA files and certificate of the configuration profile, and all but `guard` its headers. Every command with `--workspace` starts from the workspace that the profile names.
+- A `schema` assertion fails when its schema is a list, a text or a number. It used to pass.
+- An unknown command gets one line, with a suggestion when a command is close to it.
+
+### Fixed
+
+- `trust remove --ca` and `--spki` remove the pin they name. They used to remove every pin of the host.
+- A folder workspace brings back every request method, address and variable name. One unusual method used to make the folder unreadable.
+- A variable as the method of a saved request is filled in by `run`, chains, `bench`, `diff-env`, `export code`, `tui` and the MCP tools.
+- `tui` sends a saved request with its variables, sign-in, certificate and transport settings, as `run` does.
+- `run --data` stops at a quote that is never closed and at a JSON item that is not an object. It used to run fewer rows.
+- `run` goes on with the next request when the file for a body can't be read.
+- `--assert` compares a value as typed, runs of spaces included. `send -w` leaves backslashes in values alone.
+- A pasted cURL command keeps emoji written as `\ud83d\ude00`, and line breaks in its cmd form no longer gain a space.
+- `--aws-sigv4` reads the region and service from the names of OpenSearch, dualstack, FIPS, dashed S3 and private endpoints, and asks for them when the name does not say. A signed `Content-MD5` header (`--hmac-set`) is sent.
+- `diff-env --openapi` no longer reports HEAD, 204, 205 and 304 answers as breaking for having no body. It follows paths given as a `$ref` and names what it can't compare. `TRACE` is sent only with `--include-mutations`.
+- The OpenAPI import follows such paths too, imports `TRACE` operations and names everything it leaves out. An imported WSDL whose namespace has a `&` in it gives a valid request.
+- `export openapi --from-har` keeps the slash at the end of a path, `export sdk` keeps methods such as PROPFIND and PURGE, and `export markdown` writes a note for every environment and chain. It used to hang on two requests with the same long name.
+- HAR files name HTTP/2 and HTTP/3 correctly. `twin` replays a recorded event stream with its recorded status.
+- gRPC calls work through `serve --h2-listener`. A `--routes` file whose `upstream` has a path gets a note that the path is not used.
+- `certs --inspect` and `--inspect-file` work with `--expiring-within` and `--fail`, and find the certificates of a PEM bundle behind a long preamble. JA4S is right for servers that ask for a second ClientHello.
+- `inspect` and `token inspect` read a token whose times are out of range or in milliseconds, and `token` and `signalr` an answer whose charset .NET does not know, such as `utf8`. A cookie file with an expiry too large for a date can be read.
+- `doctor` gives up on a proxy that never answers and takes a tunnel as open only on status 200. `daemon stop`, `status` and `start` no longer wait for ever.
+- `cors --diff` no longer calls two addresses that did not answer identical. `cors --audit` on a WebSocket grades look-alike origins as it does for HTTP.
+- `trace --out` keeps an earlier capture until there is something to put in its place.
+- `call` takes options before the document and the operation. `fuzz --match` and `--hide` take `2xx` and refuse what is not a status code.
+- `bench --raw-engine` uses a `Host` header over HTTP/2.
+- The mock server and the local test server close a WebSocket message over 16 MB with code 1009.
+
 ## [4.1.0] - 2026-12-25
 
 `certapi update` now checks where a file was built before it replaces anything. `certapi.exe` is 19.93 MiB.
