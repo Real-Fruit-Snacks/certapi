@@ -13,7 +13,7 @@ namespace ApiTester.Tests;
 /// released software was wrong; the record of it was.</para></summary>
 public class ChangelogTests
 {
-    private static string? FindRepoFile(string name)
+    internal static string? FindRepoFile(string name)
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir is not null)

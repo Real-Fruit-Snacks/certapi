@@ -20,6 +20,14 @@ jobs:
       id-token: write
 
     steps:
+      # certapi update accepts only files that were attested from main (ReleaseProvenance.cs).
+      - name: Refuse to run from anywhere but main
+        if: github.ref != 'refs/heads/main'
+        shell: bash
+        run: |
+          echo "::error::Run this workflow from main. Installed copies refuse an update that was attested from $GITHUB_REF."
+          exit 1
+
       - name: Checkout tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
