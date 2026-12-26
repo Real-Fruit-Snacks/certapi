@@ -103,10 +103,11 @@ internal sealed class FolderSecrets
         foreach (string key in keys)
         {
             if (!Values.TryGetValue(key, out string? stored) || stored.Length == 0) continue;
-            foreach (var (name, values) in ByName(stored))
+            var kept = ByName(stored);
+            foreach (var (name, here) in written)
             {
-                if (found.ContainsKey(name) || !written.TryGetValue(name, out var here) || !here.Any(MarkdownSecrets.IsStandIn)) continue;
-                if (InOrder(values, here.Count) is not { } filled) continue;
+                if (found.ContainsKey(name) || !here.Any(MarkdownSecrets.IsStandIn)) continue;
+                if (Of(kept, name, here.Count) is not { } filled) continue;
                 found[name] = filled;
                 Used.Add(key);
             }
@@ -147,6 +148,17 @@ internal sealed class FolderSecrets
             });
             return names;
         }
+    }
+
+    /// <summary>The stored values for <paramref name="count"/> places of this name. The one in the address of a
+    /// schema is that of the same address, or else the only one that its user has at that site.</summary>
+    private static List<string>? Of(Dictionary<string, List<string>> stored, string name, int count)
+    {
+        var values = stored.GetValueOrDefault(name);
+        int mark = name.LastIndexOf(MarkdownSecrets.RefMark);
+        if (mark < 0) return values is null ? null : InOrder(values, count);
+        values ??= stored.Where(s => s.Key.StartsWith(name[..(mark + 1)], StringComparison.Ordinal)).SelectMany(s => s.Value).ToList();
+        return values.Distinct().Count() == 1 ? Enumerable.Repeat(values[0], count).ToList() : null;
     }
 
     /// <summary>The stored values for <paramref name="count"/> places of one name, or null when it cannot

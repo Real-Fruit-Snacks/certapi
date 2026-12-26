@@ -567,12 +567,22 @@ public static class MarkdownSecrets
         bool HideInRef(int close)
         {
             int end = close < 0 ? unclosed : close;
-            string place = Unescape(text[(i + 1)..end]), safe = ReplaceInRef(place, inside.TryPeek(out var around) ? around.Path + next : "", with);
+            string raw = text[(i + 1)..end];
+            int whole = close < 0 ? WholeEscapes(raw) : raw.Length;
+            string place = Unescape(raw[..whole]), safe = ReplaceInRef(place, inside.TryPeek(out var around) ? around.Path + next : "", with);
             if (safe == place) return false;
-            rebuilt.Append('"').Append(System.Text.Json.JsonEncodedText.Encode(safe, RedactedJsonOptions.Encoder));
+            rebuilt.Append('"').Append(System.Text.Json.JsonEncodedText.Encode(safe, RedactedJsonOptions.Encoder)).Append(raw, whole, raw.Length - whole);
             i = close < 0 ? end : end + 1;
             if (close >= 0) rebuilt.Append('"');
             return changed = true;
+        }
+
+        // The length of a string without the escape that it was cut in.
+        static int WholeEscapes(string raw)
+        {
+            for (int k = raw.IndexOf('\\'), length; k >= 0; k = raw.IndexOf('\\', k + length))
+                if (k + (length = k + 1 < raw.Length && raw[k + 1] == 'u' ? 6 : 2) > raw.Length) return k;
+            return raw.Length;
         }
 
         // A JSON string cannot hold a raw line break, so one ends the search: a quote with no
@@ -608,12 +618,25 @@ public static class MarkdownSecrets
     }
 
     /// <summary>The address of a schema (<c>$ref</c>) with its credentials replaced, for both ways to read JSON:
-    /// what one hides, the other has to find again.</summary>
+    /// what one hides, the other has to find again. <paramref name="with"/> gets a name made of the path, the site
+    /// with its user, the credential and the whole address, with <see cref="RefMark"/> between them: a list can hold
+    /// many addresses, and the password of one site must not go to another.</summary>
     private static string ReplaceInRef(string place, string path, Func<string, string, string>? with)
     {
-        string Each(string name, string value) => IsVariableReference(value) ? value : with?.Invoke(path + name, value) ?? StandIn;
-        return place.StartsWith("//", StringComparison.Ordinal) ? ReplaceInUrl("https:" + place, Each)["https:".Length..] : ReplaceInUrl(place, Each);
+        bool bare = place.StartsWith("//", StringComparison.Ordinal);
+        string url = bare ? "https:" + place : place;
+        string shown = ReplaceInUrl(url, (_, value) => IsVariableReference(value) ? value : StandIn);
+        if (with is not null)
+        {
+            int host = shown.IndexOf("://", StringComparison.Ordinal), end = host < 0 ? 0 : shown.IndexOfAny(['/', '?', '#'], host + 3);
+            string site = end < 0 ? shown : shown[..end], whole = shown;
+            shown = ReplaceInUrl(url, (name, value) => IsVariableReference(value) ? value : with(string.Join(RefMark, path, site, name, whole), value));
+        }
+        return bare ? shown["https:".Length..] : shown;
     }
+
+    /// <summary>Stands between the parts of the name of a credential in the address of a schema.</summary>
+    internal const char RefMark = '\0';
 
     private static bool RedactJson(System.Text.Json.Nodes.JsonNode node, HiddenValues hidden = default)
     {
