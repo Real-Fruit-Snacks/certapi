@@ -92,7 +92,9 @@ public sealed class SendMoreThanOnceTests
     public async Task What_the_answers_set_goes_into_the_cookie_jar(string repeated)
     {
         int n = 0;
-        await using var server = new RawHttpServer(_ => RawHttpServer.Response(200, "OK", "x", $"Set-Cookie: sid=v{Interlocked.Increment(ref n)}; Max-Age=600"));
+        // Only the first two answers set it: the watch may send again before it is stopped.
+        await using var server = new RawHttpServer(_ => RawHttpServer.Response(200, "OK", "x",
+            Interlocked.Increment(ref n) is var answer and <= 2 ? [$"Set-Cookie: sid=v{answer}; Max-Age=600"] : []));
         using var folder = new CliFolder();
         string jar = folder.File("jar.json");
         if (repeated == "--all-ips") Assert.Equal(0, folder.Run("send", server.BaseUrl + "/", repeated, "--cookie-jar", jar).Code);
@@ -121,18 +123,21 @@ public sealed class SendMoreThanOnceTests
         Assert.Contains("1 address ", r.Out);
     }
 
-    /// <summary>Runs `send --watch` until the server has had this many requests, and returns its messages.</summary>
-    private static async Task<string> WatchAsync(RawHttpServer server, int requests, params string[] options)
+    /// <summary>Runs `send --watch` until it has printed this many answers, at least, and returns its messages.
+    /// What it does with an answer it has printed, it still does after it is stopped.</summary>
+    private static async Task<string> WatchAsync(RawHttpServer server, int answers, params string[] options)
     {
         int before = server.Requests.Count;
         using var stop = new CancellationTokenSource();
         var se = new StringWriter();
-        var so = new StringWriter();
+        var text = new StringWriter();
+        var so = TextWriter.Synchronized(text);   // locks itself, so that is the lock to read under
+        int Lines() { lock (so) return text.ToString().Split('\n').Length - 1; }
         var run = Task.Run(() => CliApp.Run(["send", server.BaseUrl + "/", "--watch", "0.05", .. options, "--no-config"], so, se, services: Servers.RunningCommand.Services(stop.Token)));
-        await Servers.ServersTests.WaitUntil(() => so.ToString().Split('\n').Length > requests || run.IsCompleted);
+        await Servers.ServersTests.WaitUntil(() => Lines() >= answers || run.IsCompleted);
         stop.Cancel();
         Assert.True(await run.WaitAsync(TimeSpan.FromSeconds(20)) == 0, se.ToString());
-        Assert.True(server.Requests.Count - before >= requests);
+        Assert.True(server.Requests.Count - before >= answers);
         return se.ToString();
     }
 
