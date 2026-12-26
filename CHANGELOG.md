@@ -10,27 +10,27 @@ Fixes for the parts that fewer people use: cassettes, the MCP server, folder wor
 
 ### Security
 
-- An unknown field or a value of the wrong type in `certapi.config.json` is an error that names it. A misspelled `safeMode` used to leave writes enabled, and a `token` written as a number left the gateway open. Field names may be in any case.
-- `workspace import-dir` names the certificate pins of a folder and leaves them out unless you add `--trust-pins`. It used to trust them without asking. `--replace` keeps your own pins and your own setting for certificate errors. A warning names every request that would send a saved secret to another host, also when only a variable changed, accept any certificate or use another proxy.
+- An unknown field or a value of the wrong type in `certapi.config.json` is an error that names it. A misspelled `safeMode` used to leave writes enabled, and a `token` written as a number left the gateway open. Field names may be in any case. Two profiles whose names differ only in case are refused as well.
+- `workspace import-dir` names the certificate pins of a folder and leaves them out unless you add `--trust-pins`. It used to trust them without asking. `--replace` keeps your own pins and your own setting for certificate errors. A warning names every request, new ones too, that would send a saved secret or your client certificate to another host, also when only a variable changed, accept any certificate or use another proxy.
 - `mcp --print-config` keeps `--safe-mode`, `--config`, `--profile` and the other global options in what it writes, and refuses a `--proxy-header` that holds a credential.
-- `mcp --audit-log` refuses a call that it can't log, logs calls whose arguments are refused, and withholds an answer whose entry could not be written. `graphql_introspect` no longer passes on a header that asks for another HTTP method.
-- Safe mode also looks at headers from `cassette replay -H`, `map`, `ws`, `signalr` and the configuration profile, and at headers whose name is a variable.
-- Cassettes, HAR files and drift snapshots no longer keep credentials from bodies in UTF-16, Latin-1 and other charsets, from binary WebSocket frames, or from inside an object or list that a secret field holds. When a body is not text, `cassette record`, `batch --cassette` and `serve --record` say that they could not look for credentials in it.
+- `mcp --audit-log` refuses a call that it can't log, logs calls whose arguments are refused, and withholds an answer whose entry could not be written or that a `--redact-regex` takes too long over. `graphql_introspect` no longer passes on a header that asks for another HTTP method.
+- Safe mode also looks at headers from `cassette replay -H`, `map`, `ws`, `signalr`, `cors` on a WebSocket and the configuration profile, at the headers an HMAC signature adds, and at headers whose name is a variable.
+- Cassettes, HAR files and drift snapshots no longer keep credentials from bodies in UTF-16, Latin-1 and other charsets, from bodies compressed more than once, from binary WebSocket frames, or from inside an object or list that a secret field holds. When a body is not text, `cassette record`, `batch --cassette` and `serve --record` say that they could not look for credentials in it.
 - `serve --record` and `mitm` redact passwords in bodies that are not UTF-8 text, such as a form with a file in it. `mitm` unpacks compressed request bodies for that and leaves out one it can't read. `send --har` looks inside multipart fields and files that hold JSON or XML.
-- `send --frames`, `--trace-verbose`, `map --json`, `run --md`, `run --junit`, `export openapi`, `crawl --json`, run reports and shadow drift hid credentials in most places, and now also a token that is split over several HTTP/2 frames or cut at the end of a long value, cookie values, a key in a request's name, and names written with escapes or brackets (`access%5Ftoken=`, `user[token]=`).
-- `mcp --redact-pii` and `--redact-regex` also look at numbers in JSON.
+- `send --frames`, `--trace-verbose`, `map --json`, `run --md`, `run --junit`, `export openapi`, `crawl --json`, run reports and shadow drift hid credentials in most places, and now also a token that is split over several HTTP/2 frames or cut at the end of a long value, cookie values, a key in a request's name, and names written with escapes or brackets (`access%5Ftoken=`, `user[token]=`, `token[current]=`).
+- `mcp --redact-pii` and `--redact-regex` also look at numbers in JSON, and at bodies in another charset, which used to go out whole as base64. A note says when a body can't be read.
 - `inspect` shows only the lengths of the values in a private key. The password of a proxy from `HTTP_PROXY` or `HTTPS_PROXY` no longer appears in error messages.
 - `doctor` no longer sends a proxy password unencrypted to an `https://` proxy. It says that it can't test such a proxy.
 - `signalr` leaves API key headers behind when the hub sends the client to another site, and `cors` a cookie. `cors` treats names under `co.uk`, `github.io` and similar suffixes as separate sites.
-- The gateway no longer passes on `Proxy-Connection` or the headers that `Connection` names.
+- The gateway no longer passes on `Proxy-Connection` or the headers that `Connection` names. A caller can't name one there that the gateway sets itself, such as the key of a site.
 - Response headers and reason phrases have a `?` for each control character when they are printed, so a server can't write over the terminal with them. Files and JSON have them as they came.
 - `audit` says when it could not check TLS 1.0 and 1.1, for example behind a proxy (`CERTAPI-TLS-007`). It used to count that as refused. A server that agrees to an old version before it asks for a client certificate is reported.
 
 ### Changed
 
 - Options that had no effect are refused: `token --for` without `--save`, `send --gql-variables` without `--graphql`, `--windows-password` without `--windows-user`, `--har-include-secrets` without `--har`, `cors --suggest` with `--diff`, `cassette --html-report` outside `diff`, `diff-env --json` with `--github-annotations`, `--sni` with `--http3`, a certificate for `mqtt://` or `ws://` brokers, and stray words after `pki issue`, `list` and `serve`.
-- More commands exit 1 when they could not do their work: `audit` without an answer, `cors --audit` with requests that got none, `crawl` with pages it could not read, `send --capture` when the value is not in the answer, `send --wire-file` and `trace --out` when a file could not be written, and `daemon` when the daemon does not answer.
-- `audit`, `guard`, `map` and `tui` use the proxy, CA files and certificate of the configuration profile, and all but `guard` its headers. Every command with `--workspace` starts from the workspace that the profile names.
+- More commands exit 1 when they could not do their work: `audit` without an answer, `cors --audit` with requests that got none, `crawl` with pages it could not read, `send --capture` when the value is not in the answer, `send --wire-file` and `trace --out` when a file could not be written, `daemon` when the daemon does not answer, and `serve` when its cookie jar could not be written.
+- `audit`, `guard`, `map` and `tui` use the proxy, CA files and certificate of the configuration profile, and all but `guard` its headers. A typed `--token` wins over a header of the profile. Every command with `--workspace` starts from the workspace that the profile names.
 - A `schema` assertion fails when its schema is a list, a text or a number. It used to pass.
 - An unknown command gets one line, with a suggestion when a command is close to it.
 
@@ -38,8 +38,8 @@ Fixes for the parts that fewer people use: cassettes, the MCP server, folder wor
 
 - `trust remove --ca` and `--spki` remove the pin they name. They used to remove every pin of the host.
 - A folder workspace brings back every request method, address and variable name. One unusual method used to make the folder unreadable.
-- A variable as the method of a saved request is filled in by `run`, chains, `bench`, `diff-env`, `export code`, `tui` and the MCP tools.
-- `tui` sends a saved request with its variables, sign-in, certificate and transport settings, as `run` does.
+- A variable as the method of a saved request is filled in by `run`, chains, `bench`, `diff-env`, `export code`, `tui` and the MCP tools. Its value has to be a method that HTTP or an extension of it defines, so that no secret is sent or printed as one.
+- `tui` sends a saved request with its variables, sign-in, certificate and transport settings, as `run` does, and lists two with the same path apart.
 - `run --data` stops at a quote that is never closed and at a JSON item that is not an object. It used to run fewer rows.
 - `run` goes on with the next request when the file for a body can't be read.
 - `--assert` compares a value as typed, runs of spaces included. `send -w` leaves backslashes in values alone.
