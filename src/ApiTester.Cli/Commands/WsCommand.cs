@@ -57,6 +57,7 @@ public static class WsCommand
         bool interactive = ReferenceEquals(input, Console.In) && !Console.IsInputRedirected;
         if (services.SafeMode)
         {
+            if (SafeModePolicy.DescribeHttpBlock("GET", headerPairs) is { } blocked) throw new CliUsageException(blocked);
             if (toSend.Count > 0)
                 throw new CliUsageException(SafeModePolicy.DescribeBlockedAction("ws outbound --message"));
             if (expect == 0)
