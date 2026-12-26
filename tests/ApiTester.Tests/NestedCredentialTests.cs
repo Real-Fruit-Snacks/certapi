@@ -134,6 +134,22 @@ public class NestedCredentialTests
         public string? Unprotect(string stored) => System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(stored[SecretProtection.Prefix.Length..])).TrimEnd(' ');
     }
 
+    /// <summary>A line of escaped quotes without a last one: where it ends is looked up once, not once for
+    /// every quote.</summary>
+    [Fact]
+    public void Many_escaped_quotes_take_as_long_as_they_are()
+    {
+        static TimeSpan Taken(int count)
+        {
+            string text = "{\"password\":\"CANARY\",\n\"note\":" + string.Concat(Enumerable.Repeat("\"\\", count));
+            var watch = Stopwatch.StartNew();
+            Assert.DoesNotContain("CANARY", MarkdownSecrets.RedactJsonText(text));
+            return watch.Elapsed;
+        }
+        Taken(100);
+        Assert.True(Taken(200_000) < TimeSpan.FromSeconds(10));
+    }
+
     /// <summary>Text that does not parse, with a lot of numbers after a name: the name is looked up once, not
     /// once for every number.</summary>
     [Fact]
