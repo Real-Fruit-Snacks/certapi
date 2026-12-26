@@ -6240,7 +6240,9 @@ anything is replaced. A file that does not match is discarded, nothing changes, 
 Each file also needs valid build provenance: a statement, signed through
 [Sigstore](https://www.sigstore.dev/), that a release workflow on this repository's main branch made
 the file for that version. Someone who can edit a release can replace a file and its checksum, but not
-this proof. Without it nothing changes, and the exit code is 1. Releases before 4.0.0 have none; for
+this proof. Without it nothing changes, and the exit code is 1. The message says whether the file may have
+been replaced, GitHub gave no answer (try again later), or GitHub's answer has a form this version can't
+read (update by hand, as the message explains). Releases before 4.0.0 have none; for
 those only the SHA-256 is checked, and a note says so. To check a download yourself, use the GitHub CLI:
 `gh attestation verify certapi.exe --repo Real-Fruit-Snacks/certapi`.
 

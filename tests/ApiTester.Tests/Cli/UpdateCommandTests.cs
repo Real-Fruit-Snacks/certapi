@@ -22,9 +22,15 @@ public class UpdateCommandTests
 
     private static readonly ProvenanceSigner Signer = new();
 
+    /// <summary>GitHub's answer about the files as they left the workflow, whatever a server sends for them.</summary>
+    private static string Attestations(string tag, string workflow = ProvenanceSigner.ReleaseWorkflow) =>
+        Signer.Answer([("certapi.exe", Sha(NewCli)), ("msquic.dll", Sha(NewQuic)), ($"certapi-{tag.TrimStart('v')}.cdx.json", Sha(tag))], workflow);
+
     /// <summary>A releases API with one release, its assets served by the same server.</summary>
+    /// <param name="attestations">What the server sends for a file's digest, instead of the usual answer.</param>
+    /// <param name="bundle">What it sends for the address in <see cref="ProvenanceSigner.InAFile"/>.</param>
     private static MockServer Feed(int port, string tag, bool digests = true, string? cliBody = null, bool sums = false, bool quic = false,
-                                   string provenance = ProvenanceSigner.ReleaseWorkflow)
+                                   string provenance = ProvenanceSigner.ReleaseWorkflow, object? attestations = null, object? bundle = null, string? folder = null)
     {
         string dl = $"http://127.0.0.1:{port}/dl";
         object Asset(string name, string body) => digests
@@ -34,12 +40,12 @@ public class UpdateCommandTests
         if (quic) assets.Add(Asset("msquic.dll", NewQuic));
         if (sums) assets.Add(Asset("SHA256SUMS.txt", $"{Sha(NewCli)}  certapi.exe\n"));
         string release = JsonSerializer.Serialize(new { tag_name = tag, html_url = $"https://example.invalid/{tag}", assets });
-        // The files as they left the workflow, whatever the server sends for them.
-        string attestations = provenance == "" ? """{"attestations":[]}"""
-            : Signer.Answer([("certapi.exe", Sha(NewCli)), ("msquic.dll", Sha(NewQuic)), ($"certapi-{tag.TrimStart('v')}.cdx.json", Sha(tag))], provenance);
+        attestations ??= provenance == "" ? new { status = 404, body = """{"attestations":[]}""" } : new { status = 200, body = Attestations(tag, provenance) };
         var routes = new object[]
         {
-            new { match = new { path = "/attestations/*" }, respond = new { status = provenance == "" ? 404 : 200, body = attestations } },
+            new { match = new { path = "/attestations/*" }, respond = attestations },
+            new { match = new { path = "/bundles/*", headers = new { Authorization = "Bearer" } }, respond = new { status = 400, body = "a token does not belong here" } },
+            new { match = new { path = "/bundles/*" }, respond = bundle ?? new { status = 404 } },
             new { match = new { path = "/releases/latest" }, respond = new { status = 200, body = release } },
             new { match = new { path = $"/releases/tags/{tag}" }, respond = new { status = 200, body = release } },
             new { match = new { path = "/releases/tags/*" }, respond = new { status = 404, body = "{}" } },
@@ -47,7 +53,7 @@ public class UpdateCommandTests
             new { match = new { path = "/dl/msquic.dll" }, respond = new { status = 200, body = NewQuic } },
             new { match = new { path = "/dl/SHA256SUMS.txt" }, respond = new { status = 200, body = $"{Sha(NewCli)}  certapi.exe\n" } },
         };
-        var scenario = MockScenario.Parse(JsonSerializer.Serialize(new { routes }));
+        var scenario = MockScenario.Parse(JsonSerializer.Serialize(new { routes }), folder);
         return MockServer.Start(port, MockTlsMode.Http, scenario: scenario);
     }
 
@@ -66,7 +72,9 @@ public class UpdateCommandTests
         return new Install(dir, exe, app);
     }
 
-    private static (int Code, string Out, string Err) Run(Install i, int port, params string[] args)
+    private static (int Code, string Out, string Err) Run(Install i, int port, params string[] args) => RunWith(null, i, port, args);
+
+    private static (int Code, string Out, string Err) RunWith(string? token, Install i, int port, params string[] args)
     {
         var so = new StringWriter();
         var se = new StringWriter();
@@ -74,7 +82,7 @@ public class UpdateCommandTests
         {
             ExecutablePath = i.Exe,
             UpdateFeed = $"http://127.0.0.1:{port}/releases",
-            Environment = _ => null,
+            Environment = name => name == "GITHUB_TOKEN" ? token : null,
             UserConfigPath = null,
             LiveStatePath = Path.Combine(i.Dir, "state.json"),
             UpdateAuthorities = Signer.Authorities,
@@ -124,6 +132,142 @@ public class UpdateCommandTests
         Assert.Equal("old cli", File.ReadAllText(i.Exe));
         Assert.False(File.Exists(Path.Combine(i.Dir, "msquic.dll")));
     }
+
+    private static string FileAddress(int port) => $"http://127.0.0.1:{port}/bundles/1.json.sn?sig=secret";
+
+    /// <summary>For some repositories GitHub sends no statement, only the address of a compressed file with it.</summary>
+    [Fact]
+    public async Task A_statement_that_GitHub_keeps_in_a_file_is_read_from_there_without_the_token()
+    {
+        int port = FreePort();
+        using var i = Installed();
+        var (answer, file) = ProvenanceSigner.InAFile(Attestations("v99.0.0"), FileAddress(port));
+        File.WriteAllBytes(Path.Combine(i.Dir, "bundle"), file);
+        await using var feed = Feed(port, "v99.0.0", quic: true, attestations: new { body = answer }, bundle: new { bodyFile = "bundle" }, folder: i.Dir);
+        var r = RunWith("ghp_example", i, port);
+        Assert.True(r.Code == 0, r.Err);
+        Assert.Equal(NewCli, File.ReadAllText(i.Exe));
+        Assert.Contains("build provenance is valid", r.Err);
+    }
+
+    [Fact]
+    public async Task A_statement_in_a_file_must_come_from_the_release_workflow_too()
+    {
+        int port = FreePort();
+        using var i = Installed();
+        var (answer, file) = ProvenanceSigner.InAFile(Attestations("v99.0.0", ProvenanceSigner.ReleaseWorkflow.Replace("main", "other")), FileAddress(port));
+        File.WriteAllBytes(Path.Combine(i.Dir, "bundle"), file);
+        await using var feed = Feed(port, "v99.0.0", attestations: new { body = answer }, bundle: new { bodyFile = "bundle" }, folder: i.Dir);
+        AssertRefused(i, Run(i, port), "has no valid proof");
+    }
+
+    private static Dictionary<string, string> PageOrJson(string body) => new() { ["Content-Type"] = body.Contains("<html>") ? "text/html; charset=utf-8" : "application/json" };
+
+    private static void AssertRefused(Install i, (int Code, string Out, string Err) r, params string[] says)
+    {
+        Assert.Equal(1, r.Code);
+        foreach (string text in says.Append("Nothing was changed")) Assert.Contains(text, r.Err);
+        Assert.Equal("old cli", File.ReadAllText(i.Exe));
+    }
+
+    /// <summary>No answer says nothing about the download, so it must not read as a replaced one.</summary>
+    [Theory]
+    [InlineData(401, "{}", "GITHUB_TOKEN")]
+    [InlineData(403, "{}", "hourly limit")]
+    [InlineData(500, "{}", "500")]
+    [InlineData(502, "", "502")]
+    [InlineData(503, "<html>Unicorn!</html>", "503")]
+    [InlineData(504, "", "504")]
+    [InlineData(200, "<html>Sign in to the network</html>", "web page")]
+    public async Task When_GitHub_does_not_answer_the_message_says_so(int status, string body, string says)
+    {
+        int port = FreePort();
+        await using var feed = Feed(port, "v99.0.0", attestations: new { status, body, headers = PageOrJson(body) });
+        using var i = Installed();
+        var r = RunWith("ghp_example", i, port);
+        AssertRefused(i, r, says);
+        Assert.DoesNotContain("replaced", r.Err);
+    }
+
+    [Theory]
+    [InlineData(503, "")]
+    [InlineData(403, "<Error>AuthenticationFailed</Error>")]
+    [InlineData(302, "")]
+    [InlineData(200, "<html>Sign in to the network</html>")]
+    public async Task When_the_file_with_the_statement_cannot_be_had_the_message_says_so(int status, string body)
+    {
+        int port = FreePort();
+        var headers = PageOrJson(body);
+        headers["Location"] = $"http://127.0.0.1:{port}/dl/certapi.exe";   // a redirect is not followed
+        await using var feed = Feed(port, "v99.0.0", attestations: new { body = ProvenanceSigner.InAFile(Attestations("v99.0.0"), FileAddress(port)).Answer },
+                                    bundle: new { status, body, headers });
+        using var i = Installed();
+        var r = Run(i, port);
+        AssertRefused(i, r, "could not reach GitHub", $"127.0.0.1:{port}/bundles/1.json.sn");
+        Assert.DoesNotContain("replaced", r.Err);
+        Assert.DoesNotContain("secret", r.Err);
+    }
+
+    /// <summary>GitHub can change its answer after this version is installed. That must not end in a dead end.</summary>
+    [Theory]
+    [InlineData("""{"statements":[]}""")]
+    [InlineData("""{"attestations":[{"repository_id":1}]}""")]
+    [InlineData("""{"attestations":[{"bundle":{"mediaType":"a later format"}}]}""")]
+    [InlineData("""{"attestations":[{"bundle":null,"bundle_url":"https://example.invalid/bundle"}]}""")]
+    [InlineData("""{"attestations":[{"bundle":null,"bundle_url":"FILE"}]}""")]
+    public async Task An_answer_that_cannot_be_read_says_how_to_update_by_hand(string answer)
+    {
+        int port = FreePort();
+        await using var feed = Feed(port, "v99.0.0", attestations: new { body = answer.Replace("FILE", FileAddress(port)) }, bundle: new { body = "not compressed" });
+        using var i = Installed();
+        var r = Run(i, port);
+        AssertRefused(i, r, "cannot read GitHub's answer", "by hand", "https://example.invalid/v99.0.0", "gh attestation verify certapi.exe");
+        Assert.DoesNotContain("replaced", r.Err);
+    }
+
+    [Fact]
+    public async Task A_file_too_large_for_a_statement_is_not_read()
+    {
+        int port = FreePort();
+        using var i = Installed();
+        var (answer, file) = ProvenanceSigner.InAFile(Attestations("v99.0.0"), FileAddress(port));
+        // Sound up to the limit: only its size speaks against it.
+        File.WriteAllBytes(Path.Combine(i.Dir, "bundle"), [.. file, .. new byte[ReleaseProvenance.MaxStatementBytes]]);
+        await using var feed = Feed(port, "v99.0.0", attestations: new { body = answer }, bundle: new { bodyFile = "bundle" }, folder: i.Dir);
+        AssertRefused(i, Run(i, port), "cannot read GitHub's answer");
+    }
+
+    [Fact]
+    public async Task All_the_statements_of_an_answer_share_one_time_limit()
+    {
+        int port = FreePort();
+        string one = $$"""{"bundle":null,"bundle_url":"{{FileAddress(port)}}"}""";
+        await using var feed = Feed(port, "v99.0.0", attestations: new { body = $$"""{"attestations":[{{string.Join(",", Enumerable.Repeat(one, 30))}}]}""" },
+                                    bundle: new { delayMs = 60_000 });
+        using var client = new ApiClient();
+        var updater = new ReleaseUpdater(client, null, "1.0.0", $"http://127.0.0.1:{port}/releases") { StatementTime = TimeSpan.FromMilliseconds(500) };
+        var release = await updater.GetAsync(null);
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var refused = await Assert.ThrowsAsync<ReleaseUpdateException>(() => updater.DownloadVerifiedAsync(release, "certapi.exe"));
+        Assert.Equal(ReleaseProblem.Unreachable, refused.Problem);
+        Assert.Contains("timed out", refused.Message);
+        Assert.InRange(watch.Elapsed, TimeSpan.Zero, TimeSpan.FromSeconds(30));   // 30 times the limit, had each its own, would be 15 s more than a slow PC needs
+    }
+
+    [Theory]
+    [InlineData("https://tmaproduction.blob.core.windows.net/attestations/1/2.json.sn?sig=x", true)]
+    [InlineData("https://objects.githubusercontent.com/x", true)]
+    [InlineData("https://api.github.com/x", true)]
+    [InlineData("http://tmaproduction.blob.core.windows.net/x", false)]
+    [InlineData("https://tmaproduction.blob.core.windows.net:8443/x", false)]
+    [InlineData("https://other.blob.core.windows.net/x", false)]
+    [InlineData("https://tmaproduction.blob.core.windows.net.example.com/x", false)]
+    [InlineData("https://tmaproduction.blob.core.windows.net@example.com/x", false)]
+    [InlineData("https://notgithub.com/x", false)]
+    [InlineData("https://127.0.0.1/x", false)]
+    [InlineData("file://server/share/x", false)]
+    public void A_statement_is_fetched_only_from_GitHub(string address, bool fetched) =>
+        Assert.Equal(fetched, ReleaseUpdater.IsStorage(new Uri(address), ReleaseUpdater.DefaultFeed));
 
     [Fact]
     public async Task Without_digests_the_checksum_list_is_used()

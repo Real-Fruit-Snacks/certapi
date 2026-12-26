@@ -8,11 +8,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Security
 
-- `certapi update` also checks the build provenance of every file: a signed statement that a release workflow of this repository made it. Someone who could edit a release could have replaced a file together with its checksum. Without a valid statement nothing is replaced. Releases before 4.0.0 have no such statement, and a note says so when you ask for one of them.
+- `certapi update` also checks the build provenance of every file: a signed statement that a release workflow of this repository made it. Someone who could edit a release could have replaced a file together with its checksum. Without a valid statement nothing is replaced. If GitHub can't be reached, or its answer can't be read, the message says that instead and tells you what to do. Releases before 4.0.0 have no such statement, and a note says so when you ask for one of them.
 
 ### Changed
 
-- `certapi.exe` is about 70 KB smaller. The text of the HTML report and of the completion scripts is stored compressed, and a part of .NET that only outside diagnostic tools use is left out.
+- `certapi.exe` is about 68 KB smaller. The text of the HTML report and of the completion scripts is stored compressed, and a part of .NET that only outside diagnostic tools use is left out.
 - The SBOM of a release also lists the .NET runtime inside `certapi.exe` and `msquic.dll`, with versions and hashes, so a scanner can match their security advisories.
 - The project page and the online handbook load one background image, as WebP. A first visit to the page is 1.3 MB smaller, and the offline handbook is 1.8 MB instead of 3.4 MB.
 
