@@ -43,12 +43,14 @@ public sealed class SafeModeAddedHeadersTests
     [Theory]
     [InlineData("ws", "ws")]
     [InlineData("signalr", "ws")]
+    [InlineData("cors", "ws")]
     public async Task A_header_typed_for_an_upgrade(string command, string scheme)
     {
         await using var server = Site();
         using var folder = new CliFolder();
 
-        Refused(folder.RunWith("", command, $"{scheme}://127.0.0.1:{server.Port}/x", "-H", Header, "--safe-mode", "--no-config"));
+        Refused(folder.RunWith("", [command, $"{scheme}://127.0.0.1:{server.Port}/x", "-H", Header, "--safe-mode", "--no-config",
+            .. command == "cors" ? new[] { "--origin", "https://page.test" } : []]));
 
         Assert.Empty(server.Requests);
     }
