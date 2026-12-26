@@ -158,7 +158,7 @@ public static class AuditCommand
                 foreach (var f in report.Findings)
                 {
                     stdout.WriteLine($"  [{f.Severity.ToString().ToUpperInvariant(),-8}] {f.RuleId} — {f.Title}");
-                    stdout.WriteLine($"             {f.Detail}");
+                    stdout.WriteLine($"             {ApiResponse.PrintableText(f.Detail)}");
                     stdout.WriteLine($"             Fix: {f.Recommendation}");
                 }
             }

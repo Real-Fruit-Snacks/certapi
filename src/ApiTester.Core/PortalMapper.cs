@@ -149,7 +149,7 @@ public static class PortalMapper
                 {
                     startProblem = "[Redirect]: it redirects to " +
                         (string.IsNullOrWhiteSpace(loc) ? "nowhere (no Location)"
-                            : MarkdownSecrets.RedactUrl(loc) + (maxDepth == 0
+                            : ApiResponse.PrintableText(MarkdownSecrets.RedactUrl(loc)) + (maxDepth == 0
                                 ? ", which --depth 0 does not follow"
                                 : ", which is not followed: only pages of the same origin are, and none that look like a sign-out or an excluded path"));
                 }

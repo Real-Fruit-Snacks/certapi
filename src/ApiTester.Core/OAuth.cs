@@ -192,7 +192,7 @@ public static class OAuthClient
             raw = await ResponseCharset.ReadTextAsync(response.Content, ct);
             if ((int)response.StatusCode is >= 300 and < 400)
                 return Failure("redirected",
-                    $"The token endpoint answered {(int)response.StatusCode} pointing at {response.Headers.Location?.ToString() ?? "(no Location)"}. " +
+                    $"The token endpoint answered {(int)response.StatusCode} pointing at {ApiResponse.PrintableText(response.Headers.Location?.ToString()) ?? "(no Location)"}. " +
                     "A token request is never sent on to another address — its body carries the secret; if that is the real endpoint, use it.", raw);
             return Parse(raw);
         }

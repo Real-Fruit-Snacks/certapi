@@ -176,7 +176,7 @@ public static class RequestRunner
         }
         if (evaluated is not null)
             foreach (var ar in evaluated)
-                if (!ar.Passed) ctx.Note?.Invoke($"{label}: assertion failed — {ar.Description} (got {ar.Actual ?? "∅"})");
+                if (!ar.Passed) ctx.Note?.Invoke($"{label}: assertion failed — {ar.Description} (got {ApiResponse.PrintableText(ar.Actual) ?? "∅"})");
         var captures = new List<(string Variable, bool Ok, string? Error)>();
         if (response.Error is null && node.Request!.Captures.Count > 0)
         {

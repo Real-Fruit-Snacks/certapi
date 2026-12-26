@@ -875,7 +875,7 @@ public static class EnvironmentDriftRunner
                 : $"{op.LeftP50Ms:0.#}ms->{op.RightP50Ms:0.#}ms";
             sb.AppendLine($"  {tok} {op.Method,-7} {Label(op)} ({statusPair}, {timing})");
             foreach (var f in op.Findings)
-                sb.AppendLine($"      - [{f.Severity}] ({f.Category}) {Redact(f.Message)}");
+                sb.AppendLine($"      - [{f.Severity}] ({f.Category}) {ApiResponse.PrintableText(Redact(f.Message))}");
         }
         return sb.ToString().TrimEnd();
     }
@@ -942,7 +942,7 @@ public static class EnvironmentDriftRunner
                     _ => "notice"
                 };
                 string title = EscapeGhProp($"diff-env [{f.Category}] {op.Method} {Label(op)}");
-                string msg = EscapeGhData($"{Redact(f.Message)} ({op.LeftUrl} -> {op.RightUrl})");
+                string msg = EscapeGhData($"{ApiResponse.PrintableText(Redact(f.Message))} ({op.LeftUrl} -> {op.RightUrl})");
                 sb.Append("::").Append(level).Append(" title=").Append(title).Append("::").AppendLine(msg);
             }
         }
