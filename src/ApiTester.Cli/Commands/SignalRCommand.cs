@@ -338,13 +338,13 @@ public static class SignalRCommand
                     var from = current;
                     current = new Uri(from, redirect);
                     if (n.AccessToken is not null) accessToken = n.AccessToken;
-                    // Sign-in given for the hub stays with the hub, as when send follows a redirect.
-                    if (!SseClient.SameOriginOrUpgrade(SignalRProtocol.NegotiateUri(from), SignalRProtocol.NegotiateUri(current)))
+                    // Sign-in given for the hub stays with the hub, as when send follows a redirect: a hub
+                    // behind a hosted service sends every client to an address of somebody else.
+                    Uri asked = SignalRProtocol.NegotiateUri(from), asksNext = SignalRProtocol.NegotiateUri(current);
+                    if (!SseClient.SameOriginOrUpgrade(asked, asksNext))
                     {
                         accessToken = n.AccessToken;
-                        headerPairs.RemoveAll(h => h.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase) ||
-                                                   h.Key.Equals("Cookie", StringComparison.OrdinalIgnoreCase) ||
-                                                   h.Key.Equals("Proxy-Authorization", StringComparison.OrdinalIgnoreCase));
+                        ApiClient.LeaveCredentials(headerPairs, asked, asksNext);
                     }
                     if (!quiet) stderr.WriteLine($"redirected to {Redact(current)}");
                     continue;
