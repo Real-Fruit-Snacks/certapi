@@ -61,4 +61,26 @@ public sealed class RedirectCredentialHeadersTests
         var archived = HarReader.ParseFile(folder.File("a.har")).Log.Entries;
         Assert.Equal([true, true, false], archived.Select(e => e.Request.Headers.Any(h => h.Name == "X-Api-Key")));
     }
+
+    /// <summary>A signature is made with the caller's key for whoever the request goes to.</summary>
+    [Fact]
+    public async Task Another_origin_gets_no_signature_either()
+    {
+        await using var other = new RawHttpServer(_ => RawHttpServer.Response(200, "OK", "x"));
+        await using var first = new RawHttpServer(r => r.Path == "/"
+            ? RawHttpServer.Response(302, "Found", "", "Location: /next")
+            : RawHttpServer.Response(302, "Found", "", $"Location: {other.BaseUrl}/t"));
+        using var client = new ApiClient();
+
+        var answer = await client.SendAsync(new ApiRequest
+        {
+            Method = System.Net.Http.HttpMethod.Get, Url = first.BaseUrl + "/", AwsSigV4 = new AwsSigV4Options("AKIASYNTH", "synth-key", "eu-west-1", "execute-api", "synth-session")
+        }, null, new TransportOptions { FollowRedirects = true, Proxy = ProxyMode.None });
+
+        Assert.Equal(200, answer.StatusCode);
+        Assert.Equal(2, first.Requests.Count);
+        Assert.All(first.Requests, r => Assert.StartsWith("AWS4-HMAC-SHA256 Credential=AKIASYNTH/", r.Header("Authorization")));
+        var redirected = Assert.Single(other.Requests);
+        Assert.DoesNotContain(redirected.Headers, h => h.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase) || h.Key.StartsWith("X-Amz-", StringComparison.OrdinalIgnoreCase));
+    }
 }
