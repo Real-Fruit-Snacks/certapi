@@ -293,9 +293,9 @@ a browser concern):
                                      caller. Repeatable. Removal wins over
                                      --response-header naming the same header
 
-  Connection, Keep-Alive, Transfer-Encoding, Content-Length, TE, Trailer, Upgrade,
-  Proxy-Authenticate, Proxy-Authorization and Host are refused with a usage error rather
-  than silently ignored: the first nine frame the HTTP message and the HTTP stack manages
+  Connection, Proxy-Connection, Keep-Alive, Transfer-Encoding, Content-Length, TE, Trailer,
+  Upgrade, Proxy-Authenticate, Proxy-Authorization and Host are refused with a usage error
+  rather than silently ignored: the first ten frame the HTTP message and the HTTP stack manages
   them, and Host is set by the gateway's HTTP client from the upstream URI, so a rule here
   would only ever half-apply.
 

@@ -29,7 +29,7 @@ public sealed class GatewayWebSocketRelay
     /// writes itself, and so are never copied from the browser's upgrade onto the upstream's.</summary>
     private static readonly HashSet<string> NotForwarded = new(StringComparer.OrdinalIgnoreCase)
     {
-        "Host", "Connection", "Upgrade", "Sec-WebSocket-Key", "Sec-WebSocket-Version",
+        "Host", "Connection", "Proxy-Connection", "Upgrade", "Sec-WebSocket-Key", "Sec-WebSocket-Version",
         "Sec-WebSocket-Extensions", "Sec-WebSocket-Protocol", "Sec-WebSocket-Accept",
         "Content-Length", "Transfer-Encoding", "Keep-Alive", "Proxy-Authorization", "Proxy-Authenticate",
         "TE", "Trailer"

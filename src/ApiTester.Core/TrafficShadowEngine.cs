@@ -340,9 +340,10 @@ public sealed class TrafficShadowEngine : IAsyncDisposable
             using var req = new HttpRequestMessage(new HttpMethod(job.Method), targetUri);
             req.Headers.TryAddWithoutValidation(LoopHeaderName, "1");
             var bodyHeaders = new List<KeyValuePair<string, string>>();
+            var hop = HopByHop.Of(job.RequestHeaders);
             foreach (var h in job.RequestHeaders)
             {
-                if (HopByHop.Is(h.Key) ||
+                if (hop.Contains(h.Key) ||
                     h.Key.Equals(LoopHeaderName, StringComparison.OrdinalIgnoreCase) ||
                     h.Key.Equals("Content-Type", StringComparison.OrdinalIgnoreCase))
                     continue;
@@ -503,9 +504,10 @@ public sealed class TrafficShadowEngine : IAsyncDisposable
                 Body = FormatExportedBody(job.RequestBody, job.RequestContentType, _options.IncludeSecrets),
                 AuthType = "None"
             };
+            var hop = HopByHop.Of(job.RequestHeaders);
             foreach (var h in job.RequestHeaders)
             {
-                if (HopByHop.Is(h.Key) || h.Key.Equals(LoopHeaderName, StringComparison.OrdinalIgnoreCase))
+                if (hop.Contains(h.Key) || h.Key.Equals(LoopHeaderName, StringComparison.OrdinalIgnoreCase))
                     continue;
                 model.Headers.Add(new HeaderRow
                 {
