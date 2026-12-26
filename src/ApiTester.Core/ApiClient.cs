@@ -1185,12 +1185,6 @@ public sealed partial class ApiClient : IDisposable
             return "--resolve cannot be used with --http3: QUIC connects inside the handler, so " +
                    "there is no dial this product could re-point.";
 
-        if (transport.Version is HttpVersionMode.Http3 &&
-            Http3Unavailable(QuicAvailable(), OperatingSystem.IsWindows(),
-                             singleFile: !File.Exists(Path.Combine(AppContext.BaseDirectory, "ApiTester.Core.dll")),
-                             AppContext.BaseDirectory, File.Exists) is { } noQuic)
-            return noQuic;
-
         // The proxy path's TLS is negotiated by the HTTP stack from the URL, which has no setting for
         // another server name; refusing beats sending the URL's name while the user believes otherwise.
         if (transport.Sni is not null && url.StartsWith("https:", StringComparison.OrdinalIgnoreCase) && ProxyWillBeUsed(url, transport))
@@ -1214,7 +1208,9 @@ public sealed partial class ApiClient : IDisposable
             (transport.CustomDial || transport.ProxyHeaders.Count > 0))
             return "--http3 connects inside the HTTP stack, so --connect-to, --interface, --named-pipe, --unix-socket and --proxy-header cannot apply to it.";
         if (transport.Version is HttpVersionMode.Http3 && transport.Sni is not null)
-            return "--sni cannot be used with --http3: that handshake is made inside the HTTP stack, with the URL's host. Leave out --http3, or put the name in the URL and give the address with --resolve.";
+            return "--sni cannot be used with --http3: that handshake is made inside the HTTP stack, with the URL's host. Leave out --http3.";
+        // After what never goes together with --http3: installing QUIC would not help there.
+        if (transport.Version is HttpVersionMode.Http3 && CheckHttp3Available() is { } noQuic) return noQuic;
         if (transport.ProxyHeaders.Count > 0 &&
             (transport.Proxy != ProxyMode.Explicit || !Uri.TryCreate(transport.ProxyUrl, UriKind.Absolute, out var headerProxy) || headerProxy.Scheme != Uri.UriSchemeHttp))
             return "--proxy-header needs an explicit http:// proxy (--proxy http://host:port): the headers are for that proxy alone.";
