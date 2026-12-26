@@ -54,6 +54,9 @@ public static class PkiCommand
         string sub = positionals[0].ToLowerInvariant();
         if (!string.IsNullOrWhiteSpace(pkcs11Module) && sub is not ("issue" or "revoke" or "serve"))
             throw new CliUsageException($"--pkcs11-module is only supported on 'pki issue', 'pki revoke', and 'pki serve' (not 'pki {sub}').");
+        if (sub is "issue" or "list" or "serve" && positionals.Count > 1)
+            throw new CliUsageException($"Unexpected argument '{positionals[1]}' for 'pki {sub}'." +
+                (sub == "serve" ? " The port is given with --port <n>." : sub == "issue" ? " The name is given with --cn <name>." : ""));
         if (services.SafeMode && sub is "init" or "issue" or "revoke" or "serve")
             throw new CliUsageException(SafeModePolicy.DescribeBlockedAction($"pki {sub}"));
         try

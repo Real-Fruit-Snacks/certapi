@@ -67,6 +67,8 @@ public static class DiffEnvCommand
             collectionOpt = positionals[0];
         }
 
+        if (json && ghAnnotations)
+            throw new CliUsageException("--json and --github-annotations both write to stdout; give one.");
         if (services.SafeMode && includeMutations)
             throw new CliUsageException("Blocked by --safe-mode: --include-mutations is not permitted in corporate read-only safe mode.");
 

@@ -198,6 +198,9 @@ public sealed class Args
     private bool IsOptionShaped(int index, string token) =>
         index < _literalFrom && token.StartsWith('-') && token.Length > 1 && !char.IsDigit(token[1]);
 
+    /// <summary>The first of these options that was typed and has been read, or null.</summary>
+    internal string? Took(params string[] names) => names.FirstOrDefault(_seen.Contains);
+
     /// <summary>A switch may be there more than once, as curl allows (<c>-s -sS</c>).</summary>
     public bool SwitchesRepeat { get; init; }
 

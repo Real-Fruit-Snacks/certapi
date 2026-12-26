@@ -46,6 +46,12 @@ public static partial class SendCommand
         {
             if (urlencodeSpecs.Count > 0 && (dataFile is not null || formSpecs.Count > 0 || graphql is not null))
                 throw new CliUsageException("--data-urlencode builds a form body; it cannot be combined with --data-file, -F or --graphql (it can join -d, as in curl).");
+            if (gqlVars is not null && graphql is null)
+                throw new CliUsageException("--gql-variables are the variables of a --graphql document: give one.");
+            if (winPass is not null && winUser is null)
+                throw new CliUsageException("--windows-password only applies together with --windows-user <DOMAIN\\user>.");
+            if (harIncludeSecrets && harPath is null)
+                throw new CliUsageException("--har-include-secrets only applies together with --har <file>.");
             if (continueAt is not null && (outFile is null || outFile == "-"))
                 throw new CliUsageException("-C/--continue-at resumes a download into a file: give -o <file>.");
             if (continueAt is not null && selectPath is not null)
