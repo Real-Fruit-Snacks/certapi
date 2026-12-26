@@ -319,6 +319,16 @@ public sealed class McpBodyRedactionTests : IDisposable
     public void A_charset_that_is_named_goes_before_a_closing_nul() =>
         Assert.Equal("[REDACTED_CUSTOM]!", Encoding.Unicode.GetString(Redacted(Answer(Encoding.Unicode.GetBytes("你好!"), "text/plain; charset=utf-16"), new() { RedactRegexPatterns = ["你好"] })!.Body));
 
+    [Fact]
+    public void The_size_is_the_one_of_the_answer_that_came()
+    {
+        byte[] body = Encoding.UTF8.GetBytes(Json);
+        using var site = Site([new("hidden", body, "application/json")]);
+        var shown = Get(Server(Both), site);
+        Assert.NotEqual(body.Length, Body(shown).Length);
+        Assert.Equal(body.Length, shown["sizeBytes"]!.GetValue<int>());
+    }
+
     /// <summary>The headers of an answer belong to the body that is shown.</summary>
     [Fact]
     public void A_body_that_was_unpacked_is_not_called_compressed()
@@ -328,6 +338,11 @@ public sealed class McpBodyRedactionTests : IDisposable
         var server = Server(Both);
         Assert.False(Get(server, site)["headers"]!.AsObject().ContainsKey("Content-Encoding"));
         Assert.True(Get(server, site, 1)["headers"]!.AsObject().ContainsKey("Content-Encoding"));
+
+        byte[] packed = Gzip("""{"password":"SYNTHVALUE"}"""u8.ToArray());
+        var answer = Answer(packed, "application/json", false, "gzip");
+        answer = answer with { Headers = [.. answer.Headers, new("content-length", $"{packed.Length}")] };
+        Assert.Equal(["Content-Type"], Redacted(answer)!.Headers.Select(h => h.Key));
     }
 
     /// <summary>A body that is left out anyway is not searched: a slow pattern would withhold the whole answer.</summary>
