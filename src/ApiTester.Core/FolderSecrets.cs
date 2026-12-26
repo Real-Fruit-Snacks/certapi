@@ -150,16 +150,13 @@ internal sealed class FolderSecrets
         }
     }
 
-    /// <summary>The stored values for <paramref name="count"/> places of this name. The one in the address of a
-    /// schema is that of the same address, or else the only one that its user has at that site.</summary>
-    private static List<string>? Of(Dictionary<string, List<string>> stored, string name, int count)
-    {
-        var values = stored.GetValueOrDefault(name);
-        int mark = name.LastIndexOf(MarkdownSecrets.RefMark);
-        if (mark < 0) return values is null ? null : InOrder(values, count);
-        values ??= stored.Where(s => s.Key.StartsWith(name[..(mark + 1)], StringComparison.Ordinal)).SelectMany(s => s.Value).ToList();
-        return values.Distinct().Count() == 1 ? Enumerable.Repeat(values[0], count).ToList() : null;
-    }
+    /// <summary>The stored values for <paramref name="count"/> places of this name. In the address of a schema the
+    /// name holds all that tells two of them apart, so their order says nothing.</summary>
+    private static List<string>? Of(Dictionary<string, List<string>> stored, string name, int count) =>
+        !stored.TryGetValue(name, out var values) ? null
+        : !name.Contains(MarkdownSecrets.RefMark) ? InOrder(values, count)
+        : values.Distinct().Count() == 1 ? Enumerable.Repeat(values[0], count).ToList()
+        : null;
 
     /// <summary>The stored values for <paramref name="count"/> places of one name, or null when it cannot
     /// be told which belongs where.</summary>
