@@ -216,12 +216,21 @@ public static partial class McpCommand
 
         // A saved request is sent with its headers, and one of them may ask for another method.
         private string? SavedMethodBlock(RequestModel request) =>
-            dlp.CheckHttpMethod(request.Method) ??
+            dlp.CheckHttpMethod(SafeModePolicy.BeforeVariables(request.Method)) ??
             dlp.CheckMethodOverride(request.Headers.Where(h => h.Enabled).Select(h => new KeyValuePair<string, string>(h.Name, h.Value)));
 
         private string? TrackedGate(string url)
         {
             var r = Gate(url);
+            if (r is not null) MarkPolicyBlock(r);
+            return r;
+        }
+
+        // The same once the variables have values.
+        private string? RefuseMethod(string method, IReadOnlyList<KeyValuePair<string, string>> headers)
+        {
+            string? r = (services.SafeMode ? SafeModePolicy.DescribeHttpBlock(method, headers) : null) ??
+                dlp.CheckHttpMethod(method) ?? dlp.CheckMethodOverride(headers);
             if (r is not null) MarkPolicyBlock(r);
             return r;
         }
@@ -260,6 +269,7 @@ public static partial class McpCommand
             FindCertificate = thumbprint => services.FindCertificate(thumbprint),
             DefaultCertificate = cert,
             AllowUrl = TrackedGate,
+            RefuseMethod = RefuseMethod,
             NoAutoToken = noAutoToken,
             StrictVars = true,
             Record = false,
@@ -295,6 +305,7 @@ public static partial class McpCommand
             FindCertificate = services.FindCertificate,
             DefaultCertificate = cert,
             AllowUrl = gate,
+            RefuseMethod = gate is null ? null : RefuseMethod,
             NoAutoToken = noAutoToken,
             TransportOverride = McpTransport,
             EnvironmentLookup = environment

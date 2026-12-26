@@ -150,7 +150,7 @@ public static class TuiCommand
         /// <summary>Why the request may not be sent, or null: safe mode, or a certificate that is gone.</summary>
         public string? Refusal(TuiWorkbench wb)
         {
-            if (services.SafeMode && SafeModePolicy.DescribeHttpBlock(wb.Method, WithStandingHeaders(wb.RequestHeaders)) is { } block) return block;
+            if (services.SafeMode && SafeModePolicy.DescribeHttpBlock(wb.Saved is { } saved ? SafeModePolicy.BeforeVariables(saved.Method) : wb.Method, WithStandingHeaders(wb.RequestHeaders)) is { } block) return block;
             if (string.IsNullOrEmpty(wb.SelectedCertThumbprint)) _certificate = null;
             else if (!Selected(_certificate))
             {
@@ -189,6 +189,7 @@ public static class TuiCommand
                 Predicates = _pins,
                 FindCertificate = _ => _certificate,
                 DefaultCertificate = _certificate,
+                RefuseMethod = services.SafeMode ? SafeModePolicy.DescribeHttpBlock : null,
                 StrictVars = true,
                 StandingHeaders = services.Profile?.Headers ?? [],
                 EnvironmentLookup = services.Environment,

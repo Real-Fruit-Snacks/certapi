@@ -408,7 +408,7 @@ internal static class ReportJson
             w.Text("observedContentType", e.ObservedContentType);
             w.Text("corsAllowOrigin", e.CorsAllowOrigin);
             w.Flag("corsAllowCredentials", e.CorsAllowCredentials);
-            w.Texts("sampleResponseBodies", e.SampleResponseBodies);
+            w.Texts("sampleResponseBodies", e.SampleResponseBodies.Select(body => MarkdownSecrets.RedactCutBody(body, e.ObservedContentType)).ToList());
         });
     }
 

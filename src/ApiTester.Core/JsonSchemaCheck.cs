@@ -24,14 +24,13 @@ public static class JsonSchemaCheck
 
     /// <summary>The first way <paramref name="value"/> fails <paramref name="schema"/>, as
     /// "<c>at $.path: reason</c>", or null when it matches.</summary>
-    public static string? FirstError(JsonElement schema, JsonElement value) =>
-        Check(schema, value, "$", schema, 0);
+    public static string? FirstError(JsonElement schema, JsonElement value) => FirstError(schema, value, schema);
 
     /// <summary>The first way <paramref name="value"/> fails <paramref name="schema"/> while
     /// resolving JSON Pointer <c>$ref</c>s (such as <c>#/components/schemas/...</c>) against
     /// <paramref name="root"/>, or null when it matches.</summary>
     public static string? FirstError(JsonElement schema, JsonElement value, JsonElement root) =>
-        Check(schema, value, "$", root, 0);
+        schema.ValueKind == JsonValueKind.Null ? NotASchema("$", schema) : Check(schema, value, "$", root, 0);
 
     /// <summary>Parses <paramref name="schemaText"/> and checks <paramref name="value"/>.</summary>
     public static string? FirstError(string schemaText, JsonElement value)
@@ -42,12 +41,17 @@ public static class JsonSchemaCheck
         using (doc) return FirstError(doc.RootElement, value);
     }
 
+    private static string NotASchema(string at, JsonElement s) =>
+        $"at {at}: {Short(s)} is not a schema (an object, true or false)";
+
     private static string? Check(JsonElement s, JsonElement v, string at, JsonElement root, int depth)
     {
         if (depth > MaxDepth) return $"at {at}: the schema nests or refers to itself too deeply";
         if (s.ValueKind == JsonValueKind.True) return null;
         if (s.ValueKind == JsonValueKind.False) return $"at {at}: no value is allowed here";
-        if (s.ValueKind != JsonValueKind.Object) return null;
+        // An empty entry in a YAML document (properties: name:) comes as null, and asks for nothing.
+        if (s.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined) return null;
+        if (s.ValueKind != JsonValueKind.Object) return NotASchema(at, s);
 
         bool nullable = s.TryGetProperty("nullable", out var n) && n.ValueKind == JsonValueKind.True;
         if (nullable && v.ValueKind == JsonValueKind.Null) return null;

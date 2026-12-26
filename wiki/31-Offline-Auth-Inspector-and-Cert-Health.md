@@ -36,7 +36,7 @@ certapi inspect .\openid-configuration.json --type oidc
 | `auto` | Detects JWT, SAML 2.0, PEM/DER X.509/CRL/OCSP/ASN.1, SPNEGO/NTLM, or OIDC JSON | Zero network calls |
 | `jwt` | Raw JWT or `Bearer <jwt>` | Decodes header/claims/exp/nbf without calling JWKS endpoints |
 | `saml` | Raw XML, Base64 HTTP-POST, URL-encoded Deflate HTTP-Redirect | XXE-safe XML parsing; explicitly marks XML signatures unverified |
-| `x509` / `crl` / `ocsp` / `asn1` | PEM or raw DER/BER files or Base64 | Pure managed ASN.1 decoder; no `openssl` binary required |
+| `x509` / `crl` / `ocsp` / `asn1` | PEM or raw DER/BER files or Base64 | Pure managed ASN.1 decoder; no `openssl` binary required. Of a private key only the lengths of its numbers and bytes are shown |
 | `spnego` / `ntlm` | `Negotiate ...` / `NTLM ...` headers or raw Base64 | Automatically redacts offline-crackable NTLMv2 challenge responses |
 | `oidc` | `.well-known/openid-configuration` JSON | Highlights issuer, mTLS endpoint aliases, token auth methods, and JWKS URI |
 

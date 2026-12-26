@@ -19,8 +19,9 @@ specification, or explicit paths — and classifies every difference:
   latency regressions exceeding `--max-latency-ratio` (when `--samples >= 3`).
 - **Info:** Value differences in non-ignored fields.
 
-Non-idempotent methods (`POST`, `PUT`, `PATCH`, `DELETE`) are **skipped by default** unless you pass
-`--include-mutations` (always blocked under `--safe-mode`).
+Non-idempotent methods (`POST`, `PUT`, `PATCH`, `DELETE`) and `TRACE` are **skipped by default** unless you
+pass `--include-mutations` (always blocked under `--safe-mode`). A path or a method of an OpenAPI
+document that cannot be compared is named in a warning.
 
 ### Common `diff-env` workflows
 

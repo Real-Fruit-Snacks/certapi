@@ -66,7 +66,30 @@ public sealed record RedirectHop(
 public sealed record ApiResponse
 {
     public int? StatusCode { get; init; }
-    public string? ReasonPhrase { get; init; }
+    /// <summary>The server's own words, without the control characters it may have put in them: this goes
+    /// to a terminal next to the status.</summary>
+    public string? ReasonPhrase { get; init => field = Printable(value); }
+
+    /// <summary>Text from a server with a question mark for each control character in it.</summary>
+    [return: System.Diagnostics.CodeAnalysis.NotNullIfNotNull(nameof(text))]
+    public static string? Printable(string? text) =>
+        text is null || !text.Any(char.IsControl) ? text : string.Concat(text.Select(ch => char.IsControl(ch) ? '?' : ch));
+
+    /// <summary>The same for what may have tabs and several lines: header values, and reports that quote
+    /// them. The line ends stay, but no carriage return that goes back over a line.</summary>
+    [return: System.Diagnostics.CodeAnalysis.NotNullIfNotNull(nameof(text))]
+    public static string? PrintableText(string? text)
+    {
+        if (text is null || !text.Any(char.IsControl)) return text;
+        var kept = text.ToCharArray();
+        for (int i = 0; i < kept.Length; i++)
+            if (char.IsControl(kept[i]) && kept[i] is not ('\t' or '\n') && !(kept[i] == '\r' && i + 1 < kept.Length && kept[i + 1] == '\n'))
+                kept[i] = '?';
+        return new string(kept);
+    }
+
+    /// <summary>The headers as they came: a server can put control characters in them, and what prints one
+    /// for a person passes it through <see cref="PrintableText"/>.</summary>
     public IReadOnlyList<KeyValuePair<string, string>> Headers { get; init; }
         = Array.Empty<KeyValuePair<string, string>>();
     public byte[] Body { get; init; } = Array.Empty<byte>();

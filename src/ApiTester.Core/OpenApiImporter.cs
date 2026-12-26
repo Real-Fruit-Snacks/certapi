@@ -29,7 +29,7 @@ public sealed record OpenApiOperation(string? OperationId, string Method, string
 public static class OpenApiImporter
 {
     private static readonly HashSet<string> Methods =
-        new(StringComparer.OrdinalIgnoreCase) { "get", "post", "put", "patch", "delete", "head", "options" };
+        new(StringComparer.OrdinalIgnoreCase) { "get", "post", "put", "patch", "delete", "head", "options", "trace" };
 
     public static ParsedCollection Parse(string json)
     {
@@ -47,7 +47,7 @@ public static class OpenApiImporter
             return collection;
 
         var schemas = new OpenApiSchemas(root);
-        List<string> parameters = new(), bodies = new(), credentials = new();
+        List<string> parameters = new(), bodies = new(), credentials = new(), elsewhere = new(), unknown = new();
         var folders = new Dictionary<string, ParsedCollection>(StringComparer.OrdinalIgnoreCase);
         ParsedCollection FolderFor(string tag)
         {
@@ -64,8 +64,11 @@ public static class OpenApiImporter
         {
             var path = pathProp.Name;
             if (pathProp.Value.ValueKind != JsonValueKind.Object) continue;
+            var item = PathItem(pathProp.Value, root, out string? missing);
+            if (missing is not null) elsewhere.Add($"{path} ({missing})");
+            unknown.AddRange(OtherOperations(item).Select(method => method + " " + path));
 
-            foreach (var opProp in pathProp.Value.EnumerateObject())
+            foreach (var opProp in item.EnumerateObject())
             {
                 if (!Methods.Contains(opProp.Name)) continue;
                 var op = opProp.Value;
@@ -74,24 +77,63 @@ public static class OpenApiImporter
                 var req = new ParsedRequest
                 {
                     Method = opProp.Name.ToUpperInvariant(),
-                    BaseUrl = NearestServer(op, pathProp.Value, collection.BaseUrl),
+                    BaseUrl = NearestServer(op, item, collection.BaseUrl),
                     Url = path,
                     Name = OperationName(op, opProp.Name, path),
                     Description = op.TryGetProperty("description", out var desc) &&
                                   desc.ValueKind == JsonValueKind.String ? desc.GetString() : null
                 };
                 AddResponseAssertions(req, op, schemas, root);
-                NoteLeftOut(op, pathProp.Value, root, req.Method + " " + path, parameters, bodies, credentials);
+                NoteLeftOut(op, item, root, req.Method + " " + path, parameters, bodies, credentials);
                 FolderFor(Tag(op)).Requests.Add(req);
             }
         }
 
+        Warn("these paths were not imported, because what their $ref names is not in this document: ", elsewhere);
+        Warn("these operations were not imported, because certapi does not know their method: ", unknown);
         Warn("the query, header and cookie parameters were not imported: ", parameters);
         Warn("the request bodies were not imported: ", bodies);
         Warn("the requests have no credentials, and the document asks for ", credentials);
         void Warn(string what, List<string> names) { if (names.Count > 0) collection.Warnings.Add(what + ImportText.Listed(names)); }
         foreach (string reference in schemas.Unresolved) collection.Warnings.Add(LeadsNowhere(reference));
         return collection;
+    }
+
+    /// <summary>A path of the document, with what its <c>$ref</c> names in place of it. What stands beside
+    /// the <c>$ref</c> is the path's own and comes first.</summary>
+    /// <param name="missing">The <c>$ref</c>, when what it names is not in this document.</param>
+    internal static JsonElement PathItem(JsonElement item, JsonElement root, out string? missing)
+    {
+        missing = null;
+        if (!item.TryGetProperty("$ref", out _)) return item;
+        var place = Deref(item, root);
+        bool found = place.ValueKind == JsonValueKind.Object && !place.TryGetProperty("$ref", out _);
+        if (!found) missing = StringOf(place.ValueKind == JsonValueKind.Object ? place : item, "$ref") ?? "a $ref that is no text";
+        var parts = new List<string>();
+        foreach (var p in item.EnumerateObject())
+            if (p.Name != "$ref") parts.Add(p.ToString());
+        if (found && parts.Count == 0) return place;
+        if (found)
+            foreach (var p in place.EnumerateObject())
+                if (!item.TryGetProperty(p.Name, out _)) parts.Add(p.ToString());
+        // The text of a part can still have the comments its document was read with.
+        using var doc = JsonDocument.Parse("{" + string.Join(",", parts) + "}",
+            new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
+        return doc.RootElement.Clone();
+    }
+
+    /// <summary>The methods of a path that are not among those read here: OpenAPI 3.2 has "query", and
+    /// "additionalOperations" for any other.</summary>
+    internal static List<string> OtherOperations(JsonElement item)
+    {
+        var methods = new List<string>();
+        foreach (var p in item.EnumerateObject())
+        {
+            if (p.Value.ValueKind != JsonValueKind.Object || Methods.Contains(p.Name) || p.Name.StartsWith("x-", StringComparison.OrdinalIgnoreCase)) continue;
+            if (p.Name != "additionalOperations") methods.Add(p.Name.ToUpperInvariant());
+            else foreach (var other in p.Value.EnumerateObject()) methods.Add(other.Name);
+        }
+        return methods;
     }
 
     private static JsonDocument Read(string json)
@@ -200,7 +242,8 @@ public static class OpenApiImporter
         foreach (var pathProp in paths.EnumerateObject())
         {
             if (pathProp.Value.ValueKind != JsonValueKind.Object) continue;
-            foreach (var opProp in pathProp.Value.EnumerateObject())
+            var item = PathItem(pathProp.Value, root, out _);
+            foreach (var opProp in item.EnumerateObject())
             {
                 if (!Methods.Contains(opProp.Name) || opProp.Value.ValueKind != JsonValueKind.Object) continue;
                 var op = opProp.Value;
@@ -210,7 +253,7 @@ public static class OpenApiImporter
                 if (!match) continue;
 
                 var parameters = new List<OpenApiParameter>();
-                bool uploadsFile = AddParameters(pathProp.Value, root, parameters) | AddParameters(op, root, parameters);
+                bool uploadsFile = AddParameters(item, root, parameters) | AddParameters(op, root, parameters);
 
                 var schemas = new OpenApiSchemas(root);
                 var responses = new Dictionary<string, string?>(StringComparer.Ordinal);
@@ -236,7 +279,7 @@ public static class OpenApiImporter
                     bodyType = uploadsFile || PreferredBodyType(Consumes(op, root))?.StartsWith("multipart/", StringComparison.OrdinalIgnoreCase) == true
                         ? "multipart/form-data" : "application/x-www-form-urlencoded";
 
-                return new OpenApiOperation(id, opProp.Name.ToUpperInvariant(), pathProp.Name, NearestServer(op, pathProp.Value, ResolveBaseUrl(root)),
+                return new OpenApiOperation(id, opProp.Name.ToUpperInvariant(), pathProp.Name, NearestServer(op, item, ResolveBaseUrl(root)),
                     parameters.Where(p => p.In != "body").ToList(), bodyType, bodyRequired, responses);
             }
         }
@@ -361,7 +404,7 @@ public static class OpenApiImporter
         if (!doc.RootElement.TryGetProperty("paths", out var paths) || paths.ValueKind != JsonValueKind.Object) return list;
         foreach (var path in paths.EnumerateObject())
             if (path.Value.ValueKind == JsonValueKind.Object)
-                foreach (var op in path.Value.EnumerateObject().Where(o => Methods.Contains(o.Name)))
+                foreach (var op in PathItem(path.Value, doc.RootElement, out _).EnumerateObject().Where(o => Methods.Contains(o.Name) && o.Value.ValueKind == JsonValueKind.Object))
                     list.Add((op.Value.TryGetProperty("operationId", out var id) && id.ValueKind == JsonValueKind.String ? id.GetString() + "  " : "") +
                              op.Name.ToUpperInvariant() + " " + path.Name);
         return list;

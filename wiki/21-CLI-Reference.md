@@ -432,7 +432,7 @@ A body file that is text — UTF-8, or UTF-16/32 with a byte-order mark — is s
 | `--bearer <token>` | none | Send `Authorization: Bearer <token>`. An `Authorization` header typed with `-H` wins over this and over `-u` |
 | `-u, --basic <user:password>` | none | Send `Authorization: Basic …`, encoded for you. Credentials in the address (`https://user:password@host/`) do the same when no other sign-in is given |
 | `--digest` | off | Answer the server's HTTP Digest challenge (RFC 7616, MD5 or SHA-256) with the `--basic` user and password, instead of sending them as Basic. The password never travels, only the origin you named is answered, and a Basic challenge is never answered with it. curl's spelling |
-| `--aws-sigv4 <aws:amz[:region[:service]]>` | none | Sign the request with AWS Signature Version 4, curl's spelling. The access key id and secret come from `-u key-id:secret`, or from `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (with `AWS_SESSION_TOKEN` for temporary credentials); a typed `X-Amz-Security-Token` header is signed too. A region or service left out is read from an `*.amazonaws.com` host. Only the origin you named is signed: a redirect elsewhere goes unsigned |
+| `--aws-sigv4 <aws:amz[:region[:service]]>` | none | Sign the request with AWS Signature Version 4, curl's spelling. The access key id and secret come from `-u key-id:secret`, or from `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (with `AWS_SESSION_TOKEN` for temporary credentials); a typed `X-Amz-Security-Token` header is signed too. A region or service left out is read from an `*.amazonaws.com` host; one that does not say it, such as `bucket.s3-accelerate.amazonaws.com`, needs it typed. Only the origin you named is signed: a redirect elsewhere goes unsigned |
 | `--hmac <secret>` | none | Sign the request with an HMAC: a template you describe with `--hmac-sign`, or a standard format with `--http-signature`. Only the origin you named is signed. `{{variables}}` resolve in the secret, so it can come from an environment |
 | `--hmac-sign <template>` | none | The string to sign. Placeholders: `{method}` `{path}` `{query}` `{sortedQuery}` `{pathAndQuery}` `{url}` `{host}` `{scheme}` `{timestamp}` `{timestampMs}` `{isoTimestamp}` `{httpDate}` `{nonce}` `{uuid}` `{body}` `{bodySha256}` `{bodySha256Base64}` `{bodySha512}` `{bodyMd5}` `{bodyMd5Base64}` `{contentType}` `{contentLength}` `{keyId}` `{header:Name}`; `\n`, `\t` and `\\` are escapes. An unknown placeholder stops the send before anything goes out |
 | `--hmac-header <Name: value>` | `X-Signature: {signature}` | Where the signature goes; the value may also use `{keyId}`, `{timestamp}` and `{nonce}` (e.g. `Authorization: HMAC {keyId}:{signature}`) |
@@ -1161,7 +1161,7 @@ Bring requests in from somewhere else. See [Import & Export](17-Import-and-Expor
 | Kind | Source | Notes |
 |---|---|---|
 | `curl` | a quoted cURL command | Understands `-X`, `-H`, `-d` (also `@file`), `-u` (also with `--digest` and `--ntlm`), `-k`, `-G`, `--url-query`, `--json`, `-I`, `-F`, `-T`, clusters such as `-XPUT`, bearer headers, quoting (including bash `$'…'`) and line continuations, and Chrome's "Copy as cURL (cmd)" `^"` format. Options that say what to do with the answer (`-o`, `-m`, …) are skipped; one that changes the request and has no place in a saved one (`--cert`, `--proxy`, `--resolve`, …) is named in a warning |
-| `openapi` | a `.json` document (YAML is refused with a message: convert it to JSON first) | One saved request per operation, organised by tag. A path parameter `{id}` becomes the variable `{{id}}`; other parameters, request bodies and credentials are left out and named in a warning |
+| `openapi` | a `.json` document (YAML is refused with a message: convert it to JSON first) | One saved request per operation, organised by tag. A path parameter `{id}` becomes the variable `{{id}}`; other parameters, request bodies and credentials are left out and named in a warning. A path given as a `$ref` inside the document is followed; one that leads out of it, and an operation whose method certapi does not know, is named in a warning too |
 | `har` | a `.har` archive | A captured session becomes saved requests. A binary body, which a saved request cannot hold, is named in a warning, and entries that are not `http(s)` are left out with one |
 | `postman` | a Collection v2.0/v2.1 export | Folders, both URL forms, path variables, query rows, headers (disabled stays disabled), raw/urlencoded/formdata bodies, bearer/basic/apikey auth with request-level beating folder and collection level, and collection variables as an environment (Postman's "secret" type stays secret here) |
 | `insomnia` | a v4 export | Folders rebuilt from the flat resource list, disabled rows preserved, path parameters, text and form bodies, bearer and basic auth, environments with what they inherit, and what a folder sets for its requests. `{{ _.name }}` is translated to `{{name}}` |
@@ -1216,7 +1216,8 @@ Writes collections — optionally one root folder — as an OpenAPI 3.0 document
 a security scheme description only, never the secrets.** An operation on another host than the
 document's gets a `servers` entry of its own, a `{{variable}}` in a path becomes a declared path
 parameter, and a request the document has no place for (a second one with the same method and path, or a
-method OpenAPI does not know) is named in a warning.
+method OpenAPI does not know) is named in a warning. A request's name becomes the `summary`, without a
+key that stands in it.
 
 ### code
 
@@ -1261,7 +1262,7 @@ catalogue should record.
 ```
 certapi workspace init <dir> [--force] [--json]
 certapi workspace export-dir <dir> [--workspace <file|dir>] [--strip-secrets] [--force] [--json]
-certapi workspace import-dir <dir> [--workspace <file|dir>] [--replace] [--json]
+certapi workspace import-dir <dir> [--workspace <file|dir>] [--replace] [--trust-pins] [--json]
 certapi workspace status <dir> [--json]
 ```
 
@@ -1272,6 +1273,7 @@ Manage Git-native plain-text folder workspaces (`certapi-workspace.json`, `colle
 | `--workspace <path>` | `export-dir`, `import-dir` | live state | Source workspace for `export-dir` or target workspace for `import-dir` |
 | `--strip-secrets` | `export-dir` | off | Omit `.env.local` and write only redacted/placeholder tracked files (required when per-user encryption is unavailable and secrets exist) |
 | `--replace` | `import-dir` | off | Replace target collections, chains, and environments instead of [merging](32-Git-Workspaces-and-Cassettes.md#exporting-and-importing) |
+| `--trust-pins` | `import-dir` | off | Also trust the server certificates the folder [pins](#trust). Without it, the ones your workspace does not pin are named and left out |
 | `--force` | `init`, `export-dir` | off | `init`: overwrite an existing `certapi-workspace.json`. `export-dir`: write over another workspace, delete files added by hand, or with `--strip-secrets` delete an `.env.local`; without it, such an export is refused (exit `3`) |
 | `--json` | all | off | Print machine-readable JSON output |
 
@@ -1769,7 +1771,7 @@ URL the way a browser checks a cross-origin request, with your client certificat
 | `--preflight-without-cert` | off | Send the preflight **without the client certificate**, as the Fetch standard sends it. A server that demands a certificate during the TLS handshake (nginx `ssl_verify_client on`, IIS *Require*) then refuses the preflight before its CORS policy runs — browsers differ on whether they present one for a preflight, so this is the case to make work |
 | `--suggest [<framework>]` | off | After the check, print the **server configuration** that grants exactly what was checked — the origins, the methods and headers that needed a preflight, the response headers a script could not see, credentials, Private Network Access — as an allow-list for `aspnet`, `nginx`, `express`, `spring`, `iis`, `apigateway`, `apim` (Azure API Management), `yarp`, `cloudflare`, `caddy`, `traefik`, `apache`, `fastapi` or `go`, or all of them when none is named. Works with `--audit`, `--from-har`, `--from-openapi`, and `--json` |
 | `--max-age <seconds>` | `600` | Preflight `Access-Control-Max-Age` seconds emitted by `--suggest` |
-| `--diff <other-url>` | none | Compare the CORS policy of `<url>` against `<other-url>` across every `--origin` × `-X` combination (verdicts, preflight/response headers, readable headers); exit 0 when identical, 1 when they differ |
+| `--diff <other-url>` | none | Compare the CORS policy of `<url>` against `<other-url>` across every `--origin` × `-X` combination (verdicts, preflight/response headers, readable headers); exit 0 when identical, 1 when they differ or a side gave no answer |
 | `--from-har <file>` | none | Check **every cross-origin request in a browser capture** instead of one URL — see below |
 | `--from-openapi <file>` | none | Sweep every operation in an OpenAPI 3.x / Swagger 2.0 JSON spec against `--origin` (GET/HEAD in full, unsafe methods preflighted unless `--actual`). Pair with `--base-url <url>` to override the spec's server |
 | `--base-url <url>` | spec server | With `--from-openapi`, override the spec's base server URL |
@@ -1819,7 +1821,7 @@ handshake, so the server's own check of the `Origin` header is the only protecti
 tries a handshake from each origin and says which were accepted (101) and which refused; `--audit`
 tries the audit's origins below and grades **cross-site WebSocket hijacking** — any origin, `null`,
 a look-alike or plain http accepted. Exit 1 when a handshake is refused (or, for `--audit`, on a
-high or medium finding).
+high or medium finding, and when the trusted origin or every origin got no answer).
 
 ```powershell
 certapi cors wss://api.corp/hub --audit --origin https://app.corp --cert "CN=svc"
@@ -1850,8 +1852,9 @@ The trusted origin is `--origin`, or the URL's own origin when none is given. A
 all), and a preflight that grants whatever it is asked as information. "With credentials" matters
 most for a mutual-TLS API: a browser presents the client certificate only on a credentialed
 request, so an origin the server reflects *with* `Access-Control-Allow-Credentials: true` can read
-anything the certificate can. Only GET and OPTIONS are sent. Exit 1 on a high or medium finding;
-`--json` gives the probes and the findings, `-q` the worst finding only.
+anything the certificate can. Only GET and OPTIONS are sent. Exit 1 on a high or medium finding, and
+when a request got no answer, because the audit is then incomplete; `--json` gives the probes, the
+findings and `incomplete`, `-q` the worst finding only.
 
 ```powershell
 certapi cors https://api.corp/me --audit --origin https://app.corp --cert "CN=svc"
@@ -1884,8 +1887,8 @@ Accepts the [certificate](#certificate-options) and [transport](#transport-optio
 | `--read-only` | off | Enforce read-only policy across all MCP tools (allows `GET`/`HEAD`/`OPTIONS` and read-only GraphQL `query`; blocks mutating HTTP, GraphQL mutations, outbound `ws_exchange`, mutating `cors_check`, and `diff_env` mutations). A header that asks for another method (`X-HTTP-Method-Override`, `X-HTTP-Method`, `X-Method-Override`) is judged as that method. Also enabled automatically under `--safe-mode` |
 | `--allow-path <glob>` | all paths | Allow only canonical URL paths matching this glob (repeatable, e.g. `/v1/**`). Rejects encoded slashes (`%2f`/`%5c`) and `..` traversals |
 | `--deny-path <glob>` | none | Deny canonical URL paths matching this glob (repeatable; deny wins over allow, e.g. `/admin/**`). Rejects encoded slashes (`%2f`/`%5c`) and `..` traversals. A path is also compared without its `;parameters`: `/admin;a=1/x` is denied as `/admin/x` |
-| `--redact-pii` | off | Centrally redact `Authorization`, `Cookie`, `Set-Cookie`, signed/unsigned JWTs, SSNs, Luhn-validated payment cards, and emails across all tool outputs and `resources/read` before caching or stdout |
-| `--redact-regex <pattern>` | none | Additional pre-LLM redaction regex compiled with `RegexOptions.NonBacktracking` (repeatable; validated at startup — lookarounds/backreferences exit `2`) |
+| `--redact-pii` | off | Centrally redact `Authorization`, `Cookie`, `Set-Cookie`, signed/unsigned JWTs, SSNs, Luhn-validated payment cards, and emails across all tool outputs and `resources/read` before caching or stdout. A card number written as a JSON number is found too |
+| `--redact-regex <pattern>` | none | Additional pre-LLM redaction regex compiled with `RegexOptions.NonBacktracking` (repeatable; validated at startup — lookarounds/backreferences exit `2`). JSON numbers are compared as well as text |
 | `--summarize-above <size>` | off | Distill valid non-truncated JSON response bodies larger than this size (e.g. `16k`) into a bounded per-session LRU handle (`max 16 entries / 32 MiB`) queryable via `query_response` |
 | `--preset <name>` | none | Apply a guardrail preset: `safe` turns on `--read-only`, `--redact-pii`, `--summarize-above 16k` (if unset), and `--max-calls 100` (if unset) |
 | `--max-calls <n>` | unlimited | Hard cap on tool calls for this session (`session_summary` remains readable when the breaker trips) |
@@ -1957,7 +1960,8 @@ Accepts the [certificate](#certificate-options) and
 - **Whether this network is decrypting TLS in the middle**, and why that matters: a client
   certificate cannot survive an intercepting proxy.
 - **Which proxy the machine picks for this URL**, including one a PAC script chose, and what the
-  proxy said if it refused — including the authentication schemes offered on a 407.
+  proxy said if it refused — including the authentication schemes offered on a 407. The stages speak to
+  `http://` proxies; for `https://` and SOCKS ones the proxy stage says so, and nothing is sent to them.
 - On a DNS or TCP failure, **whether the internet is reachable at all**, distinguishing a captive
   portal from a host that needs the VPN.
 
@@ -2236,7 +2240,7 @@ and headers of a [configuration profile](27-Configuration.md) apply.
 | `--swap-token <jwt>` | none | Replay with a second bearer token to detect BOLA/IDOR |
 | `--swap-cert <sel>` | none | Replay with a second client certificate to detect BOLA/IDOR |
 | `--cert-warn-days <n>` | `30` | Flag server certificates expiring within N days |
-| `--no-legacy-tls-probe` | off | Skip active TLS 1.0/1.1 downgrade probe |
+| `--no-legacy-tls-probe` | off | Skip active TLS 1.0/1.1 downgrade probe. It needs a direct connection: through a proxy, without an answer in 10 seconds, or on a computer that has both versions switched off, the report says `Legacy TLS 1.0/1.1 not checked` (`CERTAPI-TLS-007`, info) |
 | `--probe-pq` | off | Actively probe TLS 1.3 Post-Quantum `X25519MLKEM768` (`0x11ec`) key-exchange support |
 | `--sarif <file>` | none | Write SARIF 2.1.0 report for GitHub Code Scanning / Azure DevOps |
 | `--html-report <file>` | none | Write a self-contained offline Cyclorama Dawn HTML5 security audit report with grade, severity counts, and filterable findings |
@@ -2346,7 +2350,7 @@ Responses reach the client as they arrive, so event streams and downloads of any
 
 The recording holds the last 10,000 exchanges. In a longer session the oldest make room, and a warning at the end says how many are missing from the exports.
 
-A request body is recorded whole in `request.postData`, as text or, for binary data, as base64, so that [`certapi run`](#run) can send the recorded requests again. One over `--max-body` is left out with the reason in `request.postData.comment`, and `run` refuses to replay that request. Passwords and other credential fields in JSON, XML, form and multipart text bodies are redacted unless `--include-secrets` is given.
+A request body is recorded whole in `request.postData`, as text or, for binary data, as base64, so that [`certapi run`](#run) can send the recorded requests again. One over `--max-body` is left out with the reason in `request.postData.comment`, and `run` refuses to replay that request. Passwords and other credential fields in JSON, XML, form and multipart bodies are redacted unless `--include-secrets` is given, in a form that carries a file too. A compressed body (`gzip`, `deflate`, `br`) with such a field in it is recorded unpacked, without its `Content-Encoding`. One in an encoding certapi does not read cannot be searched and is left out with the reason, unless `--include-secrets` is given.
 
 A site whose certificate is not trusted, such as one from an internal CA that Windows does not know, is answered with a `502` that says why, and the log has a line about it. `--insecure` accepts such certificates.
 
@@ -2398,7 +2402,7 @@ Crawls an authenticated portal within its same-origin boundary, extracts REST, G
 | `--openapi <file>` | none | Write inferred OpenAPI 3.1.0 JSON specification |
 | `--collection <file>` | none | Write runnable `certapi` collection JSON with baseline assertions |
 | `--docs <file>` | none | Write Obsidian/Markdown API inventory and Mermaid diagram |
-| `--json` | off | Print machine-readable `PortalMapResult` JSON |
+| `--json` | off | Print machine-readable `PortalMapResult` JSON. `sampleResponseBodies` holds up to 8 answers of each endpoint, with passwords, tokens and other credential fields redacted |
 
 A part of a path that a script fills in, such as `/users/${id}`, becomes a `{{variable}}` in the
 collection. The command names these variables; give them values with `certapi run --var id=<value>` or an
@@ -2527,7 +2531,7 @@ certapi diff-env --openapi <spec.json> --left-url <url> --right-url <url> [optio
 certapi diff-env --paths <p1,p2,...> --left-url <url> --right-url <url> [options]
 ```
 
-Cross-environment API contract drift and regression radar. Compares a workspace collection, OpenAPI 3.x / Swagger 2.0 JSON specification, or explicit path list across a Left baseline environment and a Right candidate environment. Non-idempotent methods (`POST`/`PUT`/`PATCH`/`DELETE`) are skipped by default unless `--include-mutations` is passed (always refused under `--safe-mode`). All outputs redact URL, header, and body secrets.
+Cross-environment API contract drift and regression radar. Compares a workspace collection, OpenAPI 3.x / Swagger 2.0 JSON specification, or explicit path list across a Left baseline environment and a Right candidate environment. Non-idempotent methods (`POST`/`PUT`/`PATCH`/`DELETE`) and `TRACE`, whose answer is the request itself, are skipped by default unless `--include-mutations` is passed (always refused under `--safe-mode`). All outputs redact URL, header, and body secrets.
 
 A path parameter of the document, `{id}`, gets the value of the variable `id` on each side, then the document's example, then `1`. The same goes for a `{{id}}` without a value in the path of a saved `GET` or `HEAD`, which is what `import openapi` makes of it.
 
@@ -2537,7 +2541,7 @@ Accepts the [certificate](#certificate-options), [transport](#transport-options)
 |---|---|---|
 | `--workspace <file\|dir>` | live state | Load collections and environments from a workspace file or folder |
 | `--collection <path>` | all | Narrow workspace comparison to one collection or folder path |
-| `--openapi <file>` | none | Compare operations from an OpenAPI 3.x / Swagger 2.0 JSON spec and validate Right responses against response schemas (`$ref` supported) |
+| `--openapi <file>` | none | Compare operations from an OpenAPI 3.x / Swagger 2.0 JSON spec and validate Right responses against response schemas (`$ref` supported, also for a whole path). Paths whose `$ref` is not in the document, and methods certapi does not know, are named in a warning |
 | `--paths <p1,p2,...>` | none | Comma-separated paths or `METHOD /path` specs (repeatable) |
 | `--path <spec>` | none | Single path or `METHOD /path` spec (repeatable) |
 | `--left <env>` | none | Workspace environment name for the Left baseline side |
@@ -2557,7 +2561,7 @@ Accepts the [certificate](#certificate-options), [transport](#transport-options)
 | `--right-ca-file <pem>` | shared `--ca-file` | Extra trusted root CA PEM/DER file for Right (repeatable) |
 | `--left-insecure` | off | Ignore server certificate errors on Left |
 | `--right-insecure` | off | Ignore server certificate errors on Right |
-| `--include-mutations` | off | Also send `POST`/`PUT`/`PATCH`/`DELETE` operations (refused under `--safe-mode`, exit `2`) |
+| `--include-mutations` | off | Also send `POST`/`PUT`/`PATCH`/`DELETE` and `TRACE` operations (refused under `--safe-mode`, exit `2`) |
 | `--origin <origin>` | none | Send `Origin` header and flag dropped/mismatched `Access-Control-Allow-Origin` as Breaking |
 | `-H`, `--header "k: v"` | none | Extra request header applied to both sides (repeatable) |
 | `--ignore-path <path>` | none | JSON path to ignore in response diffs (repeatable; trailing `*` supported) |

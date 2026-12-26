@@ -52,12 +52,14 @@ public static class DataSet
     }
 
     /// <summary>The records of a CSV text, read quote-aware over the whole text so a quoted field
-    /// may span lines.</summary>
+    /// may span lines. One that is never closed would take every row after it, and the run would pass
+    /// with fewer of them than the file has: that is an error.</summary>
     private static IEnumerable<List<string>> Records(string text)
     {
         var fields = new List<string>();
         var sb = new StringBuilder();
         bool inQuotes = false, fieldWasQuoted = false;
+        int opened = 0;
         for (int i = 0; i < text.Length; i++)
         {
             char ch = text[i];
@@ -73,7 +75,7 @@ public static class DataSet
             // A quote opens a quoted field only at the start of one, after any spaces (a
             // hand-written row like  1, "x,y"); elsewhere (5" screen) it is just a character,
             // as in RFC 4180 and every spreadsheet.
-            else if (ch == '"' && !fieldWasQuoted && IsBlank(sb)) { sb.Clear(); inQuotes = fieldWasQuoted = true; }
+            else if (ch == '"' && !fieldWasQuoted && IsBlank(sb)) { sb.Clear(); inQuotes = fieldWasQuoted = true; opened = i; }
             else if (ch == ',') { fields.Add(sb.ToString()); sb.Clear(); fieldWasQuoted = false; }
             else if (ch is '\r' or '\n')
             {
@@ -84,6 +86,8 @@ public static class DataSet
             }
             else sb.Append(ch);
         }
+        if (inQuotes)
+            throw new InvalidDataException($"The quote (\") opened on line {LineAt(text, opened)} is never closed.");
         if (sb.Length > 0 || fields.Count > 0)
         {
             fields.Add(sb.ToString());
@@ -91,15 +95,26 @@ public static class DataSet
         }
     }
 
-    /// <summary>Parse a JSON array of objects; each value is stringified (a string as-is, else its JSON).</summary>
+    private static int LineAt(string text, int index)
+    {
+        int line = 1;
+        for (int i = 0; i < index; i++)
+            if (text[i] == '\n' || (text[i] == '\r' && text[i + 1] != '\n')) line++;
+        return line;
+    }
+
+    /// <summary>Parse a JSON array of objects; each value is stringified (a string as-is, else its JSON).
+    /// Anything else is an error: a row left out is a request that was never sent.</summary>
     public static List<IReadOnlyDictionary<string, string>> ParseJson(string text)
     {
         var rows = new List<IReadOnlyDictionary<string, string>>();
         using var doc = JsonDocument.Parse(text);
-        if (doc.RootElement.ValueKind != JsonValueKind.Array) return rows;
+        if (doc.RootElement.ValueKind != JsonValueKind.Array)
+            throw new InvalidDataException("The JSON must be a list of objects, one for each row.");
         foreach (var element in doc.RootElement.EnumerateArray())
         {
-            if (element.ValueKind != JsonValueKind.Object) continue;
+            if (element.ValueKind != JsonValueKind.Object)
+                throw new InvalidDataException($"Item {rows.Count + 1} of the JSON list is not an object with the variables of a row.");
             var row = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (var prop in element.EnumerateObject())
                 row[prop.Name] = prop.Value.ValueKind switch

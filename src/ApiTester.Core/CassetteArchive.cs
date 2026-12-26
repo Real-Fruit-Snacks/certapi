@@ -35,7 +35,7 @@ public sealed class CassetteEntry
 {
     public int Index { get; set; }
     public DateTimeOffset TimestampUtc { get; set; } = DateTimeOffset.UtcNow;
-    /// <summary>Protocol tag: <c>http1</c>, <c>http2</c>, <c>sse</c>, <c>ws</c>, or <c>grpc</c>.</summary>
+    /// <summary>Protocol tag: <c>http1</c>, <c>http2</c>, <c>http3</c>, <c>sse</c>, <c>ws</c>, or <c>grpc</c>.</summary>
     public string Protocol { get; set; } = "http1";
     public string Method { get; set; } = "GET";
     public string Url { get; set; } = "";
@@ -318,6 +318,7 @@ public static class CassetteArchive
             var form = HarWriter.FromParts(parts, includeSecrets);
             reqType = form.MimeType;
             if (form.Text.Length > 0) (reqBody, reqEnc) = (form.Text, form.Encoding);
+            if (!includeSecrets) RedactRecorded(ref reqBody, ref reqEnc, reqType, reqHeaders);
         }
         else if (request.BodyBytes is { Length: > 0 } rawReq)
         {
@@ -383,19 +384,13 @@ public static class CassetteArchive
         var sanitizedFrames = new List<CassetteFrame>();
         foreach (var f in frames)
         {
-            bool isBinary = string.Equals(f.Encoding, "base64", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(f.Opcode, "binary", StringComparison.OrdinalIgnoreCase);
-            string payload = isBinary || includeSecrets
-                ? f.Payload
-                : RedactTextPayload(f.Payload, null);
-
             sanitizedFrames.Add(new CassetteFrame
             {
                 Direction = f.Direction,
                 Event = f.Event,
                 Id = f.Id,
                 Opcode = f.Opcode,
-                Payload = payload,
+                Payload = includeSecrets ? f.Payload : RedactFrame(f),
                 Encoding = f.Encoding,
                 OffsetMs = f.OffsetMs
             });
@@ -450,8 +445,7 @@ public static class CassetteArchive
                     }
                     catch (FormatException)
                     {
-                        reqBody = pd.Text;
-                        reqEnc = "base64";
+                        reqBody = includeSecrets ? pd.Text : RedactTextPayload(pd.Text, reqCt);   // text after all
                     }
                 }
                 else
@@ -474,8 +468,7 @@ public static class CassetteArchive
                     }
                     catch (FormatException)
                     {
-                        respBody = e.Response.Content.Text;
-                        respEnc = "base64";
+                        respBody = includeSecrets ? e.Response.Content.Text : RedactTextPayload(e.Response.Content.Text, respCt);
                     }
                 }
                 else
@@ -486,7 +479,7 @@ public static class CassetteArchive
                 }
             }
 
-            string proto = e.Request.HttpVersion.Contains("2", StringComparison.Ordinal) ? "http2" : "http1";
+            string proto = ProtocolOf(e.Request.HttpVersion);
             if (respCt is not null && respCt.Contains("text/event-stream", StringComparison.OrdinalIgnoreCase))
                 proto = "sse";
 
@@ -608,7 +601,7 @@ public static class CassetteArchive
                 {
                     Method = e.Method,
                     Url = recordedUrl,
-                    HttpVersion = e.Protocol == "http2" ? "HTTP/2" : "HTTP/1.1",
+                    HttpVersion = e.Protocol switch { "http2" or "grpc" => "HTTP/2", "http3" => "HTTP/3", _ => "HTTP/1.1" },
                     Headers = reqHeaders,
                     QueryString = queryString,
                     PostData = postData
@@ -617,7 +610,7 @@ public static class CassetteArchive
                 {
                     Status = e.StatusCode,
                     StatusText = e.StatusText ?? "",
-                    HttpVersion = e.Protocol == "http2" ? "HTTP/2" : "HTTP/1.1",
+                    HttpVersion = e.Protocol switch { "http2" or "grpc" => "HTTP/2", "http3" => "HTTP/3", _ => "HTTP/1.1" },
                     Headers = respHeaders,
                     Content = content,
                     RedirectUrl = redirectUrl
@@ -644,7 +637,10 @@ public static class CassetteArchive
     {
         if (string.IsNullOrEmpty(entry.ResponseBody)) return Array.Empty<byte>();
         if (string.Equals(entry.ResponseBodyEncoding, "base64", StringComparison.OrdinalIgnoreCase))
-            return Convert.FromBase64String(entry.ResponseBody);
+        {
+            byte[] raw = Convert.FromBase64String(entry.ResponseBody);
+            return includeSecrets ? raw : RedactBytes(raw, entry.ResponseContentType);
+        }
         string text = includeSecrets ? entry.ResponseBody : RedactTextPayload(entry.ResponseBody, entry.ResponseContentType);
         return Utf8NoBom.GetBytes(text);
     }
@@ -793,8 +789,8 @@ public static class CassetteArchive
 
         // Compare response bodies (JSON semantic diff when both are JSON, else canonical text/byte diff),
         // redacting both sides symmetrically so `diff` never leaks secrets from SecretsIncluded cassettes.
-        string lb = leftBody is null ? "" : (leftEncoding is null ? RedactTextPayload(leftBody, left.ResponseContentType, preserveNumericType) : leftBody);
-        string rb = rightBody is null ? "" : (rightEncoding is null ? RedactTextPayload(rightBody, right.ResponseContentType, preserveNumericType) : rightBody);
+        string lb = Comparable(leftBody, leftEncoding, left.ResponseContentType, preserveNumericType);
+        string rb = Comparable(rightBody, rightEncoding, right.ResponseContentType, preserveNumericType);
         if (!string.Equals(lb, rb, StringComparison.Ordinal) ||
             !string.Equals(leftEncoding, rightEncoding, StringComparison.OrdinalIgnoreCase))
         {
@@ -993,9 +989,7 @@ public static class CassetteArchive
                     Event = f.Event,
                     Id = f.Id,
                     Encoding = f.Encoding,
-                    Payload = string.Equals(f.Encoding, "base64", StringComparison.OrdinalIgnoreCase)
-                        ? f.Payload
-                        : RedactTextPayload(f.Payload, null)
+                    Payload = RedactFrame(f)
                 }).ToList();
             }
             clean.Entries.Add(ce);
@@ -1015,21 +1009,21 @@ public static class CassetteArchive
             var e = doc.Entries[idx];
             sb.AppendLine($"Entry #{e.Index} [{e.Protocol}] {e.Method} {e.Url}");
             sb.AppendLine($"  Timestamp:  {e.TimestampUtc:O}");
-            sb.AppendLine($"  Status:     {e.StatusCode} {e.StatusText}".TrimEnd());
+            sb.AppendLine($"  Status:     {e.StatusCode} {ApiResponse.Printable(e.StatusText)}".TrimEnd());
             sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"  Elapsed:    {e.ElapsedMs:0.##} ms"));
             if (e.Tls is { } t)
                 sb.AppendLine($"  TLS:        {t.Protocol ?? "n/a"} · clientCert={(t.ClientCertificateSent ? (t.ClientCertificateSubject ?? "yes") : "no")}");
             if (e.RequestHeaders.Count > 0)
             {
                 sb.AppendLine("  Request Headers:");
-                foreach (var h in e.RequestHeaders) sb.AppendLine($"    {h.Name}: {h.Value}");
+                foreach (var h in e.RequestHeaders) sb.AppendLine(ApiResponse.PrintableText($"    {h.Name}: {h.Value}"));
             }
             if (!string.IsNullOrEmpty(e.RequestBody))
                 sb.AppendLine($"  Request Body ({e.RequestBodyEncoding ?? "utf8"}, {e.RequestBody.Length} chars):\n    {Truncate(e.RequestBody, 2000)}");
             if (e.ResponseHeaders.Count > 0)
             {
                 sb.AppendLine("  Response Headers:");
-                foreach (var h in e.ResponseHeaders) sb.AppendLine($"    {h.Name}: {h.Value}");
+                foreach (var h in e.ResponseHeaders) sb.AppendLine(ApiResponse.PrintableText($"    {h.Name}: {h.Value}"));
             }
             if (!string.IsNullOrEmpty(e.ResponseBody))
                 sb.AppendLine($"  Response Body ({e.ResponseBodyEncoding ?? "utf8"}, {e.ResponseBody.Length} chars):\n    {Truncate(e.ResponseBody, 2000)}");
@@ -1181,7 +1175,13 @@ public static class CassetteArchive
         return HtmlReportBuilder.RedactFreeText(s);
     }
 
-    public static string RedactTextPayload(string text, string? contentType, bool preserveNumericType = false)
+    public static string RedactTextPayload(string text, string? contentType, bool preserveNumericType = false) =>
+        RedactTextPayload(text, contentType, preserveNumericType, written: null);
+
+    // Text in another charset than UTF-8 goes back into it, so its letters are not written as escapes.
+    private static readonly JsonSerializerOptions RedactedJsonAsWritten = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+
+    private static string RedactTextPayload(string text, string? contentType, bool preserveNumericType, JsonSerializerOptions? written)
     {
         if (string.IsNullOrEmpty(text)) return text;
 
@@ -1191,7 +1191,7 @@ public static class CassetteArchive
         bool form = contentType?.Contains("x-www-form-urlencoded", StringComparison.OrdinalIgnoreCase) == true;
         if (!form && trimmed.Length > 0 && trimmed[0] is '{' or '[')
         {
-            if (TryRedactJsonStructurally(text, preserveNumericType, compact: false, out string? redactedJson))
+            if (TryRedactJsonStructurally(text, preserveNumericType, written, compact: false, out string? redactedJson))
                 return redactedJson!;
         }
 
@@ -1200,7 +1200,7 @@ public static class CassetteArchive
             || text.Contains("\ndata:", StringComparison.OrdinalIgnoreCase)
             || text.StartsWith("data:", StringComparison.OrdinalIgnoreCase);
         if (isSse)
-            return RedactSseLines(text, preserveNumericType);
+            return RedactSseLines(text, preserveNumericType, written);
 
         // 3. Plain text, form-urlencoded, or malformed/truncated JSON
         string s = MarkdownSecrets.RedactBody(text, contentType, includeSecrets: false);
@@ -1219,7 +1219,7 @@ public static class CassetteArchive
         return s;
     }
 
-    private static bool TryRedactJsonStructurally(string json, bool preserveNumericType, bool compact, out string? result)
+    private static bool TryRedactJsonStructurally(string json, bool preserveNumericType, JsonSerializerOptions? written, bool compact, out string? result)
     {
         result = null;
         try
@@ -1232,7 +1232,7 @@ public static class CassetteArchive
                 result = json;
                 return true;
             }
-            result = node.ToJsonString();
+            result = node.ToJsonString(written);
             return true;
         }
         catch (Exception ex) when (ex is JsonException or ArgumentException or InvalidOperationException)
@@ -1241,7 +1241,8 @@ public static class CassetteArchive
         }
     }
 
-    private static bool RedactJsonNode(JsonNode node, bool preserveNumericType)
+    /// <param name="hidden">What the field that holds <paramref name="node"/> makes of the values in it.</param>
+    private static bool RedactJsonNode(JsonNode node, bool preserveNumericType, HiddenValues hidden = default)
     {
         bool changed = false;
         switch (node)
@@ -1249,39 +1250,13 @@ public static class CassetteArchive
             case JsonObject obj:
                 foreach (var key in obj.Select(p => p.Key).ToList())
                 {
-                    var child = obj[key];
-                    if (child is null) continue;
-                    if (MarkdownSecrets.IsSecretField(key) && child is JsonValue v)
+                    if (obj[key] is not { } child) continue;
+                    var inField = hidden.In(key);
+                    if (child is not JsonValue v) changed |= RedactJsonNode(child, preserveNumericType, inField);
+                    else if (RedactedJsonValue(v, inField.Here, preserveNumericType) is { } redacted)
                     {
-                        var kind = v.GetValueKind();
-                        if (kind == JsonValueKind.String)
-                        {
-                            string str = v.GetValue<string>();
-                            if (str.Length > 0 && !IsTemplateVar(str) && str != "[REDACTED]")
-                            {
-                                obj[key] = "[REDACTED]";
-                                changed = true;
-                            }
-                        }
-                        else if (kind == JsonValueKind.Number)
-                        {
-                            obj[key] = preserveNumericType ? JsonValue.Create(0) : JsonValue.Create("[REDACTED]");
-                            changed = true;
-                        }
-                    }
-                    else if (child is JsonValue sv && sv.GetValueKind() == JsonValueKind.String)
-                    {
-                        string raw = sv.GetValue<string>();
-                        string red = RedactPlainJsonStringValue(raw);
-                        if (!string.Equals(red, raw, StringComparison.Ordinal))
-                        {
-                            obj[key] = red;
-                            changed = true;
-                        }
-                    }
-                    else
-                    {
-                        changed |= RedactJsonNode(child, preserveNumericType);
+                        obj[key] = redacted;
+                        changed = true;
                     }
                 }
                 break;
@@ -1289,26 +1264,30 @@ public static class CassetteArchive
             case JsonArray arr:
                 for (int i = 0; i < arr.Count; i++)
                 {
-                    var item = arr[i];
-                    if (item is null) continue;
-                    if (item is JsonValue sv && sv.GetValueKind() == JsonValueKind.String)
+                    if (arr[i] is not { } item) continue;
+                    if (item is not JsonValue v) changed |= RedactJsonNode(item, preserveNumericType, hidden);
+                    else if (RedactedJsonValue(v, hidden.Here, preserveNumericType) is { } redacted)
                     {
-                        string raw = sv.GetValue<string>();
-                        string red = RedactPlainJsonStringValue(raw);
-                        if (!string.Equals(red, raw, StringComparison.Ordinal))
-                        {
-                            arr[i] = red;
-                            changed = true;
-                        }
-                    }
-                    else
-                    {
-                        changed |= RedactJsonNode(item, preserveNumericType);
+                        arr[i] = redacted;
+                        changed = true;
                     }
                 }
                 break;
         }
         return changed;
+    }
+
+    /// <summary>What stands in place of a string or a number, or null when it stays.</summary>
+    private static JsonValue? RedactedJsonValue(JsonValue value, bool secret, bool preserveNumericType)
+    {
+        var kind = value.GetValueKind();
+        if (kind == JsonValueKind.Number) return !secret ? null : preserveNumericType ? JsonValue.Create(0) : JsonValue.Create("[REDACTED]");
+        if (kind != JsonValueKind.String) return null;
+        string raw = value.GetValue<string>();
+        string shown = !secret ? RedactPlainJsonStringValue(raw)
+            : raw.Length == 0 || IsTemplateVar(raw) ? raw
+            : "[REDACTED]";
+        return string.Equals(shown, raw, StringComparison.Ordinal) ? null : JsonValue.Create(shown);
     }
 
     private static string RedactPlainJsonStringValue(string s)
@@ -1331,7 +1310,7 @@ public static class CassetteArchive
             && v.IndexOf("}}", StringComparison.Ordinal) == v.Length - 2;
     }
 
-    private static string RedactSseLines(string text, bool preserveNumericType)
+    private static string RedactSseLines(string text, bool preserveNumericType, JsonSerializerOptions? written)
     {
         string normalized = text.Replace("\r\n", "\n").Replace('\r', '\n');
         var lines = normalized.Split('\n');
@@ -1349,7 +1328,7 @@ public static class CassetteArchive
 
                 string red;
                 if ((payload[0] == '{' || payload[0] == '[') &&
-                    TryRedactJsonStructurally(payload, preserveNumericType, compact: true, out string? compactJson))
+                    TryRedactJsonStructurally(payload, preserveNumericType, written, compact: true, out string? compactJson))
                 {
                     red = compactJson!;
                 }
@@ -1403,9 +1382,7 @@ public static class CassetteArchive
     private static void Uncompress(ref string? body, ref string? encoding, string? contentType, List<CassetteHeader> headers, bool includeSecrets)
     {
         if (string.IsNullOrEmpty(body) || !string.Equals(encoding, "base64", StringComparison.OrdinalIgnoreCase)) return;
-        byte[] raw;
-        try { raw = Convert.FromBase64String(body); }
-        catch (FormatException) { return; }
+        if (BytesOf(body) is not { } raw) return;
         byte[] plain = Uncompressed(raw, headers);
         if (!ReferenceEquals(plain, raw)) EncodeBody(plain, contentType, includeSecrets, out body, out encoding);
     }
@@ -1413,13 +1390,77 @@ public static class CassetteArchive
     /// <summary>A recorded body without its credentials, those in a compressed one included.</summary>
     private static void RedactRecorded(ref string? body, ref string? encoding, string? contentType, List<CassetteHeader> headers)
     {
-        if (string.Equals(encoding, "base64", StringComparison.OrdinalIgnoreCase)) Uncompress(ref body, ref encoding, contentType, headers, includeSecrets: false);
-        else if (body is not null) body = RedactTextPayload(body, contentType);
+        if (body is null) return;
+        if (string.Equals(encoding, "base64", StringComparison.OrdinalIgnoreCase))
+        {
+            if (BytesOf(body) is { } raw)
+            {
+                byte[] plain = RedactBytes(Uncompressed(raw, headers), contentType);
+                if (!ReferenceEquals(plain, raw)) EncodeBody(plain, contentType, includeSecrets: false, out body, out encoding);
+                return;
+            }
+            encoding = null;   // text after all
+        }
+        body = RedactTextPayload(body, contentType);
     }
+
+    private static byte[]? BytesOf(string base64)
+    {
+        try { return Convert.FromBase64String(base64); }
+        catch (FormatException) { return null; }
+    }
+
+    /// <summary>A body that is not UTF-8 text without its credentials, in the charset it came in.</summary>
+    internal static byte[] RedactBytes(byte[] raw, string? contentType, bool preserveNumericType = false) =>
+        BodyBytes.Redact(raw, contentType, text => RedactTextPayload(text, contentType, preserveNumericType, RedactedJsonAsWritten));
+
+    /// <summary>A frame's payload without its credentials: a binary message is as often JSON as a text one.</summary>
+    private static string RedactFrame(CassetteFrame frame)
+    {
+        if ((string.Equals(frame.Encoding, "base64", StringComparison.OrdinalIgnoreCase) || string.Equals(frame.Opcode, "binary", StringComparison.OrdinalIgnoreCase)) &&
+            BytesOf(frame.Payload) is { } raw)
+            return RedactBytes(raw, null) is var safe && ReferenceEquals(safe, raw) ? frame.Payload : Convert.ToBase64String(safe);
+        return RedactTextPayload(frame.Payload, null);
+    }
+
+    /// <summary>A body as two recordings are compared by it, one of which may hold its credentials.</summary>
+    private static string Comparable(string? body, string? encoding, string? contentType, bool preserveNumericType) =>
+        body is null ? ""
+        : encoding is not null && BytesOf(body) is { } raw ? Convert.ToBase64String(RedactBytes(raw, contentType, preserveNumericType))
+        : RedactTextPayload(body, contentType, preserveNumericType);
+
+    /// <summary>What the bodies of an entry are when credentials in them could not be looked for: bytes that
+    /// are not text, or text in an encoding that is not read here. Null when there is no such body. Pictures
+    /// and the like hold none, and are not named.</summary>
+    public static string? UnreadBody(CassetteEntry entry)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        bool request = Unread(entry.RequestBody, entry.RequestBodyEncoding, entry.RequestContentType, entry.RequestHeaders);
+        bool response = Unread(entry.ResponseBody, entry.ResponseBodyEncoding, entry.ResponseContentType, entry.ResponseHeaders);
+        return request && response ? "request and response" : request ? "request" : response ? "response" : null;
+
+        static bool Unread(string? body, string? encoding, string? type, List<CassetteHeader> headers) =>
+            body is not null && string.Equals(encoding, "base64", StringComparison.OrdinalIgnoreCase) &&
+            !Array.Exists(MediaTypes, t => type?.TrimStart().StartsWith(t, StringComparison.OrdinalIgnoreCase) == true) &&
+            BytesOf(body) is { } raw && (EncodingOf(headers) is not null || !BodyBytes.IsRead(raw, type));
+    }
+
+    /// <summary>The line that says so for a recording, or null when every body was read.</summary>
+    public static string? UnreadBodiesNote(IEnumerable<CassetteEntry> entries)
+    {
+        var unread = entries.Where(e => UnreadBody(e) is not null).ToList();
+        if (unread.Count == 0) return null;
+        return $"note: {unread.Count} entry(ies) hold a body that is not text certapi can read, among them the " +
+            $"{UnreadBody(unread[0])} of {unread[0].Method} {unread[0].Url}. Credentials in it, if any, are kept as they came.";
+    }
+
+    private static readonly string[] MediaTypes = ["image/", "audio/", "video/", "font/", "application/font", "application/pdf", "application/zip"];
 
     private static void EncodeBody(byte[] raw, string? contentType, bool includeSecrets, out string? body, out string? encoding)
     {
         if (raw.Length == 0) { body = null; encoding = null; return; }
+        // UTF-16 with nothing but ASCII letters in it is valid UTF-8 as well, a NUL after each letter.
+        if (!includeSecrets && (raw.AsSpan().Contains((byte)0) || !System.Text.Unicode.Utf8.IsValid(raw))) raw = RedactBytes(raw, contentType);
         try
         {
             string text = StrictUtf8.GetString(raw);
@@ -1431,6 +1472,16 @@ public static class CassetteArchive
             body = Convert.ToBase64String(raw);
             encoding = "base64";
         }
+    }
+
+    /// <summary>The protocol tag of a HAR's httpVersion: "HTTP/2", "http/2.0" and "h2", and for HTTP/3
+    /// "HTTP/3", "h3" and the drafts before it ("h3-29").</summary>
+    private static string ProtocolOf(string? harVersion)
+    {
+        string version = (harVersion ?? "").Trim();
+        if (version.StartsWith("HTTP/", StringComparison.OrdinalIgnoreCase)) version = version[5..];
+        else if (version.StartsWith("h", StringComparison.OrdinalIgnoreCase)) version = version[1..];
+        return version.StartsWith('3') ? "http3" : version.StartsWith('2') ? "http2" : "http1";
     }
 
     private static string InferProtocol(ApiResponse response)

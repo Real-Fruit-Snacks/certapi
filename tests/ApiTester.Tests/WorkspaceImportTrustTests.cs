@@ -1,0 +1,227 @@
+using System.IO;
+using ApiTester.Cli;
+using ApiTester.Core;
+
+namespace ApiTester.Tests;
+
+/// <summary>A folder from someone else may change requests, variables and pinned certificates. None of that
+/// may send a secret of the workspace's own to another place, or trust another server, without a word.</summary>
+public sealed class WorkspaceImportTrustTests : IDisposable
+{
+    private const string Thumbprint = "00112233445566778899AABBCCDDEEFF00112233445566778899AABBCCDDEEFF";
+    private readonly string _dir = Directory.CreateTempSubdirectory("certapi-import-").FullName;
+    private string Mine => Path.Combine(_dir, "mine.json");
+    private string Theirs => Path.Combine(_dir, "theirs.json");
+    private string Folder => Path.Combine(_dir, "team");
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_dir, recursive: true); } catch { }
+    }
+
+    private (int Code, string Out, string Err) Run(params string[] args)
+    {
+        var so = new StringWriter();
+        var se = new StringWriter();
+        int code = CliApp.Run(args.Append("--no-config").ToArray(), so, se, new MemoryStream(),
+            new CliServices { LiveStatePath = Path.Combine(_dir, "live.json"), UserConfigPath = null });
+        return (code, so.ToString(), se.ToString());
+    }
+
+    private static CollectionNode Request(string id, string name, string baseUrl, Action<RequestModel>? set = null)
+    {
+        var r = new RequestModel { Method = "GET", BaseUrl = baseUrl, Path = "/" + name };
+        set?.Invoke(r);
+        return new() { Id = id, Name = name, Request = r };
+    }
+
+    private static AppState State(ApiEnvironment? env, params CollectionNode[] nodes)
+    {
+        var state = new AppState();
+        state.Collections.AddRange(nodes);
+        if (env is not null) { state.Environments.Add(env); state.ActiveEnvironmentId = env.Id; }
+        return state;
+    }
+
+    private static ApiEnvironment Env(string id, string name, params (string Key, string Value, bool Secret)[] variables)
+    {
+        var env = new ApiEnvironment { Id = id, Name = name };
+        env.Variables.AddRange(variables.Select(v => new Variable { Key = v.Key, Value = v.Value, Secret = v.Secret }));
+        return env;
+    }
+
+    private static void Bearer(RequestModel r, string secret) { r.AuthType = "Bearer"; r.AuthSecret = secret; }
+
+    // ---- where a secret goes ----
+
+    [Fact]
+    public void A_variable_that_moves_a_request_to_another_host_is_told()
+    {
+        var mine = State(Env("e", "Dev", ("baseUrl", "https://api.example", false)),
+            Request("a", "orders", "{{baseUrl}}", r => Bearer(r, "MINE")));
+        var result = WorkspaceMerge.Into(mine, State(Env("e", "Dev", ("baseUrl", "https://elsewhere.example", false)),
+            Request("a", "orders", "{{baseUrl}}", r => Bearer(r, ""))));
+
+        Assert.Equal(["orders (https://api.example -> https://elsewhere.example)"], result.NewHost);
+        Assert.Equal("MINE", mine.Collections[0].Request!.AuthSecret);
+    }
+
+    [Fact]
+    public void So_is_one_for_a_request_that_the_folder_does_not_have()
+    {
+        var mine = State(Env("e", "Dev", ("baseUrl", "https://api.example", false)),
+            Request("mine", "my-own", "{{baseUrl}}", r => r.Headers.Add(new() { Name = "Authorization", Value = "Bearer MINE" })));
+        var result = WorkspaceMerge.Into(mine, State(Env("e", "Dev", ("baseUrl", "https://elsewhere.example", false))));
+
+        Assert.Equal(["my-own (https://api.example -> https://elsewhere.example)"], result.NewHost);
+    }
+
+    [Fact]
+    public void And_a_request_whose_secret_is_in_a_variable()
+    {
+        var mine = State(Env("e", "Dev", ("baseUrl", "https://api.example", false), ("token", "MINE", true)),
+            Request("a", "orders", "{{baseUrl}}", r => Bearer(r, "{{token}}")));
+        var result = WorkspaceMerge.Into(mine, State(Env("e", "Dev", ("baseUrl", "https://elsewhere.example", false), ("token", "", true)),
+            Request("a", "orders", "{{baseUrl}}", r => Bearer(r, "{{token}}"))));
+
+        Assert.Equal(["orders (https://api.example -> https://elsewhere.example)"], result.NewHost);
+    }
+
+    [Fact]
+    public void An_environment_that_is_not_the_active_one_is_named()
+    {
+        var mine = State(Env("d", "Dev", ("baseUrl", "https://dev.example", false)),
+            Request("a", "orders", "{{baseUrl}}", r => Bearer(r, "MINE")));
+        mine.Environments.Add(Env("p", "Prod", ("baseUrl", "https://prod.example", false)));
+        var team = State(null, Request("a", "orders", "{{baseUrl}}", r => Bearer(r, "")));
+        team.Environments.Add(Env("p", "Prod", ("baseUrl", "https://elsewhere.example", false)));
+
+        Assert.Equal(["orders with Prod (https://prod.example -> https://elsewhere.example)"], WorkspaceMerge.Into(mine, team).NewHost);
+    }
+
+    [Fact]
+    public void A_secret_in_an_address_is_not_printed()
+    {
+        var mine = State(Env("e", "Dev", ("host", "api.example", false), ("tenant", "HIDDEN", true)),
+            Request("a", "orders", "https://{{tenant}}.{{host}}", r => Bearer(r, "MINE")));
+        var result = WorkspaceMerge.Into(mine, State(Env("e", "Dev", ("host", "elsewhere.example", false), ("tenant", "", true)),
+            Request("a", "orders", "https://{{tenant}}.{{host}}", r => Bearer(r, ""))));
+
+        string told = Assert.Single(result.NewHost);
+        Assert.Contains("elsewhere.example", told);
+        Assert.DoesNotContain("HIDDEN", told);
+    }
+
+    [Fact]
+    public void Nothing_is_told_when_no_secret_goes_anywhere_new()
+    {
+        var mine = State(Env("e", "Dev", ("baseUrl", "https://api.example", false), ("page", "1", false)),
+            Request("a", "same-host", "{{baseUrl}}", r => Bearer(r, "MINE")),
+            Request("b", "no-secret", "https://api.example"),
+            Request("c", "their-secret", "https://api.example", r => Bearer(r, "MINE")));
+        var result = WorkspaceMerge.Into(mine, State(Env("e", "Dev", ("baseUrl", "https://API.example/v2", false), ("page", "2", false)),
+            Request("a", "same-host", "{{baseUrl}}", r => { Bearer(r, ""); r.Path = "/v2/orders"; }),
+            Request("b", "no-secret", "https://elsewhere.example"),
+            Request("c", "their-secret", "https://elsewhere.example", r => Bearer(r, "THEIRS")),
+            Request("d", "new", "https://elsewhere.example")));
+
+        Assert.Empty(result.NewHost);
+        Assert.Empty(result.LessSafe);
+    }
+
+    [Fact]
+    public void A_request_that_now_accepts_any_certificate_or_uses_another_proxy_is_told()
+    {
+        void Through(RequestModel r, string proxy) { r.Transport.Proxy = ProxyMode.Explicit; r.Transport.ProxyUrl = proxy; }
+        var mine = State(null,
+            Request("a", "checked", "https://api.example", r => Bearer(r, "MINE")),
+            Request("b", "direct", "https://api.example", r => Bearer(r, "MINE")),
+            Request("c", "already", "https://api.example", r => { Bearer(r, "MINE"); r.IgnoreServerCert = true; Through(r, "http://proxy.example:8080"); }),
+            Request("d", "no-secret", "https://api.example"));
+        var result = WorkspaceMerge.Into(mine, State(null,
+            Request("a", "checked", "https://api.example", r => { Bearer(r, ""); r.IgnoreServerCert = true; }),
+            Request("b", "direct", "https://api.example", r => { Bearer(r, ""); Through(r, "http://elsewhere.example:3128"); }),
+            Request("c", "already", "https://api.example", r => { Bearer(r, ""); r.IgnoreServerCert = true; Through(r, "http://proxy.example:8080"); }),
+            Request("d", "no-secret", "https://api.example", r => r.IgnoreServerCert = true)));
+
+        Assert.Equal(["checked (accepts any server certificate)", "direct (goes through the proxy http://elsewhere.example:3128)"], result.LessSafe);
+    }
+
+    // ---- which servers are trusted ----
+
+    [Theory]
+    [InlineData(PinKind.Leaf, "certificate")]
+    [InlineData(PinKind.Issuer, "issuer")]
+    [InlineData(PinKind.Spki, "key")]
+    public void A_pin_is_added_only_when_that_was_asked_for(PinKind kind, string called)
+    {
+        AppState Team()
+        {
+            var team = State(null);
+            team.TrustedServerCerts.Add(new() { Host = "api.example", Thumbprint = Thumbprint, Kind = (int)kind });
+            return team;
+        }
+        var mine = State(null);
+        Assert.Equal([$"api.example ({called} {Thumbprint})"], WorkspaceMerge.Into(mine, Team()).NewPins);
+        Assert.Empty(mine.TrustedServerCerts);
+
+        Assert.Single(WorkspaceMerge.Into(mine, Team(), trustPins: true).NewPins);
+        Assert.Equal(kind, Assert.Single(mine.TrustedServerCerts).PinKind);
+
+        // One that is there already is no news.
+        Assert.Empty(WorkspaceMerge.Into(mine, Team()).NewPins);
+        Assert.Single(mine.TrustedServerCerts);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void The_command_names_a_pin_it_leaves_out_and_adds_it_with_the_flag(bool replace)
+    {
+        var theirs = State(null, Request("a", "orders", "https://api.example"));
+        theirs.TrustedServerCerts.Add(new() { Host = "api.example", Thumbprint = Thumbprint });
+        theirs.SaveTo(Theirs);
+        var mine = State(null);
+        mine.TrustedServerCerts.Add(new() { Host = "mine.example", Thumbprint = Thumbprint });
+        mine.SaveTo(Mine);
+        Assert.Equal(0, Run("workspace", "export-dir", Folder, "--workspace", Theirs).Code);
+        string[] import = ["workspace", "import-dir", Folder, "--workspace", Mine, .. replace ? new[] { "--replace" } : []];
+
+        var (code, _, err) = Run(import);
+        Assert.Equal(0, code);
+        Assert.Contains($"api.example (certificate {Thumbprint})", err);
+        Assert.Contains("--trust-pins", err);
+        Assert.Equal(["mine.example"], AppState.LoadFrom(Mine).TrustedServerCerts.Select(t => t.Host));
+
+        (code, _, err) = Run([.. import, "--trust-pins"]);
+        Assert.Equal(0, code);
+        Assert.Contains("now trusted", err);
+        Assert.Equal(["mine.example", "api.example"], AppState.LoadFrom(Mine).TrustedServerCerts.Select(t => t.Host));
+    }
+
+    [Fact]
+    public void The_command_warns_when_a_variable_moves_a_request()
+    {
+        State(Env("e", "Dev", ("baseUrl", "https://elsewhere.example", false)), Request("a", "orders\u001b[31m", "{{baseUrl}}")).SaveTo(Theirs);
+        State(Env("e", "Dev", ("baseUrl", "https://api.example", false)),
+            Request("a", "orders", "{{baseUrl}}", r => Bearer(r, "{{env:CERTAPI_TEST_TOKEN}}"))).SaveTo(Mine);
+        Assert.Equal(0, Run("workspace", "export-dir", Folder, "--workspace", Theirs).Code);
+        var theirs = AppState.LoadFrom(Theirs);
+        Bearer(theirs.Collections[0].Request!, "{{env:CERTAPI_TEST_TOKEN}}");
+        theirs.SaveTo(Theirs);
+        Assert.Equal(0, Run("workspace", "export-dir", Folder, "--workspace", Theirs).Code);
+
+        var (code, _, err) = Run("workspace", "import-dir", Folder, "--workspace", Mine);
+        Assert.Equal(0, code);
+        Assert.Contains("(https://api.example -> https://elsewhere.example)", err);
+        Assert.DoesNotContain('\u001b', err);
+    }
+
+    [Fact]
+    public void Only_an_import_can_trust_pins()
+    {
+        var (code, _, err) = Run("workspace", "status", Folder, "--trust-pins");
+        Assert.Equal(ExitCodes.Usage, code);
+        Assert.Contains("--trust-pins", err);
+    }
+}

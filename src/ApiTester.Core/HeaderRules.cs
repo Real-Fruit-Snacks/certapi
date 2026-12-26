@@ -23,7 +23,7 @@ public sealed class HeaderRules
     /// pins <c>HopByHop</c> as a subset of this set so that trap cannot reopen unnoticed.</summary>
     private static readonly HashSet<string> Refused = new(StringComparer.OrdinalIgnoreCase)
     {
-        "Connection", "Keep-Alive", "Transfer-Encoding", "Content-Length", "TE", "Trailer",
+        "Connection", "Proxy-Connection", "Keep-Alive", "Transfer-Encoding", "Content-Length", "TE", "Trailer",
         "Upgrade", "Proxy-Authenticate", "Proxy-Authorization", "Host"
     };
 
@@ -90,7 +90,7 @@ public sealed class HeaderRules
             }
 
             if (!Refused.Contains(name)) continue;
-            // Host gets its own message: the other nine are refused because the HTTP stack frames
+            // Host gets its own message: the others are refused because the HTTP stack frames
             // the message with them, but Host is refused for an unrelated reason — the client sets
             // it from the upstream URI, so a rule here could never actually take effect.
             return name.Equals("Host", StringComparison.OrdinalIgnoreCase)

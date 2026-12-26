@@ -237,7 +237,7 @@ public static partial class SendCommand
 
         private void DumpHead()
         {
-            if (dumpHeaderFile == "-" && response.Error is null) stdout.WriteLine(Head());
+            if (dumpHeaderFile == "-" && response.Error is null) stdout.WriteLine(ApiResponse.PrintableText(Head()));
             else if (dumpHeaderFile is not null && response.Error is null)
             {
                 try { File.WriteAllText(dumpHeaderFile, Head(), new UTF8Encoding(false)); }
@@ -290,7 +290,7 @@ public static partial class SendCommand
             // curl writes the head to where the body goes: "-I -o /dev/null -w …" prints only what -w asks for.
             byte[]? headInFile = include && curl is not null && bodyFile is not null && continueAt is null
                 ? Encoding.UTF8.GetBytes(Head() + Environment.NewLine) : null;
-            if (include && headInFile is null) stdout.WriteLine(Head());
+            if (include && headInFile is null) stdout.WriteLine(ApiResponse.PrintableText(Head()));
             if (curl is { NoErrorBody: true } && response.StatusCode >= 400)
             {
                 if (headInFile is not null) File.WriteAllBytes(bodyFile!, headInFile);
@@ -308,7 +308,7 @@ public static partial class SendCommand
             else if (pretty) WritePretty(response, consoleLimits, stdout, stderr, bodyOut);
             else if (consoleLimits && ConsoleBody.LooksBinary(response.Body, response.ContentType))
                 stderr.WriteLine($"note: the body is binary ({OutputText.Size(response.Body.LongLength)}" +
-                                 (string.IsNullOrEmpty(response.ContentType) ? "" : $", {response.ContentType}") +
+                                 (string.IsNullOrEmpty(response.ContentType) ? "" : $", {ApiResponse.PrintableText(response.ContentType)}") +
                                  "), so it was not printed to the console. -o <file> saves it; -o - prints it here anyway.");
             else if (consoleLimits && response.Body.Length > ConsoleBody.MaxBytes)
             {
@@ -331,6 +331,7 @@ public static partial class SendCommand
                     var entry = CassetteArchive.FromExchange(0, request, response, includeSecrets: false);
                     CassetteArchive.AppendEntry(cassettePath, entry, compress: true, includeSecrets: false, toolVersion: CliApp.ProductVersion);
                     if (!quiet) stderr.WriteLine($"appended entry to cassette {cassettePath}");
+                    if (CassetteArchive.UnreadBodiesNote([entry]) is { } unread) stderr.WriteLine(unread);
                 }
                 catch (Exception ex) when (ex is FormatException or InvalidDataException or IOException or UnauthorizedAccessException or TimeoutException)
                 {
@@ -352,7 +353,7 @@ public static partial class SendCommand
                 {
                     stderr.WriteLine(r.Passed
                         ? $"  PASS  {r.Description}"
-                        : $"  FAIL  {r.Description}  (actual: {r.Actual ?? "<none>"})");
+                        : $"  FAIL  {r.Description}  (actual: {ApiResponse.PrintableText(r.Actual) ?? "<none>"})");
                     if (!r.Passed) assertionsFailed = true;
                 }
                 stderr.WriteLine($"assertions: {results.Count(r => r.Passed)}/{results.Count} passed");

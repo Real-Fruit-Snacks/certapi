@@ -64,7 +64,8 @@ public sealed partial class WriteOut
         // The escapes are the template's own: a value keeps its backslashes (temp\new.txt).
         return Variable.Replace(Unescape(_template), m => m.Groups[1].Value switch
         {
-            "header" => Header(facts.Response, m.Groups[2].Value),
+            "header" => ApiResponse.PrintableText(Header(facts.Response, m.Groups[2].Value)),
+            "content_type" => ApiResponse.PrintableText(facts.Response.ContentType) ?? "",
             "json" => SerializeValues(values),
             // Times print the way curl prints them: seconds with six decimals.
             var name => values.TryGetValue(name, out var v)

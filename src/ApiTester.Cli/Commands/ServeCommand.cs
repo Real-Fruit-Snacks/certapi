@@ -459,6 +459,7 @@ public static partial class ServeCommand
         var routes = new List<GatewayRoute>();
         foreach (var spec in specs)
         {
+            if (spec.Note is { } note) stderr.WriteLine("note: " + note);
             string label = $"{where} {spec.Name ?? spec.Prefix}";
             X509Certificate2? cert = null;
             if (spec.CertFile is not null)

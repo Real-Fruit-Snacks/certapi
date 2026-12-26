@@ -115,9 +115,10 @@ public static class MarkdownSecrets
 
             string name = pair[..equals];
             string value = pair[(equals + 1)..];
-            // api_key={{my_key}} names a variable, not the secret, exactly as in a body.
+            // api_key={{my_key}} names a variable, not the secret, exactly as in a body. A name can be
+            // written with escapes (user%5Btoken%5D), and a server reads it without them.
             rebuilt.Append(name).Append('=')
-                   .Append(IsSecretField(name) && !IsVariableReference(value) ? with?.Invoke(name.Trim().ToLowerInvariant(), value) ?? StandIn : value);
+                   .Append(IsSecretField(Uri.UnescapeDataString(name.Replace('+', ' '))) && !IsVariableReference(value) ? with?.Invoke(name.Trim().ToLowerInvariant(), value) ?? StandIn : value);
         }
         return rebuilt.ToString();
     }
@@ -156,6 +157,15 @@ public static class MarkdownSecrets
         string n = name.Trim();
         if (SecretNames.Contains(n) || n.Contains("password", StringComparison.OrdinalIgnoreCase) ||
             n.Contains("secret", StringComparison.OrdinalIgnoreCase) || IsSecretKey(n, header: false)) return true;
+        // user[token] and token[] are how a form writes what JSON has as an object or a list: the last name
+        // counts, and an empty or numeric one only says which.
+        if (n.EndsWith(']') && n.IndexOf('[') is >= 0 and int open)
+        {
+            string last = n[..open];
+            foreach (string step in n[(open + 1)..].Split('[', ']'))
+                if (step.Trim().Trim('\'', '"') is { Length: > 0 } inner && !inner.All(char.IsAsciiDigit)) last = inner;
+            return IsSecretField(last);
+        }
         foreach (string word in SecretEndings)
         {
             if (!n.EndsWith(word, StringComparison.OrdinalIgnoreCase)) continue;
@@ -167,6 +177,19 @@ public static class MarkdownSecrets
         // A server that reads X-Auth from a header may take it from the address as well.
         return n.StartsWith("x-", StringComparison.OrdinalIgnoreCase) && SecretHeaders.SaysSecret(n);
     }
+
+    /// <summary>Fields that say what a credential is, for whom and for how long. Below a field that is named
+    /// like a credential these stay readable; any other string or number there may be the credential itself,
+    /// whatever it is called: <c>{"client_secret":{"current":"..."}}</c>.</summary>
+    private static readonly HashSet<string> AboutCredentials = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "type", "tokentype", "kind", "format", "name", "title", "description", "username", "scope", "scopes", "alg", "algorithm",
+        "created", "createdat", "updated", "updatedat", "issuedat", "expires", "expiresin", "expiresat", "expiry",
+        "minlength", "maxlength",
+    };
+
+    internal static bool IsAboutCredentials(string name) =>
+        AboutCredentials.Contains(name.Replace("_", "").Replace("-", ""));
 
     private static readonly System.Text.Json.JsonSerializerOptions RedactedJsonOptions = new()
     {
@@ -182,32 +205,43 @@ public static class MarkdownSecrets
     public static string RedactBody(string body, string? contentType, bool includeSecrets = false) =>
         includeSecrets ? body : ReplaceInBody(body, contentType, null);
 
+    /// <summary>The same for text that may have been cut to show or keep only its start: what is there of
+    /// a credential at its end is replaced too.</summary>
+    internal static string RedactCutBody(string body, string? contentType, bool includeSecrets = false) =>
+        includeSecrets ? body : ReplaceInBody(body, contentType, null, cut: true);
+
     /// <summary>The body with every credential replaced by what <paramref name="with"/> returns for its
     /// name and its text (a JSON value with its quotes), or by the stand-in. With a function, JSON keeps
-    /// the text it is written in; without one, it is written out indented.</summary>
-    internal static string ReplaceInBody(string body, string? contentType, Func<string, string, string>? with, int depth = 0)
+    /// the text it is written in; without one, it is written out indented unless
+    /// <paramref name="asWritten"/> says that every other character has to stay. An XML element or
+    /// attribute without its end is left alone, unless the text was <paramref name="cut"/> there.</summary>
+    internal static string ReplaceInBody(string body, string? contentType, Func<string, string, string>? with, int depth = 0, bool asWritten = false, bool cut = false)
     {
         if (string.IsNullOrWhiteSpace(body)) return body;
+        // An event stream is lines of "data: {...}", so each line is searched for credential fields.
+        if (contentType?.Contains("text/event-stream", StringComparison.OrdinalIgnoreCase) == true && body.TrimStart()[0] is not ('{' or '[' or '<'))
+            return string.Join('\n', body.Split('\n').Select(line => RedactJsonText(line, with)));
         // Byte order marks, and the line that some servers put before JSON so that no page can run it as a script.
         int start = 0;
         while (start < body.Length && body[start] == '\uFEFF') start++;
+        if (asWritten && body.StartsWith("\u4EEF\u4EBB\u4EBF", StringComparison.Ordinal)) start = 3;   // the mark of UTF-8, read byte by byte
         if (string.CompareOrdinal(body, start, ")]}'", 0, 4) == 0) start = body.IndexOfAny(['{', '['], start + 4) is > 0 and int first ? first : body.Length;
-        if (start > 0) return body[..start] + ReplaceInBody(body[start..], contentType, with, depth);
+        if (start > 0) return body[..start] + ReplaceInBody(body[start..], contentType, with, depth, asWritten, cut);
         string trimmed = body.TrimStart();
         if (contentType?.TrimStart().StartsWith("multipart/", StringComparison.OrdinalIgnoreCase) == true)
         {
             // Nobody nests parts this deep but to exhaust the stack.
             if (depth > 16) return with?.Invoke("part", body) ?? StandIn;
-            if (trimmed[0] is not ('{' or '[' or '<') && ReplaceInParts(body, with, depth) is { } parts) return parts;
+            if (trimmed[0] is not ('{' or '[' or '<') && ReplaceInParts(body, with, depth, asWritten, cut) is { } parts) return parts;
             contentType = null;   // JSON, XML or a form under the wrong type
         }
         bool form = contentType?.Contains("x-www-form-urlencoded", StringComparison.OrdinalIgnoreCase) == true;
-        if (trimmed[0] == '<') return ReplaceInXml(body, with);
+        if (trimmed[0] == '<') return ReplaceInXml(body, with, cut);
         // curl -d sends JSON as a form unless a header says otherwise, so the text decides.
         bool json = trimmed[0] is '{' or '[';
         if (json && (!form || IsJson(body)))
         {
-            if (with is not null) return RedactJsonText(body, with);
+            if (with is not null || asWritten) return RedactJsonText(body, with);
             try
             {
                 var node = System.Text.Json.Nodes.JsonNode.Parse(body);
@@ -229,6 +263,8 @@ public static class MarkdownSecrets
         // with no space in it ("username=bob smith" is still a pair), and a line break or space
         // after the last pair does not make it something else.
         string whole = body.Trim();
+        // An event stream is lines of "data: {...}".
+        json |= contentType?.Contains("text/event-stream", StringComparison.OrdinalIgnoreCase) == true;
         bool looksLikePairs = whole.Length > 0 && whole[0] is not ('{' or '[' or '<' or '"' or '\'')
                               && whole.IndexOfAny(new[] { '\r', '\n' }) < 0
                               && whole.Contains('=')
@@ -261,7 +297,7 @@ public static class MarkdownSecrets
 
     /// <summary>A multipart body with the text of every part that is named like a credential replaced, and
     /// the text of every other part treated as a body of its own; null when the text has no boundary.</summary>
-    private static string? ReplaceInParts(string text, Func<string, string, string>? with, int depth)
+    private static string? ReplaceInParts(string text, Func<string, string, string>? with, int depth, bool asWritten, bool cut)
     {
         // Its first line that starts with "--" is the boundary, whatever became of the Content-Type.
         int at = text.StartsWith("--", StringComparison.Ordinal) ? 0 : text.IndexOf("\n--", StringComparison.Ordinal) + 1;
@@ -292,13 +328,19 @@ public static class MarkdownSecrets
             if (end > content && text[end - 1] == '\r') end--;
             string value = text[content..end];
             rebuilt.Append(text, copied, content - copied).Append(
-                name is null || file || !IsSecretField(name) ? ReplaceInBody(value, type ?? "text/plain", with, depth + 1)
+                name is null || file || !IsSecretField(name) ? Part(value, type ?? "text/plain")
                 : value.Trim().Length == 0 || IsVariableReference(value) ? value : with?.Invoke(name, value) ?? StandIn);
             copied = end;
             if (next < 0) break;
             at = next + 1;
         }
         return rebuilt.Append(text, copied, text.Length - copied).ToString();
+
+        // A file in UTF-16, as Windows PowerShell writes one, is still its bytes here, one to a character.
+        string Part(string value, string type) =>
+            with is null && value.All(char.IsAscii) is var ascii && (ascii ? value.Contains('\0') : asWritten && value[0] is '\u4EFE' or '\u4EFF')
+                ? BodyBytes.ToLetters(HarWriter.RedactBytes(BodyBytes.FromLetters(value), type, depth + 1))
+                : ReplaceInBody(value, type, with, depth + 1, asWritten, cut);
 
         static int LineEnd(string s, int from) => s.IndexOf('\n', from) is >= 0 and int end ? end : s.Length;
         static int NextLine(string s, int from) => from >= s.Length ? s.Length : Math.Min(LineEnd(s, from) + 1, s.Length);
@@ -323,7 +365,7 @@ public static class MarkdownSecrets
 
     /// <summary>XML text (a SOAP request) with the text of every element and the value of every attribute
     /// that is named like a credential replaced. Everything else keeps its exact text.</summary>
-    private static string ReplaceInXml(string text, Func<string, string, string>? with)
+    private static string ReplaceInXml(string text, Func<string, string, string>? with, bool cut)
     {
         var rebuilt = new StringBuilder(text.Length);
         int i = 0;
@@ -356,7 +398,7 @@ public static class MarkdownSecrets
                     int value = j;
                     while (value < text.Length && (char.IsWhiteSpace(text[value]) || text[value] == '=')) value++;
                     if (value < text.Length && text[value] is '"' or '\'' && IsSecretField(attribute) &&
-                        text.IndexOf(text[value], value + 1) is > 0 and int close)
+                        EndOf(text.IndexOf(text[value], value + 1)) is > 0 and int close)
                     {
                         rebuilt.Append(text, i, value + 1 - i).Append(Replaced(attribute, text[(value + 1)..close]));
                         i = close;
@@ -375,13 +417,14 @@ public static class MarkdownSecrets
             int contentEnd = text.IndexOf('<', j);
             if (contentEnd == j && At("<![CDATA["))
             {
-                int start = j + 9, stop = text.IndexOf("]]>", start, StringComparison.Ordinal);
+                int start = j + 9, stop = EndOf(text.IndexOf("]]>", start, StringComparison.Ordinal));
                 if (stop < 0) continue;
                 rebuilt.Append(text, j, 9).Append(Replaced(element, text[start..stop]));
                 i = stop;
             }
-            else if (contentEnd > j && contentEnd + 1 < text.Length && text[contentEnd + 1] == '/')
+            else if (EndOf(contentEnd) is var stop && stop > j && (stop + 1 < text.Length ? text[stop + 1] == '/' : cut))
             {
+                contentEnd = stop;
                 string content = text[j..contentEnd], value = content.Trim();
                 int lead = content.IndexOf(value, StringComparison.Ordinal);
                 rebuilt.Append(content, 0, lead).Append(Replaced(element, value)).Append(content, lead + value.Length, content.Length - lead - value.Length);
@@ -391,6 +434,9 @@ public static class MarkdownSecrets
         return rebuilt.Append(text, i, text.Length - i).ToString();
 
         bool At(string s) => string.CompareOrdinal(text, i, s, 0, s.Length) == 0;
+
+        // Where a value stops: at the end of text that was cut inside it.
+        int EndOf(int found) => found < 0 && cut ? text.Length : found;
 
         // The name at j without its prefix: wsse:Password is a Password.
         string Name(ref int j)
@@ -421,8 +467,9 @@ public static class MarkdownSecrets
     internal static string RedactJsonText(string text, Func<string, string, string>? with = null)
     {
         var rebuilt = new StringBuilder(text.Length);
-        var inside = new Stack<string>();   // the objects and arrays around this point, by name
-        string next = "";                   // the name of the value that comes next
+        // The objects and arrays around this point, by name, with what that name makes of their values.
+        var inside = new Stack<(string Path, bool Array, HiddenValues Hidden)>();
+        string? next = null;                // the name of the value that comes next
         int i = 0;
         bool changed = false;
         while (i < text.Length)
@@ -438,52 +485,57 @@ public static class MarkdownSecrets
             }
             if (text[i] != '"')
             {
-                if (with is not null)
-                    switch (text[i])
-                    {
-                        case '{': case '[': inside.Push((inside.TryPeek(out var around) ? around : "") + next + (text[i] == '{' ? "." : "[]")); next = ""; break;
-                        case '}': case ']': inside.TryPop(out _); next = ""; break;
-                        case ',': next = ""; break;
-                    }
+                // Not a digit in the middle of a word.
+                if ((char.IsDigit(text[i]) || text[i] == '-') && !(i > 0 && (char.IsLetterOrDigit(text[i - 1]) || text[i - 1] is '_' or '.')) && Hide()) continue;
+                switch (text[i])
+                {
+                    case '{': case '[':
+                        inside.TryPeek(out var around);
+                        // The path is for whoever asked for the names only: in a body of brackets it would fill the memory.
+                        inside.Push((with is null ? "" : around.Path + next + (text[i] == '{' ? "." : "[]"),
+                            text[i] == '[', next is null ? around.Hidden : around.Hidden.In(next)));
+                        next = null;
+                        break;
+                    case '}': case ']': inside.TryPop(out _); next = null; break;
+                    case ',': next = null; break;
+                }
                 rebuilt.Append(text[i++]);
                 continue;
             }
-            int keyEnd = StringLiteralEnd(text, i);
-            if (keyEnd < 0) { rebuilt.Append(text[i++]); continue; }   // a stray quote, not a string
-            rebuilt.Append(text, i, keyEnd - i + 1);
-            string key = Unescape(text[(i + 1)..keyEnd]);
-            i = keyEnd + 1;
-
-            int j = i;
-            while (j < text.Length && char.IsWhiteSpace(text[j])) j++;
-            if (j >= text.Length || text[j] != ':') continue;   // a value, not a key
-            j++;
-            next = key;
-            while (j < text.Length && char.IsWhiteSpace(text[j])) j++;
-            if (j < text.Length && (char.IsDigit(text[j]) || text[j] == '-') && IsSecretField(key))
-            {
-                // A number (a PIN) is replaced, as the parsed path replaces it.
-                int numberEnd = j + 1;
-                while (numberEnd < text.Length && (char.IsDigit(text[numberEnd]) || text[numberEnd] is '.' or 'e' or 'E' or '+' or '-')) numberEnd++;
-                rebuilt.Append(text, i, j - i).Append(Replaced(text[j..numberEnd]));
-                i = numberEnd;
-                changed = true;
-                continue;
-            }
-            if (j >= text.Length || text[j] != '"') continue;   // an object, a variable, true, ...
-            int valueEnd = StringLiteralEnd(text, j);
-            if (valueEnd < 0) continue;
-            string value = text[(j + 1)..valueEnd];
-            if (!IsSecretField(key) || value.Length == 0 || IsVariableReference(value)) continue;
-
-            rebuilt.Append(text, i, j - i).Append(Replaced(text[j..(valueEnd + 1)]));
-            i = valueEnd + 1;
-            changed = true;
+            int stringEnd = StringLiteralEnd(text, i);
+            int after = stringEnd < 0 ? text.Length : stringEnd + 1;
+            while (after < text.Length && char.IsWhiteSpace(text[after])) after++;
+            bool isKey = after < text.Length && text[after] == ':';
+            if (isKey) next = Unescape(text[(i + 1)..stringEnd]);
+            else if (Hide()) continue;
+            // A quote that ends nowhere is a stray one, not a string.
+            int copied = isKey ? after + 1 : stringEnd < 0 ? i + 1 : stringEnd + 1;
+            rebuilt.Append(text, i, copied - i);
+            i = copied;
         }
         return changed ? rebuilt.ToString() : text;
 
-        string Replaced(string value) =>
-            with?.Invoke((inside.TryPeek(out var around) ? around : "") + next, value) ?? "\"" + StandIn + "\"";
+        // Replaces the string or number that starts here when the field it is in is a credential.
+        bool Hide()
+        {
+            inside.TryPeek(out var around);
+            if (!(next is null ? around.Array && around.Hidden.Here : around.Hidden.In(next).Here)) return false;
+            int end = i + 1;
+            if (text[i] == '"')
+            {
+                int close = StringLiteralEnd(text, i);
+                // Cut off, or without its closing quote: the credential is what is left of the line.
+                end = close >= 0 ? close + 1 : text.IndexOfAny(['\r', '\n'], i) is >= 0 and int line ? line : text.Length;
+                string value = text[(i + 1)..(close >= 0 ? close : end)];
+                if (value.Length == 0 || IsVariableReference(value)) return false;
+            }
+            // A number (a PIN) is replaced, as the parsed path replaces it.
+            else while (end < text.Length && (char.IsDigit(text[end]) || text[end] is '.' or 'e' or 'E' or '+' or '-')) end++;
+            rebuilt.Append(with?.Invoke(around.Path + next, text[i..end]) ?? "\"" + StandIn + "\"");
+            i = end;
+            changed = true;
+            return true;
+        }
 
         // A JSON string cannot hold a raw line break, so one ends the search: a quote with no
         // partner on its line is not the start of a string.
@@ -517,7 +569,7 @@ public static class MarkdownSecrets
         return v.StartsWith("{{", StringComparison.Ordinal) && v.EndsWith("}}", StringComparison.Ordinal) && v.IndexOf("}}", StringComparison.Ordinal) == v.Length - 2;
     }
 
-    private static bool RedactJson(System.Text.Json.Nodes.JsonNode node)
+    private static bool RedactJson(System.Text.Json.Nodes.JsonNode node, HiddenValues hidden = default)
     {
         bool changed = false;
         switch (node)
@@ -525,25 +577,37 @@ public static class MarkdownSecrets
             case System.Text.Json.Nodes.JsonObject obj:
                 foreach (var key in obj.Select(p => p.Key).ToList())
                 {
-                    var child = obj[key];
-                    // A flag such as "require_password": true says nothing secret; a string or a
-                    // number (a PIN) may be the secret itself.
-                    if (IsSecretField(key) && child is System.Text.Json.Nodes.JsonValue v &&
-                        v.GetValueKind() is not (System.Text.Json.JsonValueKind.True or System.Text.Json.JsonValueKind.False or System.Text.Json.JsonValueKind.Null) &&
-                        !(v.TryGetValue<string>(out var s) && (s.Length == 0 || s == StandIn || IsVariableReference(s))))
+                    if (obj[key] is not { } child) continue;
+                    var inField = hidden.In(key);
+                    if (inField.Here && MayBeSecret(child))
                     {
                         obj[key] = StandIn;
                         changed = true;
                     }
-                    else if (child is not null) changed |= RedactJson(child);
+                    else changed |= RedactJson(child, inField);
                 }
                 break;
             case System.Text.Json.Nodes.JsonArray arr:
-                foreach (var item in arr)
-                    if (item is not null) changed |= RedactJson(item);
+                for (int i = 0; i < arr.Count; i++)
+                {
+                    if (arr[i] is not { } item) continue;
+                    if (hidden.Here && MayBeSecret(item))
+                    {
+                        arr[i] = StandIn;
+                        changed = true;
+                    }
+                    else changed |= RedactJson(item, hidden);
+                }
                 break;
         }
         return changed;
+
+        // A flag such as "require_password": true says nothing secret; a string or a number (a PIN) may
+        // be the secret itself.
+        static bool MayBeSecret(System.Text.Json.Nodes.JsonNode node) =>
+            node is System.Text.Json.Nodes.JsonValue v &&
+            v.GetValueKind() is not (System.Text.Json.JsonValueKind.True or System.Text.Json.JsonValueKind.False or System.Text.Json.JsonValueKind.Null) &&
+            !(v.TryGetValue<string>(out var s) && (s.Length == 0 || s == StandIn || IsVariableReference(s)));
     }
 
     /// <summary>Mask the password in a URL's <c>user:password@host</c> prefix.
@@ -592,4 +656,16 @@ public static class MarkdownSecrets
     /// <summary>Whether a header's value is a credential. The name always survives — that a request
     /// sends an <c>Authorization</c> header is exactly what a catalogue should record.</summary>
     public static bool IsSecretHeader(string name) => SecretHeaders.IsSecret(name);
+}
+
+/// <summary>Which strings and numbers of a JSON text are credentials by the fields they are in.</summary>
+/// <param name="Here">Those of the field itself, in a list or not.</param>
+/// <param name="Below">Those of the fields of an object in it, unless their name says otherwise.</param>
+internal readonly record struct HiddenValues(bool Here, bool Below)
+{
+    public HiddenValues In(string field)
+    {
+        bool secret = MarkdownSecrets.IsSecretField(field);
+        return new(secret || (Below && !MarkdownSecrets.IsAboutCredentials(field)), secret || Below);
+    }
 }

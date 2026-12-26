@@ -157,7 +157,9 @@ public static class DiffEnvCommand
                 throw new CliDataException($"OpenAPI specification not found: {openApiPath}");
             try
             {
-                operations = EnvironmentDriftRunner.FromOpenApi(InputFile.ReadText(openApiPath), cliVars);
+                var leftOut = new List<string>();
+                operations = EnvironmentDriftRunner.FromOpenApi(InputFile.ReadText(openApiPath), cliVars, leftOut);
+                foreach (string warning in leftOut) stderr.WriteLine("warning: " + warning);
             }
             catch (Exception ex) when (ex is FormatException or System.Text.Json.JsonException or IOException or UnauthorizedAccessException)
             {
@@ -185,7 +187,7 @@ public static class DiffEnvCommand
             throw new CliDataException("No operations found to compare.");
         if (services.SafeMode)
             foreach (var op in operations)
-                if (SafeModePolicy.IsSafeHttpMethod(op.Method) &&   // the others are not sent
+                if (SafeModePolicy.IsSafeHttpMethod(SafeModePolicy.BeforeVariables(op.Method)) &&   // the others are not sent
                     (SafeModePolicy.DescribeHttpBlock("GET", extraHeaders) ?? SafeModePolicy.DescribeHttpBlock("GET", op.Headers)) is { } blocked)
                     throw new CliUsageException(blocked);
 

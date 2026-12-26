@@ -190,12 +190,16 @@ public static class HmacSigner
 
         foreach (var (name, value) in Sign(new SignInput(message.Method.Method, message.RequestUri!, headers, body), options, now, Nonce()))
         {
-            message.Headers.Remove(name);
-            if (!message.Headers.TryAddWithoutValidation(name, value) && message.Content is not null)
+            // Tried first: Remove throws for the name of a header that describes the body (Content-MD5).
+            if (message.Headers.TryAddWithoutValidation(name, value))
             {
-                message.Content.Headers.Remove(name);
-                message.Content.Headers.TryAddWithoutValidation(name, value);
+                message.Headers.Remove(name);
+                message.Headers.TryAddWithoutValidation(name, value);
+                continue;
             }
+            message.Content ??= new ByteArrayContent([]);
+            message.Content.Headers.Remove(name);
+            message.Content.Headers.TryAddWithoutValidation(name, value);
         }
     }
 
