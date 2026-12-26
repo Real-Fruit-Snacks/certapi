@@ -157,6 +157,9 @@ public static class JwtInspector
         if (jwt.NotBeforeUtc is { } nbf)
             sb.Append("ValidFrom: ").Append(nbf.ToString("yyyy-MM-dd HH:mm:ss 'UTC'"))
               .AppendLine(jwt.IsNotYetValid(clock) ? "  [NOT YET VALID]" : "");
+        foreach (string claim in new[] { "iat", "nbf", "exp" })
+            if (UnreadableTime(jwt, claim) is { } problem)
+                sb.Append("Warning: ").Append(claim).Append(' ').AppendLine(problem);
         if (jwt.ExpiresUtc is { } exp)
         {
             var rem = exp - clock;
@@ -224,11 +227,24 @@ public static class JwtInspector
     private static DateTimeOffset? ReadUnixTime(JsonElement obj, string name)
     {
         if (!obj.TryGetProperty(name, out var el)) return null;
-        if (el.ValueKind == JsonValueKind.Number && el.TryGetInt64(out long sec))
-            return DateTimeOffset.FromUnixTimeSeconds(sec);
-        if (el.ValueKind == JsonValueKind.Number && el.TryGetDouble(out double d))
-            return DateTimeOffset.FromUnixTimeSeconds((long)d);
-        return null;
+        return el.ValueKind == JsonValueKind.Number && el.TryGetDouble(out double seconds) ? FromUnixSeconds(seconds) : null;
+    }
+
+    /// <summary>A Unix time in seconds, or null when there is no such date: one in milliseconds is past the
+    /// year 9999.</summary>
+    public static DateTimeOffset? FromUnixSeconds(double seconds) =>
+        seconds >= DateTimeOffset.MinValue.ToUnixTimeSeconds() && seconds <= DateTimeOffset.MaxValue.ToUnixTimeSeconds()
+            ? DateTimeOffset.FromUnixTimeSeconds((long)seconds) : null;
+
+    /// <summary>What is wrong with a time claim that the token has and that could not be read as one, or null.</summary>
+    internal static string? UnreadableTime(JwtInfo jwt, string claim)
+    {
+        if (!jwt.Claims.TryGetValue(claim, out string? raw) ||
+            (claim switch { "iat" => jwt.IssuedAtUtc, "nbf" => jwt.NotBeforeUtc, _ => jwt.ExpiresUtc }) is not null) return null;
+        return double.TryParse(raw, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double number) &&
+               FromUnixSeconds(number) is null && FromUnixSeconds(number / 1000) is { } inMilliseconds
+            ? $"is not a time in seconds: {raw} looks like milliseconds ({inMilliseconds.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture)} UTC)"
+            : $"is not a time in seconds: {(raw.Length > 40 ? raw[..40] + "…" : raw)}";
     }
 
     private static List<string> ReadStringOrArray(JsonElement obj, string name)
