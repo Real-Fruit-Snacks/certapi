@@ -100,20 +100,19 @@ public static class OpenApiImporter
     }
 
     /// <summary>A path of the document, with what its <c>$ref</c> names in place of it. What stands beside
-    /// the <c>$ref</c> is the path's own and comes first.</summary>
+    /// the <c>$ref</c> is the path's own and comes first, and so on where one names another.</summary>
     /// <param name="missing">The <c>$ref</c>, when what it names is not in this document.</param>
-    internal static JsonElement PathItem(JsonElement item, JsonElement root, out string? missing)
+    internal static JsonElement PathItem(JsonElement item, JsonElement root, out string? missing, int hops = 0)
     {
         missing = null;
         if (!item.TryGetProperty("$ref", out _)) return item;
-        var place = Deref(item, root);
-        bool found = place.ValueKind == JsonValueKind.Object && !place.TryGetProperty("$ref", out _);
-        if (!found) missing = StringOf(place.ValueKind == JsonValueKind.Object ? place : item, "$ref") ?? "a $ref that is no text";
+        JsonElement? found = hops < 8 && Target(item, root) is { ValueKind: JsonValueKind.Object } next ? PathItem(next, root, out missing, hops + 1) : null;
+        if (found is null) missing = StringOf(item, "$ref") is { } name ? CassetteArchive.RedactUrlOrRelative(name) : "a $ref that is no text";
         var parts = new List<string>();
         foreach (var p in item.EnumerateObject())
             if (p.Name != "$ref") parts.Add(p.ToString());
-        if (found && parts.Count == 0) return place;
-        if (found)
+        if (found is { } whole && parts.Count == 0) return whole;
+        if (found is { } place)
             foreach (var p in place.EnumerateObject())
                 if (!item.TryGetProperty(p.Name, out _)) parts.Add(p.ToString());
         // The text of a part can still have the comments its document was read with.
@@ -179,7 +178,7 @@ public static class OpenApiImporter
     }
 
     private static string LeadsNowhere(string reference) =>
-        $"the reference '{reference}' leads nowhere in the document, so its schema check accepts any value there";
+        $"the reference '{CassetteArchive.RedactUrlOrRelative(reference)}' leads nowhere in the document, so its schema check accepts any value there";
 
     /// <summary>The operation's first documented 2xx response becomes "status == N" and, when it
     /// declares a JSON body schema, "body $ matches schema" — so an imported suite checks the API
@@ -412,12 +411,14 @@ public static class OpenApiImporter
 
     private static JsonElement Deref(JsonElement e, JsonElement root)
     {
-        for (int hops = 0; hops < 8 && e.ValueKind == JsonValueKind.Object && e.TryGetProperty("$ref", out var r) &&
-                           r.ValueKind == JsonValueKind.String && r.GetString()!.StartsWith("#/", StringComparison.Ordinal) &&
-                           JsonSchemaCheck.Resolve(root, r.GetString()!) is { } place; hops++)
-            e = place;
+        for (int hops = 0; hops < 8 && Target(e, root) is { } place; hops++) e = place;
         return e.Clone();
     }
+
+    /// <summary>What the <c>$ref</c> of an element names in this document, or null.</summary>
+    private static JsonElement? Target(JsonElement e, JsonElement root) =>
+        e.ValueKind == JsonValueKind.Object && StringOf(e, "$ref") is { } r && r.StartsWith("#/", StringComparison.Ordinal)
+            ? JsonSchemaCheck.Resolve(root, r) : null;
 
     private static string Title(JsonElement root) =>
         root.TryGetProperty("info", out var info) &&

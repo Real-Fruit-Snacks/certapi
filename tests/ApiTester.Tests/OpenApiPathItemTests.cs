@@ -86,4 +86,42 @@ public class OpenApiPathItemTests
         Assert.Single(All(imported));
         Assert.Empty(imported.Warnings);
     }
+
+    /// <summary>An address of another document can hold the key it is read with.</summary>
+    [Fact]
+    public void A_token_in_a_reference_is_not_shown()
+    {
+        const string elsewhere = "https://specs.example/shared.json?token=SYNTHTOKEN1#/x";
+        string document = """
+            {"openapi":"3.1.0","info":{"title":"t","version":"1"},"servers":[{"url":"/v1?token=SYNTHTOKEN1"}],"paths":{
+              "/away":{"$ref":"ELSEWHERE"},
+              "/here":{"get":{"operationId":"here","responses":{"200":{"description":"ok","content":{"application/json":{"schema":{"$ref":"ELSEWHERE"}}}}}}}}}
+            """.Replace("ELSEWHERE", elsewhere);
+        var warnings = new List<string>();
+        warnings.AddRange(OpenApiImporter.Parse(document).Warnings);
+        warnings.AddRange(SdkSchemaModel.FromOpenApi(document).Warnings);
+        EnvironmentDriftRunner.FromOpenApi(document, null, warnings);
+        Assert.Contains(warnings, w => w.Contains("https://specs.example/shared.json"));
+        Assert.DoesNotContain(warnings, w => w.Contains("SYNTH"));
+
+        using var folder = new CliFolder();
+        var imported = folder.Run("import", "openapi", folder.Write("api.json", document), "--workspace", folder.Workspace);
+        Assert.True(imported.Code == 0, imported.Err);
+        Assert.DoesNotContain("SYNTH", imported.Out + imported.Err);
+    }
+
+    [Fact]
+    public void Of_a_path_that_names_another_every_part_counts()
+    {
+        const string document = """
+            {"openapi":"3.1.0","info":{"title":"t","version":"1"},"servers":[{"url":"https://a.example"}],
+             "paths":{"/x":{"$ref":"#/components/pathItems/one"}},
+             "components":{"pathItems":{
+               "one":{"$ref":"#/components/pathItems/two","servers":[{"url":"https://b.example"}],"post":{"operationId":"add","responses":{"201":{"description":"ok"}}}},
+               "two":{"servers":[{"url":"https://c.example"}],"get":{"operationId":"read","responses":{"200":{"description":"ok"}}}}}}}
+            """;
+        Assert.Equal(["GET", "POST"], All(OpenApiImporter.Parse(document)).Select(r => r.Method).Order(StringComparer.Ordinal));
+        Assert.Equal("https://b.example", OpenApiImporter.FindOperation(document, "read")!.BaseUrl);
+        Assert.Equal("https://b.example", OpenApiImporter.FindOperation(document, "add")!.BaseUrl);
+    }
 }
