@@ -80,7 +80,8 @@ public sealed partial class ApiClient
             catch (TaskCanceledException ex) when (!cancellationToken.IsCancellationRequested) { return TimedOut(ex); }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { return Cancelled(); }
             catch (HttpRequestException ex) { return NotDelivered(ex); }
-            catch (IOException ex) { return UnreadableFile(ex); }
+            // A folder, or a file that belongs to somebody else, is an UnauthorizedAccessException.
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return UnreadableFile(ex); }
             // Corrupt gzip and deflate data is an InvalidDataException, corrupt Brotli an
             // InvalidOperationException. The server did answer, so its status is kept.
             catch (Exception ex) when (answered is not null && ex is InvalidDataException or InvalidOperationException) { return NotUnpacked(ex, answered!); }
