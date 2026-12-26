@@ -764,8 +764,10 @@ public static class EnvironmentDriftRunner
             }
         }
 
-        // 6. OpenAPI JSON Schema validation with full root $ref resolution
-        if (op.ResponseSchemas is { Count: > 0 } && op.SchemaRoot is { } schemaRoot && rs > 0)
+        // 6. OpenAPI JSON Schema validation with full root $ref resolution. An answer to HEAD, a 204, a
+        // 205 and a 304 have no body whatever the document declares for it.
+        bool neverHasBody = op.Method.Equals("HEAD", StringComparison.OrdinalIgnoreCase) || rs is 204 or 205 or 304;
+        if (!neverHasBody && op.ResponseSchemas is { Count: > 0 } && op.SchemaRoot is { } schemaRoot && rs > 0)
         {
             if (FindOpenApiSchema(op.ResponseSchemas, op.DeclaredResponseStatuses, rs) is { } expectedSchema)
             {
