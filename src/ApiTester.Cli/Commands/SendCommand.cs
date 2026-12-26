@@ -233,7 +233,7 @@ public static partial class SendCommand
             harIncludeSecrets = args.Flag("--har-include-secrets");
             cassettePath = args.Value("--cassette");
             wire = args.Flag("--wire");
-            wireFile = args.Value("--wire-file");
+            wireFile = Discarded(args.Value("--wire-file"));
             wireIncludeSecrets = args.Flag("--wire-include-secrets");
             frames = args.Flag("--frames");
             timing = args.Flag("--timing");

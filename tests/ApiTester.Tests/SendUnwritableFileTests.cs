@@ -1,5 +1,6 @@
 using System.IO;
 using ApiTester.Cli;
+using ApiTester.Tests.Servers;
 
 namespace ApiTester.Tests;
 
@@ -69,5 +70,17 @@ public sealed class SendUnwritableFileTests
             var r = folder.Run("send", server.BaseUrl + "/", option, target);
             Assert.True(r.Code == 0, target + ": " + r.Err);
         }
+    }
+
+    [Theory]
+    [InlineData("/dev/null")]
+    [InlineData("NUL")]
+    public async Task The_bytes_of_the_connection_can_be_thrown_away(string target)
+    {
+        await using var server = Ok();
+        using var folder = new CliFolder();
+        var r = folder.Run("send", server.BaseUrl + "/", "--wire-file", target);
+        Assert.True(r.Code == 0, r.Err);
+        Assert.Single(server.Requests);
     }
 }
