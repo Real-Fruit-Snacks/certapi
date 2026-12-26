@@ -142,7 +142,7 @@ public static class RequestRunner
 
     /// <summary>Names the method as it is saved: the value of a variable may be a secret.</summary>
     internal static string NoMethod(string? saved) => $"the saved method '{saved?.Trim()}' is not an HTTP method" +
-        (saved?.Contains("{{", StringComparison.Ordinal) == true ? " with the values its variables have here" : "");
+        (saved?.Contains("{{", StringComparison.Ordinal) == true ? " certapi knows with the values its variables have here" : "");
 
     /// <summary>One request of a run: send it, capture what it yields, record the result, and report its
     /// assertions. Shared by a collection run and a chain so a step cannot drift from a suite entry —
@@ -305,7 +305,7 @@ public static class RequestRunner
             foreach (var h in ctx.StandingHeaders)
                 if (named.Add(h.Key)) headers.Add(h);
         }
-        if (ctx.RefuseMethod?.Invoke(method, headers) is { } methodRefused)
+        if (ctx.RefuseMethod?.Invoke(method, HmacOptions.Beside(headers, hmacAuth)) is { } methodRefused)
             return (new ApiResponse { Error = new ApiError(ApiErrorKind.Unknown, methodRefused) }, url, null, null);
 
         var request = new ApiRequest

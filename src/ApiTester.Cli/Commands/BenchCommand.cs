@@ -274,7 +274,7 @@ public static class BenchCommand
         }
 
         // ---- transport ----
-        if (services.SafeMode && SafeModePolicy.DescribeHttpBlock(request.Method.Method, request.Headers) is { } safeBlock)
+        if (services.SafeMode && SafeModePolicy.DescribeHttpBlock(request.Method.Method, HmacOptions.Beside(request.Headers, request.Hmac)) is { } safeBlock)
             throw new CliUsageException(safeBlock);
         var transport = transportOverrides.ApplyTo(baseline);
         if (streamsRaw is not null)
