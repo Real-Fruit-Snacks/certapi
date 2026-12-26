@@ -778,7 +778,7 @@ public static partial class ServeCommand
             // byte, headers untouched.
             byte[]? Rewritten(byte[] body, GatewayRoute site, ref IReadOnlyList<KeyValuePair<string, string>> answer)
             {
-                if (BodyRewriter.Rewrite(body, HeaderValue(answer, "Content-Encoding"),
+                if (BodyRewriter.Rewrite(body, RecordedBody.EncodingOf(answer),
                         HeaderValue(answer, "Content-Type"), ForBrowser(site), browser) is not { } rewritten) return null;
                 answer = answer
                     .Where(h => !h.Key.Equals("Content-Encoding", StringComparison.OrdinalIgnoreCase) &&

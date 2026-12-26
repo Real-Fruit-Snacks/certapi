@@ -301,13 +301,8 @@ public sealed class TrafficShadowEngine : IAsyncDisposable
 
     /// <summary>The answer with its body as it was before compression, so JSON is compared as JSON. A
     /// body that cannot be decoded is compared by its bytes.</summary>
-    private static ResponseSnapshot Decoded(ResponseSnapshot answer)
-    {
-        foreach (var h in answer.Headers)
-            if (h.Key.Equals("Content-Encoding", StringComparison.OrdinalIgnoreCase))
-                return RecordedBody.Decode(answer.Body, h.Value) is { } plain ? answer with { Body = plain } : answer;
-        return answer;
-    }
+    private static ResponseSnapshot Decoded(ResponseSnapshot answer) =>
+        RecordedBody.EncodingOf(answer.Headers) is { } encoding && RecordedBody.Decode(answer.Body, encoding) is { } plain ? answer with { Body = plain } : answer;
 
     private async Task ExecuteJobAsync(ShadowJob job, CancellationToken ct)
     {

@@ -173,8 +173,8 @@ public sealed class HarReplaySource
         // some base64: browsers save a picture or a font that way. A body left out (too large to keep)
         // has nothing to decode either.
         bool text = !string.Equals(response.Content.Encoding, "base64", StringComparison.OrdinalIgnoreCase);
-        headers.RemoveAll(h => string.Equals(h.Key, "Content-Encoding", StringComparison.OrdinalIgnoreCase) &&
-                               (text || !RecordedBody.IsEncoded(body, h.Value)));
+        if (text || RecordedBody.EncodingOf(headers) is not { } encoding || !RecordedBody.IsEncoded(body, encoding))
+            headers.RemoveAll(h => string.Equals(h.Key, "Content-Encoding", StringComparison.OrdinalIgnoreCase));
 
         string? contentType = !string.IsNullOrEmpty(response.Content.MimeType)
             ? response.Content.MimeType
@@ -194,6 +194,16 @@ public sealed class HarReplaySource
 internal static class RecordedBody
 {
     private const int MaxDecodedBytes = 64 * 1024 * 1024;
+
+    /// <summary>The encodings of a body in the order they were applied, by all of its Content-Encoding headers,
+    /// or null when there is none. <c>identity</c> is the name for none.</summary>
+    public static string? EncodingOf(IEnumerable<KeyValuePair<string, string>> headers)
+    {
+        string all = string.Join(", ", headers.Where(h => string.Equals(h.Key, "Content-Encoding", StringComparison.OrdinalIgnoreCase))
+            .SelectMany(h => (h.Value ?? "").Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+            .Where(c => !c.Equals("identity", StringComparison.OrdinalIgnoreCase)));
+        return all.Length == 0 ? null : all;
+    }
 
     /// <summary>Whether the bytes are in the encoding the header names.</summary>
     public static bool IsEncoded(byte[] body, string contentEncoding)
@@ -222,21 +232,23 @@ internal static class RecordedBody
     /// <summary>The body as it can be searched for credentials, for a recording that leaves them out: without
     /// its compression when there is one in it, and otherwise as it was sent.</summary>
     /// <param name="Plain">Whether the compression is off, and the header that names it no longer true.</param>
-    /// <param name="Unread">The encoding, when it is not read here and the body is of a kind that holds credentials.</param>
+    /// <param name="Unread">The encoding, when it is not read here and the body may hold credentials.</param>
     public readonly record struct Searchable(byte[] Body, bool Plain, string? Unread);
 
     public static Searchable Uncover(byte[] body, string? contentEncoding, string? contentType)
     {
-        string encoding = contentEncoding?.Trim() ?? "";
-        if (body.Length == 0 || encoding.Length == 0 || encoding.Equals("identity", StringComparison.OrdinalIgnoreCase)) return new(body, false, null);
+        if (body.Length == 0 || contentEncoding is not { } encoding) return new(body, false, null);
         if (Decode(body, encoding) is { } decoded)
             return ReferenceEquals(HarWriter.RedactBytes(decoded, contentType), decoded) ? new(body, false, null) : new(decoded, true, null);
         // Text after all, whatever the header says: it is redacted as such.
-        bool readable = Utf8.IsValid(body) || (contentType is { Length: > 0 } && !CredentialTypes.Any(t => contentType.Contains(t, StringComparison.OrdinalIgnoreCase)));
-        return new(body, false, readable ? null : encoding);
+        return new(body, false, Utf8.IsValid(body) || IsMedia(contentType) ? null : encoding);
     }
 
-    private static readonly string[] CredentialTypes = { "json", "xml", "x-www-form-urlencoded", "multipart/", "text/plain", "text/event-stream" };
+    /// <summary>Whether a body of this type is a picture or the like, which holds no credentials.</summary>
+    public static bool IsMedia(string? contentType) =>
+        contentType?.TrimStart() is { } type && Array.Exists(MediaTypes, t => type.StartsWith(t, StringComparison.OrdinalIgnoreCase));
+
+    private static readonly string[] MediaTypes = ["image/", "audio/", "video/", "font/", "application/font", "application/pdf", "application/zip"];
 
     private static bool Read(byte[] body, string coding, MemoryStream? decoded) => coding switch
     {

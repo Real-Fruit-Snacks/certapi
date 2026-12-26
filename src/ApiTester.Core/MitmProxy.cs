@@ -983,7 +983,7 @@ public sealed class MitmProxy : IAsyncDisposable
             long? respCl = null;
             bool respChunked = false;
             string? contentType = null;
-            string? contentEncoding = null;
+            string? contentEncoding = RecordedBody.EncodingOf(respHeaders);
             foreach (var h in respHeaders)
             {
                 if (h.Key.Equals("Content-Length", StringComparison.OrdinalIgnoreCase) &&
@@ -994,8 +994,6 @@ public sealed class MitmProxy : IAsyncDisposable
                     respChunked = true;
                 else if (h.Key.Equals("Content-Type", StringComparison.OrdinalIgnoreCase))
                     contentType = h.Value;
-                else if (h.Key.Equals("Content-Encoding", StringComparison.OrdinalIgnoreCase))
-                    contentEncoding = h.Value;
             }
 
             // The response is passed on as it arrives. A length the server gave is kept; without one
@@ -1146,8 +1144,7 @@ public sealed class MitmProxy : IAsyncDisposable
                         Comment = $"body not kept: {size:N0} bytes is over the {_options.MaxBodyCaptureBytes:N0} that --max-body keeps"
                     };
                 if (_options.IncludeSecrets) return HarPostData.From(reqBodyMs.ToArray(), type);
-                string? encoding = reqHeaders.FirstOrDefault(h => h.Key.Equals("Content-Encoding", StringComparison.OrdinalIgnoreCase)).Value;
-                var found = RecordedBody.Uncover(reqBodyMs.ToArray(), encoding, type);
+                var found = RecordedBody.Uncover(reqBodyMs.ToArray(), RecordedBody.EncodingOf(reqHeaders), type);
                 if (found.Unread is not null)
                     return new HarPostData
                     {
@@ -1369,12 +1366,13 @@ public sealed class MitmProxy : IAsyncDisposable
         byte[] kept = plain.Length > maxCaptureBytes ? plain[..maxCaptureBytes] : plain;
         // Still in an encoding (zstd, or several): not text, and nothing in it could be redacted.
         // Text that is only said to be encoded is kept. One cut off inside a character is text too.
-        if (ReferenceEquals(plain, body) && contentEncoding?.Trim() is { Length: > 0 } and not "identity" &&
+        if (ReferenceEquals(plain, body) && contentEncoding is not null &&
             Encoding.UTF8.GetString(kept).TrimEnd('\uFFFD').Contains('\uFFFD'))
         {
             unread = true;
             return null;
         }
+        if (!includeSecrets && (kept.AsSpan().Contains((byte)0) || !System.Text.Unicode.Utf8.IsValid(kept))) kept = HarWriter.RedactBytes(kept, contentType);
         string text = Encoding.UTF8.GetString(ResponseCharset.ToUtf8(kept, contentType));
         if (includeSecrets) return text;
 

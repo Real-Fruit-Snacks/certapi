@@ -222,9 +222,7 @@ public static class MarkdownSecrets
         if (contentType?.Contains("text/event-stream", StringComparison.OrdinalIgnoreCase) == true && body.TrimStart()[0] is not ('{' or '[' or '<'))
             return string.Join('\n', body.Split('\n').Select(line => RedactJsonText(line, with)));
         // Byte order marks, and the line that some servers put before JSON so that no page can run it as a script.
-        int start = 0;
-        while (start < body.Length && body[start] == '\uFEFF') start++;
-        if (asWritten && body.StartsWith("\u4EEF\u4EBB\u4EBF", StringComparison.Ordinal)) start = 3;   // the mark of UTF-8, read byte by byte
+        int start = AfterMarks(body, asWritten);
         if (string.CompareOrdinal(body, start, ")]}'", 0, 4) == 0) start = body.IndexOfAny(['{', '['], start + 4) is > 0 and int first ? first : body.Length;
         if (start > 0) return body[..start] + ReplaceInBody(body[start..], contentType, with, depth, asWritten, cut);
         string trimmed = body.TrimStart();
@@ -295,6 +293,19 @@ public static class MarkdownSecrets
         return json ? RedactJsonText(body, with) : body;
     }
 
+    /// <summary>Where a text starts after its byte order marks.</summary>
+    /// <param name="bytes">Whether a letter of the text may stand for a byte.</param>
+    internal static int AfterMarks(string text, bool bytes)
+    {
+        int start = 0;
+        while (true)
+        {
+            if (start < text.Length && text[start] == '\uFEFF') start++;
+            else if (bytes && string.CompareOrdinal(text, start, "\u4EEF\u4EBB\u4EBF", 0, 3) == 0) start += 3;   // the mark of UTF-8, read byte by byte
+            else return start;
+        }
+    }
+
     /// <summary>A multipart body with the text of every part that is named like a credential replaced, and
     /// the text of every other part treated as a body of its own; null when the text has no boundary.</summary>
     private static string? ReplaceInParts(string text, Func<string, string, string>? with, int depth, bool asWritten, bool cut)
@@ -338,7 +349,7 @@ public static class MarkdownSecrets
 
         // A file in UTF-16, as Windows PowerShell writes one, is still its bytes here, one to a character.
         string Part(string value, string type) =>
-            with is null && value.All(char.IsAscii) is var ascii && (ascii ? value.Contains('\0') : asWritten && value[0] is '\u4EFE' or '\u4EFF')
+            with is null && BodyBytes.IsWide(value)
                 ? BodyBytes.ToLetters(HarWriter.RedactBytes(BodyBytes.FromLetters(value), type, depth + 1))
                 : ReplaceInBody(value, type, with, depth + 1, asWritten, cut);
 
