@@ -139,7 +139,8 @@ keys, mutations, or data exfiltration**:
 - **Pre-LLM DLP redaction (`--redact-pii`, `--redact-regex`)** — Centrally scrubs `Authorization`,
   `Cookie`, `Set-Cookie`, JWTs, SSNs, Luhn-valid payment cards, emails, and custom linear-time
   `NonBacktracking` regex matches across every tool response, resource, prompt, completion, and log
-  notification before JSON-RPC output or response caching.
+  notification before JSON-RPC output or response caching. JSON numbers are checked for cards and
+  custom patterns too; one that matches becomes the marker text.
 - **Context distillation (`--summarize-above <size>`)** — Stores valid non-truncated JSON bodies larger
   than `<size>` (after DLP redaction) in a bounded per-session LRU cache (16 entries / 32 MiB max) and
   returns a compact schema summary + handle queryable via `query_response`. A body whose summary would not
