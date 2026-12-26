@@ -200,11 +200,12 @@ public static class RunCommand
 
         if (services.SafeMode)
         {
-            // With the headers the profile adds: one of them may ask for another method, too.
+            // With the headers the profile and a signature add: one of them may ask for another method, too.
             IReadOnlyList<KeyValuePair<string, string>> AsSent(RequestModel saved)
             {
                 var own = saved.Headers.Where(h => h.Enabled).Select(h => new KeyValuePair<string, string>(h.Name, h.Value)).ToList();
-                return services.Profile?.WithStandingHeaders(own) ?? own;
+                var signature = saved.AuthType == "Hmac" ? new HmacOptions(HmacSettings.FromScope(saved.AuthScope), "") : null;
+                return HmacOptions.Beside(services.Profile?.WithStandingHeaders(own) ?? own, signature);
             }
             foreach (var (tPath, tNode) in targets)
             {
