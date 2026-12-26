@@ -43,6 +43,8 @@ public static class FuzzCommand
         var positionals = args.Positionals();
         if (positionals.Count != 1) throw new CliUsageException(Help);
         string baseUrl = positionals[0];
+        var match = matchRaw is null ? null : ParseCodes(matchRaw, "--match");
+        var hide = hideRaw is null ? null : ParseCodes(hideRaw, "--hide");
 
         // An explicit --workspace that doesn't exist is an error — unless --save-collection is
         // creating it (a discovery write starts from an empty workspace).
@@ -280,7 +282,7 @@ public static class FuzzCommand
         }
 
         // ---- output ----
-        var shown = Filter(report.Results, all, matchRaw, hideRaw);
+        var shown = Filter(report.Results, all, match, hide);
         if (json)
         {
             string js = BuildJson(report, shown);
@@ -328,26 +330,27 @@ public static class FuzzCommand
         }
     }
 
-    private static IReadOnlyList<FuzzResult> Filter(IReadOnlyList<FuzzResult> results, bool all, string? match, string? hide)
+    private static IReadOnlyList<FuzzResult> Filter(IReadOnlyList<FuzzResult> results, bool all, HashSet<int>? match, HashSet<int>? hide)
     {
         if (all) return results;
-        if (match is not null)
-        {
-            var codes = ParseCodes(match);
-            return results.Where(r => r.StatusCode is { } s && codes.Contains(s)).ToList();
-        }
-        if (hide is not null)
-        {
-            var hidden = ParseCodes(hide);
-            return results.Where(r => r.StatusCode is not { } s || !hidden.Contains(s)).ToList();
-        }
+        if (match is not null) return results.Where(r => r.StatusCode is { } s && match.Contains(s)).ToList();
+        if (hide is not null) return results.Where(r => r.StatusCode is not { } s || !hide.Contains(s)).ToList();
         // Default view: hide the noise — 404s and transport errors.
         return results.Where(r => r.Outcome is not (FuzzOutcome.NotFound or FuzzOutcome.Error)).ToList();
     }
 
-    private static HashSet<int> ParseCodes(string csv) =>
-        csv.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
-           .Select(x => int.TryParse(x, out var n) ? n : -1).Where(n => n > 0).ToHashSet();
+    /// <summary>Status codes separated by commas; 2xx stands for a hundred of them.</summary>
+    private static HashSet<int> ParseCodes(string csv, string option)
+    {
+        var codes = new HashSet<int>();
+        foreach (var one in csv.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (one is [>= '1' and <= '9', 'x' or 'X', 'x' or 'X']) codes.UnionWith(Enumerable.Range((one[0] - '0') * 100, 100));
+            else if (int.TryParse(one, out int code) && code is >= 100 and <= 999) codes.Add(code);
+            else throw new CliUsageException($"{option} expects status codes such as 200,401 or 2xx, got '{one}'.");
+        }
+        return codes.Count > 0 ? codes : throw new CliUsageException($"{option} expects status codes such as 200,401 or 2xx.");
+    }
 
     private static string BuildJson(FuzzReport report, IReadOnlyList<FuzzResult> shown) =>
         CliJson.WriteIndented(w =>
