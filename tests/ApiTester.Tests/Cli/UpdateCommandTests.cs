@@ -231,8 +231,14 @@ public class UpdateCommandTests
         int port = FreePort();
         using var i = Installed();
         var (answer, file) = ProvenanceSigner.InAFile(Attestations("v99.0.0"), FileAddress(port));
-        // Sound up to the limit: only its size speaks against it.
-        File.WriteAllBytes(Path.Combine(i.Dir, "bundle"), [.. file, .. new byte[ReleaseProvenance.MaxStatementBytes]]);
+        // The same statement with spaces after it, one byte at a time: that takes two bytes each, so the
+        // file is over the limit, what is in it is not, and only the size speaks against it.
+        byte[] padded = [.. ReleaseProvenance.Unpack(file), .. Enumerable.Repeat((byte)' ', 600_000)];
+        byte[] packed = [(byte)(padded.Length & 127 | 128), (byte)(padded.Length >> 7 & 127 | 128), (byte)(padded.Length >> 14),
+                         .. padded.SelectMany(b => new byte[] { 0, b })];
+        Assert.Equal(padded, ReleaseProvenance.Unpack(packed));
+        Assert.True(packed.Length > ReleaseProvenance.MaxStatementBytes);
+        File.WriteAllBytes(Path.Combine(i.Dir, "bundle"), packed);
         await using var feed = Feed(port, "v99.0.0", attestations: new { body = answer }, bundle: new { bodyFile = "bundle" }, folder: i.Dir);
         AssertRefused(i, Run(i, port), "cannot read GitHub's answer");
     }
@@ -242,7 +248,7 @@ public class UpdateCommandTests
     {
         int port = FreePort();
         string one = $$"""{"bundle":null,"bundle_url":"{{FileAddress(port)}}"}""";
-        await using var feed = Feed(port, "v99.0.0", attestations: new { body = $$"""{"attestations":[{{string.Join(",", Enumerable.Repeat(one, 30))}}]}""" },
+        await using var feed = Feed(port, "v99.0.0", attestations: new { body = $$"""{"attestations":[{{string.Join(",", Enumerable.Repeat(one, 100))}}]}""" },
                                     bundle: new { delayMs = 60_000 });
         using var client = new ApiClient();
         var updater = new ReleaseUpdater(client, null, "1.0.0", $"http://127.0.0.1:{port}/releases") { StatementTime = TimeSpan.FromMilliseconds(500) };
@@ -251,7 +257,7 @@ public class UpdateCommandTests
         var refused = await Assert.ThrowsAsync<ReleaseUpdateException>(() => updater.DownloadVerifiedAsync(release, "certapi.exe"));
         Assert.Equal(ReleaseProblem.Unreachable, refused.Problem);
         Assert.Contains("timed out", refused.Message);
-        Assert.InRange(watch.Elapsed, TimeSpan.Zero, TimeSpan.FromSeconds(30));   // 30 times the limit, had each its own, would be 15 s more than a slow PC needs
+        Assert.InRange(watch.Elapsed, TimeSpan.Zero, TimeSpan.FromSeconds(30));   // with a limit each it would take 50
     }
 
     [Theory]
