@@ -142,10 +142,12 @@ keys, mutations, or data exfiltration**:
   `Cookie`, `Set-Cookie`, JWTs, SSNs, Luhn-valid payment cards, emails, and custom linear-time
   `NonBacktracking` regex matches across every tool response, resource, prompt, completion, and log
   notification before JSON-RPC output or response caching. JSON numbers are checked for cards and
-  custom patterns too; one that matches becomes the marker text. A body is looked
-  through as the text it is, also one in another charset, one that is compressed, and each file in a form.
-  Its bytes stay as they were when nothing is found. A body that certapi cannot read as text is left out,
-  and a note says why; one of a picture, sound, video, font, PDF or ZIP type is returned. A pattern that takes more than a second withholds the answer.
+  custom patterns too; one that matches becomes the marker text. A body is unpacked
+  and read as the text it is, in whatever charset and form part by form part. Credentials go first, then
+  what the patterns match. Its bytes stay as they were when nothing is found. A body is left out, and a note
+  says so, when part of it cannot be read as text, when it unpacks to more than `--max-body`, or when a
+  `--redact-regex` would need a charset that certapi does not know. One of a picture, sound, video, font,
+  PDF or ZIP type is returned as it came. A pattern that takes more than a second withholds the answer.
 - **Context distillation (`--summarize-above <size>`)** — Stores valid non-truncated JSON bodies larger
   than `<size>` (after DLP redaction) in a bounded per-session LRU cache (16 entries / 32 MiB max) and
   returns a compact schema summary + handle queryable via `query_response`. A body whose summary would not
