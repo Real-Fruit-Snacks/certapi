@@ -357,7 +357,8 @@ request sends a bearer token" is exactly what a catalogue should record. `--incl
 overrides it, and says so on stderr.
 
 **Re-exporting overwrites the same notes in place** — filenames are derived from names, so you get
-`Get orders.md` again rather than `Get orders 2.md`. That also means a generated note you edited by
+`Get orders.md` again rather than `Get orders 2.md`. Two names that would give one file are told
+apart by their folder or a number, as in `Get orders (2).md`. That also means a generated note you edited by
 hand is overwritten, which is why the tree lives in its own subfolder; change it with
 `--into <name>` if `certapi` clashes with something in your vault.
 

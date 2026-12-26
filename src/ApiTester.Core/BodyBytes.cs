@@ -113,7 +113,7 @@ internal static class BodyBytes
         _ => false
     };
 
-    private static string ToLetters(byte[] body, int reading) => string.Create(body.Length, (body, reading), static (text, from) =>
+    internal static string ToLetters(byte[] body, int reading = OneByte) => string.Create(body.Length, (body, reading), static (text, from) =>
     {
         bool second = false;
         for (int i = 0; i < text.Length; i++)
@@ -124,7 +124,7 @@ internal static class BodyBytes
         }
     });
 
-    private static byte[] FromLetters(string text)
+    internal static byte[] FromLetters(string text)
     {
         var bytes = new byte[text.Length];
         for (int i = 0; i < bytes.Length; i++)

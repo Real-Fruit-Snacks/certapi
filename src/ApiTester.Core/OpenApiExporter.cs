@@ -51,7 +51,7 @@ public static class OpenApiExporter
             foreach (var r in c.Requests) AddOperation(r, tag, server, authSchemes, paths, leftOut);
             foreach (var f in c.Folders)
             {
-                var t = string.IsNullOrWhiteSpace(f.Name) ? tag : f.Name;
+                var t = string.IsNullOrWhiteSpace(f.Name) ? tag : MarkdownSecrets.RedactUrl(f.Name);
                 if (t is not null && !tags.Contains(t)) tags.Add(t);
                 Walk(f, t);
             }
@@ -113,7 +113,9 @@ public static class OpenApiExporter
         // lives elsewhere (another host in the same HAR, another base) gets a server of its own.
         var (opServer, pathKey, query) = SplitUrl(r, server);
         string method = r.Method.ToLowerInvariant();
-        string label = $"{r.Method.ToUpperInvariant()} {opServer ?? server}{pathKey}" + (string.IsNullOrWhiteSpace(r.Name) || r.Name.EndsWith(pathKey, StringComparison.Ordinal) ? "" : $" ('{r.Name}')");
+        // A request that goes by its address has the key in it that is left out below.
+        string name = MarkdownSecrets.RedactUrl(r.Name ?? "");
+        string label = $"{r.Method.ToUpperInvariant()} {opServer ?? server}{pathKey}" + (string.IsNullOrWhiteSpace(name) || name.EndsWith(pathKey, StringComparison.Ordinal) ? "" : $" ('{name}')");
         if (method is not ("get" or "put" or "post" or "delete" or "options" or "head" or "patch" or "trace"))
         {
             leftOut.Add($"{label}: OpenAPI has no {r.Method.ToUpperInvariant()} operation");
@@ -129,14 +131,14 @@ public static class OpenApiExporter
 
         var op = new JsonObject();
         if (tag is not null) op["tags"] = new JsonArray(tag);
-        if (!string.IsNullOrWhiteSpace(r.Name)) op["summary"] = r.Name;
+        if (!string.IsNullOrWhiteSpace(name)) op["summary"] = name;
         if (!string.IsNullOrWhiteSpace(r.Description)) op["description"] = r.Description;
 
         var parameters = new JsonArray();
-        foreach (string name in PathParameterNames(pathKey))
+        foreach (string inPath in PathParameterNames(pathKey))
             parameters.Add((JsonNode)new JsonObject
             {
-                ["name"] = name,
+                ["name"] = inPath,
                 ["in"] = "path",
                 ["required"] = true,
                 ["schema"] = TextSchema()
@@ -204,7 +206,7 @@ public static class OpenApiExporter
                 // A file is described, not named: where it lies on this machine is nobody else's business.
                 var field = TextSchema();
                 if (part.IsFile) field["format"] = "binary";
-                else if (!MarkdownSecrets.IsSecretField(part.Name)) field["example"] = part.Value;
+                else if (!MarkdownSecrets.IsSecretField(part.Name)) field["example"] = MarkdownSecrets.RedactBody(part.Value ?? "", part.ContentType);
                 fields[part.Name] = field;
             }
             op["requestBody"] = new JsonObject

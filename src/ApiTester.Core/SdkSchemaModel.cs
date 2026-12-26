@@ -153,10 +153,17 @@ public static class SdkSchemaModel
             {
                 string rawPath = pathProp.Name;
                 if (pathProp.Value.ValueKind != JsonValueKind.Object) continue;
-                var pathLevelParams = ParseOpenApiParams(pathProp.Value, root);
-                string? pathServer = FirstServer(pathProp.Value);
+                var item = OpenApiImporter.PathItem(pathProp.Value, root, out string? missing);
+                if (missing is not null)
+                    schema.Warnings.Add($"{rawPath} is not in the client: what its $ref names ({missing}) is not in this specification");
+                var others = OpenApiImporter.OtherOperations(item);
+                if (Has(item, "trace", out _, JsonValueKind.Object)) others.Add("TRACE");
+                foreach (string other in others)
+                    schema.Warnings.Add($"{other} {rawPath} is not in the client: certapi writes no call for that method");
+                var pathLevelParams = ParseOpenApiParams(item, root);
+                string? pathServer = FirstServer(item);
 
-                foreach (var opProp in pathProp.Value.EnumerateObject())
+                foreach (var opProp in item.EnumerateObject())
                 {
                     if (!HttpMethods.Contains(opProp.Name) || opProp.Value.ValueKind != JsonValueKind.Object)
                         continue;
@@ -199,7 +206,7 @@ public static class SdkSchemaModel
                     // Request body: requestBody in OpenAPI 3.x, in:body or in:formData parameters in Swagger 2.0.
                     if (opEl.TryGetProperty("requestBody", out var reqBody))
                         ReadRequestBody(op, Deref(reqBody, root), root, typeMap);
-                    else if ((SwaggerBodySchema(opEl, root) ?? SwaggerBodySchema(pathProp.Value, root)) is { } bodySchema)
+                    else if ((SwaggerBodySchema(opEl, root) ?? SwaggerBodySchema(item, root)) is { } bodySchema)
                         ReadBodySchema(op, bodySchema, SwaggerConsumes(opEl, root), root, typeMap);
                     else if (op.FormParams.Count > 0)
                         op.RequestMediaType = op.FormParams.Any(p => p.TypeName == "file") ||
@@ -343,6 +350,13 @@ public static class SdkSchemaModel
             }
 
             string method = string.IsNullOrWhiteSpace(entry.Method) ? "GET" : entry.Method.Trim().ToUpperInvariant();
+            // CONNECT opens a tunnel, and fetch refuses the other two.
+            if (!RawHttp2BenchWorker.IsHttpToken(method) || method is "CONNECT" or "TRACE" or "TRACK")
+            {
+                string left = $"{method} {path} is not in the client: certapi writes no call for that method";
+                if (!schema.Warnings.Contains(left)) schema.Warnings.Add(left);
+                continue;
+            }
             string key = $"{method} {origin}{path}";
             if (!opsByKey.TryGetValue(key, out var op))
             {

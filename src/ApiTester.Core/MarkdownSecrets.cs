@@ -115,9 +115,10 @@ public static class MarkdownSecrets
 
             string name = pair[..equals];
             string value = pair[(equals + 1)..];
-            // api_key={{my_key}} names a variable, not the secret, exactly as in a body.
+            // api_key={{my_key}} names a variable, not the secret, exactly as in a body. A name can be
+            // written with escapes (user%5Btoken%5D), and a server reads it without them.
             rebuilt.Append(name).Append('=')
-                   .Append(IsSecretField(name) && !IsVariableReference(value) ? with?.Invoke(name.Trim().ToLowerInvariant(), value) ?? StandIn : value);
+                   .Append(IsSecretField(Uri.UnescapeDataString(name.Replace('+', ' '))) && !IsVariableReference(value) ? with?.Invoke(name.Trim().ToLowerInvariant(), value) ?? StandIn : value);
         }
         return rebuilt.ToString();
     }
@@ -156,6 +157,15 @@ public static class MarkdownSecrets
         string n = name.Trim();
         if (SecretNames.Contains(n) || n.Contains("password", StringComparison.OrdinalIgnoreCase) ||
             n.Contains("secret", StringComparison.OrdinalIgnoreCase) || IsSecretKey(n, header: false)) return true;
+        // user[token] and token[] are how a form writes what JSON has as an object or a list: the last name
+        // counts, and an empty or numeric one only says which.
+        if (n.EndsWith(']') && n.IndexOf('[') is >= 0 and int open)
+        {
+            string last = n[..open];
+            foreach (string step in n[(open + 1)..].Split('[', ']'))
+                if (step.Trim().Trim('\'', '"') is { Length: > 0 } inner && !inner.All(char.IsAsciiDigit)) last = inner;
+            return IsSecretField(last);
+        }
         foreach (string word in SecretEndings)
         {
             if (!n.EndsWith(word, StringComparison.OrdinalIgnoreCase)) continue;
@@ -195,32 +205,43 @@ public static class MarkdownSecrets
     public static string RedactBody(string body, string? contentType, bool includeSecrets = false) =>
         includeSecrets ? body : ReplaceInBody(body, contentType, null);
 
+    /// <summary>The same for text that may have been cut to show or keep only its start: what is there of
+    /// a credential at its end is replaced too.</summary>
+    internal static string RedactCutBody(string body, string? contentType, bool includeSecrets = false) =>
+        includeSecrets ? body : ReplaceInBody(body, contentType, null, cut: true);
+
     /// <summary>The body with every credential replaced by what <paramref name="with"/> returns for its
     /// name and its text (a JSON value with its quotes), or by the stand-in. With a function, JSON keeps
-    /// the text it is written in; without one, it is written out indented.</summary>
-    internal static string ReplaceInBody(string body, string? contentType, Func<string, string, string>? with, int depth = 0)
+    /// the text it is written in; without one, it is written out indented unless
+    /// <paramref name="asWritten"/> says that every other character has to stay. An XML element or
+    /// attribute without its end is left alone, unless the text was <paramref name="cut"/> there.</summary>
+    internal static string ReplaceInBody(string body, string? contentType, Func<string, string, string>? with, int depth = 0, bool asWritten = false, bool cut = false)
     {
         if (string.IsNullOrWhiteSpace(body)) return body;
+        // An event stream is lines of "data: {...}", so each line is searched for credential fields.
+        if (contentType?.Contains("text/event-stream", StringComparison.OrdinalIgnoreCase) == true && body.TrimStart()[0] is not ('{' or '[' or '<'))
+            return string.Join('\n', body.Split('\n').Select(line => RedactJsonText(line, with)));
         // Byte order marks, and the line that some servers put before JSON so that no page can run it as a script.
         int start = 0;
         while (start < body.Length && body[start] == '\uFEFF') start++;
+        if (asWritten && body.StartsWith("\u4EEF\u4EBB\u4EBF", StringComparison.Ordinal)) start = 3;   // the mark of UTF-8, read byte by byte
         if (string.CompareOrdinal(body, start, ")]}'", 0, 4) == 0) start = body.IndexOfAny(['{', '['], start + 4) is > 0 and int first ? first : body.Length;
-        if (start > 0) return body[..start] + ReplaceInBody(body[start..], contentType, with, depth);
+        if (start > 0) return body[..start] + ReplaceInBody(body[start..], contentType, with, depth, asWritten, cut);
         string trimmed = body.TrimStart();
         if (contentType?.TrimStart().StartsWith("multipart/", StringComparison.OrdinalIgnoreCase) == true)
         {
             // Nobody nests parts this deep but to exhaust the stack.
             if (depth > 16) return with?.Invoke("part", body) ?? StandIn;
-            if (trimmed[0] is not ('{' or '[' or '<') && ReplaceInParts(body, with, depth) is { } parts) return parts;
+            if (trimmed[0] is not ('{' or '[' or '<') && ReplaceInParts(body, with, depth, asWritten, cut) is { } parts) return parts;
             contentType = null;   // JSON, XML or a form under the wrong type
         }
         bool form = contentType?.Contains("x-www-form-urlencoded", StringComparison.OrdinalIgnoreCase) == true;
-        if (trimmed[0] == '<') return ReplaceInXml(body, with);
+        if (trimmed[0] == '<') return ReplaceInXml(body, with, cut);
         // curl -d sends JSON as a form unless a header says otherwise, so the text decides.
         bool json = trimmed[0] is '{' or '[';
         if (json && (!form || IsJson(body)))
         {
-            if (with is not null) return RedactJsonText(body, with);
+            if (with is not null || asWritten) return RedactJsonText(body, with);
             try
             {
                 var node = System.Text.Json.Nodes.JsonNode.Parse(body);
@@ -276,7 +297,7 @@ public static class MarkdownSecrets
 
     /// <summary>A multipart body with the text of every part that is named like a credential replaced, and
     /// the text of every other part treated as a body of its own; null when the text has no boundary.</summary>
-    private static string? ReplaceInParts(string text, Func<string, string, string>? with, int depth)
+    private static string? ReplaceInParts(string text, Func<string, string, string>? with, int depth, bool asWritten, bool cut)
     {
         // Its first line that starts with "--" is the boundary, whatever became of the Content-Type.
         int at = text.StartsWith("--", StringComparison.Ordinal) ? 0 : text.IndexOf("\n--", StringComparison.Ordinal) + 1;
@@ -307,13 +328,19 @@ public static class MarkdownSecrets
             if (end > content && text[end - 1] == '\r') end--;
             string value = text[content..end];
             rebuilt.Append(text, copied, content - copied).Append(
-                name is null || file || !IsSecretField(name) ? ReplaceInBody(value, type ?? "text/plain", with, depth + 1)
+                name is null || file || !IsSecretField(name) ? Part(value, type ?? "text/plain")
                 : value.Trim().Length == 0 || IsVariableReference(value) ? value : with?.Invoke(name, value) ?? StandIn);
             copied = end;
             if (next < 0) break;
             at = next + 1;
         }
         return rebuilt.Append(text, copied, text.Length - copied).ToString();
+
+        // A file in UTF-16, as Windows PowerShell writes one, is still its bytes here, one to a character.
+        string Part(string value, string type) =>
+            with is null && value.All(char.IsAscii) is var ascii && (ascii ? value.Contains('\0') : asWritten && value[0] is '\u4EFE' or '\u4EFF')
+                ? BodyBytes.ToLetters(HarWriter.RedactBytes(BodyBytes.FromLetters(value), type, depth + 1))
+                : ReplaceInBody(value, type, with, depth + 1, asWritten, cut);
 
         static int LineEnd(string s, int from) => s.IndexOf('\n', from) is >= 0 and int end ? end : s.Length;
         static int NextLine(string s, int from) => from >= s.Length ? s.Length : Math.Min(LineEnd(s, from) + 1, s.Length);
@@ -338,7 +365,7 @@ public static class MarkdownSecrets
 
     /// <summary>XML text (a SOAP request) with the text of every element and the value of every attribute
     /// that is named like a credential replaced. Everything else keeps its exact text.</summary>
-    private static string ReplaceInXml(string text, Func<string, string, string>? with)
+    private static string ReplaceInXml(string text, Func<string, string, string>? with, bool cut)
     {
         var rebuilt = new StringBuilder(text.Length);
         int i = 0;
@@ -371,7 +398,7 @@ public static class MarkdownSecrets
                     int value = j;
                     while (value < text.Length && (char.IsWhiteSpace(text[value]) || text[value] == '=')) value++;
                     if (value < text.Length && text[value] is '"' or '\'' && IsSecretField(attribute) &&
-                        text.IndexOf(text[value], value + 1) is > 0 and int close)
+                        EndOf(text.IndexOf(text[value], value + 1)) is > 0 and int close)
                     {
                         rebuilt.Append(text, i, value + 1 - i).Append(Replaced(attribute, text[(value + 1)..close]));
                         i = close;
@@ -390,13 +417,14 @@ public static class MarkdownSecrets
             int contentEnd = text.IndexOf('<', j);
             if (contentEnd == j && At("<![CDATA["))
             {
-                int start = j + 9, stop = text.IndexOf("]]>", start, StringComparison.Ordinal);
+                int start = j + 9, stop = EndOf(text.IndexOf("]]>", start, StringComparison.Ordinal));
                 if (stop < 0) continue;
                 rebuilt.Append(text, j, 9).Append(Replaced(element, text[start..stop]));
                 i = stop;
             }
-            else if (contentEnd > j && contentEnd + 1 < text.Length && text[contentEnd + 1] == '/')
+            else if (EndOf(contentEnd) is var stop && stop > j && (stop + 1 < text.Length ? text[stop + 1] == '/' : cut))
             {
+                contentEnd = stop;
                 string content = text[j..contentEnd], value = content.Trim();
                 int lead = content.IndexOf(value, StringComparison.Ordinal);
                 rebuilt.Append(content, 0, lead).Append(Replaced(element, value)).Append(content, lead + value.Length, content.Length - lead - value.Length);
@@ -406,6 +434,9 @@ public static class MarkdownSecrets
         return rebuilt.Append(text, i, text.Length - i).ToString();
 
         bool At(string s) => string.CompareOrdinal(text, i, s, 0, s.Length) == 0;
+
+        // Where a value stops: at the end of text that was cut inside it.
+        int EndOf(int found) => found < 0 && cut ? text.Length : found;
 
         // The name at j without its prefix: wsse:Password is a Password.
         string Name(ref int j)

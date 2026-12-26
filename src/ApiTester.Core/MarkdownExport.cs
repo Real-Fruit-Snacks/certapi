@@ -57,27 +57,45 @@ public static class MarkdownExport
         // A name is unique only within its folder, and even there only if the user kept it so. The
         // note title is what wikilinks resolve on, so a duplicate would silently point at the wrong
         // note — disambiguate rather than overwrite.
-        DisambiguateTitles(requests);
+        var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (options.Index) paths.Add(Combine(root, "index.md"));
+        var titles = new NoteTitles("request");
+        foreach (var request in requests)
+        {
+            string Path(string note) => Combine(root, Combine(request.Folders), note + ".md");
+            (request.Note, string added) = titles.Take(request.Title, request.Folders.Count > 0 ? request.Folders[^1] : null, note => paths.Contains(Path(note)));
+            request.Title += added;
+            request.Path = Path(request.Note);
+            paths.Add(request.Path);
+        }
+        // An environment and a chain are found by their names too, and two names can be one file name.
+        var environments = Named(state.Environments.ConvertAll(e => e.Name), "environments", "environment");
+        var chains = Named(state.Chains.ConvertAll(c => c.Name), "chains", "chain");
 
         foreach (var request in requests)
-            files.Add(new MarkdownFile(
-                Combine(root, Combine(request.Folders), request.FileName),
-                RenderRequest(request, state, options)));
-
-        foreach (var environment in state.Environments)
-            files.Add(new MarkdownFile(
-                Combine(root, "environments", NoteFile(environment.Name, "environment")),
-                RenderEnvironment(environment, options)));
-
-        foreach (var chain in state.Chains)
-            files.Add(new MarkdownFile(
-                Combine(root, "chains", NoteFile(chain.Name, "chain")),
-                RenderChain(chain, requests, options)));
-
+            files.Add(new MarkdownFile(request.Path, RenderRequest(request, state, chains, options)));
+        for (int i = 0; i < environments.Count; i++)
+            files.Add(new MarkdownFile(environments[i].Path, RenderEnvironment(state.Environments[i], environments[i].Title, options)));
+        for (int i = 0; i < chains.Count; i++)
+            files.Add(new MarkdownFile(chains[i].Path, RenderChain(state, state.Chains[i], chains[i].Title, requests, environments, options)));
         if (options.Index)
             files.Add(new MarkdownFile(Combine(root, "index.md"), RenderIndex(requests, state, options.IncludeSecrets)));
 
         return files;
+
+        List<NamedNote> Named(List<string> names, string folder, string fallback)
+        {
+            var kind = new NoteTitles(fallback);
+            var named = new List<NamedNote>();
+            foreach (string name in names)
+            {
+                string Path(string note) => Combine(root, folder, note + ".md");
+                var (note, added) = kind.Take(name, null, n => paths.Contains(Path(n)));
+                paths.Add(Path(note));
+                named.Add(new(name + added, note, Path(note)));
+            }
+            return named;
+        }
     }
 
     // ------------------------------------------------------------------ walking
@@ -88,7 +106,15 @@ public static class MarkdownExport
         public required RequestModel Request { get; init; }
         public required List<string> Folders { get; init; }
         public string Title { get; set; } = "";
-        public string FileName => NoteFile(Title, "request");
+        /// <summary>What the note is called in a link, and its file without <c>.md</c>.</summary>
+        public string Note { get; set; } = "";
+        public string Path { get; set; } = "";
+    }
+
+    /// <summary>The note of an environment or a chain, which stands at the same place in the workspace's list.</summary>
+    private sealed class NamedNote(string title, string note, string path)
+    {
+        public readonly string Title = title, Note = note, Path = path;
     }
 
     private static void Walk(CollectionNode node, List<string> folders, List<ExportedRequest> into, bool includeSecrets)
@@ -113,37 +139,41 @@ public static class MarkdownExport
         });
     }
 
-    /// <summary>Two requests may legitimately share a name in different folders — and a careless
-    /// workspace may share one in the same folder. Wikilinks resolve on the title, so identical
-    /// titles would collide; the second and later get their folder appended, and failing that a
-    /// number.</summary>
-    private static void DisambiguateTitles(List<ExportedRequest> requests)
+    /// <summary>Gives each note a name that no other has. Two requests may legitimately share a name in
+    /// different folders — and a careless workspace may share one in the same folder. Wikilinks resolve on
+    /// the name, so identical ones would collide; the second and later get their folder appended, and
+    /// failing that a number.</summary>
+    private sealed class NoteTitles(string fallback)
     {
         // Keyed on the name the note is actually written under: "a/b" and "a:b" are two titles but
         // one file name (a-b.md), and on Windows case does not tell two files apart either.
-        var seen = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        static string Key(string t) => Sanitize(t, "Untitled request");
-        foreach (var request in requests)
+        private readonly Dictionary<string, int> _seen = new(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>The note's name, and what has to follow its title to tell it from the others.</summary>
+        public (string Note, string Added) Take(string title, string? folder, Func<string, bool> taken)
         {
-            string title = request.Title;
-            if (!seen.ContainsKey(Key(title))) { seen[Key(title)] = 1; continue; }
+            string name = Sanitize(title, fallback);
+            string note = name, added = "";
+            if (Used(note))
+            {
+                if (folder is not null) note = With(title, added = $" ({Cut(folder, MaxNoteName / 2)})");
+                int n = _seen.GetValueOrDefault(name, 1);
+                while (Used(note)) note = With(title, added = $" ({++n})");
+                _seen[name] = n;
+            }
+            _seen.TryAdd(note, 1);
+            return (note, added);
 
-            string candidate = request.Folders.Count > 0
-                ? $"{title} ({request.Folders[^1]})"
-                : title;
-            int n = seen[Key(title)];
-            while (seen.ContainsKey(Key(candidate)))
-                candidate = $"{title} ({++n})";
-            seen[Key(title)] = n;
-
-            seen[Key(candidate)] = 1;
-            request.Title = candidate;
+            bool Used(string candidate) => _seen.ContainsKey(candidate) || taken(candidate);
         }
+
+        // The title is cut before the rest follows it: cut together, two long titles would never differ.
+        private string With(string title, string added) => Sanitize(Cut(title.Trim(), MaxNoteName - added.Length) + added, fallback);
     }
 
     // ------------------------------------------------------------------ notes
 
-    private static string RenderRequest(ExportedRequest exported, AppState state, MarkdownExportOptions options)
+    private static string RenderRequest(ExportedRequest exported, AppState state, List<NamedNote> chains, MarkdownExportOptions options)
     {
         var request = exported.Request;
         var node = exported.Node;
@@ -176,9 +206,9 @@ public static class MarkdownExport
 
         var links = new List<string>();
         if (exported.Folders.Count > 0) links.Add($"Collection: [[{Link(exported.Folders[^1])}]]");
-        var usedBy = state.Chains
-            .Where(c => c.Steps.Any(s => s.RequestId == node.Id))
-            .Select(c => $"[[{Link(c.Name)}]]").ToList();
+        var usedBy = new List<string>();
+        for (int i = 0; i < chains.Count; i++)
+            if (state.Chains[i].Steps.Any(s => s.RequestId == node.Id)) usedBy.Add($"[[{chains[i].Note}]]");
         if (usedBy.Count > 0) links.Add("Used by: " + string.Join(", ", usedBy));
         if (links.Count > 0) sb.AppendLine(string.Join(" · ", links)).AppendLine();
 
@@ -248,12 +278,12 @@ public static class MarkdownExport
         return sb.ToString();
     }
 
-    private static string RenderEnvironment(ApiEnvironment environment, MarkdownExportOptions options)
+    private static string RenderEnvironment(ApiEnvironment environment, string title, MarkdownExportOptions options)
     {
         var sb = new StringBuilder();
         WriteFrontMatter(sb, new[] { "certapi/environment" }, Array.Empty<(string, string)>());
 
-        sb.AppendLine($"# {Escape(environment.Name)}").AppendLine();
+        sb.AppendLine($"# {Escape(title)}").AppendLine();
 
         var variables = environment.Variables.Where(v => !string.IsNullOrWhiteSpace(v.Key)).ToList();
         if (variables.Count == 0) { sb.AppendLine("_No variables._"); return sb.ToString(); }
@@ -271,8 +301,8 @@ public static class MarkdownExport
         return sb.ToString();
     }
 
-    private static string RenderChain(RequestChain chain, List<ExportedRequest> requests,
-                                      MarkdownExportOptions options)
+    private static string RenderChain(AppState state, RequestChain chain, string title, List<ExportedRequest> requests,
+                                      List<NamedNote> environments, MarkdownExportOptions options)
     {
         var sb = new StringBuilder();
         var front = new List<(string, string)> { ("steps", chain.Steps.Count.ToString()) };
@@ -280,9 +310,12 @@ public static class MarkdownExport
             front.Add(("environment", Quote(chain.EnvironmentName!)));
         WriteFrontMatter(sb, new[] { "certapi/chain" }, front);
 
-        sb.AppendLine($"# {Escape(chain.Name)}").AppendLine();
+        sb.AppendLine($"# {Escape(title)}").AppendLine();
         if (!string.IsNullOrWhiteSpace(chain.EnvironmentName))
-            sb.AppendLine($"Environment: [[{Link(chain.EnvironmentName!)}]]").AppendLine();
+        {
+            int uses = state.Environments.FindIndex(e => string.Equals(e.Name, chain.EnvironmentName, StringComparison.OrdinalIgnoreCase));
+            sb.AppendLine($"Environment: [[{(uses < 0 ? Link(chain.EnvironmentName!) : environments[uses].Note)}]]").AppendLine();
+        }
 
         if (chain.Steps.Count == 0) { sb.AppendLine("_No steps._"); return sb.ToString(); }
 
@@ -295,7 +328,7 @@ public static class MarkdownExport
             // a wikilink to a note that does not exist looks like an export bug, not a data one.
             string label = target is null
                 ? "_(missing request)_"
-                : $"[[{Link(target.Title)}]]";
+                : $"[[{target.Note}]]";
             sb.AppendLine($"{i + 1}. {label}"
                         + (step.StopOnFailure ? "" : " — continues on failure"));
         }
@@ -318,7 +351,7 @@ public static class MarkdownExport
                                         .ThenBy(r => r.Title, StringComparer.OrdinalIgnoreCase))
         {
             string collection = request.Folders.Count > 0 ? Cell(request.Folders[^1]) : "";
-            sb.AppendLine($"| [[{Link(request.Title)}]] | {Cell(request.Request.Method)} "
+            sb.AppendLine($"| [[{request.Note}]] | {Cell(request.Request.Method)} "
                         + $"| {Cell(MarkdownSecrets.RedactUrl(request.Request.ExportUrl(), includeSecrets))} | {collection} |");
         }
         return sb.ToString();
@@ -396,11 +429,14 @@ public static class MarkdownExport
         return $"{fence}{language}\n{content}\n{fence}";
     }
 
-    /// <summary>A filename that is safe on Windows and stable across exports, so re-exporting
-    /// overwrites the same note rather than accumulating "Orders 2.md".</summary>
-    internal static string NoteFile(string name, string fallback) => Sanitize(name, fallback) + ".md";
+    private const int MaxNoteName = 120;
 
-    /// <summary>Strip what a filename cannot carry, collapse the result, and never return empty.
+    /// <summary>The first <paramref name="length"/> characters, without half of a pair at the end.</summary>
+    private static string Cut(string text, int length) =>
+        text.Length <= length ? text : text[..(char.IsHighSurrogate(text[length - 1]) ? length - 1 : length)].TrimEnd(' ', '.');
+
+    /// <summary>A filename that is safe on Windows and stable across exports, so re-exporting overwrites
+    /// the same note: strip what one cannot carry, collapse the result, and never return empty.
     /// Windows reserved device names are suffixed rather than rejected: a request genuinely called
     /// "CON" is not an error, but a file called CON.md cannot be created.</summary>
     internal static string Sanitize(string? name, string fallback)
@@ -411,7 +447,7 @@ public static class MarkdownExport
         foreach (char c in name.Trim())
             sb.Append(c is '<' or '>' or ':' or '"' or '/' or '\\' or '|' or '?' or '*' || c < ' ' ? '-' : c);
 
-        string cleaned = sb.ToString().Trim().Trim('.');
+        string cleaned = sb.ToString().Trim(' ', '.');
         while (cleaned.Contains("--")) cleaned = cleaned.Replace("--", "-");
         if (cleaned.Length == 0) return fallback;
 
@@ -420,7 +456,7 @@ public static class MarkdownExport
                               "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9" };
         if (reserved.Contains(cleaned, StringComparer.OrdinalIgnoreCase)) cleaned += "-note";
 
-        return cleaned.Length > 120 ? cleaned[..120].TrimEnd() : cleaned;
+        return Cut(cleaned, MaxNoteName);
     }
 
     /// <summary>The text inside <c>[[…]]</c>. Wikilinks cannot contain <c>[</c>, <c>]</c>, <c>|</c>

@@ -27,6 +27,10 @@ public sealed record GatewayRouteSpec(
     /// <summary>The server name to send in this site's TLS handshake instead of its host.</summary>
     public string? Sni { get; init; }
 
+    /// <summary>What the person who wrote the site should know, in a sentence, or null: the same that is said
+    /// about an --upstream.</summary>
+    public string? Note { get; init; }
+
     /// <summary>Whether the site changes anything beyond where it points and which certificate it shows.</summary>
     public bool HasSettings =>
         Insecure is not null || CaFiles.Count > 0 || Revocation is not null || WindowsAuth is not null ||
@@ -150,8 +154,10 @@ public static class GatewayRoutesFile
                 }
             }
 
+            string mount = prefix?.Trim() ?? "/" + name!.ToLowerInvariant();
+            string dropped = upstream.AbsolutePath.TrimEnd('/');
             var spec = new GatewayRouteSpec(
-                prefix?.Trim() ?? "/" + name!.ToLowerInvariant(),
+                mount,
                 new Uri(upstream.GetLeftPart(UriPartial.Authority)),
                 Str("cert"), Path_(Str("certFile")), Str("certPassword"), Path_(Str("keyFile")))
             {
@@ -164,6 +170,8 @@ public static class GatewayRoutesFile
                 WindowsPassword = Str("windowsPassword"),
                 Headers = headers,
                 Sni = Str("sni"),
+                Note = dropped.Length == 0 ? null :
+                    $"{where}: site '{label}': upstream {MarkdownSecrets.RedactUrl(upstreamRaw)}: only the scheme, host and port are used; request {mount.TrimEnd('/')}{dropped}/… to reach {dropped}/….",
             };
             if (spec.Sni is not null && Uri.CheckHostName(spec.Sni) is not (UriHostNameType.Dns))
                 throw new InvalidDataException($"{where}: site '{label}': \"sni\" must be a host name, got '{spec.Sni}'.");

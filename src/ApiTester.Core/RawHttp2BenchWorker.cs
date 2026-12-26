@@ -190,7 +190,7 @@ internal sealed class RawHttp2BenchWorker : IDisposable
         return false;
     }
 
-    private static bool IsHttpToken(string s)
+    internal static bool IsHttpToken(string s)
     {
         if (s.Length == 0) return false;
         foreach (char c in s)
@@ -213,7 +213,9 @@ internal sealed class RawHttp2BenchWorker : IDisposable
         {
             new(":method", request.Method.Method.ToUpperInvariant()),
             new(":scheme", uri.Scheme),
-            new(":authority", uri.IsDefaultPort ? authorityHost : $"{authorityHost}:{uri.Port}"),
+            // A Host header names the site, as it does for the ordinary engine.
+            new(":authority", request.Headers.FirstOrDefault(h => h.Key.Equals("Host", StringComparison.OrdinalIgnoreCase) && h.Value.Trim().Length > 0).Value?.Trim()
+                ?? (uri.IsDefaultPort ? authorityHost : $"{authorityHost}:{uri.Port}")),
             new(":path", string.IsNullOrEmpty(uri.PathAndQuery) ? "/" : uri.PathAndQuery)
         };
 
