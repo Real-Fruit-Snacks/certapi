@@ -8,7 +8,7 @@ using ApiTester.Core;
 
 namespace ApiTester.Cli.Commands;
 
-public static class SendCommand
+public static partial class SendCommand
 {
     public static string Help => HelpText.For("send");
 
@@ -20,1212 +20,345 @@ public static class SendCommand
     /// <param name="curl">What `certapi curl` read from its command line that has no option here.</param>
     /// <param name="checkValues">Given what fills in {{variables}}, refuses the values it cannot use.</param>
     internal static int Run(Args args, TextWriter stdout, TextWriter stderr, Stream bodyOut, CliServices services,
-        Func<ApiResponse, IEnumerable<AssertionRule>>? responseChecks, CurlBody? curl = null, Action<Func<string, string>>? checkValues = null)
+        Func<ApiResponse, IEnumerable<AssertionRule>>? responseChecks, CurlBody? curl = null, Action<Func<string, string>>? checkValues = null) =>
+        new Session(args, stdout, stderr, bodyOut, services, responseChecks, curl, checkValues).Run();
+
+    /// <summary>One `certapi send`: what was typed, the request made from it, and the answer. The
+    /// constructor reads the options, and Run takes the steps in order. Most steps are methods in the
+    /// other SendCommand.*.cs files.</summary>
+    private sealed partial class Session
     {
-        // ---- bind options ----
-        // curl's --json <data> sends JSON; certapi's --json prints a result envelope. A value that
-        // can only be JSON data means the curl one, and gets the curl answer rather than "usage".
-        for (int i = 0; i + 1 < args.Original.Count; i++)
-            if (args.Original[i].Equals("--json", StringComparison.OrdinalIgnoreCase) &&
-                args.Original[i + 1].TrimStart() is { Length: > 0 } next && next[0] is '{' or '[' or '@')
-                throw new CliUsageException(
-                    "--json here prints a JSON envelope of the result, and takes no value. curl's --json <data> is -d <data> " +
-                    "(sent as application/json, the default) — or run the whole command as `certapi curl …`, which reads it the curl way.");
-        string? methodOpt = args.Value("-X", "--method");
-        MethodOption.Require(methodOpt, "-X/--method");
-        bool head = args.Flag("--head");
-        if (head && methodOpt is not null && !methodOpt.Equals("HEAD", StringComparison.OrdinalIgnoreCase))
-            throw new CliUsageException($"-I/--head sends a HEAD request, so it cannot be combined with -X {methodOpt}.");
-        if (head) methodOpt = "HEAD";
-        string? userAgent = args.Value("--user-agent");
-        string? corsOrigin = args.Value("--origin");
-        var querySpecs = args.Values("--query");
-        var headers = args.Values("-H", "--header");
-        string? referer = args.Value("-e", "--referer");
-        if (referer is not null) headers.Add("Referer: " + referer);
-        // curl's --data-binary is -d here (a file that is not text already goes byte for byte). Read
-        // by send alone rather than aliased: run's --data is an iteration file, not a body.
-        string? data = args.Value("-d", "--data", "--data-binary");
-        // curl's --data-raw: the body exactly as written, with no @file reading.
-        string? dataRaw = args.Value("--data-raw");
-        if (dataRaw is not null && data is not null) throw new CliUsageException("-d/--data and --data-raw are mutually exclusive.");
-        string? dataFile = args.Value("--data-file");
-        // curl's -T/--upload-file: the file is the body, and the request a PUT unless -X says otherwise.
-        string? uploadFile = args.Value("-T", "--upload-file");
-        if (uploadFile is not null)
-        {
-            if (dataFile is not null || data is not null || dataRaw is not null)
-                throw new CliUsageException("-T/--upload-file sends a file as the body, so it cannot be combined with -d, --data-raw or --data-file.");
-            dataFile = uploadFile;
-            methodOpt ??= "PUT";
-        }
-        // curl's -G/--get: the -d data goes on the URL as a query string, and the request is a GET.
-        bool getWithData = args.Flag("-G", "--get");
-        string? getQuery = null;
-        if (getWithData)
-        {
-            if (methodOpt is not null && !methodOpt.Equals("GET", StringComparison.OrdinalIgnoreCase) && !methodOpt.Equals("HEAD", StringComparison.OrdinalIgnoreCase))
-                throw new CliUsageException($"-G/--get puts the data on the URL for a GET, so it cannot be combined with -X {methodOpt}.");
-            if (dataFile is not null && (data ?? dataRaw) is not null)
-                throw new CliUsageException("-d/--data and --data-file are mutually exclusive.");
-            // Without its line breaks, as curl takes in the file of a -d.
-            getQuery = dataFile is not null || data is ['@', _, ..]
-                ? ((dataFile is not null ? BodyFile.Read(dataFile, "--data-file") : BodyFile.FromDataOption(data)!).Text
-                    ?? throw new CliUsageException("-G puts the data into the address, and this data is not text."))
-                    .Replace("\r", "").Replace("\n", "")
-                : data ?? dataRaw;
-            data = dataRaw = dataFile = null;
-            methodOpt ??= "GET";
-        }
-        bool dataIsLiteral = dataRaw is not null;
-        if (dataRaw is not null) data = dataRaw;
-        var urlencodeSpecs = args.Values("--data-urlencode");
-        var cookieSpecs = args.Values("--cookie");
-        string? maxFilesizeRaw = args.Value("--max-filesize");
-        string? rangeSpec = args.Value("--range");
-        string? continueAt = args.Value("--continue-at");
-        string? writeOut = args.Value("--write-out");
-        var formSpecs = args.Values("-F", "--form");
-        string? graphql = args.Value("--graphql");
-        string? gqlVars = args.Value("--gql-variables");
-        // A body — -d, --data-file, -F, --graphql — implies a POST unless a method is given
-        // explicitly (curl's behaviour). A GET with a body is what servers refuse or ignore.
-        string method = methodOpt ?? (data is not null || dataFile is not null || urlencodeSpecs.Count > 0 || formSpecs.Count > 0 || graphql is not null || curl is { HasBody: true } ? "POST" : "GET");
-        string? contentType = args.Value("--content-type");
-        string? bearer = args.Value("--bearer");
-        string? basic = args.Value("--basic");
-        bool digest = args.Flag("--digest");
-        string? sigv4 = args.Value("--aws-sigv4");
-        string? hmacSecret = args.Value("--hmac");
-        string? hmacSign = args.Value("--hmac-sign");
-        string? hmacHeader = args.Value("--hmac-header");
-        var hmacSet = args.Values("--hmac-set");
-        string? hmacAlg = args.Value("--hmac-alg");
-        string? hmacEncoding = args.Value("--hmac-encoding");
-        string? hmacKeyId = args.Value("--hmac-key-id");
-        string? hmacSecretEncoding = args.Value("--hmac-secret-encoding");
-        string? httpSignature = args.Value("--http-signature");
-        string? hmacComponents = args.Value("--hmac-components");
-        string store = args.Value("--store") ?? services.Profile?.Store ?? "CurrentUser";
-        // A switch rather than a plain flag: a profile's `insecure: true` applies when nothing is
-        // typed, and --no-insecure undoes it for one run.
-        bool insecure = args.Switch("--insecure", services.Profile?.Insecure);
-        string? timeoutRaw = args.Value("--timeout") ?? services.Profile?.Timeout?.ToString();
-        var timeout = timeoutRaw is null ? TimeSpan.FromSeconds(100) : TransportFlags.Seconds(timeoutRaw, "--timeout");
-        string? envName = args.Value("--env");
-        var varOverrides = args.Values("--var");
-        string? workspace = args.Value("--workspace") ?? services.Profile?.Workspace;
-        bool strictVars = args.Flag("--strict-vars");
-        bool warm = args.Flag("--warm") || string.Equals(services.Environment("CERTAPI_WARM"), "1", StringComparison.Ordinal);
-        string? warmPipe = args.Value("--warm-pipe");
-        string? outFile = Discarded(args.Value("-o", "--output"));
-        string? dumpHeaderFile = Discarded(args.Value("-D", "--dump-header"));
-        bool includeTyped = args.Flag("--include"), include = includeTyped || head;
-        bool pretty = args.Flag("--pretty");
-        string? selectPath = args.Value("--select");
-        bool rawSelect = args.Flag("--raw");
-        bool json = args.Flag("--json");
-        bool fail = args.Flag("--fail");
-        string? maxSizeRaw = args.Value("--max-size");
-        bool quiet = args.Flag("-q", "--quiet");
-        bool dryRun = args.Flag("--dry-run");
-        string? untilExpr = args.Value("--until");
-        string? intervalRaw = args.Value("--interval");
-        string? maxWaitRaw = args.Value("--max-wait");
-        string? watchRaw = args.Value("--watch");
-        // curl's -S/--show-error (errors are always shown here) and -#/--progress-bar (there is no
-        // progress meter): accepted so a pasted command runs, and change nothing.
-        args.Flag("-S", "--show-error");
-        args.Flag("-#", "--progress-bar");
-        bool remoteName = args.Flag("-O", "--remote-name");
-        string? urlOption = args.Value("--url");
-        var captureSpecs = args.Values("--capture");
-        var assertSpecs = args.Values("--assert");
-        bool noAutoToken = args.Flag("--no-auto-token");
-        string? cookieJarPath = args.Value("--cookie-jar");
-        bool windowsAuth = args.Flag("--windows-auth", "--ntlm", "--negotiate");
-        string? winUser = args.Value("--windows-user");
-        string? winPass = args.Value("--windows-password");
-        var transportOverrides = TransportFlags.Parse(args, out bool showRedirects, environment: services.Environment, services.Profile);
-        bool allIps = args.Flag("--all-ips");
-        string? diffBaseline = args.Value("--diff");
-        bool diffFail = args.Flag("--diff-fail");
-        var diffIgnorePaths = args.Values("--diff-ignore");
-        var diffIgnoreHeaders = args.Values("--diff-ignore-header");
-        string? harPath = args.Value("--har");
-        bool harIncludeSecrets = args.Flag("--har-include-secrets");
-        string? cassettePath = args.Value("--cassette");
-        bool wire = args.Flag("--wire");
-        string? wireFile = args.Value("--wire-file");
-        bool wireIncludeSecrets = args.Flag("--wire-include-secrets");
-        bool frames = args.Flag("--frames");
-        bool timing = args.Flag("--timing");
-        if (wireFile is not null) wire = true;
-        if (frames) wire = true;                 // the frame view is a reading of the same capture
-        if (wireIncludeSecrets && !wire)
-            throw new CliUsageException("--wire-include-secrets only applies together with --wire.");
-        // Windows' slow first-time work starts now, beside the steps below. The URL may still come from
-        // the workspace; then the request itself starts what applies to it. With --warm the daemon has
-        // done this work already, and starting it here would only delay the exit.
-        bool https = !warm && args.Original.Any(a => a.StartsWith("https://", StringComparison.OrdinalIgnoreCase));
-        if (https) WarmUp.Certificates();
-        if (https || (!warm && args.Original.Any(a => a.StartsWith("http://", StringComparison.OrdinalIgnoreCase)))) WarmUp.SystemProxy();
-        // Resolve the certificate here (Windows store or a file) so its options are consumed
-        // before Positionals() rejects anything option-shaped that's left over.
-        var cert = CliCert.Resolve(args, store, services, stderr, services.Environment, out var certOrigin);
-        // The daemon does not take a certificate from a file, so that request is sent from here.
-        if (cert is not null && (https || (warm && certOrigin?.File is not null))) WarmUp.Certificates(cert);
+        private readonly TextWriter stdout, stderr;
+        private readonly Stream bodyOut;
+        private readonly CliServices services;
+        private readonly Func<ApiResponse, IEnumerable<AssertionRule>>? responseChecks;
+        private readonly CurlBody? curl;
+        private readonly Action<Func<string, string>>? checkValues;
 
-        var positionals = args.Positionals();
-        if (urlOption is not null && positionals.Count == 0) positionals = new List<string> { urlOption };
-        else if (urlOption is not null) throw new CliUsageException("The URL was given twice: as --url and as an argument.");
-        if (positionals.Count != 1) throw new CliUsageException(Help);
-        string url = positionals[0];
-        if (getWithData && urlencodeSpecs.Count > 0)
-        {
-            // As curl: --data-urlencode parts join the -d data on the query string.
-            string encodedParts = string.Join("&", urlencodeSpecs.Select(UrlEncodedPart));
-            getQuery = getQuery is null ? encodedParts : getQuery + "&" + encodedParts;
-            urlencodeSpecs.Clear();
-        }
-        if (getQuery is not null)
-        {
-            int hash = url.IndexOf('#');
-            string fragment = hash >= 0 ? url[hash..] : "";
-            string bare = hash >= 0 ? url[..hash] : url;
-            url = bare + (bare.Contains('?') ? "&" : "?") + getQuery + fragment;
-        }
-        if (remoteName)
-        {
-            if (outFile is not null) throw new CliUsageException("-O names the file after the URL, so it cannot be combined with -o.");
-            string last = Uri.TryCreate(url, UriKind.Absolute, out var parsedUrl) ? Uri.UnescapeDataString(parsedUrl.AbsolutePath.TrimEnd('/')) : "";
-            last = last[(last.LastIndexOf('/') + 1)..];
-            if (last.Length == 0 || last.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
-                throw new CliUsageException($"-O needs a URL that ends in a file name; {url} does not. Use -o <file>.");
-            outFile = last;
-        }
+        // What was typed.
+        private readonly string method, store;
+        private readonly List<string> querySpecs, urlencodeSpecs, cookieSpecs, formSpecs, hmacSet, varOverrides, diffIgnorePaths, diffIgnoreHeaders;
+        private readonly string? userAgent, data, dataFile, maxFilesizeRaw, rangeSpec, continueAt, writeOut, graphql, gqlVars;
+        private readonly string? bearer, basic, sigv4, hmacSecret, hmacSign, hmacHeader, hmacAlg, hmacEncoding, hmacKeyId, hmacSecretEncoding, httpSignature, hmacComponents;
+        private readonly string? envName, workspace, warmPipe, outFile, dumpHeaderFile, selectPath, maxSizeRaw;
+        private readonly string? untilExpr, intervalRaw, maxWaitRaw, watchRaw, cookieJarPath, winUser, winPass;
+        private readonly string? diffBaseline, harPath, cassettePath, wireFile;
+        private readonly bool dataIsLiteral, digest, insecure, strictVars, warm, includeTyped, include, pretty, rawSelect, json, fail, quiet, dryRun;
+        private readonly bool remoteName, noAutoToken, windowsAuth, showRedirects, allIps, diffFail, harIncludeSecrets, wire, wireIncludeSecrets, frames, timing;
+        private readonly TimeSpan timeout;
+        private readonly TransportOverrides transportOverrides;
+        private readonly System.Security.Cryptography.X509Certificates.X509Certificate2? cert;
+        private readonly CertificateOrigin? certOrigin;
+        private readonly List<CaptureRule> captureRules;
+        private readonly string? bodyFile;
+        private readonly bool consoleLimits;
+        private string url;
+        private string? corsOrigin, contentType;
+        private List<string> headers;
+        private List<AssertionRule> assertRules;
 
-        var captureRules = new List<CaptureRule>();
-        foreach (var raw in captureSpecs)
+        // What the checks made of it.
+        private long? maxFilesize, maxSizeBytes;
+        private WriteOut? writeOutTemplate;
+        private AssertionRule? untilRule;
+        private double pollIntervalSec = 2.0, maxWaitSec = 60.0;
+
+        // The request, each part set by the step that makes it.
+        private List<MultipartPart> parts = [];
+        private string? body;
+        private byte[]? bodyBytes;
+        private AppState state = null!;
+        private bool lightLoad;
+        private VariableSet vars = null!;
+        private readonly List<string> unresolved = [];
+        private List<KeyValuePair<string, string>> headerPairs = [];
+        private long resumeFrom;
+        private bool typedAuthorization, signsIn;
+        private WindowsAuthOptions? digestAuth;
+        private AwsSigV4Options? awsAuth;
+        private HmacOptions? hmacAuth;
+        private TransportOptions transport = null!;
+        private string host = "";
+        private Func<System.Security.Cryptography.X509Certificates.X509Certificate2?, bool> trustCert = null!;
+        private DiffOptions? diffOptions;
+        private ResponseSnapshot? baseline;
+        private ApiRequest request = null!;
+        private readonly System.Net.CookieContainer cookieJar = CookieJarFile.NewContainer();
+        private List<CookieJarFile.StoredCookie> jarWas = [];
+        private WireLog? wireLog;
+
+        // The answer, and what of it could not be written or did not match.
+        private PhaseTimings? phases;
+        private ApiResponse response = null!;
+        private DiffResult? diff;
+        private bool untilTimedOut, selectMissed, notResumed;
+        private bool jarLost, captureLost, headLost, cassetteLost, bodyLeftOut;
+
+        public Session(Args args, TextWriter stdout, TextWriter stderr, Stream bodyOut, CliServices services,
+            Func<ApiResponse, IEnumerable<AssertionRule>>? responseChecks, CurlBody? curl, Action<Func<string, string>>? checkValues)
         {
-            int eq = raw.IndexOf('=');
-            if (eq <= 0) throw new CliUsageException($"--capture expects var=path, got '{raw}'.");
-            string variable = raw[..eq].Trim();
-            if (variable.Length == 0) throw new CliUsageException($"--capture needs a variable name, got '{raw}'.");
-            string path = raw[(eq + 1)..];
-            bool header = path.StartsWith("header:", StringComparison.OrdinalIgnoreCase);
-            captureRules.Add(new CaptureRule
+            (this.stdout, this.stderr, this.bodyOut, this.services) = (stdout, stderr, bodyOut, services);
+            (this.responseChecks, this.curl, this.checkValues) = (responseChecks, curl, checkValues);
+            // curl's --json <data> sends JSON; certapi's --json prints a result envelope. A value that
+            // can only be JSON data means the curl one, and gets the curl answer rather than "usage".
+            for (int i = 0; i + 1 < args.Original.Count; i++)
+                if (args.Original[i].Equals("--json", StringComparison.OrdinalIgnoreCase) &&
+                    args.Original[i + 1].TrimStart() is { Length: > 0 } next && next[0] is '{' or '[' or '@')
+                    throw new CliUsageException(
+                        "--json here prints a JSON envelope of the result, and takes no value. curl's --json <data> is -d <data> " +
+                        "(sent as application/json, the default) — or run the whole command as `certapi curl …`, which reads it the curl way.");
+            string? methodOpt = args.Value("-X", "--method");
+            MethodOption.Require(methodOpt, "-X/--method");
+            bool head = args.Flag("--head");
+            if (head && methodOpt is not null && !methodOpt.Equals("HEAD", StringComparison.OrdinalIgnoreCase))
+                throw new CliUsageException($"-I/--head sends a HEAD request, so it cannot be combined with -X {methodOpt}.");
+            if (head) methodOpt = "HEAD";
+            userAgent = args.Value("--user-agent");
+            corsOrigin = args.Value("--origin");
+            querySpecs = args.Values("--query");
+            headers = args.Values("-H", "--header");
+            string? referer = args.Value("-e", "--referer");
+            if (referer is not null) headers.Add("Referer: " + referer);
+            // curl's --data-binary is -d here (a file that is not text already goes byte for byte). Read
+            // by send alone rather than aliased: run's --data is an iteration file, not a body.
+            data = args.Value("-d", "--data", "--data-binary");
+            // curl's --data-raw: the body exactly as written, with no @file reading.
+            string? dataRaw = args.Value("--data-raw");
+            if (dataRaw is not null && data is not null) throw new CliUsageException("-d/--data and --data-raw are mutually exclusive.");
+            dataFile = args.Value("--data-file");
+            // curl's -T/--upload-file: the file is the body, and the request a PUT unless -X says otherwise.
+            string? uploadFile = args.Value("-T", "--upload-file");
+            if (uploadFile is not null)
             {
-                Variable = variable,
-                Source = header ? CaptureSource.Header : CaptureSource.Body,
-                Path = header ? path["header:".Length..] : path
-            });
-        }
-
-        // Ad-hoc response assertions (--assert). The specs were consumed above (before Positionals);
-        // parse them here so a bad expression is a clean usage error before anything is sent.
-        var assertRules = new List<AssertionRule>();
-        foreach (var raw in assertSpecs)
-        {
-            try { assertRules.Add(AssertionParser.Parse(raw)); }
-            catch (FormatException ex) { throw new CliUsageException($"--assert: {ex.Message}"); }
-        }
-        if (urlencodeSpecs.Count > 0 && (dataFile is not null || formSpecs.Count > 0 || graphql is not null))
-            throw new CliUsageException("--data-urlencode builds a form body; it cannot be combined with --data-file, -F or --graphql (it can join -d, as in curl).");
-        if (continueAt is not null && (outFile is null || outFile == "-"))
-            throw new CliUsageException("-C/--continue-at resumes a download into a file: give -o <file>.");
-        if (continueAt is not null && selectPath is not null)
-            throw new CliUsageException("-C/--continue-at continues the file with the response itself, and --select writes one value of it: give one.");
-        if (continueAt is not null && rangeSpec is not null)
-            throw new CliUsageException("-C/--continue-at and --range both set the Range header: give one.");
-        long? maxFilesize = null;
-        if (maxFilesizeRaw is not null)
-        {
-            if (ServeCommand.ParseSize(maxFilesizeRaw) is not { } cap || cap <= 0)
-                throw new CliUsageException($"--max-filesize expects a size such as 500k or 10m, got '{maxFilesizeRaw}'.");
-            maxFilesize = cap;
-        }
-        var writeOutTemplate = writeOut is null ? null : WriteOut.Load(writeOut);
-        if (data is not null && dataFile is not null)
-            throw new CliUsageException("-d/--data and --data-file are mutually exclusive.");
-        if ((formSpecs.Count > 0 || curl?.Parts is not null) && (data is not null || dataFile is not null || curl?.Bytes is not null))
-            throw new CliUsageException("-F/--form (multipart) and -d/--data are mutually exclusive.");
-        if (graphql is not null && (data is not null || dataFile is not null || formSpecs.Count > 0))
-            throw new CliUsageException("--graphql cannot be combined with -d/--data or -F/--form.");
-        if (bearer is not null && basic is not null)
-            throw new CliUsageException("--bearer and --basic are mutually exclusive.");
-        if (rawSelect && selectPath is null)
-            throw new CliUsageException("--raw only applies together with --select <path>.");
-        if (untilExpr is not null && watchRaw is not null)
-            throw new CliUsageException("--until and --watch are mutually exclusive.");
-        if ((intervalRaw is not null || maxWaitRaw is not null) && untilExpr is null && watchRaw is null)
-            throw new CliUsageException("--interval and --max-wait only apply with --until or --watch.");
-        long? maxSizeBytes = null;
-        if (maxSizeRaw is not null)
-        {
-            if (!long.TryParse(maxSizeRaw, out long ms) || ms < 0)
-                throw new CliUsageException($"--max-size expects a non-negative integer number of bytes, got '{maxSizeRaw}'.");
-            maxSizeBytes = ms;
-        }
-        AssertionRule? untilRule = null;
-        if (untilExpr is not null)
-        {
-            try { untilRule = AssertionParser.Parse(untilExpr); }
-            catch (FormatException ex) { throw new CliUsageException($"--until: {ex.Message}"); }
-        }
-        double pollIntervalSec = 2.0;
-        if (watchRaw is not null)
-        {
-            if (!double.TryParse(watchRaw, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double ws) || ws <= 0)
-                throw new CliUsageException($"--watch expects a positive number of seconds, got '{watchRaw}'.");
-            pollIntervalSec = ws;
-        }
-        if (intervalRaw is not null)
-        {
-            if (!double.TryParse(intervalRaw, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double iv) || iv <= 0)
-                throw new CliUsageException($"--interval expects a positive number of seconds, got '{intervalRaw}'.");
-            pollIntervalSec = iv;
-        }
-        double maxWaitSec = 60.0;
-        if (maxWaitRaw is not null)
-        {
-            if (!double.TryParse(maxWaitRaw, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double mw) || mw <= 0)
-                throw new CliUsageException($"--max-wait expects a positive number of seconds, got '{maxWaitRaw}'.");
-            maxWaitSec = mw;
-        }
-        bool anyHmacOption = hmacSign is not null || hmacHeader is not null || hmacSet.Count > 0 || hmacAlg is not null ||
-            hmacEncoding is not null || hmacKeyId is not null || hmacSecretEncoding is not null || httpSignature is not null || hmacComponents is not null;
-        if (anyHmacOption && hmacSecret is null)
-            throw new CliUsageException("The --hmac-* and --http-signature options need the secret: give --hmac <secret>.");
-        if (hmacSecret is not null && (digest || sigv4 is not null))
-            throw new CliUsageException("--hmac and " + (digest ? "--digest" : "--aws-sigv4") + " are different schemes: give one.");
-        if (hmacSecret is not null && httpSignature is null && hmacSign is null)
-            throw new CliUsageException("--hmac needs --hmac-sign <template> (or --http-signature rfc9421|cavage).");
-        if (httpSignature is not null && (hmacSign is not null || hmacHeader is not null || hmacSet.Count > 0 || hmacEncoding is not null))
-            throw new CliUsageException("--http-signature has its own format: --hmac-sign, --hmac-header, --hmac-set and --hmac-encoding are for template signing.");
-        if (hmacComponents is not null && httpSignature is null)
-            throw new CliUsageException("--hmac-components only applies with --http-signature.");
-        if (digest && basic is null)
-            throw new CliUsageException("--digest answers with the --basic user:password; give -u/--basic too.");
-        if (digest && sigv4 is not null)
-            throw new CliUsageException("--digest and --aws-sigv4 are different schemes: give one.");
-        if ((digest || sigv4 is not null) && bearer is not null)
-            throw new CliUsageException((digest ? "--digest" : "--aws-sigv4") + " and --bearer are mutually exclusive.");
-        if ((digest || sigv4 is not null) && (windowsAuth || winUser is not null))
-            throw new CliUsageException((digest ? "--digest" : "--aws-sigv4") + " and Windows auth both answer for the request: give one.");
-        // --watch and --all-ips send more than once and print a line each time. Every option below
-        // describes a single response, and leaving it out would hide a failed --assert or a file that
-        // was never written.
-        if (allIps && timing)
-            throw new CliUsageException("--all-ips already prints a time per address; --timing describes a single request.");
-        if (allIps || watchRaw is not null)
-        {
-            bool watching = watchRaw is not null;
-            string? single =
-                assertRules.Count > 0 ? "--assert" : captureRules.Count > 0 ? "--capture" : diffBaseline is not null ? "--diff"
-                : json ? "--json" : remoteName ? "-O/--remote-name" : outFile is not null ? "-o/--output"
-                : dumpHeaderFile is not null ? "-D/--dump-header" : writeOut is not null ? "-w/--write-out"
-                : cassettePath is not null ? "--cassette" : wireFile is not null ? "--wire-file" : frames ? "--frames"
-                : wire ? "--wire" : timing ? "--timing" : maxSizeRaw is not null ? "--max-size"
-                : maxFilesizeRaw is not null ? "--max-filesize" : includeTyped ? "-i/--include" : pretty ? "--pretty"
-                : !watching ? selectPath is not null ? "--select" : untilExpr is not null ? "--until" : null
-                : fail ? "--fail" : harPath is not null ? "--har" : showRedirects ? "--show-redirects"
-                : maxWaitRaw is not null ? "--max-wait" : allIps ? "--all-ips" : null;
-            string repeated = watching ? "--watch sends again and again" : "--all-ips sends once per address";
-            if (single is not null)
-                throw new CliUsageException($"{repeated} and prints a line each time, so it cannot be combined with {single}.");
-            if (responseChecks is not null)
-                throw new CliUsageException($"{repeated} and does not check the answers against the document: add --no-validate.");
-        }
-        // A flag that silently does nothing is worse than an error, so the diff modifiers name
-        // themselves rather than quietly evaporating when there is no baseline to modify.
-        string? orphanDiffFlag =
-            diffBaseline is not null ? null
-            : diffFail ? "--diff-fail"
-            : diffIgnorePaths.Count > 0 ? "--diff-ignore"
-            : diffIgnoreHeaders.Count > 0 ? "--diff-ignore-header"
-            : null;
-        if (orphanDiffFlag is not null)
-            throw new CliUsageException(
-                $"{orphanDiffFlag} needs --diff <baseline> — there is nothing to compare against without it.");
-        // --har's directory must exist before the first request, not merely before the write — a
-        // typo shouldn't surface after a request already went out over the wire.
-        if (harPath is not null)
-        {
-            var harDir = Path.GetDirectoryName(Path.GetFullPath(harPath));
-            if (!Directory.Exists(harDir)) throw new CliUsageException($"--har directory does not exist: {harDir}");
-        }
-        if (cassettePath is not null)
-        {
-            var casDir = Path.GetDirectoryName(Path.GetFullPath(cassettePath));
-            if (!Directory.Exists(casDir)) throw new CliUsageException($"--cassette directory does not exist: {casDir}");
-        }
-        RequireFolder("--dump-header", dumpHeaderFile);
-        RequireFolder("--output", outFile);
-
-        // Multipart form parts: "name=value" (text) or "name=@path" (file, optionally ";type=<ct>" and
-        // ";filename=<name>").
-        var parts = curl?.Parts ?? new List<MultipartPart>();
-        foreach (var raw in formSpecs)
-        {
-            int eq = raw.IndexOf('=');
-            if (eq <= 0) throw new CliUsageException($"-F expects name=value or name=@file, got '{raw}'.");
-            string name = raw[..eq];
-            string rest = raw[(eq + 1)..];
-            if (rest.StartsWith('@'))
-            {
-                string spec = rest[1..];
-                CurlForm? options = null;
-                int semi = spec.IndexOf(";type=", StringComparison.OrdinalIgnoreCase);
-                int named = spec.IndexOf(";filename=", StringComparison.OrdinalIgnoreCase);
-                if (semi < 0 || (named >= 0 && named < semi)) semi = named;
-                if (semi >= 0)
-                {
-                    try { options = CurlForm.FileOptions(spec[semi..], raw); }
-                    catch (FormatException ex) { throw new CliUsageException(ex.Message); }
-                    spec = spec[..semi];
-                }
-                if (!File.Exists(spec)) throw new CliDataException($"Form file not found: {spec}");
-                parts.Add(new MultipartPart(name, null, spec, options?.ContentType, options?.FileName));
+                if (dataFile is not null || data is not null || dataRaw is not null)
+                    throw new CliUsageException("-T/--upload-file sends a file as the body, so it cannot be combined with -d, --data-raw or --data-file.");
+                dataFile = uploadFile;
+                methodOpt ??= "PUT";
             }
-            else parts.Add(new MultipartPart(name, rest, null));
-        }
-        // As in curl, -d @file reads the body from a file. A body that genuinely starts with '@'
-        // goes in a file and is passed with --data-file, which never interprets its contents.
-        // A file that is not UTF-8 text goes out as its exact bytes.
-        var bodySource = (dataIsLiteral && data is not null ? new BodyFile(data, null) : BodyFile.FromDataOption(data))
-            ?? (dataFile is null ? null : BodyFile.Read(dataFile, "--data-file"));
-        string? body = bodySource?.Text;
-        byte[]? bodyBytes = bodySource?.Bytes ?? curl?.Bytes;
-        if (urlencodeSpecs.Count > 0)
-        {
-            if (bodyBytes is not null)
-                throw new CliUsageException("--data-urlencode joins a text -d body; this one is binary.");
-            string encoded = string.Join("&", urlencodeSpecs.Select(UrlEncodedPart));
-            body = body is null ? encoded : body + "&" + encoded;
-            contentType ??= "application/x-www-form-urlencoded";
-        }
-        if (bodyBytes is not null)
-            services.Log.Debug($"body: {bodyBytes.Length} bytes of binary data, sent as they are ({{{{variables}}}} are not resolved in it)");
-
-        // An explicit --workspace that doesn't exist is an error — unless --capture is
-        // creating it (a capture write starts from an empty workspace).
-        if (workspace is not null && captureRules.Count == 0 && !WorkspaceStore.Exists(workspace))
-            throw new CliDataException($"Workspace not found: {workspace}");
-
-        // ---- variables ----
-        // Skip loading/decrypting the workspace when nothing in this send reads or writes it.
-        // When we only read tokens/cookies/trust/environments (no capture rules and no known-good
-        // diff), only those parts are read, and only this request's secrets are decrypted.
-        bool needsWorkspace = workspace is not null || envName is not null || captureRules.Count > 0 ||
-            !noAutoToken || !insecure ||
-            string.Equals(diffBaseline, "known-good", StringComparison.OrdinalIgnoreCase);
-        bool lightLoad = needsWorkspace && captureRules.Count == 0 &&
-            !string.Equals(diffBaseline, "known-good", StringComparison.OrdinalIgnoreCase);
-        var state = !needsWorkspace ? new AppState()
-                  : lightLoad ? LoadWorkspaceLightOrEmpty(workspace, services, stderr)
-                  : LoadWorkspaceOrEmpty(workspace, services, stderr);
-        state.DecryptEnvironment(envName);
-        var vars = CliWorkspace.BuildVars(state, envName, varOverrides);
-        var unresolved = new List<string>();
-        string R(string s)
-        {
-            var (resolved, missing) = VariableResolver.Resolve(s ?? "", vars);
-            foreach (var m in missing) if (!unresolved.Contains(m)) unresolved.Add(m);
-            return resolved;
-        }
-
-        assertRules = AssertionEvaluator.Resolve(assertRules, vars);
-        if (untilRule is not null) untilRule = AssertionEvaluator.Resolve([untilRule], vars)[0];
-        // It can never pass, so there is nothing to poll for.
-        if (untilRule?.WithoutValue is { } untilMissing) throw new CliDataException($"--until: {untilMissing}.");
-
-        checkValues?.Invoke(R);
-        url = R(FillEncoded(url, R));
-        if (querySpecs.Count > 0) url = RequestUrl.AppendQuery(url, ParseQuery(querySpecs).Select(kv => new KeyValuePair<string, string>(R(kv.Key), R(kv.Value))));
-        var headerPairs = new List<KeyValuePair<string, string>>();
-        // A Content-Type typed with -H describes the body, as in curl; the HTTP stack only takes it
-        // from the body itself, so it becomes the body's type (--content-type still wins). Without a
-        // body it stays a header.
-        if (curl is { NoContentType: true }) contentType = "";
-        if (contentType is null && (body is not null || bodyBytes is not null || graphql is not null) &&
-            headers.LastOrDefault(h => h.TrimStart().StartsWith("Content-Type:", StringComparison.OrdinalIgnoreCase)) is { } typed)
-        {
-            contentType = R(typed[(typed.IndexOf(':') + 1)..].Trim());
-            headers = headers.Where(h => !h.TrimStart().StartsWith("Content-Type:", StringComparison.OrdinalIgnoreCase)).ToList();
-        }
-        if (corsOrigin is not null)
-        {
-            corsOrigin = CorsCommand.NormalizeOrigin(corsOrigin);
-            if (!headers.Any(h => h.TrimStart().StartsWith("Origin:", StringComparison.OrdinalIgnoreCase)))
-                headerPairs.Add(new("Origin", corsOrigin));
-        }
-        // `--assert "cors <origin> …"` judges the answer for a page on that origin, so the request
-        // comes from it.
-        if (corsOrigin is null && !headers.Any(h => h.TrimStart().StartsWith("Origin:", StringComparison.OrdinalIgnoreCase)) &&
-            AssertionEvaluator.CorsOrigin(assertRules, headerPairs) is { } assertedOrigin)
-            headerPairs.Add(new("Origin", assertedOrigin));
-        // As in curl, a User-Agent typed with -H wins over -A.
-        if (userAgent is not null && !headers.Any(h => h.TrimStart().StartsWith("User-Agent:", StringComparison.OrdinalIgnoreCase)))
-            headerPairs.Add(new("User-Agent", R(userAgent)));
-        foreach (var raw in headers)
-        {
-            int colon = raw.IndexOf(':');
-            if (colon <= 0) throw new CliUsageException($"Header must be \"Name: value\", got '{raw}'.");
-            headerPairs.Add(new(R(raw[..colon].Trim()), R(raw[(colon + 1)..].Trim())));
-        }
-        // -b/--cookie: "name=value; …" as written, or a Netscape cookie file (curl's and browsers'
-        // export format) whose cookies for this URL are sent.
-        var cookieValues = new List<string>();
-        foreach (var spec in cookieSpecs)
-            // The file --cookie-jar names is read as a jar further down, and its cookies are sent from there.
-            if (spec.Contains('=')) cookieValues.Add(R(spec));
-            else if (cookieJarPath is null || !Path.GetFullPath(spec).Equals(Path.GetFullPath(cookieJarPath), StringComparison.OrdinalIgnoreCase))
-                cookieValues.Add(NetscapeCookies.HeaderFor(spec, R(url), stderr));
-        cookieValues.RemoveAll(string.IsNullOrEmpty);
-        if (cookieValues.Count > 0) headerPairs.Add(new("Cookie", string.Join("; ", cookieValues)));
-        long resumeFrom = 0;
-        if (continueAt is not null)
-        {
-            if (continueAt == "-") resumeFrom = File.Exists(outFile!) ? new FileInfo(outFile!).Length : 0;
-            else if (!long.TryParse(continueAt, out resumeFrom) || resumeFrom < 0)
-                throw new CliUsageException($"-C/--continue-at expects a byte offset or -, got '{continueAt}'.");
-            if (resumeFrom > 0) headerPairs.Add(new("Range", $"bytes={resumeFrom}-"));
-        }
-        if (rangeSpec is not null)
-            headerPairs.Add(new("Range", rangeSpec.StartsWith("bytes=", StringComparison.OrdinalIgnoreCase) ? rangeSpec : "bytes=" + rangeSpec));
-        // As in curl, an Authorization typed with -H wins over --bearer and -u.
-        bool typedAuthorization = headerPairs.Exists(IsAuthorization);
-        if (bearer is not null && !typedAuthorization) headerPairs.Add(new("Authorization", "Bearer " + R(bearer)));
-        WindowsAuthOptions? digestAuth = null;
-        AwsSigV4Options? awsAuth = null;
-        if (digest)
-        {
-            string pair = R(basic!);
-            int colon = pair.IndexOf(':');
-            digestAuth = WindowsAuthOptions.ForDigest(colon < 0 ? pair : pair[..colon], colon < 0 ? "" : pair[(colon + 1)..]);
-        }
-        else if (sigv4 is not null)
-            awsAuth = SigV4Options(sigv4, basic is null ? null : R(basic), url, services.Environment);
-        else if (basic is not null && !typedAuthorization) headerPairs.Add(new("Authorization",
-            "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes(R(basic)))));
-        HmacOptions? hmacAuth = null;
-        if (hmacSecret is not null)
-        {
-            var scheme = httpSignature?.ToLowerInvariant() switch
+            // curl's -G/--get: the -d data goes on the URL as a query string, and the request is a GET.
+            bool getWithData = args.Flag("-G", "--get");
+            string? getQuery = null;
+            if (getWithData)
             {
-                null => HmacScheme.Template,
-                "rfc9421" or "9421" => HmacScheme.Rfc9421,
-                "cavage" => HmacScheme.Cavage,
-                _ => throw new CliUsageException($"--http-signature expects rfc9421 or cavage, got '{httpSignature}'.")
-            };
-            var settings = new HmacSettings
-            {
-                Scheme = scheme,
-                Algorithm = hmacAlg ?? "sha256",
-                SecretEncoding = hmacSecretEncoding ?? "utf8",
-                StringToSign = hmacSign is null ? null : R(hmacSign),
-                Header = hmacHeader ?? "X-Signature: {signature}",
-                Encoding = hmacEncoding ?? "hex",
-                AlsoSend = hmacSet.ToList(),
-                Components = hmacComponents
-            };
-            hmacAuth = new HmacOptions(settings, R(hmacSecret), hmacKeyId is null ? null : R(hmacKeyId));
-            if (hmacAuth.Problem() is { } hmacProblem) throw new CliUsageException(hmacProblem);
-        }
-        // These sign in through the Authorization header themselves: a profile's header or a stored token
-        // in it would be judged in their place. A signature in another header goes beside a token.
-        bool signsIn = digest || awsAuth is not null || windowsAuth || winUser is not null ||
-            (hmacSecret is not null && (NamesAuthorization(hmacHeader) || hmacSet.Exists(NamesAuthorization)));
-        // The profile's standing headers fill in behind whatever was typed: a name set here wins.
-        if (services.Profile is { } sendProfile)
-        {
-            headerPairs = new List<KeyValuePair<string, string>>(sendProfile.WithStandingHeaders(headerPairs));
-            if (signsIn && !typedAuthorization) headerPairs.RemoveAll(IsAuthorization);
-        }
-        if (body is not null) body = R(FillEncoded(body, R));
-        string? resolvedGraphql = null;
-        if (graphql is not null)
-        {
-            resolvedGraphql = R(graphql);
-            try { body = GraphQL.BuildBody(resolvedGraphql, string.IsNullOrWhiteSpace(gqlVars) ? null : R(gqlVars)); }
-            catch (System.Text.Json.JsonException ex)
-            { throw new CliDataException($"--gql-variables must be a JSON object: {ex.Message}"); }
-        }
-        if (services.SafeMode && (SafeModePolicy.DescribeHttpBlock(method, resolvedGraphql) ?? SafeModePolicy.DescribeHttpBlock("GET", headerPairs)) is { } safeBlock)
-            throw new CliUsageException(safeBlock);
-
-        if (unresolved.Count > 0)
-        {
-            var tokens = string.Join(", ", unresolved.Select(u => "{{" + u + "}}"));
-            if (strictVars) throw new CliDataException($"Unresolved variables: {tokens}");
-            stderr.WriteLine($"warning: unresolved variables: {tokens}");
-        }
-
-        // ---- transport ----
-        // Built once the URL is final, because whether a pinned address can be honoured depends on
-        // whether *this* URL goes through a proxy. An unusable combination is a usage error here,
-        // before any network contact, rather than a setting silently dropped on the floor.
-        var transport = transportOverrides.ApplyTo(new TransportOptions { IgnoreServerCertificateErrors = insecure });
-        // One byte past the cap, so a body of exactly the cap is not mistaken for a bigger one.
-        if (maxFilesize is { } fileCap) transport = transport with { MaxResponseBytes = fileCap + 1 };
-        if (ApiClient.ValidateTransport(transport, url) is { } transportProblem)
-            throw new CliUsageException(transportProblem);
-
-        // ---- per-site server-certificate trust ----
-        // A pinned thumbprint for this host lets the send through even without the blanket
-        // --insecure bypass; --insecure (above) already trusts anything and is untouched.
-        string host = TokenService.HostOf(url);
-        Func<System.Security.Cryptography.X509Certificates.X509Certificate2?, bool> trustCert = c =>
-            c is not null && TrustService.IsTrustedHere(state, host, c);
-
-        // ---- diff baseline ----
-        // Resolved after the URL is fully variable-resolved but before anything goes over the wire:
-        // a baseline that doesn't exist has to fail the command without making a network call.
-        var diffOptions = diffBaseline is null ? null : new DiffOptions
-        {
-            IgnorePaths = diffIgnorePaths,
-            // Added to the volatile defaults rather than replacing them: a user naming one noisy
-            // header has said nothing about wanting Date and Set-Cookie compared from now on.
-            IgnoreHeaders = diffIgnoreHeaders.Count == 0
-                ? DiffOptions.DefaultIgnoredHeaders
-                : DiffOptions.DefaultIgnoredHeaders.Concat(diffIgnoreHeaders).ToList(),
-            CompareHeaderValues = true
-        };
-        var baseline = diffBaseline is null ? null : DiffBaseline.Resolve(diffBaseline, method, url, state, vars, transport.FollowRedirects);
-
-        if (!noAutoToken) state.DecryptFor(url);
-        if (lightLoad) CliWorkspace.ReportSecretWarnings(state, stderr);
-
-        // ---- automatic session token ----
-        if (!noAutoToken && !signsIn)
-        {
-            var used = TokenService.AutoAttach(state, url, headerPairs, out var expired);
-            if (used is not null)
-            {
-                if (!quiet) stderr.WriteLine($"note: using captured token for {TokenService.HostOf(url)}");
-                services.Log.Debug($"auto token attached for {used.Origin} ({used.Source})");
+                if (methodOpt is not null && !methodOpt.Equals("GET", StringComparison.OrdinalIgnoreCase) && !methodOpt.Equals("HEAD", StringComparison.OrdinalIgnoreCase))
+                    throw new CliUsageException($"-G/--get puts the data on the URL for a GET, so it cannot be combined with -X {methodOpt}.");
+                if (dataFile is not null && (data ?? dataRaw) is not null)
+                    throw new CliUsageException("-d/--data and --data-file are mutually exclusive.");
+                // Without its line breaks, as curl takes in the file of a -d.
+                getQuery = dataFile is not null || data is ['@', _, ..]
+                    ? ((dataFile is not null ? BodyFile.Read(dataFile, "--data-file") : BodyFile.FromDataOption(data)!).Text
+                        ?? throw new CliUsageException("-G puts the data into the address, and this data is not text."))
+                        .Replace("\r", "").Replace("\n", "")
+                    : data ?? dataRaw;
+                data = dataRaw = dataFile = null;
+                methodOpt ??= "GET";
             }
-            else if (expired is not null && !quiet)
+            dataIsLiteral = dataRaw is not null;
+            if (dataRaw is not null) data = dataRaw;
+            urlencodeSpecs = args.Values("--data-urlencode");
+            cookieSpecs = args.Values("--cookie");
+            maxFilesizeRaw = args.Value("--max-filesize");
+            rangeSpec = args.Value("--range");
+            continueAt = args.Value("--continue-at");
+            writeOut = args.Value("--write-out");
+            formSpecs = args.Values("-F", "--form");
+            graphql = args.Value("--graphql");
+            gqlVars = args.Value("--gql-variables");
+            // A body — -d, --data-file, -F, --graphql — implies a POST unless a method is given
+            // explicitly (curl's behaviour). A GET with a body is what servers refuse or ignore.
+            method = methodOpt ?? (data is not null || dataFile is not null || urlencodeSpecs.Count > 0 || formSpecs.Count > 0 || graphql is not null || curl is { HasBody: true } ? "POST" : "GET");
+            contentType = args.Value("--content-type");
+            bearer = args.Value("--bearer");
+            basic = args.Value("--basic");
+            digest = args.Flag("--digest");
+            sigv4 = args.Value("--aws-sigv4");
+            hmacSecret = args.Value("--hmac");
+            hmacSign = args.Value("--hmac-sign");
+            hmacHeader = args.Value("--hmac-header");
+            hmacSet = args.Values("--hmac-set");
+            hmacAlg = args.Value("--hmac-alg");
+            hmacEncoding = args.Value("--hmac-encoding");
+            hmacKeyId = args.Value("--hmac-key-id");
+            hmacSecretEncoding = args.Value("--hmac-secret-encoding");
+            httpSignature = args.Value("--http-signature");
+            hmacComponents = args.Value("--hmac-components");
+            store = args.Value("--store") ?? services.Profile?.Store ?? "CurrentUser";
+            // A switch rather than a plain flag: a profile's `insecure: true` applies when nothing is
+            // typed, and --no-insecure undoes it for one run.
+            insecure = args.Switch("--insecure", services.Profile?.Insecure);
+            string? timeoutRaw = args.Value("--timeout") ?? services.Profile?.Timeout?.ToString();
+            timeout = timeoutRaw is null ? TimeSpan.FromSeconds(100) : TransportFlags.Seconds(timeoutRaw, "--timeout");
+            envName = args.Value("--env");
+            varOverrides = args.Values("--var");
+            workspace = args.Value("--workspace") ?? services.Profile?.Workspace;
+            strictVars = args.Flag("--strict-vars");
+            warm = args.Flag("--warm") || string.Equals(services.Environment("CERTAPI_WARM"), "1", StringComparison.Ordinal);
+            warmPipe = args.Value("--warm-pipe");
+            outFile = Discarded(args.Value("-o", "--output"));
+            dumpHeaderFile = Discarded(args.Value("-D", "--dump-header"));
+            includeTyped = args.Flag("--include");
+            include = includeTyped || head;
+            pretty = args.Flag("--pretty");
+            selectPath = args.Value("--select");
+            rawSelect = args.Flag("--raw");
+            json = args.Flag("--json");
+            fail = args.Flag("--fail");
+            maxSizeRaw = args.Value("--max-size");
+            quiet = args.Flag("-q", "--quiet");
+            dryRun = args.Flag("--dry-run");
+            untilExpr = args.Value("--until");
+            intervalRaw = args.Value("--interval");
+            maxWaitRaw = args.Value("--max-wait");
+            watchRaw = args.Value("--watch");
+            // curl's -S/--show-error (errors are always shown here) and -#/--progress-bar (there is no
+            // progress meter): accepted so a pasted command runs, and change nothing.
+            args.Flag("-S", "--show-error");
+            args.Flag("-#", "--progress-bar");
+            remoteName = args.Flag("-O", "--remote-name");
+            string? urlOption = args.Value("--url");
+            var captureSpecs = args.Values("--capture");
+            var assertSpecs = args.Values("--assert");
+            noAutoToken = args.Flag("--no-auto-token");
+            cookieJarPath = args.Value("--cookie-jar");
+            windowsAuth = args.Flag("--windows-auth", "--ntlm", "--negotiate");
+            winUser = args.Value("--windows-user");
+            winPass = args.Value("--windows-password");
+            transportOverrides = TransportFlags.Parse(args, out showRedirects, environment: services.Environment, services.Profile);
+            allIps = args.Flag("--all-ips");
+            diffBaseline = args.Value("--diff");
+            diffFail = args.Flag("--diff-fail");
+            diffIgnorePaths = args.Values("--diff-ignore");
+            diffIgnoreHeaders = args.Values("--diff-ignore-header");
+            harPath = args.Value("--har");
+            harIncludeSecrets = args.Flag("--har-include-secrets");
+            cassettePath = args.Value("--cassette");
+            wire = args.Flag("--wire");
+            wireFile = args.Value("--wire-file");
+            wireIncludeSecrets = args.Flag("--wire-include-secrets");
+            frames = args.Flag("--frames");
+            timing = args.Flag("--timing");
+            if (wireFile is not null) wire = true;
+            if (frames) wire = true;                 // the frame view is a reading of the same capture
+            if (wireIncludeSecrets && !wire)
+                throw new CliUsageException("--wire-include-secrets only applies together with --wire.");
+            // Windows' slow first-time work starts now, beside the steps below. The URL may still come from
+            // the workspace; then the request itself starts what applies to it. With --warm the daemon has
+            // done this work already, and starting it here would only delay the exit.
+            bool https = !warm && args.Original.Any(a => a.StartsWith("https://", StringComparison.OrdinalIgnoreCase));
+            if (https) WarmUp.Certificates();
+            if (https || (!warm && args.Original.Any(a => a.StartsWith("http://", StringComparison.OrdinalIgnoreCase)))) WarmUp.SystemProxy();
+            // Resolve the certificate here (Windows store or a file) so its options are consumed
+            // before Positionals() rejects anything option-shaped that's left over.
+            cert = CliCert.Resolve(args, store, services, stderr, services.Environment, out certOrigin);
+            // The daemon does not take a certificate from a file, so that request is sent from here.
+            if (cert is not null && (https || (warm && certOrigin?.File is not null))) WarmUp.Certificates(cert);
+
+            var positionals = args.Positionals();
+            if (urlOption is not null && positionals.Count == 0) positionals = new List<string> { urlOption };
+            else if (urlOption is not null) throw new CliUsageException("The URL was given twice: as --url and as an argument.");
+            if (positionals.Count != 1) throw new CliUsageException(Help);
+            url = positionals[0];
+            if (getWithData && urlencodeSpecs.Count > 0)
             {
-                stderr.WriteLine($"note: the captured token for {TokenService.HostOf(url)} has expired — sending without it");
+                // As curl: --data-urlencode parts join the -d data on the query string.
+                string encodedParts = string.Join("&", urlencodeSpecs.Select(UrlEncodedPart));
+                getQuery = getQuery is null ? encodedParts : getQuery + "&" + encodedParts;
+                urlencodeSpecs.Clear();
+            }
+            if (getQuery is not null) url = WithQuery(url, getQuery);
+            if (remoteName)
+            {
+                if (outFile is not null) throw new CliUsageException("-O names the file after the URL, so it cannot be combined with -o.");
+                outFile = RemoteName(url);
+            }
+            // "-o -" is stdout, asked for by name: every byte, console or not. Without -o, a console
+            // gets what it can draw (ConsoleBody); a file or a pipe gets every byte.
+            bodyFile = outFile == "-" ? null : outFile;
+            consoleLimits = services.StdoutIsTerminal && outFile is null;
+
+            captureRules = CaptureRules(captureSpecs);
+            // Ad-hoc response assertions (--assert). The specs were consumed above (before Positionals);
+            // parse them here so a bad expression is a clean usage error before anything is sent.
+            assertRules = AssertRules(assertSpecs);
+        }
+
+        public int Run()
+        {
+            CheckBodyAndOutputOptions();
+            ReadRepeatOptions();
+            CheckSigningOptions();
+            CheckRepeatedSend();
+            CheckDiffOptions();
+            CheckFolders();
+
+            ReadBody();
+            LoadVariables();
+            AddHeaders();
+            AddCookies();
+            AddRange();
+            AddAuthorization();
+            ReadHmac();
+            AddProfileHeaders();
+            ResolveBody();
+            ReportUnresolved();
+            ResolveTransport();
+            ResolveBaseline();
+            AttachToken();
+            BuildRequest();
+            LoadCookies();
+
+            // --dry-run: print the fully resolved request without touching the network.
+            if (dryRun)
+                return PrintDryRun(request, cert, transport, json, stdout);
+
+            // --watch: repeat the request every N seconds until Ctrl+C.
+            if (watchRaw is not null)
+                return WatchLoop(request, cert, transport, cookieJar, trustCert, TimeSpan.FromSeconds(pollIntervalSec),
+                    selectPath, rawSelect, corsOrigin, SaveJar, stdout, stderr, services);
+
+            // --all-ips is a comparison run, not a single send: it owns stdout from here on, and the
+            // single-response output path below (capture, token capture, envelope) does not apply.
+            if (allIps)
+                return SendToEveryAddress(request, cert, transport, cookieJar, showRedirects, fail, stdout, stderr, services,
+                    trustCert, harPath, harIncludeSecrets, HarCreatorVersion(), quiet, corsOrigin, SaveJar);
+
+            StartWireLog();
+            if (untilRule is not null) SendUntilMatch(untilRule);
+            else SendOnce();
+            return ReportAnswer();
+        }
+
+        /// <summary>The request, sent once and timed when a time is asked for.</summary>
+        private void SendNow()
+        {
+            using (var timer = timing || writeOutTemplate?.NeedsTimes == true ? new PhaseTimer() : null)
+            {
+                response = services.Client.SendAsync(request, cert,
+                    transport: transport,
+                    trustServerCertificate: trustCert,
+                    cookies: cookieJar, wireLog: wireLog, cancellationToken: services.Cancel).GetAwaiter().GetResult();
+                phases = timer?.Result(response.BodyElapsed);
             }
         }
+    }
 
+    /// <summary>The address with one more query string, before its fragment.</summary>
+    internal static string WithQuery(string url, string getQuery)
+    {
+        int hash = url.IndexOf('#');
+        string fragment = hash >= 0 ? url[hash..] : "";
+        string bare = hash >= 0 ? url[..hash] : url;
+        return bare + (bare.Contains('?') ? "&" : "?") + getQuery + fragment;
+    }
 
-        // ---- send ----
-        var request = new ApiRequest
-        {
-            Method = new HttpMethod(method.ToUpperInvariant()),
-            Url = url,
-            Headers = headerPairs,
-            Body = body,
-            BodyBytes = bodyBytes,
-            Parts = parts.Count > 0
-                ? parts.Select(p => p with { Name = R(p.Name), Value = p.Value is null ? null : R(p.Value) }).ToList()
-                : null,
-            ContentType = body is not null ? (contentType ?? "application/json")
-                        : bodyBytes is not null ? (contentType ?? "application/octet-stream") : null,
-            WindowsAuth = winUser is not null ? WindowsAuthOptions.FromCredentials(winUser, winPass)
-                       : windowsAuth ? new WindowsAuthOptions(true)
-                       : digestAuth,
-            AwsSigV4 = awsAuth,
-            Hmac = hmacAuth,
-            Timeout = timeout,
-            KeepMethodOnRedirect = curl is { MethodGiven: true },
-            KeepBodyOnRedirect = curl is { IsUpload: true }
-        };
-        services.Log.Debug($"{request.Method} {MarkdownSecrets.RedactUrl(request.Url)}");
-        foreach (var h in headerPairs)
-            services.Log.Debug($"header: {h.Key}: {SecretHeaders.MaskValue(h.Key, h.Value)}");
-        services.Log.Debug(cert is null ? "certificate: none" : $"certificate: {cert.Subject} ({cert.Thumbprint})");
-        services.Log.Debug($"timeout: {timeout.TotalSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture)} s · insecure: {insecure} · store: {store}");
-        services.Log.Debug($"transport: {DescribeTransport(transport)}");
-        foreach (var pin in transport.Resolve)
-            services.Log.Debug($"resolve: {pin.Host}:{pin.Port} -> {pin.Address}");
-        // Attach any browser-captured session cookies for this origin (honors --no-auto-token
-        // and the workspace's AutoCookies switch).
-        var cookieJar = CookieJarFile.NewContainer();
-        if (!noAutoToken) CookieService.SeedContainer(state, url, cookieJar);
-        List<CookieJarFile.StoredCookie> jarWas = [];
-        bool jarLost = false;
-        if (cookieJarPath is not null)
-        {
-            try { services.Log.Debug($"cookie jar: loaded {CookieJarFile.Load(cookieJarPath, cookieJar, out jarWas)} cookie(s) from {cookieJarPath}"); }
-            catch (InvalidDataException ex) { throw new CliDataException(ex.Message); }
-        }
-
-        // After every response of --watch and --all-ips: an interrupted run keeps what it was given.
-        bool SaveJar()
-        {
-            if (cookieJarPath is null) return true;
-            try { CookieJarFile.SaveChanges(cookieJarPath, cookieJar, ref jarWas); return true; }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or TimeoutException)
-            {
-                stderr.WriteLine($"error: could not write --cookie-jar {cookieJarPath}: {ex.Message}");
-                return false;
-            }
-        }
-
-        string harVersion = HarCreatorVersion();
-
-        // --dry-run: print the fully resolved request without touching the network.
-        if (dryRun)
-            return PrintDryRun(request, cert, transport, json, stdout);
-
-        // --watch: repeat the request every N seconds until Ctrl+C.
-        if (watchRaw is not null)
-            return WatchLoop(request, cert, transport, cookieJar, trustCert, TimeSpan.FromSeconds(pollIntervalSec),
-                selectPath, rawSelect, corsOrigin, SaveJar, stdout, stderr, services);
-
-        // --all-ips is a comparison run, not a single send: it owns stdout from here on, and the
-        // single-response output path below (capture, token capture, envelope) does not apply.
-        if (allIps)
-            return SendToEveryAddress(request, cert, transport, cookieJar, showRedirects, fail, stdout, stderr, services,
-                trustCert, harPath, harIncludeSecrets, harVersion, quiet, corsOrigin, SaveJar);
-
-        // The byte view works only where this product drives its own TLS: the direct path. A
-        // proxied send lets the handler own the tunnel's TLS, and HTTP/3 runs QUIC inside the
-        // handler — neither has a plaintext stream to tee. Saying so beats producing nothing.
-        WireLog? wireLog = null;
-        if (wire)
-        {
-            string? why = ApiClient.ProxyWillBeUsed(request.Url, transport)
-                ? "the request goes through a proxy, which owns the tunnel's TLS"
-                : transport.Version == HttpVersionMode.Http3
-                    ? "HTTP/3 runs QUIC inside the HTTP handler"
-                    : null;
-            if (why is not null)
-                stderr.WriteLine($"note: --wire cannot show the bytes here because {why}. " +
-                                 "The request is sent normally; use --trace for what the stack reports.");
-            else wireLog = new WireLog();
-        }
-
-        // --frames reads the capture as HTTP/2. Nothing forces the connection to be HTTP/2, and
-        // quietly switching the protocol would change the very thing the user is measuring — so
-        // say what to add rather than deciding for them.
-        if (frames && transport.Version is not HttpVersionMode.Http2 and not HttpVersionMode.Auto)
-            stderr.WriteLine("note: --frames reads HTTP/2 framing, but this request is pinned to " +
-                             $"{transport.Version.ToString().ToUpperInvariant()}. Add --http2 to get frames.");
-
-        PhaseTimings? phases;
-        ApiResponse response;
-        bool untilTimedOut = false;
-        if (untilRule is not null)
-        {
-            var waitClock = System.Diagnostics.Stopwatch.StartNew();
-            var deadline = TimeSpan.FromSeconds(maxWaitSec);
-            var interval = TimeSpan.FromSeconds(pollIntervalSec);
-            int attempt = 0;
-            while (true)
-            {
-                attempt++;
-                using (var timer = timing || writeOutTemplate?.NeedsTimes == true ? new PhaseTimer() : null)
-                {
-                    response = services.Client.SendAsync(request, cert,
-                        transport: transport,
-                        trustServerCertificate: trustCert,
-                        cookies: cookieJar, wireLog: wireLog, cancellationToken: services.Cancel).GetAwaiter().GetResult();
-                    phases = timer?.Result(response.BodyElapsed);
-                }
-                var check = AssertionEvaluator.Evaluate(new[] { untilRule }, response);
-                if (check[0].Passed)
-                {
-                    if (!quiet && attempt > 1)
-                        stderr.WriteLine($"note: --until condition matched on attempt {attempt} ({waitClock.Elapsed.TotalSeconds:0.0} s)");
-                    break;
-                }
-                if (services.Cancel.IsCancellationRequested || waitClock.Elapsed >= deadline)
-                {
-                    untilTimedOut = true;
-                    stderr.WriteLine($"--until condition did not match after {attempt} attempt(s) ({waitClock.Elapsed.TotalSeconds:0.0} s): {check[0].Description} (last actual: {check[0].Actual ?? "<none>"})");
-                    break;
-                }
-                if (!quiet)
-                    stderr.WriteLine($"waiting (attempt {attempt}, {OutputText.MetaLine(response)})…");
-                var remaining = deadline - waitClock.Elapsed;
-                var delay = remaining < interval ? remaining : interval;
-                try { Task.Delay(delay, services.Cancel).GetAwaiter().GetResult(); }
-                catch (OperationCanceledException) { untilTimedOut = true; break; }
-            }
-        }
-        else
-        {
-            ApiResponse? warmResp = null;
-            bool warmEligible = warm &&
-                !services.Tracing &&
-                wireLog is null &&
-                !timing &&
-                writeOutTemplate?.NeedsTimes != true &&
-                request.Parts is null or { Count: 0 } &&
-                request.RequestBodyFilePath is null &&
-                request.WindowsAuth is null &&
-                request.AwsSigV4 is null &&
-                request.Hmac is null &&
-                cookieJarPath is null &&
-                cookieJar.Count == 0 &&
-                certOrigin?.File is null &&
-                certOrigin?.Pin is null &&
-                !TrustService.HasPinsForHost(state, host) &&
-                !(transport.FollowRedirects && (state.TrustedServerCerts.Count > 0 || request.KeepMethodOnRedirect)) &&
-                transport.Proxy == ProxyMode.System &&
-                string.IsNullOrEmpty(transport.ProxyUrl) &&
-                string.IsNullOrEmpty(transport.PacUrl) &&
-                transport.NoProxy.Count == 0 &&
-                transport.ProxyHeaders.Count == 0 &&
-                (transport.ExtraRoots is null or { Count: 0 }) &&
-                transport.PinnedPublicKeys.Count == 0 &&
-                !transport.CustomDial &&
-                transport.Resolve.Count == 0 &&
-                transport.ConnectTo.Count == 0 &&
-                transport.LocalAddress is null &&
-                transport.UnixSocket is null &&
-                transport.NamedPipe is null;
-            var warmBodyBytes = !warmEligible ? null
-                : request.BodyBytes ?? (request.Body is not null ? Encoding.UTF8.GetBytes(request.Body) : null);
-            string? withoutDaemon = null;
-            if (warmBodyBytes?.Length > WarmDaemonClient.MaxBase64BodyBytes)
-            {
-                warmEligible = false;
-                if (WarmDaemonClient.PipeExists(warmPipe)) withoutDaemon = WarmDaemonClient.BodyTooLarge;
-            }
-            if (warmEligible && timeout.Ticks % TimeSpan.TicksPerSecond != 0)
-            {
-                warmEligible = false;
-                if (WarmDaemonClient.PipeExists(warmPipe)) withoutDaemon = "it takes --timeout in whole seconds only";
-            }
-
-            if (warmEligible)
-            {
-                var callResult = WarmDaemonClient.CallDetailedAsync(new WarmDaemonRequest
-                {
-                    Op = WarmDaemonRequest.SendOp,
-                    ProxyEnvironment = ProxyEnvironment.Fingerprint(services.Environment),
-                    Method = request.Method.Method,
-                    Url = request.Url,
-                    Headers = request.Headers.Select(h => new WarmHeader { Key = h.Key, Value = h.Value }).ToList(),
-                    BodyBase64 = warmBodyBytes is not null ? Convert.ToBase64String(warmBodyBytes) : null,
-                    ContentType = request.ContentType,
-                    CertThumbprint = cert?.Thumbprint,
-                    CertStore = certOrigin?.LocalMachine == true ? "LocalMachine" : store,
-                    IgnoreServerCert = transport.IgnoreServerCertificateErrors,
-                    FollowRedirects = transport.FollowRedirects,
-                    MaxRedirects = transport.MaxRedirects,
-                    TimeoutSeconds = (int)timeout.TotalSeconds,
-                    MinTls = (int)transport.MinTls,
-                    HttpVersion = (int)transport.Version,
-                    Decompress = transport.Decompress,
-                    AddressFamily = (int)transport.AddressFamily,
-                    Offline = transport.Offline,
-                    ConnectTimeoutMs = transport.ConnectTimeout is { } cto ? (int)cto.TotalMilliseconds : null,
-                    Revocation = (int)transport.Revocation,
-                    RevocationStrict = transport.RevocationStrict,
-                    Sni = transport.Sni,
-                    Retries = transport.Retries,
-                    RetryOn = transport.RetryOn.ToList(),
-                    RetryDelayMs = (int)transport.RetryDelay.TotalMilliseconds,
-                    RetryUnsafeMethods = transport.RetryUnsafeMethods,
-                    RetryOnTransportError = transport.RetryOnTransportError,
-                    MaxResponseBytes = transport.MaxResponseBytes
-                }, warmPipe, connectTimeoutMs: 300, services.Cancel).GetAwaiter().GetResult();
-
-                if (callResult.Status == WarmDaemonCallStatus.Ok && callResult.Response is { } daemonResp)
-                {
-                    services.Log.Debug("warm daemon: served via named pipe");
-                    var hops = daemonResp.Redirects?.Select(h => new RedirectHop(
-                        h.StatusCode, h.From, h.To, h.CrossOriginWithAuth, h.SchemeDowngrade)
-                    { Elapsed = TimeSpan.FromMilliseconds(h.ElapsedMs) }).ToList() ?? new List<RedirectHop>();
-                    var warmConn = (daemonResp.HasConnection || daemonResp.TlsProtocol is not null)
-                        ? new ConnectionInfo
-                        {
-                            TlsProtocol = daemonResp.TlsProtocol,
-                            ClientCertificateSent = daemonResp.ClientCertificateSent,
-                            ClientCertificateWithheld = daemonResp.ClientCertificateWithheld,
-                            ServerCertificateSubject = daemonResp.ServerSubject,
-                            RevocationMode = (RevocationMode)daemonResp.RevocationMode,
-                            RevocationStatus = (RevocationStatus)daemonResp.RevocationStatus
-                        }
-                        : null;
-                    warmResp = daemonResp.Ok
-                        ? new ApiResponse
-                        {
-                            StatusCode = daemonResp.StatusCode,
-                            ReasonPhrase = daemonResp.ReasonPhrase,
-                            Headers = daemonResp.Headers?.Select(h => new KeyValuePair<string, string>(h.Key, h.Value)).ToList()
-                                ?? new List<KeyValuePair<string, string>>(),
-                            Body = daemonResp.RawBody ?? Array.Empty<byte>(),
-                            ContentType = daemonResp.ContentType,
-                            BodyTruncated = daemonResp.BodyTruncated,
-                            Attempts = Math.Max(1, daemonResp.Attempts),
-                            Elapsed = TimeSpan.FromMilliseconds(daemonResp.ElapsedMs),
-                            Redirects = hops,
-                            Connection = warmConn
-                        }
-                        : new ApiResponse
-                        {
-                            Attempts = Math.Max(1, daemonResp.Attempts),
-                            Elapsed = TimeSpan.FromMilliseconds(daemonResp.ElapsedMs),
-                            Redirects = hops,
-                            Connection = warmConn,
-                            Error = new ApiError((ApiErrorKind)(daemonResp.ErrorKind ?? (int)ApiErrorKind.Unknown), daemonResp.Error ?? "daemon send failed")
-                        };
-                }
-                else if (callResult.Status == WarmDaemonCallStatus.Declined) withoutDaemon = callResult.Error;
-                else if (callResult.Status == WarmDaemonCallStatus.Failed)
-                {
-                    // Never fall back to direct send after the daemon accepted the pipe connection,
-                    // because non-idempotent requests may already have been sent to the server.
-                    warmResp = new ApiResponse
-                    {
-                        Error = new ApiError(ApiErrorKind.Network, callResult.Error ?? "warm daemon failed after accepting request")
-                    };
-                }
-            }
-
-            if (withoutDaemon is not null)
-            {
-                services.Log.Debug($"warm daemon: not used, {withoutDaemon}");
-                if (!quiet) stderr.WriteLine($"note: sent directly, not through the daemon: {withoutDaemon}.");
-            }
-            if (warmResp is not null)
-            {
-                response = warmResp;
-                phases = null;
-            }
-            else
-            {
-                using (var timer = timing || writeOutTemplate?.NeedsTimes == true ? new PhaseTimer() : null)
-                {
-                    response = services.Client.SendAsync(request, cert,
-                        transport: transport,
-                        trustServerCertificate: trustCert,
-                        cookies: cookieJar, wireLog: wireLog, cancellationToken: services.Cancel).GetAwaiter().GetResult();
-                    phases = timer?.Result(response.BodyElapsed);
-                }
-            }
-        }
-
-        if (maxFilesize is { } limit && response.Error is null && (response.BodyTruncated || response.Body.LongLength > limit))
-            response = response with
-            {
-                Body = Array.Empty<byte>(),
-                Error = new ApiError(ApiErrorKind.Unknown, $"The response is larger than --max-filesize ({OutputText.Size(limit)}); nothing was kept.")
-            };
-        if (wireLog is not null) WriteWire(wireLog, wireFile, wireIncludeSecrets, frames, stdout, stderr);
-        if (cookieJarPath is not null)
-        {
-            jarLost = !SaveJar();
-            services.Log.Debug($"cookie jar: {(jarLost ? "not saved" : "saved")} to {cookieJarPath}");
-        }
-        services.Log.Debug("result: " + (response.Error is null
-            ? $"{response.StatusCode} {response.ReasonPhrase}".Trim()
-            : $"[{response.Error.Kind}] {response.Error.Message}")
-            + $" · {response.Elapsed.TotalMilliseconds:F0} ms · {response.Body.LongLength} bytes");
-        if (response.Connection is { } conn)
-        {
-            // BypassedByRule and Direct both mean "no proxy was used", but they must read differently:
-            // a rule-driven bypass is a decision, where Direct is simply "there was never a proxy here".
-            string proxyDebug = conn.ProxyDisposition switch
-            {
-                ProxyDisposition.Proxied => "yes",
-                ProxyDisposition.BypassedByRule => $"no (bypassed by '{conn.ProxyBypassRule}')",
-                _ => "no"
-            };
-            // Plain words, not the bare enum name: a support log has to answer "was revocation
-            // actually verified?" without the reader needing to know what NotEnforced means.
-            string revocationDebug = conn.RevocationStatus switch
-            {
-                RevocationStatus.NotChecked => "not checked",
-                RevocationStatus.Checked => "checked, good",
-                RevocationStatus.Revoked => "REVOKED",
-                RevocationStatus.Unknown => "status unknown",
-                RevocationStatus.NotEnforced => "NOT ENFORCED (--insecure)",
-                _ => conn.RevocationStatus.ToString()
-            };
-            services.Log.Debug($"connection: tls {conn.TlsProtocol ?? "—"} · proxy {proxyDebug} · client cert sent {(conn.ClientCertificateSent ? "yes" : "no")} · revocation {revocationDebug}");
-        }
-        LogErrorChain(response.Error, services);
-        List<HarEntry>? harEntries = harPath is not null
-            ? HarWriter.FromExchangeWithRedirects(request, response, harIncludeSecrets).ToList()
-            : null;
-
-        // The hop chain goes to stderr even under --quiet: it was asked for explicitly, and the
-        // body owns stdout.
-        if (showRedirects && response.Redirects.Count > 0)
-            stderr.WriteLine(OutputText.RedirectLines(response.Redirects));
-        // An error is reported even under --quiet (with --json it is in the envelope): a failure that
-        // says nothing leaves a script's author guessing.
-        if (!quiet || (response.Error is not null && !json)) stderr.WriteLine(OutputText.MetaLine(response));
-        // Asked for by name, so printed even with --quiet; with --json it is in the envelope instead.
-        if (timing && !json)
-            stderr.WriteLine("timing: " + (phases?.Render() ?? "no request reached the network"));
-        if (!quiet && response.Error is null && response.Connection?.ServerCertificateThumbprint is { } thumb &&
-            TrustService.IsTrusted(state, host, thumb))
-            stderr.WriteLine($"note: trusting pinned certificate for {host}");
-        // A certificate was chosen, the handshake never sent it, and the server then refused: the
-        // per-path-certificate shape, which is otherwise indistinguishable from a bad token.
-        if (!quiet && response.Error is null && cert is not null && response.StatusCode is 401 or 403 &&
-            response.Connection is { ViaProxy: false, ClientCertificateSent: false } &&
-            request.Url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
-            stderr.WriteLine("note: " + DoctorReport.PerPathCertificateAdvice);
-        // Ruling 5: --insecure keeps overriding revocation exactly as it overrides every other chain
-        // problem, but doing so silently would be the tool lying by omission — a user who passes
-        // --insecure is not necessarily reading --debug, so this goes to stderr unconditionally
-        // (under -q's usual gate) rather than only into the debug log above. This can only fire when
-        // revocation checking was actually asked for: RevocationCheck.Decide reports NotChecked, not
-        // NotEnforced, when --insecure is combined with the default --revocation none, so an existing
-        // user who has never touched --revocation can never see this note.
-        if (!quiet && response.Connection?.RevocationStatus == RevocationStatus.NotEnforced)
-            stderr.WriteLine(
-                "note: revocation checking was requested but not enforced, because --insecure accepts any certificate.");
-        if (!quiet && response.Error is null && response.Connection?.RevocationStatus == RevocationStatus.Unknown)
-            stderr.WriteLine("note: " + RevocationCheck.UnknownNote);
-        if (!quiet && response.Error is null && response.Connection?.ClientCertificateWithheld == true && cert is not null)
-            stderr.WriteLine("note: " + ApiClient.CertificateWithheldMessage(cert.Subject));
-
-        // ---- diff ----
-        // Computed here so the JSON envelope below can carry it. A transport failure produced no
-        // response to compare, and the error path already returns 1 on its own.
-        DiffResult? diff = null;
-        if (baseline is not null && response.Error is null)
-        {
-            diff = ResponseDiff.WithoutCredentials(ResponseDiff.Compare(baseline, ResponseSnapshot.From(response), diffOptions));
-            // Printed even under --quiet, the way --show-redirects is: it was asked for explicitly,
-            // and the body still owns stdout.
-            stderr.WriteLine($"diff vs {diffBaseline}:");
-            stderr.WriteLine(DiffText.Format(diff));
-        }
-
-        bool stateDirty = false, captureLost = false;
-        string? capturedNames = null;
-        if (captureRules.Count > 0 && response.Error is null)
-        {
-            var outcome = CaptureApplier.Apply(state, captureRules, response.Body, response.ContentType, response.Headers, envName);
-            var ok = outcome.Where(o => o.Ok).Select(o => o.Variable).ToList();
-            if (ok.Count > 0) capturedNames = string.Join(", ", ok);
-            foreach (var b in outcome.Where(o => !o.Ok)) stderr.WriteLine($"capture '{b.Variable}' failed: {b.Error}");
-            stateDirty |= outcome.Count > 0;
-        }
-        if (!noAutoToken && response.Error is null &&
-            TokenService.Capture(state, response.FinalUrl(url), response.Body, response.ContentType, response.Headers) is { } captured)
-        {
-            if (!quiet)
-            {
-                string expiry = captured.ExpiresUtc is { } e
-                    ? $", expires in {(int)Math.Max(1, (e - DateTime.UtcNow).TotalMinutes)} min" : "";
-                stderr.WriteLine($"note: captured bearer token for {TokenService.HostOf(url)} ({captured.Source}{expiry})");
-            }
-            services.Log.Debug($"token captured for {captured.Origin} ({captured.Source}): {TokenService.Mask(captured.Token)}");
-            stateDirty = true;
-        }
-        if (stateDirty)
-        {
-            // The workspace this send loaded is seconds old by now: another certapi run may have
-            // saved a pin, a token or a variable since. So the captures are applied again to the
-            // file as it is now, read and written under the workspace lock, and nothing another
-            // process saved meanwhile is overwritten. (Reading the full file also keeps the
-            // History/Collections secrets a light load skipped.)
-            bool capturesApplied = captureRules.Count > 0 && response.Error is null;
-            bool tokenCaptured = !noAutoToken && response.Error is null;
-            string statePath = Path.GetFullPath(workspace ?? services.LiveStatePath);
-            try
-            {
-                WorkspaceStore.RunWithLock(statePath, () =>
-                {
-                    var fresh = LoadWorkspaceOrEmpty(workspace, services, stderr, toSave: true);
-                    if (capturesApplied)
-                        CaptureApplier.Apply(fresh, captureRules, response.Body, response.ContentType, response.Headers, envName);
-                    if (tokenCaptured)
-                        TokenService.Capture(fresh, response.FinalUrl(url), response.Body, response.ContentType, response.Headers);
-                    string path = workspace ?? services.LiveStatePath;
-                    CliWorkspace.ReportSaveResult(WorkspaceStore.SaveTo(fresh, path), path, stderr);
-                });
-                if (capturedNames is not null)
-                    stderr.WriteLine($"captured {capturedNames} (environment " +
-                                     $"{envName ?? state.Environments.First(e => e.Id == state.ActiveEnvironmentId).Name})");
-            }
-            catch (Exception ex)
-            {
-                // --capture asked for the value to be kept, and the next command counts on it. A token
-                // that is picked up without being asked for is a convenience, and only worth a warning.
-                captureLost = capturedNames is not null;
-                stderr.WriteLine(captureLost
-                    ? $"error: could not save captured values ({capturedNames}): {ex.Message}"
-                    : $"warning: could not save captured values: {ex.Message}");
-            }
-        }
-
-        string Head()
-        {
-            var head = new StringBuilder();
-            head.AppendLine($"{response.StatusCode} {response.ReasonPhrase}".Trim());
-            foreach (var h in response.Headers) head.Append(h.Key).Append(": ").AppendLine(h.Value);
-            return head.ToString();
-        }
-        bool headLost = false;
-        if (dumpHeaderFile == "-" && response.Error is null) stdout.WriteLine(Head());
-        else if (dumpHeaderFile is not null && response.Error is null)
-        {
-            try { File.WriteAllText(dumpHeaderFile, Head(), new UTF8Encoding(false)); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                headLost = true;
-                stderr.WriteLine($"error: could not write --dump-header {dumpHeaderFile}: {ex.Message}");
-            }
-        }
-
-        // ---- output ----
-        // "-o -" is stdout, asked for by name: every byte, console or not. Without -o, a console
-        // gets what it can draw (ConsoleBody); a file or a pipe gets every byte.
-        string? bodyFile = outFile == "-" ? null : outFile;
-        bool consoleLimits = services.StdoutIsTerminal && outFile is null;
-        bool selectMissed = false, notResumed = false, bodyLeftOut = false;
-        if (selectPath is not null && response.Error is null)
-        {
-            if (TrySelectJsonPath(ResponseCharset.ToUtf8(response.Body, response.ContentType), selectPath, rawSelect, out string selected, out string? selErr))
-            {
-                if (bodyFile is not null) File.WriteAllText(bodyFile, selected + "\n", new UTF8Encoding(false));
-                else stdout.WriteLine(selected);
-            }
-            else
-            {
-                selectMissed = true;
-                stderr.WriteLine($"--select '{selectPath}': {selErr}");
-            }
-        }
-        else if (json)
-        {
-            if (bodyFile is not null && response.Error is null)
-            {
-                if (continueAt is not null) notResumed = !WriteResumed(bodyFile, resumeFrom, response, quiet, stderr);
-                else File.WriteAllBytes(bodyFile, response.Body);
-            }
-            bodyLeftOut = bodyFile is null && response.Error is null && !HarWriter.FitsJson(response.Body);
-            string tooLarge = $"the body ({OutputText.Size(response.Body.LongLength)}) is not in the JSON: it is more than one JSON string can hold. -o <file> saves it.";
-            stdout.WriteLine(BuildEnvelope(response, includeBody: bodyFile is null && !bodyLeftOut, bodyLeftOut ? [tooLarge] : null, diff, timing ? phases : null));
-            if (bodyLeftOut) stderr.WriteLine("error: " + tooLarge);
-        }
-        else if (response.Error is null)
-        {
-            // curl writes the head to where the body goes: "-I -o /dev/null -w …" prints only what -w asks for.
-            byte[]? headInFile = include && curl is not null && bodyFile is not null && continueAt is null
-                ? Encoding.UTF8.GetBytes(Head() + Environment.NewLine) : null;
-            if (include && headInFile is null) stdout.WriteLine(Head());
-            if (curl is { NoErrorBody: true } && response.StatusCode >= 400)
-            {
-                if (headInFile is not null) File.WriteAllBytes(bodyFile!, headInFile);
-                // The line with the status is there already without --quiet.
-                if (quiet) stderr.WriteLine($"error: the server answered {response.StatusCode} {response.ReasonPhrase}".TrimEnd() + "; -f leaves its body out (--fail-with-body prints it).");
-            }
-            else if (bodyFile is not null && continueAt is not null)
-                notResumed = !WriteResumed(bodyFile, resumeFrom, response, quiet, stderr);
-            else if (bodyFile is not null)
-            {
-                File.WriteAllBytes(bodyFile, headInFile is null ? response.Body : [.. headInFile, .. response.Body]);
-                if (!quiet && services.StderrIsTerminal)
-                    stderr.WriteLine($"saved {OutputText.Size(response.Body.LongLength)} to {bodyFile}");
-            }
-            else if (pretty) WritePretty(response, consoleLimits, stdout, stderr, bodyOut);
-            else if (consoleLimits && ConsoleBody.LooksBinary(response.Body, response.ContentType))
-                stderr.WriteLine($"note: the body is binary ({OutputText.Size(response.Body.LongLength)}" +
-                                 (string.IsNullOrEmpty(response.ContentType) ? "" : $", {response.ContentType}") +
-                                 "), so it was not printed to the console. -o <file> saves it; -o - prints it here anyway.");
-            else if (consoleLimits && response.Body.Length > ConsoleBody.MaxBytes)
-            {
-                stdout.Flush();
-                bodyOut.Write(response.Body, 0, ConsoleBody.CutAt(response.Body, ConsoleBody.MaxBytes));
-                bodyOut.Flush();
-                stdout.WriteLine();
-                stderr.WriteLine($"note: the console shows the first 1 MB of this {OutputText.Size(response.Body.LongLength)} body. " +
-                                 "-o <file> saves all of it; -o - prints all of it here.");
-            }
-            else { stdout.Flush(); bodyOut.Write(response.Body); bodyOut.Flush(); }
-        }
-
-        // The archive is written once here — before any of the returns below — so it captures
-        // this send whether it succeeded, failed assertions, or came back with a transport error.
-        bool harLost = harPath is not null && harEntries is not null && !HarOutput.Write(harPath, harEntries, harVersion, stderr, quiet);
-        bool cassetteLost = false;
-        if (cassettePath is not null && response.Error is null)
-        {
-            try
-            {
-                var entry = CassetteArchive.FromExchange(0, request, response, includeSecrets: false);
-                CassetteArchive.AppendEntry(cassettePath, entry, compress: true, includeSecrets: false, toolVersion: CliApp.ProductVersion);
-                if (!quiet) stderr.WriteLine($"appended entry to cassette {cassettePath}");
-            }
-            catch (Exception ex) when (ex is FormatException or InvalidDataException or IOException or UnauthorizedAccessException or TimeoutException)
-            {
-                cassetteLost = true;
-                stderr.WriteLine($"error: could not update cassette '{cassettePath}': {ex.Message}");
-            }
-        }
-
-        if (writeOutTemplate is not null)
-        {
-            stdout.Write(writeOutTemplate.Render(new WriteOut.Facts(response, request, url, phases, bodyFile,
-                response.Error is null ? ExitCodes.Ok : ExitCodes.Failure)));
-            stdout.Flush();
-        }
-
-        if (corsOrigin is not null && response.Error is null)
-            foreach (var line in CorsLines(corsOrigin, request, response)) stderr.WriteLine(line);
-
-        if (response.Error is not null) return ExitCodes.Failure;
-        if (untilTimedOut || selectMissed || notResumed) return ExitCodes.Failure;
-        if (maxSizeBytes is { } sizeLimit && response.Body.LongLength > sizeLimit)
-        {
-            stderr.WriteLine($"response body ({response.Body.LongLength} bytes) exceeded --max-size {sizeLimit} bytes.");
-            return ExitCodes.Failure;
-        }
-
-        // ---- assertions ----
-        bool assertionsFailed = false;
-        if (responseChecks is not null) assertRules.AddRange(responseChecks(response));
-        if (assertRules.Count > 0)
-        {
-            Dictionary<string, ApiResponse>? extraCors = null;
-            string? sentOrigin = headerPairs.LastOrDefault(h => h.Key.Equals("Origin", StringComparison.OrdinalIgnoreCase)).Value;
-            if ((request.Method == HttpMethod.Get || request.Method == HttpMethod.Head) &&
-                AssertionEvaluator.ExtraCorsOrigins(assertRules, sentOrigin) is { Count: > 0 } extraOrigins)
-            {
-                extraCors = new Dictionary<string, ApiResponse>(StringComparer.Ordinal);
-                foreach (var extraOrigin in extraOrigins)
-                {
-                    var probeHeaders = headerPairs.Where(h => !h.Key.Equals("Origin", StringComparison.OrdinalIgnoreCase))
-                        .Append(new KeyValuePair<string, string>("Origin", extraOrigin)).ToList();
-                    var probeReq = new ApiRequest
-                    {
-                        Method = request.Method,
-                        Url = url,
-                        Headers = probeHeaders,
-                        WindowsAuth = request.WindowsAuth,
-                        AwsSigV4 = request.AwsSigV4,
-                        Hmac = request.Hmac,
-                        Timeout = request.Timeout
-                    };
-                    extraCors[extraOrigin] = services.Client.SendAsync(probeReq, cert,
-                        transport: transport, trustServerCertificate: trustCert,
-                        cookies: cookieJar, cancellationToken: services.Cancel).GetAwaiter().GetResult();
-                }
-            }
-            var results = AssertionEvaluator.Evaluate(assertRules, response, extraCors);
-            foreach (var r in results)
-            {
-                stderr.WriteLine(r.Passed
-                    ? $"  PASS  {r.Description}"
-                    : $"  FAIL  {r.Description}  (actual: {r.Actual ?? "<none>"})");
-                if (!r.Passed) assertionsFailed = true;
-            }
-            stderr.WriteLine($"assertions: {results.Count(r => r.Passed)}/{results.Count} passed");
-        }
-
-        // The diff was already reported above; --diff-fail is the only thing that turns a difference
-        // into an exit code, and it is folded in after the assertions so a send with both has
-        // reported both before either decides the result.
-        if (assertionsFailed || (diffFail && diff is { Identical: false })) return ExitCodes.Failure;
-        if (captureLost || jarLost || harLost || headLost || cassetteLost || bodyLeftOut || (fail && response.StatusCode is >= 400)) return ExitCodes.Failure;
-        return ExitCodes.Ok;
+    /// <summary>-O: the file name an address ends in.</summary>
+    internal static string RemoteName(string url)
+    {
+        string last = Uri.TryCreate(url, UriKind.Absolute, out var parsedUrl) ? Uri.UnescapeDataString(parsedUrl.AbsolutePath.TrimEnd('/')) : "";
+        last = last[(last.LastIndexOf('/') + 1)..];
+        if (last.Length == 0 || last.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            throw new CliUsageException($"-O needs a URL that ends in a file name; {url} does not. Use -o <file>.");
+        return last;
     }
 
     /// <summary>What `send --origin` reports: whether a page on the origin could read this
