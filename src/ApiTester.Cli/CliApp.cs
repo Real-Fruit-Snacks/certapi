@@ -240,7 +240,7 @@ public static class CliApp
                     "signalr" => Commands.SignalRCommand.Run(new Args(g.Remaining, cmd), input, stdout, err, services),
                     "inspect" => Commands.InspectCommand.Run(new Args(g.Remaining, cmd), input, stdout, err, services),
                     "graphql" => Commands.GraphQlCommand.Run(new Args(g.Remaining, cmd), input, stdout, err, services),
-                    _      => throw new CliUsageException($"Unknown command '{cmd}'.\n{Usage}")
+                    _      => throw UnknownCommand(cmd)
                 };
             }
             catch (CliUsageException ex) { err.WriteLine(ex.Message); return ExitCodes.Usage; }
@@ -483,7 +483,7 @@ public static class CliApp
                 "diff-env" => Commands.DiffEnvCommand.Run(new Args(rest, command), stdout, err, services),
                 "graphql" => Commands.GraphQlCommand.Run(new Args(rest, command), TextReader.Null, stdout, err, services),
                 "wiki" => Commands.WikiCommand.Run(new Args(rest, command), stdout, err, services),
-                _ => throw new CliUsageException($"Unknown command '{g.Remaining[0]}'.\n{Usage}")
+                _ => throw UnknownCommand(g.Remaining[0])
             };
         }
         catch (CliUsageException ex) { err.WriteLine(ex.Message); return ExitCodes.Usage; }
@@ -491,6 +491,14 @@ public static class CliApp
         catch (CliFailureException ex) { err.WriteLine("error: " + ex.Message); return ExitCodes.Failure; }
         catch (Exception ex) { err.WriteLine("error: " + log.Describe(ex)); return ExitCodes.Failure; }
         finally { services.DisposeOwned(); }
+    }
+
+    /// <summary>Without the overview of all commands, which would push the one line that matters off the
+    /// screen.</summary>
+    private static CliUsageException UnknownCommand(string typed)
+    {
+        string? near = Args.Nearest(typed.ToLowerInvariant(), Commands.CompletionCommand.CommandNames, typed.Length <= 4 ? 1 : 2);
+        return new CliUsageException($"Unknown command '{typed}'.{(near is null ? "" : $" Did you mean '{near}'?")} 'certapi help' lists the commands.");
     }
 
     /// <summary>The network trace for this invocation, or null when it was not asked for. Writing
