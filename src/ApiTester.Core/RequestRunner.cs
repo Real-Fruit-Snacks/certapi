@@ -130,12 +130,14 @@ public sealed record RequestOutcome(
 public static class RequestRunner
 {
     /// <summary>The method of a saved request with its variables filled in, or null when that is none. A
-    /// request saved without one is a GET.</summary>
+    /// request saved without one is a GET. What a variable stands for may be a secret, and a method is shown
+    /// in every report and message, so one from a variable has to be a method that is known.</summary>
     internal static string? MethodOf(string? saved, Func<string, string> resolve)
     {
         if (string.IsNullOrWhiteSpace(saved)) return "GET";
         string method = resolve(saved).Trim();
-        return RawHttp2BenchWorker.IsHttpToken(method) ? method : null;
+        bool known = saved.Contains("{{", StringComparison.Ordinal) ? SafeModePolicy.IsKnownMethod(method) : RawHttp2BenchWorker.IsHttpToken(method);
+        return known ? method : null;
     }
 
     /// <summary>Names the method as it is saved: the value of a variable may be a secret.</summary>

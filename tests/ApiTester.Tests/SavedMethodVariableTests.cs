@@ -36,7 +36,7 @@ public sealed class SavedMethodVariableTests : IAsyncDisposable
         new AppState
         {
             Collections = [new CollectionNode { Name = "api", IsFolder = true, Children = [get] }],
-            Environments = [Env("Read", "GET"), Env("Write", "DELETE"), Env("Bad", "SYNTH SECRET"), Env("None", null)],
+            Environments = [Env("Read", "GET"), Env("Write", "DELETE"), Env("Bad", "SYNTH SECRET"), Env("Word", "SYNTHSECRET1"), Env("None", null)],
             Chains = [new RequestChain { Name = "flow", Steps = [new() { RequestId = get.Id }] }]
         }.SaveTo(_dir.Workspace);
 
@@ -60,6 +60,7 @@ public sealed class SavedMethodVariableTests : IAsyncDisposable
 
     [Theory]
     [InlineData("{{verb}}", "Bad", "'{{verb}}' is not an HTTP method")]
+    [InlineData("{{verb}}", "Word", "'{{verb}}' is not an HTTP method certapi knows")]   // which a server could be asked for
     [InlineData("{{verb}}", "None", "'{{verb}}' is not an HTTP method")]
     [InlineData("GE T", "Read", "'GE T' is not an HTTP method")]
     public void What_is_no_method_is_refused_in_words(string method, string env, string message)
@@ -70,7 +71,12 @@ public sealed class SavedMethodVariableTests : IAsyncDisposable
             var (code, text, err) = _dir.Run([.. command, "--env", env, "--workspace", _dir.Workspace]);
             Assert.NotEqual(0, code);
             Assert.Contains(message, text + err);
-            Assert.DoesNotContain("SYNTH SECRET", text + err);
+            Assert.DoesNotContain("SYNTH", text + err);
+        }
+        foreach (bool safe in new[] { false, true })
+        {
+            var called = Call("run_saved", $$"""{"path":"api/One","env":"{{env}}"}""", safe, readOnly: !safe);
+            Assert.DoesNotContain("SYNTH", called.Json);
         }
         var drift = _dir.Run("diff-env", "--left", env, "--right", env, "--workspace", _dir.Workspace);
         Assert.Equal(1, drift.Code);
@@ -217,5 +223,66 @@ public sealed class SavedMethodVariableTests : IAsyncDisposable
         Assert.Empty(_site.Requests);
         Assert.Equal(200, With("GET").Send(wb).StatusCode);
         Assert.Equal(["GET"], Methods);
+    }
+
+    [Fact]
+    public void What_a_header_asks_for_is_not_repeated_when_it_is_no_method()
+    {
+        Save("GET", new HeaderRow { Name = "X-HTTP-Method-Override", Value = "{{verb}}" });
+        var (code, text, err) = _dir.Run("--safe-mode", "run", "api/One", "--env", "Word", "--workspace", _dir.Workspace);
+        Assert.NotEqual(0, code);
+        Assert.Contains("header asks for something other than GET, HEAD or OPTIONS", text + err);
+        var called = Call("run_saved", """{"path":"api/One","env":"Word"}""", readOnly: true);
+        Assert.Contains("header asks for something other than GET, HEAD or OPTIONS", called.Json);
+        Assert.DoesNotContain("SYNTH", text + err + called.Json);
+        Assert.Empty(_site.Requests);
+    }
+
+    [Fact]
+    public void An_import_leaves_out_a_method_that_reads_the_environment()
+    {
+        string har = _dir.Write("in.har", """
+            {"log":{"version":"1.2","entries":[
+              {"request":{"method":"{{env:CERTAPI_TEST_SEAT}}","url":"https://h.test/bad","headers":[]},"response":{"status":200}},
+              {"request":{"method":"GET","url":"https://h.test/good","headers":[]},"response":{"status":200}}]}}
+            """);
+        var (code, text, err) = _dir.Run("import", "har", har, "--workspace", _dir.Workspace);
+        Assert.True(code == 0, err + text);
+        Assert.Contains("was not imported: it holds {{env:CERTAPI_TEST_SEAT}}", err);
+        Assert.DoesNotContain("SEAT", _dir.Read("workspace.json"));
+    }
+
+    public static TheoryData<HmacSettings> AskingForMore => new()
+    {
+        new HmacSettings { StringToSign = "{method}", AlsoSend = ["X-HTTP-Method-Override: DELETE"] },
+        new HmacSettings { StringToSign = "{method}", Header = "X-HTTP-Method-Override: DELETE" }
+    };
+
+    /// <summary>A signature brings headers of its own, and they are sent like the others.</summary>
+    [Theory]
+    [MemberData(nameof(AskingForMore))]
+    public void Nor_does_a_header_that_a_signature_adds(HmacSettings signing)
+    {
+        Save("GET");
+        var state = AppState.LoadFrom(_dir.Workspace);
+        var request = state.Collections[0].Children[0].Request!;
+        (request.AuthType, request.AuthSecret, request.AuthScope) = ("Hmac", "SYNTHKEY", signing.ToScope());
+        state.SaveTo(_dir.Workspace);
+
+        foreach (string[] command in new string[][] { ["run", "api/One"], ["run", "--chain", "flow"], ["bench", "api/One", "-n", "1"], ["diff-env", "--left", "Read", "--right", "Read"] })
+        {
+            var (code, text, err) = _dir.Run(["--safe-mode", .. command, "--workspace", _dir.Workspace]);
+            Assert.NotEqual(0, code);
+            Assert.Contains("header asks for HTTP DELETE", text + err);
+        }
+        List<string> typed = ["--hmac", "SYNTHKEY", "--hmac-sign", "{method}", "--hmac-header", signing.Header];
+        foreach (string also in signing.AlsoSend) typed.AddRange(["--hmac-set", also]);
+        var sent = _dir.Run(["--safe-mode", "send", _site.BaseUrl + "/a", .. typed, "--no-config"]);
+        Assert.Equal(2, sent.Code);
+        Assert.Contains("header asks for HTTP DELETE", sent.Err);
+        foreach (bool safe in new[] { false, true })
+            foreach (string tool in new[] { "run_saved", "diff_known_good" })
+                Assert.Contains("header asks for HTTP DELETE", Call(tool, """{"path":"api/One"}""", safe, readOnly: !safe).Json);
+        Assert.Empty(_site.Requests);
     }
 }

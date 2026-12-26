@@ -56,7 +56,7 @@ public static class SafeModePolicy
         if (DescribeHttpBlock(method) is { } block) return block;
         foreach (var h in headers)
             if (IsMethodOverride(h.Key) && !IsSafeHttpMethod(h.Value))
-                return $"Safe mode is enabled: the {h.Key} header asks for HTTP {h.Value.Trim().ToUpperInvariant()}, which is blocked.";
+                return $"Safe mode is enabled: the {h.Key} header asks for {AskedFor(h.Value)}, which is blocked.";
         return null;
     }
 
@@ -65,6 +65,16 @@ public static class SafeModePolicy
     /// (<see cref="RequestRunContext.RefuseMethod"/>).</summary>
     internal static string BeforeVariables(string? savedMethod) =>
         savedMethod is null || savedMethod.Contains("{{", StringComparison.Ordinal) ? "GET" : savedMethod;
+
+    /// <summary>Whether this is one of the methods that HTTP and its extensions define, or caches use.</summary>
+    internal static bool IsKnownMethod(string method) =>
+        HttpFileImporter.HttpMethods.Contains(method) || method.ToUpperInvariant() is "PURGE" or "BAN" or "MERGE" or "LINK" or "UNLINK" or "LIST" or
+            "BIND" or "UNBIND" or "CHECKIN" or "CHECKOUT" or "SUBSCRIBE" or "UNSUBSCRIBE" or "NOTIFY" or "M-SEARCH";
+
+    /// <summary>The method that a header asks for, in words. Its value may come from a variable, so one that
+    /// is no method is not repeated.</summary>
+    internal static string AskedFor(string value) =>
+        IsKnownMethod(value.Trim()) ? "HTTP " + value.Trim().ToUpperInvariant() : "something other than GET, HEAD or OPTIONS";
 
     /// <summary>Whether servers take a header of this name for the method to carry out: a GET that means
     /// DELETE is a DELETE. Many read a header's _ and - as the same character.</summary>
