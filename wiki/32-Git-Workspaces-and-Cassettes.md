@@ -60,8 +60,13 @@ Without `--workspace`, `export-dir` reads your live workspace and `import-dir` w
 `import-dir` adds the folder to what is there. A request, folder, chain, or environment that both have
 (the same id, or the same name in the same place) is updated; everything only you have stays. So do your
 secrets: where the folder leaves one out, your own value is kept, and the command names the requests it
-did that for. If such a request now goes to another host, a warning says so. `--replace` throws your
-collections, chains, and environments away first.
+did that for. If a request with a secret of yours now goes to another host, also because a variable in
+its address changed, a warning says so; the same when it now accepts any server certificate or uses
+another proxy. `--replace` throws your collections, chains, and environments away first.
+
+Server certificates that the folder [pins](21-CLI-Reference.md#trust) and you do not are named and left
+out, because a pin makes certapi trust that certificate. If you trust them too, import with
+`--trust-pins`.
 
 `export-dir` makes the folder hold what the source holds: a request you deleted in the source is deleted
 from the folder too, and the command names it. The export is refused when it would write over another

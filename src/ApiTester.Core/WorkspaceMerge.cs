@@ -7,12 +7,27 @@ public static class WorkspaceMerge
 {
     /// <summary>What the person who merges has to know.</summary>
     /// <param name="Kept">The requests and variables whose secret is the target's own.</param>
-    /// <param name="NewHost">Those requests among them that the merge sends to another host.</param>
-    public sealed record Result(List<string> Kept, List<string> NewHost);
+    /// <param name="NewHost">The requests that go to another host after the merge, with a secret of the
+    /// target's: one of their own, or one in a variable.</param>
+    public sealed record Result(List<string> Kept, List<string> NewHost)
+    {
+        /// <summary>The requests with a secret of the target's that accept any server certificate or use
+        /// another proxy after the merge, and did not before.</summary>
+        public List<string> LessSafe { get; } = new();
 
-    public static Result Into(AppState target, AppState incoming)
+        /// <summary>The server certificates that only the incoming workspace pins. The target trusts them
+        /// after the merge when that was asked for, and otherwise not.</summary>
+        public List<string> NewPins { get; } = new();
+    }
+
+    /// <param name="trustPins">Whether the target takes over the certificates the incoming workspace pins.
+    /// Such a pin lets its certificate stand for a host, so a folder from elsewhere does not bring one along
+    /// without a word.</param>
+    public static Result Into(AppState target, AppState incoming, bool trustPins = false)
     {
         var result = new Result(new(), new());
+        var before = new Sending(target);
+        var kept = new HashSet<CollectionNode>();
         // Under which id each incoming request, folder and environment ends up in the target.
         var ids = new Dictionary<string, string>(StringComparer.Ordinal);
         var known = new Dictionary<string, (CollectionNode Node, List<CollectionNode> In)>(StringComparer.Ordinal);
@@ -74,15 +89,11 @@ public static class WorkspaceMerge
         foreach (string url in incoming.SavedBaseUrls)
             if (!target.SavedBaseUrls.Contains(url, StringComparer.OrdinalIgnoreCase)) target.SavedBaseUrls.Add(url);
 
-        foreach (var pin in incoming.TrustedServerCerts)
-            if (!target.TrustedServerCerts.Any(t =>
-                    t.Host.Equals(pin.Host, StringComparison.OrdinalIgnoreCase) &&
-                    t.Thumbprint.Equals(pin.Thumbprint, StringComparison.OrdinalIgnoreCase) &&
-                    t.PinKind == pin.PinKind))
-                target.TrustedServerCerts.Add(pin);
+        result.NewPins.AddRange(Pins(target, incoming, trustPins));
 
         if (string.IsNullOrEmpty(target.ActiveEnvironmentId) && incoming.ActiveEnvironmentId is { } active)
             target.ActiveEnvironmentId = ids.TryGetValue(active, out string? id) ? id : active;
+        before.Compare(kept, result);
         return result;
 
         void Nodes(List<CollectionNode> into, List<CollectionNode> nodes)
@@ -116,7 +127,7 @@ public static class WorkspaceMerge
                         if (there.Request is { } mine && KeepSecrets(request, mine))
                         {
                             result.Kept.Add(there.Name);
-                            if (!Host(request).Equals(Host(mine), StringComparison.OrdinalIgnoreCase)) result.NewHost.Add($"{there.Name} ({Host(mine)} -> {Host(request)})");
+                            kept.Add(there);
                         }
                         there.Request = request;
                     }
@@ -136,12 +147,160 @@ public static class WorkspaceMerge
         }
     }
 
-    /// <summary>Where a request goes: scheme, host and port, or the text that stands for them.</summary>
-    private static string Host(RequestModel request)
+    /// <summary>Names the server certificates that only the incoming workspace pins, and adds them to the
+    /// target when it is to trust them.</summary>
+    public static List<string> Pins(AppState target, AppState incoming, bool trust)
     {
-        int scheme = request.Path.IndexOf("://", StringComparison.Ordinal);
-        bool whole = scheme > 0 && request.Path.IndexOfAny(['/', '?', '#']) > scheme;
-        string url = whole || string.IsNullOrEmpty(request.BaseUrl) ? request.Path : request.BaseUrl;
+        var added = new List<string>();
+        foreach (var pin in incoming.TrustedServerCerts)
+        {
+            if (target.TrustedServerCerts.Any(t =>
+                    t.Host.Equals(pin.Host, StringComparison.OrdinalIgnoreCase) &&
+                    t.Thumbprint.Equals(pin.Thumbprint, StringComparison.OrdinalIgnoreCase) &&
+                    t.PinKind == pin.PinKind)) continue;
+            string kind = pin.PinKind switch { PinKind.Issuer => "issuer", PinKind.Spki => "key", _ => "certificate" };
+            added.Add($"{pin.Host} ({kind} {pin.Thumbprint})");
+            if (trust) target.TrustedServerCerts.Add(pin);
+        }
+        return added;
+    }
+
+    /// <summary>The variables of an environment as they were at one moment, and which of them are secret.</summary>
+    private sealed class Variables
+    {
+        public readonly string Name;
+        public readonly Dictionary<string, string> All = new(StringComparer.Ordinal);
+        /// <summary>The ones that may be shown: a secret one stays a name in an address that is printed.</summary>
+        public readonly Dictionary<string, string> Shown = new(StringComparer.Ordinal);
+
+        public Variables(ApiEnvironment? env)
+        {
+            Name = env?.Name ?? "";
+            foreach (var v in env?.Variables ?? [])
+            {
+                string key = v.Key.Trim();
+                if (key.Length == 0) continue;
+                All[key] = v.Value ?? "";
+                if (v.Secret) Shown.Remove(key); else Shown[key] = All[key];
+            }
+        }
+
+        public bool IsSecret(string name) => All.ContainsKey(name) && !Shown.ContainsKey(name);
+    }
+
+    /// <summary>One environment that requests can be sent with, before the merge and after it.</summary>
+    private sealed class Way(ApiEnvironment? env, int place)
+    {
+        public readonly int Place = place;
+        public readonly Variables Was = new(env);
+        public Variables Is = new(null);
+        public string With = "";
+    }
+
+    /// <summary>What decided where the requests of a workspace go. A copy, because a merge changes it.</summary>
+    private sealed class Sending
+    {
+        private readonly AppState _state;
+        private readonly List<CollectionNode> _nodes = new();   // a merge moves these, and takes none away
+        private readonly List<RequestModel> _requests = new();
+        private readonly List<Way> _ways = new();
+
+        public Sending(AppState state)
+        {
+            _state = state;
+            Add(state.Collections);
+            // The active environment first, then each one that can be named. Of two with one name, the first
+            // is the one that is used.
+            _ways.Add(new(Active(), -1));
+            for (int i = 0; i < state.Environments.Count; i++)
+                if (Named(state.Environments[i].Name) == i) _ways.Add(new(state.Environments[i], i));
+        }
+
+        private ApiEnvironment? Active() => _state.Environments.Find(e => Same(e.Id, _state.ActiveEnvironmentId));
+
+        private int Named(string name) => _state.Environments.FindIndex(e => e.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+
+        private void Add(List<CollectionNode> nodes)
+        {
+            foreach (var n in nodes)
+            {
+                if (n.Request is { } request) { _nodes.Add(n); _requests.Add(request); }
+                Add(n.Children);
+            }
+        }
+
+        /// <summary>Finds the requests that carry a secret of the target's to another place than before. An
+        /// address is compared with its variables filled in: "{{baseUrl}}/items" is the same text after a merge
+        /// that gave baseUrl another value.</summary>
+        public void Compare(HashSet<CollectionNode> kept, Result result)
+        {
+            foreach (var way in _ways)
+            {
+                int at = way.Place < 0 ? -1 : Named(way.Was.Name);
+                // A merge adds environments behind these, and renames some.
+                way.Is = new(way.Place < 0 ? Active() : _state.Environments[at < 0 ? way.Place : at]);
+                if (way.Place >= 0) way.With = " with " + way.Is.Name;
+            }
+
+            for (int i = 0; i < _nodes.Count; i++)
+            {
+                var (node, was) = (_nodes[i], _requests[i]);
+                if (node.Request is not { } now) continue;
+                bool own = kept.Contains(node) || (ReferenceEquals(now, was) && HoldsSecret(now));
+                var used = _ways.FindAll(way => own || UsesSecret(now, way.Was, way.Is));
+                if (used.Find(way => !Host(was, way.Was.All).Equals(Host(now, way.Is.All), StringComparison.OrdinalIgnoreCase)) is { } host)
+                    result.NewHost.Add($"{node.Name}{host.With} ({Host(was, host.Was.Shown)} -> {Host(now, host.Is.Shown)})");
+                if (used.Count > 0 && now.IgnoreServerCert && !was.IgnoreServerCert)
+                    result.LessSafe.Add($"{node.Name} (accepts any server certificate)");
+                if (used.Find(way => Proxy(now, way.Is.All) is { } proxy && !proxy.Equals(Proxy(was, way.Was.All), StringComparison.OrdinalIgnoreCase)) is { } other)
+                    result.LessSafe.Add($"{node.Name}{other.With} (goes through the proxy {Proxy(now, other.Is.Shown)})");
+            }
+        }
+    }
+
+    private static bool HoldsSecret(RequestModel request)
+    {
+        var copy = new AppState { Collections = { new() { Request = request.CloneForSave() } } };
+        var found = StateSecrets.Strip(copy);
+        return found.AuthSecrets + found.ProxyPasswords + found.RequestCredentials > 0;
+    }
+
+    /// <summary>Whether a request fills in a secret variable that has the value it had before the merge, or a
+    /// variable of this computer's environment.</summary>
+    private static bool UsesSecret(RequestModel request, Variables was, Variables now)
+    {
+        List<string?> texts = [request.BaseUrl, request.Path, request.Body, request.AuthUser, request.AuthSecret, request.AuthScope,
+            request.Transport.ProxyUrl, request.Transport.ProxyUser, request.Transport.ProxyPassword];
+        foreach (var p in request.QueryParams) texts.AddRange([p.Key, p.Value]);
+        foreach (var h in request.Headers) texts.AddRange([h.Name, h.Value]);
+        foreach (var f in request.FormParts) texts.AddRange([f.Name, f.Value, f.FileName]);
+        if (VariableResolver.EnvironmentTokens(texts).Count > 0) return true;
+        foreach (string? text in texts)
+            foreach (string name in VariableResolver.Names(text ?? ""))
+                if (was.IsSecret(name) && was.All[name] is { Length: > 0 } mine && now.All.TryGetValue(name, out string? value) && value == mine) return true;
+        return false;
+    }
+
+    private static string? Proxy(RequestModel request, Dictionary<string, string> variables) =>
+        request.Transport.Proxy == ProxyMode.Explicit && request.Transport.ProxyUrl is { Length: > 0 } url
+            ? Origin(Filled(url, variables)) : null;
+
+    /// <summary>The text with the variables of the workspace filled in. One of this computer's environment
+    /// stays a name.</summary>
+    private static string Filled(string? text, Dictionary<string, string> variables) =>
+        VariableResolver.Resolve(text ?? "", variables, _ => null).Result.Trim();
+
+    /// <summary>Where a request goes: scheme, host and port, or the text that stands for them.</summary>
+    private static string Host(RequestModel request, Dictionary<string, string> variables)
+    {
+        string path = Filled(request.Path, variables), start = Filled(request.BaseUrl, variables);
+        int scheme = path.IndexOf("://", StringComparison.Ordinal);
+        bool whole = scheme > 0 && path.IndexOfAny(['/', '?', '#']) > scheme;
+        return Origin(whole || start.Length == 0 ? path : start);
+    }
+
+    private static string Origin(string url)
+    {
         if (Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Authority.Length > 0) return $"{uri.Scheme}://{uri.Authority}";
         int host = url.IndexOf("://", StringComparison.Ordinal), end = url.IndexOfAny(['/', '?', '#'], host < 0 ? 0 : host + 3);
         string origin = end < 0 ? url : url[..end];
