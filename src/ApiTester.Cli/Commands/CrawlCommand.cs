@@ -124,7 +124,9 @@ public static class CrawlCommand
         var level = new List<Found> { new(start, null, 0) };
         seen[start.AbsoluteUri] = true;
         int fetched = 0, unsaved = 0, failed = 0;
+        // Pages are read side by side.
         var output = TextWriter.Synchronized(stdout);
+        stderr = TextWriter.Synchronized(stderr);
         if (!json) stderr.WriteLine($"crawling {MarkdownSecrets.RedactUrl(start.AbsoluteUri)} (depth {depth}, scope {scope}{(noRobots ? ", robots.txt ignored" : "")}) …");
 
         while (level.Count > 0 && fetched < maxPages && !services.Cancel.IsCancellationRequested)
