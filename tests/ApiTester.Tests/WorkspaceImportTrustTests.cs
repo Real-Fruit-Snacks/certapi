@@ -308,6 +308,34 @@ public sealed class WorkspaceImportTrustTests : IDisposable
         Assert.Equal(["first (https://api.example, which did not get it before)", "second (https://api.example, which did not get it before)"], WorkspaceMerge.Into(used, Team()).NewHost);
     }
 
+    [Fact]
+    public void The_origin_of_an_assertion_is_sent_too()
+    {
+        static CollectionNode Asks(bool on) => Request("n", "asks", "https://elsewhere.example", r =>
+            r.Assertions.Add(new() { Enabled = on, Target = AssertTarget.Cors, Path = "https://{{token}}.example" }));
+        AppState Mine() => State(Env("e", "Dev", ("token", "MINE", true)));
+        Assert.Equal(["asks (https://elsewhere.example, which did not get it before)"], WorkspaceMerge.Into(Mine(), State(null, Asks(true))).NewHost);
+        Assert.Empty(WorkspaceMerge.Into(Mine(), State(null, Asks(false))).NewHost);
+    }
+
+    /// <summary>Without an active environment here, the one that the folder makes active sends nothing new to where
+    /// a named one sent it.</summary>
+    [Fact]
+    public void An_environment_that_becomes_active_is_compared_with_the_named_ones()
+    {
+        AppState Mine()
+        {
+            var mine = State(Env("d", "Dev", ("host", "https://api.example", false)),
+                Request("b", "certificate", "{{host}}", r => r.CertThumbprint = "AA11"), Request("c", "variable", "{{host}}", r => Bearer(r, "{{env:CERTAPI_TEST_TOKEN}}")));
+            mine.ActiveEnvironmentId = null;
+            return mine;
+        }
+        AppState Team(string host) => State(Env("d", "Dev", ("host", host, false)));
+
+        Assert.Empty(WorkspaceMerge.Into(Mine(), Team("https://api.example")).NewHost);
+        Assert.NotEmpty(WorkspaceMerge.Into(Mine(), Team("https://elsewhere.example")).NewHost);
+    }
+
     /// <summary>An environment that only the folder has gives a request of yours another host once it is named.</summary>
     [Fact]
     public void An_environment_that_the_folder_brings_is_compared_too()
