@@ -59,6 +59,8 @@ public class FolderWorkspaceOddNamesTests
     [InlineData("#PURGE")]
     [InlineData("// PURGE")]
     [InlineData("{{verb")]
+    [InlineData("{{ verb\n}}")]
+    [InlineData("{{verb\r}}")]
     [InlineData("M\u00c9THODE")]
     public void A_method_that_is_none_is_refused_and_nothing_is_written(string method) => InFolder<object?>(folder =>
     {
