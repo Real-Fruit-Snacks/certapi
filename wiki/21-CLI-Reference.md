@@ -1956,7 +1956,8 @@ Accepts the [certificate](#certificate-options) and
 - **Whether this network is decrypting TLS in the middle**, and why that matters: a client
   certificate cannot survive an intercepting proxy.
 - **Which proxy the machine picks for this URL**, including one a PAC script chose, and what the
-  proxy said if it refused — including the authentication schemes offered on a 407.
+  proxy said if it refused — including the authentication schemes offered on a 407. The stages speak to
+  `http://` proxies; for `https://` and SOCKS ones the proxy stage says so, and nothing is sent to them.
 - On a DNS or TCP failure, **whether the internet is reachable at all**, distinguishing a captive
   portal from a host that needs the VPN.
 
