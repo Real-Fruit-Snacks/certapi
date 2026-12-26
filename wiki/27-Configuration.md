@@ -58,8 +58,9 @@ case-insensitive.
 
 A field's JSON type matters. At a profile's top level, numbers (`retry`, `timeout`,
 `connectTimeout`) must be JSON numbers and switches must be `true` or `false`; a quoted `"60"` or
-`"true"` is an error naming the field. Inside `serve`, a value of the wrong type is ignored, so
-check a gateway profile with `certapi config show`.
+`"true"` is an error naming the field. The same goes for text, lists and headers, and for every field
+inside `serve`: `"token": 123456` is refused rather than read as no token. A field set to `null` counts
+as left out.
 
 | Field | The flag it stands for |
 |---|---|
@@ -116,8 +117,10 @@ list rather than adding to it. A switch a profile turns on is turned off for one
 `--no-cookie-jar`. Typing a switch and its `--no-` form together is a usage error. A profile's
 `noProxy` is undone by naming a proxy with `--proxy <url>`.
 
-Unknown fields inside `serve` and its sites are errors that name the field. Unknown fields at a
-profile's top level are ignored — so check a new profile with `certapi config show`.
+An unknown field is an error that names it and lists the known ones, at the top of the file, in a
+profile, and inside `serve` and its sites: a misspelled `safeMode` would otherwise leave writes enabled.
+Outside a site, names may be written in any case, and names that start with `$`, `_` or `//` are notes and
+are skipped.
 
 ## A gateway in a profile
 
