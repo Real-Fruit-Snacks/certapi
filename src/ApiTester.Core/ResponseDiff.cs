@@ -228,8 +228,13 @@ public static class ResponseDiff
         byte[] before = Text(baseline), after = Text(actual);
 
         // A recording keeps text in UTF-8, whatever charset the type names.
-        static byte[] Text(ResponseSnapshot from) =>
-            from.Body is not { } body ? [] : Utf8.IsValid(body) && !body.AsSpan().Contains((byte)0) ? body : ResponseCharset.ToUtf8(body, from.ContentType);
+        static byte[] Text(ResponseSnapshot from)
+        {
+            if (from.Body is not { } body || (Utf8.IsValid(body) && !body.AsSpan().Contains((byte)0))) return from.Body ?? [];
+            byte[] text = ResponseCharset.ToUtf8(body, from.ContentType);
+            // Two that cannot be read whole can read the same and differ.
+            return text.AsSpan().IndexOf("\uFFFD"u8) < 0 ? text : body;
+        }
 
         // Byte-identical bodies can never differ under JSON, text, or binary comparison.
         if (before.AsSpan().SequenceEqual(after)) return Array.Empty<BodyDiff>();

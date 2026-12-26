@@ -54,4 +54,17 @@ public sealed class JsonInAnotherCharsetTests
         if (type.Contains("charset")) Assert.True(ResponseDiff.Compare(Snapshot(Encoding.UTF8.GetBytes(Encoding.Latin1.GetString(body)), type), actual).Identical);
         Assert.Equal("SYNTHTOKEN", TokenService.Detect(url, body, type, [])!.Token);   // still found
     }
+
+    [Fact]
+    public void A_token_is_found_in_utf16() =>
+        Assert.Equal("SYNTHTOKEN", TokenService.Detect("https://api.test/token", Encoding.Unicode.GetBytes("""{"access_token":"SYNTHTOKEN"}"""), "application/json; charset=utf-16", [])!.Token);
+
+    /// <summary>A byte that is half a character reads as U+FFFD, whichever it is.</summary>
+    [Fact]
+    public void Two_answers_that_cannot_be_read_whole_are_compared_by_their_bytes()
+    {
+        static ResponseSnapshot Snapshot(byte last) => new(200, [], [(byte)'{', 0, (byte)'}', 0, last], "application/json; charset=utf-16");
+        Assert.False(ResponseDiff.Compare(Snapshot(0x41), Snapshot(0x42)).Identical);
+        Assert.True(ResponseDiff.Compare(Snapshot(0x41), Snapshot(0x41)).Identical);
+    }
 }
