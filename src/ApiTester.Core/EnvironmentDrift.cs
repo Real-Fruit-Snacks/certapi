@@ -1287,18 +1287,15 @@ public static class EnvironmentDriftRunner
         byte[] body = resp.Body ?? Array.Empty<byte>();
         if (body.Length > 0)
         {
-            try
+            if (System.Text.Unicode.Utf8.IsValid(body) && !body.AsSpan().Contains((byte)0))
             {
-                var strictUtf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
-                string text = strictUtf8.GetString(body);
+                string text = Encoding.UTF8.GetString(body);
                 string redacted = CassetteArchive.RedactTextPayload(text, resp.ContentType, preserveNumericType: true);
                 if (!string.Equals(redacted, text, StringComparison.Ordinal))
                     body = Encoding.UTF8.GetBytes(redacted);
             }
-            catch (DecoderFallbackException)
-            {
-                // Binary response body: keep bytes as-is
-            }
+            // Text in another charset; any other body keeps its bytes.
+            else body = CassetteArchive.RedactBytes(body, resp.ContentType, preserveNumericType: true);
         }
 
         return new ResponseSnapshot(resp.StatusCode ?? 0, headers, body, resp.ContentType);
