@@ -43,9 +43,10 @@ public static class CurlCommand
         // typed after it (certapi curl "curl …" --timing) stay as they are.
         if (tokens.Count > 0 && tokens[0].Any(char.IsWhiteSpace))
         {
-            tokens = [.. CurlParser.Tokenize(tokens[0], out var leftOut), .. tokens.Skip(1)];
+            tokens = [.. CurlParser.Tokenize(tokens[0], out var leftOut, out bool broken), .. tokens.Skip(1)];
             if (leftOut.Count > 0)
                 throw new CliUsageException($"The text holds more than one curl command: {char.ToLowerInvariant(leftOut[0][0])}{leftOut[0][1..]} belongs to the shell. certapi curl runs the command alone; leave the rest outside the quotes.");
+            if (broken) stderr.WriteLine("warning: " + CurlParser.BrokenCharacter);
         }
         if (tokens.Count > 0 && IsCurlProgram(tokens[0])) tokens.RemoveAt(0);
         if (tokens.Count == 0) throw new CliUsageException(Help);
