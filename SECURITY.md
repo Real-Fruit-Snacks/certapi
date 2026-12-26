@@ -4,11 +4,11 @@ Keep security reports private. Leave credentials, certificates, private keys, ca
 
 ## Contact the maintainer
 
-Choose **Report a vulnerability** under **Security** if it is available.
-Otherwise, [request a private contact in the RFS community repository](https://github.com/Real-Fruit-Snacks/.github/issues).
-That request is public. A single line asking how to reach the maintainer privately is enough.
+Open the affected repository’s **Security** tab and choose [**Report a vulnerability**](https://github.com/Real-Fruit-Snacks/certapi/security/advisories/new) if it’s available. Otherwise, [request a private contact](https://github.com/Real-Fruit-Snacks/.github/issues/new?template=contact.yml). That request is public, so leave out the details.
 
 Once you have a private channel, include the CertAPI version, operating system, expected behavior, observed behavior and impact. Use fictional examples.
 You can find the version with `certapi --version`.
 
-I acknowledge reports within seven days and share a fix or mitigation plan once I can reproduce the issue.
+## What happens next
+
+Expect an acknowledgement within seven days. Once the issue is confirmed, the maintainer will explain the planned fix or mitigation.
