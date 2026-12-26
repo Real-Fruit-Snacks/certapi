@@ -42,6 +42,14 @@ public class ConfigFieldNamesTests
     }
 
     [Fact]
+    public void Two_profiles_with_one_name_are_an_error_whatever_its_case()
+    {
+        string message = Assert.Throws<ConfigException>(() => Read("""{"profiles":{"prod":{"insecure":true},"Prod":{}}}""")).Message;
+        Assert.Contains("two profiles are named 'Prod'", message);
+        Assert.NotNull(Read("""{"profiles":{"prod":{},"prod2":{}}}""").Resolve("PROD"));
+    }
+
+    [Fact]
     public void A_field_that_is_there_twice_is_an_error_whatever_the_case_of_its_names()
     {
         Assert.Contains("\"SafeMode\" more than once", ProfileError("\"safeMode\": true, \"SafeMode\": false"));
