@@ -263,6 +263,8 @@ public static class WorkspaceMerge
                     }
             var sent = _ways.SelectMany(way => way.Sent).ToHashSet();
             var before = _ways[0].Was;
+            // Without an active environment before the merge, every request was sent with a named one.
+            if (_ways[0].Was.Name.Length == 0) _ways[0].Sent = sent;
             for (int i = _environments; i < _state.Environments.Count; i++)
                 if (_state.Environments[i] is var env && Named(env.Name) == i)
                     _ways.Add(new(null, i) { Was = before, Is = new(env), With = " with " + env.Name, Brought = true, Sent = sent });
@@ -351,6 +353,7 @@ public static class WorkspaceMerge
         foreach (var p in request.QueryParams) texts.AddRange([p.Key, p.Value]);
         foreach (var h in request.Headers) texts.AddRange([h.Name, h.Value]);
         foreach (var f in request.FormParts) texts.AddRange([f.Name, f.Value, f.FileName]);
+        foreach (var a in request.Assertions) if (a.Enabled && a.Target == AssertTarget.Cors) texts.Add(a.Path);   // sent as the Origin
         var found = VariableResolver.EnvironmentTokens(texts);
         if (request.CertThumbprint is { Length: > 0 } thumbprint) found.Add(Certificate + thumbprint.ToUpperInvariant());
         foreach (string? text in texts)
