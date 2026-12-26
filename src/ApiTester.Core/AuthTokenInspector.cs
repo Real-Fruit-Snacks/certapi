@@ -1039,7 +1039,7 @@ public static class AuthTokenInspector
 
     private static AuthInspectResult InspectAsn1(byte[] bytes, string? pemLabel)
     {
-        var tree = WalkAsn1(bytes, out bool truncated);
+        var tree = WalkAsn1(bytes, pemLabel?.Contains("PRIVATE KEY", StringComparison.OrdinalIgnoreCase) == true, out bool truncated, out bool privateKey);
         if (tree.Count == 0)
             throw new FormatException("Input could not be decoded as valid ASN.1 DER or BER.");
 
@@ -1053,6 +1053,7 @@ public static class AuthTokenInspector
 
         var warnings = new List<string>();
         if (truncated) warnings.Add($"ASN.1 tree capped at {MaxAsn1Nodes} nodes / depth {MaxAsn1Depth}.");
+        if (privateKey) warnings.Add("Input is a private key: only the lengths of its numbers and bytes are shown.");
 
         return new AuthInspectResult
         {
@@ -1065,22 +1066,28 @@ public static class AuthTokenInspector
         };
     }
 
-    private static List<Asn1NodeSummary> WalkAsn1(byte[] bytes, out bool truncated)
+    private static List<Asn1NodeSummary> WalkAsn1(byte[] bytes, out bool truncated) => WalkAsn1(bytes, false, out truncated, out _);
+
+    /// <param name="inKey">Whether the input is known to be a private key; one that is not is still told by
+    /// its structure, and then <paramref name="privateKey"/> is set.</param>
+    private static List<Asn1NodeSummary> WalkAsn1(byte[] bytes, bool inKey, out bool truncated, out bool privateKey)
     {
         var nodes = new List<Asn1NodeSummary>();
         truncated = false;
+        privateKey = inKey;
         try
         {
-            WalkRecursive(new AsnReader(bytes, AsnEncodingRules.DER), 0, nodes, ref truncated);
+            WalkRecursive(new AsnReader(bytes, AsnEncodingRules.DER), 0, nodes, inKey, ref truncated, ref privateKey);
             return nodes;
         }
         catch (Exception ex) when (ex is AsnContentException or ArgumentException)
         {
             nodes.Clear();
             truncated = false;
+            privateKey = inKey;
             try
             {
-                WalkRecursive(new AsnReader(bytes, AsnEncodingRules.BER), 0, nodes, ref truncated);
+                WalkRecursive(new AsnReader(bytes, AsnEncodingRules.BER), 0, nodes, inKey, ref truncated, ref privateKey);
                 return nodes;
             }
             catch (Exception berEx) when (berEx is AsnContentException or ArgumentException)
@@ -1090,7 +1097,7 @@ public static class AuthTokenInspector
         }
     }
 
-    private static void WalkRecursive(AsnReader reader, int depth, List<Asn1NodeSummary> nodes, ref bool truncated)
+    private static void WalkRecursive(AsnReader reader, int depth, List<Asn1NodeSummary> nodes, bool inKey, ref bool truncated, ref bool privateKey)
     {
         while (reader.HasData)
         {
@@ -1108,20 +1115,53 @@ public static class AuthTokenInspector
             {
                 nodes.Add(new Asn1NodeSummary(depth, tagLabel, contentBytes.Length, null));
                 reader.ReadEncodedValue();
-                WalkRecursive(new AsnReader(contentBytes, reader.RuleSet), depth + 1, nodes, ref truncated);
+                bool isKey = !inKey && tag == Asn1Tag.Sequence && IsPrivateKey(new AsnReader(contentBytes, reader.RuleSet));
+                privateKey |= isKey;
+                WalkRecursive(new AsnReader(contentBytes, reader.RuleSet), depth + 1, nodes, inKey || isKey, ref truncated, ref privateKey);
             }
             else
             {
-                string? val = ReadPrimitivePreview(reader, tag, contentBytes);
+                string? val = ReadPrimitivePreview(reader, tag, contentBytes, inKey);
                 nodes.Add(new Asn1NodeSummary(depth, tagLabel, contentBytes.Length, val));
             }
         }
     }
 
-    private static string? ReadPrimitivePreview(AsnReader reader, Asn1Tag tag, ReadOnlyMemory<byte> content)
+    /// <summary>Whether a SEQUENCE is a private key by what is in it: PKCS#8 (a version, an algorithm, bytes),
+    /// SEC 1 for an elliptic curve (a version and bytes), or PKCS#1 and DSA (a version and only numbers).</summary>
+    private static bool IsPrivateKey(AsnReader content)
     {
         try
         {
+            if (!content.HasData || content.PeekTag() != Asn1Tag.Integer || !content.TryReadInt32(out int version) || version is not (0 or 1) || !content.HasData) return false;
+            var next = content.PeekTag();
+            if (next == Asn1Tag.Sequence)
+            {
+                content.ReadEncodedValue();
+                return content.HasData && content.PeekTag().HasSameClassAndValue(Asn1Tag.PrimitiveOctetString);
+            }
+            if (next.HasSameClassAndValue(Asn1Tag.PrimitiveOctetString))
+            {
+                content.ReadEncodedValue();
+                return version == 1 && (!content.HasData || content.PeekTag().TagClass == TagClass.ContextSpecific);
+            }
+            int numbers = 0;
+            for (; content.HasData && content.PeekTag() == Asn1Tag.Integer; numbers++) content.ReadEncodedValue();
+            return numbers >= 5;
+        }
+        catch (AsnContentException) { return false; }
+    }
+
+    private static string? ReadPrimitivePreview(AsnReader reader, Asn1Tag tag, ReadOnlyMemory<byte> content, bool inKey)
+    {
+        try
+        {
+            // A version and the usual public exponent stay readable in a private key; anything longer may be the key.
+            if (inKey && !(tag == Asn1Tag.ObjectIdentifier || tag == Asn1Tag.Null || (tag == Asn1Tag.Integer && content.Length <= 3)))
+            {
+                reader.ReadEncodedValue();
+                return $"{content.Length} B";
+            }
             if (tag == Asn1Tag.ObjectIdentifier) return FormatOid(reader.ReadObjectIdentifier());
             if (tag == Asn1Tag.Boolean) return reader.ReadBoolean() ? "true" : "false";
             if (tag == Asn1Tag.Null) { reader.ReadNull(); return "NULL"; }
