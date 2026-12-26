@@ -178,4 +178,22 @@ public sealed class SafeModeAddedHeadersTests
         var sent = Assert.Single(server.Requests);
         Assert.All(names.Split(' '), name => Assert.NotNull(sent.Header(name)));
     }
+
+    [Theory]
+    [InlineData("us-east-1/execute-api", false, "X-Amz-Date Authorization")]
+    [InlineData("us-east-1/s3", false, "X-Amz-Date X-Amz-Content-Sha256 Authorization")]
+    [InlineData("us-east-1/s3", true, "X-Amz-Security-Token X-Amz-Date X-Amz-Content-Sha256 Authorization")]
+    public void So_it_does_for_aws(string scope, bool token, string names)
+    {
+        using var folder = new CliFolder();
+        var request = new RequestModel { Method = "GET", BaseUrl = "http://127.0.0.1:9", Path = "/x", AuthType = "AwsSigV4", AuthUser = "SYNTHID", AuthSecret = "SYNTHKEY", AuthScope = scope };
+        if (token) request.Headers.Add(new() { Name = "X-Amz-Security-Token", Value = "SYNTHTOKEN" });
+        folder.Save(("one", request));
+
+        using var answer = System.Text.Json.JsonDocument.Parse(folder.RunWith("""{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"run_saved","arguments":{"path":"one"}}}""",
+            "mcp", "--allow", "127.0.0.1", "--workspace", folder.Workspace, "--no-config", "--dry-run").Out);
+        var shown = answer.RootElement.GetProperty("result").GetProperty("structuredContent").GetProperty("wouldSend").GetProperty("headers");
+        Assert.Equal(names.Split(' '), shown.EnumerateObject().Select(h => h.Name));
+        Assert.DoesNotContain("SYNTHTOKEN", shown.GetRawText());
+    }
 }

@@ -97,6 +97,11 @@ public static class AwsSigV4
             message.Headers.TryAddWithoutValidation(h.Key, h.Value);
     }
 
+    /// <summary>The headers that a request will get, for a preview: their names, and what stands for their values.</summary>
+    internal static IEnumerable<KeyValuePair<string, string>> Announced(ApiRequest request, AwsSigV4Options options) =>
+        Sign(request.Method.Method, new Uri(request.Url), [], [], options, DateTimeOffset.UnixEpoch)
+            .Select(h => new KeyValuePair<string, string>(h.Key, h.Key switch { "X-Amz-Date" => "{timestamp}", "Authorization" => "{signature}", _ => "{" + h.Key.ToLowerInvariant() + "}" }));
+
     /// <summary>The headers to add: <c>X-Amz-Date</c>, <c>X-Amz-Security-Token</c> (temporary
     /// credentials), <c>X-Amz-Content-Sha256</c> (S3) and <c>Authorization</c>. Pure, for tests
     /// against AWS's published vectors.</summary>

@@ -329,7 +329,7 @@ public static partial class McpCommand
             if (real.Unresolved.Count > 0) return Err(UnresolvedText(real.Unresolved));
             // The signature is made as the request goes out. Its headers belong to what is sent all the same.
             var headers = HmacSigner.Announced(shown.Request!.Headers, real.Request!);
-            if (real.Request!.AwsSigV4 is not null) headers = [.. headers, new("X-Amz-Date", "{timestamp}"), new("Authorization", "{signature}")];
+            if (real.Request!.AwsSigV4 is { } aws) headers = [.. headers, .. AwsSigV4.Announced(real.Request, aws)];
             return DryRunResult(action, shown.Request.Method.Method, shown.Request.Url, headers, real.Request!.Body, real.Certificate, real.Request.Parts?.Count ?? 0);
         }
 
