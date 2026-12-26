@@ -28,9 +28,14 @@ public static partial class McpCommand
             {
                 string? url = Str(a, "url");
                 if (string.IsNullOrWhiteSpace(url)) return Err("url is required");
+                // The tool is announced as read-only, and an MCP host may run such a tool without asking:
+                // no header may ask for something else, with or without --read-only.
+                var headers = ObjPairs(a, "headers");
+                if (!dlp.ReadOnly && headers.Find(h => SafeModePolicy.IsMethodOverride(h.Key) && !SafeModePolicy.IsSafeHttpMethod(h.Value)) is { Key: not null } asks)
+                    return PolicyErr($"graphql_introspect only reads: the {asks.Key} header asks for HTTP method '{asks.Value.Trim().ToUpperInvariant()}', which is not permitted.");
                 bool sdl = a.TryGetProperty("sdl", out var sdlEl) && sdlEl.ValueKind == JsonValueKind.True;
                 string body = GraphQL.BuildBody(GraphQL.IntrospectionQuery, null, "IntrospectionQuery");
-                var res = SendUrl("POST", url!, ObjPairs(a, "headers"), body, "application/json",
+                var res = SendUrl("POST", url!, headers, body, "application/json",
                     graphQlDocument: GraphQL.IntrospectionQuery, graphQlOperationName: "IntrospectionQuery",
                     allowSummarize: false);
                 if (res.IsError) return res;
