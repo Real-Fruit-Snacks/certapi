@@ -284,7 +284,7 @@ public static class AssertionEvaluator
             if (doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("title", out var t) && t.ValueKind == JsonValueKind.String)
                 return $" '{t.GetString()}'";
             if (doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("$ref", out var r) && r.ValueKind == JsonValueKind.String)
-                return $" {r.GetString()}";
+                return $" {CassetteArchive.RedactUrlOrRelative(r.GetString()!)}";
         }
         catch (JsonException) { }
         return "";

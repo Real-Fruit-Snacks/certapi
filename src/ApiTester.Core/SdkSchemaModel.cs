@@ -125,7 +125,7 @@ public static class SdkSchemaModel
         string? server = FirstServer(root) ?? SwaggerServer(root);
         schema.BaseUrl = AbsoluteServer(server);
         if (!IsAbsoluteUrl(server))
-            schema.Warnings.Add($"the specification names no server address{(server is null ? "" : $" beyond '{server}'")}; the client's default is the placeholder {schema.BaseUrl ?? PlaceholderServer}, so pass it the real base URL");
+            schema.Warnings.Add($"the specification names no server address{(server is null ? "" : $" beyond '{CassetteArchive.RedactUrlOrRelative(server)}'")}; the client's default is the placeholder {CassetteArchive.RedactUrlOrRelative(schema.BaseUrl ?? PlaceholderServer)}, so pass it the real base URL");
 
         // Parse named schemas from components.schemas (OpenAPI 3.x) or definitions (Swagger 2.0)
         if (root.TryGetProperty("components", out var comps) && comps.ValueKind == JsonValueKind.Object &&
