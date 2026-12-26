@@ -97,7 +97,7 @@ public sealed class McpBodyRedactionTests : IDisposable
     private static string[] Readings(byte[] body) =>
         [Encoding.UTF8.GetString(Unzipped(body)).Replace("\0", ""), Encoding.Latin1.GetString(Unzipped(body)).Replace("\0", "")];
 
-    private static readonly McpDlpOptions Both = new() { RedactPii = true, RedactRegexPatterns = ["café"] };
+    private static readonly McpDlpOptions Both = new() { RedactPii = true, RedactRegexPatterns = ["café"] }, PiiOnly = new() { RedactPii = true };
 
     [Theory]
     [InlineData("send_request")]
@@ -266,6 +266,34 @@ public sealed class McpBodyRedactionTests : IDisposable
         Assert.Contains("--max-body", left["notes"]!.ToJsonString());
         Assert.NotNull(Redacted(Answer(bomb, "application/json", false, "gzip", "gzip"), most: 200_002));
         Assert.Null(Redacted(Answer(bomb, "application/json", false, "gzip", "gzip"), most: 200_001));
+    }
+
+    [Theory]
+    [InlineData("gzip")]
+    [InlineData("br")]
+    [InlineData("br", "gzip")]
+    public void The_limit_counts_to_the_last_piece_and_in_a_cassette(params string[] encodings)
+    {
+        byte[] body = Encoding.ASCII.GetBytes($$"""{"name":"{{new string('k', 30_000)}}"}""");
+        int size = body.Length;
+        foreach (string encoding in encodings) body = encoding == "gzip" ? Gzip(body) : Brotli(body);
+        Assert.NotNull(Redacted(Answer(body, "application/json", false, encodings), most: size));
+        Assert.Null(Redacted(Answer(body, "application/json", false, encodings), most: size - 1));
+
+        using var site = Site([new("too much", body, "application/json", encodings)]);
+        _folder.Save(("big", new RequestModel { Method = "GET", BaseUrl = site.Http() + "0", Transport = new() { Decompress = false } }));
+        string cassette = _folder.File("s.certsnap");
+        var left = Call(Server(PiiOnly, _folder.Workspace, cassette, maxBody: 1024), "run_saved", new { path = "big" });
+        Assert.Null(left["body"]);
+        Assert.Contains("--max-body", left["notes"]!.ToJsonString());
+        Assert.Empty(CassetteArchive.DecodeResponseBodyBytes(Assert.Single(CassetteArchive.Load(cassette).Entries)));
+    }
+
+    private static byte[] Brotli(byte[] body)
+    {
+        using var packed = new MemoryStream();
+        using (var brotli = new BrotliStream(packed, CompressionMode.Compress, true)) brotli.Write(body);
+        return packed.ToArray();
     }
 
     /// <summary>The headers of an answer belong to the body that is shown.</summary>
