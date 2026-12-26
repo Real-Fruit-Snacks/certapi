@@ -5,8 +5,9 @@ downloads it and replaces this certapi.exe, with msquic.dll, the library --http3
 beside it. A copy that is current but has no msquic.dll gets just that. Every file is
 checked before anything is replaced: against the SHA-256 GitHub publishes for it, and
 against its build provenance, the signed proof that a release workflow of certapi's
-repository made it. If either check fails, nothing changes. Releases before 4.0.0 have no
-such proof; for those only the SHA-256 is checked, and a note says so.
+repository built it, or checked it against the maintainer's own checksums. If either check
+fails, nothing changes. Releases before 4.0.0 have no such proof; for those only the SHA-256
+is checked, and a note says so.
 
   --check           Only say whether a newer release exists. Exit 0 when this copy is
                     current, 1 when an update is available

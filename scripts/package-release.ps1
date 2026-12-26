@@ -26,6 +26,8 @@ try {
     $absOut = (Resolve-Path $OutputDir).Path
 
     $exeDir = Join-Path $absOut "certapi-win-x64"
+    # All of this folder goes into the zip, so nothing of an earlier build may be left in it.
+    if (Test-Path -LiteralPath $exeDir) { Remove-Item -Recurse -Force -LiteralPath $exeDir }
     Write-Host "[1/2] Publishing certapi v$Version..." -ForegroundColor Cyan
     dotnet publish src\ApiTester.Cli\ApiTester.Cli.csproj -c Release -r win-x64 -p:CertapiAot=true -p:Version=$Version -warnaserror -o $exeDir
     if ($LASTEXITCODE -ne 0) { throw "Publish failed." }

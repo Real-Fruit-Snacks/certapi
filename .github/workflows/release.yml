@@ -44,6 +44,13 @@ jobs:
               exit 1
             fi
           done
+          # A version that is out keeps the commit it was built from: files of another commit must not get
+          # a statement that makes them pass for it.
+          RELEASED=$(git ls-remote origin "refs/tags/v$VERSION" "refs/tags/v$VERSION^{}" | tail -1 | cut -f1)
+          if [ -n "$RELEASED" ] && [ "$RELEASED" != "$GITHUB_SHA" ]; then
+            echo "::error::v$VERSION is already released, from $RELEASED. Raise the version first."
+            exit 1
+          fi
           echo "TAG=v$VERSION" >> "$GITHUB_ENV"
           echo "Build v$VERSION at $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
 
