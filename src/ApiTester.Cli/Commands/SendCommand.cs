@@ -913,11 +913,10 @@ public static partial class SendCommand
     /// about 25 ms of every `send --json` before it wrote a byte. The output is the same text the
     /// serializer produced — the same names, order, escaping and number forms (a test holds the two
     /// side by side).</summary>
-    /// <param name="shown">The body to write instead of the one that came.</param>
     internal static string BuildEnvelope(ApiResponse r, bool includeBody, IReadOnlyList<string>? notes = null,
-                                         DiffResult? diff = null, PhaseTimings? timing = null, byte[]? shown = null)
+                                         DiffResult? diff = null, PhaseTimings? timing = null)
     {
-        byte[] body = shown ?? r.Body;
+        byte[] body = r.Body;
         bool binary = false;
         string? text = null;
         if (includeBody && r.Error is null)

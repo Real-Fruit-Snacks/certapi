@@ -267,7 +267,7 @@ public static partial class McpCommand
         private void RecordAll(IReadOnlyCollection<(ApiRequest Request, ApiResponse Response)> exchanges)
         {
             if (recordCassettePath is not null)
-                TryRecordCassette(recordCassettePath, exchanges.Where(e => e.Response.Error is null), dlp, tracker, stderr);
+                TryRecordCassette(recordCassettePath, exchanges.Where(e => e.Response.Error is null), dlp, maxBody, tracker, stderr);
         }
 
         private RequestRunContext MakeContext(List<string> notes, Func<Dictionary<string, string>>? baseline = null) => new()
@@ -400,10 +400,10 @@ public static partial class McpCommand
         private string Envelope(ApiResponse response, IReadOnlyList<string> notes)
         {
             if (!dlp.HasRedaction || response.Error is not null) return SendCommand.BuildEnvelope(response, includeBody: true, notes);
-            var shown = dlp.RedactBody(response, out bool hidden);
+            var shown = dlp.RedactBody(response, maxBody, out bool hidden);
             if (hidden && callTelemetry.Value is { } t) t.Redacted = true;
-            if (shown is null) notes = [.. notes, "the body is not text certapi can read, so it is left out: credentials and personal data in it could not be looked for"];
-            return SendCommand.BuildEnvelope(response, includeBody: shown is not null, notes, shown: shown?.Body);
+            if (shown is null) notes = [.. notes, "the body is not text certapi can read, or it unpacks to more than --max-body, so it is left out: credentials and personal data in it could not be looked for"];
+            return SendCommand.BuildEnvelope(shown ?? response, includeBody: shown is not null, notes);
         }
     }
 }

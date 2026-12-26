@@ -49,12 +49,46 @@ internal static class BodyBytes
     }
 
     /// <summary>Whether a body was looked through for credentials by <see cref="Redact"/>.</summary>
-    internal static bool IsRead(byte[] body, string? contentType) => IsText(body, contentType) || IsKnown(body, contentType);
-
-    /// <summary>Whether every character of the body is known here, and not only the ones of ASCII.</summary>
-    internal static bool IsKnown(byte[] body, string? contentType) =>
-        Utf8.IsValid(body) ||
+    internal static bool IsRead(byte[] body, string? contentType) =>
+        Utf8.IsValid(body) || IsText(body, contentType) ||
         WideCharsets(body, contentType).Exists(e => !e.GetString(body).Any(c => c == '\uFFFD' || (char.IsControl(c) && !char.IsWhiteSpace(c))));
+
+    /// <summary>Whether a body can only be text in a charset of two or four bytes a letter: it starts with the
+    /// mark of one or has a NUL.</summary>
+    internal static bool IsWide(byte[] body) => body is [0xFE, 0xFF, ..] or [0xFF, 0xFE, ..] || body.AsSpan().Contains((byte)0);
+
+    /// <summary>The body as text, when all of it can be read, and how to write such text again; null otherwise.
+    /// The bytes go before the charset that the type names, which is often a wrong one.</summary>
+    /// <param name="cut">Whether the end is missing. What is left of the last character is taken off then.</param>
+    /// <param name="lost">How many bytes that were.</param>
+    internal static (string Text, Func<string, byte[]> Bytes)? Read(byte[] body, string? contentType, bool cut, out int lost)
+    {
+        bool wide = IsWide(body);
+        bool named = contentType is not null && Array.Exists(["utf-16", "utf-32", "unicode", "ucs-2"], c => contentType.Contains(c, StringComparison.OrdinalIgnoreCase));
+        for (lost = 0; lost <= (cut ? Math.Min(4, body.Length) : 0); lost++)
+        {
+            int length = body.Length - lost;
+            if (!wide)
+            {
+                if (Utf8.IsValid(body.AsSpan(0, length))) return (Encoding.UTF8.GetString(body, 0, length), Encoding.UTF8.GetBytes);
+                continue;
+            }
+            (string Text, Func<string, byte[]> Bytes)? best = null;
+            int most = 0;
+            foreach (var encoding in new[] { Encoding.Unicode, Encoding.BigEndianUnicode, Encoding.UTF32, BigEndianUtf32 })
+            {
+                string text = encoding.GetString(body, 0, length);
+                if (text.Any(c => c is '\uFFFD' or '\uFFFE' || (char.IsControl(c) && !char.IsWhiteSpace(c)))) continue;
+                // Bytes in the wrong order, or that are no text at all, make letters too, but few of ASCII.
+                int mark = text.StartsWith('\uFEFF') ? 1 : 0, ascii = text.Count(char.IsAscii) + mark;
+                if (ascii > most && (named || mark == 1 || ascii * 2 >= text.Length)) (best, most) = ((text, encoding.GetBytes), ascii);
+            }
+            if (best is not null) return best;
+        }
+        lost = 0;
+        return !wide && ResponseCharset.IsOneByte(contentType)
+            ? (Encoding.UTF8.GetString(ResponseCharset.ToUtf8(body, contentType)), text => ResponseCharset.FromText(text, contentType)) : null;
+    }
 
     private static byte[] As(byte[] body, Encoding encoding, Func<string, string> redact)
     {
@@ -103,7 +137,7 @@ internal static class BodyBytes
 
     /// <summary>Whether bytes that are not UTF-8 are text in another charset: their type says so, they start
     /// as a document does, or no byte among them is one that text does not have.</summary>
-    private static bool IsText(ReadOnlySpan<byte> body, string? contentType)
+    internal static bool IsText(ReadOnlySpan<byte> body, string? contentType)
     {
         if (contentType is not null && Array.Exists(TextTypes, t => contentType.Contains(t, StringComparison.OrdinalIgnoreCase))) return true;
         int first = body.IndexOfAnyExcept(" \t\r\n"u8);
