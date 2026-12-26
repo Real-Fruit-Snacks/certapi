@@ -2230,7 +2230,7 @@ Audits an API endpoint for TLS/mTLS enforcement, legacy TLS 1.0/1.1 acceptance, 
 | `--swap-token <jwt>` | none | Replay with a second bearer token to detect BOLA/IDOR |
 | `--swap-cert <sel>` | none | Replay with a second client certificate to detect BOLA/IDOR |
 | `--cert-warn-days <n>` | `30` | Flag server certificates expiring within N days |
-| `--no-legacy-tls-probe` | off | Skip active TLS 1.0/1.1 downgrade probe |
+| `--no-legacy-tls-probe` | off | Skip active TLS 1.0/1.1 downgrade probe. It needs a direct connection: through a proxy, without an answer in 10 seconds, or on a computer that has both versions switched off, the report says `Legacy TLS 1.0/1.1 not checked` (`CERTAPI-TLS-007`, info) |
 | `--probe-pq` | off | Actively probe TLS 1.3 Post-Quantum `X25519MLKEM768` (`0x11ec`) key-exchange support |
 | `--sarif <file>` | none | Write SARIF 2.1.0 report for GitHub Code Scanning / Azure DevOps |
 | `--html-report <file>` | none | Write a self-contained offline Cyclorama Dawn HTML5 security audit report with grade, severity counts, and filterable findings |
