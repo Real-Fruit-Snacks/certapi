@@ -11,6 +11,7 @@ public static class RunReportJunit
 {
     public static string Render(RunReport report, DateTimeOffset when, bool includeSecrets = false)
     {
+        if (!includeSecrets) report = RunReportMarkdown.WithoutSecrets(report);
         string suiteName = report.ChainName is { Length: > 0 } chain ? $"certapi chain: {chain}" : "certapi run";
         int failures = report.Rows.Count(r => !r.Passed && r.Error is null);
         int errors = report.Rows.Count(r => !r.Passed && r.Error is not null);
