@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Text.Json.Nodes;
 using ApiTester.Cli.Mcp;
 using ApiTester.Core;
@@ -144,13 +145,20 @@ public static partial class McpCommand
             ToolResult tr;
             try { tr = raw.Handler(a); }
             catch (OperationCanceledException) { tr = Err("cancelled"); }
+            catch (RegexMatchTimeoutException) { tr = Withheld(); }
             catch (Exception ex) { tr = Err(ex.Message); }
             finally { callTelemetry.Value = null; }
             sw.Stop();
 
             // The generated client comes back as "code", which in an answer from a server is a sign-in code.
             bool wroteCode = raw.Name == "export_sdk" && !tr.IsError;
-            string finalJson = dlp.HasRedaction ? dlp.RedactOutput(tr.Json, wroteCode ? "code" : null) : tr.Json;
+            string finalJson = tr.Json;
+            try { if (dlp.HasRedaction) finalJson = dlp.RedactOutput(tr.Json, wroteCode ? "code" : null); }
+            catch (RegexMatchTimeoutException)
+            {
+                tr = Withheld();
+                (finalJson, wroteCode, telemetry.Redacted) = (tr.Json, false, true);
+            }
             bool redacted = telemetry.Redacted || !string.Equals(finalJson, tr.Json, StringComparison.Ordinal);
             long outBytes = Encoding.UTF8.GetByteCount(finalJson);
             bool wasDryRun = budget.DryRun && finalJson.Contains("\"dryRun\":true", StringComparison.Ordinal);
@@ -165,6 +173,9 @@ public static partial class McpCommand
             return !string.Equals(finalJson, tr.Json, StringComparison.Ordinal) || wroteCode
                 ? new ToolResult(finalJson, tr.IsError) { IsRedacted = wroteCode } : tr;
         }
+
+        private static ToolResult Withheld() =>
+            Err("The call was made, but a --redact-regex took too long over its answer, so the answer is withheld. Do not repeat the call.");
 
         private static bool CannotLog(Exception ex) => ex is IOException or UnauthorizedAccessException or InvalidDataException;
 
