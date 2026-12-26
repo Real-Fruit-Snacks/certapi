@@ -139,6 +139,8 @@ public static class CorsCommand
         Task<ApiResponse> SendNoCert(ApiRequest r) =>
             services.Client.SendAsync(r, null, transport, predicates.For(new Uri(r.Url).Host), cancellationToken: services.Cancel);
 
+        if (webSocket && services.SafeMode && SafeModePolicy.DescribeHttpBlock("GET", headers) is { } blocked)
+            throw new CliUsageException(blocked);
         if (webSocket)
             return RunWebSocket(url, target, origins, audit, headers, cert, transport, predicates.For(target.Host), json, quiet, stdout, services);
         if (fromHar is not null)
