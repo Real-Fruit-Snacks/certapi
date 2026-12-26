@@ -109,7 +109,7 @@ public class StreamAnswerCliTests
         // A WebSocket that opens and then stays silent: the mock's echo answers only what it is sent,
         // which for the SignalR handshake is the handshake itself, so the reply is not one.
         await using var hub = await SilentWebSocket.StartAsync();
-        var r = Run(1, "signalr", hub.Url, "--skip-negotiation", "--invoke", "X");
+        var r = Run(4, "signalr", hub.Url, "--skip-negotiation", "--invoke", "X");
         Assert.Equal(1, r.Code);
         Assert.Contains("no answer to the SignalR handshake", r.Err);
     }
