@@ -12,6 +12,11 @@ in legacy mode cannot show it, and is told so.
   --workspace <file>     Workspace JSON file to load collections and defaults from
   --once                 Render one plain snapshot frame and exit (useful for scripts)
 
+A saved request is sent as `certapi run` sends it: with its {{variables}} (the active
+environment's), its sign-in, its certificate and its transport settings. One whose variables have
+no value is not sent. The proxy, CA files, certificate and headers of a configuration profile
+apply; see `certapi config --help`.
+
 Keys:
   Enter / Ctrl+R   Send the current request
   Ctrl+K           Open fuzzy certificate & collection picker

@@ -182,6 +182,12 @@ public sealed class TuiWorkbench
     public string? RequestContentType { get; set; }
     public string? SelectedCertLabel { get; set; }
     public string? SelectedCertThumbprint { get; set; }
+    /// <summary>The saved request that was picked: it is sent as `certapi run` sends it, with its
+    /// variables, sign-in, certificate and transport. Null for the address the workbench began with.</summary>
+    public RequestModel? Saved { get; private set; }
+    // The certificate chosen for the session, while the one of a saved request stands in for it.
+    private (string? Label, string? Thumbprint) _sessionCert;
+    private bool _certOfRequest;
     public int ActiveTab { get; set; } // 0=Pretty, 1=Raw, 2=Headers, 3=Diagnostics
     public int ScrollOffset { get; set; }
     public bool PickerOpen { get; set; }
@@ -249,6 +255,7 @@ public sealed class TuiWorkbench
                     {
                         SelectedCertLabel = chosen.Label;
                         SelectedCertThumbprint = chosen.Value;
+                        _certOfRequest = false;
                         StatusMessage = $"Selected cert: {chosen.Label}";
                     }
                     else if (chosen.Kind == "req")
@@ -260,6 +267,8 @@ public sealed class TuiWorkbench
                             RequestHeaders = saved.Headers.Where(h => h.Enabled).Select(h => new KeyValuePair<string, string>(h.Name, h.Value)).ToList();
                             RequestBody = string.IsNullOrEmpty(saved.Body) ? null : saved.Body;
                             RequestContentType = saved.ContentType;
+                            Saved = saved;
+                            UseCertificateOf(saved);
                         }
                         else
                         {
@@ -327,6 +336,17 @@ public sealed class TuiWorkbench
         else if (key.Key == ConsoleKey.PageDown) Scroll(10);
         else if (key.Key == ConsoleKey.PageUp) Scroll(-10);
         return false;
+    }
+
+    /// <summary>Selects the certificate a saved request names, and the session's own again for one that
+    /// names none.</summary>
+    private void UseCertificateOf(RequestModel saved)
+    {
+        if (!_certOfRequest) _sessionCert = (SelectedCertLabel, SelectedCertThumbprint);
+        _certOfRequest = !string.IsNullOrEmpty(saved.CertThumbprint);
+        (SelectedCertLabel, SelectedCertThumbprint) = _certOfRequest
+            ? (PickerItems.Find(i => i.Kind == "cert" && i.Value.Equals(saved.CertThumbprint, StringComparison.OrdinalIgnoreCase)).Label ?? saved.CertThumbprint, saved.CertThumbprint)
+            : _sessionCert;
     }
 
     public void Render(TuiBuffer buf)

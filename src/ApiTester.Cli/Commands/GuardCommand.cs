@@ -19,8 +19,8 @@ public static class GuardCommand
         string? sloRaw = args.Value("--slo-ms");
         string? warnDaysRaw = args.Value("--cert-warn-days");
         string? certSelector = args.Value("--cert");
-        string store = args.Value("--store") ?? "CurrentUser";
-        bool insecure = args.Flag("--insecure");
+        string store = args.Value("--store") ?? services.Profile?.Store ?? "CurrentUser";
+        bool insecure = args.Switch("--insecure", services.Profile?.Insecure);
         string? listenPortRaw = args.Value("--listen-port");
         string? webhook = args.Value("--webhook");
         bool once = args.Flag("--once");
@@ -84,26 +84,13 @@ public static class GuardCommand
                     throw new CliUsageException($"guard target '{t.Name}': {safeBlock}");
         }
 
-        X509Certificate2? cert = null;
-        if (!string.IsNullOrWhiteSpace(certSelector))
-        {
-            bool machine = store.Equals("LocalMachine", StringComparison.OrdinalIgnoreCase);
-            var certs = services.ListCertificates(machine);
-            try
-            {
-                var hit = certs.FirstOrDefault(c =>
-                    c.Thumbprint.Equals(certSelector, StringComparison.OrdinalIgnoreCase) ||
-                    c.Subject.Contains(certSelector, StringComparison.OrdinalIgnoreCase))
-                    ?? throw new CliUsageException($"--cert '{certSelector}' matched no client certificate in {store}.");
-                cert = services.Own(services.FindCertificate(hit.Thumbprint)
-                    ?? throw new CliUsageException($"--cert '{certSelector}' could not be opened from {store}."));
-            }
-            finally { foreach (var c in certs) c.Certificate?.Dispose(); }
-        }
+        X509Certificate2? cert = string.IsNullOrWhiteSpace(certSelector)
+            ? ProfileConnection.Certificate(store, services, stderr)
+            : ProfileConnection.StoreCertificate(certSelector, "--cert", store, services, stderr);
 
-        var state = CliWorkspace.LoadLight(null, services.LiveStatePath);
+        var state = CliWorkspace.LoadLight(services.Profile?.Workspace, services.LiveStatePath);
         var trust = new TrustPredicates(state);
-        var transport = new TransportOptions { IgnoreServerCertificateErrors = insecure, Retries = 0 };
+        var transport = ProfileConnection.Transport(insecure, services);
 
         var guard = new PostureGuard(services.Client, targets, cert, transport, host => trust.For(host), webhook, stderr.WriteLine);
         try
