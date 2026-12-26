@@ -200,7 +200,11 @@ public sealed class McpBodyRedactionTests : IDisposable
             ("Latin-1 with a NUL", t => Encoding.Latin1.GetBytes(t + "\0"), "application/json; charset=iso-8859-1", false),
         };
         var wrong = new List<string>();
-        foreach (var (field, value) in new[] { ("password", "SYNTHVALUE"), ("a", "person@example.test"), ("a", "123-45-6789"), ("a", "un café noir") })
+        foreach (var (options, field, value) in new[]
+        {
+            (Both, "password", "SYNTHVALUE"), (Both, "a", "person@example.test"), (Both, "a", "123-45-6789"), (Both, "a", "un café noir"),
+            (PiiOnly, "password", "SYNTHVALUE"), (PiiOnly, "a", "person@example.test"),
+        })
             foreach (var (what, bytes, type, right) in charsets)
                 foreach (string pad in new[] { "", " " })
                     foreach (int packed in new[] { 0, 1, 2 })
@@ -208,10 +212,10 @@ public sealed class McpBodyRedactionTests : IDisposable
                         {
                             byte[] body = bytes($"{{\"{field}\":\"{value}\",\"b\":\"kept\"}}{pad}" + (what.StartsWith("Latin") ? "é" : "文文"));
                             for (int i = 0; i < packed; i++) body = Gzip(body);
-                            var shown = Redacted(Answer(body[..^cut], type, cut > 0, [.. Enumerable.Repeat("gzip", packed)]));
+                            var shown = Redacted(Answer(body[..^cut], type, cut > 0, [.. Enumerable.Repeat("gzip", packed)]), options);
                             string[] read = shown is null ? [] : Readings(shown.Body);
                             if (read.Any(r => r.Contains(value)) || (right && (packed == 0 || cut == 0) && !read.Any(r => r.Contains("kept"))))
-                                wrong.Add($"{value}, {what}{(pad == "" ? "" : ", padded")}, compressed {packed} times, cut by {cut}: {(shown is null ? "left out" : read[0])}");
+                                wrong.Add($"{value}, {(options == Both ? "" : "without a pattern, ")}{what}{(pad == "" ? "" : ", padded")}, compressed {packed} times, cut by {cut}: {(shown is null ? "left out" : read[0])}");
                         }
         Assert.True(wrong.Count == 0, wrong.Count + "\n" + string.Join("\n", wrong.Take(20)));
     }
@@ -295,6 +299,25 @@ public sealed class McpBodyRedactionTests : IDisposable
         using (var brotli = new BrotliStream(packed, CompressionMode.Compress, true)) brotli.Write(body);
         return packed.ToArray();
     }
+
+    /// <summary>Small servers written in C send it.</summary>
+    [Fact]
+    public void The_nul_that_ends_a_text_is_no_other_charset()
+    {
+        foreach (var options in new[] { PiiOnly, Both })
+        {
+            var harmless = Answer("{\"ok\":1,\"name\":\"José\"}\0"u8.ToArray(), "application/json");
+            Assert.Same(harmless, Redacted(harmless, options));
+            Assert.Equal("{\"password\":\"[REDACTED]\",\"mail\":\"[REDACTED_EMAIL]\"}\0\0",
+                Encoding.UTF8.GetString(Redacted(harmless with { Body = "{\"password\":\"SYNTHVALUE\",\"mail\":\"person@example.test\"}\0\0"u8.ToArray() }, options)!.Body));
+            Assert.Null(Redacted(harmless with { Body = "{\"ok\":\0 1}\0"u8.ToArray() }, options));
+        }
+    }
+
+    /// <summary>The last letter of UTF-16 can end with that NUL as well, and the others be letters of ASCII.</summary>
+    [Fact]
+    public void A_charset_that_is_named_goes_before_a_closing_nul() =>
+        Assert.Equal("[REDACTED_CUSTOM]!", Encoding.Unicode.GetString(Redacted(Answer(Encoding.Unicode.GetBytes("你好!"), "text/plain; charset=utf-16"), new() { RedactRegexPatterns = ["你好"] })!.Body));
 
     /// <summary>The headers of an answer belong to the body that is shown.</summary>
     [Fact]
