@@ -39,8 +39,7 @@ public static class NetscapeCookies
             string path = f[2].Length == 0 ? "/" : f[2];
             bool secure = f[3].Equals("TRUE", StringComparison.OrdinalIgnoreCase);
             // Some programs write "never" as a number no date reaches, or a date in milliseconds.
-            if (long.TryParse(f[4], out long expires) && expires > 0 && expires <= DateTimeOffset.MaxValue.ToUnixTimeSeconds() &&
-                DateTimeOffset.FromUnixTimeSeconds(expires) < now) continue;
+            if (long.TryParse(f[4], out long expires) && expires > 0 && JwtInspector.FromUnixSeconds(expires) < now) continue;
             bool hostOk = uri.Host.Equals(domain, StringComparison.OrdinalIgnoreCase) ||
                           (subdomains && uri.Host.EndsWith("." + domain, StringComparison.OrdinalIgnoreCase));
             bool pathOk = uri.AbsolutePath.StartsWith(path, StringComparison.Ordinal) &&

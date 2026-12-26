@@ -916,7 +916,9 @@ public sealed class DigitalTwinServer : IAsyncDisposable
     private async Task ServeSseCassetteAsync(NetworkStream stream, CassetteEntry entry, CancellationToken ct)
     {
         var head = new StringBuilder();
-        head.Append("HTTP/1.1 200 OK\r\n");
+        int status = entry.StatusCode > 0 ? entry.StatusCode : 200;
+        head.Append("HTTP/1.1 ").Append(status).Append(' ')
+            .Append(string.IsNullOrWhiteSpace(entry.StatusText) ? ReasonPhrase(status) : ApiResponse.Printable(entry.StatusText)).Append("\r\n");
         head.Append("Content-Type: text/event-stream; charset=utf-8\r\n");
         head.Append("Cache-Control: no-cache\r\n");
         if (entry.ResponseHeaders is { Count: > 0 })

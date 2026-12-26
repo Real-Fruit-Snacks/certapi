@@ -112,7 +112,7 @@ inherits. Here `lab` refuses an untrusted server certificate even though the gat
 |---|---|
 | `name` | The site's name: mounted at `/name`, and at `name.gw.localhost` under `--vhost`. Letters, digits and inner hyphens |
 | `prefix` | Mount at this path instead of `/name`. With a `name` too, the name still labels the site in the table and is its `--vhost` host. `path` is accepted as a synonym |
-| `upstream` | The site's absolute `https://` (or `http://`) URL; only scheme, host and port are used, and credentials in it are refused. `url` is accepted as a synonym |
+| `upstream` | The site's absolute `https://` (or `http://`) URL; only scheme, host and port are used: a path in it is dropped, with a note at the start, and credentials in it are refused. `url` is accepted as a synonym |
 | `cert` | A client certificate from the Windows store (subject or thumbprint), instead of the gateway's `--cert` |
 | `certFile`, `certPassword`, `keyFile` | A client certificate from a file instead |
 | `insecure` | `true` accepts any server certificate for this site; `false` insists on a valid one even under `--insecure`. A JSON boolean |
@@ -445,9 +445,9 @@ same header to both a set flag and a remove flag on the same side removes it, si
 setting. On the response side these rules apply *after* `--browser`'s own rewrites (CORS, cookies,
 `Location`), so a header you set here wins over one the gateway injected.
 
-`Connection`, `Keep-Alive`, `Transfer-Encoding`, `Content-Length`, `TE`, `Trailer`, `Upgrade`,
+`Connection`, `Proxy-Connection`, `Keep-Alive`, `Transfer-Encoding`, `Content-Length`, `TE`, `Trailer`, `Upgrade`,
 `Proxy-Authenticate`, `Proxy-Authorization`, and `Host` are refused with a usage error naming the
-header and why, rather than silently ignored — the first nine frame the HTTP message and the HTTP
+header and why, rather than silently ignored — the first ten frame the HTTP message and the HTTP
 stack manages them, and `Host` is set by the gateway's own HTTP client from the upstream URI, so a
 rule for it would only ever half-apply. A header name that is missing, or that carries a character
 an HTTP field name cannot hold — a space, an embedded colon — is a usage error too, for the same

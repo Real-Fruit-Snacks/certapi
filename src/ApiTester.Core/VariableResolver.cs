@@ -129,6 +129,9 @@ public static partial class VariableResolver
         return found;
     }
 
+    /// <summary>The variables a text names, each once.</summary>
+    internal static IReadOnlyList<string> Names(string template) => Resolve(template, new Dictionary<string, string>(), _ => null).Unresolved;
+
     /// <summary>The variables <paramref name="template"/> names that have no value: undefined ones, and
     /// secrets that are only a name here (<see cref="VariableSet"/>).</summary>
     internal static IEnumerable<string> WithoutValue(string template, IReadOnlyDictionary<string, string> vars)

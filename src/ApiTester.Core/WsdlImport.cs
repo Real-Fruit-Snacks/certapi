@@ -179,7 +179,7 @@ public static class WsdlImport
                     {
                         string prefix = "ns" + parts.Count;
                         qualified = $"{prefix}:{element}";
-                        parts.Add($"      <!-- {partName}: element {element} — fill in from the schema -->\n      <{qualified} xmlns:{prefix}=\"{ns}\"></{qualified}>");
+                        parts.Add($"      <!-- {partName}: element {element} — fill in from the schema -->\n      <{qualified} xmlns:{prefix}=\"{SecurityElement.Escape(ns)}\"></{qualified}>");
                         continue;
                     }
                 }
@@ -200,7 +200,7 @@ public static class WsdlImport
         if (parts.Count > 0 && allElements)
             return $"""
             <?xml version="1.0" encoding="UTF-8"?>
-            <soap:Envelope xmlns:soap="{envelopeNs}" xmlns:tns="{targetNamespace}">
+            <soap:Envelope xmlns:soap="{envelopeNs}" xmlns:tns="{SecurityElement.Escape(targetNamespace)}">
               <soap:Header/>
               <soap:Body>
             {body.Replace("\n      ", "\n    ").Replace("      <!--", "    <!--")}
@@ -213,7 +213,7 @@ public static class WsdlImport
         string declared = ownNamespace ? $" xmlns:op=\"{SecurityElement.Escape(rpcNamespace)}\"" : "";
         return $"""
             <?xml version="1.0" encoding="UTF-8"?>
-            <soap:Envelope xmlns:soap="{envelopeNs}" xmlns:tns="{targetNamespace}">
+            <soap:Envelope xmlns:soap="{envelopeNs}" xmlns:tns="{SecurityElement.Escape(targetNamespace)}">
               <soap:Header/>
               <soap:Body>
                 <{wrapper}{declared}>

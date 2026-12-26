@@ -106,10 +106,18 @@ public static class HarWriter
                             MimeType = type,
                             Comment = $"body not kept: with {fileName ?? part.FilePath} it is over the {GatewayRecorder.MaxBodyBytes / (1024 * 1024)} MB a recording keeps per body"
                         };
-                    content.CopyTo(body);
+                    if (includeSecrets) content.CopyTo(body);
+                    else
+                    {
+                        using var held = new MemoryStream();
+                        content.CopyTo(held);
+                        body.Write(RedactBytes(held.ToArray(), partType ?? "text/plain"));
+                    }
                     Line("");
                 }
-                else Line(!includeSecrets && MarkdownSecrets.IsSecretField(part.Name) ? "[redacted]" : part.Value ?? "");
+                // A part can be a document of its own (-F 'json={...};type=application/json').
+                else Line(includeSecrets ? part.Value ?? "" : MarkdownSecrets.IsSecretField(part.Name) ? "[redacted]"
+                    : MarkdownSecrets.RedactBody(part.Value ?? "", partType));
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -173,7 +181,7 @@ public static class HarWriter
             {
                 Method = request.Method.Method,
                 Url = recordedUrl,
-                HttpVersion = "HTTP/1.1",
+                HttpVersion = VersionName(response.Connection?.HttpVersion),
                 Headers = requestHeaders,
                 QueryString = queryString,
                 PostData = postData
@@ -182,7 +190,7 @@ public static class HarWriter
             {
                 Status = response.StatusCode ?? 0,
                 StatusText = response.ReasonPhrase ?? "",
-                HttpVersion = "HTTP/1.1",
+                HttpVersion = VersionName(response.Connection?.HttpVersion),
                 Headers = responseHeaders,
                 Content = content,
                 RedirectUrl = redirectUrl
@@ -317,6 +325,11 @@ public static class HarWriter
 
     private static string TooLarge(long size) => $"body not kept: {size:N0} bytes is more than one JSON string can hold";
 
+    /// <summary>The httpVersion of an exchange, from the version it was made in ("2.0"): HAR readers know
+    /// the later two as HTTP/2 and HTTP/3.</summary>
+    internal static string VersionName(string? version) =>
+        string.IsNullOrEmpty(version) ? "HTTP/1.1" : version[0] switch { '2' => "HTTP/2", '3' => "HTTP/3", _ => "HTTP/" + version };
+
     private static HarContent BuildContent(byte[] body, string? contentType)
     {
         if (body.Length == 0) return new HarContent { Size = 0, MimeType = contentType ?? "", Text = "", Encoding = null };
@@ -344,14 +357,8 @@ public static class HarWriter
 
     /// <summary>The bytes of a body as they should be written into an archive. A file with text in it is
     /// read as that text, so a form or a JSON document sent from one is redacted as one typed in is;
-    /// anything else, and a body without a credential, keeps its bytes.</summary>
-    private static byte[] RedactBytes(byte[] body, string? contentType)
-    {
-        // Windows PowerShell writes a file as UTF-16. Latin-1 gives every other byte back as it was.
-        Encoding encoding = body is [0xFF, 0xFE, ..] ? Encoding.Unicode : Utf8.IsValid(body) ? Encoding.UTF8 : Encoding.Latin1;
-        int mark = body.AsSpan().StartsWith(encoding.Preamble) ? encoding.Preamble.Length : 0;
-        string text = encoding.GetString(body, mark, body.Length - mark);
-        string redacted = MarkdownSecrets.RedactBody(text, contentType);
-        return redacted == text ? body : [.. body.AsSpan(0, mark), .. encoding.GetBytes(redacted)];
-    }
+    /// anything else, and a body without a credential, keeps its bytes (the array that was given).</summary>
+    internal static byte[] RedactBytes(byte[] body, string? contentType, int depth = 0) =>
+        BodyBytes.Redact(body, contentType, text => MarkdownSecrets.ReplaceInBody(text, contentType, null, depth,
+            asWritten: text.Length == body.Length && !Utf8.IsValid(body), cut: true));
 }

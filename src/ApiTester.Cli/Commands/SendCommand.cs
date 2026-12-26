@@ -363,7 +363,10 @@ public static partial class SendCommand
 
     /// <summary>What `send --origin` reports: whether a page on the origin could read this
     /// response, without credentials and with them, and whether a preflight would have come first.</summary>
-    internal static IEnumerable<string> CorsLines(string origin, ApiRequest request, ApiResponse response)
+    internal static IEnumerable<string> CorsLines(string origin, ApiRequest request, ApiResponse response) =>
+        CorsText(origin, request, response).Select(line => ApiResponse.PrintableText(line));
+
+    private static IEnumerable<string> CorsText(string origin, ApiRequest request, ApiResponse response)
     {
         var sent = request.Headers.ToList();
         if (request.ContentType is { } ct) sent.Add(new("Content-Type", ct));

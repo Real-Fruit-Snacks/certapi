@@ -40,6 +40,15 @@ internal static class ResponseCharset
         }
     }
 
+    /// <summary>The text of an answer, whatever its charset is called: ReadAsStringAsync throws for a name .NET
+    /// does not know (utf8), and what the answer brings, a token for example, would be lost.</summary>
+    internal static async Task<string> ReadTextAsync(HttpContent content, CancellationToken ct)
+    {
+        byte[] body = await content.ReadAsByteArrayAsync(ct);
+        string? contentType = content.Headers.NonValidated.TryGetValues("Content-Type", out var type) ? type.ToString() : null;
+        return Encoding.UTF8.GetString(Utf8Json.Body(ToUtf8(body, contentType)).Span);
+    }
+
     /// <summary>The other way: recorded text as the bytes its Content-Type says they are. UTF-8 for a charset
     /// not written here, and for text the named one has no bytes for.</summary>
     internal static byte[] FromText(string text, string? contentType)
