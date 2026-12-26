@@ -583,7 +583,7 @@ public static class MarkdownSecrets
                 foreach (var key in obj.Select(p => p.Key).ToList())
                 {
                     if (obj[key] is not { } child) continue;
-                    var inField = hidden.In(key);
+                    var inField = hidden.In(key, child);
                     if (inField.Here && MayBeSecret(child))
                     {
                         obj[key] = StandIn;
@@ -676,3 +676,55 @@ internal readonly record struct HiddenValues(bool Here, bool Below, HiddenValues
         return new(secret || (Below && !MarkdownSecrets.IsAboutCredentials(field)), secret || Below);
     }
 }
+    /// <summary>Nothing of a specification; descriptions by a name that says what is described; or such a
+    /// description.</summary>
+    internal enum Spec : byte { None, ByName, Description }
+
+    private static readonly HashSet<string> Names =
+        ["properties", "patternProperties", "schemas", "definitions", "$defs", "parameters", "responses", "requestBodies", "headers", "content", "securitySchemes", "securityDefinitions"];
+
+    private static readonly HashSet<string> Numbers =
+        ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "minLength", "maxLength", "minItems", "maxItems", "minProperties", "maxProperties"];
+
+    private static readonly HashSet<string> Words =
+        ["query", "header", "path", "cookie", "body", "formData", "basic", "bearer", "digest", "form", "simple", "deepObject", "spaceDelimited", "pipeDelimited", "matrix", "label"];
+
+    private static readonly HashSet<string> Others =
+    [
+        "$ref", "type", "format", "pattern", "title", "description", "summary", "name", "in", "scheme", "style", "bearerFormat", "required", "nullable", "deprecated",
+        "readOnly", "writeOnly", "explode", "uniqueItems", "allowEmptyValue", "allowReserved", "additionalProperties", "items", "allOf", "anyOf", "oneOf", "not", "schema",
+        "example", "examples", "default", "const", "enum", "flows", "openIdConnectUrl", "xml", "externalDocs", "discriminator", "encoding", "links", "contentEncoding", "contentMediaType", "$comment"
+    ];
+
+    /// <summary>The same for a field whose value is known. In a specification, what a credential is made of
+    /// stays readable: where its schema is, its length, its pattern. An example of one, a default or a list of
+    /// the values it can have is hidden, and so is all that only looks like a specification.</summary>
+    public HiddenValues In(string field, System.Text.Json.Nodes.JsonNode value)
+    {
+        if (Place == Spec.ByName && Describes(value)) return new(false, Below || MarkdownSecrets.IsSecretField(field), Spec.Description);
+        var inField = In(field);
+        bool described = Place == Spec.Description;
+        if (Names.Contains(field) && value is System.Text.Json.Nodes.JsonObject && (described || !Below)) return inField with { Place = Spec.ByName };
+        if (!described) return inField;
+        bool stays = value switch
+        {
+            System.Text.Json.Nodes.JsonObject => field is "items" or "not" or "schema" or "additionalProperties" && Describes(value),
+            System.Text.Json.Nodes.JsonArray list => field is "allOf" or "anyOf" or "oneOf" ? list.All(Describes) : field == "required",
+            _ => Numbers.Contains(field) ? value.GetValueKind() == System.Text.Json.JsonValueKind.Number
+                : value.GetValueKind() == System.Text.Json.JsonValueKind.String && value.GetValue<string>() is var text &&
+                  (field switch
+                  {
+                      "$ref" => text.StartsWith("#/", StringComparison.Ordinal) || (!text.Contains('?') && (text.Contains(".json", StringComparison.Ordinal) || text.Contains(".yaml", StringComparison.Ordinal) || text.Contains(".yml", StringComparison.Ordinal))),
+                      "pattern" => true,
+                      "in" or "scheme" or "style" => Words.Contains(text),
+                      _ => false
+                  })
+        };
+        return stays ? new(false, Below, field == "required" ? Spec.None : Spec.Description) : inField;
+    }
+
+    /// <summary>Whether an object has only what describes a value in a specification.</summary>
+    private static bool Describes(System.Text.Json.Nodes.JsonNode? node) =>
+        node is System.Text.Json.Nodes.JsonObject { Count: > 0 } o &&
+        o.All(p => Others.Contains(p.Key) || Numbers.Contains(p.Key) || Names.Contains(p.Key) || p.Key.StartsWith("x-", StringComparison.Ordinal));
+
