@@ -116,7 +116,9 @@ public static class OpenApiImporter
         if (found)
             foreach (var p in place.EnumerateObject())
                 if (!item.TryGetProperty(p.Name, out _)) parts.Add(p.ToString());
-        using var doc = JsonDocument.Parse("{" + string.Join(",", parts) + "}");
+        // The text of a part can still have the comments its document was read with.
+        using var doc = JsonDocument.Parse("{" + string.Join(",", parts) + "}",
+            new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
         return doc.RootElement.Clone();
     }
 

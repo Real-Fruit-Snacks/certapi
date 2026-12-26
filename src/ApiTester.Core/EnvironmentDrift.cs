@@ -157,7 +157,7 @@ public static class EnvironmentDriftRunner
 
     private static readonly HashSet<string> OpenApiHttpMethods = new(StringComparer.OrdinalIgnoreCase)
     {
-        "get", "post", "put", "patch", "delete", "head", "options"
+        "get", "post", "put", "patch", "delete", "head", "options", "trace"
     };
 
     public static bool IsSafeMethod(string? method) =>
@@ -219,7 +219,8 @@ public static class EnvironmentDriftRunner
     /// <summary>Parses an OpenAPI 3.x / Swagger 2.0 JSON specification into <see cref="DriftOperation"/>s
     /// retaining cloned response sub-schemas AND the root <see cref="JsonElement"/> so that a response is
     /// checked with the schemas its <c>$ref</c>s reach, as <see cref="OpenApiSchemas"/> writes them.</summary>
-    public static List<DriftOperation> FromOpenApi(string openApiJson, IReadOnlyDictionary<string, string>? pathParamVars = null)
+    /// <param name="warnings">Gets what the document has and the list has not.</param>
+    public static List<DriftOperation> FromOpenApi(string openApiJson, IReadOnlyDictionary<string, string>? pathParamVars = null, List<string>? warnings = null)
     {
         if (string.IsNullOrWhiteSpace(openApiJson))
             throw new FormatException("OpenAPI specification is empty.");
@@ -236,15 +237,19 @@ public static class EnvironmentDriftRunner
         if (!root.TryGetProperty("paths", out var paths) || paths.ValueKind != JsonValueKind.Object)
             return ops;
 
+        List<string> elsewhere = new(), unknown = new();
         foreach (var pathProp in paths.EnumerateObject())
         {
             string rawPath = pathProp.Name;
             if (pathProp.Value.ValueKind != JsonValueKind.Object) continue;
+            var item = OpenApiImporter.PathItem(pathProp.Value, root, out string? missing);
+            if (missing is not null) elsewhere.Add($"{rawPath} ({missing})");
+            unknown.AddRange(OpenApiImporter.OtherOperations(item).Select(method => method + " " + rawPath));
 
             // Collect path-level parameter defaults if present
-            var pathDefaults = ExtractParamExamples(pathProp.Value, root);
+            var pathDefaults = ExtractParamExamples(item, root);
 
-            foreach (var opProp in pathProp.Value.EnumerateObject())
+            foreach (var opProp in item.EnumerateObject())
             {
                 if (!OpenApiHttpMethods.Contains(opProp.Name) || opProp.Value.ValueKind != JsonValueKind.Object)
                     continue;
@@ -293,6 +298,10 @@ public static class EnvironmentDriftRunner
                 });
             }
         }
+        if (elsewhere.Count > 0)
+            warnings?.Add("these paths are not compared, because what their $ref names is not in this document: " + ImportText.Listed(elsewhere));
+        if (unknown.Count > 0)
+            warnings?.Add("these operations are not compared, because certapi does not know their method: " + ImportText.Listed(unknown));
 
         return ops;
     }
@@ -434,7 +443,9 @@ public static class EnvironmentDriftRunner
                 LeftUrl = safeLeftUrl,
                 RightUrl = safeRightUrl,
                 Skipped = true,
-                SkipReason = "mutating method skipped by default (pass --include-mutations to run)",
+                // The answer to TRACE is the request itself, which differs between any two servers.
+                SkipReason = (op.Method.Equals("TRACE", StringComparison.OrdinalIgnoreCase) ? "TRACE" : "mutating method") +
+                             " skipped by default (pass --include-mutations to run)",
                 HighestSeverity = "none"
             };
         }
