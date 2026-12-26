@@ -154,11 +154,11 @@ public static class CorsCommand
                 ? CorsSuggest.For(new CorsNeeds(new[] { result.BaseOrigin }, new[] { "GET" }, Array.Empty<string>(), Array.Empty<string>(), true, false), suggestFor, maxAge)
                 : null;
             if (json) stdout.WriteLine(AuditJson(result, MarkdownSecrets.RedactUrl(url), suggestion));
-            else if (quiet) stdout.WriteLine(result.Worst is { } w ? $"{w.ToString().ToUpperInvariant()}: {result.Findings[0].Title}" : "no findings");
+            else if (quiet) stdout.WriteLine(result.Worst is { } w ? $"{w.ToString().ToUpperInvariant()}: {result.Findings[0].Title}" : result.Incomplete is { } why ? "incomplete: " + why : "no findings");
             else stdout.WriteLine(CorsAudit.Describe(result, MarkdownSecrets.RedactUrl(url)));
             if (suggestion is not null && !json)
                 stdout.WriteLine("\n" + suggestion);
-            return result.Worst is CorsSeverity.High or CorsSeverity.Medium ? ExitCodes.Failure : ExitCodes.Ok;
+            return result.Incomplete is not null || result.Worst is CorsSeverity.High or CorsSeverity.Medium ? ExitCodes.Failure : ExitCodes.Ok;
         }
 
         if (diffUrl is not null)
@@ -265,14 +265,15 @@ public static class CorsCommand
         var list = audit ? CorsAudit.ProbesFor(trusted) : origins.Select(o => ("origin", o)).ToList();
         var probes = WebSocketOrigins.ProbeAsync(list, Connect).GetAwaiter().GetResult();
         var findings = audit ? WebSocketOrigins.Grade(probes) : null;
+        string? incomplete = audit ? WebSocketOrigins.Incomplete(probes) : null;
         if (json)
             stdout.WriteLine(WebSocketJson(MarkdownSecrets.RedactUrl(url), probes, findings));
         else if (quiet)
             stdout.WriteLine(findings is not null
-                ? findings.Count == 0 ? "no findings" : $"{findings[0].Severity.ToString().ToUpperInvariant()}: {findings[0].Title}"
+                ? findings.Count == 0 ? incomplete is null ? "no findings" : "incomplete: " + incomplete : $"{findings[0].Severity.ToString().ToUpperInvariant()}: {findings[0].Title}"
                 : string.Join("\n", probes.Select(p => $"{p.Origin}: {(p.Accepted ? "accepted" : "refused")}")));
         else stdout.WriteLine(WebSocketOrigins.Describe(probes, findings, MarkdownSecrets.RedactUrl(url)));
-        if (audit) return findings!.Any(f => f.Severity is CorsSeverity.High or CorsSeverity.Medium) ? ExitCodes.Failure : ExitCodes.Ok;
+        if (audit) return incomplete is not null || findings!.Any(f => f.Severity is CorsSeverity.High or CorsSeverity.Medium) ? ExitCodes.Failure : ExitCodes.Ok;
         return probes.All(p => p.Accepted) ? ExitCodes.Ok : ExitCodes.Failure;
     }
 
@@ -545,6 +546,7 @@ public static class CorsCommand
             w.WriteStartObject();
             w.WriteString("url", url);
             CliJson.WriteNullableString(w, "worst", findings is null || findings.Count == 0 ? null : findings.Max(f => f.Severity).ToString().ToLowerInvariant());
+            if (findings is not null) CliJson.WriteNullableString(w, "incomplete", WebSocketOrigins.Incomplete(probes));
             if (findings is null) w.WriteNull("findings");
             else
             {
@@ -603,6 +605,7 @@ public static class CorsCommand
             w.WriteString("url", url);
             w.WriteString("trustedOrigin", result.BaseOrigin);
             CliJson.WriteNullableString(w, "worst", result.Worst?.ToString().ToLowerInvariant());
+            CliJson.WriteNullableString(w, "incomplete", result.Incomplete);
             w.WriteStartArray("findings");
             foreach (var f in result.Findings)
             {

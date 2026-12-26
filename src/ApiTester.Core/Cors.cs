@@ -304,13 +304,31 @@ public static class CorsRules
         string hb = b.Host.TrimEnd('.').ToLowerInvariant();
         if (ha == hb) return true;
         if (System.Net.IPAddress.TryParse(ha, out _) || System.Net.IPAddress.TryParse(hb, out _)) return false;
+        return SiteKey(ha) == SiteKey(hb);
+
+        // The name under the public suffix: one label more than the suffix has.
         static string SiteKey(string h)
         {
             var parts = h.Split('.');
-            return parts.Length >= 2 ? parts[^2] + "." + parts[^1] : h;
+            int suffix = Math.Min(4, parts.Length);
+            while (suffix > 1 && !SharedSuffixes.Contains(string.Join('.', parts[^suffix..])) &&
+                   !(suffix == 2 && parts[^1].Length == 2 && CountrySecondLevels.Contains(parts[^2]))) suffix--;
+            return parts.Length > suffix ? string.Join('.', parts[^(suffix + 1)..]) : h;
         }
-        return SiteKey(ha) == SiteKey(hb);
     }
+
+    // Names under which anyone can register one, from the Public Suffix List: what most country domains use
+    // as a second level, and the hosts that API and front-end pages are most often found under. The whole
+    // list has some ten thousand entries.
+    private static readonly HashSet<string> CountrySecondLevels = new(StringComparer.Ordinal) { "ac", "co", "com", "edu", "gob", "gov", "mil", "net", "org" };
+    private static readonly HashSet<string> SharedSuffixes = new(StringComparer.Ordinal)
+    {
+        "ltd.uk", "me.uk", "nhs.uk", "plc.uk", "sch.uk", "ne.jp", "or.jp", "go.jp", "ne.kr", "or.kr", "go.kr",
+        "github.io", "gitlab.io", "pages.dev", "workers.dev", "vercel.app", "netlify.app", "web.app", "firebaseapp.com",
+        "appspot.com", "herokuapp.com", "onrender.com", "fly.dev", "azurewebsites.net", "azurestaticapps.net", "azureedge.net",
+        "azure-api.net", "cloudfront.net", "ngrok.io", "ngrok.app", "ngrok.dev", "ngrok-free.app", "ngrok-free.dev",
+        "s3.amazonaws.com", "blob.core.windows.net", "web.core.windows.net",
+    };
 
     /// <summary>Judge the actual response, and say which of its headers a script can read.</summary>
     public static (List<string> Problems, List<string> Passed, List<string> Notes, List<string> Readable, List<string> Hidden) CheckResponse(
@@ -588,10 +606,11 @@ public static class CorsProbe
                 Origin = tainted ? "null" : hopRequest.Origin,
                 Method = nextMethod,
                 // A browser drops a body's headers when the method becomes GET, and the
-                // Authorization header when the redirect leaves the origin.
+                // Authorization header when the redirect leaves the origin. The other host gets
+                // cookies of its own, never those of the first.
                 Headers = hopRequest.Headers
                     .Where(x => nextMethod == method || !x.Key.StartsWith("Content-", StringComparison.OrdinalIgnoreCase))
-                    .Where(x => !crossOrigin || !x.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase))
+                    .Where(x => !crossOrigin || !(x.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase) || x.Key.Equals("Cookie", StringComparison.OrdinalIgnoreCase)))
                     .ToList()
             };
             current = next;
@@ -683,6 +702,22 @@ public sealed record CorsAuditProbe(string Kind, string Origin, int? Status, str
 public sealed record CorsAuditResult(IReadOnlyList<CorsAuditProbe> Probes, IReadOnlyList<CorsFinding> Findings, string BaseOrigin)
 {
     public CorsSeverity? Worst => Findings.Count == 0 ? null : Findings.Max(f => f.Severity);
+
+    /// <summary>Why the preflight from an unknown origin got no answer, or null when it did.</summary>
+    public string? PreflightError { get; init; }
+
+    /// <summary>What was not checked because the server gave no answer, or null when all of it was. Without
+    /// an answer there is nothing to find, which is not the same as finding nothing.</summary>
+    public string? Incomplete
+    {
+        get
+        {
+            int silent = Probes.Count(p => p.Error is not null) + (PreflightError is null ? 0 : 1), sent = Probes.Count + 1;
+            return silent == 0 ? null
+                : silent == sent ? $"none of the {sent} requests got an answer, so nothing was checked"
+                : $"{silent} of the {sent} requests got no answer, so there may be more to find";
+        }
+    }
 }
 
 /// <summary>`cors --audit`: sends the origins that catch the common CORS mistakes — any origin
@@ -837,7 +872,10 @@ public static class CorsAudit
                     $"An OPTIONS preflight from {trustedOrigin} without a client certificate {(noCertPreflight.Error is not null ? "failed at TLS/transport (" + noCertPreflight.Error.Message + ")" : $"returned {noCertPreflight.StatusCode}")}; Fetch sends preflights without credentials, so browsers may fail before CORS runs."));
         }
 
-        return new CorsAuditResult(probes, findings.OrderByDescending(f => f.Severity).ToList(), $"{trusted.Scheme}://{trusted.Authority}");
+        return new CorsAuditResult(probes, findings.OrderByDescending(f => f.Severity).ToList(), $"{trusted.Scheme}://{trusted.Authority}")
+        {
+            PreflightError = preflight.Error?.Message
+        };
     }
 
     public static string Describe(CorsAuditResult result, string url)
@@ -850,14 +888,14 @@ public static class CorsAudit
             string answer = p.Error is not null ? "no answer: " + p.Error
                 : p.AllowOrigin is null ? "no Access-Control-Allow-Origin"
                 : $"Access-Control-Allow-Origin: {p.AllowOrigin}{(p.AllowCredentials ? " + credentials" : "")}";
-            sb.Append("  ").Append(p.Reflected ? "allowed  " : p.AllowOrigin == "*" ? "any (*)  " : "refused  ")
+            sb.Append("  ").Append(p.Error is not null ? "unknown  " : p.Reflected ? "allowed  " : p.AllowOrigin == "*" ? "any (*)  " : "refused  ")
               .Append(p.Kind.PadRight(18)).Append(p.Origin.PadRight(width)).Append(' ').AppendLine(answer);
         }
-        if (result.Findings.Count == 0) sb.AppendLine("findings   none: only the origins it should allow were allowed");
-        else
-            foreach (var f in result.Findings)
-                sb.Append(f.Severity.ToString().ToUpperInvariant().PadRight(7)).Append("    ").Append(f.Title).Append(". ").AppendLine(f.Detail);
-        if (result.Probes.FirstOrDefault(p => p.Kind == "trusted origin") is { Reflected: false, AllowOrigin: not "*" })
+        if (result.Findings.Count == 0 && result.Incomplete is null) sb.AppendLine("findings   none: only the origins it should allow were allowed");
+        foreach (var f in result.Findings)
+            sb.Append(f.Severity.ToString().ToUpperInvariant().PadRight(7)).Append("    ").Append(f.Title).Append(". ").AppendLine(f.Detail);
+        if (result.Incomplete is { } missing) sb.Append("incomplete ").AppendLine(missing);
+        if (result.Probes.FirstOrDefault(p => p.Kind == "trusted origin") is { Error: null, Reflected: false, AllowOrigin: not "*" })
             sb.AppendLine("note       the trusted origin itself was not allowed; give the origin the API is meant to serve with --origin");
         return sb.ToString().TrimEnd();
     }
@@ -1280,7 +1318,11 @@ public static class CorsSuggest
 }
 
 /// <summary>A WebSocket handshake tried with one Origin: accepted (101) or not.</summary>
-public sealed record WebSocketOriginProbe(string Kind, string Origin, bool Accepted, int? Status, string? Error);
+public sealed record WebSocketOriginProbe(string Kind, string Origin, bool Accepted, int? Status, string? Error)
+{
+    /// <summary>Whether the server said anything: a handshake it refuses has a status as well.</summary>
+    public bool Answered => Accepted || Status is not null;
+}
 
 /// <summary>WebSockets and Origin: CORS does not apply to a WebSocket, and a browser sends the
 /// page's cookies and client certificate on the handshake whatever the page — so the server's own
@@ -1302,6 +1344,15 @@ public static class WebSocketOrigins
         return probes;
     }
 
+    /// <summary>Why the audit says nothing about the server, or null when it does. Some servers close the
+    /// connection on an origin they refuse, so one handshake without an answer is a refusal, as long as
+    /// the trusted origin, which is tried last, gets one.</summary>
+    public static string? Incomplete(IReadOnlyList<WebSocketOriginProbe> probes) =>
+        !probes.Any(p => p.Answered) ? $"none of the {probes.Count} handshakes got an answer, so nothing was checked"
+        : probes.FirstOrDefault(p => p.Kind == "trusted origin") is { Answered: false }
+            ? "the handshake from the trusted origin got no answer, so the server may be down and a refusal above says nothing"
+        : null;
+
     public static IReadOnlyList<CorsFinding> Grade(IReadOnlyList<WebSocketOriginProbe> probes)
     {
         var findings = new List<CorsFinding>();
@@ -1316,6 +1367,13 @@ public static class WebSocketOrigins
             if (Accepted(kind) && !Accepted("arbitrary origin"))
                 findings.Add(new CorsFinding(CorsSeverity.High, $"The Origin check matches {title}",
                     $"{Why}a look-alike domain anyone can register ({probes.First(p => p.Kind == kind).Origin}) is accepted."));
+        foreach (var (kind, what) in new[] { ("userinfo look-alike", "a userinfo look-alike (@)"), ("underscore look-alike", "an underscore look-alike"), ("backtick look-alike", "a backtick look-alike") })
+            if (Accepted(kind) && !Accepted("arbitrary origin"))
+                findings.Add(new CorsFinding(CorsSeverity.High, $"The Origin check is bypassed by {what}",
+                    $"{Why}a crafted origin that only contains the trusted name ({probes.First(p => p.Kind == kind).Origin}) is accepted."));
+        if (Accepted("port look-alike") && !Accepted("arbitrary origin"))
+            findings.Add(new CorsFinding(CorsSeverity.Medium, "Non-standard ports on the trusted host may open the socket",
+                "The Origin check compares the host name without the port, so a service on another port passes."));
         if (Accepted("plain http") && !Accepted("arbitrary origin"))
             findings.Add(new CorsFinding(CorsSeverity.Medium, "Plain http may open the socket", "Anyone on the network path can inject a page into an http:// origin."));
         if (Accepted("subdomain") && !Accepted("arbitrary origin"))
@@ -1325,17 +1383,19 @@ public static class WebSocketOrigins
 
     public static string Describe(IReadOnlyList<WebSocketOriginProbe> probes, IReadOnlyList<CorsFinding>? findings, string url)
     {
+        string? missing = findings is null ? null : Incomplete(probes);
         var sb = new StringBuilder();
         sb.Append("websocket  ").AppendLine(url);
         int width = probes.Count == 0 ? 0 : probes.Max(p => p.Origin.Length) + 1;
         foreach (var p in probes)
-            sb.Append("  ").Append(p.Accepted ? "accepted " : "refused  ").Append(p.Kind.PadRight(18)).Append(p.Origin.PadRight(width)).Append(' ')
+            sb.Append("  ").Append(p.Accepted ? "accepted " : missing is not null && !p.Answered ? "unknown  " : "refused  ").Append(p.Kind.PadRight(18)).Append(p.Origin.PadRight(width)).Append(' ')
               .AppendLine(p.Accepted ? "101" : p.Status is { } s ? $"{s}" : p.Error ?? "no answer");
         if (findings is not null)
         {
-            if (findings.Count == 0) sb.AppendLine("findings   none: only the origins it should accept were accepted");
+            if (findings.Count == 0 && missing is null) sb.AppendLine("findings   none: only the origins it should accept were accepted");
             foreach (var f in findings)
                 sb.Append(f.Severity.ToString().ToUpperInvariant().PadRight(7)).Append("    ").Append(f.Title).Append(". ").AppendLine(f.Detail);
+            if (missing is not null) sb.Append("incomplete ").AppendLine(missing);
             if (probes.All(p => p.Accepted))
                 sb.AppendLine("note       every origin was accepted; that is only harmless when the socket needs no cookie, token or certificate");
         }
@@ -1372,6 +1432,11 @@ public static class CorsDiff
         return vals.Count == 0 ? null : string.Join(", ", vals);
     }
 
+    private static string? Unchecked(CorsProbeResult r) =>
+        r.NothingChecked ? "not checked"
+        : r.Hops.Any(h => h.Preflight?.Error is not null || h.Response?.Error is not null) ? "no answer"
+        : null;
+
     public static IReadOnlyList<CorsDiffEntry> Compare(CorsRequest request, CorsProbeResult left, CorsProbeResult right)
     {
         var diffs = new List<CorsDiffEntry>();
@@ -1381,9 +1446,9 @@ public static class CorsDiff
                 diffs.Add(new CorsDiffEntry(request.Origin, request.Method, field, a, b));
         }
 
-        // Two sides that were never asked are not two sides that agree.
-        if (left.NothingChecked && right.NothingChecked)
-            diffs.Add(new CorsDiffEntry(request.Origin, request.Method, "verdict", "not checked", "not checked"));
+        // Two sides that were never asked, or that gave no answer, are not two sides that agree.
+        if (Unchecked(left) is { } a && Unchecked(right) is { } b)
+            diffs.Add(new CorsDiffEntry(request.Origin, request.Method, "verdict", a, b));
         Add("verdict", left.Verdict.Allowed ? "allowed" : "blocked", right.Verdict.Allowed ? "allowed" : "blocked");
         if (left.Preflight is not null || right.Preflight is not null)
         {
