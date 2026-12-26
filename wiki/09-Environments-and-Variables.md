@@ -6,8 +6,8 @@ variables instead of editing every URL (Uniform Resource Locator).
 ## The idea
 
 An **environment** is a named collection of `{{variable}}` values. Anywhere you write `{{name}}` — in
-a URL, a header, or a body — it's replaced with the value from the environment you name with `--env`.
-Name another environment and the same requests go somewhere else.
+a URL, a header, a body, or the method of a saved request — it's replaced with the value from the
+environment you name with `--env`. Name another environment and the same requests go somewhere else.
 
 Example: an environment **Staging** with
 
@@ -18,6 +18,10 @@ apiKey = abc123
 
 lets a request to `https://{{host}}/v1/things` with header `X-Api-Key: {{apiKey}}` hit staging, and a
 **Prod** environment retargets it without touching the request.
+
+A saved request whose method is not an HTTP method once its variables are filled in is not sent, and the
+message says so. `--safe-mode` judges the filled-in method: `certapi run` reports a request that would write
+as failed and still sends the others.
 
 ## Creating and editing environments
 

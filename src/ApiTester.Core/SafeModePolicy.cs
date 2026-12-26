@@ -60,6 +60,12 @@ public static class SafeModePolicy
         return null;
     }
 
+    /// <summary>The method of a saved request as far as it is known before its variables have values. One
+    /// that has a variable in it passes here and is judged when it is filled in
+    /// (<see cref="RequestRunContext.RefuseMethod"/>).</summary>
+    internal static string BeforeVariables(string? savedMethod) =>
+        savedMethod is null || savedMethod.Contains("{{", StringComparison.Ordinal) ? "GET" : savedMethod;
+
     /// <summary>Whether servers take a header of this name for the method to carry out: a GET that means
     /// DELETE is a DELETE. Many read a header's _ and - as the same character.</summary>
     internal static bool IsMethodOverride(string header) =>

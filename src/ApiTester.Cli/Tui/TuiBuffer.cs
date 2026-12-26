@@ -262,7 +262,7 @@ public sealed class TuiWorkbench
                     {
                         if (SavedRequests.TryGetValue(chosen.Label, out var saved))
                         {
-                            Method = string.IsNullOrWhiteSpace(saved.Method) ? "GET" : saved.Method.ToUpperInvariant();
+                            Method = string.IsNullOrWhiteSpace(saved.Method) ? "GET" : FolderWorkspace.InCapitals(saved.Method);
                             Url = saved.EffectiveUrl();
                             RequestHeaders = saved.Headers.Where(h => h.Enabled).Select(h => new KeyValuePair<string, string>(h.Name, h.Value)).ToList();
                             RequestBody = string.IsNullOrEmpty(saved.Body) ? null : saved.Body;

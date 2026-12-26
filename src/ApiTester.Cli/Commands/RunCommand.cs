@@ -208,12 +208,12 @@ public static class RunCommand
             }
             foreach (var (tPath, tNode) in targets)
             {
-                if (tNode.Request is { } rm && SafeModePolicy.DescribeHttpBlock(rm.Method, AsSent(rm)) is { } safeBlock)
+                if (tNode.Request is { } rm && SafeModePolicy.DescribeHttpBlock(SafeModePolicy.BeforeVariables(rm.Method), AsSent(rm)) is { } safeBlock)
                     throw new CliUsageException($"{tPath}: {safeBlock}");
             }
             foreach (var step in chainSteps)
             {
-                if (step.Node.Request is { } rm && SafeModePolicy.DescribeHttpBlock(rm.Method, AsSent(rm)) is { } safeBlock)
+                if (step.Node.Request is { } rm && SafeModePolicy.DescribeHttpBlock(SafeModePolicy.BeforeVariables(rm.Method), AsSent(rm)) is { } safeBlock)
                     throw new CliUsageException($"{step.Label}: {safeBlock}");
             }
         }
@@ -287,6 +287,7 @@ public static class RunCommand
             Client = services.Client,
             Predicates = predicates,
             FindCertificate = thumbprint => certCache.GetOrAdd(thumbprint, services.FindCertificate),
+            RefuseMethod = services.SafeMode ? SafeModePolicy.DescribeHttpBlock : null,
             NoAutoToken = noAutoToken,
             StrictVars = strictVars,
             Record = record,
@@ -452,7 +453,7 @@ public static class RunCommand
                 {
                     w.WriteStartObject();
                     w.WriteString("path", o.Label);
-                    w.WriteString("method", o.Request.Method);
+                    w.WriteString("method", o.Method);
                     // The URL actually sent (resolver already applied), not recomputed from the model —
                     // recomputing here would report "%7B%7Btok%7D%7D" for a request that actually sent
                     // the resolved value. A credential in it stays out, as it does in the reports.
@@ -600,7 +601,7 @@ public static class RunCommand
     private static RunReport BuildReport(List<RequestOutcome> outcomes, List<string> skipped, string? chainName, TimeSpan elapsed) =>
         new(chainName,
             outcomes.Select(o => new RunReportRow(
-                o.Label, o.Request.Method, o.Url, o.Response.StatusCode, o.Response.Elapsed,
+                o.Label, o.Method, o.Url, o.Response.StatusCode, o.Response.Elapsed,
                 o.BodyBytes, o.Passed,
                 o.Assertions ?? Array.Empty<AssertionResult>(),
                 o.Response.Error?.Message,
