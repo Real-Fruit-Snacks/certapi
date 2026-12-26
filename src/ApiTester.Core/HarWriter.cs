@@ -173,7 +173,7 @@ public static class HarWriter
             {
                 Method = request.Method.Method,
                 Url = recordedUrl,
-                HttpVersion = "HTTP/1.1",
+                HttpVersion = VersionName(response.Connection?.HttpVersion),
                 Headers = requestHeaders,
                 QueryString = queryString,
                 PostData = postData
@@ -182,7 +182,7 @@ public static class HarWriter
             {
                 Status = response.StatusCode ?? 0,
                 StatusText = response.ReasonPhrase ?? "",
-                HttpVersion = "HTTP/1.1",
+                HttpVersion = VersionName(response.Connection?.HttpVersion),
                 Headers = responseHeaders,
                 Content = content,
                 RedirectUrl = redirectUrl
@@ -316,6 +316,11 @@ public static class HarWriter
         (Utf8.IsValid(body) && body.AsSpan().IndexOf("\uFFFD"u8) < 0 && Encoding.UTF8.GetCharCount(body) <= MaxJsonText);
 
     private static string TooLarge(long size) => $"body not kept: {size:N0} bytes is more than one JSON string can hold";
+
+    /// <summary>The httpVersion of an exchange, from the version it was made in ("2.0"): HAR readers know
+    /// the later two as HTTP/2 and HTTP/3.</summary>
+    internal static string VersionName(string? version) =>
+        string.IsNullOrEmpty(version) ? "HTTP/1.1" : version[0] switch { '2' => "HTTP/2", '3' => "HTTP/3", _ => "HTTP/" + version };
 
     private static HarContent BuildContent(byte[] body, string? contentType)
     {

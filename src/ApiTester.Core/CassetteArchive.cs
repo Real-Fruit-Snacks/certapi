@@ -35,7 +35,7 @@ public sealed class CassetteEntry
 {
     public int Index { get; set; }
     public DateTimeOffset TimestampUtc { get; set; } = DateTimeOffset.UtcNow;
-    /// <summary>Protocol tag: <c>http1</c>, <c>http2</c>, <c>sse</c>, <c>ws</c>, or <c>grpc</c>.</summary>
+    /// <summary>Protocol tag: <c>http1</c>, <c>http2</c>, <c>http3</c>, <c>sse</c>, <c>ws</c>, or <c>grpc</c>.</summary>
     public string Protocol { get; set; } = "http1";
     public string Method { get; set; } = "GET";
     public string Url { get; set; } = "";
@@ -479,7 +479,7 @@ public static class CassetteArchive
                 }
             }
 
-            string proto = e.Request.HttpVersion.Contains("2", StringComparison.Ordinal) ? "http2" : "http1";
+            string proto = ProtocolOf(e.Request.HttpVersion);
             if (respCt is not null && respCt.Contains("text/event-stream", StringComparison.OrdinalIgnoreCase))
                 proto = "sse";
 
@@ -601,7 +601,7 @@ public static class CassetteArchive
                 {
                     Method = e.Method,
                     Url = recordedUrl,
-                    HttpVersion = e.Protocol == "http2" ? "HTTP/2" : "HTTP/1.1",
+                    HttpVersion = e.Protocol switch { "http2" or "grpc" => "HTTP/2", "http3" => "HTTP/3", _ => "HTTP/1.1" },
                     Headers = reqHeaders,
                     QueryString = queryString,
                     PostData = postData
@@ -610,7 +610,7 @@ public static class CassetteArchive
                 {
                     Status = e.StatusCode,
                     StatusText = e.StatusText ?? "",
-                    HttpVersion = e.Protocol == "http2" ? "HTTP/2" : "HTTP/1.1",
+                    HttpVersion = e.Protocol switch { "http2" or "grpc" => "HTTP/2", "http3" => "HTTP/3", _ => "HTTP/1.1" },
                     Headers = respHeaders,
                     Content = content,
                     RedirectUrl = redirectUrl
@@ -1472,6 +1472,16 @@ public static class CassetteArchive
             body = Convert.ToBase64String(raw);
             encoding = "base64";
         }
+    }
+
+    /// <summary>The protocol tag of a HAR's httpVersion: "HTTP/2", "http/2.0" and "h2", and for HTTP/3
+    /// "HTTP/3", "h3" and the drafts before it ("h3-29").</summary>
+    private static string ProtocolOf(string? harVersion)
+    {
+        string version = (harVersion ?? "").Trim();
+        if (version.StartsWith("HTTP/", StringComparison.OrdinalIgnoreCase)) version = version[5..];
+        else if (version.StartsWith("h", StringComparison.OrdinalIgnoreCase)) version = version[1..];
+        return version.StartsWith('3') ? "http3" : version.StartsWith('2') ? "http2" : "http1";
     }
 
     private static string InferProtocol(ApiResponse response)
