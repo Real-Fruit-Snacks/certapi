@@ -21,6 +21,8 @@ public class SchemaCredentialTests
         "password":{"$ref":"#/components/schemas/Password"},
         "secret":{"type":"string","format":"password","pattern":"^[A-Z]{8}$","minLength":8,"maxLength":64},
         "pin":{"type":"integer","minimum":100,"maximum":9999},
+        "passwords":{"type":"array","items":{"type":"string","pattern":"^p","minLength":9}},
+        "credentials":{"type":"array","items":{"type":"string","pattern":"^c","minLength":9}},
         "tokens":{"type":"array","items":{"type":"string","pattern":"^t"}},
         "token":{"allOf":[{"$ref":"#/components/schemas/Password"},{"type":"string","minLength":2}]}}}}}}
         """;
@@ -63,6 +65,7 @@ public class SchemaCredentialTests
     [InlineData("""{"properties":{"password":{"type":"string","value":"CANARY"}}}""")]
     [InlineData("""{"properties":{"password":{"$ref":"CANARY"}}}""")]
     [InlineData("""{"properties":{"password":{"$ref":"https://x.test/s.json?token=CANARY"}}}""")]
+    [InlineData("""{"properties":{"password":{"$ref":"https://svc:CANARY@x.test/s.json"}}}""")]
     [InlineData("""{"properties":{"password":{"minimum":"CANARY","pattern":{"a":"CANARY"}}}}""")]
     [InlineData("""{"properties":{"password":{"in":"CANARY","style":"CANARY"}}}""")]
     [InlineData("""{"password":{"properties":{"x":{"pattern":"CANARY"}}}}""")]

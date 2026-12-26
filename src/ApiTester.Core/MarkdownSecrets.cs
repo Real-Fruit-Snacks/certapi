@@ -719,7 +719,7 @@ internal readonly record struct HiddenValues(bool Here, bool Below, HiddenValues
                 : value.GetValueKind() == System.Text.Json.JsonValueKind.String && value.GetValue<string>() is var text &&
                   (field switch
                   {
-                      "$ref" => text.StartsWith("#/", StringComparison.Ordinal) || (!text.Contains('?') && (text.Contains(".json", StringComparison.Ordinal) || text.Contains(".yaml", StringComparison.Ordinal) || text.Contains(".yml", StringComparison.Ordinal))),
+                      "$ref" => text.StartsWith("#/", StringComparison.Ordinal) || (!text.Contains('?') && CassetteArchive.RedactUrlOrRelative(text) == text && (text.Contains(".json", StringComparison.Ordinal) || text.Contains(".yaml", StringComparison.Ordinal) || text.Contains(".yml", StringComparison.Ordinal))),
                       "pattern" => true,
                       "in" or "scheme" or "style" => Words.Contains(text),
                       _ => false
