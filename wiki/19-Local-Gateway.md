@@ -566,7 +566,8 @@ password, key, session or credential (CORS `Access-Control-*` headers and `WWW-A
 are never redacted) — since a recording is a file people share. Credential query values are
 redacted in the request address and in a redirect's `Location`, and credential fields (a password,
 `access_token`, `refresh_token`, a secret) in JSON and form bodies, sent and received, become
-`REDACTED`. The rest of each body is kept as it was. `--record-include-secrets` keeps everything. `--replay` matches a request the way `mock --har`
+`REDACTED`. The rest of each body is kept as it was. A body in an encoding that certapi does not read,
+such as `zstd`, is left out with a comment. `--record-include-secrets` keeps everything. `--replay` matches a request the way `mock --har`
 does — method and path, query included when it disambiguates, in recorded order for a repeated
 call — and answers a path the session never saw with 404. The browser options and the response
 header rules act on a recorded answer as on a live one. The two flags are mutually exclusive:
