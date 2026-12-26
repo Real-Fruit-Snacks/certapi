@@ -1,5 +1,9 @@
 using System.IO;
 using System.Text.Json;
+using ApiTester.Cli;
+using ApiTester.Cli.Commands;
+using ApiTester.Cli.Mcp;
+using ApiTester.Core;
 
 namespace ApiTester.Tests;
 
@@ -104,5 +108,28 @@ public sealed class McpAuditLogGapsTests
             }
             return null;
         }
+    }
+
+    /// <summary>A pattern that takes too long over an answer: the call was made, so it is in the log, and the
+    /// answer nobody could look through is not handed over.</summary>
+    [Fact]
+    public async Task An_answer_that_cannot_be_redacted_in_time_is_withheld_and_logged()
+    {
+        await using var server = new RawHttpServer(_ => RawHttpServer.Response(200, "OK", "synthetic answer " + new string('a', 2_000_000), "Content-Type: text/plain"));
+        using var folder = new CliFolder();
+        string log = folder.File("audit.jsonl");
+        var tool = McpCommand.BuildFull(null, new HostAllowlist(["127.0.0.1"]), insecure: false, timeout: 10, includeLocalMachine: false, workspace: null, noAutoToken: true,
+            new CliServices { WorkingDirectory = folder.File(""), LiveStatePath = folder.Workspace, UserConfigPath = null, ListCertificates = _ => [] },
+            TextWriter.Null, new TransportOverrides(), notifier: null, auditLog: McpAuditLog.Open(log),
+            dlpPolicy: McpDlpPolicy.Create(new McpDlpOptions { RedactRegexPatterns = ["a+b"], RedactWithin = TimeSpan.FromTicks(1) })).Tools.Single(t => t.Name == "send_request");
+
+        using var arguments = JsonDocument.Parse($$"""{"method":"POST","url":"{{server.BaseUrl}}/x"}""");
+        var result = tool.Handler(arguments.RootElement);
+
+        Assert.Single(server.Requests);
+        Assert.True(result.IsError);
+        Assert.DoesNotContain("synthetic answer", result.Json);
+        Assert.Contains("Do not repeat the call", result.Json);
+        Assert.Contains("send_request", Assert.Single(Entries(log)).GetRawText());
     }
 }

@@ -15,6 +15,8 @@ public sealed class McpDlpOptions
     public bool RedactPii { get; init; }
     public IReadOnlyList<string> RedactRegexPatterns { get; init; } = Array.Empty<string>();
     public long? SummarizeAboveBytes { get; init; }
+    /// <summary>How long one of <see cref="RedactRegexPatterns"/> may take over one answer.</summary>
+    internal TimeSpan RedactWithin { get; init; } = TimeSpan.FromSeconds(1);
 }
 
 /// <summary>Enterprise DLP, read-only enforcement, canonicalized path-glob filtering,
@@ -102,7 +104,7 @@ public sealed class McpDlpPolicy
             try
             {
                 // NonBacktracking guarantees linear-time matching and refuses lookarounds/backreferences.
-                var rx = new Regex(pattern, RegexOptions.NonBacktracking | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+                var rx = new Regex(pattern, RegexOptions.NonBacktracking | RegexOptions.CultureInvariant, options.RedactWithin);
                 // Force full NFA/DFA construction at startup so unsupported constructs fail immediately.
                 _ = rx.IsMatch("");
                 compiled.Add(rx);
