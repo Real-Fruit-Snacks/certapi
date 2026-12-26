@@ -187,7 +187,6 @@ public static class CallCommand
     /// <summary>Percent-encoded for a URL, with a {{variable}} left for send to fill in and encode.</summary>
     private static string Escape(string value) => VariableResolver.EscapeWithVariables(value);
 
-    /// <summary>call's own options, which send would not know.</summary>
     /// <summary>Where the words are that are neither an option nor the value of one, read by the options of
     /// send and the two of call that take a value.</summary>
     private static List<int> Words(List<string> tokens)
@@ -200,22 +199,25 @@ public static class CallCommand
             if (t == "--") { words.AddRange(Enumerable.Range(i + 1, tokens.Count - i - 1)); break; }
             if (!t.StartsWith('-') || t.Length == 1) { words.Add(i); continue; }
             // The last of a bundle (-sSH) is the one a value can follow.
-            string option = t.StartsWith("--", StringComparison.Ordinal) ? t : new Args([t]).ExpandedTokens[^1];
-            if (option is "--param" or "--server" || (option.StartsWith('-') && send.TakesValue(option))) i++;
+            var read = new Args([t]);
+            string option = read.ExpandedTokens[^1];
+            if (!read.EndsWithValue && (WithValue.Contains(option) || (option.StartsWith('-') && send.TakesValue(option)))) i++;
         }
         return words;
     }
 
+    // call's own options, which send would not know.
+    private static readonly HashSet<string> WithValue = new(StringComparer.OrdinalIgnoreCase) { "--param", "--server" };
+    private static readonly HashSet<string> Alone = new(StringComparer.OrdinalIgnoreCase) { "--no-validate", "--list" };
+
     private static IEnumerable<string> StripCallOptions(List<string> tokens)
     {
-        var withValue = new HashSet<string>(StringComparer.Ordinal) { "--param", "--server" };
-        var alone = new HashSet<string>(StringComparer.Ordinal) { "--no-validate", "--list" };
         for (int i = 0; i < tokens.Count; i++)
         {
             string t = tokens[i];
             string name = t.Contains('=') && t.StartsWith("--", StringComparison.Ordinal) ? t[..t.IndexOf('=')] : t;
-            if (alone.Contains(name)) continue;
-            if (withValue.Contains(name)) { if (name == t) i++; continue; }
+            if (Alone.Contains(name)) continue;
+            if (WithValue.Contains(name)) { if (name == t) i++; continue; }
             yield return t;
         }
     }

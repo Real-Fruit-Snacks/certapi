@@ -16,6 +16,9 @@ public sealed class CallArgumentsTests
     [InlineData("-sH X-Tenant:blue SPEC getPet --server URL --param id=7")]
     [InlineData("--param=id=7 --server=URL SPEC getPet")]
     [InlineData("SPEC getPet --server URL --param id=7 -q")]
+    [InlineData("--PARAM id=7 --Server URL SPEC getPet")]
+    [InlineData("-HX-Tenant:blue SPEC getPet --SERVER=URL --Param=id=7")]
+    [InlineData("-XGET -A-H SPEC getPet --server URL --param id=7")]   // a value that starts as an option does
     public async Task Options_may_come_first(string line)
     {
         await using var server = new RawHttpServer(_ => RawHttpServer.Response(200, "OK", "{}", "Content-Type: application/json"));
