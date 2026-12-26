@@ -42,11 +42,7 @@ public static class TuiCommand
             wb.Url = state.Tabs[0].EffectiveUrl();
 
         // Populate fuzzy picker with saved collections + client certificates.
-        foreach (var (label, reqModel) in FlattenCollectionRequests(state.Collections, ""))
-        {
-            wb.PickerItems.Add(("req", label, reqModel.EffectiveUrl()));
-            wb.SavedRequests[label] = reqModel;
-        }
+        AddSaved(wb, state.Collections);
 
         bool includeMachine = store.Equals("LocalMachine", StringComparison.OrdinalIgnoreCase);
         var selectedCert = string.IsNullOrWhiteSpace(certSelector)
@@ -198,6 +194,18 @@ public static class TuiCommand
 
         private IReadOnlyList<KeyValuePair<string, string>> WithStandingHeaders(IReadOnlyList<KeyValuePair<string, string>> headers) =>
             services.Profile?.WithStandingHeaders(headers) ?? headers;
+    }
+
+    /// <summary>The saved requests by their path; two that have the same one are told apart by a number.</summary>
+    internal static void AddSaved(TuiWorkbench wb, IEnumerable<CollectionNode> collections)
+    {
+        foreach (var (path, request) in FlattenCollectionRequests(collections, ""))
+        {
+            string label = path;
+            for (int n = 2; wb.SavedRequests.ContainsKey(label); n++) label = $"{path} ({n})";
+            wb.PickerItems.Add(("req", label, request.EffectiveUrl()));
+            wb.SavedRequests[label] = request;
+        }
     }
 
     private static IEnumerable<(string Label, RequestModel Request)> FlattenCollectionRequests(
