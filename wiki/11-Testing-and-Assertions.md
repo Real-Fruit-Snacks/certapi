@@ -68,7 +68,7 @@ certapi send https://api.example.com/orders/7 --assert 'body $ schema {"type":"o
 certapi send https://api.example.com/orders --assert "body data.items schema @order-list.schema.json"
 ```
 
-`@file` reads the schema from a file. A failure names where and why — `at $.items[2].total:
+`@file` reads the schema from a file. A text, a number or a list is no schema and fails the rule. A failure names where and why — `at $.items[2].total:
 expected number, got string` — as the assertion's actual value, in the table, `--md` and `--junit`.
 
 The checker is built in and works offline. It covers the keywords APIs actually use: `type`, `enum`,
