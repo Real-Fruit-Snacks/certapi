@@ -123,6 +123,8 @@ public static class TokenCommand
             throw new CliUsageException($"--redirect-port expects a port number, got '{redirectPortRaw}'.");
         if ((authorizeUrl is not null || redirectPortRaw is not null || noBrowser) && grant != OAuthGrant.AuthorizationCode)
             throw new CliUsageException("--authorize-url, --redirect-port and --no-browser are for --grant code.");
+        if (!save && forUrls.Count > 0)
+            throw new CliUsageException("--for names the API a saved token is for: it needs --save.");
         if (save && forUrls.Count == 0)
             throw new CliUsageException("--save needs at least one --for <api-url> so the token can be scoped to an origin.");
         // Checked before anything is asked of the server: a token that then cannot be kept may be the

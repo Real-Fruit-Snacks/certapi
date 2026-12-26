@@ -48,6 +48,8 @@ public static class CorsCommand
             throw new CliUsageException("--from-har and --from-openapi cannot be used together.");
         if (diffUrl is not null && (fromHar is not null || fromOpenApi is not null || audit))
             throw new CliUsageException("--diff compares two URLs, so it cannot be combined with --audit, --from-har or --from-openapi.");
+        if (diffUrl is not null && suggest)
+            throw new CliUsageException("--suggest writes the settings one URL needs, so it cannot be combined with --diff.");
         var positionals = args.Positionals();
         if (fromHar is not null)
         {

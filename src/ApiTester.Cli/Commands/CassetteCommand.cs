@@ -40,6 +40,8 @@ public static class CassetteCommand
             throw new CliUsageException(Help);
 
         string sub = positionals[0].ToLowerInvariant();
+        if (htmlReport is not null && sub != "diff")
+            throw new CliUsageException("--html-report is written by `certapi cassette diff <left.certsnap> <right.certsnap>` only.");
         return sub switch
         {
             "record" => RunRecord(positionals, fromHar, urls, method, headerLines, data, contentType,

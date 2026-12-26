@@ -72,6 +72,9 @@ public static class MqttCommand
             throw new CliUsageException("--publish names a topic, not a filter: + and # are not allowed in it.");
         if (alpn.Count > 0 && broker.Scheme is not ("mqtts" or "ssl"))
             throw new CliUsageException("--alpn applies to mqtts:// only.");
+        // One from the configuration profile is left aside; one typed here was meant for this broker.
+        if (broker.Scheme is "mqtt" or "tcp" or "ws" && args.Took("--cert", "--cert-file", "--cert-issuer", "--cert-serial", "-E") is { } certOption)
+            throw new CliUsageException($"{certOption} applies to mqtts:// and wss:// only: {broker.Scheme}:// has no TLS, so no certificate is presented.");
 
         if (broker.Scheme is not ("ws" or "wss") && StreamTransport.CannotTunnel(broker.Scheme, broker.Host, Math.Max(broker.Port, 0), transport) is { } cannot)
             throw new CliUsageException(cannot);
