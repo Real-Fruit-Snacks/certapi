@@ -892,7 +892,7 @@ public static partial class ServeCommand
             // it always has, so nothing changes for callers who never asked for WebSockets.
             // The caller's headers, less the gateway's own secret: the token authenticates the
             // caller to the gateway and has no business reaching an upstream (or a recording).
-            var headers = HeaderList(req);
+            var headers = HopByHop.FromCaller(HeaderList(req));
             if (policy.Token is not null) headers = StripToken(headers, policy.Token);
             if (policy.Forwarded) headers = AddForwarded(headers, req, policy);
 
