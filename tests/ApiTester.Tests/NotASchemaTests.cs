@@ -44,4 +44,17 @@ public class NotASchemaTests
         Assert.False(result.Passed);
         Assert.Contains("not a schema", result.Actual);
     }
+
+    /// <summary>The address of another document can hold the key it is read with.</summary>
+    [Fact]
+    public void A_token_in_the_address_of_another_is_not_shown()
+    {
+        const string schema = """{"$ref":"https://specs.example/shared.json?token=SYNTHTOKEN1#/x"}""";
+        var rule = new AssertionRule { Target = AssertTarget.Body, Path = "$", Op = AssertOp.MatchesSchema, Value = schema };
+        var answer = new ApiResponse { StatusCode = 200, Body = "{}"u8.ToArray(), ContentType = "application/json" };
+        var result = Assert.Single(AssertionEvaluator.Evaluate([rule], answer));
+        Assert.Contains("does not point into this schema", result.Actual);
+        Assert.Contains("specs.example/shared.json", result.Description);
+        Assert.DoesNotContain("SYNTH", result.ToString());
+    }
 }
