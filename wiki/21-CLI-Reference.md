@@ -2531,7 +2531,7 @@ certapi diff-env --openapi <spec.json> --left-url <url> --right-url <url> [optio
 certapi diff-env --paths <p1,p2,...> --left-url <url> --right-url <url> [options]
 ```
 
-Cross-environment API contract drift and regression radar. Compares a workspace collection, OpenAPI 3.x / Swagger 2.0 JSON specification, or explicit path list across a Left baseline environment and a Right candidate environment. Non-idempotent methods (`POST`/`PUT`/`PATCH`/`DELETE`) are skipped by default unless `--include-mutations` is passed (always refused under `--safe-mode`). All outputs redact URL, header, and body secrets.
+Cross-environment API contract drift and regression radar. Compares a workspace collection, OpenAPI 3.x / Swagger 2.0 JSON specification, or explicit path list across a Left baseline environment and a Right candidate environment. Non-idempotent methods (`POST`/`PUT`/`PATCH`/`DELETE`) and `TRACE`, whose answer is the request itself, are skipped by default unless `--include-mutations` is passed (always refused under `--safe-mode`). All outputs redact URL, header, and body secrets.
 
 A path parameter of the document, `{id}`, gets the value of the variable `id` on each side, then the document's example, then `1`. The same goes for a `{{id}}` without a value in the path of a saved `GET` or `HEAD`, which is what `import openapi` makes of it.
 
@@ -2541,7 +2541,7 @@ Accepts the [certificate](#certificate-options), [transport](#transport-options)
 |---|---|---|
 | `--workspace <file\|dir>` | live state | Load collections and environments from a workspace file or folder |
 | `--collection <path>` | all | Narrow workspace comparison to one collection or folder path |
-| `--openapi <file>` | none | Compare operations from an OpenAPI 3.x / Swagger 2.0 JSON spec and validate Right responses against response schemas (`$ref` supported) |
+| `--openapi <file>` | none | Compare operations from an OpenAPI 3.x / Swagger 2.0 JSON spec and validate Right responses against response schemas (`$ref` supported, also for a whole path). Paths whose `$ref` is not in the document, and methods certapi does not know, are named in a warning |
 | `--paths <p1,p2,...>` | none | Comma-separated paths or `METHOD /path` specs (repeatable) |
 | `--path <spec>` | none | Single path or `METHOD /path` spec (repeatable) |
 | `--left <env>` | none | Workspace environment name for the Left baseline side |
@@ -2561,7 +2561,7 @@ Accepts the [certificate](#certificate-options), [transport](#transport-options)
 | `--right-ca-file <pem>` | shared `--ca-file` | Extra trusted root CA PEM/DER file for Right (repeatable) |
 | `--left-insecure` | off | Ignore server certificate errors on Left |
 | `--right-insecure` | off | Ignore server certificate errors on Right |
-| `--include-mutations` | off | Also send `POST`/`PUT`/`PATCH`/`DELETE` operations (refused under `--safe-mode`, exit `2`) |
+| `--include-mutations` | off | Also send `POST`/`PUT`/`PATCH`/`DELETE` and `TRACE` operations (refused under `--safe-mode`, exit `2`) |
 | `--origin <origin>` | none | Send `Origin` header and flag dropped/mismatched `Access-Control-Allow-Origin` as Breaking |
 | `-H`, `--header "k: v"` | none | Extra request header applied to both sides (repeatable) |
 | `--ignore-path <path>` | none | JSON path to ignore in response diffs (repeatable; trailing `*` supported) |
