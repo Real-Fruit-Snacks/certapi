@@ -600,6 +600,60 @@ public sealed class FolderWorkspaceHandEditsTests : IDisposable
         }
     }
 
+    /// <summary>A schema in a field that is a credential itself is hidden with its whole address, and keeps its place all the same.</summary>
+    [Theory]
+    [InlineData("a:MINE", "b:REDACTED", "b:REDACTED")]
+    [InlineData("a:MINE", "a:REDACTED a:REDACTED", "a:REDACTED a:REDACTED")]
+    [InlineData("a:MINE b:OTHER", "b:REDACTED a:REDACTED", "b:OTHER a:MINE")]
+    public void The_address_in_a_credential_moves_with_its_part(string was, string now, string sent)
+    {
+        const string file = "collections/r.http";
+        static string Body(string parts) => string.Concat(parts.Split(' ').Select(p => p.Split(':')).Select(p =>
+            $"--B\nContent-Disposition: form-data; filename=\"{p[0]}.json\"\nContent-Type: application/json\n\n"
+            + "{\"properties\":{\"password\":{\"$ref\":\"" + (p[1] == "REDACTED" ? p[1] : "s.json?sig=" + p[1]) + "\"}}}\n")) + "--B--\n";
+        Save(Node("r", new() { Method = "POST", BaseUrl = "https://api.example", ContentType = "multipart/form-data; boundary=B", Body = Body(was) }));
+        Assert.DoesNotContain("MINE", TrackedText());
+        string saved = Read(file);
+        Write(file, saved[..saved.IndexOf("--B\n", StringComparison.Ordinal)] + Body(now));
+        var state = Load();
+        Assert.Equal(Body(sent), state.Collections.Single(n => n.Name == "r").Request!.Body!.TrimEnd() + "\n");
+        Assert.Equal(sent.Contains("REDACTED"), state.SecretWarnings.Any(w => w.Contains("collections/r.http (body)")));
+    }
+
+    [Theory]
+    [InlineData("""[{"password":{"$ref":"s.json?sig=MINE"}}]""", """[{"password":{"$ref":"REDACTED"}},{"password":{"$ref":"REDACTED"}}]""")]
+    [InlineData("""{"a":{"password":{"$ref":"s.json?sig=MINE"}}}""", """{"b":{"password":{"$ref":"REDACTED"}}}""")]
+    [InlineData("""{"a":{"password":{"$ref":"s.json?sig=MINE"}}}""", """{"a":{"password":{"$ref":"REDACTED"},"token":{"$ref":"REDACTED"}}}""", 1)]
+    public void The_address_in_a_credential_does_not_go_to_a_new_place(string was, string now, int back = 0)
+    {
+        const string file = "collections/r.http";
+        Save(Node("r", new() { Method = "POST", BaseUrl = "https://api.example", ContentType = "application/json", Body = was }));
+        Assert.DoesNotContain("MINE", TrackedText());
+        Assert.Equal(was, Request("r").Body);
+        string saved = Read(file);
+        Write(file, saved[..(saved.LastIndexOf("\n" + was[0], StringComparison.Ordinal) + 1)] + now);
+        var state = Load();
+        string sent = state.Collections.Single(n => n.Name == "r").Request!.Body!;
+        Assert.Equal(back, sent.Split("MINE").Length - 1);
+        Assert.Contains("REDACTED", sent);
+        Assert.Contains(state.SecretWarnings, w => w.Contains("collections/r.http (body)"));
+    }
+
+    /// <summary>Two fields of a form with two names: what one of them holds is not for the other.</summary>
+    [Fact]
+    public void A_password_does_not_move_to_another_field_of_a_form()
+    {
+        const string file = "collections/r.http";
+        static string Body(string field, string value) =>
+            $"--B\nContent-Disposition: form-data; name=\"{field}\"\n\n{value}\n--B--\n";
+        Save(Node("r", new() { Method = "POST", BaseUrl = "https://api.example", ContentType = "multipart/form-data; boundary=B", Body = Body("password", "MINE") }));
+        Assert.DoesNotContain("MINE", TrackedText());
+        Edit(file, "name=\"password\"", "name=\"token\"");
+        var state = Load();
+        Assert.Contains("REDACTED", state.Collections.Single(n => n.Name == "r").Request!.Body);
+        Assert.Contains(state.SecretWarnings, w => w.Contains("collections/r.http (body)"));
+    }
+
     [Theory]
     [InlineData("application/json", """[{"name":"old","a\u0000":{"password":"FIRST"}},{"a\u0000":{"password":"SECOND"}}]""")]
     [InlineData("application/x-www-form-urlencoded", "name=\"old\"&%00password=FIRST&%00password=SECOND")]

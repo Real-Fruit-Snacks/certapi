@@ -559,7 +559,9 @@ public static class MarkdownSecrets
             }
             // A number (a PIN) is replaced, as the parsed path replaces it.
             else while (end < text.Length && (char.IsDigit(text[end]) || text[end] is '.' or 'e' or 'E' or '+' or '-')) end++;
-            rebuilt.Append(with?.Invoke(around.Path + Step(next), text[i..end]) ?? "\"" + StandIn + "\"");
+            // An address in a credential is hidden with all it says, but it stays an address: what goes for others goes for it.
+            string name = around.Path + Step(next);
+            rebuilt.Append(with?.Invoke(next == "$ref" ? RefMark + name + RefMark : name, text[i..end]) ?? "\"" + StandIn + "\"");
             i = end;
             changed = true;
             return true;

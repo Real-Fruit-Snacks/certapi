@@ -143,8 +143,9 @@ public class BenchTests
 
         var result = await Bench.RunAsync(
             Get(l), l.Client, Insecure,
-            // One worker, so the server's counter is exact rather than last-write-wins.
-            new BenchOptions(Count: 5, Concurrency: 1, WarmUp: TimeSpan.FromMilliseconds(300)), null, default);
+            // One worker, so the server's counter is exact rather than last-write-wins. Two seconds, for the first
+            // handshake on a busy machine takes longer than you think.
+            new BenchOptions(Count: 5, Concurrency: 1, WarmUp: TimeSpan.FromSeconds(2)), null, default);
 
         // Five measured requests, and the server saw more than five: the warm-up was extra (it did
         // not eat into -n) and its results are in none of the statistics.
