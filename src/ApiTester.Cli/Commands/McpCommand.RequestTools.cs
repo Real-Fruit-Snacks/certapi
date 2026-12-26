@@ -136,7 +136,7 @@ public static partial class McpCommand
                 var outcome = RequestRunner
                     .RunAsync(leaves[0].Path, leaves[0].Node, MakeContext(notes, baseline), vars, CallCt())
                     .GetAwaiter().GetResult();
-                return MaybeSummarize(OutcomeResult(outcome, notes));
+                return MaybeSummarize(OutcomeResult(outcome, Envelope(outcome.Response, notes)));
             })
         { Annotations = new ToolAnnotations(ReadOnlyHint: false, DestructiveHint: true, IdempotentHint: false, OpenWorldHint: true) };
 

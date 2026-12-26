@@ -382,8 +382,16 @@ public static partial class McpCommand
             Record(request, response);
             foreach (var n in notes) notifier?.Info(n);
 
-            var tr = new ToolResult(SendCommand.BuildEnvelope(response, includeBody: true, notes), IsError: response.Error is not null);
+            var tr = new ToolResult(Envelope(response, notes), IsError: response.Error is not null);
             return allowSummarize ? MaybeSummarize(tr) : tr;
+        }
+
+        private string Envelope(ApiResponse response, IReadOnlyList<string> notes)
+        {
+            if (!dlp.HasRedaction || response.Error is not null) return SendCommand.BuildEnvelope(response, includeBody: true, notes);
+            byte[] shown = dlp.RedactBody(response, out bool unread);
+            if (unread) notes = [.. notes, "the body is not text certapi can read: credentials and personal data in it, if any, are not hidden"];
+            return SendCommand.BuildEnvelope(response, includeBody: true, notes, shown: shown);
         }
     }
 }

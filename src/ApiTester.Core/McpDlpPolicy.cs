@@ -739,7 +739,7 @@ public sealed class McpDlpPolicy
                 if (nested is not null)
                 {
                     bool changed = ScrubJsonNode(nested);
-                    return changed ? nested.ToJsonString() : raw;
+                    return changed ? nested.ToJsonString(CassetteArchive.RedactedJsonAsWritten) : raw;
                 }
             }
             catch (Exception ex) when (ex is JsonException or ArgumentException or InvalidOperationException)
@@ -748,6 +748,16 @@ public sealed class McpDlpPolicy
             }
         }
         return ScrubText(raw);
+    }
+
+    /// <summary>The body of an answer without its credentials and personal data, in the charset it came in.
+    /// Once it is base64, or a form among the strings of a result, not all of them are found.</summary>
+    /// <param name="unread">Whether the body may hold some and is nothing that can be read here.</param>
+    internal byte[] RedactBody(ApiResponse answer, out bool unread)
+    {
+        var found = RecordedBody.Uncover(answer.Body, RecordedBody.EncodingOf(answer.Headers), answer.ContentType);
+        unread = found.Unread is not null || (!RecordedBody.IsMedia(answer.ContentType) && !BodyBytes.IsRead(found.Body, answer.ContentType));
+        return CassetteArchive.RedactBytes(BodyBytes.Redact(found.Body, answer.ContentType, ScrubStringOrNestedJson), answer.ContentType);
     }
 
     public string ScrubText(string text) => ScrubText(text, byName: true);
