@@ -25,6 +25,8 @@ A redirect is not followed: the address given is audited, and the output names w
   --fail-on <severity>     Exit non-zero if any finding is at or above: info, low, medium, high, critical
   --json                   Print machine-readable JSON report to stdout
 
+Exits 1 when the endpoint gives no answer (nothing was audited then), or as --fail-on says.
+
 Global: --debug (verbose diagnostics) and --log-file <path> work here too.
 
 Examples:

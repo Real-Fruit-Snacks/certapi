@@ -161,10 +161,9 @@ public static class AuditCommand
             }
         }
 
-        // Whatever the level: when the endpoint did not answer, nothing was audited.
-        if (failOn is { } threshold && (report.BaselineStatus is null || report.HasSeverityAtOrAbove(threshold)))
-            return ExitCodes.Failure;
-        return ExitCodes.Ok;
+        // With or without --fail-on: when the endpoint did not answer, nothing was audited.
+        if (report.BaselineStatus is null) return ExitCodes.Failure;
+        return failOn is { } threshold && report.HasSeverityAtOrAbove(threshold) ? ExitCodes.Failure : ExitCodes.Ok;
     }
 
     private static X509Certificate2 ResolveStoreCertRequired(string selector, string flagName, string store, CliServices services)
