@@ -16,6 +16,7 @@ public class TraceHeaderValueTests
     [InlineData("name=Authorization, value=Bearer SYNTH", "name=Authorization, value=(redacted)")]
     [InlineData("index=4, value=/x?api_key=SYNTH&page=2", "index=4, value=/x?api_key=REDACTED&page=2")]
     [InlineData("index=23, value=Bearer SYNTH", "index=23, value=(redacted)")]
+    [InlineData("index=0, value=Bearer SYNTH", "index=0, value=(redacted)")]   // a name that is written out
     public void A_credential_is_hidden(string message, string shown)
     {
         string traced = NetworkTrace.Redact("message", message);

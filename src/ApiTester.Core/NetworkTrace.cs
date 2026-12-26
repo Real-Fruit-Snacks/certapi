@@ -180,9 +180,9 @@ public sealed class NetworkTrace : EventListener
     {
         if (m.Groups["cookie"].Success) return m.Groups["cookie"].Value + "(redacted)";
         if (m.Groups["named"].Success) return SecretHeaders.IsSecret(m.Groups["name"].Value.Trim()) ? m.Groups["named"].Value + "(redacted)" : m.Value;
-        // The first seven of HTTP/2's own table are the address, the method and the scheme.
+        // The first seven of HTTP/2's own table are the address, the method and the scheme; 0 is a name written out.
         if (m.Groups["index"].Success)
-            return $"index={m.Groups["index"].Value}, value=" + (int.TryParse(m.Groups["index"].Value, out int index) && index <= 7 ? MarkdownSecrets.RedactUrl(m.Groups["text"].Value) : "(redacted)");
+            return $"index={m.Groups["index"].Value}, value=" + (int.TryParse(m.Groups["index"].Value, out int index) && index is >= 1 and <= 7 ? MarkdownSecrets.RedactUrl(m.Groups["text"].Value) : "(redacted)");
         // Which header it is stands in no event, so it may be Authorization.
         return m.Groups["alone"].Value + "(redacted)";
     }
