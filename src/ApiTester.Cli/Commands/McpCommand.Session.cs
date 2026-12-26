@@ -403,7 +403,7 @@ public static partial class McpCommand
             var shown = dlp.RedactBody(response, maxBody, out bool hidden);
             if (hidden && callTelemetry.Value is { } t) t.Redacted = true;
             if (shown is null) notes = [.. notes, "the body is not text certapi can read, or it unpacks to more than --max-body, so it is left out: credentials and personal data in it could not be looked for"];
-            return SendCommand.BuildEnvelope(shown ?? response, includeBody: shown is not null, notes);
+            return SendCommand.BuildEnvelope(shown ?? response, includeBody: shown is not null, notes, sizeBytes: response.Body.LongLength);
         }
     }
 }

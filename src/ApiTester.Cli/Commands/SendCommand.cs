@@ -913,8 +913,9 @@ public static partial class SendCommand
     /// about 25 ms of every `send --json` before it wrote a byte. The output is the same text the
     /// serializer produced — the same names, order, escaping and number forms (a test holds the two
     /// side by side).</summary>
+    /// <param name="sizeBytes">The size of the body as it came, where <paramref name="r"/> has a changed one.</param>
     internal static string BuildEnvelope(ApiResponse r, bool includeBody, IReadOnlyList<string>? notes = null,
-                                         DiffResult? diff = null, PhaseTimings? timing = null)
+                                         DiffResult? diff = null, PhaseTimings? timing = null, long? sizeBytes = null)
     {
         byte[] body = r.Body;
         bool binary = false;
@@ -942,7 +943,7 @@ public static partial class SendCommand
             Str(w, "reasonPhrase", r.ReasonPhrase);
             w.WriteNumber("elapsedMs", Math.Round(r.Elapsed.TotalMilliseconds));
             Str(w, "contentType", r.ContentType);
-            w.WriteNumber("sizeBytes", r.Body.LongLength);
+            w.WriteNumber("sizeBytes", sizeBytes ?? r.Body.LongLength);
 
             // One entry per name, in order of first appearance, case-insensitively; a name sent
             // more than once is an array of its values.
