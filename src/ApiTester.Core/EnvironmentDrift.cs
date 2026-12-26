@@ -487,8 +487,8 @@ public static class EnvironmentDriftRunner
         catch (InvalidOperationException ex) { return TransportFailureResult(op, safeLeftUrl, safeRightUrl, null, ex.Message); }
 
         // Judged as it goes out: what a variable stands for is known only now.
-        if (options.SafeMode && (SafeModePolicy.DescribeHttpBlock(leftReq.Method.Method, leftReq.Headers) ??
-                                 SafeModePolicy.DescribeHttpBlock(rightReq.Method.Method, rightReq.Headers)) is { } blocked)
+        if (options.SafeMode && (SafeModePolicy.DescribeHttpBlock(leftReq.Method.Method, HmacOptions.Beside(leftReq.Headers, leftReq.Hmac)) ??
+                                 SafeModePolicy.DescribeHttpBlock(rightReq.Method.Method, HmacOptions.Beside(rightReq.Headers, rightReq.Hmac))) is { } blocked)
             return TransportFailureResult(op, safeLeftUrl, safeRightUrl, blocked, null);
 
         var leftHist = new HdrHistogram();

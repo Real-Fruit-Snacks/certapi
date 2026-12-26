@@ -27,7 +27,7 @@ public sealed class McpAsSentTests : IDisposable
             ? RawHttpServer.Response(200, "OK", "id: 7\nevent: tick\ndata: one\ndata: two\n\n", "Content-Type: text/event-stream")
             : RawHttpServer.Response(200, "OK", """{"ok":true}""", "Content-Type: application/json"));
 
-    private ToolDef Tool(string name, string site, bool dryRun = false, string? cassette = null, TransportOverrides? overrides = null)
+    private ToolDef Tool(string name, string site, bool dryRun = false, string? cassette = null, TransportOverrides? overrides = null, Action<RequestModel>? change = null)
     {
         var login = new CollectionNode { Name = "Login", Request = new RequestModel { BaseUrl = site + "/login", Captures = [new CaptureRule { Variable = "ticket", Path = "ticket" }] } };
         var item = new CollectionNode
@@ -41,6 +41,7 @@ public sealed class McpAsSentTests : IDisposable
                 Headers = [new() { Name = "X-Env", Value = "{{place}}" }, new() { Name = "X-Note", Value = "{{pass}}" }]
             }
         };
+        change?.Invoke(item.Request);
         var use = new CollectionNode { Name = "Use", Request = new RequestModel { BaseUrl = site + "/use/{{ticket}}" } };
         new AppState
         {
@@ -259,5 +260,29 @@ public sealed class McpAsSentTests : IDisposable
         Assert.False((bool)wrong["trusted"]!);
         Assert.Contains("the key is not one of the --pinnedpubkey pins", (string?)wrong["detail"]);
         Assert.Single(proxy.Targets);
+    }
+
+    /// <summary>The headers that signing adds go out with the others.</summary>
+    [Fact]
+    public async Task A_dry_run_shows_what_a_signature_adds()
+    {
+        await using var site = Api();
+        JsonNode Headers(string type, string? scope)
+        {
+            var tool = Tool("run_saved", site.BaseUrl, dryRun: true,
+                change: r => (r.AuthType, r.AuthUser, r.AuthSecret, r.AuthScope) = (type, "SYNTHID", "SYNTHKEY", scope));
+            var (json, isError) = Call(tool, """{"path":"api/Item","env":"Dev"}""");
+            Assert.False(isError, json.ToJsonString());
+            Assert.DoesNotContain("SYNTHKEY", json.ToJsonString());
+            return json["wouldSend"]!["headers"]!;
+        }
+
+        var hmac = Headers("Hmac", new HmacSettings { StringToSign = "{method}", AlsoSend = ["X-Sent-At: {timestamp}"], Header = "X-My-Mac: {signature}" }.ToScope());
+        Assert.Equal("{timestamp}", hmac["X-Sent-At"]!.GetValue<string>());
+        Assert.NotNull(hmac["X-My-Mac"]);
+        var aws = Headers("AwsSigV4", "eu-west-1/execute-api");
+        Assert.NotNull(aws["Authorization"]);
+        Assert.NotNull(aws["X-Amz-Date"]);
+        Assert.Empty(site.Requests);
     }
 }

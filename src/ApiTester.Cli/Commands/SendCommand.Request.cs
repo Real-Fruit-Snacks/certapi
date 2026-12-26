@@ -232,7 +232,7 @@ public static partial class SendCommand
                 catch (System.Text.Json.JsonException ex)
                 { throw new CliDataException($"--gql-variables must be a JSON object: {ex.Message}"); }
             }
-            if (services.SafeMode && (SafeModePolicy.DescribeHttpBlock(method, resolvedGraphql) ?? SafeModePolicy.DescribeHttpBlock("GET", headerPairs)) is { } safeBlock)
+            if (services.SafeMode && (SafeModePolicy.DescribeHttpBlock(method, resolvedGraphql) ?? SafeModePolicy.DescribeHttpBlock("GET", HmacOptions.Beside(headerPairs, hmacAuth))) is { } safeBlock)
                 throw new CliUsageException(safeBlock);
         }
 

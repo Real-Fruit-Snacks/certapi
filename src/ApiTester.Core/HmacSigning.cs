@@ -65,6 +65,21 @@ public sealed record HmacSettings
 /// <summary>An HMAC signature for one request: the settings plus the key.</summary>
 public sealed record HmacOptions(HmacSettings Settings, string Secret, string? KeyId = null)
 {
+    /// <summary>These headers and those that signing sends beside them, for whoever judges or shows a request
+    /// before it is signed. A template's own are as they are written: what a placeholder stands for is known
+    /// only when the request goes out.</summary>
+    internal static IReadOnlyList<KeyValuePair<string, string>> Beside(IReadOnlyList<KeyValuePair<string, string>> headers, HmacOptions? hmac)
+    {
+        if (hmac?.Settings is not { } s) return headers;
+        string[] added = s.Scheme switch
+        {
+            HmacScheme.Template => [.. s.AlsoSend, s.Header],
+            HmacScheme.Rfc9421 => ["Signature-Input: {signature}", "Signature: {signature}"],
+            _ => ["Signature: {signature}"]
+        };
+        return [.. headers, .. added.Select(HmacSigner.SplitHeader).OfType<(string Name, string Value)>().Select(h => new KeyValuePair<string, string>(h.Name, h.Value))];
+    }
+
     /// <summary>What is wrong with these options before anything is sent, or null.</summary>
     public string? Problem()
     {

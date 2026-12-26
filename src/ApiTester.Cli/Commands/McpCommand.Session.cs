@@ -316,7 +316,10 @@ public static partial class McpCommand
             var (real, shown) = Preview(label, node, vars.Current, env, baseline);
             if (real.Problem is { } problem) return Err(problem);
             if (real.Unresolved.Count > 0) return Err(UnresolvedText(real.Unresolved));
-            return DryRunResult(action, shown.Request!.Method.Method, shown.Request.Url, shown.Request.Headers, real.Request!.Body, real.Certificate, real.Request.Parts?.Count ?? 0);
+            // The signature is made as the request goes out. Its headers belong to what is sent all the same.
+            var headers = HmacOptions.Beside(shown.Request!.Headers, real.Request!.Hmac);
+            if (real.Request.AwsSigV4 is not null) headers = [.. headers, new("X-Amz-Date", "{timestamp}"), new("Authorization", "{signature}")];
+            return DryRunResult(action, shown.Request.Method.Method, shown.Request.Url, headers, real.Request!.Body, real.Certificate, real.Request.Parts?.Count ?? 0);
         }
 
         private ToolResult SendUrl(string method, string url, IEnumerable<KeyValuePair<string, string>> headers,
