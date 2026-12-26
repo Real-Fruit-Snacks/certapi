@@ -37,7 +37,7 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           code=true
-          if [ "$GITHUB_EVENT_NAME" = pull_request ] && changed=$(git diff --name-only "$BASE...HEAD") && [ -n "$changed" ]; then
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && changed=$(git diff --no-renames --name-only "$BASE...HEAD") && [ -n "$changed" ]; then
             echo "$changed"
             grep -vE '^docs/|^(CONTRIBUTING|SECURITY)\.md$|^\.github/(ISSUE_TEMPLATE/|pull_request_template\.md$)' <<< "$changed" > code.txt || true
             grep -xF docs/icon.svg <<< "$changed" >> code.txt || true
