@@ -13,6 +13,22 @@ public static class DaemonCommand
 {
     public static string Help => HelpText.For("daemon");
 
+    /// <summary>How long a daemon has for the answer to a ping or a stop, which it gives at once even
+    /// while requests are on their way.</summary>
+    private static readonly TimeSpan AnswerWithin = TimeSpan.FromSeconds(3);
+
+    /// <summary>What the daemon answers, or null: there is none, or it does not answer in time.</summary>
+    private static WarmDaemonResponse? Ask(string op, string? pipeName, int connectWithinMs, CliServices services)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(services.Cancel);
+        limit.CancelAfter(AnswerWithin);
+        try
+        {
+            return WarmDaemonClient.CallAsync(new WarmDaemonRequest { Op = op }, pipeName, connectWithinMs, limit.Token).GetAwaiter().GetResult();
+        }
+        catch (OperationCanceledException) when (!services.Cancel.IsCancellationRequested) { return null; }
+    }
+
     public static int Run(Args args, TextWriter stdout, TextWriter stderr, CliServices services)
     {
         string? pipeName = args.Value("--pipe");
@@ -31,12 +47,11 @@ public static class DaemonCommand
         {
             case "status":
             {
-                var resp = WarmDaemonClient.CallAsync(new WarmDaemonRequest { Op = "ping" }, pipeName, 500, services.Cancel)
-                    .GetAwaiter().GetResult();
+                var resp = Ask("ping", pipeName, 500, services);
                 if (resp is null || !resp.Ok)
                 {
                     if (json) stdout.WriteLine("{\"running\":false}");
-                    else stdout.WriteLine("daemon: not running");
+                    else stdout.WriteLine(WarmDaemonClient.PipeExists(pipeName) ? "daemon: does not answer" : "daemon: not running");
                     return ExitCodes.Failure;
                 }
                 if (json)
@@ -62,10 +77,21 @@ public static class DaemonCommand
 
             case "stop":
             {
-                var resp = WarmDaemonClient.CallAsync(new WarmDaemonRequest { Op = "stop" }, pipeName, 500, services.Cancel)
-                    .GetAwaiter().GetResult();
+                var asked = Stopwatch.StartNew();
+                var resp = Ask("stop", pipeName, 500, services);
+                // One that is on its way out keeps its pipe for a moment longer than it answers.
+                while (resp is not { Ok: true } && asked.Elapsed < TimeSpan.FromSeconds(2) && WarmDaemonClient.PipeExists(pipeName))
+                {
+                    Thread.Sleep(10);
+                    resp = Ask("stop", pipeName, 500, services);
+                }
                 if (resp is null || !resp.Ok)
                 {
+                    if (WarmDaemonClient.PipeExists(pipeName))
+                    {
+                        stderr.WriteLine($"error: the daemon on pipe {pipeName ?? WarmDaemonServer.DefaultPipeName()} does not answer, so it was not stopped. It may be busy: try again, or end its process.");
+                        return ExitCodes.Failure;
+                    }
                     stdout.WriteLine("daemon: not running");
                     return ExitCodes.Ok;
                 }
@@ -87,16 +113,14 @@ public static class DaemonCommand
 
             case "start":
             {
-                var existing = WarmDaemonClient.CallAsync(new WarmDaemonRequest { Op = "ping" }, pipeName, 250, services.Cancel)
-                    .GetAwaiter().GetResult();
+                var existing = Ask("ping", pipeName, 250, services);
                 // A daemon that is stopping keeps its pipe for a moment, and a second one cannot start
                 // until it is gone.
                 for (var waited = Stopwatch.StartNew();
                      existing is not { Ok: true } && waited.Elapsed < TimeSpan.FromSeconds(2) && WarmDaemonClient.PipeExists(pipeName);)
                 {
                     Thread.Sleep(10);
-                    existing = WarmDaemonClient.CallAsync(new WarmDaemonRequest { Op = "ping" }, pipeName, 250, services.Cancel)
-                        .GetAwaiter().GetResult();
+                    existing = Ask("ping", pipeName, 250, services);
                 }
                 if (existing is { Ok: true })
                 {
@@ -154,8 +178,7 @@ public static class DaemonCommand
                 {
                     for (int i = 0; i < 20; i++)
                     {
-                        var ping = WarmDaemonClient.CallAsync(new WarmDaemonRequest { Op = "ping" }, pipeName, 150, services.Cancel)
-                            .GetAwaiter().GetResult();
+                        var ping = Ask("ping", pipeName, 150, services);
                         if (ping is { Ok: true })
                         {
                             stdout.WriteLine($"daemon: started (pid {ping.Pid}, pipe {pipeName ?? WarmDaemonServer.DefaultPipeName()})");
