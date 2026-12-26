@@ -23,7 +23,7 @@ public static partial class McpCommand
                   "url":{"type":"string","description":"Absolute http(s):// GraphQL endpoint URL on an allowed host"},
                   "headers":{"type":"object","additionalProperties":{"type":"string"}},
                   "sdl":{"type":"boolean","description":"Render schema as GraphQL SDL text (default false)"}}}
-                """)!,
+                """u8)!,
             a =>
             {
                 string? url = Str(a, "url");
@@ -66,7 +66,7 @@ public static partial class McpCommand
                   "variables":{"description":"Optional JSON object of GraphQL variables (object or JSON string)"},
                   "operationName":{"type":"string","description":"Optional explicit GraphQL operation name"},
                   "headers":{"type":"object","additionalProperties":{"type":"string"}}}}
-                """)!,
+                """u8)!,
             a =>
             {
                 string? url = Str(a, "url");
@@ -97,7 +97,7 @@ public static partial class McpCommand
                   "language":{"type":"string","description":"csharp, typescript, or python"},
                   "source":{"type":"string","description":"pinned_openapi, pinned_cassette, or inline_openapi"},
                   "content":{"type":"string","description":"Inline OpenAPI JSON (required for inline_openapi; max 2 MiB)"}}}
-                """)!,
+                """u8)!,
             a =>
             {
                 string? lang = Str(a, "language");
@@ -158,7 +158,7 @@ public static partial class McpCommand
             JsonNode.Parse("""
                 {"type":"object","additionalProperties":false,"properties":{
                   "entry":{"type":"integer","description":"Optional zero-based entry index to inspect in detail"}}}
-                """)!,
+                """u8)!,
             a =>
             {
                 if (pinnedCassette is null)
@@ -187,7 +187,7 @@ public static partial class McpCommand
                 {"type":"object","additionalProperties":false,"required":["query"],"properties":{
                   "query":{"type":"string","description":"Keywords, command name, or flag to search (e.g. 'diff-env', '--html-report', '400 No SSL cert')"},
                   "limit":{"type":"integer","description":"Maximum results to return (1..25, default 8)"}}}
-                """)!,
+                """u8)!,
             a =>
             {
                 string? query = Str(a, "query");
@@ -220,7 +220,7 @@ public static partial class McpCommand
         // ---- session_summary ----
         private ToolDef SessionSummaryTool() => new("session_summary",
             "Inspect live MCP session statistics: tool call counts, remaining circuit-breaker budget, recent policy blocks, DLP redaction count, audit-log hash-chain head, and recorded cassette entries.",
-            JsonNode.Parse("""{"type":"object","additionalProperties":false,"properties":{}}""")!,
+            JsonNode.Parse("""{"type":"object","additionalProperties":false,"properties":{}}"""u8)!,
             _ => new ToolResult(tracker.BuildStatsJson(state, responseCache).ToJsonString(), IsError: false))
         { Annotations = new ToolAnnotations(ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: false) };
     }

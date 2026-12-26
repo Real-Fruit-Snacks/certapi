@@ -18,7 +18,7 @@ public static partial class McpCommand
         // ---- list_certificates ----
         private ToolDef ListCertificatesTool() => new("list_certificates",
             "List client certificates in the Windows store (subject, thumbprint, expiry).",
-            JsonNode.Parse("""{"type":"object","additionalProperties":false,"properties":{"filter":{"type":"string"}}}""")!,
+            JsonNode.Parse("""{"type":"object","additionalProperties":false,"properties":{"filter":{"type":"string"}}}"""u8)!,
             a =>
             {
                 string? filter = Str(a, "filter");
@@ -52,7 +52,7 @@ public static partial class McpCommand
                 {"type":"object","properties":{"certificates":{"type":"array","items":{"type":"object","properties":{
                   "subject":{"type":"string"},"issuer":{"type":"string"},"thumbprint":{"type":"string"},
                   "notAfter":{"type":"string"},"expired":{"type":"boolean"},"clientAuthEku":{"type":"boolean"}}}}}}
-                """)!
+                """u8)!
         };
 
         // ---- cors_check ----
@@ -77,7 +77,7 @@ public static partial class McpCommand
                   "suggest":{"type":"string","description":"Include server CORS config fix for one framework (aspnet, nginx, express, spring, iis, apigateway, apim, yarp, cloudflare, caddy, traefik, apache, fastapi, go) or 'all'"},
                   "maxAge":{"type":"integer","description":"Preflight max-age seconds for suggest (default 600)"},
                   "diffUrl":{"type":"string","description":"Second allowed http(s):// URL to compare CORS policies against"}}}
-                """)!,
+                """u8)!,
             a =>
             {
                 string? url = Str(a, "url");
@@ -280,7 +280,7 @@ public static partial class McpCommand
         // ---- self_test ----
         private ToolDef SelfTestTool() => new("self_test",
             "Prove the mutual-TLS path end to end against a built-in loopback server.",
-            JsonNode.Parse("""{"type":"object","additionalProperties":false,"properties":{}}""")!,
+            JsonNode.Parse("""{"type":"object","additionalProperties":false,"properties":{}}"""u8)!,
             _ =>
             {
                 if (budget.DryRun)
@@ -292,7 +292,7 @@ public static partial class McpCommand
             Annotations = new ToolAnnotations(ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: false),
             OutputSchema = JsonNode.Parse("""
                 {"type":"object","properties":{"passed":{"type":"boolean"},"detail":{"type":"string"}}}
-                """)!
+                """u8)!
         };
 
         // ---- doctor ----
@@ -302,7 +302,7 @@ public static partial class McpCommand
                 {"type":"object","additionalProperties":false,"required":["url"],"properties":{
                   "url":{"type":"string","description":"https:// or http:// URL on an allowed host"},
                   "checkRevocation":{"type":"boolean","description":"Run online OCSP/CRL revocation check (default false)"}}}
-                """)!,
+                """u8)!,
             a =>
             {
                 string? url = Str(a, "url");
@@ -337,7 +337,7 @@ public static partial class McpCommand
                 {"type":"object","additionalProperties":false,"required":["query"],"properties":{
                   "query":{"type":"string","description":"Certificate thumbprint or subject substring"},
                   "checkRevocation":{"type":"boolean"}}}
-                """)!,
+                """u8)!,
             a =>
             {
                 string? query = Str(a, "query");
@@ -361,7 +361,7 @@ public static partial class McpCommand
             JsonNode.Parse("""
                 {"type":"object","additionalProperties":false,"required":["token"],"properties":{
                   "token":{"type":"string","description":"Raw JWT string (optional Bearer prefix) or workspace origin URL"}}}
-                """)!,
+                """u8)!,
             a =>
             {
                 string? raw = Str(a, "token");
@@ -389,7 +389,7 @@ public static partial class McpCommand
                 {"type":"object","additionalProperties":false,"required":["value"],"properties":{
                   "value":{"type":"string","description":"Inline token, Base64, PEM, XML, or OIDC JSON string"},
                   "type":{"type":"string","description":"auto (default), jwt, saml, asn1, x509, crl, ocsp, spnego, ntlm, or oidc"}}}
-                """)!,
+                """u8)!,
             a =>
             {
                 string? value = Str(a, "value");
@@ -417,7 +417,7 @@ public static partial class McpCommand
                   "warnDays":{"type":"integer","description":"Warning threshold in days (default 30)"},
                   "failDays":{"type":"integer","description":"Failure threshold in days (default 14)"},
                   "checkRevocation":{"type":"boolean","description":"Run online OCSP/CRL revocation check (default false)"}}}
-                """)!,
+                """u8)!,
             a =>
             {
                 var targets = new List<string>();
@@ -464,7 +464,7 @@ public static partial class McpCommand
                   "certWarnDays":{"type":"integer","description":"Flag server certs expiring within N days (default 30)"},
                   "probePq":{"type":"boolean","description":"Probe TLS 1.3 Post-Quantum X25519MLKEM768 support (blocked in --read-only / --safe-mode; default false)"},
                   "skipLegacyTlsProbe":{"type":"boolean","description":"Skip legacy TLS 1.0/1.1 probe (default false)"}}}
-                """)!,
+                """u8)!,
             a =>
             {
                 string? url = Str(a, "url");

@@ -23,7 +23,7 @@ public static partial class McpCommand
                   "path":{"type":"string","description":"Saved request path (e.g. 'api/Get user')"},
                   "env":{"type":"string","description":"Optional environment name"},
                   "ignorePaths":{"type":"array","items":{"type":"string"},"description":"Optional JSON paths to ignore"}}}
-                """)!,
+                """u8)!,
             a =>
             {
                 string? path = Str(a, "path");
@@ -89,7 +89,7 @@ public static partial class McpCommand
                   "samples":{"type":"integer","description":"Samples per operation (1..10, default 1)"},
                   "ignorePaths":{"type":"array","items":{"type":"string"}},
                   "ignoreHeaders":{"type":"array","items":{"type":"string"}}}}
-                """)!,
+                """u8)!,
             a =>
             {
                 string? leftUrl = Str(a, "leftUrl");
