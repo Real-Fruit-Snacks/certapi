@@ -193,11 +193,14 @@ public static class WorkspaceMerge
     private sealed class Way(ApiEnvironment? env, int place)
     {
         public readonly int Place = place;
-        public readonly Variables Was = new(env);
+        public Variables Was = new(env);
         public Variables Is = new(null);
         public string With = "";
+        /// <summary>Whether the merge brings this environment. It is held against what those here sent, and the
+        /// variables before are the ones of the active environment.</summary>
+        public bool Brought;
         /// <summary>Where the secrets of the target went before the merge, and how.</summary>
-        public readonly HashSet<(string Secret, string Place)> Sent = new();
+        public HashSet<(string Secret, string Place)> Sent = new();
     }
 
     /// <summary>What decided where the requests of a workspace go. A copy, because a merge changes it.</summary>
@@ -207,10 +210,12 @@ public static class WorkspaceMerge
         private readonly List<CollectionNode> _nodes = new();   // a merge moves these, and takes none away
         private readonly List<RequestModel> _requests = new();
         private readonly List<Way> _ways = new();
+        private readonly int _environments;
 
         public Sending(AppState state)
         {
             _state = state;
+            _environments = state.Environments.Count;
             Add(state.Collections);
             // The active environment first, then each one that can be named. Of two with one name, the first
             // is the one that is used.
@@ -256,6 +261,11 @@ public static class WorkspaceMerge
                         if (was.IgnoreServerCert) way.Sent.Add((secret, Place(host, "unchecked")));
                         if (Proxy(was, way.Was.All) is { } proxy) way.Sent.Add((secret, Place(proxy, "proxy")));
                     }
+            var sent = _ways.SelectMany(way => way.Sent).ToHashSet();
+            var before = _ways[0].Was;
+            for (int i = _environments; i < _state.Environments.Count; i++)
+                if (_state.Environments[i] is var env && Named(env.Name) == i)
+                    _ways.Add(new(null, i) { Was = before, Is = new(env), With = " with " + env.Name, Brought = true, Sent = sent });
             int had = _nodes.Count;
             Add(_state.Collections);
             var seen = new HashSet<CollectionNode>();
@@ -267,40 +277,61 @@ public static class WorkspaceMerge
                 bool brought = i >= had;
                 bool own = !brought && (kept.Contains(node) || (ReferenceEquals(now, was) && HoldsSecret(now)));
                 var used = brought ? [] : _ways.FindAll(way => own || Secrets(now, way.Was, way.Is).Exists(s => Known(way, s)));
-                if (used.Find(way => !Host(was, way.Was.All).Equals(Host(now, way.Is.All), StringComparison.OrdinalIgnoreCase)) is { } moved)
+                if (used.Find(way => Moved(way, Host)) is { } moved)
                     result.NewHost.Add($"{node.Name}{moved.With} ({Host(was, moved.Was.Shown)} -> {Host(now, moved.Is.Shown)})");
                 else if (_ways.Find(way => IsNew(way, Host(now, way.Is.All))) is { } first)
                     result.NewHost.Add($"{node.Name}{first.With} ({Host(now, first.Is.Shown)}, which did not get it before)");
                 if (now.IgnoreServerCert && ((used.Count > 0 && !was.IgnoreServerCert) || _ways.Exists(way => IsNew(way, Host(now, way.Is.All), "unchecked"))))
                     result.LessSafe.Add($"{node.Name} (accepts any server certificate)");
-                if ((used.Find(way => Proxy(now, way.Is.All) is { } proxy && !proxy.Equals(Proxy(was, way.Was.All), StringComparison.OrdinalIgnoreCase)) ??
+                if ((used.Find(way => Moved(way, Proxy)) ??
                      _ways.Find(way => IsNew(way, Proxy(now, way.Is.All), "proxy"))) is { } other)
                     result.LessSafe.Add($"{node.Name}{other.With} (goes through the proxy {Proxy(now, other.Is.Shown)})");
 
+                // An address with a variable that the environment does not have is not sent to.
+                bool Moved(Way way, Func<RequestModel, Dictionary<string, string>, string?> place) =>
+                    place(now, way.Is.All) is { } to &&
+                    (way.Brought ? !to.Contains("{{", StringComparison.Ordinal) && !_ways.Exists(w => !w.Brought && to.Equals(place(was, w.Was.All), StringComparison.OrdinalIgnoreCase))
+                        : !to.Equals(place(was, way.Was.All), StringComparison.OrdinalIgnoreCase));
+
                 bool IsNew(Way way, string? to, string how = "") =>
-                    to is { Length: > 0 } && Secrets(now, way.Was, way.Is).Exists(s => Known(way, s) && !way.Sent.Contains((s, Place(to, how))));
+                    to is { Length: > 0 } && !(way.Brought && to.Contains("{{", StringComparison.Ordinal)) && Secrets(now, way.Was, way.Is).Exists(s => Known(way, s) && !way.Sent.Contains((s, Place(to, how))));
             }
 
             static string Place(string to, string how = "") => how + " " + to.ToLowerInvariant();
 
-            // A certificate that the target never used says nothing: it is most likely a colleague's own.
-            static bool Known(Way way, string secret) => !secret.StartsWith(Certificate, StringComparison.Ordinal) || way.Sent.Contains((secret, ""));
+            // What the target never sent has no place to compare with, and a certificate is most likely a colleague's own.
+            static bool Known(Way way, string secret) => way.Sent.Contains((secret, ""));
         }
     }
 
     private static bool HoldsSecret(RequestModel request)
     {
-        var copy = new AppState { Collections = { new() { Request = request.CloneForSave() } } };
+        var copy = new AppState { Collections = { new() { Request = AsSent(request) } } };
         var found = StateSecrets.Strip(copy);
         return found.AuthSecrets + found.ProxyPasswords + found.RequestCredentials > 0;
     }
 
     private const string Certificate = "certificate ";
 
+    /// <summary>The request without what is saved in it and not sent: rows that are switched off, the body of a
+    /// form, and what belongs to another kind of authentication or proxy.</summary>
+    private static RequestModel AsSent(RequestModel saved)
+    {
+        var sent = saved.CloneForSave();
+        sent.Headers.RemoveAll(h => !h.Enabled);
+        sent.QueryParams.RemoveAll(p => !p.Enabled);
+        sent.FormParts.RemoveAll(p => !p.Enabled || !sent.IsMultipart);
+        if (sent.IsMultipart) sent.Body = null;
+        if (sent.AuthType is "Auto" or "None") sent.AuthUser = sent.AuthSecret = sent.AuthScope = null;
+        if (sent.Transport.Proxy != ProxyMode.Explicit) sent.Transport.ProxyUrl = sent.Transport.ProxyUser = sent.Transport.ProxyPassword = null;
+        return sent;
+    }
+
     /// <summary>What a request sends that is not its own: the secret variables that have the value they had
     /// before the merge, the variables of this computer's environment, and its client certificate.</summary>
     private static List<string> Secrets(RequestModel request, Variables was, Variables now)
     {
+        request = AsSent(request);
         List<string?> texts = [request.Method, request.BaseUrl, request.Path, request.Body, request.AuthUser, request.AuthSecret, request.AuthScope,
             request.Transport.ProxyUrl, request.Transport.ProxyUser, request.Transport.ProxyPassword];
         foreach (var p in request.QueryParams) texts.AddRange([p.Key, p.Value]);

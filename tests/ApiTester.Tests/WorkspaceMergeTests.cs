@@ -268,7 +268,7 @@ public sealed class WorkspaceMergeTests : IDisposable
     {
         Export(State(Request("a", "login", r => r.AuthType = "Bearer", "https://elsewhere.example")));
         State(Request("a", "login", r => { r.AuthType = "Bearer"; r.AuthSecret = "MINE"; })).SaveTo(Mine);
-        Assert.Contains("[!] the folder sends these to another host than before, with your saved secret: login (https://api.example -> https://elsewhere.example)",
+        Assert.Contains("[!] the folder sends these to another host than before, with your saved secret, certificate or environment variable: login (https://api.example -> https://elsewhere.example)",
             Run("workspace", "import-dir", Folder, "--workspace", Mine).Err);
     }
 

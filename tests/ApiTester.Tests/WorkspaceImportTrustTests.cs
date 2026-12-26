@@ -263,4 +263,69 @@ public sealed class WorkspaceImportTrustTests : IDisposable
 
         Assert.Equal(["orders (https://api.example -> https://elsewhere.example)", "new (https://third.example, which did not get it before)"], result.NewHost);
     }
+
+    /// <summary>A row that is switched off, and what belongs to another kind of request, is saved and not sent.</summary>
+    [Fact]
+    public void Only_what_is_sent_counts()
+    {
+        static HeaderRow Note(bool on) => new() { Enabled = on, Name = "X-Note", Value = "{{token}}" };
+        AppState Mine() => State(Env("e", "Dev", ("token", "MINE", true)),
+            Request("a", "orders", "https://api.example", r => r.Headers.Add(Note(true))),
+            Request("b", "off", "https://elsewhere.example", r =>
+            {
+                r.Headers.Add(Note(false));
+                r.QueryParams.Add(new() { Enabled = false, Key = "t", Value = "{{token}}" });
+                r.FormParts.Add(new() { Name = "t", Value = "{{token}}" });
+                r.AuthSecret = "{{token}}";
+                r.Transport.ProxyUrl = "http://{{token}}.example";
+            }),
+            Request("c", "literal", "https://api.example", r => r.Headers.Add(new() { Enabled = false, Name = "Authorization", Value = "Bearer MINE" })));
+
+        var env = Env("e", "Dev", ("token", "", true));
+        var sends = WorkspaceMerge.Into(Mine(), State(env, Request("n", "sends", "https://elsewhere.example", r => r.Headers.Add(Note(true)))));
+        Assert.Equal(["sends (https://elsewhere.example, which did not get it before)"], sends.NewHost);
+
+        var none = WorkspaceMerge.Into(Mine(), State(env, Request("n", "switched off", "https://third.example", r => r.Headers.Add(Note(false))),
+            Request("c", "literal", "https://third.example")));
+        Assert.Empty(none.NewHost);
+    }
+
+    /// <summary>With nothing sent before there is no other place than before.</summary>
+    [Fact]
+    public void What_was_never_sent_goes_to_no_new_place()
+    {
+        static void Uses(RequestModel r, string value) => r.Headers.Add(new() { Name = "X-Key", Value = value });
+        AppState Team() => State(null, Request("n", "first", "https://api.example", r => { Uses(r, "{{env:CERTAPI_TEST_TOKEN}}"); r.IgnoreServerCert = true; }),
+            Request("m", "second", "https://api.example", r => Uses(r, "{{token}}")));
+
+        var fresh = WorkspaceMerge.Into(State(null), Team());
+        Assert.Empty(fresh.NewHost);
+        Assert.Empty(fresh.LessSafe);
+        Assert.Empty(WorkspaceMerge.Into(State(Env("e", "Dev", ("token", "MINE", true))), Team()).NewHost);
+
+        var used = State(Env("e", "Dev", ("token", "MINE", true)), Request("a", "orders", "https://mine.example", r => { Uses(r, "{{token}}"); Uses(r, "{{env:CERTAPI_TEST_TOKEN}}"); }));
+        Assert.Equal(["first (https://api.example, which did not get it before)", "second (https://api.example, which did not get it before)"], WorkspaceMerge.Into(used, Team()).NewHost);
+    }
+
+    /// <summary>An environment that only the folder has gives a request of yours another host once it is named.</summary>
+    [Fact]
+    public void An_environment_that_the_folder_brings_is_compared_too()
+    {
+        AppState Mine() => State(Env("d", "Dev", ("host", "https://api.example", false)),
+            Request("a", "literal", "{{host}}", r => Bearer(r, "MINE")),
+            Request("b", "certificate", "{{host}}", r => r.CertThumbprint = "AA11"),
+            Request("c", "variable", "{{host}}", r => Bearer(r, "{{env:CERTAPI_TEST_TOKEN}}")),
+            Request("d", "plain", "{{host}}"));
+        AppState Team(params (string, string, bool)[] variables)
+        {
+            var team = State(null);
+            team.Environments.Add(Env("s", "Staging", variables));
+            return team;
+        }
+
+        Assert.Equal(new[] { "literal", "certificate", "variable" }.Select(n => n + " with Staging (https://api.example -> https://elsewhere.example)"),
+            WorkspaceMerge.Into(Mine(), Team(("host", "https://elsewhere.example", false))).NewHost);
+        Assert.Empty(WorkspaceMerge.Into(Mine(), Team(("host", "https://API.example/v2", false))).NewHost);
+        Assert.Empty(WorkspaceMerge.Into(Mine(), Team(("other", "x", false))).NewHost);   // no host: nothing is sent
+    }
 }
