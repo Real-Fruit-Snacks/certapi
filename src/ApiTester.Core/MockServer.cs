@@ -1509,9 +1509,16 @@ public sealed class MockServer : IAsyncDisposable
         var message = new MemoryStream();
         while (!ct.IsCancellationRequested)
         {
-            var frame = await ReadFrameAsync(stream, ct);
+            var frame = await ReadFrameAsync(stream, MaxWebSocketMessage - message.Length, ct);
             if (frame is null) return;
             var (opcode, fin, payload) = frame.Value;
+            if (payload is null)
+            {
+                await stream.WriteAsync(BuildFrame(0x8, MessageTooBig), ct);
+                await stream.FlushAsync(ct);
+                await DropRestAsync(stream, ct);
+                return;
+            }
             if (opcode == 0x8) { await stream.WriteAsync(BuildFrame(0x8, payload), ct); await stream.FlushAsync(ct); return; }
             if (opcode == 0x9) { await stream.WriteAsync(BuildFrame(0xA, payload), ct); await stream.FlushAsync(ct); continue; }
             if (opcode is 0x1 or 0x2) { messageOpcode = opcode; message.SetLength(0); }
@@ -1525,7 +1532,26 @@ public sealed class MockServer : IAsyncDisposable
         }
     }
 
-    private static async Task<(int Opcode, bool Fin, byte[] Payload)?> ReadFrameAsync(Stream s, CancellationToken ct)
+    /// <summary>The longest WebSocket message that is echoed, in one frame or in several.</summary>
+    internal const int MaxWebSocketMessage = 16 * 1024 * 1024;
+
+    /// <summary>Close code 1009 (RFC 6455 section 7.4.1).</summary>
+    internal static readonly byte[] MessageTooBig = [0x03, 0xF1];
+
+    /// <summary>Reads what the caller is still sending, for a moment: a connection closed with data unread is
+    /// reset, and the caller would not see why.</summary>
+    private static async Task DropRestAsync(Stream stream, CancellationToken ct)
+    {
+        using var moment = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        moment.CancelAfter(TimeSpan.FromSeconds(2));
+        var dropped = new byte[65536];
+        try { while (await stream.ReadAsync(dropped, moment.Token) > 0) { } }
+        catch (Exception ex) when (ex is IOException or OperationCanceledException) { }
+    }
+
+    /// <summary>One frame, or one without a payload when that is longer than <paramref name="room"/>: the length
+    /// is what the caller says it will send, and is not taken on trust.</summary>
+    private static async Task<(int Opcode, bool Fin, byte[]? Payload)?> ReadFrameAsync(Stream s, long room, CancellationToken ct)
     {
         var h = new byte[2];
         if (!await ReadExactAsync(s, h, 2, ct)) return null;
@@ -1535,6 +1561,7 @@ public sealed class MockServer : IAsyncDisposable
         long len = h[1] & 0x7F;
         if (len == 126) { var e = new byte[2]; if (!await ReadExactAsync(s, e, 2, ct)) return null; len = (e[0] << 8) | e[1]; }
         else if (len == 127) { var e = new byte[8]; if (!await ReadExactAsync(s, e, 8, ct)) return null; len = 0; for (int i = 0; i < 8; i++) len = (len << 8) | e[i]; }
+        if (len < 0 || len > room) return (opcode, fin, null);
         byte[] mask = Array.Empty<byte>();
         if (masked) { mask = new byte[4]; if (!await ReadExactAsync(s, mask, 4, ct)) return null; }
         var payload = new byte[len];

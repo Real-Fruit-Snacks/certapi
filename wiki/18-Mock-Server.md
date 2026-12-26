@@ -30,7 +30,8 @@ It runs until `Ctrl+C` and logs each request (`-q` turns the log off). `--port 0
 | *Upgrade: websocket* (any path) | A WebSocket echo — try it with `certapi ws` |
 
 A WebSocket upgrade is echoed on any path, also under `--routes` and `--har`, unless the scenario's
-[`require`](#requiring-authentication) block refuses it.
+[`require`](#requiring-authentication) block refuses it. A message can be up to 16 MB; a larger one ends
+the connection with close code 1009.
 
 ## Declaring your own routes
 
