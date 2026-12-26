@@ -1,3 +1,6 @@
+using System.IO;
+using ApiTester.Cli;
+using ApiTester.Cli.Commands;
 using ApiTester.Core;
 
 namespace ApiTester.Tests;
@@ -32,4 +35,16 @@ public class RoutesFileUpstreamTests
     [InlineData("HTTPS://HR.example:443/")]
     public void Without_one_there_is_nothing_to_say(string upstream) =>
         Assert.Null(Site($$"""{"name":"hr","upstream":"{{upstream}}"}""").Note);
+
+    [Fact]
+    public void Serve_prints_it_once_for_the_site_it_is_about()
+    {
+        using var folder = new CliFolder();
+        string file = folder.Write("routes.json", """[{"name":"hr","upstream":"https://hr.example/app"},{"name":"web","upstream":"https://web.example"}]""");
+        var messages = new StringWriter();
+        Assert.Equal(2, ServeCommand.LoadRoutesFile(file, "CurrentUser", new CliServices(), messages).Count);
+        string note = Assert.Single(messages.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries));
+        Assert.StartsWith("note: --routes ", note);
+        Assert.Contains("request /hr/app/… to reach /app/….", note);
+    }
 }
