@@ -65,7 +65,12 @@ internal static class BodyBytes
     {
         bool wide = IsWide(body);
         bool named = contentType is not null && Array.Exists(["utf-16", "utf-32", "unicode", "ucs-2"], c => contentType.Contains(c, StringComparison.OrdinalIgnoreCase));
-        for (lost = 0; lost <= (cut ? Math.Min(4, body.Length) : 0); lost++)
+        lost = 0;
+        // Small servers written in C send the NUL that ends the text along.
+        int end = body.AsSpan().TrimEnd((byte)0).Length;
+        if (!named && end > 0 && end < body.Length && !body.AsSpan(0, end).Contains((byte)0) && Utf8.IsValid(body.AsSpan(0, end)))
+            return (Encoding.UTF8.GetString(body, 0, end), text => [.. Encoding.UTF8.GetBytes(text), .. new byte[body.Length - end]]);
+        for (; lost <= (cut ? Math.Min(4, body.Length) : 0); lost++)
         {
             int length = body.Length - lost;
             if (!wide)

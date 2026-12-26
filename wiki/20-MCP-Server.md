@@ -147,7 +147,9 @@ keys, mutations, or data exfiltration**:
   what the patterns match. Its bytes stay as they were when nothing is found. A body is left out, and a note
   says so, when part of it cannot be read as text, when it unpacks to more than `--max-body`, or when a
   `--redact-regex` would need a charset that certapi does not know. One of a picture, sound, video, font,
-  PDF or ZIP type is returned as it came. A pattern that takes more than a second withholds the answer.
+  PDF or ZIP type is returned as it came. UTF-16 text with neither a byte order mark nor an ASCII character
+  can be taken for UTF-8, so a pattern of your own can miss a match in it. A pattern that takes more than a
+  second withholds the answer.
 - **Context distillation (`--summarize-above <size>`)** — Stores valid non-truncated JSON bodies larger
   than `<size>` (after DLP redaction) in a bounded per-session LRU cache (16 entries / 32 MiB max) and
   returns a compact schema summary + handle queryable via `query_response`. A body whose summary would not
