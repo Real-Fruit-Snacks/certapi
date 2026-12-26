@@ -202,7 +202,7 @@ public static partial class McpCommand
 
         if (printConfig is not null)
         {
-            stdout.Write(McpHostConfig.Render(printConfig, args.Original, Environment.ProcessPath));
+            stdout.Write(McpHostConfig.Render(printConfig, args.Original, Environment.ProcessPath, globalOptions: services.GlobalArguments));
             stderr.WriteLine($"note: merge this into {McpHostConfig.FileFor(printConfig)}; nothing was started.");
             if (httpPort is not null)
                 stderr.WriteLine($"note: start the server with --http {httpPort} and export CERTAPI_MCP_TOKEN before connecting.");
@@ -340,7 +340,7 @@ public static partial class McpCommand
     {
         var parts = new List<string>();
         if (p.Insecure == true) parts.Add("insecure");
-        if (p.Proxy is not null) parts.Add("proxy " + p.Proxy);
+        if (p.Proxy is not null) parts.Add("proxy " + MarkdownSecrets.RedactProxy(p.Proxy));
         if (p.NoProxy == true) parts.Add("no proxy");
         if (p.CaFiles.Count > 0) parts.Add($"{p.CaFiles.Count} extra root certificate file(s)");
         if (p.Cert is not null || p.CertFile is not null) parts.Add("certificate");

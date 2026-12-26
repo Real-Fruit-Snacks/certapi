@@ -295,4 +295,26 @@ public static class GlobalOptions
         return (rest.ToArray(), debug, logFile, config, profile, noConfig,
                 trace, traceFile, traceFilters, traceVerbose, traceIncludeSecrets, safeMode);
     }
+
+    /// <summary>The global options of a line, written out again for a program that is to start certapi
+    /// the same way. An option left out here would be lost without a word: --safe-mode most of all.</summary>
+    public static IReadOnlyList<string> Given(string[] args)
+    {
+        var g = ExtractEverything(args);
+        var given = new List<string>();
+        void Switch(bool on, string name) { if (on) given.Add(name); }
+        void Value(string? value, string name) { if (value is not null) given.AddRange([name, value]); }
+        Switch(g.SafeMode, "--safe-mode");
+        Switch(g.NoConfig, "--no-config");
+        Value(g.Config, "--config");
+        Value(g.Profile, "--profile");
+        Switch(g.Debug, "--debug");
+        Value(g.LogFile, "--log-file");
+        Switch(g.Trace, "--trace");
+        Switch(g.TraceVerbose, "--trace-verbose");
+        Value(g.TraceFile, "--trace-file");
+        Value(g.TraceFilters.Count > 0 ? string.Join(',', g.TraceFilters) : null, "--trace-filter");
+        Switch(g.TraceIncludeSecrets, "--trace-include-secrets");
+        return given;
+    }
 }
