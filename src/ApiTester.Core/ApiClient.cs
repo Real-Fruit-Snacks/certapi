@@ -1303,7 +1303,8 @@ public sealed partial class ApiClient : IDisposable
             if (transport.Proxy is ProxyMode.Explicit)
                 return transport.ProxyUrl is null ? null : MarkdownSecrets.RedactUrl(transport.ProxyUrl);
             if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return null;
-            return HttpClient.DefaultProxy?.GetProxy(uri)?.ToString();
+            // HTTP_PROXY and the like hold a user and a password as often as --proxy does.
+            return HttpClient.DefaultProxy?.GetProxy(uri) is { } proxy ? MarkdownSecrets.RedactUrl(proxy.ToString()) : null;
         }
         catch { return null; }
     }
